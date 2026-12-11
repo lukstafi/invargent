@@ -66,12 +66,15 @@ module Make
     retry_proposal : answer Pred.Map.t option;
     flags : solver_flags;
     seen_finite_states : Sorts.finite_history;
+    call_inputs : Terms.sep_formula list;
   }
 
   type converged = {
+    phase : Phase.t;
     final_round : int;
     residual : formula;
     solution : solution;
+    flags : solver_flags;
   }
 
   type descent = {
@@ -83,6 +86,44 @@ module Make
     | Run_ok of converged
     | Backtrack of failure * descent
     | Abort of failure * descent
+
+  type session = {
+    settings : Settings.t;
+    check_only : Defs.loc list;
+    arms : arm_premise list;
+    on_unreachable_arm : (Defs.sort -> Defs.loc -> unit) option;
+    written : written_contract option;
+    new_ex_types : (int * Defs.loc) list;
+    q : Quantifier.t;
+    orig_ren : (Defs.var_name, Defs.var_name) Hashtbl.t;
+    upward_of : Defs.var_name -> Defs.var_name -> bool;
+    tpar_vs : (Defs.var_name, unit) Hashtbl.t;
+    neg_cns : (Terms.formula * Defs.loc) list;
+    search_negatives : (Terms.formula * Defs.loc) list;
+    chi_rec : (int, unit) Hashtbl.t;
+    exty_of_chi : (int, int) Hashtbl.t;
+    is_rec_exchi : int -> bool;
+    branches : raw_branch list;
+    allow_fractional : NumDefs.atom -> bool;
+    init_solution : solution;
+    mutable last_round : int;
+  }
+
+  type seed = {
+    session : session;
+    solution : solution;
+    phase : Phase.t;
+    flags : solver_flags;
+  }
+
+  type checked = {
+    converged : converged;
+    residual_state : Sort.solver_state;
+  }
+
+  type refusal =
+    | Refused of failure
+    | Proposed of Legacy.proposal
 
   type step_outcome =
     | Step_converged of converged
@@ -97,7 +138,7 @@ module Make
     | Step_backtrack of failure
     | Step_abort of failure
 
-  let solve ~(settings : Settings.t) ~check_only ~arms ?on_unreachable_arm
+  let prepare ~(settings : Settings.t) ~check_only ~arms ?on_unreachable_arm
       ?written q_ops new_ex_types exty_res_chi brs =
     let q, orig_ren = Quantifier.create q_ops in
     let upward_of = Quantifier.upward_of q in
@@ -194,7 +235,45 @@ module Make
             { acc with sol = Pred.Map.add p ([], []) acc.sol })
         { sol = Pred.Map.empty; rol = Pred.Map.empty }
         (Ints.elements q.allchi) in
-    let last_round = ref (-1) in
+    {
+      settings;
+      check_only;
+      arms;
+      on_unreachable_arm;
+      written;
+      new_ex_types;
+      q;
+      orig_ren;
+      upward_of;
+      tpar_vs;
+      neg_cns;
+      search_negatives;
+      chi_rec;
+      exty_of_chi;
+      is_rec_exchi;
+      branches;
+      allow_fractional;
+      init_solution;
+      last_round = -1;
+    }
+
+  let quantifier s = s.q
+  let branches s = s.branches
+  let is_rec_exchi s = s.is_rec_exchi
+  let last_round s = s.last_round
+  let set_last_round s r = s.last_round <- r
+
+  let run_with (s : session) ~branches initial_state =
+    let settings = s.settings in
+    let q = s.q in
+    let q_ops = q.op in
+    let orig_ren = s.orig_ren in
+    let upward_of = s.upward_of in
+    let tpar_vs = s.tpar_vs in
+    let search_negatives = s.search_negatives in
+    let chi_rec = s.chi_rec in
+    let exty_of_chi = s.exty_of_chi in
+    let allow_fractional = s.allow_fractional in
 
     let get_g_par brs0 rol =
       Pred.Map.mapi (fun pred _ ->
@@ -217,7 +296,7 @@ module Make
 
     let step (st : state) : step_outcome =
       let round = st.phase.elapsed in
-      last_round := round;
+      s.last_round <- round;
       let facts = Phase.facts st.phase in
       settings.on_pass ~pass_count:st.phase.entries ~restart:facts.is_restart
         ~retry:(st.retry_proposal <> None) ~supplier:facts.recover_caps round;
@@ -494,7 +573,8 @@ module Make
             st.retry_proposal = None &&
             facts.widen in
           let abd_res =
-            Host.abd ~settings ~sort_negatives:facts.sort_negatives q.op
+            Host.abd ~settings ~sort_negatives:facts.sort_negatives
+              ~call_inputs:st.call_inputs q.op
               { bvs; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of; nonparam_vars;
                 allow_fractional; round; trace_site = "main"; recover_caller;
                 dissociate = facts.dissociate; neg_before_abd = settings.neg_before_abd; any_negatives = neg_cns1 <> [] }
@@ -614,7 +694,8 @@ module Make
                             g_brs in
                         if facts.forcing then
                           match
-                            Host.abd ~settings ~sort_negatives:facts.sort_negatives q'.op
+                            Host.abd ~settings ~sort_negatives:facts.sort_negatives
+                              ~call_inputs:[] q'.op
                               { bvs = recbvs; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of;
                                 nonparam_vars; allow_fractional; round; trace_site = "postcond";
                                 recover_caller = false; dissociate = facts.dissociate;
@@ -698,9 +779,11 @@ module Make
                   not dropped && finished1 && finished2 && finished3 in
                 if not facts.initial && finished then
                   Step_converged {
+                    phase = st.phase;
                     final_round = round;
                     residual = ans_res;
                     solution = { sol = sol2; rol = rol2 };
+                    flags;
                   }
                 else
                   let prologue_advance =
@@ -725,6 +808,7 @@ module Make
                       retry_proposal = None;
                       flags;
                       seen_finite_states = st.seen_finite_states;
+                      call_inputs = [];
                     }
                   | None ->
                     if facts.check_recursive_guards && not finished1 &&
@@ -765,9 +849,7 @@ module Make
                       let loc = formula_loc
                           (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
                       let loc = if loc = dummy_loc then formula_loc ans_res else loc in
-                      let flags = { flags with iter_timeout = true } in
-                      let exn = NoAnswer (Type_sort, "Answers do not converge", None, loc) in
-                      Step_abort { sort = Type_sort; exn; flags; limit = true }
+                      Step_abort (Problem.not_converging ~flags loc)
                     | Some next_phase ->
                       let pure_finite_only =
                         MS.is_pure_finite_step
@@ -787,6 +869,7 @@ module Make
                           retry_proposal = None;
                           flags;
                           seen_finite_states = next_history;
+                          call_inputs = [];
                         };
                         cuts = more_discard;
                         retry_proposal = pc.g_rol;
@@ -804,14 +887,16 @@ module Make
     (* Termination argument (#349, mid-wave decision issuecomment-7554961187,
        rebased onto #339/#366):
        1. Round bound: [st.phase.rounds_left] starts at [settings.budget]
-          (default 11) and falls by 1 on every [step] entry — both forward
-          advances ({!Phase.next}) and backtracking retries ({!Phase.retry}) —
-          with no refill. Every [Backtrack] and [Abort] returns the failing
-          descent's [Phase.t], so retries never restore spent budget. Outside
-          the finite-domain bypass below, [run] executes at most
-          [settings.budget + 1] calls to [step] (or 3 when [budget = 1] and
-          [Nonrecursive_branches] finishes cleanly with [entries <= 2],
-          matching the unretried prologue guard).
+          (default 11) for an unseeded run, or at [seed.phase.rounds_left]
+          (which {!Phase.resume} made one less than that of the run it
+          continues) for a seeded run. It falls by 1 on every [step] entry —
+          both forward advances ({!Phase.next}) and backtracking retries
+          ({!Phase.retry}) — with no refill. Every [Backtrack] and [Abort]
+          returns the failing descent's [Phase.t], so retries never restore
+          spent budget. Outside the finite-domain bypass below, [run_loop]
+          executes at most [initial_state.phase.rounds_left + 1] calls to
+          [step] (or 3 when [budget = 1] and [Nonrecursive_branches] finishes
+          cleanly with [entries <= 2], matching the unretried prologue guard).
        2. Finite-domain bypass: once [rounds_left = 0], only a finite-domain
           sort with semantic equivalence ([Sort.S.finite_equiv]) may continue:
           forward advances require a fresh semantic snapshot in the monotonic
@@ -824,17 +909,17 @@ module Make
           [(least postcondition atom count since widening began,
             strengthening rounds left since it last fell)]
           by adding a budget refill on strict drops in [Phase.next]. *)
-    let rec run (st : state) : run_outcome =
+    let rec run_loop (st : state) : run_outcome =
       let descent_of (st : state) =
         { d_phase = st.phase; d_seen_finite_states = st.seen_finite_states } in
       match step st with
       | Step_converged c -> Run_ok c
       | Step_backtrack f -> Backtrack (f, descent_of st)
       | Step_abort f -> Abort (f, descent_of st)
-      | Step_advance_no_cut next_st -> run next_st
+      | Step_advance_no_cut next_st -> run_loop next_st
       | Step_continue { next; cuts; retry_proposal; residual_for_retry;
                         pure_finite_only } ->
-        match run next with
+        match run_loop next with
         | Run_ok _ as res -> res
         | Abort _ as abort -> abort
         | Backtrack (orig_f, d) ->
@@ -853,9 +938,7 @@ module Make
                 | NoAnswer (_, _, _, lc) | Contradiction (_, _, _, lc)
                   when lc <> dummy_loc -> lc
                 | _ -> formula_loc cuts in
-              let flags = { orig_f.flags with iter_timeout = true } in
-              let exn = NoAnswer (Type_sort, "Answers do not converge", None, loc) in
-              Abort ({ sort = Type_sort; exn; flags; limit = true }, d)
+              Abort (Problem.not_converging ~flags:orig_f.flags loc, d)
             | Some retry_phase ->
               let retry_st = {
                 st with
@@ -866,27 +949,31 @@ module Make
                 seen_finite_states = d.d_seen_finite_states;
               } in
               if is_reachable_assert orig_f.exn then
-                let saved_round = !last_round in
+                let saved_round = s.last_round in
                 let keep_original after_d =
-                  last_round := saved_round;
+                  s.last_round <- saved_round;
                   Backtrack (orig_f, after_d) in
                 let retry_st = {
                   retry_st with
                   flags = clear_num_budget_flags retry_st.flags;
                 } in
-                match run retry_st with
-                | Run_ok _ as res -> res
+                match run_loop retry_st with
+                | Run_ok conv ->
+                  Run_ok {
+                    conv with
+                    flags = Problem.merge_num_abd_flags orig_f.flags conv.flags;
+                  }
                 | Backtrack (retry_f, rd) when retry_f.limit ->
                   Backtrack (retry_f, rd)
                 | Abort (retry_f, rd) when retry_f.limit ->
                   Abort (retry_f, rd)
                 | Backtrack (_, rd) | Abort (_, rd) -> keep_original rd
               else if cut_sort = Type_sort then
-                let saved_round = !last_round in
+                let saved_round = s.last_round in
                 let keep_original after_d =
-                  last_round := saved_round;
+                  s.last_round <- saved_round;
                   Backtrack (orig_f, after_d) in
-                match run retry_st with
+                match run_loop retry_st with
                 | Backtrack ({ sort = Type_sort;
                                exn = NoAnswer (Type_sort, "term abduction failed", _, _); _ },
                              rd)
@@ -896,44 +983,69 @@ module Make
                   keep_original rd
                 | other -> other
               else
-                run retry_st in
+                run_loop retry_st in
+    run_loop initial_state
 
+  let run (s : session) ?branches ?(call_inputs = []) () =
+    let branches = Option.value ~default:s.branches branches in
     let initial_state = {
-      phase = Phase.initial settings;
+      phase = Phase.initial s.settings;
       discard = Host.no_discard;
-      solution = init_solution;
+      solution = s.init_solution;
       residual = [];
       retry_proposal = None;
       flags = Defs.empty_solver_flags;
       seen_finite_states = Sorts.empty_finite_history;
+      call_inputs;
     } in
+    run_with s ~branches initial_state
 
-    settings.on_solve_begin ();
-    match run initial_state with
-    | Backtrack (f, _) | Abort (f, _) ->
-      settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") !last_round;
-      Error (f, !last_round)
-    | Run_ok { final_round; residual = ans_res; solution = { sol; rol } } ->
-      let check_arm residual_state (arm_prem, arm_guard, arm_loc) =
-        let cnj =
-          Quantifier.sb_formula_pred ~readonly:true q false rol sol arm_prem @
-          Quantifier.sb_formula_pred ~readonly:true q true rol sol arm_guard in
-        try
-          ignore (MS.satisfiable ~charge_label:"check_arm.satisfiable"
-                    q residual_state cnj);
-          None
-        with
-        | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
-        | Sort.Charge_limit -> None in
-      (* The fixpoint loop converged; post-convergence refusals must not
-         inherit budget or dead-code flags left behind by earlier passes
-         (mirrors [Invariants.ml] #363). *)
-      let settle_flags = ref Defs.empty_solver_flags in
+  let resume (seed : seed) ?branches ?(call_inputs = []) () =
+    let s = seed.session in
+    let branches = Option.value ~default:s.branches branches in
+    (* Finite-domain history grows only once [rounds_left = 0], while any
+       resumable phase had [rounds_left > 0] at convergence, so a resumed run
+       starts with an empty history. *)
+    let initial_state = {
+      phase = seed.phase;
+      discard = Host.no_discard;
+      solution = seed.solution;
+      residual = [];
+      retry_proposal = None;
+      flags = seed.flags;
+      seen_finite_states = Sorts.empty_finite_history;
+      call_inputs;
+    } in
+    run_with s ~branches initial_state
+
+  let check_arm (s : session) residual_state rol sol (arm_prem, arm_guard, arm_loc) =
+    let cnj =
+      Quantifier.sb_formula_pred ~readonly:true s.q false rol sol arm_prem @
+      Quantifier.sb_formula_pred ~readonly:true s.q true rol sol arm_guard in
+    try
+      ignore (MS.satisfiable ~charge_label:"check_arm.satisfiable"
+                s.q residual_state cnj);
+      None
+    with
+    | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
+    | Sort.Charge_limit -> None
+
+  let check (s : session) ~can_export (conv : converged) : (checked, refusal) result =
+    let { residual = ans_res; solution = { sol; rol }; _ } = conv in
+    (* The fixpoint loop converged; post-convergence refusals must not
+       inherit budget or dead-code flags left behind by earlier passes
+       (mirrors [Invariants.ml] #363). *)
+    let settle_flags = ref Defs.empty_solver_flags in
+    try
+      let residual_state = MS.satisfiable s.q MS.empty_state ans_res in
+      let can_export =
+        can_export && s.check_only = [] && conv.phase.rounds_left > 0 in
       match
-        let residual_state = MS.satisfiable q MS.empty_state ans_res in
-        let replacement =
-          Legacy.check_hidden_extrema q ~written ~brs:branches ~rol ~sol
-            ~residual:ans_res in
+        Legacy.check_hidden_extrema s.q ~can_export ~written:s.written
+          ~brs:s.branches ~rol ~sol ~residual:ans_res
+      with
+      | Error proposal -> Error (Proposed proposal)
+      | Ok replacement ->
         let residual_state = match replacement with
           | None -> residual_state
           | Some num_formula ->
@@ -941,115 +1053,148 @@ module Make
         List.iter (fun (cnj, loc) ->
             let reachable =
               try
-                let guard = Quantifier.sb_formula_pred q false rol sol cnj in
-                ignore (MS.satisfiable q residual_state guard);
+                let guard = Quantifier.sb_formula_pred s.q false rol sol cnj in
+                ignore (MS.satisfiable s.q residual_state guard);
                 true
               with Contradiction _ -> false in
             if reachable then
               raise (Contradiction (Type_sort, reachable_assert_msg, None, loc)))
-          neg_cns;
-        (match on_unreachable_arm with
-         | None when settings.nodeadcode ->
+          s.neg_cns;
+        (match s.on_unreachable_arm with
+         | None when s.settings.nodeadcode ->
            List.iter (fun arm ->
-               match check_arm residual_state arm with
+               match check_arm s residual_state rol sol arm with
                | None -> ()
                | Some (sort, arm_loc) ->
                  settle_flags := { !settle_flags with deadcode = true };
                  raise (Contradiction (sort, unreachable_arm_msg, None, arm_loc)))
-             arms
+             s.arms
          | _ -> ());
-        (match on_unreachable_arm with
-         | Some report ->
-           List.iter (fun arm ->
-               match check_arm residual_state arm with
-               | None -> ()
-               | Some (sort, arm_loc) -> report sort arm_loc)
-             arms
-         | None -> ());
-        let bvs = Quantifier.bparams ~include_postconds:true q in
-        let q_op =
-          let cmp_v v1 v2 =
-            let c1 = VarSet.mem v1 bvs and c2 = VarSet.mem v2 bvs in
-            if c1 && c2 then Same_quant
-            else if c1 then Left_of
-            else if c2 then Right_of
-            else q.op.Defs.cmp_v v1 v2 in
-          { q.op with cmp_v } in
-        let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
-        let etys_sb = List.map (fun (ex_i, _) ->
-            let n = Extype ex_i in
-            n, (function
-                | [TCons (t, args)] when t = tuple -> TCons (n, args)
-                | targs -> TCons (n, targs))) new_ex_types in
-        let esb_formula = List.map (function
-            | Eqty (t1, t2, lc) ->
-              Eqty (n_subst_typ etys_sb t1, n_subst_typ etys_sb t2, lc)
-            | a -> a) in
-        let ans_res = esb_formula ans_res in
-        let sol_out =
-          List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
-            (Pred.Map.bindings sol) in
-        let packages = List.map (fun (ex_i, _) ->
-            let _, exphi, ty, _, pvs = Hashtbl.find sigma (Extype ex_i) in
-            let ty = match ty with [ty] -> ty | _ -> assert false in
-            let chi_i, t1, t2 =
-              match exphi with
-              | PredVarB (chi_i, t1, t2, _) :: _ -> chi_i, t1, t2
-              | _ -> assert false in
-            assert (ty = t1 && t1 = tdelta);
-            assert (t2 = tdelta' && pvs = [delta']);
-            let chi_vs, phi =
-              match Pred.Map.find_opt (Pred.make ~kind:Postcondition chi_i) rol with
-              | Some ans -> ans
-              | None -> [], [] in
-            let sb, rphi =
-              MS.separate_subst ~bvs:(vars_of_list (chi_vs @ pvs))
-                ~apply:true q_op phi in
-            let sb = update_sb ~more_sb:ans_sb sb in
-            let sb = List.map (function
-                | v, (TVar v2, lc) when v2 = delta || v2 = delta' ->
-                  v2, (TVar v, lc)
-                | sv -> sv) (varmap_to_assoc sb) in
-            let sb = varmap_of_assoc sb in
-            let rty = subst_typ sb ty
-            and rphi = subst_formula sb rphi in
-            let pvs =
-              try
-                match fst (VarMap.find delta' sb) with
-                | TCons (t, args) when t = tuple ->
-                  concat_map (fun a -> VarSet.elements (fvs_typ a)) args
-                | t -> VarSet.elements (fvs_typ t)
-              with Not_found -> [delta'] in
-            let allvs =
-              add_vars pvs (VarSet.union (fvs_formula rphi) (fvs_typ rty)) in
-            let ety_n = Extype ex_i in
-            ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
-            new_ex_types in
-        let final_q_ops = {
-          q.op with
-          b_renaming = (fun b ->
-              try Hashtbl.find q.b_renaming b with Not_found -> VarMap.empty);
-        } in
-        Ok {
-          q_ops = final_q_ops;
-          residual = ans_res;
-          sol = sol_out;
-          packages;
-          flags = !settle_flags;
-          last_round = final_round;
-        }
-      with
-      | result ->
-        (* Reported outside the handlers below, so an observer that raises is
-           not reported again as a failure. *)
-        settings.on_solve_end "converged" final_round;
-        result
-      | exception ((NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn) ->
-        settings.on_solve_end "failed-after-convergence" !last_round;
-        let flags = !settle_flags in
-        Error ({ sort; exn; flags; limit = Legacy.is_solver_limit flags exn }, !last_round)
-      | exception exn ->
-        let bt = Printexc.get_raw_backtrace () in
-        settings.on_solve_end "failed-after-convergence" !last_round;
-        Printexc.raise_with_backtrace exn bt
+        Ok { converged = conv; residual_state }
+    with (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
+      let flags = !settle_flags in
+      Error (Refused { sort; exn; flags; limit = Legacy.is_solver_limit flags exn })
+
+  let solution (c : checked) = c.converged.solution
+
+  let owner_implies (s : session) ~owner ~(solution : solution) formula =
+    let pred = PredVarU (s.q.find_chi owner, TVar owner, dummy_loc) in
+    let phi = Quantifier.sb_atom_pred s.q false solution.rol solution.sol pred in
+    let st = MS.satisfiable s.q MS.empty_state phi in
+    MS.implies s.q st formula
+
+  let finish (s : session) ({ converged; residual_state } : checked) : solve_result =
+    let { final_round; residual = ans_res; solution = { sol; rol }; _ } = converged in
+    (match s.on_unreachable_arm with
+     | Some report ->
+       List.iter (fun arm ->
+           match check_arm s residual_state rol sol arm with
+           | None -> ()
+           | Some (sort, arm_loc) -> report sort arm_loc)
+         s.arms
+     | None -> ());
+    let bvs = Quantifier.bparams ~include_postconds:true s.q in
+    let q_op =
+      let cmp_v v1 v2 =
+        let c1 = VarSet.mem v1 bvs and c2 = VarSet.mem v2 bvs in
+        if c1 && c2 then Same_quant
+        else if c1 then Left_of
+        else if c2 then Right_of
+        else s.q.op.Defs.cmp_v v1 v2 in
+      { s.q.op with cmp_v } in
+    let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
+    let etys_sb = List.map (fun (ex_i, _) ->
+        let n = Extype ex_i in
+        n, (function
+            | [TCons (t, args)] when t = tuple -> TCons (n, args)
+            | targs -> TCons (n, targs))) s.new_ex_types in
+    let esb_formula = List.map (function
+        | Eqty (t1, t2, lc) ->
+          Eqty (n_subst_typ etys_sb t1, n_subst_typ etys_sb t2, lc)
+        | a -> a) in
+    let ans_res = esb_formula ans_res in
+    let sol_out =
+      List.map (fun (p, (vs, ans)) -> Pred.id p, (vs, esb_formula ans))
+        (Pred.Map.bindings sol) in
+    let packages = List.map (fun (ex_i, _) ->
+        let _, exphi, ty, _, pvs = Hashtbl.find sigma (Extype ex_i) in
+        let ty = match ty with [ty] -> ty | _ -> assert false in
+        let chi_i, t1, t2 =
+          match exphi with
+          | PredVarB (chi_i, t1, t2, _) :: _ -> chi_i, t1, t2
+          | _ -> assert false in
+        assert (ty = t1 && t1 = tdelta);
+        assert (t2 = tdelta' && pvs = [delta']);
+        let chi_vs, phi =
+          match Pred.Map.find_opt (Pred.make ~kind:Postcondition chi_i) rol with
+          | Some ans -> ans
+          | None -> [], [] in
+        let sb, rphi =
+          MS.separate_subst ~bvs:(vars_of_list (chi_vs @ pvs))
+            ~apply:true q_op phi in
+        let sb = update_sb ~more_sb:ans_sb sb in
+        let sb = List.map (function
+            | v, (TVar v2, lc) when v2 = delta || v2 = delta' ->
+              v2, (TVar v, lc)
+            | sv -> sv) (varmap_to_assoc sb) in
+        let sb = varmap_of_assoc sb in
+        let rty = subst_typ sb ty
+        and rphi = subst_formula sb rphi in
+        let pvs =
+          try
+            match fst (VarMap.find delta' sb) with
+            | TCons (t, args) when t = tuple ->
+              concat_map (fun a -> VarSet.elements (fvs_typ a)) args
+            | t -> VarSet.elements (fvs_typ t)
+          with Not_found -> [delta'] in
+        let allvs =
+          add_vars pvs (VarSet.union (fvs_formula rphi) (fvs_typ rty)) in
+        let ety_n = Extype ex_i in
+        ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
+        s.new_ex_types in
+    let final_q_ops = {
+      s.q.op with
+      b_renaming = (fun b ->
+          try Hashtbl.find s.q.b_renaming b with Not_found -> VarMap.empty);
+    } in
+    {
+      q_ops = final_q_ops;
+      residual = ans_res;
+      sol = sol_out;
+      packages;
+      flags = Defs.empty_solver_flags;
+      last_round = final_round;
+    }
+
+  let solve ~(settings : Settings.t) ?seed ?(call_inputs = [])
+      ~check_only ~arms ?on_unreachable_arm ?written
+      q_ops new_ex_types exty_res_chi brs =
+    let s = match seed with
+      | Some seed -> seed.session
+      | None ->
+        prepare ~settings ~check_only ~arms ?on_unreachable_arm ?written
+          q_ops new_ex_types exty_res_chi brs in
+    s.settings.on_solve_begin ();
+    let outcome = match seed with
+      | Some seed -> resume seed ~call_inputs ()
+      | None -> run s ~call_inputs () in
+    match outcome with
+    | Backtrack (f, _) | Abort (f, _) ->
+      s.settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") s.last_round;
+      Error (f, s.last_round)
+    | Run_ok conv ->
+      match check s ~can_export:false conv with
+      | Error (Refused f) ->
+        s.settings.on_solve_end "failed-after-convergence" s.last_round;
+        Error (f, s.last_round)
+      | Error (Proposed _) -> assert false
+      | Ok checked ->
+        match finish s checked with
+        | result ->
+          s.settings.on_solve_end "converged" result.last_round;
+          Ok result
+        | exception exn ->
+          let bt = Printexc.get_raw_backtrace () in
+          s.settings.on_solve_end "failed-after-convergence" s.last_round;
+          Printexc.raise_with_backtrace exn bt
 end

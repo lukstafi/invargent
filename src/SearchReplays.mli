@@ -1,0 +1,66 @@
+(** Driver-level replays ([call_inputs], [guardless_callers], and
+    [export_precondition]) over the rewritten search loop (#349).
+
+    Lives in [invargent_driver] outside [invargent_search], keeping solver
+    diagnostic flags as data until the final exit write.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+(** Entry point matching {!Invariants.solve}, using the rewritten search loop
+    with the three driver-level replays. When [settings] is omitted, snapshots
+    current globals via {!SearchAdapters.settings_of_globals}. Wraps the full
+    replay sequence in {!Invariants.with_assertion_settings}, invokes the
+    selected settings' begin/end observers once, commits existential packages
+    to {!Terms.val-sigma} on success, and syncs {!Defs.solver_flags} and
+    {!Invariants.last_solve_pass} once on exit. *)
+val solve :
+  ?settings:Invargent_search.Settings.t ->
+  ?check_only:Defs.loc list ->
+  ?arms:Infer.arm_premise list ->
+  ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+  ?written:(int * Terms.typ * Terms.formula) ->
+  uses_pos_assertions:bool ->
+  Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
+  (Terms.formula * Terms.formula) list ->
+  Defs.quant_ops * Terms.formula * Invariants.chi_subst
+
+module For_tests : sig
+  module Search_impl : sig
+    type state
+    type converged = {
+      phase : Invargent_search.Phase.t;
+      final_round : int;
+      residual : Terms.formula;
+      solution : Invargent_search.Problem.solution;
+      flags : Defs.solver_flags;
+    }
+    type descent = {
+      d_phase : Invargent_search.Phase.t;
+      d_seen_finite_states : Invargent_search.Sorts.finite_history;
+    }
+    type run_outcome =
+      | Run_ok of converged
+      | Backtrack of Invargent_search.Problem.failure * descent
+      | Abort of Invargent_search.Problem.failure * descent
+  end
+
+  val preserving_reachable_assert :
+    get_round:(unit -> int) ->
+    set_round:(int -> unit) ->
+    is_limit:(exn -> bool) ->
+    Search_impl.run_outcome ->
+    (unit -> Search_impl.run_outcome) ->
+    Search_impl.run_outcome
+
+  val keeping :
+    orig:Search_impl.run_outcome ->
+    (unit -> Search_impl.run_outcome) ->
+    Search_impl.run_outcome
+
+  val route_call_inputs :
+    Search_impl.run_outcome ->
+    on_replay:(Invargent_search.Problem.failure -> 'a) ->
+    on_passthrough:(Search_impl.run_outcome -> 'a) ->
+    'a
+end

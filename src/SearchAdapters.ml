@@ -295,7 +295,38 @@ module Host = TermHost.Make (Sort_list) (struct
     Option.value ~default:[] (Hashtbl.find_opt Infer.phantom_enumeration name)
 end)
 
-module Legacy : Sort.LEGACY = struct
+let live_view (q : Quantifier.t) =
+  Invariants.make_q_view
+    ~op:q.op
+    ~positive_b:q.positive_b
+    ~is_chiK:q.is_chiK
+    ~add_b_vs_of:q.add_b_vs_of
+    ~b_vs:q.b_vs
+    ~b_qvs:q.b_qvs
+    ~b_renaming:q.b_renaming
+    ~add_bchi:q.add_bchi
+    ~chiK_anchor:q.chiK_anchor
+    ~get_recbvs:q.get_recbvs
+    ~param_renaming:q.param_renaming
+    ~find_b:q.find_b
+    ~find_b_of_v:q.find_b_of_v
+    ~find_chi:q.find_chi
+    ~allbvs:q.allbvs
+    ~allchi:q.allchi
+    ~negbs:q.negbs
+    ~recover_escaping:q.recover_escaping
+
+let raw_branches brs =
+  List.map (fun (br : Problem.raw_branch) ->
+      br.is_nonrec, br.prem, br.concl) brs
+
+let chi_subst_of_map m =
+  List.map (fun (p, ans) -> Problem.Pred.id p, ans)
+    (Problem.Pred.Map.bindings m)
+
+module Legacy : Sort.LEGACY with type proposal = Invariants.export = struct
+  type proposal = Invariants.export
+
   let is_solver_limit = Invariants.is_solver_limit_with
 
   let allow_fractional (brs : Problem.raw_branch list) =
@@ -310,52 +341,23 @@ module Legacy : Sort.LEGACY = struct
     if written_frac = [] then fun _ -> false
     else fun a -> List.exists (NumDefs.eq_atom a) written_frac
 
-  let live_view (q : Quantifier.t) =
-    Invariants.make_q_view
-      ~op:q.op
-      ~positive_b:q.positive_b
-      ~is_chiK:q.is_chiK
-      ~add_b_vs_of:q.add_b_vs_of
-      ~b_vs:q.b_vs
-      ~b_qvs:q.b_qvs
-      ~b_renaming:q.b_renaming
-      ~add_bchi:q.add_bchi
-      ~chiK_anchor:q.chiK_anchor
-      ~get_recbvs:q.get_recbvs
-      ~param_renaming:q.param_renaming
-      ~find_b:q.find_b
-      ~find_b_of_v:q.find_b_of_v
-      ~find_chi:q.find_chi
-      ~allbvs:q.allbvs
-      ~allchi:q.allchi
-      ~negbs:q.negbs
-      ~recover_escaping:q.recover_escaping
-
-  let raw_branches brs =
-    List.map (fun (br : Problem.raw_branch) ->
-        br.is_nonrec, br.prem, br.concl) brs
-
-  let chi_subst_of_map m =
-    List.map (fun (p, ans) -> Problem.Pred.id p, ans)
-      (Problem.Pred.Map.bindings m)
-
   let check_recursive_guards q chi_rec brs preds =
     Invariants.check_recursive_guards (live_view q) chi_rec
       (raw_branches brs) (List.map Problem.Pred.id preds)
 
-  let check_hidden_extrema q ~written ~brs ~rol ~sol ~residual =
+  let check_hidden_extrema q ~can_export ~written ~brs ~rol ~sol ~residual =
     match
-      Invariants.check_hidden_extrema_live (live_view q) ~written
+      Invariants.check_hidden_extrema_live (live_view q) ~can_export ~written
         ~brs:(raw_branches brs)
         ~rol:(chi_subst_of_map rol)
         ~sol:(chi_subst_of_map sol)
         residual
     with
-    | None -> None
-    | Some num_formula -> Some (NumS.formula_of_sort num_formula)
+    | Invariants.Covered None -> Ok None
+    | Invariants.Covered (Some num_formula) ->
+      Ok (Some (NumS.formula_of_sort num_formula))
+    | Invariants.Export proposal -> Error proposal
 end
-
-module Search_impl = Search.Make (Sort_list) (NumS) (Host) (Legacy)
 
 let trace_joint_stop (stop : JointAbd.stop) =
   if Trace.enabled () then
@@ -402,24 +404,3 @@ let settings_of_globals () : Settings.t = {
   nodeadcode = !Defs.nodeadcode;
   supplier_pass = (fun () -> Strategy.on Strategy.supplier_pass);
 }
-
-let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
-    ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
-  let settings = match settings with
-    | Some s -> s
-    | None -> settings_of_globals () in
-  Invariants.with_assertion_settings ~uses_pos_assertions (fun () ->
-      match
-        Search_impl.solve ~settings ~check_only ~arms ?on_unreachable_arm
-          ?written q_ops new_ex_types exty_res_chi brs
-      with
-      | Ok res ->
-        List.iter (fun (name, scheme) -> Hashtbl.replace sigma name scheme)
-          res.packages;
-        Defs.restore_solver_flags res.flags;
-        Invariants.last_solve_pass := res.last_round;
-        res.q_ops, res.residual, res.sol
-      | Error (failure, last_round) ->
-        Defs.restore_solver_flags failure.flags;
-        Invariants.last_solve_pass := last_round;
-        raise failure.exn)

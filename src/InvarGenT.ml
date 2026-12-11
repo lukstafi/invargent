@@ -29,7 +29,7 @@ let solve_checked_with ?(search = Old_search) ?settings ?on_unreachable_arm
   | Old_search ->
     Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
   | New_search ->
-    SearchAdapters.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+    SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
 
 let solve_checked ?search check_only =
   solve_checked_with ?search check_only

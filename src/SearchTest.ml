@@ -232,7 +232,8 @@ let tests = "Search" >::: [
           ~nonparam_vars:VarSet.empty ~iter_no:2 ~discard:Invariants.empty_dl
           [true, [], [], [goal]] [] in
       let run steps = SearchAdapters.Host.abd
-          ~settings:{ Settings.default with term_abd_steps = steps } ~sort_negatives:true
+          ~settings:{ Settings.default with term_abd_steps = steps }
+          ~sort_negatives:true ~call_inputs:[]
           empty_q (host_call ~bvs ~has_guards:false) ~discard:SearchAdapters.Host.no_discard
           [host_branch [] [goal]] [] in
       let outer = save_solver_flags () and budget = !Abduction.timeout_count in
@@ -270,7 +271,7 @@ let tests = "Search" >::: [
       let flags brs =
         match SearchAdapters.Host.abd
                 ~settings:{ Settings.default with term_abd_steps = 0; term_abd_fails = 0 }
-                ~sort_negatives:true empty_q
+                ~sort_negatives:true ~call_inputs:[] empty_q
                 (host_call ~bvs:(VarSet.singleton ta) ~has_guards:false)
                 ~discard:SearchAdapters.Host.no_discard brs [] with
         | Error (NoAnswer (Type_sort, "term abduction failed", _, _), flags) ->
@@ -286,7 +287,8 @@ let tests = "Search" >::: [
   "term host checks premise liveness on the correct side of the conclusion" >:: (fun () ->
       let open Defs in
       let open Terms in
-      let run prem concl = SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
+      let run prem concl = SearchAdapters.Host.abd ~settings:Settings.default
+          ~sort_negatives:true ~call_inputs:[]
           empty_q (host_call ~bvs:VarSet.empty ~has_guards:false)
           ~discard:SearchAdapters.Host.no_discard [host_branch prem concl] [] in
       let num = A (Num_atom (NumDefs.Leq (NumDefs.Cst (1,1), NumDefs.Cst (0,1), dummy_loc))) in
@@ -318,7 +320,7 @@ let tests = "Search" >::: [
       (* One step solves either equation. The joint search sets the pair aside,
          learns an equation on the second branch, then revisits the pair. *)
       let run brs = H.abd ~settings:{ Settings.default with term_abd_steps = 1 }
-          ~sort_negatives:true empty_q (host_call ~bvs:VarSet.empty ~has_guards:false)
+          ~sort_negatives:true ~call_inputs:[] empty_q (host_call ~bvs:VarSet.empty ~has_guards:false)
           ~discard:H.no_discard brs [] in
       let flags brs = match run brs with
         | Error (NoAnswer (Num_sort, "stop", _, _), flags) -> flags
@@ -352,7 +354,7 @@ let tests = "Search" >::: [
           (struct let phantom_family _ = [] end) in
       let guards = [[], dummy_loc; [A (Num_atom excluded)], dummy_loc; [A (Order_atom ord)], dummy_loc;
                     [A (Order_atom ord); A (Num_atom excluded)], dummy_loc] in
-      (match H.abd ~settings:Settings.default ~sort_negatives:true empty_q
+      (match H.abd ~settings:Settings.default ~sort_negatives:true ~call_inputs:[] empty_q
                (host_call ~bvs:VarSet.empty ~has_guards:true) ~discard:H.no_discard [] guards with
        | Ok ((_, _, (_, [A (Num_atom found)])), _) -> assert_equal positive found
        | _ -> assert_failure "expected the first sort's answer");
@@ -495,7 +497,7 @@ let tests = "Search" >::: [
             if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
           let sort_discards _ _ = []
 
-          let abd ~settings:_ ~sort_negatives:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
+          let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
             if round = 0 then
               Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
@@ -513,10 +515,11 @@ let tests = "Search" >::: [
             Ok (false, [], ([], []), [])
         end in
         let module Mock_legacy : Sort.LEGACY = struct
+          type proposal = unit
           let is_solver_limit = Invariants.is_solver_limit_with
           let allow_fractional _ _ = false
           let check_recursive_guards _ _ _ _ = ()
-          let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+          let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = Ok None
         end in
         let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
         let brs = [
@@ -573,7 +576,8 @@ let tests = "Search" >::: [
           (* Adapter call: captures num_candidates in failure.flags and restores
              global NumS.abd_candidates_flag back to false. *)
           (match
-             SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true q call
+             SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
+               ~call_inputs:[] q call
                ~discard:SearchAdapters.Host.no_discard brs []
            with
            | Error (_, flags) ->
@@ -599,7 +603,8 @@ let tests = "Search" >::: [
           Defs.clear_solver_flags ();
           NumS.abd_candidates_count := saved_cand;
           match
-            SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true q call
+            SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
+              ~call_inputs:[] q call
               ~discard:SearchAdapters.Host.no_discard brs []
           with
           | Ok (_, flags) ->
@@ -768,7 +773,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let cut _ _ _ = None
         let sort_discards _ _ = []
 
-        let abd ~settings:_ ~sort_negatives:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
           if round = 0 then
             (* Pass 0 succeeds after an internal timeout flag was raised. *)
             Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])),
@@ -785,10 +790,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
           Ok (false, [], ([], []), [])
       end in
       let module Mock_legacy : Sort.LEGACY = struct
+        type proposal = unit
         let is_solver_limit = Invariants.is_solver_limit_with
         let allow_fractional _ _ = false
         let check_recursive_guards _ _ _ _ = ()
-        let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = Ok None
       end in
       let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
       let brs = [
@@ -824,7 +830,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             Some (sort, d + 1)
           let sort_discards _ _ = []
 
-          let abd ~settings:_ ~sort_negatives:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
+          let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
             if !abd_calls > 25 then
               failwith "unbounded retry loop exceeded safety cap";
@@ -841,10 +847,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
             Ok (false, [], ([], []), [])
         end in
         let module Mock_legacy : Sort.LEGACY = struct
+          type proposal = unit
           let is_solver_limit = Invariants.is_solver_limit_with
           let allow_fractional _ _ = false
           let check_recursive_guards _ _ _ _ = ()
-          let check_hidden_extrema _ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = None
+          let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = Ok None
         end in
         let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
         let brs = [
@@ -979,4 +986,493 @@ let check_half : ∀x. Num x → Bool = fun x ->
                   (List.length passes <= limit + 1) in
               check ~limit:9 ~expect_retry:false ~expect_timeout_pass:9;
               check ~limit:10 ~expect_retry:true ~expect_timeout_pass:8)));
+
+  "Phase.resume matches old re-entry at pass+1 across converged passes, restarts, and supplier states" >:: (fun () ->
+      let settings = Settings.default in
+      let quiet : Phase.events = {
+        postcond_restarted = false;
+        request_supplier = false;
+        pure_finite_progress = false;
+        prologue_finished = false;
+      } in
+      let expected_resumed_facts ~next_pass =
+        let m = {
+          iter_no = next_pass;
+          jump_at = settings.widen_after;
+          initstep = false;
+          fallback_postcond = false;
+          supplier_pass = None;
+        } in
+        fst (model_step_facts ~disj_step:Invariants.disj_step
+               ~sort_negatives_after:settings.sort_negatives_after m) in
+      let p0 = Phase.initial settings in
+      let p1 = Option.get (Phase.next settings p0 quiet) in
+      (* Prologue stages cannot converge and must raise Invalid_argument. *)
+      let assert_invalid_resume label ph =
+        match Phase.resume settings ph with
+        | exception Invalid_argument _ -> ()
+        | _ -> assert_failure ("expected Invalid_argument for " ^ label) in
+      assert_invalid_resume "No_postconditions" p0;
+      assert_invalid_resume "Nonrecursive_branches" p1;
+      (* Quiet sequence passes 2..budget: resume succeeds for 2..budget-1 and
+         returns None at pass = budget (rounds_left = 0). *)
+      let rec check_quiet ph =
+        if ph.Phase.rounds_left = 0 then
+          assert_equal ~msg:"rounds_left=0 must return None" None (Phase.resume settings ph)
+        else (
+          let res = Option.get (Phase.resume settings ph) in
+          assert_equal ~printer:string_of_int (ph.elapsed + 1) res.elapsed;
+          assert_equal ~printer:string_of_int (ph.entries + 1) res.entries;
+          assert_equal ~printer:string_of_int (ph.rounds_left - 1) res.rounds_left;
+          assert_equal ~msg:(Printf.sprintf "resumed facts at pass %d" res.elapsed)
+            (expected_resumed_facts ~next_pass:res.elapsed)
+            (Phase.facts res);
+          match Phase.next settings ph quiet with
+          | None -> assert_failure "unexpected exhaustion before rounds_left=0"
+          | Some ph' -> check_quiet ph') in
+      let p2 = Option.get (Phase.next settings p1 quiet) in
+      check_quiet p2;
+      (* After a doubled restart window (restart at pass 8 sets jump_at=19),
+         Phase.resume must reset the widening window back to widen_after (8). *)
+      let rec advance_to target ph =
+        if ph.Phase.elapsed = target then ph
+        else advance_to target (Option.get (Phase.next settings ph quiet)) in
+      let p8 = advance_to 8 p2 in
+      let p9_restart = Option.get (Phase.next settings p8 { quiet with postcond_restarted = true }) in
+      assert_invalid_resume "Restart_base" p9_restart;
+      let p10_settling = Option.get (Phase.next settings p9_restart quiet) in
+      assert_bool "pass 10 after restart is still Strengthening under doubled window"
+        (not (Phase.facts p10_settling).widen);
+      let p11_resumed = Option.get (Phase.resume settings p10_settling) in
+      assert_equal ~printer:string_of_int 0 p11_resumed.rounds_left;
+      assert_bool "Phase.resume resets doubled restart window back to Widening"
+        (Phase.facts p11_resumed).widen;
+      assert_equal ~msg:"resumed pass 11 matches old re-entry"
+        (expected_resumed_facts ~next_pass:11) (Phase.facts p11_resumed);
+      (* After supplier = Tried, Phase.resume resets supplier to Untried. *)
+      let p9_sup = Option.get (Phase.next settings p8 { quiet with request_supplier = true }) in
+      assert_bool "supplier Now at pass 9" (Phase.facts p9_sup).recover_caps;
+      let p10_tried = Option.get (Phase.next settings p9_sup quiet) in
+      assert_bool "supplier Tried at pass 10 cannot retry"
+        (not (Phase.facts p10_tried).can_try_supplier);
+      let p11_sup_reset = Option.get (Phase.resume settings p10_tried) in
+      assert_bool "Phase.resume resets supplier to Untried"
+        (Phase.facts p11_sup_reset).can_try_supplier;
+      assert_bool "Phase.resume does not activate recover_caps"
+        (not (Phase.facts p11_sup_reset).recover_caps));
+
+  "seeded resume preserves non-identity q.b_renaming witness and charges remaining rounds" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.reset_state ();
+      let b_neg = VNam (Type_sort, "bn") in
+      let b_pos = VNam (Type_sort, "bp") in
+      let w = VNam (Type_sort, "tw") in
+      let box = CNam "Box" in
+      let seen_pos_vars = ref [] in
+      let abd_rounds = ref [] in
+      let mode = ref `Producer in
+      let module Mock_sorts = struct let sorts = [] end in
+      let module Mock_host : Sort.HOST with type discard = int = struct
+        type discard = int
+        let no_discard = 0
+        let is_empty_discard d = d = 0
+        let cut _ _ _ = None
+        let sort_discards _ _ = []
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call)
+            ~discard:_ brs _ =
+          abd_rounds := round :: !abd_rounds;
+          (* Record any witness argument of [Box v] equated to [b_pos] in conclusions. *)
+          List.iter (fun (br : Problem.abd_branch) ->
+              List.iter (function
+                  | Eqty (TVar v1, TCons (c, [TVar v2]), _)
+                  | Eqty (TCons (c, [TVar v2]), TVar v1, _)
+                    when v1 = b_pos && c = box ->
+                    seen_pos_vars := v2 :: !seen_pos_vars
+                  | _ -> ()) br.concl) brs;
+          match !mode with
+          | `Producer ->
+            if round = 0 then
+              Ok ((VarSet.empty, VarMap.empty,
+                   ([w], [Eqty (TVar b_neg, TCons (box, [TVar w]), dummy_loc)])),
+                  empty_solver_flags)
+            else
+              Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
+          | `Resume_converge ->
+            Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
+          | `Resume_diverge ->
+            (* Deepen the innermost Box witness from [br.prem] on every pass so
+               [sol2] strictly grows and exhausts the seed's remaining rounds. *)
+            let rec innermost = function
+              | TCons (_, [t]) -> innermost t
+              | TVar v -> Some v
+              | _ -> None in
+            let target =
+              match brs with
+              | br :: _ ->
+                (match List.find_map (function
+                     | Eqty (TVar v, t, _) when v = b_neg -> innermost t
+                     | Eqty (t, TVar v, _) when v = b_neg -> innermost t
+                     | _ -> None) br.prem with
+                 | Some v -> v
+                 | None -> b_neg)
+              | [] -> b_neg in
+            let fresh = fresh_typ_var () in
+            Ok ((VarSet.empty, VarMap.empty,
+                 ([fresh], [Eqty (TVar target, TCons (box, [TVar fresh]), dummy_loc)])),
+                empty_solver_flags)
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+          Ok (false, [], ([], []), [])
+      end in
+      let module Mock_legacy : Sort.LEGACY with type proposal = unit = struct
+        type proposal = unit
+        let is_solver_limit = Invariants.is_solver_limit_with
+        let allow_fractional _ _ = false
+        let check_recursive_guards _ _ _ _ = ()
+        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
+          Ok None
+      end in
+      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let brs = [
+        [PredVarU (1, TVar b_neg, dummy_loc)],
+        [PredVarU (1, TVar b_pos, dummy_loc)];
+      ] in
+      let b_group = Hashtbl.create 8 in
+      Hashtbl.replace b_group b_neg ();
+      Hashtbl.replace b_group b_pos ();
+      let q_mock = {
+        empty_q with
+        uni_v = (fun v -> Hashtbl.mem b_group v);
+        same_as = (fun v b ->
+            if Hashtbl.mem b_group b then Hashtbl.replace b_group v ());
+        cmp_v = (fun v1 v2 ->
+            let g1 = Hashtbl.mem b_group v1 and g2 = Hashtbl.mem b_group v2 in
+            if g1 && not g2 then Left_of
+            else if not g1 && g2 then Right_of
+            else Same_quant);
+      } in
+      let settings = { Settings.default with budget = 5 } in
+      let session = S.prepare ~settings ~check_only:[] ~arms:[] q_mock [] (Hashtbl.create 1) brs in
+      let conv = match S.run session () with
+        | S.Run_ok c -> c
+        | _ -> assert_failure "expected producer run to converge" in
+      (* Producer ran passes 0, 1, 2; matchup_vars freshened the solution witness
+         on positive [b_pos] into a non-identity entry in [q.b_renaming b_pos]. *)
+      let sol_vs, _ =
+        Problem.Pred.Map.find (Problem.Pred.make ~kind:Invariant 1) conv.solution.sol in
+      let sol_w = match sol_vs with
+        | [v] -> v
+        | _ -> assert_failure "expected one witness variable in producer solution" in
+      let q = S.quantifier session in
+      let pos_ren = Hashtbl.find q.b_renaming b_pos in
+      let renamed_w =
+        match VarMap.find_opt sol_w pos_ren with
+        | Some v -> v
+        | None -> assert_failure "expected solution witness to be registered in q.b_renaming b_pos" in
+      assert_bool "positive occurrence must hold a non-identity renaming of the solution witness"
+        (renamed_w <> sol_w);
+      let next_phase = Option.get (Phase.resume settings conv.phase) in
+      assert_equal ~printer:string_of_int 3 next_phase.elapsed;
+      assert_equal ~printer:string_of_int 2 next_phase.rounds_left;
+      let seed : S.seed = {
+        session;
+        solution = conv.solution;
+        phase = next_phase;
+        flags = conv.flags;
+      } in
+      (* Resuming on the originating session via S.solve ~seed must reuse
+         renamed_w without allocating a new witness. *)
+      seen_pos_vars := [];
+      abd_rounds := [];
+      mode := `Resume_converge;
+      (match S.solve ~settings ~seed ~check_only:[] ~arms:[]
+               q_mock [] (Hashtbl.create 1) brs with
+       | Ok res -> assert_equal ~printer:string_of_int 3 res.last_round
+       | Error (f, _) ->
+         assert_failure ("expected seeded solve to converge, got: " ^ Printexc.to_string f.exn));
+      assert_equal ~msg:"resumed host must observe the exact same renamed witness"
+        [renamed_w] !seen_pos_vars;
+      assert_equal ~msg:"resumed solve must start at pass 3" [3] !abd_rounds;
+      (* Negative control: resuming the same solution on a freshly prepared
+         session allocates a different witness variable for b_pos. *)
+      let fresh_session =
+        S.prepare ~settings ~check_only:[] ~arms:[] q_mock [] (Hashtbl.create 1) brs in
+      seen_pos_vars := [];
+      (match S.resume { seed with session = fresh_session } () with
+       | S.Run_ok _ -> ()
+       | _ -> assert_failure "expected fresh-session resume to converge");
+      (match !seen_pos_vars with
+       | [v] ->
+         assert_bool "fresh session must diverge from the original witness name"
+           (v <> renamed_w)
+       | vs ->
+         assert_failure (Printf.sprintf "expected one witness on fresh session, got %d"
+                           (List.length vs)));
+      (* Budget charging: a diverging seeded run starting with rounds_left = 2
+         executes passes 3, 4, 5 and stops with Answers do not converge. *)
+      abd_rounds := [];
+      mode := `Resume_diverge;
+      match S.resume seed () with
+      | S.Abort (f, _) ->
+        assert_bool "iter_timeout must be set on seeded exhaustion" f.flags.iter_timeout;
+        (match f.exn with
+         | NoAnswer (_, "Answers do not converge", _, _) -> ()
+         | other -> assert_failure ("unexpected exn: " ^ Printexc.to_string other));
+        assert_equal ~msg:"seeded run must execute only its remaining rounds 3..5"
+          [3; 4; 5] (List.rev !abd_rounds)
+      | S.Run_ok c ->
+        assert_failure (Printf.sprintf "expected Abort, got Run_ok at round %d (rounds=%s)"
+                          c.final_round
+                          (String.concat "," (List.map string_of_int (List.rev !abd_rounds))))
+      | S.Backtrack (f, _) ->
+        assert_failure (Printf.sprintf "expected Abort, got Backtrack: %s (rounds=%s)"
+                          (Printexc.to_string f.exn)
+                          (String.concat "," (List.map string_of_int (List.rev !abd_rounds)))));
+
+  "call_inputs reach the host only on the starting pass and its backtracking retries" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.reset_state ();
+      let b = VNam (Type_sort, "tb") in
+      let dummy_atom = Eqty (TVar b, ty_unit, dummy_loc) in
+      let sample = sep_formulas [Eqty (TVar b, ty_unit, dummy_loc)] in
+      let recorded = ref [] in
+      let pass1_calls = ref 0 in
+      let module Mock_sorts = struct let sorts = [] end in
+      let module Mock_host : Sort.HOST with type discard = int = struct
+        type discard = int
+        let no_discard = 0
+        let is_empty_discard d = d = 0
+        let cut sort _ d = if d < 1 then Some (sort, d + 1) else None
+        let sort_discards _ _ = []
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs _
+            ({round; trace_site; _} : Sort.abd_call) ~discard:_ _ _ =
+          recorded := (round, trace_site, List.length call_inputs) :: !recorded;
+          if round = 0 then
+            Ok ((VarSet.empty, VarMap.empty, ([], [dummy_atom])), empty_solver_flags)
+          else if round = 1 && !pass1_calls = 0 then (
+            incr pass1_calls;
+            Error (NoAnswer (Type_sort, "trigger pass-0 retry", None, dummy_loc),
+                   empty_solver_flags))
+          else
+            Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+          Ok (false, [], ([], []), [])
+      end in
+      let module Mock_legacy : Sort.LEGACY with type proposal = unit = struct
+        type proposal = unit
+        let is_solver_limit = Invariants.is_solver_limit_with
+        let allow_fractional _ _ = false
+        let check_recursive_guards _ _ _ _ = ()
+        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
+          Ok None
+      end in
+      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let brs = [
+        [PredVarU (1, TVar b, dummy_loc)],
+        [PredVarU (1, TVar b, dummy_loc)];
+      ] in
+      let q_mock = { empty_q with uni_v = (fun v -> v = b) } in
+      let session =
+        S.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
+          q_mock [] (Hashtbl.create 1) brs in
+      (match S.run session ~call_inputs:[sample] () with
+       | S.Run_ok _ -> ()
+       | _ -> assert_failure "expected run with pass-0 retry to converge");
+      let trace = List.rev !recorded in
+      let pr_rec = List.map (fun (r, s, n) -> Printf.sprintf "(%d,%s,%d)" r s n) in
+      assert_equal ~msg:"samples must appear on pass 0 and its retry, never on pass 1 or pass 2"
+        ~printer:(fun l -> String.concat "; " (pr_rec l))
+        [(0, "main", 1); (1, "main", 0); (0, "main", 1); (1, "main", 0); (2, "main", 0)]
+        trace);
+
+  "TermHost.abd ~call_inputs agrees with Abduction.abd ~call_inputs on sample rejection" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let run_both ~with_sample =
+        let make_inputs () =
+          Terms.reset_state ();
+          let ta = VNam (Type_sort, "ta") in
+          let bvs = VarSet.singleton ta in
+          let br = host_branch [] [Eqty (TVar ta, TCons (CNam "Int", []), dummy_loc)] in
+          let sample =
+            sep_formulas [Eqty (TVar ta, TCons (booltype, []), dummy_loc)] in
+          let call_inputs = if with_sample then [sample] else [] in
+          bvs, br, call_inputs in
+        let bvs_old, br_old, ci_old = make_inputs () in
+        let old_res =
+          try
+            let _, _, ans =
+              Abduction.abd empty_q ~bvs:bvs_old ~xbvs:[] ~upward_of:empty_q.upward_of
+                ~nonparam_vars:VarSet.empty ~iter_no:2 ~call_inputs:ci_old
+                ~discard:Invariants.empty_dl
+                [br_old.is_nonrec, [], br_old.prem, br_old.concl] [] in
+            Ok ans
+          with (NoAnswer _ | Contradiction _) as exn -> Error exn in
+        let bvs_new, br_new, ci_new = make_inputs () in
+        let new_res =
+          match
+            SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
+              ~call_inputs:ci_new empty_q (host_call ~bvs:bvs_new ~has_guards:false)
+              ~discard:SearchAdapters.Host.no_discard [br_new] []
+          with
+          | Ok ((_, _, ans), _) -> Ok ans
+          | Error (exn, _) -> Error exn in
+        old_res, new_res in
+      let old_plain, new_plain = run_both ~with_sample:false in
+      (match old_plain, new_plain with
+       | Ok a1, Ok a2 -> assert_equal ~msg:"without sample both accept same answer" a1 a2
+       | _ -> assert_failure "expected both searches to accept without conflicting sample");
+      let old_sampled, new_sampled = run_both ~with_sample:true in
+      match old_sampled, new_sampled with
+      | Error (NoAnswer (Type_sort, _, _, _)), Error (NoAnswer (Type_sort, _, _, _)) -> ()
+      | _ ->
+        assert_failure "expected conflicting call_inputs sample to reject candidate in both hosts");
+
+  "SearchReplays combinators and Backtrack vs Abort routing" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let open SearchReplays.For_tests in
+      let d : Search_impl.descent = {
+        d_phase = Phase.initial Settings.default;
+        d_seen_finite_states = Sorts.empty_finite_history;
+      } in
+      let mk_fail ?(sort = Type_sort) ?(flags = empty_solver_flags) ?(limit = false) msg : Problem.failure =
+        { sort; exn = NoAnswer (sort, msg, None, dummy_loc); flags; limit } in
+      let type_bt = Search_impl.Backtrack (mk_fail "type err", d) in
+      let type_abort = Search_impl.Abort (mk_fail "type abort", d) in
+      let num_bt = Search_impl.Backtrack (mk_fail ~sort:Num_sort "num err", d) in
+      (* Returned Type_sort failure consults Strategy.call_inputs and routes to on_replay. *)
+      Strategy.without [] (fun () ->
+          let hit = route_call_inputs type_bt
+              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+          assert_bool "Backtrack Type_sort must route to call_inputs" hit;
+          assert_bool "call_inputs must be marked reached"
+            (List.memq Strategy.call_inputs (Strategy.reached ())));
+      (* Raised (Abort) Type_sort failure and non-Type_sort failures must NOT
+         consult Strategy.call_inputs. *)
+      Strategy.without [] (fun () ->
+          let hit_abort = route_call_inputs type_abort
+              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+          let hit_num = route_call_inputs num_bt
+              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+          assert_bool "Abort Type_sort must not route to call_inputs" (not hit_abort);
+          assert_bool "Backtrack Num_sort must not route to call_inputs" (not hit_num);
+          assert_bool "call_inputs must stay unreached"
+            (not (List.memq Strategy.call_inputs (Strategy.reached ()))));
+      (* preserving_reachable_assert: success merges numeric abduction flags;
+         ordinary failure restores round and orig; limit surfaces without restoring. *)
+      let reach_flags = { empty_solver_flags with num_candidates = true; deadcode = true } in
+      let reach_orig = Search_impl.Backtrack (
+          { sort = Type_sort;
+            exn = NoAnswer (Type_sort, Problem.reachable_assert_msg, None, dummy_loc);
+            flags = reach_flags;
+            limit = false }, d) in
+      let round = ref 3 in
+      let conv_ok : Search_impl.converged = {
+        phase = Phase.initial Settings.default;
+        final_round = 5;
+        residual = [];
+        solution = { sol = Problem.Pred.Map.empty; rol = Problem.Pred.Map.empty };
+        flags = { empty_solver_flags with order_timeout = true };
+      } in
+      (match
+         preserving_reachable_assert
+           ~get_round:(fun () -> !round) ~set_round:(fun r -> round := r)
+           ~is_limit:(fun _ -> false) reach_orig
+           (fun () -> round := 5; Search_impl.Run_ok conv_ok)
+       with
+       | Search_impl.Run_ok c ->
+         assert_bool "success merges saved num_candidates" c.flags.num_candidates;
+         assert_bool "success preserves retry's order_timeout" c.flags.order_timeout;
+         assert_bool "success does not merge saved deadcode" (not c.flags.deadcode)
+       | _ -> assert_failure "expected Run_ok");
+      round := 3;
+      (match
+         preserving_reachable_assert
+           ~get_round:(fun () -> !round) ~set_round:(fun r -> round := r)
+           ~is_limit:(fun _ -> false) reach_orig
+           (fun () -> round := 7; Search_impl.Backtrack (mk_fail "ordinary", d))
+       with
+       | Search_impl.Backtrack (f, _) ->
+         assert_bool "ordinary retry failure restores reachable assert"
+           (Problem.is_reachable_assert f.exn);
+         assert_equal ~msg:"ordinary retry failure restores saved round"
+           ~printer:string_of_int 3 !round
+       | _ -> assert_failure "expected restored Backtrack");
+      round := 3;
+      (match
+         preserving_reachable_assert
+           ~get_round:(fun () -> !round) ~set_round:(fun r -> round := r)
+           ~is_limit:(fun _ -> false) reach_orig
+           (fun () -> round := 9;
+             Search_impl.Abort (Problem.not_converging ~flags:empty_solver_flags dummy_loc, d))
+       with
+       | Search_impl.Abort (f, _) ->
+         assert_bool "solver limit after reachable assert must surface" f.limit;
+         assert_equal ~msg:"surfacing limit keeps retry round" ~printer:string_of_int 9 !round
+       | _ -> assert_failure "expected surfacing Abort limit");
+      (* keeping: catches Failure "int_of_big_int" and ordinary failures while
+         keeping retry's last_round; surfaces limit after reachable assert. *)
+      round := 2;
+      (match keeping ~orig:type_bt (fun () -> round := 6; failwith "int_of_big_int") with
+       | Search_impl.Backtrack (f, _) ->
+         assert_equal "type err"
+           (match f.exn with NoAnswer (_, m, _, _) -> m | _ -> "");
+         assert_equal ~msg:"keeping retains retry round after int_of_big_int"
+           ~printer:string_of_int 6 !round
+       | _ -> assert_failure "expected orig after int_of_big_int");
+      (match keeping ~orig:reach_orig (fun () ->
+           Search_impl.Abort (Problem.not_converging ~flags:empty_solver_flags dummy_loc, d)) with
+       | Search_impl.Abort (f, _) -> assert_bool "limit after reachable assert surfaces" f.limit
+       | _ -> assert_failure "expected limit to surface through keeping"));
+
+  "replay budget exhaustion and settings observers under New_search" >:: (fun () ->
+      (* export_precondition must not run when initial convergence uses the full
+         budget (budget = 2 -> converges at pass 2 with rounds_left = 0). *)
+      let min_src = input_file (TestFixtures.example_path "exported_min_precondition" ^ ".gadt") in
+      let begins = ref 0 and ends = ref 0 in
+      let make_settings budget = {
+        (SearchAdapters.settings_of_globals ()) with
+        budget;
+        on_solve_begin = (fun () -> incr begins);
+        on_solve_end = (fun _ _ -> incr ends);
+      } in
+      let saved_flags = Defs.save_solver_flags () in
+      Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+          Strategy.without [] (fun () ->
+              let rejected_hidden =
+                try
+                  ignore (infer_source_with ~search:InvarGenT.New_search
+                            ~settings:(make_settings 2) ~check:false min_src);
+                  false
+                with Terms.Contradiction (Defs.Num_sort, msg, _, _) ->
+                  msg = Invariants.hidden_extremum_msg in
+              assert_bool "budget=2 leaves rounds_left=0 so export_precondition cannot run"
+                rejected_hidden;
+              assert_bool "export_precondition stays unreached when budget is exhausted"
+                (not (List.memq Strategy.export_precondition (Strategy.reached ()))));
+          (* With default budget, export_precondition succeeds and calls the
+             custom settings' begin/end observers once per definition solve. *)
+          begins := 0; ends := 0;
+          ignore (infer_source_with ~search:InvarGenT.New_search
+                    ~settings:(make_settings 11) ~check:true min_src);
+          assert_bool "on_solve_begin must be called at least once" (!begins >= 1);
+          assert_equal ~msg:"every solve begin pairs with exactly one solve end"
+            ~printer:string_of_int !begins !ends;
+          (* call_inputs with tight budget: producers converge at pass 2 with
+             rounds_left = 0, so resuming all branches hits Answers do not converge. *)
+          let obs_src = input_file (TestFixtures.example_path "observed_tag" ^ ".gadt") in
+          let timed_out =
+            try
+              ignore (infer_source_with ~search:InvarGenT.New_search
+                        ~settings:(make_settings 2) ~check:false obs_src);
+              false
+            with Terms.NoAnswer (_, "Answers do not converge", _, _) -> true in
+          assert_bool "call_inputs must stop with Answers do not converge when producers spend budget"
+            timed_out;
+          assert_bool "iter_timeout flag must be set on producer budget exhaustion"
+            !Invariants.timeout_flag));
 ]

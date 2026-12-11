@@ -23,13 +23,16 @@ module Make
     retry_proposal : Terms.answer Problem.Pred.Map.t option;
     flags : Defs.solver_flags;
     seen_finite_states : Sorts.finite_history;
+    call_inputs : Terms.sep_formula list;
   }
 
-  (** Result of a converged loop run prior to post-convergence settlement. *)
+  (** Result of a converged loop run prior to post-convergence checks. *)
   type converged = {
+    phase : Phase.t;
     final_round : int;
     residual : Terms.formula;
     solution : Problem.solution;
+    flags : Defs.solver_flags;
   }
 
   (** Budget and finite-domain history carried back from a failed descent so
@@ -41,7 +44,8 @@ module Make
 
   (** Two distinct failure outcomes matching [Invariants.ml]:
       - [Backtrack (f, d)]: the caller's [finish] frame may cut a discard and
-        retry against [d]'s remaining budget;
+        retry against [d]'s remaining budget; at the top of a run, only a
+        [Backtrack] failure triggers driver replays;
       - [Abort (f, d)]: skips enclosing [finish] frames (mirroring an uncaught
         [raise] inside [finish]), intercepted only by the reachable-assert and
         term-abduction retry guards. *)
@@ -50,12 +54,97 @@ module Make
     | Backtrack of Problem.failure * descent
     | Abort of Problem.failure * descent
 
+  (** Prepared per-solve environment holding the shared {!Quantifier.t},
+      classified clauses, negative checks, and per-session last round. *)
+  type session
+
+  (** Seed bound to its originating {!type-session} so resumed runs reuse the exact
+      quantifier renamings and keep spent rounds charged against [phase]. *)
+  type seed = {
+    session : session;
+    solution : Problem.solution;
+    phase : Phase.t;
+    flags : Defs.solver_flags;
+  }
+
+  (** Post-convergence validated state prior to arm reporting and package
+      construction. *)
+  type checked
+
+  (** Outcome when {!check} rejects a converged answer: either a refusal
+      failure or an export proposal from {!Sort.LEGACY.check_hidden_extrema}. *)
+  type refusal =
+    | Refused of Problem.failure
+    | Proposed of Legacy.proposal
+
+  val prepare :
+    settings:Settings.t ->
+    check_only:Defs.loc list ->
+    arms:Problem.arm_premise list ->
+    ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+    ?written:Problem.written_contract ->
+    Defs.quant_ops ->
+    (int * Defs.loc) list ->
+    (int, int) Hashtbl.t ->
+    (Terms.formula * Terms.formula) list ->
+    session
+
+  val quantifier : session -> Quantifier.t
+  val branches : session -> Problem.raw_branch list
+  val is_rec_exchi : session -> int -> bool
+  val last_round : session -> int
+  val set_last_round : session -> int -> unit
+
+  (** Run the fixpoint loop from pass 0 on [session]. [branches] defaults to
+      the session's full positive branches; [call_inputs] applies to the
+      starting pass and its backtracking retries only. *)
+  val run :
+    session ->
+    ?branches:Problem.raw_branch list ->
+    ?call_inputs:Terms.sep_formula list ->
+    unit ->
+    run_outcome
+
+  (** Resume the fixpoint loop on [seed.session] from [seed.solution],
+      [seed.phase], and [seed.flags]. *)
+  val resume :
+    seed ->
+    ?branches:Problem.raw_branch list ->
+    ?call_inputs:Terms.sep_formula list ->
+    unit ->
+    run_outcome
+
+  (** Run post-convergence residual, hidden-extrema, negative-clause, and
+      dead-arm checks without firing [on_unreachable_arm] or building
+      packages. *)
+  val check :
+    session -> can_export:bool -> converged -> (checked, refusal) result
+
+  (** Predicate solution of a validated {!checked} result. *)
+  val solution : checked -> Problem.solution
+
+  (** Check whether [owner]'s instantiated invariant in [solution] is
+      satisfiable across all installed sorts and implies [formula]. *)
+  val owner_implies :
+    session ->
+    owner:Defs.var_name ->
+    solution:Problem.solution ->
+    Terms.formula ->
+    bool
+
+  (** Report unreachable arms (if an observer is installed) and build
+      existential packages for a validated {!checked} result. *)
+  val finish : session -> checked -> Problem.solve_result
+
   (** Solve a normalized constraint system using the phase-driven loop.
-      Returns [Ok result] on convergence and post-convergence settlement, or
-      [Error (failure, last_round)] on failure so the adapter can restore
-      diagnostic flags and re-raise [failure.exn]. *)
+      When [seed] is supplied, resumes [seed.session] directly without
+      allocating a fresh quantifier environment. Returns [Ok result] on
+      convergence and settlement, or [Error (failure, last_round)] on
+      failure. *)
   val solve :
     settings:Settings.t ->
+    ?seed:seed ->
+    ?call_inputs:Terms.sep_formula list ->
     check_only:Defs.loc list ->
     arms:Problem.arm_premise list ->
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
