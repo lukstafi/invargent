@@ -3128,6 +3128,40 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
         expect_refuted "pinned A preserves A <= B monotonicity under SatEx"
           "pinned_monotone" (fun () ->
             Checker.check_items_by_lattice ["pinned_monotone", pinned_monotone_sound, lat_abc]);
+        (* Outer-constant aliasing without pinning inner atoms: substituting
+           e = f /\ (A /\ B) and g = f /\ (A /\ B) discharges e = g in probe's
+           SatEx for every f, leaving P's own existential coordinates unpinned
+           both when P mentions A, B and when P mentions C, D with A <= C, B <= D. *)
+        let probe_prog decls p_atom =
+          let rhs_ab =
+            LatticeDefs.Meet (LatticeDefs.LVar f,
+              LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B")) in
+          let id_two_sch =
+            ([b],
+             [lat_eq (LatticeDefs.LVar e) rhs_ab;
+              lat_eq (LatticeDefs.LVar g) rhs_ab],
+             Fun (TVar b, TVar b)) in
+          let probe_sch =
+            ([b],
+             [lat_eq (LatticeDefs.LVar e) (LatticeDefs.LVar g); p_atom],
+             Fun (TVar b, TVar b)) in
+          [
+            ILatticeDecl (None, decls, lc);
+            ILetRecVal (None, "outer",
+              Lam (None, [(PVar ("x", lc), [],
+                Letrec (None, (id_two_sch, true, Inferred), "id",
+                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                  Letrec (None, (probe_sch, true, Inferred), "probe",
+                    Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                    App (Var ("id", lc), Var ("x", lc), lc), lc), lc))], lc),
+              ([], [], Fun (bool_ty, bool_ty)),
+              [], no_choices, Written, lc);
+          ] in
+        Checker.check_program (probe_prog [["A"]; ["B"]] meet_ab_bot);
+        Checker.check_program
+          (probe_prog [["A"; "C"]; ["B"; "D"]]
+             (lat_eq (LatticeDefs.Meet (LatticeDefs.Const "C", LatticeDefs.Const "D"))
+                LatticeDefs.Bot));
 
         (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
         Checker.check_program (annotated {|

@@ -1202,16 +1202,13 @@ let rec simplify f =
     let st = {flex; sb; origins; blocked = VarSet.empty} in
     let restored = ref [] in
     (* When an outer defining substitution would introduce a declared lattice
-       constant into a [SatEx], simplify each [SatEx] under its own coordinates
-       first. If it still mentions a capturing variable, pin only the lattice
-       constants introduced by the outer binding to fresh universal variables
-       [v_c = c] (equated to [c] both outside and inside [SatEx]), leaving all
-       other constants in [SatEx] existentially bound:
-       - if the resulting [SatEx] simplifies to true, discharge it;
-       - if [sf] mentions a non-hoistable lattice-witness binding and pinning
-         drops every capturing variable inside [SatEx], keep the pinned [SatEx]
-         under [∀v_c. v_c = c ⟹ SatEx (...)];
-       - otherwise keep the simplified [SatEx] for the capture guard. *)
+       constant into a [SatEx], alias only the outer constants in [st.sb] via
+       fresh universal variables [v_c = c] while leaving [inner] and its
+       coordinate binder intact. When that exact substitution still leaves a
+       non-hoistable lattice-witness variable [f] free (e.g. [e = f /\ A]
+       repeated inside [SatEx]), try matching those outer constants inside
+       [SatEx] to discharge the goal or drop [f]; otherwise keep the exact
+       aliased [SatEx] (or fall back to backing out the binding on overflow). *)
     let rest =
       let init_cap = lattice_capture_bindings st.sb rest in
       if VarSet.is_empty init_cap then rest
@@ -1226,7 +1223,7 @@ let rec simplify f =
                     || VarSet.exists (fun u -> var_sort u = Lattice_sort) flex_deps)
               | None -> false) init_cap in
         List.filter (function Conj [] | Atoms [] -> false | _ -> true)
-          (List.map (discharge_satex_under st.sb init_cap nonhoist VarSet.empty) rest) in
+          (List.map (discharge_satex_under st.sb st.flex init_cap nonhoist VarSet.empty) rest) in
     let cap_bad = lattice_capture_bindings st.sb rest in
     if not (VarSet.is_empty cap_bad) then
       restored := back_out_state st cap_bad @ !restored;
@@ -1264,19 +1261,21 @@ let rec simplify f =
     | _ -> all hvs (imp heqs body)
 
 (* Simplify each [SatEx] under its own coordinates; if it still references a
-   capturing binding in [sb], pin only the lattice constants introduced by the
-   outer binding via fresh [v_c = c] premises and inner [SatEx] equalities,
-   leaving all other constants in [SatEx] existentially bound. *)
-and discharge_satex_under sb cap_vars nonhoist bound = function
+   capturing binding in [sb], first substitute [sb] using fresh universal
+   aliases [v_c = c] for outer constants while leaving [inner] and its
+   existential coordinate binder intact. Only when that exact rewrite leaves a
+   non-hoistable lattice witness variable free, try matching those constants
+   inside [inner] to discharge the goal or drop the witness variable. *)
+and discharge_satex_under sb flex cap_vars nonhoist bound = function
   | Atoms _ as f -> f
   | Conj fs ->
     (match List.filter (function Conj [] | Atoms [] -> false | _ -> true)
-             (List.map (discharge_satex_under sb cap_vars nonhoist bound) fs) with
+             (List.map (discharge_satex_under sb flex cap_vars nonhoist bound) fs) with
      | [f] -> f
      | fs -> Conj fs)
-  | Imp (p, f) -> imp p (discharge_satex_under sb cap_vars nonhoist bound f)
-  | All (ws, f) -> all ws (discharge_satex_under sb cap_vars nonhoist (add_vars ws bound) f)
-  | Ex (ws, f) -> ex ws (discharge_satex_under sb cap_vars nonhoist (add_vars ws bound) f)
+  | Imp (p, f) -> imp p (discharge_satex_under sb flex cap_vars nonhoist bound f)
+  | All (ws, f) -> all ws (discharge_satex_under sb flex cap_vars nonhoist (add_vars ws bound) f)
+  | Ex (ws, f) -> ex ws (discharge_satex_under sb flex cap_vars nonhoist (add_vars ws bound) f)
   | SatEx _ as sf ->
     let sf' = simplify sf in
     match sf' with
@@ -1301,22 +1300,47 @@ and discharge_satex_under sb cap_vars nonhoist bound = function
         let cmap = List.map (fun c -> c, fresh Lattice_sort) (List.rev consts) in
         let sb_v =
           VarMap.map (fun (rhs, loc) -> replace_lat_consts_typ cmap rhs, loc) sb' in
-        let trial =
-          try Some (simplify (sat_ex us (subst_f sb_v (replace_lat_consts_f cmap inner))))
+        let pin_atoms_of pairs = List.map (fun (c, v_c) ->
+            A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v_c, LatticeDefs.Const c, dummy_loc))))
+            pairs in
+        let wrap_outer t =
+          let fvs_t = fvs_f t in
+          let used = List.filter (fun (_, v_c) -> VarSet.mem v_c fvs_t) cmap in
+          if used = [] then t
+          else all (List.map snd used) (imp (pin_atoms_of used) t) in
+        let nonhoist_flex =
+          VarSet.fold (fun v acc ->
+              match VarMap.find_opt v sb' with
+              | Some (rhs, _) when VarSet.mem v nonhoist ->
+                VarSet.union acc (VarSet.inter flex (fvs_typ rhs))
+              | _ -> acc) used_cap VarSet.empty in
+        let exact =
+          try Some (simplify (sat_ex us (subst_f sb_v inner)))
           with e when is_int_overflow e -> None in
-        (match trial with
+        (match exact with
          | Some (Conj [] | Atoms []) -> Conj []
-         | Some (SatEx (us', inner') as t)
-           when not (VarSet.is_empty (VarSet.inter free_sf nonhoist))
-                && VarSet.is_empty (lattice_capture_bindings sb [t]) ->
-           let v_cs = List.map snd cmap in
-           let pin_atoms = List.map (fun (c, v_c) ->
-               A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v_c, LatticeDefs.Const c, dummy_loc))))
-               cmap in
-           let pin_leaves = List.map (fun atom ->
-               mk_leaf ~kind:Inhabitation ~what:"pinned lattice coordinate" atom) pin_atoms in
-           all v_cs (imp pin_atoms (sat_ex us' (Conj [Atoms pin_leaves; inner'])))
-         | _ -> sf')
+         | Some t
+           when VarSet.is_empty (lattice_capture_bindings sb [t])
+                && VarSet.is_empty (VarSet.inter (fvs_f t) nonhoist_flex) ->
+           wrap_outer t
+         | _ ->
+           let matched =
+             try Some (simplify (sat_ex us (subst_f sb_v (replace_lat_consts_f cmap inner))))
+             with e when is_int_overflow e -> None in
+           (match matched with
+            | Some (Conj [] | Atoms []) -> Conj []
+            | Some (SatEx (us', inner') as t)
+              when not (VarSet.is_empty nonhoist_flex)
+                   && VarSet.is_empty (lattice_capture_bindings sb [t])
+                   && VarSet.is_empty (VarSet.inter (fvs_f t) nonhoist_flex) ->
+              let pin_atoms = pin_atoms_of cmap in
+              let pin_leaves = List.map (fun atom ->
+                  mk_leaf ~kind:Inhabitation ~what:"pinned lattice coordinate" atom) pin_atoms in
+              all (List.map snd cmap) (imp pin_atoms (sat_ex us' (Conj [Atoms pin_leaves; inner'])))
+            | _ ->
+              match exact with
+              | Some t when VarSet.is_empty (lattice_capture_bindings sb [t]) -> wrap_outer t
+              | _ -> sf'))
     | other -> other
 
 (* Give each group of existentials only the conjuncts that mention it:
