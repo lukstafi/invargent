@@ -1,0 +1,4 @@
+# Checks that do not block merges on this repository (one ERE per line;
+# replaces ship-pr's default list).
+^(claude|Claude Code|github pages docs)$
+^Paper check$

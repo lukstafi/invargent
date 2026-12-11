@@ -134,6 +134,18 @@ let merge_flags (a : Defs.solver_flags) (b : Defs.solver_flags) : Defs.solver_fl
   unfinished_postcond = a.unfinished_postcond || b.unfinished_postcond;
 }
 
+let merge_num_abd_flags (saved : Defs.solver_flags) (retry : Defs.solver_flags) : Defs.solver_flags = {
+  retry with
+  num_timeout = saved.num_timeout || retry.num_timeout;
+  num_candidates = saved.num_candidates || retry.num_candidates;
+  num_fail = saved.num_fail || retry.num_fail;
+}
+
+let not_converging ~(flags : Defs.solver_flags) loc =
+  let flags = { flags with iter_timeout = true } in
+  let exn = Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", None, loc) in
+  { sort = Defs.Type_sort; exn; flags; limit = true }
+
 let reachable_assert_msg = "assert false is reachable"
 let unreachable_arm_msg = "Unreachable match arm"
 

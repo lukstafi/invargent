@@ -125,11 +125,19 @@ module Make
           loop false (new_vs @ vs) (S.formula_of_sort answer :: answers) guards tail in
     loop true [] [] guards L.sorts
 
-  let abd ~settings ~sort_negatives q (call : Sort.abd_call) ~discard inputs guards =
+  (* Calls instantiate polymorphic inputs independently. Each call sample gets
+     its own consistency state on the candidate, matching [Abduction.ml:1613]. *)
+  let sample_validation sample =
+    try
+      Some (fvs_formula (unsep_formulas sample), MS.extend MS.empty_state sample)
+    with Contradiction _ -> None
+
+  let abd ~settings ~sort_negatives ~call_inputs q (call : Sort.abd_call) ~discard inputs guards =
     let flags = ref empty_solver_flags in
     try
       let branches = List.filter_map (prepare q ~nodeadcode:settings.Settings.nodeadcode ~flags) inputs in
-      let states = List.filter_map (validation q) branches in
+      let call_states = List.filter_map sample_validation call_inputs in
+      let states = call_states @ List.filter_map (validation q) branches in
       let prior = if call.neg_before_abd then negatives (unify ~use_quants:false q) guards
         else [] in
       let neg_validate (_, ans) =

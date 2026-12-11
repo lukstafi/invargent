@@ -54,6 +54,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     { Sort.typ = sep.cnj_typ; sorts }
 
   let satisfiable ?charge_label (q : Quantifier.t) (st : Sort.solver_state) cnj =
+    (match List.find_opt (function CFalse _ -> true | _ -> false) cnj with
+     | Some (CFalse lc) ->
+       raise (Contradiction (Type_sort, "Contradiction from false premise", None, lc))
+     | _ -> ());
     extend ?charge_label st (Terms.solve ~use_quants:false ~sb:st.typ q.op cnj)
 
   let replace_sort ~sort (st : Sort.solver_state) formula =
@@ -100,6 +104,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     { Sort.typ = sep.cnj_typ; sorts }, old_parts, more_parts
 
   let check_neg_clause (q : Quantifier.t) ans (cnj, loc) =
+    if List.exists (function CFalse _ -> true | _ -> false) (ans @ cnj) then ()
+    else
     try
       let sep = unify ~use_quants:false q.op (ans @ cnj) in
       let all_empty = List.for_all (fun (Sort.Sort (module S)) ->
