@@ -2517,6 +2517,223 @@ let rec mk_comp : ∀e. L e → Comp e = fun x -> MkComp x
               contains msg "the definition of mk_comp")
          | exception Checker.Rejected { refuted = false; msg; _ } ->
            assert_failure ("expected refuted for Boolean-complement trap, got undecided:\n" ^ msg)));
+    "#474: lattice SatEx binds coordinates existentially in every obligation shape" >:: (fun () ->
+        let expect_refuted label expected_sub f =
+          match f () with
+          | () -> assert_failure (label ^ ": checker accepted unsound program")
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool (label ^ ": expected substring " ^ expected_sub ^ " in:\n" ^ msg)
+              (contains msg expected_sub)
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ ": expected refuted, got undecided:\n" ^ msg) in
+        let lc = dummy_loc in
+        let lat_ab = match LatticeDefs.build_poset [["A"]; ["B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let lat_a = match LatticeDefs.build_poset [["A"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let lat_abc = match LatticeDefs.build_poset [["A"; "B"]; ["C"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let e = VNam (Lattice_sort, "e") in
+        let f = VNam (Lattice_sort, "f") in
+        let ctx item = { Checker.item; arm = None } in
+        let lat_eq a b = A (Lattice_atom (LatticeDefs.Eq (a, b, lc))) in
+        let lat_leq a b = A (Lattice_atom (LatticeDefs.Leq (a, b, lc))) in
+        let meet_ab_bot =
+          lat_eq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"))
+            LatticeDefs.Bot in
+
+        (* T1. Free universal type variable, empty premises: takes the validity path. *)
+        Checker.check_program (annotated {|
+lattice A, B
+let rec outer : ∀a. a → a = fun x ->
+  let rec inner : ∀b[A /\ B = \bot]. b → b = fun y -> y in
+  x
+|});
+
+        (* T2. Premise-bearing SatEx with ground lattice constraint. *)
+        Checker.check_program (annotated {|
+lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀b[A /\ B = \bot]. b → b = fun y -> y in
+  x
+|});
+
+        (* T2b. Free lattice variable and surviving scheme binder, with and without premise. *)
+        Checker.check_program (annotated {|
+lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀f[f <= e && A /\ B = \bot]. Cap f → Cap f = fun y -> y in
+  x
+|});
+        let free_var_no_prem =
+          Checker.All ([e],
+            Checker.SatEx ([f],
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "free_var") ~kind:Checker.Inhabitation
+                  ~what:"satisfiability of the type of inner"
+                  (lat_leq (LatticeDefs.LVar f) (LatticeDefs.LVar e));
+                Checker.mk_leaf ~ctx:(ctx "free_var") ~kind:Checker.Inhabitation
+                  ~what:"satisfiability of the type of inner"
+                  meet_ab_bot;
+              ])) in
+        Checker.check_items_by_lattice ["free_var", free_var_no_prem, lat_ab];
+
+        (* T3. After Sub <= A, Sub <= B, both open shapes refute A /\ B = Bot. *)
+        expect_refuted "T1 refuted after Sub <= A, Sub <= B"
+          "satisfiability of the type of inner" (fun () ->
+            Checker.check_program (annotated {|
+lattice A, B
+lattice Sub <= A, Sub <= B
+let rec outer : ∀a. a → a = fun x ->
+  let rec inner : ∀b[A /\ B = \bot]. b → b = fun y -> y in
+  x
+|}));
+        expect_refuted "T2b refuted after Sub <= A, Sub <= B"
+          "satisfiability of the type of inner" (fun () ->
+            Checker.check_program (annotated {|
+lattice A, B
+lattice Sub <= A, Sub <= B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀f[f <= e && A /\ B = \bot]. Cap f → Cap f = fun y -> y in
+  x
+|}));
+
+        (* T4. Ground premise Top <= A stays universal (mutation control for binder placement). *)
+        expect_refuted "ground premise Top <= A stays universal"
+          "satisfiability of the type of inner" (fun () ->
+            Checker.check_program (annotated {|
+lattice A
+let rec outer : ∀a[\top <= A]. a → a = fun x ->
+  let rec inner : ∀b[A <= \bot]. b → b = fun y -> y in
+  x
+|}));
+
+        (* T5. Up-set guard under the SatEx binder (mutation control: accepted if guard is omitted). *)
+        let e_leq_ac =
+          lat_leq (LatticeDefs.LVar e)
+            (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C")) in
+        let b_meet_e_bot =
+          lat_leq (LatticeDefs.Meet (LatticeDefs.Const "B", LatticeDefs.LVar e))
+            LatticeDefs.Bot in
+        let guard_ob =
+          Checker.All ([e],
+            Checker.Imp ([e_leq_ac],
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "guarded") ~kind:Checker.Inhabitation
+                    ~what:"satisfiability of the type of guarded" e_leq_ac;
+                  Checker.mk_leaf ~ctx:(ctx "guarded") ~kind:Checker.Inhabitation
+                    ~what:"satisfiability of the type of guarded" b_meet_e_bot;
+                ]))) in
+        expect_refuted "up-set guard under SatEx binder" "guarded" (fun () ->
+            Checker.check_items_by_lattice ["guarded", guard_ob, lat_abc]);
+
+        (* T5b. Diagnosis sub-queries thread the lattice poset, blaming only A <= Bot. *)
+        let diag_ob =
+          Checker.All ([e],
+            Checker.Imp ([lat_leq (LatticeDefs.LVar e) (LatticeDefs.Const "A")],
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "diag") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet conjunct" meet_ab_bot;
+                  Checker.mk_leaf ~ctx:(ctx "diag") ~kind:Checker.Inhabitation
+                    ~what:"impossible constant-below-bot conjunct"
+                    (lat_leq (LatticeDefs.Const "A") LatticeDefs.Bot);
+                ]))) in
+        (match Checker.check_items_by_lattice ["diag", diag_ob, lat_ab] with
+         | () -> assert_failure "diagnosis test must be refuted"
+         | exception Checker.Rejected { refuted = true; msg; _ } ->
+           assert_bool ("expected only impossible conjunct blamed, got:\n" ^ msg)
+             (contains msg "impossible constant-below-bot conjunct"
+              && not (contains msg "open-world meet conjunct"))
+         | exception Checker.Rejected { refuted = false; msg; _ } ->
+           assert_failure ("expected refuted in diagnosis test, got undecided:\n" ^ msg));
+
+        (* T5d. Outer defining equalities over lattice constants must not be substituted into SatEx. *)
+        let cap_hoistable =
+          Checker.Ex ([e],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_hoist") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_hoist") ~kind:Checker.Inhabitation
+                    ~what:"inner requires Top <= e"
+                    (lat_leq LatticeDefs.Top (LatticeDefs.LVar e));
+                ]);
+            ]) in
+        expect_refuted "outer equality e = A must not be captured by SatEx"
+          "inner requires Top <= e" (fun () ->
+            Checker.check_items_by_lattice ["capture_hoist", cap_hoistable, lat_a]);
+        let cap_nonhoistable =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_nonhoist") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_nonhoist") ~kind:Checker.Inhabitation
+                    ~what:"inner requires Top <= e"
+                    (lat_leq LatticeDefs.Top (LatticeDefs.LVar e));
+                ]);
+            ]) in
+        expect_refuted "outer non-hoistable equality e = f /\\ A must not be captured by SatEx"
+          "inner requires Top <= e" (fun () ->
+            Checker.check_items_by_lattice ["capture_nonhoist", cap_nonhoistable, lat_a]);
+
+        (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
+        Checker.check_program (annotated {|
+lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in
+  x
+|}));
+    "#474: smt_query emits explicit existential lattice coordinate binders only on lattice SatEx" >:: (fun () ->
+        let lc = dummy_loc in
+        let lat_ab = match LatticeDefs.build_poset [["A"; "B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let e = VNam (Lattice_sort, "e") in
+        let f = VNam (Lattice_sort, "f") in
+        let lat_eq a b = A (Lattice_atom (LatticeDefs.Eq (a, b, lc))) in
+        let lat_leq a b = A (Lattice_atom (LatticeDefs.Leq (a, b, lc))) in
+        let meet_bot =
+          Checker.mk_leaf
+            (lat_eq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "B"))
+               LatticeDefs.Bot) in
+        let satex_smt =
+          Checker.smt_query ~lattice:lat_ab (Checker.SatEx ([], Checker.Atoms [meet_bot])) in
+        assert_bool ("expected existential coordinate binder in:\n" ^ satex_smt)
+          (contains satex_smt "(exists ((|LC_cex_A| Bool) (|LC_cex_B| Bool))");
+        assert_bool ("expected up-set monotonicity guard in:\n" ^ satex_smt)
+          (contains satex_smt "(=> |LC_cex_A| |LC_cex_B|)");
+        assert_bool ("expected local let aliases in:\n" ^ satex_smt)
+          (contains satex_smt "(let ((|LC_A| (|LC_fn_A| |LC_cex_A|)) (|LC_B| (|LC_fn_B| |LC_cex_B|)))");
+        let ex_smt =
+          Checker.smt_query ~lattice:lat_ab (Checker.Ex ([], Checker.Atoms [meet_bot])) in
+        assert_bool ("Ex must keep global |LC_A| without coordinate binder:\n" ^ ex_smt)
+          (contains ex_smt "|LC_A|" && not (contains ex_smt "|LC_cex_") && not (contains ex_smt "(let ("));
+        let no_const_smt =
+          Checker.smt_query ~lattice:lat_ab
+            (Checker.SatEx ([f],
+               Checker.Atoms [Checker.mk_leaf (lat_leq (LatticeDefs.LVar f) (LatticeDefs.LVar e))])) in
+        assert_bool ("SatEx without lattice constants must not bind coordinates:\n" ^ no_const_smt)
+          (not (contains no_const_smt "|LC_cex_") && not (contains no_const_smt "(let ("));
+        let imp_smt =
+          Checker.smt_query ~lattice:lat_ab
+            (Checker.Imp ([lat_leq LatticeDefs.Top (LatticeDefs.Const "A")],
+               Checker.SatEx ([], Checker.Atoms [meet_bot]))) in
+        let expected_prefix = "(=> (lleq L_Top |LC_A|) (exists ((|LC_cex_A| Bool)" in
+        assert_bool ("premise must stay outside SatEx coordinate binder:\n" ^ imp_smt)
+          (String.starts_with ~prefix:expected_prefix imp_smt));
     "describe dispatches on leaf.kind rather than leaf.what prose" >:: (fun () ->
         let ctx = { Checker.item = "the definition of f"; arm = None } in
         let af_leaf =

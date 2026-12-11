@@ -363,6 +363,21 @@ let exists vs body =
   let guards = List.filter_map valid_var vs in
   "(exists " ^ binders vs ^ " " ^ conj (guards @ [body]) ^ ")"
 
+let exists_lattice_cex lattice body =
+  match LatticeDefs.poset_elements lattice with
+  | [] -> body
+  | elems ->
+    let bs = lattice_cex_binders lattice in
+    let lets = List.map (fun name ->
+        "(" ^ lat_const_sym name ^ " (" ^ lat_fn_sym name ^ " " ^ lat_cex_sym name ^ "))")
+        elems in
+    let body = "(let (" ^ String.concat " " lets ^ ") " ^ body ^ ")" in
+    let body =
+      match lattice_cex_axioms lattice with
+      | [] -> body
+      | ax -> conj (ax @ [body]) in
+    "(exists (" ^ String.concat " " bs ^ ") " ^ body ^ ")"
+
 (** {2 Declarations} *)
 
 (** The constructors of [Ty]: for each one its name and the sorts of its
