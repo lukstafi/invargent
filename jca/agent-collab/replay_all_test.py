@@ -28,7 +28,9 @@ def run_replay(args, stubs, *, path_override=None, cwd=HERE, relative_pythonpath
     with TemporaryDirectory() as tmp:
         stub_dir = Path(tmp)
         for name, source in stubs.items():
-            (stub_dir / f"{name}.py").write_text(source, encoding="utf-8")
+            target = stub_dir / (name if name.endswith(".py") else f"{name}.py")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(source, encoding="utf-8")
         env = dict(os.environ)
         env["PYTHONPATH"] = os.path.relpath(stub_dir, HERE) if relative_pythonpath else str(stub_dir)
         if path_override is not None:
@@ -81,6 +83,22 @@ def main():
     assert "Failed to import Python module(s)" in res.stderr, res.stderr
     assert reported_modules(res.stderr) == "z3 (OSError: libz3 missing).", res.stderr
 
+    # Incomplete package (missing submodule): reported as broken with the submodule name,
+    # not collapsed to a missing top-level package.
+    incomplete_sympy = {
+        "z3": "",
+        "sympy/__init__.py": "import sympy.release\n",
+        "mpmath": "",
+    }
+    res = run_replay(["--only", r"^replay_support_test\.py$"], incomplete_sympy)
+    assert res.returncode == 1, res
+    assert res.stdout == "", res.stdout
+    assert "Failed to import Python module(s)" in res.stderr, res.stderr
+    assert "Missing Python module(s)" not in res.stderr, res.stderr
+    assert reported_modules(res.stderr) == (
+        "sympy (ModuleNotFoundError: No module named 'sympy.release')."
+    ), res.stderr
+
     # Only skipped drivers selected (no --compiler): does not fail on imports.
     res = run_replay(["--only", r"^thesis-review-61\.py$"], all_missing)
     assert res.returncode == 0, res
@@ -106,6 +124,14 @@ def main():
     assert res.returncode == 1, res
     assert "--lean needs `lake` on PATH" in res.stderr, res.stderr
     assert "Missing Python module" not in res.stderr, res.stderr
+
+    # Selecting the nested refined-datatypes/replay.py under --lean triggers the Python import check.
+    res = run_replay(["--lean", "--only", r"^refined-datatypes/replay\.py$"], all_missing, path_override="")
+    assert res.returncode == 1, res
+    assert res.stdout == "", res.stdout
+    assert "Missing Python module(s)" in res.stderr, res.stderr
+    assert reported_modules(res.stderr) == "z3 (z3-solver), sympy, mpmath.", res.stderr
+    assert "--lean needs" not in res.stderr, res.stderr
 
     # All required modules importable (including via a relative PYTHONPATH resolved
     # from jca/agent-collab when launched from the repository root): runs the check.

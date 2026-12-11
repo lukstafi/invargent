@@ -241,8 +241,7 @@ for module, package in json.loads(sys.argv[1]):
     try:
         importlib.import_module(module)
     except ModuleNotFoundError as error:
-        top = (error.name or "").split(".")[0]
-        if top == module:
+        if error.name == module:
             missing.append(f"{module} ({package})" if package != module else module)
         else:
             broken.append(f"{module} ({type(error).__name__}: {error})")
@@ -306,7 +305,8 @@ def plan_python_checks(compiler, wanted):
 
 def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=None):
     planned, skipped = plan_python_checks(compiler, wanted)
-    if planned:
+    nested_python = args.lean and wanted("refined-datatypes/replay.py")
+    if planned or nested_python:
         check_python_imports(env)
     if compiler_display:
         print(f"Drivers run against {compiler_display} as revision {revision}.", flush=True)
