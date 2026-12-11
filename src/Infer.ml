@@ -376,7 +376,10 @@ let extract_phantom_enumerations = function
        with Not_found -> Hashtbl.add phantom_enumeration c_name [])
     | _ -> ()
 
-let normalize_item = function
+let normalize_item item =
+  let name, loc = struct_item_name_loc item in
+  NumDefs.locate_size_limit name loc @@ fun () ->
+  match item with
   | (OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
     extract_phantom_enumerations item;
     (*[* Format.printf "phantom %d enumerations after: %a@\n"
@@ -3353,6 +3356,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
+  NumDefs.locate_size_limit (cns_str name) lc @@ fun () ->
   let sb, phi = constructor_subst ~apply:true vs phi in
   let args = List.map (subst_typ sb) args in
   let c_args = List.map

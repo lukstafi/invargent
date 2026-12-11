@@ -3899,32 +3899,48 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           let expected name =
             "numerical solving exceeded its expansion limit of 4096 \
              monomials in the definition of " ^ name in
-          let check_refusal label name line source =
-            match infer_source source with
+          let check_located label name line f =
+            match f () with
             | exception Defs.Report_toplevel (msg, Some loc) when msg = expected name ->
               assert_equal ~msg:label ~printer:string_of_int line loc.Defs.beg_pos.Lexing.pos_lnum
             | exception Defs.Report_toplevel (msg, _) ->
               assert_failure (label ^ ": expected the expansion limit at the definition, got: " ^ msg)
             | _ -> assert_failure (label ^ ": expected the expansion limit at the definition") in
           (* NumDefs during inference: adding one forces exact sort expansion in
-             type abduction after parsing accepts the Num index without expanding. *)
+             type abduction after parsing accepts the Num index without expanding.
+             The preceding #439 case pins the NumS bare-product refusal, and
+             TermsTest pins source sort checks. *)
           let sum_prod = prod ^ " + 1" in
           let numdefs_infer_src =
             Printf.sprintf "let rec large_sum : ∀%s. Num (%s) → Num (%s) = fun v -> v"
               vars sum_prod sum_prod in
-          check_refusal "NumDefs during inference" "large_sum" 1 numdefs_infer_src;
-          (* NumDefs during source sort checks (Terms.check_source_sorts). *)
-          let numdefs_source_src =
-            Printf.sprintf
-              "let rec zero : ∀%s. Num (%s) → Integer (%s + -1 * (%s)) = fun v -> assert false"
-              vars sum_prod sum_prod sum_prod in
-          check_refusal "NumDefs during source sort check" "zero" 1 numdefs_source_src;
-          (* NumS during inference: the bare product skips NumDefs.term_sort and
-             hits NumS.mul_w's monomial cap. *)
-          let nums_infer_src =
-            Printf.sprintf "let rec large_prod : ∀%s. Num (%s) → Num (%s) = fun v -> v"
-              vars prod prod in
-          check_refusal "NumS during inference" "large_prod" 1 nums_infer_src);
+          check_located "NumDefs during inference" "large_sum" 1
+            (fun () -> ignore (infer_source numdefs_infer_src));
+          (* Constructor normalization and program_declarations locate an
+             oversized constructor guard at the constructor, and -holes_json
+             still reports the unsolved hole on stdout and the error on stderr. *)
+          let guard_vars = List.init 13 (fun i -> Printf.sprintf "n%d" (i + 1)) in
+          let guard_prod = String.concat " * " (List.map (Printf.sprintf "(%s + 1)") guard_vars) in
+          let pack_src =
+            "datatype Box : int\n" ^
+            Printf.sprintf "datacons Pack : ∀n, %s[0 ≤ %s]. Box n\n"
+              (String.concat ", " guard_vars) guard_prod in
+          check_located "constructor normalization" "Pack" 2
+            (fun () -> ignore (infer_source pack_src));
+          let parsed_pack =
+            Terms.reset_state ();
+            Fun.protect ~finally:Terms.reset_state (fun () ->
+                InvarGenT.parse (Lexing.from_string pack_src)) in
+          check_located "program_declarations" "Pack" 2
+            (fun () -> ignore (Infer.program_declarations
+                                 (List.map (fun item -> [], item) parsed_pack)));
+          let status, out, err, _ =
+            run_hole_cli ~args:["-holes_json"] (pack_src ^ "let x = ?\n") in
+          assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool ("expected unsolved hole JSON on stdout, got: " ^ out)
+            (contains out "\"status\": \"unsolved\"" && not (contains out "expansion limit"));
+          assert_bool ("expected located Pack error on stderr, got: " ^ err)
+            (contains err (expected "Pack") && contains err "line 2"));
       ];
       "#243: layer 2 marks branch_packages and name_consumed_matches reached only when a rewrite applies" >::: [
         "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->
