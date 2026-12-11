@@ -5617,6 +5617,21 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            "let g = match B with\n" ^
            "  | B -> True\n" ^
            "  | A -> \"dead\"");
+        (* A dead arm with a different return type inside a constrained return
+           context stays admitted, and nonconflicting tuple entry bindings stay
+           usable at their real type. *)
+        assert_cli_dead_arm_hint
+          (tag_decls ^
+           "external let id_bool : Bool → Bool = \"fun b -> b\"\n" ^
+           "let g = id_bool (match B with\n" ^
+           "  | B -> True\n" ^
+           "  | A -> \"dead\")");
+        assert_cli_dead_arm_hint
+          (tag_decls ^
+           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
+           "let g = match (B, A) with\n" ^
+           "  | (A, x) -> as_bool x\n" ^
+           "  | _ -> True");
         (* Two dead sibling arms with different result types must not share a
            dead-arm validation group and constrain each other. *)
         let two_dead_siblings =
@@ -5827,6 +5842,31 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_rejects_without_hint ~expect:type_mismatch [] dead_inner_nested_let;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] dead_inner_nested_let;
+        (* Compatible live inner branches inside a dead arm must agree on their
+           shared result type. *)
+        let compat_inner_mismatch =
+          "datatype Tag3 : type\n" ^
+          "datacons A3 : Tag3 Bool\n" ^
+          "datacons B3 : Tag3 String\n" ^
+          "datacons C3 : Tag3 Bool\n" ^
+          "let g t = match B3 with\n" ^
+          "  | B3 -> True\n" ^
+          "  | A3 -> (match t with A3 -> True | C3 -> \"bad\" | B3 -> True)\n" ^
+          "  | C3 -> True" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] compat_inner_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] compat_inner_mismatch;
+        (* Nonconflicting sibling tuple entry bindings [(A, x)] stay enforced
+           during dead-arm validation. *)
+        let dead_tuple_entry_mismatch =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match (B, A) with\n" ^
+          "  | (A, x) -> as_string x\n" ^
+          "  | _ -> True" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] dead_tuple_entry_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] dead_tuple_entry_mismatch;
         (* Deferred invalid pattern and invalid continuation in a dead arm
            neither succeed under [-allow_dead_code] nor recommend the flag. *)
         let ill_typed_package_pat =

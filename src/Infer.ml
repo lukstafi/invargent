@@ -5597,7 +5597,7 @@ type 'a guarded_br = {
   guard_cnj : formula;
   prem : formula;
   concl : 'a;
-  entry_clash : formula -> (int * atom) option;
+  entry_clash : formula -> (int * atom * formula) option;
   arm_facts : formula;
   arm_prems : formula;
 }
@@ -5652,7 +5652,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           | _ -> None
           | exception Contradiction (_, _, Some (t1, t2), loc) ->
             let clash = Eqty (t1, t2, loc) in
-            if unifies [clash] then None else Some (id, clash)
+            if unifies [clash] then None else Some (id, clash, entry_guard)
           | exception Contradiction _ -> None in
   let dead_arm_brs = ref [] in
   (* Predicate variables for invariants of recursive definitions (some
@@ -5699,8 +5699,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                     Record the branch so [check_dead_arms] validates the whole
                     dead arm after all [let] disjuncts have been selected. *)
                  let prem = match clash with
-                   | Some (arm_id, atom) ->
-                     dead_arm_brs := (arm_id, arm_prems, arm_facts, concl) :: !dead_arm_brs;
+                   | Some (arm_id, atom, entry_guard) ->
+                     dead_arm_brs :=
+                       (arm_id, entry_guard, prem, arm_prems, arm_facts, concl)
+                       :: !dead_arm_brs;
                      atom :: prem
                    | None -> prem in
                  true, VarMap.empty, prem in
@@ -6059,32 +6061,58 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
     else loop (more_brs @ brs, dsj_brs, arms) in
   let check_dead_arms () =
     (* Validate each discharged dead arm as a unit after all [let] disjuncts
-       have settled: unify unconditional arm facts first, then check live inner
-       branches against them and dead inner branches against their local
-       refinement plus nonconflicting arm facts. Strip [NotEx] atoms, which
-       [solve_dsj] checks and [simplify_brs] drops. *)
+       have settled: preserve nonconflicting entry bindings on premise
+       variables (without pulling in enclosing return-type expectations), unify
+       unconditional arm facts, check compatible live inner branches pairwise,
+       and check dead inner branches against their local refinement plus
+       nonconflicting arm facts. Strip [NotEx] atoms, which [solve_dsj] checks
+       and [simplify_brs] drops. *)
     let strip_notex = List.filter (function NotEx _ -> false | _ -> true) in
     let by_arm = Hashtbl.create 4 in
-    List.iter (fun (arm_id, arm_prems, arm_facts, concl) ->
+    List.iter (fun (arm_id, entry_guard, prem, arm_prems, arm_facts, concl) ->
         let prev = try Hashtbl.find by_arm arm_id with Not_found -> [] in
         Hashtbl.replace by_arm arm_id
-          ((strip_notex arm_prems, strip_notex arm_facts, strip_notex concl) :: prev))
+          ((strip_notex entry_guard, strip_notex prem, strip_notex arm_prems,
+            strip_notex arm_facts, strip_notex concl) :: prev))
       !dead_arm_brs;
     Hashtbl.iter (fun _ arm_brs ->
         let uncond_brs, cond_brs =
-          List.partition (fun (arm_prems, _, _) -> arm_prems = []) arm_brs in
+          List.partition (fun (_, _, arm_prems, _, _) -> arm_prems = []) arm_brs in
+        let entry_guard, entry_prem =
+          let pick = function
+            | [] -> [], []
+            | (g, p, _, _, _) :: rest ->
+              List.fold_left (fun (bg, bp) (g, p, _, _, _) ->
+                  if List.length p < List.length bp then g, p else bg, bp)
+                (g, p) rest in
+          if uncond_brs <> [] then pick uncond_brs else pick cond_brs in
+        let sb_entry =
+          let sb0 = unify_consistent VarMap.empty entry_prem in
+          let sb_all = unify_consistent sb0 entry_guard in
+          let prem_vs = fvs_formula entry_prem in
+          VarMap.filter (fun v _ -> VarSet.mem v prem_vs) sb_all in
         let uncond_facts =
-          List.concat_map (fun (_, arm_facts, concl) -> concl @ arm_facts)
+          List.concat_map (fun (_, _, _, arm_facts, concl) -> concl @ arm_facts)
             uncond_brs in
-        let sb_uncond = (unify uncond_facts).cnj_typ in
-        List.iter (fun (arm_prems, arm_facts, concl) ->
+        let sb_uncond = (unify ~sb:sb_entry uncond_facts).cnj_typ in
+        let uncond_with_entry = uncond_facts @ to_formula sb_entry in
+        let live_brs = ref [] in
+        List.iter (fun (_, _, arm_prems, arm_facts, concl) ->
             match unify ~sb:sb_uncond arm_prems with
             | {cnj_typ = sb_live; _} ->
-              ignore (unify ~sb:sb_live (concl @ arm_facts))
+              let body = concl @ arm_facts in
+              ignore (unify ~sb:sb_live body);
+              List.iter (fun (other_prems, other_body) ->
+                  match unify ~sb:sb_uncond (arm_prems @ other_prems) with
+                  | {cnj_typ = sb_pair; _} ->
+                    ignore (unify ~sb:sb_pair (body @ other_body))
+                  | exception Contradiction _ -> ())
+                !live_brs;
+              live_brs := (arm_prems, body) :: !live_brs
             | exception Contradiction _ ->
               let sb_prems = unify_consistent VarMap.empty arm_prems in
               let sb_inner =
-                unify_consistent sb_prems (arm_facts @ uncond_facts) in
+                unify_consistent sb_prems (arm_facts @ uncond_with_entry) in
               ignore (unify ~sb:sb_inner concl))
           cond_brs)
       by_arm in
