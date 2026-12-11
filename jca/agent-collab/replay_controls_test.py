@@ -1082,6 +1082,8 @@ sys.exit(0)
 import replay_support
 replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
 import os, signal, sys
+if "--check-sigchld-dfl" in sys.argv:
+    assert signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, signal.getsignal(signal.SIGCHLD)
 if "--sigkill" in sys.argv:
     os.kill(os.getpid(), signal.SIGKILL)
 sys.exit(137)
@@ -1430,6 +1432,31 @@ print("delayed driver finished")
     assert res_masked.returncode == 0, res_masked.stdout + res_masked.stderr
     data_masked = json.loads(res_masked.stdout)
     assert data_masked["timed_out"] is False and data_masked["returncode"] == 0, data_masked
+
+    # 8b. Inherited SIG_IGN on SIGCHLD must be reset to SIG_DFL in _run_supervisor and must
+    # not turn SIGKILL (-9) or exit(137) into exit 0.
+    for extra_args, expected_rc in (
+        (["--driver-arg", "--check-sigchld-dfl", "--driver-arg", "--sigkill"], -9),
+        (["--driver-arg", "--check-sigchld-dfl"], 137),
+    ):
+        ign_code = (
+            "import os, signal, sys\n"
+            "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+            f"args = [sys.executable, {str(REPLAY_CONTROLS)!r}, "
+            f"'--compiler', {str(compiler)!r}, '--mode', 'none', '--strict', "
+            f"*{extra_args!r}, '--json', {str(drv_self)!r}]\n"
+            "os.execv(sys.executable, args)\n"
+        )
+        res_ign = subprocess.run(
+            [sys.executable, "-c", ign_code],
+            cwd=HERE,
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+        assert res_ign.returncode == 0, res_ign.stdout + res_ign.stderr
+        data_ign = json.loads(res_ign.stdout)
+        assert data_ign["returncode"] == expected_rc, (expected_rc, data_ign)
 
     # 9. SIGTERM during _run_child_tied_to_parent's proc.wait() must release the child's lock
     # and exit promptly without deadlocking on CPython 3.9's non-reentrant Popen.wait() lock.

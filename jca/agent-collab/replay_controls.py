@@ -381,6 +381,9 @@ def _run_supervisor(life_r, status_path, cmd):
             os.killpg(os.getpgrp(), signal.SIGKILL)
 
         signal.signal(signal.SIGTERM, _on_term)
+        # Reset an inherited SIG_IGN on SIGCHLD so the kernel does not auto-reap
+        # child and turn ECHILD into a spurious exit 0 in child.poll().
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
         try:
             child = subprocess.Popen(cmd, close_fds=True)
