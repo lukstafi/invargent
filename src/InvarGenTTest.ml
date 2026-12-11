@@ -1957,10 +1957,23 @@ test (let p = run 3 (S (S Z)) in observe p)
            let f = match A with\n  | B -> let rec g = runtime_failure \"boom\" in assert false\n  | A -> 0");
       "lookup audit: Infer.normalize skips dead-branch v_exty lookup under -allow_dead_code" >:: (fun () ->
         with_nodeadcode false (fun () ->
-            assert_rejects "dead efunction under -allow_dead_code"
-              (Source "No valid disjunct")
+            let gamma, annot = infer_source
+                "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
+                 let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0" in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Integer 0"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (f = 0)" annot);
+            (* A reachable-arm body mismatch still enters [simplify_brs] with
+               [dead = true] and [entry_clash = None]; step 3 must skip [v_exty]. *)
+            assert_rejects "reachable body mismatch with efunction under -allow_dead_code"
+              Type_abduction
               "datatype Tag : type\ndatacons A : Tag Bool\ndatacons B : Tag String\n\
-               let f = match A with\n  | B -> let _ = (efunction | True -> 0 | False -> 1) True in 0\n  | A -> 0"));
+               datatype Pair\ndatacons Both : all a. Tag a * Tag a --> Pair\n\
+               external let as_string : Tag String -> Bool = \"fun _ -> true\"\n\
+               let f = match Both (A, A) with\n\
+               | Both (A, x) -> let _ = (efunction | True -> 0 | False -> 1) True in as_string x\n\
+               | _ -> False"));
       "lookup audit: Infer.normalize keeps dead-branch packages out of live let bindings" >:: (fun () ->
         with_nodeadcode false (fun () ->
             (* Disable [name_consumed_matches] so a retry cannot hide [v_exty] poisoning
@@ -5578,6 +5591,162 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            "let f xs = match Both (A, A) with\n" ^
            "  | Both (A, B) -> \"dead\"\n" ^
            "  | _ -> let ys = filter (fun _ -> True) xs in True"));
+      "#475: plain dead arm on a constant scrutinee admits under -allow_dead_code" >:: (fun () ->
+        let check_new_search source =
+          let status, out =
+            run_invargent_cli_on_source ["-allow_dead_code"; "-new_search"] source in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status in
+        let shape2 =
+          tag_decls ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> False" in
+        assert_cli_dead_arm_hint shape2;
+        check_new_search shape2;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source shape2 in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert g" annot));
+        assert_cli_dead_arm_hint
+          (tag_decls ^
+           "let g = match B with\n" ^
+           "  | B -> True\n" ^
+           "  | A -> \"dead\"");
+        assert_cli_dead_arm_hint
+          (tag_pair_decls ^
+           "let g = function\n" ^
+           "  | Both (B, x) -> (match x with | B -> True | A -> False)\n" ^
+           "  | _ -> True");
+        (* Arms nested inside a dead arm inherit deadness even when the
+           intermediate dead body uses the impossible refinement. *)
+        let nested_in_dead =
+          tag_decls ^
+          "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
+          "let g = let x = B in\n" ^
+          "  match x with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match as_bool x with True -> False | False -> True)" in
+        assert_cli_dead_arm_hint nested_in_dead;
+        check_new_search nested_in_dead;
+        (* A [let rec] inside a dead arm keeps its predicate registration. *)
+        let dead_letrec =
+          tag_decls ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let rec f x = f x in f True" in
+        assert_cli_dead_arm_hint dead_letrec;
+        check_new_search dead_letrec);
+      "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
+        let header =
+          input_file (example_path "filter" ^ ".gadt") ^
+          tag_pair_decls ^
+          "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" in
+        let check_new_search source =
+          let status, out =
+            run_invargent_cli_on_source ["-allow_dead_code"; "-new_search"] source in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status in
+        let shape1 =
+          header ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let ys = filter (fun _ -> True) LNil in True" in
+        assert_cli_dead_arm_hint shape1;
+        check_new_search shape1;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source shape1 in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert g" annot));
+        assert_cli_dead_arm_hint
+          (header ^
+           "let g = match Both (A, A) with\n" ^
+           "  | Both (A, B) -> let ys = filter (fun _ -> True) LNil in True\n" ^
+           "  | _ -> True");
+        assert_cli_dead_arm_hint
+          (header ^
+           "let g = function\n" ^
+           "  | Both (B, x) -> (match x with\n" ^
+           "      | B -> True\n" ^
+           "      | A -> let ys = filter (fun _ -> True) LNil in True)\n" ^
+           "  | _ -> True");
+        assert_cli_dead_arm_hint
+          (header ^
+           "let g = match B with\n" ^
+           "  | B -> True\n" ^
+           "  | A -> let y = True in y");
+        assert_cli_dead_arm_hint
+          (header ^
+           "let g = match B with\n" ^
+           "  | B -> True\n" ^
+           "  | A ->\n" ^
+           "    let ys = filter (fun _ -> True) LNil in\n" ^
+           "    let zs = filter (fun _ -> True) ys in\n" ^
+           "    True");
+        assert_cli_dead_arm_hint
+          (header ^
+           "let g = match B with\n" ^
+           "  | B -> True\n" ^
+           "  | A -> let ys = filter (fun _ -> True) LNil in \"dead\"");
+        let refinement_let =
+          header ^
+          "let g = let x = B in\n" ^
+          "  match x with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let y = as_bool x in y" in
+        assert_cli_dead_arm_hint refinement_let;
+        check_new_search refinement_let);
+      "#475: dead-arm admission keeps live and internal mismatches rejected" >:: (fun () ->
+        let header =
+          input_file (example_path "filter" ^ ".gadt") ^
+          tag_pair_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" in
+        let internal_mismatch =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> as_string A" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] internal_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] internal_mismatch;
+        let ill_typed_package_pat =
+          header ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let True = filter (fun _ -> True) LNil in True" in
+        assert_cli_rejects_without_hint
+          ~expect:"No valid disjunct, check existential type use"
+          ["-allow_dead_code"] ill_typed_package_pat;
+        let live_let_rhs_mismatch =
+          header ^
+          "let bad = match Both (A, A) with\n" ^
+          "  | Both (A, x) ->\n" ^
+          "    let _ = as_string x in\n" ^
+          "    let ys = filter (fun _ -> True) LNil in\n" ^
+          "    True\n" ^
+          "  | _ -> True" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] live_let_rhs_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] live_let_rhs_mismatch;
+        let live_arm_mismatch =
+          tag_pair_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let f = match Both (A, A) with\n" ^
+          "  | Both (A, x) -> as_string x\n" ^
+          "  | _ -> False" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] live_arm_mismatch;
+        assert_cli_rejects_without_hint ~expect:"term abduction failed"
+          ["-allow_dead_code"] live_arm_mismatch;
+        let live_return_mismatch =
+          tag_decls ^
+          "let g = fun t -> match t with B -> True | A -> \"s\"" in
+        assert_cli_rejects_without_hint ~expect:"term abduction failed"
+          [] live_return_mismatch;
+        assert_cli_rejects_without_hint ~expect:"term abduction failed"
+          ["-allow_dead_code"] live_return_mismatch);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]
