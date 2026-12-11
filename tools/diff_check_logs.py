@@ -242,7 +242,7 @@ def compare_sessions(
     *,
     left_label: str = "left",
     right_label: str = "right",
-    all_steps: bool = False,
+    all_steps: bool = True,
     include_reason: bool = True,
     compare_commands: bool = False,
     max_assert: Optional[int] = 160,
@@ -353,9 +353,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("left", help="first -check_log transcript (.smt2)")
     parser.add_argument("right", help="second -check_log transcript (.smt2)")
     parser.add_argument(
-        "--all-steps",
+        "--final-only",
         action="store_true",
-        help="compare every portfolio step in an obligation, not only its final answer",
+        help="compare only the final query step of each obligation instead of every step",
     )
     parser.add_argument(
         "--ignore-reason",
@@ -394,7 +394,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         right_sessions,
         left_label=args.left,
         right_label=args.right,
-        all_steps=args.all_steps,
+        all_steps=not args.final_only,
         include_reason=not args.ignore_reason,
         compare_commands=args.compare_commands,
         max_assert=max_assert,

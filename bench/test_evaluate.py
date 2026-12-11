@@ -3412,19 +3412,29 @@ class EntryAnyControlsTest(unittest.TestCase):
         self.assertEqual(evaluate._smt_alpha_normalize(par_a), evaluate._smt_alpha_normalize(par_b))
         self.assertNotEqual(evaluate._smt_alpha_normalize(par_a), evaluate._smt_alpha_normalize(seq_c))
 
-        # Canonical-name collision: free `_v0` and free `|_v0|` each stay distinct
-        # from freshly numbered binders.
+        # Canonical-name collision: free `_v0` and free `|_v0|` denote the same
+        # SMT-LIB symbol `_v0`, so the fresh binder chosen by `_smt_alpha_normalize`
+        # must denote a distinct symbol after stripping SMT-LIB `|...|` quoting.
+        def unquote_smt(sym):
+            return sym[1:-1] if len(sym) >= 2 and sym[0] == "|" and sym[-1] == "|" else sym
+
         for free_v0 in ("_v0", "|_v0|"):
             expr_a = ["forall", [["x", "Int"]], ["=", "x", free_v0]]
             expr_b = ["forall", [["y", "Int"]], ["=", "y", free_v0]]
-            captured = ["forall", [["x", "Int"]], ["=", "x", "x"]]
-            self.assertEqual(
-                evaluate._smt_alpha_normalize(expr_a),
-                evaluate._smt_alpha_normalize(expr_b),
-            )
+            norm_a = evaluate._smt_alpha_normalize(expr_a)
+            norm_b = evaluate._smt_alpha_normalize(expr_b)
+            self.assertEqual(norm_a, norm_b)
+            parsed = evaluate._smt_parse_sexps(norm_a)
+            self.assertEqual(len(parsed), 1)
+            head, binders, body = parsed[0]
+            self.assertEqual(head, "forall")
+            self.assertEqual(len(binders), 1)
+            bound_raw = binders[0][0]
+            self.assertEqual(body, ["=", bound_raw, free_v0])
             self.assertNotEqual(
-                evaluate._smt_alpha_normalize(expr_a),
-                evaluate._smt_alpha_normalize(captured),
+                unquote_smt(bound_raw),
+                unquote_smt(free_v0),
+                f"fresh binder {bound_raw!r} captured free {free_v0!r}",
             )
 
     def test_entry_any_live_unconstrained_root_no_change(self):

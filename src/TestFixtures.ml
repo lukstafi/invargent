@@ -35,8 +35,9 @@ let substitute_all ~sub ~by s =
     else (Buffer.add_char buf s.[i]; go (i + 1)) in
   if n = 0 then s else (go 0; Buffer.contents buf)
 
-(** Runs [f ()] with all strategies enabled and returns its result together
-    with the strategies reached during the run. *)
+(** Runs [f ()] under [Strategy.without []] (clearing and restoring the
+    reached-strategy log while preserving any enclosing disabled set) and
+    returns its result together with the strategies reached during [f ()]. *)
 let reached_during f =
   Strategy.without [] (fun () ->
       let res = f () in

@@ -67,7 +67,8 @@ class DiffCheckLogsTest(unittest.TestCase):
         self.assertIn("(assert (= n 1))", diffs[0])
 
     def test_portfolio_steps_and_compare_commands(self):
-        # Same final answer (unsat), different intermediate portfolio step / command.
+        # Default compares every query step in an obligation; --final-only (all_steps=False)
+        # compares only the final step.
         log_b = LOG_A.replace(
             "(check-sat-using (then qsat smt))\n"
             "; -> unknown\n"
@@ -79,15 +80,41 @@ class DiffCheckLogsTest(unittest.TestCase):
         )
         left = dcl.parse_transcript(LOG_A.splitlines(), path="a.smt2")
         right = dcl.parse_transcript(log_b.splitlines(), path="b.smt2")
-        self.assertEqual(dcl.compare_sessions(left, right), [])
-        step_diffs = dcl.compare_sessions(left, right, all_steps=True)
+        step_diffs = dcl.compare_sessions(left, right)
         self.assertEqual(len(step_diffs), 1)
         self.assertIn("session 1 obligation 2:", step_diffs[0])
-        cmd_diffs = dcl.compare_sessions(left, right, compare_commands=True)
+        self.assertIn("(check-sat-using (then qsat smt))", step_diffs[0])
+        self.assertIn("(check-sat-using (then qe smt))", step_diffs[0])
+        # Summary mode ignores intermediate steps when the final answer matches.
+        self.assertEqual(dcl.compare_sessions(left, right, all_steps=False), [])
+        cmd_diffs = dcl.compare_sessions(left, right, all_steps=False, compare_commands=True)
         self.assertEqual(len(cmd_diffs), 1)
         self.assertIn("session 1 obligation 2:", cmd_diffs[0])
         self.assertIn("(check-sat-using (then qsat smt))", cmd_diffs[0])
         self.assertIn("(check-sat-using (then qe smt))", cmd_diffs[0])
+
+        # Undecided portfolio: identical final qe unknown, different earlier qsat reason.
+        undec_base = (
+            "(reset)\n(push 1)\n(assert true)\n"
+            "(check-sat-using (then qsat smt))\n; -> unknown\n"
+            "(get-info :reason-unknown)\n"
+            '; -> (:reason-unknown "{reason}")\n'
+            "(check-sat-using (then qe smt))\n; -> unknown\n"
+            "(get-info :reason-unknown)\n"
+            '; -> (:reason-unknown "incomplete")\n'
+            "(pop 1)\n"
+        )
+        u_rlimit = dcl.parse_transcript(
+            undec_base.format(reason="max. resource limit exceeded").splitlines(), path="rlimit.smt2"
+        )
+        u_timeout = dcl.parse_transcript(
+            undec_base.format(reason="timeout").splitlines(), path="timeout.smt2"
+        )
+        u_diffs = dcl.compare_sessions(u_rlimit, u_timeout)
+        self.assertEqual(len(u_diffs), 1)
+        self.assertIn("max. resource limit exceeded", u_diffs[0])
+        self.assertIn("timeout", u_diffs[0])
+        self.assertEqual(dcl.compare_sessions(u_rlimit, u_timeout, all_steps=False), [])
 
         # Differing earlier step command with identical final step command and answer.
         log_c = LOG_A.replace(
@@ -95,6 +122,7 @@ class DiffCheckLogsTest(unittest.TestCase):
             "(check-sat-using (then default smt))",
         )
         right_c = dcl.parse_transcript(log_c.splitlines(), path="c.smt2")
+        self.assertEqual(dcl.compare_sessions(left, right_c), [])
         earlier_cmd_diffs = dcl.compare_sessions(left, right_c, compare_commands=True)
         self.assertEqual(len(earlier_cmd_diffs), 1)
         self.assertIn("(check-sat-using (then qsat smt))", earlier_cmd_diffs[0])
@@ -166,10 +194,23 @@ class DiffCheckLogsTest(unittest.TestCase):
             a = os.path.join(work, "a.smt2")
             b = os.path.join(work, "b.smt2")
             bad = os.path.join(work, "bad.smt2")
+            c = os.path.join(work, "c.smt2")
             with open(a, "w", encoding="utf-8") as f:
                 f.write(LOG_A)
             with open(b, "w", encoding="utf-8") as f:
                 f.write(LOG_A.replace("; -> sat\n", "; -> unsat\n"))
+            with open(c, "w", encoding="utf-8") as f:
+                f.write(
+                    LOG_A.replace(
+                        "(check-sat-using (then qsat smt))\n"
+                        "; -> unknown\n"
+                        "(get-info :reason-unknown)\n"
+                        '; -> (:reason-unknown "max. resource limit exceeded")\n'
+                        "(check-sat-using (then qe smt))\n"
+                        "; -> unsat\n",
+                        "(check-sat)\n; -> unsat\n",
+                    )
+                )
             with open(bad, "w", encoding="utf-8") as f:
                 f.write("(reset)\n(push 1)\n")
 
@@ -184,6 +225,17 @@ class DiffCheckLogsTest(unittest.TestCase):
                 rc_diff = dcl.main([a, b])
             self.assertEqual(rc_diff, 1)
             self.assertIn("1 difference(s)", out.getvalue())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_step = dcl.main([a, c])
+            self.assertEqual(rc_step, 1)
+            self.assertIn("max. resource limit exceeded", out.getvalue())
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_final = dcl.main(["--final-only", a, c])
+            self.assertEqual(rc_final, 0)
 
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
