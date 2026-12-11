@@ -122,13 +122,27 @@ let sort_of_subst sb = sort_of_assoc (varmap_to_assoc sb)
           Eqty (Alien (Num_term t1), Alien (Num_term t2), loc)
         | a -> A (Num_atom a))*)
 
+(* Which limit a check reached. *)
+type size_limit =
+  | Expansion
+  | Rows
+  | Enumeration
+  | Unbounded
+
 (* Raised by a check given [max_rows] once its derived rows, polynomial
    expansions, or extremum branch visits exceed their budget. It is not a
    verdict: the formula may be satisfiable or not. *)
-exception Projection_limit
+exception Projection_limit of size_limit
 exception Nonlinear_elimination
 
-let solver_size_limit_msg = "numerical solving exceeded its expansion or projection limit"
+let solver_size_limit_msg = function
+  | Expansion ->
+    Printf.sprintf
+      "numerical solving exceeded its expansion limit of %d monomials"
+      NumDefs.max_poly_monomials
+  | Rows -> "numerical solving exceeded its projection row limit"
+  | Enumeration -> "numerical solving exceeded its enumeration limit"
+  | Unbounded -> "numerical solving needed finitely many values of an unbounded term"
 
 let (!/) i = num_of_int i
 type mon = NumDefs.Mon.t
@@ -422,7 +436,7 @@ let mul_w ?(charge=ignore) ~cmp_v (mons1, cst1, loc1) (mons2, cst2, loc2) =
   let n1 = List.length mons1 + (if cst1 =/ !/0 then 0 else 1) in
   let n2 = List.length mons2 + (if cst2 =/ !/0 then 0 else 1) in
   if n1 > 0 && n2 > 0 && n1 > NumDefs.max_poly_monomials / n2 then
-    raise Projection_limit;
+    raise (Projection_limit Expansion);
   if n1 > 1 && n2 > 1 then charge (n1 * n2);
   let loc = loc_union loc1 loc2 in
   let terms =
@@ -432,7 +446,7 @@ let mul_w ?(charge=ignore) ~cmp_v (mons1, cst1, loc1) (mons2, cst2, loc2) =
         List.map (fun (m2, k2) -> Mon.mul m1 m2, k1 */ k2) mons2) mons1 in
   let res_mons, _, _ as res = norm_w ~cmp_v (terms, cst1 */ cst2, loc) in
   if List.length res_mons > NumDefs.max_poly_monomials then
-    raise Projection_limit;
+    raise (Projection_limit Expansion);
   res
 
 let diff ~cmp_v w1 w2 = sum_w ~cmp_v w1 (mult !/(-1) w2)
@@ -1409,7 +1423,7 @@ let row_charge ?(on_limit=ignore) = function
   | Some limit ->
     let rows = ref 0 in
     fun n ->
-      if n < 0 || n > limit - !rows then (on_limit !rows; raise Projection_limit);
+      if n < 0 || n > limit - !rows then (on_limit !rows; raise (Projection_limit Rows));
       rows := !rows + n
 
 let charge_guard_rows ?(kind=Guard_other_rows) rows =
@@ -2047,7 +2061,7 @@ let case_split check ~cmp_v ~intro_cho_ineq optis suboptis =
   try
     choices ~cost:choice_expansion_cost ~charge:(traced_row_charge check)
       ~cmp_v ~intro_cho_ineq optis suboptis
-  with Projection_limit ->
+  with Projection_limit _ ->
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
     raise (Terms.NoAnswer (Num_sort, case_split_limit_msg, None, loc))
@@ -3550,7 +3564,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
                         solve ~charge:(search_row_charge "abd_simple.pending_extrema")
                           ~eqs:eqs_acc0 ~eqn:eqns ~cmp_v ~cmp_w uni_v in
                       sb
-                    with Terms.Contradiction _ | Projection_limit -> eqs_acc0 in
+                    with Terms.Contradiction _ | Projection_limit _ -> eqs_acc0 in
                 let target_vs =
                   if MonMap.is_empty combined_eqs then w_fvs
                   else fvs_w (subst_w ~cmp_v combined_eqs w) in
@@ -3885,7 +3899,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
               Some (d_eqs1, d_ineqs1, complete_ineqs ~cmp_v d_ineqs1,
                     d_implicits1 @ d_implicits,
                     extra_d_ineqn @ d_ineqn, extra_d_ineqn @ d_ineqn')
-          with Terms.Contradiction _ | Projection_limit | Candidates_exhausted ->
+          with Terms.Contradiction _ | Projection_limit _ | Candidates_exhausted ->
             None in
         match completed_premise with
         | None ->
@@ -3893,7 +3907,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
           run_premise base_premise
         | Some completed ->
           (try run_premise completed
-           with Projection_limit | Candidates_exhausted | Retry_exhausted ->
+           with Projection_limit _ | Candidates_exhausted | Retry_exhausted ->
              restore_state ();
              run_premise base_premise)
       else
@@ -4606,7 +4620,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                         has_case
                           ~charge:(validate_row_charge "abd_branches.validate")
                           (eqs, ineqs, optis, suboptis)
-                      with Projection_limit -> true)
+                      with Projection_limit _ -> true)
                   then raise e)
             | Left e ->
               if !nodeadcode then (
@@ -4750,7 +4764,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                   ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v
               with
               | exception Terms.Contradiction _ -> [], []
-              | exception Projection_limit -> c_optis, c_suboptis
+              | exception Projection_limit _ -> c_optis, c_suboptis
               | p_eqs, p_ineqs, _, _ ->
                 let undischarged is_opti pair =
                   try
@@ -4759,7 +4773,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                            ~cmp_v ~cmp_w q.uni_v p_eqs p_ineqs [] []
                            (if is_opti then [pair] else [])
                            (if is_opti then [] else [pair]))
-                  with Projection_limit -> true in
+                  with Projection_limit _ -> true in
                 List.filter (undischarged true) c_optis,
                 List.filter (undischarged false) c_suboptis in
           let pairs = live_optis @ live_suboptis in
@@ -4785,7 +4799,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                     solve ~charge:(search_row_charge "abd_branches.prepare")
                       ~eqn:eqns ~cmp_v ~cmp_w q.uni_v in
                   sb
-                with Terms.Contradiction _ | Projection_limit -> MonMap.empty in
+                with Terms.Contradiction _ | Projection_limit _ -> MonMap.empty in
             Some (id, eqns, sb0, pairs))
       brs in
   (* When [abd_simple] hits its step limit after rejecting dead-code
@@ -4862,7 +4876,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
             try check_branch vbr with Terms.Contradiction _ -> false)
           validate_brs
       with
-      | Projection_limit | Guard_search_limit _ -> false
+      | Projection_limit _ | Guard_search_limit _ -> false
       | Failure msg when msg = "int_of_big_int" -> false in
   let probe_joint f =
     (* Isolate [Joint.abd]'s diagnostic probes from any outer retry-pool fuel,
@@ -4918,7 +4932,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
                   (vars_of_map fvs_2w (c_optis @ c_suboptis)) in
               if VarSet.exists (fun v -> VarSet.mem v u_vs) br_vs
               then Some (seeded, seeded_validate) else None)
-      with Terms.Contradiction _ | Projection_limit -> None in
+      with Terms.Contradiction _ | Projection_limit _ -> None in
   let saved_deadcode = !deadcode_flag in
   let ans =
     NumAbd.extract_ans
@@ -4964,7 +4978,7 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
     | None -> restore (); raise e
     | exception Retry_exhausted -> restore (); raise Retry_exhausted
     | exception (Terms.Contradiction _ | Terms.Suspect _ | Terms.NoAnswer _
-                 | Projection_limit) ->
+                 | Projection_limit _) ->
       restore (); raise e
 
 
@@ -5417,7 +5431,7 @@ let prune_redund ?(allow_weakening=false) ~cmp_v ~cmp_w guard formula =
       implies ~charge ~cmp_v ~cmp_w uni_v eqs ineqs opts subs eqn ineqn opt sub
     with
     | Terms.Contradiction _ -> true
-    | Projection_limit -> false in
+    | Projection_limit _ -> false in
   if not (has_extremum guard || has_extremum formula) ||
      (allow_weakening || entails candidate formula) && entails formula candidate
   then candidate else formula
@@ -6503,7 +6517,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
            || !abd_timeout_flag || !abd_candidates_flag || !abd_fail_flag then
           keep_split_failure ();
         raise e
-      | Projection_limit ->
+      | Projection_limit _ ->
         keep_split_failure (); raise e
       | Failure msg when msg = "int_of_big_int" -> keep_split_failure (); raise e
       | exn -> keep_split_failure (); raise exn in
@@ -6517,7 +6531,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
     let first_timed_out = !abd_timeout_flag and first_failed = !abd_fail_flag
     and first_exhausted = !abd_candidates_flag in
     let attempt f = try f () with
-      | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit -> None
+      | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit _ -> None
       | Failure msg when msg = "int_of_big_int" -> None in
     let retry retry_kind fixed_for =
       let kind = match retry_kind with
@@ -6577,7 +6591,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       match retry Trace.Const_local fixed_for with
       | Some answer -> answer | None -> give_up ()) with
   | answer -> answer
-  | exception Projection_limit ->
+  | exception Projection_limit _ ->
     if required then
       Option.iter (fun budget -> budget.projection_exhausted ()) !active_guard_budget;
     let loc = List.fold_left (fun loc (_, _, prem, concl) ->
@@ -7269,7 +7283,7 @@ let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
       not strict || not (implies_cnj_charged ~charge state [Leq (gap,zero,loc)]) in
   let valid cell ~strict term =
     incr attempts;
-    if !attempts > 128 then raise Projection_limit;
+    if !attempts > 128 then raise (Projection_limit Enumeration);
     let subst = List.map (NumDefs.subst_atom (fun _ _ t -> t)
                            (VarMap.singleton key (term,loc))) in
     let holds pre conclusion =
@@ -7308,7 +7322,7 @@ let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
           | Some yes ->
             Option.map (fun no -> Terms.WIfLt (zero,g,yes,no))
               (List.find_opt (valid [Leq (g,zero,loc)] ~strict:false) candidates)) guards
-  with Projection_limit | Nonlinear_elimination | Terms.Contradiction _ -> None
+  with Projection_limit _ | Nonlinear_elimination | Terms.Contradiction _ -> None
      | Failure msg when msg = "int_of_big_int" -> None
 
 (* A countermodel either satisfies an opening's postcondition or violates
@@ -7570,7 +7584,7 @@ let satisfiable_sorted_charged ~charge ?(on_limit=true) ?(max_points = bounded_i
     true
   with
   | Terms.Contradiction _ -> false
-  | Projection_limit | Nonlinear_elimination -> on_limit
+  | Projection_limit _ | Nonlinear_elimination -> on_limit
   | Failure msg when msg = "int_of_big_int" -> on_limit
 
 let satisfiable_sorted ?max_rows ?max_points cnj =
@@ -7600,7 +7614,7 @@ let project_sorted_posts ~pre ~admissions slack ~witnesses posts =
       | Left _ -> false
       | Right state ->
         try sorted_point_possible ~slack state
-        with Projection_limit -> true) admissions in
+        with Projection_limit _ -> true) admissions in
   concat_map (fun post ->
       let cells = project_exists ~vars:others post in
       if VarSet.is_empty (VarSet.inter integers (fvs_formula post)) then cells else
@@ -7660,7 +7674,7 @@ let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts p
       if state_has_nonlinear state then raise Nonlinear_elimination;
       try realized ~slack:d state
       with
-      | Projection_limit -> exact := false; true
+      | Projection_limit _ -> exact := false; true
       | Failure msg when msg = "int_of_big_int" -> exact := false; true in
     let rec collect seen = function
       | lazy LazNil ->
@@ -8100,7 +8114,7 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
   let rec add hi n =
     if n <=/ hi then (
       if not (List.exists ((=/) n) !points) then (
-        if List.length !points >= max_points then raise Projection_limit;
+        if List.length !points >= max_points then raise (Projection_limit Enumeration);
         points := n :: !points);
       add hi (n +/ !/1)) in
   let collect eqs bounds =
@@ -8108,7 +8122,7 @@ let bounded_integer_points ~max_rows ~max_points value formulas loc =
     if state_has_nonlinear (eqs, bounds, [], []) then raise Nonlinear_elimination;
     (match coordinate_interval eqs bounds VarMap.empty coordinate with
      | Some lo,Some hi -> add (floor_num hi) (ceiling_num lo)
-     | _ -> raise Projection_limit);
+     | _ -> raise (Projection_limit Unbounded));
     (* Keep visiting the linear cases to cover every interval. *)
     false in
   List.iter (fun phi ->
@@ -8139,7 +8153,7 @@ let separating_guard_charge () =
     | None -> rows
     | Some budget ->
       fun n ->
-        if budget.separator_exhausted () then raise Projection_limit;
+        if budget.separator_exhausted () then raise (Projection_limit Rows);
         rows n in
   charge_guard_rows ~kind:Guard_separator rows
 
@@ -8154,7 +8168,7 @@ let solve_forbidden ~charge forbidden =
       match satisfiable_charged ~charge:(charge ()) cnj with
       | Left _ -> loop states rest
       | Right state -> loop (state :: states) rest in
-  try loop [] forbidden with Projection_limit | Nonlinear_elimination -> None
+  try loop [] forbidden with Projection_limit _ | Nonlinear_elimination -> None
 
 let separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept loc =
   if forbidden_states = [] || guard_separator_exhausted () then None else
@@ -8207,7 +8221,7 @@ let separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept 
           (atom_violations violation atom)) cone in
   let full = !fuel in
   let attempt f = fuel := full;
-    try f () with Not_found | Projection_limit | Nonlinear_elimination -> None in
+    try f () with Not_found | Projection_limit _ | Nonlinear_elimination -> None in
   let single cone = select (satisfiable_exn cone) live_cones in
   match attempt (fun () -> match single (List.concat forbidden_cones) with
       | None -> None | Some w -> accept [w]) with
@@ -8317,7 +8331,7 @@ let separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept 
                 add (k+1) (a :: b :: minus_num a :: minus_num b :: grid) in
             refine n (unique_sorted ~cmp:compare_num (add 1 grid)) in
         refine 0 [!/0])
-  with Projection_limit | Nonlinear_elimination -> None
+  with Projection_limit _ | Nonlinear_elimination -> None
 
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
   if guard_separator_exhausted () then None else
@@ -8381,7 +8395,7 @@ let negation_elim_pre_solved q ~bvs ~verif_cns neg_cns =
           try Some (satisfiable_charged
                       ~charge:(row_charge (Some separating_guard_max_rows))
                       bad)
-          with Projection_limit -> None in
+          with Projection_limit _ -> None in
         match outcome with
         | Some (Left _) -> loop kept states hit rest
         | Some (Right state) ->
@@ -8920,7 +8934,7 @@ let refutes_recursive_step ?max_rows ~params ~guard step =
       | Left (Terms.Contradiction (_, _, _, lc)) -> Some lc
       | Left _ -> Some dummy_loc
       | Right _ -> None
-  with Projection_limit | Nonlinear_elimination -> None
+  with Projection_limit _ | Nonlinear_elimination -> None
      | Failure msg when msg = "int_of_big_int" -> None
 
 module Linear = struct

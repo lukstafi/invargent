@@ -88,7 +88,7 @@ module Num_sort : Sort.S
     | None -> NumS.satisfiable ?state f
     | Some label ->
       try NumS.satisfiable_charged ~charge:(NumS.traced_row_charge label) ?state f
-      with NumS.Projection_limit -> Aux.Left Sort.Charge_limit
+      with NumS.Projection_limit _ -> Aux.Left Sort.Charge_limit
 
   let implies_cnj state f = NumS.implies_cnj state f
   let holds ?cmp_v q avs st f = NumS.holds ?cmp_v q avs st f

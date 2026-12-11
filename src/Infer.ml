@@ -923,13 +923,13 @@ let constructor_value_bounds decls =
         let checks = List.map (fun (guard,fields,args,loc) ->
             match
               try Some (NumS.satisfiable (guard @ concat_map (child loc) fields))
-              with NumS.Projection_limit -> None
+              with NumS.Projection_limit _ -> None
             with
             | None -> fun _ -> false
             | Some (Left _) -> fun _ -> true
             | Some (Right state) -> fun bound ->
               try NumS.implies_cnj state [index_bound args loc bound]
-              with NumS.Projection_limit -> false) rules in
+              with NumS.Projection_limit _ -> false) rules in
         let prior = List.assoc name previous in
         name, List.filter (fun bound -> List.mem bound prior ||
             List.for_all (fun check -> check bound) checks) pool)
@@ -2267,7 +2267,7 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
             | atom ->
               let plain = replace_loc_atom dummy_loc in
               not (List.exists (fun g -> plain g = plain atom) given)) requires
-      with Contradiction _ | NoAnswer _ | NumS.Projection_limit -> requires in
+      with Contradiction _ | NoAnswer _ | NumS.Projection_limit _ -> requires in
     let nice_typ = hvsubst_typ nice_sb and nice = hvsubst_formula nice_sb in
     let goal = nice_typ goal in
     let nice_binding b =
@@ -2492,7 +2492,7 @@ let recursive_answer ?(written=[]) ?(drop_implied_written=false) bvs loc chi_id 
           | Terms.A (Order_atom a) -> not (OrderS.implies_cnj ord_state [a])
           | Terms.A (Lattice_atom a) -> not (LatticeS.implies_cnj lat_state [a])
           | _ -> true) extra
-    with Contradiction _ | NumS.Projection_limit -> extra
+    with Contradiction _ | NumS.Projection_limit _ -> extra
        | Failure msg when msg = "int_of_big_int" -> extra in
   let phi = phi @ extra in
   let more_sb,phi = separate_subst ~bvs:bound ~apply:true q phi in
@@ -2695,7 +2695,7 @@ let covers_written_domain (_, written_guard, written_ty) inferred loc =
         match NumS.project_exists ~max_rows ~vars:rem goal with
         | [projected] -> NumS.implies_cnj ~max_rows state projected
         | _ -> false
-  with Not_found | Contradiction _ | NumS.Projection_limit | NumS.Nonlinear_elimination -> false
+  with Not_found | Contradiction _ | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false
      | Failure msg when msg = "int_of_big_int" -> false
 
 (* A recursive occurrence instantiates the quantified variables of the written
@@ -2919,7 +2919,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
          let sample facts = NumS.constant_witness ~max_rows:2000 ~integer key facts loc in
          let selected =
            let preferred = try sample (Eq (key,zero,loc) :: facts)
-             with NumS.Projection_limit -> None in
+             with NumS.Projection_limit _ -> None in
            match preferred with
            | Some c -> c
            | None ->
@@ -2938,7 +2938,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
        let admission = numeric_admission admission and key = NumS.num_of t in
        List.concat_map (fun e ->
            try scan i (typ_sort t = Int_sort) key admission [] e
-           with Not_found | NumS.Projection_limit -> []) tests
+           with Not_found | NumS.Projection_limit _ -> []) tests
      with Not_found | Contradiction _ -> []
         | Failure msg when msg = "int_of_big_int" -> [])
   | _ -> []
@@ -3195,7 +3195,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
        leave no admitted input. A sampling miss leaves the proof open. *)
     let admitted_input pre =
       try Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc)
-      with NumS.Projection_limit | NumS.Nonlinear_elimination -> false in
+      with NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false in
     (* Both proofs need a constructor tree with closed, index-free types. *)
     let closed_constructor = function
       | [],[],fields,parent,[] -> Some (fields,parent)
@@ -3274,7 +3274,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
                   | Left _ -> None
                   | Right state -> Some (NumS.formula_of_state state,impossible)) guarded in
               not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
-        with Not_found | NumS.Projection_limit | NumS.Nonlinear_elimination -> false in
+        with Not_found | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false in
       if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
       then Refuted else Unavailable
     | Some (bands,(inferred_bound,actual,_)) ->
@@ -3348,7 +3348,7 @@ let check_key_admission ~enabled ~gamma ~name ~body ~tests bound signature writt
             (unconditional_call_bands name written body)
         then Refuted
         else Unavailable
-  with Not_found | Terms.Contradiction _ | NumS.Projection_limit | NumS.Nonlinear_elimination -> Unavailable
+  with Not_found | Terms.Contradiction _ | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
@@ -5469,8 +5469,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            raise (Internal_inference_error (name, loc, backtrace))
          | Report_toplevel (msg, None) when msg = NumDefs.poly_limit_msg ->
            size_limit msg
-         | NumS.Projection_limit ->
-           size_limit NumS.solver_size_limit_msg);
+         | NumS.Projection_limit cause ->
+           size_limit (NumS.solver_size_limit_msg cause));
         infer_items rest in
     infer_items prog;
     if !time_toplevel then
