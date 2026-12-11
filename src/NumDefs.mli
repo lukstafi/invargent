@@ -51,7 +51,13 @@ val scale_poly : Num.num -> poly -> poly
 val mul_poly : poly -> poly -> poly
 val integer_poly : poly -> bool
 val is_nonlinear_poly : poly -> bool
+(** Exact nonlinearity check. A product's degree is read from its factors
+    without expanding it, and degree-at-most-1 summands are dropped before
+    any tie at the maximal degree expands. *)
 val is_nonlinear_term : term -> bool
+(** Exact nonlinearity check on [t1 - t2]. Drops degree-at-most-1 summands
+    and avoids expanding a unique highest-degree product or an identical pair;
+    only ties at the maximal degree expand. *)
 val is_nonlinear_diff : term -> term -> bool
 val is_nonlinear_rational_term : term -> bool
 val is_nonlinear_rational_diff : term -> term -> bool

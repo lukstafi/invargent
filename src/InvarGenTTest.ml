@@ -3864,16 +3864,24 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                 (String.concat " + " xs) (String.concat " + " ys) in
             Printf.sprintf "let rec large : ∀%s. Num (%s) → Num (%s) = fun v -> v"
               (String.concat ", " (xs @ ys)) product product in
-          (* 3,600 monomials fit the numeric solver's expansion limit. *)
-          let schemes, annot = infer_source (source 60) in
-          assert_equal ~printer:(fun s -> s) "∀x. Num x → Num x"
-            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "large" schemes));
-          check_and_run annot;
+          (* Both 3,600 and 4,096 monomials fit the numeric solver's expansion
+             limit; at 64x64, [NumDefs.is_nonlinear_diff] strips the linear
+             interface variable before checking the residual equation so the
+             4,097-monomial difference does not exceed the cap. *)
+          List.iter (fun n ->
+              let schemes, annot = infer_source (source n) in
+              assert_equal ~msg:(Printf.sprintf "%dx%d" n n)
+                ~printer:(fun s -> s) "∀x. Num x → Num x"
+                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "large" schemes));
+              check_and_run annot)
+            [60; 64];
           (* Type abduction classifies the 4,225-monomial product from its
-             factors. The numeric solver still expands it and reaches its
-             monomial cap, which is reported at the definition by name. The
-             refusal records that cap, not a typing verdict: with a cap of 8,192
-             the identity is inferred as above. *)
+             factors. The numeric solver still expands it across validation,
+             abduction, quantifier splitting and [separate_subst] and reaches
+             its monomial cap, which is reported at the definition by name.
+             Carrying factored products through the numeric solver is tracked
+             on #349; the refusal pins that boundary until the numeric port
+             replaces the expanded-row representation. *)
           match infer_source (source 65) with
           | exception Defs.Report_toplevel (msg, Some loc)
             when msg = "numerical solving exceeded its expansion limit of 4096 \
