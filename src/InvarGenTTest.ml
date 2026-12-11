@@ -5804,7 +5804,15 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match Z with Z -> True | O -> \"dead\")" in
         assert_cli_dead_arm_hint numeric_dead_inner_arm;
-        assert_cli_dead_arm_new_search numeric_dead_inner_arm);
+        assert_cli_dead_arm_new_search numeric_dead_inner_arm;
+        let joint_enclosing_ok =
+          tag_decls ^
+          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
+          "let g t x y =\n" ^
+          "  let v = (match t with True -> (True, x) | False -> (y, True)) in\n" ^
+          "  match B with B -> True | A -> same v" in
+        assert_cli_dead_arm_hint joint_enclosing_ok;
+        assert_cli_dead_arm_new_search joint_enclosing_ok);
       "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -6077,6 +6085,18 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           let_match_nested_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] let_match_nested_mismatch;
+        (* Jointly compatible enclosing live branches must be accumulated
+           together when validating a dead arm against a captured binding. *)
+        let joint_enclosing_mismatch =
+          tag_decls ^
+          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
+          "let g t x y =\n" ^
+          "  let v = (match t with True -> (True, x) | False -> (y, \"s\")) in\n" ^
+          "  match B with B -> True | A -> same v" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          joint_enclosing_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] joint_enclosing_mismatch;
         (* False numeric obligations inside a type-dead arm must produce a
            located refusal under [-allow_dead_code] and no hint by default. *)
         let numeric_dead_body_bad =

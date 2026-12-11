@@ -6166,11 +6166,45 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
               && VarSet.is_empty (VarSet.inter ret_vars (fvs_typ t)))
             sb_all in
       sb_clean, num_st, ord_st, lat_st in
+    let add_compat_group ~splits groups ~st_live ~live_has_sort ~flat_prems
+        ~body ~st_body =
+      let sb_live, _, _, _ = st_live in
+      let subsumed = ref false in
+      let next_groups =
+        List.fold_left (fun acc ((g_prems_st, g_has_sort, g_all_st) as grp) ->
+            match extend_state g_prems_st flat_prems with
+            | g_prems'_st ->
+              let g_all'_st = extend_state g_all_st (flat_prems @ body) in
+              let g_prems_typ, _, _, _ = g_prems_st in
+              let g_prems'_typ, _, _, _ = g_prems'_st in
+              if VarMap.equal (=) sb_live g_prems'_typ && not g_has_sort then
+                subsumed := true;
+              if VarMap.equal (=) g_prems_typ g_prems'_typ
+                 && not live_has_sort then
+                (g_prems'_st, g_has_sort, g_all'_st) :: acc
+              else (
+                incr splits;
+                if !splits > 256 then
+                  raise (Report_toplevel
+                           ("Dead-arm validation exceeded compatibility group limit",
+                            None));
+                (g_prems'_st, g_has_sort || live_has_sort, g_all'_st)
+                :: grp :: acc)
+            | exception Contradiction _ -> grp :: acc)
+          [] !groups in
+      groups :=
+        if !subsumed then List.rev next_groups
+        else (st_live, live_has_sort, st_body) :: List.rev next_groups in
     let check_outer_live ret_vars outer_live st =
+      let groups = ref [] in
+      let splits = ref 0 in
       List.iter (fun (b_prem, b_concl) ->
-          match extend_state st b_prem with
-          | st' ->
-            ignore (extend_state st' (strip_ret ret_vars b_concl))
+          match extend_state_info st b_prem with
+          | st_live, live_has_sort ->
+            let body = strip_ret ret_vars b_concl in
+            let st_body = extend_state st_live body in
+            add_compat_group ~splits groups ~st_live ~live_has_sort
+              ~flat_prems:b_prem ~body ~st_body
           | exception Contradiction _ -> ())
         outer_live in
     let top_live_all =
@@ -6224,34 +6258,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
             let body = concl @ arm_facts @ step_facts in
             let st_body = extend_state st_live body in
             live_brs := (flat_prems, concl @ arm_facts) :: !live_brs;
-            let sb_live, _, _, _ = st_live in
-            let subsumed = ref false in
-            let next_groups =
-              List.fold_left (fun acc ((g_prems_st, g_has_sort, g_all_st) as grp) ->
-                  match extend_state g_prems_st flat_prems with
-                  | g_prems'_st ->
-                    let g_all'_st =
-                      extend_state g_all_st (flat_prems @ body) in
-                    let g_prems_typ, _, _, _ = g_prems_st in
-                    let g_prems'_typ, _, _, _ = g_prems'_st in
-                    if VarMap.equal (=) sb_live g_prems'_typ && not g_has_sort then
-                      subsumed := true;
-                    if VarMap.equal (=) g_prems_typ g_prems'_typ
-                       && not live_has_sort then
-                      (g_prems'_st, g_has_sort, g_all'_st) :: acc
-                    else (
-                      incr split_groups;
-                      if !split_groups > 256 then
-                        raise (Report_toplevel
-                                 ("Dead-arm validation exceeded compatibility group limit",
-                                  None));
-                      (g_prems'_st, g_has_sort || live_has_sort, g_all'_st)
-                      :: grp :: acc)
-                  | exception Contradiction _ -> grp :: acc)
-                [] !live_groups in
-            live_groups :=
-              if !subsumed then List.rev next_groups
-              else (st_live, live_has_sort, st_body) :: List.rev next_groups
+            add_compat_group ~splits:split_groups live_groups ~st_live
+              ~live_has_sort ~flat_prems ~body ~st_body
           | `Dead (sid, dead_prem, step_link, step_ret, prior_facts,
                    prior_prems, rest) ->
             let prev_prem, prev_link, prev_ret, prev_facts, prev_brs =
