@@ -1022,6 +1022,12 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       reset_state ();
       Fun.protect ~finally:reset_state (fun () ->
           ignore (InvarGenT.parse_signature (Lexing.from_string trimmed_sig)));
+      (* A program with no exported bindings emits an empty interface that parses to []. *)
+      let empty_sig = pr_to_str pr_signature [drop_item] in
+      assert_equal ~printer:Fun.id "" empty_sig;
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          assert_equal [] (InvarGenT.parse_signature (Lexing.from_string empty_sig)));
       expect_sig_error "non-val leading word" "var x : Int";
       expect_sig_error "non-val after external" "external var x : Int";
       expect_sig_error "unknown uppercase identifier in formula"

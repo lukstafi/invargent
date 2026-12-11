@@ -998,7 +998,7 @@ lident_list:
       { VNam (name_sort 3 $3, $3) :: $1 }
 ;
 
-structure_item_raw:
+decl_item_raw:
   | opt_docucomment ORDER order_chains
       { Ready (OrderDecl ($1, List.rev $3, get_loc ())) }
   | opt_docucomment ORDER error
@@ -1037,6 +1037,20 @@ structure_item_raw:
 	  "lacking constructor identifier" 3 }
   | opt_docucomment DATACONS UIDENT error
       { unclosed "datacons" 2 ":" 4 }
+  | opt_docucomment DATATYPE UIDENT COLON sort_star_list
+      {
+        if List.length ($5) = 1 then Hashtbl.add unary_typs ($3) ();
+        Ready (TypConstr ($1, CNam ($3), List.rev ($5), get_loc ())) }
+  | opt_docucomment DATATYPE COLON
+      { syntax_error
+	  "lacking type identifier" 3 }
+  | opt_docucomment DATATYPE UIDENT
+      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+;
+
+structure_item_raw:
+  | decl_item_raw
+      { $1 }
   | opt_docucomment
     TYPE UIDENT PLUSEQUAL UIDENT COLON opt_constr_intro typ_star_list
       LONGARROW typ
@@ -1050,10 +1064,6 @@ structure_item_raw:
         let vs, phi = $7 in
         RawValConstr ($1, n, vs, phi, [], $8,
                       Some (CNam $3, rhs_loc 3), rhs_loc 8, get_loc ()) }
-  | opt_docucomment DATATYPE UIDENT COLON sort_star_list
-      {
-        if List.length ($5) = 1 then Hashtbl.add unary_typs ($3) ();
-        Ready (TypConstr ($1, CNam ($3), List.rev ($5), get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON sort_star_list
       {
         if List.length ($7) = 1 then Hashtbl.add unary_typs ($3) ();
@@ -1062,11 +1072,6 @@ structure_item_raw:
       {
         if List.length ($6) = 1 then Hashtbl.add unary_typs ($4) ();
         Ready (PrimTyp ($1, CNam ($4), List.rev ($6), $8, get_loc ())) }
-  | opt_docucomment DATATYPE COLON
-      { syntax_error
-	  "lacking type identifier" 3 }
-  | opt_docucomment DATATYPE UIDENT
-      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT
       { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT EQUAL STRING
@@ -1161,30 +1166,13 @@ program:
 ;
 
 sig_item_raw:
-  | opt_docucomment ORDER order_chains
-      { Ready (OrderDecl ($1, List.rev $3, get_loc ())) }
-  | opt_docucomment LATTICE lattice_chains
-      { Ready (LatticeDecl ($1, List.rev $3, get_loc ())) }
-  | opt_docucomment DATATYPE UIDENT COLON sort_star_list
-      { if List.length $5 = 1 then Hashtbl.add unary_typs $3 ();
-        Ready (TypConstr ($1, CNam $3, List.rev $5, get_loc ())) }
-  | opt_docucomment DATATYPE UIDENT
-      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+  | decl_item_raw
+      { $1 }
   | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list
       { if List.length $6 = 1 then Hashtbl.add unary_typs $4 ();
         Ready (PrimTyp ($1, CNam $4, List.rev $6, $4, get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT
       { Ready (PrimTyp ($1, CNam $4, [], $4, get_loc ())) }
-  | opt_docucomment
-    DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW typ
-      { let n = CNam $3 in
-        if List.length $6 = 1 then Hashtbl.add unary_vals n ();
-        let vs, phi = $5 in
-        RawValConstr ($1, n, vs, phi, List.rev $6, $8, None, rhs_loc 8, get_loc ()) }
-  | opt_docucomment DATACONS UIDENT COLON opt_constr_intro typ
-      { let n = CNam $3 in
-        let vs, phi = $5 in
-        RawValConstr ($1, n, vs, phi, [], $6, None, rhs_loc 6, get_loc ()) }
   | opt_docucomment EXTERNAL lident COLON opt_constr_intro typ
       { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $3, get_loc ())) }
   | opt_docucomment EXTERNAL LIDENT_RESERVED lident COLON opt_constr_intro typ

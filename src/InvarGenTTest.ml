@@ -253,11 +253,21 @@ let skip_non_63_bit_fixture run =
       skip_if (Sys.int_size <> 63) "63-bit int fixture";
       run ())
 
-(* Every fixture registered by [test_case] or [run_example] in [tests],
-   active or under [~todo_reason], with whether it needs 63-bit ints.
-   Checked against [examples/*.gadti.target] so no target goes uncompared
-   silently. *)
+(* Every fixture compared by a runnable golden case in [tests], with whether
+   it needs 63-bit ints. Cases skipped with [~todo_reason] are excluded so no
+   target goes uncompared silently. *)
 let golden_targets : (string, bool) Hashtbl.t = Hashtbl.create 300
+
+let register_golden_target ?(needs_63_bit=false) name =
+  let prev = Option.value ~default:false (Hashtbl.find_opt golden_targets name) in
+  Hashtbl.replace golden_targets name (prev || needs_63_bit)
+
+let compare_additional_target name =
+  register_golden_target name;
+  fun out ->
+    assert_equal ~cmp:equal_signature_tokens ~printer:(fun x -> x)
+      (input_file (example_path name ^ ".gadti.target"))
+      (input_file (out ^ ".gadti"))
 
 let test_case ?description ?around ?todo_reason
     ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
@@ -269,12 +279,11 @@ let test_case ?description ?around ?todo_reason
     ?abd_rotations ?num_abd_timeout
     ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
     ?(after=fun _ -> ()) file =
-  let name = Filename.basename file in
-  let needs_63_bit = match around with
-    | Some f -> f == skip_non_63_bit_fixture
-    | None -> false in
-  let prev = Option.value ~default:false (Hashtbl.find_opt golden_targets name) in
-  Hashtbl.replace golden_targets name (prev || needs_63_bit);
+  if Option.is_none todo_reason then (
+    let needs_63_bit = match around with
+      | Some f -> f == skip_non_63_bit_fixture
+      | None -> false in
+    register_golden_target ~needs_63_bit (Filename.basename file));
   fixture_case ?description ?around ?todo_reason file @@ fun case ->
   if !debug then Printexc.record_backtrace true;
   Terms.reset_state ();
@@ -1565,9 +1574,8 @@ let tests =
                   match In_channel.with_open_text path (fun input ->
                       let lexbuf = Lexing.from_channel input in
                       Lexing.set_filename lexbuf path;
-                      InvarGenT.parse_signature lexbuf) with
-                  | [] -> Some (file ^ ": empty signature")
-                  | _ -> None
+                      ignore (InvarGenT.parse_signature lexbuf)) with
+                  | () -> None
                   | exception Defs.Report_toplevel (msg, loc) ->
                     let place = match loc with
                       | None -> file
@@ -7243,7 +7251,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
         ~todo_reason:"#207: no limit (cost only); unannotated passes via fixed_for_retry (see bench/results/results.csv) and is skipped for CI time; binary_plus_harder_annotated checks with the written type"
         ~around:skip_debug_fixture
         "binary_plus_harder";
-      test_case ~around:skip_debug_fixture "binary_plus_harder_annotated";
+      test_case ~around:skip_debug_fixture
+        ~after:(compare_additional_target "binary_plus_harder")
+        "binary_plus_harder_annotated";
       test_case ~around:skip_debug_fixture "flatten_pairs";
       test_case ~around:skip_debug_fixture "flatten_quadrs";
       test_case ~around:skip_debug_fixture ~ty_abd_timeout:3000 ~abd_rotations:4 "flatten_septs";
