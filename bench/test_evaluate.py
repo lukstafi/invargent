@@ -24,13 +24,16 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 `compare.py` diffs (including `--ablation` and `--ignore-strategies`),
 `CheckProgramFlags --list` and `parity_tally.py` classification and CSV
 diffing, target matching under the lexer's aliases (checked against
-src/Lexer.mll), `evaluate.py` doctests, and CLI selection validation for
+src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
+locale independence, invalid UTF-8 on normal and timeout paths, binary Git
+reads, and an AST guard over `evaluate.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
 With CI's warning setting, the smoke wrappers read only lines beginning
 with `ResourceWarning: unclosed file ` in these two drivers' stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
+import ast
 import collections
 import contextlib
 import csv
@@ -5670,6 +5673,273 @@ class ResourceWarningWrapperTest(unittest.TestCase):
                         else:
                             run_bench(script, [], env)
                     self.assertEqual(procs[0].returncode, 0, procs[0].stderr)
+
+
+class ToolOutputDecodingTest(unittest.TestCase):
+    def test_run_split_decodes_invalid_utf8_on_normal_exit(self):
+        cmd = [
+            sys.executable, "-I", "-c",
+            "import sys; "
+            "sys.stdout.buffer.write(b'ok \\xff\\r\\nline2\\r'); "
+            "sys.stderr.buffer.write(b't10 \\xe2\\x86'); "
+            "sys.exit(3)",
+        ]
+        status, out, err, _ = evaluate.run_split(cmd, 15)
+        self.assertEqual(status, 3)
+        self.assertEqual(out, "ok \\xff\nline2\n")
+        self.assertEqual(err, "t10 \\xe2\\x86")
+
+    def test_run_split_decodes_truncated_utf8_on_timeout(self):
+        # Real child: POSIX /bin/sh builtin printf writes the first two bytes
+        # of UTF-8 U+2192 plus CRLF without interpreter startup latency, leaves
+        # stderr unread (None), and execs sleep so timeout kill closes pipes.
+        cmd = [
+            "/bin/sh", "-c",
+            "printf 't10 \\342\\206\\r\\n'; exec sleep 60",
+        ]
+        status, out, err, _ = evaluate.run_split(cmd, 2)
+        self.assertIsNone(status)
+        self.assertEqual(out, "t10 \\xe2\\x86\n")
+        self.assertEqual(err, "")
+
+        # Deterministic controls for partial non-UTF-8 on either stream while
+        # the other stream is unread (None).
+        for raw_out, raw_err, exp_out, exp_err in (
+            (b"t10 \xe2\x86\r\n", None, "t10 \\xe2\\x86\n", ""),
+            (None, b"err \xff\r\n", "", "err \\xff\n"),
+        ):
+            with self.subTest(raw_out=raw_out, raw_err=raw_err):
+                exc = subprocess.TimeoutExpired(
+                    cmd=["x"], timeout=1, output=raw_out, stderr=raw_err
+                )
+                with mock.patch.object(evaluate.subprocess, "run", side_effect=exc):
+                    status2, out2, err2, _ = evaluate.run_split(["x"], 1)
+                self.assertIsNone(status2)
+                self.assertEqual(out2, exp_out)
+                self.assertEqual(err2, exp_err)
+
+    def test_first_line_and_strategies_decode_invalid_utf8(self):
+        cmd_out = [
+            sys.executable, "-I", "-c",
+            "import sys; sys.stdout.buffer.write(b'tool \\xe2\\x86\\x92 \\xff\\r\\nsecond\\n')",
+        ]
+        self.assertEqual(evaluate.first_line(cmd_out), "tool → \\xff")
+
+        cmd_err = [
+            sys.executable, "-I", "-c",
+            "import sys; sys.stderr.buffer.write(b'err \\xff\\nline2\\n')",
+        ]
+        self.assertEqual(evaluate.first_line(cmd_err), "err \\xff")
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-strat-decode-", dir=temp_parent()
+        ) as scratch:
+            fake_exe = os.path.join(scratch, "invargent")
+            with open(fake_exe, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "sys.stdout.buffer.write(b'strat_a \\xe2\\x86\\x92 desc \\xff\\n')\n"
+                )
+            os.chmod(fake_exe, 0o755)
+
+            csv_path = os.path.join(scratch, "ablation.csv")
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("# strategies: strat_a\n")
+                w = csv.writer(f)
+                w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
+                w.writerow([
+                    "broader_guard", "sprint", "none", "accepts", "0.10",
+                    "accepts", "0.10", "reached: strat_a", "", "", "abc", "",
+                ])
+                w.writerow([
+                    "broader_guard", "sprint", "strat_a", "rejects", "0.10",
+                    "accepts", "0.10", "t10 → t10", "", "", "abc", "",
+                ])
+
+            with mock.patch.object(evaluate, "EXE", fake_exe):
+                self.assertEqual(evaluate.strategies(), ["strat_a"])
+                evaluate.render_ablation(scratch, ["invargent: deadbeef", "strategies: strat_a"])
+            md = evaluate.read_text(os.path.join(scratch, "ablation.md"))
+            self.assertIn("→ desc \\xff", md)
+
+    def test_invargent_rev_reads_git_output_as_bytes(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-git-bytes-", dir=temp_parent()
+        ) as fake_bin:
+            fake_git = os.path.join(fake_bin, "git")
+            with open(fake_git, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import os, sys\n"
+                    "if sys.argv[1] == 'rev-parse':\n"
+                    "    sys.stdout.buffer.write(b'deadbeef\\n')\n"
+                    "elif sys.argv[1] == 'status' and os.environ.get('FAKE_GIT_DIRTY') == '1':\n"
+                    "    sys.stdout.buffer.write(b' M src/bad\\xff.ml\\n')\n"
+                )
+            os.chmod(fake_git, 0o755)
+            path_env = fake_bin + os.pathsep + os.environ.get("PATH", "")
+
+            with mock.patch.dict(os.environ, {"PATH": path_env, "FAKE_GIT_DIRTY": "1"}):
+                self.assertEqual(evaluate.invargent_rev(), "deadbeef (uncommitted changes)")
+            with mock.patch.dict(os.environ, {"PATH": path_env, "FAKE_GIT_DIRTY": "0"}):
+                self.assertEqual(evaluate.invargent_rev(), "deadbeef")
+
+    def test_locale_independent_decoding_and_utf8_writers(self):
+        probe = textwrap.dedent(
+            """\
+            import codecs, json, locale, os, sys, tempfile, types
+            sys.path.insert(0, sys.argv[1])
+            req_loc = sys.argv[2]
+            import evaluate
+
+            try:
+                locale.setlocale(locale.LC_CTYPE, req_loc)
+            except locale.Error as e:
+                print(json.dumps({"skipped": True, "reason": str(e)}))
+                sys.exit(0)
+
+            enc = locale.getpreferredencoding(False)
+            codec = codecs.lookup(enc).name
+            if codec == "utf-8":
+                print(json.dumps({"skipped": True, "reason": f"UTF-8 ({enc})"}))
+                sys.exit(0)
+
+            echo_cmd = [
+                sys.executable, "-I", "-c",
+                "import sys; "
+                "sys.stdout.buffer.write(b't10 \\\\xe2\\\\x86\\\\x92 t10\\\\n'); "
+                "sys.stdout.buffer.write(sys.stdin.buffer.read())",
+            ]
+            status, out, err, _ = evaluate.run_split(echo_cmd, 15, stdin="\\u2200\\n")
+            ver_cmd = [
+                sys.executable, "-I", "-c",
+                "import sys; sys.stdout.buffer.write(b'v1 \\\\xe2\\\\x86\\\\x92 2\\\\n')",
+            ]
+            ver = evaluate.first_line(ver_cmd)
+
+            with tempfile.TemporaryDirectory() as out_dir:
+                args = types.SimpleNamespace(
+                    out=out_dir, ablation_full=False, infer_timeout=10, jobs=1
+                )
+                rows = [("broader_guard", "sprint", "", "", "")]
+                base = {
+                    "broader_guard": {
+                        "verdict": "accepts", "time": 0.1,
+                        "reached": ["strat_a"], "budget_hints": [],
+                    }
+                }
+                cells = {
+                    ("broader_guard", "strat_a"): (
+                        "rejects",
+                        {
+                            "verdict": "rejects", "time": 0.1,
+                            "detail": "t10 \\u2192 t10", "budget_hints": [],
+                        },
+                    )
+                }
+                evaluate.write_ablation(
+                    rows, ["strat_a"], base, cells, args, ["invargent: deadbeef"],
+                    hashes={"broader_guard": "abc"},
+                )
+                with open(os.path.join(out_dir, "ablation.csv"), "rb") as f:
+                    csv_bytes = f.read()
+
+            print(json.dumps({
+                "skipped": False,
+                "encoding": enc,
+                "codec": codec,
+                "status": status,
+                "out": out,
+                "err": err,
+                "ver": ver,
+                "csv_has_utf8_arrow": "t10 \\u2192 t10".encode("utf-8") in csv_bytes,
+            }))
+            """
+        )
+        tested_c = False
+        for loc, expected_codec in (("C", "ascii"), ("en_US.ISO8859-1", "iso8859-1")):
+            with self.subTest(locale=loc):
+                env = dict(os.environ)
+                env.pop("LANG", None)
+                for key in list(env):
+                    if key.startswith("LC_"):
+                        env.pop(key)
+                env["LC_ALL"] = loc
+                env["PYTHONUTF8"] = "0"
+                env["PYTHONCOERCECLOCALE"] = "0"
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-c", probe, BENCH_DIR, loc],
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                payload = json.loads(proc.stdout)
+                if payload["skipped"]:
+                    self.assertNotEqual(
+                        loc, "C",
+                        f"C locale unexpectedly skipped ({payload.get('reason')})",
+                    )
+                    continue
+                if loc == "C":
+                    tested_c = True
+                self.assertEqual(payload["codec"], expected_codec)
+                self.assertEqual(payload["status"], 0)
+                self.assertEqual(payload["out"], "t10 → t10\n∀\n")
+                self.assertEqual(payload["err"], "")
+                self.assertEqual(payload["ver"], "v1 → 2")
+                self.assertTrue(payload["csv_has_utf8_arrow"])
+        self.assertTrue(tested_c)
+
+    def test_evaluate_has_no_locale_default_text_io_ast(self):
+        """Static guard over bench/evaluate.py only.
+
+        Checks every `open(...)` call whose mode is not a string literal
+        containing 'b' (requiring a non-None `encoding` keyword) and every
+        `subprocess.{run,Popen,check_output,check_call,call}` call (forbidding
+        `text`, `universal_newlines`, `encoding`, and `errors` keywords so all
+        captured output decodes through `decode_output`). Does not inspect
+        other modules under bench/ or dynamic wrappers around open/subprocess.
+        """
+        tree = ast.parse(evaluate.read_text(EVALUATE_PY), filename=EVALUATE_PY)
+        violations = []
+        subproc_fns = {"run", "Popen", "check_output", "check_call", "call"}
+        forbidden_subproc_kw = {"text", "universal_newlines", "encoding", "errors"}
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == "open":
+                mode_node = node.args[1] if len(node.args) >= 2 else None
+                for kw in node.keywords:
+                    if kw.arg == "mode":
+                        mode_node = kw.value
+                is_binary = (
+                    isinstance(mode_node, ast.Constant)
+                    and isinstance(mode_node.value, str)
+                    and "b" in mode_node.value
+                )
+                if not is_binary:
+                    enc_kw = next((kw for kw in node.keywords if kw.arg == "encoding"), None)
+                    if enc_kw is None or (
+                        isinstance(enc_kw.value, ast.Constant) and enc_kw.value.value is None
+                    ):
+                        violations.append(f"L{node.lineno}: open() without encoding=")
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "subprocess"
+                and node.func.attr in subproc_fns
+            ):
+                bad = sorted(
+                    kw.arg for kw in node.keywords if kw.arg in forbidden_subproc_kw
+                )
+                if bad:
+                    violations.append(
+                        f"L{node.lineno}: subprocess.{node.func.attr}() with {', '.join(bad)}"
+                    )
+
+        self.assertEqual(violations, [], "\n".join(violations))
 
 
 if __name__ == "__main__":
