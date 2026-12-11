@@ -582,6 +582,29 @@ let is_stream_kind = function
   | Unix.S_CHR | Unix.S_FIFO | Unix.S_SOCK -> true
   | Unix.S_REG | Unix.S_DIR | Unix.S_BLK | Unix.S_LNK -> false
 
+(** Opens an existing stream destination ([S_CHR], [S_FIFO], or [S_SOCK])
+    for writing without [O_CREAT] or [O_TRUNC], verifying the opened
+    descriptor with [Unix.fstat] so a pathname change after [lstat]/[stat]
+    can neither create a regular file nor truncate an existing one. *)
+let open_stream_for_write path =
+  let fail err = raise (Sys_error (path ^ ": " ^ Unix.error_message err)) in
+  let fd =
+    try Unix.openfile path Unix.[O_WRONLY; O_CLOEXEC] 0
+    with Unix.Unix_error (err, _, _) -> fail err in
+  let kind =
+    try (Unix.fstat fd).Unix.st_kind
+    with
+    | Unix.Unix_error (err, _, _) ->
+      (try Unix.close fd with Unix.Unix_error _ -> ());
+      fail err
+    | exn ->
+      (try Unix.close fd with Unix.Unix_error _ -> ());
+      raise exn in
+  if not (is_stream_kind kind) then (
+    (try Unix.close fd with Unix.Unix_error _ -> ());
+    raise (Sys_error (path ^ ": destination changed to non-stream file")));
+  Unix.out_channel_of_descr fd
+
 (** Prints [x] with [printer] to [path] so that a reader of a regular file
     never finds partial text there. Recognised destinations (closed):
     - [path] absent, or a regular file that is not a symbolic link: the text
@@ -602,9 +625,11 @@ let is_stream_kind = function
       sibling, is written in place through [path], as [open_out] would.
     - when [allow_in_place_regular] is [false]: only genuine stream
       destinations ([S_CHR], [S_FIFO], [S_SOCK], directly or through a
-      symbolic link) are written in place; a symbolic link to any other
-      target, a dangling symbolic link, or a regular file whose directory
-      refuses sibling creation fails with [Sys_error] before [path] is opened.
+      symbolic link) are written in place, opened without [O_CREAT] or
+      [O_TRUNC] and re-verified on the opened descriptor via [Unix.fstat];
+      a symbolic link to any other target, a dangling symbolic link, or a
+      regular file whose directory refuses sibling creation fails with
+      [Sys_error] before [path] is opened.
     Errors are raised as [Sys_error]. *)
 let write_file_atomically ?(allow_in_place_regular = true) path printer x =
   let print channel =
@@ -618,12 +643,17 @@ let write_file_atomically ?(allow_in_place_regular = true) path printer x =
     let channel = open_out path in
     (try print channel with exn -> close_out_noerr channel; raise exn);
     close_out channel in
+  let in_place_stream () =
+    let channel = open_stream_for_write path in
+    (try print channel with exn -> close_out_noerr channel; raise exn);
+    close_out channel in
   match existing with
   | Some st when st.Unix.st_kind <> Unix.S_REG ->
-    if allow_in_place_regular || is_stream_kind st.Unix.st_kind then in_place ()
+    if allow_in_place_regular then in_place ()
+    else if is_stream_kind st.Unix.st_kind then in_place_stream ()
     else if st.Unix.st_kind = Unix.S_LNK then
       (match Unix.stat path with
-       | target when is_stream_kind target.Unix.st_kind -> in_place ()
+       | target when is_stream_kind target.Unix.st_kind -> in_place_stream ()
        | target when target.Unix.st_kind = Unix.S_DIR -> fail Unix.EISDIR
        | _ ->
          raise (Sys_error (path ^ ": refusing non-atomic export through symbolic link"))

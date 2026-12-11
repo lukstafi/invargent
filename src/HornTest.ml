@@ -1551,6 +1551,24 @@ let later_ok = need_pos 2
                 let n = Unix.read reader2 buf 0 4096 in
                 assert_bool "symlink to FIFO receives the Horn export"
                   (String.ends_with ~suffix:"\n(check-sat)\n" (Bytes.sub_string buf 0 n)));
+            (* Strict stream open neither creates an absent path nor truncates a
+               regular file if a pathname changes after lstat/stat. *)
+            let vanished = Filename.concat dir "vanished.smt2" in
+            assert_raises
+              (Sys_error (vanished ^ ": " ^ Unix.error_message Unix.ENOENT))
+              (fun () -> ignore (Aux.open_stream_for_write vanished));
+            assert_bool "strict stream open does not create an absent file"
+              (not (Sys.file_exists vanished));
+            assert_raises
+              (Sys_error (target ^ ": destination changed to non-stream file"))
+              (fun () -> ignore (Aux.open_stream_for_write target));
+            assert_equal ~msg:"strict stream open does not truncate a regular file"
+              ~printer:Fun.id "prior target\n" (InvarGenTTest.input_file target);
+            assert_raises
+              (Sys_error (link ^ ": destination changed to non-stream file"))
+              (fun () -> ignore (Aux.open_stream_for_write link));
+            assert_equal ~msg:"strict stream open through symlink keeps target bytes"
+              ~printer:Fun.id "prior target\n" (InvarGenTTest.input_file target);
             (* A 255-byte filename still publishes through the short fallback prefix. *)
             let long_out = Filename.concat dir (String.make 250 'h' ^ ".smt2") in
             with_settings ~output:long_out (fun () -> Horn.export ~source:"test" annot);
