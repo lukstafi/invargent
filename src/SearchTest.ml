@@ -529,7 +529,7 @@ let tests = "Search" >::: [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
         ] in
         let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
-        S.solve ~settings:Settings.default ~check_only:[] ~arms:[]
+        S.solve_clauses ~settings:Settings.default ~check_only:[] ~arms:[]
           q_mock [] (Hashtbl.create 1) brs in
       (* When round 1's finish gets cut = None on round 2's failure, it returns
          Abort so round 0's finish must NOT call cut or retry round 0. *)
@@ -804,7 +804,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
       ] in
       let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
-      match S.solve ~settings:Settings.default ~check_only:[] ~arms:[]
+      match S.solve_clauses ~settings:Settings.default ~check_only:[] ~arms:[]
               q_mock [] (Hashtbl.create 1) brs with
       | Error (f, _) ->
         assert_bool "stale num_timeout from pass 0 must be cleared by clean later passes"
@@ -862,7 +862,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         ] in
         let q_mock = { Defs.empty_q with uni_v = (fun v -> v = b) } in
         let settings = { Settings.default with budget } in
-        match S.solve ~settings ~check_only:[] ~arms:[]
+        match S.solve_clauses ~settings ~check_only:[] ~arms:[]
                 q_mock [] (Hashtbl.create 1) brs with
         | Ok _ -> assert_failure "expected timeout on repeating retry cycle"
         | Error (f, _) ->
@@ -1191,35 +1191,35 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let next_phase = S.seed_phase seed in
       assert_equal ~printer:string_of_int 3 next_phase.elapsed;
       assert_equal ~printer:string_of_int 2 next_phase.rounds_left;
-      (* Resuming on the originating session via S.solve_session ~seed must reuse
+      (* Resuming on the originating session via S.solve ~seed must reuse
          renamed_w without allocating a new witness. *)
       seen_pos_vars := [];
       abd_rounds := [];
       mode := `Resume_converge;
-      (match S.solve_session session ~seed () with
+      (match S.solve session ~seed () with
        | Ok res -> assert_equal ~printer:string_of_int 3 res.last_round
        | Error (f, _) ->
-         assert_failure ("expected seeded solve_session to converge, got: " ^ Printexc.to_string f.exn));
+         assert_failure ("expected seeded solve to converge, got: " ^ Printexc.to_string f.exn));
       assert_equal ~msg:"resumed host must observe the exact same renamed witness"
         [renamed_w] !seen_pos_vars;
-      assert_equal ~msg:"resumed solve_session must start at pass 3" [3] !abd_rounds;
+      assert_equal ~msg:"resumed solve must start at pass 3" [3] !abd_rounds;
       (* Contrast: a fresh session allocates a distinct witness name for b_pos,
-         and solve_session rejects a seed from a different session. *)
+         and solve rejects a seed from a different session. *)
       let fresh_session =
         S.prepare ~settings ~check_only:[] ~arms:[] q_mock [] (Hashtbl.create 1) brs in
       let mismatched_rejected =
-        try ignore (S.solve_session fresh_session ~seed ()); false
+        try ignore (S.solve fresh_session ~seed ()); false
         with Invalid_argument _ -> true in
-      assert_bool "solve_session must reject a seed belonging to a different session"
+      assert_bool "solve must reject a seed belonging to a different session"
         mismatched_rejected;
       let cfalse_branch_rejected =
         try
-          ignore (S.solve_session session ~seed
+          ignore (S.solve session ~seed
                     ~branches:[{ Problem.is_nonrec = true; prem = [];
                                  concl = [CFalse dummy_loc] }] ());
           false
         with Invalid_argument _ -> true in
-      assert_bool "solve_session must reject CFalse negative checks passed via ~branches"
+      assert_bool "solve must reject CFalse negative checks passed via ~branches"
         cfalse_branch_rejected;
       seen_pos_vars := [];
       mode := `Producer;
@@ -1228,7 +1228,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | _ -> assert_failure "expected fresh-session run to converge");
       assert_bool "fresh session must allocate a different witness name"
         (List.exists (fun v -> v <> renamed_w) !seen_pos_vars);
-      (* Restoring an omitted caller changes the verdict through solve_session ~seed. *)
+      (* Restoring an omitted caller changes the verdict through S.solve ~seed. *)
       let brs_with_caller = brs @ [
         [PredVarU (1, TVar b_neg, dummy_loc)],
         [Eqty (TVar b_caller, ty_unit, dummy_loc)];
@@ -1248,15 +1248,15 @@ let check_half : ∀x. Num x → Bool = fun x ->
         | _ -> assert_failure "expected producer-only subset to converge" in
       let prod_seed = Option.get (S.resume_seed prod_conv) in
       mode := `Resume_converge;
-      (match S.solve_session caller_session ~seed:prod_seed ~branches:producer_only () with
+      (match S.solve caller_session ~seed:prod_seed ~branches:producer_only () with
        | Ok _ -> ()
        | Error (f, _) ->
          assert_failure ("expected producer-only seeded solve to stay Ok, got: " ^
                          Printexc.to_string f.exn));
-      (match S.solve_session caller_session ~seed:prod_seed () with
+      (match S.solve caller_session ~seed:prod_seed () with
        | Error ({ exn = NoAnswer (Type_sort, "caller obligation failed", _, _); _ }, _) -> ()
        | Ok _ ->
-         assert_failure "restoring omitted caller via solve_session ~seed must change verdict to Error"
+         assert_failure "restoring omitted caller via S.solve ~seed must change verdict to Error"
        | Error (f, _) ->
          assert_failure ("unexpected error on restored caller: " ^ Printexc.to_string f.exn));
       (* Budget charging: a diverging seeded run starting with rounds_left = 2
@@ -1605,7 +1605,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       raise_in_check := true;
       let check_raised =
         try
-          ignore (S.solve ~settings ~check_only:[] ~arms:[]
+          ignore (S.solve_clauses ~settings ~check_only:[] ~arms:[]
                     empty_q [] (Hashtbl.create 1) []);
           false
         with NumS.Projection_limit NumS.Rows -> true in
@@ -1620,7 +1620,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         [Eqty (TCons (CNam "Int", []), TCons (booltype, []), dummy_loc)], [], dummy_loc in
       let arm_cb sort loc =
         raise (Contradiction (sort, "arm callback boom", None, loc)) in
-      (match S.solve ~settings ~check_only:[] ~arms:[unreachable_arm]
+      (match S.solve_clauses ~settings ~check_only:[] ~arms:[unreachable_arm]
                ~on_unreachable_arm:arm_cb empty_q [] (Hashtbl.create 1) [] with
        | Error (f, r) ->
          (match f.exn with
@@ -1676,5 +1676,34 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_equal ~msg:"unexpected finish exception must update last_solve_pass"
             ~printer:string_of_int 2 !Invariants.last_solve_pass;
           assert_equal ~msg:"unexpected finish exception must emit failed-after-convergence once"
-            [("failed-after-convergence", 2)] !end_events));
+            [("failed-after-convergence", 2)] !end_events;
+          (* 5. Reachable assert false at a check_only location produces a typed
+                check failure with clear flags; restore flags and last_solve_pass
+                BEFORE invoking on_solve_end, so a raising observer sees cleared
+                flags and cannot leave stale iter_timeout set afterwards. *)
+          let observed_in_end = ref None in
+          let raising_settings = {
+            Settings.default with
+            on_solve_end = (fun status r ->
+                observed_in_end :=
+                  Some (status, r, Defs.save_solver_flags (), !Invariants.last_solve_pass);
+                failwith "observer boom");
+          } in
+          Defs.restore_solver_flags { empty_solver_flags with iter_timeout = true };
+          Invariants.last_solve_pass := 99;
+          let observer_raised =
+            try
+              ignore (SearchReplays.solve ~settings:raising_settings
+                        ~check_only:[dummy_loc] ~uses_pos_assertions:false
+                        empty_q [] (Hashtbl.create 1) [[], [CFalse dummy_loc]]);
+              false
+            with Failure msg when msg = "observer boom" -> true in
+          assert_bool "raising on_solve_end must propagate" observer_raised;
+          assert_equal ~msg:"on_solve_end must observe restored empty flags and round 2"
+            (Some ("failed-after-convergence", 2, empty_solver_flags, 2))
+            !observed_in_end;
+          assert_equal ~msg:"stale iter_timeout must remain cleared after raising observer"
+            empty_solver_flags (Defs.save_solver_flags ());
+          assert_equal ~msg:"last_solve_pass must remain updated after raising observer"
+            ~printer:string_of_int 2 !Invariants.last_solve_pass));
 ]

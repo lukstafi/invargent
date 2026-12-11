@@ -61,18 +61,6 @@ let route_call_inputs outcome ~on_replay ~on_passthrough =
     on_replay orig_f
   | other -> on_passthrough other
 
-let add_export_guard (q : Quantifier.t) (e : Invariants.export)
-    (sol : Problem.solution) =
-  let id = q.find_chi e.owner in
-  let pred = Problem.Pred.make ~kind:Problem.Pred.Invariant id in
-  let guard_f = NumS.num_to_formula e.guard in
-  let guard_vs = NumDefs.fvs_formula e.guard in
-  let sol' = Problem.Pred.Map.update pred (Option.map (fun (vs, phi) ->
-      let extra =
-        VarSet.elements (VarSet.diff guard_vs (vars_of_list vs)) in
-      vs @ extra, guard_f @ phi)) sol.sol in
-  { sol with sol = sol' }
-
 (* Bound on runs inside [solve]:
    - [call_inputs]: at most two runs per proposal (producers + resumed full),
      at most one initial proposal plus one per strictly shrinking deferred set;
@@ -225,12 +213,14 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
               Search_impl.owner_implies session ~owner:e.owner ~solution
                 (NumS.formula_of_sort e.instantiated) in
             try
-              let sol' = add_export_guard q e (Search_impl.converged_solution conv) in
-              if not (keeps_guard sol') then Error (fail_export e)
+              let conv' =
+                Search_impl.add_owner_guard ~owner:e.owner
+                  ~guard:(NumS.num_to_formula e.guard) conv in
+              if not (keeps_guard (Search_impl.converged_solution conv')) then
+                Error (fail_export e)
               else
                 match
-                  Search_impl.resume_seed ~solution:sol'
-                    ~flags:Defs.empty_solver_flags conv
+                  Search_impl.resume_seed ~flags:Defs.empty_solver_flags conv'
                 with
                 | None -> Error (fail_export e)
                 | Some seed ->
@@ -269,17 +259,15 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
         settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") r;
         raise f.exn
       | Ok (Search_impl.Run_ok conv) ->
-        let finalized =
-          try Search_impl.finalize ~check:settle conv
-          with exn ->
-            let bt = Printexc.get_raw_backtrace () in
-            Invariants.last_solve_pass := get_round ();
-            Printexc.raise_with_backtrace exn bt in
-        match finalized with
-        | Error (f, r) ->
-          Defs.restore_solver_flags f.flags;
-          Invariants.last_solve_pass := r;
-          raise f.exn
+        match
+          Search_impl.finalize ~check:settle
+            ~before_error_end:(fun f r ->
+                Defs.restore_solver_flags f.flags;
+                Invariants.last_solve_pass := r)
+            ~before_exn_end:(fun r -> Invariants.last_solve_pass := r)
+            conv
+        with
+        | Error (f, _) -> raise f.exn
         | Ok res ->
           (* [finalize] invokes [on_solve_end "converged"] before returning, so
              a raising observer never leaves committed packages in [sigma]. *)

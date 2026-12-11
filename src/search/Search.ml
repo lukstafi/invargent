@@ -107,6 +107,16 @@ module Make
   let merge_num_abd_flags saved (c : converged) =
     { c with flags = Problem.merge_num_abd_flags saved c.flags }
 
+  let add_owner_guard ~owner ~guard (c : converged) =
+    let id = c.session.q.find_chi owner in
+    let pred = Pred.make ~kind:Pred.Invariant id in
+    let guard_vs = fvs_formula guard in
+    let sol' = Pred.Map.update pred (Option.map (fun (vs, phi) ->
+        let extra =
+          VarSet.elements (VarSet.diff guard_vs (vars_of_list vs)) in
+        vs @ extra, guard @ phi)) c.solution.sol in
+    { c with solution = { c.solution with sol = sol' } }
+
   type descent = {
     d_phase : Phase.t;
     d_seen_finite_states : Sorts.finite_history;
@@ -124,11 +134,11 @@ module Make
     flags : solver_flags;
   }
 
-  let resume_seed ?solution ?flags (conv : converged) =
+  let resume_seed ?flags (conv : converged) =
     let s = conv.session in
     Option.map (fun phase -> {
           session = s;
-          solution = Option.value ~default:conv.solution solution;
+          solution = conv.solution;
           phase;
           flags = Option.value ~default:conv.flags flags;
         }) (Phase.resume s.settings conv.phase)
@@ -1210,7 +1220,10 @@ module Make
     | Error (Refused f) -> Error f
     | Error (Proposed _) -> assert false
 
-  let finalize ?(check = default_check) (conv : converged) :
+  let finalize ?(check = default_check)
+      ?(before_error_end = fun _ _ -> ())
+      ?(before_exn_end = fun _ -> ())
+      (conv : converged) :
       (solve_result, failure * int) result =
     let s = conv.session in
     match
@@ -1225,17 +1238,19 @@ module Make
       s.settings.on_solve_end "converged" result.last_round;
       Ok result
     | Error f ->
+      before_error_end f s.last_round;
       s.settings.on_solve_end "failed-after-convergence" s.last_round;
       Error (f, s.last_round)
     | exception exn ->
       let bt = Printexc.get_raw_backtrace () in
+      before_exn_end s.last_round;
       s.settings.on_solve_end "failed-after-convergence" s.last_round;
       Printexc.raise_with_backtrace exn bt
 
-  let solve_session (s : session) ?seed ?branches ?(call_inputs = []) () =
+  let solve (s : session) ?seed ?branches ?(call_inputs = []) () =
     (match seed with
      | Some seed when seed.session != s ->
-       invalid_arg "Search.Make.solve_session: seed belongs to a different session"
+       invalid_arg "Search.Make.solve: seed belongs to a different session"
      | _ -> ());
     let branches = select_branches s branches in
     s.settings.on_solve_begin ();
@@ -1260,11 +1275,11 @@ module Make
     | Run_ok conv ->
       finalize conv
 
-  let solve ~(settings : Settings.t) ?call_inputs
+  let solve_clauses ~(settings : Settings.t) ?call_inputs
       ~check_only ~arms ?on_unreachable_arm ?written
       q_ops new_ex_types exty_res_chi brs =
     let s =
       prepare ~settings ~check_only ~arms ?on_unreachable_arm ?written
         q_ops new_ex_types exty_res_chi brs in
-    solve_session s ?call_inputs ()
+    solve s ?call_inputs ()
 end

@@ -45,6 +45,13 @@ module Make
       a retry's converged flags, preserving all other flags of [converged]. *)
   val merge_num_abd_flags : Defs.solver_flags -> converged -> converged
 
+  (** Strengthen [owner]'s invariant in [converged] by conjoining [guard]
+      (extending its witness binder list with any free variables of [guard]
+      not already bound). Preserves [converged]'s originating session and
+      phase so export replays cannot mix solutions across runs. *)
+  val add_owner_guard :
+    owner:Defs.var_name -> guard:Terms.formula -> converged -> converged
+
   (** Budget and finite-domain history carried back from a failed descent so
       retries never restore spent rounds or forget visited finite states. *)
   type descent = {
@@ -70,10 +77,11 @@ module Make
 
   (** Derive a resume seed from [converged] by advancing its phase through
       {!Phase.resume}. Returns [None] when no round budget remains. Optional
-      [solution] and [flags] override the converged values (for example,
-      adding an exported guard or clearing flags before an export replay). *)
+      [flags] overrides the converged flags (for example, clearing flags before
+      an export replay). The solution always comes from [converged] itself so a
+      seed can never pair one run's solution with another run's session or
+      budget. *)
   val resume_seed :
-    ?solution:Problem.solution ->
     ?flags:Defs.solver_flags ->
     converged ->
     seed option
@@ -157,10 +165,16 @@ module Make
       {!val-check}[ ~can_export:false], followed by {!finish}) on [converged]'s
       originating session with uniform failure and end-observer handling.
       Invokes [on_solve_end "converged" result.last_round] before returning
-      [Ok result], and [on_solve_end "failed-after-convergence" last_round] on
-      any typed failure or unexpected exception escaping either step. *)
+      [Ok result]. On any typed failure from either step, invokes
+      [before_error_end failure last_round] before
+      [on_solve_end "failed-after-convergence" last_round] so callers can
+      publish restored flags and round before a possibly raising observer runs;
+      on any unexpected exception escaping either step, invokes
+      [before_exn_end last_round] before [on_solve_end] and re-raises. *)
   val finalize :
     ?check:(converged -> (checked, Problem.failure) result) ->
+    ?before_error_end:(Problem.failure -> int -> unit) ->
+    ?before_exn_end:(int -> unit) ->
     converged ->
     (Problem.solve_result, Problem.failure * int) result
 
@@ -171,7 +185,7 @@ module Make
       [branches session]), and starting-pass [call_inputs]. Raises
       [Invalid_argument] if [seed] belongs to a different session or if
       [branches] contains a [CFalse] check. *)
-  val solve_session :
+  val solve :
     session ->
     ?seed:seed ->
     ?branches:Problem.raw_branch list ->
@@ -180,10 +194,10 @@ module Make
     (Problem.solve_result, Problem.failure * int) result
 
   (** Solve a fresh normalized constraint system using the phase-driven loop.
-      Convenience wrapper over {!prepare} and {!solve_session}. Returns
-      [Ok result] on convergence and settlement, or
-      [Error (failure, last_round)] on failure. *)
-  val solve :
+      Convenience wrapper over {!prepare} and {!solve}. Returns [Ok result] on
+      convergence and settlement, or [Error (failure, last_round)] on
+      failure. *)
+  val solve_clauses :
     settings:Settings.t ->
     ?call_inputs:Terms.sep_formula list ->
     check_only:Defs.loc list ->
