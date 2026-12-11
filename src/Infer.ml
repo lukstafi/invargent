@@ -6090,18 +6090,105 @@ let prenexize cn =
 type 'a guarded_br = {
   guard_cnj : formula;
   prem : formula;
-  concl : 'a
+  concl : 'a;
+  entry_clash : formula -> (int * atom * formula) option;
+  arm_opens : formula;
+  arm_facts : formula;
+  arm_prems : (int * formula * formula * formula * formula * VarSet.t) list;
 }
 
 (* FIXME: needs a rewrite or better description. *)
-let normalize_with_arms q cn =
+let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
   let unify ?sb cnj = solve ~use_quants:false ?sb q cnj in
+  let unifies cnj =
+    match unify cnj with
+    | _ -> true
+    | exception Contradiction _ -> false in
+  (* Accumulate every equality in [atoms] that stays consistent with [sb],
+     decomposing matching type constructors and arrows so a clash in one field
+     does not discard bindings in sibling fields. *)
+  let unify_consistent sb atoms =
+    let rec add sb = function
+      | [] -> sb
+      | Eqty (t1, t2, loc) :: rest ->
+        (match subst_typ sb t1, subst_typ sb t2 with
+         | TCons (f, xs), TCons (g, ys)
+           when f = g && List.length xs = List.length ys ->
+           add sb (List.map2 (fun x y -> Eqty (x, y, loc)) xs ys @ rest)
+         | Fun (a1, b1), Fun (a2, b2) ->
+           add sb (Eqty (a1, a2, loc) :: Eqty (b1, b2, loc) :: rest)
+         | t1', t2' ->
+           let sb =
+             try (unify ~sb [Eqty (t1', t2', loc)]).cnj_typ
+             with Contradiction _ -> sb in
+           add sb rest)
+      | (RetType _ as a) :: rest ->
+        let sb =
+          try (unify ~sb [a]).cnj_typ
+          with Contradiction _ -> sb in
+        add sb rest
+      | _ :: rest -> add sb rest in
+    add sb atoms in
+  (* Inherit a parent clash (evaluated without this implication's own premise
+     atoms so a live ancestor never claims a child's self-contradictory
+     pattern) or find an intrinsic clash between the enclosing entry guard and
+     [prem]. Each implication allocates a fresh id so branches discharged by
+     the same dead arm are validated together. Excluding clashes that unify on
+     their own skips non-intrinsic pairs such as "Should not be existential". *)
+  let next_arm_id = ref 0 in
+  let make_entry_clash ~own_prem parent_clash entry_guard =
+    let id = incr next_arm_id; !next_arm_id in
+    id, fun prem ->
+      let parent_prem =
+        List.filter (fun a -> not (List.exists (fun o -> o == a) own_prem)) prem in
+      match parent_clash parent_prem with
+      | Some _ as clash -> clash
+      | None ->
+        if prem = [] || not (unifies entry_guard) then None
+        else
+          match unify (entry_guard @ prem) with
+          | _ -> None
+          | exception Contradiction (_, _, Some (t1, t2), loc) ->
+            let clash = Eqty (t1, t2, loc) in
+            if unifies [clash] then None else Some (id, clash, entry_guard)
+          | exception Contradiction _ -> None in
+  let dead_arm_brs = ref [] in
+  let live_arm_brs = ref [] in
+  let visible_bvs = ref VarSet.empty in
+  let visible_pattern_vars scrut_vs raw_prem =
+    let rec expand seen frontier =
+      let next =
+        List.fold_left (fun acc -> function
+            | Eqty (TCons (c, args), TVar v, _)
+            | Eqty (TVar v, TCons (c, args), _)
+              when VarSet.mem v frontier ->
+              let arg_vs =
+                List.fold_left (fun s t -> VarSet.union s (fvs_typ t))
+                  VarSet.empty args in
+              if c = tuple then VarSet.union acc arg_vs
+              else acc
+            | _ -> acc)
+          VarSet.empty raw_prem in
+      let added = VarSet.diff next seen in
+      if VarSet.is_empty added then seen
+      else expand (VarSet.union seen added) added in
+    let reachable = expand scrut_vs scrut_vs in
+    List.fold_left (fun acc -> function
+        | Eqty (TCons (_, args), TVar v, _)
+        | Eqty (TVar v, TCons (_, args), _)
+          when VarSet.mem v reachable ->
+          List.fold_left (fun s t -> VarSet.union s (fvs_typ t)) acc args
+        | _ -> acc)
+      VarSet.empty raw_prem in
   (* Predicate variables for invariants of recursive definitions (some
      positive occs of unary pred vars are for postconditions). *)
   let chi_rec = Hashtbl.create 2 in
   let collect_chi_rec prem = List.iter
-      (function PredVarU (i, _, _) -> Hashtbl.replace chi_rec i ()
-              | _ -> ()) prem in
+      (function
+        | PredVarU (i, t, _) ->
+          Hashtbl.replace chi_rec i ();
+          visible_bvs := VarSet.union (fvs_typ t) !visible_bvs
+        | _ -> ()) prem in
   (* From unary predicate variable to the existential type of its
      result (if any). *)
   let chi_exty = Hashtbl.create 2 in
@@ -6118,7 +6205,7 @@ let normalize_with_arms q cn =
   let v_chi = Hashtbl.create 8 in
   (* Raises [Contradiction] *)
   let simplify_brs = List.map
-      (fun {guard_cnj; prem; concl} ->
+      (fun {guard_cnj; prem; concl; entry_clash; arm_opens; arm_facts; arm_prems} ->
          (*[* Format.printf
            "simplify_brs:@\nguard_cnj=%a@\nprem=%a@\nconcl=%a@\n%!"
            pr_formula guard_cnj pr_formula prem pr_formula concl; *]*)
@@ -6127,22 +6214,30 @@ let normalize_with_arms q cn =
          then prem, concl
          else
            (* 1 *)
-           let dead, sb =
-             try false, (unify (guard_cnj @ prem @ concl)).cnj_typ
+           let dead, sb, prem =
+             try false, (unify (guard_cnj @ prem @ concl)).cnj_typ, prem
              with Contradiction _ as e ->
-               if !nodeadcode then (
-                 let unifies cnj =
-                   match unify cnj with
-                   | _ -> true
-                   | exception Contradiction _ -> false in
-                 if prem <> [] then (
-                   (* [flat_cn] prefixes [guard_cnj] with [concl]. Only the
-                      enclosing constraints and premise determine reachability. *)
-                   let entry_guard = List.drop (List.length concl) guard_cnj in
-                   if unifies entry_guard && not (unifies (entry_guard @ prem))
-                   then deadcode_flag := true);
+               let clash = entry_clash prem in
+               if not allow_dead then (
+                 if Option.is_some clash then dead_hint := true;
                  raise e)
-               else true, VarMap.empty in
+               else
+                 (* Make a dead-at-entry premise self-contradictory so search
+                    drops it while keeping predicate-variable registrations.
+                    Record the branch so [check_dead_arms] validates the whole
+                    dead arm after all [let] disjuncts have been selected. *)
+                 let prem = match clash with
+                   | Some (arm_id, atom, entry_guard) ->
+                     dead_arm_brs :=
+                       (arm_id, entry_guard, prem, arm_prems, arm_opens,
+                        arm_facts, concl)
+                       :: !dead_arm_brs;
+                     atom :: prem
+                   | None -> prem in
+                 true, VarMap.empty, prem in
+           if not dead && (prem <> [] || arm_prems <> []) then (
+             let sids = List.map (fun (sid, _, _, _, _, _) -> sid) arm_prems in
+             live_arm_brs := (sids, prem, concl) :: !live_arm_brs);
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
                 cnj_lat=concl_lat; cnj_so=concl_so} =
              unify concl in
@@ -6252,43 +6347,93 @@ let normalize_with_arms q cn =
     | Impl ([], concl) -> flat_and concl
     | Impl (prem, concl) ->
       collect_chi_rec prem; [], [prem, concl], [], []
-    | Or (_, disjs, cn) ->
+    | Or (b0, disjs, cn) ->
+      visible_bvs := VarSet.add b0 !visible_bvs;
       [], [], [disjs, cn], []
     | All _ | Ex _ -> assert false in
   (* Produces: normal branches, disjunction branches, and unsplit source-arm
      entry checks (captured before adding each arm's own body [cnj]). *)
-  let rec flat_cn prem guard_cnj cn =
+  let rec flat_cn ?(entry_clash = fun _ -> None) ?(arm_opens = [])
+      ?(arm_facts = []) ?(arm_prems = []) prem entry_guard cn =
     let cnj, impls, dsjs, arm_locs = flat_and cn in
-    let arms0 = List.map (fun lc -> prem, guard_cnj, lc) arm_locs in
-    let guard_cnj = cnj @ guard_cnj in
-    let br0 = {guard_cnj; prem; concl=cnj} in
+    let arms0 = List.map (fun lc -> prem, entry_guard, lc) arm_locs in
+    let guard_cnj = cnj @ entry_guard in
+    let next_arm_facts = cnj @ arm_facts in
+    let br0 =
+      {guard_cnj; prem; concl=cnj; entry_clash; arm_opens; arm_facts; arm_prems} in
     let dsj_brs1 = List.map
         (fun dsjs ->
-           {prem; guard_cnj; concl=dsjs}, []) dsjs in
+           {prem; guard_cnj; concl=dsjs; entry_clash;
+            arm_opens; arm_facts=next_arm_facts; arm_prems},
+           cnj, entry_guard, []) dsjs in
     let brs, dsj_brs2, arms_sub = split3
         (List.map
-           (fun (more_prem, concl) ->
+           (fun (raw_prem, concl) ->
               let more_prem = List.filter
                   (function
                     | Eqty (t1, t2, _) when t1=t2 -> false
                     | a -> not (List.exists (eq_atom a) cnj
                                 || List.exists (eq_atom a) guard_cnj))
-                  more_prem in
-              flat_cn
+                  raw_prem in
+              let child_id, child_clash =
+                make_entry_clash ~own_prem:more_prem entry_clash guard_cnj in
+              (* Capture the enclosing lambda's scrutinee link and result type
+                 variable from [raw_prem] before [eq_atom] deduplication drops
+                 zero-index constructor equalities like [Pair = a1]. *)
+              let raw_vs = fvs_formula raw_prem in
+              let scrut_vs, step_link, step_ret_vars =
+                List.fold_left (fun (scruts, links, rets) -> function
+                    | Eqty (Fun (TVar a1, TVar a2), other, lc)
+                      when VarSet.mem a1 raw_vs ->
+                      let links = match other with
+                        | Fun (t_arg, _) -> Eqty (TVar a1, t_arg, lc) :: links
+                        | _ -> links in
+                      VarSet.add a1 scruts, links, VarSet.add a2 rets
+                    | Eqty (other, Fun (TVar a1, TVar a2), lc)
+                      when VarSet.mem a1 raw_vs ->
+                      let links = match other with
+                        | Fun (t_arg, _) -> Eqty (TVar a1, t_arg, lc) :: links
+                        | _ -> links in
+                      VarSet.add a1 scruts, links, VarSet.add a2 rets
+                    | _ -> scruts, links, rets)
+                  (VarSet.empty, [], VarSet.empty) guard_cnj in
+              if not (VarSet.is_empty scrut_vs) then
+                visible_bvs :=
+                  VarSet.union (visible_pattern_vars scrut_vs raw_prem)
+                    !visible_bvs;
+              (* Record each implication step's id, premise, opening
+                 assumptions, prior body facts, scrutinee link, and result
+                 variable so [check_dead_arms] can split at whichever step
+                 discharges the branch. *)
+              let child_prems =
+                (child_id, more_prem, arm_opens, next_arm_facts,
+                 step_link, step_ret_vars)
+                :: arm_prems in
+              flat_cn ~entry_clash:child_clash ~arm_opens:[] ~arm_facts:[]
+                ~arm_prems:child_prems
                 (more_prem @ prem) guard_cnj concl)
            impls) in
     br0 :: List.concat brs, List.concat (dsj_brs1 :: dsj_brs2),
     arms0 @ List.concat arms_sub in
-  (* Produces: guard formula, arm extra guard, disjuncts, body branches,
-     body disjunctions, and body source-arm checks. *)
-  let flat_dsj ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj)}, arm_extra) =
-    let e_impls, e_disjs, e_arms = flat_cn more_prem guard_cnj e_dsj in
-    guard_cnj, arm_extra, List.map
+  (* Produces: enclosing premise, local RHS guard, outer entry guard, full
+     guard formula, arm extra guard, enclosing implication depth, disjuncts,
+     body branches, body disjunctions, and body source-arm checks. *)
+  let flat_dsj
+      ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash;
+        arm_opens; arm_facts; arm_prems},
+       let_cnj, outer_guard, arm_extra) =
+    let let_depth = List.length arm_prems in
+    let e_impls, e_disjs, e_arms =
+      flat_cn ~entry_clash ~arm_opens ~arm_facts ~arm_prems
+        more_prem guard_cnj e_dsj in
+    more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, let_depth, List.map
       (fun (bs, cn, prem, trigger) ->
-         let c_impls, c_disj, c_arms = flat_cn more_prem guard_cnj cn in
+         let c_impls, c_disj, c_arms =
+           flat_cn ~entry_clash ~arm_opens ~arm_facts ~arm_prems
+             more_prem guard_cnj cn in
          assert (c_disj = []);
          assert (c_arms = []);
-         cn, c_impls, prem, trigger)
+         bs, cn, c_impls, prem, trigger)
       disjs,
     e_impls, e_disjs, e_arms in
   let check_chi_exty =
@@ -6302,63 +6447,97 @@ let normalize_with_arms q cn =
   (* Takes the result of [flat_dsj], returns the [sol] part of one
      of the disjuncts as Left (calls trigger first), or the filtered
      disjuncts as Right. *)
-  let solve_dsj forced (guard_cnj, arm_extra, dsjs, e_impls, e_disjs, e_arms) =
-    let sb =
+  let solve_dsj forced
+      (more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, let_depth, dsjs,
+       e_impls, e_disjs, e_arms) =
+    let more_prem_len = List.length more_prem in
+    let guard_cnj_len = List.length guard_cnj in
+    let sb_opt =
       (* TODO: optimize by precomputing unifiers for guard_cnj and
          e_cnj separately, before calling [solve_dsj]. *)
-      try (unify guard_cnj).cnj_typ
+      try Some (unify guard_cnj).cnj_typ
       with Contradiction _ as e ->
-        (* Every branch of every disjunct includes [guard_cnj], so under
+        (* For a live branch, every disjunct includes [guard_cnj], so under
            -allow_dead_code [check_dsj] refutes them all. The flag cannot
            help, and this handler leaves [deadcode_flag] alone (#440). *)
-        if !nodeadcode then raise e
-        else VarMap.empty in
+        if not allow_dead then raise e
+        else None in
+    let sb = Option.value sb_opt ~default:VarMap.empty in
+    (* For a dead-at-entry retry under -allow_dead_code, keep all nonconflicting
+       bindings from [more_prem] (and from [let_cnj] before [outer_guard] when
+       [guard_cnj] itself clashed via the dead refinement) so sibling pattern
+       bindings and package RHS types still govern [NotEx] and pattern checks. *)
+    let sb_dead = lazy (
+      match sb_opt with
+      | Some sb -> unify_consistent sb more_prem
+      | None ->
+        let sb0 =
+          try (unify let_cnj).cnj_typ
+          with Contradiction _ -> VarMap.empty in
+        unify_consistent sb0 (outer_guard @ more_prem)) in
     (*[* Format.printf "dsj-checking: init #dsjs=%d@ sb=%a@\n%!"
       (List.length dsjs) pr_subst sb; *]*)
     let first_exn = ref None in
-    let check_dsj (cn, c_impls, prem, trigger) =
+    let check_branch sb cnj =
+      let {cnj_typ=sb'; cnj_so=so; _} = unify ~sb cnj in
+      (*[* Format.printf "dsj-test: br@ sb'=%a@\n%!"
+        pr_subst sb'; *]*)
+      List.iter
+        (function
+          | NotEx (TCons (Extype _, _) as t, loc) ->
+            raise (Contradiction
+                     (Type_sort, "Should not be existential",
+                      Some (t, t), loc))
+          | NotEx (TVar v as t, loc) when Hashtbl.mem head_exty v ->
+            let st =
+              TCons (Extype (Hashtbl.find head_exty v), []) in
+            raise (Contradiction
+                     (Type_sort, "Should not be existential",
+                      Some (t, st), loc))
+          | _ -> ())
+        so;
+      (*[* let res = *]*) check_chi_exty sb' (*[* in
+       Format.printf
+        "tested disjunct! branch above, res=%b@\n%!"
+        res; res *]*) in
+    let check_dsj (_bs, cn, c_impls, disj_prem, trigger) =
       (*[* Format.printf "dsj-test: starting case.@\n%!"; *]*)
       try
-        let sb = (unify ~sb prem).cnj_typ in
+        let sb = (unify ~sb disj_prem).cnj_typ in
         List.for_all
-          (fun {guard_cnj; prem; concl} ->
+          (fun {guard_cnj=c_guard; prem; concl; entry_clash; _} ->
              List.exists (function CFalse _ -> true | _ -> false) concl
              || (
                (*[* Format.printf "dsj-test: br@ prem=%a@ concl=%a@\n%!"
                  pr_formula prem pr_formula concl; *]*)
                try
-                 let {cnj_typ=sb'; cnj_so=so; _} =
-                   unify ~sb (guard_cnj @ prem @ concl) in
-                 (*[* Format.printf "dsj-test: br@ sb'=%a@\n%!"
-                   pr_subst sb'; *]*)
-                 List.iter
-                   (function
-                     | NotEx (TCons (Extype _, _) as t, loc) ->
-                       raise (Contradiction
-                                (Type_sort, "Should not be existential",
-                                 Some (t, t), loc))        
-                     | NotEx (TVar v as t, loc) when Hashtbl.mem head_exty v ->
-                       let st =
-                         TCons (Extype (Hashtbl.find head_exty v), []) in
-                       raise (Contradiction
-                                (Type_sort, "Should not be existential",
-                                 Some (t, st), loc))
-                     | _ -> ())
-                   so;
-                 (*[* let res = *]*) check_chi_exty sb' (*[* in
-                  Format.printf
-                   "tested disjunct! branch above, res=%b@\n%!"
-                   res; res *]*)
+                 check_branch sb (c_guard @ prem @ concl)
                with Contradiction _ as e ->
                  (*[* Format.printf
                    "test rejected a disjunct! branch above@\nexn=%a@\n%!"
                    pr_exception e; *]*)
-                 (* The contradiction refutes this disjunct under either
-                    setting of -allow_dead_code: the raise below lands in
-                    [check_dsj]'s own handler. Refuting a wrong disjunct is
-                    ordinary search, so it sets no [deadcode_flag] (#440). *)
-                 if !nodeadcode then raise e
-                 else false)
+                 (* Refuting a wrong disjunct is ordinary search, so it sets no
+                    [deadcode_flag] (#440). Under -allow_dead_code, a branch dead
+                    at entry is retested against [sb_dead], keeping nonconflicting
+                    enclosing bindings, candidate-local guard equations (such as
+                    the package-parameter root equation), and any pattern-internal
+                    premise prefix. *)
+                 if not allow_dead then raise e
+                 else if Option.is_none (entry_clash prem) then false
+                 else
+                   (* [flat_cn] suffixes each [c_impls] guard with [guard_cnj]
+                      and its premise with [more_prem]; keep the candidate-local
+                      prefixes of both (where [local_guard] already starts with
+                      [concl]). *)
+                   let local_guard =
+                     List.take (List.length c_guard - guard_cnj_len) c_guard in
+                   let local_prem =
+                     List.take (List.length prem - more_prem_len) prem in
+                   try
+                     let sb_retry =
+                       (unify ~sb:(Lazy.force sb_dead) disj_prem).cnj_typ in
+                     check_branch sb_retry (local_guard @ local_prem)
+                   with Contradiction _ -> false)
           ) c_impls
       with Contradiction _ as e ->
         (*[* Format.printf "test rejected a disjunct!@\nr-cn=%a@\nexn=%a@\n%!"
@@ -6378,37 +6557,69 @@ let normalize_with_arms q cn =
            (Report_toplevel
               ("No valid disjunct, check existential type use",
                Some (formula_loc guard_cnj))))
-    | [cn, c_impls, prem, trigger] ->
+    | [bs, cn, c_impls, prem, trigger] ->
       (*[* Format.printf "dsj-test: selected\n%a@\n%!"
         pr_cnstrnt cn; *]*)
-      forced := false; trigger ();
-      Left (guard_cnj, arm_extra, c_impls, prem, e_impls, e_disjs, e_arms)
-    | (cn, c_impls, prem, trigger)::_ when !forced ->
+      forced := false; if run_triggers then trigger ();
+      if not (VarSet.is_empty bs) then (
+        (* Record only visible [Extype] head arguments as non-rigid; variables
+           in [bs] absent from the head stay rigid existential witnesses. *)
+        let visible =
+          List.fold_left (fun acc -> function
+              | Eqty (TCons (Extype _, args), _, _)
+              | Eqty (_, TCons (Extype _, args), _) ->
+                List.fold_left (fun s t -> VarSet.union s (fvs_typ t)) acc args
+              | _ -> acc)
+            VarSet.empty prem in
+        visible_bvs := VarSet.union visible !visible_bvs);
+      Left (guard_cnj, arm_extra, let_depth, c_impls, prem, e_impls, e_disjs, e_arms)
+    | (bs, cn, c_impls, prem, trigger)::_ when !forced ->
       (*[* Format.printf "dsj-test: forced selected\n%a@\n%!"
         pr_cnstrnt cn; *]*)
-      forced := false; trigger ();
-      Left (guard_cnj, arm_extra, c_impls, prem, e_impls, e_disjs, e_arms)
+      forced := false; if run_triggers then trigger ();
+      if not (VarSet.is_empty bs) then (
+        let visible =
+          List.fold_left (fun acc -> function
+              | Eqty (TCons (Extype _, args), _, _)
+              | Eqty (_, TCons (Extype _, args), _) ->
+                List.fold_left (fun s t -> VarSet.union s (fvs_typ t)) acc args
+              | _ -> acc)
+            VarSet.empty prem in
+        visible_bvs := VarSet.union visible !visible_bvs);
+      Left (guard_cnj, arm_extra, let_depth, c_impls, prem, e_impls, e_disjs, e_arms)
     | _ ->
-      Right (guard_cnj, arm_extra, dsjs, e_impls, e_disjs, e_arms) in
+      Right (more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, let_depth, dsjs,
+             e_impls, e_disjs, e_arms) in
+  let rec prepend_step_opens idx opens = function
+    | [] -> []
+    | (sid, sp, so, sf, sl, sr) :: rest when idx = 0 ->
+      (sid, sp, opens @ so, sf, sl, sr) :: rest
+    | step :: rest -> step :: prepend_step_opens (idx - 1) opens rest in
+  let add_let_prem ~let_depth more_prem br =
+    let inner = List.length br.arm_prems - let_depth in
+    if inner <= 0 then
+      {br with prem = more_prem @ br.prem; arm_opens = more_prem @ br.arm_opens}
+    else
+      {br with prem = more_prem @ br.prem;
+               arm_prems = prepend_step_opens (inner - 1) more_prem br.arm_prems} in
   let concat_brs more_brs =
     List.fold_left
       (fun (brs, dsj_brs, arms)
-           (guard_cnj, arm_extra, c_impls, more_prem, e_impls, e_disjs, e_arms) ->
+           (guard_cnj, arm_extra, let_depth, c_impls, more_prem, e_impls, e_disjs, e_arms) ->
          (* Root equations of the selected disjunct link the scrutinee type to
             the opened package parameters for arms inside the body. *)
          let c_root = match c_impls with {concl; _} :: _ -> concl | [] -> [] in
          let arm_extra = c_root @ arm_extra in
          let more_brs =
-           c_impls @ List.map
-               (fun {guard_cnj; prem; concl} ->
-                  {guard_cnj; prem = more_prem @ prem; concl}) e_impls in
+           c_impls @ List.map (add_let_prem ~let_depth more_prem) e_impls in
          let more_arms = List.map
              (fun (arm_prem, arm_guard, arm_loc) ->
                 more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
              e_arms in
          more_brs @ brs,
-         List.map (fun ({prem; guard_cnj; concl}, inner_extra) ->
-             {prem = more_prem @ prem; guard_cnj; concl}, arm_extra @ inner_extra)
+         List.map (fun (br, let_cnj, outer_guard, inner_extra) ->
+             add_let_prem ~let_depth more_prem br,
+             let_cnj, outer_guard, arm_extra @ inner_extra)
            e_disjs @ dsj_brs,
          arms @ more_arms)
       ([], [], []) more_brs in
@@ -6439,11 +6650,371 @@ let normalize_with_arms q cn =
     *]*)
     if more_brs = [] || dsj_brs = [] then more_brs @ brs, dsj_brs, arms
     else loop (more_brs @ brs, dsj_brs, arms) in
+  let check_dead_arms () =
+    (* Validate each discharged dead arm as a unit after all [let] disjuncts
+       have settled (type-level plus order and lattice sorts only; any
+       numeric-sort constraint generated while validating the dead arm is
+       refused with a source location): refuse unresolved local recursive
+       calls and body obligations that specialize or escape universal
+       witnesses; preserve nonconflicting entry bindings (substituting before
+       constructor/arrow decomposition) while dropping the dead match's own
+       enclosing return-type variable; validate against compatible enclosing
+       live branches (refusing when multiple enclosing branches jointly
+       specialize the dead body); accumulate jointly compatible live inner
+       branches in groups; and recurse on nested dead inner arms grouped by
+       step id. Strip [NotEx] atoms, which [solve_dsj] checks and
+       [simplify_brs] drops. *)
+    let strip_notex = List.filter (function NotEx _ -> false | _ -> true) in
+    let strip_ret ret_vars atoms =
+      if VarSet.is_empty ret_vars then atoms
+      else
+        List.filter (fun a -> VarSet.is_empty (VarSet.inter ret_vars (fvs_atom a)))
+          atoms in
+    let bvs = !visible_bvs in
+    let is_rigid v = q.uni_v v && not (VarSet.mem v bvs) in
+    let empty_state =
+      VarMap.empty,
+      OrderS.satisfiable_exn [],
+      LatticeS.satisfiable_exn [] in
+    let extend_state_info ?(use_quants = false) ?(reject_num = false) ~check_body
+        (sb, ord_st, lat_st) atoms =
+      let {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} =
+        if use_quants || check_body then
+          solve ~use_quants:true ~bvs ~sb q atoms
+        else unify ~sb atoms in
+      if reject_num && cnj_num <> [] then (
+        let loc =
+          match List.find_opt (fun a -> NumDefs.atom_loc a <> dummy_loc) cnj_num with
+          | Some a -> NumDefs.atom_loc a
+          | None -> formula_loc atoms in
+        raise (Report_toplevel
+                 ("Dead-arm validation does not discharge numeric constraints",
+                  Some loc)));
+      if check_body then (
+        List.iter (function
+            | PredVarU (id, t, lc) when Hashtbl.mem chi_rec id ->
+              let is_unused_anchor = match t with
+                | TVar v -> not (VarMap.mem v cnj_typ)
+                | _ -> false in
+              if not is_unused_anchor then
+                raise (Report_toplevel
+                         ("Dead-arm validation cannot decide unresolved local recursive call",
+                          Some lc))
+            | _ -> ())
+          cnj_so;
+        if cnj_ord <> []
+           && VarSet.exists is_rigid
+                (fvs_formula (OrderS.formula_of_sort cnj_ord))
+           && not (OrderS.implies_cnj ord_st cnj_ord) then
+          raise (Report_toplevel
+                   ("Dead-arm validation cannot specialize opened existential witness",
+                    Some (formula_loc atoms)));
+        if cnj_lat <> []
+           && VarSet.exists is_rigid
+                (fvs_formula (LatticeS.formula_of_sort cnj_lat))
+           && not (LatticeS.implies_cnj lat_st cnj_lat) then
+          raise (Report_toplevel
+                   ("Dead-arm validation cannot specialize opened existential witness",
+                    Some (formula_loc atoms))));
+      let ord_st =
+        if cnj_ord = [] then ord_st
+        else OrderS.satisfiable_exn ~state:ord_st cnj_ord in
+      let lat_st =
+        if cnj_lat = [] then lat_st
+        else LatticeS.satisfiable_exn ~state:lat_st cnj_lat in
+      let has_sort = cnj_num <> [] || cnj_ord <> [] || cnj_lat <> [] in
+      (cnj_typ, ord_st, lat_st), has_sort in
+    let extend_state ?use_quants ?reject_num ~check_body st atoms =
+      fst (extend_state_info ?use_quants ?reject_num ~check_body st atoms) in
+    let unify_consistent_state st atoms =
+      let rec add st = function
+        | [] -> st
+        | a :: rest ->
+          let sb, _, _ = st in
+          let st =
+            try extend_state ~check_body:false st [a]
+            with Contradiction _ ->
+              match a with
+              | Eqty (t1, t2, lc) ->
+                (match subst_typ sb t1, subst_typ sb t2 with
+                 | TCons (c1, ts1), TCons (c2, ts2)
+                   when c1 = c2 && List.length ts1 = List.length ts2 ->
+                   add st (List.map2 (fun u1 u2 -> Eqty (u1, u2, lc)) ts1 ts2)
+                 | Fun (a1, r1), Fun (a2, r2) ->
+                   add st [Eqty (a1, a2, lc); Eqty (r1, r2, lc)]
+                 | _ -> st)
+              | _ -> st in
+          add st rest in
+      add st atoms in
+    let unify_entry ~own_prem ~link ~ret_vars facts =
+      let st0 = unify_consistent_state empty_state (own_prem @ link) in
+      let aliases, rest =
+        List.partition (function Eqty (TVar _, TVar _, _) -> true | _ -> false)
+          facts in
+      let st1 = unify_consistent_state st0 aliases in
+      let sb_all, ord_st, lat_st = unify_consistent_state st1 rest in
+      let sb_clean =
+        if VarSet.is_empty ret_vars then sb_all
+        else
+          VarMap.filter (fun v (t, _) ->
+              not (VarSet.mem v ret_vars)
+              && VarSet.is_empty (VarSet.inter ret_vars (fvs_typ t)))
+            sb_all in
+      sb_clean, ord_st, lat_st in
+    let add_compat_group ~splits groups ~st_live ~live_has_sort ~flat_prems
+        ~opens ~body ~st_body =
+      let sb_live, _, _ = st_live in
+      let subsumed = ref false in
+      let next_groups =
+        List.fold_left (fun acc ((g_prems_st, g_has_sort, g_all_st) as grp) ->
+            match extend_state ~reject_num:true ~check_body:false g_prems_st flat_prems with
+            | g_prems'_st ->
+              let g_all_open =
+                extend_state ~reject_num:true ~check_body:false g_all_st (flat_prems @ opens) in
+              let g_all'_st =
+                extend_state ~reject_num:true ~check_body:true g_all_open body in
+              let g_prems_typ, _, _ = g_prems_st in
+              let g_prems'_typ, _, _ = g_prems'_st in
+              if VarMap.equal (=) sb_live g_prems'_typ && not g_has_sort then
+                subsumed := true;
+              if VarMap.equal (=) g_prems_typ g_prems'_typ
+                 && not live_has_sort then
+                (g_prems'_st, g_has_sort, g_all'_st) :: acc
+              else (
+                incr splits;
+                if !splits > 256 then
+                  raise (Report_toplevel
+                           ("Dead-arm validation exceeded compatibility group limit",
+                            None));
+                (g_prems'_st, g_has_sort || live_has_sort, g_all'_st)
+                :: grp :: acc)
+            | exception Contradiction _ -> grp :: acc)
+          [] !groups in
+      groups :=
+        if !subsumed then List.rev next_groups
+        else (st_live, live_has_sort, st_body) :: List.rev next_groups in
+    let check_outer_live ~sb_base ~body_atoms ret_vars outer_live st =
+      let close_equiv sb vs =
+        let rec loop cur =
+          let next =
+            VarMap.fold (fun v (t, _) acc ->
+                let tvs = fvs_typ t in
+                if VarSet.mem v acc
+                   || not (VarSet.is_empty (VarSet.inter acc tvs))
+                then VarSet.add v (VarSet.union acc tvs)
+                else acc)
+              sb cur in
+          if VarSet.cardinal next = VarSet.cardinal cur then cur
+          else loop next in
+        loop vs in
+      let base_vs = close_equiv sb_base (fvs_formula body_atoms) in
+      let compat_outer =
+        List.filter_map (fun (b_prem, b_concl) ->
+            let touches_prem =
+              not (VarSet.is_empty
+                     (VarSet.inter base_vs
+                        (close_equiv sb_base (fvs_formula b_prem)))) in
+            match extend_state ~reject_num:touches_prem ~check_body:false
+                    st b_prem with
+            | st_prem ->
+              let body = strip_ret ret_vars b_concl in
+              Some (st_prem, body, close_equiv sb_base (fvs_formula body))
+            | exception Contradiction _ -> None)
+          outer_live in
+      let rec expand_deps dep_vs =
+        let next =
+          List.fold_left (fun acc (_, _, b_vs) ->
+              if VarSet.is_empty (VarSet.inter acc b_vs) then acc
+              else VarSet.union acc b_vs)
+            dep_vs compat_outer in
+        if VarSet.cardinal next = VarSet.cardinal dep_vs then dep_vs
+        else expand_deps next in
+      let shared_vs =
+        VarMap.fold (fun v (t, _) acc ->
+            VarSet.add v (VarSet.union (fvs_typ t) acc))
+          sb_base (fvs_formula body_atoms) in
+      let dep_vs = VarSet.inter shared_vs (expand_deps base_vs) in
+      let spec_count = ref 0 in
+      List.iter (fun (st_prem, body, b_vs) ->
+          let sb_prem, _, _ = st_prem in
+          let touches_dep = not (VarSet.is_empty (VarSet.inter dep_vs b_vs)) in
+          let (sb_body, _, _), body_has_sort =
+            extend_state_info ~reject_num:touches_dep ~check_body:false
+              st_prem body in
+          let specialized =
+            (body_has_sort && touches_dep)
+            || VarSet.exists (fun v ->
+                   subst_typ sb_prem (TVar v) <> subst_typ sb_body (TVar v))
+                 dep_vs in
+          if specialized then (
+            incr spec_count;
+            if !spec_count >= 2 then
+              raise (Report_toplevel
+                       ("Dead-arm validation cannot combine multiple enclosing branches",
+                        Some (formula_loc body_atoms)))))
+        compat_outer in
+    let top_live_all =
+      List.map (fun (sids, p, c) -> sids, strip_notex p, strip_notex c)
+        !live_arm_brs in
+    let rec split_at_arm arm_id = function
+      | [] -> [], [], VarSet.empty, []
+      | (sid, sp, _, _, sl, sr) :: rest when sid = arm_id -> sp, sl, sr, rest
+      | _ :: rest -> split_at_arm arm_id rest in
+    let by_arm = Hashtbl.create 4 in
+    List.iter (fun (arm_id, entry_guard, prem, arm_prems, arm_opens,
+                    arm_facts, concl) ->
+        let all_steps =
+          List.map (fun (sid, sp, so, sf, sl, sr) ->
+              sid, strip_notex sp, strip_notex so, strip_notex sf, sl, sr)
+            (List.rev arm_prems) in
+        let own_prem, own_link, own_ret, steps = split_at_arm arm_id all_steps in
+        let arm_sids = List.map (fun (sid, _, _, _, _, _) -> sid) arm_prems in
+        let prev = try Hashtbl.find by_arm arm_id with Not_found -> [] in
+        Hashtbl.replace by_arm arm_id
+          ((strip_notex entry_guard, own_prem, own_link, own_ret,
+            strip_notex prem, arm_sids, steps, strip_notex arm_opens,
+            strip_notex arm_facts, strip_notex concl) :: prev))
+      !dead_arm_brs;
+    let rec check_group ~st_entry ~outer_facts ~outer_live ~own_ret group_brs =
+      let uncond_brs, cond_brs =
+        List.partition (fun (steps, _, _, _) -> steps = []) group_brs in
+      let uncond_opens =
+        List.concat_map (fun (_, arm_opens, _, _) -> arm_opens) uncond_brs in
+      let uncond_body =
+        List.concat_map (fun (_, _, arm_facts, concl) -> concl @ arm_facts)
+          uncond_brs in
+      let st_assume =
+        extend_state ~use_quants:true ~reject_num:true ~check_body:false
+          st_entry uncond_opens in
+      let st_uncond =
+        extend_state ~reject_num:true ~check_body:true st_assume uncond_body in
+      let sb_entry, _, _ = st_entry in
+      let uncond_with_outer =
+        uncond_body @ uncond_opens @ to_formula sb_entry @ outer_facts in
+      let live_groups = ref [] in
+      let live_brs = ref [] in
+      let split_groups = ref 0 in
+      let nested_dead = Hashtbl.create 2 in
+      let rec walk_steps st_prem prem_has_sort st_facts acc_prems acc_opens
+          acc_facts = function
+        | [] -> `Live (st_prem, prem_has_sort, acc_prems, acc_opens, acc_facts)
+        | (sid, sp, so, sf, sl, sr) :: rest ->
+          let st_open =
+            extend_state ~use_quants:true ~reject_num:true ~check_body:false
+              st_facts so in
+          let st_before =
+            extend_state ~reject_num:true ~check_body:true st_open sf in
+          match extend_state ~reject_num:true ~check_body:false st_before sp with
+          | st_facts' ->
+            let st_prem', sp_sort =
+              extend_state_info ~reject_num:true ~check_body:false st_prem sp in
+            walk_steps st_prem' (prem_has_sort || sp_sort) st_facts'
+              (sp @ acc_prems) (so @ acc_opens) (sf @ acc_facts) rest
+          | exception Contradiction _ ->
+            `Dead (sid, sp, sl, sr, so @ sf @ acc_opens @ acc_facts,
+                   acc_prems, rest) in
+      let cond_bodies = ref [] in
+      List.iter (fun (steps, arm_opens, arm_facts, concl) ->
+          match walk_steps st_uncond false st_uncond [] [] [] steps with
+          | `Live (st_live, live_has_sort, flat_prems, step_opens, step_facts) ->
+            let opens = arm_opens @ step_opens in
+            let body = concl @ arm_facts @ step_facts in
+            let st_open =
+              extend_state ~use_quants:true ~reject_num:true ~check_body:false
+                st_live opens in
+            let st_body =
+              extend_state ~reject_num:true ~check_body:true st_open body in
+            cond_bodies := body :: !cond_bodies;
+            live_brs := (flat_prems, concl @ arm_facts) :: !live_brs;
+            add_compat_group ~splits:split_groups live_groups ~st_live
+              ~live_has_sort ~flat_prems ~opens ~body ~st_body
+          | `Dead (sid, dead_prem, step_link, step_ret, prior_facts,
+                   prior_prems, rest) ->
+            let prev_prem, prev_link, prev_ret, prev_facts, prev_brs =
+              try Hashtbl.find nested_dead sid
+              with Not_found ->
+                dead_prem @ prior_prems, step_link, step_ret, prior_facts, [] in
+            Hashtbl.replace nested_dead sid
+              (prev_prem, prev_link, prev_ret, prev_facts,
+               (rest, arm_opens, arm_facts, concl) :: prev_brs))
+        cond_brs;
+      check_outer_live ~sb_base:sb_entry ~body_atoms:uncond_body
+        own_ret outer_live st_uncond;
+      let all_cond_body = List.concat !cond_bodies in
+      List.iter (fun (_, _, g_all_st) ->
+          check_outer_live ~sb_base:sb_entry
+            ~body_atoms:(all_cond_body @ uncond_body)
+            own_ret outer_live g_all_st)
+        !live_groups;
+      let nested_live = !live_brs @ outer_live in
+      Hashtbl.iter
+        (fun _ (dead_prem, step_link, step_ret, prior_facts, nested_brs) ->
+           let outer = prior_facts @ uncond_with_outer in
+           let st_nested =
+             unify_entry ~own_prem:dead_prem ~link:step_link
+               ~ret_vars:step_ret outer in
+           let all_rets = VarSet.union step_ret own_ret in
+           check_group ~st_entry:st_nested
+             ~outer_facts:(strip_ret step_ret outer)
+             ~outer_live:nested_live ~own_ret:all_rets nested_brs)
+        nested_dead in
+    Hashtbl.iter (fun _ arm_brs ->
+        let uncond_brs, cond_brs =
+          List.partition (fun (_, _, _, _, _, _, steps, _, _, _) -> steps = [])
+            arm_brs in
+        let entry_guard, own_prem, own_link, own_ret, entry_prem, arm_sids =
+          let pick = function
+            | [] -> [], [], [], VarSet.empty, [], []
+            | (g, op, ol, orv, p, sids, _, _, _, _) :: rest ->
+              List.fold_left (fun (bg, bop, bol, borv, bp, bsids)
+                                  (g, op, ol, orv, p, sids, _, _, _, _) ->
+                  if List.length p < List.length bp then g, op, ol, orv, p, sids
+                  else bg, bop, bol, borv, bp, bsids)
+                (g, op, ol, orv, p, sids) rest in
+          if uncond_brs <> [] then pick uncond_brs else pick cond_brs in
+        let entry_facts = entry_guard @ entry_prem in
+        let st_entry =
+          unify_entry ~own_prem ~link:own_link ~ret_vars:own_ret entry_facts in
+        let top_live =
+          List.filter_map (fun (b_sids, b_prem, b_concl) ->
+              let is_ancestor =
+                List.for_all (fun sid -> List.mem sid arm_sids) b_sids
+                && List.for_all (fun a -> List.exists (eq_atom a) entry_prem)
+                     b_prem in
+              if is_ancestor then None else Some (b_prem, b_concl))
+            top_live_all in
+        let group_brs =
+          List.map (fun (_, _, _, _, _, _, steps, arm_opens, arm_facts, concl) ->
+              steps, arm_opens, arm_facts, concl)
+            arm_brs in
+        check_group ~st_entry ~outer_facts:(strip_ret own_ret entry_facts)
+          ~outer_live:top_live ~own_ret group_brs)
+      by_arm in
   let sol0 = flat_cn [] [] cn in
   let brs, dsj_brs, arms = loop (prepare_brs sol0) in
   assert (dsj_brs = []);
+  if allow_dead && !dead_arm_brs <> [] then check_dead_arms ();
   (*[* Format.printf "normalize: done@\n%!"; *]*)
   exty_res_chi, brs, arms
+
+let normalize_with_arms q cn =
+  let dead_hint = ref false in
+  try
+    normalize_with_arms_inner ~allow_dead:(not !nodeadcode)
+      ~run_triggers:true ~dead_hint q cn
+  with Contradiction _ as e ->
+    (* Under default flags, emit the [-allow_dead_code] hint only when a pure
+       dry run with [allow_dead:true] clears deferred disjunct patterns and
+       continuations as well. *)
+    if !nodeadcode && !dead_hint then (
+      let ok =
+        try
+          ignore (normalize_with_arms_inner ~allow_dead:true
+                    ~run_triggers:false ~dead_hint:(ref false) q cn);
+          true
+        with Contradiction _ | Report_toplevel _ -> false in
+      if ok then deadcode_flag := true);
+    raise e
 
 let normalize q cn =
   let exty_res_chi, brs, _ = normalize_with_arms q cn in
