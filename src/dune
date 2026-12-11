@@ -15,6 +15,7 @@
   NumDefs
   OrderDefs
   LatticeDefs
+  LatticeLogic
   Terms
   Holes
   Parser
