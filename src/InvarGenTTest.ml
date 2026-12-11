@@ -262,7 +262,8 @@ let audit_written_schemes ?example_prefix ~corpus ~source_id () =
           let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
           Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
               if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
-                failwith ("Incomplete written-schemes audit record in " ^ path))))
+                failwith ("Incomplete written-schemes audit record in " ^ path)));
+        if !InvarGenT.rigid_schemes then Contract.refuse verdicts)
 
 let audit_for_source source =
   if !current_audit_case = "" then None
@@ -726,7 +727,10 @@ type cli_streams =
 (** Runs the built [invargent] executable on [args], returning its exit status,
     stdout (or merged stdout+stderr under [Merged]), and stderr (empty under
     [Merged]). *)
-let run_cli ~streams args =
+let run_cli ?(rigid = !InvarGenT.rigid_schemes) ~streams args =
+  let args =
+    if rigid && not (List.mem "-rigid_schemes" args) then "-rigid_schemes" :: args
+    else args in
   let args = match selected_search () with
     | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
     | _ -> args in
@@ -758,8 +762,8 @@ let run_cli ~streams args =
         let _, status = wait pid in
         status, input_file out_file, input_file err_file)
 
-let run_invargent_cli args =
-  let status, out, _ = run_cli ~streams:Merged args in
+let run_invargent_cli ?rigid args =
+  let status, out, _ = run_cli ?rigid ~streams:Merged args in
   status, out
 
 let run_invargent_cli_on_source extra_args source =
@@ -1020,6 +1024,56 @@ let assert_scheme ?(check=false) expected name source =
     (signature_tokens expected = signature_tokens actual);
   if check then InvarGenT.check_annotated annot
 
+(** Asserts that [source] is refused under [Contract.refuse] at [expected_name]
+    with a [Contract.Strengthened] verdict whose missing atoms contain
+    [expected_atom], and checks the resulting diagnostic and location (#468). *)
+let assert_rigid_refuses ?line ?check ~expected_atom ~expected_name ?search source =
+  let failing = ref None in
+  let check_and_refuse vs =
+    (if !failing = None then
+       match List.find_opt (fun (v : Contract.verdict) ->
+           not v.flexible && v.outcome <> Contract.Satisfied) vs with
+       | Some v -> failing := Some v
+       | None -> ());
+    Contract.refuse vs in
+  match infer_source ?search ?check ~audit:false ~on_written_schemes:check_and_refuse source with
+  | _ -> assert_failure ("expected rigid-scheme refusal for " ^ expected_name)
+  | exception Defs.Report_toplevel (msg, loc_opt) ->
+    (match !failing with
+     | None ->
+       assert_failure ("expected a non-satisfied rigid verdict before refusal:\n" ^ msg)
+     | Some v ->
+       assert_equal ~msg:"failing rigid definition name" ~printer:Fun.id
+         expected_name v.Contract.name;
+       (match v.Contract.outcome with
+        | Contract.Strengthened (ws, atoms) ->
+          let missing = Contract.format_strengthened ws atoms in
+          assert_bool
+            (Printf.sprintf "expected missing atom %S in %S (refusal:\n%s)"
+               expected_atom missing msg)
+            (contains missing expected_atom)
+        | Contract.Undetermined reason ->
+          assert_failure
+            (Printf.sprintf "expected Strengthened verdict for %s, got Undetermined: %s"
+               expected_name reason)
+        | Contract.Satisfied ->
+          assert_failure ("unexpected Satisfied verdict for " ^ expected_name)));
+    assert_bool ("missing definition name " ^ expected_name ^ " in:\n" ^ msg)
+      (contains msg ("The written type of " ^ expected_name ^ " is a contract"));
+    assert_bool ("missing atom " ^ expected_atom ^ " in:\n" ^ msg)
+      (contains msg expected_atom);
+    assert_bool ("missing search-answer caveat in:\n" ^ msg)
+      (contains msg "The search chose this answer; it does not prove that the written type fails.");
+    (match line, loc_opt with
+     | Some expected_line, Some loc ->
+       assert_equal ~msg:("error line for " ^ expected_name)
+         ~printer:string_of_int expected_line loc.Defs.beg_pos.Lexing.pos_lnum
+     | Some _, None ->
+       assert_failure ("expected location for " ^ expected_name)
+     | None, Some _ -> ()
+     | None, None ->
+       assert_failure ("expected location for " ^ expected_name))
+
 let pick_seed = "datatype Seed\ndatacons Pick : ∀i[i≤0]. Integer i ⟶ Seed\n"
 
 (** The original program of a fixture in [real_code_originals]. *)
@@ -1031,10 +1085,10 @@ let real_code_original name =
 
 (* The JCA notes in jca/agent-collab keep their own copies of the programs
    they review. A copy that shares its name with a fixture in examples/
-   should match it byte for byte, except for these three, which the notes
-   reviewed before examples/ moved on (#21). *)
+   should match it byte for byte, except for these four, which the notes
+   reviewed before examples/ moved on (#21, #468). *)
 let jca_copies_that_differ =
-  ["guarded_interval_bands"; "interior_interval"; "packed_payload"]
+  ["guarded_interval_bands"; "interior_interval"; "packed_payload"; "symbolic_floor_hint"]
 
 let read_file path =
   In_channel.with_open_bin path In_channel.input_all
@@ -3744,7 +3798,7 @@ let f : ∀n. Integer n → Integer n = fun x ->
         (* [g 7] instantiates the outer [n], and abduction adds [n = 7] to the
            written precondition of [f]. *)
         assert_scheme ~check:true "Integer 7 → Integer 7" "f" {|
-let f : ∀n. Integer n → Integer n = fun x ->
+let f : ∀n[_]. Integer n → Integer n = fun x ->
   let rec g : Integer n → Integer n = fun y -> y in
   let z = g 7 in
   x
@@ -3791,7 +3845,7 @@ external let array_get :
   ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
 external let consume : ∀a. a → () = "ignore"
 
-let walk : ∀n, a. Array (a, n) → () = fun arr ->
+let walk : ∀n, a[0 ≤ n]. Array (a, n) → () = fun arr ->
   let len = array_length arr in
   let rec loop i =
     if i + 1 <= len then (consume (array_get arr i); loop (i + 1)) else () in
@@ -4552,13 +4606,13 @@ test (let rec g : Integer = 1 in g)
         ignore (infer_source (code ^ "let seen = let xy = pair (S Z) in band xy")));
       "partial annotations can infer stronger guards" >:: (fun () ->
         let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
-          "let f : ∀i. Integer i → Integer i = fun x -> positive x\n" in
+          "let f : ∀i[_]. Integer i → Integer i = fun x -> positive x\n" in
         ignore (infer_source (code ^ "let ok = f 1"));
         assert_rejects "the inferred guard must reach the caller" Num_abduction
           (code ^ "let bad = f 0"));
       "candidate exhaustion stops a first numeric abduction search" >:: (fun () ->
         let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
-          "let f : ∀i. Integer i → Integer i = fun x -> positive x\nlet ok = f 1" in
+          "let f : ∀i[_]. Integer i → Integer i = fun x -> positive x\nlet ok = f 1" in
         ignore (infer_source code);
         let saved = !NumS.abd_candidates_count and exhausted = !NumS.abd_candidates_flag in
         NumS.abd_candidates_count := 0;
@@ -4570,7 +4624,7 @@ test (let rec g : Integer = 1 in g)
             assert_bool "the step budget is separate" (not !NumS.abd_timeout_flag)));
       "a negative control fails on a typo and on the wrong reason" >:: (fun () ->
         let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
-          "let f : ∀i. Integer i → Integer i = fun x -> positive x\n" in
+          "let f : ∀i[1≤i]. Integer i → Integer i = fun x -> positive x\n" in
         let fails expected source =
           match assert_rejects "control" expected source with
           | () -> false
@@ -4691,7 +4745,7 @@ let pick = efunction
         assert_rejects "a two-step swap decreases the sum below its lower bound" Num_contradiction
           "let rec f : ∀i,j[1≤i ∧ 1≤j]. Integer i → Integer j → Integer 0 = fun x y -> f y (x + -1)";
         ignore (infer_source
-          "let rec f : ∀i,j[1≤i ∧ -1≤j]. Integer i → Integer j → Integer 0 = fun x y -> f (x + y) y");
+          "let rec f : ∀i,j[1≤i ∧ -1≤j ∧ _]. Integer i → Integer j → Integer 0 = fun x y -> f (x + y) y");
         assert_rejects "a strictly negative step leaves the lower bound" Num_contradiction
           "let rec f : ∀i,j[1≤i ∧ j≤-1]. Integer i → Integer j → Integer 0 = fun x y -> f (x + y) y";
         ignore (infer_source
@@ -4746,7 +4800,7 @@ let pick = efunction
         "pattern_written_precondition";
       "#388: a pattern binding may specialize its written index" >:: (fun () ->
         let sigs, annot = infer_source
-            "let (a, b) : ∀n. (Integer n, Integer n) = (7, 7)" in
+            "let (a, b) : ∀n[_]. (Integer n, Integer n) = (7, 7)" in
         List.iter (fun x ->
             let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc x sigs) in
             assert_bool (x ^ " : " ^ actual)
@@ -4755,7 +4809,7 @@ let pick = efunction
         check_and_run annot;
         let source = input_file (example_path "pattern_written_precondition" ^ ".gadt") in
         assert_scheme ~check:true "Integer 0" "n"
-          (replace_all source ~sub:"let A n : ∀k[k = 0]" ~by:"let A n : ∀k[k ≤ 0]"));
+          (replace_all source ~sub:"let A n : ∀k[k = 0]" ~by:"let A n : ∀k[k ≤ 0 ∧ _]"));
       "#388: a written guard follows the fields of a tuple" >:: (fun () ->
         assert_scheme ~check:true "∀n[0 ≤ n]. Integer n" "a" {|
 external let mk_nat : ∀n[0 ≤ n]. Integer n = "3"
@@ -4851,7 +4905,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         check_single_solve many_extrema);
       "#181: partial written extremum still strengthens and rejects without export" >:: (fun () ->
         let source =
-          need_min ^ "let rec f : ∀n[min(n, 2) ≤ 1]. Integer n → Bool = fun s -> " ^
+          need_min ^ "let rec f : ∀n[min(n, 2) ≤ 1 ∧ _]. Integer n → Bool = fun s -> " ^
           "let _ = if s <= -1 then f (s + 1) else if s <= 1 then True else False in need s\n" ^
           "let at_boundary = f -1" in
         let saved = !Defs.nodeadcode in
@@ -4911,7 +4965,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
            "let at_boundary = f 0"));
       "#129: partial recursive annotations can gain a stronger precondition" >:: (fun () ->
         assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f"
-          (need_min ^ "let rec f : ∀n[n ≤ 1]. Integer n → Bool = fun s -> need s\n" ^
+          (need_min ^ "let rec f : ∀n[n ≤ 1 ∧ _]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: a recursive call proves the guard at its own instance" >:: (fun () ->
         let body arg = need_min ^
@@ -5051,7 +5105,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           "external let use : ∀n[0 ≤ n ∧ n ≤ 5]. Packet n → Bool = \"fun _ -> true\"\n" in
         let count_solves lines =
           List.length (List.filter (fun line -> contains line "TRACE solve converged") lines) in
-        let check_kept label def =
+        let check_kept label expected_narrowed def =
           let (schemes, annot), lines =
             Strategy.without [] (fun () ->
                 let res = Trace.capture (fun () ->
@@ -5064,15 +5118,24 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             ~printer:string_of_int 2 (count_solves lines);
           assert_equal ~msg:label ~printer:(fun s -> s) "∀n[n ≤ 5]. Packet n → Bool"
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
+          (* Without [value_patterns], the ablated search returns a non-minimal
+             precondition [0 ≤ n ∧ n ≤ 5], which is a false refusal under
+             [-rigid_schemes] (#468, #349); the flexible twin still observes
+             the narrower guard. *)
+          Strategy.without ["value_patterns"] (fun () ->
+              assert_rigid_refuses ~expected_name:"f" ~expected_atom:"0 ≤ n" (packet ^ def));
+          let flex_def = replace_all def ~sub:"n ≤ 5" ~by:"n ≤ 5 ∧ _" in
           let narrowed, _ =
             Strategy.without ["value_patterns"] (fun () ->
-                infer_source (packet ^ def)) in
-          assert_bool (label ^ ": disabling value_patterns must leave a narrower guard")
-            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" narrowed)
-             <> "∀n[n ≤ 5]. Packet n → Bool") in
-        check_kept "nonrecursive narrowed"
+                infer_source (packet ^ flex_def)) in
+          let actual_narrowed = Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" narrowed) in
+          assert_bool
+            (Printf.sprintf "%s: disabling value_patterns expected %s, got %s"
+               label expected_narrowed actual_narrowed)
+            (equal_signature_tokens expected_narrowed actual_narrowed) in
+        check_kept "nonrecursive narrowed" "∀n[0 ≤ n ∧ n ≤ 5]. Packet n → Bool"
           "let f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
-        check_kept "recursive narrowed"
+        check_kept "recursive narrowed" "∀n[n ≤ 5 ∧ 0 ≤ n]. Packet n → Bool"
           "let rec f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p");
       "#182: value_patterns is reached only when a pattern trial runs" >::: [
         "on-answer layer stays unreached without applicable constructor bounds" >:: (fun () ->
@@ -5718,7 +5781,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         assert_scheme ~check:true "∀n[5 ≤ n]. Integer n → Bool" "f"
           (phantom_use ~mk:"5 ≤ k" ~use:"min (k, 7) ≤ i" ^ f));
       "#93: a projection can narrow an inferred guard under a written precondition" >:: (fun () ->
-        let body = "let f : ∀n[n ≤ 1]. Integer n → Bool = fun s -> need s\nlet good = f 0" in
+        let body = "let f : ∀n[n ≤ 1 ∧ _]. Integer n → Bool = fun s -> need s\nlet good = f 0" in
         let linear = "external let need : ∀i[i ≤ 0]. Integer i → Bool = \"fun i -> assert (i <= 0); true\"\n" in
         List.iter (fun need ->
             assert_scheme ~check:true
@@ -5736,10 +5799,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
       "#131: a written upper bound keeps the witness arm through zero" >:: (fun () ->
         assert_scheme ~check:true
           "∀x[x ≤ 0 ∧ x ≤ (1/4)]. Num x → Bool" "f"
-          (bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" ^
+          (bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4 ∧ _" ^
            "\nexternal let at_zero : Num 0 = \"0.\"\nlet good = f at_zero"));
       "#131: a written upper bound keeps the witness arm through minus one" >:: (fun () ->
-        let source = bounded_witness "min(y,-y) ≤ -1" "x ≤ 0" in
+        let source = bounded_witness "min(y,-y) ≤ -1" "x ≤ 0 ∧ _" in
         assert_scheme ~check:true
           "∀x[x + 1 ≤ 0 ∧ x ≤ 0]. Num x → Bool" "f"
           (source ^ "\nexternal let minus_one : Num (-1) = \"-1.\"\nlet good = f minus_one");
@@ -5757,10 +5820,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           "let f : ∀x[" ^ domain ^ "]. Num x → Bool = fun s -> let p = mk zero in rel s p" in
         assert_scheme ~check:true
           "∀x[x ≤ 0 ∧ x ≤ (1/4)]. Num x → Bool" "f"
-          (source "x ≤ 1/4" ^ "\nlet good = f zero");
+          (source "x ≤ 1/4 ∧ _" ^ "\nlet good = f zero");
         assert_rejects "quarter is outside the projected domain"
           Num_abduction
-          (source "x ≤ 1/4" ^ "\nexternal let quarter : Num (1/4) = \"0.25\"\nlet outside = f quarter");
+          (source "x ≤ 1/4 ∧ _" ^ "\nexternal let quarter : Num (1/4) = \"0.25\"\nlet outside = f quarter");
         assert_rejects "neither arm has a witness under the written bounds"
           Hidden_extremum (source "1/8 ≤ x ∧ x ≤ 1/4"));
       "#184: an earlier branch's source extremum keeps the witness arm through minus one" >:: (fun () ->
@@ -5769,7 +5832,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           "external let mk : ∀y[min(y,-y) ≤ -1]. Num 0 → Phantom y = \"fun _ -> Obj.magic 0\"\n" ^
           "external let rel : ∀x,y[x ≤ y ∧ y ≤ x + 1/2]. Num x → Phantom y → Bool = \"fun _ _ -> true\"\n" ^
           "external let zero : Num 0 = \"0.\"\n" ^
-          "let f : ∀x[x ≤ 0]. Num x → Bool = fun s -> let p = mk zero in rel s p" in
+          "let f : ∀x[x ≤ 0 ∧ _]. Num x → Bool = fun s -> let p = mk zero in rel s p" in
         assert_scheme ~check:true
           "∀x[x + 1 ≤ 0 ∧ x ≤ 0]. Num x → Bool" "f"
           (source ^ "\nexternal let minus_one : Num (-1) = \"-1.\"\nlet good = f minus_one");
@@ -5793,10 +5856,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           "  | B k -> ext p" in
         assert_scheme ~check:true
           "∀n, x[x ≤ 0 ∧ x ≤ (1/4)]. Tag n → Num x → Bool" "f"
-          (source "x ≤ 1/4" ^ "\nlet good = f (B 0) zero");
+          (source "x ≤ 1/4 ∧ _" ^ "\nlet good = f (B 0) zero");
         assert_rejects "quarter is outside the projected domain"
           Num_abduction
-          (source "x ≤ 1/4" ^ "\nexternal let quarter : Num (1/4) = \"0.25\"\nlet outside = f (B 0) quarter");
+          (source "x ≤ 1/4 ∧ _" ^ "\nexternal let quarter : Num (1/4) = \"0.25\"\nlet outside = f (B 0) quarter");
         assert_rejects "neither arm has a witness under the written bounds"
           Hidden_extremum (source "1/8 ≤ x ∧ x ≤ 1/4"));
       "#7: a written postcondition the body meets only at some keys" >:: (fun () ->
@@ -5847,7 +5910,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           (scheme_of "f" (phantom_use ~mk:"k ≤ 5" ~use:"i ≤ k" ^ "let rec f = fun a -> use a (mk 0)"));
         with_iterations 4 (fun () ->
           same "Nat → ∃l[l ≤ 2 + -1].Integer l"
-            (scheme_of "run" (nat ^ "let run : ∀k[0≤k ∧ k≤2]. Nat → ∃l[l≤k + -1]. Integer l =\n" ^
+            (scheme_of "run" (nat ^ "let run : ∀k[0≤k ∧ k≤2 ∧ _]. Nat → ∃l[l≤k + -1]. Integer l =\n" ^
                               "  efunction\n  | Z -> 1\n  | S d -> 1"))));
       "#76: a min/max requirement on a pattern-bound index" >:: (fun () ->
         assert_rejects "Wrap opens an unbounded n, so need x fails at n = 1" Hidden_extremum
@@ -6344,7 +6407,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         let body =
           "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "external let observe : ∀i[0≤i]. Integer i → Bool = \"fun v -> v >= 0\"\n" ^
-          "let rec run : ∀k,n[1≤k ∧ k≤n]. Integer n → Nat →\n" ^
+          "let rec run : ∀k,n[1≤k ∧ k≤n ∧ _]. Integer n → Nat →\n" ^
           "  ∃l[0≤l ∧ l≤n ∧ min(l+1 + -k,k+1 + -l)≤0]. Integer l =\n" ^
           "  fun size -> efunction\n  | Z -> 0\n" ^
           "  | S d -> let prior = run size d in\n" ^
@@ -8142,7 +8205,7 @@ let rec half : ∀k, n[k ≤ n ∧ 0 ≤ k]. Integer k → Integer n → Bool =
            abduction strengthens the precondition with 0 <= k (#247), and pass 2
            then proves 0 <= m over the integers. *)
         let weak_src = decls ^ {|
-let rec half : ∀k, n[k ≤ n]. Integer k → Integer n → Bool =
+let rec half : ∀k, n[k ≤ n ∧ _]. Integer k → Integer n → Bool =
   fun lo hi -> let m = div2 (hi + lo) in nonneg m
 |} in
         let (weak_sigs, weak_annot), weak_lines =
@@ -8158,7 +8221,7 @@ let rec half : ∀k, n[k ≤ n]. Integer k → Integer n → Bool =
            not entailed and stays on rational abduction, adding only the upper
            bound without strengthening the written precondition on lo/hi. *)
         let mixed_src = decls ^ {|
-let rec half_upper : ∀k, i, n[k ≤ i ∧ 0 ≤ k]. Integer k → Integer i → Integer n → Bool =
+let rec half_upper : ∀k, i, n[k ≤ i ∧ 0 ≤ k ∧ _]. Integer k → Integer i → Integer n → Bool =
   fun lo hi bound ->
     let m = div2 (hi + lo) in
     if nonneg m then leq_bound m bound else False
@@ -9202,7 +9265,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           "datatype Nat\ndatacons Z : Nat\ndatacons S : Nat ⟶ Nat\n" ^
           "external let accept : ∀i[i≤5]. Integer i → Bool = \"fun n -> assert (n <= 5); true\"\n" ^
           "let base : ∀i. State i → Integer (4 i + 1) = function A -> 1 | B -> 5\n" ^
-          "let rec run : ∀i,k,n[0≤i ∧ i≤1 ∧ min(i,1 + -i)≤0 ∧ k≤4 i+1 ∧ 4 i+1≤k+2].\n" ^
+          "let rec run : ∀i,k,n[0≤i ∧ i≤1 ∧ min(i,1 + -i)≤0 ∧ k≤4 i+1 ∧ 4 i+1≤k+2 ∧ _].\n" ^
           "  State i → Integer n → Nat → ∃j[k≤j ∧ j≤k+2]. Integer j = fun s x -> efunction\n" ^
           "  | Z -> (match x with u when 1 <= u -> assert false | _ -> base s)\n" ^
           "  | S d -> let prior = run s x d in\n" ^
@@ -10390,7 +10453,7 @@ external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ ->
 let local_rec_lat =
   let rec h : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = fun b -> make_cap_ab b in
   let _ = h True in True
-let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+let rec outer_lat : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |} in
@@ -10408,26 +10471,7 @@ let bad_local_bot =
   h LBot
 |});
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
-      (let assert_rigid_refuses ?line ~expected_atom ~expected_name ?search source =
-         match infer_source ?search ~audit:false ~on_written_schemes:Contract.refuse source with
-         | _ -> assert_failure ("expected rigid-scheme refusal for " ^ expected_name)
-         | exception Defs.Report_toplevel (msg, loc_opt) ->
-           assert_bool ("missing definition name " ^ expected_name ^ " in:\n" ^ msg)
-             (contains msg ("The written type of " ^ expected_name ^ " is a contract"));
-           assert_bool ("missing atom " ^ expected_atom ^ " in:\n" ^ msg)
-             (contains msg expected_atom);
-           assert_bool ("missing search-answer caveat in:\n" ^ msg)
-             (contains msg "The search chose this answer; it does not prove that the written type fails.");
-           (match line, loc_opt with
-            | Some expected_line, Some loc ->
-              assert_equal ~msg:("error line for " ^ expected_name)
-                ~printer:string_of_int expected_line loc.Defs.beg_pos.Lexing.pos_lnum
-            | Some _, None ->
-              assert_failure ("expected location for " ^ expected_name)
-            | None, Some _ -> ()
-            | None, None ->
-              assert_failure ("expected location for " ^ expected_name)) in
-       let id_src = "let id : ∀a. a → a = fun x -> True\n" in
+      (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
        let unbox_src =
          "datatype Box : type\ndatacons B : ∀a. a ⟶ Box a\n\
@@ -10480,7 +10524,7 @@ let bad_local_bot =
        [
          "default off keeps published types" >:: (fun () ->
            List.iter (fun (name, expected, src) ->
-               let sigs, _ = infer_source ~audit:false src in
+               let sigs, _ = infer_source ~audit:false ~on_written_schemes:ignore src in
                let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
                assert_bool (Printf.sprintf "default %s: expected %s, got %s" name expected actual)
                  (equal_signature_tokens expected actual))
@@ -10491,6 +10535,41 @@ let bad_local_bot =
                "bad", "∀k, n[k ≤ n]. Integer n → Integer k → Integer n", bad_src;
                "g", "∀n[n ≤ 5]. Integer n → Bool", g_src;
              ]);
+         "a run that names no callback follows InvarGenT.rigid_schemes" >:: (fun () ->
+           let saved = !InvarGenT.rigid_schemes in
+           let run_api () =
+             Terms.reset_state ();
+             Infer.reset_state ();
+             let prog = InvarGenT.parse (Lexing.from_string zero_src) in
+             InvarGenT.infer (Infer.normalize_program prog) in
+           let cli_src = Filename.temp_file "invargent_rigid_switch_" ".gadt" in
+           let cli_base = Filename.chop_suffix cli_src ".gadt" in
+           Fun.protect ~finally:(fun () ->
+               InvarGenT.rigid_schemes := saved;
+               List.iter (fun ext -> remove_if_exists (cli_base ^ ext))
+                 [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
+               write_text_file cli_src zero_src;
+               InvarGenT.rigid_schemes := false;
+               let sigs, _ = run_api () in
+               let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "zero" sigs) in
+               assert_bool ("expected zero specialized when ref clear, got " ^ actual)
+                 (equal_signature_tokens "Integer 0 → Integer 0" actual);
+               let st_off, out_off = run_invargent_cli ["-no_ml"; "-no_sig"; cli_src] in
+               assert_equal ~msg:out_off ~printer:pr_process_status (Unix.WEXITED 0) st_off;
+               InvarGenT.rigid_schemes := true;
+               (match run_api () with
+                | _ -> assert_failure "expected InvarGenT.infer to refuse zero_src when rigid_schemes is set"
+                | exception Defs.Report_toplevel (msg, Some _) ->
+                  assert_bool msg (contains msg "n = 0")
+                | exception Defs.Report_toplevel (msg, None) ->
+                  assert_failure ("expected located refusal:\n" ^ msg));
+               let st_on, out_on = run_invargent_cli ["-no_ml"; "-no_sig"; cli_src] in
+               assert_equal ~msg:out_on ~printer:pr_process_status (Unix.WEXITED 2) st_on;
+               assert_bool out_on (contains out_on "n = 0");
+               let st_explicit_off, out_explicit_off =
+                 run_invargent_cli ~rigid:false ["-no_ml"; "-no_sig"; cli_src] in
+               assert_equal ~msg:out_explicit_off ~printer:pr_process_status
+                 (Unix.WEXITED 0) st_explicit_off));
          "refuses id" >:: (fun () ->
            assert_rigid_refuses ~expected_name:"id" ~expected_atom:"a = Bool" id_src);
          "refuses implicit toplevel binder keeping written name" >:: (fun () ->
@@ -10719,23 +10798,114 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
            let gauss_base = example_path "liquid_gauss_harder_annotated_inplace" in
            let gauss_src = input_file (gauss_base ^ ".gadt") in
            let gauss_target = input_file (gauss_base ^ ".gadti.target") in
-           let gauss_flex = replace_all gauss_src
-               ~sub:"let gauss : ∀n1, n2. Matrix (n1, n2) → ()"
-               ~by:"let gauss : ∀n1, n2[_]. Matrix (n1, n2) → ()" in
-           assert_bool "expected gauss signature in fixture" (gauss_flex <> gauss_src);
-           assert_rigid_refuses ~expected_name:"gauss" ~expected_atom:"1 ≤ n1" gauss_src;
+           let gauss_rigid = replace_all gauss_src
+               ~sub:"let gauss : ∀n1, n2[_]. Matrix (n1, n2) → ()"
+               ~by:"let gauss : ∀n1, n2. Matrix (n1, n2) → ()" in
+           assert_bool "expected flexible gauss signature in fixture" (gauss_rigid <> gauss_src);
+           assert_rigid_refuses ~expected_name:"gauss" ~expected_atom:"1 ≤ n1" gauss_rigid;
            let tmp_gadt = Filename.temp_file "invargent_gauss_flex_" ".gadt" in
            let tmp_base = Filename.chop_suffix tmp_gadt ".gadt" in
            Fun.protect ~finally:(fun () ->
                List.iter (fun ext -> remove_if_exists (tmp_base ^ ext))
                  [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
-               write_text_file tmp_gadt gauss_flex;
+               write_text_file tmp_gadt gauss_src;
                Terms.reset_state ();
                Infer.reset_state ();
                ignore (InvarGenT.process_file ~search:(selected_search ())
                          ~do_sig:true ~do_ml:false ~verif_ml:false
                          ~on_written_schemes:Contract.refuse tmp_gadt);
                assert_equal ~printer:Fun.id gauss_target (input_file (tmp_base ^ ".gadti"))));
+         "symbolic_floor_hint refused without _ and matches .gadti.target with _" >:: (fun () ->
+           let climb_base = example_path "symbolic_floor_hint" in
+           let climb_src = input_file (climb_base ^ ".gadt") in
+           let climb_target = input_file (climb_base ^ ".gadti.target") in
+           let climb_rigid = replace_all climb_src
+               ~sub:"∀i,k,j,m [k≤1 ∧ i≤max(0,k) ∧ i≤max(0,-j+m+20) ∧ _]."
+               ~by:"∀i,k,j,m [k≤1 ∧ i≤max(0,k) ∧ i≤max(0,-j+m+20)]." in
+           assert_bool "expected flexible climb signature in fixture" (climb_rigid <> climb_src);
+           assert_rigid_refuses ~expected_name:"climb" ~expected_atom:"0 ≤ i" climb_rigid;
+           let tmp_gadt = Filename.temp_file "invargent_climb_flex_" ".gadt" in
+           let tmp_base = Filename.chop_suffix tmp_gadt ".gadt" in
+           Fun.protect ~finally:(fun () ->
+               List.iter (fun ext -> remove_if_exists (tmp_base ^ ext))
+                 [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
+               write_text_file tmp_gadt climb_src;
+               Terms.reset_state ();
+               Infer.reset_state ();
+               ignore (InvarGenT.process_file ~search:(selected_search ())
+                         ~do_sig:true ~do_ml:false ~verif_ml:false
+                         ~on_written_schemes:Contract.refuse tmp_gadt);
+               let flex_sig = input_file (tmp_base ^ ".gadti") in
+               assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id climb_target flex_sig;
+               write_text_file tmp_gadt climb_rigid;
+               Terms.reset_state ();
+               Infer.reset_state ();
+               ignore (InvarGenT.process_file ~search:(selected_search ())
+                         ~do_sig:true ~do_ml:false ~verif_ml:false
+                         ~on_written_schemes:ignore tmp_gadt);
+               assert_equal ~printer:Fun.id (input_file (tmp_base ^ ".gadti")) flex_sig));
+         "false refusals of the search's non-minimal answer (#349)" >:: (fun () ->
+           (* Each scheme below is semantically valid (certified by the checker
+              or by default strategies), yet the current search strengthens it
+              non-minimally. Keeping these fixtures pins the current refusal
+              verdict until #349 drops [χ] for rigid definitions. *)
+           let outer_lat_rigid = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|} in
+           assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
+             outer_lat_rigid;
+           (* Certify in-tree that [h]'s precondition has a single-term lattice
+              witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
+           let poset =
+             match LatticeDefs.build_poset [["A"; "Top"]; ["B"; "Top"]] with
+             | Ok p -> p
+             | Error msg -> assert_failure msg in
+           let loc = Defs.dummy_loc in
+           let ve = Defs.VNam (Defs.Lattice_sort, "e") in
+           let vf = Defs.VNam (Defs.Lattice_sort, "f") in
+           let lleq a b = LatticeDefs.Leq (a, b, loc) in
+           let prem = [lleq (LatticeDefs.Const "A") (LatticeDefs.LVar ve)] in
+           let req = [
+             lleq (LatticeDefs.LVar ve) (LatticeDefs.LVar vf);
+             lleq (LatticeDefs.Const "B") (LatticeDefs.LVar vf);
+           ] in
+           (match LatticeS.find_witness ~poset ~premise:prem
+                    ~scope:(Defs.VarSet.singleton ve) ~hidden:[vf] req with
+            | Some [(_, w)] ->
+              let sb = Defs.VarMap.singleton vf (w, loc) in
+              let inst = List.map (LatticeDefs.lsubst_atom sb) req in
+              let st =
+                match LatticeS.satisfiable ~poset prem with
+                | Aux.Right st -> st
+                | Aux.Left _ -> assert_failure "expected satisfiable premise A ≤ e" in
+              assert_bool "lattice witness for f must satisfy e ≤ f ∧ B ≤ f under A ≤ e"
+                (LatticeS.implies_cnj ~poset st inst)
+            | _ -> assert_failure "expected single lattice witness for f under A ≤ e");
+           let global_const_rigid =
+             "datatype Nat\n\
+              datacons Z : Nat\n\
+              datacons S : Nat ⟶ Nat\n\
+              external let observe : ∀i. Integer i → Bool = \"fun v -> v = 0\"\n\
+              let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0].\n\
+                Integer i → Integer n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Integer l =\n\
+                fun flag width -> efunction\n\
+                | Z -> 0\n\
+                | S d -> 0\n\
+              test (let q = run 0 4 (S (S Z)) in let ok = observe q in\n\
+                    let p = run 1 4 (S (S Z)) in observe p)\n" in
+           assert_rigid_refuses ~expected_name:"run" ~expected_atom:"k = 0"
+             global_const_rigid;
+           let ccv_src = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
+           ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse ccv_src);
+           Strategy.without ["cycle_caller"] (fun () ->
+               assert_rigid_refuses ~check:false ~expected_name:"starts"
+                 ~expected_atom:"(4/5) ≤ w" ccv_src));
          "folded_cyclic_value passes rigid check without projection limit" >:: (fun () ->
            let folded_src = input_file (example_path "folded_cyclic_value" ^ ".gadt") in
            ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse folded_src));

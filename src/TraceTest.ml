@@ -39,7 +39,7 @@ let global_const_source =
    datacons Z : Nat\n\
    datacons S : Nat ⟶ Nat\n\
    external let observe : ∀i. Integer i → Bool = \"fun v -> v = 0\"\n\
-   let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0].\n\
+   let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0 ∧ _].\n\
      Integer i → Integer n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Integer l =\n\
      fun flag width -> efunction\n\
      | Z -> 0\n\
@@ -100,7 +100,7 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l "round_int=false " && has_time l) lines);
 
     "witness preference reports the promoted source inequality" >:: (fun () ->
-        let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4" in
+        let source = InvarGenTTest.bounded_witness "min(y,1 + -y) ≤ 0" "x ≤ 1/4 ∧ _" in
         let _, lines = Trace.capture (fun () -> InvarGenTTest.infer_source source) in
         let is_source_row line =
           (* Match the complete event. Solver output and other trace lines

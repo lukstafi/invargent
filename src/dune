@@ -128,7 +128,8 @@
   (env_var INVARGENT_SEARCH)
   (env_var INVARGENT_NUM_SHADOW)
   (env_var INVARGENT_PASS_COUNTS)
-  (env_var INVARGENT_WRITTEN_SCHEMES)))
+  (env_var INVARGENT_WRITTEN_SCHEMES)
+  (env_var INVARGENT_RIGID_SCHEMES)))
 
 (test
  (name CheckProgramFlags)
