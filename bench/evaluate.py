@@ -125,7 +125,13 @@ examples/. It does not require `date`, `ocaml`, `z3`, `machine`, or
 `load average` to match (ablation runs with `-no_check`). Legacy
 ablation.csv files without these provenance fields are refused.
 
-Only the Python standard library is needed.
+Only the Python standard library is needed. Every tool-capturing subprocess
+call reads raw bytes and decodes them as UTF-8 with `backslashreplace` and
+normalized LF newlines through `decode_output`, independent of locale, on
+both normal and timeout paths; `run_split` encodes `str` `stdin` as UTF-8.
+`invargent_rev` inspects `git status --porcelain -- src` as bytes so
+non-UTF-8 filenames do not fail. Every output text file is written as UTF-8,
+while tracked input and artifact readers stay strict UTF-8.
 
 With --export-only, the script runs the manifest's compiler command once
 per program and writes export_only.csv. --compiler selects an existing
@@ -269,20 +275,37 @@ def limits_line(args, *, include_chc=True):
     return "limits: " + ", ".join(parts)
 
 
+def decode_output(data):
+    r"""A tool's captured bytes as text, by the one rule every path uses.
+
+    The bytes are decoded as UTF-8 whatever the locale. A byte outside valid
+    UTF-8 becomes a `\xNN` escape, so output cut mid-character by a timeout
+    still decodes. Line endings translate as text mode does. `None`, a stream
+    left unread on timeout, becomes the empty string.
+
+    >>> decode_output("t10 → t10\r\n".encode("utf-8"))
+    't10 → t10\n'
+    >>> decode_output("t10 →".encode("utf-8")[:-1])
+    't10 \\xe2\\x86'
+    >>> decode_output(None)
+    ''
+    """
+    text = (data or b"").decode("utf-8", errors="backslashreplace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def run_split(cmd, timeout, cwd=None, stdin=None):
     """Run a command; return (status, stdout, stderr, seconds). The status
     is the exit code, or None on a timeout."""
     start = time.monotonic()
+    data = None if stdin is None else stdin.encode("utf-8")
     try:
-        p = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True,
-                           text=True, timeout=timeout)
-        return p.returncode, p.stdout, p.stderr, time.monotonic() - start
+        p = subprocess.run(cmd, cwd=cwd, input=data, capture_output=True,
+                           timeout=timeout)
+        status, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"")
-        out = out.decode() if isinstance(out, bytes) else out
-        err = (e.stderr or b"")
-        err = err.decode() if isinstance(err, bytes) else err
-        return None, out, err, time.monotonic() - start
+        status, out, err = None, e.stdout, e.stderr
+    return status, decode_output(out), decode_output(err), time.monotonic() - start
 
 
 def join_output(out, err):
@@ -306,8 +329,8 @@ def run(cmd, timeout, cwd=None, stdin=None):
 
 def first_line(cmd):
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        text = (out.stdout or out.stderr).strip()
+        out = subprocess.run(cmd, capture_output=True, timeout=30)
+        text = decode_output(out.stdout or out.stderr).strip()
         return text.splitlines()[0] if text else "?"
     except (OSError, subprocess.TimeoutExpired):
         return "not installed"
@@ -919,10 +942,10 @@ def solve(res, prefix, entry, st, horn, horn_int, solvers, flags, gadt, work, ar
         res[col + "_time"] = "%.2f" % secs
         if v == "sat" and spec["model"]:
             model = os.path.join(work, col + ".model")
-            with open(model, "w") as f:
+            with open(model, "w", encoding="utf-8") as f:
                 f.write(stdout)
             if stderr:
-                with open(os.path.join(work, col + ".stderr"), "w") as f:
+                with open(os.path.join(work, col + ".stderr"), "w", encoding="utf-8") as f:
                     f.write(stderr)
             outcome, _, _ = run_horn_check(
                 checked_invargent_cmd(
@@ -1577,8 +1600,10 @@ def needs_no_cycles(row, reached, *, full=False):
 
 def strategies():
     """The names -disable takes, as the binary lists them."""
-    out = subprocess.run([EXE, "-list_strategies"], capture_output=True,
-                         text=True, check=True).stdout
+    out = decode_output(
+        subprocess.run([EXE, "-list_strategies"], capture_output=True,
+                       check=True).stdout
+    )
     return [line.split()[0] for line in out.splitlines() if line.strip()]
 
 
@@ -1812,7 +1837,7 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
         "a program runs only with the strategies its default run reached; a "
         "switch the run never read cannot change it. A program whose default "
         "run times out has no verdict to compare with, and is not ablated."]
-    with open(os.path.join(args.out, "ablation.csv"), "w", newline="") as f:
+    with open(os.path.join(args.out, "ablation.csv"), "w", encoding="utf-8", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
         w = csv.writer(f)
@@ -2063,7 +2088,7 @@ def recheck_timeouts(args):
     fields = ["program", "tier", "strategy", "outcome", "time", "baseline",
               "baseline_time", "detail", "budget_hints", "first_outcome", "flags",
               "fixture_sha256", "tags"]
-    with open(path, "w", newline="") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
@@ -2104,10 +2129,12 @@ def split_strategies(value):
 
 def invargent_rev():
     """The commit string written to the header of results.md and ablation.md."""
-    git = lambda *a: subprocess.run(["git"] + list(a), cwd=ROOT,
-                                    capture_output=True, text=True).stdout.strip()
-    return git("rev-parse", "HEAD") + (
-        " (uncommitted changes)" if git("status", "--porcelain", "--", "src") else "")
+    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
+                                    capture_output=True).stdout.strip()
+    # Only whether status printed anything matters, so filenames stay raw bytes.
+    dirty = git("status", "--porcelain", "--", "src")
+    return decode_output(git("rev-parse", "HEAD")) + (
+        " (uncommitted changes)" if dirty else "")
 
 
 def header_matches_head(header):
@@ -2123,8 +2150,9 @@ def render_ablation(out_dir, header):
     # The strategies of the run are those its CSV names; the binary, when
     # built, adds its descriptions and the strategies no program reached.
     try:
-        listing = subprocess.run([EXE, "-list_strategies"], capture_output=True,
-                                 text=True).stdout.splitlines()
+        listing = decode_output(
+            subprocess.run([EXE, "-list_strategies"], capture_output=True).stdout
+        ).splitlines()
     except OSError:
         listing = []
     doc = dict(l.split(None, 1) for l in listing if l.strip())
@@ -2283,7 +2311,7 @@ def render_ablation(out_dir, header):
             "strategy off, one at a time"
             + (", with `-no_cycles` when tested," if has_no_cycles else "")
             + " and all at once.", ""]
-    with open(os.path.join(out_dir, "ablation.md"), "w") as f:
+    with open(os.path.join(out_dir, "ablation.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(out))
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
@@ -2815,7 +2843,7 @@ def write_entry_any(results, solvers, tc, args):
         header.append(limits_line(args))
     if not any(l.startswith("clause_comparison: ") for l in header):
         header.append("clause_comparison: alpha-normalized")
-    with open(os.path.join(args.out, "entry_any.csv"), "w", newline="") as f:
+    with open(os.path.join(args.out, "entry_any.csv"), "w", encoding="utf-8", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -2829,7 +2857,7 @@ def write_entry_any(results, solvers, tc, args):
                 row[field] = "; ".join(items)
                 row[field + "_json"] = json.dumps(items) if items else ""
             w.writerow(row)
-    with open(os.path.join(args.out, "entry_any.md"), "w") as f:
+    with open(os.path.join(args.out, "entry_any.md"), "w", encoding="utf-8") as f:
         f.write(entry_any_markdown(rs, solvers, header))
     print("Wrote %s/entry_any.{csv,md}" % args.out, file=sys.stderr)
 
@@ -2883,7 +2911,7 @@ def render_entry_any(out_dir):
         md = entry_any_markdown(records, solvers, header)
     except ValueError as e:
         sys.exit("Cannot render %s: %s" % (path, e))
-    with open(os.path.join(out_dir, "entry_any.md"), "w") as f:
+    with open(os.path.join(out_dir, "entry_any.md"), "w", encoding="utf-8") as f:
         f.write(md)
     print("Wrote %s/entry_any.md" % out_dir, file=sys.stderr)
 
@@ -3082,16 +3110,16 @@ def main():
     cols = COLUMNS + [c for s in solvers for c in (s, s + "_time", s + "_model")] \
         + ["flags", "fixture_sha256", "note", "detail", "budget_hints"] + METRIC_COLUMNS
     limits = limits_line(args)
-    with open(os.path.join(args.out, "results.csv"), "w", newline="") as f:
+    with open(os.path.join(args.out, "results.csv"), "w", encoding="utf-8", newline="") as f:
         for l in tc + [limits]:
             f.write("# " + l + "\n")
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         for r in results:
             w.writerow(r)
-    with open(os.path.join(args.out, "results.md"), "w") as f:
+    with open(os.path.join(args.out, "results.md"), "w", encoding="utf-8") as f:
         f.write(markdown(results, solvers, tc, args))
-    with open(os.path.join(args.out, "toolchain.txt"), "w") as f:
+    with open(os.path.join(args.out, "toolchain.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(tc + [limits]) + "\n")
     print("Wrote %s/results.{csv,md}" % args.out, file=sys.stderr)
 

@@ -89,7 +89,10 @@ ends evaluation with exit 1 before it writes any tables.
 - `spacer`, `spacer_int`, `eldarica`, `golem`: Spacer on the default export, then Spacer, Eldarica and Golem on the integer reading.
 - per solver: `sat` (solved), `unsat`, `unknown`, `timeout`, `not CHC`, `nothing to infer` (the source gives every numeric constraint), or `no numeric constraint`. Then the solver's time, and whether its solution passes InvarGenT's check.
 
-Run `python3 -m doctest bench/evaluate.py` to check the verdict reader and metric scanner.
+`bench/evaluate.py` decodes tool output as UTF-8 regardless of the locale,
+escaping non-UTF-8 bytes as `\xNN`, and writes UTF-8 files.
+Run `python3 -m doctest bench/evaluate.py` to check the verdict reader,
+decoder and metric scanner.
 
 ## Checking generated CSV diffs
 
