@@ -5685,7 +5685,51 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let y = A in (match y with A -> True | B -> as_string y)" in
         assert_cli_dead_arm_hint dead_inner_refines_let;
-        assert_cli_dead_arm_new_search dead_inner_refines_let);
+        assert_cli_dead_arm_new_search dead_inner_refines_let;
+        (* Self-contradictory sibling inner arms under a live outer constructor
+           arm get separate dead-arm ids so their return types do not clash. *)
+        let self_contra_under_live =
+          "datatype Tag3 : type\n" ^
+          "datacons A3 : Tag3 Bool\n" ^
+          "datacons B3 : Tag3 String\n" ^
+          "datacons C3 : Tag3 Bool\n" ^
+          "datatype Pair3 : type\n" ^
+          "datacons Both3 : ∀a. Tag3 a * Tag3 a ⟶ Pair3 a\n" ^
+          "let g = fun t p -> match t with\n" ^
+          "  | A3 -> (match p with\n" ^
+          "      | Both3 (A3, B3) -> False\n" ^
+          "      | Both3 (C3, B3) -> \"dead\"\n" ^
+          "      | _ -> True)\n" ^
+          "  | _ -> True" in
+        assert_cli_dead_arm_hint self_contra_under_live;
+        assert_cli_dead_arm_new_search self_contra_under_live;
+        (* Two dead inner sibling arms inside an outer dead arm also stay in
+           separate nested validation groups. *)
+        let two_dead_nested_siblings =
+          "datatype Tag3 : type\n" ^
+          "datacons A3 : Tag3 Bool\n" ^
+          "datacons B3 : Tag3 String\n" ^
+          "datacons C3 : Tag3 Bool\n" ^
+          "let g = match B3 with\n" ^
+          "  | B3 -> True\n" ^
+          "  | A3 -> (match B3 with\n" ^
+          "      | B3 -> True\n" ^
+          "      | A3 -> False\n" ^
+          "      | C3 -> \"dead\")" in
+        assert_cli_dead_arm_hint two_dead_nested_siblings;
+        assert_cli_dead_arm_new_search two_dead_nested_siblings;
+        (* A less-specific live inner arm stays admitted when all branches
+           agree on the result type. *)
+        let less_specific_inner_ok =
+          "datatype TagAny : type\n" ^
+          "datacons AAny : TagAny Bool\n" ^
+          "datacons BAny : TagAny String\n" ^
+          "datacons AnyTag : ∀a. TagAny a\n" ^
+          "let g t = match BAny with\n" ^
+          "  | BAny -> True\n" ^
+          "  | AAny -> (match t with AAny -> True | AnyTag -> True | BAny -> False)" in
+        assert_cli_dead_arm_hint less_specific_inner_ok;
+        assert_cli_dead_arm_new_search less_specific_inner_ok);
       "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -5875,6 +5919,33 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_rejects_without_hint ~expect:type_mismatch [] three_way_inner_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] three_way_inner_mismatch;
+        (* A less-specific live inner branch must stay standalone so a later
+           branch incompatible with earlier stronger branches still clashes. *)
+        let less_specific_inner_mismatch =
+          "datatype TagAny : type\n" ^
+          "datacons AAny : TagAny Bool\n" ^
+          "datacons BAny : TagAny String\n" ^
+          "datacons AnyTag : ∀a. TagAny a\n" ^
+          "let g t = match BAny with\n" ^
+          "  | BAny -> True\n" ^
+          "  | AAny -> (match t with AAny -> True | AnyTag -> True | BAny -> \"bad\")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          less_specific_inner_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] less_specific_inner_mismatch;
+        (* Compatible branches nested inside a dead inner arm must be validated
+           together rather than one by one. *)
+        let nested_dead_inner_mismatch =
+          tag_decls ^
+          "let g t = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match B with\n" ^
+          "      | B -> True\n" ^
+          "      | A -> (match t with True -> True | False -> \"bad\"))" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          nested_dead_inner_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] nested_dead_inner_mismatch;
         (* Nonconflicting sibling tuple entry bindings [(A, x)] stay enforced
            during dead-arm validation. *)
         let dead_tuple_entry_mismatch =
