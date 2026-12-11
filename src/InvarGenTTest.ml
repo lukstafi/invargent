@@ -2120,17 +2120,10 @@ Hole in f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 File "<src>", line 4, characters 51-52:
 Hole in f_match_arms_cb : Bool → Bool
-  goal: Integer n
-  requires: 0 ≤ n
-  b : Bool
-  k : Integer n → Bool
-  in scope:
-    f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
-    f_guarded_cb : ∀n. Integer n → Bool
-    positive : ∀n[0 ≤ n]. Integer n → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
 InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#470: match replay skips shadowed and mismatched arms, joins returned callbacks, and flags ambiguous calls" >:: (fun () ->
+  "#470: branch choices on the path to a hole report Unavailable" >:: (fun () ->
       assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 let f_shadowed = fun b -> let cb = fun k -> k ? in match b with _ -> cb (fun z -> True) | _ -> cb (fun z -> positive z)
 let f_known_ctor = fun u -> let cb = fun k -> k ? in match True with True -> cb (fun z -> True) | False -> cb (fun z -> positive z)
@@ -2138,32 +2131,19 @@ let f_returned_cb = fun b -> let cb = fun k -> k ? in (match b with True -> cb |
 let f_ambiguous = fun b -> (match b with True -> (fun z -> positive z) | False -> (fun z -> True)) ?
 let f_ambiguous_cb = fun b -> let cb = fun k -> k ? in (match b with True -> cb | False -> (fun k -> True)) (fun z -> positive z)
 let f_ambiguous_pair = fun b -> let cb1 = fun k -> k ? in let cb2 = fun k -> k ? in let id = fun x -> x in let _ = id (match b with True -> cb1 | False -> (fun k -> True)) (fun z -> positive z) in id (match b with True -> cb2 | False -> (fun k -> True)) (fun z -> positive z)
-let f_applied_known_branch = fun u -> (fun b -> (match b with True -> (fun z -> positive z) | False -> (fun z -> True)) ?) True
+let f_repeated_ctor = fun b -> let cb = fun k -> k ? in match b with True -> cb (fun z -> True) | True -> cb (fun z -> positive z) | False -> cb (fun z -> True)
+let f_taut_guard = fun u -> let cb = fun k -> k ? in match u with x when x <= x -> cb (fun z -> True) | _ -> cb (fun z -> positive z)
+let f_nested_test = fun b -> let cb = fun k -> k ? in match b with True -> (match b with True -> cb (fun z -> True) | False -> cb (fun z -> positive z)) | False -> cb (fun z -> True)
+let f_joined_tuple = fun b -> let cb = fun k -> k ? in let p = match b with True -> (True, True) | False -> (True, False) in match p with (True, _) -> cb (fun z -> True) | _ -> cb (fun z -> positive z)
 |hole} {hole|File "<src>", line 2, characters 46-47:
 Hole in f_shadowed : ∀a. a → Bool
-  goal: Integer n
-  b : a
-  k : Integer n → Bool
-  in scope:
-    positive : ∀n[0 ≤ n]. Integer n → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
 File "<src>", line 3, characters 48-49:
 Hole in f_known_ctor : ∀a. a → Bool
-  goal: Integer n
-  u : a
-  k : Integer n → Bool
-  in scope:
-    f_shadowed : ∀a. a → Bool
-    positive : ∀n[0 ≤ n]. Integer n → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
 File "<src>", line 4, characters 49-50:
 Hole in f_returned_cb : Bool → Bool
-  goal: Integer n
-  requires: 0 ≤ n
-  b : Bool
-  k : Integer n → Bool
-  in scope:
-    f_known_ctor : ∀a. a → Bool
-    f_shadowed : ∀a. a → Bool
-    positive : ∀n[0 ≤ n]. Integer n → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
 File "<src>", line 5, characters 99-100:
 Hole in f_ambiguous : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
@@ -2176,21 +2156,19 @@ Hole in f_ambiguous_pair : Bool → Bool
 File "<src>", line 7, characters 79-80:
 Hole in f_ambiguous_pair : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
-File "<src>", line 8, characters 120-121:
-Hole in f_applied_known_branch : ∀a. a → Bool
-  goal: Integer n
-  requires: 0 ≤ n
-  u : a
-  b : Bool
-  in scope:
-    f_ambiguous_pair : Bool → Bool
-    f_ambiguous_cb : Bool → Bool
-    f_ambiguous : Bool → Bool
-    f_returned_cb : Bool → Bool
-    f_known_ctor : ∀a. a → Bool
-    f_shadowed : ∀a. a → Bool
-    positive : ∀n[0 ≤ n]. Integer n → Bool
-InvarGenT: 8 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 8, characters 51-52:
+Hole in f_repeated_ctor : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 9, characters 48-49:
+Hole in f_taut_guard : ∀n. Integer n → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 10, characters 49-50:
+Hole in f_nested_test : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 11, characters 50-51:
+Hole in f_joined_tuple : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+InvarGenT: 11 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
