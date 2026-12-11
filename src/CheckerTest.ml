@@ -53,7 +53,7 @@ let replace_once text ~sub ~by =
 (** {2 Programs without inference} *)
 
 (* An annotated program written directly: every [let rec], local ones
-   included, carries its scheme, and no arm is erased. It isolates the checker from the search. *)
+   included, carries its scheme. It isolates the checker from the search. *)
 let rec texpr : uexpr -> texpr = function
   | Var (x, l) -> Var (x, l)
   | Num (i, l) -> Num (i, l)

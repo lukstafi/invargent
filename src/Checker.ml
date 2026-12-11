@@ -6,9 +6,9 @@
     of inference: every obligation goes to an external SMT solver.
 
     The annotated program supplies the scheme of every [let rec], the
-    definitions of the existential types, the package each [let ... in]
-    opens, and every arm the search erased, as [assert false]. An erased
-    arm thus yields an obligation that its premises are contradictory.
+    definitions of the existential types, and the package each
+    [let ... in] opens. Each [assert false] branch yields an obligation
+    that its premises are contradictory.
 
     The annotated program also carries the search's witnesses for some
     existential variables: the parameters of a package that a [let ... in]
