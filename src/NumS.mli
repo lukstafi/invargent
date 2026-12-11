@@ -158,6 +158,7 @@ val guard_projection_limit_msg : string
 val guard_abduction_work : int ref
 val make_guard_search_budget : unit -> guard_search_budget
 val with_guard_search_budget : guard_search_budget -> (unit -> 'a) -> 'a
+val guard_budget_separator_exhausted : guard_search_budget -> bool
 val trace_guard_search_budget : guard_search_budget -> unit
 (** For uniformity, return an empty list as introduced
     variables. Raise [Contradiction] if constraints are contradictory

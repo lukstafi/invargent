@@ -1409,6 +1409,7 @@ let make_guard_search_budget () =
       raise (Guard_search_limit guard_projection_limit_msg)) in
   {spend_work; separator_limit; separator_exhausted; projection_exhausted; trace_summary}
 
+let guard_budget_separator_exhausted budget = budget.separator_exhausted ()
 let trace_guard_search_budget budget = budget.trace_summary ()
 
 let with_guard_search_budget budget search =
@@ -3862,8 +3863,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
             expand (round + 1) (List.rev !next) in
         expand 0 (seed_rounded @ witness_seeds);
         List.rev !derived in
-      if witness_seeds <> [] && has_hidden_witness_candidate ()
-         && Strategy.on Strategy.hidden_witness_bounds then
+      if witness_seeds <> [] && has_hidden_witness_candidate () then
         let saved_candidates = !candidates
         and saved_counter = !counter
         and saved_skip = !skip
@@ -3906,6 +3906,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
           restore_state ();
           run_premise base_premise
         | Some completed ->
+          ignore (Strategy.on Strategy.hidden_witness_bounds);
           (try run_premise completed
            with Projection_limit _ | Candidates_exhausted | Retry_exhausted ->
              restore_state ();
@@ -4186,7 +4187,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
       checked remaining (WSet.elements (wset_of_list linear)) disj
     with Terms.Contradiction _ -> deadcode_flag := old_deadcode; None in
   let rec replace kept = function
-    | [] -> answer
+    | [] -> None
     | goal::rest ->
         let remaining = List.rev_append kept rest in
         let needed = lazy (not (proves_all (eqs, ineqs, optis, remaining))) in
@@ -4237,7 +4238,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
             | Some _ as candidate -> candidate
             | None -> siblings sources in
         match find_map try_source sources with
-        | Some candidate -> candidate
+        | Some candidate -> Some candidate
         | None -> replace (goal::kept) rest in
   replace [] suboptis
 
@@ -4944,8 +4945,13 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
          ((MonMap.empty, MonMap.empty, [], []), [], [], Ints.empty) brs) in
   deadcode_flag := saved_deadcode;
   let ans = match caller_checks, ans with
-    | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
-        recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
+    | Some checks, (_, _, _, _::_)
+      when Strategy.is_enabled Strategy.recover_caller ->
+      (match recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans with
+       | Some candidate ->
+         ignore (Strategy.on Strategy.recover_caller);
+         candidate
+       | None -> ans)
     | _ -> ans in
   match check_discarded ans with
   | () -> [], ans_to_num_formula ans
@@ -6349,6 +6355,7 @@ let converge q ?(recover_caps=false) ?localvs ?(guard=[]) ?suppliers ~initstep c
     let caps = List.filter (fun pair ->
         VarSet.subset (fvs_2w pair) interface && List.exists (narrows pair) retained)
         suboptis2 in
+    if caps <> [] then ignore (Strategy.on Strategy.supplier_pass);
     List.map expand_subopti caps @ old in
   let more_guard, res =
     match localvs with
@@ -6534,6 +6541,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit _ -> None
       | Failure msg when msg = "int_of_big_int" -> None in
     let retry retry_kind fixed_for =
+      ignore (Strategy.on Strategy.fixed_for_retry);
       let kind = match retry_kind with
         | Trace.Const_global -> "const-retry-global"
         | Trace.Const_local -> "const-retry-local"
@@ -6562,7 +6570,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
            let size = List.length d in
            List.exists (fun (n,p,_) -> n < size && subformula p d) providers)
          (Lazy.force guards)) in
-    if not has_candidate || not (Strategy.on Strategy.fixed_for_retry) then give_up ();
+    if not has_candidate || not (Strategy.is_enabled Strategy.fixed_for_retry) then give_up ();
     let constants vars cnj =
       attempt (fun () ->
           let eqs,_,_,_ = satisfiable_case_charged

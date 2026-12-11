@@ -1233,24 +1233,29 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     (* Removing an input bound can preserve today's result and lose the
        same bound at a recursive call. Preserve the call obligations
        already established by the full answer, including empty conclusions. *)
-    let checks =
-      if not (recover_caller && Strategy.on Strategy.recover_caller)
-      then List.map (fun (_, _, p, c) -> p, c) brs_num
-      else
-        let full = lazy (NumS.satisfiable_exn ans_num) in
-        List.map (fun (_, uses, prem, concl) ->
-            let obligations = concat_map (at_call ans_num) uses in
-            let holds =
-              if obligations = [] then [] else
-              try
-                let state = NumS.satisfiable_exn ~state:(Lazy.force full) prem in
-                List.filter (fun atom -> NumS.implies_cnj state [atom]) obligations
-              with Contradiction _ -> [] in
-            prem, concl @ holds) proved_verif_brs_num in
+    let base_checks = List.map (fun (_, _, p, c) -> p, c) brs_num in
+    let caller_checks = lazy (
+      let full = lazy (NumS.satisfiable_exn ans_num) in
+      List.map (fun (_, uses, prem, concl) ->
+          let obligations = concat_map (at_call ans_num) uses in
+          let holds =
+            if obligations = [] then [] else
+            try
+              let state = NumS.satisfiable_exn ~state:(Lazy.force full) prem in
+              List.filter (fun atom -> NumS.implies_cnj state [atom]) obligations
+            with Contradiction _ -> [] in
+          prem, concl @ holds) proved_verif_brs_num) in
     let sat_local cnj = NumS.satisfiable_exn cnj
     and extend state prem = NumS.satisfiable_exn ~state prem
     and impl state cnj = NumS.implies_cnj state cnj in
-    let sufficient atoms = satisfies_checks ~extend ~impl (sat_local atoms) checks in
+    let sufficient atoms =
+      let state = sat_local atoms in
+      if not (satisfies_checks ~extend ~impl state base_checks) then false
+      else if not (recover_caller && Strategy.is_enabled Strategy.recover_caller) then true
+      else if satisfies_checks ~extend ~impl state (Lazy.force caller_checks) then true
+      else (
+        ignore (Strategy.on Strategy.recover_caller);
+        false) in
     trim_atoms (fun a others ->
         match a with
         | NumDefs.Eq _ -> false
