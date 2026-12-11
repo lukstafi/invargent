@@ -5640,7 +5640,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let rec f x = f x in f True" in
         assert_cli_dead_arm_hint dead_letrec;
-        assert_cli_dead_arm_new_search dead_letrec);
+        assert_cli_dead_arm_new_search dead_letrec;
+        (* A valid dead inner arm after a local [let] inside a dead arm stays
+           admitted (both with an ordinary body and using its own refinement). *)
+        let dead_inner_after_let =
+          tag_decls ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let y = A in (match y with A -> True | B -> False)" in
+        assert_cli_dead_arm_hint dead_inner_after_let;
+        assert_cli_dead_arm_new_search dead_inner_after_let;
+        let dead_inner_refines_let =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let y = A in (match y with A -> True | B -> as_string y)" in
+        assert_cli_dead_arm_hint dead_inner_refines_let;
+        assert_cli_dead_arm_new_search dead_inner_refines_let);
       "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -5767,6 +5784,36 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_rejects_without_hint ~expect:type_mismatch [] let_tuple_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] let_tuple_mismatch;
+        (* A match in the RHS of a local [let] inside a dead arm must still
+           reject when its branches disagree with the continuation's use. *)
+        let let_rhs_match_mismatch =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let y = (match True with True -> A | False -> A) in as_string y" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] let_rhs_match_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] let_rhs_match_mismatch;
+        (* A dead inner arm must keep unrelated local [let] bindings intact. *)
+        let dead_inner_unrelated_let =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let y = A in (match B with B -> True | A -> as_string y)" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] dead_inner_unrelated_let;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] dead_inner_unrelated_let;
+        let dead_inner_nested_let =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let y = A in (match B with B -> True | A -> let z = A in as_string z)" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] dead_inner_nested_let;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] dead_inner_nested_let;
         (* Deferred invalid pattern and invalid continuation in a dead arm
            neither succeed under [-allow_dead_code] nor recommend the flag. *)
         let ill_typed_package_pat =

@@ -5597,8 +5597,9 @@ type 'a guarded_br = {
   guard_cnj : formula;
   prem : formula;
   concl : 'a;
-  entry_clash : formula -> atom option;
-  arm_cnj : formula;
+  entry_clash : formula -> (int * atom) option;
+  arm_facts : formula;
+  arm_prems : formula;
 }
 
 (* FIXME: needs a rewrite or better description. *)
@@ -5634,20 +5635,26 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
       | _ :: rest -> add sb rest in
     add sb atoms in
   (* Inherit a parent clash or find an intrinsic clash between the enclosing
-     entry guard and [prem]. Excluding clashes that unify on their own skips
-     non-intrinsic pairs such as "Should not be existential". *)
-  let make_entry_clash parent_clash entry_guard prem =
-    match parent_clash prem with
-    | Some _ as clash -> clash
-    | None ->
-      if prem = [] || not (unifies entry_guard) then None
-      else
-        match unify (entry_guard @ prem) with
-        | _ -> None
-        | exception Contradiction (_, _, Some (t1, t2), loc) ->
-          let clash = Eqty (t1, t2, loc) in
-          if unifies [clash] then None else Some clash
-        | exception Contradiction _ -> None in
+     entry guard and [prem]. Each implication level gets a fresh id so branches
+     discharged by the same dead arm are validated together. Excluding clashes
+     that unify on their own skips non-intrinsic pairs such as "Should not be
+     existential". *)
+  let next_arm_id = ref 0 in
+  let make_entry_clash parent_clash entry_guard =
+    let id = incr next_arm_id; !next_arm_id in
+    fun prem ->
+      match parent_clash prem with
+      | Some _ as clash -> clash
+      | None ->
+        if prem = [] || not (unifies entry_guard) then None
+        else
+          match unify (entry_guard @ prem) with
+          | _ -> None
+          | exception Contradiction (_, _, Some (t1, t2), loc) ->
+            let clash = Eqty (t1, t2, loc) in
+            if unifies [clash] then None else Some (id, clash)
+          | exception Contradiction _ -> None in
+  let dead_arm_brs = ref [] in
   (* Predicate variables for invariants of recursive definitions (some
      positive occs of unary pred vars are for postconditions). *)
   let chi_rec = Hashtbl.create 2 in
@@ -5670,7 +5677,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
   let v_chi = Hashtbl.create 8 in
   (* Raises [Contradiction] *)
   let simplify_brs = List.map
-      (fun {guard_cnj; prem; concl; entry_clash; arm_cnj} ->
+      (fun {guard_cnj; prem; concl; entry_clash; arm_facts; arm_prems} ->
          (*[* Format.printf
            "simplify_brs:@\nguard_cnj=%a@\nprem=%a@\nconcl=%a@\n%!"
            pr_formula guard_cnj pr_formula prem pr_formula concl; *]*)
@@ -5684,16 +5691,16 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
              with Contradiction _ as e ->
                let clash = entry_clash prem in
                if not allow_dead then (
-                 if Option.is_some clash && unifies arm_cnj then dead_hint := true;
+                 if Option.is_some clash then dead_hint := true;
                  raise e)
                else
                  (* Make a dead-at-entry premise self-contradictory so search
                     drops it while keeping predicate-variable registrations.
-                    Validate [arm_cnj] first so mismatches across a local [let]
-                    inside the dead arm are not hidden. *)
+                    Record the branch so [check_dead_arms] validates the whole
+                    dead arm after all [let] disjuncts have been selected. *)
                  let prem = match clash with
-                   | Some atom ->
-                     ignore (unify arm_cnj);
+                   | Some (arm_id, atom) ->
+                     dead_arm_brs := (arm_id, arm_prems, arm_facts, concl) :: !dead_arm_brs;
                      atom :: prem
                    | None -> prem in
                  true, VarMap.empty, prem in
@@ -5811,15 +5818,17 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
     | All _ | Ex _ -> assert false in
   (* Produces: normal branches, disjunction branches, and unsplit source-arm
      entry checks (captured before adding each arm's own body [cnj]). *)
-  let rec flat_cn ?(entry_clash = fun _ -> None) ?(arm_cnj = []) prem entry_guard cn =
+  let rec flat_cn ?(entry_clash = fun _ -> None) ?(arm_facts = [])
+      ?(arm_prems = []) prem entry_guard cn =
     let cnj, impls, dsjs, arm_locs = flat_and cn in
     let arms0 = List.map (fun lc -> prem, entry_guard, lc) arm_locs in
     let guard_cnj = cnj @ entry_guard in
-    let arm_cnj = cnj @ arm_cnj in
-    let br0 = {guard_cnj; prem; concl=cnj; entry_clash; arm_cnj} in
+    let next_arm_facts = cnj @ arm_facts in
+    let br0 = {guard_cnj; prem; concl=cnj; entry_clash; arm_facts; arm_prems} in
     let dsj_brs1 = List.map
         (fun dsjs ->
-           {prem; guard_cnj; concl=dsjs; entry_clash; arm_cnj},
+           {prem; guard_cnj; concl=dsjs; entry_clash;
+            arm_facts=next_arm_facts; arm_prems},
            cnj, entry_guard, []) dsjs in
     let child_clash = make_entry_clash entry_clash guard_cnj in
     let brs, dsj_brs2, arms_sub = split3
@@ -5831,14 +5840,15 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                     | a -> not (List.exists (eq_atom a) cnj
                                 || List.exists (eq_atom a) guard_cnj))
                   more_prem in
-              (* Start a fresh arm-local context at a live parent or at a nested
-                 dead arm; keep accumulated local bindings for consistent inner
-                 implications (such as irrefutable patterns) inside a dead arm. *)
-              let child_arm_cnj =
-                if Option.is_none (entry_clash prem) then []
-                else if unifies (more_prem @ arm_cnj) then more_prem @ arm_cnj
-                else [] in
-              flat_cn ~entry_clash:child_clash ~arm_cnj:child_arm_cnj
+              (* Reset arm-local facts and inner premises when entering a new
+                 arm from a live parent; once inside a dead arm, accumulate both
+                 so [check_dead_arms] validates the whole arm body after all
+                 disjuncts settle. *)
+              let child_facts, child_prems =
+                if Option.is_none (entry_clash prem) then [], []
+                else next_arm_facts, more_prem @ arm_prems in
+              flat_cn ~entry_clash:child_clash ~arm_facts:child_facts
+                ~arm_prems:child_prems
                 (more_prem @ prem) guard_cnj concl)
            impls) in
     br0 :: List.concat brs, List.concat (dsj_brs1 :: dsj_brs2),
@@ -5847,14 +5857,15 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
      guard formula, arm extra guard, disjuncts, body branches, body
      disjunctions, and body source-arm checks. *)
   let flat_dsj
-      ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash; arm_cnj},
+      ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash;
+        arm_facts; arm_prems},
        let_cnj, outer_guard, arm_extra) =
     let e_impls, e_disjs, e_arms =
-      flat_cn ~entry_clash ~arm_cnj more_prem guard_cnj e_dsj in
+      flat_cn ~entry_clash ~arm_facts ~arm_prems more_prem guard_cnj e_dsj in
     more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, List.map
       (fun (bs, cn, prem, trigger) ->
          let c_impls, c_disj, c_arms =
-           flat_cn ~entry_clash ~arm_cnj more_prem guard_cnj cn in
+           flat_cn ~entry_clash ~arm_facts ~arm_prems more_prem guard_cnj cn in
          assert (c_disj = []);
          assert (c_arms = []);
          cn, c_impls, prem, trigger)
@@ -6006,7 +6017,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
            c_impls @ List.map
                (fun br ->
                   {br with prem = more_prem @ br.prem;
-                           arm_cnj = more_prem @ br.arm_cnj}) e_impls in
+                           arm_facts = more_prem @ br.arm_facts}) e_impls in
          let more_arms = List.map
              (fun (arm_prem, arm_guard, arm_loc) ->
                 more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
@@ -6014,7 +6025,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
          more_brs @ brs,
          List.map (fun (br, let_cnj, outer_guard, inner_extra) ->
              {br with prem = more_prem @ br.prem;
-                      arm_cnj = more_prem @ br.arm_cnj},
+                      arm_facts = more_prem @ br.arm_facts},
              let_cnj, outer_guard, arm_extra @ inner_extra)
            e_disjs @ dsj_brs,
          arms @ more_arms)
@@ -6046,9 +6057,41 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
     *]*)
     if more_brs = [] || dsj_brs = [] then more_brs @ brs, dsj_brs, arms
     else loop (more_brs @ brs, dsj_brs, arms) in
+  let check_dead_arms () =
+    (* Validate each discharged dead arm as a unit after all [let] disjuncts
+       have settled: unify unconditional arm facts first, then check live inner
+       branches against them and dead inner branches against their local
+       refinement plus nonconflicting arm facts. Strip [NotEx] atoms, which
+       [solve_dsj] checks and [simplify_brs] drops. *)
+    let strip_notex = List.filter (function NotEx _ -> false | _ -> true) in
+    let by_arm = Hashtbl.create 4 in
+    List.iter (fun (arm_id, arm_prems, arm_facts, concl) ->
+        let prev = try Hashtbl.find by_arm arm_id with Not_found -> [] in
+        Hashtbl.replace by_arm arm_id
+          ((strip_notex arm_prems, strip_notex arm_facts, strip_notex concl) :: prev))
+      !dead_arm_brs;
+    Hashtbl.iter (fun _ arm_brs ->
+        let uncond_brs, cond_brs =
+          List.partition (fun (arm_prems, _, _) -> arm_prems = []) arm_brs in
+        let uncond_facts =
+          List.concat_map (fun (_, arm_facts, concl) -> concl @ arm_facts)
+            uncond_brs in
+        let sb_uncond = (unify uncond_facts).cnj_typ in
+        List.iter (fun (arm_prems, arm_facts, concl) ->
+            match unify ~sb:sb_uncond arm_prems with
+            | {cnj_typ = sb_live; _} ->
+              ignore (unify ~sb:sb_live (concl @ arm_facts))
+            | exception Contradiction _ ->
+              let sb_prems = unify_consistent VarMap.empty arm_prems in
+              let sb_inner =
+                unify_consistent sb_prems (arm_facts @ uncond_facts) in
+              ignore (unify ~sb:sb_inner concl))
+          cond_brs)
+      by_arm in
   let sol0 = flat_cn [] [] cn in
   let brs, dsj_brs, arms = loop (prepare_brs sol0) in
   assert (dsj_brs = []);
+  if allow_dead && !dead_arm_brs <> [] then check_dead_arms ();
   (*[* Format.printf "normalize: done@\n%!"; *]*)
   exty_res_chi, brs, arms
 
