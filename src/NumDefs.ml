@@ -328,6 +328,12 @@ let is_nonlinear_rational_atom = function
   | Opti (t1, t2, _) | Subopti (t1, t2, _) ->
     is_nonlinear_rational_term t1 || is_nonlinear_rational_term t2
 
+let is_integral_atom = function
+  | Eq (t1, t2, _) | Leq (t1, t2, _) ->
+    (try integer_poly (diff_poly t1 t2)
+     with Projection_limit Expansion -> false)
+  | Opti _ | Subopti _ -> false
+
 let rec integer_summands = function
   | Cst (_, 1) -> true
   | Lin (_, 1, v) -> var_sort v = Int_sort
@@ -778,3 +784,24 @@ let ratio_of_pair a b = Num.(num_of_int a // num_of_int b)
 let div_ratio a b = Num.(a // b)
 let inv_ratio a = Num.(num_of_int 1 // a)
 let equal_ratio a b = Num.(a =/ b)
+
+type opportunity = Unseen | Redundant | Possible
+type search_mode = Ordinary | Observe of opportunity ref | Recover
+type fits = {
+  affine : search_mode;
+  joint : search_mode;
+  guard : search_mode;
+}
+let ordinary_fits = { affine = Ordinary; joint = Ordinary; guard = Ordinary }
+
+type guard_work_kind =
+  | Guard_separator
+  | Guard_validate
+  | Guard_candidate
+  | Guard_candidate_prep
+  | Guard_other_rows
+
+exception Guard_search_limit of string
+let guard_search_limit_msg = "guarded numeric abduction exhausted its work limit"
+let guard_projection_limit_msg =
+  "guarded numeric abduction reached repeated projection row limits"

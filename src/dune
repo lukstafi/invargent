@@ -13,6 +13,7 @@
   Trace
   OrderClosure
   NumDefs
+  NumLogic
   OrderDefs
   LatticeDefs
   LatticeLogic

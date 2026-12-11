@@ -13,6 +13,7 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/Trace/index.html}[Trace]} — Search trace output for [-trace] and [-trace_answers].
 - {{:../invargent_shared@c32d1b4d57ae/OrderClosure/index.html}[OrderClosure]} — Located transitive-closure kernel shared by the order and lattice sorts.
 - {{:../invargent_shared@c32d1b4d57ae/NumDefs/index.html}[NumDefs]} — Definitions for the numeric sort (monomials, linear terms, numeric atoms).
+- {{:../invargent_shared@c32d1b4d57ae/NumLogic/index.html}[NumLogic]} — Stateless row algebra and Fourier-Motzkin elimination kernel for the numeric sort.
 - {{:../invargent_shared@c32d1b4d57ae/OrderDefs/index.html}[OrderDefs]} — Definitions for the closed-world finite partial-order sort.
 - {{:../invargent_shared@c32d1b4d57ae/LatticeDefs/index.html}[LatticeDefs]} — Definitions for the open-world distributive lattice sort.
 - {{:../invargent_shared@c32d1b4d57ae/LatticeLogic/index.html}[LatticeLogic]} — Stateless decision kernel and equality-orientation helper for the lattice sort.

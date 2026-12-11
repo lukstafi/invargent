@@ -8,12 +8,12 @@
 
 (** [Redundant] means every fit seen so far would leave the inferred
     equations unchanged. *)
-type opportunity = Unseen | Redundant | Possible
+type opportunity = NumDefs.opportunity = Unseen | Redundant | Possible
 
 (** Search modes read by numeric abduction. Only {!Proposer.with_fits} writes
     the current modes. *)
-type search_mode = Ordinary | Observe of opportunity ref | Recover
-type fits = {
+type search_mode = NumDefs.search_mode = Ordinary | Observe of opportunity ref | Recover
+type fits = NumDefs.fits = {
   affine : search_mode;
   joint : search_mode;
   guard : search_mode;
@@ -160,6 +160,21 @@ val make_guard_search_budget : unit -> guard_search_budget
 val with_guard_search_budget : guard_search_budget -> (unit -> 'a) -> 'a
 val guard_budget_intervened : guard_search_budget -> bool
 val trace_guard_search_budget : guard_search_budget -> unit
+type guard_work_kind = NumDefs.guard_work_kind =
+  | Guard_separator
+  | Guard_validate
+  | Guard_candidate
+  | Guard_candidate_prep
+  | Guard_other_rows
+type guard_hooks = {
+  spend_work : guard_work_kind -> int -> unit;
+  separator_limit : unit -> unit;
+  separator_skip : unit -> bool;
+  projection_exhausted : unit -> unit;
+  push_probe : Strategy.t -> unit;
+  pop_probe : unit -> unit;
+}
+val active_guard_hooks : unit -> guard_hooks option
 (** For uniformity, return an empty list as introduced
     variables. Raise [Contradiction] if constraints are contradictory
     and [Suspect] if no answer can be found. Raise [NoAnswer] on projection
@@ -253,7 +268,7 @@ val converge :
   initstep:bool ->
   NumDefs.formula -> NumDefs.formula -> NumDefs.formula
 
-type state
+type state = NumLogic.state
 val empty_state : state
 val formula_of_state : state -> NumDefs.formula
 val num_to_formula : NumDefs.formula -> Terms.formula

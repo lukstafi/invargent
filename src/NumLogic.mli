@@ -1,0 +1,773 @@
+(** Stateless row algebra and Fourier-Motzkin elimination kernel shared by
+    [NumS] and [Invargent_search] (#349).
+
+    Every function here takes its row-budget charge callback explicitly and
+    touches no global reference, diagnostic flag, strategy switch, or trace
+    sink. Satisfies [Invargent_search.Sort.NUM].
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013 *)
+
+val is_linear_atom : NumDefs.atom -> bool
+val linear_atoms : NumDefs.atom list -> NumDefs.atom list
+val num_of : Terms.typ -> NumDefs.term
+val sort_formula : Terms.atom list -> NumDefs.atom list
+val formula_of_sort : NumDefs.atom list -> Terms.atom list
+val sort_of_assoc :
+  (Defs.var_name * (Terms.typ * Defs.loc)) list -> NumDefs.atom list
+val sort_of_subst : (Terms.typ * Defs.loc) Defs.VarMap.t -> NumDefs.atom list
+type size_limit =
+  NumDefs.size_limit =
+    Expansion
+  | Rows
+  | Enumeration
+  | Unbounded
+exception Projection_limit of NumDefs.size_limit
+exception Nonlinear_elimination
+val solver_size_limit_msg : NumDefs.size_limit -> string
+val ( !/ ) : int -> Num.num
+type mon = NumDefs.Mon.t
+type w = (mon * Num.num) list * Num.num * Defs.loc
+type w_subst = w NumDefs.MonMap.t
+val mon_min_var : ('a -> 'a -> int) -> 'a list -> 'a
+val cmp_mon : ('a -> 'a -> int) -> 'a list -> 'a list -> int
+val monmap_to_assoc : 'a NumDefs.MonMap.t -> (NumDefs.MonMap.key * 'a) list
+val monmap_of_assoc : (NumDefs.MonMap.key * 'a) list -> 'a NumDefs.MonMap.t
+val monmap_merge :
+  'a NumDefs.MonMap.t -> 'a NumDefs.MonMap.t -> 'a NumDefs.MonMap.t
+val concat_monmap :
+  (NumDefs.MonMap.key -> 'a -> 'b list) -> 'a NumDefs.MonMap.t -> 'b list
+val mon_has_any : Defs.VarSet.t -> Defs.VarSet.elt list -> bool
+val mon_all_in : Defs.VarSet.t -> Defs.VarSet.elt list -> bool
+val w_has_nonlinear : (NumDefs.Mon.t * 'a) list * 'b * 'c -> bool
+val w_size : ('a * Num.num) list * Num.num * 'b -> int
+val compare_comb :
+  (NumDefs.Mon.t * Num.num) list -> (NumDefs.Mon.t * Num.num) list -> int
+module WSet : Set.S with type elt = w
+val add_to_wset : WSet.elt list -> WSet.t -> WSet.t
+val wset_of_list : WSet.elt list -> WSet.t
+val wset_of_map : ('a -> WSet.t) -> 'a list -> WSet.t
+val wset_map : (WSet.elt -> WSet.elt) -> WSet.t -> WSet.t
+val wset_map_to_list : (WSet.elt -> 'a) -> WSet.t -> 'a list
+val wset_partition_map :
+  (WSet.elt -> ('a, 'b) Aux.choice) -> WSet.t -> 'a list * 'b list
+module CombMap : Map.S with type key = (mon * Num.num) list
+module CombPairMap :
+  Map.S with type key = (mon * Num.num) list * (mon * Num.num) list
+type affine = (Num.num * Defs.loc) CombMap.t
+val affine_to_ineqn : ('a * 'b) CombMap.t -> (CombMap.key * 'a * 'b) list
+val affine_add :
+  is_lhs:bool ->
+  CombMap.key * Num.num * 'a ->
+  (Num.num * 'a) CombMap.t -> (Num.num * 'a) CombMap.t
+val affine_mem :
+  is_lhs:bool ->
+  CombMap.key * Num.num * 'a -> (Num.num * 'b) CombMap.t -> bool
+val affine_empty : 'a CombMap.t
+val affine_partition_map :
+  (CombMap.key * 'a * 'b -> ('c, 'd) Aux.choice) ->
+  ('a * 'b) CombMap.t -> 'c list * 'd list
+val affine_union :
+  is_lhs:bool ->
+  (Num.num * 'a) CombMap.t ->
+  (Num.num * 'a) CombMap.t -> (Num.num * 'a) CombMap.t
+val affine_of_list :
+  is_lhs:bool ->
+  (CombMap.key * Num.num * 'a) list -> (Num.num * 'a) CombMap.t
+val affine_map :
+  is_lhs:bool ->
+  (CombMap.key * 'a * 'b -> CombMap.key * Num.num * 'c) ->
+  ('a * 'b) CombMap.t -> (Num.num * 'c) CombMap.t
+val affine_map_to_list :
+  (CombMap.key * 'a * 'b -> 'c) -> ('a * 'b) CombMap.t -> 'c list
+val add_to_affine :
+  is_lhs:bool ->
+  (CombMap.key * Num.num * 'a) list ->
+  (Num.num * 'a) CombMap.t -> (Num.num * 'a) CombMap.t
+val affine_exists :
+  (CombMap.key * 'a * 'b -> bool) -> ('a * 'b) CombMap.t -> bool
+type ineqs = (affine * affine) NumDefs.MonMap.t
+type optis = (w * w) list
+type suboptis = (w * w) list
+val pr_vnum : Format.formatter -> NumDefs.Mon.t * Num.num -> unit
+val pr_w : Format.formatter -> w -> unit
+val pr_sw : Format.formatter -> NumDefs.Mon.t * w -> unit
+val pr_w_subst : Format.formatter -> w NumDefs.MonMap.t -> unit
+val pr_ineqs : Format.formatter -> ineqs -> unit
+val pr_hineqs :
+  Format.formatter ->
+  (NumDefs.Mon.t,
+   (Num.num * Defs.loc) CombMap.t * (Num.num * Defs.loc) CombMap.t)
+  Hashtbl.t -> unit
+val pr_opti : Format.formatter -> w * w -> unit
+val pr_optis : Format.formatter -> optis -> unit
+val pr_subopti : Format.formatter -> w * w -> unit
+val pr_suboptis : Format.formatter -> suboptis -> unit
+val pr_ans : Format.formatter -> w NumDefs.MonMap.t * ineqs -> unit
+val pr_state :
+  Format.formatter -> w NumDefs.MonMap.t * ineqs * optis * suboptis -> unit
+val pr_eq : Format.formatter -> w -> unit
+val pr_ineq : Format.formatter -> w -> unit
+val pr_eqn : Format.formatter -> w list -> unit
+val pr_ineqn : Format.formatter -> w list -> unit
+val pr_eqnineqn : Format.formatter -> w list * w list -> unit
+val pr_sep_br :
+  Format.formatter ->
+  'a * (w list * w list) * (w list * w list * optis * suboptis) -> unit
+val pr_br2 : Format.formatter -> NumDefs.formula * NumDefs.formula -> unit
+val pr_br4 :
+  Format.formatter -> 'a * 'b * NumDefs.formula * NumDefs.formula -> unit
+type w_atom =
+    Eq_w of w
+  | Leq_w of w
+  | Opti_w of (w * w)
+  | Subopti_w of (w * w)
+val pr_w_atom : Format.formatter -> w_atom -> unit
+val pr_w_formula : Format.formatter -> w_atom list -> unit
+val mult :
+  Num.num ->
+  ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
+val sum_w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc
+val norm_w :
+  cmp_v:('a -> 'a -> int) ->
+  ('a list * Num.num) list * 'b * 'c -> ('a list * Num.num) list * 'b * 'c
+val mul_w :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc ->
+  (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc ->
+  (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc
+val diff :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc
+val norm_by_gcd :
+  ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
+val norm_by_lcd :
+  ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
+val integer_row : (NumDefs.Mon.t * 'a) list * 'b * 'c -> bool
+val round_integer_row :
+  strict:bool ->
+  ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
+val round_closed_row :
+  (NumDefs.Mon.t * Num.num) list * Num.num * 'a ->
+  (NumDefs.Mon.t * Num.num) list * Num.num * 'a
+val round_bound :
+  is_lhs:bool ->
+  NumDefs.Mon.t ->
+  (NumDefs.Mon.t * Num.num) list * Num.num * 'a ->
+  (NumDefs.Mon.t * Num.num) list * Num.num * 'a
+val zero_p : 'a list * Num.num * 'b -> bool
+val taut_w : bool -> 'a list * Num.num * 'b -> bool
+val contr_w : bool -> 'a list * Num.num * 'b -> bool
+val equal_w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc -> bool
+val equal_2w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  ((mon * Num.num) list * Num.num * Defs.loc) *
+  ((mon * Num.num) list * Num.num * Defs.loc) ->
+  ((mon * Num.num) list * Num.num * Defs.loc) *
+  ((mon * Num.num) list * Num.num * Defs.loc) -> bool
+val compare_w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc -> int
+val nonq_cmp_w :
+  ('a * Num.num) list * Num.num * 'b ->
+  ('a * Num.num) list * Num.num * 'c -> int
+val equation_of_binding :
+  'a -> ('a * Num.num) list * 'b * 'c -> ('a * Num.num) list * 'b * 'c
+val unsubst :
+  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) NumDefs.MonMap.t ->
+  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) list
+val unsolve : ineqs -> w list
+val w_atom_loc : w_atom -> Defs.loc
+val flatten_term :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  Defs.loc ->
+  NumDefs.term -> (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc
+val flatten :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) -> NumDefs.atom -> w_atom
+val flatten_formula :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumDefs.atom list -> w_atom list
+val subst_mon_by_vars :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  Defs.loc ->
+  ((NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t ->
+  Defs.var_name list -> (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc
+val subst_w_opt :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w -> w option
+val subst_w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w -> w
+val subst_2w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w * w -> w * w
+val subst_if_qv :
+  uni_v:(Defs.VarSet.elt -> bool) ->
+  bvs:Defs.VarSet.t ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  w_subst -> (mon * Num.num) list * Num.num * Defs.loc -> w
+val subst_if_qv_2w :
+  uni_v:(Defs.VarSet.elt -> bool) ->
+  bvs:Defs.VarSet.t ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  w_subst ->
+  ((mon * Num.num) list * Num.num * Defs.loc) *
+  ((mon * Num.num) list * Num.num * Defs.loc) -> w * w
+val subst_ineqs :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  w_subst -> ('a * (WSet.t * WSet.t)) list -> ('a * (WSet.t * WSet.t)) list
+val sb_touches_mon : 'a NumDefs.MonMap.t -> NumDefs.MonMap.key -> bool
+val displaced :
+  cmp_m:('a -> 'b -> int) ->
+  check_keys:bool ->
+  is_key:('a -> bool) -> 'b -> ('a * 'c) list * 'd * 'e -> bool
+val apply_sb_to_eqs :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  sb:w_subst -> w NumDefs.MonMap.t -> w NumDefs.MonMap.t * w list
+val subst_one :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumDefs.MonMap.key * w -> w -> w
+val apply_one_sb :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumDefs.MonMap.key * w ->
+  (NumDefs.MonMap.key * ((mon * Num.num) list * Num.num * Defs.loc)) list ->
+  (NumDefs.MonMap.key * w) list * w list
+val subst_w_atom :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  w_subst -> w_atom -> w_atom
+val subst_w_formula :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  w_subst -> w_atom list -> w_atom list
+val frac_of_num : Num.num -> int * int
+val num_fits_int : Num.num -> bool
+val row_fits_int : ('a * Num.num) list * Num.num * 'b -> bool
+val row_vars_fit_sides : ('a * Num.num) list * 'b * 'c -> bool
+val row_fits_sides : ('a * Num.num) list * Num.num * 'b -> bool
+val can_expand_w : ('a * Num.num) list * Num.num * 'b -> bool
+val orient_expandable_eq :
+  ('a * Num.num) list * Num.num * 'b ->
+  (('a * Num.num) list * Num.num * 'b) option
+val expandable_row :
+  equ:bool ->
+  ('a * Num.num) list * Num.num * 'b ->
+  (('a * Num.num) list * Num.num * 'b) option
+val can_expand_pair :
+  (('a * Num.num) list * Num.num * 'b) * (('c * Num.num) list * Num.num * 'd) ->
+  bool
+val denom_of_num : Num.num -> Big_int.big_int
+val denom_w : ('a * Num.num) list * Num.num * 'b -> Num.num
+val expand_mon_term : Num.num -> Defs.var_name list -> NumDefs.term
+val expand_w :
+  (Defs.var_name list * Num.num) list * Num.num * 'a -> NumDefs.term
+val split_signed_vars :
+  (Defs.var_name list * Num.num) list ->
+  NumDefs.term list * NumDefs.term list
+val expand_sides_cst :
+  (Defs.var_name list * Num.num) list * 'a * 'b ->
+  NumDefs.term * NumDefs.term * 'a * 'b
+val unexpand_sides_cst :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (NumDefs.term * NumDefs.term) * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc
+val canon_comb :
+  (NumDefs.Mon.t * Num.num) list -> (NumDefs.Mon.t * Num.num) list
+val split_sides_w :
+  (NumDefs.Mon.t * Num.num) list * 'a * 'b ->
+  (NumDefs.Mon.t * Num.num) list * (NumDefs.Mon.t * Num.num) list * 'a * 'b
+val unsplit_sides_w :
+  cmp_v:('a -> 'a -> int) ->
+  (('a list * Num.num) list * ('a list * Num.num) list) * 'b * 'c ->
+  ('a list * Num.num) list * 'b * 'c
+val expand_sides :
+  (Defs.var_name list * Num.num) list * Num.num * 'a ->
+  NumDefs.term * NumDefs.term
+val expand_cst : Num.num -> NumDefs.term
+val unexpand_sides :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (NumDefs.term * NumDefs.term) * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc
+val expand_atom_row :
+  bool ->
+  (Defs.var_name list * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+val expand_atom :
+  bool ->
+  (Defs.var_name list * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+val expand_atom_opt :
+  bool ->
+  (Defs.var_name list * Num.num) list * Num.num * Defs.loc ->
+  NumDefs.atom option
+val fail_row :
+  string -> (Defs.var_name list * Num.num) list * Num.num * Terms.lc -> 'a
+val expand_opti :
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) -> NumDefs.atom
+val expand_subopti :
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) -> NumDefs.atom
+val extract_v_subst :
+  'a ->
+  ('a * Num.num) list * Num.num * 'b ->
+  'a * (('a * Num.num) list * Num.num * 'b)
+val integer_w : (NumDefs.Mon.t * Num.num) list * Num.num * 'a -> bool
+val subsort_w :
+  Defs.var_name -> (NumDefs.Mon.t * Num.num) list * Num.num * 'a -> bool
+val repivot_subst :
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  can_subst:(Defs.VarMap.key -> bool) ->
+  keep:Defs.VarSet.t ->
+  bvs:Defs.VarSet.t -> w Defs.VarMap.t -> w Defs.VarMap.t
+val expand_formula : w_atom list -> NumDefs.atom list
+val ans_to_num_formula :
+  ((NumDefs.MonMap.key * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t *
+  ineqs *
+  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  list *
+  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  list -> NumDefs.atom list
+val eqineq_to_num_formula_representable :
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list *
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list ->
+  NumDefs.atom list
+val cnj_to_num_formula :
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list *
+  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list *
+  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  list *
+  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  list -> NumDefs.atom list
+val cnj_to_w_formula :
+  w list * w list * (w * w) list * (w * w) list -> w_atom list
+val num_to_formula : NumDefs.atom list -> Terms.atom list
+val eqn_of_eqs :
+  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) NumDefs.MonMap.t ->
+  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) list
+val eqineq_loc_union :
+  ('a * 'b * Defs.loc) list * ('a * 'b * Defs.loc) list -> Defs.loc
+val un_ans :
+  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) NumDefs.MonMap.t * ineqs ->
+  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) list * w list
+val clean_ws :
+  Defs.VarSet.t ->
+  bool ->
+  ((Defs.VarSet.elt list * 'a) list * Num.num * 'b) list ->
+  ((Defs.VarSet.elt list * 'a) list * Num.num * 'b) list
+val clean_ws' :
+  bool -> ('a list * Num.num * 'b) list -> ('a list * Num.num * 'b) list
+val taut_ineq : 'a list * Num.num * 'b -> bool
+val taut_strict_ineq : 'a list * Num.num * 'b -> bool
+val ineq_transitive_cl :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (NumDefs.term * NumDefs.term * Num.num * Defs.loc) list ->
+  (NumDefs.term * NumDefs.term, Num.num * Defs.loc) Hashtbl.t
+val best_lower_fraction : Num.num -> Num.num
+val representable_lower_bound : Num.num -> Num.num option
+val w_transitive_cl :
+  (CombMap.key * CombMap.key * Num.num * Defs.loc) list ->
+  (Num.num * Defs.loc) CombPairMap.t
+module type SideTable =
+  sig
+    type key
+    type t
+    val build : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w list -> t
+    val find_opt : t -> key -> (Num.num * Defs.loc) option
+    val fold : (key -> Num.num * Defs.loc -> 'a -> 'a) -> t -> 'a -> 'a
+    val unsplit :
+      cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+      key * Num.num * Defs.loc -> w
+  end
+val pr_transitive_cl :
+  (module S : SideTable with type key = 'k and type t = 't) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  Format.formatter -> S.t -> unit
+module TermSideTable : SideTable
+module ExactSideTable : SideTable
+val choose_side_table : bool -> (module SideTable)
+val redund_key : ('a * Num.num) list -> ('a * Num.num) list
+val redund_add :
+  (mon * Num.num) list * Num.num * 'a ->
+  (Num.num * 'a) CombMap.t -> (Num.num * 'a) CombMap.t
+val redund_index :
+  ((mon * Num.num) list * Num.num * 'a) list -> (Num.num * 'a) CombMap.t
+val check_one_redund :
+  (Num.num * 'a) CombMap.t -> (mon * Num.num) list * Num.num * 'b -> bool
+val keep_one_nonredund :
+  index:(Num.num * 'a) CombMap.t ->
+  ((mon * Num.num) list * Num.num * 'a) list ->
+  ((mon * Num.num) list * Num.num * 'a) list
+val merge_one_nonredund :
+  cmp_w:((mon * Num.num) list * Num.num * 'a ->
+         (mon * Num.num) list * Num.num * 'a -> int) ->
+  ((mon * Num.num) list * Num.num * 'a) list ->
+  ((mon * Num.num) list * Num.num * 'a) list ->
+  ((mon * Num.num) list * Num.num * 'a) list
+val no_scope_viol :
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> Defs.var_scope) ->
+  upward_of:(Defs.VarSet.elt -> Defs.VarSet.elt -> bool) ->
+  bvs:Defs.VarSet.t -> (Defs.VarSet.elt list * 'a) list * 'b * 'c -> bool
+val no_scope_viol_atom :
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> Defs.var_scope) ->
+  upward_of:(Defs.VarSet.elt -> Defs.VarSet.elt -> bool) ->
+  bvs:Defs.VarSet.t -> w_atom -> bool
+val quant_viol :
+  (Defs.VarSet.elt -> bool) ->
+  (Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  storeable:bool ->
+  Defs.VarSet.t ->
+  Defs.VarSet.elt list -> (Defs.VarSet.elt list * 'a) list -> bool
+val split_formula :
+  w_atom list -> w list * w list * (w * w) list * (w * w) list
+val split_flatten :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumDefs.atom list -> w list * w list * (w * w) list * (w * w) list
+val direct_opti :
+  ((NumDefs.Mon.t * Num.num) list * 'a * 'b) *
+  ((NumDefs.Mon.t * Num.num) list * 'c * 'd) ->
+  (Defs.VarSet.elt * Defs.VarSet.t * bool *
+   ((NumDefs.Mon.t * Num.num) list * 'a * 'b) *
+   ((NumDefs.Mon.t * Num.num) list * 'c * 'd))
+  option
+val trans_wset :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (mon * (WSet.t * WSet.t)) list ->
+  bool -> ((mon * Num.num) list * Num.num * Defs.loc) list -> WSet.t
+val row_charge : ?on_limit:(int -> unit) -> int option -> int -> unit
+val trans_affine :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  ineqs ->
+  is_lhs:bool ->
+  ((mon * Num.num) list * Num.num * Defs.loc) list ->
+  (Num.num * Defs.loc) CombMap.t
+type quant_viol_response =
+    Store_viol of Defs.VarSet.t
+  | Fail_viol of Defs.VarSet.t
+  | Ignore_viol
+val solve_aux :
+  use_quants:quant_viol_response ->
+  ?round_int:bool ->
+  ?strict:bool ->
+  ?charge:(int -> unit) ->
+  eqs:w_subst ->
+  ineqs:ineqs ->
+  eqs':w_subst ->
+  optis:(w * w) list ->
+  suboptis:(w * w) list ->
+  eqn:w list ->
+  ineqn:w list ->
+  cnj:NumDefs.atom list ->
+  cnj':w_atom list ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) ->
+  (w NumDefs.MonMap.t * ineqs *
+   (((mon * Num.num) list * Num.num * Defs.loc) *
+    ((mon * Num.num) list * Num.num * Defs.loc))
+   list *
+   (((mon * Num.num) list * Num.num * Defs.loc) *
+    ((mon * Num.num) list * Num.num * Defs.loc))
+   list) *
+  w list * w list * WSet.elt list * w_atom list * w list
+type num_solution = w_subst * ineqs * optis * suboptis
+val solve_get_eqn :
+  use_quants:quant_viol_response ->
+  ?round_int:bool ->
+  ?strict:bool ->
+  ?charge:(int -> unit) ->
+  ?eqs:w_subst ->
+  ?ineqs:ineqs ->
+  ?eqs':w_subst ->
+  ?optis:(w * w) list ->
+  ?suboptis:(w * w) list ->
+  ?eqn:w list ->
+  ?ineqn:w list ->
+  ?cnj:NumDefs.atom list ->
+  ?cnj':w_atom list ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) ->
+  (w_subst * ineqs * (w * w) list * (w * w) list) * w list * w list *
+  w list * w_atom list
+val solve :
+  ?round_int:bool ->
+  ?strict:bool ->
+  ?charge:(int -> unit) ->
+  ?eqs:w_subst ->
+  ?ineqs:ineqs ->
+  ?eqs':w_subst ->
+  ?optis:(w * w) list ->
+  ?suboptis:(w * w) list ->
+  ?eqn:w list ->
+  ?ineqn:w list ->
+  ?cnj:NumDefs.atom list ->
+  ?cnj':w_atom list ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) -> w_subst * ineqs * (w * w) list * (w * w) list
+val fvs_w : (NumDefs.Mon.t * 'a) list * 'b * 'c -> Defs.VarSet.t
+val fvs_2w :
+  ((NumDefs.Mon.t * 'a) list * 'b * 'c) *
+  ((NumDefs.Mon.t * 'd) list * 'e * 'f) -> Defs.VarSet.t
+val fvs_w_atom : w_atom -> Defs.VarSet.t
+val fvs_w_formula : w_atom list -> Defs.VarSet.t
+val varset_intersects : Defs.VarSet.t -> Defs.VarSet.t -> bool
+type eq_component = {
+  representative : Defs.var_name;
+  mutable parent : eq_component option;
+  mutable members : Defs.var_name list;
+  mutable size : int;
+}
+val eq_component_root : eq_component -> eq_component
+val eq_components :
+  ?extra_eqns:((Defs.var_name list * 'a) list * 'b * 'c) list ->
+  ((NumDefs.MonMap.key * 'd) list * 'e * 'f) NumDefs.MonMap.t ->
+  (Defs.var_name, eq_component) Hashtbl.t option
+val close_vs_with_components :
+  (Defs.VarSet.elt, eq_component) Hashtbl.t option ->
+  Defs.VarSet.t -> Defs.VarSet.t
+val joint_components_touch :
+  (Defs.VarSet.elt, eq_component) Hashtbl.t ->
+  (Defs.VarSet.elt, eq_component) Hashtbl.t ->
+  Defs.VarSet.t -> Defs.VarSet.t -> bool
+val implies_case :
+  ?round_int:bool ->
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) ->
+  w_subst ->
+  ineqs ->
+  w list ->
+  ((mon * Num.num) list * Num.num * Defs.loc) list ->
+  (w * w) list ->
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
+  list -> bool
+val solve_scoped :
+  use_quants:quant_viol_response ->
+  ?charge:(int -> unit) ->
+  eqs:w_subst ->
+  ineqs:ineqs ->
+  optis:(w * w) list ->
+  suboptis:(w * w) list ->
+  ?eqn:w list ->
+  ?ineqn:w list ->
+  ?cnj:NumDefs.atom list ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) ->
+  (w_subst * ineqs * (w * w) list * (w * w) list) * w list * w list *
+  w list * w_atom list
+val extremum_arms :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  intro_cho_ineq:bool -> exact:bool -> w * w -> w_atom list list
+val choice_arms :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  intro_cho_ineq:bool ->
+  (w * w) list -> (w * w) list -> w_atom list list list
+val case_split_limit_msg : string
+val choice_arm_picks_cost : 'a list list -> int option
+val choice_expansion_cost : 'a list list -> int option
+val charge_choice_arms :
+  cost:('a -> int option) -> charge:(int -> unit) -> 'a -> unit
+val binary_extrema_cap : int -> int
+val dedup_extrema :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  cap:int ->
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
+  list ->
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
+  list
+val choices :
+  cost:(w_atom list list list -> int option) ->
+  charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  intro_cho_ineq:bool -> (w * w) list -> (w * w) list -> w_atom list list
+val exists_linear_case :
+  ?round_int:bool ->
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) ->
+  (w_subst -> ineqs -> bool) ->
+  w_subst -> ineqs -> w_atom list list list -> bool
+val implies :
+  ?round_int:bool ->
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  (Defs.VarSet.elt -> bool) ->
+  w_subst ->
+  ineqs ->
+  (w * w) list ->
+  (w * w) list ->
+  w list ->
+  ((mon * Num.num) list * Num.num * Defs.loc) list ->
+  (w * w) list ->
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
+  list -> bool
+val implies_ineq :
+  charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  cmp_w:(CombMap.key * Num.num * Terms.lc ->
+         CombMap.key * Num.num * Terms.lc -> int) ->
+  ineqs -> CombMap.key * Num.num * Terms.lc -> bool
+val order_rows :
+  ('a -> 'a -> int) ->
+  ('a list * 'b) list * 'c * 'd -> ('a list * 'e) list * 'f * 'g -> int
+val make_cmp_with_clone :
+  ?within:(Defs.var_name -> Defs.var_name -> int) ->
+  Defs.quant_ops ->
+  (Defs.var_name -> Defs.var_name -> int) *
+  (unit -> Defs.var_name -> Defs.var_name -> int)
+val make_cmp :
+  ?within:(Defs.var_name -> Defs.var_name -> int) ->
+  Defs.quant_ops -> Defs.var_name -> Defs.var_name -> int
+val expand_eqineqs :
+  ((NumDefs.MonMap.key * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t ->
+  ineqs -> NumDefs.atom list
+type state = w_subst * ineqs * optis * suboptis
+val empty_state :
+  'a NumDefs.MonMap.t * 'b NumDefs.MonMap.t * 'c list * 'd list
+val state_has_nonlinear :
+  ((NumDefs.Mon.t * 'a) list * 'b * 'c) NumDefs.MonMap.t *
+  (('d * 'e) CombMap.t * ('f * 'g) CombMap.t) NumDefs.MonMap.t *
+  (((NumDefs.Mon.t * 'h) list * 'i * 'j) *
+   ((NumDefs.Mon.t * 'k) list * 'l * 'm))
+  list *
+  (((NumDefs.Mon.t * 'n) list * 'o * 'p) *
+   ((NumDefs.Mon.t * 'q) list * 'r * 's))
+  list -> bool
+val formula_of_state :
+  ((NumDefs.MonMap.key * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t *
+  ineqs *
+  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+   ((Defs.var_name list * Num.num) list * Num.num * 'a))
+  list *
+  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
+   ((Defs.var_name list * Num.num) list * Num.num * 'b))
+  list -> NumDefs.atom list
+val state_cmp_v : 'a -> 'a -> int
+val state_cmp_w :
+  (Defs.VarSet.elt list * Num.num) list * Num.num * Defs.loc ->
+  (Defs.VarSet.elt list * Num.num) list * Num.num * Defs.loc -> int
+val state_ordered :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  ((Defs.var_name list * 'a) list * 'b * 'c) NumDefs.MonMap.t *
+  ('d CombMap.t * 'e CombMap.t) NumDefs.MonMap.t *
+  (((Defs.var_name list * 'f) list * 'g * 'h) *
+   ((Defs.var_name list * 'i) list * 'j * 'k))
+  list *
+  (((Defs.var_name list * 'l) list * 'm * 'n) *
+   ((Defs.var_name list * 'o) list * 'p * 'q))
+  list -> bool
+val rekey_state :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
+  cmp_w:(w -> w -> int) ->
+  w_subst * ineqs * (w * w) list * (w * w) list ->
+  w_subst * ineqs * (w * w) list * (w * w) list
+val state_has_case :
+  ?round_int:bool ->
+  ?charge:(int -> unit) ->
+  (w_subst -> ineqs -> bool) ->
+  w_subst * ineqs * (w * w) list * (w * w) list -> bool
+val satisfiable_case_charged :
+  charge:(int -> unit) ->
+  ?round_int:bool ->
+  ?state:w_subst * ineqs * (w * w) list * (w * w) list ->
+  (w_subst -> ineqs -> bool) ->
+  NumDefs.atom list -> w_subst * ineqs * (w * w) list * (w * w) list
+val satisfiable_case_exn :
+  ?max_rows:int ->
+  ?round_int:bool ->
+  ?state:w_subst * ineqs * (w * w) list * (w * w) list ->
+  (w_subst -> ineqs -> bool) ->
+  NumDefs.atom list -> w_subst * ineqs * (w * w) list * (w * w) list
+val satisfiable_exn :
+  ?max_rows:int ->
+  ?round_int:bool ->
+  ?state:w_subst * ineqs * (w * w) list * (w * w) list ->
+  NumDefs.atom list -> w_subst * ineqs * (w * w) list * (w * w) list
+val satisfiable_charged :
+  charge:(int -> unit) ->
+  ?round_int:bool ->
+  ?state:w_subst * ineqs * (w * w) list * (w * w) list ->
+  NumDefs.atom list ->
+  (exn, w_subst * ineqs * (w * w) list * (w * w) list) Aux.choice
+val satisfiable :
+  ?max_rows:int ->
+  ?round_int:bool ->
+  ?state:w_subst * ineqs * (w * w) list * (w * w) list ->
+  NumDefs.atom list ->
+  (exn, w_subst * ineqs * (w * w) list * (w * w) list) Aux.choice
+val abd_projection_limit_msg : string
+val intersect_integer_bound :
+  Num.num option * Num.num option ->
+  Num.num * Num.num -> Num.num option * Num.num option
+val implies_cnj_charged :
+  charge:(int -> unit) ->
+  ?round_int:bool ->
+  w_subst * ineqs * (w * w) list * (w * w) list -> NumDefs.atom list -> bool
+val implies_cnj :
+  ?max_rows:int ->
+  ?round_int:bool ->
+  w_subst * ineqs * (w * w) list * (w * w) list -> NumDefs.atom list -> bool
+val project_exists_charged :
+  charge:(int -> unit) ->
+  ?round_int:bool ->
+  ?exact:bool ->
+  vars:Defs.VarSet.t -> NumDefs.atom list -> NumDefs.atom list list
+val project_exists :
+  ?max_rows:int ->
+  ?round_int:bool ->
+  ?exact:bool ->
+  vars:Defs.VarSet.t -> NumDefs.atom list -> NumDefs.atom list list
+val atom_violations :
+  (Defs.loc -> NumDefs.term -> NumDefs.term -> 'a) ->
+  NumDefs.atom -> 'a list list
+val integer_equalities_possible :
+  ((NumDefs.Mon.t * Num.num) list * Num.num * 'a) NumDefs.MonMap.t -> bool
+val bounded_integer_cover_points : int
+val fvs_affine : 'a CombMap.t -> Defs.VarSet.t -> Defs.VarSet.t
+val fvs_linear_state :
+  ((NumDefs.Mon.t * 'a) list * 'b * 'c) NumDefs.MonMap.t ->
+  ('d CombMap.t * 'e CombMap.t) NumDefs.MonMap.t -> Defs.VarSet.t
+val bounded_integer_cell_possible :
+  charge:(int -> unit) -> budget:int ref -> w_subst -> ineqs -> bool
+val satisfiable_sorted_charged :
+  charge:(int -> unit) ->
+  ?on_limit:bool -> ?max_points:int -> NumDefs.atom list -> bool
+val satisfiable_sorted :
+  ?max_rows:int -> ?max_points:int -> NumDefs.atom list -> bool
+val affine_validity :
+  charge:(int -> unit) ->
+  Defs.loc ->
+  ((Defs.var_name * Num.num) list * Num.num) Defs.VarMap.t ->
+  (Defs.var_name * Num.num) list ->
+  ((NumDefs.Mon.t * Num.num) list * Num.num * 'a) NumDefs.MonMap.t ->
+  ineqs -> NumDefs.atom list
+val coordinate_interval :
+  ((Defs.VarMap.key list * Num.num) list * Num.num * 'a) NumDefs.MonMap.t ->
+  ((Num.num * 'b) CombMap.t * (Num.num * 'c) CombMap.t) NumDefs.MonMap.t ->
+  Num.num Defs.VarMap.t -> Defs.var_name -> Num.num option * Num.num option
+val nearest_in_interval :
+  Num.num option * Num.num option -> Num.num -> Num.num
