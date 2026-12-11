@@ -2007,6 +2007,46 @@ Hole in f_match_arms_cb : Bool → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#470: match replay skips shadowed and mismatched arms, joins returned callbacks, and flags ambiguous calls" >:: (fun () ->
+      assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f_shadowed = fun b -> let cb = fun k -> k ? in match b with _ -> cb (fun z -> True) | _ -> cb (fun z -> positive z)
+let f_known_ctor = fun u -> let cb = fun k -> k ? in match True with True -> cb (fun z -> True) | False -> cb (fun z -> positive z)
+let f_returned_cb = fun b -> let cb = fun k -> k ? in (match b with True -> cb | False -> cb) (fun z -> positive z)
+let f_ambiguous = fun b -> (match b with True -> (fun z -> positive z) | False -> (fun z -> True)) ?
+let f_ambiguous_cb = fun b -> let cb = fun k -> k ? in (match b with True -> cb | False -> (fun k -> True)) (fun z -> positive z)
+|hole} {hole|File "<src>", line 2, characters 46-47:
+Hole in f_shadowed : ∀a. a → Bool
+  goal: Integer n
+  b : a
+  k : Integer n → Bool
+  in scope:
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 3, characters 48-49:
+Hole in f_known_ctor : ∀a. a → Bool
+  goal: Integer n
+  u : a
+  k : Integer n → Bool
+  in scope:
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 4, characters 49-50:
+Hole in f_returned_cb : Bool → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_known_ctor : ∀a. a → Bool
+    f_shadowed : ∀a. a → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 5, characters 99-100:
+Hole in f_ambiguous : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 6, characters 50-51:
+Hole in f_ambiguous_cb : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+InvarGenT: 5 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
       Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun x -> true\"\n";
