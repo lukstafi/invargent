@@ -1418,6 +1418,15 @@ let c3_abd_tests =
          assert_failure ("R6 negative control: unexpected exn " ^ Printexc.to_string e));
       assert_bool "R6 negative control: legacy abd did not emit TRACE num_proved"
         (not (List.exists (String.starts_with ~prefix:"TRACE num_proved ") trace_o));
+      (* Shadow wrapper aligns its oracle with R6 normalized integrality so
+         valid native runs do not abort under INVARGENT_NUM_SHADOW=1. *)
+      (match SearchAdapters.Shadow_num_sort.abd ~settings q call ~discard:[] ~negatives:[] brs with
+       | Ok ((_, []), _) -> ()
+       | Ok ((_, ans), _) ->
+         assert_failure ("R6 shadow: expected empty answer, got " ^
+                         Terms.pr_to_str NumDefs.pr_formula ans)
+       | Error (e, _) ->
+         assert_failure ("R6 shadow: expected Ok([], _), got Error " ^ Printexc.to_string e));
       (* Mixed-sort atom [x_num <= n] is non-integral under NumDefs.is_integral_atom:
          rejected as an integer-entailment hypothesis when allow_fractional=false,
          but whitelisted by SearchAdapters.Legacy.allow_fractional when written. *)
@@ -1485,7 +1494,15 @@ let c3_abd_tests =
            | Ok ((_, []), flags) ->
              assert_bool "settings.nodeadcode=false accepts dead premise with deadcode=false"
                (not flags.deadcode)
-           | _ -> assert_failure "expected Ok when settings.nodeadcode=false")));
+           | _ -> assert_failure "expected Ok when settings.nodeadcode=false");
+          (* Shadow wrapper applies caller's settings.nodeadcode to its oracle too
+             and restores Defs.nodeadcode afterward. *)
+          (match SearchAdapters.Shadow_num_sort.abd
+                   ~settings:settings_allow q call ~discard:[] ~negatives:[] dead_brs with
+           | Ok ((_, []), flags) ->
+             assert_bool "shadow with settings.nodeadcode=false stays clean" (not flags.deadcode)
+           | _ -> assert_failure "expected Ok from Shadow_num_sort.abd when settings.nodeadcode=false");
+          assert_bool "Defs.nodeadcode restored to true after shadow abd" !Defs.nodeadcode));
 
     "c3: CLI knob plumbing for native abd" >:: (fun () ->
       let bvs = vars_of_list [n; m; i; j] in

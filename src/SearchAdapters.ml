@@ -733,7 +733,14 @@ module Shadow_num_sort : Sort.S
             ~param_bvs ~guess ~initstep brs)
 
   let abd ~settings q call ~discard ~negatives brs =
-    if shadow_enabled && NumS.active_guard_hooks () <> None then (
+    let has_r6_mixed_sort_diff =
+      List.exists (fun (_, _, prem, concl) ->
+          List.exists (fun a ->
+              Abduction.is_integral_num_atom a &&
+              not (NumDefs.is_integral_atom a) &&
+              not (call.Sort.allow_fractional a)) (prem @ concl)) brs in
+    if shadow_enabled &&
+       (NumS.active_guard_hooks () <> None || has_r6_mixed_sort_diff) then (
       record_shadow_skip "abd";
       Native_num_sort.abd ~settings q call ~discard ~negatives brs)
     else
@@ -750,6 +757,14 @@ module Shadow_num_sort : Sort.S
             (formula_pp f) (flags_pp fl)
         | Error (e, fl) ->
           Printf.sprintf "Error:%s@%s" (exn_pp e) (flags_pp fl) in
+      (* Align the shadow oracle with R6's normalized integrality on
+         unnormalized integral sums and with the caller's [settings.nodeadcode],
+         while leaving standalone [Num_sort.abd] untouched as the legacy oracle. *)
+      let oracle_call = {
+        call with
+        Sort.allow_fractional =
+          (fun a -> call.Sort.allow_fractional a || NumDefs.is_integral_atom a);
+      } in
       (* R1 intentionally emits [TRACE joint sort=num ...] on numeric joint
          stops, which the legacy [Joint.JointAbduction] loop never emits. *)
       shadow_compare "abd"
@@ -758,7 +773,10 @@ module Shadow_num_sort : Sort.S
         ~native:(fun () ->
             Native_num_sort.abd ~settings q call ~discard ~negatives brs)
         ~oracle:(fun () ->
-            Num_sort.abd ~settings q call ~discard ~negatives brs)
+            let saved_nd = !Defs.nodeadcode in
+            Defs.nodeadcode := settings.Settings.nodeadcode;
+            Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nd) (fun () ->
+                Num_sort.abd ~settings q oracle_call ~discard ~negatives brs))
 end
 
 module Native_order_sort = OrderSort.Make (struct
