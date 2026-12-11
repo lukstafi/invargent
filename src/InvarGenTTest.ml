@@ -1244,20 +1244,23 @@ let g = missing
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id "" err;
-      (* The error follows the report; its location line may wrap. *)
-      assert_bool out (String.starts_with ~prefix:{hole|File "<src>", line 1, characters 8-9:
+      assert_equal ~printer:Fun.id {hole|File "<src>", line 1, characters 8-9:
 Hole in f : ∀a. a
   goal: any type
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole} out &&
-                       contains out "Undefined variable missing");
+File "<src>", line 2, characters 8-15:
+Undefined variable missing
+
+|hole} out;
       let status, out, err, _ = run_hole_cli ~args:["-holes_json"] {hole|let f = ?
 let g = missing
 |hole} in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
       assert_bool out (contains out "\"status\": \"goal\"" &&
                        not (contains out "Undefined"));
-      assert_bool err (contains err "Undefined variable missing"));
+      assert_equal ~printer:Fun.id
+        (incomplete_note 1 ^ "File \"<src>\", line 2, characters 8-15:\nUndefined variable missing\n\n")
+        err);
   "#432: an earlier definition of the same name keeps its own scheme" >:: (fun () ->
       let status, out, _, _ = run_hole_cli ~args:["-holes_json"] {hole|let f = 0
 let h = fun x -> ?
@@ -1284,8 +1287,7 @@ let rotr = fun x -> let y = assert false in ?
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id "" err;
-      (* The error follows the report; its location line may wrap. *)
-      assert_bool out (String.starts_with ~prefix:{hole|File "<src>", line 1, characters 8-9:
+      assert_equal ~printer:Fun.id {hole|File "<src>", line 1, characters 8-9:
 Hole in f : ∀a. a
   goal: any type
 File "<src>", line 2, characters 9-10:
@@ -1298,8 +1300,10 @@ File "<src>", line 4, characters 44-45:
 Hole in rotr
   goal: unsolved: inference did not finish this definition
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole} out &&
-                       contains out "Undefined variable missing"));
+File "<src>", line 2, characters 12-19:
+Undefined variable missing
+
+|hole} out);
   "#432: earlier definitions keep their declared schemes, contradictions included" >:: (fun () ->
       assert_hole_report {hole|let builtin_progseq = 0
 external let even : ∀n,k[k = 1/2 n]. Integer n → Bool = "fun _ -> true"
@@ -1414,9 +1418,13 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
-      (* A long temporary path can wrap the location line. *)
-      assert_bool out (contains out "line 1," && contains out "characters 19-21:" &&
-                       contains out "Named holes (?x) are not supported yet"));
+      match String.split_on_char '\n' out with
+      | loc_line :: msg :: _ ->
+        assert_bool loc_line
+          (String.starts_with ~prefix:"File \"" loc_line &&
+           String.ends_with ~suffix:".gadt\", line 1, characters 19-21:" loc_line);
+        assert_bool msg (contains msg "Named holes (?x) are not supported yet")
+      | _ -> assert_failure out);
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
@@ -1910,6 +1918,56 @@ test (let p = run 3 (S (S Z)) in observe p)
             let shown = reject positive "(positive 1, (assert num 1 <= 0; 0))" in
             assert_bool shown (String.starts_with
                 ~prefix:"File \"<inline source>\", line 3, characters 24-44:" shown)));
+      "#478: error locations stay on one line when the file path is long" >:: (fun () ->
+        let long_path = "/tmp/" ^ String.make 85 'a' ^ "/long_location_test.gadt" in
+        assert_bool "path exceeds 80 characters" (String.length long_path > 80);
+        let pos line bol col =
+          {Lexing.pos_fname = long_path; pos_lnum = line; pos_bol = bol; pos_cnum = bol + col} in
+        let single_loc = Defs.make_loc (pos 1 0 10) (pos 1 0 20) in
+        let multi_loc = Defs.make_loc (pos 1 0 5) (pos 4 30 12) in
+        let expected_single = Printf.sprintf "File \"%s\", line 1, characters 10-20:" long_path in
+        let expected_multi = Printf.sprintf "File \"%s\", lines 1-4, characters 5-12:" long_path in
+        let old_file = !Defs.current_file_name in
+        Defs.current_file_name := long_path;
+        Fun.protect ~finally:(fun () -> Defs.current_file_name := old_file) (fun () ->
+            assert_equal ~printer:Fun.id expected_single
+              (Format.asprintf "%a" Defs.pr_loc_long single_loc);
+            assert_equal ~printer:Fun.id expected_multi
+              (Format.asprintf "%a" Defs.pr_loc_long multi_loc);
+            assert_bool "single-line location stays unbroken inside a box"
+              (contains (Format.asprintf "@[<2>error at@ %a@]" Defs.pr_loc_long single_loc)
+                 expected_single);
+            assert_bool "multi-line location stays unbroken inside a box"
+              (contains (Format.asprintf "@[<2>error at@ %a@]" Defs.pr_loc_long multi_loc)
+                 expected_multi);
+            let buf = Buffer.create 16 in
+            let ppf = Format.formatter_of_buffer buf in
+            Format.pp_set_margin ppf 4;
+            Defs.pr_loc_long ppf Defs.dummy_loc;
+            Format.pp_print_flush ppf ();
+            assert_equal ~printer:Fun.id "{no loc}" (Buffer.contents buf));
+        (* End-to-end CLI check with a temporary file whose path exceeds 80 characters. *)
+        let src_file = Filename.temp_file ("invargent_long_path_" ^ String.make 70 'x' ^ "_") ".gadt" in
+        assert_bool ("temp path exceeds 80 characters: " ^ src_file) (String.length src_file > 80);
+        let base = Filename.chop_suffix src_file ".gadt" in
+        Fun.protect ~finally:(fun () ->
+            List.iter (fun ext -> remove_if_exists (base ^ ext))
+              [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+            write_text_file src_file "let f = fun x -> f ?x\n";
+            let status, out = run_invargent_cli [src_file] in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+            let expected_line = Printf.sprintf "File \"%s\", line 1, characters 19-21:" src_file in
+            assert_bool out (contains out (expected_line ^ "\nNamed holes (?x) are not supported yet"));
+            write_text_file src_file
+              "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n\
+               external let negative : ∀i[i≤0]. Integer i → Integer i = \"fun x -> x\"\n\
+               let bad = function x ->\n  (positive x, negative x)\n";
+            let status, out = run_invargent_cli [src_file] in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+            let expected_multi_line = Printf.sprintf "File \"%s\", lines 1-4, characters 29-26:" src_file in
+            let expected_note_line = Printf.sprintf "File \"%s\", line 4, characters 3-13:" src_file in
+            assert_bool out (contains out (expected_multi_line ^ "\nNo answer in num:"));
+            assert_bool out (contains out (expected_note_line ^ "\nNote: A guard is required at this call."))));
       "a missing solver predicate names the binding being inferred" >:: (fun () ->
         Terms.reset_state ();
         Infer.reset_state ();
