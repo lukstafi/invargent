@@ -153,7 +153,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
 
   let holds ?cmp_v:_ q avs state cnj =
     if cnj = [] then state else
-    let poset = poset_of state in
+    let poset = P.poset () in
     let next = LatticeLogic.satisfiable_exn poset ~state cnj in
     let next_atoms = LatticeLogic.state_formula next in
     List.iter (function
@@ -164,7 +164,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
 
   let abductive_holds ?cmp_v:_ q ~bvs state cnj =
     if cnj = [] then state, [] else
-    let poset = poset_of state in
+    let poset = P.poset () in
     let next = LatticeLogic.satisfiable_exn poset ~state cnj in
     let next_atoms = LatticeLogic.state_formula next in
     let storeable = List.filter_map (function

@@ -775,4 +775,24 @@ let tests = "LatticeSort" >::: [
           assert_bool "under incomparable A, B, [e <= A; e <= B] is a fresh discard"
             (MS.has_new_finite_discard ~sort:Lattice_sort
                ~prev:[[leq_a]] ~next:[[leq_a; leq_b]])));
+
+  "incremental holds and abductive_holds use the active lattice after declaration extension" >:: (fun () ->
+      let e = v "e" in
+      let q = make_q ~uni_v:(fun _ -> false) ~cmp_v:(fun _ _ -> Same_quant) () in
+      let st_n, st_o = LatticeDefs.with_lattice empty_poset (fun () ->
+          N.holds q VarSet.empty N.empty_state [leq (LVar e) Bot],
+          O.holds q VarSet.empty O.empty_state [leq (LVar e) Bot]) in
+      let p_ext = poset_exn [["A"]] in
+      LatticeDefs.with_lattice p_ext (fun () ->
+          let is_contra f = match f () with
+            | _ -> false
+            | exception Terms.Contradiction (Lattice_sort, _, _, _) -> true in
+          assert_bool "native holds rejects A <= e <= Bot under extended lattice A"
+            (is_contra (fun () -> N.holds q VarSet.empty st_n [leq (c "A") (LVar e)]));
+          assert_bool "adapter holds rejects A <= e <= Bot under extended lattice A"
+            (is_contra (fun () -> O.holds q VarSet.empty st_o [leq (c "A") (LVar e)]));
+          assert_bool "native abductive_holds rejects A <= e <= Bot under extended lattice A"
+            (is_contra (fun () -> N.abductive_holds q ~bvs:VarSet.empty st_n [leq (c "A") (LVar e)]));
+          assert_bool "adapter abductive_holds rejects A <= e <= Bot under extended lattice A"
+            (is_contra (fun () -> O.abductive_holds q ~bvs:VarSet.empty st_o [leq (c "A") (LVar e)]))));
 ]
