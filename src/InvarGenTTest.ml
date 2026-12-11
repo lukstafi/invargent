@@ -2391,7 +2391,7 @@ let bad = function arr ->
         assert_scheme ~check:true "Bool" "flag"
           "let rec flag : Bool = let flag = True in flag");
       "#261: a toplevel let generalizes a value" >:: (fun () ->
-        assert_scheme ~check:true "∀a, b. (a → a, b → b)" "pair"
+        assert_scheme ~check:true "∀a, b. ((a → a), (b → b))" "pair"
           "let pair = ((function x -> x), (function y -> y))";
         (* A match of values is a value. *)
         assert_scheme ~check:true "∀a. a → a" "pick"
