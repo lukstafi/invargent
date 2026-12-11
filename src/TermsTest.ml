@@ -882,7 +882,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (match prog with
        | [TypConstr _;
           ValConstr (_, CNam "Mk", _, phi, [TCons (c1, [a1]); TCons (c2, [a2])], _, [res_v], _);
-          LetRecVal (_, "zero", _, Some (_, [], Fun (_, TCons (c3, [res_idx]))), _, _)]
+          LetRecVal (_, "zero", _, Some { scheme = (_, [], Fun (_, TCons (c3, [res_idx]))); _ }, _, _)]
          when c1 = integertype && c2 = integertype && c3 = integertype ->
          (match num_term_of a1, num_term_of a2, num_term_of res_idx with
           | Some t1, Some t2, Some t3 ->

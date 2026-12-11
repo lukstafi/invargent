@@ -205,7 +205,7 @@ let audit_written_schemes ~corpus ~source_id =
   | None | Some "" -> None
   | Some path ->
     let source_id =
-      match !Strategy.disabled with
+      match List.filter (fun s -> not (Strategy.is_enabled s)) (Strategy.all ()) with
       | [] -> source_id
       | ds ->
         let names =
