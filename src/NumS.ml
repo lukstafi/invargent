@@ -123,7 +123,7 @@ let sort_of_subst sb = sort_of_assoc (varmap_to_assoc sb)
         | a -> A (Num_atom a))*)
 
 (* Which limit a check reached. *)
-type size_limit =
+type size_limit = NumDefs.size_limit =
   | Expansion
   | Rows
   | Enumeration
@@ -132,17 +132,10 @@ type size_limit =
 (* Raised by a check given [max_rows] once its derived rows, polynomial
    expansions, or extremum branch visits exceed their budget. It is not a
    verdict: the formula may be satisfiable or not. *)
-exception Projection_limit of size_limit
+exception Projection_limit = NumDefs.Projection_limit
 exception Nonlinear_elimination
 
-let solver_size_limit_msg = function
-  | Expansion ->
-    Printf.sprintf
-      "numerical solving exceeded its expansion limit of %d monomials"
-      NumDefs.max_poly_monomials
-  | Rows -> "numerical solving exceeded its projection row limit"
-  | Enumeration -> "numerical solving exceeded its enumeration limit"
-  | Unbounded -> "numerical solving needed finitely many values of an unbounded term"
+let solver_size_limit_msg = NumDefs.solver_size_limit_msg
 
 let (!/) i = num_of_int i
 type mon = NumDefs.Mon.t

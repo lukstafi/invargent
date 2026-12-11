@@ -3543,8 +3543,8 @@ let tests = "NumS" >::: [
      | _ -> assert_failure "expected the expansion limit on uncapped 30-binomial expansion"
      | exception Projection_limit Expansion -> ());
     (match NumDefs.poly_of_term blowup with
-     | _ -> assert_failure "expected Report_toplevel on 30-binomial poly_of_term"
-     | exception Defs.Report_toplevel _ -> ()));
+     | _ -> assert_failure "expected the expansion limit on 30-binomial poly_of_term"
+     | exception Projection_limit Expansion -> ()));
 
   "#149: projection exact vs necessary consequence, and nonlinear observation guard" >:: (fun () ->
     let n = VNam (Int_sort, "n") in
