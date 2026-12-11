@@ -73,6 +73,8 @@ def main():
         midpoint = ('\nexternal let half : Num (3/2) = "1.5"\n'
                     'let gap = climb (-1 * half) half 0 0 Z\n')
         check("midpoint_rejected", floating + midpoint, options=float_options, error=ABDUCTION)
+        # In report mode, replay_support wraps `check`'s `return` statement, so
+        # a failed compile recovers inside `check` and returns None here.
         if signature is None:
             return
         # Invoke the emitted function directly to observe the bad depth.
