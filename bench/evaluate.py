@@ -32,8 +32,12 @@ solver versions where applicable, and run limits or ablation flags) and
 per-row `flags` and `fixture_sha256` (the SHA-256 of the input `.gadt`
 bytes).
 
-The CSV records a checker verdict on success with checking enabled. On a
-nonzero exit from the initial compiler run or a Horn answer or model check,
+The CSV records a checker verdict on success with checking enabled. A negative
+status means a signal killed the process. On the initial compiler run it records
+`invargent = "killed"` with `detail = "signal N"`, leaving `checker_verdict`,
+`rejection_kind`, and `budget_hints` blank regardless of prior output. On a Horn
+answer or model check it raises a tool error. On a positive nonzero exit from
+the initial compiler run or a Horn answer or model check,
 the checker verdict reader scans only unindented "Checker:" lines in stdout
 and stderr. It looks first for
 "Checker: [refuted]" and "Checker: [undecided]" headlines. Otherwise it uses
@@ -58,7 +62,7 @@ for exact full-line matches of the two value-restriction templates in
 `parse_error` for a line equal to "Syntax error" or starting with
 "Syntax error: " or "Lexer error: " (`src/InvarGenT.ml`, `src/Parser.mly`,
 `src/Lexer.mll`), and `search_failure` for all other non-checker refusals.
-Other outcomes (`accepts`, `checker rejects`, `timeout`) leave
+Other outcomes (`accepts`, `checker rejects`, `timeout`, `killed`) leave
 `rejection_kind` blank. Free-text `note` cells, non-`rejects` outputs, and
 other `Report_toplevel` messages are deliberately not classified as
 `value_restriction` or `parse_error`. The source metrics count nonblank
@@ -1350,6 +1354,10 @@ def evaluate(row, args, solvers):
         res["infer_time"] = "%.2f" % secs
         if status is None:
             res["invargent"] = "timeout"
+        elif status < 0:
+            # Killed by a signal, such as the system's memory limit: no verdict.
+            res["invargent"] = "killed"
+            res["detail"] = "signal %d" % -status
         elif status != 0:
             headline, checker_verdict = checker_failure(out)
             if headline is not None:

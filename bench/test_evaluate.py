@@ -1659,6 +1659,74 @@ class RejectionKindTest(unittest.TestCase):
                         res.get("rejection_kind"), "search_failure" if outcome == "rejects" else None,
                     )
 
+    def test_evaluate_records_signal_killed_run_as_killed(self):
+        row = ["broader_guard", "sprint", "", "", ""]
+        cases = (
+            (-9, ""),
+            (-15, ""),
+            (-9, "Checker: [refuted] 1 obligation fails:\n"),
+            (-9, "Checker: z3 stopped responding\n"),
+            (-9, "No answer in num: numerical abduction failed\n"
+                 "Perhaps increase the -future_budget parameter.\n"),
+        )
+        for export_only in (False, True):
+            args = types.SimpleNamespace(
+                export_only=export_only, compiler=None, infer_timeout=10,
+                check_timeout=60000, keep=False,
+            )
+            for status, out in cases:
+                with self.subTest(export_only=export_only, status=status, out=out):
+                    with mock.patch.object(evaluate, "run", return_value=(status, out, 0.01)):
+                        res = evaluate.evaluate(row, args, [])
+                    self.assertEqual(res["invargent"], "killed")
+                    self.assertEqual(res["detail"], f"signal {-status}")
+                    for absent in ("checker_verdict", "checker_error",
+                                   "rejection_kind", "budget_hints", "horn_export"):
+                        self.assertNotIn(absent, res)
+                    if not export_only:
+                        self.assertEqual(res["signature_sha256"], "")
+
+        for export_only in (False, True):
+            with self.subTest(main_export_only=export_only), \
+                 tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                out_dir = os.path.join(scratch, "results")
+                argv = [EVALUATE_PY, "--no-build", "--jobs", "1", "--solvers", "",
+                        "--out", out_dir]
+                if export_only:
+                    argv.append("--export-only")
+                argv.append("broader_guard")
+                with mock.patch.object(sys, "argv", argv), \
+                     mock.patch.object(evaluate, "run", return_value=(-9, "", 0.01)), \
+                     mock.patch.object(evaluate, "toolchain", return_value=[]), \
+                     contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    result = evaluate.main()
+                self.assertIsNone(result, stderr.getvalue())
+                if export_only:
+                    rows = read_csv_rows(os.path.join(out_dir, "export_only.csv"))
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]["invargent"], "killed")
+                    self.assertEqual(rows[0]["detail"], "signal 9")
+                    self.assertEqual(rows[0]["checker_verdict"], "")
+                    self.assertEqual(rows[0]["horn_export"], "")
+                    self.assertEqual(rows[0]["budget_hints"], "")
+                else:
+                    rows = read_csv_rows(os.path.join(out_dir, "results.csv"))
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]["invargent"], "killed")
+                    self.assertEqual(rows[0]["detail"], "signal 9")
+                    self.assertEqual(rows[0]["checker_verdict"], "")
+                    self.assertEqual(rows[0]["rejection_kind"], "")
+                    self.assertEqual(rows[0]["budget_hints"], "")
+                    md = read_text(os.path.join(out_dir, "results.md"))
+                    _, table = md.split("## Programs\n", 1)
+                    header, _, row_line = table.strip().splitlines()
+                    cells = dict(zip(
+                        [c.strip() for c in header.strip("|").split("|")],
+                        [c.strip() for c in row_line.strip("|").split("|")],
+                    ))
+                    self.assertEqual(cells["InvarGenT"], "killed")
+                    self.assertIn("signal 9", cells["note"])
+
     HORN_TEXT = (
         "; pre_f: description\n"
         "; Clauses: 1 rules, 0 queries.\n"
