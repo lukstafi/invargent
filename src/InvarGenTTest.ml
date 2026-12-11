@@ -2205,6 +2205,44 @@ Hole in f_let_inline_cb : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
 InvarGenT: 13 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#470: enclosing calls and constructors withhold attachments across unresolved choices" >:: (fun () ->
+      assert_hole_report {hole|external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
+let f_outer_call_arm = fun u -> let run = fun b k -> k (match b with True -> ? | False -> 0) in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_outer_call_guard = fun u -> let run = fun b k -> k (match b with True when ? <= 10 -> 0 | _ -> 0) in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_outer_call_let = fun u -> let run = fun b k -> k (let True = b in ?) in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_outer_tuple = fun u -> let run = fun b k -> ((match b with True -> ? | False -> 0), k 0) in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_outer_curried = fun u -> let run = fun b k -> k ((fun x y -> match b with True -> ? | False -> 0) 0 1) in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_outer_lam_arg = fun u -> let run = fun k -> k (fun y -> ?) in (run (fun _ -> u), run (fun _ -> nonneg u))
+|hole} {hole|File "<src>", line 2, characters 77-78:
+Hole in f_outer_call_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 3, characters 81-82:
+Hole in f_outer_call_guard : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 4, characters 72-73:
+Hole in f_outer_call_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 5, characters 73-74:
+Hole in f_outer_tuple : ∀n[0 ≤ n]. Integer n → ((Integer 0, Integer n), (Integer 0, Integer n))
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 6, characters 88-89:
+Hole in f_outer_curried : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 7, characters 62-63:
+Hole in f_outer_lam_arg : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: b
+  u : Integer n
+  k : (a → b) → Integer n
+  y : a
+  in scope:
+    f_outer_curried : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_outer_tuple : ∀n[0 ≤ n]. Integer n → ((Integer 0, Integer n), (Integer 0, Integer n))
+    f_outer_call_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_outer_call_guard : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_outer_call_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
+InvarGenT: 6 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
       Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun x -> true\"\n";
