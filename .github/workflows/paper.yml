@@ -1,0 +1,67 @@
+name: Paper check
+
+# Advisory build of the ICFP 2027 draft on Ubuntu. Listed in
+# .github/ship-pr-advisory-checks so failures stay visible without blocking
+# merges. Triggered on pull_request (when paper inputs change) and
+# workflow_dispatch rather than push, so base-branch CI checks never wait on or
+# fail over paper builds.
+on:
+  pull_request:
+    paths:
+      - 'doc/icfp27/**'
+      - 'bench/results/**'
+      - 'bench/dsolve.tsv'
+      - 'bench/liquidhaskell.tsv'
+      - '.github/workflows/paper.yml'
+      - '.github/scripts/ensure-ubuntu-apt-sources.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  paper-check:
+    name: Paper check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Some AWS ubuntu-26.04 runners boot with an empty ubuntu.sources
+      # (actions/runner-images#15501). Remove this step with the script once
+      # that issue closes.
+      - name: Ensure Ubuntu apt sources are present
+        run: .github/scripts/ensure-ubuntu-apt-sources.sh
+
+      - name: Install Dune
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ocaml-dune ocaml-nox
+
+      # Keep this package list in sync with README.md.
+      - name: Install TeX packages from README.md
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            latexmk texlive-latex-base texlive-latex-recommended \
+            texlive-latex-extra texlive-fonts-extra texlive-science texlive-pictures \
+            texlive-plain-generic texlive-publishers
+
+      - name: Build @paper-check
+        run: dune build @paper-check
+
+      - name: Test build-paper.sh checks
+        env:
+          PYTHONWARNINGS: "error::ResourceWarning"
+        run: python3 -B doc/icfp27/test_build_paper.py
+
+      - name: Check that the build leaves no untracked files
+        run: |
+          untracked=$(git status --porcelain --untracked-files=all)
+          if [ -n "$untracked" ]; then
+            echo "$untracked"
+            exit 1
+          fi

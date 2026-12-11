@@ -63,7 +63,7 @@ tlmgr install latexmk acmart booktabs caption cmap comment environ everyshi \
   pgf tcolorbox totpages trimspaces upquote xcolor xkeyval xstring
 ```
 
-On Debian or Ubuntu, these packages hold the same set:
+On Debian or Ubuntu, these packages hold the same set (the advisory `Paper check` workflow in `.github/workflows/paper.yml` installs this list and runs `@paper-check`):
 
 ```
 sudo apt-get install latexmk texlive-latex-base texlive-latex-recommended \
