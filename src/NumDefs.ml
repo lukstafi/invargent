@@ -255,9 +255,20 @@ let has_unique_max_degree terms =
       (-1, 0) terms in
   count = 1
 
-let poly_of_summands terms =
-  List.fold_left (fun acc (t, _) -> add_poly acc (poly_of_term t))
-    (MonMap.empty, Num.num_of_int 0) terms
+let drop_affine_poly (mons, _) =
+  MonMap.filter (fun m _ -> Mon.degree m >= 2) mons, Num.num_of_int 0
+
+(* Expand only the degree-at-least-2 part of a term, preserving original
+   summand order and nested sum grouping so intermediate cancellations stay
+   under [max_poly_monomials], and dropping affine monomials before merging. *)
+let rec nonlinear_poly_of_term = function
+  | Cst _ | Lin _ -> MonMap.empty, Num.num_of_int 0
+  | Mul _ as t ->
+    if product_degree t < 2 then MonMap.empty, Num.num_of_int 0
+    else drop_affine_poly (poly_of_term t)
+  | Add terms ->
+    List.fold_left (fun acc t -> add_poly acc (nonlinear_poly_of_term t))
+      (MonMap.empty, Num.num_of_int 0) terms
 
 let is_nonlinear_poly (mons, _) =
   MonMap.exists (fun m _ -> Mon.degree m >= 2) mons
@@ -270,7 +281,7 @@ let is_nonlinear_term t =
   | [] -> false
   | nl ->
     has_unique_max_degree nl ||
-    is_nonlinear_poly (poly_of_summands nl)
+    is_nonlinear_poly (nonlinear_poly_of_term t)
 
 let is_nonlinear_diff t1 t2 =
   if t1 = t2 then false else
@@ -280,8 +291,8 @@ let is_nonlinear_diff t1 t2 =
   | nl1, nl2 ->
     has_unique_max_degree (nl1 @ nl2) ||
     let diff =
-      add_poly (poly_of_summands nl1)
-        (scale_poly (Num.num_of_int (-1)) (poly_of_summands nl2)) in
+      add_poly (nonlinear_poly_of_term t1)
+        (scale_poly (Num.num_of_int (-1)) (nonlinear_poly_of_term t2)) in
     is_nonlinear_poly diff
 
 let is_nonlinear_rational_poly p =

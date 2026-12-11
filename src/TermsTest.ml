@@ -705,6 +705,8 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             List.init 64 (fun j ->
                 Mul [Lin (1, 1, var Num_sort "x" i); Lin (1, 1, var Num_sort "y" j)]))
           (List.init 64 Fun.id) in
+      let q_extra = Mul [Lin (1, 1, z); Lin (1, 1, z)] in
+      let x0 = var Num_sort "x" 0 and y0 = var Num_sort "y" 0 in
       List.iter (fun (label, expected, t) ->
           assert_equal ~msg:label ~printer:string_of_bool expected (is_nonlinear_term t))
         [
@@ -714,6 +716,13 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           "scaled 65-term sum", false, Mul [Cst (2, 1); sum 65 "x"];
           "cancelling bilinear terms", false,
           Add [Mul [Lin (1, 1, x); Lin (1, 1, y)]; Mul [Lin (-1, 1, x); Lin (1, 1, y)]];
+          "cancelling pair before 4096-monomial sum preserves order", true,
+          Add (q_extra :: scale_term (-1) 1 q_extra :: expanded64);
+          "nested cancelling pair after 4096-monomial sum preserves grouping", true,
+          Add [Add expanded64; Add [q_extra; scale_term (-1) 1 q_extra]];
+          "product affine part dropped before merging into 4096-monomial sum", true,
+          Add [Lin (-1, 1, y0); Mul [Add [Lin (1, 1, x0); Cst (1, 1)]; Lin (1, 1, y0)];
+               Add expanded64];
         ];
       List.iter (fun (label, expected, t1, t2) ->
           assert_equal ~msg:label ~printer:string_of_bool expected (is_nonlinear_diff t1 t2))
