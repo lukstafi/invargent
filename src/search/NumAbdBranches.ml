@@ -413,20 +413,21 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       raise (Terms.Contradiction
                (Num_sort, "Incompatible numeric alternatives", None,
                 eqineq_loc_union (eqn, ineqn))) in
-  (* Precomputed per-branch premise/conclusion row hashes for O(1) memo lookup. *)
+  (* Per-branch premise/conclusion row hashes, computed lazily on the first
+     cache-enabled lookup so guarded calls do not hash rows they never cache. *)
   let validate_entries =
     List.map (fun ((_, _, _, _, _, _, _, (_, _, (d_eqn, d_ineqn), (c_eqn, c_ineqn, _, _))) as entry) ->
         entry,
-        ValidateKey.hash_eqn_ineqn d_eqn d_ineqn,
-        ValidateKey.hash_eqn_ineqn c_eqn c_ineqn)
+        lazy (ValidateKey.hash_eqn_ineqn d_eqn d_ineqn),
+        lazy (ValidateKey.hash_eqn_ineqn c_eqn c_ineqn))
       validate_brs in
   (* Per-[abd_branches] adaptive memo of exact [solve] calls inside [validate].
      Bypassed whenever an enclosing guard budget is active so [spend_work]
      receives the exact sequence of per-debit row charges. Disables itself if
-     the first [validate_cache_warmup] misses achieve under 12.5% hits (e.g.
-     [binary_plus_harder], where candidate states are nearly all distinct) so
-     high-miss workloads avoid hashing overhead. [require_case], [has_case],
-     and branch-liveness updates stay outside the memo. *)
+     the first [validate_cache_warmup] misses achieve under 10% hits of total
+     lookups (e.g. [binary_plus_harder], where candidate states are nearly all
+     distinct) so high-miss workloads avoid hashing overhead. [require_case],
+     [has_case], and branch-liveness updates stay outside the memo. *)
   let validate_cache : validate_cached ValidateTbl.t = ValidateTbl.create 64 in
   let cache_active = ref true in
   let cache_hits = ref 0 in
@@ -442,7 +443,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
     let cand_ei_hash = lazy (ValidateKey.hash_eqs (Lazy.force cand_ineqs_hash) eqs) in
     let record_miss () =
       incr cache_misses;
-      if !cache_misses >= validate_cache_warmup && !cache_hits * 8 < !cache_misses then (
+      if !cache_misses >= validate_cache_warmup &&
+         !cache_hits * 10 < !cache_hits + !cache_misses then (
         cache_active := false;
         ValidateTbl.clear validate_cache) in
     let solve_validated kind ~ei_hash ~eqn_hash ~charge
@@ -464,7 +466,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           raise exn)
       else
         let key =
-          ValidateKey.make ~ei_hash:(Lazy.force ei_hash) ~eqn_hash
+          ValidateKey.make ~ei_hash:(Lazy.force ei_hash)
+            ~eqn_hash:(Lazy.force eqn_hash)
             (eqs, ineqs, optis, suboptis) eqn ineqn in
         match ValidateTbl.find_opt validate_cache key with
         | Some (Valid_ok (st, out_h, rows)) ->
@@ -649,9 +652,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                   let eqn_all = if u_eqn = [] then c_eqn else u_eqn @ c_eqn
                   and ineqn_all = if u_ineqn = [] then c_ineqn else u_ineqn @ c_ineqn in
                   let eqn_hash =
-                    if not !cache_active || guarded then 0
-                    else if u_eqn = [] && u_ineqn = [] then concl_hash
-                    else ValidateKey.hash_eqn_ineqn eqn_all ineqn_all in
+                    if u_eqn = [] && u_ineqn = [] then concl_hash
+                    else lazy (ValidateKey.hash_eqn_ineqn eqn_all ineqn_all) in
                   let state, _ =
                     solve_validated NumEnv.Validate_concl
                       ~ei_hash:prem_ei_hash ~eqn_hash

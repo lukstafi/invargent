@@ -1662,6 +1662,10 @@ type r4_counts = {
   mutable guarded_hits : int;
   mutable hit_rows_pos : int;
   mutable validate_limits : (int * int) list;
+  mutable hit_followed_by_limit : int;
+  mutable cutoff_tripped : bool;
+  mutable misses_after_cutoff : int;
+  mutable hits_after_cutoff : int;
 }
 
 let fresh_r4_counts () = {
@@ -1671,22 +1675,48 @@ let fresh_r4_counts () = {
   guarded_total = 0; guarded_hits = 0;
   hit_rows_pos = 0;
   validate_limits = [];
+  hit_followed_by_limit = 0;
+  cutoff_tripped = false;
+  misses_after_cutoff = 0;
+  hits_after_cutoff = 0;
 }
 
 let run_observed_abd ~settings q call ~discard ~negatives brs =
   let counts = fresh_r4_counts () in
+  let last_was_pos_hit = ref false in
+  let call_hits = ref 0 in
+  let call_misses = ref 0 in
+  let call_cutoff = ref false in
   let module Observed = NumSort.Make (NumLogic) (struct
       let env () =
         let base = SearchAdapters.num_env () in
         let on_event ev =
           (match ev with
+           | NumEnv.Abd _ ->
+             last_was_pos_hit := false;
+             call_hits := 0;
+             call_misses := 0;
+             call_cutoff := false
            | NumEnv.Validate_solve { kind; hit; rows; guarded } ->
              if guarded then (
+               last_was_pos_hit := false;
                counts.guarded_total <- counts.guarded_total + 1;
                if hit then counts.guarded_hits <- counts.guarded_hits + 1)
              else (
+               last_was_pos_hit := hit && rows > 0;
                if hit && rows > 0 then
                  counts.hit_rows_pos <- counts.hit_rows_pos + 1;
+               if !call_cutoff then (
+                 if hit then counts.hits_after_cutoff <- counts.hits_after_cutoff + 1
+                 else counts.misses_after_cutoff <- counts.misses_after_cutoff + 1)
+               else (
+                 if hit then incr call_hits
+                 else (
+                   incr call_misses;
+                   if !call_misses >= 1024 &&
+                      !call_hits * 10 < !call_hits + !call_misses then (
+                     call_cutoff := true;
+                     counts.cutoff_tripped <- true)));
                match kind with
                | NumEnv.Validate_prem ->
                  counts.prem_total <- counts.prem_total + 1;
@@ -1698,7 +1728,10 @@ let run_observed_abd ~settings q call ~discard ~negatives brs =
                  counts.live_total <- counts.live_total + 1;
                  if hit then counts.live_hits <- counts.live_hits + 1)
            | NumEnv.Limit { check = "abd_branches.validate"; used; limit } ->
-             counts.validate_limits <- (used, limit) :: counts.validate_limits
+             counts.validate_limits <- (used, limit) :: counts.validate_limits;
+             if !last_was_pos_hit then (
+               counts.hit_followed_by_limit <- counts.hit_followed_by_limit + 1;
+               last_was_pos_hit := false)
            | _ -> ());
           base.on_event ev in
         { base with NumEnv.on_event }
@@ -1906,21 +1939,24 @@ let c4_validate_memo_tests =
           let ro_rep, rn_rep, c_rep = run_case ~settings ~unis:replay_unis replay_brs in
           assert_same_abd "cached row charge replay under seeded_validate (limit=20)" ro_rep rn_rep;
           (* Check exact parity and validate-limit behavior across tight row
-             limits 1..12, covering the boundary where replaying the cached
-             solve rows causes require_case to trip abd_branches.validate. *)
-          let limit_seen = ref false in
+             limits 1..12, verifying specifically that at least one limit fires
+             immediately after a positive-row cache hit (inside require_case on
+             the same row charge, with no intervening solve). *)
+          let replayed_limit_seen = ref false in
           for lim = 1 to 12 do
             NumS.search_max_rows := lim;
             let ro_l, rn_l, c_l = run_case ~settings ~unis:replay_unis replay_brs in
             assert_same_abd (Printf.sprintf "seeded_validate row limit %d" lim) ro_l rn_l;
-            if c_l.hit_rows_pos > 0 && c_l.validate_limits <> [] then
-              limit_seen := true
+            if c_l.hit_followed_by_limit > 0 then
+              replayed_limit_seen := true
           done;
           assert_bool
             (Printf.sprintf "replay test exercises positive-row cache hits (got %d, prem=%d/%d concl=%d/%d)"
                c_rep.hit_rows_pos c_rep.prem_hits c_rep.prem_total c_rep.concl_hits c_rep.concl_total)
             (c_rep.hit_rows_pos > 0);
-          assert_bool "tight row limit hits cached positive-row replay + validate limit" !limit_seen));
+          assert_bool
+            "tight row limit triggers abd_branches.validate immediately after a positive-row cache hit"
+            !replayed_limit_seen));
 
     "c4: R4 validate memo disables past warmup on high-miss workload" >:: (fun () ->
       let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = false } in
@@ -1937,7 +1973,10 @@ let c4_validate_memo_tests =
           (* Branch 0 requires 1 <= i (only via i1) and 0 <= j,k,l (each with
              5 choices in bvs -> 5^3 = 125 distinct candidates, all containing
              1 <= i1). Ten passing branches run before the rejecting branch
-             (i1 <= 0), generating > 1024 distinct misses and < 12.5% hits. *)
+             (i1 <= 0), generating > 1024 distinct misses and < 10% hits,
+             tripping the adaptive cutoff; probe_unsolvable then re-validates
+             earlier candidates in the same abd_branches call, which must all
+             miss because the cache was disabled and cleared. *)
           let unis = fvs_formula (parse_num_formula "0 <= i ∧ 0 <= j ∧ 0 <= k ∧ 0 <= l ∧ 0 <= m1") in
           let sum_all =
             "i1 + j1 + j2 + j3 + j4 + j5 + k1 + k2 + k3 + k4 + k5 + l1 + l2 + l3 + l4 + l5" in
@@ -1954,13 +1993,11 @@ let c4_validate_memo_tests =
               :: passing
               @ ["0 <= m1", "i1 <= 0"]) in
           assert_same_abd "high-miss adaptive cutoff matches oracle" ro rn;
-          let total = c.prem_total + c.concl_total + c.live_total in
-          let hits = c.prem_hits + c.concl_hits + c.live_hits in
-          let misses = total - hits in
+          assert_bool "high-miss workload tripped adaptive cutoff" c.cutoff_tripped;
           assert_bool
-            (Printf.sprintf "high-miss workload exceeded 1024 misses (got %d misses, %d hits)"
-               misses hits)
-            (misses >= 1024 && hits * 8 < misses)));
+            (Printf.sprintf "subsequent lookups after cutoff ran and missed (misses=%d, hits=%d)"
+               c.misses_after_cutoff c.hits_after_cutoff)
+            (c.misses_after_cutoff > 0 && c.hits_after_cutoff = 0)));
   ]
 
 let tests =
