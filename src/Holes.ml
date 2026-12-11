@@ -110,22 +110,30 @@ let ends_with_space s =
   let n = String.length s in
   n > 0 && match s.[n - 1] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false
 
-let split_replacement ?source r =
+let split_replacement_checked ?source r =
   match r.split, source with
   | Some { whole; arms = (_ :: _ as arms); _ }, Some src ->
     let beg = whole.beg_pos.Lexing.pos_cnum in
     let q_beg = r.loc.beg_pos.Lexing.pos_cnum in
     if 0 <= beg && beg <= q_beg && q_beg <= String.length src then
       let prefix = String.sub src beg (q_beg - beg) in
-      let sep = if ends_with_space prefix then "" else " " in
-      let arms_text = String.concat "\n" (List.map arm_line arms) in
-      Some {
-        rep_start = whole.beg_pos;
-        rep_end = whole.end_pos;
-        rep_text = "(" ^ prefix ^ sep ^ arms_text ^ ")";
-      }
-    else None
-  | _ -> None
+      if not (String.is_valid_utf_8 prefix) then
+        Error "the split source span contains non-UTF-8 bytes and cannot be embedded in JSON"
+      else
+        let sep = if ends_with_space prefix then "" else " " in
+        let arms_text = String.concat "\n" (List.map arm_line arms) in
+        Ok (Some {
+          rep_start = whole.beg_pos;
+          rep_end = whole.end_pos;
+          rep_text = "(" ^ prefix ^ sep ^ arms_text ^ ")";
+        })
+    else Ok None
+  | _ -> Ok None
+
+let split_replacement ?source r =
+  match split_replacement_checked ?source r with
+  | Ok rep -> rep
+  | Error _ -> None
 
 let pr_outer_bindings ppf bindings =
   let open Format in
@@ -252,11 +260,15 @@ let json_replacement = function
     ]
 
 let json_split ?source r s =
+  let rep, reason =
+    match split_replacement_checked ?source r with
+    | Ok rep -> rep, s.reason
+    | Error msg -> None, Some msg in
   json_object [
     "scrutinee", json_string (one_line pr_ty s.scrutinee);
-    "reason", (match s.reason with None -> "null" | Some msg -> json_string msg);
+    "reason", (match reason with None -> "null" | Some msg -> json_string msg);
     "arms", json_list (List.map json_arm s.arms);
-    "replacement", json_replacement (split_replacement ?source r);
+    "replacement", json_replacement rep;
   ]
 
 let json_report ?source r =

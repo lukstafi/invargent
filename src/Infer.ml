@@ -760,6 +760,9 @@ type guard_observation =
   | Rigid of VarSet.t
   (** The variables of an enclosing local written scheme, which a hole in
       its definition cannot choose (#432); built only for hole reports. *)
+  | Local_precond of atom
+  (** Enclosing local [let rec] predicate or lambda-type link, used only for
+      split arm feasibility inside that local body (#432). *)
 
 (* What constraint generation saw at a hole (#432): its expected type, the
    observations of the enclosing patterns, guards and lets, the atoms of the
@@ -802,7 +805,7 @@ let guard_context contracts observations =
     | Entered_let (cn, rhs, plain, packages) ->
       let facts, openings = collect acc cn in
       facts, (rhs, plain, packages, A []) :: openings
-    | Rigid _ -> acc in
+    | Rigid _ | Local_precond _ -> acc in
   let rec close (facts, openings) =
     let solved = unify ~use_quants:false empty_q facts in
     let open_one ((added, waiting) as acc) ((rhs, plain, packages, sub) as opening) =
@@ -1155,26 +1158,21 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let ta = TVar a in
       (*[* Format.printf "constr_gen_expr: App=@\n%a@\n%!"
         pr_uexpr e; *]*)
-      let (cn1, e1), (cn2, e2) = match e1 with
-        | Lam _ when observing ->
-          (* A literal lambda enters its body after the argument returns.
-             Generate the function first to retain the normal variable order. *)
+      let (cn1, e1), (cn2, e2) =
+        let forward_scrutinee = match e1 with
+          | Lam _ -> observing
+          | _ -> holes <> None && is_split_exlam e1 in
+        if forward_scrutinee then
+          (* A literal lambda (or a marked [ematch e with ?] split) enters its
+             body after the argument returns. Generate the function first to
+             retain the normal variable order. *)
           let argument = ref (And []) in
           let fn = aux_in scope ~scrutinee:(ta, lazy !argument)
               gamma (Fun (ta, t)) e1 in
           let value = aux gamma ta e2 in
           argument := fst value;
           fn, value
-        | _ when holes <> None && is_split_exlam e1 ->
-          (* Forward the scrutinee only for a marked [ematch e with ?] split,
-             leaving ordinary [ematch] holes and guard collection untouched. *)
-          let argument = ref (And []) in
-          let fn = aux_in scope ~scrutinee:(ta, lazy !argument)
-              gamma (Fun (ta, t)) e1 in
-          let value = aux gamma ta e2 in
-          argument := fst value;
-          fn, value
-        | _ ->
+        else
           (* The head's precondition can depend on any curried argument. *)
           let call = match call with Some outer -> outer | None -> loc in
           let fn = aux_in scope ?operator ~call gamma (Fun (ta, t)) e1 in
@@ -1196,6 +1194,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let scope = match scrutinee with
         | None -> scope
         | Some (actual, facts) -> lazy (Evaluated (And [A [Eqty (t1, actual, loc)]; Lazy.force facts])) :: scope in
+      let scope =
+        if holes <> None then
+          lazy (Local_precond (Eqty (Fun (t1, t2), t, loc))) :: scope
+        else scope in
       let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
       let _, checked = fold_map (fun shadowed cl ->
           let checked =
@@ -1280,7 +1282,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let chi_a = PredVarU (chi_id, TVar a, expr_loc e1) in
       Hashtbl.replace arities chi_id (lambda_depth e1);
       let gamma = (x, ([b], [chi_b], tb))::gamma in
-      let cn1, e1 = aux gamma tb e1 in
+      let def_scope =
+        if holes <> None then lazy (Local_precond chi_b) :: scope else scope in
+      let cn1, e1 = aux_in def_scope ~in_neg gamma tb e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
       let cn2, e2 = aux_in scope ?call gamma t e2 in
       let def_cn = 
@@ -1312,7 +1316,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* A hole in the definition may assume its written precondition. Guard
          collection keeps its own observations. *)
       let def_scope = if holes <> None
-        then lazy (Rigid (vars_of_list vs))
+        then lazy (Local_precond chi_b)
+             :: lazy (Rigid (vars_of_list vs))
              :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
         else scope in
       let cn1, e1 = aux_in def_scope ~in_neg gamma anchor e1 in
@@ -1558,7 +1563,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             Eqty (rhs, rhs, dummy_loc) :: plain
             :: shallow_atoms (List.concat_map snd packages) cn
           | Rigid vs ->
-            VarSet.fold (fun v acc -> Eqty (TVar v, TVar v, dummy_loc) :: acc) vs [])
+            VarSet.fold (fun v acc -> Eqty (TVar v, TVar v, dummy_loc) :: acc) vs []
+          | Local_precond atom ->
+            if h.hole_cases <> None then [atom] else [])
           h.hole_scope in
       let vs = List.fold_left (fun vs (_, (_, _, ty)) -> VarSet.union vs (fvs_typ ty))
           (VarSet.union (fvs_typ h.hole_goal)
@@ -2152,23 +2159,66 @@ let norm_num_atom = function
   | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
   | atom -> atom
 
+type cns_decl = {
+  c_name : cns_name;
+  c_vs : var_name list;
+  c_phi : formula;
+  c_args : typ list;
+  c_parent : cns_name;
+  c_res_args : typ list;
+}
+
 type constructor_family =
-  | Constructors of cns_name list
+  | Tuple_family
+  | Constructors of cns_decl list
   | Unsplittable of string
 
+let builtin_bool_decls = [
+  { c_name = CNam "True"; c_vs = []; c_phi = []; c_args = [];
+    c_parent = booltype; c_res_args = [] };
+  { c_name = CNam "False"; c_vs = []; c_phi = []; c_args = [];
+    c_parent = booltype; c_res_args = [] };
+]
+
+let val_constrs_of items =
+  List.filter_map (function
+      | IValConstr (_, (CNam _ as c_name), c_vs, c_phi, c_args, c_parent, c_res_args, _, _) ->
+        Some { c_name; c_vs; c_phi; c_args; c_parent; c_res_args }
+      | _ -> None) items
+
 let constructors_of ~committed ~all_decls d =
+  let committed_cns = builtin_bool_decls @ val_constrs_of committed in
+  let all_cns = builtin_bool_decls @ val_constrs_of all_decls in
+  let latest_idx = Hashtbl.create 32 in
+  List.iteri (fun idx c -> Hashtbl.replace latest_idx c.c_name idx) committed_cns;
+  let indexed_committed = List.mapi (fun idx c -> idx, c) committed_cns in
   match d with
   | Extype _ ->
     Unsplittable "cannot split on an existential type; open it with let first"
   | CNam name ->
-    if d = booltype then
-      let extra = List.exists (function
-          | IValConstr (_, CNam k, _, _, _, c_n, _, _, _) ->
-            c_n = booltype && k <> "True" && k <> "False"
-          | _ -> false) all_decls in
-      if extra then
-        Unsplittable "datatype Bool declares additional constructors later in the file"
-      else Constructors [CNam "True"; CNam "False"]
+    let check_family ~kind avail all =
+      if List.length avail < List.length all then
+        Unsplittable (kind ^ " " ^ name ^ " declares additional constructors later in the file")
+      else if avail = [] then
+        Unsplittable (kind ^ " " ^ name ^ " has no constructors")
+      else
+        match List.find_opt (fun (idx, c) ->
+            Hashtbl.find latest_idx c.c_name <> idx) avail with
+        | Some (_, c) ->
+          Unsplittable ("constructor " ^ cns_str c.c_name ^ " of " ^ name ^ " is shadowed")
+        | None -> Constructors (List.map snd avail) in
+    if d = tuple then
+      if List.exists (fun c -> c.c_parent = tuple) all_cns then
+        Unsplittable "built-in type Tuple has custom constructors"
+      else Tuple_family
+    else if d = booltype then
+      let all_bool = List.filter (fun c -> c.c_parent = booltype) all_cns in
+      if List.length all_bool > 2
+         || List.exists (fun c -> c.c_name <> CNam "True" && c.c_name <> CNam "False") all_bool then
+        Unsplittable "built-in type Bool has custom constructors"
+      else
+        let avail = List.filter (fun (_, c) -> c.c_parent = booltype) indexed_committed in
+        check_family ~kind:"built-in type" avail all_bool
     else if CNames.mem d init_types then
       Unsplittable ("primitive type " ^ name ^ " cannot be split")
     else
@@ -2178,20 +2228,23 @@ let constructors_of ~committed ~all_decls d =
       if is_prim committed || is_prim all_decls then
         Unsplittable ("primitive type " ^ name ^ " cannot be split")
       else
-        let collect items =
-          List.filter_map (function
-              | IValConstr (_, (CNam _ as k), _, _, _, c_n, _, _, _) when c_n = d ->
-                Some k
-              | _ -> None) items in
-        let avail = collect committed in
-        let all = collect all_decls in
-        let later = List.filter (fun k -> not (List.mem k avail)) all in
-        if later <> [] then
-          Unsplittable ("datatype " ^ name ^ " declares additional constructors later in the file")
-        else if avail = [] then
-          Unsplittable ("datatype " ^ name ^ " has no constructors")
-        else
-          Constructors avail
+        let avail = List.filter (fun (_, c) -> c.c_parent = d) indexed_committed in
+        let all = List.filter (fun c -> c.c_parent = d) all_cns in
+        check_family ~kind:"datatype" avail all
+
+let pat_premises_of_cns c pat_names scrut_var loc =
+  let all_vs =
+    add_vars c.c_vs
+      (VarSet.union (fvs_formula c.c_phi)
+         (List.fold_left (fun acc t -> VarSet.union acc (fvs_typ t))
+            VarSet.empty (c.c_args @ c.c_res_args))) in
+  let fresh_vs, ren = freshening (VarSet.elements all_vs) in
+  let cphi = hvsubst_formula ren c.c_phi in
+  let cargs = List.map (hvsubst_typ ren) c.c_args in
+  let cres = TCons (c.c_parent, List.map (hvsubst_typ ren) c.c_res_args) in
+  let eq = Eqty (cres, scrut_var, loc) in
+  let env = List.combine pat_names cargs in
+  vars_of_list fresh_vs, eq :: cphi, env
 
 let rec wildcard_pat = function
   | PVar (_, loc) -> One loc
@@ -2199,13 +2252,13 @@ let rec wildcard_pat = function
   | PCons (k, ps, loc) -> PCons (k, List.map wildcard_pat ps, loc)
   | (Zero | One _) as p -> p
 
-let fresh_pat_vars used loc arity =
+let fresh_pat_names used arity =
   let rec loop acc k n =
     if n <= 0 then List.rev acc
     else
       let name = "x" ^ string_of_int k in
       if List.mem name used then loop acc (k + 1) n
-      else loop (PVar (name, loc) :: acc) (k + 1) (n - 1) in
+      else loop (name :: acc) (k + 1) (n - 1) in
   loop [] 1 arity
 
 let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_sb observations =
@@ -2261,7 +2314,7 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
           List.assoc tag packages
         | _ -> [plain] in
       shallow_atoms entered cn
-    | Rigid _ -> [] in
+    | Rigid _ | Local_precond _ -> [] in
   let nice_names = VarMap.fold (fun v _ acc -> VarSet.add v acc) nice_sb VarSet.empty in
   let _, sch_phi, sch_ty = scheme in
   let numeric phi = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None) phi in
@@ -2389,7 +2442,7 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
     let rigid = List.fold_left (fun acc o -> match Lazy.force o with
         | Rigid vs -> VarSet.fold (fun v acc -> VarSet.union acc
                                       (fvs_typ (solve_typ (TVar v)))) vs acc
-        | Evaluated _ | Entered_let _ -> acc) VarSet.empty h.hole_scope in
+        | Evaluated _ | Entered_let _ | Local_precond _ -> acc) VarSet.empty h.hole_scope in
     let goal_rigid = match goal with
       | TVar v -> VarSet.mem v rigid
       | _ -> false in
@@ -2407,14 +2460,18 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
     let requires = simplify (sep_formula requires_sep @ others requires) in
     (* A requirement that the given facts already imply says nothing. *)
     let requires =
-      try
-        let state = NumS.satisfiable_exn (numeric given) in
-        List.filter (function
-            | Terms.A (Num_atom a) -> not (NumS.implies_cnj state [a])
-            | atom ->
-              let plain = replace_loc_atom dummy_loc in
-              not (List.exists (fun g -> plain g = plain atom) given)) requires
-      with Contradiction _ | NoAnswer _ | NumS.Projection_limit _ -> requires in
+      if requires = [] then []
+      else
+        let max_rows = !NumS.search_max_rows in
+        try
+          let state = NumS.satisfiable_exn ~max_rows (numeric given) in
+          List.filter (function
+              | Terms.A (Num_atom a) -> not (NumS.implies_cnj ~max_rows state [a])
+              | atom ->
+                let plain = replace_loc_atom dummy_loc in
+                not (List.exists (fun g -> plain g = plain atom) given)) requires
+        with Contradiction _ | NoAnswer _ | NumS.Projection_limit _
+           | Failure _ -> requires in
     let nice_typ = hvsubst_typ nice_sb and nice = hvsubst_formula nice_sb in
     let goal = nice_typ goal in
     let nice_scrut = Option.map nice_typ raw_scrut in
@@ -2495,25 +2552,38 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
     | None, _, _ -> outer_report
     | Some (scrut_var, whole), Some raw_scrut, Some scrut_shown ->
       let used = List.map fst h.hole_gamma @ List.map fst h.hole_outer in
-      let pats_or_reason = match raw_scrut with
-        | TCons (d, arg_tys) when d = tuple ->
-          Ok [PCons (tuple, fresh_pat_vars used h.hole_loc (List.length arg_tys), h.hole_loc)]
-        | TCons (d, _) ->
+      let local_preconds =
+        resolve (List.concat_map (fun o ->
+            match Lazy.force o with Local_precond a -> [a] | _ -> [])
+            h.hole_scope) in
+      let arm_specs = match raw_scrut with
+        | TCons (d, arg_tys) ->
           (match constructors d with
            | Unsplittable msg -> Error msg
-           | Constructors ks ->
-             Ok (List.map (fun k ->
-                 let _, _, argtys, _, _ = Hashtbl.find sigma k in
-                 PCons (k, fresh_pat_vars used h.hole_loc (List.length argtys), h.hole_loc))
-                 ks))
+           | Tuple_family ->
+             let arity = List.length arg_tys in
+             if arity = 1 then
+               Error "singleton tuple type Tuple cannot be split"
+             else
+               let names = fresh_pat_names used arity in
+               let pat = PCons (tuple, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
+               Ok [pat, `Tuple]
+           | Constructors cs ->
+             Ok (List.map (fun c ->
+                 let names = fresh_pat_names used (List.length c.c_args) in
+                 let pat = PCons (c.c_name, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
+                 pat, `Cns (c, names))
+                 cs))
         | TVar _ -> Error "the scrutinee's type is not determined"
         | Fun _ -> Error "cannot split on a function type"
         | Alien _ -> Error "cannot split on an index term" in
-      let arms, reason = match pats_or_reason with
+      let arms, reason = match arm_specs with
         | Error msg -> [], Some msg
-        | Ok pats ->
-          let build_arm pat =
-            let bs, prem, env = envfrag_gen_pat 0 pat scrut_var in
+        | Ok specs ->
+          let build_arm (pat, spec) =
+            let bs, prem, env = match spec with
+              | `Tuple -> envfrag_gen_pat 0 pat scrut_var
+              | `Cns (c, names) -> pat_premises_of_cns c names scrut_var h.hole_loc in
             let pat_given = resolve prem in
             let arm_given = pat_given @ base_given in
             let arm_q = make_arm_q bs in
@@ -2523,16 +2593,19 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
                 match unify ~use_quants:false arm_q arm_given with
                 | exception Contradiction _ -> None
                 | arm_sep ->
+                  let body_phi = if h.hole_in_body then sch_phi else [] in
                   let sat =
-                    if h.hole_in_body && sch_phi <> [] then
-                      let body_atoms =
-                        sch_phi
-                        @ hvsubst_formula nice_sb (sep_formula arm_sep @ others arm_given) in
-                      match check_conjunction_sat ~check_cfalse:true empty_q body_atoms with
+                    if body_phi <> [] || local_preconds <> [] then
+                      let extra =
+                        subst_formula arm_sep.cnj_typ local_preconds
+                        @ sep_formula arm_sep @ others arm_given in
+                      let body_atoms = body_phi @ hvsubst_formula nice_sb extra in
+                      match check_conjunction_sat ~check_cfalse:true ~bound_base:true
+                              empty_q body_atoms with
                       | Ok _ -> true
                       | Error () -> false
                     else
-                      match check_sep_sat arm_sep with
+                      match check_sep_sat ~bound_base:true arm_sep with
                       | Ok _ -> true
                       | Error () -> false in
                   if sat then Some arm_sep else None in
@@ -2552,7 +2625,7 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
                       ~requires:base_requires ~extra_scrut:None in
                   r) in
               pat, Holes.Open arm_r in
-          List.map build_arm pats, None in
+          List.map build_arm specs, None in
       { outer_report with
         Holes.split = Some { Holes.scrutinee = scrut_shown; whole; arms; reason } }
     | _ -> outer_report in
@@ -5150,6 +5223,24 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          hole is typed like any other code. *)
       let reports_holes =
         on_holes <> None && Terms.struct_item_holes (snd source) <> [] in
+      let reports_split =
+        let rec expr_has_split = function
+          | Hole (Cases _, _) -> true
+          | Var _ | Num _ | String _ | AssertFalse _ | Hole (Fill, _) -> false
+          | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_has_split a
+          | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
+          | Letrec (_, _, _, a, b, _) -> expr_has_split a || expr_has_split b
+          | Cons (_, args, _) -> List.exists expr_has_split args
+          | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+            expr_has_split a || expr_has_split b || expr_has_split c
+          | Lam (_, cls, _) | ExLam (_, cls, _) ->
+            List.exists (fun (_, gs, body) ->
+                List.exists (fun (a, b) -> expr_has_split a || expr_has_split b) gs
+                || expr_has_split body) cls in
+        on_holes <> None && match snd source with
+        | LetRecVal (_, _, e, _, tests, _) -> List.exists expr_has_split (e :: tests)
+        | LetVal (_, _, e, _, _) -> expr_has_split e
+        | _ -> false in
       let item_reporting ~leaf ~layers p =
         match on_holes with
         | Some report when reports_holes ->
@@ -5297,9 +5388,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let finished = lazy (
               let elim_extypes = concat_map (!) elim_cells in
               let nice_sb, sb_res, sb, ((vs, phi, ty) as typ_sch) = Lazy.force answer_tuple in
-              (* Report-only inference for an item with holes/splits retains an
-                 unresolved result variable; completed code enforces #261. *)
-              if not generalizes && not reports_holes then refuse_generalization loc (x, typ_sch);
+              (* Report-only inference for an item with a split retains an
+                 unresolved result variable; plain holes and completed code
+                 keep #261 unchanged. *)
+              if not generalizes && not reports_split then refuse_generalization loc (x, typ_sch);
               let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
               let paired_packages = conditional_package_witness ~gamma:p.ctx.gamma ~name:x
                   ~scheme:typ_sch ~body:e ~opened:elim_extypes !paired_openings in
@@ -5641,7 +5733,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   (VarSet.elements gvs, phi, ty) in
               (* The definition's scheme is the one the checker tests, after
                  any hidden type has been packed. *)
-              if not generalizes && not reports_holes then
+              if not generalizes && not reports_split then
                 List.iter (refuse_generalization loc)
                   ((item_name_of_pat p_pat, top_sch) :: typ_schs);
               let pkg_ws =

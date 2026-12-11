@@ -1435,7 +1435,7 @@ Hole in rotr : ∀k, n, a[n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k]. Avl (a, n) �
     | Empty -> assert false
     | Node (x1, x2, x3, x4) -> ?
       goal: ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)
-      given: n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k ∧ j ≤ m + 2 ∧ m ≤ j + 2 ∧ 0 ≤ m ∧ 0 ≤ j ∧ i=max (j, m) ∧ i + 1 = n
+      given: i + 1 = n ∧ n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k ∧ i=max (j, m) ∧ j ≤ m + 2 ∧ m ≤ j + 2 ∧ 0 ≤ m ∧ 0 ≤ j
       l : Avl (a, n)
       x : a
       r : Avl (a, k)
@@ -1463,8 +1463,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           ~by:"        ematch lr with ?"
           (avl_before "let rotl") in
       assert_hole_report source {hole|File "<src>", line 36, characters 23-24:
-Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[n + 2 ≤ i ∧ i ≤ k + 1 ∧ k ≤ i].Avl (a, i)
-  goal: ∃i[n + 2 ≤ i ∧ i ≤ k + 1 ∧ k ≤ i].Avl (a, i)
+Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
+  goal: ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
   given: k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j
   l : Avl (a, k)
   x : a
@@ -1475,8 +1475,8 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
   split on Avl (a, j):
     | Empty -> assert false
     | Node (x1, x2, x3, x4) -> ?
-      goal: ∃i[n + 2 ≤ i ∧ i ≤ k + 1 ∧ k ≤ i].Avl (a, i)
-      given: k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ n1 ≤ k1 + 2 ∧ k1 ≤ n1 + 2 ∧ 0 ≤ k1 ∧ 0 ≤ n1 ∧ m=max (n1, k1) ∧ m + 1 = j
+      goal: ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
+      given: m + 1 = j ∧ k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ m=max (n1, k1) ∧ n1 ≤ k1 + 2 ∧ k1 ≤ n1 + 2 ∧ 0 ≤ k1 ∧ 0 ≤ n1
       l : Avl (a, k)
       x : a
       r : Avl (a, n)
@@ -1508,7 +1508,7 @@ Hole in height : ∀n, a. Avl (a, n) → Integer n
       t : Avl (a, n)
     | Node (x1, x2, x3, x4) -> ?
       goal: Integer n
-      given: i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ j ∧ 0 ≤ i ∧ k=max (i, j) ∧ k + 1 = n
+      given: k + 1 = n ∧ k=max (i, j) ∧ i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ j ∧ 0 ≤ i
       t : Avl (a, n)
       x1 : Avl (a, i)
       x2 : a
@@ -2024,6 +2024,11 @@ let r = match read_bool () with | True -> (fun x -> x) | False -> (fun x -> x)
       let status, out, _, _ = run_hole_cli completed_nonval in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
       assert_bool out (contains out "not a value");
+      (* A plain Fill hole in a non-value call still hits #261, unchanged from stage 1. *)
+      let plain_nonval = "let id x = x\nlet r = id ?\n" in
+      let status, out, _, _ = run_hole_cli plain_nonval in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool out (contains out "goal: unsolved" && contains out "not a value");
       let pkg_direct = {hole|datatype T : int
 datacons A : ∀k[k = 0]. Integer k ⟶ T k
 datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
@@ -2056,7 +2061,265 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
             (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:false Defs.empty_q cnj);
           assert_bool "bounded split check is conservative under 0-row limit"
             (Result.is_ok
-               (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:true Defs.empty_q cnj))));
+               (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:true Defs.empty_q cnj)));
+      (* Open-arm requires filtering also respects [!NumS.search_max_rows]: when
+         the row budget drops to 0 right before reporting, it retains [requires]
+         instead of running unbounded. *)
+      let req_src = {hole|datatype Pos : int
+datacons MkPos : ∀k[0 ≤ k]. Integer k ⟶ Pos k
+let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b with ?)
+|hole} in
+      let run_req_split ~report_rows =
+        let saved = !NumS.search_max_rows in
+        Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let reports = ref [] in
+            let accept items =
+              if List.exists (function Terms.ILetVal _ | Terms.ILetRecVal _ -> true | _ -> false) items then
+                NumS.search_max_rows := report_rows;
+              Proposer.Accepted in
+            ignore (InvarGenT.infer ~check:false ~accept
+                      ~on_holes:(fun rs -> reports := rs @ !reports)
+                      (Infer.normalize_program (InvarGenT.parse (Lexing.from_string req_src))));
+            match !reports with
+            | [{ Holes.split = Some { Holes.arms = [_, Holes.Open arm; _]; _ }; _ }] ->
+              arm.Holes.requires
+            | _ -> assert_failure "expected a two-arm Bool split") in
+      assert_equal ~msg:"implied requirement dropped with normal budget" []
+        (run_req_split ~report_rows:8192);
+      assert_bool "requirement retained when report-time row budget is 0"
+        (run_req_split ~report_rows:0 <> []));
+  "#432 split: declaration-point constructor schemes, shadowing, built-ins, and singleton Tuple" >:: (fun () ->
+      (* True : Shade declared AFTER f must not affect f's Bool split. *)
+      assert_hole_report {hole|let f : Bool → Bool = fun b -> match b with ?
+datatype Shade
+datacons True : Shade
+|hole} {hole|File "<src>", line 1, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool:
+    | True -> ?
+      goal: Bool
+      b : Bool
+    | False -> ?
+      goal: Bool
+      b : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* True : Shade declared BEFORE f shadows Bool's True. *)
+      assert_hole_report {hole|datatype Shade
+datacons True : Shade
+let f : Bool → Bool = fun b -> match b with ?
+|hole} {hole|File "<src>", line 3, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool: constructor True of Bool is shadowed
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Same-name constructor redeclared AFTER split on T. *)
+      assert_hole_report {hole|datatype T
+datacons K : T
+let f : T → Bool = fun x -> match x with ?
+datacons K : Bool ⟶ T
+|hole} {hole|File "<src>", line 3, characters 43-44:
+Hole in f : T → Bool
+  goal: Bool
+  x : T
+  split on T: datatype T declares additional constructors later in the file
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Duplicate constructor name BEFORE split shadows the earlier one. *)
+      assert_hole_report {hole|datatype T
+datacons K : T
+datacons K : Bool ⟶ T
+let f : T → Bool = fun x -> match x with ?
+|hole} {hole|File "<src>", line 4, characters 43-44:
+Hole in f : T → Bool
+  goal: Bool
+  x : T
+  split on T: constructor K of T is shadowed
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Custom constructors on Bool or Tuple, and singleton Tuple Bool. *)
+      let custom_and_single = {hole|datacons Maybe : Bool
+let f : Bool → Bool = fun b -> match b with ?
+datacons Other : ()
+let g : () → Bool = fun u -> match u with ?
+let h : Tuple Bool → Bool = fun t -> match t with ?
+|hole} in
+      assert_hole_report custom_and_single {hole|File "<src>", line 2, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool: built-in type Bool has custom constructors
+File "<src>", line 4, characters 44-45:
+Hole in g : () → Bool
+  goal: Bool
+  u : ()
+  split on (): built-in type Tuple has custom constructors
+  in scope:
+    f : Bool → Bool
+File "<src>", line 5, characters 52-53:
+Hole in h : (Bool) → Bool
+  goal: Bool
+  t : (Bool)
+  split on (Bool): built-in type Tuple has custom constructors
+  in scope:
+    g : () → Bool
+    f : Bool → Bool
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_hole_report "let h : Tuple Bool → Bool = fun t -> match t with ?\n" {hole|File "<src>", line 1, characters 52-53:
+Hole in h : (Bool) → Bool
+  goal: Bool
+  t : (Bool)
+  split on (Bool): singleton tuple type Tuple cannot be split
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: local let rec inferred precondition refutes arm inside its body only" >:: (fun () ->
+      assert_hole_report {hole|datatype T : int
+datacons Z : T 0
+datacons Pos : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let need_pos : ∀k[1 ≤ k]. T k → Bool = "fun _ -> true"
+external let any_t : ∀k. () → T k = "fun _ -> Z"
+let outer () =
+  let rec g = fun b t -> if b then need_pos t else match t with ? in
+  let _ = g False (Pos 1) in
+  let u = any_t () in match u with ?
+|hole} {hole|File "<src>", line 7, characters 64-65:
+Hole in outer : ∀a. () → a
+  goal: Bool
+  g : ∀i[1 ≤ i]. Bool → T i → Bool
+  b : Bool
+  t : T k
+  split on T k:
+    | Z -> assert false
+    | Pos x1 -> ?
+      goal: Bool
+      given: i = k ∧ 1 ≤ i
+      g : ∀j[1 ≤ j]. Bool → T j → Bool
+      b : Bool
+      t : T k
+      x1 : Integer i
+  in scope:
+    any_t : ∀k. () → T k
+    need_pos : ∀k[1 ≤ k]. T k → Bool
+File "<src>", line 9, characters 35-36:
+Hole in outer : ∀a. () → a
+  goal: any type
+  given: 1 ≤ 1
+  g : ∀i[1 ≤ i]. Bool → T i → Bool
+  u : T k
+  split on T k:
+    | Z -> ?
+      goal: any type
+      given: 0 = k ∧ 1 ≤ 1
+      g : ∀i[1 ≤ i]. Bool → T i → Bool
+      u : T k
+    | Pos x1 -> ?
+      goal: any type
+      given: i = k ∧ 1 ≤ 1 ∧ 1 ≤ i
+      g : ∀j[1 ≤ j]. Bool → T j → Bool
+      u : T k
+      x1 : Integer i
+  in scope:
+    any_t : ∀k. () → T k
+    need_pos : ∀k[1 ≤ k]. T k → Bool
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: non-UTF-8 bytes in split prefix withhold replacement and keep strict UTF-8 JSON" >:: (fun () ->
+      (* Strict RFC 8259 JSON validator over valid UTF-8. *)
+      let assert_strict_utf8_json s =
+        assert_bool "JSON output must be valid UTF-8" (String.is_valid_utf_8 s);
+        let len = String.length s in
+        let i = ref 0 in
+        let skip_ws () =
+          while !i < len && match s.[!i] with ' ' | '\n' | '\r' | '\t' -> true | _ -> false do
+            incr i
+          done in
+        let expect c =
+          if !i >= len || s.[!i] <> c then
+            assert_failure (Printf.sprintf "JSON: expected %C at %d" c !i);
+          incr i in
+        let expect_lit lit =
+          let n = String.length lit in
+          if !i + n > len || String.sub s !i n <> lit then
+            assert_failure (Printf.sprintf "JSON: expected %s at %d" lit !i);
+          i := !i + n in
+        let parse_string () =
+          expect '"';
+          while !i < len && s.[!i] <> '"' do
+            let c = s.[!i] in
+            if Char.code c < 0x20 then
+              assert_failure (Printf.sprintf "JSON: unescaped control byte at %d" !i);
+            incr i;
+            if c = '\\' then begin
+              if !i >= len then assert_failure "JSON: truncated escape";
+              match s.[!i] with
+              | '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' -> incr i
+              | 'u' ->
+                incr i;
+                for _ = 1 to 4 do
+                  if !i >= len then assert_failure "JSON: truncated \\u escape";
+                  (match s.[!i] with
+                   | '0'..'9' | 'a'..'f' | 'A'..'F' -> incr i
+                   | _ -> assert_failure "JSON: bad \\u hex digit")
+                done
+              | _ -> assert_failure "JSON: bad escape"
+            end
+          done;
+          expect '"' in
+        let rec parse_value () =
+          skip_ws ();
+          if !i >= len then assert_failure "JSON: unexpected EOF";
+          match s.[!i] with
+          | '"' -> parse_string ()
+          | '{' ->
+            incr i; skip_ws ();
+            if !i < len && s.[!i] = '}' then incr i
+            else begin
+              let more = ref true in
+              while !more do
+                skip_ws (); parse_string (); skip_ws (); expect ':'; parse_value ();
+                skip_ws ();
+                if !i < len && s.[!i] = ',' then incr i else more := false
+              done;
+              expect '}'
+            end
+          | '[' ->
+            incr i; skip_ws ();
+            if !i < len && s.[!i] = ']' then incr i
+            else begin
+              let more = ref true in
+              while !more do
+                parse_value (); skip_ws ();
+                if !i < len && s.[!i] = ',' then incr i else more := false
+              done;
+              expect ']'
+            end
+          | 't' -> expect_lit "true"
+          | 'f' -> expect_lit "false"
+          | 'n' -> expect_lit "null"
+          | '-' | '0'..'9' ->
+            if s.[!i] = '-' then incr i;
+            while !i < len && match s.[!i] with '0'..'9' -> true | _ -> false do incr i done
+          | c -> assert_failure (Printf.sprintf "JSON: unexpected %C at %d" c !i) in
+        parse_value ();
+        skip_ws ();
+        assert_equal ~printer:string_of_int len !i in
+      let src = "let f : Bool \xe2\x86\x92 Bool = fun b -> match (* caf\xe9 *) b with ?\n" in
+      let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id (incomplete_note 1) err;
+      assert_strict_utf8_json out;
+      assert_bool out (contains out "\"pattern\": \"True\""
+                       && contains out "\"pattern\": \"False\""
+                       && contains out "\"replacement\": null"
+                       && contains out "non-UTF-8"));
   "#432 split: no export on CLI, OCaml printer refusal, and infer_prog refusal" >:: (fun () ->
       let split_src = "let f : Bool → Bool = fun b -> match b with ?\n" in
       List.iter (fun args ->
