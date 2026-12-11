@@ -228,6 +228,110 @@ class TestCheckApiIndex(unittest.TestCase):
                 errors,
             )
 
+    def test_terminal_dot_segment_is_rejected(self) -> None:
+        for bad_target in (
+            "Terms/index.html/.",
+            "Terms/index.html/..",
+            "Terms/index.html/%2e",
+        ):
+            with self.subTest(bad_target=bad_target):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _build_valid_tree(root)
+                    pkg = root / "invargent" / "index.html"
+                    pkg.write_text(
+                        pkg.read_text(encoding="utf-8").replace(
+                            "Terms/index.html", bad_target
+                        ),
+                        encoding="utf-8",
+                    )
+                    errors, _, _ = check_api_index.check_api_index(root)
+                    self.assertTrue(
+                        any("terminal dot segment" in e for e in errors), errors
+                    )
+                    self.assertTrue(
+                        any(
+                            "does not link to private library page" in e
+                            and "Terms/index.html" in e
+                            for e in errors
+                        ),
+                        errors,
+                    )
+
+    def test_encoded_slash_is_rejected(self) -> None:
+        for bad_target in (
+            "Terms%2Findex.html",
+            "Terms%2findex.html",
+            "Terms%5Cindex.html",
+        ):
+            with self.subTest(bad_target=bad_target):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _build_valid_tree(root)
+                    pkg = root / "invargent" / "index.html"
+                    pkg.write_text(
+                        pkg.read_text(encoding="utf-8").replace(
+                            "Terms/index.html", bad_target
+                        ),
+                        encoding="utf-8",
+                    )
+                    errors, _, _ = check_api_index.check_api_index(root)
+                    self.assertTrue(
+                        any("disallowed path separator" in e for e in errors), errors
+                    )
+                    self.assertTrue(
+                        any(
+                            "does not link to private library page" in e
+                            and "Terms/index.html" in e
+                            for e in errors
+                        ),
+                        errors,
+                    )
+
+    def test_empty_path_segment_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_valid_tree(root)
+            pkg = root / "invargent" / "index.html"
+            pkg.write_text(
+                pkg.read_text(encoding="utf-8").replace(
+                    "Terms/index.html", "Terms//index.html"
+                ),
+                encoding="utf-8",
+            )
+            errors, _, _ = check_api_index.check_api_index(root)
+            self.assertTrue(any("empty path segment" in e for e in errors), errors)
+            self.assertTrue(
+                any(
+                    "does not link to private library page" in e
+                    and "Terms/index.html" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_non_leading_dot_segment_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_valid_tree(root)
+            pkg = root / "invargent" / "index.html"
+            pkg.write_text(
+                pkg.read_text(encoding="utf-8").replace(
+                    "Terms/index.html", "Terms/index.html/../index.html"
+                ),
+                encoding="utf-8",
+            )
+            errors, _, _ = check_api_index.check_api_index(root)
+            self.assertTrue(any("non-leading dot segment" in e for e in errors), errors)
+            self.assertTrue(
+                any(
+                    "does not link to private library page" in e
+                    and "Terms/index.html" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
     def test_broken_fragment_and_external_scheme_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

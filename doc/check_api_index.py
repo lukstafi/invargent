@@ -9,14 +9,15 @@ or naming and any broken or missing module link.
 Checked boundary (closed allowlist):
 - `<html_root>/index.html`: must exist and link to `invargent/index.html`.
   Every `<a href>` must be a relative path (no scheme, host, query, leading
-  `/`, or trailing `/`) that stays inside `<html_root>` and resolves to a
-  regular file.
+  `/`, trailing `/`, empty segment, encoded or literal separator inside a
+  segment, encoded dot segment, or non-leading `.`/`..` segment) that stays
+  inside `<html_root>` and resolves to a regular file.
 - `<html_root>/invargent/index.html`: must exist and contain a
   `<div class="odoc-content">` element. Every `<a href>` must be either a
   same-page `#fragment` whose `id` is defined on the page, or a relative path
-  (no scheme, host, query, leading `/`, or trailing `/`) that stays inside
-  `<html_root>`, resolves to a regular file, and (when a `#fragment` is
-  present) targets an `id` defined in that file.
+  (same segment rules) that stays inside `<html_root>`, resolves to a regular
+  file, and (when a `#fragment` is present) targets an `id` defined in that
+  file.
 - Direct child directories of `<html_root>`: only `invargent`, `odoc.support`,
   and private-library directories matching `<lib>@<hex>` are allowed; any other
   directory fails closed. At least one private-library directory must exist.
@@ -133,19 +134,54 @@ def _resolve_local_href(
             )
         return None, None
 
-    decoded_path = unquote(parsed.path)
-    if decoded_path.startswith("/"):
+    raw_path = parsed.path
+    if raw_path.startswith("/"):
         return (
             None,
             f"{page_path.relative_to(html_root)}: absolute path href {href!r} is not relocatable",
         )
-    if decoded_path.endswith("/"):
+    if raw_path.endswith("/"):
         return (
             None,
             f"{page_path.relative_to(html_root)}: trailing slash in href {href!r} (link the HTML file directly)",
         )
 
-    resolved = (page_path.parent / decoded_path).resolve()
+    raw_segments = raw_path.split("/")
+    decoded_segments: list[str] = []
+    seen_real_segment = False
+    for idx, raw_seg in enumerate(raw_segments):
+        if not raw_seg:
+            return (
+                None,
+                f"{page_path.relative_to(html_root)}: empty path segment in href {href!r}",
+            )
+        decoded_seg = unquote(raw_seg)
+        if "/" in decoded_seg or "\\" in decoded_seg:
+            return (
+                None,
+                f"{page_path.relative_to(html_root)}: disallowed path separator in segment of href {href!r}",
+            )
+        if decoded_seg in (".", ".."):
+            if idx == len(raw_segments) - 1:
+                return (
+                    None,
+                    f"{page_path.relative_to(html_root)}: terminal dot segment in href {href!r}",
+                )
+            if raw_seg != decoded_seg:
+                return (
+                    None,
+                    f"{page_path.relative_to(html_root)}: encoded dot segment in href {href!r}",
+                )
+            if seen_real_segment:
+                return (
+                    None,
+                    f"{page_path.relative_to(html_root)}: non-leading dot segment in href {href!r}",
+                )
+        else:
+            seen_real_segment = True
+        decoded_segments.append(decoded_seg)
+
+    resolved = page_path.parent.joinpath(*decoded_segments).resolve()
     try:
         resolved.relative_to(html_root)
     except ValueError:

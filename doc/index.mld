@@ -16,11 +16,11 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/OrderDefs/index.html}[OrderDefs]} — Definitions for the closed-world finite partial-order sort.
 - {{:../invargent_shared@c32d1b4d57ae/LatticeDefs/index.html}[LatticeDefs]} — Definitions for the open-world distributive lattice sort.
 - {{:../invargent_shared@c32d1b4d57ae/LatticeLogic/index.html}[LatticeLogic]} — Stateless decision kernel and equality-orientation helper for the lattice sort.
-- {{:../invargent_shared@c32d1b4d57ae/Terms/index.html}[Terms]} — Term language, formulas, types, substitutions, unification, and pretty-printing.
+- {{:../invargent_shared@c32d1b4d57ae/Terms/index.html}[Terms]} — Term language, formulas, types, substitutions, unification, pretty-printing, and [.gadti] interface generation.
 - {{:../invargent_shared@c32d1b4d57ae/Holes/index.html}[Holes]} — Typed-hole ([?]) reports and JSON serialization.
 - {{:../invargent_shared@c32d1b4d57ae/Lexer/index.html}[Lexer]} — Ocamllex tokenizer for [.gadt] programs.
 - {{:../invargent_shared@c32d1b4d57ae/Parser/index.html}[Parser]} — Ocamlyacc parser for [.gadt] programs.
-- {{:../invargent_shared@c32d1b4d57ae/OCaml/index.html}[OCaml]} — OCaml code and [.gadti] interface generation.
+- {{:../invargent_shared@c32d1b4d57ae/OCaml/index.html}[OCaml]} — OCaml [.ml] source exporter.
 - {{:../invargent_shared@c32d1b4d57ae/SmtDecls/index.html}[SmtDecls]} — Fail-closed analyzer of opaque SMT-LIB declarations for solver routing and soundness guards.
 - {{:../invargent_shared@c32d1b4d57ae/Smt/index.html}[Smt]} — SMT-LIB 2 printing and incremental SMT solver process interface.
 - {{:../invargent_shared@c32d1b4d57ae/Checker/index.html}[Checker]} — Independent z3-backed checker that regenerates and verifies typing obligations.
