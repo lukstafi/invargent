@@ -123,12 +123,38 @@ val make_q_view :
   recover_escaping:(int, Terms.subst) Hashtbl.t ->
   q_view
 
+type export = {
+  owner : Defs.var_name;
+  guard : NumDefs.formula;
+  instantiated : NumDefs.formula;
+  refusal : exn;
+}
+
+type extremum_check =
+  | Covered of NumDefs.formula option
+  | Export of export
+
 val check_hidden_extrema_live :
   q_view ->
+  can_export:bool ->
   written:(int * Terms.typ * Terms.formula) option ->
   brs:(bool * Terms.formula * Terms.formula) list ->
   rol:chi_subst -> sol:chi_subst ->
-  Terms.formula -> NumDefs.formula option
+  Terms.formula -> extremum_check
+
+val call_input_samples :
+  q_view ->
+  (bool * Terms.formula * Terms.formula) list ->
+  (bool * Terms.formula * Terms.formula) list ->
+  Terms.sep_formula list
+
+val opens_result_at_caller :
+  is_rec_exchi:(int -> bool) -> Terms.formula -> bool
+
+val strengthen_guarded_callers :
+  is_chiK:(int -> bool) ->
+  (bool * Terms.formula * Terms.formula) list ->
+  (bool * Terms.formula * Terms.formula) list option
 
 val check_recursive_guards :
   q_view -> (int, unit) Hashtbl.t ->

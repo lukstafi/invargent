@@ -195,6 +195,12 @@ let restart_slack ~elapsed slack =
     else next_pass + 1
   else slack - 1
 
+let tick_counters st =
+  max 0 (st.rounds_left - 1),
+  st.elapsed + 1,
+  st.entries + 1,
+  max 0 (st.before_sort_negatives - 1)
+
 let next (settings : Settings.t) st events =
   let can_continue =
     st.rounds_left > 0
@@ -203,9 +209,8 @@ let next (settings : Settings.t) st events =
         && st.entries <= 2) in
   if not can_continue then None
   else
-    let rounds_left = max 0 (st.rounds_left - 1) in
-    let elapsed = st.elapsed + 1 in
-    let entries = st.entries + 1 in
+    let rounds_left, elapsed, entries, before_sort_negatives =
+      tick_counters st in
     let supplier =
       next_supplier st.supplier ~request_supplier:events.request_supplier in
     let stage, heuristics =
@@ -240,7 +245,6 @@ let next (settings : Settings.t) st events =
           heuristics
         else
           Widening { slack = slack - 1 }, heuristics in
-    let before_sort_negatives = max 0 (st.before_sort_negatives - 1) in
     Some { before_sort_negatives; stage; heuristics; supplier; rounds_left; elapsed; entries }
 
 let retry ~allow_finite_retry st ~after_failure =
@@ -250,4 +254,27 @@ let retry ~allow_finite_retry st ~after_failure =
       st with
       rounds_left = max 0 (after_failure.rounds_left - 1);
       entries = after_failure.entries + 1;
+    }
+
+let resume (settings : Settings.t) st =
+  (match st.stage with
+   | No_postconditions | Nonrecursive_branches | Restart_base _ ->
+     invalid_arg "Phase.resume: cannot resume an initial or restart stage"
+   | Strengthening _ | Widening _ -> ());
+  if st.rounds_left <= 0 then None
+  else
+    let rounds_left, elapsed, entries, before_sort_negatives =
+      tick_counters st in
+    let slack = settings.widen_after - elapsed in
+    let stage =
+      if slack > 0 then Strengthening { slack; after_initial = false }
+      else Widening { slack } in
+    Some {
+      before_sort_negatives;
+      stage;
+      heuristics = advance_heuristics st.heuristics;
+      supplier = Untried;
+      rounds_left;
+      elapsed;
+      entries;
     }
