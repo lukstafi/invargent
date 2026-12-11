@@ -635,6 +635,21 @@ let assert_cli_dead_arm_new_search source =
     run_invargent_cli_on_source ["-allow_dead_code"; "-new_search"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
 
+(** Runs the CLI on [source] and asserts default [Type mismatch] with no
+    [-allow_dead_code] hint, plus a located refusal matching [expect] and no
+    hint under [-allow_dead_code]. *)
+let assert_cli_dead_arm_located_refusal ~expect source =
+  assert_cli_rejects_without_hint ~expect:"Contradiction in type: Type mismatch"
+    [] source;
+  let status, out =
+    run_invargent_cli_on_source ["-allow_dead_code"] source in
+  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+  assert_bool ("expected located refusal matching " ^ expect ^ ":\n" ^ out)
+    ((contains out "line " || contains out "lines ")
+     && contains out expect);
+  assert_bool ("unexpected hint:\n" ^ out)
+    (not (contains out dead_code_hint))
+
 (** The reason a negative control expects its program to be rejected.
     A control names one, so that a typo in its program fails the test
     instead of passing as the expected rejection. *)
@@ -7316,16 +7331,8 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           input_file (example_path "filter" ^ ".gadt") ^
           tag_pair_decls ^
           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" in
-        let assert_numeric_refusal source =
-          assert_cli_rejects_without_hint ~expect:type_mismatch [] source;
-          let status, out =
-            run_invargent_cli_on_source ["-allow_dead_code"] source in
-          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-          assert_bool ("expected located numeric refusal:\n" ^ out)
-            ((contains out "line " || contains out "lines ")
-             && contains out "numeric constraints");
-          assert_bool ("unexpected hint:\n" ^ out)
-            (not (contains out dead_code_hint)) in
+        let assert_numeric_refusal =
+          assert_cli_dead_arm_located_refusal ~expect:"numeric constraints" in
         (* Shape 1 (#475 fallback, recorded on #349): opening [filter] generates
            numeric constraints, so default flags withhold the hint and
            [-allow_dead_code] refuses with a source location. *)
@@ -7607,16 +7614,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           let_match_nested_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] let_match_nested_mismatch;
-        let assert_located_refusal ~expect source =
-          assert_cli_rejects_without_hint ~expect:type_mismatch [] source;
-          let status, out =
-            run_invargent_cli_on_source ["-allow_dead_code"] source in
-          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-          assert_bool ("expected located refusal matching " ^ expect ^ ":\n" ^ out)
-            ((contains out "line " || contains out "lines ")
-             && contains out expect);
-          assert_bool ("unexpected hint:\n" ^ out)
-            (not (contains out dead_code_hint)) in
+        let assert_located_refusal = assert_cli_dead_arm_located_refusal in
         (* When dead-arm validation would need to combine multiple enclosing
            live branches together, refuse with a source location and no hint. *)
         let joint_enclosing_mismatch =
@@ -7670,6 +7668,14 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let g = let y = 0 in match B with B -> True | A -> check y" in
         assert_located_refusal ~expect:"numeric constraints"
           numeric_captured_bad;
+        let numeric_captured_match_bad =
+          tag_decls ^
+          "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
+          "let g =\n" ^
+          "  let y = (match True with True -> 0) in\n" ^
+          "  match B with B -> True | A -> check y" in
+        assert_located_refusal ~expect:"numeric constraints"
+          numeric_captured_match_bad;
         let numeric_witness_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^

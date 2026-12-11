@@ -6682,9 +6682,15 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           if VarSet.cardinal next = VarSet.cardinal cur then cur
           else loop next in
         loop vs in
+      let base_vs = close_equiv sb_base (fvs_formula body_atoms) in
       let compat_outer =
         List.filter_map (fun (b_prem, b_concl) ->
-            match extend_state ~check_body:false st b_prem with
+            let touches_prem =
+              not (VarSet.is_empty
+                     (VarSet.inter base_vs
+                        (close_equiv sb_base (fvs_formula b_prem)))) in
+            match extend_state ~reject_num:touches_prem ~check_body:false
+                    st b_prem with
             | st_prem ->
               let body = strip_ret ret_vars b_concl in
               Some (st_prem, body, close_equiv sb_base (fvs_formula body))
@@ -6702,15 +6708,14 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
         VarMap.fold (fun v (t, _) acc ->
             VarSet.add v (VarSet.union (fvs_typ t) acc))
           sb_base (fvs_formula body_atoms) in
-      let dep_vs =
-        VarSet.inter shared_vs
-          (expand_deps (close_equiv sb_base (fvs_formula body_atoms))) in
+      let dep_vs = VarSet.inter shared_vs (expand_deps base_vs) in
       let spec_count = ref 0 in
       List.iter (fun (st_prem, body, b_vs) ->
           let sb_prem, _, _ = st_prem in
-          let (sb_body, _, _), body_has_sort =
-            extend_state_info ~check_body:false st_prem body in
           let touches_dep = not (VarSet.is_empty (VarSet.inter dep_vs b_vs)) in
+          let (sb_body, _, _), body_has_sort =
+            extend_state_info ~reject_num:touches_dep ~check_body:false
+              st_prem body in
           let specialized =
             (body_has_sort && touches_dep)
             || VarSet.exists (fun v ->
