@@ -2577,8 +2577,9 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let extra_scrut = Option.map fst h.hole_cases in
+    let max_rows = Option.map (fun _ -> !NumS.search_max_rows) h.hole_cases in
     let outer_report, raw_scrut_opt, scrut_shown_opt =
-      report_resolved h ~given:base_given ~given_sep:base_given_sep
+      report_resolved ?max_rows h ~given:base_given ~given_sep:base_given_sep
         ~requires:base_requires ~extra_scrut in
     match h.hole_cases, raw_scrut_opt, scrut_shown_opt with
     | None, _, _ -> outer_report
@@ -2654,7 +2655,7 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
               } in
               let arm_r = try_report h.hole_loc (fun () ->
                   let r, _, _ =
-                    report_resolved ~max_rows:!NumS.search_max_rows arm_h
+                    report_resolved ?max_rows arm_h
                       ~given:arm_given ~given_sep:arm_sep
                       ~requires:base_requires ~extra_scrut:None in
                   r) in

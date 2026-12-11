@@ -2247,13 +2247,21 @@ let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b 
             !reports) in
       let run_req_split ~report_rows =
         match run_req_hole ~report_rows req_src with
-        | [{ Holes.split = Some { Holes.arms = [_, Holes.Open arm; _]; _ }; _ }] ->
-          arm.Holes.requires
+        | [{ Holes.requires = outer_req;
+             split = Some { Holes.arms = [_, Holes.Open arm1; _, Holes.Open arm2]; _ }; _ }] ->
+          outer_req, arm1.Holes.requires, arm2.Holes.requires
         | _ -> assert_failure "expected a two-arm Bool split" in
-      assert_equal ~msg:"implied requirement dropped with normal budget" []
-        (run_req_split ~report_rows:8192);
-      assert_bool "requirement retained when report-time row budget is 0"
-        (run_req_split ~report_rows:0 <> []);
+      let outer_ok, arm1_ok, arm2_ok = run_req_split ~report_rows:8192 in
+      assert_equal ~msg:"outer split drops implied requirement with normal budget" [] outer_ok;
+      assert_equal ~msg:"first arm drops implied requirement with normal budget" [] arm1_ok;
+      assert_equal ~msg:"second arm drops implied requirement with normal budget" [] arm2_ok;
+      let outer_zero, arm1_zero, arm2_zero = run_req_split ~report_rows:0 in
+      assert_bool "outer split retains requirement when report-time row budget is 0"
+        (outer_zero <> []);
+      assert_bool "first arm retains requirement when report-time row budget is 0"
+        (arm1_zero <> []);
+      assert_bool "second arm retains requirement when report-time row budget is 0"
+        (arm2_zero <> []);
       (* A plain Fill hole must not inherit the split's row budget. *)
       let plain_req_src = {hole|datatype Pos : int
 datacons MkPos : ∀k[0 ≤ k]. Integer k ⟶ Pos k
