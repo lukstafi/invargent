@@ -559,3 +559,134 @@ let equal_modulo_layout a b =
           pending := false; Buffer.add_char buf c) s;
     Buffer.contents buf in
   squash a = squash b
+
+(** {2 Files} *)
+
+(** Creates a new file [<prefix><random>.tmp] in [dir] with permissions
+    [perms] under the umask. Returns [Error err] when [dir] refuses a new entry
+    ([EACCES], [EROFS], [EPERM], or [ENOENT], which macOS's [/dev/fd] gives);
+    any other failure raises [Unix.Unix_error]. *)
+let create_sibling dir prefix perms =
+  let rng = Random.State.make_self_init () in
+  let rec attempt n =
+    let name = Filename.concat dir
+        (Printf.sprintf "%s%06x.tmp" prefix (Random.State.bits rng land 0xFFFFFF)) in
+    match Unix.openfile name Unix.[O_WRONLY; O_CREAT; O_EXCL; O_CLOEXEC] perms with
+    | fd -> Ok (name, Unix.out_channel_of_descr fd)
+    | exception Unix.Unix_error (Unix.EEXIST, _, _) when n < 1000 -> attempt (n + 1)
+    | exception Unix.Unix_error ((Unix.EACCES | Unix.EROFS | Unix.EPERM | Unix.ENOENT as err), _, _) ->
+      Error err in
+  attempt 0
+
+let is_stream_kind = function
+  | Unix.S_CHR | Unix.S_FIFO | Unix.S_SOCK -> true
+  | Unix.S_REG | Unix.S_DIR | Unix.S_BLK | Unix.S_LNK -> false
+
+(** Opens an existing stream destination ([S_CHR], [S_FIFO], or [S_SOCK])
+    for writing without [O_CREAT] or [O_TRUNC], verifying the opened
+    descriptor with [Unix.fstat] so a pathname change after [lstat]/[stat]
+    can neither create a regular file nor truncate an existing one. *)
+let open_stream_for_write path =
+  let fail err = raise (Sys_error (path ^ ": " ^ Unix.error_message err)) in
+  let fd =
+    try Unix.openfile path Unix.[O_WRONLY; O_CLOEXEC] 0
+    with Unix.Unix_error (err, _, _) -> fail err in
+  let kind =
+    try (Unix.fstat fd).Unix.st_kind
+    with
+    | Unix.Unix_error (err, _, _) ->
+      (try Unix.close fd with Unix.Unix_error _ -> ());
+      fail err
+    | exn ->
+      (try Unix.close fd with Unix.Unix_error _ -> ());
+      raise exn in
+  if not (is_stream_kind kind) then (
+    (try Unix.close fd with Unix.Unix_error _ -> ());
+    raise (Sys_error (path ^ ": destination changed to non-stream file")));
+  Unix.out_channel_of_descr fd
+
+(** Prints [x] with [printer] to [path] so that a reader of a regular file
+    never finds partial text there. Recognised destinations (closed):
+    - [path] absent, or a regular file that is not a symbolic link: the text
+      goes into a temporary sibling in the same directory, which is renamed
+      onto [path] after it closes. A write that raises removes the sibling
+      and leaves [path] as it was; a killed process leaves at most a stray
+      sibling, [<name>.<random>.tmp] ([invargent-export.<random>.tmp] beside
+      a name longer than 240 bytes). A failure to create the sibling raises
+      before [path] is opened. A new file gets [open_out]'s permissions. A
+      replaced file must be writable, and keeps its permission bits (0o777);
+      its sibling is created with none beyond the file's. The replacement is
+      a new file, so it may change owner, group, ACLs and the setuid, setgid
+      and sticky bits, and hard links or open descriptors to the old file
+      keep the old text.
+    - when [allow_in_place_regular] is [true] (the default): anything else (a
+      symbolic link, a FIFO, a device, [/dev/stdout], a descriptor under
+      [/dev/fd] or [/proc]), and a regular file whose directory refuses the
+      sibling, is written in place through [path], as [open_out] would.
+    - when [allow_in_place_regular] is [false]: only genuine stream
+      destinations ([S_CHR], [S_FIFO], [S_SOCK], directly or through a
+      symbolic link) are written in place, opened without [O_CREAT] or
+      [O_TRUNC] and re-verified on the opened descriptor via [Unix.fstat];
+      a symbolic link to any other target, a dangling symbolic link, or a
+      regular file whose directory refuses sibling creation fails with
+      [Sys_error] before [path] is opened.
+    Errors are raised as [Sys_error]. *)
+let write_file_atomically ?(allow_in_place_regular = true) path printer x =
+  let print channel =
+    let output = Format.formatter_of_out_channel channel in
+    Format.fprintf output "%a@\n%!" printer x in
+  let fail err = raise (Sys_error (path ^ ": " ^ Unix.error_message err)) in
+  let existing =
+    try Some (Unix.lstat path) with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+                                  | Unix.Unix_error (err, _, _) -> fail err in
+  let in_place () =
+    let channel = open_out path in
+    (try print channel with exn -> close_out_noerr channel; raise exn);
+    close_out channel in
+  let in_place_stream () =
+    let channel = open_stream_for_write path in
+    (try print channel with exn -> close_out_noerr channel; raise exn);
+    close_out channel in
+  match existing with
+  | Some st when st.Unix.st_kind <> Unix.S_REG ->
+    if allow_in_place_regular then in_place ()
+    else if is_stream_kind st.Unix.st_kind then in_place_stream ()
+    else if st.Unix.st_kind = Unix.S_LNK then
+      (match Unix.stat path with
+       | target when is_stream_kind target.Unix.st_kind -> in_place_stream ()
+       | target when target.Unix.st_kind = Unix.S_DIR -> fail Unix.EISDIR
+       | _ ->
+         raise (Sys_error (path ^ ": refusing non-atomic export through symbolic link"))
+       | exception Unix.Unix_error (Unix.ENOENT, _, _) ->
+         raise (Sys_error (path ^ ": refusing non-atomic export through symbolic link"))
+       | exception Unix.Unix_error (err, _, _) -> fail err)
+    else if st.Unix.st_kind = Unix.S_DIR then fail Unix.EISDIR
+    else
+      raise (Sys_error (path ^ ": refusing non-atomic export to special file"))
+  | _ ->
+    Option.iter (fun _ ->
+        try Unix.access path [Unix.W_OK]
+        with Unix.Unix_error (err, _, _) -> fail err) existing;
+    let old_perms = Option.map (fun st -> st.Unix.st_perm land 0o777) existing in
+    let name = Filename.basename path in
+    let sibling =
+      try
+        create_sibling (Filename.dirname path)
+          (if String.length name <= 240 then name ^ "." else "invargent-export.")
+          (Option.value old_perms ~default:0o666)
+      with Unix.Unix_error (err, _, _) -> fail err in
+    match sibling with
+    | Error _ when allow_in_place_regular -> in_place ()
+    | Error err -> fail err
+    | Ok (tmp, channel) ->
+    try
+      Option.iter (Unix.fchmod (Unix.descr_of_out_channel channel)) old_perms;
+      print channel;
+      close_out channel;
+      Sys.rename tmp path
+    with exn ->
+      close_out_noerr channel;
+      (try Sys.remove tmp with Sys_error _ -> ());
+      (match exn with
+       | Unix.Unix_error (err, _, _) -> fail err
+       | exn -> raise exn)

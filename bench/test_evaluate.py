@@ -24,13 +24,16 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 `compare.py` diffs (including `--ablation` and `--ignore-strategies`),
 `CheckProgramFlags --list` and `parity_tally.py` classification and CSV
 diffing, target matching under the lexer's aliases (checked against
-src/Lexer.mll), `evaluate.py` doctests, and CLI selection validation for
+src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
+locale independence, invalid UTF-8 on normal and timeout paths, binary Git
+reads, and an AST guard over `evaluate.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
 With CI's warning setting, the smoke wrappers read only lines beginning
 with `ResourceWarning: unclosed file ` in these two drivers' stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
+import ast
 import collections
 import contextlib
 import csv
@@ -425,6 +428,163 @@ class CompareTest(unittest.TestCase):
                 self.assertIn(f"Run limits changed: {field} ('3 s' -> '4 s')", proc.stdout)
                 self.assertNotIn("Only timings changed.", proc.stdout)
 
+    def test_reached_verdict_label(self):
+        header = (
+            "# ablation_flags: -no_check -no_verif -no_ml -reached\n"
+            "program,tier,verdict,time,reached,flags,fixture_sha256\n"
+        )
+        rows = (
+            "p,sprint,accepts,0.10,guard_erasure,,h1\n"
+            "q,sprint,accepts,0.20,cycle_written,,h2\n"
+        )
+        baseline = header + rows
+        proc_same = self.compare(baseline, baseline.replace("0.10", "0.15"))
+        self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
+        self.assertIn("Only timings changed.", proc_same.stdout)
+        self.assertNotIn("input unknown: ablation_flags", proc_same.stdout)
+
+        changed_verdict = header + rows.replace("p,sprint,accepts", "p,sprint,rejects")
+        proc_verdict = self.compare(baseline, changed_verdict)
+        self.assertEqual(proc_verdict.returncode, 0, proc_verdict.stderr)
+        self.assertIn("verdict changed: verdict ('accepts' -> 'rejects')", proc_verdict.stdout)
+        self.assertNotIn("field changed: verdict", proc_verdict.stdout)
+        self.assertNotIn("Only timings changed.", proc_verdict.stdout)
+
+    def test_reached_missing_ablation_flags_header(self):
+        rows = (
+            "p,sprint,accepts,0.10,guard_erasure,,h1\n"
+            "q,sprint,accepts,0.20,cycle_written,,h2\n"
+        )
+        no_header = "program,tier,verdict,time,reached,flags,fixture_sha256\n" + rows
+        proc_missing = self.compare(no_header, no_header)
+        self.assertEqual(proc_missing.returncode, 0, proc_missing.stderr)
+        self.assertEqual(proc_missing.stdout.count("input unknown: ablation_flags"), 2)
+        self.assertIn("Pairs with input warnings or non-timing differences: 2.", proc_missing.stdout)
+        self.assertNotIn("No row differences.", proc_missing.stdout)
+        self.assertNotIn("Only timings changed.", proc_missing.stdout)
+
+        with_header = "# ablation_flags: -no_check -no_verif -no_ml -reached\n" + no_header
+        proc_one_missing = self.compare(with_header, no_header)
+        self.assertEqual(proc_one_missing.returncode, 0, proc_one_missing.stderr)
+        self.assertEqual(
+            proc_one_missing.stdout.count(
+                "input changed: ablation_flags ('-no_check -no_verif -no_ml -reached' -> '')"
+            ),
+            2,
+        )
+        self.assertEqual(proc_one_missing.stdout.count("input unknown: ablation_flags"), 2)
+        self.assertNotIn("No row differences.", proc_one_missing.stdout)
+
+    def test_search_header_reported_once_and_compares_common_searches(self):
+        cols = (
+            "program,in_suite,outcome,old_outcome,new_outcome,"
+            "old_detail,new_detail,flags,fixture_sha256\n"
+        )
+        both_body = (
+            cols
+            + "p,active,same_type,accepts,accepts,,,,h1\n"
+            + "q,active,same_type,accepts,accepts,,,,h2\n"
+        )
+        both = "# search: both\n" + both_body
+        proc_same = self.compare(both, both)
+        self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
+        self.assertNotIn("Search mode changed:", proc_same.stdout)
+        self.assertIn("No row differences.", proc_same.stdout)
+
+        # both vs new where the common search (new) and inputs match: reported once, 0 changed rows.
+        one_new = (
+            "# search: new\n"
+            + cols
+            + "p,active,accepts,,accepts,,,,h1\n"
+            + "q,active,accepts,,accepts,,,,h2\n"
+        )
+        proc_both_new = self.compare(both, one_new)
+        self.assertEqual(proc_both_new.returncode, 0, proc_both_new.stderr)
+        self.assertEqual(
+            proc_both_new.stdout.count(
+                "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+            ),
+            1,
+        )
+        self.assertIn("Pairs with input warnings or non-timing differences: 0.", proc_both_new.stdout)
+        self.assertNotIn("old_outcome", proc_both_new.stdout)
+        self.assertNotIn("verdict changed: outcome", proc_both_new.stdout)
+        self.assertNotIn("No row differences.", proc_both_new.stdout)
+        self.assertNotIn("Only timings changed.", proc_both_new.stdout)
+
+        # both vs new where the common search genuinely changes verdict.
+        one_new_changed = one_new.replace(
+            "p,active,accepts,,accepts,,,,h1\n",
+            "p,active,rejects,,rejects,,,,h1\n",
+        )
+        proc_common_verdict = self.compare(both, one_new_changed)
+        self.assertEqual(proc_common_verdict.returncode, 0, proc_common_verdict.stderr)
+        self.assertEqual(
+            proc_common_verdict.stdout.count(
+                "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+            ),
+            1,
+        )
+        self.assertIn("verdict changed: new_outcome ('accepts' -> 'rejects')", proc_common_verdict.stdout)
+        self.assertNotIn("old_outcome", proc_common_verdict.stdout)
+        self.assertNotIn("verdict changed: outcome", proc_common_verdict.stdout)
+        self.assertIn(
+            "Pairs with input warnings or non-timing differences: 1.",
+            proc_common_verdict.stdout,
+        )
+
+        # old vs new where inputs and mode-independent columns match: reported once, 0 changed rows.
+        one_old = (
+            "# search: old\n"
+            + cols
+            + "p,active,accepts,accepts,,,,,h1\n"
+            + "q,active,accepts,accepts,,,,,h2\n"
+        )
+        proc_old_new = self.compare(one_old, one_new)
+        self.assertEqual(proc_old_new.returncode, 0, proc_old_new.stderr)
+        self.assertEqual(
+            proc_old_new.stdout.count(
+                "Search mode changed: 'old' -> 'new' "
+                "(no common search; comparing inputs and mode-independent fields)"
+            ),
+            1,
+        )
+        self.assertIn("Pairs with input warnings or non-timing differences: 0.", proc_old_new.stdout)
+        self.assertNotIn("No row differences.", proc_old_new.stdout)
+
+        # old vs new still reports fixture input and mode-independent field changes.
+        one_new_input = one_new.replace(
+            "p,active,accepts,,accepts,,,,h1\n",
+            "p,todo,accepts,,accepts,,,-no_check,h1\n",
+        )
+        proc_old_new_diff = self.compare(one_old, one_new_input)
+        self.assertEqual(proc_old_new_diff.returncode, 0, proc_old_new_diff.stderr)
+        self.assertIn("input changed: flags ('' -> '-no_check')", proc_old_new_diff.stdout)
+        self.assertIn("field changed: in_suite ('active' -> 'todo')", proc_old_new_diff.stdout)
+        self.assertIn(
+            "Pairs with input warnings or non-timing differences: 1.",
+            proc_old_new_diff.stdout,
+        )
+
+        # Missing # search: on one side reports once and fails closed (compares all columns).
+        proc_legacy = self.compare(both_body, both)
+        self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
+        self.assertEqual(proc_legacy.stdout.count("Search mode changed: None -> 'both'"), 1)
+        self.assertIn("Pairs with input warnings or non-timing differences: 0.", proc_legacy.stdout)
+        self.assertNotIn("No row differences.", proc_legacy.stdout)
+
+        proc_legacy_mixed = self.compare(both_body, one_new)
+        self.assertEqual(proc_legacy_mixed.returncode, 0, proc_legacy_mixed.stderr)
+        self.assertEqual(proc_legacy_mixed.stdout.count("Search mode changed: None -> 'new'"), 1)
+        self.assertIn("Pairs with input warnings or non-timing differences: 2.", proc_legacy_mixed.stdout)
+
+        # Duplicate # search: header fails closed.
+        dup = "# search: both\n# search: new\n" + both_body
+        proc_dup = self.compare(both, dup)
+        self.assertNotEqual(proc_dup.returncode, 0)
+        self.assertIn("duplicate provenance header key 'search'", proc_dup.stderr)
+        self.assertEqual(proc_dup.stdout, "")
+
     def test_missing_inputs_and_unknown_time_suffix(self):
         baseline = "program,fixture_sha256,custom_time\np,,1\n"
         proc = self.compare(baseline, baseline.replace(",1", ",2"))
@@ -748,12 +908,7 @@ class ExportOnlyTest(unittest.TestCase):
                     if program == "binary_upper_bound":
                         sys.exit(0)
                     if program == "liquid_bcopy":
-                        horn.write_text(counts + body)
                         time.sleep(5)
-                    elif program == "binomial_heap_nonrec":
-                        horn.write_text(counts + body)
-                    elif program == "liquid_bcopy_simpler":
-                        horn.write_text(body + counts + "(check-sat)\\n")
                     else:
                         horn.write_text(counts + body + "(check-sat)\\n")
                     """))
@@ -765,8 +920,7 @@ class ExportOnlyTest(unittest.TestCase):
             os.chmod(solver, 0o755)
 
             programs = ["affine_tag", "avl_tree", "binary_plus", "binary_upper_bound",
-                        "binomial_heap", "binomial_heap_nonrec", "broader_guard",
-                        "liquid_bcopy", "liquid_bcopy_simpler"]
+                        "binomial_heap", "broader_guard", "liquid_bcopy"]
 
             def export(directory, check_timeout=None):
                 out = os.path.join(scratch, directory)
@@ -811,15 +965,13 @@ class ExportOnlyTest(unittest.TestCase):
             timed_out = by_name["liquid_bcopy"]
             self.assertEqual(accepted["invargent"], "accepts")
             self.assertEqual(accepted["checker_verdict"], "accepted")
-            self.assertEqual(accepted["horn_export"], "complete")
+            self.assertEqual(accepted["horn_export"], "yes")
             counts = ("predicates", "rules", "queries", "existential", "quantified")
             self.assertEqual([accepted[key] for key in counts], ["1", "2", "3", "1", "0"])
             self.assertEqual(timed_out["invargent"], "timeout")
-            for program, expected in (("binary_upper_bound", "missing"),
-                                      ("binomial_heap_nonrec", "incomplete"),
-                                      ("liquid_bcopy_simpler", "incomplete")):
-                self.assertEqual(by_name[program]["invargent"], "accepts", program)
-                self.assertEqual(by_name[program]["horn_export"], expected, program)
+            self.assertEqual(timed_out["horn_export"], "")
+            self.assertEqual(by_name["binary_upper_bound"]["invargent"], "accepts")
+            self.assertEqual(by_name["binary_upper_bound"]["horn_export"], "missing")
             for row in records:
                 if row is accepted:
                     continue
@@ -841,6 +993,74 @@ class ExportOnlyTest(unittest.TestCase):
             self.assertIn(f"Paired rows: {len(programs)}. Unpaired rows: 0.", same.stdout)
             self.assertRegex(same.stdout, r"Only timings changed\.|No row differences\.")
             self.assertFalse(os.path.exists(trap))
+
+    def test_malformed_horn_export_is_tool_error(self):
+        counts = (
+            "; pre_f: description\n"
+            "; Clauses: 2 rules, 3 queries.\n"
+            "; Existential heads: 1.\n"
+            "; Quantified bodies: 0.\n"
+        )
+        body = "(set-logic HORN)\n"
+        bad_cases = [
+            ("missing_check_sat", (counts + body).encode("utf-8"), "missing final (check-sat)"),
+            ("header_after_body", (body + counts + "(check-sat)\n").encode("utf-8"),
+             "header check failed"),
+            ("duplicate_header", (counts + "; Existential heads: 1.\n" + body + "(check-sat)\n").encode("utf-8"),
+             "header check failed"),
+            ("malformed_plus_valid_header",
+             ("; Clauses: unknown\n" + counts + body + "(check-sat)\n").encode("utf-8"),
+             "header check failed"),
+            ("invalid_utf8", b"\xff\xfe(check-sat)\n", "not valid UTF-8"),
+        ]
+        for label, payload, expected_err in bad_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                compiler = os.path.join(scratch, "supplied compiler")
+                with open(compiler, "w", encoding="utf-8") as f:
+                    f.write(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                            "argv = sys.argv[1:]\n"
+                            "horn = Path(argv[argv.index('-horn') + 1])\n"
+                            f"horn.write_bytes({payload!r})\n")
+                os.chmod(compiler, 0o755)
+                out = os.path.join(scratch, "results")
+                proc = run_evaluate([
+                    "--export-only", "--compiler", compiler, "--solvers", "",
+                    "--out", out, "broader_guard",
+                ])
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("error: broader_guard: broader_guard.smt2:", proc.stderr)
+                self.assertIn(expected_err, proc.stderr)
+                self.assertFalse(os.path.exists(out))
+
+    def test_malformed_horn_export_is_tool_error_after_timeout_or_nonzero_exit(self):
+        # Even when the compiler times out or exits non-zero (e.g., a pre-atomic
+        # binary killed mid-write), a malformed .smt2 on disk is a tool error.
+        partial = (
+            "; pre_f: description\n"
+            "; Clauses: 2 rules, 3 queries.\n"
+            "; Existential heads: 1.\n"
+            "; Quantified bodies: 0.\n"
+            "(set-logic HORN)\n"
+        )
+        for kind, trailer in (("timeout", "time.sleep(5)\n"), ("nonzero", "sys.exit(1)\n")):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                compiler = os.path.join(scratch, "supplied compiler")
+                with open(compiler, "w", encoding="utf-8") as f:
+                    f.write(f"#!{sys.executable}\nimport sys, time\nfrom pathlib import Path\n"
+                            "argv = sys.argv[1:]\n"
+                            "horn = Path(argv[argv.index('-horn') + 1])\n"
+                            f"horn.write_text({partial!r}, encoding='utf-8')\n"
+                            + trailer)
+                os.chmod(compiler, 0o755)
+                out = os.path.join(scratch, "results")
+                proc = run_evaluate([
+                    "--export-only", "--compiler", compiler, "--infer-timeout", "1",
+                    "--solvers", "", "--out", out, "broader_guard",
+                ])
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("error: broader_guard: broader_guard.smt2:", proc.stderr)
+                self.assertIn("missing final (check-sat)", proc.stderr)
+                self.assertFalse(os.path.exists(out))
 
 
 class GenNumbersTest(unittest.TestCase):
@@ -1822,26 +2042,24 @@ class RejectionKindTest(unittest.TestCase):
                 self.assertEqual(rows[0][column], "fails")
 
     def test_horn_export_retry_stops_on_checker_tool_error(self):
-        # The first attempt leaves an export without its final command, so
-        # the evaluator retries, and the retry meets a tool error.
+        # The first attempt leaves no export, so the evaluator retries, and the
+        # retry meets a checker tool error.
         diagnostic = "Checker: z3 stopped responding"
-        truncated = SYNTHETIC_HORN_EXPORT.replace("(check-sat)\n", "")
         for integer in (False, True):
             with self.subTest(integer=integer):
                 attempts = []
 
                 def fake_run(cmd, timeout, cwd=None):
-                    text = SYNTHETIC_HORN_EXPORT
                     if ("-horn_entry" in cmd and "-horn_check_answer" in cmd
                             and ("-horn_int" in cmd) == integer):
                         attempts.append(list(cmd))
                         if len(attempts) > 1:
                             return 2, diagnostic + "\n", 0.01
-                        text = truncated
+                        return 0, "", 0.01
                     if "-horn" in cmd:
                         path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
                         with open(path, "w", encoding="utf-8") as f:
-                            f.write(text)
+                            f.write(SYNTHETIC_HORN_EXPORT)
                     return 0, "", 0.01
 
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -1852,6 +2070,56 @@ class RejectionKindTest(unittest.TestCase):
                     self.assertEqual(len(attempts), 2, attempts)
                     self.assertEqual(attempts[0], attempts[1])
                     self.assertFalse(os.path.exists(out))
+
+    def test_malformed_published_horn_export_is_tool_error_across_modes(self):
+        # A published export that fails the content check is a tool error in
+        # default and --entry any modes too, without retrying.
+        truncated = SYNTHETIC_HORN_EXPORT.replace("(check-sat)\n", "")
+        targets = [
+            "broader_guard.smt2",
+            "broader_guard.int.smt2",
+            "broader_guard.any.smt2",
+            "broader_guard.any.int.smt2",
+        ]
+        for bad_name in targets:
+            with self.subTest(target=bad_name), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                bad_calls = []
+
+                def fake_run(cmd, timeout, cwd=None):
+                    if "-horn" in cmd:
+                        fname = cmd[cmd.index("-horn") + 1]
+                        path = os.path.join(cwd, fname)
+                        text = SYNTHETIC_HORN_EXPORT
+                        if fname == bad_name:
+                            bad_calls.append(list(cmd))
+                            text = truncated
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(text)
+                    return 0, "", 0.01
+
+                result, stderr, out = self.run_entry_any_main(scratch, fake_run)
+                self.assertEqual(result, 1, stderr)
+                self.assertIn(f"error: broader_guard: {bad_name}:", stderr)
+                self.assertIn("missing final (check-sat)", stderr)
+                self.assertEqual(len(bad_calls), 1, bad_calls)
+                self.assertFalse(os.path.exists(out))
+
+        # In default / --entry any mode, a malformed initial .smt2 is also a
+        # tool error when the compiler times out or exits non-zero.
+        for label, exit_status in (("timeout", None), ("nonzero", 1)):
+            with self.subTest(initial_failure=label), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                def fake_failed_run(cmd, timeout, cwd=None):
+                    if "-horn" in cmd:
+                        path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(truncated)
+                    return exit_status, "No answer in num: failed\n", 0.01
+
+                result, stderr, out = self.run_entry_any_main(scratch, fake_failed_run)
+                self.assertEqual(result, 1, stderr)
+                self.assertIn("error: broader_guard: broader_guard.smt2:", stderr)
+                self.assertIn("missing final (check-sat)", stderr)
+                self.assertFalse(os.path.exists(out))
 
     def test_classify_rejection_and_evaluate_rejection_kind(self):
         long_id = "x" * 150
@@ -2356,7 +2624,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             {"program": "changed", "tier": "sprint", "entries_differ": "yes"},
             {"program": "parse_failure", "tier": "sprint", "entries_differ": "",
              "any_export_note": "clause comparison failed: unexpected \\|\nat end of input"},
-            {"program": "incomplete_export", "tier": "sprint"},
+            {"program": "missing_export", "tier": "sprint"},
             {"program": "unchanged", "tier": "gadt", "entries_differ": "no",
              "any_export_note": "unchanged.any.smt2: exported on a second try"},
         ]
@@ -2371,7 +2639,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             "|---|---|\n"
             r"| parse_failure | clause comparison failed: unexpected \\\| at end of input |"
             "\n"
-            "| incomplete_export |  |\n\n",
+            "| missing_export |  |\n\n",
             md,
         )
 
@@ -2396,6 +2664,31 @@ class EntryAnyControlsTest(unittest.TestCase):
             md = evaluate.markdown([result], ["spacer"], [], args)
         self.assertIn(r"|  the definition of g \\\| h |", md)
 
+    def test_entry_any_undecided_table_escapes_cells(self):
+        # Every cell in the Undecided table goes through markdown_cell:
+        # backslashes, pipes, and `\|` must all be escaped in order.
+        diag = r"error: a \ b | c \| d"
+        inferred = r"unknown: x \ y | z \| w"
+        row = {
+            "program": r"prog\a|b\|c",
+            "tier": "sprint",
+            "entries_differ": "no",
+            "any_expected": r"exp\1|2\|3",
+            "any_spacer": diag,
+            "spacer": inferred,
+        }
+        md = evaluate.entry_any_markdown([row], ["spacer"], [])
+        self.assertIn(
+            "Undecided under `-horn_entry any`:\n\n"
+            "| program | solver | expected | any | inferred |\n"
+            "|---|---|---|---|---|\n"
+            r"| prog\\a\|b\\\|c | spacer | exp\\1\|2\\\|3 "
+            r"| error: a \\ b \| c \\\| d "
+            r"| unknown: x \\ y \| z \\\| w |"
+            "\n",
+            md,
+        )
+
     def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-render-legacy-", dir=temp_parent()
@@ -2409,7 +2702,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 rows.writerow(["constructor_value_bounds", "sprint", "yes", "fails",
                                "fails", "the definition of unpack; the entry of use",
                                "sat", "passes", "unsat"])
-                rows.writerow(["incomplete_export", "sprint", "", "passes", "", "",
+                rows.writerow(["missing_export", "sprint", "", "passes", "", "",
                                "sat", "passes", "error"])
             env = dict(os.environ, PATH=out)
             proc = run_evaluate(["--entry-any-render", "--out", out], env=env)
@@ -2431,7 +2724,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             self.assertIn("differ textually (including binder numbering", md)
             self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
-            self.assertIn("| incomplete_export |  |\n", md)
+            self.assertIn("| missing_export |  |\n", md)
 
             # With the alpha-normalized provenance marker, --entry-any-render
             # restores the "entry clauses change" label and caption.
@@ -2878,7 +3171,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                         evaluate.clauses_of(p)
 
             # 5. A malformed assertion in an export that still satisfies
-            #    complete_horn must be recorded on the row rather than aborting.
+            #    horn_stats must be recorded on the row rather than aborting.
             bad_export = (
                 "; Clauses: 1 rules, 0 queries.\n"
                 "; Existential heads: 0.\n"
@@ -3328,7 +3621,7 @@ class ManifestTagsTest(unittest.TestCase):
             self.assertEqual(diff.returncode, 0, diff.stderr)
             self.assertIn("field changed: reached", diff.stdout)
             self.assertIn("field changed: signature_sha256", diff.stdout)
-            self.assertIn("field changed: verdict ('accepts' -> 'rejects')", diff.stdout)
+            self.assertIn("verdict changed: verdict ('accepts' -> 'rejects')", diff.stdout)
             self.assertNotIn("Only timings changed.", diff.stdout)
 
     def test_reached_only_rejects_conflicting_modes(self):
@@ -3808,6 +4101,127 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 "outside the manifest",
                 res_floor_listed.stderr,
             )
+
+    def test_floor_division_tables_escape_cells(self):
+        # floor_division.row must escape backslashes before pipes across
+        # all three tables (Whole programs, Edited variants, and other
+        # division-primitive programs).
+        cell = r"a \ b | c \| d"
+        escaped = r"a \\ b \| c \\\| d"
+        self.assertEqual(floor_division.row([cell]), f"| {escaped} |")
+
+        sig_orig = [r"val f : a \ b | c \| d"]
+        sig_other = [r"val g : x \ y | z \| w"]
+        edit_label = r"guard a \ b | c \| d"
+        results = {
+            r"whole_div\1|2\|3": {
+                "primitives": ["div2"],
+                "calls": 1,
+                "original": {
+                    "outcome": "accepts",
+                    "signature": sig_orig,
+                    "time": "0.10",
+                    "annotations": 0,
+                },
+                "existential": {
+                    "outcome": "rejects",
+                    "time": "0.20",
+                    "annotations": 0,
+                    "message": r"a \ b | c \| d",
+                },
+                "universal": {
+                    "outcome": "accepts",
+                    "signature": sig_other,
+                    "time": "0.30",
+                    "annotations": 0,
+                },
+                "edits": {
+                    "existential": [
+                        {
+                            "file": r"whole_div.existential.a\b|c\|d.gadt",
+                            "edit": edit_label,
+                            "outcome": "accepts",
+                            "signature": sig_orig,
+                            "time": "0.25",
+                            "annotations": 0,
+                        }
+                    ],
+                    "universal": [],
+                },
+            },
+            r"whole_plain\1|2\|3": {
+                "primitives": [],
+                "calls": 0,
+                "original": {
+                    "outcome": "checker error",
+                    "time": "0.05",
+                    "annotations": 0,
+                },
+                "edits": {"existential": [], "universal": []},
+            },
+            r"other_div\1|2\|3": {
+                "primitives": ["div2"],
+                "calls": 1,
+                "original": {
+                    "outcome": "accepts",
+                    "signature": sig_orig,
+                    "time": "0.11",
+                    "annotations": 0,
+                },
+                "existential": {
+                    "outcome": "checker rejects",
+                    "time": "0.21",
+                    "annotations": 0,
+                },
+                "universal": {
+                    "outcome": "accepts",
+                    "signature": sig_other,
+                    "time": "0.31",
+                    "annotations": 0,
+                },
+                "edits": {"existential": [], "universal": []},
+            },
+        }
+        args = types.SimpleNamespace(infer_timeout=180)
+        md = floor_division.markdown(
+            results,
+            [r"whole_div\1|2\|3", r"whole_plain\1|2\|3"],
+            ["test: 1"],
+            args,
+        )
+        # Whole programs table: primitive row and non-primitive row.
+        # Plain-text cells double backslashes before escaping pipes; inline
+        # code spans from sig_cell escape only pipes so GFM keeps literal
+        # backslashes undoubled.
+        self.assertIn(
+            r"| whole_div\\1\|2\\\|3 | accepts "
+            r"| `val f : a \ b \| c \\| d` | 0.10 "
+            r"| rejects |  | 0.20 "
+            r"| guard a \\ b \| c \\\| d "
+            r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.30 "
+            r"| no matching signature |",
+            md,
+        )
+        self.assertIn(
+            r"| whole_plain\\1\|2\\\|3 | checker error "
+            r"|  | 0.05 | no division primitive |  |  | baseline unavailable "
+            r"| no division primitive |  |  | baseline unavailable |",
+            md,
+        )
+        # Edited variants table.
+        self.assertIn(
+            r"| whole_div.existential.a\\b\|c\\\|d.gadt "
+            r"| guard a \\ b \| c \\\| d | accepts | same | 0.25 |",
+            md,
+        )
+        # Other division-primitive programs table.
+        self.assertIn(
+            r"| other_div\\1\|2\\\|3 | accepts "
+            r"| `val f : a \ b \| c \\| d` | 0.11 "
+            r"| checker rejects |  | 0.21 "
+            r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.31 |",
+            md,
+        )
 
 
 class SelectionValidationTest(unittest.TestCase):
@@ -5375,14 +5789,14 @@ class ParityTallyTest(unittest.TestCase):
                         if os.path.exists(out) else {})
                 return proc, calls, rows, out
 
-            proc, calls, rows, out = tally("new", "before")
+            proc, calls, rows, out_new = tally("new", "before")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             # Every invocation is the new search's; the default search never runs.
             self.assertEqual(len(calls), 4)
             for argv in calls:
                 self.assertIn("-new_search", argv)
             self.assertEqual(calls[-1][-3:-1], ["-new_search", "-no_check"])
-            self.assertIn("# search: new", read_text(out))
+            self.assertIn("# search: new", read_text(out_new))
             self.assertIn("Tally of the new search alone (3 fixtures; ", proc.stdout)
             self.assertEqual(
                 {name: row["outcome"] for name, row in rows.items()},
@@ -5430,7 +5844,7 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(refuted["new_target_match"], "no answer: error")
             self.assertIn("-no_check rerun: exit 0 without .gadti output", refuted["new_detail"])
 
-            proc, calls, rows, out = tally("old", "before")
+            proc, calls, rows, out_old = tally("old", "before")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(len(calls), 4)
             for argv in calls:
@@ -5441,6 +5855,40 @@ class ParityTallyTest(unittest.TestCase):
                 for column in parity_tally.CSV_COLUMNS:
                     if column.startswith("new_"):
                         self.assertEqual(row[column], "", (row["program"], column))
+
+            mixed = run_compare(out_new, out_old)
+            self.assertEqual(mixed.returncode, 0, mixed.stderr)
+            self.assertEqual(mixed.stdout.count("Search mode changed: 'new' -> 'old'"), 1)
+            self.assertIn("Paired rows: 3. Unpaired rows: 0.", mixed.stdout)
+            self.assertIn("Pairs with input warnings or non-timing differences: 0.", mixed.stdout)
+            self.assertNotIn("No row differences.", mixed.stdout)
+
+            proc, _, _, out_both = tally("both", "before")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            mixed_both = run_compare(out_both, out_new)
+            self.assertEqual(mixed_both.returncode, 0, mixed_both.stderr)
+            self.assertEqual(
+                mixed_both.stdout.count(
+                    "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+                ),
+                1,
+            )
+            self.assertIn("Paired rows: 3. Unpaired rows: 0.", mixed_both.stdout)
+            self.assertIn("Pairs with input warnings or non-timing differences: 0.", mixed_both.stdout)
+            self.assertNotIn("No row differences.", mixed_both.stdout)
+
+            proc, _, _, out_new_after = tally("new", "after")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            mixed_verdict = run_compare(out_both, out_new_after)
+            self.assertEqual(mixed_verdict.returncode, 0, mixed_verdict.stderr)
+            self.assertEqual(
+                mixed_verdict.stdout.count(
+                    "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+                ),
+                1,
+            )
+            self.assertIn("verdict changed: new_outcome ('rejects' -> 'accepts')", mixed_verdict.stdout)
+            self.assertIn("Pairs with input warnings or non-timing differences: 1.", mixed_verdict.stdout)
 
             # A one-search tool error still fails the tally.
             proc, calls, rows, out = tally("new", "unknown_option")
@@ -5480,7 +5928,8 @@ class DoctestTest(unittest.TestCase):
                 evaluate.SOLVERS["spacer_int"]["stdin"](horn)
                 evaluate.root_preconditions(horn, gadti)
                 evaluate.clauses_of(horn)
-                evaluate.complete_horn(horn)
+                evaluate.horn_stats(horn)
+                evaluate.check_horn_export(horn)
                 evaluate.ablation_header(scratch)
                 evaluate.liquidhaskell_table()
                 evaluate.dsolve_table()
@@ -5524,6 +5973,273 @@ class ResourceWarningWrapperTest(unittest.TestCase):
                         else:
                             run_bench(script, [], env)
                     self.assertEqual(procs[0].returncode, 0, procs[0].stderr)
+
+
+class ToolOutputDecodingTest(unittest.TestCase):
+    def test_run_split_decodes_invalid_utf8_on_normal_exit(self):
+        cmd = [
+            sys.executable, "-I", "-c",
+            "import sys; "
+            "sys.stdout.buffer.write(b'ok \\xff\\r\\nline2\\r'); "
+            "sys.stderr.buffer.write(b't10 \\xe2\\x86'); "
+            "sys.exit(3)",
+        ]
+        status, out, err, _ = evaluate.run_split(cmd, 15)
+        self.assertEqual(status, 3)
+        self.assertEqual(out, "ok \\xff\nline2\n")
+        self.assertEqual(err, "t10 \\xe2\\x86")
+
+    def test_run_split_decodes_truncated_utf8_on_timeout(self):
+        # Real child: POSIX /bin/sh builtin printf writes the first two bytes
+        # of UTF-8 U+2192 plus CRLF without interpreter startup latency, leaves
+        # stderr unread (None), and execs sleep so timeout kill closes pipes.
+        cmd = [
+            "/bin/sh", "-c",
+            "printf 't10 \\342\\206\\r\\n'; exec sleep 60",
+        ]
+        status, out, err, _ = evaluate.run_split(cmd, 2)
+        self.assertIsNone(status)
+        self.assertEqual(out, "t10 \\xe2\\x86\n")
+        self.assertEqual(err, "")
+
+        # Deterministic controls for partial non-UTF-8 on either stream while
+        # the other stream is unread (None).
+        for raw_out, raw_err, exp_out, exp_err in (
+            (b"t10 \xe2\x86\r\n", None, "t10 \\xe2\\x86\n", ""),
+            (None, b"err \xff\r\n", "", "err \\xff\n"),
+        ):
+            with self.subTest(raw_out=raw_out, raw_err=raw_err):
+                exc = subprocess.TimeoutExpired(
+                    cmd=["x"], timeout=1, output=raw_out, stderr=raw_err
+                )
+                with mock.patch.object(evaluate.subprocess, "run", side_effect=exc):
+                    status2, out2, err2, _ = evaluate.run_split(["x"], 1)
+                self.assertIsNone(status2)
+                self.assertEqual(out2, exp_out)
+                self.assertEqual(err2, exp_err)
+
+    def test_first_line_and_strategies_decode_invalid_utf8(self):
+        cmd_out = [
+            sys.executable, "-I", "-c",
+            "import sys; sys.stdout.buffer.write(b'tool \\xe2\\x86\\x92 \\xff\\r\\nsecond\\n')",
+        ]
+        self.assertEqual(evaluate.first_line(cmd_out), "tool → \\xff")
+
+        cmd_err = [
+            sys.executable, "-I", "-c",
+            "import sys; sys.stderr.buffer.write(b'err \\xff\\nline2\\n')",
+        ]
+        self.assertEqual(evaluate.first_line(cmd_err), "err \\xff")
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-strat-decode-", dir=temp_parent()
+        ) as scratch:
+            fake_exe = os.path.join(scratch, "invargent")
+            with open(fake_exe, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "sys.stdout.buffer.write(b'strat_a \\xe2\\x86\\x92 desc \\xff\\n')\n"
+                )
+            os.chmod(fake_exe, 0o755)
+
+            csv_path = os.path.join(scratch, "ablation.csv")
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write("# strategies: strat_a\n")
+                w = csv.writer(f)
+                w.writerow(list(evaluate.ABLATION_REQUIRED_COLS))
+                w.writerow([
+                    "broader_guard", "sprint", "none", "accepts", "0.10",
+                    "accepts", "0.10", "reached: strat_a", "", "", "abc", "",
+                ])
+                w.writerow([
+                    "broader_guard", "sprint", "strat_a", "rejects", "0.10",
+                    "accepts", "0.10", "t10 → t10", "", "", "abc", "",
+                ])
+
+            with mock.patch.object(evaluate, "EXE", fake_exe):
+                self.assertEqual(evaluate.strategies(), ["strat_a"])
+                evaluate.render_ablation(scratch, ["invargent: deadbeef", "strategies: strat_a"])
+            md = evaluate.read_text(os.path.join(scratch, "ablation.md"))
+            self.assertIn("→ desc \\xff", md)
+
+    def test_invargent_rev_reads_git_output_as_bytes(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-git-bytes-", dir=temp_parent()
+        ) as fake_bin:
+            fake_git = os.path.join(fake_bin, "git")
+            with open(fake_git, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import os, sys\n"
+                    "if sys.argv[1] == 'rev-parse':\n"
+                    "    sys.stdout.buffer.write(b'deadbeef\\n')\n"
+                    "elif sys.argv[1] == 'status' and os.environ.get('FAKE_GIT_DIRTY') == '1':\n"
+                    "    sys.stdout.buffer.write(b' M src/bad\\xff.ml\\n')\n"
+                )
+            os.chmod(fake_git, 0o755)
+            path_env = fake_bin + os.pathsep + os.environ.get("PATH", "")
+
+            with mock.patch.dict(os.environ, {"PATH": path_env, "FAKE_GIT_DIRTY": "1"}):
+                self.assertEqual(evaluate.invargent_rev(), "deadbeef (uncommitted changes)")
+            with mock.patch.dict(os.environ, {"PATH": path_env, "FAKE_GIT_DIRTY": "0"}):
+                self.assertEqual(evaluate.invargent_rev(), "deadbeef")
+
+    def test_locale_independent_decoding_and_utf8_writers(self):
+        probe = textwrap.dedent(
+            """\
+            import codecs, json, locale, os, sys, tempfile, types
+            sys.path.insert(0, sys.argv[1])
+            req_loc = sys.argv[2]
+            import evaluate
+
+            try:
+                locale.setlocale(locale.LC_CTYPE, req_loc)
+            except locale.Error as e:
+                print(json.dumps({"skipped": True, "reason": str(e)}))
+                sys.exit(0)
+
+            enc = locale.getpreferredencoding(False)
+            codec = codecs.lookup(enc).name
+            if codec == "utf-8":
+                print(json.dumps({"skipped": True, "reason": f"UTF-8 ({enc})"}))
+                sys.exit(0)
+
+            echo_cmd = [
+                sys.executable, "-I", "-c",
+                "import sys; "
+                "sys.stdout.buffer.write(b't10 \\\\xe2\\\\x86\\\\x92 t10\\\\n'); "
+                "sys.stdout.buffer.write(sys.stdin.buffer.read())",
+            ]
+            status, out, err, _ = evaluate.run_split(echo_cmd, 15, stdin="\\u2200\\n")
+            ver_cmd = [
+                sys.executable, "-I", "-c",
+                "import sys; sys.stdout.buffer.write(b'v1 \\\\xe2\\\\x86\\\\x92 2\\\\n')",
+            ]
+            ver = evaluate.first_line(ver_cmd)
+
+            with tempfile.TemporaryDirectory() as out_dir:
+                args = types.SimpleNamespace(
+                    out=out_dir, ablation_full=False, infer_timeout=10, jobs=1
+                )
+                rows = [("broader_guard", "sprint", "", "", "")]
+                base = {
+                    "broader_guard": {
+                        "verdict": "accepts", "time": 0.1,
+                        "reached": ["strat_a"], "budget_hints": [],
+                    }
+                }
+                cells = {
+                    ("broader_guard", "strat_a"): (
+                        "rejects",
+                        {
+                            "verdict": "rejects", "time": 0.1,
+                            "detail": "t10 \\u2192 t10", "budget_hints": [],
+                        },
+                    )
+                }
+                evaluate.write_ablation(
+                    rows, ["strat_a"], base, cells, args, ["invargent: deadbeef"],
+                    hashes={"broader_guard": "abc"},
+                )
+                with open(os.path.join(out_dir, "ablation.csv"), "rb") as f:
+                    csv_bytes = f.read()
+
+            print(json.dumps({
+                "skipped": False,
+                "encoding": enc,
+                "codec": codec,
+                "status": status,
+                "out": out,
+                "err": err,
+                "ver": ver,
+                "csv_has_utf8_arrow": "t10 \\u2192 t10".encode("utf-8") in csv_bytes,
+            }))
+            """
+        )
+        tested_c = False
+        for loc, expected_codec in (("C", "ascii"), ("en_US.ISO8859-1", "iso8859-1")):
+            with self.subTest(locale=loc):
+                env = dict(os.environ)
+                env.pop("LANG", None)
+                for key in list(env):
+                    if key.startswith("LC_"):
+                        env.pop(key)
+                env["LC_ALL"] = loc
+                env["PYTHONUTF8"] = "0"
+                env["PYTHONCOERCECLOCALE"] = "0"
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-c", probe, BENCH_DIR, loc],
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                payload = json.loads(proc.stdout)
+                if payload["skipped"]:
+                    self.assertNotEqual(
+                        loc, "C",
+                        f"C locale unexpectedly skipped ({payload.get('reason')})",
+                    )
+                    continue
+                if loc == "C":
+                    tested_c = True
+                self.assertEqual(payload["codec"], expected_codec)
+                self.assertEqual(payload["status"], 0)
+                self.assertEqual(payload["out"], "t10 → t10\n∀\n")
+                self.assertEqual(payload["err"], "")
+                self.assertEqual(payload["ver"], "v1 → 2")
+                self.assertTrue(payload["csv_has_utf8_arrow"])
+        self.assertTrue(tested_c)
+
+    def test_evaluate_has_no_locale_default_text_io_ast(self):
+        """Static guard over bench/evaluate.py only.
+
+        Checks every `open(...)` call whose mode is not a string literal
+        containing 'b' (requiring a non-None `encoding` keyword) and every
+        `subprocess.{run,Popen,check_output,check_call,call}` call (forbidding
+        `text`, `universal_newlines`, `encoding`, and `errors` keywords so all
+        captured output decodes through `decode_output`). Does not inspect
+        other modules under bench/ or dynamic wrappers around open/subprocess.
+        """
+        tree = ast.parse(evaluate.read_text(EVALUATE_PY), filename=EVALUATE_PY)
+        violations = []
+        subproc_fns = {"run", "Popen", "check_output", "check_call", "call"}
+        forbidden_subproc_kw = {"text", "universal_newlines", "encoding", "errors"}
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == "open":
+                mode_node = node.args[1] if len(node.args) >= 2 else None
+                for kw in node.keywords:
+                    if kw.arg == "mode":
+                        mode_node = kw.value
+                is_binary = (
+                    isinstance(mode_node, ast.Constant)
+                    and isinstance(mode_node.value, str)
+                    and "b" in mode_node.value
+                )
+                if not is_binary:
+                    enc_kw = next((kw for kw in node.keywords if kw.arg == "encoding"), None)
+                    if enc_kw is None or (
+                        isinstance(enc_kw.value, ast.Constant) and enc_kw.value.value is None
+                    ):
+                        violations.append(f"L{node.lineno}: open() without encoding=")
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "subprocess"
+                and node.func.attr in subproc_fns
+            ):
+                bad = sorted(
+                    kw.arg for kw in node.keywords if kw.arg in forbidden_subproc_kw
+                )
+                if bad:
+                    violations.append(
+                        f"L{node.lineno}: subprocess.{node.func.attr}() with {', '.join(bad)}"
+                    )
+
+        self.assertEqual(violations, [], "\n".join(violations))
 
 
 if __name__ == "__main__":

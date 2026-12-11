@@ -151,7 +151,8 @@ let split_rewritten_invariant =
   split_with [Sort.Sort (module SearchAdapters.Order_sort);
               Sort.Sort (module SearchAdapters.Lattice_sort)]
 
-(* The sorts [-new_search] installs, whose order entry is the native sort. *)
+(* The sorts [-new_search] installs, whose order and lattice entries are the
+   native sorts. *)
 let split_installed_invariant = split_with SearchAdapters.sorts
 
 (* [expected] gives the refusal's location with the owned variable named
@@ -198,7 +199,7 @@ let check_universal_ownership_tie ?(expected = fun lower upper -> Defs.loc_union
   check_names first second owned_first;
   check_names second first foreign_first
 
-let split_tie_tests ?order_expected name split_invariant =
+let split_tie_tests ?order_expected ?lattice_expected name split_invariant =
   ("#385: " ^ name) >::: [
     "order rejects a mixed universal tie" >:: (fun () ->
         OrderDefs.with_order OrderDefs.empty_poset (fun () ->
@@ -207,7 +208,8 @@ let split_tie_tests ?order_expected name split_invariant =
                 Terms.A (Order_atom (OrderDefs.Leq (OVar u, OVar v, lc))))));
     "lattice rejects a mixed universal tie" >:: (fun () ->
         LatticeDefs.with_lattice LatticeDefs.empty_poset (fun () ->
-            check_universal_ownership_tie split_invariant Defs.Lattice_sort (fun u v lc ->
+            check_universal_ownership_tie ?expected:lattice_expected
+              split_invariant Defs.Lattice_sort (fun u v lc ->
                 Terms.A (Lattice_atom (LatticeDefs.Leq (LVar u, LVar v, lc))))));
   ]
 
@@ -911,26 +913,28 @@ let check_half : ∀x. Num x → Bool = fun x ->
 
   split_tie_tests "default Split" Invariants.For_tests.split_invariant;
   split_tie_tests "rewritten Split" split_rewritten_invariant;
-  (* The native order sort checks both tied universals, so the refusal no
-     longer depends on which name comes first. *)
+  (* The native order and lattice sorts check every tied maximal universal,
+     so the refusal no longer depends on which name comes first. *)
   split_tie_tests "installed Split" split_installed_invariant
-    ~order_expected:(fun lower _ -> lower, lower);
+    ~order_expected:(fun lower _ -> lower, lower)
+    ~lattice_expected:(fun lower _ -> lower, lower);
 
   "finite-domain retry bypass allows fresh lattice discard and halts on repeat" >:: (fun () ->
-      let module MS = Sorts.Make (struct
-        let sorts = [Sort.Sort (module SearchAdapters.Lattice_sort)]
-      end) in
-      let v = Defs.VNam (Defs.Lattice_sort, "l") in
-      let a1 = Terms.A (Terms.Lattice_atom
-        (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Bot, Defs.dummy_loc))) in
-      let a2 = Terms.A (Terms.Lattice_atom
-        (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Top, Defs.dummy_loc))) in
-      assert_bool "fresh lattice discard must be detected"
-        (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a2]; [a1]]);
-      assert_bool "repeated equivalent lattice discard must be rejected"
-        (not (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a1]]));
-      assert_bool "non-finite sort never triggers finite retry bypass"
-        (not (MS.has_new_finite_discard ~sort:Defs.Num_sort ~prev:[] ~next:[[a1]]));
+      let check_sorts label sorts =
+        let module MS = Sorts.Make (struct let sorts = sorts end) in
+        let v = Defs.VNam (Defs.Lattice_sort, "l") in
+        let a1 = Terms.A (Terms.Lattice_atom
+          (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Bot, Defs.dummy_loc))) in
+        let a2 = Terms.A (Terms.Lattice_atom
+          (LatticeDefs.Eq (LatticeDefs.LVar v, LatticeDefs.Top, Defs.dummy_loc))) in
+        assert_bool (label ^ ": fresh lattice discard must be detected")
+          (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a2]; [a1]]);
+        assert_bool (label ^ ": repeated equivalent lattice discard must be rejected")
+          (not (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a1]]));
+        assert_bool (label ^ ": non-finite sort never triggers finite retry bypass")
+          (not (MS.has_new_finite_discard ~sort:Defs.Num_sort ~prev:[] ~next:[[a1]])) in
+      check_sorts "adapter" [Sort.Sort (module SearchAdapters.Lattice_sort)];
+      check_sorts "installed" SearchAdapters.sorts;
       let s0 = { Settings.default with budget = 0 } in
       let p0 = Phase.initial s0 in
       assert_bool "retry at rounds_left=0 refused without allow_finite_retry"
@@ -1390,13 +1394,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let type_bt = Search_impl.Backtrack (mk_fail "type err", d) in
       let type_abort = Search_impl.Abort (mk_fail "type abort", d) in
       let num_bt = Search_impl.Backtrack (mk_fail ~sort:Num_sort "num err", d) in
-      (* Returned Type_sort failure consults Strategy.call_inputs and routes to on_replay. *)
+      (* Returned Type_sort failure routes to on_replay when call_inputs is
+         enabled without marking reached until a proposal runs (#472), and
+         passes through when call_inputs is disabled. *)
       Strategy.without [] (fun () ->
           let hit = route_call_inputs type_bt
               ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
           assert_bool "Backtrack Type_sort must route to call_inputs" hit;
-          assert_bool "call_inputs must be marked reached"
-            (List.memq Strategy.call_inputs (Strategy.reached ())));
+          assert_bool "route_call_inputs checks is_enabled without marking reached"
+            (not (List.memq Strategy.call_inputs (Strategy.reached ()))));
+      Strategy.without ["call_inputs"] (fun () ->
+          let hit = route_call_inputs type_bt
+              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+          assert_bool "disabled call_inputs must pass through" (not hit));
       (* Raised (Abort) Type_sort failure and non-Type_sort failures must NOT
          consult Strategy.call_inputs. *)
       Strategy.without [] (fun () ->

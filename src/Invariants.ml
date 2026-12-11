@@ -1074,7 +1074,7 @@ let check_hidden_extrema q ~can_export ?(check_strategy = true) ~written ~brs ro
             | Left _ -> false | Right _ -> true) rows in
   let proposal witnesses post keys refusal =
     match List.filter (fun b -> VarSet.subset keys (owned b)) owners with
-    | [b] ->
+    | [b] when Strategy.is_enabled Strategy.export_precondition ->
       (try
          let keep, written = align_written b in
          let base = invariant_of [b] in
@@ -3217,7 +3217,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
             if supplier_pass = None && iter_no >= jump_at && not !initstep &&
                !unfinished_postcond_flag && finished1 && finished2 && finished3 &&
                not dissoc_abdsj && not !dropped_from_sol &&
-               Strategy.on Strategy.supplier_pass
+               Strategy.is_enabled Strategy.supplier_pass
             then Some (iter_no+1) else supplier_pass in
           finish supplier_pass rol2 sol2)
     with Inconsistent_proposal (sort, exn) -> Aux.Left (sort, exn) in
@@ -3232,11 +3232,12 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     opens_result_at_caller ~is_rec_exchi prem in
   let search brs =
     match start brs with
-    | Aux.Left (Type_sort, orig_e) as err when Strategy.on Strategy.call_inputs ->
+    | Aux.Left (Type_sort, orig_e) as err when Strategy.is_enabled Strategy.call_inputs ->
       preserve_reachable_assert err (fun () ->
           let saved_err_flags = Defs.save_solver_flags () in
           let callers, producers = List.partition opens_result_at_caller brs in
           let propose call_inputs =
+            ignore (Strategy.on Strategy.call_inputs);
             Trace.solve_retry "call_inputs";
             if callers = [] then start ~call_inputs brs, None else
             match fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err
@@ -3288,11 +3289,12 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     try
       let result = match search brs with
         | Aux.Left (Type_sort, orig_e) as err
-          when not !force_nodeadcode && Strategy.on Strategy.guardless_callers ->
+          when not !force_nodeadcode && Strategy.is_enabled Strategy.guardless_callers ->
           preserve_reachable_assert err (fun () ->
               match strengthen_guarded_callers ~is_chiK:q.is_chiK brs with
               | None -> err
               | Some strengthened ->
+                ignore (Strategy.on Strategy.guardless_callers);
                 let saved_err_flags = Defs.save_solver_flags () in
                 Trace.solve_retry "guardless_callers";
                 fallback_keep_err ~orig_e ~saved_flags:saved_err_flags err

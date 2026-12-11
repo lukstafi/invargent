@@ -15,6 +15,7 @@
   NumDefs
   OrderDefs
   LatticeDefs
+  LatticeLogic
   Terms
   Holes
   Parser
@@ -97,6 +98,7 @@
   InvariantsTest
   SearchTest
   OrderSortTest
+  LatticeSortTest
   InvarGenTTest
   CheckerTest
   HornTest

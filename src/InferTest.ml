@@ -50,6 +50,47 @@ let tests = "Infer" >::: [
       assert_bool "published type preserves Pair shape"
         (match published_ty with TCons (CNam "Pair", [_; _]) -> true | _ -> false));
 
+  "#439: recursive_answer classifies a 4096-monomial residual equation without exceeding the cap" >::
+    (fun () ->
+      let open Defs in
+      let open Terms in
+      let open NumDefs in
+      let loc = dummy_loc in
+      let delta = Defs.delta in
+      let z = VNam (Num_sort, "z") in
+      let shape = TCons (numtype, [TVar z]) in
+      let xs = List.init 64 (fun i -> VNam (Num_sort, Printf.sprintf "x%d" i))
+      and ys = List.init 64 (fun j -> VNam (Num_sort, Printf.sprintf "y%d" j)) in
+      let expanded64 =
+        List.concat_map (fun xi ->
+            List.map (fun yj -> Mul [Lin (1, 1, xi); Lin (1, 1, yj)]) ys) xs in
+      let shapes = [
+        "expanded sum minus linear variable",
+        Eq (Add expanded64, Lin (1, 1, z), loc);
+        "pivoted monomial equal to linear variable plus remaining monomials",
+        Eq (List.hd expanded64,
+            Add (Lin (1, 1, z) :: List.map (scale_term (-1) 1) (List.tl expanded64)), loc);
+      ] in
+      let q = {
+        empty_q with
+        cmp_v = (fun a b ->
+            if a = b then Same_quant
+            else if a = z then Left_of
+            else if b = z then Right_of
+            else Same_quant);
+      } in
+      List.iter (fun (label, eq) ->
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let residual = [Eqty (TVar delta, shape, loc); A (Num_atom eq)] in
+          let predicates = [0, ([delta], [])] in
+          let _, _, _, (_, published_phi, published_ty) =
+            recursive_answer [z] loc 0 (q, residual, predicates) in
+          assert_equal ~msg:label ~printer:(pr_to_str Terms.pr_formula) [] published_phi;
+          assert_bool (label ^ ": preserves Num shape")
+            (match published_ty with TCons (t, [TVar _]) when t = numtype -> true | _ -> false))
+        shapes);
+
   "#183: covers_written_domain uses max_rows instead of a fixed extremum count cap" >::
     (fun () ->
       Terms.reset_state ();

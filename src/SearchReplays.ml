@@ -50,12 +50,14 @@ let keeping ~orig retry =
     else orig
   | Failure msg when msg = "int_of_big_int" -> orig
 
-(* Only a returned [Type_sort] failure triggers [call_inputs]; raised failures
-   ([Abort]) and non-type failures pass through without consulting the switch. *)
+(* Only a returned [Type_sort] failure enters [call_inputs]; raised failures
+   ([Abort]) and non-type failures pass through. Checks [Strategy.is_enabled]
+   here and marks reach with [Strategy.on] only when a proposal actually runs
+   (matching the proposal rule in [Invariants.ml], #472). *)
 let route_call_inputs outcome ~on_replay ~on_passthrough =
   match outcome with
   | Search_impl.Backtrack (orig_f, _)
-    when orig_f.sort = Type_sort && Strategy.on Strategy.call_inputs ->
+    when orig_f.sort = Type_sort && Strategy.is_enabled Strategy.call_inputs ->
     on_replay orig_f
   | other -> on_passthrough other
 
@@ -104,6 +106,7 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
                     Invariants.opens_result_at_caller ~is_rec_exchi br.prem in
                   let callers, producers = List.partition is_caller branches in
                   let propose samples =
+                    ignore (Strategy.on Strategy.call_inputs);
                     Trace.solve_retry "call_inputs";
                     if callers = [] then
                       (* No external result opening: fresh unseeded run on all
@@ -185,7 +188,7 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
         | Search_impl.Backtrack (orig_f, _) as err
           when orig_f.sort = Type_sort
                && not !Defs.force_nodeadcode
-               && Strategy.on Strategy.guardless_callers ->
+               && Strategy.is_enabled Strategy.guardless_callers ->
           preserving_reachable_assert ~get_round ~set_round ~is_limit err (fun () ->
               match
                 Invariants.strengthen_guarded_callers ~is_chiK:q.is_chiK
@@ -193,6 +196,7 @@ let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
               with
               | None -> err
               | Some strengthened ->
+                ignore (Strategy.on Strategy.guardless_callers);
                 let strengthened = List.map (fun (is_nonrec, prem, concl) ->
                     { Problem.is_nonrec; prem; concl }) strengthened in
                 Trace.solve_retry "guardless_callers";
