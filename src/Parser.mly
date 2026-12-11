@@ -940,6 +940,9 @@ formula:
   | alien_atom
       { [A $1] }
   | FALSE    { [CFalse (get_loc ())] }
+  | UIDENT
+      { if $1 = "FALSE" then [CFalse (get_loc ())]
+        else syntax_error ("unexpected identifier " ^ $1 ^ " in formula") 1 }
 ;
 
 formula_logand_list:

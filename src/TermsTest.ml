@@ -991,8 +991,41 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             match InvarGenT.parse_signature (Lexing.from_string text) with
             | _ -> assert_failure ("expected signature parse failure for " ^ label)
             | exception Report_toplevel _ -> ()) in
+      (* Emitted FALSE guard round-trips through pr_signature and parse_signature. *)
+      let false_item =
+        IPrimVal (None, "never",
+                  ([VNam (Type_sort, "a")], [CFalse dummy_loc],
+                   Fun (a, TCons (CNam "Bool", []))),
+                  Left "never", dummy_loc) in
+      let false_sig = pr_to_str pr_signature [false_item] in
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        "external never : ∀a[FALSE]. a → Bool" false_sig;
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          match InvarGenT.parse_signature (Lexing.from_string false_sig) with
+          | [PrimVal (_, "never", (_, [CFalse _], _), _, _)] -> ()
+          | _ -> assert_failure ("expected CFalse guard in: " ^ false_sig));
+      (* A documented binding that exports no names emits no dangling doc comment. *)
+      let no_choices = { opened = []; packages = []; uses = [] } in
+      let keep_item =
+        ILetVal (None, PVar ("x", dummy_loc),
+                 Num (0, dummy_loc), ([], [], TCons (CNam "Int", [])),
+                 ["x", ([], [], TCons (CNam "Int", []))],
+                 no_choices, Written, dummy_loc) in
+      let drop_item =
+        ILetVal (Some " ignored ", One dummy_loc,
+                 Cons (tuple, [], dummy_loc), ([], [], TCons (tuple, [])),
+                 [], no_choices, Written, dummy_loc) in
+      let trimmed_sig = pr_to_str pr_signature [keep_item; drop_item] in
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        "val x : Int" trimmed_sig;
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          ignore (InvarGenT.parse_signature (Lexing.from_string trimmed_sig)));
       expect_sig_error "non-val leading word" "var x : Int";
       expect_sig_error "non-val after external" "external var x : Int";
+      expect_sig_error "unknown uppercase identifier in formula"
+        "external bad : ∀a[BOGUS]. a → Bool";
       expect_sig_error "unparenthesized arrow in 2-arg constructor"
         "datatype Pair : type * type\ndatacons P : ∀a, b, c. Pair (a → b, b → c)";
       expect_sig_error "sort mismatch in signature"

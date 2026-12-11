@@ -59,8 +59,10 @@ let parse lexbuf =
               Some (make_loc (Lexing.lexeme_start_p lexbuf)
                       (Lexing.lexeme_end_p lexbuf))))
 
-(** Parses a printed [.gadti] signature, reporting a parse error at the
-    token where the parser stopped. *)
+(** Parses a default printed [.gadti] signature (without [-show_extypes]),
+    reporting a parse error at the token where the parser stopped. Call
+    {!Terms.reset_state} before parsing an independent signature, as for
+    {!parse}. *)
 let parse_signature lexbuf =
   try Parser.signature Lexer.token lexbuf
   with Parsing.Parse_error ->

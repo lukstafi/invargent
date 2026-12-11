@@ -2082,6 +2082,7 @@ let pr_sig_item_with pr_conj ppf item =
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>val@ %s :@ %a@]" name pr_typscheme tysch
+  | ILetVal (_, _, _, _, [], _, _, _) -> ()
   | ILetVal (docu, _, _, _, tyschs, _, _, _) ->
     (match docu with
      | None -> ()
@@ -2122,12 +2123,12 @@ let constructor_presentation = function
   | item -> item
 
 let pr_signature ppf p =
-  let p =
-    if !show_extypes then p
-    else List.filter (function
-        | ITypConstr (_, Extype _, _, _)
-        | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _) -> false
-        | _ -> true) p in
+  let p = List.filter (function
+      | ILetVal (_, _, _, _, [], _, _, _) -> false
+      | ITypConstr (_, Extype _, _, _)
+      | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _)
+        when not !show_extypes -> false
+      | _ -> true) p in
   let pr_item = pr_sig_item_with (pr_unique_conjuncts ()) in
   pr_line_list "\n" (fun ppf item -> pr_item ppf (constructor_presentation item)) ppf p
 
