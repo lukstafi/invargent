@@ -519,11 +519,13 @@ let check_shadow_outcomes op ~eq ~pp native_res oracle_res =
     failwith (Printf.sprintf "INVARGENT_NUM_SHADOW mismatch in %s:\n  native: %s\n  oracle: %s"
                 op (outcome_pp pp native_res) (outcome_pp pp oracle_res))
 
+let equal_residual (f1 : NumDefs.formula) (f2 : NumDefs.formula) = f1 = f2
+
 let check_shadow_state s1 s2 =
   check_shadow_outcomes "state" ~eq:exact_state_eq ~pp:state_pp (Ok s1) (Ok s2)
 
 let check_shadow_formula (f1 : NumDefs.formula) (f2 : NumDefs.formula) =
-  check_shadow_outcomes "formula" ~eq:( = ) ~pp:formula_pp (Ok f1) (Ok f2)
+  check_shadow_outcomes "formula" ~eq:equal_residual ~pp:formula_pp (Ok f1) (Ok f2)
 
 let shadow_compare op ~eq ~pp ~native ~oracle =
   if not shadow_enabled then native ()
@@ -618,14 +620,14 @@ module Hybrid_num_sort : Sort.S
   let abductive_holds ?cmp_v q ~bvs st f =
     let oracle_cmp = if shadow_enabled then oracle_cmp_opt cmp_v else cmp_v in
     shadow_compare "abductive_holds"
-      ~eq:(fun (s1, m1) (s2, m2) -> exact_state_eq s1 s2 && m1 = m2)
+      ~eq:(fun (s1, m1) (s2, m2) -> exact_state_eq s1 s2 && equal_residual m1 m2)
       ~pp:(fun (st', more) -> state_pp st' ^ "||" ^ formula_pp more)
       ~native:(fun () -> Native_num_core.abductive_holds ?cmp_v q ~bvs st f)
       ~oracle:(fun () -> Num_sort.abductive_holds ?cmp_v:oracle_cmp q ~bvs st f)
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     shadow_compare "separate_subst"
-      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && r1 = r2)
+      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && equal_residual r1 r2)
       ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
       ~native:(fun () ->
           Native_num_core.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f)
@@ -634,26 +636,26 @@ module Hybrid_num_sort : Sort.S
 
   let solved_form q ~keep ~bvs f =
     shadow_compare "solved_form"
-      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && r1 = r2)
+      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && equal_residual r1 r2)
       ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
       ~native:(fun () -> Native_num_core.solved_form q ~keep ~bvs f)
       ~oracle:(fun () -> Num_sort.solved_form q ~keep ~bvs f)
 
   let simplify q ?keepvs ?localvs ?guard elimvs f =
     shadow_compare "simplify"
-      ~eq:(fun (v1, a1) (v2, a2) -> v1 = v2 && a1 = a2)
+      ~eq:(fun (v1, a1) (v2, a2) -> v1 = v2 && equal_residual a1 a2)
       ~pp:(fun (vs, ans) ->
           String.concat "," (List.map var_str vs) ^ "||" ^ formula_pp ans)
       ~native:(fun () -> Native_num_core.simplify q ?keepvs ?localvs ?guard elimvs f)
       ~oracle:(fun () -> Num_sort.simplify q ?keepvs ?localvs ?guard elimvs f)
 
   let prune_redundant q ?localvs ?guard ~initstep f =
-    shadow_compare "prune_redundant" ~eq:( = ) ~pp:formula_pp
+    shadow_compare "prune_redundant" ~eq:equal_residual ~pp:formula_pp
       ~native:(fun () -> Native_num_core.prune_redundant q ?localvs ?guard ~initstep f)
       ~oracle:(fun () -> Num_sort.prune_redundant q ?localvs ?guard ~initstep f)
 
   let converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2 =
-    shadow_compare "converge" ~eq:( = ) ~pp:formula_pp
+    shadow_compare "converge" ~eq:equal_residual ~pp:formula_pp
       ~native:(fun () ->
           Native_num_core.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
       ~oracle:(fun () ->

@@ -531,6 +531,39 @@ let wrapper_and_routing_tests =
         (raises_failure (fun () -> SearchAdapters.check_shadow_formula [opti_atom] [leq_atom]));
       assert_bool "identical Leq at distinct locations reports mismatch"
         (raises_failure (fun () -> SearchAdapters.check_shadow_formula [leq_atom] [leq_loc2])));
+
+    "Trace.with_tee keeps a self-clearing sink disabled and restores a healthy sink" >:: (fun () ->
+      let saved_sink = !Trace.sink in
+      let saved_search = !Trace.trace_search in
+      Fun.protect
+        ~finally:(fun () ->
+            Trace.sink := saved_sink;
+            Trace.trace_search := saved_search)
+        (fun () ->
+            (* 1. Self-clearing sink stays disabled after with_tee returns. *)
+            let orig_seen = ref [] in
+            let tee_seen = ref [] in
+            Trace.trace_search := true;
+            Trace.sink := Some (fun line ->
+                orig_seen := line :: !orig_seen;
+                Trace.sink := None);
+            Trace.with_tee (fun line -> tee_seen := line :: !tee_seen) (fun () ->
+                Trace.emit "first";
+                Trace.emit "second");
+            assert_bool "self-clearing sink stays disabled" (not (Trace.enabled ()));
+            Trace.emit "after";
+            assert_equal ["first"] (List.rev !orig_seen);
+            assert_equal ["first"] (List.rev !tee_seen);
+            (* 2. Healthy sink is restored after with_tee returns. *)
+            let orig2 = ref [] in
+            let tee2 = ref [] in
+            Trace.sink := Some (fun line -> orig2 := line :: !orig2);
+            Trace.with_tee (fun line -> tee2 := line :: !tee2) (fun () ->
+                Trace.emit "inside");
+            assert_bool "healthy sink stays enabled" (Trace.enabled ());
+            Trace.emit "outside";
+            assert_equal ["inside"; "outside"] (List.rev !orig2);
+            assert_equal ["inside"] (List.rev !tee2)));
   ]
 
 let tests =
