@@ -10,7 +10,12 @@ signature_sha256, are compared as written, with whitespace normalization
 for flags.
 Run metadata identifies the inputs, compares recorded run limits and search
 mode once, and supplies ablation-wide flags (required when either table has a
-strategy or reached column).
+strategy or reached column). When both tables record different known search
+modes (`both`, `old`, `new`), comparison skips the mode-dependent `outcome`
+column and the per-search columns of searches not run by both tables, while
+still comparing fixture inputs, mode-independent columns, and any common
+search's columns. When either side omits `# search:` or records an unknown
+mode, all shared columns stay compared.
 It cannot recover unrecorded effective options or fixture hashes, and
 the command reads no live fixtures, logs or rendered reports.
 
@@ -34,10 +39,21 @@ import argparse
 import csv
 
 import evaluate as ev
+import parity_tally as pt
 
 
 SOLVER_FIELDS = {prefix + solver
                  for prefix in ("", "any_") for solver in ev.SOLVERS}
+SEARCH_MODES = {mode: frozenset(sides) for mode, sides in pt.SEARCH_CHOICES.items()}
+SEARCH_COLUMNS = {
+    side: frozenset(col for col in pt.CSV_COLUMNS if col.startswith(side + "_"))
+    for side in pt.SEARCH_FLAGS
+}
+PARITY_VERDICTS = {
+    f"{side}_{field}"
+    for side in pt.SEARCH_FLAGS
+    for field in ("outcome", "checker_verdict", "rejection_kind")
+}
 TIMINGS = {"time", "infer_time", "baseline_time"} | {
     solver + "_time" for solver in SOLVER_FIELDS
 } | {
@@ -48,7 +64,7 @@ VERDICTS = {
     "first_outcome", "verdict", "answer_solves", "answer_solves_int",
     "any_answer_solves", "any_answer_solves_int", "any_expected",
     "any_expected_int", "any_export", "horn_export",
-} | SOLVER_FIELDS | {solver + "_model" for solver in SOLVER_FIELDS}
+} | SOLVER_FIELDS | {solver + "_model" for solver in SOLVER_FIELDS} | PARITY_VERDICTS
 INPUTS = {"fixture_sha256", "flags"}
 KEYS = {"program", "variant", "strategy"}
 LIMITS = ("limit", "limits")
@@ -136,7 +152,6 @@ def format_filtered_reached(kind, val, raw, ignored_strategies):
 def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset()):
     left_fields, left_rows, left_meta = left
     right_fields, right_rows, right_meta = right
-    shared = sorted((left_fields & right_fields) - KEYS - INPUTS)
     old_flags = ev.normalize_flags(left_meta.get("ablation_flags", ""))
     new_flags = ev.normalize_flags(right_meta.get("ablation_flags", ""))
     ablation_flags_unknown = (
@@ -182,8 +197,21 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
             print(f"Run limits changed: {field} ({old!r} -> {new!r})")
     old_search, new_search = left_meta.get("search"), right_meta.get("search")
     search_changed = old_search != new_search
+    skipped_search_fields = set()
     if search_changed:
-        print(f"Search mode changed: {old_search!r} -> {new_search!r}")
+        if old_search in SEARCH_MODES and new_search in SEARCH_MODES:
+            common_searches = sorted(SEARCH_MODES[old_search] & SEARCH_MODES[new_search])
+            skipped_search_fields.add("outcome")
+            for side, cols in SEARCH_COLUMNS.items():
+                if side not in common_searches:
+                    skipped_search_fields.update(cols)
+            if common_searches:
+                scope_note = f" (comparing common search: {', '.join(common_searches)})"
+            else:
+                scope_note = " (no common search; comparing inputs and mode-independent fields)"
+            print(f"Search mode changed: {old_search!r} -> {new_search!r}{scope_note}")
+        else:
+            print(f"Search mode changed: {old_search!r} -> {new_search!r}")
     strategies_changed = False
     if ablation:
         if not old_strategies or not new_strategies:
@@ -209,6 +237,7 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
         if fields:
             print(f"{label} columns: {', '.join(sorted(fields))}")
 
+    shared = sorted((left_fields & right_fields) - KEYS - INPUTS - skipped_search_fields)
     paired = changed = timing = unpaired = 0
     for key in sorted(left_rows.keys() | right_rows.keys()):
         before, after = left_rows.get(key), right_rows.get(key)

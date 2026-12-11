@@ -425,7 +425,7 @@ class CompareTest(unittest.TestCase):
                 self.assertIn(f"Run limits changed: {field} ('3 s' -> '4 s')", proc.stdout)
                 self.assertNotIn("Only timings changed.", proc.stdout)
 
-    def test_reached_verdict_label_and_ablation_flags_header(self):
+    def test_reached_verdict_label(self):
         header = (
             "# ablation_flags: -no_check -no_verif -no_ml -reached\n"
             "program,tier,verdict,time,reached,flags,fixture_sha256\n"
@@ -447,7 +447,11 @@ class CompareTest(unittest.TestCase):
         self.assertNotIn("field changed: verdict", proc_verdict.stdout)
         self.assertNotIn("Only timings changed.", proc_verdict.stdout)
 
-        # Missing # ablation_flags: on reached.csv warns on every paired row.
+    def test_reached_missing_ablation_flags_header(self):
+        rows = (
+            "p,sprint,accepts,0.10,guard_erasure,,h1\n"
+            "q,sprint,accepts,0.20,cycle_written,,h2\n"
+        )
         no_header = "program,tier,verdict,time,reached,flags,fixture_sha256\n" + rows
         proc_missing = self.compare(no_header, no_header)
         self.assertEqual(proc_missing.returncode, 0, proc_missing.stderr)
@@ -456,8 +460,8 @@ class CompareTest(unittest.TestCase):
         self.assertNotIn("No row differences.", proc_missing.stdout)
         self.assertNotIn("Only timings changed.", proc_missing.stdout)
 
-        # Missing # ablation_flags: on one side flags both change and unknown input.
-        proc_one_missing = self.compare(baseline, no_header)
+        with_header = "# ablation_flags: -no_check -no_verif -no_ml -reached\n" + no_header
+        proc_one_missing = self.compare(with_header, no_header)
         self.assertEqual(proc_one_missing.returncode, 0, proc_one_missing.stderr)
         self.assertEqual(
             proc_one_missing.stdout.count(
@@ -468,39 +472,111 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(proc_one_missing.stdout.count("input unknown: ablation_flags"), 2)
         self.assertNotIn("No row differences.", proc_one_missing.stdout)
 
-    def test_search_header_reported_once_and_precludes_no_differences(self):
-        body = (
-            "program,outcome,old_outcome,new_outcome,flags,fixture_sha256\n"
-            "p,same_type,accepts,accepts,,h1\n"
-            "q,same_type,accepts,accepts,,h2\n"
+    def test_search_header_reported_once_and_compares_common_searches(self):
+        cols = (
+            "program,in_suite,outcome,old_outcome,new_outcome,"
+            "old_detail,new_detail,flags,fixture_sha256\n"
         )
-        both = "# search: both\n" + body
+        both_body = (
+            cols
+            + "p,active,same_type,accepts,accepts,,,,h1\n"
+            + "q,active,same_type,accepts,accepts,,,,h2\n"
+        )
+        both = "# search: both\n" + both_body
         proc_same = self.compare(both, both)
         self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
         self.assertNotIn("Search mode changed:", proc_same.stdout)
         self.assertIn("No row differences.", proc_same.stdout)
 
+        # both vs new where the common search (new) and inputs match: reported once, 0 changed rows.
         one_new = (
             "# search: new\n"
-            "program,outcome,old_outcome,new_outcome,flags,fixture_sha256\n"
-            "p,accepts,,accepts,,h1\n"
-            "q,accepts,,accepts,,h2\n"
+            + cols
+            + "p,active,accepts,,accepts,,,,h1\n"
+            + "q,active,accepts,,accepts,,,,h2\n"
         )
-        proc_mixed = self.compare(both, one_new)
-        self.assertEqual(proc_mixed.returncode, 0, proc_mixed.stderr)
-        self.assertEqual(proc_mixed.stdout.count("Search mode changed: 'both' -> 'new'"), 1)
-        self.assertNotIn("No row differences.", proc_mixed.stdout)
-        self.assertNotIn("Only timings changed.", proc_mixed.stdout)
+        proc_both_new = self.compare(both, one_new)
+        self.assertEqual(proc_both_new.returncode, 0, proc_both_new.stderr)
+        self.assertEqual(
+            proc_both_new.stdout.count(
+                "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+            ),
+            1,
+        )
+        self.assertIn("Pairs with input warnings or non-timing differences: 0.", proc_both_new.stdout)
+        self.assertNotIn("old_outcome", proc_both_new.stdout)
+        self.assertNotIn("verdict changed: outcome", proc_both_new.stdout)
+        self.assertNotIn("No row differences.", proc_both_new.stdout)
+        self.assertNotIn("Only timings changed.", proc_both_new.stdout)
 
-        # Missing # search: on one side reports once and suppresses No row differences.
-        proc_legacy = self.compare(body, both)
+        # both vs new where the common search genuinely changes verdict.
+        one_new_changed = one_new.replace(
+            "p,active,accepts,,accepts,,,,h1\n",
+            "p,active,rejects,,rejects,,,,h1\n",
+        )
+        proc_common_verdict = self.compare(both, one_new_changed)
+        self.assertEqual(proc_common_verdict.returncode, 0, proc_common_verdict.stderr)
+        self.assertEqual(
+            proc_common_verdict.stdout.count(
+                "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+            ),
+            1,
+        )
+        self.assertIn("verdict changed: new_outcome ('accepts' -> 'rejects')", proc_common_verdict.stdout)
+        self.assertNotIn("old_outcome", proc_common_verdict.stdout)
+        self.assertNotIn("verdict changed: outcome", proc_common_verdict.stdout)
+        self.assertIn(
+            "Pairs with input warnings or non-timing differences: 1.",
+            proc_common_verdict.stdout,
+        )
+
+        # old vs new where inputs and mode-independent columns match: reported once, 0 changed rows.
+        one_old = (
+            "# search: old\n"
+            + cols
+            + "p,active,accepts,accepts,,,,,h1\n"
+            + "q,active,accepts,accepts,,,,,h2\n"
+        )
+        proc_old_new = self.compare(one_old, one_new)
+        self.assertEqual(proc_old_new.returncode, 0, proc_old_new.stderr)
+        self.assertEqual(
+            proc_old_new.stdout.count(
+                "Search mode changed: 'old' -> 'new' "
+                "(no common search; comparing inputs and mode-independent fields)"
+            ),
+            1,
+        )
+        self.assertIn("Pairs with input warnings or non-timing differences: 0.", proc_old_new.stdout)
+        self.assertNotIn("No row differences.", proc_old_new.stdout)
+
+        # old vs new still reports fixture input and mode-independent field changes.
+        one_new_input = one_new.replace(
+            "p,active,accepts,,accepts,,,,h1\n",
+            "p,todo,accepts,,accepts,,,-no_check,h1\n",
+        )
+        proc_old_new_diff = self.compare(one_old, one_new_input)
+        self.assertEqual(proc_old_new_diff.returncode, 0, proc_old_new_diff.stderr)
+        self.assertIn("input changed: flags ('' -> '-no_check')", proc_old_new_diff.stdout)
+        self.assertIn("field changed: in_suite ('active' -> 'todo')", proc_old_new_diff.stdout)
+        self.assertIn(
+            "Pairs with input warnings or non-timing differences: 1.",
+            proc_old_new_diff.stdout,
+        )
+
+        # Missing # search: on one side reports once and fails closed (compares all columns).
+        proc_legacy = self.compare(both_body, both)
         self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
         self.assertEqual(proc_legacy.stdout.count("Search mode changed: None -> 'both'"), 1)
         self.assertIn("Pairs with input warnings or non-timing differences: 0.", proc_legacy.stdout)
         self.assertNotIn("No row differences.", proc_legacy.stdout)
 
+        proc_legacy_mixed = self.compare(both_body, one_new)
+        self.assertEqual(proc_legacy_mixed.returncode, 0, proc_legacy_mixed.stderr)
+        self.assertEqual(proc_legacy_mixed.stdout.count("Search mode changed: None -> 'new'"), 1)
+        self.assertIn("Pairs with input warnings or non-timing differences: 2.", proc_legacy_mixed.stdout)
+
         # Duplicate # search: header fails closed.
-        dup = "# search: both\n# search: new\n" + body
+        dup = "# search: both\n# search: new\n" + both_body
         proc_dup = self.compare(both, dup)
         self.assertNotEqual(proc_dup.returncode, 0)
         self.assertIn("duplicate provenance header key 'search'", proc_dup.stderr)
@@ -5447,6 +5523,36 @@ class ParityTallyTest(unittest.TestCase):
             mixed = run_compare(out_new, out_old)
             self.assertEqual(mixed.returncode, 0, mixed.stderr)
             self.assertEqual(mixed.stdout.count("Search mode changed: 'new' -> 'old'"), 1)
+            self.assertIn("Paired rows: 3. Unpaired rows: 0.", mixed.stdout)
+            self.assertIn("Pairs with input warnings or non-timing differences: 0.", mixed.stdout)
+            self.assertNotIn("No row differences.", mixed.stdout)
+
+            proc, _, _, out_both = tally("both", "before")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            mixed_both = run_compare(out_both, out_new)
+            self.assertEqual(mixed_both.returncode, 0, mixed_both.stderr)
+            self.assertEqual(
+                mixed_both.stdout.count(
+                    "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+                ),
+                1,
+            )
+            self.assertIn("Paired rows: 3. Unpaired rows: 0.", mixed_both.stdout)
+            self.assertIn("Pairs with input warnings or non-timing differences: 0.", mixed_both.stdout)
+            self.assertNotIn("No row differences.", mixed_both.stdout)
+
+            proc, _, _, out_new_after = tally("new", "after")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            mixed_verdict = run_compare(out_both, out_new_after)
+            self.assertEqual(mixed_verdict.returncode, 0, mixed_verdict.stderr)
+            self.assertEqual(
+                mixed_verdict.stdout.count(
+                    "Search mode changed: 'both' -> 'new' (comparing common search: new)"
+                ),
+                1,
+            )
+            self.assertIn("verdict changed: new_outcome ('rejects' -> 'accepts')", mixed_verdict.stdout)
+            self.assertIn("Pairs with input warnings or non-timing differences: 1.", mixed_verdict.stdout)
 
             # A one-search tool error still fails the tally.
             proc, calls, rows, out = tally("new", "unknown_option")
