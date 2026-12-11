@@ -50,6 +50,22 @@ let replace_once text ~sub ~by =
   let i = find 0 in
   String.sub text 0 i ^ by ^ String.sub text (i + m) (n - i - m)
 
+(** Runs [k ()] with {!Smt.log} capturing the solver transcript, restores
+    the previous log channel afterwards, and returns the result of [k ()]
+    together with the logged lines. *)
+let capture_solver_log k =
+  let path = Filename.temp_file "invargent_smt_" ".smt2" in
+  Fun.protect ~finally:(fun () -> if Sys.file_exists path then Sys.remove path) (fun () ->
+      let res =
+        Out_channel.with_open_text path (fun ch ->
+            let saved = !Smt.log in
+            Smt.log := Some ch;
+            Fun.protect ~finally:(fun () -> Smt.log := saved) k) in
+      res, String.split_on_char '\n' (InvarGenTTest.input_file path))
+
+(** The lines of the solver session that [k ()] runs. *)
+let solver_log_lines k = snd (capture_solver_log k)
+
 (** {2 Programs without inference} *)
 
 (* An annotated program written directly: every [let rec], local ones
@@ -64,7 +80,7 @@ let rec texpr : uexpr -> texpr = function
   | App (a, b, l) -> App (texpr a, texpr b, l)
   | Lam ((), cls, l) -> Lam (None, List.map clause cls, l)
   | ExLam (k, cls, l) -> ExLam (k, List.map clause cls, l)
-  | Letrec (d, Some ((vs, phi, ty) as sch), x, a, b, l) ->
+  | Letrec (d, Some { scheme = ((vs, phi, ty) as sch); _ }, x, a, b, l) ->
     let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) (vars_of_list vs) in
     Letrec (d, (sch, not (VarSet.is_empty free), Written), x, texpr a, texpr b, l)
   | Letrec (_, None, _, _, _, _) -> invalid_arg "CheckerTest.texpr: a local let rec without its type"
@@ -95,7 +111,7 @@ let annotated ?(normalize=false) source =
         IValConstr (d, name, vs, phi, args, c_n,
                     List.map (fun v -> TVar v) c_args, Written, l)
       | PrimVal (d, x, sch, ext, l) -> IPrimVal (d, x, sch, ext, l)
-      | LetRecVal (d, x, e, Some sch, tests, l) ->
+      | LetRecVal (d, x, e, Some { scheme = sch; _ }, tests, l) ->
         ILetRecVal (d, x, texpr e, sch, List.map texpr tests, no_choices, Written, l)
       | _ -> invalid_arg "CheckerTest.annotated: a definition without its type")
     program
@@ -1052,28 +1068,22 @@ let rec g : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
 external let need : ∀n, m[0 ≤ n ∧ 0 ≤ m ∧ n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
 let rec f : ∀n, m. (Integer n, Integer m) → Bool = fun (x, y) -> need x y
 |} in
-        let old_timeout = !Checker.timeout_ms and old_log = !Smt.log in
-        let log_path, ch = Filename.open_temp_file "invargent_smt_" ".smt2" in
+        let old_timeout = !Checker.timeout_ms in
         Checker.timeout_ms := 0;
-        Smt.log := Some ch;
-        Fun.protect ~finally:(fun () ->
-            Checker.timeout_ms := old_timeout;
-            Smt.log := old_log;
-            close_out_noerr ch;
-            Sys.remove log_path) @@ fun () ->
-        refutes_annotated source "does not follow (requirement of need)" ();
-        flush ch;
-        let logged = InvarGenTTest.input_file log_path in
+        let lines =
+          Fun.protect ~finally:(fun () -> Checker.timeout_ms := old_timeout) @@ fun () ->
+          solver_log_lines (fun () ->
+              refutes_annotated source "does not follow (requirement of need)" ()) in
         (* Only the solver's timeout commands matter here. Ignore assertions
            and resource-limit settings. *)
-        let timeouts = String.split_on_char '\n' logged
-            |> List.filter (String.starts_with ~prefix:"(set-option :timeout ") in
+        let timeouts =
+          List.filter (String.starts_with ~prefix:"(set-option :timeout ") lines in
         assert_bool "the transcript must record a timeout setting" (timeouts <> []);
         List.iter (assert_equal ~printer:Fun.id "(set-option :timeout 0)") timeouts;
         assert_bool "a tactic must have no wall-clock cap"
           (not (List.exists (fun line ->
                String.starts_with ~prefix:"(check-sat-using " line && contains line "(try-for ")
-               (String.split_on_char '\n' logged))));
+               lines)));
     "required verdict diagnostics include the solver version and limits" >:: (fun () ->
         let items = annotated {|
 external let need : ∀n, m[n ≤ m]. Integer n → Integer m → Bool = "fun _ _ -> true"
@@ -1096,26 +1106,17 @@ let rec f : ∀n, k, m[n ≤ k ∧ k ≤ m]. (Integer n, Integer k, Integer m) �
     "#82: Smt.check with an expired deadline returns timeout without invoking the solver" >:: (fun () ->
         let solver = Smt.start !Checker.solver_command
             ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
-        let log_path = Filename.temp_file "invargent_smt_" ".smt2" in
-        let ch = open_out log_path in
-        let old_log = !Smt.log in
-        Smt.log := Some ch;
-        Fun.protect
-          ~finally:(fun () ->
-              Smt.log := old_log;
-              close_out_noerr ch;
-              Smt.close solver;
-              if Sys.file_exists log_path then Sys.remove log_path)
-          (fun () ->
-              Smt.push solver;
-              Smt.assert_ solver "true";
-              let ans = Smt.check ~deadline:(Unix.gettimeofday () -. 1.) solver in
-              Smt.pop solver;
-              flush ch;
-              assert_equal (Smt.Unknown (Smt.Single "timeout")) ans;
-              let logged = InvarGenTTest.input_file log_path in
-              assert_bool ("solver was invoked:\n" ^ logged)
-                (not (contains logged "check-sat"))));
+        Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+            let ans, lines = capture_solver_log (fun () ->
+                Smt.push solver;
+                Smt.assert_ solver "true";
+                let ans = Smt.check ~deadline:(Unix.gettimeofday () -. 1.) solver in
+                Smt.pop solver;
+                ans) in
+            assert_equal (Smt.Unknown (Smt.Single "timeout")) ans;
+            let logged = String.concat "\n" lines in
+            assert_bool ("solver was invoked:\n" ^ logged)
+              (not (contains logged "check-sat"))));
     "#136: deep dyadic substitution overflow hoists defining equations without quantifiers" >:: (fun () ->
         let ok_source = {|
 datatype D : num
@@ -2260,61 +2261,43 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           ~qe:("unknown", "(:reason-unknown \"incomplete\")")
           (fun script ->
               let solver = Smt.start script ~rlimit:1000 ~timeout_ms:10_000 in
-              let log_path = Filename.temp_file "invargent_smt_q_" ".smt2" in
-              let ch = open_out log_path in
-              let old_log = !Smt.log in
-              Smt.log := Some ch;
-              Fun.protect
-                ~finally:(fun () ->
-                    Smt.log := old_log;
-                    close_out_noerr ch;
-                    Smt.close solver;
-                    if Sys.file_exists log_path then Sys.remove log_path)
-                (fun () ->
-                    Smt.push solver;
-                    Smt.assert_ solver "true";
-                    let ans =
-                      Smt.check ~quantified:true ~deadline:100.0 ~now:(fun () -> 101.0) solver in
-                    Smt.pop solver;
-                    flush ch;
-                    assert_equal (Smt.Unknown (Smt.Single "timeout")) ans;
-                    let logged = InvarGenTTest.input_file log_path in
-                    assert_bool ("quantified solver was invoked:\n" ^ logged)
-                      (not (contains logged "check-sat"))));
+              Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                  let ans, lines = capture_solver_log (fun () ->
+                      Smt.push solver;
+                      Smt.assert_ solver "true";
+                      let ans =
+                        Smt.check ~quantified:true ~deadline:100.0 ~now:(fun () -> 101.0) solver in
+                      Smt.pop solver;
+                      ans) in
+                  assert_equal (Smt.Unknown (Smt.Single "timeout")) ans;
+                  let logged = String.concat "\n" lines in
+                  assert_bool ("quantified solver was invoked:\n" ^ logged)
+                    (not (contains logged "check-sat"))));
         (* 3i. Deadline expiring between qsat and qe skips qe deterministically and marks it Step_skipped. *)
         let run_mid_deadline ~qsat expected_steps expected_kind expected_msg =
           with_mock_z3 ~qsat ~qe:("unsat", "") (fun script ->
-              let log_mid = Filename.temp_file "invargent_smt_mid_" ".smt2" in
               let solver = Smt.start script ~rlimit:1000 ~timeout_ms:10_000 in
-              let ch = open_out log_mid in
-              let old_log = !Smt.log in
-              Smt.log := Some ch;
               let ticks = ref [100.0; 102.0] in
               let fake_now () =
                 match !ticks with
                 | t :: rest -> ticks := rest; t
                 | [] -> 102.0 in
-              Fun.protect
-                ~finally:(fun () ->
-                    Smt.log := old_log;
-                    close_out_noerr ch;
-                    Smt.close solver;
-                    if Sys.file_exists log_mid then Sys.remove log_mid)
-                (fun () ->
-                    Smt.push solver;
-                    Smt.assert_ solver "true";
-                    let ans =
-                      Smt.check ~quantified:true ~deadline:101.0 ~now:fake_now solver in
-                    Smt.pop solver;
-                    flush ch;
-                    assert_equal (Smt.Unknown (Smt.Portfolio expected_steps)) ans;
-                    assert_equal ~printer:kind_str expected_kind
-                      (match ans with Smt.Unknown r -> Smt.classify_unknown r | _ -> assert false);
-                    assert_equal ~printer:Fun.id expected_msg (Checker.failure_reason ans);
-                    let logged = InvarGenTTest.input_file log_mid in
-                    assert_bool ("expected qsat in log:\n" ^ logged) (contains logged "qsat");
-                    assert_bool ("qe must not be invoked after deadline:\n" ^ logged)
-                      (not (contains logged "(then qe smt)")))) in
+              Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                  let ans, lines = capture_solver_log (fun () ->
+                      Smt.push solver;
+                      Smt.assert_ solver "true";
+                      let ans =
+                        Smt.check ~quantified:true ~deadline:101.0 ~now:fake_now solver in
+                      Smt.pop solver;
+                      ans) in
+                  assert_equal (Smt.Unknown (Smt.Portfolio expected_steps)) ans;
+                  assert_equal ~printer:kind_str expected_kind
+                    (match ans with Smt.Unknown r -> Smt.classify_unknown r | _ -> assert false);
+                  assert_equal ~printer:Fun.id expected_msg (Checker.failure_reason ans);
+                  let logged = String.concat "\n" lines in
+                  assert_bool ("expected qsat in log:\n" ^ logged) (contains logged "qsat");
+                  assert_bool ("qe must not be invoked after deadline:\n" ^ logged)
+                    (not (contains logged "(then qe smt)")))) in
         run_mid_deadline
           ~qsat:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
           [u "qsat" "max. resource limit exceeded"; s "qe"]

@@ -77,11 +77,13 @@ jobs:
           INVARGENT_TEST_SLICE: ${{ matrix.slice }}/2
         run: opam exec -- dune test --no-buffer
 
-      - name: Smoke-test bench/evaluate.py
+      - name: Smoke-test bench/evaluate.py and tools/diff_check_logs.py
         if: matrix.slice == 1
         env:
           PYTHONWARNINGS: "error::ResourceWarning"
-        run: opam exec -- python3 -B bench/test_evaluate.py
+        run: |
+          opam exec -- python3 -B bench/test_evaluate.py
+          opam exec -- python3 -B tools/test_diff_check_logs.py
 
       - name: Check that the tests leave no untracked files
         run: |

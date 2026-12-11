@@ -33,6 +33,10 @@ let example_path = TestFixtures.example_path
 let floor_path = TestFixtures.fixture_path "bench/floor"
 let floor_dir () = TestFixtures.fixture_dir "bench/floor" ""
 
+(* Strict fixture-editing helper from [TestFixtures]. Do not shadow this name
+   locally; use [TestFixtures.substitute_all] when an absent fragment is valid. *)
+let replace_all = TestFixtures.replace_all
+
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
     temporary directory, then removes the copy and everything generated
     next to it. Tests run in parallel and several share an example, so
@@ -174,6 +178,121 @@ let with_fixture_pass_count search ~case name f =
   | None | Some "" -> f ()
   | Some path -> record_fixture_pass_count ~path ~search ~case name f
 
+(* Opt-in measurement recorder for #468: when [INVARGENT_WRITTEN_SCHEMES=path]
+   is set, appends one TSV row per checked written scheme in [examples/] and
+   [InvarGenTTest.ml] inline programs (excluding [bench/floor/] and tests that
+   pass their own [~on_written_schemes] callback). *)
+let current_audit_case = ref ""
+
+let tsv_clean s =
+  let buf = Buffer.create (String.length s) in
+  String.iter (function
+      | '\t' | '\n' | '\r' -> Buffer.add_char buf ' '
+      | c -> Buffer.add_char buf c) s;
+  Buffer.contents buf
+
+let one_line_terms pr x =
+  let buf = Buffer.create 80 in
+  let ppf = Format.formatter_of_buffer buf in
+  Format.pp_set_margin ppf 1_000_000;
+  Format.pp_set_max_indent ppf 999_999;
+  pr ppf x;
+  Format.pp_print_flush ppf ();
+  tsv_clean (String.concat " " (List.filter (( <> ) "")
+                                  (List.map String.trim
+                                     (String.split_on_char '\n' (Buffer.contents buf)))))
+
+let example_sources =
+  lazy (
+    let dir = Filename.dirname (example_path "pointwise_head") in
+    let by_digest = Hashtbl.create 350 in
+    let entries = ref [] in
+    Array.iter (fun file ->
+        if Filename.check_suffix file ".gadt" then (
+          let path = Filename.concat dir file in
+          let text = input_file path in
+          let rel = "examples/" ^ file in
+          Hashtbl.replace by_digest (Digest.to_hex (Digest.string text)) rel;
+          entries := (rel, text) :: !entries))
+      (Sys.readdir dir);
+    by_digest, !entries)
+
+let audit_written_schemes ?example_prefix ~corpus ~source_id () =
+  if !current_audit_case = "" then None
+  else
+  match Sys.getenv_opt "INVARGENT_WRITTEN_SCHEMES" with
+  | None | Some "" -> None
+  | Some path ->
+    let strategy_suffix =
+      match List.filter (fun s -> not (Strategy.is_enabled s)) (Strategy.all ()) with
+      | [] -> ""
+      | ds ->
+        let names =
+          List.sort String.compare (List.map (fun s -> s.Strategy.name) ds) in
+        "[without:" ^ String.concat "," names ^ "]" in
+    Some (fun verdicts ->
+        let case = tsv_clean !current_audit_case in
+        let buf = Buffer.create 256 in
+        List.iter (fun (v : Contract.verdict) ->
+            let row_corpus, row_source_id =
+              match example_prefix with
+              | Some (rel, prefix_len) when v.loc.Defs.end_pos.Lexing.pos_cnum <= prefix_len ->
+                "example", rel ^ strategy_suffix
+              | _ -> corpus, source_id ^ strategy_suffix in
+            let scope = if v.local then "local" else "toplevel" in
+            let flex = if v.flexible then "flexible" else "rigid" in
+            let outcome, detail = match v.outcome with
+              | Contract.Satisfied -> "satisfied", ""
+              | Contract.Strengthened (ws, atoms) ->
+                "strengthened",
+                tsv_clean (Contract.format_strengthened ws atoms)
+              | Contract.Undetermined reason ->
+                "undetermined", tsv_clean reason in
+            Printf.bprintf buf "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n"
+              row_corpus (tsv_clean row_source_id) case
+              v.loc.Defs.beg_pos.Lexing.pos_cnum
+              v.loc.Defs.end_pos.Lexing.pos_cnum
+              v.loc.Defs.beg_pos.Lexing.pos_lnum
+              (tsv_clean v.name) scope flex outcome
+              (one_line_terms Terms.pr_typscheme v.written)
+              (one_line_terms Terms.pr_typscheme v.published)
+              detail) verdicts;
+        let record = Buffer.contents buf in
+        if record <> "" then (
+          let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
+          Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+              if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
+                failwith ("Incomplete written-schemes audit record in " ^ path))))
+
+let audit_for_source source =
+  if !current_audit_case = "" then None
+  else
+    match Sys.getenv_opt "INVARGENT_WRITTEN_SCHEMES" with
+    | None | Some "" -> None
+    | Some _ ->
+      let by_digest, entries = Lazy.force example_sources in
+      let digest = Digest.to_hex (Digest.string source) in
+      match Hashtbl.find_opt by_digest digest with
+      | Some rel -> audit_written_schemes ~corpus:"example" ~source_id:rel ()
+      | None ->
+        let example_prefix =
+          List.find_map (fun (rel, text) ->
+              if text <> "" && String.starts_with ~prefix:text source then
+                Some (rel, String.length text)
+              else None) entries in
+        let source_id = !current_audit_case ^ "#" ^ digest in
+        audit_written_schemes ?example_prefix ~corpus:"inline" ~source_id ()
+
+let rec with_audit_labels labels = function
+  | TestCase f ->
+    let label = String.concat ":" (List.rev labels) in
+    TestCase (fun () ->
+        let prev = !current_audit_case in
+        current_audit_case := label;
+        Fun.protect ~finally:(fun () -> current_audit_case := prev) f)
+  | TestList ts -> TestList (List.map (with_audit_labels labels) ts)
+  | TestLabel (l, t) -> TestLabel (l, with_audit_labels (l :: labels) t)
+
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
    assert rejection separately through the production driver. *)
@@ -184,20 +303,25 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
   let decide = List.mem name must_decide in
   let unquantified = List.mem name quantifier_free in
   let rlimit = !Checker.rlimit in
+  let on_written_schemes =
+    audit_written_schemes ~corpus:"example" ~source_id:("examples/" ^ name ^ ".gadt") () in
   let run_checked () =
     if unquantified then (
       let before = Checker.stats.Checker.quantified in
-      let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
+      let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+          ?on_written_schemes (out ^ ".gadt") in
       assert_equal ~printer:string_of_int
         ~msg:("quantified solver queries for " ^ name) 0
         (Checker.stats.Checker.quantified - before);
       res)
     else
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+        ?on_written_schemes (out ^ ".gadt") in
   match listed with
   | Some issue ->
     let verif_res =
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt") in
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+        ?on_written_schemes ~check:ignore (out ^ ".gadt") in
     Terms.reset_state ();
     Infer.reset_state ();
     let check () =
@@ -225,7 +349,8 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
       Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg;
       Terms.reset_state ();
       Infer.reset_state ();
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt")
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+        ?on_written_schemes ~check:ignore (out ^ ".gadt")
 
 let fixture_case ?description ?(around=(fun run -> run ())) ?todo_reason file run =
   let name = Filename.basename file in
@@ -448,20 +573,37 @@ let run_example ?description ?around ?todo_reason
 let selected_solve ?(search = selected_search ()) ?on_unreachable_arm check_only =
   InvarGenT.solve_checked_with ~search ?on_unreachable_arm check_only
 
-let infer_program ?search ?check ?solver ?on_commit ?extra_layers program =
+let infer_program ?search ?check ?solver ?on_commit ?on_written_schemes ?(audit=true) ?source ?extra_layers program =
   let check_excluded check_only = selected_solve ?search check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
-  InvarGenT.infer ?check ?on_commit ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
+  let on_written_schemes =
+    match on_written_schemes with
+    | Some _ as cb -> cb
+    | None when audit && !current_audit_case <> "" ->
+      (match source with
+       | Some src -> audit_for_source src
+       | None ->
+         let source_id =
+           !current_audit_case ^ "#"
+           ^ Digest.to_hex (Digest.string (Terms.pr_to_str Terms.pr_program program)) in
+         audit_written_schemes ~corpus:"inline" ~source_id ())
+    | None -> None in
+  InvarGenT.infer ?check ?on_commit ?on_written_schemes ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
    labelled [case]. *)
-let infer_source ?check ?extra_layers ?fixture source =
-  let search = selected_search () in
+let infer_source ?search ?check ?on_written_schemes ?(audit=true) ?extra_layers ?fixture source =
+  let search = Option.value search ~default:(selected_search ()) in
+  let on_written_schemes =
+    match on_written_schemes with
+    | Some _ as cb -> cb
+    | None when audit -> audit_for_source source
+    | None -> None in
   let infer () =
     Terms.reset_state ();
     Infer.reset_state ();
     let program = InvarGenT.parse (Lexing.from_string source) in
-    infer_program ~search ?check ?extra_layers program in
+    infer_program ~search ?check ?on_written_schemes ~audit:false ?extra_layers program in
   match fixture with
   | None -> infer ()
   | Some (case, name) -> with_fixture_pass_count search ~case name infer
@@ -494,7 +636,11 @@ let assert_fixture_refuted name expected =
   Checker.timeout_ms := 0;
   Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) (fun () ->
       with_scratch_copy (example_path name) (fun out ->
-          match InvarGenT.process_file ~search:(selected_search ()) (out ^ ".gadt") with
+          let on_written_schemes =
+            audit_written_schemes ~corpus:"example"
+              ~source_id:("examples/" ^ name ^ ".gadt") () in
+          match InvarGenT.process_file ~search:(selected_search ()) ?on_written_schemes
+                  (out ^ ".gadt") with
           | _ -> assert_failure (name ^ " passed the checker")
           | exception Checker.Rejected {refuted = true; msg; _} ->
             assert_bool msg (contains msg expected)))
@@ -573,33 +719,52 @@ let with_export_dir f =
 let listing dir = List.sort compare (Array.to_list (Sys.readdir dir))
 let pr_listing = String.concat ", "
 
-let run_invargent_cli args =
+type cli_streams =
+  | Merged  (** standard output and standard error share one file *)
+  | Split   (** standard output and standard error are captured separately *)
+
+(** Runs the built [invargent] executable on [args], returning its exit status,
+    stdout (or merged stdout+stderr under [Merged]), and stderr (empty under
+    [Merged]). *)
+let run_cli ~streams args =
   let args = match selected_search () with
     | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
     | _ -> args in
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-  let out_file = Filename.temp_file "invargent_cli_" ".txt" in
-  Fun.protect ~finally:(fun () -> remove_if_exists out_file) (fun () ->
-      let fd =
-        Unix.openfile out_file
-          [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-      let pid =
-        Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-            Unix.create_process exe (Array.of_list (exe :: args))
-              Unix.stdin fd fd) in
-      let rec wait () =
-        try Unix.waitpid [] pid
-        with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-      let _, status = wait () in
-      status, input_file out_file)
+  let open_out_fd path =
+    Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
+  let rec wait pid =
+    try Unix.waitpid [] pid
+    with Unix.Unix_error (Unix.EINTR, _, _) -> wait pid in
+  with_export_dir (fun dir ->
+      let out_file = Filename.concat dir "stdout.txt" in
+      match streams with
+      | Merged ->
+        let fd = open_out_fd out_file in
+        let pid =
+          Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+              Unix.create_process exe (Array.of_list (exe :: args))
+                Unix.stdin fd fd) in
+        let _, status = wait pid in
+        status, input_file out_file, ""
+      | Split ->
+        let err_file = Filename.concat dir "stderr.txt" in
+        let fd_out = open_out_fd out_file and fd_err = open_out_fd err_file in
+        let pid =
+          Fun.protect ~finally:(fun () -> Unix.close fd_out; Unix.close fd_err) (fun () ->
+              Unix.create_process exe (Array.of_list (exe :: args))
+                Unix.stdin fd_out fd_err) in
+        let _, status = wait pid in
+        status, input_file out_file, input_file err_file)
+
+let run_invargent_cli args =
+  let status, out, _ = run_cli ~streams:Merged args in
+  status, out
 
 let run_invargent_cli_on_source extra_args source =
-  let src_file = Filename.temp_file "invargent_cli_src_" ".gadt" in
-  let base = Filename.chop_suffix src_file ".gadt" in
-  Fun.protect ~finally:(fun () ->
-      List.iter (fun ext -> remove_if_exists (base ^ ext))
-        [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+  with_export_dir (fun dir ->
+      let src_file = Filename.concat dir "source.gadt" in
       write_text_file src_file source;
       run_invargent_cli (extra_args @ [src_file]))
 
@@ -772,19 +937,6 @@ let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
     must type-check and is never excluded. Each fixture below once relied
     on excluding an ill-typed arm of real code. It now writes that arm as
     [assert false]; its original program must be rejected. *)
-
-(** Replaces every occurrence of [sub] in [text], failing if there is none. *)
-let replace_all text ~sub ~by =
-  let n = String.length text and m = String.length sub in
-  let buf = Buffer.create n in
-  let rec go i found =
-    if i + m > n then (
-      Buffer.add_string buf (String.sub text i (n - i));
-      if not found then failwith ("no " ^ sub))
-    else if String.sub text i m = sub then (Buffer.add_string buf by; go (i + m) true)
-    else (Buffer.add_char buf text.[i]; go (i + 1) found) in
-  go 0 false;
-  Buffer.contents buf
 
 (* For each fixture: the guards whose arm was real code, with that code,
    and the reason the original program is rejected. *)
@@ -987,49 +1139,20 @@ let cli_help_defaults =
 
 (** {2 Typed holes (#432)} *)
 
-(* Replaces every occurrence of [sub], which may be absent; for normalizing
-   output. The [replace_all] above, which a fixture edit must use, fails on
-   an absent fragment. *)
-let substitute_all ~sub ~by s =
-  let n = String.length sub in
-  let buf = Buffer.create (String.length s) in
-  let rec go i =
-    if i > String.length s - n then Buffer.add_string buf (String.sub s i (String.length s - i))
-    else if String.sub s i n = sub then (Buffer.add_string buf by; go (i + n))
-    else (Buffer.add_char buf s.[i]; go (i + 1)) in
-  if n = 0 then s else (go 0; Buffer.contents buf)
-
-(** Runs the CLI on [source] in a temporary file, with standard output and
+(** Runs the CLI on [source] in a fresh directory with standard output and
     standard error apart. Returns the status, both streams with the file's
     path shown as [<src>], and the outputs that exist beside it afterwards. *)
 let run_hole_cli ?(args = []) source =
-  let args = match selected_search () with
-    | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
-    | _ -> args in
-  let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-  assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-  let src_file = Filename.temp_file "invargent_hole_" ".gadt" in
-  let base = Filename.chop_suffix src_file ".gadt" in
-  let out_file = Filename.temp_file "invargent_hole_out_" ".txt"
-  and err_file = Filename.temp_file "invargent_hole_err_" ".txt" in
   let outputs = [".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-  Fun.protect ~finally:(fun () ->
-      List.iter remove_if_exists
-        (src_file :: out_file :: err_file :: List.map (( ^ ) base) outputs)) (fun () ->
+  with_export_dir (fun dir ->
+      let base = Filename.concat dir "hole" in
+      let src_file = base ^ ".gadt" in
       write_text_file src_file source;
-      let open_out_fd path = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-      let fd_out = open_out_fd out_file and fd_err = open_out_fd err_file in
-      let pid =
-        Fun.protect ~finally:(fun () -> Unix.close fd_out; Unix.close fd_err) (fun () ->
-            Unix.create_process exe (Array.of_list (exe :: args @ [src_file]))
-              Unix.stdin fd_out fd_err) in
-      let rec wait () =
-        try Unix.waitpid [] pid
-        with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-      let _, status = wait () in
+      let status, out, err = run_cli ~streams:Split (args @ [src_file]) in
       let produced = List.filter (fun ext -> Sys.file_exists (base ^ ext)) outputs in
-      let clean s = substitute_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
-      status, clean (input_file out_file), clean (input_file err_file), produced)
+      let clean s =
+        TestFixtures.substitute_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
+      status, clean out, clean err, produced)
 
 let incomplete_note n =
   Printf.sprintf "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
@@ -3103,6 +3226,12 @@ let tag_pair_decls =
 
 let type_mismatch = "Contradiction in type: Type mismatch"
 
+type floor_fixture = {
+  case : string;
+  name : string;
+  source : string;
+}
+
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
      the suite is constructed; the #329 coverage test compares that registered
@@ -3118,7 +3247,7 @@ let tests =
         if not (List.mem name names) then
           invalid_arg ("unregistered bench/floor variant: " ^ name);
         used := name :: !used;
-        (label, name), input_file (floor_path name ^ ".gadt") in
+        { case = label; name; source = input_file (floor_path name ^ ".gadt") } in
       f read;
       assert_equal
         ~msg:(label ^ ": registered bench/floor variant was not read")
@@ -3126,8 +3255,8 @@ let tests =
         (List.sort_uniq String.compare names)
         (List.sort_uniq String.compare !used)) in
   (* [read_floor] pairs each fixture with the label of the case reading it. *)
-  let infer_floor ((case, name), source) =
-    infer_source ~check:true ~fixture:(case, "bench/floor/" ^ name) source in
+  let infer_floor { case; name; source } =
+    infer_source ~check:true ~audit:false ~fixture:(case, "bench/floor/" ^ name) source in
   let floor_fft_accepts name label expected =
     floor_test [name] label (fun read_floor ->
       let sigs, annot = infer_floor (read_floor name) in
@@ -3136,7 +3265,24 @@ let tests =
       assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
         (equal_signature_tokens expected actual);
       ignore (compile_exported_ml annot)) in
-  "InvarGenT" >::: hole_report_tests @ [
+  (* Shared scaffold for solver-exhaustion controls: saves and restores
+     [Checker.rlimit] and [Checker.timeout_ms], and runs [run_fixture] on a
+     fresh scratch copy of [name] after resetting compiler state. *)
+  let with_low_limit_fixture name f =
+    let file = example_path name in
+    let search = selected_search () in
+    let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
+    let run ?expected_rejections ?must_decide ?quantifier_free () =
+      Terms.reset_state ();
+      Infer.reset_state ();
+      with_scratch_copy file (fun out ->
+          ignore (run_fixture ?expected_rejections ?must_decide ?quantifier_free
+                    ~search ~do_ml:false ~full_annot:false file out)) in
+    Fun.protect ~finally:(fun () ->
+        Checker.rlimit := rlimit;
+        Checker.timeout_ms := timeout)
+      (fun () -> f ~timeout run) in
+  with_audit_labels [] ("InvarGenT" >::: hole_report_tests @ [
       cli_help_defaults;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
@@ -3233,22 +3379,13 @@ let tests =
           jca_copies_that_differ (jca_copy_differences ()));
       "an expected refutation with a required verdict fails on solver exhaustion" >:: (fun () ->
         let name = "liquid_bsearch_simpler_exact" in
-        let file = example_path name in
-        let search = selected_search () in
-        let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
-        let run must_decide =
-          Terms.reset_state ();
-          Infer.reset_state ();
-          with_scratch_copy file (fun out ->
-              ignore (run_fixture ~expected_rejections:[name, "#147"] ~must_decide
-                        ~search ~do_ml:false ~full_annot:false file out)) in
-        Fun.protect ~finally:(fun () ->
-            Checker.rlimit := rlimit;
-            Checker.timeout_ms := timeout) (fun () ->
-            run [name];
+        with_low_limit_fixture name (fun ~timeout run ->
+            let run_with must_decide =
+              run ~expected_rejections:[name, "#147"] ~must_decide () in
+            run_with [name];
             Checker.rlimit := 1;
-            run [];
-            match run [name] with
+            run_with [];
+            match run_with [name] with
             | () -> assert_failure "required refutation passed without a definite verdict"
             | exception Checker.Rejected {refuted = false; msg; _} ->
               assert_bool msg (contains msg "resource limit");
@@ -3263,33 +3400,37 @@ let tests =
            with the fixture's own abduction budget (bench/programs.tsv). *)
         let name = "limit_result_keys" in
         assert_bool (name ^ " is quantifier-free") (List.mem name quantifier_free);
-        let file = example_path name in
-        let search = selected_search () in
-        let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms
-        and abd = !NumS.abd_timeout_count in
-        let run quantifier_free =
-          Terms.reset_state ();
-          Infer.reset_state ();
-          with_scratch_copy file (fun out ->
-              ignore (run_fixture ~quantifier_free
-                        ~search ~do_ml:false ~full_annot:false file out)) in
-        Fun.protect ~finally:(fun () ->
-            Checker.rlimit := rlimit;
-            Checker.timeout_ms := timeout;
-            NumS.abd_timeout_count := abd) (fun () ->
+        let abd = !NumS.abd_timeout_count in
+        Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := abd) (fun () ->
             NumS.abd_timeout_count := 40;
-            run [name];
-            Checker.rlimit := 1;
-            Checker.timeout_ms := 0;
-            run [];
-            match run [name] with
-            | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
-            | exception OUnitTest.OUnit_failure msg ->
-              assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
-              assert_bool msg (contains msg "the solver could not decide");
-              assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
-              assert_bool msg (not (contains msg "ambiguous"));
-              assert_bool msg (not (contains msg "-check_timeout"))));
+            with_low_limit_fixture name (fun ~timeout:_ run ->
+                let run_with quantifier_free = run ~quantifier_free () in
+                run_with [name];
+                Checker.rlimit := 1;
+                Checker.timeout_ms := 0;
+                run_with [];
+                match run_with [name] with
+                | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
+                | exception OUnitTest.OUnit_failure msg ->
+                  assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
+                  assert_bool msg (contains msg "the solver could not decide");
+                  assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
+                  assert_bool msg (not (contains msg "ambiguous"));
+                  assert_bool msg (not (contains msg "-check_timeout")))));
+      "quantifier_free and expected_rejections are disjoint" >:: (fun () ->
+        let check_disjoint ~quantifier_free ~expected_rejections =
+          let overlap =
+            List.filter (fun name -> List.mem_assoc name expected_rejections) quantifier_free in
+          assert_equal
+            ~msg:"quantifier_free and expected_rejections must be disjoint (expected rejections skip the quantifier-free check)"
+            ~printer:(String.concat ", ") [] overlap in
+        check_disjoint ~quantifier_free ~expected_rejections;
+        (* Negative control: an overlapping fixture must fail the assertion. *)
+        let sample = List.hd quantifier_free in
+        match check_disjoint ~quantifier_free ~expected_rejections:((sample, "#0") :: expected_rejections) with
+        | () -> assert_failure "overlapping quantifier_free and expected_rejections was accepted"
+        | exception OUnitTest.OUnit_failure msg ->
+          assert_bool msg (contains msg sample));
       "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
         let selects selector name =
@@ -3382,10 +3523,8 @@ let tests =
         ~full_annot:true "caller_cyclic_value";
       "#386: inapplicable guards stay unreached when the caller guard proposes" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
-        let reached =
-          Strategy.without [] (fun () ->
-              ignore (infer_source source);
-              Strategy.reached ()) in
+        let _, reached =
+          TestFixtures.reached_during (fun () -> ignore (infer_source source)) in
         assert_bool "cycle_caller should be reached" (List.memq Strategy.cycle_caller reached);
         let earlier =
           [Strategy.cycle_affine; Strategy.cycle_planar;
@@ -3421,10 +3560,8 @@ let tests =
         ~full_annot:true "folded_quadratic_cycle";
       "#435: the caller guard stays unreached when only the folded guard proposes" >:: (fun () ->
         let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
-        let reached =
-          Strategy.without [] (fun () ->
-              ignore (infer_source source);
-              Strategy.reached ()) in
+        let _, reached =
+          TestFixtures.reached_during (fun () -> ignore (infer_source source)) in
         assert_bool "cycle_folded should be reached" (List.memq Strategy.cycle_folded reached);
         assert_bool "cycle_caller should stay unreached"
           (not (List.memq Strategy.cycle_caller reached)));
@@ -4656,14 +4793,11 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~msg:"no sibling is created"
               ~printer:pr_listing [Filename.basename path] (listing deep)));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
-        let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
-        let bad_base = Filename.chop_suffix bad_source ".gadt" in
-        let ok_source = Filename.temp_file "invargent_278_ok" ".gadt" in
-        let ok_base = Filename.chop_suffix ok_source ".gadt" in
-        let cleanup base =
-          List.iter (fun ext -> remove_if_exists (base ^ ext))
-            [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-        Fun.protect ~finally:(fun () -> cleanup bad_base; cleanup ok_base) (fun () ->
+        with_export_dir (fun dir ->
+            let bad_base = Filename.concat dir "invargent_278_bad" in
+            let bad_source = bad_base ^ ".gadt" in
+            let ok_base = Filename.concat dir "invargent_278_ok" in
+            let ok_source = ok_base ^ ".gadt" in
             write_text_file bad_source
               "external let bad : Int = \"unbound_ocaml_identifier_278\"\n\
                let x = bad\n";
@@ -4731,7 +4865,7 @@ test (let rec g : Integer = 1 in g)
               (contains signature_after_failure "val x");
             let temp_siblings =
               let prefix = Filename.basename bad_base ^ ".gadti." in
-              Array.to_list (Sys.readdir (Filename.dirname bad_base))
+              Array.to_list (Sys.readdir dir)
               |> List.filter (fun f -> String.starts_with ~prefix f) in
             assert_equal ~msg:"no temporary signature sibling is left"
               ~printer:(String.concat ", ") [] temp_siblings;
@@ -4753,25 +4887,15 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~msg:"valid export runs under ocaml" ~printer:string_of_int
               0 (Sys.command ("ocaml -noinit " ^ Filename.quote (ok_base ^ ".ml")))));
       "#335: rerunning after a failed ocamlc check regenerates and exits non-zero" >:: (fun () ->
-        let bad_source = Filename.temp_file "invargent_335_bad" ".gadt" in
-        let bad_base = Filename.chop_suffix bad_source ".gadt" in
-        let custom_ml = bad_base ^ "_custom.ml" in
-        let custom_base = Filename.chop_suffix custom_ml ".ml" in
-        let user_source = Filename.temp_file "invargent_335_user" ".gadt" in
-        let user_base = Filename.chop_suffix user_source ".gadt" in
-        let blocked_source = Filename.temp_file "invargent_335_blocked" ".gadt" in
-        let blocked_base = Filename.chop_suffix blocked_source ".gadt" in
-        let blocked_dir = blocked_base ^ ".ml.failed" in
-        let cleanup base =
-          List.iter (fun ext -> remove_if_exists (base ^ ext))
-            [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-        Fun.protect ~finally:(fun () ->
-            cleanup bad_base;
-            cleanup custom_base;
-            cleanup user_base;
-            (if Sys.file_exists blocked_dir && Sys.is_directory blocked_dir then
-               Unix.rmdir blocked_dir);
-            cleanup blocked_base) (fun () ->
+        with_export_dir (fun dir ->
+            let bad_base = Filename.concat dir "invargent_335_bad" in
+            let bad_source = bad_base ^ ".gadt" in
+            let custom_ml = bad_base ^ "_custom.ml" in
+            let user_base = Filename.concat dir "invargent_335_user" in
+            let user_source = user_base ^ ".gadt" in
+            let blocked_base = Filename.concat dir "invargent_335_blocked" in
+            let blocked_source = blocked_base ^ ".gadt" in
+            let blocked_dir = blocked_base ^ ".ml.failed" in
             write_text_file bad_source
               "external let bad : Int = \"unbound_ocaml_identifier_335\"\n\
                let x = bad\n";
@@ -5036,10 +5160,10 @@ let pick = efunction
         "kept_discarded_retry";
       "#80: abd_branches retries with discarded cases kept under default flags" >:: (fun () ->
         let source = input_file (example_path "kept_discarded_retry" ^ ".gadt") in
-        let reached = Strategy.without [] (fun () ->
-            ignore (infer_source source);
-            List.memq Strategy.keep_discarded_retry (Strategy.reached ())) in
-        assert_bool "keep_discarded_retry should be reached" reached;
+        let _, reached =
+          TestFixtures.reached_during (fun () -> ignore (infer_source source)) in
+        assert_bool "keep_discarded_retry should be reached"
+          (List.memq Strategy.keep_discarded_retry reached);
         assert_rejects "k = 1 is outside the inferred domain"
           Num_abduction (source ^ "\nlet bad = f (Left CA) M 1 0"));
       "recursive uses satisfy the written guard" >:: (fun () ->
@@ -5180,7 +5304,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                   Terms.reset_state ();
                   Infer.reset_state ();
                   let program = InvarGenT.parse (Lexing.from_string source) in
-                  let _, annot = infer_program ~solver program in
+                  let _, annot = infer_program ~solver ~source program in
                   check_and_run annot;
                   assert_equal ~msg:"expected one solver call for the written recursive item"
                     ~printer:string_of_int 1 !written_calls);
@@ -5190,7 +5314,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                   Terms.reset_state ();
                   Infer.reset_state ();
                   let program = InvarGenT.parse (Lexing.from_string source) in
-                  let _, annot = infer_program ~solver program in
+                  let _, annot = infer_program ~solver ~source program in
                   InvarGenT.check_annotated annot;
                   assert_equal ~msg:"expected one solver call under default strategies"
                     ~printer:string_of_int 1 !written_calls;
@@ -6799,10 +6923,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
          [NumS.aggregate_result_caps]. *)
       "#334: shared_result_allowance_2 reaches affine_retry and fails without affine recovery" >:: (fun () ->
         let source = input_file (example_path "shared_result_allowance_2" ^ ".gadt") in
-        let (sigs, _), (reached, trace) =
-          Strategy.without [] (fun () ->
-            let res, trace = Trace.capture (fun () -> infer_source ~check:false source) in
-            res, (Strategy.reached (), trace)) in
+        let ((sigs, _), trace), reached =
+          TestFixtures.reached_during (fun () ->
+              Trace.capture (fun () -> infer_source ~check:false source)) in
         assert_bool "default run must reach affine_retry"
           (List.memq Strategy.affine_retry reached);
         assert_bool "default run must stop at affine_retry without falling through to joint_retry"
@@ -7593,7 +7716,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
          "liquid_bsearch.existential.tested"]
         "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false"
         (fun read_floor ->
-        let (_, tested_annotated_src as tested_annotated) =
+        let tested_annotated =
           read_floor "liquid_bsearch.existential.tested_annotated" in
         let sigs, annot = infer_floor tested_annotated in
         Checker.check_program annot;
@@ -7618,7 +7741,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            rejects on the unreachable [else NotFound] arm of [if lo <= m]. *)
         let dead_arm = "      else assert false" in
         let orig_annotated =
-          replace_all tested_annotated_src ~sub:dead_arm ~by:"      else NotFound" in
+          replace_all tested_annotated.source ~sub:dead_arm ~by:"      else NotFound" in
         let saved_flag = !Defs.deadcode_flag in
         Defs.deadcode_flag := false;
         Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag) (fun () ->
@@ -7636,7 +7759,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            #247's hidden-witness premise completion it converges to the same
            signatures, checks, and runs; its pre-#254 original reaches #205's
            post-convergence arm check on line 38. *)
-        let (_, tested_src as tested) =
+        let tested =
           read_floor "liquid_bsearch.existential.tested" in
         let sigs_t, annot_t = infer_floor tested in
         Checker.check_program annot_t;
@@ -7658,7 +7781,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             "  assert (bsearch 5 [|1; 3; 4; 7|] = NotFound)")
           annot_t);
         let orig_tested =
-          replace_all tested_src ~sub:dead_arm ~by:"      else NotFound" in
+          replace_all tested.source ~sub:dead_arm ~by:"      else NotFound" in
         let saved_flag_t = !Defs.deadcode_flag in
         Defs.deadcode_flag := false;
         Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag_t) (fun () ->
@@ -7979,18 +8102,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
           "File \"<inline source>\", line 1, characters 24-36:\n\
            No answer in type: assert false is reachable\n"
           "let rec fail = fun x -> assert false\ntest fail 0";
-        Strategy.without [] (fun () ->
-            check_message "guarded external caller preserves assert false through guardless_callers"
-              Defs.Type_sort
-              "File \"<inline source>\", line 4, characters 24-36:\n\
-               No answer in type: assert false is reachable\n"
-              ("datatype Box\n\
-                datacons B : ∀n[0 ≤ n]. Box\n\
-                external let box : Box = \"B\"\n\
-                let rec fail = fun x -> assert false\n\
-                test (match box with B -> fail True)");
-            assert_bool "guardless_callers should be reached"
-              (List.memq Strategy.guardless_callers (Strategy.reached ())));
+        let _, reached =
+          TestFixtures.reached_during (fun () ->
+              check_message "guarded external caller preserves assert false through guardless_callers"
+                Defs.Type_sort
+                "File \"<inline source>\", line 4, characters 24-36:\n\
+                 No answer in type: assert false is reachable\n"
+                ("datatype Box\n\
+                  datacons B : ∀n[0 ≤ n]. Box\n\
+                  external let box : Box = \"B\"\n\
+                  let rec fail = fun x -> assert false\n\
+                  test (match box with B -> fail True)")) in
+        assert_bool "guardless_callers should be reached"
+          (List.memq Strategy.guardless_callers reached);
         check_message "order sort reachable assert false" Defs.Order_sort
           "File \"<inline source>\", line 6, characters 26-38:\n\
            No answer in order: assert false is reachable\n"
@@ -8187,10 +8311,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  List.exists (starts_with "TRACE solve timeout") lines in
                let (default_flags, reached), default_trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "attempt 1 fails in term abduction" Type_abduction
                            (fun () -> ignore (infer_source ~check:false source));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "branch_packages should be reached"
                  (List.memq Strategy.branch_packages reached);
                assert_bool "branch_packages retry should actually hit solver timeout"
@@ -8237,10 +8361,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  List.exists (starts_with "TRACE solve failed") lines in
                let (default_flags, reached), default_trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "attempt 1 runs out of iterations" Not_converging
                            (fun () -> ignore (infer_source ~check:false iter_vs_num));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "value_patterns should be reached on iter_vs_num"
                  (List.memq Strategy.value_patterns reached);
                assert_bool "value_patterns retry should actually run and fail numerically"
@@ -8292,10 +8416,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  List.length (List.filter (starts_with "TRACE solve failed") lines) in
                let (default_flags, reached), default_trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "attempt 1 exhausts numeric timeout" Num_budget
                            (fun () -> ignore (infer_source ~check:false num_timeout_vs_deadcode));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "value_patterns should be reached on num_timeout_vs_deadcode"
                  (List.memq Strategy.value_patterns reached);
                assert_bool "numeric timeout flag from attempt 1 must survive"
@@ -8496,10 +8620,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                assert_bool "producers must actually set deadcode" prod_flags.Defs.deadcode;
                assert_bool "producers do not set term_timeout" (not prod_flags.Defs.term_timeout);
                let default_flags, reached =
-                 Strategy.without [] (fun () ->
+                 TestFixtures.reached_during (fun () ->
                      assert_rejected "caller opening fails in term abduction" Type_abduction
                        (fun () -> ignore (infer_source ~check:false with_caller));
-                     Defs.save_solver_flags (), Strategy.reached ()) in
+                     Defs.save_solver_flags ()) in
                assert_bool "call_inputs should be reached"
                  (List.memq Strategy.call_inputs reached);
                assert_bool "producers' deadcode must not leak past call_inputs fallback"
@@ -8581,11 +8705,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
              Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
                let (flags, reached), trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "failed export replay preserves Hidden_extremum"
                            Hidden_extremum
                            (fun () -> ignore (infer_source ~check:false source));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "export_precondition should be reached"
                  (List.memq Strategy.export_precondition reached);
                assert_bool "export_precondition replay should actually run"
@@ -9210,14 +9334,15 @@ let check_half : ∀x. Num x → Bool = fun x ->
         ~around:(skip_long_fixture "long test: 57s")
         "liquid_fft_exact";
       "#381: the refuted exact FFT call needs one search" >:: (fun () ->
-        Strategy.without [] (fun () ->
-            let (), lines = Trace.capture (fun () ->
-                assert_fixture_refuted "liquid_fft_exact"
-                  "does not follow (type), in the definition of fft") in
-            assert_equal ~printer:string_of_int 1
-              (List.length (List.filter (starts_with "TRACE solve converged ") lines));
-            assert_bool "the failed divisibility check reached affine_retry"
-              (not (List.memq Strategy.affine_retry (Strategy.reached ())))));
+        let ((), lines), reached =
+          TestFixtures.reached_during (fun () ->
+              Trace.capture (fun () ->
+                  assert_fixture_refuted "liquid_fft_exact"
+                    "does not follow (type), in the definition of fft")) in
+        assert_equal ~printer:string_of_int 1
+          (List.length (List.filter (starts_with "TRACE solve converged ") lines));
+        assert_bool "the failed divisibility check reached affine_retry"
+          (not (List.memq Strategy.affine_retry reached)));
       test_case ~around:skip_debug_fixture "liquid_fft_tests";
       test_case ~around:skip_debug_fixture "liquid_fft_tests_existential_floor";
       test_case ~around:skip_debug_fixture "liquid_fft_tests_exact";
@@ -9995,7 +10120,425 @@ let bad_local_bot =
   let rec h : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = fun _ -> True in
   h LBot
 |});
-    ]
+      "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
+      (let assert_rigid_refuses ?line ~expected_atom ~expected_name ?search source =
+         match infer_source ?search ~audit:false ~on_written_schemes:Contract.refuse source with
+         | _ -> assert_failure ("expected rigid-scheme refusal for " ^ expected_name)
+         | exception Defs.Report_toplevel (msg, loc_opt) ->
+           assert_bool ("missing definition name " ^ expected_name ^ " in:\n" ^ msg)
+             (contains msg ("The written type of " ^ expected_name ^ " is a contract"));
+           assert_bool ("missing atom " ^ expected_atom ^ " in:\n" ^ msg)
+             (contains msg expected_atom);
+           assert_bool ("missing search-answer caveat in:\n" ^ msg)
+             (contains msg "The search chose this answer; it does not prove that the written type fails.");
+           (match line, loc_opt with
+            | Some expected_line, Some loc ->
+              assert_equal ~msg:("error line for " ^ expected_name)
+                ~printer:string_of_int expected_line loc.Defs.beg_pos.Lexing.pos_lnum
+            | Some _, None ->
+              assert_failure ("expected location for " ^ expected_name)
+            | None, Some _ -> ()
+            | None, None ->
+              assert_failure ("expected location for " ^ expected_name)) in
+       let id_src = "let id : ∀a. a → a = fun x -> True\n" in
+       let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
+       let unbox_src =
+         "datatype Box : type\ndatacons B : ∀a. a ⟶ Box a\n\
+          let unbox : ∀a, b. Box a → b = fun x -> match x with B y -> y\n" in
+       let unbox_flex =
+         "datatype Box : type\ndatacons B : ∀a. a ⟶ Box a\n\
+          let unbox : ∀a, b[_]. Box a → b = fun x -> match x with B y -> y\n" in
+       let zero_src = "let rec zero : ∀n. Integer n → Integer n = fun x -> 0\n" in
+       let zero_flex = "let rec zero : ∀n[_]. Integer n → Integer n = fun x -> 0\n" in
+       let bad_src =
+         "let bad : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k = fun a b -> a\n" in
+       let bad_flex =
+         "let bad : ∀m, n, k[k = max (m, n) ∧ _]. Integer m → Integer n → Integer k = fun a b -> a\n" in
+       let bad_guarded =
+         "let bad : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k =\n\
+         \  fun a b -> if b <= a then a else b\n" in
+       let g_src =
+         "datatype Phantom : int\n\
+          external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n\
+          external let use : ∀i,k[i ≤ max(k, 3)]. Integer i → Phantom k → Bool = \"fun a _ -> true\"\n\
+          let g : ∀n. Integer n → Bool = fun x ->\n\
+         \  let rec loop : ∀i. Integer i → Bool = fun i -> use i (mk 0) in\n\
+         \  loop x\n" in
+       let g_flex_loop_only =
+         "datatype Phantom : int\n\
+          external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n\
+          external let use : ∀i,k[i ≤ max(k, 3)]. Integer i → Phantom k → Bool = \"fun a _ -> true\"\n\
+          let g : ∀n. Integer n → Bool = fun x ->\n\
+         \  let rec loop : ∀i[_]. Integer i → Bool = fun i -> use i (mk 0) in\n\
+         \  loop x\n" in
+       let g_flex_both =
+         "datatype Phantom : int\n\
+          external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n\
+          external let use : ∀i,k[i ≤ max(k, 3)]. Integer i → Phantom k → Bool = \"fun a _ -> true\"\n\
+          let g : ∀n[_]. Integer n → Bool = fun x ->\n\
+         \  let rec loop : ∀i[_]. Integer i → Bool = fun i -> use i (mk 0) in\n\
+         \  loop x\n" in
+       let pat_preamble =
+         "datatype T : int\n\
+          datacons A : ∀k[k = 0]. Integer k ⟶ T k\n\
+          external let mk_zero_val : ∀k[k = 0]. T k = \"A 0\"\n" in
+       let ord_preamble =
+         "order Low ≤ High\n\
+          datatype Lvl : order\n\
+          external let need_high : ∀o[High ≤ o]. Lvl o → Bool = \"fun _ -> true\"\n" in
+       let lat_preamble =
+         "lattice A ≤ Top\n\
+          datatype Cap : lattice\n\
+          external let need_a : ∀e[A ≤ e]. Cap e → Bool = \"fun _ -> true\"\n" in
+       [
+         "default off keeps published types" >:: (fun () ->
+           List.iter (fun (name, expected, src) ->
+               let sigs, _ = infer_source ~audit:false src in
+               let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+               assert_bool (Printf.sprintf "default %s: expected %s, got %s" name expected actual)
+                 (equal_signature_tokens expected actual))
+             [
+               "id", "Bool → Bool", id_src;
+               "unbox", "∀a. Box a → a", unbox_src;
+               "zero", "Integer 0 → Integer 0", zero_src;
+               "bad", "∀k, n[k ≤ n]. Integer n → Integer k → Integer n", bad_src;
+               "g", "∀n[n ≤ 5]. Integer n → Bool", g_src;
+             ]);
+         "refuses id" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"id" ~expected_atom:"a = Bool" id_src);
+         "refuses implicit toplevel binder keeping written name" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"id" ~expected_atom:"b = Bool"
+             "let id : b → b = fun x -> True\n");
+         "refuses unbox" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"unbox" ~expected_atom:"a = b" unbox_src);
+         "refuses zero" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"zero" ~expected_atom:"n = 0" zero_src);
+         "refuses bad" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"bad" ~expected_atom:"n ≤ m" bad_src);
+         "refuses g at inner loop" >:: (fun () ->
+           assert_rigid_refuses ~line:5 ~expected_name:"loop" ~expected_atom:"i ≤ 5" g_src);
+         "refuses g when only loop is flexible" >:: (fun () ->
+           assert_rigid_refuses ~line:4 ~expected_name:"g" ~expected_atom:"n ≤ 5" g_flex_loop_only);
+         "refuses type specialization exposing bounded index with explicit binder" >:: (fun () ->
+           let src =
+             "external let need : ∀y[0 ≤ y]. Num y → Bool = \"fun _ -> true\"\n\
+              let f : ∀a. a → Bool = fun x -> need x\n" in
+           let seen = ref [] in
+           ignore (infer_source ~audit:false
+                     ~on_written_schemes:(fun vs -> seen := !seen @ vs) src);
+           (match !seen with
+            | [{ Contract.name = "f"; outcome = Contract.Strengthened ([w], atoms); _ }] ->
+              let formatted = Contract.format_strengthened [w] atoms in
+              let wn = Defs.var_str w in
+              assert_equal ~msg:("expected 2 linked atoms in " ^ formatted)
+                ~printer:string_of_int 2 (List.length atoms);
+              assert_bool ("expected explicit binder in " ^ formatted)
+                (contains formatted ("∃" ^ wn ^ "."));
+              assert_bool ("expected a = (Num " ^ wn ^ ") in " ^ formatted)
+                (contains formatted ("a = (Num " ^ wn ^ ")"));
+              assert_bool ("expected 0 ≤ " ^ wn ^ " in " ^ formatted)
+                (contains formatted ("0 ≤ " ^ wn))
+            | _ -> assert_failure "expected single Strengthened verdict with linked witness for f");
+           match infer_source ~audit:false ~on_written_schemes:Contract.refuse src with
+           | _ -> assert_failure "expected rigid-scheme refusal for f"
+           | exception Defs.Report_toplevel (msg, Some _) ->
+             assert_bool ("expected explicit binder in:\n" ^ msg) (contains msg "∃")
+           | exception Defs.Report_toplevel (msg, None) ->
+             assert_failure ("expected located error for f:\n" ^ msg));
+         "flexible twins pass under Contract.refuse and leak no _" >:: (fun () ->
+           List.iter (fun (name, expected, src) ->
+               let sigs, annot = infer_source ~audit:false ~on_written_schemes:Contract.refuse src in
+               let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+               assert_bool (Printf.sprintf "flex %s: expected %s, got %s" name expected actual)
+                 (equal_signature_tokens expected actual);
+               let sig_text = Terms.pr_to_str Terms.pr_signature annot in
+               assert_bool ("_ leaked into .gadti for " ^ name ^ ":\n" ^ sig_text)
+                 (not (contains sig_text "_"));
+               let ml_text = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+               assert_bool ("_ leaked into .ml for " ^ name ^ ":\n" ^ ml_text)
+                 (not (contains ml_text "∧ _"));
+               check_and_run annot)
+             [
+               "id", "Bool → Bool", id_flex;
+               "unbox", "∀a. Box a → a", unbox_flex;
+               "zero", "Integer 0 → Integer 0", zero_flex;
+               "bad", "∀k, n[k ≤ n]. Integer n → Integer k → Integer n", bad_flex;
+               "g", "∀n[n ≤ 5]. Integer n → Bool", g_flex_both;
+             ]);
+         "callback ordering is innermost first" >:: (fun () ->
+           let recorded = ref [] in
+           ignore (infer_source ~audit:false
+                     ~on_written_schemes:(fun vs -> recorded := !recorded @ vs) g_src);
+           match !recorded with
+           | [v_loop; v_g] ->
+             assert_equal ~printer:Fun.id "loop" v_loop.Contract.name;
+             assert_bool "loop should be local" v_loop.Contract.local;
+             assert_equal ~printer:Fun.id "g" v_g.Contract.name;
+             assert_bool "g should be toplevel" (not v_g.Contract.local)
+           | vs ->
+             assert_failure (Printf.sprintf "expected 2 verdicts for g, got %d" (List.length vs)));
+         "positive neighbours, both searches, and output invariance" >:: (fun () ->
+           List.iter (fun search ->
+               assert_rigid_refuses ~search ~expected_name:"bad" ~expected_atom:"n ≤ m" bad_src;
+               let _, annot_ok =
+                 infer_source ~search ~audit:false ~on_written_schemes:Contract.refuse bad_guarded in
+               check_and_run annot_ok)
+             [InvarGenT.Old_search; InvarGenT.New_search];
+           let eq_neighbours = {|
+let eq_zero : ∀n[n = 0]. Integer n → Integer n = fun x -> 0
+let eq_ty : ∀a, b[a = b]. a → b = fun x -> x
+let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
+|} in
+           let _, annot_plain = infer_source ~audit:false eq_neighbours in
+           let _, annot_obs =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse eq_neighbours in
+           assert_equal ~printer:Fun.id
+             (Terms.pr_to_str Terms.pr_signature annot_plain)
+             (Terms.pr_to_str Terms.pr_signature annot_obs);
+           assert_equal ~printer:Fun.id
+             (Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot_plain)
+             (Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot_obs));
+         "#129 guard-only k preserved under rigid check" >:: (fun () ->
+           let src_129 =
+             "external let need : ∀n[n ≤ 0]. Integer n → Bool = \"fun _ -> true\"\n\
+              let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n\
+              let at_boundary = f 0\n" in
+           let v_129 = ref [] in
+           let _, annot_129 =
+             infer_source ~audit:false
+               ~on_written_schemes:(fun vs -> v_129 := !v_129 @ vs; Contract.refuse vs)
+               src_129 in
+           InvarGenT.check_annotated annot_129;
+           assert_bool "expected Satisfied verdict for #129 f"
+             (List.exists (fun v ->
+                  v.Contract.name = "f" && v.Contract.outcome = Contract.Satisfied) !v_129));
+         "refuses same-name local shadowing" >:: (fun () ->
+           let shadow_src =
+             "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+              let f : ∀n[0 ≤ n]. Integer n → Integer n = fun x ->\n\
+             \  let rec g : ∀n. Integer n → Integer n = fun y -> need_nonneg y in\n\
+             \  let _ = g x in x\n" in
+           assert_rigid_refuses ~line:3 ~expected_name:"g" ~expected_atom:"0 ≤ n" shadow_src);
+         "refuses test-scope leakage from outer definition" >:: (fun () ->
+           let test_scope_src =
+             "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+              let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun x -> need_nonneg x\n\
+              test (let rec h : ∀n. Integer n → Bool = fun y -> need_nonneg y in h 0)\n" in
+           assert_rigid_refuses ~line:3 ~expected_name:"h" ~expected_atom:"0 ≤ n" test_scope_src);
+         "local branch facts discharge outer variable and still refuse inner binder" >:: (fun () ->
+           let branch_ok =
+             "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+              let f : ∀n. Integer n → Bool = fun x ->\n\
+             \  if 0 <= x then\n\
+             \    let rec h : ∀i. Integer i → Bool = fun _ -> need_nonneg x in\n\
+             \    h 0\n\
+             \  else False\n" in
+           let _, annot_br =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse branch_ok in
+           check_and_run annot_br;
+           let branch_bad =
+             "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+              let f : ∀n. Integer n → Bool = fun x ->\n\
+             \  if 0 <= x then\n\
+             \    let rec h : ∀i. Integer i → Bool = fun y -> need_nonneg y in\n\
+             \    h x\n\
+             \  else False\n" in
+           assert_rigid_refuses ~line:4 ~expected_name:"h" ~expected_atom:"0 ≤ i" branch_bad);
+         "nested local shadowing preserves guard-only binder images and GADT refinement" >:: (fun () ->
+           let nested_shadow_src =
+             "external let need : ∀n[n ≤ 0]. Integer n → Bool = \"fun _ -> true\"\n\
+              let f = fun x ->\n\
+             \  let rec g : ∀n, k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun a ->\n\
+             \    let rec h : ∀n, k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun b -> need b in\n\
+             \    h a\n\
+             \  in g x\n" in
+           let _, annot_nested_shadow =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse nested_shadow_src in
+           check_and_run annot_nested_shadow;
+           let gadt_local_src =
+             "datatype Tag : type\n\
+              datacons BoolTag : Tag Bool\n\
+              let f : ∀a. Tag a → a → a = fun t x ->\n\
+             \  match t with\n\
+             \  | BoolTag ->\n\
+             \    let rec h : a → a = fun y -> if y then False else True in\n\
+             \    h x\n" in
+           let _, annot_gadt_local =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse gadt_local_src in
+           check_and_run annot_gadt_local;
+           (* Flexible outer scheme exposing a fresh index witness passes the
+              renamed witness into nested rigid local checks (#468 round 2). *)
+           let flex_outer_local_src =
+             "external let need : ∀y[0 ≤ y]. Num y → Bool = \"fun _ -> true\"\n\
+              let f : ∀a[_]. a → Bool = fun x ->\n\
+             \  let rec g : a → a = fun y -> y in\n\
+             \  need (g x)\n" in
+           let _, annot_flex_outer =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse flex_outer_local_src in
+           check_and_run annot_flex_outer);
+         "refuses pattern let narrowing and accepts flexible, exact, and packed twins" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"n" ~expected_atom:"k = 0"
+             (pat_preamble ^ "let A n : ∀k[k ≤ 0]. T k = mk_zero_val\n");
+           let _, annot_pat_flex =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse
+               (pat_preamble ^ "let A n : ∀k[k ≤ 0 ∧ _]. T k = mk_zero_val\n") in
+           check_and_run annot_pat_flex;
+           let _, annot_pat_exact =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse
+               (pat_preamble ^ "let A n : ∀k[k = 0]. T k = mk_zero_val\n") in
+           check_and_run annot_pat_exact;
+           let pat_packed =
+             "datatype Pack\n\
+              datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Pack\n\
+              let Mk x : Pack = Mk 1\n" in
+           let _, annot_packed =
+             infer_source ~audit:false ~on_written_schemes:Contract.refuse pat_packed in
+           check_and_run annot_packed);
+         "refuses order strengthening and accepts flexible/exact twins" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"f" ~expected_atom:"High ≤ o"
+             (ord_preamble ^ "let f : ∀o. Lvl o → Bool = fun x -> need_high x\n");
+           ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                     (ord_preamble ^ "let f : ∀o[_]. Lvl o → Bool = fun x -> need_high x\n"));
+           ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                     (ord_preamble ^ "let f : ∀o[High ≤ o]. Lvl o → Bool = fun x -> need_high x\n")));
+         "refuses lattice strengthening and accepts flexible/exact twins" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"f" ~expected_atom:"A ≤ e"
+             (lat_preamble ^ "let f : ∀e. Cap e → Bool = fun x -> need_a x\n");
+           ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                     (lat_preamble ^ "let f : ∀e[_]. Cap e → Bool = fun x -> need_a x\n"));
+           ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                     (lat_preamble ^ "let f : ∀e[A ≤ e]. Cap e → Bool = fun x -> need_a x\n")));
+         "source printer round-trip preserves flexible bit" >:: (fun () ->
+           let roundtrip_src =
+             "let f : ∀a[_]. a → a = fun x -> x\n\
+              let rec g : ∀n[0 ≤ n ∧ _]. Integer n → Integer n = fun x ->\n\
+             \  let rec h : ∀[_]. Integer n → Integer n = fun y -> y in\n\
+             \  h x\n" in
+           let print_prog s =
+             Terms.reset_state ();
+             Format.asprintf "%a" Terms.pr_program (InvarGenT.parse (Lexing.from_string s)) in
+           let printed = print_prog roundtrip_src in
+           assert_bool printed (contains printed "∀a[_]");
+           assert_bool printed (contains printed "0 ≤ n ∧ _");
+           assert_bool printed (contains printed "∀[_]");
+           assert_equal ~printer:Fun.id printed (print_prog printed);
+           Terms.reset_state ();
+           match InvarGenT.parse (Lexing.from_string printed) with
+           | [Terms.LetVal (_, _, _, Some { flexible = true; _ }, _);
+              Terms.LetRecVal (_, _, Terms.Lam (_, [(_, _, Terms.Letrec (_, Some { flexible = true; _ }, "h", _, _, _))], _),
+                               Some { flexible = true; _ }, _, _)] -> ()
+           | _ -> assert_failure ("round-trip lost flexible bit:\n" ^ printed));
+         "gauss refused without _ and matches .gadti.target with _" >:: (fun () ->
+           let gauss_base = example_path "liquid_gauss_harder_annotated_inplace" in
+           let gauss_src = input_file (gauss_base ^ ".gadt") in
+           let gauss_target = input_file (gauss_base ^ ".gadti.target") in
+           let gauss_flex = replace_all gauss_src
+               ~sub:"let gauss : ∀n1, n2. Matrix (n1, n2) → ()"
+               ~by:"let gauss : ∀n1, n2[_]. Matrix (n1, n2) → ()" in
+           assert_bool "expected gauss signature in fixture" (gauss_flex <> gauss_src);
+           assert_rigid_refuses ~expected_name:"gauss" ~expected_atom:"1 ≤ n1" gauss_src;
+           let tmp_gadt = Filename.temp_file "invargent_gauss_flex_" ".gadt" in
+           let tmp_base = Filename.chop_suffix tmp_gadt ".gadt" in
+           Fun.protect ~finally:(fun () ->
+               List.iter (fun ext -> remove_if_exists (tmp_base ^ ext))
+                 [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
+               write_text_file tmp_gadt gauss_flex;
+               Terms.reset_state ();
+               Infer.reset_state ();
+               ignore (InvarGenT.process_file ~search:(selected_search ())
+                         ~do_sig:true ~do_ml:false ~verif_ml:false
+                         ~on_written_schemes:Contract.refuse tmp_gadt);
+               assert_equal ~printer:Fun.id gauss_target (input_file (tmp_base ^ ".gadti"))));
+         "folded_cyclic_value passes rigid check without projection limit" >:: (fun () ->
+           let folded_src = input_file (example_path "folded_cyclic_value" ^ ".gadt") in
+           ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse folded_src));
+         "holed definition reports both solved hole goals and deferred rigid refusal" >:: (fun () ->
+           let check_g_goal_json out =
+             let marker = "\"item\": \"g\"" in
+             let idx =
+               let mlen = String.length marker and olen = String.length out in
+               let rec find i =
+                 if i + mlen > olen then assert_failure ("missing g entry in JSON:\n" ^ out)
+                 else if String.sub out i mlen = marker then i
+                 else find (i + 1) in
+               find 0 in
+             let tail = String.sub out idx (String.length out - idx) in
+             assert_bool ("expected g to have status goal in JSON:\n" ^ tail)
+               (contains tail "\"status\": \"goal\"");
+             assert_bool ("g must not be unsolved or unreached in JSON:\n" ^ tail)
+               (not (contains tail "\"unsolved\"") && not (contains tail "\"unreached\"")) in
+           let holed_src =
+             "let f : ∀a. a → a = fun x -> let _ = ? in True\n\
+              let g = fun y -> ?\n" in
+           let status, out, err, produced = run_hole_cli ~args:["-rigid_schemes"] holed_src in
+           assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+           assert_equal ~printer:(String.concat ", ") [] produced;
+           assert_equal ~printer:Fun.id "" err;
+           assert_bool ("expected hole report for f in:\n" ^ out) (contains out "Hole in f");
+           assert_bool ("expected hole report for g in:\n" ^ out) (contains out "Hole in g");
+           assert_bool ("expected rigid-scheme refusal for f after hole reports:\n" ^ out)
+             (contains out "The written type of f is a contract");
+           assert_bool ("expected missing equation a = Bool for f:\n" ^ out)
+             (contains out "a = Bool");
+           let status_json, out_json, err_json, produced_json =
+             run_hole_cli ~args:["-holes_json"; "-rigid_schemes"] holed_src in
+           assert_equal ~msg:(out_json ^ err_json) ~printer:pr_process_status
+             (Unix.WEXITED 2) status_json;
+           assert_equal ~printer:(String.concat ", ") [] produced_json;
+           check_g_goal_json out_json;
+           assert_bool ("stdout JSON must stay clean of refusal text:\n" ^ out_json)
+             (not (contains out_json "a = Bool"));
+           assert_bool ("expected rigid refusal on stderr after JSON holes:\n" ^ err_json)
+             (contains err_json "The written type of f is a contract"
+              && contains err_json "a = Bool");
+           (* A later inference error must keep both g's solved hole goal and f's refusal. *)
+           let holed_then_fail = holed_src ^ "let h = missing\n" in
+           let status_f, out_f, err_f, produced_f =
+             run_hole_cli ~args:["-rigid_schemes"] holed_then_fail in
+           assert_equal ~msg:(out_f ^ err_f) ~printer:pr_process_status (Unix.WEXITED 2) status_f;
+           assert_equal ~printer:(String.concat ", ") [] produced_f;
+           assert_equal ~printer:Fun.id "" err_f;
+           assert_bool ("expected Hole in g in:\n" ^ out_f) (contains out_f "Hole in g");
+           assert_bool ("expected f's refusal in:\n" ^ out_f) (contains out_f "a = Bool");
+           assert_bool ("expected h's inference error in:\n" ^ out_f)
+             (contains out_f "Undefined variable missing");
+           let status_fj, out_fj, err_fj, produced_fj =
+             run_hole_cli ~args:["-holes_json"; "-rigid_schemes"] holed_then_fail in
+           assert_equal ~msg:(out_fj ^ err_fj) ~printer:pr_process_status
+             (Unix.WEXITED 2) status_fj;
+           assert_equal ~printer:(String.concat ", ") [] produced_fj;
+           check_g_goal_json out_fj;
+           assert_bool ("stdout JSON must stay clean of errors:\n" ^ out_fj)
+             (not (contains out_fj "a = Bool") && not (contains out_fj "Undefined variable missing"));
+           assert_bool ("expected both f's refusal and h's error on stderr:\n" ^ err_fj)
+             (contains err_fj "a = Bool" && contains err_fj "Undefined variable missing"));
+         "CLI -rigid_schemes exits 2 without writing files and accepts _" >:: (fun () ->
+           let cli_options, _ = InvarGenT.cli_options () in
+           assert_bool "expected -rigid_schemes in cli_options"
+             (List.exists (fun ((flag, _, _), _) -> flag = "-rigid_schemes") cli_options);
+           let cli_src = Filename.temp_file "invargent_rigid_cli_" ".gadt" in
+           let cli_base = Filename.chop_suffix cli_src ".gadt" in
+           Fun.protect ~finally:(fun () ->
+               List.iter (fun ext -> remove_if_exists (cli_base ^ ext))
+                 [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
+               write_text_file cli_src zero_src;
+               let status, out = run_invargent_cli ["-rigid_schemes"; cli_src] in
+               assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+               assert_bool out (contains out "n = 0");
+               assert_bool out (contains out "The search chose this answer");
+               assert_bool "refused -rigid_schemes must not write .gadti"
+                 (not (Sys.file_exists (cli_base ^ ".gadti")));
+               assert_bool "refused -rigid_schemes must not write .ml"
+                 (not (Sys.file_exists (cli_base ^ ".ml")));
+               write_text_file cli_src zero_flex;
+               let status_ok, out_ok = run_invargent_cli ["-rigid_schemes"; cli_src] in
+               assert_equal ~msg:out_ok ~printer:pr_process_status (Unix.WEXITED 0) status_ok;
+               assert_bool "accepted flexible -rigid_schemes must write .gadti"
+                 (Sys.file_exists (cli_base ^ ".gadti"));
+               assert_bool "flexible .gadti must not contain _"
+                 (not (contains (input_file (cli_base ^ ".gadti")) "_"))));
+       ]);
+    ])
 
 let () =
   let executable = Filename.basename Sys.executable_name in

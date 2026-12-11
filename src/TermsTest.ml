@@ -600,7 +600,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let prog = Fun.protect ~finally:reset_state (fun () ->
           Parser.program Lexer.token (Lexing.from_string source)) in
       match prog with
-      | [LetRecVal (_, "large", _, Some (_, [], Fun (TCons (a, [left]), TCons (b, [right]))), _, _)]
+      | [LetRecVal (_, "large", _, Some { scheme = (_, [], Fun (TCons (a, [left]), TCons (b, [right]))); _ }, _, _)]
         when a = numtype && b = numtype ->
         assert_equal (Some expected) (num_term_of left);
         assert_equal (Some expected) (num_term_of right)
@@ -882,7 +882,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (match prog with
        | [TypConstr _;
           ValConstr (_, CNam "Mk", _, phi, [TCons (c1, [a1]); TCons (c2, [a2])], _, [res_v], _);
-          LetRecVal (_, "zero", _, Some (_, [], Fun (_, TCons (c3, [res_idx]))), _, _)]
+          LetRecVal (_, "zero", _, Some { scheme = (_, [], Fun (_, TCons (c3, [res_idx]))); _ }, _, _)]
          when c1 = integertype && c2 = integertype && c3 = integertype ->
          (match num_term_of a1, num_term_of a2, num_term_of res_idx with
           | Some t1, Some t2, Some t3 ->
@@ -931,6 +931,82 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal ~printer:sort_str Num_sort (atom_sort atom);
       assert_equal ~printer:(pr_to_str NumDefs.pr_formula)
         [Eq (Lin (1, 1, n), Lin (1, 1, m), dummy_loc)] (NumS.sort_formula [atom]));
+
+  "#468: flexible precondition marker _ parses on definitions and fails on body-less declarations" >:::
+    (let parse source =
+       reset_state ();
+       Fun.protect ~finally:reset_state (fun () ->
+           Parser.program Lexer.token (Lexing.from_string source)) in
+     let assert_rigid_error label source =
+       let under_col = String.index source '_' in
+       match parse source with
+       | _ -> assert_failure (label ^ ": expected syntax error on _")
+       | exception Report_toplevel (msg, Some loc) ->
+         assert_bool (label ^ ": unexpected message: " ^ msg)
+           (Aux.contains msg "_ in a precondition needs a definition with a body");
+         assert_equal ~msg:(label ^ ": location on _") ~printer:string_of_int
+           under_col loc.beg_pos.Lexing.pos_cnum
+       | exception Report_toplevel (msg, None) ->
+         assert_failure (label ^ ": expected located error, got unlocated: " ^ msg) in
+     let rigid_cases = [
+       "external let", "external let f : ∀a[_]. a → a = \"fun x -> x\"";
+       "external", "external f : ∀a[_]. a → a";
+       "external with string", "external f : ∀a[_]. a → a = \"f\"";
+       "datacons arrow", "datatype T : int\ndatacons C : ∀n[_]. Integer n ⟶ T n";
+       "datacons nullary", "datatype T : int\ndatacons C : ∀n[_]. T n";
+       "type += arrow", "type T = .. : int\ntype T += C : ∀n[_]. Integer n ⟶ T n";
+       "type += nullary", "type T = .. : int\ntype T += C : ∀n[_]. T n";
+     ] in
+     [
+       "accepted forms on definitions" >:: (fun () ->
+         List.iter (fun (label, expected_phi_len, source) ->
+             match parse source with
+             | [LetRecVal (_, _, _, Some { scheme = (_, phi, _); flexible = true }, _, _)]
+             | [LetVal (_, _, _, Some { scheme = (_, phi, _); flexible = true }, _)] ->
+               assert_equal ~msg:label ~printer:string_of_int expected_phi_len (List.length phi)
+             | _ -> assert_failure (label ^ ": expected a single flexible definition"))
+           [
+             "sole _", 0, "let id : ∀a[_]. a → a = fun x -> x";
+             "trailing _", 1, "let rec f : ∀n[0 ≤ n ∧ _]. Integer n → Integer n = fun x -> x";
+             "leading _", 1, "let rec f : ∀n[_ ∧ 0 ≤ n]. Integer n → Integer n = fun x -> x";
+             "middle _", 2, "let rec f : ∀n, k[0 ≤ n ∧ _ ∧ n ≤ k]. Integer n → Integer k → Bool = fun _ _ -> True";
+             "binderless _", 0, "let id : ∀[_]. a → a = fun x -> x";
+           ];
+         match parse "let g : ∀n. Integer n → Bool = fun x -> let rec loop : ∀[_]. Integer n → Bool = fun y -> True in loop x" with
+         | [LetVal (_, _, Lam (_, [(_, _, Letrec (_, Some { scheme = ([], [], _); flexible = true }, "loop", _, _, _))], _),
+                    Some { flexible = false; _ }, _)] -> ()
+         | _ -> assert_failure "expected rigid outer g with flexible binderless local loop");
+     ]
+     @ List.map (fun (label, source) ->
+         ("refused on " ^ label) >:: (fun () -> assert_rigid_error label source))
+       rigid_cases
+     @ [
+       "refused in existential types and Parser.formula" >:: (fun () ->
+         let ex_src = "let f : ∀n. Integer n → ∃k[_]. Integer k = fun x -> x" in
+         (match InvarGenT.parse (Lexing.from_string ex_src) with
+          | _ -> assert_failure "existential [_] must be rejected"
+          | exception Report_toplevel (msg, Some loc) ->
+            assert_bool msg (Aux.contains msg "Syntax error");
+            assert_equal ~printer:string_of_int (String.index ex_src '_')
+              loc.beg_pos.Lexing.pos_cnum
+          | exception Report_toplevel (_, None) ->
+            assert_failure "expected located error for existential [_]");
+         (match Parser.formula Lexer.token (Lexing.from_string "_") with
+          | _ -> assert_failure "Parser.formula must reject _"
+          | exception Parsing.Parse_error -> ()));
+       "marker-free binderless guards stay rejected everywhere" >:: (fun () ->
+         List.iter (fun (label, src) ->
+             match InvarGenT.parse (Lexing.from_string src) with
+             | _ -> assert_failure (label ^ ": marker-free binderless guard must be rejected")
+             | exception Report_toplevel (_, Some _) -> ()
+             | exception Report_toplevel (_, None) ->
+               assert_failure (label ^ ": expected located syntax error"))
+           [
+             "let", "let f : ∀[0 ≤ 0]. Bool = True";
+             "external", "external f : ∀[0 ≤ 0]. Bool";
+             "datacons", "datatype T\ndatacons C : ∀[0 ≤ 0]. T";
+           ]);
+     ]);
 
   "#477: function types inside tuples and multi-argument constructors round-trip" >::
     (fun () ->
@@ -1036,6 +1112,119 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         "datatype Pair : type * type\ndatacons P : ∀a, b, c. Pair (a → b, b → c)";
       expect_sig_error "sort mismatch in signature"
         "datatype Box : int\nval f : ∀a. Box a");
+
+  "#489: LEXER_ALIASES entries match Lexer.token and printer spellings" >::
+    (fun () ->
+      let eval_path = TestFixtures.fixture_path "bench" "evaluate.py" in
+      let eval_text = In_channel.with_open_text eval_path In_channel.input_all in
+      let marker = "\nLEXER_ALIASES = {\n" in
+      let mlen = String.length marker and n = String.length eval_text in
+      let rec find_sub sub i =
+        let slen = String.length sub in
+        if i + slen > n then failwith ("missing " ^ sub ^ " in " ^ eval_path)
+        else if String.sub eval_text i slen = sub then i
+        else find_sub sub (i + 1) in
+      let body_start = find_sub marker 0 + mlen in
+      let body_end = find_sub "\n}" body_start in
+      let body = String.sub eval_text body_start (body_end - body_start) in
+      (* Parse Python double-quoted "alias": "canonical" pairs fail-closed. *)
+      let parse_py_string s i =
+        let len = String.length s in
+        if i >= len || s.[i] <> '"' then failwith ("expected '\"' in LEXER_ALIASES: " ^ s);
+        let buf = Buffer.create 8 in
+        let rec go j =
+          if j >= len then failwith ("unterminated string in LEXER_ALIASES: " ^ s)
+          else match s.[j] with
+            | '"' -> Buffer.contents buf, j + 1
+            | '\\' ->
+              if j + 1 >= len then failwith ("dangling escape in LEXER_ALIASES: " ^ s)
+              else (match s.[j + 1] with
+                  | '\\' | '"' as c -> Buffer.add_char buf c; go (j + 2)
+                  | c -> failwith (Printf.sprintf "unsupported escape \\%c in LEXER_ALIASES" c))
+            | c -> Buffer.add_char buf c; go (j + 1) in
+        go (i + 1) in
+      let skip_ws s i =
+        let len = String.length s in
+        let rec go j =
+          if j < len && (s.[j] = ' ' || s.[j] = '\t' || s.[j] = '\n' || s.[j] = '\r') then go (j + 1)
+          else j in
+        go i in
+      let rec parse_pairs s i acc =
+        let i = skip_ws s i in
+        if i >= String.length s then List.rev acc
+        else
+          let k, i = parse_py_string s i in
+          let i = skip_ws s i in
+          if i >= String.length s || s.[i] <> ':' then failwith "expected ':' in LEXER_ALIASES";
+          let v, i = parse_py_string s (skip_ws s (i + 1)) in
+          let i = skip_ws s i in
+          let i =
+            if i < String.length s && s.[i] = ',' then i + 1
+            else if i >= String.length s then i
+            else failwith "expected ',' in LEXER_ALIASES" in
+          parse_pairs s i ((k, v) :: acc) in
+      let aliases = parse_pairs body 0 [] in
+      assert_bool "LEXER_ALIASES must not be empty" (aliases <> []);
+      let lex_all text =
+        let buf = Lexing.from_string text in
+        let rec go acc = match Lexer.token buf with
+          | Parser.EOF -> List.rev acc
+          | tok -> go (tok :: acc) in
+        go [] in
+      let lex_single label text =
+        match lex_all text with
+        | [tok] -> tok
+        | toks ->
+          assert_failure (Printf.sprintf "%s (%S) lexed to %d tokens, expected 1"
+                            label text (List.length toks)) in
+      (* Every alias and its canonical spelling must lex to the exact same token. *)
+      let canonical_tokens = Hashtbl.create 16 in
+      List.iter (fun (alias, canonical) ->
+          let t_alias = lex_single "alias" alias in
+          let t_canon = lex_single "canonical" canonical in
+          assert_equal
+            ~msg:(Printf.sprintf "Lexer.token disagrees on %S vs %S" alias canonical)
+            t_canon t_alias;
+          match Hashtbl.find_opt canonical_tokens canonical with
+          | None -> Hashtbl.add canonical_tokens canonical t_canon
+          | Some prev -> assert_equal prev t_canon)
+        aliases;
+      (* Distinct canonical spellings must map to distinct lexer tokens. *)
+      let seen_tokens = Hashtbl.create 16 in
+      Hashtbl.iter (fun canon tok ->
+          match Hashtbl.find_opt seen_tokens tok with
+          | None -> Hashtbl.add seen_tokens tok canon
+          | Some other ->
+            assert_failure (Printf.sprintf "canonical spellings %S and %S share a lexer token"
+                              other canon))
+        canonical_tokens;
+      (* Every canonical spelling must appear in the OCaml printers' output and
+         lex to the same token when scanned from printed text. *)
+      let printed_text =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            let src =
+              "lattice A, B\n\
+               datatype Box : type * int * lattice\n\
+               datacons Mk : all a, n, e [0 <= n && \\bot <= e && e <= top && e <= A \\/ B && A /\\ B <= e]. \
+                 a * Integer n --> Box (a, n, e)\n\
+               external f : all a, n [0 <= n]. a -> ex k [k <= n]. Box (a, k, A)" in
+            let prog = Parser.program Lexer.token (Lexing.from_string src) in
+            let sig_str = pr_to_str pr_program prog in
+            let imp_str =
+              Format.asprintf "%a" Infer.pr_cnstrnt
+                (Infer.Impl ([CFalse dummy_loc], Infer.A [])) in
+            sig_str ^ "\n" ^ imp_str) in
+      let printed_tokens = lex_all printed_text in
+      Hashtbl.iter (fun canon tok ->
+          assert_bool
+            (Printf.sprintf "canonical spelling %S missing from printed output:\n%s"
+               canon printed_text)
+            (Aux.contains printed_text canon);
+          assert_bool
+            (Printf.sprintf "printed output does not lex canonical token for %S" canon)
+            (List.mem tok printed_tokens))
+        canonical_tokens);
 
 ]
 

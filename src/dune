@@ -39,6 +39,7 @@
   OrderS
   LatticeS
   NumS
+  Contract
   Proposer
   Infer
   DisjElim
@@ -120,9 +121,11 @@
   (glob_files ../jca/agent-collab/*.gadt)
   (glob_files ../bench/floor/*.gadt)
   ../bench/programs.tsv
+  ../bench/evaluate.py
   (env_var INVARGENT_TEST_SLICE)
   (env_var INVARGENT_SEARCH)
-  (env_var INVARGENT_PASS_COUNTS)))
+  (env_var INVARGENT_PASS_COUNTS)
+  (env_var INVARGENT_WRITTEN_SCHEMES)))
 
 (test
  (name CheckProgramFlags)

@@ -128,6 +128,14 @@ val a_num : NumDefs.atom -> atom
 type formula = atom list
 type typ_scheme = Defs.var_name list * formula * typ
 
+(** A type scheme written on a [let] or [let rec] definition.
+    [flexible = true] marks a precondition carrying [_], which lets
+    inference add atoms and specialize variables (#468). *)
+type written_scheme = {
+  scheme : typ_scheme;
+  flexible : bool;
+}
+
 (** Whether a scheme or constructor in an annotated program came from the
     source or was produced by inference. *)
 type provenance =
@@ -139,7 +147,7 @@ type answer = Defs.var_name list * formula
 (** User input expression. A [let rec] carries its written type scheme,
     if any. A name in the scheme that its own quantifier does not bind
     refers to the same name in the nearest enclosing written scheme. *)
-type uexpr = (typ_scheme option, unit) expr
+type uexpr = (written_scheme option, unit) expr
 
 (** [map_written_schemes f bound e] replaces the written scheme of each local
     [let rec] in [e], outermost first, by [f bound' x loc scheme]. [bound']
@@ -224,9 +232,9 @@ type struct_item =
 | PrimVal of
     string option * string * typ_scheme * (string, string) Aux.choice * lc
 | LetRecVal of
-    string option * string * uexpr * typ_scheme option * uexpr list * lc
+    string option * string * uexpr * written_scheme option * uexpr list * lc
 | LetVal of
-    string option * pat * uexpr * typ_scheme option * lc
+    string option * pat * uexpr * written_scheme option * lc
 
 (** The holes of a definition's body and tests (#432). When [filter] is
     given, only holes whose request satisfies it are returned. *)
@@ -583,6 +591,8 @@ val pr_typscheme :
   Format.formatter -> typ_scheme -> unit
 val pr_typscheme_unique_conjuncts :
   Format.formatter -> typ_scheme -> unit
+val pr_written_scheme :
+  Format.formatter -> written_scheme -> unit
 val pr_ans :
   Format.formatter -> answer -> unit
 val pr_subst : Format.formatter -> subst -> unit

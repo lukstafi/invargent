@@ -1014,7 +1014,7 @@ let cycle_callers self name params remaining =
     | [] -> acc
     | (_, LetVal (_, PVar (v, _), Var (src, _), written, lc)) :: rest
       when Strings.mem src names ->
-      let acc = match written with None -> acc | Some s ->
+      let acc = match written with None -> acc | Some { Terms.scheme = s; _ } ->
           (match demand lc s with None -> acc | Some d -> d :: acc) in
       scan (Strings.add v names) acc rest
     | (_, LetVal (_, pat, _, _, _)) :: rest -> scan (remove names pat) acc rest
@@ -1181,7 +1181,7 @@ let program_has_direct_cycle prog =
          | Some (name, params, guard, fields) ->
            match written with
            | None -> true
-           | Some scheme ->
+           | Some { Terms.scheme; _ } ->
              tests = [] && written_cycle name params guard fields scheme loc)
       | _ -> false)
     prog
@@ -1218,13 +1218,17 @@ let layers () =
           if not (Infer.problem_peek_enabled p Strategy.cycle_written) then None
           else
             match direct_cycle_match ~expect_written:true p with
-            | Some (docu, x, tag, args, lc, (Some scheme as written), [], loc,
+            | Some (docu, x, tag, args, lc, Some { Terms.scheme; _ }, [], loc,
                     name, params, guard, fields)
               when written_cycle name params guard fields scheme loc ->
               Some (fun () ->
                   let fc = build_cycle_candidate ~reusable:false
-                      docu x tag args lc written loc scheme in
-                  Answer (Infer.direct_answer fc))
+                      docu x tag args lc (Some scheme) loc scheme in
+                  let (w_vs, _, _) = scheme in
+                  let solved =
+                    Contract.{ empty_item_solved with
+                               binder_images = List.map (fun v -> v, Terms.TVar v) w_vs } in
+                  Answer (Infer.direct_answer ~solved fc))
             | _ -> None);
     } in
     (* One coordinated strategy over inferred direct cycles so [direct_cycle]
@@ -1240,7 +1244,6 @@ let layers () =
                 let ty = Terms.TCons (name, List.map (fun v -> Terms.TVar v) params) in
                 let empty () =
                   Refuse (Terms.NoAnswer (Num_sort, empty_cycle_msg, None, lc)) in
-                let on s = Infer.problem_enabled p s in
                 (* Skip disabled guards and count only proposals, including
                    an empty domain that refutes the cycle. *)
                 let try_domain s propose =
@@ -1249,7 +1252,7 @@ let layers () =
                     match propose ~params ~guard ~fields loc with
                     | Outside_directions -> Outside_directions
                     | (Empty_cycle | Cycle_guard _) as proposal ->
-                      ignore (on s);
+                      ignore (Infer.problem_enabled p s);
                       proposal in
                 let try_optional_domain s propose =
                   if not (Infer.problem_peek_enabled p s) then None
@@ -1257,7 +1260,7 @@ let layers () =
                     match propose ~params ~guard ~fields loc with
                     | None -> None
                     | Some _ as proposal ->
-                      ignore (on s);
+                      ignore (Infer.problem_enabled p s);
                       proposal in
                 match try_domain Strategy.cycle_affine affine_cycle_guard with
                 | Empty_cycle -> empty ()
