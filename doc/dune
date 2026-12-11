@@ -1,3 +1,17 @@
+; Package-level odoc index page (`_build/default/_doc/_html/invargent/index.html`),
+; linking the private libraries' hashed directories by URL (#484).
+(documentation
+ (package invargent)
+ (mld_files index))
+
+(rule
+ (alias runtest)
+ (deps
+  check_api_index.py
+  test_check_api_index.py)
+ (action
+  (run python3 -B -W error::ResourceWarning test_check_api_index.py)))
+
 ; `dune build @pdf` rebuilds the PDFs with TeXmacs and copies them into doc/.
 ; Each rule declares no targets so `dune build @all` skips it even where
 ; TeXmacs is installed; `(universe)` ensures reruns restore deleted outputs

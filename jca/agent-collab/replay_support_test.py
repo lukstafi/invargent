@@ -21,7 +21,7 @@ if "--noisy" in sys.argv:
 sys.exit(0 if "good" in open(sys.argv[-1]).read() else 2)
 """
 
-DRIVER = '''"""Stand-in driver."""
+DRIVER_PREAMBLE = '''"""Stand-in driver."""
 import replay_support
 replay_support.guard(__name__, __file__, revision="{revision}", compiler="positional")
 import subprocess
@@ -38,7 +38,9 @@ def compile_and_run(name, text):
     if result.returncode:
         raise RuntimeError(name + " rejected")
     return name
+'''
 
+DRIVER = DRIVER_PREAMBLE + '''
 
 for name, text in (("first", "good"), ("second", "bad")):
     path = work / (name + ".gadt")
@@ -72,6 +74,26 @@ with ThreadPoolExecutor(2) as pool:
         status = "accepted" if code == 0 else "rejected"
         assert re.fullmatch("accepted", status).group(0) == "accepted"
 print("threaded driver finished")
+'''
+
+
+# A nested returning helper catches a raising helper's failure inside `return`,
+# binds the caller's variable to None, and leaves the next program's verdict
+# intact, as review 14's `check` does.
+NESTED_RETURN = DRIVER_PREAMBLE + '''
+def main():
+    with open(work / "probe.log", "w") as probe:
+        def check(name, text):
+            return compile_and_run(name, text)
+
+        signature = check("first", FIRST_INPUT)
+        check("second", "good")
+        if signature is None:
+            return
+        probe.write("probed " + signature + "\\n")
+
+main()
+print("nested return finished")
 '''
 
 
@@ -148,6 +170,28 @@ assert result.returncode == 0, result
         assert skipping_lines[-1].endswith(
             "; 3 programs skipped: fourth and fifth (require legacy float mode), "
             "sixth (requires legacy float mode)"), skipping_lines[-1]
+        # A nested `return` catches a compiler failure inside the helper and
+        # returns None, so the next program keeps its verdict intact.
+        nested = replay(work, "abcdef0", before='FIRST_INPUT = "bad"', template=NESTED_RETURN)
+        assert nested.returncode == 0, nested.stdout + nested.stderr
+        nested_lines = nested.stdout.splitlines()
+        assert "nested return finished" in nested_lines, nested.stdout
+        nested_statuses = [line.split()[0] for line in nested_lines
+                           if line.split() and line.split()[0] in ("same", "differs")]
+        assert nested_statuses == ["differs", "same"], nested.stdout
+        assert "RuntimeError: first rejected" in nested.stdout, nested.stdout
+        assert "unfinished" not in nested.stdout, nested.stdout
+        assert "UnboundLocalError" not in nested.stdout, nested.stdout
+        assert nested_lines[-1].startswith(
+            "replay: driver.py: 2 programs, 1 with behaviour that differs from revision abcdef0"), nested_lines[-1]
+        assert (work / "probe.log").read_text() == "", (work / "probe.log").read_text()
+        nested_ok = replay(work, "abcdef0", before='FIRST_INPUT = "good"', template=NESTED_RETURN)
+        assert nested_ok.returncode == 0, nested_ok.stdout + nested_ok.stderr
+        nested_ok_lines = nested_ok.stdout.splitlines()
+        nested_ok_statuses = [line.split()[0] for line in nested_ok_lines
+                              if line.split() and line.split()[0] in ("same", "differs")]
+        assert nested_ok_statuses == ["same", "same"], nested_ok.stdout
+        assert (work / "probe.log").read_text() == "probed first\n", (work / "probe.log").read_text()
         # A subprocess that cannot be launched fails the driver, even after a difference.
         missing = replay(work, "abcdef0", template=DRIVER.replace(
             'print("driver finished")', 'subprocess.run(["no-such-ocaml-here"])'))

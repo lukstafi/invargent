@@ -133,6 +133,13 @@ module type S = sig
     ((Defs.var_name list * formula) * Defs.solver_flags,
      exn * Defs.solver_flags) result
 
+  (** Disjunction elimination over live source branches [(premise, conclusion)]
+      indexed from [0]. Each region in the fourth result component is paired
+      with its source branch index. One source branch may return several
+      indexed regions, and the host forms the Cartesian product of regions
+      with the same branch index across sorts in each sort's order; when the
+      first sort's list is empty, the host seeds one empty formula per live
+      branch before taking that product with each later sort. *)
   val disjelim :
     Defs.quant_ops ->
     ?previous:formula ->
@@ -208,7 +215,9 @@ module type HOST = sig
   val sort_discards : Defs.sort -> discard -> Terms.formula list
 
   val abd :
-    settings:Settings.t -> sort_negatives:bool -> Defs.quant_ops -> abd_call ->
+    settings:Settings.t -> sort_negatives:bool ->
+    call_inputs:Terms.sep_formula list ->
+    Defs.quant_ops -> abd_call ->
     discard:discard ->
     Problem.abd_branch list ->
     (Terms.formula * Defs.loc) list ->
@@ -236,6 +245,8 @@ end
     the numeric sort is rewritten. The two clause checks receive the live {!Quantifier.t} so
     updates to [b_vs] and [b_renaming] stay visible to post-convergence checks. *)
 module type LEGACY = sig
+  type proposal
+
   val is_solver_limit : Defs.solver_flags -> exn -> bool
   val allow_fractional : Problem.raw_branch list -> NumDefs.atom -> bool
 
@@ -245,10 +256,11 @@ module type LEGACY = sig
 
   val check_hidden_extrema :
     Quantifier.t ->
+    can_export:bool ->
     written:Problem.written_contract option ->
     brs:Problem.raw_branch list ->
     rol:Terms.answer Problem.Pred.Map.t ->
     sol:Terms.answer Problem.Pred.Map.t ->
     residual:Terms.formula ->
-    Terms.formula option
+    (Terms.formula option, proposal) result
 end

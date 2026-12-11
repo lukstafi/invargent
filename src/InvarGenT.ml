@@ -29,7 +29,7 @@ let solve_checked_with ?(search = Old_search) ?settings ?on_unreachable_arm
   | Old_search ->
     Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
   | New_search ->
-    SearchAdapters.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+    SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
 
 let solve_checked ?search check_only =
   solve_checked_with ?search check_only
@@ -59,6 +59,18 @@ let parse lexbuf =
               Some (make_loc (Lexing.lexeme_start_p lexbuf)
                       (Lexing.lexeme_end_p lexbuf))))
 
+(** Parses a default printed [.gadti] signature (without [-show_extypes]),
+    reporting a parse error at the token where the parser stopped. Call
+    {!Terms.reset_state} before parsing an independent signature, as for
+    {!parse}. *)
+let parse_signature lexbuf =
+  try Parser.signature Lexer.token lexbuf
+  with Parsing.Parse_error ->
+    raise (Report_toplevel
+             ("Syntax error",
+              Some (make_loc (Lexing.lexeme_start_p lexbuf)
+                      (Lexing.lexeme_end_p lexbuf))))
+
 (** Runs the independent checker of [Checker] on the annotated program,
     unless [-no_check] turned it off. Raises [Checker.Rejected] on a
     failing obligation. *)
@@ -81,7 +93,7 @@ exception Incomplete_program_failed of int
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
     gets an entry that says so. *)
-let report_holes ~search ~json ?on_written_schemes fname parsed =
+let report_holes ~search ~json ~source ?on_written_schemes fname parsed =
   (* The definitions that hold holes, in the order inference meets them;
      each one whose answer is committed reports once, perhaps nothing. *)
   let holed = List.filter_map (fun item ->
@@ -119,14 +131,14 @@ let report_holes ~search ~json ?on_written_schemes fname parsed =
           if List.mem loc reached then None
           else Some {Holes.loc; item; item_scheme = None; status;
                      goal = None; any_type = false; given = []; requires = [];
-                     bindings = []}) locs) holed) in
+                     bindings = []; split = None}) locs) holed) in
   let reports = !reports @ unreached in
   let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
   let note = Printf.sprintf
       "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
        checked and no file was written." count (if count = 1 then "" else "s") in
   if json then (
-    print_string (Holes.to_json ~file:fname reports);
+    print_string (Holes.to_json ~source ~file:fname reports);
     print_newline ();
     prerr_endline note)
   else (
@@ -146,12 +158,13 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
-  let file = try open_in fname
+  let file = try open_in_bin fname
     with Sys_error msg -> raise (Report_toplevel (msg, None)) in
-  let parsed =
-    try parse (Lexing.from_channel file)
+  let source =
+    try In_channel.input_all file
     with exn -> close_in_noerr file; raise exn in
   close_in file;
+  let parsed = parse (Lexing.from_string source) in
   let restore_annotations () =
     Infer.annotating_fun := infer_annot_fun;
     Infer.annotating_letin := infer_annot_letin in
@@ -159,7 +172,7 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   Infer.annotating_letin := infer_annot_letin || full_annot;
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();
-    report_holes ~search ~json:holes_json ?on_written_schemes fname parsed);
+    report_holes ~search ~json:holes_json ~source ?on_written_schemes fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in

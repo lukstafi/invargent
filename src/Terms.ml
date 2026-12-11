@@ -58,6 +58,10 @@ let rec pat_vars acc = function
   | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
   | PCons (_, args, _) -> List.fold_left pat_vars acc args
 
+type hole_request =
+| Fill
+| Cases of loc
+
 type ('a, 'b) expr =
 | Var of string * loc
 | Num of int * loc
@@ -71,7 +75,7 @@ type ('a, 'b) expr =
 | Letrec of string option * 'a * string * ('a, 'b) expr * ('a, 'b) expr * loc
 | Letin of string option * pat * ('a, 'b) expr * ('a, 'b) expr * loc
 | AssertFalse of loc
-| Hole of loc
+| Hole of hole_request * loc
 | RuntimeFailure of ('a, 'b) expr * loc
 | AssertLeq of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * loc
 | AssertEqty of ('a, 'b) expr * ('a, 'b) expr * ('a, 'b) expr * loc
@@ -112,7 +116,7 @@ let rec equal_expr x y = match x, y with
   | Letin (_, x, a, b, _), Letin (_, y, c, d, _) ->
     equal_pat x y && equal_expr a c && equal_expr b d
   | AssertFalse _, AssertFalse _ -> true
-  | Hole l1, Hole l2 -> l1 = l2
+  | Hole (r1, l1), Hole (r2, l2) -> r1 = r2 && l1 = l2
   | RuntimeFailure (s, _), RuntimeFailure (t, _) -> equal_expr s t
   | AssertLeq (a, b, c, _), AssertLeq (d, e, f, _) ->
     equal_expr a d && equal_expr b e && equal_expr c f
@@ -139,7 +143,7 @@ let expr_loc = function
   | Letrec (_, _, _, _, _, loc)
   | Letin (_, _, _, _, loc)
   | AssertFalse loc
-  | Hole loc
+  | Hole (_, loc)
   | RuntimeFailure (_, loc)
   | AssertLeq (_, _, _, loc)
   | AssertEqty (_, _, _, loc)
@@ -236,9 +240,14 @@ let rec expr_uses_var name = function
 (* The holes of an expression, in source order, including those in clause
    guards and in code that typing skips, such as the continuation of a
    [let] over [assert false] (#432). *)
-let expr_holes e =
+let expr_holes ?(filter = fun _ -> true) e =
   let rec aux acc = function
-    | Hole loc -> loc :: acc
+    | Hole (req, loc) -> if filter req then loc :: acc else acc
+    | App ((Lam (_, [One _, [], Hole (Cases _ as req, q)], _)
+           | ExLam (_, [One _, [], Hole (Cases _ as req, q)], _)), scrut, _) ->
+      (* Visit the scrutinee before the split's [?] to keep source order. *)
+      let acc = aux acc scrut in
+      if filter req then q :: acc else acc
     | Var _ | Num _ | String _ | AssertFalse _ -> acc
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> aux acc a
     | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
@@ -979,9 +988,10 @@ type struct_item =
 | LetVal of
     string option * pat * uexpr * written_scheme option * loc
 
-let struct_item_holes = function
-  | LetRecVal (_, _, e, _, tests, _) -> List.concat_map expr_holes (e :: tests)
-  | LetVal (_, _, e, _, _) -> expr_holes e
+let struct_item_holes ?filter = function
+  | LetRecVal (_, _, e, _, tests, _) ->
+    List.concat_map (expr_holes ?filter) (e :: tests)
+  | LetVal (_, _, e, _, _) -> expr_holes ?filter e
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _
   | PrimVal _ -> []
 
@@ -1096,7 +1106,7 @@ type annot_item =
 
 let annot_item_holes = function
   | ILetRecVal (_, _, e, _, tests, _, _, _) ->
-    List.concat_map expr_holes (e :: tests)
+    List.concat_map (fun e -> expr_holes e) (e :: tests)
   | ILetVal (_, _, e, _, _, _, _, _) -> expr_holes e
   | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _
   | IPrimVal _ -> []
@@ -1324,6 +1334,10 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | ExLam (_, cs, _) ->
       fprintf ppf "@[<0>(efunction@ %a)@]"
         (pr_pre_sep_list "| " (pr_clause aux)) cs
+    | App (Lam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+      fprintf ppf "@[<2>(match@ %a@ with@ ?)@]" aux e
+    | App (ExLam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+      fprintf ppf "@[<2>(ematch@ %a@ with@ ?)@]" aux e
     | App (Lam (ann, [(v,[],body)], _), def, _) ->
       fprintf ppf "@[<0>let@ @[<4>%a%a%a@] =@ @[<2>%a@]@ in@ @[<0>%a@]@]"
         pr_ann (LetInOpen ann)
@@ -1503,14 +1517,20 @@ and pr_ty_with pr_conj ppf = function
   | TVar v -> fprintf ppf "%s" (var_str v)
   | TCons (CNam "Tuple", []) -> fprintf ppf "()"
   | TCons (CNam c, []) -> fprintf ppf "%s" c
+  | TCons (CNam "Tuple", [ty]) ->
+    fprintf ppf "@[<2>(%a)@]" (pr_ty_with pr_conj) ty
   | TCons (CNam "Tuple", exps) ->
-    fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," (pr_ty_with pr_conj)) exps
+    (* COMMA binds more tightly than ARROW in the source grammar. *)
+    fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," (pr_fun_ty pr_conj)) exps
   | TCons (CNam c, [(TVar _ | TCons (CNam _, [])) as ty]) ->
     fprintf ppf "@[<2>%s@ %a@]" c (pr_one_ty pr_conj) ty
   | TCons (CNam c, [Alien t as ty]) when alien_no_parens t ->
     fprintf ppf "@[<2>%s@ %a@]" c (pr_one_ty pr_conj) ty
+  | TCons (CNam c, [ty]) ->
+    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_ty_with pr_conj) ty
   | TCons (CNam c, exps) ->
-    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_sep_list "," (pr_ty_with pr_conj)) exps
+    (* COMMA binds more tightly than ARROW in the source grammar. *)
+    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_sep_list "," (pr_fun_ty pr_conj)) exps
   | TCons (Extype i, args) -> !pr_exty pr_conj ppf (i, args)
   | Fun _ as ty ->
     let tys = collect_argtys ty in
@@ -2095,6 +2115,7 @@ let pr_sig_item_with pr_conj ppf item =
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>val@ %s :@ %a@]" name pr_typscheme tysch
+  | ILetVal (_, _, _, _, [], _, _, _) -> ()
   | ILetVal (docu, _, _, _, tyschs, _, _, _) ->
     (match docu with
      | None -> ()
@@ -2135,12 +2156,12 @@ let constructor_presentation = function
   | item -> item
 
 let pr_signature ppf p =
-  let p =
-    if !show_extypes then p
-    else List.filter (function
-        | ITypConstr (_, Extype _, _, _)
-        | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _) -> false
-        | _ -> true) p in
+  let p = List.filter (function
+      | ILetVal (_, _, _, _, [], _, _, _) -> false
+      | ITypConstr (_, Extype _, _, _)
+      | IValConstr (_, Extype _, _, _, _, Extype _, _, _, _)
+        when not !show_extypes -> false
+      | _ -> true) p in
   let pr_item = pr_sig_item_with (pr_unique_conjuncts ()) in
   pr_line_list "\n" (fun ppf item -> pr_item ppf (constructor_presentation item)) ppf p
 

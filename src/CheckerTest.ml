@@ -70,7 +70,7 @@ let rec texpr : uexpr -> texpr = function
   | Letrec (_, None, _, _, _, _) -> invalid_arg "CheckerTest.texpr: a local let rec without its type"
   | Letin (d, p, a, b, l) -> Letin (d, p, texpr a, texpr b, l)
   | AssertFalse l -> AssertFalse l
-  | Hole l -> Hole l
+  | Hole (k, l) -> Hole (k, l)
   | RuntimeFailure (e, l) -> RuntimeFailure (texpr e, l)
   | AssertLeq (a, b, c, l) -> AssertLeq (texpr a, texpr b, texpr c, l)
   | AssertEqty (a, b, c, l) -> AssertEqty (texpr a, texpr b, texpr c, l)
@@ -419,6 +419,20 @@ let rec f : T 0 → Integer 0 = function
   | B _ -> let y = assert false in ?
 |}
 
+let split_reached = {|
+let rec f : Bool → Bool = fun b -> match b with ?
+|}
+
+let split_skipped = {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → Integer 0 = fun t b ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in match b with ?
+|}
+
 let tests = "Checker" >::: [
     "#432: Checker.gen refuses a hole it reaches" >::
     refuses_hole ~filled:{|
@@ -433,6 +447,20 @@ let rec f : T 0 → Integer 0 = function
   | A -> 0
   | B _ -> let y = assert false in 0
 |} hole_skipped;
+    "#432: Checker.gen refuses a split it reaches" >::
+    refuses_hole ~filled:{|
+let rec f : Bool → Bool = fun b -> match b with | True -> True | False -> False
+|} split_reached;
+    "#432: a split in a skipped continuation is refused" >::
+    refuses_hole ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → Integer 0 = fun t b ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in 0
+|} split_skipped;
     "a native index outside a guard still ranges over integers" >:: (fun () ->
         let source name = Printf.sprintf {|
 datatype Box : num
