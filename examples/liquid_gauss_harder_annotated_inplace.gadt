@@ -93,7 +93,7 @@ let rowElim r s n i =
     else () in
   loop (i+1)
 
-let gauss : ∀n1, n2. Matrix (n1, n2) → () = fun data ->
+let gauss : ∀n1, n2[_]. Matrix (n1, n2) → () = fun data ->
   let n = matrix_dim1 data in
 
   let rec rowMax :

@@ -3544,4 +3544,52 @@ datatype Level : order
                       [], no_choices, Written, dummy_loc) in
         check_parity ~label:"local let rec outer free witness variable" ~expect_h:1
           (outer_decls @ [outer_item]));
+    "#468: checker accepts written schemes of false-refusal fixtures" >:: (fun () ->
+        (* Both schemes are valid contracts that the current search strengthens
+           non-minimally (#349): [outer_lat] has witness [f = e ⊔ B], and
+           [global_const_source]'s [run] satisfies its postcondition at [l = 0]
+           for every [(i, n, k)] in the written domain. *)
+        let outer_lat_items = annotated {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|} in
+        let typ_sorts = Hashtbl.create 8 in
+        let cns_table = Hashtbl.create 8 in
+        let gamma = ref [] in
+        let outer_lat_witnessed = List.map (function
+            | ITypConstr (_, n, sorts, _) as item ->
+              Hashtbl.replace typ_sorts n sorts; item
+            | IValConstr (_, n, vs, phi, args, c_n, c_args, _, _) as item ->
+              Hashtbl.replace cns_table n (vs, phi, args, c_n, c_args); item
+            | IPrimVal (_, x, sch, _, _) as item ->
+              gamma := (x, sch) :: !gamma; item
+            | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
+              let gamma_item = (x, sch) :: !gamma in
+              let uses = Infer.solved_index_witnesses
+                  ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
+                  ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
+              gamma := gamma_item;
+              ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, loc)
+            | item -> item) outer_lat_items in
+        (match Checker.check_program outer_lat_witnessed with
+         | () -> ()
+         | exception Checker.Rejected {msg; _} -> assert_failure msg);
+        let global_const_run = {|
+datatype Nat
+datacons Z : Nat
+datacons S : Nat ⟶ Nat
+let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0].
+  Integer i → Integer n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Integer l =
+  fun flag width -> efunction
+  | Z -> 0
+  | S d -> 0
+|} in
+        match Checker.check_program (annotated ~normalize:true global_const_run) with
+        | () -> ()
+        | exception Checker.Rejected {msg; _} -> assert_failure msg);
   ]
