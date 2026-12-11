@@ -5607,6 +5607,31 @@ let normalize_with_arms q cn =
     match unify cnj with
     | _ -> true
     | exception Contradiction _ -> false in
+  (* Accumulate every equality in [atoms] that stays consistent with [sb],
+     decomposing matching type constructors and arrows so a clash in one field
+     does not discard bindings in sibling fields. *)
+  let unify_consistent sb atoms =
+    let rec add sb = function
+      | [] -> sb
+      | Eqty (t1, t2, loc) :: rest ->
+        (match subst_typ sb t1, subst_typ sb t2 with
+         | TCons (f, xs), TCons (g, ys)
+           when f = g && List.length xs = List.length ys ->
+           add sb (List.map2 (fun x y -> Eqty (x, y, loc)) xs ys @ rest)
+         | Fun (a1, b1), Fun (a2, b2) ->
+           add sb (Eqty (a1, a2, loc) :: Eqty (b1, b2, loc) :: rest)
+         | t1', t2' ->
+           let sb =
+             try (unify ~sb [Eqty (t1', t2', loc)]).cnj_typ
+             with Contradiction _ -> sb in
+           add sb rest)
+      | (RetType _ as a) :: rest ->
+        let sb =
+          try (unify ~sb [a]).cnj_typ
+          with Contradiction _ -> sb in
+        add sb rest
+      | _ :: rest -> add sb rest in
+    add sb atoms in
   (* Inherit a parent clash or find an intrinsic clash between the enclosing
      entry guard and [prem]. Excluding clashes that unify on their own skips
      non-intrinsic pairs such as "Should not be existential". *)
@@ -5781,14 +5806,14 @@ let normalize_with_arms q cn =
     | All _ | Ex _ -> assert false in
   (* Produces: normal branches, disjunction branches, and unsplit source-arm
      entry checks (captured before adding each arm's own body [cnj]). *)
-  let rec flat_cn ?(entry_clash = fun _ -> None) prem guard_cnj cn =
+  let rec flat_cn ?(entry_clash = fun _ -> None) prem entry_guard cn =
     let cnj, impls, dsjs, arm_locs = flat_and cn in
-    let arms0 = List.map (fun lc -> prem, guard_cnj, lc) arm_locs in
-    let guard_cnj = cnj @ guard_cnj in
+    let arms0 = List.map (fun lc -> prem, entry_guard, lc) arm_locs in
+    let guard_cnj = cnj @ entry_guard in
     let br0 = {guard_cnj; prem; concl=cnj; entry_clash} in
     let dsj_brs1 = List.map
         (fun dsjs ->
-           {prem; guard_cnj; concl=dsjs; entry_clash}, []) dsjs in
+           {prem; guard_cnj; concl=dsjs; entry_clash}, cnj, entry_guard, []) dsjs in
     let child_clash = make_entry_clash entry_clash guard_cnj in
     let brs, dsj_brs2, arms_sub = split3
         (List.map
@@ -5804,12 +5829,15 @@ let normalize_with_arms q cn =
            impls) in
     br0 :: List.concat brs, List.concat (dsj_brs1 :: dsj_brs2),
     arms0 @ List.concat arms_sub in
-  (* Produces: enclosing premise, guard formula, arm extra guard, disjuncts,
-     body branches, body disjunctions, and body source-arm checks. *)
-  let flat_dsj ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash}, arm_extra) =
+  (* Produces: enclosing premise, local RHS guard, outer entry guard, full
+     guard formula, arm extra guard, disjuncts, body branches, body
+     disjunctions, and body source-arm checks. *)
+  let flat_dsj
+      ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash},
+       let_cnj, outer_guard, arm_extra) =
     let e_impls, e_disjs, e_arms =
       flat_cn ~entry_clash more_prem guard_cnj e_dsj in
-    more_prem, guard_cnj, arm_extra, List.map
+    more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, List.map
       (fun (bs, cn, prem, trigger) ->
          let c_impls, c_disj, c_arms =
            flat_cn ~entry_clash more_prem guard_cnj cn in
@@ -5829,7 +5857,9 @@ let normalize_with_arms q cn =
   (* Takes the result of [flat_dsj], returns the [sol] part of one
      of the disjuncts as Left (calls trigger first), or the filtered
      disjuncts as Right. *)
-  let solve_dsj forced (more_prem, guard_cnj, arm_extra, dsjs, e_impls, e_disjs, e_arms) =
+  let solve_dsj forced
+      (more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, dsjs,
+       e_impls, e_disjs, e_arms) =
     let more_prem_len = List.length more_prem in
     let sb_opt =
       (* TODO: optimize by precomputing unifiers for guard_cnj and
@@ -5842,6 +5872,18 @@ let normalize_with_arms q cn =
         if !nodeadcode then raise e
         else None in
     let sb = Option.value sb_opt ~default:VarMap.empty in
+    (* For a dead-at-entry retry under -allow_dead_code, keep all nonconflicting
+       bindings from [more_prem] (and from [let_cnj] before [outer_guard] when
+       [guard_cnj] itself clashed via the dead refinement) so sibling pattern
+       bindings and package RHS types still govern [NotEx] and pattern checks. *)
+    let sb_dead = lazy (
+      match sb_opt with
+      | Some sb -> unify_consistent sb more_prem
+      | None ->
+        let sb0 =
+          try (unify let_cnj).cnj_typ
+          with Contradiction _ -> VarMap.empty in
+        unify_consistent sb0 (outer_guard @ more_prem)) in
     (*[* Format.printf "dsj-checking: init #dsjs=%d@ sb=%a@\n%!"
       (List.length dsjs) pr_subst sb; *]*)
     let first_exn = ref None in
@@ -5867,10 +5909,10 @@ let normalize_with_arms q cn =
        Format.printf
         "tested disjunct! branch above, res=%b@\n%!"
         res; res *]*) in
-    let check_dsj (cn, c_impls, prem, trigger) =
+    let check_dsj (cn, c_impls, disj_prem, trigger) =
       (*[* Format.printf "dsj-test: starting case.@\n%!"; *]*)
       try
-        let sb = (unify ~sb prem).cnj_typ in
+        let sb = (unify ~sb disj_prem).cnj_typ in
         List.for_all
           (fun {guard_cnj; prem; concl; entry_clash} ->
              List.exists (function CFalse _ -> true | _ -> false) concl
@@ -5885,18 +5927,19 @@ let normalize_with_arms q cn =
                    pr_exception e; *]*)
                  (* Refuting a wrong disjunct is ordinary search, so it sets no
                     [deadcode_flag] (#440). Under -allow_dead_code, a branch dead
-                    at entry is retested without its enclosing [more_prem] suffix;
-                    when [guard_cnj] itself clashed via the dead refinement, defer
-                    to the forced round. *)
+                    at entry is retested against [sb_dead], keeping nonconflicting
+                    enclosing bindings and any pattern-internal premise prefix. *)
                  if !nodeadcode then raise e
                  else if Option.is_none (entry_clash prem) then false
-                 else if Option.is_none sb_opt then true
                  else
                    (* [flat_cn] suffixes each [c_impls] premise with [more_prem];
                       keep any pattern-internal premise prefix. *)
                    let local_prem =
                      List.take (List.length prem - more_prem_len) prem in
-                   try check_branch sb (guard_cnj @ local_prem @ concl)
+                   try
+                     let sb_retry =
+                       (unify ~sb:(Lazy.force sb_dead) disj_prem).cnj_typ in
+                     check_branch sb_retry (local_prem @ concl)
                    with Contradiction _ -> false)
           ) c_impls
       with Contradiction _ as e ->
@@ -5928,7 +5971,8 @@ let normalize_with_arms q cn =
       forced := false; trigger ();
       Left (guard_cnj, arm_extra, c_impls, prem, e_impls, e_disjs, e_arms)
     | _ ->
-      Right (more_prem, guard_cnj, arm_extra, dsjs, e_impls, e_disjs, e_arms) in
+      Right (more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, dsjs,
+             e_impls, e_disjs, e_arms) in
   let concat_brs more_brs =
     List.fold_left
       (fun (brs, dsj_brs, arms)
@@ -5945,8 +5989,9 @@ let normalize_with_arms q cn =
                 more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
              e_arms in
          more_brs @ brs,
-         List.map (fun (br, inner_extra) ->
-             {br with prem = more_prem @ br.prem}, arm_extra @ inner_extra)
+         List.map (fun (br, let_cnj, outer_guard, inner_extra) ->
+             {br with prem = more_prem @ br.prem}, let_cnj, outer_guard,
+             arm_extra @ inner_extra)
            e_disjs @ dsj_brs,
          arms @ more_arms)
       ([], [], []) more_brs in

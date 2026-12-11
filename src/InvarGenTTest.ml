@@ -5697,7 +5697,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let y = as_bool x in y" in
         assert_cli_dead_arm_hint refinement_let;
-        check_new_search refinement_let);
+        check_new_search refinement_let;
+        (* When [guard_cnj] itself clashes via a dead refinement, [let_cnj]
+           still governs package opening on a valid binding. *)
+        assert_cli_dead_arm_hint
+          (tag_decls ^
+           "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
+           "let pack = efunction | x -> let _ = as_bool x in 0\n" ^
+           "let f x = (as_string x, match x with\n" ^
+           "  | B -> True\n" ^
+           "  | A -> let y = pack x in True)");
+        (* Sibling pattern bindings keep linking [p] to the package when only
+           the first tuple component clashes. *)
+        assert_cli_dead_arm_hint
+          (header ^
+           "let g = match (B, filter (fun _ -> True) LNil) with\n" ^
+           "  | (A, p) -> let ys = p in True\n" ^
+           "  | _ -> True"));
       "#475: dead-arm admission keeps live and internal mismatches rejected" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -5720,6 +5737,29 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_rejects_without_hint
           ~expect:"No valid disjunct, check existential type use"
           ["-allow_dead_code"] ill_typed_package_pat;
+        (* Guard clash on [x] must still check [NotEx] and the payload pattern
+           against [pack]'s existential result. *)
+        let guard_clash_bad_pat =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
+          "let pack = efunction | x -> let _ = as_bool x in 0\n" ^
+          "let f x = (as_string x, match x with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let True = pack x in True)" in
+        assert_cli_rejects_without_hint
+          ~expect:"No valid disjunct, check existential type use"
+          ["-allow_dead_code"] guard_clash_bad_pat;
+        (* Sibling tuple binding [(A, p)] must keep [p]'s package type so an
+           invalid plain pattern still fails [NotEx] and payload checks. *)
+        let sibling_tuple_bad_pat =
+          header ^
+          "let g = match (B, filter (fun _ -> True) LNil) with\n" ^
+          "  | (A, p) -> let True = p in True\n" ^
+          "  | _ -> True" in
+        assert_cli_rejects_without_hint
+          ~expect:"No valid disjunct, check existential type use"
+          ["-allow_dead_code"] sibling_tuple_bad_pat;
         let live_let_rhs_mismatch =
           header ^
           "let bad = match Both (A, A) with\n" ^
