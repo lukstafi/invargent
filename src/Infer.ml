@@ -773,10 +773,12 @@ type guard_observation =
    environment. The hole itself contributes no constraint, so these are
    captured here rather than read back from the constraint. *)
 type hole_observation = {
+  hole_id : int;
   hole_loc : loc;
   hole_goal : typ;
   hole_scope : guard_observation Lazy.t list;
   hole_requires : formula ref;
+  hole_obs_exhausted : bool ref;
   hole_gamma : (string * typ_scheme) list;
   hole_outer : (string * typ_scheme) list;
   hole_cases : (typ * loc) option;
@@ -1012,62 +1014,119 @@ let rec shallow_atoms acc = function
    holes are present (#470). Each node keeps its own shallow constraint
    atoms separately from deferred lambda bodies so uninvoked closures
    contribute nothing, while invoked closures (including through indirect
-   parameters, whole-value pattern aliases, and local aliases) replay with
-   their actual arguments and deduplicate shared nodes by [oe_id] and
-   memoized call keys. *)
+   parameters, whole-value pattern aliases, local aliases, and inner holes
+   inside applied lambdas) replay with their actual arguments. Closures are
+   hash-consed by [(oe_id, captured_env_ids)], emitted constraints are
+   deduplicated by [oe_id], calls are memoized, and step-budget exhaustion
+   propagates explicitly to affected holes as [Unavailable]. *)
 type obs_expr = {
   oe_id : int;
+  oe_fvs : string list;
+  oe_lo : int;
+  oe_hi : int;
   oe_kind : obs_kind;
 }
 and obs_kind =
   | Oe_cns of cnstrnt list
   | Oe_seq of obs_expr list * obs_expr option
   | Oe_var of string
-  | Oe_lam of cnstrnt * string list * string list * obs_expr
+  | Oe_lam of cnstrnt * string list * string list * obs_expr * (string list * string list * obs_expr) list
   | Oe_app of obs_expr * obs_expr
-  | Oe_let of string list * string list * obs_expr * obs_expr
+  | Oe_let of string list * string list * obs_expr * obs_expr * obs_expr list
+  | Oe_letrec of string * obs_expr * obs_expr
+  | Oe_attach of hole_observation list * obs_expr
 
 type obs_val =
   | Ov_none
-  | Ov_lam of int * string list * string list * obs_expr * (string * obs_val) list
+  | Ov_exhausted
+  | Ov_lam of int * string list * string list * obs_expr * (string list * string list * obs_expr) list * (string * obs_val) list
 
 let rec whole_pat_vars = function
   | PVar (x, _) -> [x]
   | PAnd (p1, p2, _) -> whole_pat_vars p1 @ whole_pat_vars p2
   | _ -> []
 
-let collect_obs_atoms ?on_hole_obs ~enclosing_lets root =
-  let emitted = Hashtbl.create 32 in
-  let atoms = ref [] in
+let obs_step_budget = 4096
+
+let obs_val_id = function
+  | Ov_none -> 0
+  | Ov_exhausted -> -1
+  | Ov_lam (id, _, _, _, _, _) -> id
+
+let bind_obs_env env whole_names other_names v =
+  let env = List.fold_left (fun acc x -> (x, Ov_none) :: acc) env other_names in
+  List.fold_left (fun acc x -> (x, v) :: acc) env whole_names
+
+let captured_obs_entries fvs env =
+  List.filter_map (fun x ->
+      match List.assoc_opt x env with
+      | Some (Ov_lam (id, _, _, _, _, _) as v) -> Some (x, id, v)
+      | Some Ov_exhausted -> Some (x, -1, Ov_exhausted)
+      | _ -> None) fvs
+
+let run_obs_graph ?on_hole_obs recorded root =
   let visits = ref 0 in
+  let val_intern = Hashtbl.create 32 in
   let next_val_id = ref 0 in
-  let emit id cns =
-    if not (Hashtbl.mem emitted id) then begin
-      Hashtbl.add emitted id ();
-      atoms := List.fold_left shallow_atoms !atoms cns
-    end in
-  let run ~emit_enabled call_cache env oe =
+  let attached_done = Hashtbl.create 32 in
+  let has_holes (lo, hi) oe = oe.oe_lo <= oe.oe_hi && oe.oe_lo <= hi && lo <= oe.oe_hi in
+  let intersect (lo1, hi1) (lo2, hi2) = (max lo1 lo2, min hi1 hi2) in
+  let mark_exhausted_in (lo, hi) =
+    List.iter (fun h ->
+        if lo <= h.hole_id && h.hole_id <= hi then h.hole_obs_exhausted := true)
+      recorded in
+  let mark_val_holes_exhausted allowed = function
+    | Ov_lam (_, _, _, body, branches, _) ->
+      if has_holes allowed body then
+        mark_exhausted_in (intersect allowed (body.oe_lo, body.oe_hi));
+      List.iter (fun (_, _, boe) ->
+          if has_holes allowed boe then
+            mark_exhausted_in (intersect allowed (boe.oe_lo, boe.oe_hi)))
+        branches
+    | Ov_none | Ov_exhausted -> () in
+  let intern_lam oe_id fvs whole_names other_names body branches env =
+    let entries = captured_obs_entries fvs env in
+    let key = (oe_id, List.map (fun (x, id, _) -> (x, id)) entries) in
+    match Hashtbl.find_opt val_intern key with
+    | Some v -> v
+    | None ->
+      incr next_val_id;
+      let cap_env = List.map (fun (x, _, v) -> (x, v)) entries in
+      let v = Ov_lam (!next_val_id, whole_names, other_names, body, branches, cap_env) in
+      Hashtbl.add val_intern key v;
+      v in
+  let collect_for_hole env oe =
+    let emitted = Hashtbl.create 32 in
+    let atoms = ref [] in
+    let active_cache = Hashtbl.create 32 in
     let steps = ref 0 in
+    let exhausted = ref false in
+    let emit id cns =
+      if not (Hashtbl.mem emitted id) then begin
+        Hashtbl.add emitted id ();
+        atoms := List.fold_left shallow_atoms !atoms cns
+      end in
     let rec eval env oe =
       incr visits;
       match oe.oe_kind with
       | Oe_cns cns ->
-        if emit_enabled then emit oe.oe_id cns;
+        emit oe.oe_id cns;
         Ov_none
       | Oe_seq (es, ret) ->
         List.iter (fun e -> ignore (eval env e)) es;
         (match ret with Some e -> eval env e | None -> Ov_none)
       | Oe_var x ->
         (match List.assoc_opt x env with Some v -> v | None -> Ov_none)
-      | Oe_lam (eq, whole_names, other_names, body) ->
-        if emit_enabled then emit oe.oe_id [eq];
-        incr next_val_id;
-        Ov_lam (!next_val_id, whole_names, other_names, body, env)
-      | Oe_let (whole_names, other_names, rhs, body) ->
+      | Oe_lam (eq, whole_names, other_names, body, branches) ->
+        emit oe.oe_id [eq];
+        intern_lam oe.oe_id oe.oe_fvs whole_names other_names body branches env
+      | Oe_let (whole_names, other_names, rhs, body, _) ->
         let v = eval env rhs in
-        let env' = List.fold_left (fun acc x -> (x, Ov_none) :: acc) env other_names in
-        let env' = List.fold_left (fun acc x -> (x, v) :: acc) env' whole_names in
-        eval env' body
+        eval (bind_obs_env env whole_names other_names v) body
+      | Oe_letrec (x, _, body) ->
+        eval ((x, Ov_none) :: env) body
+      | Oe_attach (_, inner) ->
+        eval env inner
       | Oe_app (e1, e2) ->
         let v1 = eval env e1 in
         let v2 = eval env e2 in
@@ -1075,34 +1134,128 @@ let collect_obs_atoms ?on_hole_obs ~enclosing_lets root =
     and apply v1 v2 =
       match v1 with
       | Ov_none -> Ov_none
-      | Ov_lam (v1_id, whole_names, other_names, body, cap_env) ->
-        let v2_id = match v2 with Ov_none -> 0 | Ov_lam (id, _, _, _, _) -> id in
-        let key = (v1_id, v2_id) in
-        match Hashtbl.find_opt call_cache key with
-        | Some res -> res
+      | Ov_exhausted ->
+        exhausted := true;
+        Ov_exhausted
+      | Ov_lam (v1_id, whole_names, other_names, body, _, cap_env) ->
+        let key = (v1_id, obs_val_id v2) in
+        match Hashtbl.find_opt active_cache key with
+        | Some res ->
+          if res = Ov_exhausted then exhausted := true;
+          res
         | None ->
           incr steps;
-          if !steps > 4096 then Ov_none else begin
-            Hashtbl.replace call_cache key Ov_none;
-            let env' = List.fold_left (fun acc x -> (x, Ov_none) :: acc) cap_env other_names in
-            let env' = List.fold_left (fun acc x -> (x, v2) :: acc) env' whole_names in
-            let res = eval env' body in
-            Hashtbl.replace call_cache key res;
+          if !steps > obs_step_budget then begin
+            exhausted := true;
+            Ov_exhausted
+          end else begin
+            Hashtbl.replace active_cache key Ov_none;
+            let res = eval (bind_obs_env cap_env whole_names other_names v2) body in
+            Hashtbl.replace active_cache key res;
             res
           end in
-    eval env oe in
-  let silent_cache = Hashtbl.create 16 in
-  let env = List.fold_left (fun env (whole_names, other_names, rhs_opt) ->
-      let v = match rhs_opt with
-        | Some rhs -> run ~emit_enabled:false silent_cache env rhs
-        | None -> Ov_none in
-      let env = List.fold_left (fun acc x -> (x, Ov_none) :: acc) env other_names in
-      List.fold_left (fun acc x -> (x, v) :: acc) env whole_names)
-      [] (List.rev enclosing_lets) in
-  let active_cache = Hashtbl.create 32 in
-  ignore (run ~emit_enabled:true active_cache env root);
-  Option.iter (fun f -> f !visits) on_hole_obs;
-  List.rev !atoms
+    ignore (eval env oe);
+    List.rev !atoms, !exhausted in
+  let discover_cache = Hashtbl.create 32 in
+  let d_steps = ref 0 in
+  let rec walk allowed env oe =
+    incr visits;
+    match oe.oe_kind with
+    | Oe_cns _ -> Ov_none
+    | Oe_seq (es, ret) ->
+      List.iter (fun e -> ignore (walk allowed env e)) es;
+      (match ret with Some e -> walk allowed env e | None -> Ov_none)
+    | Oe_var x ->
+      (match List.assoc_opt x env with Some v -> v | None -> Ov_none)
+    | Oe_lam (_, whole_names, other_names, body, branches) ->
+      let v = intern_lam oe.oe_id oe.oe_fvs whole_names other_names body branches env in
+      if has_holes allowed body then
+        ignore (walk (intersect allowed (body.oe_lo, body.oe_hi))
+                  (bind_obs_env env whole_names other_names Ov_none) body);
+      List.iter (fun (bw, bo, boe) ->
+          if has_holes allowed boe then
+            ignore (walk (intersect allowed (boe.oe_lo, boe.oe_hi))
+                      (bind_obs_env env bw bo Ov_none) boe))
+        branches;
+      v
+    | Oe_let (whole_names, other_names, rhs, body, extra) ->
+      let v = walk allowed env rhs in
+      let env' = bind_obs_env env whole_names other_names v in
+      let res = walk allowed env' body in
+      List.iter (fun boe ->
+          if has_holes allowed boe then
+            ignore (walk (intersect allowed (boe.oe_lo, boe.oe_hi)) env' boe))
+        extra;
+      res
+    | Oe_letrec (x, rhs, body) ->
+      let env' = (x, Ov_none) :: env in
+      if has_holes allowed rhs then
+        ignore (walk (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env' rhs);
+      walk allowed env' body
+    | Oe_attach (targets, inner) ->
+      let lo, hi = allowed in
+      let live = List.filter (fun h -> lo <= h.hole_id && h.hole_id <= hi) targets in
+      if live <> [] then begin
+        let env_key =
+          List.map (fun (x, id, _) -> (x, id)) (captured_obs_entries inner.oe_fvs env) in
+        let akey = (oe.oe_id, env_key) in
+        let atoms, exh =
+          match Hashtbl.find_opt attached_done akey with
+          | Some res -> res
+          | None ->
+            let res = collect_for_hole env inner in
+            Hashtbl.add attached_done akey res;
+            res in
+        List.iter (fun h ->
+            if exh then h.hole_obs_exhausted := true
+            else h.hole_requires := atoms @ !(h.hole_requires))
+          live
+      end;
+      walk allowed env inner
+    | Oe_app (e1, e2) ->
+      let v1 = walk allowed env e1 in
+      let v2 = walk allowed env e2 in
+      d_apply allowed v1 v2
+  and d_apply allowed v1 v2 =
+    match v1 with
+    | Ov_none -> Ov_none
+    | Ov_exhausted ->
+      mark_val_holes_exhausted allowed v2;
+      Ov_exhausted
+    | Ov_lam (v1_id, whole_names, other_names, body, branches, cap_env) ->
+      let body_holes = has_holes allowed body in
+      let branch_holes = List.exists (fun (_, _, boe) -> has_holes allowed boe) branches in
+      let eff_allowed =
+        if body_holes || branch_holes then
+          let r = if body_holes then (body.oe_lo, body.oe_hi) else (max_int, 0) in
+          let r = List.fold_left (fun (lo, hi) (_, _, boe) ->
+              if has_holes allowed boe then (min lo boe.oe_lo, max hi boe.oe_hi)
+              else (lo, hi)) r branches in
+          intersect allowed r
+        else (1, 0) in
+      let key = (v1_id, obs_val_id v2, eff_allowed) in
+      match Hashtbl.find_opt discover_cache key with
+      | Some res -> res
+      | None ->
+        incr d_steps;
+        if !d_steps > obs_step_budget then begin
+          if body_holes || branch_holes then mark_exhausted_in eff_allowed;
+          mark_val_holes_exhausted allowed v2;
+          Ov_exhausted
+        end else begin
+          Hashtbl.replace discover_cache key Ov_none;
+          let env' = bind_obs_env cap_env whole_names other_names v2 in
+          let res = walk eff_allowed env' body in
+          List.iter (fun (bw, bo, boe) ->
+              if has_holes eff_allowed boe then
+                ignore (walk (intersect eff_allowed (boe.oe_lo, boe.oe_hi))
+                          (bind_obs_env env' bw bo Ov_none) boe))
+            branches;
+          Hashtbl.replace discover_cache key res;
+          res
+        end in
+  ignore (walk (1, max_int) [] root);
+  Option.iter (fun f -> f !visits) on_hole_obs
 
 let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?(written=[]) ?(in_body=true) ~erase_bodies arities gamma e t =
   let contracts = Hashtbl.create 2 in
@@ -1146,26 +1299,61 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | ExLam (_, [One _, [], Hole (Cases _, _)], _) -> true
     | _ -> false in
   let next_oe_id = ref 0 in
+  let next_hole_id = ref 0 in
+  let oe_empty = { oe_id = 0; oe_fvs = []; oe_lo = max_int; oe_hi = 0; oe_kind = Oe_cns [] } in
+  let merge_fvs lists = List.sort_uniq String.compare (List.concat lists) in
+  let drop_names bound fvs = List.filter (fun x -> not (List.mem x bound)) fvs in
+  let merge_range oes =
+    List.fold_left (fun (lo, hi) e -> (min lo e.oe_lo, max hi e.oe_hi)) (max_int, 0) oes in
   let mk_oe oe_kind =
-    if holes = None then { oe_id = 0; oe_kind = Oe_cns [] }
-    else (incr next_oe_id; { oe_id = !next_oe_id; oe_kind }) in
-  let oe_empty = { oe_id = 0; oe_kind = Oe_cns [] } in
-  let attach_requires recorded ~since ~enclosing_lets oe =
-    if !recorded != since then begin
-      let atoms = collect_obs_atoms ?on_hole_obs ~enclosing_lets oe in
-      let rec attach = function
-        | l when l == since -> ()
-        | h :: rest -> h.hole_requires := atoms @ !(h.hole_requires); attach rest
-        | [] -> () in
-      attach !recorded
+    if holes = None then oe_empty
+    else begin
+      incr next_oe_id;
+      let oe_fvs, (oe_lo, oe_hi) = match oe_kind with
+        | Oe_cns _ -> [], (max_int, 0)
+        | Oe_var x -> [x], (max_int, 0)
+        | Oe_seq (es, ret) ->
+          let all = match ret with Some e -> e :: es | None -> es in
+          merge_fvs (List.map (fun e -> e.oe_fvs) all), merge_range all
+        | Oe_app (e1, e2) ->
+          merge_fvs [e1.oe_fvs; e2.oe_fvs], merge_range [e1; e2]
+        | Oe_let (whole, other, rhs, body, extra) ->
+          let bound = whole @ other in
+          let fvs = merge_fvs (rhs.oe_fvs :: drop_names bound body.oe_fvs
+                               :: List.map (fun e -> drop_names bound e.oe_fvs) extra) in
+          fvs, merge_range (rhs :: body :: extra)
+        | Oe_letrec (x, rhs, body) ->
+          let fvs = drop_names [x] (merge_fvs [rhs.oe_fvs; body.oe_fvs]) in
+          fvs, merge_range [rhs; body]
+        | Oe_lam (_, whole, other, body, branches) ->
+          let body_fvs = drop_names (whole @ other) body.oe_fvs in
+          let branch_fvs = List.filter_map (fun (bw, bo, boe) ->
+              if boe.oe_lo <= boe.oe_hi then Some (drop_names (bw @ bo) boe.oe_fvs)
+              else None) branches in
+          let fvs = merge_fvs (body_fvs :: branch_fvs) in
+          fvs, merge_range (body :: List.map (fun (_, _, boe) -> boe) branches)
+        | Oe_attach (_, inner) ->
+          inner.oe_fvs, (inner.oe_lo, inner.oe_hi) in
+      { oe_id = !next_oe_id; oe_fvs; oe_lo; oe_hi; oe_kind }
     end in
-  let rec aux_in scope ?in_neg ?scrutinee ?cases ?operator ?call ?app_head_end ?(enclosing_lets=[]) gamma t e =
+  let slice_holes ~since recorded =
+    let rec take acc = function
+      | l when l == since -> acc
+      | h :: rest -> take (h :: acc) rest
+      | [] -> acc in
+    take [] !recorded in
+  let wrap_attach recorded ~since oe =
+    match slice_holes ~since recorded with
+    | [] -> oe
+    | targets -> mk_oe (Oe_attach (targets, oe)) in
+  let before_all = match holes with Some r -> !r | None -> [] in
+  let rec aux_in scope ?in_neg ?scrutinee ?cases ?operator ?call ?app_head_end gamma t e =
     match holes with
     | None -> aux_gen scope ?in_neg ?scrutinee ?cases ?operator ?call gamma t e
     | Some _ ->
-      aux_gen scope ?in_neg ?scrutinee ?cases ?operator ?call ?app_head_end ~enclosing_lets gamma t e
-  and aux_gen scope ?(in_neg=false) ?scrutinee ?cases ?operator ?call ?app_head_end ?(enclosing_lets=[]) gamma t e : (cnstrnt * iexpr) * obs_expr =
-    let aux = aux_in scope ~in_neg ~enclosing_lets in
+      aux_gen scope ?in_neg ?scrutinee ?cases ?operator ?call ?app_head_end gamma t e
+  and aux_gen scope ?(in_neg=false) ?scrutinee ?cases ?operator ?call ?app_head_end gamma t e : (cnstrnt * iexpr) * obs_expr =
+    let aux = aux_in scope ~in_neg in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
     *]*)
@@ -1232,9 +1420,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let tupt = TCons (tuple, argtys) in
       let eq = A [Eqty (t, tupt, loc)] in
       let oe = mk_oe (Oe_seq (mk_oe (Oe_cns [eq]) :: oes, None)) in
-      (match holes with
-       | Some recorded -> attach_requires recorded ~since:before ~enclosing_lets oe
-       | None -> ());
+      let oe = match holes with
+        | Some recorded -> wrap_attach recorded ~since:before oe
+        | None -> oe in
       (Ex (vars_of_list argvs, And (eq::cns)),
        Cons (CNam "Tuple", args, loc)), oe
     | Cons (k, args, loc) when not (Hashtbl.mem sigma k)->
@@ -1256,9 +1444,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let cns, args = List.split pairs in
       let head = A (Eqty (res, t, loc)::phi) in
       let oe = mk_oe (Oe_seq (mk_oe (Oe_cns [head]) :: oes, None)) in
-      (match holes with
-       | Some recorded -> attach_requires recorded ~since:before ~enclosing_lets oe
-       | None -> ());
+      let oe = match holes with
+        | Some recorded -> wrap_attach recorded ~since:before oe
+        | None -> oe in
       let cn = List.fold_left cn_and head cns in
       (*[* Format.printf "constr_gen_expr: Cons=%a@\nphi=%a@\ncn=%a@\n%!"
         pr_uexpr e pr_formula phi pr_cnstrnt cn; *]*)
@@ -1288,7 +1476,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
              body after the argument returns. Generate the function first to
              retain the normal variable order. *)
           let argument = ref (And []) in
-          let fn = aux_in scope ~scrutinee:(ta, lazy !argument) ~enclosing_lets
+          let fn = aux_in scope ~scrutinee:(ta, lazy !argument)
               gamma (Fun (ta, t)) e1 in
           mark_head_end ();
           let value = aux gamma ta e2 in
@@ -1297,15 +1485,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         else
           (* The head's precondition can depend on any curried argument. *)
           let call = match call with Some outer -> outer | None -> loc in
-          let fn = aux_in scope ?operator ~call ?app_head_end:e1_head_end ~enclosing_lets
+          let fn = aux_in scope ?operator ~call ?app_head_end:e1_head_end
               gamma (Fun (ta, t)) e1 in
           mark_head_end ();
           fn, aux gamma ta e2 in
       let oe = mk_oe (Oe_app (oe1, oe2)) in
-      (match holes, own_spine, active_head_end with
-       | Some recorded, true, Some head_end ->
-         Option.iter (fun since -> attach_requires recorded ~since ~enclosing_lets oe) !head_end
-       | _ -> ());
+      let oe = match holes, own_spine, active_head_end with
+        | Some recorded, true, Some head_end ->
+          (match !head_end with
+           | Some since -> wrap_attach recorded ~since oe
+           | None -> oe)
+        | _ -> oe in
       let notex =
         (* Let a split request on an existential scrutinee reach [hole_reports]
            so it can explain that the package must be opened with [let] first;
@@ -1328,19 +1518,27 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           lazy (Local_precond (Eqty (Fun (t1, t2), t, loc))) :: scope
         else scope in
       let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
-      let (_, arm0_oe, _), checked = fold_map (fun (first, arm0_oe, shadowed) cl ->
-          let checked, cl_oe =
+      let (_, arm0_oe, branches, _), checked = fold_map (fun (first, arm0_oe, branches, shadowed) cl ->
+          let checked, (whole_names, other_names, cl_oe, extra_oes) =
             aux_cl_in scope ~is_arm:true ~in_neg ~shadowed
-              ~constrain_scrutinee:(not in_neg && all_neg) ~enclosing_lets
+              ~constrain_scrutinee:(not in_neg && all_neg)
               0 gamma t1 t2 cl in
-          let arm0_oe = if first then Some cl_oe else arm0_oe in
-          (false, arm0_oe, shadowed || catches_all cl), checked) (true, None, false) cls in
+          let add_branch acc e =
+            if e.oe_lo <= e.oe_hi then (whole_names, other_names, e) :: acc else acc in
+          let arm0_oe, branches =
+            if first then
+              Some (whole_names, other_names, cl_oe),
+              List.fold_left add_branch branches extra_oes
+            else
+              arm0_oe,
+              List.fold_left add_branch branches (cl_oe :: extra_oes) in
+          (false, arm0_oe, branches, shadowed || catches_all cl), checked) (true, None, [], false) cls in
       let cns, cls = List.split checked in
       let eq = A [Eqty (Fun (t1, t2), t, loc)] in
       let cn = List.fold_left cn_and eq cns in
       let oe = match arm0_oe with
         | Some (whole_names, other_names, body_oe) ->
-          mk_oe (Oe_lam (eq, whole_names, other_names, body_oe))
+          mk_oe (Oe_lam (eq, whole_names, other_names, body_oe, List.rev branches))
         | None -> mk_oe (Oe_cns [eq]) in
       if annotate_lam_clauses cls
       then preserve := a1::a2:: !preserve;
@@ -1350,24 +1548,28 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | Hole (req, loc) as e ->
       (* Typed at the expected type, as [assert false] is without the
          [CFalse] (#432). *)
-      (match holes with
-       | None -> ()
-       | Some recorded ->
-         let rec split acc g =
-           if g == gamma0 then List.rev acc, g
-           else match g with
-             | b :: rest -> split (b :: acc) rest
-             | [] -> List.rev acc, [] in
-         let locals, outer = split [] gamma in
-         let hole_cases = match req, cases with
-           | Cases _, Some _ -> cases
-           | _ -> None in
-         recorded := {
-           hole_loc = loc; hole_goal = t; hole_scope = scope;
-           hole_requires = ref []; hole_gamma = locals; hole_outer = outer;
-           hole_cases; hole_in_body = in_body;
-         } :: !recorded);
-      (A [], e), oe_empty
+      let oe = match holes with
+        | None -> oe_empty
+        | Some recorded ->
+          let rec split acc g =
+            if g == gamma0 then List.rev acc, g
+            else match g with
+              | b :: rest -> split (b :: acc) rest
+              | [] -> List.rev acc, [] in
+          let locals, outer = split [] gamma in
+          let hole_cases = match req, cases with
+            | Cases _, Some _ -> cases
+            | _ -> None in
+          incr next_hole_id;
+          let hole_id = !next_hole_id in
+          recorded := {
+            hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
+            hole_requires = ref []; hole_obs_exhausted = ref false;
+            hole_gamma = locals; hole_outer = outer;
+            hole_cases; hole_in_body = in_body;
+          } :: !recorded;
+          { oe_id = 0; oe_fvs = []; oe_lo = hole_id; oe_hi = hole_id; oe_kind = Oe_cns [] } in
+      (A [], e), oe
     | RuntimeFailure (e, loc) ->
       let (cn, e), oe1 = aux gamma ty_string e in
       (cn, RuntimeFailure (e, loc)), mk_oe (Oe_seq ([oe1], None))
@@ -1419,16 +1621,15 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let gamma = (x, ([b], [chi_b], tb))::gamma in
       let def_scope =
         if holes <> None then lazy (Local_precond chi_b) :: scope else scope in
-      let enclosing_lets = ([], [x], None) :: enclosing_lets in
-      let (cn1, e1), _ = aux_in def_scope ~in_neg ~enclosing_lets gamma tb e1 in
+      let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma tb e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
-      let (cn2, e2), oe2 = aux_in scope ?call ~enclosing_lets gamma t e2 in
+      let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let def_cn = 
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
       (cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
        Letrec (docu, (chi_id, Inferred), x, e1, e2, loc)),
-      mk_oe (Oe_let ([], [x], oe_empty, oe2))
+      mk_oe (Oe_letrec (x, oe1, oe2))
     | Letrec (docu, Some (vs, sig_cn, ty), x, e1, e2, loc) ->
       (* As [gen_letrec] does for a toplevel scheme: χ holds of an anchor
          that has the written shape, and the body assumes the written
@@ -1457,10 +1658,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
              :: lazy (Rigid (vars_of_list vs))
              :: lazy (Evaluated (A (signature_shape @ sig_cn))) :: scope
         else scope in
-      let enclosing_lets = ([], [x], None) :: enclosing_lets in
-      let (cn1, e1), _ = aux_in def_scope ~in_neg ~enclosing_lets gamma anchor e1 in
+      let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma anchor e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
-      let (cn2, e2), oe2 = aux_in scope ?call ~enclosing_lets gamma t e2 in
+      let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let precondition = List.filter (function
           | Eqty (t, _, _) -> not (typ_is_type t)
           | _ -> true) sig_cn in
@@ -1471,7 +1671,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                          (impl precondition cn1)))) in
       (cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) cn2),
        Letrec (docu, (chi_id, Written), x, e1, e2, loc)),
-      mk_oe (Oe_let ([], [x], oe_empty, oe2))
+      mk_oe (Oe_letrec (x, oe1, oe2))
     | Letin (docu, (PVar (name, _) as p), rhs, body, loc)
       when !all_ex_types <> [] && known_arrows gamma rhs > 0 ->
       let a = fresh_typ_var () in
@@ -1481,12 +1681,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          Keep the binding in scope for every use of the alias. *)
       let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
-      let enclosing_lets = ([name], [], Some oe_rhs) :: enclosing_lets in
-      let (body_cn, body), oe_body = aux_in body_scope ?call ~enclosing_lets ((name, ([], [], ta)) :: gamma) t body in
+      let (body_cn, body), oe_body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
       elim_extype := (p, None) :: !elim_extype;
       (Ex (VarSet.singleton a, cn_and value_cn body_cn),
        Letin (docu, p, rhs, body, loc)),
-      mk_oe (Oe_let ([name], [], oe_rhs, oe_body))
+      mk_oe (Oe_let ([name], [], oe_rhs, oe_body, []))
     | Letin (docu, p, e1, e2, loc) (* as e *) ->
       let count = incr letin_count; !letin_count in
       (*[* Format.printf "constr_gen-Letin: [%d] starting...@\n%!" count; *]*)
@@ -1498,7 +1697,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           (match paired_call gamma 0 e1 with
            | None -> [],None,aux gamma ta0 e1
            | Some (vs,phi,arrow,other) ->
-             vs,Some other,aux_in scope ~operator:(phi,arrow) ~enclosing_lets gamma ta0 e1) in
+             vs,Some other,aux_in scope ~operator:(phi,arrow) gamma ta0 e1) in
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated ta0=%a@ cn1=%a@\ne1=%a@\n%!"
         count pr_ty ta0 pr_cnstrnt cn1 pr_iexpr e1; *]*)
@@ -1518,8 +1717,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          gets the same unreachability check unless [e1] unconditionally
          evaluates to [assert false]. Irrefutable bindings skip [ArmCheck]. *)
       let is_arm = refutable_pat p && not (evals_to_assert_false e1) in
-      let (cn2, (p, _, e2)), (whole_names, other_names, body_oe) =
-        aux_cl_in body_scope ~is_arm ?call ~let_rhs:oe1 ~enclosing_lets count gamma tb0 t (p, [], e2) in
+      let (cn2, (p, _, e2)), (whole_names, other_names, body_oe, extra_oes) =
+        aux_cl_in body_scope ~is_arm ?call count gamma tb0 t (p, [], e2) in
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated tb0=%a@ cn2=%a@\np2=%a@ e2=%a@\n%!"
         count pr_ty tb0 pr_cnstrnt cn2 pr_pat p pr_iexpr e2; *]*)
@@ -1571,14 +1770,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       *]*)
       (Ex (vars_of_list (a0::extra_vars), cn_and cn1 (Or (b0, disjs, cn2))),
        Letin (docu, p, e1, e2, loc)),
-      mk_oe (Oe_let (whole_names, other_names, oe1, body_oe))
+      mk_oe (Oe_let (whole_names, other_names, oe1, body_oe, extra_oes))
     | ExLam (ety_id, cls, loc) ->
       let a0 = fresh_typ_var () in
       let t0 = TVar a0 in
       let chi_id =
         try Hashtbl.find ex_type_chi ety_id
         with Not_found -> assert false in
-      let (cn, e), oe_lam = aux_in scope ~in_neg ?scrutinee ~enclosing_lets gamma t (Lam ((), cls, loc)) in
+      let (cn, e), oe_lam = aux_in scope ~in_neg ?scrutinee gamma t (Lam ((), cls, loc)) in
       let a1 = fresh_typ_var () in
       let t1 = TVar a1 in
       let cn_ex =
@@ -1590,7 +1789,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (Ex (vars_of_list [a0], cn_and cn_ex cn),
        e), oe
 
-  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call ?let_rhs ?(enclosing_lets=[]) count gamma t1 t2 ((p, guards, e) as arm) =
+  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in
     let t3 = if is_neg then TVar (fresh_typ_var ()) else t1 in
     let guarded_neg = is_neg && guards <> [] in
@@ -1617,9 +1816,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let gamma' = List.map typ_to_sch env @ gamma in
     let whole_names = whole_pat_vars p in
     let other_names = List.filter (fun x -> not (List.mem x whole_names)) (List.map fst env) in
-    let enclosing_lets' =
-      if holes = None then enclosing_lets
-      else (whole_names, other_names, let_rhs) :: enclosing_lets in
     let returned = ref (And [], []) in
     let pattern_scope = if observing then lazy (Evaluated (A prem)) :: scope else scope in
     let body_scope = if not observing || guards = [] then pattern_scope else
@@ -1633,32 +1829,34 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let cases = match p, guards, e with
       | One _, [], Hole (Cases whole, _) -> Some (t1, whole)
       | _ -> None in
-    let (concl, e), body_oe = aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?call ~enclosing_lets:enclosing_lets' gamma' t2 e in
+    let (concl, e), body_oe = aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?call gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]
       else [] in
-    let (g_as, g_concl, g_cond, first_guard_oe), checked_guards = fold_map
-        (fun (g_as, g_concl, g_cond, first_guard_oe) (e1,e2) ->
+    let (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes), checked_guards = fold_map
+        (fun (g_as, g_concl, g_cond, first_guard_oe, later_guard_oes) (e1,e2) ->
            let a1 = fresh_var Int_sort and a2 = fresh_var Int_sort in
            (* A hole in an operand is evaluated after the comparisons before
               it passed. Guard collection keeps its own observations. *)
            let operand_scope =
              if holes = None || g_cond = [] then pattern_scope
              else lazy (Evaluated (And [g_concl; A g_cond])) :: pattern_scope in
-           let (cn1,e1), oe1 = aux_in operand_scope ~enclosing_lets:enclosing_lets' gamma' (TCons (integertype, [TVar a1])) e1
-           and (cn2,e2), oe2 = aux_in operand_scope ~enclosing_lets:enclosing_lets' gamma' (TCons (integertype, [TVar a2])) e2 in
-           let first_guard_oe =
-             if g_cond = [] then Some (mk_oe (Oe_seq ([oe1; oe2], None))) else first_guard_oe in
+           let (cn1,e1), oe1 = aux_in operand_scope gamma' (TCons (integertype, [TVar a1])) e1
+           and (cn2,e2), oe2 = aux_in operand_scope gamma' (TCons (integertype, [TVar a2])) e2 in
+           let first_guard_oe, later_guard_oes =
+             if g_cond = [] then Some (mk_oe (Oe_seq ([oe1; oe2], None))), later_guard_oes
+             else first_guard_oe, oe2 :: oe1 :: later_guard_oes in
            (add_vars [a1; a2] g_as,
             cn_and (cn_and cn1 cn2) g_concl,
             Terms.A (Num_atom (NumDefs.Leq
                                  (NumDefs.Lin (1,1,a1),
                                   NumDefs.Lin (1,1,a2),
                                   dummy_loc))) :: g_cond,
-            first_guard_oe),
+            first_guard_oe,
+            later_guard_oes),
            (e1,e2))
-        (VarSet.empty, And [], [], None) guards in
+        (VarSet.empty, And [], [], None, []) guards in
     returned := g_concl, g_cond;
     (match erase_bodies with
      | Collect_guards (pending, bounds) when asserted_guard ->
@@ -1697,19 +1895,33 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let exvs = 
       if is_neg then fvs_typ t3 else VarSet.empty in
     let cn = cn_and pcns cn in
-    let arm_oe =
-      if prem <> [] || not (VarSet.is_empty bs) then oe_empty
-      else if guards <> [] then Option.value ~default:oe_empty first_guard_oe
-      else if is_neg then oe_empty
-      else body_oe in
+    let arm_oe, extra_oes =
+      if prem <> [] || not (VarSet.is_empty bs) then
+        let all_guards = match first_guard_oe with
+          | Some g -> g :: List.rev later_guard_oes
+          | None -> List.rev later_guard_oes in
+        oe_empty, all_guards @ [body_oe]
+      else if guards <> [] then
+        Option.value ~default:oe_empty first_guard_oe,
+        List.rev later_guard_oes @ [body_oe]
+      else if is_neg then
+        oe_empty, [body_oe]
+      else
+        body_oe, [] in
     ((if VarSet.is_empty exvs then cn else Ex (exvs, cn)),
-     (p, checked_guards, e)), (whole_names, other_names, arm_oe) in
+     (p, checked_guards, e)), (whole_names, other_names, arm_oe, extra_oes) in
 
   (* A hole's report starts from the definition's written premises. *)
   let scope0 = match holes, written with
     | Some _, _ :: _ -> [lazy (Evaluated (A written))]
     | _ -> [] in
-  let cn, _ = aux_in scope0 gamma t e in
+  let cn, root_oe = aux_in scope0 gamma t e in
+  (match holes with
+   | None -> ()
+   | Some recorded ->
+     match slice_holes ~since:before_all recorded with
+     | [] -> ()
+     | new_holes -> run_obs_graph ?on_hole_obs new_holes root_oe);
   (* Keep every variable a hole's report will name (#432). *)
   Option.iter (List.iter (fun h ->
       let observed = List.concat_map (fun o ->
@@ -2756,6 +2968,12 @@ let hole_reports ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observ
      split = None},
     raw_scrut, scrut_shown in
   let report h =
+    if !(h.hole_obs_exhausted) then
+      {Holes.loc = h.hole_loc; item; item_scheme = Some scheme;
+       status = Holes.Unavailable "hole requirement replay exceeded step budget";
+       goal = None; any_type = false; given = []; requires = [];
+       bindings = []; split = None}
+    else
     let base_given = resolve (List.concat_map (fun o -> observed (Lazy.force o)) h.hole_scope) in
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in

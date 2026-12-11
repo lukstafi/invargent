@@ -1879,6 +1879,7 @@ let f_partial = fun u -> (fun ignored y -> positive u) ?
 let f_tuple = fun u -> (fun x -> (0, (fun y -> positive x))) ?
 let f_ignored_closure = fun u -> (fun x ignored -> x) ? (fun y -> positive u)
 let f_returned_partial = fun u -> (fun k -> k) (fun a b -> positive b) ?
+let f_inner_callback = fun u -> (fun k -> k (fun z -> positive z) ?) (fun cb x -> cb x)
 |hole} {hole|File "<src>", line 2, characters 39-40:
 Hole in f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
   goal: any type
@@ -1939,7 +1940,21 @@ Hole in f_returned_partial : ∀n, a[0 ≤ n]. a → Integer n → Bool
     f_guarded : ∀a. a → Bool
     f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
     positive : ∀n[0 ≤ n]. Integer n → Bool
-InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 8, characters 66-67:
+Hole in f_inner_callback : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  k : (Integer n → Bool) → Integer n → Bool
+  in scope:
+    f_returned_partial : ∀n, a[0 ≤ n]. a → Integer n → Bool
+    f_ignored_closure : ∀n, a[0 ≤ n]. Integer n → a
+    f_tuple : ∀a, b. a → (Integer 0, (b → Bool))
+    f_partial : ∀n, a[0 ≤ n]. Integer n → a → Bool
+    f_guarded : ∀a. a → Bool
+    f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 8 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
@@ -1961,13 +1976,65 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
                 (selected_solve []) program);
       assert_equal ~printer:string_of_int 1 (List.length !reports);
       let report = List.hd !reports in
+      assert_equal ~printer:(fun s -> s) "Integer n" (Holes.goal_str report);
+      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"]
+        (Holes.atoms_str report.Holes.requires);
       assert_bool
-        ("expected non-empty requires from g0, got:\n" ^
-         Format.asprintf "%a" Holes.pr_report report)
-        (report.Holes.requires <> []);
+        (Printf.sprintf "expected linear observation visits (< 2000), got %d" !visits)
+        (!visits > 0 && !visits < 2000));
+  "#470: closure hash-consing avoids exhaustion on g13 and exhaustion reports Unavailable" >:: (fun () ->
+      let run_obs_test src =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let program = Infer.normalize_program
+            (InvarGenT.parse (Lexing.from_string src)) in
+        let reports = ref [] and visits = ref 0 in
+        ignore (Infer.infer_prog ~check:false
+                  ~on_holes:(fun rs -> reports := rs @ !reports)
+                  ~on_hole_obs:(fun n -> visits := !visits + n)
+                  (selected_solve []) program);
+        List.sort Holes.compare_reports !reports, !visits in
+      let mk_g13 g0_rhs items =
+        let buf = Buffer.create 1024 in
+        Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n";
+        List.iter (fun (name, tail) ->
+            Buffer.add_string buf (Printf.sprintf "let %s = fun u ->\n  let g0 = %s in\n" name g0_rhs);
+            for i = 1 to 13 do
+              Buffer.add_string buf
+                (Printf.sprintf "  let g%d = fun k -> g%d (g%d k) in\n" i (i - 1) (i - 1))
+            done;
+            Buffer.add_string buf ("  " ^ tail ^ "\n"))
+          items;
+        Buffer.contents buf in
+      let id_reports, id_visits =
+        run_obs_test (mk_g13 "fun k -> fun z -> z" [
+            "f_active", "g13 (fun z -> z) (fun z -> positive z) ?";
+            "f_enclosing", "let id = g13 (fun z -> z) in id (fun z -> positive z) ?";
+          ]) in
+      assert_equal ~printer:string_of_int 2 (List.length id_reports);
+      List.iter (fun r ->
+          assert_equal ~printer:(fun s -> s) "Integer n" (Holes.goal_str r);
+          assert_equal ~printer:(String.concat "; ") ["0 ≤ n"]
+            (Holes.atoms_str r.Holes.requires))
+        id_reports;
       assert_bool
-        (Printf.sprintf "expected linear observation visits (< 1000), got %d" !visits)
-        (!visits > 0 && !visits < 1000));
+        (Printf.sprintf "expected hash-consed observation visits (< 2000), got %d" id_visits)
+        (id_visits > 0 && id_visits < 2000);
+      let exh_reports, _ =
+        run_obs_test (mk_g13 "fun k -> fun x -> k x" [
+            "f_active_exh", "g13 (fun z -> positive z) ?";
+            "f_enclosing_exh", "let h = g13 (fun z -> positive z) in h ?";
+          ]) in
+      assert_equal ~printer:string_of_int 2 (List.length exh_reports);
+      List.iter (fun r ->
+          match r.Holes.status with
+          | Holes.Unavailable msg ->
+            assert_bool msg (contains msg "step budget")
+          | _ ->
+            assert_failure
+              ("expected Unavailable on step-budget exhaustion, got:\n" ^
+               Format.asprintf "%a" Holes.pr_report r))
+        exh_reports);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :
    ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
