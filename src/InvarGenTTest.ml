@@ -9920,26 +9920,65 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
            let folded_src = input_file (example_path "folded_cyclic_value" ^ ".gadt") in
            ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse folded_src));
          "holed definition reports both solved hole goals and deferred rigid refusal" >:: (fun () ->
+           let check_g_goal_json out =
+             let marker = "\"item\": \"g\"" in
+             let idx =
+               let mlen = String.length marker and olen = String.length out in
+               let rec find i =
+                 if i + mlen > olen then assert_failure ("missing g entry in JSON:\n" ^ out)
+                 else if String.sub out i mlen = marker then i
+                 else find (i + 1) in
+               find 0 in
+             let tail = String.sub out idx (String.length out - idx) in
+             assert_bool ("expected g to have status goal in JSON:\n" ^ tail)
+               (contains tail "\"status\": \"goal\"");
+             assert_bool ("g must not be unsolved or unreached in JSON:\n" ^ tail)
+               (not (contains tail "\"unsolved\"") && not (contains tail "\"unreached\"")) in
            let holed_src =
              "let f : ∀a. a → a = fun x -> let _ = ? in True\n\
               let g = fun y -> ?\n" in
-           let status, out = run_invargent_cli_on_source ["-rigid_schemes"] holed_src in
-           assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+           let status, out, err, produced = run_hole_cli ~args:["-rigid_schemes"] holed_src in
+           assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+           assert_equal ~printer:(String.concat ", ") [] produced;
+           assert_equal ~printer:Fun.id "" err;
            assert_bool ("expected hole report for f in:\n" ^ out) (contains out "Hole in f");
            assert_bool ("expected hole report for g in:\n" ^ out) (contains out "Hole in g");
-           assert_bool ("g's hole must receive its solved goal, not unsolved:\n" ^ out)
-             (not (contains out "unsolved"));
            assert_bool ("expected rigid-scheme refusal for f after hole reports:\n" ^ out)
              (contains out "The written type of f is a contract");
            assert_bool ("expected missing equation a = Bool for f:\n" ^ out)
              (contains out "a = Bool");
-           let status_json, out_json =
-             run_invargent_cli_on_source ["-holes_json"; "-rigid_schemes"] holed_src in
-           assert_equal ~msg:out_json ~printer:pr_process_status (Unix.WEXITED 2) status_json;
-           assert_bool ("expected solved JSON status for g:\n" ^ out_json)
-             (not (contains out_json "\"unsolved\""));
-           assert_bool ("expected rigid refusal on stderr after JSON holes:\n" ^ out_json)
-             (contains out_json "a = Bool"));
+           let status_json, out_json, err_json, produced_json =
+             run_hole_cli ~args:["-holes_json"; "-rigid_schemes"] holed_src in
+           assert_equal ~msg:(out_json ^ err_json) ~printer:pr_process_status
+             (Unix.WEXITED 2) status_json;
+           assert_equal ~printer:(String.concat ", ") [] produced_json;
+           check_g_goal_json out_json;
+           assert_bool ("stdout JSON must stay clean of refusal text:\n" ^ out_json)
+             (not (contains out_json "a = Bool"));
+           assert_bool ("expected rigid refusal on stderr after JSON holes:\n" ^ err_json)
+             (contains err_json "The written type of f is a contract"
+              && contains err_json "a = Bool");
+           (* A later inference error must keep both g's solved hole goal and f's refusal. *)
+           let holed_then_fail = holed_src ^ "let h = missing\n" in
+           let status_f, out_f, err_f, produced_f =
+             run_hole_cli ~args:["-rigid_schemes"] holed_then_fail in
+           assert_equal ~msg:(out_f ^ err_f) ~printer:pr_process_status (Unix.WEXITED 2) status_f;
+           assert_equal ~printer:(String.concat ", ") [] produced_f;
+           assert_equal ~printer:Fun.id "" err_f;
+           assert_bool ("expected Hole in g in:\n" ^ out_f) (contains out_f "Hole in g");
+           assert_bool ("expected f's refusal in:\n" ^ out_f) (contains out_f "a = Bool");
+           assert_bool ("expected h's inference error in:\n" ^ out_f)
+             (contains out_f "Undefined variable missing");
+           let status_fj, out_fj, err_fj, produced_fj =
+             run_hole_cli ~args:["-holes_json"; "-rigid_schemes"] holed_then_fail in
+           assert_equal ~msg:(out_fj ^ err_fj) ~printer:pr_process_status
+             (Unix.WEXITED 2) status_fj;
+           assert_equal ~printer:(String.concat ", ") [] produced_fj;
+           check_g_goal_json out_fj;
+           assert_bool ("stdout JSON must stay clean of errors:\n" ^ out_fj)
+             (not (contains out_fj "a = Bool") && not (contains out_fj "Undefined variable missing"));
+           assert_bool ("expected both f's refusal and h's error on stderr:\n" ^ err_fj)
+             (contains err_fj "a = Bool" && contains err_fj "Undefined variable missing"));
          "CLI -rigid_schemes exits 2 without writing files and accepts _" >:: (fun () ->
            let cli_options, _ = InvarGenT.cli_options () in
            assert_bool "expected -rigid_schemes in cli_options"

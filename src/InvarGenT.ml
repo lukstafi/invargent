@@ -115,7 +115,7 @@ let report_holes ~search ~json ~source ?on_written_schemes fname parsed =
   let deferred_written =
     Option.map (fun _ vs -> collected_verdicts := !collected_verdicts @ vs)
       on_written_schemes in
-  let failure =
+  let infer_failure =
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
@@ -123,13 +123,18 @@ let report_holes ~search ~json ~source ?on_written_schemes fname parsed =
                     ~on_holes:(fun rs -> incr committed; reports := rs @ !reports)
                     ?on_written_schemes:deferred_written
                     (Infer.normalize_program parsed));
-          (match on_written_schemes with
-           | Some check_fn when !collected_verdicts <> [] ->
-             check_fn !collected_verdicts
-           | _ -> ());
           None
         with (Report_toplevel _ | Contradiction _ | NoAnswer _
              | Internal_inference_error _) as exn -> Some exn) in
+  (* Deliver accumulated rigid-scheme verdicts even when a later definition
+     failed inference so earlier contract diagnostics are not lost. *)
+  let contract_failure =
+    match on_written_schemes with
+    | Some check_fn when !collected_verdicts <> [] ->
+      (try check_fn !collected_verdicts; None
+       with (Report_toplevel _ | Contradiction _ | NoAnswer _
+            | Internal_inference_error _) as exn -> Some exn)
+    | _ -> None in
   (* A hole of a committed definition that has no report is one typing
      skipped. A hole of a definition inference did not finish is unsolved. *)
   let reached = List.map (fun r -> r.Holes.loc) !reports in
@@ -151,13 +156,17 @@ let report_holes ~search ~json ~source ?on_written_schemes fname parsed =
     prerr_endline note)
   else (
     Format.printf "%a%s@\n%!" Holes.pr_text reports note);
-  match failure with
-  | None -> raise (Incomplete_program count)
-  | Some exn when json ->
-    (* The error goes to standard error, after the reports. *)
-    Format.eprintf "%a@\n%!" pr_exception exn;
+  match contract_failure, infer_failure with
+  | None, None -> raise (Incomplete_program count)
+  | _, _ when json ->
+    (* The errors go to standard error, after the reports. *)
+    Option.iter (fun exn -> Format.eprintf "%a@\n%!" pr_exception exn) contract_failure;
+    Option.iter (fun exn -> Format.eprintf "%a@\n%!" pr_exception exn) infer_failure;
     raise (Incomplete_program_failed count)
-  | Some exn -> raise exn
+  | Some exn, None | None, Some exn -> raise exn
+  | Some c_exn, Some i_exn ->
+    Format.printf "%a@\n%!" pr_exception c_exn;
+    raise i_exn
 
 let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
