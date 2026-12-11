@@ -748,7 +748,6 @@ class ExportOnlyTest(unittest.TestCase):
                     if program == "binary_upper_bound":
                         sys.exit(0)
                     if program == "liquid_bcopy":
-                        horn.write_text(counts + body)
                         time.sleep(5)
                     else:
                         horn.write_text(counts + body + "(check-sat)\\n")
@@ -871,6 +870,36 @@ class ExportOnlyTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1, proc.stderr)
                 self.assertIn("error: broader_guard: broader_guard.smt2:", proc.stderr)
                 self.assertIn(expected_err, proc.stderr)
+                self.assertFalse(os.path.exists(out))
+
+    def test_malformed_horn_export_is_tool_error_after_timeout_or_nonzero_exit(self):
+        # Even when the compiler times out or exits non-zero (e.g., a pre-atomic
+        # binary killed mid-write), a malformed .smt2 on disk is a tool error.
+        partial = (
+            "; pre_f: description\n"
+            "; Clauses: 2 rules, 3 queries.\n"
+            "; Existential heads: 1.\n"
+            "; Quantified bodies: 0.\n"
+            "(set-logic HORN)\n"
+        )
+        for kind, trailer in (("timeout", "time.sleep(5)\n"), ("nonzero", "sys.exit(1)\n")):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                compiler = os.path.join(scratch, "supplied compiler")
+                with open(compiler, "w", encoding="utf-8") as f:
+                    f.write(f"#!{sys.executable}\nimport sys, time\nfrom pathlib import Path\n"
+                            "argv = sys.argv[1:]\n"
+                            "horn = Path(argv[argv.index('-horn') + 1])\n"
+                            f"horn.write_text({partial!r}, encoding='utf-8')\n"
+                            + trailer)
+                os.chmod(compiler, 0o755)
+                out = os.path.join(scratch, "results")
+                proc = run_evaluate([
+                    "--export-only", "--compiler", compiler, "--infer-timeout", "1",
+                    "--solvers", "", "--out", out, "broader_guard",
+                ])
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("error: broader_guard: broader_guard.smt2:", proc.stderr)
+                self.assertIn("missing final (check-sat)", proc.stderr)
                 self.assertFalse(os.path.exists(out))
 
 
@@ -1845,6 +1874,23 @@ class RejectionKindTest(unittest.TestCase):
                 self.assertIn(f"error: broader_guard: {bad_name}:", stderr)
                 self.assertIn("missing final (check-sat)", stderr)
                 self.assertEqual(len(bad_calls), 1, bad_calls)
+                self.assertFalse(os.path.exists(out))
+
+        # In default / --entry any mode, a malformed initial .smt2 is also a
+        # tool error when the compiler times out or exits non-zero.
+        for label, exit_status in (("timeout", None), ("nonzero", 1)):
+            with self.subTest(initial_failure=label), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                def fake_failed_run(cmd, timeout, cwd=None):
+                    if "-horn" in cmd:
+                        path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(truncated)
+                    return exit_status, "No answer in num: failed\n", 0.01
+
+                result, stderr, out = self.run_entry_any_main(scratch, fake_failed_run)
+                self.assertEqual(result, 1, stderr)
+                self.assertIn("error: broader_guard: broader_guard.smt2:", stderr)
+                self.assertIn("missing final (check-sat)", stderr)
                 self.assertFalse(os.path.exists(out))
 
     def test_classify_rejection_and_evaluate_rejection_kind(self):

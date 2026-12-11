@@ -125,19 +125,21 @@ Only the Python standard library is needed.
 
 With --export-only, the script runs the manifest's compiler command once
 per program and writes export_only.csv. --compiler selects an existing
-binary and skips the build. The typing checker runs as usual. On a
+binary and skips the build. The typing checker runs as usual. Any
+published .smt2 file is validated against the content check regardless of
+exit status (exit 0, non-zero exit, or timeout); a file that fails it is a
+tool error and ends evaluation with exit 1 before writing tables. On a
 successful compiler run, horn_export records `yes` when the exported .smt2
 file exists and passes the content check, or `missing` when no file was
-published; non-zero exits leave horn_export and the count cells blank. The
-content check requires valid UTF-8, a leading `;` comment block with
-exactly one `; Clauses:`, `; Existential heads:`, and `; Quantified bodies:`
-line, and a final `\n(check-sat)` line after stripping trailing whitespace;
-a published file that fails this check is a tool error and ends evaluation
-with exit 1 before writing tables. Counts come only from that leading
-comment block (`; pre_`, `; inv_`, `; post_` lines for predicates). For an
-older compiler, explicit legacy checker headlines supply the verdict. The
-mode neither parses nor solves SMT-LIB assertions, and skips the answer and
-model checks.
+published; non-zero exits and timeouts with no export (or a valid export)
+leave horn_export and the count cells blank. The content check requires
+valid UTF-8, a leading `;` comment block with exactly one `; Clauses:`,
+`; Existential heads:`, and `; Quantified bodies:` line, and a final
+`\n(check-sat)` line after stripping trailing whitespace. Counts come only
+from that leading comment block (`; pre_`, `; inv_`, `; post_` lines for
+predicates). For an older compiler, explicit legacy checker headlines
+supply the verdict. The mode neither parses nor solves SMT-LIB assertions,
+and skips the answer and model checks.
 
 With --entry any the script compares two starting points instead. Each
 ordinary CHC problem is exported a second time with -horn_entry any, which
@@ -1401,10 +1403,10 @@ def evaluate(row, args, solvers):
             if "-no_check" not in flags:
                 res["checker_verdict"] = "accepted"
         horn = os.path.join(work, name + ".smt2")
+        st = horn_stats(horn) if os.path.exists(horn) else None
         if args.export_only:
             if status == 0:
-                if os.path.exists(horn):
-                    st = horn_stats(horn)
+                if st is not None:
                     res["horn_export"] = "yes"
                     res.update(st)
                 else:
@@ -1433,9 +1435,8 @@ def evaluate(row, args, solvers):
                 res["expected_type"] = ("yes" if signature is not None and
                                         signature_tokens(signature) ==
                                         signature_tokens(read_text(target, newline="")) else "no")
-        if res["invargent"] != "accepts" or not os.path.exists(horn):
+        if res["invargent"] != "accepts" or st is None:
             return res
-        st = horn_stats(horn)
         res.update({k: st[k] for k in st})
         horn_int = os.path.join(work, name + ".int.smt2")
         if st["predicates"] and any(SOLVERS[s]["int"] for s in solvers):

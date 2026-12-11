@@ -1075,6 +1075,12 @@ let clauses annot =
         per_item) in
   clauses, roots, lookup
 
+(** Publishes the exported Horn clauses to [!output_file] through
+    {!Aux.write_file_atomically}, inheriting its destination contract:
+    absent paths and regular files in writable directories publish via a
+    temporary sibling rename, while non-regular destinations (such as
+    symlinks or [/dev/stdout]) and directories that refuse sibling creation
+    write in place. *)
 let export ~source annot =
   with_mode @@ fun () ->
   let order = order_of_annot_items annot in
