@@ -2050,50 +2050,10 @@ let annotate_expr ?on_letrec q res_sb chi_sb nice_sb e : texpr =
    [n + -1 + 1]. *)
 let num_term t = Alien (Num_term t)
 
-(* A linear term as its coefficients and constant, or [None] if it holds
-   a product. *)
-let linear_of_term t =
-  let open Num in
-  let exception Nonlinear in
-  let rec flat (vars, cst as acc) = function
-    | NumDefs.Add sum -> List.fold_left flat acc sum
-    | NumDefs.Cst (j, k) -> vars, cst +/ (num_of_int j // num_of_int k)
-    | NumDefs.Lin (j, k, v) ->
-      let c = num_of_int j // num_of_int k in
-      (match List.assoc_opt v vars with
-       | Some c' -> (v, c' +/ c) :: List.remove_assoc v vars
-       | None -> (v, c) :: vars), cst
-    | NumDefs.Mul _ -> raise Nonlinear in
-  try
-    let vars, cst = flat ([], num_of_int 0) t in
-    Some (List.rev (List.filter (fun (_, c) -> sign_num c <> 0) vars), cst)
-  with Nonlinear -> None
-
-let term_of_linear (vars, cst) =
-  let open Num in
-  let frac c = match NumDefs.source_fraction_opt c with
-    | Some jk -> jk | None -> raise Not_found in
-  let summands =
-    List.map (fun (v, c) -> let j, k = frac c in NumDefs.Lin (j, k, v)) vars
-    @ (if sign_num cst = 0 then [] else let j, k = frac cst in [NumDefs.Cst (j, k)]) in
-  match summands with
-  | [] -> NumDefs.Cst (0, 1)
-  | [t] -> t
-  | ts -> NumDefs.Add ts
-
-(* Combine the like summands of a linear term, as substitution leaves
-   [n + -1 + 1]. *)
-let norm_num_term t =
-  match linear_of_term t with
-  | Some lin -> (try term_of_linear lin with Not_found -> t)
-  | None -> t
-
-let rec norm_num_typ = function
-  | TVar _ as t -> t
-  | TCons (n, args) -> TCons (n, List.map norm_num_typ args)
-  | Fun (a, b) -> Fun (norm_num_typ a, norm_num_typ b)
-  | Alien (Num_term t) -> Alien (Num_term (norm_num_term t))
-  | Alien _ as t -> t
+let linear_of_term = Contract.linear_of_term
+let term_of_linear = Contract.term_of_linear
+let norm_num_term = Contract.norm_num_term
+let norm_num_typ = Contract.norm_num_typ
 
 let norm_num_atom = function
   | Terms.A (Num_atom a) ->
@@ -2587,40 +2547,8 @@ let resolve_local_branch_facts ~res_sb ~chi_sb ~ws observations =
         hvsubst_formula ws.nice_sb (subst_formula typ_sb all)
         |> List.map (fun a -> norm_num_atom (subst_atom ws.elim_sb a)) in
       let visible = ws.ren_names in
-      let rec elim_num atoms =
-        let defines = function
-          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
-            (match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
-             | None -> None
-             | Some (vars, cst) ->
-               List.find_map (fun (v, c) ->
-                   if VarSet.mem v visible
-                      || not (Num.eq_num (Num.abs_num c) (Num.num_of_int 1)) then None
-                   else
-                     let rest = List.remove_assoc v vars in
-                     let sign = Num.minus_num c in
-                     let rhs_lin =
-                       List.map (fun (u, k) -> u, Num.mult_num sign k) rest,
-                       Num.mult_num sign cst in
-                     (try
-                        let rhs = term_of_linear rhs_lin in
-                        if not (VarSet.mem v (NumDefs.fvs_term rhs))
-                           && subsort (NumDefs.term_sort rhs) (var_sort v)
-                        then Some (v, Alien (Num_term rhs))
-                        else None
-                      with Not_found -> None)) vars)
-          | _ -> None in
-        match List.find_map defines atoms with
-        | None -> atoms
-        | Some (v, rhs) ->
-          let sb = VarMap.singleton v (rhs, dummy_loc) in
-          let atoms = List.filter_map (fun a ->
-              let a' = norm_num_atom (subst_atom sb a) in
-              match a' with
-              | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) when t1 = t2 -> None
-              | _ -> Some a') atoms in
-          elim_num atoms in
-      let all = elim_num all in
+      let hidden = VarSet.diff (fvs_formula all) visible in
+      let _, all = Contract.elim_linear_private ~private_set:hidden all in
       let raw_typ_eqs =
         VarMap.fold (fun v (t, lc) acc ->
             let lhs = norm_num_typ (subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb (TVar v))) in
@@ -5140,10 +5068,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          when the caller asked for reports (#432). Written-scheme checking
          (#468) also runs on the selected candidate before commit so the
          search is unchanged. *)
-      let reports_holes =
-        on_holes <> None && Terms.struct_item_holes (snd source) <> [] in
+      let has_holes = Terms.struct_item_holes (snd source) <> [] in
+      let reports_holes = on_holes <> None && has_holes in
+      let item_checking_rigid = checking_rigid && not has_holes in
       let item_reporting ~leaf ~layers p =
-        if (on_holes <> None && reports_holes) || checking_rigid then (
+        if reports_holes || item_checking_rigid then (
           let produced = ref [] in
           let finish ans =
             let fc, holes, solved = finish_with_meta ans in
@@ -5156,9 +5085,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             (match on_holes with
              | Some report when reports_holes -> report (holes fc.Proposer.items)
              | _ -> ());
-            Option.iter (fun check_fn ->
-                check_fn (Contract.check_item ~solved (snd source) fc.Proposer.items))
-              on_written_schemes in
+            if item_checking_rigid then
+              Option.iter (fun check_fn ->
+                  check_fn (Contract.check_item ~solved (snd source) fc.Proposer.items))
+                on_written_schemes in
           Proposer.item ~selected driver ~finish ~leaf ~layers p)
         else Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
       if Trace.any_enabled () then (match snd source with

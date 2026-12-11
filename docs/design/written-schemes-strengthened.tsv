@@ -1,9 +1,9 @@
 # Strengthened and undetermined rigid written schemes measured for #468 (PR 1)
 # Regenerate: env OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 INVARGENT_WRITTEN_SCHEMES=/tmp/raw.tsv dune test --force
 # Deduplicate by (corpus, source_id, beg_cnum, end_cnum, name) and keep rows with outcome != satisfied.
-# Summary (default strategies): 342 distinct schemes examined (103 in examples/, 239 inline in InvarGenTTest.ml); 310 satisfied, 32 strengthened (2 examples, 30 inline), 0 undetermined.
-# Summary (Strategy.without ablations): 11 distinct scheme runs (inline); 9 satisfied, 2 strengthened (#130 without value_patterns), 0 undetermined.
-# Total: 353 distinct written-scheme runs; 319 satisfied, 34 strengthened, 0 undetermined. Zero accepted CLI-only inline programs carry unaudited written schemes.
+# Summary (default strategies): 278 distinct schemes examined (106 in examples/, 172 inline in InvarGenTTest.ml); 246 satisfied, 32 strengthened (2 examples, 30 inline), 0 undetermined.
+# Summary (Strategy.without ablations): 11 distinct scheme runs (1 example, 10 inline); 9 satisfied, 2 strengthened (#130 without value_patterns), 0 undetermined.
+# Total: 289 distinct written-scheme runs; 255 satisfied, 34 strengthened, 0 undetermined. Unchanged example files read via infer_source/infer_program are attributed to corpus=example.
 corpus	source_id	case	beg_cnum	end_cnum	line	name	scope	flexibility	outcome	written	published	detail
 example	examples/liquid_gauss_harder_annotated_inplace.gadt	InvarGenT:liquid_gauss_harder_annotated_inplace: required verdict for liquid_gauss_harder_annotated_inplace	3544	4383	96	gauss	toplevel	rigid	strengthened	∀n1, n2. Matrix (n1, n2) → ()	∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Matrix (n, k) → ()	n1 + 1 ≤ n2 ∧ 1 ≤ n1
 example	examples/symbolic_floor_hint.gadt	InvarGenT:symbolic_floor_hint: partial annotation for both symbolic floor shifts	465	794	11	climb	toplevel	rigid	strengthened	∀i, k, j, m[k ≤ 1 ∧ i≤max (0, k) ∧ i≤max (0, m + -j + 20)]. Integer i → Integer k → Integer j → Integer m → Nat → ∃n[j ≤ n ∧ n≤max (j, m + 19)].Integer n	∀i, j, k, n[i ≤ 1 ∧ 0 ≤ j ∧ j≤max (0, -n + k + 20) ∧ j≤max (0, i)]. Integer j → Integer i → Integer n → Integer k → Nat → ∃i[n ≤ i ∧ i≤max (n, k + 19)].Integer i	0 ≤ i

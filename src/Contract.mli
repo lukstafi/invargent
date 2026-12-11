@@ -10,9 +10,10 @@
 (** Result of comparing one written scheme against its published scheme. *)
 type outcome =
   | Satisfied
-  | Strengthened of Terms.formula
-    (** Atoms in the written variables that the written precondition does not
-        entail. Never contains private inference variables. *)
+  | Strengthened of Defs.var_name list * Terms.formula
+    (** [(witnesses, atoms)] where [atoms] are the missing requirements (in the
+        written variables plus any [witnesses] freshly exposed by type
+        specialization, e.g. [∃y. a = Num y ∧ 0 ≤ y]). *)
   | Undetermined of string
     (** A solver, projection, or witness limit prevented deciding entailment. *)
 
@@ -57,6 +58,21 @@ type entailment =
   | Unsat_premise
   | Unimplied of Terms.formula
   | Limit of string
+
+(** Shared linear numeric normalization helpers (used by both [Contract] and [Infer]). *)
+val linear_of_term : NumDefs.term -> ((Defs.var_name * Num.num) list * Num.num) option
+val term_of_linear : (Defs.var_name * Num.num) list * Num.num -> NumDefs.term
+val norm_num_term : NumDefs.term -> NumDefs.term
+val norm_num_typ : Terms.typ -> Terms.typ
+
+(** Repeatedly eliminate private numeric variables with unit-coefficient linear
+    equalities from [atoms]. Returns [(remaining_private, rewritten_atoms)]. *)
+val elim_linear_private :
+  private_set:Defs.VarSet.t -> Terms.formula -> Defs.VarSet.t * Terms.formula
+
+(** Format a [Strengthened (witnesses, atoms)] payload with an explicit [∃]
+    binder when [witnesses] is non-empty. *)
+val format_strengthened : Defs.var_name list -> Terms.formula -> string
 
 (** Check which index-sort atoms of [goal] are not entailed by [premise].
     Checks syntactic equality before invoking [NumS], [OrderS], and [LatticeS]. *)

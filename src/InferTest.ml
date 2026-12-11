@@ -192,9 +192,9 @@ let tests = "Infer" >::: [
           Contract.lacks ~binder_images ~ambient ~written ~published () in
         match outcome with
         | Contract.Satisfied -> ()
-        | Contract.Strengthened atoms ->
+        | Contract.Strengthened (ws, atoms) ->
           assert_failure (msg ^ ": unexpected Strengthened: "
-                          ^ Terms.pr_to_str Terms.pr_formula atoms)
+                          ^ Contract.format_strengthened ws atoms)
         | Contract.Undetermined r ->
           assert_failure (msg ^ ": unexpected Undetermined: " ^ r) in
       (* Renamed published scheme lacks nothing. *)
@@ -239,7 +239,7 @@ let tests = "Infer" >::: [
       (match Contract.lacks
                ~binder_images:[n, TVar n'; k, Alien (Num_term (cst 0))]
                ~ambient:[] ~written:w_129 ~published:p_129_spec () with
-       | Contract.Strengthened atoms, _, _ ->
+       | Contract.Strengthened (_, atoms), _, _ ->
          let s = Terms.pr_to_str Terms.pr_formula atoms in
          assert_bool ("expected k = 0, got: " ^ s) (Aux.contains s "k = 0")
        | Contract.Satisfied, _, _ ->
@@ -262,9 +262,9 @@ let tests = "Infer" >::: [
        | Contract.Satisfied, _, _ ->
          (* If instance_opening finds a valid integer witness such as j=0, that is also sound. *)
          ()
-       | Contract.Strengthened atoms, _, _ ->
+       | Contract.Strengthened (ws, atoms), _, _ ->
          assert_failure ("unwitnessed integer existential leaked as Strengthened: "
-                         ^ Terms.pr_to_str Terms.pr_formula atoms));
+                         ^ Contract.format_strengthened ws atoms));
       (* Truly unwitnessed integer existential: 0 <= n, exists j. 2*j = n (not always even). *)
       (match Contract.lacks ~ambient:[]
                ~written:([n], [leq (cst 0) (lin n)], Fun (int_ty n, bool_ty))
@@ -273,9 +273,9 @@ let tests = "Infer" >::: [
        | Contract.Undetermined _, _, _ -> ()
        | Contract.Satisfied, _, _ ->
          assert_failure "2*j = n must not be satisfied for all 0 <= n"
-       | Contract.Strengthened atoms, _, _ ->
+       | Contract.Strengthened (ws, atoms), _, _ ->
          assert_failure ("private variable j must not leak into Strengthened: "
-                         ^ Terms.pr_to_str Terms.pr_formula atoms));
+                         ^ Contract.format_strengthened ws atoms));
       (* Order witnessable vs interpolation Undetermined (OrderSTest.ml:325). *)
       let chain = match OrderDefs.build_poset [["Low"; "Mid"; "High"]] with
         | Ok p -> p | Error msg -> failwith msg in
@@ -300,9 +300,9 @@ let tests = "Infer" >::: [
           assert_bool reason (Aux.contains reason "order")
         | Contract.Satisfied, _, _ ->
           assert_failure "expected Undetermined on order interpolation"
-        | Contract.Strengthened atoms, _, _ ->
+        | Contract.Strengthened (ws, atoms), _, _ ->
           assert_failure ("order interpolation leaked private var: "
-                          ^ Terms.pr_to_str Terms.pr_formula atoms));
+                          ^ Contract.format_strengthened ws atoms));
       (* Lattice witnessable case. *)
       let lat = match LatticeDefs.extend_poset LatticeDefs.empty_poset [["A"; "B"]] with
         | Ok p -> p | Error msg -> failwith msg in
@@ -326,11 +326,61 @@ let tests = "Infer" >::: [
          [opti (cst 0) (NumDefs.diff (lin k') (lin n'))],
          Fun (int_ty n', Fun (int_ty k', int_ty n'))) in
       (match Contract.lacks ~ambient:[] ~written:w_bad ~published:p_bad () with
-       | Contract.Strengthened atoms, _, _ ->
+       | Contract.Strengthened (_, atoms), _, _ ->
          let s = Terms.pr_to_str Terms.pr_formula atoms in
          assert_bool ("expected n ≤ m for bad, got: " ^ s) (Aux.contains s "n ≤ m")
        | Contract.Satisfied, _, _ -> assert_failure "expected bad to fail"
        | Contract.Undetermined r, _, _ -> assert_failure ("unexpected Undetermined: " ^ r));
+      (* Order diamond finite-domain entailment: Lo <= o /\ o <= A /\ o <= B |= o <= Lo (#468 review). *)
+      let diamond = match OrderDefs.build_poset [["Lo"; "A"; "Hi"]; ["Lo"; "B"; "Hi"]] with
+        | Ok p -> p | Error msg -> failwith msg in
+      OrderDefs.with_order diamond (fun () ->
+        let o = ov "o" in
+        let ord_ty v = TCons (CNam "O", [TVar v]) in
+        let oleq a b = Terms.A (Order_atom (OrderDefs.Leq (a, b, dummy_loc))) in
+        let oc s = OrderDefs.Const s and ovt v = OrderDefs.OVar v in
+        assert_satisfied "order diamond finite-domain entailment"
+          ([o], [oleq (oc "Lo") (ovt o); oleq (ovt o) (oc "A"); oleq (ovt o) (oc "B")],
+           Fun (ord_ty o, bool_ty))
+          ([o], [oleq (ovt o) (oc "Lo")], Fun (ord_ty o, bool_ty)) ());
+      (* Integer parity contradiction (2*k = 2*m + 1) makes type specialization vacuous (#468 review). *)
+      assert_satisfied "integer parity unsat discharges type strengthening"
+        ([a; k; m],
+         [eq (NumDefs.Lin (2, 1, k)) (NumDefs.Add [NumDefs.Lin (2, 1, m); cst 1])],
+         Fun (int_ty k, Fun (int_ty m, Fun (TVar a, TVar a))))
+        ([k; m],
+         [eq (NumDefs.Lin (2, 1, k)) (NumDefs.Add [NumDefs.Lin (2, 1, m); cst 1])],
+         Fun (int_ty k, Fun (int_ty m, Fun (bool_ty, bool_ty)))) ();
+      (* Nonlinear tautology 0 <= x * x must return Undetermined, never Strengthened (#468 review). *)
+      (match Contract.lacks ~ambient:[]
+               ~written:([x], [], Fun (num_ty x, bool_ty))
+               ~published:([x], [leq (cst 0) (NumDefs.Mul [lin x; lin x])],
+                           Fun (num_ty x, bool_ty)) () with
+       | Contract.Undetermined reason, _, _ ->
+         assert_bool reason (Aux.contains reason "nonlinear")
+       | Contract.Satisfied, _, _ ->
+         assert_failure "expected Undetermined on unproved nonlinear 0 <= x * x"
+       | Contract.Strengthened (ws, atoms), _, _ ->
+         assert_failure ("0 <= x * x must not be reported as Strengthened: "
+                         ^ Contract.format_strengthened ws atoms));
+      (* Type specialization exposing constrained index keeps witness linked across type and index (#468 review). *)
+      (match Contract.lacks ~ambient:[]
+               ~written:([a], [], Fun (TVar a, bool_ty))
+               ~published:([y], [leq (cst 0) (lin y)], Fun (num_ty y, bool_ty)) () with
+       | Contract.Strengthened (ws, atoms), _, _ ->
+         assert_equal ~printer:string_of_int 1 (List.length ws);
+         let formatted = Contract.format_strengthened ws atoms in
+         let w_name = var_str (List.hd ws) in
+         assert_bool ("expected explicit binder in: " ^ formatted)
+           (Aux.contains formatted ("∃" ^ w_name ^ "."));
+         assert_bool ("expected linked Num " ^ w_name ^ " in: " ^ formatted)
+           (Aux.contains formatted ("a = (Num " ^ w_name ^ ")"));
+         assert_bool ("expected linked 0 ≤ " ^ w_name ^ " in: " ^ formatted)
+           (Aux.contains formatted ("0 ≤ " ^ w_name))
+       | Contract.Satisfied, _, _ ->
+         assert_failure "expected Strengthened on a -> Bool vs Num y [0 <= y] -> Bool"
+       | Contract.Undetermined r, _, _ ->
+         assert_failure ("unexpected Undetermined: " ^ r));
       (* Written type equality exposes constructor argument before matching (#468 local review P2). *)
       let box_ty t = TCons (CNam "Box", [t]) in
       let a = tv "a" and b = tv "b" and c = tv "c" in
@@ -365,7 +415,7 @@ let tests = "Infer" >::: [
       | [inner_v; _outer_v] ->
         assert_equal ~printer:Fun.id "inner" inner_v.Contract.name;
         (match inner_v.Contract.outcome with
-         | Contract.Strengthened _ -> ()
+         | Contract.Strengthened (_, _) -> ()
          | Contract.Satisfied ->
            assert_failure "inner y = k collided with outer published-only binder ID"
          | Contract.Undetermined r ->
