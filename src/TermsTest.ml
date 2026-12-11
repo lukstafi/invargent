@@ -916,8 +916,11 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         "%slet rec zero : ∀%s. Num (%s) → Integer (%s - %s) = fun v -> assert false"
         pre vars prod prod prod) with
       | exception Report_toplevel (msg, Some loc)
-        when msg = poly_limit_msg ^ " in the definition of zero" ->
+        when msg = "numerical solving exceeded its expansion limit of 4096 \
+                    monomials in the definition of zero" ->
         assert_equal ~printer:string_of_int 2 loc.beg_pos.Lexing.pos_lnum
+      | exception Report_toplevel (msg, _) ->
+        assert_failure ("expected located expansion limit rather than: " ^ msg)
       | _ -> assert_failure "expected located expansion limit rather than a syntax error");
 
   "an equality between integer variables has the numeric sort class" >::
