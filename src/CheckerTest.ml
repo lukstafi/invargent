@@ -2410,6 +2410,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
                '(echo \"ready\")') printf 'ready\\n' ;;\n\
                '(check-sat-using '*qsat*) last='(:reason-unknown \"canceled\")'; printf 'unknown\\n' ;;\n\
                '(check-sat-using '*qe*) last='(:reason-unknown \"max. resource limit exceeded\")'; printf 'unknown\\n' ;;\n\
+               '(check-sat'*) printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
                '(get-info :reason-unknown)') printf '%s\\n' \"$last\" ;;\n\
                '(exit)') exit 0 ;;\n\
              esac\n\
@@ -2446,6 +2447,20 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
            && not (contains msg_none "ambiguous")
            && not (contains msg_none "-check_rlimit")
            && not (contains msg_none "-check_timeout"));
+        (* cvc5 also has configured limits, while unknown backends stay Ambiguous. *)
+        let msg_cvc5 =
+          run_mock ~name:"cvc5" ~body:plain_canceled_mock ~rlimit:1000 ~timeout_ms:0 qf_item in
+        assert_bool ("expected resource-limit diagnostic for cvc5 in:\n" ^ msg_cvc5)
+          (contains msg_cvc5 "[undecided]"
+           && contains msg_cvc5 "[the solver ran out of its resource limit: canceled; see -check_rlimit]"
+           && not (contains msg_cvc5 "ambiguous")
+           && not (contains msg_cvc5 "-check_timeout"));
+        let msg_other =
+          run_mock ~name:"other_smt" ~body:plain_canceled_mock ~rlimit:1000 ~timeout_ms:0 qf_item in
+        assert_bool ("expected ambiguous diagnostic for unknown backend in:\n" ^ msg_other)
+          (contains msg_other "[undecided]"
+           && contains msg_other
+             "[the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]");
         (* 4. Term-witness check returning canceled under timeout=0 reports resource limit. *)
         let order = match OrderDefs.build_poset [["Low"; "Mid"; "High"]] with
           | Ok p -> p
@@ -2484,7 +2499,14 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
            && contains msg_w "order existential requires a term witness"
            && contains msg_w "[the solver ran out of its resource limit: canceled; see -check_rlimit]"
            && not (contains msg_w "ambiguous")
-           && not (contains msg_w "-check_timeout")));
+           && not (contains msg_w "-check_timeout"));
+        let msg_w_other =
+          run_mock ~name:"other_smt" ~body:witness_mock ~rlimit:1000 ~timeout_ms:0 ~order witness_item in
+        assert_bool ("expected term-witness ambiguous diagnostic for unknown backend in:\n" ^ msg_w_other)
+          (contains msg_w_other "[undecided]"
+           && contains msg_w_other "order existential requires a term witness"
+           && contains msg_w_other
+             "[the solver stopped with an ambiguous reason: canceled; see -check_rlimit and -check_timeout]"));
 
     "#26: lattice rejection classes, open-world semantics, per-item inhabitation, and Boolean-complement trap" >:: (fun () ->
         let expect_refuted label expected_sub annot =

@@ -1618,6 +1618,12 @@ let failure_reason ?timeout_ms ?rlimit = function
        else " [the solver answered unknown: " ^ detail ^ "]")
   | Smt.Unsat -> assert false
 
+let failure_reason_for solver answer =
+  if Smt.configures_limits solver then
+    failure_reason ~timeout_ms:solver.Smt.timeout_ms ~rlimit:solver.Smt.rlimit answer
+  else
+    failure_reason answer
+
 (* Wall-clock time in milliseconds shared by the diagnosis queries of one
    program check. [None] disables the timer. A timed budget is spent when
    less than one millisecond remains. *)
@@ -1659,8 +1665,7 @@ let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary) solver ob 
   | Smt.Unknown _ ->
     (* Undecided: name the conclusions without more queries, which could
        be undecided as well. *)
-    let reason =
-      failure_reason ~timeout_ms:solver.Smt.timeout_ms ~rlimit:solver.Smt.rlimit answer in
+    let reason = failure_reason_for solver answer in
     let ls = leaves_of ob.goal in
     ((match ls with
         | [l] -> describe ~decided:false l ^ reason
@@ -1757,7 +1762,7 @@ let check_term_witness ?(decl_summary = SmtDecls.empty_summary) sort solver ob =
         | [] -> dummy_loc, None in
       Some (answer, loc, where)
 
-let unwitnessed_failure ?timeout_ms ?rlimit sort loc where answer =
+let unwitnessed_failure solver sort loc where answer =
   let place = match where with
     | None -> ""
     | Some w -> ", in " ^ w in
@@ -1767,7 +1772,7 @@ let unwitnessed_failure ?timeout_ms ?rlimit sort loc where answer =
     | Lattice_sort ->
       "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
     | _ -> assert false in
-  detail ^ place ^ failure_reason ?timeout_ms ?rlimit answer, loc, (answer = Smt.Sat)
+  detail ^ place ^ failure_reason_for solver answer, loc, (answer = Smt.Sat)
 
 let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary) solver ob =
   match check_term_witness ~decl_summary Order_sort solver ob with
@@ -1782,8 +1787,7 @@ let diagnose ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = SmtDecls.e
   | Smt.Unsat ->
     (match check_term_witnesses ~decl_summary solver ob with
      | Some (sort, answer, loc, where) ->
-       Some (unwitnessed_failure ~timeout_ms:solver.Smt.timeout_ms ~rlimit:solver.Smt.rlimit
-               sort loc where answer)
+       Some (unwitnessed_failure solver sort loc where answer)
      | None -> None)
   | (Smt.Sat | Smt.Unknown _) as answer ->
     Some (diagnose_failure ~budget ~decl_summary solver ob answer)
@@ -1951,9 +1955,7 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
       | `Query (ob, answer) :: rest ->
         take (n - 1) (diagnose_failure ~budget ~decl_summary solver ob answer :: acc) rest
       | `TermWitness (sort, _, answer, loc, where) :: rest ->
-        take (n - 1)
-          (unwitnessed_failure ~timeout_ms:solver.Smt.timeout_ms ~rlimit:solver.Smt.rlimit
-             sort loc where answer :: acc) rest in
+        take (n - 1) (unwitnessed_failure solver sort loc where answer :: acc) rest in
     take limit [] raw in
   let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->

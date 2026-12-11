@@ -554,11 +554,18 @@ let rec read_line ?(record=true) s =
       if is_error then raise (Solver_failure (s.name ^ ": " ^ line))
       else line
 
+let is_z3 s = s.name = "z3"
+let is_cvc5 s = String.starts_with ~prefix:"cvc5" s.name
+
+(** Whether [Smt] configures both the wall-clock timeout and the resource limit
+    for [s] (z3 and cvc5). Other backends ignore [rlimit], so their generic
+    cancellation reasons remain [Ambiguous]. *)
+let configures_limits s = is_z3 s || is_cvc5 s
+
 (* The options and logic of a session. *)
 let configure s =
-  let is_cvc5 = String.starts_with ~prefix:"cvc5" s.name in
   send s "(set-option :print-success false)";
-  if is_cvc5 then (
+  if is_cvc5 s then (
     send s ("(set-option :rlimit-per " ^ string_of_int s.rlimit ^ ")");
     send s ("(set-option :tlimit-per " ^ string_of_int s.timeout_ms ^ ")"))
   else (
@@ -606,8 +613,6 @@ let assert_ s term = send s ("(assert " ^ term ^ ")")
 let declare_const s v =
   send s ("(declare-const " ^ var_sym v ^ " " ^ smt_sort (var_sort v) ^ ")");
   match valid_var v with Some g -> assert_ s g | None -> ()
-
-let is_z3 s = s.name = "z3"
 
 let contains s sub =
   let n = String.length s and m = String.length sub in
