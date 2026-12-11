@@ -1601,11 +1601,11 @@ let describe ?(decided=true) ?(blamed=true) (leaf : leaf) =
     Format.asprintf "%s does not follow (%s), in %s" (pr_to_str pr_atom atom)
       leaf.what where
 
-let failure_reason = function
+let failure_reason ?timeout_ms ?rlimit = function
   | Smt.Sat -> ""
   | Smt.Unknown reason ->
     let detail = Smt.format_unknown_reason reason in
-    (match Smt.classify_unknown reason with
+    (match Smt.classify_unknown ?timeout_ms ?rlimit reason with
      | Smt.Resource_limit ->
        " [the solver ran out of its resource limit: " ^ detail ^ "; see -check_rlimit]"
      | Smt.Timeout ->
@@ -1659,12 +1659,14 @@ let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary) solver ob 
   | Smt.Unknown _ ->
     (* Undecided: name the conclusions without more queries, which could
        be undecided as well. *)
+    let reason =
+      failure_reason ~timeout_ms:solver.Smt.timeout_ms ~rlimit:solver.Smt.rlimit answer in
     let ls = leaves_of ob.goal in
     ((match ls with
-        | [l] -> describe ~decided:false l ^ failure_reason answer
+        | [l] -> describe ~decided:false l ^ reason
         | _ -> Format.asprintf "the solver could not decide whether these \
                                 conclusions hold%s:@\n%a"
-                 (failure_reason answer) (list ~decided:false ?blamed:None) ls),
+                 reason (list ~decided:false ?blamed:None) ls),
      atom_loc (List.hd ls).atom, false)
   | Smt.Sat ->
     let ls = leaves_of ob.goal in
@@ -1755,7 +1757,7 @@ let check_term_witness ?(decl_summary = SmtDecls.empty_summary) sort solver ob =
         | [] -> dummy_loc, None in
       Some (answer, loc, where)
 
-let unwitnessed_failure sort loc where answer =
+let unwitnessed_failure ?timeout_ms ?rlimit sort loc where answer =
   let place = match where with
     | None -> ""
     | Some w -> ", in " ^ w in
@@ -1765,7 +1767,7 @@ let unwitnessed_failure sort loc where answer =
     | Lattice_sort ->
       "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
     | _ -> assert false in
-  detail ^ place ^ failure_reason answer, loc, (answer = Smt.Sat)
+  detail ^ place ^ failure_reason ?timeout_ms ?rlimit answer, loc, (answer = Smt.Sat)
 
 let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary) solver ob =
   match check_term_witness ~decl_summary Order_sort solver ob with
@@ -1779,7 +1781,9 @@ let diagnose ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = SmtDecls.e
   match query ~decl_summary solver ob ob.goal with
   | Smt.Unsat ->
     (match check_term_witnesses ~decl_summary solver ob with
-     | Some (sort, answer, loc, where) -> Some (unwitnessed_failure sort loc where answer)
+     | Some (sort, answer, loc, where) ->
+       Some (unwitnessed_failure ~timeout_ms:solver.Smt.timeout_ms ~rlimit:solver.Smt.rlimit
+               sort loc where answer)
      | None -> None)
   | (Smt.Sat | Smt.Unknown _) as answer ->
     Some (diagnose_failure ~budget ~decl_summary solver ob answer)
@@ -1947,7 +1951,9 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
       | `Query (ob, answer) :: rest ->
         take (n - 1) (diagnose_failure ~budget ~decl_summary solver ob answer :: acc) rest
       | `TermWitness (sort, _, answer, loc, where) :: rest ->
-        take (n - 1) (unwitnessed_failure sort loc where answer :: acc) rest in
+        take (n - 1)
+          (unwitnessed_failure ~timeout_ms:solver.Smt.timeout_ms ~rlimit:solver.Smt.rlimit
+             sort loc where answer :: acc) rest in
     take limit [] raw in
   let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->

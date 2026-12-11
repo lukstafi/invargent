@@ -1581,7 +1581,10 @@ let tests =
             | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
             | exception OUnitTest.OUnit_failure msg ->
               assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
-              assert_bool msg (contains msg "the solver could not decide")));
+              assert_bool msg (contains msg "the solver could not decide");
+              assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
+              assert_bool msg (not (contains msg "ambiguous"));
+              assert_bool msg (not (contains msg "-check_timeout"))));
       "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
         let selects selector name =

@@ -668,9 +668,12 @@ let parse_reason_unknown raw =
       | _ -> s
 
 (** Classify a decoded [unknown] reason. Generic cancellation reasons such as
-    Z3's [canceled] are marked [Ambiguous] because solvers emit them for both
-    resource exhaustion and wall-clock timeouts. *)
-let classify_reason reason =
+    Z3's [canceled] are [Ambiguous] when both a wall-clock timeout and a
+    resource limit may be active. A non-positive [~timeout_ms] or [~rlimit]
+    marks that limit as off. When only one limit is active, cancellation maps
+    to it ([Resource_limit] or [Timeout]); when neither is active, it maps to
+    [Other]. *)
+let classify_reason ?timeout_ms ?rlimit reason =
   let r = String.lowercase_ascii reason in
   let has words = List.exists (contains r) words in
   let resource = has ["resource"; "rlimit"] in
@@ -679,7 +682,14 @@ let classify_reason reason =
   if resource && timeout then Ambiguous
   else if resource then Resource_limit
   else if timeout then Timeout
-  else if canceled then Ambiguous
+  else if canceled then
+    let has_timeout = match timeout_ms with Some ms -> ms > 0 | None -> true in
+    let has_rlimit = match rlimit with Some r -> r > 0 | None -> true in
+    match has_timeout, has_rlimit with
+    | false, true -> Resource_limit
+    | true, false -> Timeout
+    | true, true -> Ambiguous
+    | false, false -> Other
   else Other
 
 (** Combine two per-step classifications in the powerset lattice
@@ -694,19 +704,20 @@ let combine_unknown_kind a b =
   | Timeout, Timeout -> Timeout
   | Resource_limit, Timeout | Timeout, Resource_limit -> Ambiguous
 
-let classify_step = function
-  | Step_unknown (_, reason) -> classify_reason reason
+let classify_step ?timeout_ms ?rlimit = function
+  | Step_unknown (_, reason) -> classify_reason ?timeout_ms ?rlimit reason
   | Step_skipped _ -> Timeout
 
 (** Classify a single or portfolio [Unknown] reason. For a portfolio, the
     outcome is the [combine_unknown_kind] join of its per-step classifications,
     with a skipped tactic counted as [Timeout], so an earlier step's limit or
-    ambiguity is never hidden by a later step. *)
-let classify_unknown = function
-  | Single reason -> classify_reason reason
+    ambiguity is never hidden by a later step. Optional [~timeout_ms] and
+    [~rlimit] are passed to [classify_reason] for each step. *)
+let classify_unknown ?timeout_ms ?rlimit = function
+  | Single reason -> classify_reason ?timeout_ms ?rlimit reason
   | Portfolio steps ->
     List.fold_left
-      (fun acc step -> combine_unknown_kind acc (classify_step step))
+      (fun acc step -> combine_unknown_kind acc (classify_step ?timeout_ms ?rlimit step))
       Other steps
 
 let format_step = function
