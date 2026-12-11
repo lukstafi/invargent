@@ -38,8 +38,10 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
+import replay_support
+
 HERE = Path(__file__).resolve().parent
-SELF = {"replay-all.py", "replay_support.py"}
+SELF = {"replay-all.py", "replay_support.py", "replay_controls.py"}
 # Scripts whose only mode takes an executable this replay does not build.
 NEEDS_PATCHED_EXECUTABLE = {
     "thesis-review-4.py": "the checker built from the driver it prints",
@@ -65,15 +67,15 @@ def driver_contract(path):
     """The guard's keywords, and whether the driver can run without the compiler.
 
     None when the script calls no guard."""
+    guard = replay_support.guard_keywords(path)
+    if guard is None:
+        return None
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    guard = None
     required = None
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
-        if node.func.attr == "guard" and getattr(node.func.value, "id", None) == "replay_support":
-            guard = {k.arg: ast.literal_eval(k.value) for k in node.keywords}
-        elif node.func.attr == "add_argument" and node.args:
+        if node.func.attr == "add_argument" and node.args:
             first = node.args[0]
             if not isinstance(first, ast.Constant):
                 continue
@@ -83,8 +85,6 @@ def driver_contract(path):
             elif first.value == "--compiler":
                 flag = keywords.get("required")
                 required = isinstance(flag, ast.Constant) and flag.value is True
-    if guard is None:
-        return None
     guard["required"] = bool(required) or path.name in NEEDS_SOME_EXECUTABLE
     return guard
 

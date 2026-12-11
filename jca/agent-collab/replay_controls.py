@@ -1,0 +1,1194 @@
+"""Run a JCA replay driver under an injected compiler failure and observe its side effects.
+
+This harness replaces the ad-hoc scratch wrappers rebuilt in #419 and #443. It wraps
+an InvarGenT executable, logs Python writes to `.ml` files through a `sitecustomize`
+audit hook, counts `ocaml` runs through a PATH shim, and can compare the current
+worktree against a git base revision extracted with `git archive` in one command.
+
+Modes (`--mode`):
+- `none`: observe compiles, `ocaml` runs, and writable `.ml` opens without injecting.
+- `reject`: refuse the targeted compile before invoking the real compiler.
+- `export`: run the real compiler, move `<source>.ml` aside to `<source>.ml.failed`
+  (keeping `<source>.gadti`), and exit non-zero, matching a failed `ocamlc` check.
+- `tamper`: run the real compiler and append an OCaml exit line to `<source>.ml`
+  (`Sys.argv.(0) = "-stdin"` by default, or unconditional with `--tamper-on always`).
+- `stall`: run the real compiler so outputs are written, then block until killed by
+  the driver's subprocess timeout.
+- `drop`: run the real compiler, remove `<source>.ml` (keeping `<source>.gadti`), and
+  exit 0.
+
+Targeting (`--program`, repeatable `--option`, `--occurrence`):
+- `--program` matches the `.gadt` stem (or filename when ending in `.gadt`).
+- `--option` matches exact tokens in the driver's compiler argv (excluding the `.gadt`
+  path and any `-check_timeout` added by `--check-timeout`).
+- `--occurrence` selects the 1-based match among compiles satisfying `--program` and
+  all `--option` filters, or `all`.
+- Fail-closed: if `--mode` is not `none` and the target matches zero compiles, or if
+  `export`, `tamper`, or `drop` hits a compile that failed, passed `-no_ml`, or wrote no
+  `.ml`, the harness reports the failure and exits non-zero.
+
+Report-parser boundary (`parse_report`):
+- Reads only the report-mode section emitted by `replay_support._Replay.report`, from
+  the last `Behaviour of ` line through the first following `replay:` summary line.
+- Recognises program rows (`  same|differs <secs> s  <label>`), 12-space-indented
+  `then left unfinished: ...` rows, and other 12-space-indented difference rows.
+- Ignores all other stdout/stderr text (driver prints, strict-mode output, traces).
+"""
+import argparse
+from dataclasses import dataclass
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+import time
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import replay_support
+
+MODES = ("none", "reject", "export", "tamper", "stall", "drop")
+TAMPER_ON = ("stdin", "always")
+
+_PROGRAM_ROW_RE = re.compile(r"^  (same|differs)\s+([0-9]+(?:\.[0-9]+)?) s  (.*)$")
+_UNFINISHED_PREFIX = "            then left unfinished: "
+_DETAIL_PREFIX = "            "
+
+_SITECUSTOMIZE_SOURCE = '''"""Audit hook installed by replay_controls.py to log Python writes to `.ml` files."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+
+_AUDIT_DIR = os.path.realpath(os.path.dirname(__file__))
+_LOG_PATH = os.environ.get("JCA_CONTROL_AUDIT_LOG")
+_WRITE_FLAGS = (
+    getattr(os, "O_WRONLY", 0)
+    | getattr(os, "O_RDWR", 0)
+    | getattr(os, "O_APPEND", 0)
+    | getattr(os, "O_CREAT", 0)
+    | getattr(os, "O_TRUNC", 0)
+)
+
+
+def _path_str(raw):
+    if isinstance(raw, (str, bytes, os.PathLike)):
+        return os.fsdecode(os.fspath(raw))
+    return None
+
+
+def _write_record(record):
+    if not _LOG_PATH:
+        return
+    payload = (json.dumps(record, sort_keys=True) + "\\n").encode("utf-8")
+    fd = os.open(_LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+
+
+def _audit(event, args):
+    if not _LOG_PATH:
+        return
+    if event == "open" and len(args) >= 3:
+        path = _path_str(args[0])
+        if path is None or not path.endswith(".ml") or path == _LOG_PATH:
+            return
+        mode, flags = args[1], args[2]
+        if mode is not None:
+            writable = any(ch in mode for ch in ("w", "a", "x", "+"))
+        else:
+            writable = isinstance(flags, int) and bool(flags & _WRITE_FLAGS)
+        if writable:
+            _write_record({
+                "event": "open",
+                "path": path,
+                "filename": os.path.basename(path),
+                "mode": mode,
+                "flags": flags,
+                "pid": os.getpid(),
+            })
+    elif event == "os.rename" and len(args) >= 2:
+        dst = _path_str(args[1])
+        if dst is not None and dst.endswith(".ml") and dst != _LOG_PATH:
+            _write_record({
+                "event": "os.rename",
+                "path": dst,
+                "filename": os.path.basename(dst),
+                "mode": None,
+                "flags": None,
+                "pid": os.getpid(),
+            })
+    elif event == "os.truncate" and len(args) >= 1:
+        path = _path_str(args[0])
+        if path is not None and path.endswith(".ml") and path != _LOG_PATH:
+            _write_record({
+                "event": "os.truncate",
+                "path": path,
+                "filename": os.path.basename(path),
+                "mode": None,
+                "flags": None,
+                "pid": os.getpid(),
+            })
+
+
+if _LOG_PATH:
+    sys.addaudithook(_audit)
+
+# Chain to any downstream sitecustomize so the host environment's own hook still runs.
+_downstream = [p for p in sys.path if os.path.realpath(p) != _AUDIT_DIR]
+_spec = importlib.machinery.PathFinder.find_spec("sitecustomize", _downstream)
+if _spec is not None and _spec.loader is not None:
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+'''
+
+
+@dataclass(frozen=True)
+class Target:
+    program: str = None
+    options: tuple = ()
+    occurrence: object = 1
+
+    def to_dict(self):
+        return {
+            "program": self.program,
+            "options": list(self.options),
+            "occurrence": self.occurrence,
+        }
+
+
+@dataclass
+class ControlResult:
+    label: str
+    driver: str
+    mode: str
+    target: dict
+    revision: object
+    returncode: object
+    timed_out: bool
+    seconds: float
+    compiles: list
+    injected: list
+    ocaml_runs: list
+    ml_writes: list
+    report: object
+    errors: list
+    stdout: str
+    stderr: str
+
+    def to_dict(self, *, include_output=False):
+        data = {
+            "label": self.label,
+            "driver": self.driver,
+            "mode": self.mode,
+            "target": self.target,
+            "revision": self.revision,
+            "returncode": self.returncode,
+            "timed_out": self.timed_out,
+            "seconds": round(self.seconds, 3),
+            "compiles": self.compiles,
+            "injected": self.injected,
+            "ocaml_runs": self.ocaml_runs,
+            "ml_writes": self.ml_writes,
+            "report": self.report,
+            "errors": self.errors,
+        }
+        if include_output:
+            data["stdout"] = self.stdout
+            data["stderr"] = self.stderr
+        return data
+
+
+def _exit_from_returncode(returncode):
+    if returncode < 0:
+        sys.exit(128 + (-returncode))
+    sys.exit(returncode)
+
+
+def _append_jsonl(path, record):
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        handle.flush()
+
+
+def _read_jsonl(path):
+    if not path.exists():
+        return []
+    records = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            records.append(json.loads(line))
+    return records
+
+
+def _matches_program(source, wanted):
+    if wanted is None:
+        return True
+    if wanted.endswith(".gadt"):
+        return source.name == wanted
+    return source.stem == wanted
+
+
+def _run_wrapper(state_dir, argv):
+    state_dir = Path(state_dir)
+    config = json.loads((state_dir / "config.json").read_text(encoding="utf-8"))
+    compiler = config["compiler"]
+    source = replay_support._program_file([compiler, *argv])
+    if source is None:
+        os.execv(compiler, [compiler, *argv])
+
+    driver_options = [arg for arg in argv if Path(arg) != source]
+    target = config["target"]
+    mode = config["mode"]
+    program_ok = _matches_program(source, target["program"])
+    options_ok = all(opt in driver_options for opt in target["options"])
+    matched_filter = program_ok and options_ok
+
+    lock_path = state_dir / "wrapper.lock"
+    state_path = state_dir / "state.json"
+    log_path = state_dir / "compiles.jsonl"
+
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            if state_path.exists():
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+            else:
+                state = {"compile_index": 0, "by_program": {}, "match_count": 0}
+            state["compile_index"] += 1
+            compile_index = state["compile_index"]
+            program_occ = state["by_program"].get(source.stem, 0) + 1
+            state["by_program"][source.stem] = program_occ
+            match_occ = None
+            if matched_filter:
+                state["match_count"] += 1
+                match_occ = state["match_count"]
+            occ = target["occurrence"]
+            will_inject = (
+                mode != "none"
+                and matched_filter
+                and (occ == "all" or match_occ == occ)
+            )
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            _append_jsonl(log_path, {
+                "kind": "start",
+                "compile_index": compile_index,
+                "program": source.stem,
+                "filename": source.name,
+                "options": driver_options,
+                "program_occurrence": program_occ,
+                "match_occurrence": match_occ,
+                "matched_filter": matched_filter,
+                "will_inject": will_inject,
+                "mode": mode if will_inject else "none",
+            })
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def record_end(**fields):
+        with open(lock_path, "a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                _append_jsonl(log_path, {"kind": "end", "compile_index": compile_index, **fields})
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    forwarded = list(argv)
+    if config["check_timeout"] is not None:
+        forwarded = ["-check_timeout", str(config["check_timeout"]), *forwarded]
+
+    if not will_inject:
+        proc = subprocess.run([compiler, *forwarded])
+        record_end(
+            injected=False,
+            injected_ok=None,
+            compiler_returncode=proc.returncode,
+            exit_code=proc.returncode,
+            ml_existed=source.with_suffix(".ml").exists(),
+            gadti_existed=source.with_suffix(".gadti").exists(),
+        )
+        _exit_from_returncode(proc.returncode)
+
+    if mode == "reject":
+        message = config["message"] or f"injected rejection: {source.stem}"
+        sys.stderr.write(message + "\n")
+        sys.stderr.flush()
+        record_end(
+            injected=True,
+            injected_ok=True,
+            compiler_returncode=None,
+            exit_code=config["exit_code"],
+            ml_existed=False,
+            gadti_existed=False,
+        )
+        sys.exit(config["exit_code"])
+
+    proc = subprocess.run([compiler, *forwarded])
+    ml_path = source.with_suffix(".ml")
+    gadti_path = source.with_suffix(".gadti")
+    ml_existed = ml_path.exists()
+    gadti_existed = gadti_path.exists()
+
+    if mode == "stall":
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # Log before blocking so a SIGKILL from the driver's timeout still leaves the record.
+        record_end(
+            injected=True,
+            injected_ok=True,
+            compiler_returncode=proc.returncode,
+            exit_code=None,
+            stalled=True,
+            ml_existed=ml_existed,
+            gadti_existed=gadti_existed,
+        )
+        while True:
+            time.sleep(60)
+
+    # export, tamper, and drop all require a real ML export from a successful compile.
+    if proc.returncode != 0:
+        record_end(
+            injected=True,
+            injected_ok=False,
+            reason=f"compiler exited with {proc.returncode} before {mode} could apply",
+            compiler_returncode=proc.returncode,
+            exit_code=proc.returncode,
+            ml_existed=ml_existed,
+            gadti_existed=gadti_existed,
+        )
+        _exit_from_returncode(proc.returncode)
+
+    if "-no_ml" in driver_options:
+        record_end(
+            injected=True,
+            injected_ok=False,
+            reason=f"target compile passed -no_ml; {mode} needs an ML export",
+            compiler_returncode=0,
+            exit_code=0,
+            ml_existed=ml_existed,
+            gadti_existed=gadti_existed,
+        )
+        sys.exit(0)
+
+    if not ml_existed:
+        record_end(
+            injected=True,
+            injected_ok=False,
+            reason=f"compiler produced no .ml file ({ml_path.name}); {mode} could not apply",
+            compiler_returncode=0,
+            exit_code=0,
+            ml_existed=False,
+            gadti_existed=gadti_existed,
+        )
+        sys.exit(0)
+
+    if mode == "export":
+        failed_path = Path(str(ml_path) + ".failed")
+        ml_path.replace(failed_path)
+        message = config["message"] or f"injected export failure: {source.stem}"
+        sys.stderr.write(message + "\n")
+        sys.stderr.flush()
+        record_end(
+            injected=True,
+            injected_ok=True,
+            compiler_returncode=0,
+            exit_code=config["exit_code"],
+            ml_existed=True,
+            gadti_existed=gadti_existed,
+        )
+        sys.exit(config["exit_code"])
+
+    if mode == "tamper":
+        code = config["tamper_exit_code"]
+        if config["tamper_on"] == "stdin":
+            snippet = f'\nlet () = if Sys.argv.(0) = "-stdin" then exit {code}\n'
+        else:
+            snippet = f"\nlet () = exit {code}\n"
+        with open(ml_path, "a", encoding="utf-8") as handle:
+            handle.write(snippet)
+        record_end(
+            injected=True,
+            injected_ok=True,
+            compiler_returncode=0,
+            exit_code=0,
+            ml_existed=True,
+            gadti_existed=gadti_existed,
+        )
+        sys.exit(0)
+
+    if mode == "drop":
+        ml_path.unlink()
+        record_end(
+            injected=True,
+            injected_ok=True,
+            compiler_returncode=0,
+            exit_code=0,
+            ml_existed=True,
+            gadti_existed=gadti_existed,
+        )
+        sys.exit(0)
+
+    raise ValueError(f"unknown mode: {mode!r}")
+
+
+def _run_ocaml_shim(state_dir, argv):
+    state_dir = Path(state_dir)
+    config = json.loads((state_dir / "config.json").read_text(encoding="utf-8"))
+    real_ocaml = config["real_ocaml"]
+    lock_path = state_dir / "ocaml.lock"
+    seq_path = state_dir / "ocaml_seq.txt"
+    log_path = state_dir / "ocaml.jsonl"
+
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            call_id = int(seq_path.read_text(encoding="utf-8").strip()) + 1 if seq_path.exists() else 1
+            seq_path.write_text(str(call_id), encoding="utf-8")
+            _append_jsonl(log_path, {
+                "kind": "start",
+                "id": call_id,
+                "argv": list(argv),
+                "stdin": "-stdin" in argv,
+            })
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    proc = subprocess.run([real_ocaml, *argv])
+
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            _append_jsonl(log_path, {
+                "kind": "end",
+                "id": call_id,
+                "returncode": proc.returncode,
+            })
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    _exit_from_returncode(proc.returncode)
+
+
+def _merge_compiles(log_path):
+    merged = {}
+    for record in _read_jsonl(log_path):
+        idx = record["compile_index"]
+        entry = merged.setdefault(idx, {})
+        for key, value in record.items():
+            if key != "kind":
+                entry[key] = value
+    return [merged[idx] for idx in sorted(merged)]
+
+
+def _merge_ocaml_runs(log_path):
+    merged = {}
+    for record in _read_jsonl(log_path):
+        call_id = record["id"]
+        entry = merged.setdefault(call_id, {"returncode": None})
+        for key, value in record.items():
+            if key != "kind":
+                entry[key] = value
+    return [merged[call_id] for call_id in sorted(merged)]
+
+
+def parse_report(stdout):
+    """Parse replay_support._Replay.report's block from stdout, or None if absent.
+
+    Reads only from the last `Behaviour of ` line through the first following `replay:`
+    summary line. Leaves all other output unparsed.
+    """
+    lines = stdout.splitlines()
+    headers = [i for i, line in enumerate(lines) if line.startswith("Behaviour of ")]
+    if not headers:
+        return None
+    start = headers[-1]
+    programs = []
+    current = None
+    summary = None
+    for line in lines[start + 1:]:
+        if line.startswith(replay_support.SUMMARY_PREFIX):
+            summary = line
+            break
+        match = _PROGRAM_ROW_RE.match(line)
+        if match:
+            current = {
+                "status": match.group(1),
+                "seconds": float(match.group(2)),
+                "label": match.group(3),
+                "differences": [],
+                "unfinished": [],
+            }
+            programs.append(current)
+        elif current is not None and line.startswith(_UNFINISHED_PREFIX):
+            raw = line[len(_UNFINISHED_PREFIX):]
+            current["unfinished"].extend(part.strip() for part in raw.split(",") if part.strip())
+        elif current is not None and line.startswith(_DETAIL_PREFIX):
+            current["differences"].append(line[len(_DETAIL_PREFIX):])
+    if summary is None:
+        return None
+    return {
+        "header": lines[start],
+        "programs": programs,
+        "summary": summary,
+    }
+
+
+def _write_shim(path, flag, state_dir):
+    script = (
+        "#!/bin/sh\n"
+        "unset JCA_CONTROL_AUDIT_LOG\n"
+        'if [ -n "${JCA_CONTROL_CLEAN_PYTHONPATH+x}" ]; then\n'
+        '  export PYTHONPATH="$JCA_CONTROL_CLEAN_PYTHONPATH"\n'
+        "else\n"
+        "  unset PYTHONPATH\n"
+        "fi\n"
+        "unset JCA_CONTROL_CLEAN_PYTHONPATH\n"
+        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} "
+        f'{flag} {shlex.quote(str(state_dir))} "$@"\n'
+    )
+    path.write_text(script, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _git_root():
+    return Path(
+        subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=HERE,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout.strip()
+    )
+
+
+def _resolve_git_commit(rev, repo_root):
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{rev}^{{commit}}"],
+        cwd=repo_root,
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise ValueError(f"cannot resolve git revision {rev!r}: {detail}")
+    return proc.stdout.strip()
+
+
+def _extract_archive(commit_sha, dest_dir, repo_root):
+    rel_collab = str(HERE.relative_to(repo_root))
+    proc = subprocess.run(
+        ["git", "archive", "--format=tar", commit_sha, rel_collab],
+        cwd=repo_root,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"git archive failed for {commit_sha}: {detail}")
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as archive:
+        if hasattr(tarfile, "data_filter"):
+            archive.extractall(dest_dir, filter="data")
+        else:
+            archive.extractall(dest_dir)
+    return dest_dir / rel_collab
+
+
+def _resolve_driver(driver_arg, *, git_rev=None):
+    """Return (driver_rel_or_abs, is_in_collab) for validation before running."""
+    candidate = Path(driver_arg)
+    if git_rev is not None:
+        if candidate.is_absolute():
+            resolved = candidate.resolve()
+            try:
+                rel = resolved.relative_to(HERE)
+            except ValueError as err:
+                raise ValueError(
+                    f"--base/--compare-base requires a driver inside {HERE}: {driver_arg}"
+                ) from err
+            return rel, True
+        resolved = (HERE / candidate).resolve()
+        try:
+            rel = resolved.relative_to(HERE)
+        except ValueError as err:
+            raise ValueError(
+                f"driver path escapes {HERE}: {driver_arg}"
+            ) from err
+        return rel, True
+
+    if (HERE / candidate).is_file():
+        resolved = (HERE / candidate).resolve()
+        try:
+            return resolved.relative_to(HERE), True
+        except ValueError:
+            return resolved, False
+    if candidate.is_file():
+        return candidate.resolve(), False
+    raise FileNotFoundError(f"driver not found: {driver_arg}")
+
+
+def _build_driver_command(driver_path, wrapper_path, *, driver_args=(), use_contract_options=True):
+    contract = replay_support.guard_keywords(driver_path)
+    if contract is None:
+        raise ValueError(
+            f"{driver_path} does not call replay_support.guard(...); cannot infer its compiler flag"
+        )
+    compiler_spec = contract.get("compiler")
+    if compiler_spec == "positional":
+        compiler_args = [str(wrapper_path)]
+    elif isinstance(compiler_spec, str) and compiler_spec.startswith("-"):
+        compiler_args = [compiler_spec, str(wrapper_path)]
+    else:
+        raise ValueError(f"unsupported compiler contract in {driver_path}: {compiler_spec!r}")
+    command = [sys.executable, str(driver_path), *compiler_args]
+    if use_contract_options:
+        command.extend(str(opt) for opt in contract.get("options", ()))
+    command.extend(str(arg) for arg in driver_args)
+    return command
+
+
+def _summarize_observed_compiles(compiles):
+    if not compiles:
+        return "no compiles ran"
+    parts = []
+    for entry in compiles[:12]:
+        opts = " ".join(entry.get("options", ()))
+        desc = f"#{entry['compile_index']} {entry['filename']}"
+        if opts:
+            desc += f" ({opts})"
+        parts.append(desc)
+    suffix = f", ... ({len(compiles)} total)" if len(compiles) > 12 else ""
+    return "; ".join(parts) + suffix
+
+
+def run_control(
+    driver_path,
+    compiler,
+    *,
+    mode="none",
+    target=Target(),
+    revision="injected",
+    strict=False,
+    check_timeout=None,
+    timeout=1800,
+    exit_code=1,
+    tamper_on="stdin",
+    tamper_exit_code=3,
+    message=None,
+    driver_args=(),
+    use_contract_options=True,
+    driver_root=None,
+    label="worktree",
+):
+    """Run one driver under the injected-failure wrapper, audit hook, and ocaml shim."""
+    if mode not in MODES:
+        raise ValueError(f"invalid mode {mode!r}; expected one of {MODES}")
+    if tamper_on not in TAMPER_ON:
+        raise ValueError(f"invalid tamper_on {tamper_on!r}; expected one of {TAMPER_ON}")
+
+    driver_path = Path(driver_path).resolve(strict=True)
+    compiler_path = Path(shutil.which(str(compiler)) or compiler).resolve(strict=True)
+    if not (compiler_path.is_file() and os.access(compiler_path, os.X_OK)):
+        raise ValueError(f"not an executable: {compiler_path}")
+
+    import_root = Path(driver_root).resolve() if driver_root is not None else HERE
+    real_ocaml = shutil.which("ocaml")
+
+    with TemporaryDirectory(prefix="jca-control-") as tmp:
+        state_dir = Path(tmp)
+        audit_dir = state_dir / "audit"
+        compiler_dir = state_dir / "compiler"
+        bin_dir = state_dir / "bin"
+        audit_dir.mkdir()
+        compiler_dir.mkdir()
+        bin_dir.mkdir()
+
+        audit_log = state_dir / "audit.jsonl"
+        (audit_dir / "sitecustomize.py").write_text(_SITECUSTOMIZE_SOURCE, encoding="utf-8")
+
+        config = {
+            "compiler": str(compiler_path),
+            "real_ocaml": real_ocaml,
+            "mode": mode,
+            "target": target.to_dict(),
+            "check_timeout": check_timeout,
+            "exit_code": exit_code,
+            "tamper_on": tamper_on,
+            "tamper_exit_code": tamper_exit_code,
+            "message": message,
+        }
+        (state_dir / "config.json").write_text(json.dumps(config, sort_keys=True), encoding="utf-8")
+
+        wrapper_path = compiler_dir / "invargent"
+        _write_shim(wrapper_path, "--_wrapper", state_dir)
+
+        env = dict(os.environ)
+        env.pop("JCA_COMPILER_REVISION", None)
+        env.pop("JCA_SAVE_PROGRAMS", None)
+        env.pop("JCA_CHECK_TIMEOUT_MS", None)
+
+        effective_revision = None if strict else revision
+        if effective_revision is not None:
+            env["JCA_COMPILER_REVISION"] = effective_revision
+        if check_timeout is not None:
+            env["JCA_CHECK_TIMEOUT_MS"] = str(check_timeout)
+
+        # Preserve caller PYTHONPATH (resolving relative entries before changing cwd)
+        # so compiler and ocaml shims restore it cleanly without the audit directory.
+        caller_cwd = Path.cwd()
+        raw_pp = env.get("PYTHONPATH")
+        clean_entries = []
+        if raw_pp:
+            for item in raw_pp.split(os.pathsep):
+                if not item:
+                    continue
+                p = Path(item)
+                clean_entries.append(str(p if p.is_absolute() else (caller_cwd / p).resolve()))
+            env["JCA_CONTROL_CLEAN_PYTHONPATH"] = os.pathsep.join(clean_entries)
+        else:
+            env.pop("JCA_CONTROL_CLEAN_PYTHONPATH", None)
+
+        env["PYTHONPATH"] = os.pathsep.join([str(audit_dir), str(import_root), *clean_entries])
+        env["JCA_CONTROL_AUDIT_LOG"] = str(audit_log)
+
+        if real_ocaml:
+            _write_shim(bin_dir / "ocaml", "--_ocaml-shim", state_dir)
+            old_path = env.get("PATH", "")
+            env["PATH"] = f"{bin_dir}{os.pathsep}{old_path}" if old_path else str(bin_dir)
+
+        command = _build_driver_command(
+            driver_path,
+            wrapper_path,
+            driver_args=driver_args,
+            use_contract_options=use_contract_options,
+        )
+
+        start = time.monotonic()
+        process = subprocess.Popen(
+            command,
+            cwd=driver_path.parent,
+            env=env,
+            text=True,
+            start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        timed_out = False
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+            returncode = process.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate()
+            returncode = None
+        except BaseException:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
+        seconds = time.monotonic() - start
+
+        compiles = _merge_compiles(state_dir / "compiles.jsonl")
+        ocaml_runs = _merge_ocaml_runs(state_dir / "ocaml.jsonl")
+        ml_writes = _read_jsonl(audit_log)
+
+    injected = [c for c in compiles if c.get("will_inject")]
+    report = parse_report(stdout)
+
+    errors = []
+    if timed_out:
+        errors.append(f"driver timed out after {timeout} s")
+    if not strict and not timed_out and returncode != 0:
+        errors.append(f"driver exited with {returncode}")
+    if mode != "none":
+        if not injected:
+            errors.append(
+                f"injection target {target.to_dict()} matched 0 compiles "
+                f"(saw: {_summarize_observed_compiles(compiles)})"
+            )
+        else:
+            for entry in injected:
+                if entry.get("injected_ok") is not True:
+                    reason = entry.get("reason") or "injection did not complete"
+                    errors.append(
+                        f"injection {mode} on compile #{entry['compile_index']} "
+                        f"({entry['filename']}) failed: {reason}"
+                    )
+
+    return ControlResult(
+        label=label,
+        driver=driver_path.name,
+        mode=mode,
+        target=target.to_dict(),
+        revision=effective_revision,
+        returncode=returncode,
+        timed_out=timed_out,
+        seconds=seconds,
+        compiles=compiles,
+        injected=injected,
+        ocaml_runs=ocaml_runs,
+        ml_writes=ml_writes,
+        report=report,
+        errors=errors,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+
+def format_result(result, *, show_output=False):
+    lines = [
+        f"=== {result.label}: {result.driver} (mode={result.mode}, "
+        f"rc={result.returncode}, {result.seconds:.1f} s) ===",
+    ]
+    if result.mode != "none":
+        t = result.target
+        target_parts = []
+        if t["program"] is not None:
+            target_parts.append(f"program={t['program']}")
+        if t["options"]:
+            target_parts.append(f"options={t['options']}")
+        target_parts.append(f"occurrence={t['occurrence']}")
+        lines.append(f"Target: {', '.join(target_parts)}")
+
+    lines.append(f"Compiles: {len(result.compiles)} total, {len(result.injected)} injected")
+    if result.mode == "none":
+        for c in result.compiles:
+            opts = " ".join(c.get("options", ()))
+            lines.append(
+                f"  #{c['compile_index']} {c['filename']} "
+                f"(prog#{c['program_occurrence']}, rc={c.get('exit_code')})"
+                + (f" [{opts}]" if opts else "")
+            )
+    else:
+        for c in result.injected:
+            opts = " ".join(c.get("options", ()))
+            status = "ok" if c.get("injected_ok") else f"FAILED: {c.get('reason')}"
+            lines.append(
+                f"  injected #{c['compile_index']} {c['filename']} "
+                f"(prog#{c['program_occurrence']}, match#{c['match_occurrence']}, {status})"
+                + (f" [{opts}]" if opts else "")
+            )
+
+    lines.append(f"OCaml runs: {len(result.ocaml_runs)}")
+    for run in result.ocaml_runs:
+        args_display = " ".join(
+            Path(a).name if a.endswith(".ml") else a for a in run.get("argv", ())
+        )
+        lines.append(f"  #{run['id']} ocaml {args_display} -> rc={run.get('returncode')}")
+
+    lines.append(f"Python writable .ml opens: {len(result.ml_writes)}")
+    for write in result.ml_writes:
+        detail = f"mode={write['mode']!r}" if write.get("mode") is not None else f"flags={write.get('flags')}"
+        lines.append(f"  {write['event']} {write['filename']} ({detail})")
+
+    if result.report is not None:
+        differing = [p for p in result.report["programs"] if p["status"] == "differs"]
+        lines.append(f"Report: {result.report['summary']}")
+        for prog in differing:
+            lines.append(f"  differs: {prog['label']}")
+            for diff in prog["differences"]:
+                lines.append(f"    - {diff}")
+            if prog["unfinished"]:
+                lines.append(f"    unfinished: {', '.join(prog['unfinished'])}")
+    elif result.revision is not None:
+        lines.append("Report: (none)")
+
+    if result.errors:
+        lines.append("Errors:")
+        for err in result.errors:
+            lines.append(f"  ! {err}")
+        if not show_output:
+            tail = (result.stderr or result.stdout).splitlines()[-15:]
+            if tail:
+                lines.append("Output tail:")
+                for line in tail:
+                    lines.append(f"  | {line}")
+
+    if show_output:
+        if result.stdout:
+            lines.append("--- stdout ---")
+            lines.append(result.stdout.rstrip("\n"))
+        if result.stderr:
+            lines.append("--- stderr ---")
+            lines.append(result.stderr.rstrip("\n"))
+
+    return "\n".join(lines)
+
+
+def _parse_occurrence(raw):
+    if raw == "all":
+        return "all"
+    try:
+        value = int(raw)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError("occurrence must be a positive integer or 'all'") from err
+    if value < 1:
+        raise argparse.ArgumentTypeError("occurrence must be >= 1 or 'all'")
+    return value
+
+
+def _nonzero_exit_code(raw):
+    try:
+        value = int(raw)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError("exit code must be an integer") from err
+    if not (1 <= value <= 255):
+        raise argparse.ArgumentTypeError("exit code must be between 1 and 255")
+    return value
+
+
+def _write_logs(log_dir, results):
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for res in results:
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", res.label)
+        (log_dir / f"{safe}.json").write_text(
+            json.dumps(res.to_dict(include_output=False), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        combined = res.stdout
+        if res.stderr:
+            combined += ("\n--- stderr ---\n" if combined else "") + res.stderr
+        (log_dir / f"{safe}.log").write_text(combined, encoding="utf-8")
+
+
+def _bind_flag_values(argv, flags):
+    """Turn `--flag -val` into `--flag=-val` so options starting with `-` parse as values."""
+    out = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            out.extend(argv[i:])
+            break
+        if tok in flags and i + 1 < len(argv):
+            out.append(f"{tok}={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Internal entry points for the compiler wrapper and ocaml PATH shim.
+    if len(argv) >= 2 and argv[0] == "--_wrapper":
+        _run_wrapper(argv[1], argv[2:])
+        return
+    if len(argv) >= 2 and argv[0] == "--_ocaml-shim":
+        _run_ocaml_shim(argv[1], argv[2:])
+        return
+
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("driver", help="driver script in jca/agent-collab (or a path to one)")
+    parser.add_argument("--compiler", type=Path, required=True, help="InvarGenT executable")
+    parser.add_argument("--mode", choices=MODES, default="none", help="failure mode to inject (default: none)")
+    parser.add_argument("--program", help="target .gadt stem or filename (required unless --option or mode=none)")
+    parser.add_argument(
+        "--option",
+        dest="options",
+        action="append",
+        default=[],
+        help="compiler argv token required to match target (repeatable)",
+    )
+    parser.add_argument(
+        "--occurrence",
+        type=_parse_occurrence,
+        default=None,
+        help="1-based matching compile index, or 'all' (default: 1)",
+    )
+    parser.add_argument(
+        "--exit-code",
+        type=_nonzero_exit_code,
+        default=1,
+        help="non-zero exit code for reject/export (default: 1)",
+    )
+    parser.add_argument(
+        "--tamper-on",
+        choices=TAMPER_ON,
+        default="stdin",
+        help="when tamper exits: stdin (Sys.argv.(0) = \"-stdin\", default) or always",
+    )
+    parser.add_argument(
+        "--tamper-exit-code",
+        type=_nonzero_exit_code,
+        default=3,
+        help="non-zero exit code for tamper (default: 3)",
+    )
+    parser.add_argument("--message", help="custom stderr line for reject/export")
+    parser.add_argument(
+        "--revision",
+        default="injected",
+        help="JCA_COMPILER_REVISION value for report mode (default: injected)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="leave JCA_COMPILER_REVISION unset so the driver runs in strict mode",
+    )
+    parser.add_argument(
+        "--check-timeout",
+        type=int,
+        metavar="MS",
+        help="prepend -check_timeout MS to every .gadt compile and export JCA_CHECK_TIMEOUT_MS",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=1800,
+        help="outer wall-clock limit in seconds per driver run (default: 1800)",
+    )
+    parser.add_argument(
+        "--driver-arg",
+        dest="driver_args",
+        action="append",
+        default=[],
+        help="extra argument appended to the driver command (repeatable)",
+    )
+    parser.add_argument(
+        "--no-contract-options",
+        action="store_true",
+        help="do not automatically append options from replay_support.guard",
+    )
+    base_group = parser.add_mutually_exclusive_group()
+    base_group.add_argument(
+        "--base",
+        metavar="REV",
+        help="extract jca/agent-collab from git REV with git archive and run only that tree",
+    )
+    base_group.add_argument(
+        "--compare-base",
+        metavar="REV",
+        help="run the same control on git REV (via git archive) and on the current worktree",
+    )
+    parser.add_argument("--json", action="store_true", help="print structured JSON to stdout")
+    parser.add_argument("--show-output", action="store_true", help="include full driver stdout/stderr")
+    parser.add_argument("--log-dir", type=Path, help="save per-run .log and .json files to this directory")
+    args = parser.parse_args(_bind_flag_values(argv, ("--option", "--driver-arg")))
+
+    if args.check_timeout is not None and args.check_timeout < 0:
+        parser.error("--check-timeout must be non-negative")
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    if args.mode == "none":
+        if args.program is not None or args.options or args.occurrence is not None:
+            parser.error("--program, --option, and --occurrence cannot be used with --mode none")
+        target = Target()
+    else:
+        if args.program is None and not args.options:
+            parser.error(f"--mode {args.mode} requires --program and/or --option")
+        target = Target(
+            program=args.program,
+            options=tuple(args.options),
+            occurrence=1 if args.occurrence is None else args.occurrence,
+        )
+
+    compiler_resolved = shutil.which(str(args.compiler)) or str(args.compiler)
+    compiler_path = Path(compiler_resolved)
+    if not compiler_path.exists():
+        parser.error(f"compiler not found: {args.compiler}")
+    compiler_path = compiler_path.resolve(strict=True)
+    if not (compiler_path.is_file() and os.access(compiler_path, os.X_OK)):
+        parser.error(f"not an executable: {compiler_path}")
+
+    git_rev = args.base or args.compare_base
+    try:
+        driver_ref, in_collab = _resolve_driver(args.driver, git_rev=git_rev)
+    except (FileNotFoundError, ValueError) as err:
+        parser.error(str(err))
+
+    worktree_driver = None
+    if args.base is None:
+        worktree_driver = (HERE / driver_ref) if in_collab else driver_ref
+        if not worktree_driver.is_file():
+            parser.error(f"driver not found in worktree: {worktree_driver}")
+
+    common_kwargs = dict(
+        mode=args.mode,
+        target=target,
+        revision=args.revision,
+        strict=args.strict,
+        check_timeout=args.check_timeout,
+        timeout=args.timeout,
+        exit_code=args.exit_code,
+        tamper_on=args.tamper_on,
+        tamper_exit_code=args.tamper_exit_code,
+        message=args.message,
+        driver_args=args.driver_args,
+        use_contract_options=not args.no_contract_options,
+    )
+
+    results = []
+    if git_rev is not None:
+        repo_root = _git_root()
+        try:
+            commit_sha = _resolve_git_commit(git_rev, repo_root)
+        except ValueError as err:
+            parser.error(str(err))
+        with TemporaryDirectory(prefix="jca-base-") as archive_tmp:
+            try:
+                archived_collab = _extract_archive(commit_sha, Path(archive_tmp), repo_root)
+            except ValueError as err:
+                sys.exit(str(err))
+            base_driver = archived_collab / driver_ref
+            if not base_driver.is_file():
+                sys.exit(f"driver {driver_ref} does not exist at {git_rev} ({commit_sha[:8]})")
+            results.append(
+                run_control(
+                    base_driver,
+                    compiler_path,
+                    driver_root=archived_collab,
+                    label=f"base:{commit_sha[:8]}",
+                    **common_kwargs,
+                )
+            )
+
+    if args.base is None:
+        results.append(
+            run_control(
+                worktree_driver,
+                compiler_path,
+                driver_root=HERE,
+                label="worktree",
+                **common_kwargs,
+            )
+        )
+
+    if args.log_dir is not None:
+        _write_logs(args.log_dir, results)
+
+    if args.json:
+        payload = (
+            [r.to_dict(include_output=args.show_output) for r in results]
+            if len(results) > 1
+            else results[0].to_dict(include_output=args.show_output)
+        )
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print("\n\n".join(format_result(r, show_output=args.show_output) for r in results))
+
+    if any(r.errors for r in results):
+        has_injection_error = any(
+            any("injection " in err for err in r.errors) for r in results
+        )
+        sys.exit(2 if has_injection_error else 1)
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
