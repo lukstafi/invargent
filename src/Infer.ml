@@ -5599,7 +5599,7 @@ type 'a guarded_br = {
   concl : 'a;
   entry_clash : formula -> (int * atom * formula) option;
   arm_facts : formula;
-  arm_prems : (int * formula * formula) list;
+  arm_prems : (int * formula * formula * formula * VarSet.t) list;
 }
 
 (* FIXME: needs a rewrite or better description. *)
@@ -5837,20 +5837,41 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
            cnj, entry_guard, []) dsjs in
     let brs, dsj_brs2, arms_sub = split3
         (List.map
-           (fun (more_prem, concl) ->
+           (fun (raw_prem, concl) ->
               let more_prem = List.filter
                   (function
                     | Eqty (t1, t2, _) when t1=t2 -> false
                     | a -> not (List.exists (eq_atom a) cnj
                                 || List.exists (eq_atom a) guard_cnj))
-                  more_prem in
+                  raw_prem in
               let child_id, child_clash =
                 make_entry_clash ~own_prem:more_prem entry_clash guard_cnj in
-              (* Record each implication step's id, premise, and prior facts so
-                 [check_dead_arms] can split at whichever step discharges the
-                 branch and validate nested arms after [let] disjuncts settle. *)
+              (* Capture the enclosing lambda's scrutinee link and result type
+                 variable from [raw_prem] before [eq_atom] deduplication drops
+                 zero-index constructor equalities like [Pair = a1]. *)
+              let raw_vs = fvs_formula raw_prem in
+              let step_link, step_ret_vars =
+                List.fold_left (fun (links, rets) -> function
+                    | Eqty (Fun (TVar a1, TVar a2), other, lc)
+                      when VarSet.mem a1 raw_vs ->
+                      let links = match other with
+                        | Fun (t_arg, _) -> Eqty (TVar a1, t_arg, lc) :: links
+                        | _ -> links in
+                      links, VarSet.add a2 rets
+                    | Eqty (other, Fun (TVar a1, TVar a2), lc)
+                      when VarSet.mem a1 raw_vs ->
+                      let links = match other with
+                        | Fun (t_arg, _) -> Eqty (TVar a1, t_arg, lc) :: links
+                        | _ -> links in
+                      links, VarSet.add a2 rets
+                    | _ -> links, rets)
+                  ([], VarSet.empty) guard_cnj in
+              (* Record each implication step's id, premise, prior facts,
+                 scrutinee link, and result variable so [check_dead_arms] can
+                 split at whichever step discharges the branch. *)
               let child_prems =
-                (child_id, more_prem, next_arm_facts) :: arm_prems in
+                (child_id, more_prem, next_arm_facts, step_link, step_ret_vars)
+                :: arm_prems in
               flat_cn ~entry_clash:child_clash ~arm_facts:[]
                 ~arm_prems:child_prems
                 (more_prem @ prem) guard_cnj concl)
@@ -6012,7 +6033,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
              e_impls, e_disjs, e_arms) in
   let rec prepend_step_facts idx facts = function
     | [] -> []
-    | (sid, sp, sf) :: rest when idx = 0 -> (sid, sp, facts @ sf) :: rest
+    | (sid, sp, sf, sl, sr) :: rest when idx = 0 ->
+      (sid, sp, facts @ sf, sl, sr) :: rest
     | step :: rest -> step :: prepend_step_facts (idx - 1) facts rest in
   let add_let_prem ~let_depth more_prem br =
     let inner = List.length br.arm_prems - let_depth in
@@ -6071,26 +6093,41 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
     else loop (more_brs @ brs, dsj_brs, arms) in
   let check_dead_arms () =
     (* Validate each discharged dead arm as a unit after all [let] disjuncts
-       have settled: preserve nonconflicting entry bindings on premise
-       variables (without pulling in enclosing return-type expectations), unify
-       unconditional arm facts, accumulate jointly compatible live inner
-       branches in groups, and recurse on nested dead inner arms grouped by
-       their own implication id. Strip [NotEx] atoms, which [solve_dsj] checks
-       and [simplify_brs] drops. *)
+       have settled: preserve nonconflicting entry bindings (including captured
+       variables) while dropping the dead match's own enclosing return-type
+       variable, unify unconditional arm facts, accumulate jointly compatible
+       live inner branches in groups, and recurse on nested dead inner arms
+       grouped by their own implication id. Strip [NotEx] atoms, which
+       [solve_dsj] checks and [simplify_brs] drops. *)
     let strip_notex = List.filter (function NotEx _ -> false | _ -> true) in
+    let unify_entry ~own_prem ~link ~ret_vars facts =
+      let sb0 = unify_consistent VarMap.empty (own_prem @ link) in
+      let aliases, rest =
+        List.partition (function Eqty (TVar _, TVar _, _) -> true | _ -> false)
+          facts in
+      let sb1 = unify_consistent sb0 aliases in
+      let sb_all = unify_consistent sb1 rest in
+      if VarSet.is_empty ret_vars then sb_all
+      else
+        VarMap.filter (fun v (t, _) ->
+            not (VarSet.mem v ret_vars)
+            && VarSet.is_empty (VarSet.inter ret_vars (fvs_typ t)))
+          sb_all in
     let rec split_at_arm arm_id = function
-      | [] -> [], []
-      | (sid, sp, _) :: rest when sid = arm_id -> sp, rest
+      | [] -> [], [], VarSet.empty, []
+      | (sid, sp, _, sl, sr) :: rest when sid = arm_id -> sp, sl, sr, rest
       | _ :: rest -> split_at_arm arm_id rest in
     let by_arm = Hashtbl.create 4 in
     List.iter (fun (arm_id, entry_guard, prem, arm_prems, arm_facts, concl) ->
         let all_steps =
-          List.map (fun (sid, sp, sf) -> sid, strip_notex sp, strip_notex sf)
+          List.map (fun (sid, sp, sf, sl, sr) ->
+              sid, strip_notex sp, strip_notex sf, sl, sr)
             (List.rev arm_prems) in
-        let own_prem, steps = split_at_arm arm_id all_steps in
+        let own_prem, own_link, own_ret, steps = split_at_arm arm_id all_steps in
         let prev = try Hashtbl.find by_arm arm_id with Not_found -> [] in
         Hashtbl.replace by_arm arm_id
-          ((strip_notex entry_guard, own_prem, strip_notex prem, steps,
+          ((strip_notex entry_guard, own_prem, own_link, own_ret,
+            strip_notex prem, steps,
             strip_notex arm_facts, strip_notex concl) :: prev))
       !dead_arm_brs;
     let rec check_group ~sb_entry ~outer_facts group_brs =
@@ -6102,17 +6139,18 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
       let sb_uncond = (unify ~sb:sb_entry uncond_facts).cnj_typ in
       let uncond_with_outer = uncond_facts @ to_formula sb_entry @ outer_facts in
       let live_groups = ref [] in
+      let split_groups = ref 0 in
       let nested_dead = Hashtbl.create 2 in
       let rec walk_steps sb_prem sb_facts acc_prems acc_facts = function
         | [] -> `Live (sb_prem, acc_prems, acc_facts)
-        | (sid, sp, sf) :: rest ->
+        | (sid, sp, sf, sl, sr) :: rest ->
           let sb_before = (unify ~sb:sb_facts sf).cnj_typ in
           match unify ~sb:sb_before sp with
           | {cnj_typ = sb_facts'; _} ->
             let sb_prem' = (unify ~sb:sb_prem sp).cnj_typ in
             walk_steps sb_prem' sb_facts' (sp @ acc_prems) (sf @ acc_facts) rest
           | exception Contradiction _ ->
-            `Dead (sid, sp, sf @ acc_facts, acc_prems, rest) in
+            `Dead (sid, sp, sl, sr, sf @ acc_facts, acc_prems, rest) in
       List.iter (fun (steps, arm_facts, concl) ->
           match walk_steps sb_uncond sb_uncond [] [] steps with
           | `Live (sb_live, flat_prems, step_facts) ->
@@ -6127,48 +6165,54 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                     if VarMap.equal (=) sb_live g_prems' then subsumed := true;
                     if VarMap.equal (=) g_prems g_prems' then
                       (g_prems', g_all') :: acc
-                    else if List.length acc < 16 then
-                      (g_prems', g_all') :: grp :: acc
-                    else (g_prems', g_all') :: acc
+                    else (
+                      incr split_groups;
+                      if !split_groups > 256 then
+                        raise (Report_toplevel
+                                 ("Dead-arm validation exceeded compatibility group limit",
+                                  None));
+                      (g_prems', g_all') :: grp :: acc)
                   | exception Contradiction _ -> grp :: acc)
                 [] !live_groups in
             live_groups :=
-              if !subsumed || List.length next_groups >= 16 then
-                List.rev next_groups
+              if !subsumed then List.rev next_groups
               else (sb_live, sb_body) :: List.rev next_groups
-          | `Dead (sid, dead_prem, prior_facts, prior_prems, rest) ->
-            let prev_prem, prev_facts, prev_brs =
+          | `Dead (sid, dead_prem, step_link, step_ret, prior_facts,
+                   prior_prems, rest) ->
+            let prev_prem, prev_link, prev_ret, prev_facts, prev_brs =
               try Hashtbl.find nested_dead sid
-              with Not_found -> dead_prem @ prior_prems, prior_facts, [] in
+              with Not_found ->
+                dead_prem @ prior_prems, step_link, step_ret, prior_facts, [] in
             Hashtbl.replace nested_dead sid
-              (prev_prem, prev_facts, (rest, arm_facts, concl) :: prev_brs))
+              (prev_prem, prev_link, prev_ret, prev_facts,
+               (rest, arm_facts, concl) :: prev_brs))
         cond_brs;
-      Hashtbl.iter (fun _ (dead_prem, prior_facts, nested_brs) ->
-          let sb_prems = unify_consistent VarMap.empty dead_prem in
-          let sb_nested =
-            unify_consistent sb_prems (prior_facts @ uncond_with_outer) in
-          check_group ~sb_entry:sb_nested
-            ~outer_facts:(prior_facts @ uncond_with_outer) nested_brs)
+      Hashtbl.iter
+        (fun _ (dead_prem, step_link, step_ret, prior_facts, nested_brs) ->
+           let outer = prior_facts @ uncond_with_outer in
+           let sb_nested =
+             unify_entry ~own_prem:dead_prem ~link:step_link
+               ~ret_vars:step_ret outer in
+           check_group ~sb_entry:sb_nested ~outer_facts:outer nested_brs)
         nested_dead in
     Hashtbl.iter (fun _ arm_brs ->
         let uncond_brs, cond_brs =
-          List.partition (fun (_, _, _, steps, _, _) -> steps = []) arm_brs in
-        let entry_guard, own_prem, entry_prem =
+          List.partition (fun (_, _, _, _, _, steps, _, _) -> steps = []) arm_brs in
+        let entry_guard, own_prem, own_link, own_ret, entry_prem =
           let pick = function
-            | [] -> [], [], []
-            | (g, op, p, _, _, _) :: rest ->
-              List.fold_left (fun (bg, bop, bp) (g, op, p, _, _, _) ->
-                  if List.length p < List.length bp then g, op, p
-                  else bg, bop, bp)
-                (g, op, p) rest in
+            | [] -> [], [], [], VarSet.empty, []
+            | (g, op, ol, orv, p, _, _, _) :: rest ->
+              List.fold_left (fun (bg, bop, bol, borv, bp)
+                                  (g, op, ol, orv, p, _, _, _) ->
+                  if List.length p < List.length bp then g, op, ol, orv, p
+                  else bg, bop, bol, borv, bp)
+                (g, op, ol, orv, p) rest in
           if uncond_brs <> [] then pick uncond_brs else pick cond_brs in
         let sb_entry =
-          let sb0 = unify_consistent VarMap.empty own_prem in
-          let sb_all = unify_consistent sb0 (entry_guard @ entry_prem) in
-          let prem_vs = fvs_formula entry_prem in
-          VarMap.filter (fun v _ -> VarSet.mem v prem_vs) sb_all in
+          unify_entry ~own_prem ~link:own_link ~ret_vars:own_ret
+            (entry_guard @ entry_prem) in
         let group_brs =
-          List.map (fun (_, _, _, steps, arm_facts, concl) ->
+          List.map (fun (_, _, _, _, _, steps, arm_facts, concl) ->
               steps, arm_facts, concl)
             arm_brs in
         check_group ~sb_entry ~outer_facts:[] group_brs)

@@ -5729,7 +5729,44 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | BAny -> True\n" ^
           "  | AAny -> (match t with AAny -> True | AnyTag -> True | BAny -> False)" in
         assert_cli_dead_arm_hint less_specific_inner_ok;
-        assert_cli_dead_arm_new_search less_specific_inner_ok);
+        assert_cli_dead_arm_new_search less_specific_inner_ok;
+        (* A nested dead arm inside a constrained return context keeps the same
+           return-type isolation as a top-level dead arm, while captured
+           enclosing variable types stay usable at their real type. *)
+        let nested_dead_constrained_ret =
+          tag_decls ^
+          "external let id_bool : Bool → Bool = \"fun b -> b\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> id_bool (match B with B -> True | A -> \"dead\")" in
+        assert_cli_dead_arm_hint nested_dead_constrained_ret;
+        assert_cli_dead_arm_new_search nested_dead_constrained_ret;
+        let captured_var_ok =
+          tag_decls ^
+          "external let id_string : String → String = \"fun s -> s\"\n" ^
+          "let g x = (id_string x, match B with B -> True | A -> id_string x)" in
+        assert_cli_dead_arm_hint captured_var_ok;
+        assert_cli_dead_arm_new_search captured_var_ok;
+        (* More than 16 mutually incompatible GADT inner arms stay admitted when
+           the 17th refinement's branches agree. *)
+        let many_disjoint_header =
+          let indices = List.init 17 (fun i -> i + 1) in
+          String.concat "\n"
+            (List.map (fun i -> Printf.sprintf "datatype P%d" i) indices
+             @ ["datatype K : type"]
+             @ List.map (fun i -> Printf.sprintf "datacons K%d : K P%d" i i)
+                 (List.init 16 (fun i -> i + 1))
+             @ ["datacons K17a : K P17"; "datacons K17b : K P17"]) ^ "\n" in
+        let many_disjoint_ok =
+          tag_decls ^ many_disjoint_header ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^
+          String.concat "\n"
+            (List.init 16 (fun i -> Printf.sprintf "      | K%d -> True" (i + 1))) ^
+          "\n      | K17a -> True\n      | K17b -> False)" in
+        assert_cli_dead_arm_hint many_disjoint_ok;
+        assert_cli_dead_arm_new_search many_disjoint_ok);
       "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -5946,6 +5983,38 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           nested_dead_inner_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] nested_dead_inner_mismatch;
+        (* Captured enclosing variable types stay enforced inside a dead arm
+           even when the variable does not occur in the arm's pattern premise. *)
+        let captured_var_mismatch =
+          tag_decls ^
+          "external let id_string : String → String = \"fun s -> s\"\n" ^
+          "external let id_bool : Bool → Bool = \"fun b -> b\"\n" ^
+          "let g x = (id_string x, match B with B -> True | A -> id_bool x)" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          captured_var_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] captured_var_mismatch;
+        (* Disjoint inner refinements must not saturate a small group limit and
+           let a 17th refinement's mismatch slip past dead-arm validation. *)
+        let many_disjoint_mismatch =
+          let indices = List.init 17 (fun i -> i + 1) in
+          tag_decls ^
+          String.concat "\n"
+            (List.map (fun i -> Printf.sprintf "datatype P%d" i) indices
+             @ ["datatype K : type"]
+             @ List.map (fun i -> Printf.sprintf "datacons K%d : K P%d" i i)
+                 (List.init 16 (fun i -> i + 1))
+             @ ["datacons K17a : K P17"; "datacons K17b : K P17"]) ^ "\n" ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^
+          String.concat "\n"
+            (List.init 16 (fun i -> Printf.sprintf "      | K%d -> True" (i + 1))) ^
+          "\n      | K17a -> True\n      | K17b -> \"bad\")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          many_disjoint_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] many_disjoint_mismatch;
         (* Nonconflicting sibling tuple entry bindings [(A, x)] stay enforced
            during dead-arm validation. *)
         let dead_tuple_entry_mismatch =
