@@ -997,13 +997,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                other renaming)
        | _ -> None)
     | _ -> None in
-  let rec call_head = function
-    | App (f, _, _) -> call_head f
-    | Var _ -> true
-    | _ -> false in
-  let rec app_arity = function
-    | App (f, _, _) -> 1 + app_arity f
-    | _ -> 0 in
   let attach_requires recorded ~since cn =
     if !recorded != since then begin
       let atoms = shallow_atoms [] cn in
@@ -1013,27 +1006,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         | [] -> () in
       attach !recorded
     end in
-  let rec aux_in scope ?in_neg ?scrutinee ?operator ?call ?spine ?invoked gamma t e =
+  let add_obs obs cn = Option.iter (fun (_, r) -> r := cn :: !r) obs in
+  let value_obs = Option.map (fun (_, r) -> 0, r) in
+  let rec aux_in scope ?in_neg ?scrutinee ?operator ?call ?app_head_end ?eval_obs gamma t e =
     match holes with
     | None -> aux_gen scope ?in_neg ?scrutinee ?operator ?call gamma t e
-    | Some recorded ->
-      let before = !recorded in
-      let (cn, _) as result =
-        aux_gen scope ?in_neg ?scrutinee ?operator ?call ?spine ?invoked gamma t e in
-      (match invoked, e with
-       | Some (_, _), (Lam _ | ExLam _) -> ()
-       | Some (_, obs), _ -> obs := cn :: !obs
-       | None, _ -> ());
-      (match e with
-       | Cons _ ->
-         (* A hole among the arguments of a constructor or a call must meet
-            what that application asserts. *)
-         attach_requires recorded ~since:before cn
-       | App _ when call_head e ->
-         attach_requires recorded ~since:before cn
-       | _ -> ());
-      result
-  and aux_gen scope ?(in_neg=false) ?scrutinee ?operator ?call ?spine ?invoked gamma t e : cnstrnt * iexpr =
+    | Some _ ->
+      aux_gen scope ?in_neg ?scrutinee ?operator ?call ?app_head_end ?eval_obs gamma t e
+  and aux_gen scope ?(in_neg=false) ?scrutinee ?operator ?call ?app_head_end ?eval_obs gamma t e : cnstrnt * iexpr =
     let aux = aux_in scope ~in_neg in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
@@ -1053,11 +1033,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           | _ when origin.call_guards <> [] ->
             replace_loc_atom {origin with call_guards = []} atom
           | _ -> atom) phi in
-      Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)),
-      e
+      let cn = Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)) in
+      add_obs eval_obs cn;
+      cn, e
     | Num (i, loc) as e ->
-      A [Eqty (TCons (integertype, [num (NumDefs.Cst (i,1))]), t, loc)],
-      e
+      let cn = A [Eqty (TCons (integertype, [num (NumDefs.Cst (i,1))]), t, loc)] in
+      add_obs eval_obs cn;
+      cn, e
     | NumAdd (e1, e2, loc) ->
       let a1 = fresh_var Int_sort in
       let a2 = fresh_var Int_sort in
@@ -1065,35 +1047,51 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let t2 = TCons (integertype, [TVar a2]) in
       (*[* Format.printf "constr_gen_expr: NumAdd=%a + %a@\n%!"
         pr_uexpr e1 pr_uexpr e2; *]*)
-      let cn1, e1 = aux gamma t1 e1 in
-      let cn2, e2 = aux gamma t2 e2 in
+      let vobs = value_obs eval_obs in
+      let cn1, e1 = aux ?eval_obs:vobs gamma t1 e1 in
+      let cn2, e2 = aux ?eval_obs:vobs gamma t2 e2 in
       let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Add [Lin (1,1,a1); Lin (1,1,a2)]))]) in
+      let eq = A [Eqty (t, rt, loc)] in
+      add_obs eval_obs eq;
       Ex (vars_of_list [a1; a2],
-          cn_and cn1 (cn_and cn2 (A [Eqty (t, rt, loc)]))),
+          cn_and cn1 (cn_and cn2 eq)),
       NumAdd (e1, e2, loc)
     | NumCoef (x, e, loc) ->
       let a1 = fresh_var Int_sort in
       let t1 = TCons (integertype, [TVar a1]) in
       (*[* Format.printf "constr_gen_expr: NumCoef=%d * %a@\n%!"
         x pr_uexpr e; *]*)
-      let cn, e = aux gamma t1 e in
+      let cn, e = aux ?eval_obs:(value_obs eval_obs) gamma t1 e in
       let rt = TCons (integertype, [Alien (Num_term NumDefs.(
           Lin (x, 1, a1)))]) in
+      let eq = A [Eqty (t, rt, loc)] in
+      add_obs eval_obs eq;
       Ex (VarSet.singleton a1,
-          cn_and cn (A [Eqty (t, rt, loc)])),
+          cn_and cn eq),
       NumCoef (x, e, loc)
     | String (_, loc) as e ->
-      A [Eqty (ty_string, t, loc)],
-      e
+      let cn = A [Eqty (ty_string, t, loc)] in
+      add_obs eval_obs cn;
+      cn, e
     | Cons (CNam "Tuple", args, loc) ->
       let argvs =
         List.map (fun _ -> fresh_typ_var ()) args in
       let argtys = List.map (fun v -> TVar v) argvs in
+      let before = match holes with Some r -> !r | None -> [] in
+      let own_obs = match holes with Some _ -> Some (ref []) | None -> None in
+      let arg_obs = Option.map (fun obs -> 0, obs) own_obs in
       let cns, args = List.split
-          (List.map2 (aux gamma) argtys args) in
+          (List.map2 (aux ?eval_obs:arg_obs gamma) argtys args) in
       let tupt = TCons (tuple, argtys) in
-      Ex (vars_of_list argvs, And (A [Eqty (t, tupt, loc)]::cns)),
+      let eq = A [Eqty (t, tupt, loc)] in
+      (match holes, own_obs with
+       | Some recorded, Some obs ->
+         obs := eq :: !obs;
+         attach_requires recorded ~since:before (And !obs);
+         Option.iter (fun (_, outer) -> outer := !obs @ !outer) eval_obs
+       | _ -> ());
+      Ex (vars_of_list argvs, And (eq::cns)),
       Cons (CNam "Tuple", args, loc)
     | Cons (k, args, loc) when not (Hashtbl.mem sigma k)->
       raise (Report_toplevel ("Undefined constructor "^cns_str k, Some loc))
@@ -1109,60 +1107,68 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                 (pr_sep_list " | " pr_uexpr) args,
               Some loc));
       let res = TCons (c_n, List.map (fun v->TVar v) c_args) in
+      let before = match holes with Some r -> !r | None -> [] in
+      let own_obs = match holes with Some _ -> Some (ref []) | None -> None in
+      let arg_obs = Option.map (fun obs -> 0, obs) own_obs in
       let cns, args = List.split
-          (List.map2 (aux gamma) argtys args) in
-      let cn = List.fold_left
-          cn_and (A (Eqty (res, t, loc)::phi)) cns in
+          (List.map2 (aux ?eval_obs:arg_obs gamma) argtys args) in
+      let head = A (Eqty (res, t, loc)::phi) in
+      (match holes, own_obs with
+       | Some recorded, Some obs ->
+         obs := head :: !obs;
+         attach_requires recorded ~since:before (And !obs);
+         Option.iter (fun (_, outer) -> outer := !obs @ !outer) eval_obs
+       | _ -> ());
+      let cn = List.fold_left cn_and head cns in
       (*[* Format.printf "constr_gen_expr: Cons=%a@\nphi=%a@\ncn=%a@\n%!"
         pr_uexpr e pr_formula phi pr_cnstrnt cn; *]*)
       Ex (vars_of_list vs, cn),
       Cons (k, args, loc)      
-    | App (e1, e2, loc) as app ->
+    | App (e1, e2, loc) ->
       let a = fresh_typ_var () in
       let ta = TVar a in
       (*[* Format.printf "constr_gen_expr: App=@\n%a@\n%!"
         pr_uexpr e; *]*)
-      let own_spine, active_spine =
-        match holes, spine with
-        | Some _, None when not (call_head e1) ->
-          true, Some (ref None, app_arity app, ref [])
-        | _ -> false, spine in
-      let head_invoked, e1_spine =
-        match active_spine, e1 with
-        | Some (_, arity, obs), e1 when (match e1 with App _ -> false | _ -> true) ->
-          Some (arity, obs), None
-        | s, _ -> None, s in
+      (* At the outermost App of a call spine, collect only the obligations
+         incurred by evaluating the spine and invoking the lambdas it calls,
+         and attach them only to argument holes (after the head finishes). *)
+      let own_spine, active_head_end, active_obs =
+        match holes, app_head_end, eval_obs with
+        | Some _, None, _ ->
+          let n = match eval_obs with Some (n, _) -> n | None -> 0 in
+          true, Some (ref None), Some (n, ref [])
+        | Some _, Some _, Some _ ->
+          false, app_head_end, eval_obs
+        | _ -> false, None, None in
+      let e1_head_end = match e1 with App _ -> active_head_end | _ -> None in
+      let e1_obs = Option.map (fun (n, obs) -> n + 1, obs) active_obs in
+      let e2_obs = value_obs active_obs in
+      let mark_head_end () =
+        match holes, active_head_end, e1_head_end with
+        | Some recorded, Some head_end, None -> head_end := Some !recorded
+        | _ -> () in
       let (cn1, e1), (cn2, e2) = match e1 with
         | Lam _ when observing ->
           (* A literal lambda enters its body after the argument returns.
              Generate the function first to retain the normal variable order. *)
           let argument = ref (And []) in
-          let fn = aux_in scope ~scrutinee:(ta, lazy !argument) ?invoked:head_invoked
+          let fn = aux_in scope ~scrutinee:(ta, lazy !argument) ?eval_obs:e1_obs
               gamma (Fun (ta, t)) e1 in
-          (match holes, active_spine with
-           | Some recorded, Some (head_end, _, _) -> head_end := Some !recorded
-           | _ -> ());
-          let value = aux gamma ta e2 in
+          mark_head_end ();
+          let value = aux ?eval_obs:e2_obs gamma ta e2 in
           argument := fst value;
           fn, value
         | _ ->
           (* The head's precondition can depend on any curried argument. *)
           let call = match call with Some outer -> outer | None -> loc in
-          let fn = aux_in scope ?operator ~call ?spine:e1_spine ?invoked:head_invoked
+          let fn = aux_in scope ?operator ~call ?app_head_end:e1_head_end ?eval_obs:e1_obs
               gamma (Fun (ta, t)) e1 in
-          (match holes, active_spine, head_invoked with
-           | Some recorded, Some (head_end, _, _), Some _ -> head_end := Some !recorded
-           | _ -> ());
-          fn, aux gamma ta e2 in
-      (match active_spine with
-       | Some (_, _, obs) -> obs := cn2 :: !obs
-       | None -> ());
-      (match holes, own_spine, active_spine with
-       | Some recorded, true, Some (head_end, _, obs) ->
-         (* An applied lambda or match asserts only the obligations of the
-            lambdas this application invokes, plus its arguments' constraints,
-            and attaches them only to argument holes across the spine (#470). *)
-         Option.iter (fun since -> attach_requires recorded ~since (And !obs)) !head_end
+          mark_head_end ();
+          fn, aux ?eval_obs:e2_obs gamma ta e2 in
+      (match holes, own_spine, active_head_end, active_obs with
+       | Some recorded, true, Some head_end, Some (_, obs) ->
+         Option.iter (fun since -> attach_requires recorded ~since (And !obs)) !head_end;
+         Option.iter (fun (_, outer) -> outer := !obs @ !outer) eval_obs
        | _ -> ());
       Ex (VarSet.singleton a,
           cn_and cn1 (cn_and cn2 (A [NotEx (ta, loc)]))),
@@ -1175,17 +1181,18 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let scope = match scrutinee with
         | None -> scope
         | Some (actual, facts) -> lazy (Evaluated (And [A [Eqty (t1, actual, loc)]; Lazy.force facts])) :: scope in
-      let body_invoked = match invoked with
+      let body_obs = match eval_obs with
         | Some (n, obs) ->
           obs := A [Eqty (Fun (t1, t2), t, loc)] :: !obs;
           if n > 0 then Some (n - 1, obs) else None
         | None -> None in
       let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
-      let _, checked = fold_map (fun shadowed cl ->
+      let _, checked = fold_map (fun (first, shadowed) cl ->
+          let arm_obs = if first then body_obs else None in
           let checked =
             aux_cl_in scope ~is_arm:true ~in_neg ~shadowed
-              ~constrain_scrutinee:(not in_neg && all_neg) ?invoked:body_invoked 0 gamma t1 t2 cl in
-          shadowed || catches_all cl, checked) false cls in
+              ~constrain_scrutinee:(not in_neg && all_neg) ?eval_obs:arm_obs 0 gamma t1 t2 cl in
+          (false, shadowed || catches_all cl), checked) (true, false) cls in
       let cns, cls = List.split checked in
       let cn = List.fold_left cn_and
           (A [Eqty (Fun (t1, t2), t, loc)]) cns in
@@ -1212,12 +1219,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          } :: !recorded);
       A [], e
     | RuntimeFailure (e, loc) ->
-      let cn, e = aux gamma ty_string e in
+      let cn, e = aux ?eval_obs:(value_obs eval_obs) gamma ty_string e in
       cn, RuntimeFailure (e, loc)
     | Letin (_, _, AssertFalse _, _, loc) ->
       A [CFalse loc], AssertFalse loc
     | Letin (_, _, (RuntimeFailure _ as e1), _, _) ->
-      aux gamma t e1
+      aux ?eval_obs gamma t e1
     | AssertLeq (e1, e2, e3, loc) ->
       uses_pos_assertions := true;
       let a1 = fresh_var Int_sort in
@@ -1226,13 +1233,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let t2 = TVar a2 in
       let nt1 = TCons (integertype, [t1]) in
       let nt2 = TCons (integertype, [t2]) in
-      let cn1, e1 = aux gamma nt1 e1 in
-      let cn2, e2 = aux gamma nt2 e2 in
-      let cn3, e3 = aux gamma t e3 in
-      let cn =
-        cn_and (A [Terms.A NumDefs.(Num_atom (
-            Leq (Lin (1,1,a1), Lin (1,1,a2), loc)))])
-          (cn_and cn1 (cn_and cn2 cn3)) in
+      let vobs = value_obs eval_obs in
+      let cn1, e1 = aux ?eval_obs:vobs gamma nt1 e1 in
+      let cn2, e2 = aux ?eval_obs:vobs gamma nt2 e2 in
+      let cn3, e3 = aux ?eval_obs gamma t e3 in
+      let leq = A [Terms.A NumDefs.(Num_atom (
+          Leq (Lin (1,1,a1), Lin (1,1,a2), loc)))] in
+      add_obs eval_obs leq;
+      let cn = cn_and leq (cn_and cn1 (cn_and cn2 cn3)) in
       Ex (vars_of_list [a1; a2], cn),
       AssertLeq (e1, e2, e3, loc)
     | AssertEqty (e1, e2, e3, loc) ->
@@ -1241,14 +1249,15 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let t1 = TVar a1 in
       let a2 = fresh_typ_var () in
       let t2 = TVar a2 in
-      let cn1, e1 = aux gamma t1 e1 in
-      let cn2, e2 = aux gamma t2 e2 in
-      let cn3, e3 = aux gamma t e3 in
+      let vobs = value_obs eval_obs in
+      let cn1, e1 = aux ?eval_obs:vobs gamma t1 e1 in
+      let cn2, e2 = aux ?eval_obs:vobs gamma t2 e2 in
+      let cn3, e3 = aux ?eval_obs gamma t e3 in
       (*[* Format.printf
         "constr_gen-AssertEqty:@ %a == %a@\n%!" pr_ty t1 pr_ty t2; *]*)
-      let cn =
-        cn_and (A [Eqty (t1, t2, loc)])
-          (cn_and cn1 (cn_and cn2 cn3)) in
+      let eq = A [Eqty (t1, t2, loc)] in
+      add_obs eval_obs eq;
+      let cn = cn_and eq (cn_and cn1 (cn_and cn2 cn3)) in
       Ex (vars_of_list [a1; a2], cn),
       AssertEqty (e1, e2, e3, loc)
     | Letrec (docu, None, x, e1, e2, loc) ->
@@ -1262,7 +1271,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let gamma = (x, ([b], [chi_b], tb))::gamma in
       let cn1, e1 = aux gamma tb e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
-      let cn2, e2 = aux_in scope ?call gamma t e2 in
+      let cn2, e2 = aux_in scope ?call ?eval_obs gamma t e2 in
       let def_cn = 
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
@@ -1297,7 +1306,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         else scope in
       let cn1, e1 = aux_in def_scope ~in_neg gamma anchor e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
-      let cn2, e2 = aux_in scope ?call gamma t e2 in
+      let cn2, e2 = aux_in scope ?call ?eval_obs gamma t e2 in
       let precondition = List.filter (function
           | Eqty (t, _, _) -> not (typ_is_type t)
           | _ -> true) sig_cn in
@@ -1315,7 +1324,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       Hashtbl.add alias_arities a (known_arrows gamma rhs);
       (* A variable pattern binds this ordinary value at the same monotype.
          Keep the binding in scope for every use of the alias. *)
-      let value_cn, rhs = aux gamma ta rhs in
+      let value_cn, rhs = aux ?eval_obs:(value_obs eval_obs) gamma ta rhs in
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
       let body_cn, body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
       elim_extype := (p, None) :: !elim_extype;
@@ -1326,13 +1335,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (*[* Format.printf "constr_gen-Letin: [%d] starting...@\n%!" count; *]*)
       let a0 = fresh_typ_var () in
       let ta0 = TVar a0 in
+      let vobs = value_obs eval_obs in
       let extra_vars, other, (cn1,e1) = match paired with
-        | None -> [],None,aux gamma ta0 e1
+        | None -> [],None,aux ?eval_obs:vobs gamma ta0 e1
         | Some _ ->
           (match paired_call gamma 0 e1 with
-           | None -> [],None,aux gamma ta0 e1
+           | None -> [],None,aux ?eval_obs:vobs gamma ta0 e1
            | Some (vs,phi,arrow,other) ->
-             vs,Some other,aux_in scope ~operator:(phi,arrow) gamma ta0 e1) in
+             vs,Some other,aux_in scope ~operator:(phi,arrow) ?eval_obs:vobs gamma ta0 e1) in
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated ta0=%a@ cn1=%a@\ne1=%a@\n%!"
         count pr_ty ta0 pr_cnstrnt cn1 pr_iexpr e1; *]*)
@@ -1411,7 +1421,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let chi_id =
         try Hashtbl.find ex_type_chi ety_id
         with Not_found -> assert false in
-      let cn, e = aux_in scope ~in_neg ?invoked gamma t (Lam ((), cls, loc)) in
+      let cn, e = aux_in scope ~in_neg ?eval_obs gamma t (Lam ((), cls, loc)) in
       let a1 = fresh_typ_var () in
       let t1 = TVar a1 in
       let cn_ex =
@@ -1419,11 +1429,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             (A [RetType (t, t0, loc);
                 Eqty (t0, TCons (Extype ety_id, [t1]), loc);
                 PredVarU (chi_id, t1, loc)])) in
-      Option.iter (fun (_, obs) -> obs := cn_ex :: !obs) invoked;
+      add_obs eval_obs cn_ex;
       Ex (vars_of_list [a0], cn_and cn_ex cn),
       e
 
-  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call ?invoked count gamma t1 t2 ((p, guards, e) as arm) =
+  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call ?eval_obs count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in
     let t3 = if is_neg then TVar (fresh_typ_var ()) else t1 in
     let guarded_neg = is_neg && guards <> [] in
@@ -1458,10 +1468,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let asserted_guard = match e with
       | AssertFalse _ -> guards <> []
       | _ -> false in
-    let body_invoked = match invoked with
-      | Some _ when not shadowed && not is_neg && prem = [] && guards = [] && VarSet.is_empty bs -> invoked
+    let body_obs = match eval_obs with
+      | Some _ when not is_neg && prem = [] && guards = [] && VarSet.is_empty bs -> eval_obs
       | _ -> None in
-    let concl, e = aux_in body_scope ~in_neg:(in_neg || is_neg) ?call ?invoked:body_invoked gamma' t2 e in
+    let guard_obs = match eval_obs with
+      | Some (_, obs) when prem = [] && VarSet.is_empty bs -> Some (0, obs)
+      | _ -> None in
+    let concl, e = aux_in body_scope ~in_neg:(in_neg || is_neg) ?call ?eval_obs:body_obs gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]
@@ -1474,8 +1487,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
            let operand_scope =
              if holes = None || g_cond = [] then pattern_scope
              else lazy (Evaluated (And [g_concl; A g_cond])) :: pattern_scope in
-           let cn1,e1 = aux_in operand_scope gamma' (TCons (integertype, [TVar a1])) e1
-           and cn2,e2 = aux_in operand_scope gamma' (TCons (integertype, [TVar a2])) e2 in
+           (* Only the first comparison is guaranteed to be evaluated on entry
+              to an unconditional arm; its operands' obligations apply to the
+              scrutinee, without assuming the comparison passes (#470). *)
+           let first_guard_obs = if g_cond = [] then guard_obs else None in
+           let cn1,e1 = aux_in operand_scope ?eval_obs:first_guard_obs gamma' (TCons (integertype, [TVar a1])) e1
+           and cn2,e2 = aux_in operand_scope ?eval_obs:first_guard_obs gamma' (TCons (integertype, [TVar a2])) e2 in
            (add_vars [a1; a2] g_as,
             cn_and (cn_and cn1 cn2) g_concl,
             Terms.A (Num_atom (NumDefs.Leq
