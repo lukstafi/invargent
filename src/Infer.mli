@@ -78,7 +78,6 @@ val recursive_answer :
   ?written:Terms.formula -> ?drop_implied_written:bool ->
   Defs.var_name list -> Defs.loc -> int -> solution ->
   Terms.hvsubst * Terms.subst * Terms.subst * Terms.typ_scheme
-val covers_written_domain : Terms.typ_scheme -> Terms.typ_scheme -> Defs.loc -> bool
 val numeric_guard : Terms.formula -> NumDefs.formula
 val solved_index_witnesses :
   typ_sorts:(Terms.cns_name, Defs.sort list) Hashtbl.t ->
@@ -151,7 +150,9 @@ val build_alias_candidate :
 (** Integer comparisons may show a guarded [assert false] unreachable.
     Arms with other bodies must type-check. [check_excluded locs] may defer
     negative goals at those locations until its final check. Both solvers
-    must establish all negative clauses. A program with a hole is refused
+    must establish all negative clauses. Written type schemes without [_]
+    are checked as rigid contracts by default via [on_written_schemes]
+    (default {!Contract.refuse}). A program with a hole is refused
     unless [on_holes] is given (#432). Then each definition that holds a
     hole passes the reports of its selected candidate, before the commit,
     and the result is for reporting only: typing may have dropped a hole in

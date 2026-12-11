@@ -91,7 +91,7 @@ let tests = "Infer" >::: [
             (match published_ty with TCons (t, [TVar _]) when t = numtype -> true | _ -> false))
         shapes);
 
-  "#183: covers_written_domain uses max_rows instead of a fixed extremum count cap" >::
+  "#183: Contract.covers_written_domain uses max_rows instead of a fixed extremum count cap" >::
     (fun () ->
       Terms.reset_state ();
       Infer.reset_state ();
@@ -109,21 +109,54 @@ let tests = "Infer" >::: [
         let optis = List.map (fun (a, b) ->
             A (Num_atom (Opti (Lin (1, 1, a), Add [Lin (1, 1, a); Lin (-1, 1, b)], loc)))) pairs in
         let lin = A (Num_atom (Leq (Lin (1, 1, x0), Cst (5, 1), loc))) in
+        let lin_weaker = A (Num_atom (Leq (Lin (1, 1, x0), Cst (6, 1), loc))) in
+        let a1, b1 = List.hd pairs in
+        (* Non-syntactic consequence of [List.hd optis]: [max(2 a1, 2 a1 - 2 b1) = 0]
+           is equivalent to [max(a1, a1 - b1) = 0] and forces premise branch splitting. *)
+        let ext_conseq =
+          A (Num_atom (Opti (Lin (2, 1, a1), Add [Lin (2, 1, a1); Lin (-2, 1, b1)], loc))) in
         let written = vars, lin :: optis, ty in
-        let inferred = vars, goal_atoms (lin, optis), ty in
+        let inferred = vars, goal_atoms (lin, lin_weaker, optis, ext_conseq), ty in
         written, inferred in
       (* 7 written extrema with a branch-splitting goal fit inside max_rows = 4096. *)
-      let w7, i7 = mk_scheme 7 (fun (lin, optis) -> [lin; List.hd optis]) in
+      let w7, i7 = mk_scheme 7 (fun (lin, _, _, ext_conseq) -> [lin; ext_conseq]) in
       assert_bool "7 written extrema should be covered without max_extrema cap"
-        (covers_written_domain w7 i7 loc);
-      (* 15 written extrema with a linear goal prove without splitting all branches. *)
-      let w15_lin, i15_lin = mk_scheme 15 (fun (lin, _) -> [lin]) in
-      assert_bool "15 written extrema with linear goal should be covered"
-        (covers_written_domain w15_lin i15_lin loc);
-      (* 15 written extrema with an extremum goal exceed max_rows = 4096 and fail closed. *)
-      let w15_ext, i15_ext = mk_scheme 15 (fun (lin, optis) -> [lin; List.hd optis]) in
+        (Contract.covers_written_domain w7 i7);
+      (* 15 written extrema with a linear consequence prove without splitting all branches. *)
+      let w15_lin, i15_lin = mk_scheme 15 (fun (_, lin_weaker, _, _) -> [lin_weaker]) in
+      assert_bool "15 written extrema with linear consequence should be covered"
+        (Contract.covers_written_domain w15_lin i15_lin);
+      (* 15 written extrema with an identical extremum pass via syntactic pre-filtering. *)
+      let w15_same, i15_same = mk_scheme 15 (fun (lin, _, optis, _) -> [lin; List.hd optis]) in
+      assert_bool "15 written extrema with syntactically identical extremum should be covered"
+        (Contract.covers_written_domain w15_same i15_same);
+      (* 15 written extrema with a non-syntactic extremum goal exceed max_rows = 4096 and fail closed. *)
+      let w15_ext, i15_ext = mk_scheme 15 (fun (lin, _, _, ext_conseq) -> [lin; ext_conseq]) in
       assert_bool "15 written extrema requiring branch splits should hit max_rows and fail closed"
-        (not (covers_written_domain w15_ext i15_ext loc)));
+        (not (Contract.covers_written_domain w15_ext i15_ext));
+      (* A strengthened numeric guard is not covered. *)
+      let n = VNam (Int_sort, "n") in
+      let int_ty = TCons (integertype, [TVar n]) in
+      let leq_5 = A (Num_atom (Leq (Lin (1, 1, n), Cst (5, 1), loc))) in
+      let geq_0 = A (Num_atom (Leq (Cst (0, 1), Lin (1, 1, n), loc))) in
+      assert_bool "strengthened numeric guard must not be covered"
+        (not (Contract.covers_written_domain ([n], [leq_5], int_ty) ([n], [geq_0; leq_5], int_ty)));
+      (* Coefficient overflow during matching substitution fails closed instead of raising. *)
+      let big = 1 lsl 40 in
+      let x = VNam (Int_sort, "x") and y = VNam (Int_sort, "y") in
+      let w_ovf =
+        [y],
+        [A (Num_atom (Leq (Lin (1, 1, y), Cst (0, 1), loc)))],
+        TCons (integertype, [Alien (Num_term (Lin (big, 1, y)))]) in
+      let p_ovf =
+        [x],
+        [A (Num_atom (Leq (Lin (big, 1, x), Cst (0, 1), loc)))],
+        TCons (integertype, [TVar x]) in
+      assert_bool "coefficient overflow during substitution must fail closed"
+        (not (Contract.covers_written_domain w_ovf p_ovf));
+      (match Contract.lacks ~ambient:[] ~written:w_ovf ~published:p_ovf () with
+       | Contract.Undetermined "numeric coefficient overflow", _, _ -> ()
+       | _ -> assert_failure "expected Undetermined on coefficient overflow in Contract.lacks"));
 
   "#338: Infer.numeric_guard and Checker.numeric agree on all guard atoms" >::
     (fun () ->

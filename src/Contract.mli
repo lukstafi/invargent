@@ -92,6 +92,12 @@ val lacks :
   unit ->
   outcome * Terms.subst * Terms.formula
 
+(** True when every instance admitted by [written] is already an instance of
+    [published] (i.e. {!lacks} returns [Satisfied]). Used by [value_patterns]
+    to skip retries that cannot broaden the published guard; fails closed
+    ([false]) on any [Strengthened] or [Undetermined] outcome. *)
+val covers_written_domain : Terms.typ_scheme -> Terms.typ_scheme -> bool
+
 (** Check every written scheme of [source] (top-level and local, including
     [LetRecVal] tests in an empty outer scope) against [items]. Verdicts are
     returned innermost first. *)

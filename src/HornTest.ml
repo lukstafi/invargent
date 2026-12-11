@@ -1606,16 +1606,115 @@ let later_ok = need_pos 2
             with_settings ~output:long_out (fun () -> Horn.export ~source:"test" annot);
             assert_bool "255-byte export succeeds"
               (String.ends_with ~suffix:"\n(check-sat)\n" (InvarGenTTest.input_file long_out))));
-    "#468: flexible _ written scheme exports its solved precondition to Horn clauses" >:: (fun () ->
-        let src = {|
-external let need : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
-let rec f : ∀n[_]. Integer n → Bool = fun x -> need x
+    "#468: rigid and flexible _ written schemes export exact guards to Horn clauses" >:: (fun () ->
+        let assert_exact_lb label lb (vs, phi, _ty) =
+          match vs with
+          | [v] ->
+            let loc = Defs.dummy_loc in
+            let expected = [Terms.a_num (NumDefs.Leq (NumDefs.Cst (lb, 1), NumDefs.Lin (1, 1, v), loc))] in
+            let ty = Terms.TCons (Terms.integertype, [Terms.TVar v]) in
+            assert_bool (label ^ ": exported guard must be entailed by exact bound " ^ string_of_int lb)
+              (Contract.covers_written_domain ([v], expected, ty) ([v], phi, ty));
+            assert_bool (label ^ ": exported guard must entail exact bound " ^ string_of_int lb)
+              (Contract.covers_written_domain ([v], phi, ty) ([v], expected, ty))
+          | _ -> assert_failure (label ^ ": expected single index binder") in
+        let rec find_local_letrec target = function
+          | Terms.Letrec (_, (sch, _, prov), x, _, _, _) when x = target -> Some (sch, prov)
+          | Terms.Letrec (_, _, _, e1, e2, _) ->
+            (match find_local_letrec target e1 with
+             | Some _ as hit -> hit
+             | None -> find_local_letrec target e2)
+          | Terms.Lam (_, cls, _) | Terms.ExLam (_, cls, _) ->
+            List.find_map (fun (_, _, b) -> find_local_letrec target b) cls
+          | Terms.Letin (_, _, e1, e2, _) | Terms.App (e1, e2, _) | Terms.NumAdd (e1, e2, _) ->
+            (match find_local_letrec target e1 with
+             | Some _ as hit -> hit
+             | None -> find_local_letrec target e2)
+          | Terms.Cons (_, es, _) -> List.find_map (find_local_letrec target) es
+          | Terms.NumCoef (_, e, _) | Terms.RuntimeFailure (e, _) -> find_local_letrec target e
+          | Terms.AssertLeq (_, _, e, _) | Terms.AssertEqty (_, _, e, _) -> find_local_letrec target e
+          | Terms.Var _ | Terms.Num _ | Terms.String _ | Terms.AssertFalse _ | Terms.Hole _ -> None in
+        let strengthen_f_guard lb annot =
+          List.map (function
+              | Terms.ILetRecVal (docu, "f", e, (([v] as vs), _, ty), tests, elim, prov, loc) ->
+                let phi' = [Terms.a_num (NumDefs.Leq (NumDefs.Cst (lb, 1), NumDefs.Lin (1, 1, v), loc))] in
+                Terms.ILetRecVal (docu, "f", e, (vs, phi', ty), tests, elim, prov, loc)
+              | item -> item) annot in
+        let rec map_local_loop lb = function
+          | Terms.Letrec (docu, (([v] as vs, _, ty), flag, prov), "loop", e1, e2, loc) ->
+            let phi' = [Terms.a_num (NumDefs.Leq (NumDefs.Cst (lb, 1), NumDefs.Lin (1, 1, v), loc))] in
+            Terms.Letrec (docu, ((vs, phi', ty), flag, prov), "loop", e1, e2, loc)
+          | Terms.Letrec (docu, info, x, e1, e2, loc) ->
+            Terms.Letrec (docu, info, x, map_local_loop lb e1, map_local_loop lb e2, loc)
+          | Terms.Lam (docu, cls, loc) ->
+            Terms.Lam (docu, List.map (fun (p, gs, b) -> p, gs, map_local_loop lb b) cls, loc)
+          | Terms.ExLam (docu, cls, loc) ->
+            Terms.ExLam (docu, List.map (fun (p, gs, b) -> p, gs, map_local_loop lb b) cls, loc)
+          | Terms.Letin (docu, p, e1, e2, loc) ->
+            Terms.Letin (docu, p, map_local_loop lb e1, map_local_loop lb e2, loc)
+          | Terms.App (e1, e2, loc) ->
+            Terms.App (map_local_loop lb e1, map_local_loop lb e2, loc)
+          | e -> e in
+        let strengthen_loop_guard lb annot =
+          List.map (function
+              | Terms.ILetRecVal (docu, "f", e, sch, tests, elim, prov, loc) ->
+                Terms.ILetRecVal (docu, "f", map_local_loop lb e, sch, tests, elim, prov, loc)
+              | item -> item) annot in
+        let assert_answer_fails label annot =
+          match check_answer annot with
+          | () -> assert_failure (label ^ ": expected check_answer to fail")
+          | exception Checker.Rejected { refuted = true; _ } -> ()
+          | exception exn ->
+            assert_failure (label ^ ": expected Checker.Rejected (refuted), got " ^ Printexc.to_string exn) in
+        (* Rigid toplevel f (0 <= n) and rigid local loop (-2 <= i) have distinct
+           bounds and boundary calls f 0 and loop (-2). *)
+        let rigid_src = {|
+external let need_neg2 : ∀k[-2 ≤ k]. Integer k → Bool = "fun _ -> true"
+let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun x ->
+  let rec loop : ∀i[-2 ≤ i]. Integer i → Bool = fun y -> need_neg2 y in
+  let _ = loop (-2) in
+  loop x
+let at_zero = f 0
 |} in
-        let annot, clauses_text = export src in
-        Checker.check_program annot;
-        assert_bool ("expected no unknown predicate pre_f for written flexible scheme:\n" ^ clauses_text)
-          (not (contains clauses_text "pre_f"));
-        assert_bool ("expected solved precondition (0 <= n) in Horn clauses:\n" ^ clauses_text)
-          (contains clauses_text "(<= 0");
-        check_answer annot);
+        let rigid_annot, rigid_text = export rigid_src in
+        Checker.check_program rigid_annot;
+        assert_bool ("expected no unknown predicate pre_f for rigid scheme:\n" ^ rigid_text)
+          (not (contains rigid_text "pre_f"));
+        assert_bool ("expected no unknown predicate inv_f_loop for rigid local scheme:\n" ^ rigid_text)
+          (not (contains rigid_text "inv_f_loop"));
+        let abs_rigid, _ = Horn.abstract_program rigid_annot in
+        (match List.find_map (function
+             | Terms.ILetRecVal (_, "f", e, sch, _, _, prov, _) -> Some (e, sch, prov)
+             | _ -> None) abs_rigid with
+         | Some (e, f_sch, Terms.Written) ->
+           assert_exact_lb "rigid f exported guard" 0 f_sch;
+           (match find_local_letrec "loop" e with
+            | Some (loop_sch, Terms.Written) ->
+              assert_exact_lb "rigid local loop exported guard" (-2) loop_sch
+            | _ -> assert_failure "expected Written local loop after Horn.abstract_program")
+         | _ -> assert_failure "expected Written toplevel f after Horn.abstract_program");
+        check_answer rigid_annot;
+        assert_answer_fails "strengthened rigid f (1 <= n)" (strengthen_f_guard 1 rigid_annot);
+        assert_answer_fails "strengthened rigid local loop (-1 <= i)"
+          (strengthen_loop_guard (-1) rigid_annot);
+        (* Flexible _ toplevel f calling need_nonneg (0 <= k) with boundary call f 0:
+           exports the solved precondition 0 <= n as Written without pre_f. *)
+        let flex_src = {|
+external let need_nonneg : ∀k[0 ≤ k]. Integer k → Bool = "fun _ -> true"
+let rec f : ∀n[_]. Integer n → Bool = fun x -> need_nonneg x
+let at_zero = f 0
+|} in
+        let flex_annot, flex_text = export flex_src in
+        Checker.check_program flex_annot;
+        assert_bool ("expected no unknown predicate pre_f for written flexible scheme:\n" ^ flex_text)
+          (not (contains flex_text "pre_f"));
+        let abs_flex, _ = Horn.abstract_program flex_annot in
+        (match List.find_map (function
+             | Terms.ILetRecVal (_, "f", _, sch, _, _, prov, _) -> Some (sch, prov)
+             | _ -> None) abs_flex with
+         | Some (f_sch, Terms.Written) ->
+           assert_exact_lb "flexible f exported solved guard" 0 f_sch
+         | _ -> assert_failure "expected Written flexible f after Horn.abstract_program");
+        check_answer flex_annot;
+        assert_answer_fails "strengthened flexible f (1 <= n)" (strengthen_f_guard 1 flex_annot));
   ]

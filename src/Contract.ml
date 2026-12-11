@@ -533,7 +533,7 @@ let dedup_atoms atoms =
       if List.exists (same_atom a) acc then acc else a :: acc) [] atoms
   |> List.rev
 
-let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
+let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
     ~published:(s_vs, s_phi, s_ty) () =
   if binder_images = [] && (w_vs, w_phi, w_ty) = (s_vs, s_phi, s_ty) then
     let id_sb = List.fold_left (fun acc v -> VarMap.add v (TVar v, dummy_loc) acc)
@@ -845,9 +845,19 @@ let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
              | None -> Satisfied, sigma_orig, goal_public
              | Some reason -> finish_undetermined reason)
 
+let lacks_raw ?(binder_images = []) ~ambient ~written ~published () =
+  try lacks_raw_inner ~binder_images ~ambient ~written ~published ()
+  with Failure msg when msg = "int_of_big_int" ->
+    Undetermined "numeric coefficient overflow", VarMap.empty, []
+
 let lacks ?binder_images ~ambient ~written ~published () =
   preserving_fresh_ids (fun () ->
       lacks_raw ?binder_images ~ambient ~written ~published ())
+
+let covers_written_domain written published =
+  match lacks ~ambient:[] ~written ~published () with
+  | Satisfied, _, _ -> true
+  | (Strengthened _ | Undetermined _), _, _ -> false
 
 (* Collect every local written scheme of a source expression keyed by [(loc, name)]. *)
 let collect_local_written exprs =

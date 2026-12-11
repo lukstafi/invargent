@@ -78,13 +78,6 @@ let () =
   (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
    | Some ms -> Checker.timeout_ms := int_of_string ms
    | None -> ());
-  (* Transition switch for #468: run the suite under -rigid_schemes. *)
-  (match Sys.getenv_opt "INVARGENT_RIGID_SCHEMES" with
-   | None | Some "" | Some "0" -> ()
-   | Some "1" -> InvarGenT.rigid_schemes := true
-   | Some other ->
-     fail_cli (Printf.sprintf
-         "Unknown INVARGENT_RIGID_SCHEMES=%S (expected \"0\" or \"1\")" other));
   (* One worker per processor unless OUNIT_SHARDS or -shards says otherwise;
      ounit2's own default reads /proc/cpuinfo and falls back to 2. *)
   if Sys.getenv_opt "OUNIT_SHARDS" = None then
