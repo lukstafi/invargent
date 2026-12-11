@@ -2742,6 +2742,20 @@ let tests =
                   assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
                   assert_bool msg (not (contains msg "ambiguous"));
                   assert_bool msg (not (contains msg "-check_timeout")))));
+      "quantifier_free and expected_rejections are disjoint" >:: (fun () ->
+        let check_disjoint ~quantifier_free ~expected_rejections =
+          let overlap =
+            List.filter (fun name -> List.mem_assoc name expected_rejections) quantifier_free in
+          assert_equal
+            ~msg:"quantifier_free and expected_rejections must be disjoint (expected rejections skip the quantifier-free check)"
+            ~printer:(String.concat ", ") [] overlap in
+        check_disjoint ~quantifier_free ~expected_rejections;
+        (* Negative control: an overlapping fixture must fail the assertion. *)
+        let sample = List.hd quantifier_free in
+        match check_disjoint ~quantifier_free ~expected_rejections:((sample, "#0") :: expected_rejections) with
+        | () -> assert_failure "overlapping quantifier_free and expected_rejections was accepted"
+        | exception OUnitTest.OUnit_failure msg ->
+          assert_bool msg (contains msg sample));
       "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
         let selects selector name =

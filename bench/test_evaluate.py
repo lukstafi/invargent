@@ -46,6 +46,7 @@ import gzip
 import io
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -80,6 +81,12 @@ CHECK_FLAGS_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckProgramFl
 CHECK_CYCLIC_EXE = os.path.join(ROOT, "_build", "default", "src", "CheckCyclicTags.exe")
 
 SMOKE_PROGRAMS = ["broader_guard", "liquid_bcopy"]
+
+ONE_RULE_HORN_HEADER = (
+    "; Clauses: 1 rules, 0 queries.\n"
+    "; Existential heads: 0.\n"
+    "; Quantified bodies: 0.\n"
+)
 
 # A complete Horn export of one precondition and the signature it was
 # inferred with, for tests that fake the compiler.
@@ -1952,13 +1959,7 @@ class RejectionKindTest(unittest.TestCase):
                     self.assertEqual(cells["InvarGenT"], "killed")
                     self.assertIn("signal 9", cells["note"])
 
-    HORN_TEXT = (
-        "; pre_f: description\n"
-        "; Clauses: 1 rules, 0 queries.\n"
-        "; Existential heads: 0.\n"
-        "; Quantified bodies: 0.\n"
-        "(check-sat)\n"
-    )
+    HORN_TEXT = "; pre_f: description\n" + ONE_RULE_HORN_HEADER + "(check-sat)\n"
 
     def run_entry_any_main(self, scratch, fake_run):
         """Run evaluate.py --entry any on broader_guard with both z3 solvers,
@@ -3178,12 +3179,10 @@ class EntryAnyControlsTest(unittest.TestCase):
             # 5. A malformed assertion in an export that still satisfies
             #    horn_stats must be recorded on the row rather than aborting.
             bad_export = (
-                "; Clauses: 1 rules, 0 queries.\n"
-                "; Existential heads: 0.\n"
-                "; Quantified bodies: 0.\n"
-                "; Entries (-horn_entry any): climb\n"
-                "(assert (forall ((x Int)) true)\n"
-                "(check-sat)\n"
+                ONE_RULE_HORN_HEADER
+                + "; Entries (-horn_entry any): climb\n"
+                + "(assert (forall ((x Int)) true)\n"
+                + "(check-sat)\n"
             )
 
             def fake_bad_export(cmd, path, res_arg, args_arg, work_arg):
@@ -3202,11 +3201,7 @@ class EntryAnyControlsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="invargent-clauses-deep-", dir=temp_parent()
         ) as work:
-            header = (
-                "; Clauses: 1 rules, 0 queries.\n"
-                "; Existential heads: 0.\n"
-                "; Quantified bodies: 0.\n"
-            )
+            header = ONE_RULE_HORN_HEADER
             horn = os.path.join(work, "deep.smt2")
             with open(horn, "w", encoding="utf-8") as f:
                 f.write(header + "(assert true)\n(check-sat)\n")
@@ -3225,6 +3220,155 @@ class EntryAnyControlsTest(unittest.TestCase):
             self.assertIn("clause comparison failed: maximum recursion depth exceeded",
                           res["any_export_note"])
             solve.assert_called_once()
+
+    def test_smt_alpha_normalize_seeded_property(self):
+        """Seeded property test: _smt_alpha_normalize is invariant under
+        consistent binder renaming (with shadowing, parallel let, unused
+        binders, and _v0 collisions) and changes when a binder's role changes."""
+        rng = random.Random(20261211)
+        free_pool = ["g0", "g1", "_v0", "|_v0|", "|LC_A|"]
+        name_pool = ["a", "b", "c", "x", "y", "z", "|x_1|", "|y_2|", "_v0", "|_v0|"]
+        sorts = ["Int", "Real", "Bool"]
+        ops = ["+", "<=", "=", "and", "=>", "p"]
+
+        def gen_expr(depth, env):
+            # env maps bound variable name -> unique binder id
+            if depth == 0 or (depth < 3 and rng.random() < 0.25):
+                choices = list(env.keys()) + free_pool + ["0", "1"]
+                return rng.choice(choices)
+            kind = rng.choice(["forall", "exists", "let", "app", "app"])
+            if kind in ("forall", "exists"):
+                k = rng.randint(1, 3)
+                names = rng.sample(name_pool, k)
+                binders = [[n, rng.choice(sorts)] for n in names]
+                inner_env = dict(env)
+                for n in names:
+                    inner_env[n] = object()
+                return [kind, binders, gen_expr(depth - 1, inner_env)]
+            if kind == "let":
+                k = rng.randint(1, 3)
+                names = rng.sample(name_pool, k)
+                # Parallel let: every RHS sees the outer env.
+                bindings = [[n, gen_expr(depth - 1, env)] for n in names]
+                inner_env = dict(env)
+                for n in names:
+                    inner_env[n] = object()
+                return ["let", bindings, gen_expr(depth - 1, inner_env)]
+            arity = rng.randint(1, 3)
+            return [rng.choice(ops)] + [gen_expr(depth - 1, env) for _ in range(arity)]
+
+        fresh_counter = [0]
+
+        def pick_fresh(used_free):
+            while True:
+                idx = fresh_counter[0]
+                fresh_counter[0] += 1
+                cand = f"|r_{idx}|" if idx % 2 else f"r{idx}"
+                if cand not in used_free:
+                    return cand
+
+        def alpha_rename(expr, subst, used_free):
+            if isinstance(expr, str):
+                return subst.get(expr, expr)
+            head = expr[0]
+            if head in ("forall", "exists"):
+                _, binders, body = expr
+                new_subst = dict(subst)
+                new_binders = []
+                for name, sort in binders:
+                    new_name = pick_fresh(used_free)
+                    new_subst[name] = new_name
+                    new_binders.append([new_name, sort])
+                # Quantifier binder order is normalized by first occurrence / sort.
+                rng.shuffle(new_binders)
+                return [head, new_binders, alpha_rename(body, new_subst, used_free)]
+            if head == "let":
+                _, bindings, body = expr
+                new_subst = dict(subst)
+                new_bindings = []
+                for name, rhs in bindings:
+                    new_rhs = alpha_rename(rhs, subst, used_free)
+                    new_name = pick_fresh(used_free)
+                    new_subst[name] = new_name
+                    new_bindings.append([new_name, new_rhs])
+                return ["let", new_bindings, alpha_rename(body, new_subst, used_free)]
+            return [alpha_rename(sub, subst, used_free) for sub in expr]
+
+        def collect_free(expr, bound):
+            if isinstance(expr, str):
+                return set() if expr in bound else {expr}
+            head = expr[0]
+            if head in ("forall", "exists"):
+                _, binders, body = expr
+                return collect_free(body, bound | {n for n, _ in binders})
+            if head == "let":
+                _, bindings, body = expr
+                out = set()
+                for _, rhs in bindings:
+                    out |= collect_free(rhs, bound)
+                return out | collect_free(body, bound | {n for n, _ in bindings})
+            out = set()
+            for sub in expr:
+                out |= collect_free(sub, bound)
+            return out
+
+        def mutate_binder_role(expr, bound):
+            """Yield structurally modified expressions where one binder role changes."""
+            if isinstance(expr, str):
+                if expr in bound:
+                    for alt in sorted(bound - {expr})[:1]:
+                        yield alt
+                    yield "free_sentinel"
+                return
+            head = expr[0]
+            if head in ("forall", "exists"):
+                _, binders, body = expr
+                flipped = "exists" if head == "forall" else "forall"
+                yield [flipped, binders, body]
+                inner = bound | {n for n, _ in binders}
+                for body2 in mutate_binder_role(body, inner):
+                    yield [head, binders, body2]
+                return
+            if head == "let":
+                _, bindings, body = expr
+                for i, (n, rhs) in enumerate(bindings):
+                    for rhs2 in mutate_binder_role(rhs, bound):
+                        yield ["let", bindings[:i] + [[n, rhs2]] + bindings[i + 1:], body]
+                inner = bound | {n for n, _ in bindings}
+                for body2 in mutate_binder_role(body, inner):
+                    yield ["let", bindings, body2]
+                return
+            for i in range(1, len(expr)):
+                for sub2 in mutate_binder_role(expr[i], bound):
+                    yield expr[:i] + [sub2] + expr[i + 1:]
+
+        checked_role_changes = 0
+        for trial in range(100):
+            expr = gen_expr(4, {})
+            norm = evaluate._smt_alpha_normalize(expr)
+            free_syms = collect_free(expr, set())
+            renamed = alpha_rename(expr, {}, free_syms)
+            self.assertEqual(
+                norm,
+                evaluate._smt_alpha_normalize(renamed),
+                f"trial {trial}: alpha renaming changed normal form",
+            )
+            for mutated in list(mutate_binder_role(expr, set()))[:4]:
+                self.assertNotEqual(
+                    norm,
+                    evaluate._smt_alpha_normalize(mutated),
+                    f"trial {trial}: role mutation kept identical normal form",
+                )
+                checked_role_changes += 1
+        self.assertGreater(checked_role_changes, 150)
+
+        # Parallel let: a binding's RHS refers to the outer binder, not an
+        # earlier binding of the same let.
+        par_a = ["forall", [["x", "Int"]], ["let", [["x", ["+", "x", "1"]], ["y", "x"]], ["+", "x", "y"]]]
+        par_b = ["forall", [["u", "Int"]], ["let", [["v", ["+", "u", "1"]], ["w", "u"]], ["+", "v", "w"]]]
+        seq_c = ["forall", [["u", "Int"]], ["let", [["v", ["+", "u", "1"]]], ["let", [["w", "v"]], ["+", "v", "w"]]]]
+        self.assertEqual(evaluate._smt_alpha_normalize(par_a), evaluate._smt_alpha_normalize(par_b))
+        self.assertNotEqual(evaluate._smt_alpha_normalize(par_a), evaluate._smt_alpha_normalize(seq_c))
 
     def test_entry_any_live_unconstrained_root_no_change(self):
         # capped_climb has an unconstrained root whose two exports differ only
