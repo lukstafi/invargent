@@ -3476,7 +3476,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             Strategy.without [] (fun () ->
                 assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f" source);
             Strategy.without ["export_precondition"] (fun () ->
-                assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source)));
+                assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source;
+                assert_bool "disabled export_precondition must stay unreached"
+                  (not (List.memq Strategy.export_precondition (Strategy.reached ()))))));
       "#181: written-guard component drop and extremum budget fallback" >:: (fun () ->
         (* Solve an unannotated body against a synthetic written guard so
            [relevant_written] is exercised past [hidden_extremum_budget = 12]
@@ -4141,7 +4143,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           let enabled_peek, reached_peek =
             Strategy.without [] (fun () ->
                 let settings = SearchAdapters.settings_of_globals () in
-                settings.Invargent_search.Settings.supplier_pass (), Strategy.reached ()) in
+                let peeked = settings.Invargent_search.Settings.supplier_pass () in
+                peeked, Strategy.reached ()) in
           assert_bool "SearchAdapters.settings_of_globals supplier_pass should be true by default"
             enabled_peek;
           assert_bool "SearchAdapters supplier_pass hook must peek without marking reached"
@@ -4149,7 +4152,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           let disabled_peek, reached_disabled =
             Strategy.without ["supplier_pass"] (fun () ->
                 let settings = SearchAdapters.settings_of_globals () in
-                settings.Invargent_search.Settings.supplier_pass (), Strategy.reached ()) in
+                let peeked = settings.Invargent_search.Settings.supplier_pass () in
+                peeked, Strategy.reached ()) in
           assert_bool "SearchAdapters supplier_pass hook should reflect -disable supplier_pass"
             (not disabled_peek);
           assert_bool "disabled SearchAdapters supplier_pass hook must not mark reached"

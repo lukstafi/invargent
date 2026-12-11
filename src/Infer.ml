@@ -3134,6 +3134,7 @@ let concrete_test_calls name written tests =
 (* A fresh typing must match every numeric position of the arrow. Each scheme
    may choose its own quantified witnesses for that tuple. *)
 let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound signature written inferred loc =
+  if inferred = None && not (peek_enabled Strategy.exclude_bands) then Unavailable else
   let open NumDefs in
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
@@ -3241,7 +3242,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
       let calls = Lazy.force calls in
       let band_sets = unconditional_call_bands ~direct:true name written body
           |> List.filter (fun (_,bands) -> not (List.for_all point_integer_band bands)) in
-      if calls = [] || band_sets = [] || not (peek_enabled Strategy.exclude_bands) then Unavailable else
+      if calls = [] || band_sets = [] then Unavailable else
       (* Pin the payload before projecting private witnesses. *)
       let result = match value with
         | Lin (1,1,r) when var_sort r = Int_sort && VarSet.mem r witnesses -> r
@@ -3513,14 +3514,18 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
   (* Layer 1: guard_erasure (Collect_guards -> Certified_guards subsets).
      Peek before collecting so items without an opened-package guarded assert
      or an intervening guard budget leave [guard_erasure] unreached. *)
+  let mark_if_budget_intervened p =
+    match p.guard_budget with
+    | Some budget
+      when Lazy.is_val budget &&
+           NumS.guard_budget_intervened (Lazy.force budget) ->
+      ignore (p.ctx.enabled Strategy.guard_erasure)
+    | _ -> () in
   let layer1 =
     make_layer
-      ~on_escape:(fun p exn ->
-          (match exn with
-           | NumS.Guard_search_limit _
-             when p.ctx.check_guards && p.ctx.peek_enabled Strategy.guard_erasure ->
-             ignore (p.ctx.enabled Strategy.guard_erasure)
-           | _ -> ());
+      ~on_escape:(fun p _exn ->
+          if p.ctx.check_guards && p.ctx.peek_enabled Strategy.guard_erasure then
+            mark_if_budget_intervened p;
           None)
       [
         {
@@ -3530,20 +3535,13 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
               then None
               else Some (fun () ->
                   let pending = ref [] in
-                  let mark_if_budget_intervened () =
-                    match p.guard_budget with
-                    | Some budget
-                      when Lazy.is_val budget &&
-                           NumS.guard_budget_separator_exhausted (Lazy.force budget) ->
-                      ignore (p.ctx.enabled Strategy.guard_erasure)
-                    | _ -> () in
                   Problem ({ p with guards = Collect_guards (pending, p.bounds) }, function
                       | Ok ans ->
-                        mark_if_budget_intervened ();
+                        mark_if_budget_intervened p;
                         Keep ans
                       | Error ({ exn = (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)); _ } as original)
                         when msg <> "Answers do not converge" ->
-                        mark_if_budget_intervened ();
+                        mark_if_budget_intervened p;
                         let observed_before = match p.bounds with
                           | Observe_comparisons seen | Prove_complements (seen, _) -> !seen
                           | Probe_boundaries _ -> false in
@@ -3589,7 +3587,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                                   | Error e -> Fail e) in
                         retry choices
                       | Error original ->
-                        mark_if_budget_intervened ();
+                        mark_if_budget_intervened p;
                         Fail original)));
         };
       ] in
