@@ -2243,6 +2243,38 @@ Hole in f_outer_lam_arg : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
     nonneg : ∀n[0 ≤ n]. Integer n → Integer n
 InvarGenT: 6 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#470: refutable or branching computations before an attachment report Unavailable" >:: (fun () ->
+      assert_hole_report {hole|external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
+let f_seq_arg = fun u -> let run = fun b k -> (fun x -> k x) (let _ = (let True = b in 0) in ?) in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_seq_body = fun u -> let run = fun b k -> (fun x -> let _ = (let True = b in 0) in k x) ? in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_seq_before = fun u -> let run = fun b k -> let _ = (let True = b in 0) in k ? in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_seq_helper = fun u -> let run = fun b k -> let check = fun x -> let True = x in 0 in let _ = check b in k ? in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_seq_match = fun u -> let run = fun b k -> (fun x -> let _ = (match b with True -> 0 | False -> 0) in k x) ? in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_seq_tuple_rev = fun u -> let run = fun b k -> (k ?, (let True = b in 0)) in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_seq_add_rev = fun u -> let run = fun b k -> (k ?) + (let True = b in 0) in (run True (fun z -> u), run False (fun z -> nonneg u))
+|hole} {hole|File "<src>", line 2, characters 93-94:
+Hole in f_seq_arg : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 3, characters 93-94:
+Hole in f_seq_body : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 4, characters 82-83:
+Hole in f_seq_before : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 5, characters 112-113:
+Hole in f_seq_helper : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 6, characters 112-113:
+Hole in f_seq_match : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 7, characters 55-56:
+Hole in f_seq_tuple_rev : ∀n[0 ≤ n]. Integer n → ((Integer n, Integer 0), (Integer n, Integer 0))
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 8, characters 53-54:
+Hole in f_seq_add_rev : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
       Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun x -> true\"\n";

@@ -1041,6 +1041,7 @@ and obs_arm = {
 and obs_kind =
   | Oe_cns of cnstrnt list
   | Oe_hole of hole_observation
+  | Oe_abort
   | Oe_seq of obs_expr list * obs_expr option
   | Oe_var of string
   | Oe_lam of cnstrnt * obs_arm list * obs_arm list
@@ -1182,34 +1183,42 @@ let run_obs_graph ?on_hole_obs recorded root =
         Hashtbl.add emitted id ();
         atoms := List.fold_left shallow_atoms !atoms cns
       end in
-    let rec eval env oe =
+    let rec eval ~tail env oe =
       incr visits;
       match oe.oe_kind with
       | Oe_cns cns ->
         emit oe.oe_id cns;
         Ov_none
       | Oe_hole _ -> Ov_none
+      | Oe_abort ->
+        set_unavail obs_ambiguous_msg;
+        Ov_none
       | Oe_seq (es, ret) ->
-        List.iter (fun e -> ignore (eval env e)) es;
-        (match ret with Some e -> eval env e | None -> Ov_none)
+        List.iter (fun e -> ignore (eval ~tail:false env e)) es;
+        (match ret with Some e -> eval ~tail env e | None -> Ov_none)
       | Oe_var x ->
         (match List.assoc_opt x env with Some v -> v | None -> Ov_none)
       | Oe_lam (eq, arms, shadowed_arms) ->
         emit oe.oe_id [eq];
         intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env
       | Oe_let (whole, other, rhs, body, has_prem) ->
-        let v = eval env rhs in
-        if has_prem then intern_ambiguous []
-        else eval (bind_obs_env env whole other v) body
-      | Oe_letrec (x, _, body) ->
-        eval ((x, Ov_none) :: env) body
+        let v = eval ~tail:false env rhs in
+        if has_prem then begin
+          set_unavail obs_ambiguous_msg;
+          intern_ambiguous []
+        end else
+          eval ~tail (bind_obs_env env whole other v) body
+      | Oe_letrec (x, rhs, body) ->
+        let env' = (x, Ov_none) :: env in
+        ignore (eval ~tail:false env' rhs);
+        eval ~tail env' body
       | Oe_attach (_, _, inner) ->
-        eval env inner
+        eval ~tail env inner
       | Oe_app (e1, e2) ->
-        let v1 = eval env e1 in
-        let v2 = eval env e2 in
-        apply v1 v2
-    and apply v1 v2 =
+        let v1 = eval ~tail:false env e1 in
+        let v2 = eval ~tail:false env e2 in
+        apply ~tail v1 v2
+    and apply ~tail v1 v2 =
       match v1 with
       | Ov_none -> Ov_none
       | Ov_exhausted ->
@@ -1219,10 +1228,10 @@ let run_obs_graph ?on_hole_obs recorded root =
         set_unavail obs_ambiguous_msg;
         v
       | Ov_lam (v1_id, _, arms, shadowed_arms, cap_env, _) ->
-        let key = (v1_id, obs_val_id v2) in
+        let key = (v1_id, obs_val_id v2, tail) in
         match Hashtbl.find_opt active_cache key with
-        | Some res ->
-          if res = Ov_exhausted then set_unavail obs_exhausted_msg;
+        | Some (res, unavail_opt) ->
+          Option.iter set_unavail unavail_opt;
           res
         | None ->
           incr steps;
@@ -1230,28 +1239,31 @@ let run_obs_graph ?on_hole_obs recorded root =
             set_unavail obs_exhausted_msg;
             Ov_exhausted
           end else begin
-            Hashtbl.replace active_cache key Ov_none;
+            Hashtbl.replace active_cache key (Ov_none, None);
+            let before_unavail = !unavailable in
             let res =
               if is_straight_line_lam arms shadowed_arms then
                 let arm = List.hd arms in
-                eval (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
+                eval ~tail (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
               else begin
                 (match arms with
-                 | arm0 :: _ when not arm0.oa_has_prem && arm0.oa_guarded ->
+                 | arm0 :: _ when tail && not arm0.oa_has_prem && arm0.oa_guarded ->
                    let env' = bind_obs_env cap_env arm0.oa_whole arm0.oa_other v2 in
-                   Option.iter (fun g -> ignore (eval env' g)) arm0.oa_first_guard
-                 | _ -> ());
+                   Option.iter (fun g -> ignore (eval ~tail:false env' g)) arm0.oa_first_guard
+                 | _ ->
+                   set_unavail obs_ambiguous_msg);
                 intern_ambiguous (v2 :: List.map snd cap_env)
               end in
-            Hashtbl.replace active_cache key res;
+            let added_unavail = if before_unavail = None then !unavailable else None in
+            Hashtbl.replace active_cache key (res, added_unavail);
             res
           end in
-    ignore (eval env oe);
+    ignore (eval ~tail:true env oe);
     List.rev !atoms, !unavailable in
   let taint_closures_for_branch env =
     List.map (fun (x, v) ->
         match v with
-        | Ov_lam _ -> (x, intern_ambiguous [])
+        | Ov_lam _ -> (x, intern_ambiguous [v])
         | _ -> (x, v))
       env in
   let discover_cache = Hashtbl.create 32 in
@@ -1261,21 +1273,43 @@ let run_obs_graph ?on_hole_obs recorded root =
   let rec walk allowed env oe =
     incr visits;
     match oe.oe_kind with
-    | Oe_cns _ | Oe_hole _ -> Ov_none
+    | Oe_cns _ | Oe_hole _ -> Ov_none, false
+    | Oe_abort -> Ov_none, true
     | Oe_seq (es, ret) ->
-      List.iter (fun e -> ignore (walk allowed env e)) es;
-      (match ret with Some e -> walk allowed env e | None -> Ov_none)
+      let env', branched, before_branch =
+        List.fold_left (fun (env_cur, br, prev) e ->
+            let _, b = walk allowed env_cur e in
+            let prev = if br then prev else e :: prev in
+            let env_cur = if b then taint_closures_for_branch env_cur else env_cur in
+            (env_cur, br || b, prev))
+          (env, false, []) es in
+      if branched then begin
+        let tainted = taint_closures_for_branch env in
+        List.iter (fun e -> ignore (walk_sub allowed tainted e)) before_branch
+      end;
+      (match ret with
+       | Some e ->
+         let res, b = walk allowed env' e in
+         if b && not branched then begin
+           let tainted = taint_closures_for_branch env in
+           List.iter (fun prev_e -> ignore (walk_sub allowed tainted prev_e)) es
+         end;
+         res, branched || b
+       | None -> Ov_none, branched)
     | Oe_var x ->
-      (match List.assoc_opt x env with Some v -> v | None -> Ov_none)
+      (match List.assoc_opt x env with Some v -> v | None -> Ov_none), false
     | Oe_lam (_, arms, shadowed_arms) ->
       let v = intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env in
       if has_holes allowed oe then
         deferred_lams := (oe.oe_id, allowed, env, arms, shadowed_arms) :: !deferred_lams;
-      v
+      v, false
     | Oe_let (whole, other, rhs, body, has_prem) ->
-      let v = walk allowed env rhs in
+      let v, rhs_branched = walk allowed env rhs in
       let env' = bind_obs_env env whole other v in
-      if not has_prem then walk allowed env' body
+      if not has_prem then
+        let env' = if rhs_branched then taint_closures_for_branch env' else env' in
+        let res, body_branched = walk allowed env' body in
+        res, rhs_branched || body_branched
       else begin
         List.iter (fun x ->
             match List.assoc_opt x env' with
@@ -1283,13 +1317,14 @@ let run_obs_graph ?on_hole_obs recorded root =
             | None -> ())
           body.oe_fvs;
         let body_v = walk_sub allowed (taint_closures_for_branch env') body in
-        intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs)
+        intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs), true
       end
     | Oe_letrec (x, rhs, body) ->
       let env' = (x, Ov_none) :: env in
-      if has_holes allowed rhs then
-        ignore (walk (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env' rhs);
-      walk allowed env' body
+      let _, rhs_branched = walk (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env' rhs in
+      let env' = if rhs_branched then taint_closures_for_branch env' else env' in
+      let res, body_branched = walk allowed env' body in
+      res, rhs_branched || body_branched
     | Oe_attach (direct, crossed, inner) ->
       let lo, hi = allowed in
       let live_direct = List.filter (fun h -> lo <= h.hole_id && h.hole_id <= hi) direct in
@@ -1314,19 +1349,24 @@ let run_obs_graph ?on_hole_obs recorded root =
       end;
       walk allowed env inner
     | Oe_app (e1, e2) ->
-      let v1 = walk allowed env e1 in
-      let v2 = walk allowed env e2 in
-      d_apply allowed v1 v2
+      let v1, b1 = walk allowed env e1 in
+      let env2 = if b1 then taint_closures_for_branch env else env in
+      let v2, b2 = walk allowed env2 e2 in
+      if b2 && not b1 then
+        ignore (walk_sub allowed (taint_closures_for_branch env) e1);
+      let v1 = if b2 then (match v1 with Ov_lam _ -> intern_ambiguous [v1] | _ -> v1) else v1 in
+      let res, b3 = d_apply allowed v1 v2 in
+      res, b1 || b2 || b3
   and d_apply allowed v1 v2 =
     match v1 with
-    | Ov_none -> Ov_none
+    | Ov_none -> Ov_none, false
     | Ov_exhausted ->
       mark_val_holes_unavailable obs_exhausted_msg allowed v2;
-      Ov_exhausted
+      Ov_exhausted, false
     | Ov_ambiguous (_, hole_vs) as v ->
       List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
       mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
-      v
+      v, true
     | Ov_lam (v1_id, lam_oe_id, arms, shadowed_arms, cap_env, v1_has_h) ->
       let any_holes = v1_has_h || obs_val_has_holes v2 in
       let eff_allowed = if any_holes then allowed else (1, 0) in
@@ -1340,9 +1380,9 @@ let run_obs_graph ?on_hole_obs recorded root =
             mark_val_holes_unavailable obs_exhausted_msg allowed v1;
             mark_val_holes_unavailable obs_exhausted_msg allowed v2
           end;
-          Ov_exhausted
+          Ov_exhausted, false
         end else begin
-          Hashtbl.replace discover_cache key Ov_none;
+          Hashtbl.replace discover_cache key (Ov_none, false);
           let res =
             if is_straight_line_lam arms shadowed_arms then begin
               Hashtbl.replace visited_arms (lam_oe_id, 0) ();
@@ -1369,16 +1409,16 @@ let run_obs_graph ?on_hole_obs recorded root =
                         walk_choice_arm eff_allowed env' idx arm
                       end else Ov_none)
                     arms in
-                intern_ambiguous (arm_results @ v2 :: List.map snd cap_env)
+                intern_ambiguous (arm_results @ v2 :: List.map snd cap_env), true
               end else
-                intern_ambiguous (v2 :: List.map snd cap_env)
+                intern_ambiguous (v2 :: List.map snd cap_env), true
             end in
           Hashtbl.replace discover_cache key res;
           res
         end
   and walk_sub allowed env sub =
     if has_holes allowed sub then
-      walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub
+      fst (walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub)
     else Ov_none
   and walk_choice_arm allowed env' idx arm =
     let tainted = lazy (taint_closures_for_branch env') in
@@ -1471,7 +1511,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     else begin
       incr next_oe_id;
       let oe_fvs, (oe_lo, oe_hi) = match oe_kind with
-        | Oe_cns _ -> [], (max_int, 0)
+        | Oe_cns _ | Oe_abort -> [], (max_int, 0)
         | Oe_hole h -> [], (h.hole_id, h.hole_id)
         | Oe_var x -> [x], (max_int, 0)
         | Oe_seq (es, ret) ->
@@ -1498,7 +1538,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     if oe.oe_lo > oe.oe_hi then acc
     else match oe.oe_kind with
       | Oe_hole h -> h :: acc
-      | Oe_cns _ | Oe_var _ -> acc
+      | Oe_cns _ | Oe_var _ | Oe_abort -> acc
       | Oe_seq (es, ret) ->
         let acc = List.fold_left collect_all_holes acc es in
         Option.fold ~none:acc ~some:(collect_all_holes acc) ret
@@ -1522,7 +1562,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     if oe.oe_lo > oe.oe_hi then (direct, crossed)
     else match oe.oe_kind with
       | Oe_hole h -> (h :: direct, crossed)
-      | Oe_cns _ | Oe_var _ -> (direct, crossed)
+      | Oe_cns _ | Oe_var _ | Oe_abort -> (direct, crossed)
       | Oe_seq (es, ret) ->
         let acc = List.fold_left split_arg_holes (direct, crossed) es in
         Option.fold ~none:acc ~some:(split_arg_holes acc) ret
@@ -1754,7 +1794,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       then preserve := a1::a2:: !preserve;
       (Ex (vars_of_list [a1; a2], cn),
        Lam ((a1, a2), cls, loc)), oe
-    | AssertFalse loc as e -> (A [CFalse loc], e), oe_empty
+    | AssertFalse loc as e -> (A [CFalse loc], e), mk_oe Oe_abort
     | Hole (req, loc) as e ->
       (* Typed at the expected type, as [assert false] is without the
          [CFalse] (#432). *)
@@ -1783,9 +1823,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (A [], e), oe
     | RuntimeFailure (e, loc) ->
       let (cn, e), oe1 = aux gamma ty_string e in
-      (cn, RuntimeFailure (e, loc)), mk_oe (Oe_seq ([oe1], None))
+      (cn, RuntimeFailure (e, loc)), mk_oe (Oe_seq ([oe1; mk_oe Oe_abort], None))
     | Letin (_, _, AssertFalse _, _, loc) ->
-      (A [CFalse loc], AssertFalse loc), oe_empty
+      (A [CFalse loc], AssertFalse loc), mk_oe Oe_abort
     | Letin (_, _, (RuntimeFailure _ as e1), _, _) ->
       aux gamma t e1
     | AssertLeq (e1, e2, e3, loc) ->
