@@ -5643,13 +5643,21 @@ class ToolOutputDecodingTest(unittest.TestCase):
     def test_locale_independent_decoding_and_utf8_writers(self):
         probe = textwrap.dedent(
             """\
-            import json, locale, os, sys, tempfile, types
+            import codecs, json, locale, os, sys, tempfile, types
             sys.path.insert(0, sys.argv[1])
+            req_loc = sys.argv[2]
             import evaluate
 
+            try:
+                locale.setlocale(locale.LC_CTYPE, req_loc)
+            except locale.Error as e:
+                print(json.dumps({"skipped": True, "reason": str(e)}))
+                sys.exit(0)
+
             enc = locale.getpreferredencoding(False)
-            if enc.lower().replace("-", "").replace("_", "") == "utf8":
-                print(json.dumps({"skipped": True, "encoding": enc}))
+            codec = codecs.lookup(enc).name
+            if codec == "utf-8":
+                print(json.dumps({"skipped": True, "reason": f"UTF-8 ({enc})"}))
                 sys.exit(0)
 
             echo_cmd = [
@@ -5695,6 +5703,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
             print(json.dumps({
                 "skipped": False,
                 "encoding": enc,
+                "codec": codec,
                 "status": status,
                 "out": out,
                 "err": err,
@@ -5704,7 +5713,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
             """
         )
         tested_c = False
-        for loc in ("C", "en_US.ISO8859-1"):
+        for loc, expected_codec in (("C", "ascii"), ("en_US.ISO8859-1", "iso8859-1")):
             with self.subTest(locale=loc):
                 env = dict(os.environ)
                 env.pop("LANG", None)
@@ -5715,7 +5724,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 env["PYTHONUTF8"] = "0"
                 env["PYTHONCOERCECLOCALE"] = "0"
                 proc = subprocess.run(
-                    [sys.executable, "-B", "-c", probe, BENCH_DIR],
+                    [sys.executable, "-B", "-c", probe, BENCH_DIR, loc],
                     cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -5723,11 +5732,12 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 if payload["skipped"]:
                     self.assertNotEqual(
                         loc, "C",
-                        f"C locale unexpectedly stayed UTF-8 ({payload['encoding']})",
+                        f"C locale unexpectedly skipped ({payload.get('reason')})",
                     )
                     continue
                 if loc == "C":
                     tested_c = True
+                self.assertEqual(payload["codec"], expected_codec)
                 self.assertEqual(payload["status"], 0)
                 self.assertEqual(payload["out"], "t10 → t10\n∀\n")
                 self.assertEqual(payload["err"], "")
