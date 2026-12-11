@@ -5457,20 +5457,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->
-        let item_name_loc () = struct_item_name_loc (snd source) in
+        let name, loc = struct_item_name_loc (snd source) in
         (* A size limit that escapes the item's search names the item. *)
-        let size_limit msg =
-          let name, loc = item_name_loc () in
-          raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc)) in
-        (try infer_one source rest with
-         | Not_found ->
+        (try
+           NumDefs.locate_size_limit name loc (fun () -> infer_one source rest)
+         with Not_found ->
            let backtrace = Printexc.get_raw_backtrace () in
-           let name, loc = item_name_loc () in
-           raise (Internal_inference_error (name, loc, backtrace))
-         | Report_toplevel (msg, None) when msg = NumDefs.poly_limit_msg ->
-           size_limit msg
-         | NumS.Projection_limit cause ->
-           size_limit (NumS.solver_size_limit_msg cause));
+           raise (Internal_inference_error (name, loc, backtrace)));
         infer_items rest in
     infer_items prog;
     if !time_toplevel then

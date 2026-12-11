@@ -563,7 +563,7 @@ let rec gen st env e t : f =
               check_type_sorts st.lookup loc ty;
               check_order_consts_typ st.order loc ty;
               check_lattice_consts_typ st.lattice loc ty
-            with Report_toplevel _ -> malformed what loc);
+            with Report_toplevel _ | NumDefs.Projection_limit _ -> malformed what loc);
            check ty
          | WIfLt (a, b, yes, no) ->
            let sort = match Hashtbl.find_opt st.constructors tag with

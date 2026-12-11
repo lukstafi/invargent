@@ -3890,6 +3890,41 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           | exception Defs.Report_toplevel (msg, _) ->
             assert_failure ("expected the solver's expansion limit at the definition, got: " ^ msg)
           | _ -> assert_failure "expected the solver's expansion limit at the definition");
+        "#497: monomial expansion cap reports one typed Expansion cause from NumDefs and NumS" >:: (fun () ->
+          let xs = List.init 65 (Printf.sprintf "x%d")
+          and ys = List.init 65 (Printf.sprintf "y%d") in
+          let vars = String.concat ", " (xs @ ys) in
+          let prod = Printf.sprintf "(%s) * (%s)"
+              (String.concat " + " xs) (String.concat " + " ys) in
+          let expected name =
+            "numerical solving exceeded its expansion limit of 4096 \
+             monomials in the definition of " ^ name in
+          let check_refusal label name line source =
+            match infer_source source with
+            | exception Defs.Report_toplevel (msg, Some loc) when msg = expected name ->
+              assert_equal ~msg:label ~printer:string_of_int line loc.Defs.beg_pos.Lexing.pos_lnum
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_failure (label ^ ": expected the expansion limit at the definition, got: " ^ msg)
+            | _ -> assert_failure (label ^ ": expected the expansion limit at the definition") in
+          (* NumDefs during inference: adding one forces exact sort expansion in
+             type abduction after parsing accepts the Num index without expanding. *)
+          let sum_prod = prod ^ " + 1" in
+          let numdefs_infer_src =
+            Printf.sprintf "let rec large_sum : ∀%s. Num (%s) → Num (%s) = fun v -> v"
+              vars sum_prod sum_prod in
+          check_refusal "NumDefs during inference" "large_sum" 1 numdefs_infer_src;
+          (* NumDefs during source sort checks (Terms.check_source_sorts). *)
+          let numdefs_source_src =
+            Printf.sprintf
+              "let rec zero : ∀%s. Num (%s) → Integer (%s + -1 * (%s)) = fun v -> assert false"
+              vars sum_prod sum_prod sum_prod in
+          check_refusal "NumDefs during source sort check" "zero" 1 numdefs_source_src;
+          (* NumS during inference: the bare product skips NumDefs.term_sort and
+             hits NumS.mul_w's monomial cap. *)
+          let nums_infer_src =
+            Printf.sprintf "let rec large_prod : ∀%s. Num (%s) → Num (%s) = fun v -> v"
+              vars prod prod in
+          check_refusal "NumS during inference" "large_prod" 1 nums_infer_src);
       ];
       "#243: layer 2 marks branch_packages and name_consumed_matches reached only when a rewrite applies" >::: [
         "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->
