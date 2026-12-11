@@ -3312,12 +3312,26 @@ class EntryAnyControlsTest(unittest.TestCase):
                 out |= collect_free(sub, bound)
             return out
 
-        def mutate_binder_role(expr, bound):
-            """Yield structurally modified expressions where one binder role changes."""
+        def mutate_binder_role(expr, env, occ_counts):
+            """Yield expressions where one binder role genuinely changes (never
+            an alpha-equivalent swap with an unused same-sort sibling)."""
             if isinstance(expr, str):
-                if expr in bound:
-                    for alt in sorted(bound - {expr})[:1]:
-                        yield alt
+                if expr in env:
+                    my_scope, my_sort = env[expr]
+                    for alt in sorted(env):
+                        if alt == expr:
+                            continue
+                        alt_scope, alt_sort = env[alt]
+                        # Replacing a bound variable with one from a different
+                        # binder block, a different sort, or another used
+                        # variable in the same block genuinely changes roles.
+                        if (
+                            alt_scope != my_scope
+                            or alt_sort != my_sort
+                            or occ_counts.get((alt_scope, alt), 0) > 0
+                        ):
+                            yield alt
+                            break
                     yield "free_sentinel"
                 return
             head = expr[0]
@@ -3325,21 +3339,47 @@ class EntryAnyControlsTest(unittest.TestCase):
                 _, binders, body = expr
                 flipped = "exists" if head == "forall" else "forall"
                 yield [flipped, binders, body]
-                inner = bound | {n for n, _ in binders}
-                for body2 in mutate_binder_role(body, inner):
+                scope_id = object()
+                inner_env = dict(env)
+                for n, sort in binders:
+                    inner_env[n] = (scope_id, sort)
+                inner_occ = dict(occ_counts)
+                # Count free occurrences of this block's binders in body.
+                def count_uses(node, shadowed):
+                    if isinstance(node, str):
+                        if node not in shadowed and node in {n for n, _ in binders}:
+                            inner_occ[(scope_id, node)] = inner_occ.get((scope_id, node), 0) + 1
+                        return
+                    h = node[0]
+                    if h in ("forall", "exists"):
+                        count_uses(node[2], shadowed | {n for n, _ in node[1]})
+                    elif h == "let":
+                        for _, rhs in node[1]:
+                            count_uses(rhs, shadowed)
+                        count_uses(node[2], shadowed | {n for n, _ in node[1]})
+                    else:
+                        for sub in node:
+                            count_uses(sub, shadowed)
+
+                count_uses(body, set())
+                for body2 in mutate_binder_role(body, inner_env, inner_occ):
                     yield [head, binders, body2]
                 return
             if head == "let":
                 _, bindings, body = expr
                 for i, (n, rhs) in enumerate(bindings):
-                    for rhs2 in mutate_binder_role(rhs, bound):
+                    for rhs2 in mutate_binder_role(rhs, env, occ_counts):
                         yield ["let", bindings[:i] + [[n, rhs2]] + bindings[i + 1:], body]
-                inner = bound | {n for n, _ in bindings}
-                for body2 in mutate_binder_role(body, inner):
+                scope_id = object()
+                inner_env = dict(env)
+                for idx, (n, _) in enumerate(bindings):
+                    # Each let binding has a distinct positional role (even if RHS matches).
+                    inner_env[n] = (scope_id, ("let", idx))
+                for body2 in mutate_binder_role(body, inner_env, occ_counts):
                     yield ["let", bindings, body2]
                 return
             for i in range(1, len(expr)):
-                for sub2 in mutate_binder_role(expr[i], bound):
+                for sub2 in mutate_binder_role(expr[i], env, occ_counts):
                     yield expr[:i] + [sub2] + expr[i + 1:]
 
         checked_role_changes = 0
@@ -3353,7 +3393,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 evaluate._smt_alpha_normalize(renamed),
                 f"trial {trial}: alpha renaming changed normal form",
             )
-            for mutated in list(mutate_binder_role(expr, set()))[:4]:
+            for mutated in list(mutate_binder_role(expr, {}, {}))[:4]:
                 self.assertNotEqual(
                     norm,
                     evaluate._smt_alpha_normalize(mutated),
