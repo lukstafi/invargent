@@ -8,6 +8,8 @@ open Defs
 open LatticeDefs
 open Aux
 
+(* Required by [Joint.AbductionParams]; [LatticeAbdParams.abd_fail_timeout]
+   is [max_int], so the flag can fire only in principle. *)
 let abd_fail_flag = ref false
 let last_abd_semantic_states = ref 0
 
@@ -78,8 +80,9 @@ let project_consequences ?(poset = current_lattice ()) ~vars cnj =
 
 (* Predicate ownership can split a prenex block. Any lattice variable in
    Split's [avs] is fresh, so [holds] rejects either tied universal when a
-   mixed consequence returns to the residual. The #349 port must check
-   every tied rightmost universal here and in [OrderS]. *)
+   mixed consequence returns to the residual. The #349 ports in
+   [Invargent_search.LatticeSort] and [Invargent_search.OrderSort] check
+   every tied rightmost universal via [QuantScope.ownership]. *)
 let rightmost_var q vs =
   let elems = VarSet.elements vs in
   maximum ~leq:(fun v1 v2 -> q.cmp_v v1 v2 <> Right_of) elems

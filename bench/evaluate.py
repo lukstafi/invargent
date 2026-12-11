@@ -13,11 +13,10 @@ malformed row widths):
    annotations the source has, and the SHA-256 of the completed .gadti after
    collapsing whitespace. For a failed or timed-out run, only the exact line
    "InvarGenT: Generated file <program>.gadti" confirms export completion.
-   Target comparison reads the printed tokens in .gadti and .gadti.target.
-   It skips spacing between tokens and ordinary comments, keeps doc comments
-   and strings verbatim, and reads each spelling that src/Lexer.mll aliases
-   (`->` and `→`, `all` and `∀`) as one token. It does not interpret type
-   equivalences.
+   Target comparison reads the printed tokens in .gadti and .gadti.target
+   through `signature_tokens`, skipping spacing and ordinary comments and
+   normalizing lexer aliases per `LEXER_ALIASES` while keeping doc comments
+   and strings verbatim; it does not interpret type equivalences.
 2. Each installed CHC solver runs on the exported clauses. Recorded: sat,
    unsat, unknown or timeout, and the time. Programs whose clauses have an
    existential head or a quantified body are not ordinary CHC and are
@@ -809,9 +808,11 @@ SIGNATURE_TOKEN = re.compile(
     r"[A-Za-z][A-Za-z0-9_']*|-?[0-9]+|-->|->|==>|<=|\+=|&&|\.\.|"
     r"\\(?:bot|top|sqcup|sqcap|A|E|/)|/\\|\*\)|[^ \t\r\n]"
 )
-# Spellings that Lexer.token reads as the same token, mapped to the printer's.
-# The benchmark compares doc comment and string payloads verbatim, as printed. That is its
-# own rule: the lexer keeps doc comments as written but decodes escapes such as \n in strings.
+# Canonical rule for target-signature comparison: spellings that src/Lexer.mll's
+# Lexer.token reads as the same token (`->` and `→`, `all` and `∀`, etc.), mapped
+# to the printer's spelling. Spacing and plain comments drop out; doc comments
+# and string payloads stay verbatim, as printed (unlike the lexer, which decodes
+# escapes such as \n in strings).
 LEXER_ALIASES = {
     "->": "→", "-->": "⟶", "==>": "⟹", "<=": "≤", "&&": "∧",
     "ex": "∃", "exists": "∃", "\\E": "∃", "all": "∀", "\\A": "∀",

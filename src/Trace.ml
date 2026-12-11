@@ -8,8 +8,10 @@
 
     The sink is global state for the same reason as [Strategy]: the
     sites lie in [Infer], [Invariants], and [NumS], with many callers
-    in between. Tests use {!capture} to collect lines without touching
-    stderr.
+    in between. The rewritten search ([Invargent_search]) reaches
+    [Trace] only through the [Settings.t] observers that
+    [SearchAdapters.settings_of_globals] connects. Tests use {!capture}
+    to collect lines without touching stderr.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
