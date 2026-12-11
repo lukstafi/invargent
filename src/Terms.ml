@@ -1498,14 +1498,20 @@ and pr_ty_with pr_conj ppf = function
   | TVar v -> fprintf ppf "%s" (var_str v)
   | TCons (CNam "Tuple", []) -> fprintf ppf "()"
   | TCons (CNam c, []) -> fprintf ppf "%s" c
+  | TCons (CNam "Tuple", [ty]) ->
+    fprintf ppf "@[<2>(%a)@]" (pr_ty_with pr_conj) ty
   | TCons (CNam "Tuple", exps) ->
-    fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," (pr_ty_with pr_conj)) exps
+    (* COMMA binds more tightly than ARROW in the source grammar. *)
+    fprintf ppf "@[<2>(%a)@]" (pr_sep_list "," (pr_fun_ty pr_conj)) exps
   | TCons (CNam c, [(TVar _ | TCons (CNam _, [])) as ty]) ->
     fprintf ppf "@[<2>%s@ %a@]" c (pr_one_ty pr_conj) ty
   | TCons (CNam c, [Alien t as ty]) when alien_no_parens t ->
     fprintf ppf "@[<2>%s@ %a@]" c (pr_one_ty pr_conj) ty
+  | TCons (CNam c, [ty]) ->
+    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_ty_with pr_conj) ty
   | TCons (CNam c, exps) ->
-    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_sep_list "," (pr_ty_with pr_conj)) exps
+    (* COMMA binds more tightly than ARROW in the source grammar. *)
+    fprintf ppf "@[<2>%s@ (%a)@]" c (pr_sep_list "," (pr_fun_ty pr_conj)) exps
   | TCons (Extype i, args) -> !pr_exty pr_conj ppf (i, args)
   | Fun _ as ty ->
     let tys = collect_argtys ty in
