@@ -1039,7 +1039,7 @@ and obs_kind =
 type obs_val =
   | Ov_none
   | Ov_exhausted
-  | Ov_lam of int * string list * string list * obs_expr * (string list * string list * obs_expr) list * (string * obs_val) list
+  | Ov_lam of int * string list * string list * obs_expr * (string list * string list * obs_expr) list * (string * obs_val) list * bool
 
 let rec whole_pat_vars = function
   | PVar (x, _) -> [x]
@@ -1051,7 +1051,11 @@ let obs_step_budget = 4096
 let obs_val_id = function
   | Ov_none -> 0
   | Ov_exhausted -> -1
-  | Ov_lam (id, _, _, _, _, _) -> id
+  | Ov_lam (id, _, _, _, _, _, _) -> id
+
+let obs_val_has_holes = function
+  | Ov_none | Ov_exhausted -> false
+  | Ov_lam (_, _, _, _, _, _, has_h) -> has_h
 
 let bind_obs_env env whole_names other_names v =
   let env = List.fold_left (fun acc x -> (x, Ov_none) :: acc) env other_names in
@@ -1060,7 +1064,7 @@ let bind_obs_env env whole_names other_names v =
 let captured_obs_entries fvs env =
   List.filter_map (fun x ->
       match List.assoc_opt x env with
-      | Some (Ov_lam (id, _, _, _, _, _) as v) -> Some (x, id, v)
+      | Some (Ov_lam (id, _, _, _, _, _, _) as v) -> Some (x, id, v)
       | Some Ov_exhausted -> Some (x, -1, Ov_exhausted)
       | _ -> None) fvs
 
@@ -1075,15 +1079,22 @@ let run_obs_graph ?on_hole_obs recorded root =
     List.iter (fun h ->
         if lo <= h.hole_id && h.hole_id <= hi then h.hole_obs_exhausted := true)
       recorded in
-  let mark_val_holes_exhausted allowed = function
-    | Ov_lam (_, _, _, body, branches, _) ->
-      if has_holes allowed body then
-        mark_exhausted_in (intersect allowed (body.oe_lo, body.oe_hi));
-      List.iter (fun (_, _, boe) ->
-          if has_holes allowed boe then
-            mark_exhausted_in (intersect allowed (boe.oe_lo, boe.oe_hi)))
-        branches
-    | Ov_none | Ov_exhausted -> () in
+  let mark_val_holes_exhausted allowed v =
+    let seen = Hashtbl.create 8 in
+    let rec mark = function
+      | Ov_none | Ov_exhausted -> ()
+      | Ov_lam (id, _, _, body, branches, cap_env, has_h) ->
+        if has_h && not (Hashtbl.mem seen id) then begin
+          Hashtbl.add seen id ();
+          if has_holes allowed body then
+            mark_exhausted_in (intersect allowed (body.oe_lo, body.oe_hi));
+          List.iter (fun (_, _, boe) ->
+              if has_holes allowed boe then
+                mark_exhausted_in (intersect allowed (boe.oe_lo, boe.oe_hi)))
+            branches;
+          List.iter (fun (_, cv) -> mark cv) cap_env
+        end in
+    mark v in
   let intern_lam oe_id fvs whole_names other_names body branches env =
     let entries = captured_obs_entries fvs env in
     let key = (oe_id, List.map (fun (x, id, _) -> (x, id)) entries) in
@@ -1092,7 +1103,11 @@ let run_obs_graph ?on_hole_obs recorded root =
     | None ->
       incr next_val_id;
       let cap_env = List.map (fun (x, _, v) -> (x, v)) entries in
-      let v = Ov_lam (!next_val_id, whole_names, other_names, body, branches, cap_env) in
+      let has_h =
+        body.oe_lo <= body.oe_hi
+        || List.exists (fun (_, _, boe) -> boe.oe_lo <= boe.oe_hi) branches
+        || List.exists (fun (_, v) -> obs_val_has_holes v) cap_env in
+      let v = Ov_lam (!next_val_id, whole_names, other_names, body, branches, cap_env, has_h) in
       Hashtbl.add val_intern key v;
       v in
   let collect_for_hole env oe =
@@ -1137,7 +1152,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       | Ov_exhausted ->
         exhausted := true;
         Ov_exhausted
-      | Ov_lam (v1_id, whole_names, other_names, body, _, cap_env) ->
+      | Ov_lam (v1_id, whole_names, other_names, body, _, cap_env, _) ->
         let key = (v1_id, obs_val_id v2) in
         match Hashtbl.find_opt active_cache key with
         | Some res ->
@@ -1222,25 +1237,19 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Ov_exhausted ->
       mark_val_holes_exhausted allowed v2;
       Ov_exhausted
-    | Ov_lam (v1_id, whole_names, other_names, body, branches, cap_env) ->
-      let body_holes = has_holes allowed body in
-      let branch_holes = List.exists (fun (_, _, boe) -> has_holes allowed boe) branches in
-      let eff_allowed =
-        if body_holes || branch_holes then
-          let r = if body_holes then (body.oe_lo, body.oe_hi) else (max_int, 0) in
-          let r = List.fold_left (fun (lo, hi) (_, _, boe) ->
-              if has_holes allowed boe then (min lo boe.oe_lo, max hi boe.oe_hi)
-              else (lo, hi)) r branches in
-          intersect allowed r
-        else (1, 0) in
+    | Ov_lam (v1_id, whole_names, other_names, body, branches, cap_env, v1_has_h) ->
+      let any_holes = v1_has_h || obs_val_has_holes v2 in
+      let eff_allowed = if any_holes then allowed else (1, 0) in
       let key = (v1_id, obs_val_id v2, eff_allowed) in
       match Hashtbl.find_opt discover_cache key with
       | Some res -> res
       | None ->
         incr d_steps;
         if !d_steps > obs_step_budget then begin
-          if body_holes || branch_holes then mark_exhausted_in eff_allowed;
-          mark_val_holes_exhausted allowed v2;
+          if any_holes then begin
+            mark_val_holes_exhausted allowed v1;
+            mark_val_holes_exhausted allowed v2
+          end;
           Ov_exhausted
         end else begin
           Hashtbl.replace discover_cache key Ov_none;

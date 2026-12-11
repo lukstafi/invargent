@@ -1880,6 +1880,7 @@ let f_tuple = fun u -> (fun x -> (0, (fun y -> positive x))) ?
 let f_ignored_closure = fun u -> (fun x ignored -> x) ? (fun y -> positive u)
 let f_returned_partial = fun u -> (fun k -> k) (fun a b -> positive b) ?
 let f_inner_callback = fun u -> (fun k -> k (fun z -> positive z) ?) (fun cb x -> cb x)
+let f_callback_passed = fun u -> let cb = fun k -> k ? in (fun invoke -> invoke (fun z -> positive z)) cb
 |hole} {hole|File "<src>", line 2, characters 39-40:
 Hole in f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
   goal: any type
@@ -1954,7 +1955,22 @@ Hole in f_inner_callback : ∀a. a → Bool
     f_guarded : ∀a. a → Bool
     f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
     positive : ∀n[0 ≤ n]. Integer n → Bool
-InvarGenT: 8 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 9, characters 53-54:
+Hole in f_callback_passed : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  k : Integer n → Bool
+  in scope:
+    f_inner_callback : ∀a. a → Bool
+    f_returned_partial : ∀n, a[0 ≤ n]. a → Integer n → Bool
+    f_ignored_closure : ∀n, a[0 ≤ n]. Integer n → a
+    f_tuple : ∀a, b. a → (Integer 0, (b → Bool))
+    f_partial : ∀n, a[0 ≤ n]. Integer n → a → Bool
+    f_guarded : ∀a. a → Bool
+    f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 9 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
