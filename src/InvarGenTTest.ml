@@ -262,7 +262,8 @@ let audit_written_schemes ?example_prefix ~corpus ~source_id () =
           let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
           Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
               if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
-                failwith ("Incomplete written-schemes audit record in " ^ path))))
+                failwith ("Incomplete written-schemes audit record in " ^ path)));
+        if !InvarGenT.rigid_schemes then Contract.refuse verdicts)
 
 let audit_for_source source =
   if !current_audit_case = "" then None
@@ -726,7 +727,10 @@ type cli_streams =
 (** Runs the built [invargent] executable on [args], returning its exit status,
     stdout (or merged stdout+stderr under [Merged]), and stderr (empty under
     [Merged]). *)
-let run_cli ~streams args =
+let run_cli ?(rigid = !InvarGenT.rigid_schemes) ~streams args =
+  let args =
+    if rigid && not (List.mem "-rigid_schemes" args) then "-rigid_schemes" :: args
+    else args in
   let args = match selected_search () with
     | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
     | _ -> args in
@@ -758,8 +762,8 @@ let run_cli ~streams args =
         let _, status = wait pid in
         status, input_file out_file, input_file err_file)
 
-let run_invargent_cli args =
-  let status, out, _ = run_cli ~streams:Merged args in
+let run_invargent_cli ?rigid args =
+  let status, out, _ = run_cli ?rigid ~streams:Merged args in
   status, out
 
 let run_invargent_cli_on_source extra_args source =

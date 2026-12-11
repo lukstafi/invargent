@@ -10,6 +10,15 @@ let version = "1.2"
 (** Annotate [let-in] nodes in fallback mode of .ml generation. *)
 let let_in_fallback = ref false
 
+(** Transition flag for #468: refuse written type schemes without [_] that
+    inference strengthens when no explicit [~on_written_schemes] callback is
+    supplied. *)
+let rigid_schemes = ref false
+
+let written_schemes_default = function
+  | Some _ as cb -> cb
+  | None -> if !rigid_schemes then Some Contract.refuse else None
+
 open Defs
 open Terms
 open Aux
@@ -44,6 +53,7 @@ let solver = default_check_excluded []
 let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
     ?accept ?on_commit ?on_holes ?on_written_schemes ?(extra_layers = []) prog =
+  let on_written_schemes = written_schemes_default on_written_schemes in
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes
@@ -172,6 +182,7 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
     ?on_written_schemes ?check fname =
+  let on_written_schemes = written_schemes_default on_written_schemes in
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
@@ -290,7 +301,6 @@ let cli_options () =
   and verif_ml = ref true
   and full_annot = ref false
   and holes_json = ref false
-  and rigid_schemes = ref false
   and search = ref Old_search in
   let set_convergence_step i =
     Invariants.disj_step.(5) <- i in
@@ -491,11 +501,9 @@ let cli_options () =
   ] in
   let run fname =
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
-    let on_written_schemes =
-      if !rigid_schemes then Some Contract.refuse else None in
     process_file ~search:!search fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
-      ~full_annot:!full_annot ~holes_json:!holes_json ?on_written_schemes in
+      ~full_annot:!full_annot ~holes_json:!holes_json in
   cli, run
 
 let main () =
