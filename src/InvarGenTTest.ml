@@ -5842,8 +5842,9 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_rejects_without_hint ~expect:type_mismatch [] dead_inner_nested_let;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] dead_inner_nested_let;
-        (* Compatible live inner branches inside a dead arm must agree on their
-           shared result type. *)
+        (* Compatible live inner branches inside a dead arm must agree jointly
+           on their shared result type (including three-way inconsistencies
+           where every pair unifies). *)
         let compat_inner_mismatch =
           "datatype Tag3 : type\n" ^
           "datacons A3 : Tag3 Bool\n" ^
@@ -5856,6 +5857,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_cli_rejects_without_hint ~expect:type_mismatch [] compat_inner_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] compat_inner_mismatch;
+        let three_way_inner_mismatch =
+          "datatype Tag4 : type\n" ^
+          "datacons A4 : Tag4 Bool\n" ^
+          "datacons B4 : Tag4 String\n" ^
+          "datacons C4 : Tag4 Bool\n" ^
+          "datacons D4 : Tag4 Bool\n" ^
+          "let g t x y z = match B4 with\n" ^
+          "  | B4 -> (True, True)\n" ^
+          "  | A4 -> (match t with\n" ^
+          "      | A4 -> (True, x)\n" ^
+          "      | C4 -> (y, \"s\")\n" ^
+          "      | D4 -> (z, z)\n" ^
+          "      | B4 -> (True, True))\n" ^
+          "  | C4 -> (True, True)\n" ^
+          "  | D4 -> (True, True)" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] three_way_inner_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] three_way_inner_mismatch;
         (* Nonconflicting sibling tuple entry bindings [(A, x)] stay enforced
            during dead-arm validation. *)
         let dead_tuple_entry_mismatch =

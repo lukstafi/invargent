@@ -6096,19 +6096,29 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
             uncond_brs in
         let sb_uncond = (unify ~sb:sb_entry uncond_facts).cnj_typ in
         let uncond_with_entry = uncond_facts @ to_formula sb_entry in
-        let live_brs = ref [] in
+        let live_groups = ref [] in
         List.iter (fun (_, _, arm_prems, arm_facts, concl) ->
             match unify ~sb:sb_uncond arm_prems with
             | {cnj_typ = sb_live; _} ->
               let body = concl @ arm_facts in
-              ignore (unify ~sb:sb_live body);
-              List.iter (fun (other_prems, other_body) ->
-                  match unify ~sb:sb_uncond (arm_prems @ other_prems) with
-                  | {cnj_typ = sb_pair; _} ->
-                    ignore (unify ~sb:sb_pair (body @ other_body))
-                  | exception Contradiction _ -> ())
-                !live_brs;
-              live_brs := (arm_prems, body) :: !live_brs
+              let sb_body = (unify ~sb:sb_live body).cnj_typ in
+              let matched = ref false in
+              let next_groups =
+                List.fold_left (fun acc ((g_prems, g_all) as grp) ->
+                    match unify ~sb:g_prems arm_prems with
+                    | {cnj_typ = g_prems'; _} ->
+                      matched := true;
+                      let g_all' = (unify ~sb:g_all (arm_prems @ body)).cnj_typ in
+                      if VarMap.equal (=) g_prems g_prems' then
+                        (g_prems', g_all') :: acc
+                      else if List.length acc < 16 then
+                        (g_prems', g_all') :: grp :: acc
+                      else (g_prems', g_all') :: acc
+                    | exception Contradiction _ -> grp :: acc)
+                  [] !live_groups in
+              live_groups :=
+                if !matched then List.rev next_groups
+                else (sb_live, sb_body) :: !live_groups
             | exception Contradiction _ ->
               let sb_prems = unify_consistent VarMap.empty arm_prems in
               let sb_inner =
