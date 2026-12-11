@@ -6251,9 +6251,9 @@ class TestSetupSh(unittest.TestCase):
     """Tests for bench/setup.sh using isolated stub tools on PATH."""
 
     HOST_UTILS = (
-        "bash", "env", "uname", "grep", "head", "mktemp", "cut", "mkdir",
-        "install", "rm", "dirname", "sed", "gunzip", "tar", "bzip2", "unzip",
-        "sha256sum", "shasum", "printf", "cat", "cp",
+        "bash", "sh", "env", "uname", "grep", "head", "mktemp", "cut", "mkdir",
+        "install", "rm", "dirname", "sed", "gunzip", "gzip", "tar", "bzip2",
+        "unzip", "sha256sum", "shasum", "printf", "cat", "cp",
     )
 
     def _make_env(self, root, *, uname_pair=("Darwin", "arm64"),
