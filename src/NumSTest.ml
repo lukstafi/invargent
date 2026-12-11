@@ -1190,7 +1190,60 @@ let tests = "NumS" >::: [
                 ~forbidden:simple_forbidden ~fuel:(ref 100)
                 ~accept:(fun forms -> Some forms) dummy_loc with
         | Some (_ :: _) -> ()
-        | _ -> assert_failure "fresh guarded budget must still find a simple separator"));
+        | _ -> assert_failure "fresh guarded budget must still find a simple separator");
+    (* A fourth separator limit on the last 3-variable subset of a 4-variable
+       [sparse_separating_guard] search must not record an intervention during
+       empty-tail backtracking, while a subsequent check does. *)
+    let l = VNam (Int_sort, "l") in
+    let vars_jkl = vars_of_list [j; k; l] in
+    let heavy_jkl = [
+      numeric_formula
+        "0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 ∧ 0≤l ∧ l≤10 \
+         ∧ j+k≤15 ∧ j+l≤15 ∧ k+l≤15 ∧ j+k+l≤20 \
+         ∧ -1 j+k≤5 ∧ j + -1 k≤5 ∧ -1 j+l≤5 ∧ j + -1 l≤5 \
+         ∧ -1 k+l≤5 ∧ k + -1 l≤5",
+      dummy_loc
+    ] in
+    let live_jkl = [satisfiable_exn (numeric_formula "j= -10 ∧ k= -10 ∧ l= -10")] in
+    let heavy_ijkl =
+      numeric_formula
+        "0≤i ∧ i≤1 ∧ 0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 ∧ 0≤l ∧ l≤10 \
+         ∧ j+k≤15 ∧ j+l≤15 ∧ k+l≤15 ∧ j+k+l≤20 \
+         ∧ -1 j+k≤5 ∧ j + -1 k≤5 ∧ -1 j+l≤5 ∧ j + -1 l≤5 \
+         ∧ -1 k+l≤5 ∧ k + -1 l≤5" in
+    let live_ijkl = List.map (fun s -> satisfiable_exn (numeric_formula s)) [
+      "i=0 ∧ j= -10 ∧ k= -10 ∧ l= -10";
+      "i=1 ∧ j=20 ∧ k=20 ∧ l=20";
+    ] in
+    let q4 = make_q ~unis:[] [i; j; k; l] in
+    let bvs4 = vars_of_list [i; j; k; l] in
+    let last_budget = make_guard_search_budget () in
+    let (), last_lines = Trace.capture (fun () ->
+        with_guard_search_budget last_budget (fun () ->
+            for attempt = 1 to 3 do
+              let fuel = ref 100 in
+              let res = separating_guard ~variables:vars_jkl ~live:live_jkl
+                  ~forbidden:heavy_jkl ~fuel ~accept:(fun forms -> Some forms) dummy_loc in
+              assert_equal ~msg:(Printf.sprintf "pre-cap heavy call %d hits row cap" attempt) None res
+            done;
+            assert_bool "three separator limits must not record intervention"
+              (not (guard_budget_intervened last_budget));
+            ignore (negation_elim q4 ~bvs:bvs4 ~verif_cns:live_ijkl [heavy_ijkl, dummy_loc]);
+            assert_bool "fourth separator limit on the last subset must not record intervention"
+              (not (guard_budget_intervened last_budget));
+            let fuel_next = ref 100 in
+            let skipped_next = separating_guard ~variables:(VarSet.singleton i) ~live:live_pos
+                ~forbidden:simple_forbidden ~fuel:fuel_next
+                ~accept:(fun forms -> Some forms) dummy_loc in
+            assert_equal ~msg:"fifth check after last-subset fourth limit must be skipped"
+              None skipped_next;
+            assert_bool "fifth check after last-subset fourth limit must record intervention"
+              (guard_budget_intervened last_budget))) in
+    assert_equal ~msg:"last-subset search must hit the fourth separator limit"
+      ~printer:string_of_int 1
+      (List.length (List.filter
+          (String.starts_with ~prefix:"TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
+          last_lines)));
   "#472: failed probes keep guard-budget work monotonic and mark on a later limit" >:: (fun () ->
     let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k") and m = VNam (Int_sort, "m") in
     let q = make_q ~unis:[m] [n; k; m] in
@@ -1265,7 +1318,25 @@ let tests = "NumS" >::: [
         assert_bool "shared budget must record intervention on work limit"
           (guard_budget_intervened shared);
         assert_bool "contributing probe must be marked reached when shared budget stops"
-          (List.memq Strategy.fixed_for_retry reached_shared)));
+          (List.memq Strategy.fixed_for_retry reached_shared);
+        (* Refusing the probe's very first positive charge (at [w_probe_disabled])
+           also marks the probe and records intervention. *)
+        guard_abduction_work := w_probe_disabled;
+        let first_refusal = make_guard_search_budget () in
+        let hit_first, reached_first =
+          Strategy.without [] (fun () ->
+              let hit =
+                try
+                  with_guard_search_budget first_refusal run_probe;
+                  false
+                with Guard_search_limit _ -> true in
+              hit, Strategy.reached ()) in
+        assert_bool "refusing the probe's first positive charge must raise Guard_search_limit"
+          hit_first;
+        assert_bool "first-charge refusal must record budget intervention"
+          (guard_budget_intervened first_refusal);
+        assert_bool "first-charge refusal must mark fixed_for_retry reached"
+          (List.memq Strategy.fixed_for_retry reached_first)));
   "#472: locally caught Guard_search_limit in strict_deadcode_unsat records budget intervention" >:: (fun () ->
     let m = VNam (Int_sort, "m") and j = VNam (Int_sort, "j")
     and l = VNam (Int_sort, "l")

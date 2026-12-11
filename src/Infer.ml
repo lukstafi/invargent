@@ -3513,21 +3513,11 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
   let open Proposer in
   (* Layer 1: guard_erasure (Collect_guards -> Certified_guards subsets).
      Peek before collecting so items without an opened-package guarded assert
-     or an intervening guard budget leave [guard_erasure] unreached. *)
-  let mark_if_budget_intervened p =
-    match p.guard_budget with
-    | Some budget
-      when Lazy.is_val budget &&
-           NumS.guard_budget_intervened (Lazy.force budget) ->
-      ignore (p.ctx.enabled Strategy.guard_erasure)
-    | _ -> () in
+     or an intervening guard budget leave [guard_erasure] unreached. Budget
+     interventions are marked by [run_solver] as the budgeted solve exits,
+     before [Proposer.check_found] can raise [Undecided_stop]. *)
   let layer1 =
-    make_layer
-      ~on_escape:(fun p _exn ->
-          if p.ctx.check_guards && p.ctx.peek_enabled Strategy.guard_erasure then
-            mark_if_budget_intervened p;
-          None)
-      [
+    make_layer [
         {
           switch = None;
           ask = Instead (fun p ->
@@ -3536,12 +3526,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
               else Some (fun () ->
                   let pending = ref [] in
                   Problem ({ p with guards = Collect_guards (pending, p.bounds) }, function
-                      | Ok ans ->
-                        mark_if_budget_intervened p;
-                        Keep ans
+                      | Ok ans -> Keep ans
                       | Error ({ exn = (NoAnswer (_, msg, _, _) | Contradiction (_, msg, _, _)); _ } as original)
                         when msg <> "Answers do not converge" ->
-                        mark_if_budget_intervened p;
                         let observed_before = match p.bounds with
                           | Observe_comparisons seen | Prove_complements (seen, _) -> !seen
                           | Probe_boundaries _ -> false in
@@ -3586,9 +3573,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                                     retry rest
                                   | Error e -> Fail e) in
                         retry choices
-                      | Error original ->
-                        mark_if_budget_intervened p;
-                        Fail original)));
+                      | Error original -> Fail original)));
         };
       ] in
   let retryable fail =
@@ -4931,11 +4916,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         | _ -> solver in
       let solve () = solver ?written ~uses_pos_assertions:!uses_pos_assertions
           ~new_ex_types:packages ~preserve cn in
+      let run_budgeted budget =
+        let budget = Lazy.force budget in
+        Fun.protect
+          ~finally:(fun () ->
+              if NumS.guard_budget_intervened budget then
+                ignore (Proposer.is_enabled driver Strategy.guard_erasure))
+          (fun () -> NumS.with_guard_search_budget budget solve) in
       let solution = match guard_budget, mode with
         | Some budget, Collect_guards (pending, _) when !pending <> [] ->
-          NumS.with_guard_search_budget (Lazy.force budget) solve
+          run_budgeted budget
         | Some budget, Certified_guards _ ->
-          NumS.with_guard_search_budget (Lazy.force budget) solve
+          run_budgeted budget
         | _ -> solve () in
       packages, solution in
     let make_base_problem source remaining expr tests guard_budget =

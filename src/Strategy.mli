@@ -65,23 +65,29 @@
     proposal or refutation, because disabling the switch skips the budget or
     the probe charges that triggered the limit:
 
-    - {!guard_erasure} ([Infer.solve_item_layers], layer 1): marks reach when
-      the shared guard budget installed by [Collect_guards] intervenes (a work
-      charge is refused, a required-projection stop fires, or a separator
-      check is skipped), including when [NumS.strict_deadcode_unsat] catches
-      [Guard_search_limit] locally. A fourth separator row-cap hit with no
-      subsequent skipped check does not count as an intervention.
+    - {!guard_erasure} ([Infer.solve_item_layers], layer 1; [Infer.infer_prog],
+      [run_solver]): marks reach as a budgeted solve exits whenever the shared
+      guard budget installed by [Collect_guards] or [Certified_guards]
+      intervened (a work charge was refused, a required-projection stop fired,
+      or a subsequent separator check was skipped), including when
+      [NumS.strict_deadcode_unsat] catches [Guard_search_limit] locally or when
+      candidate checking later aborts with [Undecided]. A fourth separator
+      row-cap hit with no subsequent skipped check does not count as an
+      intervention.
     - {!hidden_witness_bounds} ([NumS.abd_simple]): marks reach if its
-      monotonic probe debits the active guard budget and that budget later
-      refuses a work charge ([Guard_search_limit]), even when witness
+      monotonic probe has a work charge refused (including its first positive
+      charge, with no prior successful debit) or debits the active guard budget
+      and a later charge is refused ([Guard_search_limit]), even when witness
       completion itself returned [None].
-    - {!fixed_for_retry} ([NumS.abd]): marks reach if constant discovery
-      debits the active guard budget and that budget refuses a work charge
-      ([Guard_search_limit]), even when no global or local constants were
-      found.
+    - {!fixed_for_retry} ([NumS.abd]): marks reach if constant discovery has a
+      work charge refused (including its first positive charge, with no prior
+      successful debit) or debits the active guard budget and a later charge is
+      refused ([Guard_search_limit]), even when no global or local constants
+      were found.
     - {!recover_caller} ([NumS.abd_branches]): marks reach if
-      [recover_caller_bound] raises [Projection_limit], or debits the active
-      guard budget and that budget refuses a work charge
+      [recover_caller_bound] raises [Projection_limit], has a work charge
+      refused (including its first positive charge, with no prior successful
+      debit), or debits the active guard budget and a later charge is refused
       ([Guard_search_limit]), even when no replacement candidate was returned.
 
     Released under the GNU General Public Licence (version 2 or

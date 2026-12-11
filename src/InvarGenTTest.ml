@@ -4073,7 +4073,59 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           assert_bool "guard_erasure must stay unreached when refutation is unavailable"
             (not (List.memq Strategy.guard_erasure reached_refut));
           assert_bool "exclude_bands must stay unreached when refutation is unavailable"
-            (not (List.memq Strategy.exclude_bands reached_refut)));
+            (not (List.memq Strategy.exclude_bands reached_refut));
+          (* If the guard budget intervenes during a solve whose candidate later
+             aborts with [Proposer.Undecided] (bypassing layer 1's callbacks and
+             [on_escape]), [guard_erasure] must still be marked reached. *)
+          let guarded_src =
+            "let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun n ->\n" ^
+            "  match n with\n" ^
+            "  | a when a <= -1 -> assert false\n" ^
+            "  | _ -> True\n" ^
+            "test (f 0)\n" in
+          let i_v = Defs.VNam (Defs.Int_sort, "i")
+          and j_v = Defs.VNam (Defs.Int_sort, "j")
+          and k_v = Defs.VNam (Defs.Int_sort, "k") in
+          let vars3 = Defs.vars_of_list [i_v; j_v; k_v] in
+          let parse_num s =
+            match InvarGenT.parse
+                    (Lexing.from_string ("external let p : ∀i,j,k[" ^ s ^ "]. Bool = \"true\"")) with
+            | [Terms.PrimVal (_, _, (_, phi, _), _, _)] ->
+              List.filter_map (function Terms.A (Terms.Num_atom a) -> Some a | _ -> None) phi
+            | _ -> assert_failure "expected parsed numeric formula" in
+          let heavy3 = [
+            parse_num
+              "0≤i ∧ i≤10 ∧ 0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 \
+               ∧ i+j≤15 ∧ i+k≤15 ∧ j+k≤15 ∧ i+j+k≤20 \
+               ∧ -1 i+j≤5 ∧ i + -1 j≤5 ∧ -1 i+k≤5 ∧ i + -1 k≤5 \
+               ∧ -1 j+k≤5 ∧ j + -1 k≤5",
+            Defs.dummy_loc
+          ] in
+          let live3 = [NumS.satisfiable_exn (parse_num "i= -10 ∧ j= -10 ∧ k= -10")] in
+          let live_pos = [NumS.satisfiable_exn (parse_num "i=1")] in
+          let simple = [parse_num "i≤0", Defs.dummy_loc] in
+          let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+            for _ = 1 to 4 do
+              ignore (NumS.separating_guard ~variables:vars3 ~live:live3
+                        ~forbidden:heavy3 ~fuel:(ref 100)
+                        ~accept:(fun forms -> Some forms) Defs.dummy_loc)
+            done;
+            ignore (NumS.separating_guard ~variables:(Defs.VarSet.singleton i_v)
+                      ~live:live_pos ~forbidden:simple ~fuel:(ref 100)
+                      ~accept:(fun forms -> Some forms) Defs.dummy_loc);
+            selected_solve [] ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
+          let reached_undecided =
+            Strategy.without [] (fun () ->
+                Terms.reset_state ();
+                Infer.reset_state ();
+                let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string guarded_src)) in
+                (match Infer.infer_prog ~check:false
+                         ~accept:(fun _ -> Proposer.Undecided Exit) solver prog with
+                 | exception Exit -> ()
+                 | _ -> assert_failure "expected Undecided Exit to abort inference");
+                Strategy.reached ()) in
+          assert_bool "guard_erasure must be marked before Proposer.Undecided aborts"
+            (List.memq Strategy.guard_erasure reached_undecided));
         "exclude_bands stays unreached when try_keys or key_admission proposes nothing, and marks refutations" >:: (fun () ->
           let try_keys_empty_src =
             "let rec f : ∀n[0 ≤ n]. Integer n → ∃k[0 ≤ k]. Bool =\n" ^

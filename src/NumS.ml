@@ -8388,7 +8388,7 @@ let separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept 
   with Projection_limit _ | Nonlinear_elimination -> None
 
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
-  if guard_separator_exhausted () then None else
+  if forbidden = [] || guard_separator_exhausted () then None else
   match solve_forbidden ~charge:separating_guard_charge forbidden with
   | None | Some [] -> None
   | Some forbidden_states ->
@@ -8410,18 +8410,25 @@ let sparse_separating_guard ~variables ~live ~forbidden_states ~fuel ~accept loc
   if VarSet.cardinal variables <= separating_guard_max_variables
   then search variables else
     let vs = VarSet.elements variables in
-    let rec search_subsets k chosen = function
-      | _ when guard_separator_exhausted () -> None
+    let n_vs = List.length vs in
+    let rec search_subsets k chosen rem_len = function
       | _ when k = 0 -> search chosen
+      | _ when rem_len < k -> None
       | [] -> None
       | v::vs ->
-        match search_subsets (k - 1) (VarSet.add v chosen) vs with
+        match search_subsets (k - 1) (VarSet.add v chosen) (rem_len - 1) vs with
         | Some _ as guard -> guard
-        | None -> search_subsets k chosen vs in
+        | None ->
+          if rem_len - 1 < k then None
+          else if guard_separator_exhausted () then None
+          else search_subsets k chosen (rem_len - 1) vs in
     let rec of_size k =
-      if k > separating_guard_max_variables || guard_separator_exhausted () then None else
-        match search_subsets k VarSet.empty vs with
-        | None -> of_size (k+1)
+      if k > separating_guard_max_variables then None else
+        match search_subsets k VarSet.empty n_vs vs with
+        | None ->
+          if k + 1 > separating_guard_max_variables then None
+          else if guard_separator_exhausted () then None
+          else of_size (k+1)
         | guard -> guard in
     of_size 1
 
