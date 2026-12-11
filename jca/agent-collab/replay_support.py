@@ -188,6 +188,17 @@ def same_revision(expected, actual):
     return n >= 7 and expected[:n].lower() == actual[:n].lower()
 
 
+def guard_keywords(path):
+    """Keywords passed to `replay_support.guard(...)` in `path`, or None if absent."""
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr == "guard" and getattr(node.func.value, "id", None) == "replay_support":
+            return {k.arg: ast.literal_eval(k.value) for k in node.keywords}
+    return None
+
+
 def guard(name, file, *, revision, compiler, options=()):
     if name != "__main__" or _replay is not None:
         return

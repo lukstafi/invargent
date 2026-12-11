@@ -1,0 +1,1630 @@
+"""Self-contained tests for replay_controls.py.
+
+Uses a stand-in Python compiler and stand-in drivers to test every injection mode,
+targeting rule, fail-closed error, Python `.ml` write audit hook, `ocaml` shim,
+`--check-timeout` forwarding, `--strict`, and `--base`/`--compare-base` via `git archive`.
+"""
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+HERE = Path(__file__).resolve().parent
+REPLAY_CONTROLS = HERE / "replay_controls.py"
+REPLAY_SUPPORT = HERE / "replay_support.py"
+REPLAY_ALL = HERE / "replay-all.py"
+
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import replay_controls
+
+STANDIN_COMPILER = '''#!/usr/bin/env python3
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+args = sys.argv[1:]
+trace_file = os.environ.get("STANDIN_COMPILER_TRACE")
+if trace_file:
+    with open(trace_file, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(args) + "\\n")
+
+if "-help" in args:
+    print("standin invargent help")
+    sys.exit(0)
+
+gadt = Path([a for a in args if a.endswith(".gadt")][-1])
+text = gadt.read_text(encoding="utf-8")
+if text.startswith("LOCK_SLEEP:"):
+    parts = text.strip().split(":")
+    _, lock_str, ready_str = parts[0], parts[1], parts[2]
+    done_str = parts[3] if len(parts) > 3 else None
+    lock_fd = os.open(lock_str, os.O_CREAT | os.O_RDWR, 0o644)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    ready_path = Path(ready_str)
+    tmp_ready = ready_path.with_name(ready_path.name + ".tmp")
+    tmp_ready.write_text("ready\\n", encoding="utf-8")
+    tmp_ready.replace(ready_path)
+    time.sleep(15)
+    if done_str:
+        Path(done_str).write_text("finished\\n", encoding="utf-8")
+    sys.exit(0)
+if "SIGNAL_KILL" in text:
+    os.kill(os.getpid(), signal.SIGKILL)
+if "EXIT_137" in text:
+    sys.exit(137)
+if "FAIL_COMPILE" in text:
+    print("forced compile failure", file=sys.stderr)
+    sys.exit(2)
+
+
+def write_atomic(target, content):
+    tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(target)
+
+
+if "-no_sig" not in args:
+    write_atomic(gadt.with_suffix(".gadti"), f"val {gadt.stem} : int\\n")
+if "-no_ml" not in args:
+    ml_target = gadt.with_suffix(".ml")
+    i = 0
+    while i < len(args):
+        if args[i] == "-ml_file" and i + 1 < len(args):
+            ml_target = Path(args[i + 1])
+            i += 2
+            continue
+        i += 1
+    if "-overwrite_ml" in args or not ml_target.exists():
+        write_atomic(ml_target, f"let {gadt.stem} = 1\\n")
+sys.exit(0)
+'''
+
+FIXED_DRIVER = '''"""Stand-in fixed driver."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="--compiler")
+import argparse
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+def run_one(exe, work, name, body, *, ml=True):
+    path = work / f"{name}.gadt"
+    path.write_text(body, encoding="utf-8")
+    path.with_suffix(".gadti").unlink(missing_ok=True)
+    if ml:
+        path.with_suffix(".ml").unlink(missing_ok=True)
+    flags = ["-full_annot", "-overwrite_ml"] if ml else ["-no_ml"]
+    res = subprocess.run([exe, *flags, path], text=True, capture_output=True, timeout=1)
+    if res.returncode:
+        raise RuntimeError(f"{name} failed (rc={res.returncode})")
+    else:
+        if ml:
+            ml_path = path.with_suffix(".ml")
+            assert ml_path.exists(), ("no OCaml export", res.stdout)
+            if ml_path.exists():
+                subprocess.run(["ocaml", str(ml_path)], text=True, capture_output=True, check=True, timeout=15)
+                probe = ml_path.read_text(encoding="utf-8") + f"\\nlet () = assert ({name} = 1)\\n"
+                subprocess.run(["ocaml", "-stdin"], input=probe, text=True, capture_output=True, check=True, timeout=15)
+        return path.with_suffix(".gadti").read_text(encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compiler", type=Path, required=True)
+    parser.add_argument("--fail-alpha", action="store_true")
+    parser.add_argument("--expect-check-timeout", type=str)
+    args = parser.parse_args()
+    exe = args.compiler.resolve(strict=True)
+    assert replay_support.sorted_indices(exe) is True
+    if args.expect_check_timeout is not None:
+        assert os.environ.get("JCA_CHECK_TIMEOUT_MS") == args.expect_check_timeout
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        run_one(exe, work, "alpha", "ok", ml=False)
+        run_one(exe, work, "alpha", "FAIL_COMPILE" if args.fail_alpha else "ok", ml=True)
+        run_one(exe, work, "beta", "ok", ml=True)
+    print("standin fixed driver finished")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+BUGGY_BASE_DRIVER = '''"""Stand-in buggy base driver (appends to .ml, runs probe after beta, continues past timeout raise)."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="--compiler")
+import argparse
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+def run_one(exe, work, name, *, ml=True):
+    path = work / f"{name}.gadt"
+    path.write_text("ok", encoding="utf-8")
+    flags = ["-full_annot", "-overwrite_ml"] if ml else ["-no_ml"]
+    res = subprocess.run([exe, *flags, path], text=True, capture_output=True, timeout=1)
+    if res.returncode:
+        raise RuntimeError(f"{name} failed (rc={res.returncode})")
+    if ml:
+        subprocess.run(["ocaml", str(path.with_suffix(".ml"))], text=True, capture_output=True, check=True, timeout=15)
+    return path.with_suffix(".gadti").read_text(encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compiler", type=Path, required=True)
+    args = parser.parse_args()
+    exe = args.compiler.resolve(strict=True)
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        run_one(exe, work, "alpha", ml=False)
+        run_one(exe, work, "alpha", ml=True)
+        run_one(exe, work, "beta", ml=True)
+        # Bug: appends directly to alpha.ml after beta compiled, charging a missing/broken
+        # alpha.ml to beta in report mode.
+        alpha_ml = work / "alpha.ml"
+        with open(alpha_ml, "a", encoding="utf-8") as handle:
+            handle.write("\\nlet () = assert (alpha = 1)\\n")
+        subprocess.run(["ocaml", str(alpha_ml)], text=True, capture_output=True, check=True, timeout=15)
+    print("standin buggy driver finished")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+AUDIT_DRIVER = '''"""Stand-in driver exercising every Python writable `.ml` operation and read-only opens."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    src = work / "audit_case.gadt"
+    src.write_text("ok", encoding="utf-8")
+    res = subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True, check=True)
+    ml = src.with_suffix(".ml")
+    # Read-only opens must NOT be logged.
+    assert ml.read_text(encoding="utf-8").startswith("let audit_case")
+    fd_ro = os.open(ml, os.O_RDONLY)
+    os.close(fd_ro)
+    # Writable opens, rename, and truncate MUST be logged.
+    with open(ml, "a", encoding="utf-8") as handle:
+        handle.write("\\n")
+    with open(ml, "r+", encoding="utf-8") as handle:
+        handle.read()
+    fd_wo = os.open(ml, os.O_WRONLY)
+    os.close(fd_wo)
+    staged = work / "staged.tmp"
+    staged.write_text("let audit_case = 1\\n", encoding="utf-8")
+    os.replace(staged, ml)
+    os.truncate(ml, 10)
+print("audit driver finished")
+'''
+
+
+def run_cli(args, *, cwd=HERE, env=None):
+    return subprocess.run(
+        [sys.executable, str(REPLAY_CONTROLS), *args],
+        cwd=cwd,
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+
+def test_modes_and_targeting(work, compiler, fixed_driver):
+    # 1. Baseline none mode: 3 compiles, 4 ocaml runs, 0 writable .ml opens.
+    res = run_cli(["--compiler", str(compiler), "--mode", "none", "--json", str(fixed_driver)])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert len(data["compiles"]) == 3, data
+    assert data["injected"] == [], data
+    assert len(data["ocaml_runs"]) == 4, data["ocaml_runs"]
+    assert all(r["returncode"] == 0 for r in data["ocaml_runs"]), data["ocaml_runs"]
+    assert [r["stdin"] for r in data["ocaml_runs"]] == [False, True, False, True], data["ocaml_runs"]
+    assert data["ml_writes"] == [], data["ml_writes"]
+    assert data["report"] is not None, data
+    assert all(p["status"] == "same" for p in data["report"]["programs"]), data["report"]
+
+    # 2. reject targeted by program + option: skips alpha -no_ml, rejects alpha -overwrite_ml.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--occurrence", "1",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert len(data["injected"]) == 1, data["injected"]
+    inj = data["injected"][0]
+    assert inj["compile_index"] == 2 and inj["program"] == "alpha" and inj["injected_ok"] is True, inj
+    assert inj["compiler_returncode"] is None and inj["exit_code"] == 1, inj
+    assert len(data["ocaml_runs"]) == 2, data["ocaml_runs"]
+    assert data["ml_writes"] == [], data["ml_writes"]
+    statuses = [(p["label"], p["status"]) for p in data["report"]["programs"]]
+    assert statuses[0][1] == "same" and statuses[1][1] == "differs" and statuses[2][1] == "same", statuses
+
+    # 3. reject with filename (.gadt) and --occurrence all matches both alpha compiles.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "alpha.gadt",
+        "--occurrence", "all",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert [c["compile_index"] for c in data["injected"]] == [1, 2], data["injected"]
+
+    # 4. export: moves .ml to .ml.failed, keeps .gadti, exits non-zero.
+    # Have the driver observe the files on disk immediately after the failed compile so
+    # deleting the move or replacing it with unlink() fails this test.
+    export_report = work / "export_observed.json"
+    export_driver = work / "export_driver.py"
+    export_driver.write_text(f'''"""Stand-in driver that inspects export failure artifacts immediately."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    out = Path(tmp)
+    src = out / "alpha.gadt"
+    src.write_text("ok", encoding="utf-8")
+    res = subprocess.run([exe, "-full_annot", "-overwrite_ml", src],
+                         text=True, capture_output=True, timeout=10)
+    ml_path = src.with_suffix(".ml")
+    failed_path = Path(str(ml_path) + ".failed")
+    gadti_path = src.with_suffix(".gadti")
+    Path({str(export_report)!r}).write_text(json.dumps({{
+        "returncode": res.returncode,
+        "ml_exists": ml_path.exists(),
+        "failed_exists": failed_path.exists(),
+        "failed_text": failed_path.read_text(encoding="utf-8") if failed_path.exists() else None,
+        "gadti_exists": gadti_path.exists(),
+        "gadti_text": gadti_path.read_text(encoding="utf-8") if gadti_path.exists() else None,
+    }}), encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+''', encoding="utf-8")
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "export",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--json",
+        str(export_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert len(data["injected"]) == 1 and data["injected"][0]["injected_ok"] is True, data["injected"]
+    assert data["injected"][0]["gadti_existed"] is True and data["injected"][0]["exit_code"] == 1, data["injected"]
+    assert data["ocaml_runs"] == [], data["ocaml_runs"]
+    assert data["ml_writes"] == [], data["ml_writes"]
+    obs = json.loads(export_report.read_text(encoding="utf-8"))
+    assert obs["returncode"] == 1, obs
+    assert obs["ml_exists"] is False, obs
+    assert obs["failed_exists"] is True and obs["failed_text"] == "let alpha = 1\n", obs
+    assert obs["gadti_exists"] is True and obs["gadti_text"] == "val alpha : int\n", obs
+
+    # Repeated-path reject records actual stale output existence (not hard-coded False).
+    repeated_driver = work / "repeated_driver.py"
+    repeated_driver.write_text('''"""Stand-in driver reusing one .gadt path without deleting prior outputs."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "shared.gadt"
+    for _ in range(2):
+        src.write_text("ok", encoding="utf-8")
+        res = subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True, timeout=10)
+        assert res.returncode == 0, res.stderr
+''', encoding="utf-8")
+    res_occ1 = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "shared",
+        "--occurrence", "1",
+        "--json",
+        str(repeated_driver),
+    ])
+    assert res_occ1.returncode == 0, res_occ1.stdout + res_occ1.stderr
+    occ1 = json.loads(res_occ1.stdout)["injected"][0]
+    assert occ1["ml_existed"] is False and occ1["gadti_existed"] is False, occ1
+
+    res_occ2 = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "shared",
+        "--occurrence", "2",
+        "--json",
+        str(repeated_driver),
+    ])
+    assert res_occ2.returncode == 0, res_occ2.stdout + res_occ2.stderr
+    occ2 = json.loads(res_occ2.stdout)["injected"][0]
+    assert occ2["ml_existed"] is True and occ2["gadti_existed"] is True, occ2
+
+    # 5. tamper (default stdin): file ocaml succeeds, stdin ocaml exits 3, charged to alpha.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "tamper",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert len(data["injected"]) == 1 and data["injected"][0]["injected_ok"] is True, data["injected"]
+    assert [(r["stdin"], r["returncode"]) for r in data["ocaml_runs"]] == [
+        (False, 0), (True, 3), (False, 0), (True, 0),
+    ], data["ocaml_runs"]
+    assert data["ml_writes"] == [], data["ml_writes"]
+    differing = [p for p in data["report"]["programs"] if p["status"] == "differs"]
+    assert len(differing) == 1 and "alpha" in differing[0]["label"], differing
+    assert any("ocaml exited with 3" in d for d in differing[0]["differences"]), differing
+
+    # 6. tamper (--tamper-on always --tamper-exit-code 7): both file and stdin ocaml exit 7.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "tamper",
+        "--tamper-on", "always",
+        "--tamper-exit-code", "7",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert [(r["stdin"], r["returncode"]) for r in data["ocaml_runs"]] == [
+        (False, 7), (True, 7), (False, 0), (True, 0),
+    ], data["ocaml_runs"]
+    differing = [p for p in data["report"]["programs"] if p["status"] == "differs"]
+    assert len(differing) == 1 and any("ocaml exited with 7" in d for d in differing[0]["differences"]), differing
+
+    # 7. stall: writes outputs, blocks past 1s timeout, fixed driver runs 0 ocaml probes for alpha.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert len(data["injected"]) == 1, data["injected"]
+    inj = data["injected"][0]
+    assert inj["injected_ok"] is True and inj["stalled"] is True, inj
+    assert inj["ml_existed"] is True and inj["gadti_existed"] is True, inj
+    assert len(data["ocaml_runs"]) == 2, data["ocaml_runs"]
+    differing = [p for p in data["report"]["programs"] if p["status"] == "differs"]
+    assert len(differing) == 1 and any("no answer within 1 s" in d for d in differing[0]["differences"]), differing
+
+    # 8. drop: removes .ml after exit 0, driver asserts "no OCaml export" on alpha.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "drop",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert len(data["injected"]) == 1 and data["injected"][0]["injected_ok"] is True, data["injected"]
+    assert len(data["ocaml_runs"]) == 2, data["ocaml_runs"]
+    differing = [p for p in data["report"]["programs"] if p["status"] == "differs"]
+    assert len(differing) == 1 and any("no OCaml export" in d for d in differing[0]["differences"]), differing
+
+
+def test_fail_closed_errors(work, compiler, fixed_driver):
+    # Missed target (nonexistent program) -> exit 2 with observed compiles named.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "does_not_exist",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 2, (res.returncode, res.stdout, res.stderr)
+    data = json.loads(res.stdout)
+    assert any("matched 0 compiles" in e and "alpha.gadt" in e for e in data["errors"]), data["errors"]
+
+    # Out-of-range occurrence -> exit 2.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--occurrence", "2",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 2, (res.returncode, res.stdout, res.stderr)
+    data = json.loads(res.stdout)
+    assert any("matched 0 compiles" in e for e in data["errors"]), data["errors"]
+
+    # drop hitting a -no_ml compile -> exit 2 instead of silently pretending it dropped.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "drop",
+        "--program", "alpha",
+        "--occurrence", "1",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 2, (res.returncode, res.stdout, res.stderr)
+    data = json.loads(res.stdout)
+    assert any("-no_ml" in e for e in data["errors"]), data["errors"]
+
+    # export hitting a compile where the real compiler failed -> exit 2.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "export",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--driver-arg", "--fail-alpha",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 2, (res.returncode, res.stdout, res.stderr)
+    data = json.loads(res.stdout)
+    assert any("compiler exited with 2" in e for e in data["errors"]), data["errors"]
+
+    # stall hitting a failing compile -> exits 2 immediately without stalling.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--driver-arg", "--fail-alpha",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 2, (res.returncode, res.stdout, res.stderr)
+    data = json.loads(res.stdout)
+    assert any("before stall could reach post-export state" in e for e in data["errors"]), data["errors"]
+    assert data["injected"][0].get("stalled") is not True, data["injected"]
+
+    # stall on a successful -no_ml compile (interface-only) still stalls cleanly.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--program", "alpha",
+        "--option", "-no_ml",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert data["injected"][0]["injected_ok"] is True and data["injected"][0]["stalled"] is True, data["injected"]
+
+
+def test_audit_hook(work, compiler):
+    driver = work / "audit_driver.py"
+    driver.write_text(AUDIT_DRIVER, encoding="utf-8")
+    res = run_cli(["--compiler", str(compiler), "--mode", "none", "--json", str(driver)])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    events = [(w["event"], w["filename"], w["mode"]) for w in data["ml_writes"]]
+    assert len(events) == 5, events
+    assert ("open", "audit_case.ml", "a") in events, events
+    assert ("open", "audit_case.ml", "r+") in events, events
+    assert ("open", "audit_case.ml", None) in events, events
+    assert ("os.rename", "audit_case.ml", None) in events, events
+    assert ("os.truncate", "audit_case.ml", None) in events, events
+
+
+def test_check_timeout_and_strict(work, compiler, fixed_driver):
+    trace_file = work / "compiler_trace.jsonl"
+    env = dict(os.environ, STANDIN_COMPILER_TRACE=str(trace_file))
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--check-timeout", "60000",
+        "--driver-arg", "--expect-check-timeout",
+        "--driver-arg", "60000",
+        "--json",
+        str(fixed_driver),
+    ], env=env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    calls = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+    help_calls = [c for c in calls if "-help" in c]
+    compile_calls = [c for c in calls if any(a.endswith(".gadt") for a in c)]
+    assert help_calls and all("-check_timeout" not in c for c in help_calls), help_calls
+    assert len(compile_calls) == 2, compile_calls
+    assert all(c[:2] == ["-check_timeout", "60000"] for c in compile_calls), compile_calls
+
+    # --strict leaves JCA_COMPILER_REVISION unset so injected failure exits driver with 1,
+    # while replay_controls exits 0 (harness itself succeeded).
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "reject",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--strict",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert data["revision"] is None and data["returncode"] == 1 and data["report"] is None, data
+
+
+def test_git_base_and_compare_base(work, compiler):
+    repo = work / "repo"
+    collab = repo / "jca" / "agent-collab"
+    examples = repo / "examples"
+    collab.mkdir(parents=True)
+    examples.mkdir(parents=True)
+    shutil.copyfile(REPLAY_SUPPORT, collab / "replay_support.py")
+    shutil.copyfile(REPLAY_CONTROLS, collab / "replay_controls.py")
+    driver = collab / "standin_driver.py"
+    driver.write_text(BUGGY_BASE_DRIVER, encoding="utf-8")
+
+    # Track a fixture outside jca/agent-collab (like examples/*.gadt read by thesis-review-45.py)
+    # and a driver that reads it via HERE.parents[1] / "examples".
+    (examples / "external_fixture.gadt").write_text("from_base\n", encoding="utf-8")
+    ext_driver = collab / "external_fixture_driver.py"
+    ext_driver.write_text('''"""Stand-in driver reading a tracked fixture under examples/."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+exe = Path(sys.argv[1]).resolve(strict=True)
+fixture = (HERE.parents[1] / "examples" / "external_fixture.gadt").read_text(encoding="utf-8").strip()
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "moving.gadt"
+    src.write_text(fixture + "\\n", encoding="utf-8")
+    res = subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True, timeout=10)
+    assert res.returncode == 0, res.stderr
+print("fixture=" + fixture)
+''', encoding="utf-8")
+
+    git_env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="Test",
+        GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test",
+        GIT_COMMITTER_EMAIL="test@example.com",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_SYSTEM="/dev/null",
+    )
+    for cmd in (
+        ["git", "init", "-q"],
+        ["git", "add", "."],
+        ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"],
+    ):
+        subprocess.run(cmd, cwd=repo, env=git_env, check=True)
+
+    # Modify the tracked fixture outside jca/agent-collab in the worktree and verify
+    # --compare-base HEAD reads each revision's own examples/external_fixture.gadt.
+    (examples / "external_fixture.gadt").write_text("from_worktree\n", encoding="utf-8")
+    res_ext = subprocess.run(
+        [
+            sys.executable,
+            str(collab / "replay_controls.py"),
+            "--compiler", str(compiler),
+            "--mode", "reject",
+            "--program", "moving",
+            "--compare-base", "HEAD",
+            "--show-output",
+            "--json",
+            "jca/agent-collab/external_fixture_driver.py",
+        ],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+    )
+    assert res_ext.returncode == 0, res_ext.stdout + res_ext.stderr
+    ext_base, ext_wt = json.loads(res_ext.stdout)
+    assert "fixture=from_base" in ext_base["stdout"], ext_base["stdout"]
+    assert "fixture=from_worktree" in ext_wt["stdout"], ext_wt["stdout"]
+
+    # Fix the driver in the worktree (uncommitted), then run --compare-base HEAD in one command,
+    # passing a repository-relative driver path from repo root.
+    driver.write_text(FIXED_DRIVER, encoding="utf-8")
+    log_dir = work / "logs"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(collab / "replay_controls.py"),
+            "--compiler", str(compiler),
+            "--mode", "reject",
+            "--program", "alpha",
+            "--option", "-overwrite_ml",
+            "--compare-base", "HEAD",
+            "--log-dir", str(log_dir),
+            "--json",
+            "jca/agent-collab/standin_driver.py",
+        ],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    base_data, wt_data = json.loads(res.stdout)
+    assert base_data["label"].startswith("base:"), base_data["label"]
+    assert wt_data["label"] == "worktree", wt_data["label"]
+
+    # Base: appends to alpha.ml after beta compiled, charging a spurious ocaml failure to beta.
+    assert len(base_data["ml_writes"]) == 1 and base_data["ml_writes"][0]["mode"] == "a", base_data["ml_writes"]
+    base_diff = {p["label"]: p["differences"] for p in base_data["report"]["programs"] if p["status"] == "differs"}
+    assert any("beta" in label for label in base_diff), base_diff
+
+    # Worktree: 0 writable .ml opens, only alpha differs.
+    assert wt_data["ml_writes"] == [], wt_data["ml_writes"]
+    wt_diff = [p["label"] for p in wt_data["report"]["programs"] if p["status"] == "differs"]
+    assert len(wt_diff) == 1 and "alpha" in wt_diff[0], wt_diff
+    assert (log_dir / "worktree.json").is_file() and (log_dir / "worktree.log").is_file()
+
+    # --base HEAD with stall exposes the missing `else` on base (runs OCaml on stalled outputs: 3 vs 2).
+    res_base = subprocess.run(
+        [
+            sys.executable,
+            str(collab / "replay_controls.py"),
+            "--compiler", str(compiler),
+            "--mode", "stall",
+            "--program", "alpha",
+            "--option", "-overwrite_ml",
+            "--base", "HEAD",
+            "--json",
+            "standin_driver.py",
+        ],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+    )
+    assert res_base.returncode == 0, res_base.stdout + res_base.stderr
+    base_stall = json.loads(res_base.stdout)
+    assert len(base_stall["ocaml_runs"]) == 3, base_stall["ocaml_runs"]
+
+
+def _wait_for_file(path, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.is_file():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for {path}")
+
+
+def _is_lock_held(lock_path):
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _wait_for_lock_release(lock_path, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _is_lock_held(lock_path):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"detached process still holds {lock_path} after timeout/kill")
+
+
+def test_ml_file_stale_export_and_timeout_cleanup(work, compiler):
+    # 1. -ml_file destination is honored by drop, export (checking alternate.ml.failed), and tamper.
+    ml_file_report = work / "ml_file_export.json"
+    ml_file_driver = work / "ml_file_driver.py"
+    ml_file_driver.write_text(f'''"""Stand-in driver using -ml_file."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    out = Path(tmp)
+    src = out / "control.gadt"
+    alt = out / "alternate.ml"
+    src.write_text("ok", encoding="utf-8")
+    res = subprocess.run([exe, "-overwrite_ml", "-ml_file", str(alt), src],
+                         text=True, capture_output=True, timeout=10)
+    failed = Path(str(alt) + ".failed")
+    Path({str(ml_file_report)!r}).write_text(json.dumps({{
+        "returncode": res.returncode,
+        "alt_exists": alt.exists(),
+        "failed_exists": failed.exists(),
+        "failed_text": failed.read_text(encoding="utf-8") if failed.exists() else None,
+        "gadti_exists": src.with_suffix(".gadti").exists(),
+    }}), encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+    assert alt.exists(), "alternate.ml missing"
+    if alt.exists():
+        subprocess.run(["ocaml", "-stdin"], input=alt.read_text(encoding="utf-8"),
+                       text=True, capture_output=True, check=True, timeout=15)
+''', encoding="utf-8")
+
+    res_drop = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "drop",
+        "--program", "control",
+        "--json",
+        str(ml_file_driver),
+    ])
+    assert res_drop.returncode == 0, res_drop.stdout + res_drop.stderr
+    data_drop = json.loads(res_drop.stdout)
+    assert data_drop["injected"][0]["injected_ok"] is True, data_drop["injected"]
+    assert data_drop["injected"][0]["ml_path"].endswith("alternate.ml"), data_drop["injected"]
+    assert any("alternate.ml missing" in d for d in data_drop["report"]["programs"][0]["differences"]), data_drop["report"]
+
+    res_export = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "export",
+        "--program", "control",
+        "--json",
+        str(ml_file_driver),
+    ])
+    assert res_export.returncode == 0, res_export.stdout + res_export.stderr
+    obs_alt = json.loads(ml_file_report.read_text(encoding="utf-8"))
+    assert obs_alt["returncode"] == 1 and obs_alt["alt_exists"] is False, obs_alt
+    assert obs_alt["failed_exists"] is True and obs_alt["failed_text"] == "let control = 1\n", obs_alt
+    assert obs_alt["gadti_exists"] is True, obs_alt
+
+    res_tamper = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "tamper",
+        "--program", "control",
+        "--json",
+        str(ml_file_driver),
+    ])
+    assert res_tamper.returncode == 0, res_tamper.stdout + res_tamper.stderr
+    data_tamper = json.loads(res_tamper.stdout)
+    assert data_tamper["ocaml_runs"][0]["returncode"] == 3, data_tamper["ocaml_runs"]
+
+    # 2. Pre-existing .ml without -overwrite_ml fails closed and leaves the file untouched.
+    stale_driver = work / "stale_driver.py"
+    sentinel_file = work / "sentinel.ml"
+    sentinel_file.write_text("(* user ml *)\n", encoding="utf-8")
+    stale_driver.write_text(f'''"""Stand-in driver omitting -overwrite_ml with pre-existing .ml."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "keep.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, "-ml_file", {str(sentinel_file)!r}, src],
+                   text=True, capture_output=True, check=True, timeout=10)
+''', encoding="utf-8")
+
+    res_stale = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "drop",
+        "--program", "keep",
+        "--json",
+        str(stale_driver),
+    ])
+    assert res_stale.returncode == 2, (res_stale.returncode, res_stale.stdout, res_stale.stderr)
+    data_stale = json.loads(res_stale.stdout)
+    assert any("-overwrite_ml was omitted" in e for e in data_stale["errors"]), data_stale["errors"]
+    assert sentinel_file.read_text(encoding="utf-8") == "(* user ml *)\n"
+
+    # 3a. Wrapper timeout boundary (compiler): verify the timeout path actually fired
+    # (not an ordinary exit) before checking synchronized flock release.
+    comp_lock = work / "comp.lock"
+    comp_ready = work / "comp.ready"
+    comp_finished = work / "comp.finished"
+    slow_driver = work / "slow_driver.py"
+    slow_driver.write_text(f'''"""Stand-in driver whose compiler run exceeds its timeout."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "slow.gadt"
+    src.write_text("LOCK_SLEEP:{str(comp_lock)}:{str(comp_ready)}:{str(comp_finished)}\\n", encoding="utf-8")
+    subprocess.run([exe, src], text=True, capture_output=True, timeout=1.5)
+''', encoding="utf-8")
+
+    res_slow = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "none",
+        "--json",
+        str(slow_driver),
+    ])
+    assert res_slow.returncode == 0, res_slow.stdout + res_slow.stderr
+    data_slow = json.loads(res_slow.stdout)
+    assert comp_ready.is_file(), "synchronized compiler child never reached its lock"
+    assert not comp_finished.exists(), "compiler child exited normally instead of timing out"
+    assert data_slow["compiles"][0].get("exit_code") is None, data_slow["compiles"]
+    assert any(
+        "no answer within 1.5 s" in d for d in data_slow["report"]["programs"][0]["differences"]
+    ), data_slow["report"]
+    _wait_for_lock_release(comp_lock)
+
+    # 3b. Wrapper timeout boundary (ocaml shim): verify the timeout path actually fired
+    # before checking synchronized flock release.
+    ocaml_lock = work / "ocaml.lock"
+    ocaml_ready = work / "ocaml.ready"
+    ocaml_finished = work / "ocaml.finished"
+    slow_ocaml_dir = work / "slow_ocaml_bin"
+    slow_ocaml_dir.mkdir()
+    slow_ocaml = slow_ocaml_dir / "ocaml"
+    slow_ocaml.write_text(f'''#!{sys.executable}
+import fcntl, os, time
+from pathlib import Path
+fd = os.open({str(ocaml_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(fd, fcntl.LOCK_EX)
+ready = Path({str(ocaml_ready)!r})
+tmp = ready.with_name(ready.name + ".tmp")
+tmp.write_text("ready\\n", encoding="utf-8")
+tmp.replace(ready)
+time.sleep(15)
+Path({str(ocaml_finished)!r}).write_text("finished\\n", encoding="utf-8")
+''', encoding="utf-8")
+    slow_ocaml.chmod(0o755)
+    slow_ocaml_driver = work / "slow_ocaml_driver.py"
+    slow_ocaml_driver.write_text('''"""Stand-in driver whose ocaml run exceeds its timeout."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "ok.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True, check=True, timeout=10)
+    subprocess.run(["ocaml", str(src.with_suffix(".ml"))], text=True, capture_output=True, timeout=1.5)
+''', encoding="utf-8")
+    slow_ocaml_env = dict(os.environ, PATH=f"{slow_ocaml_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    res_ocaml = run_cli(
+        ["--compiler", str(compiler), "--mode", "none", "--json", str(slow_ocaml_driver)],
+        env=slow_ocaml_env,
+    )
+    assert res_ocaml.returncode == 0, res_ocaml.stdout + res_ocaml.stderr
+    data_ocaml = json.loads(res_ocaml.stdout)
+    assert ocaml_ready.is_file(), "synchronized ocaml child never reached its lock"
+    assert not ocaml_finished.exists(), "ocaml child exited normally instead of timing out"
+    assert data_ocaml["ocaml_runs"][0]["returncode"] is None, data_ocaml["ocaml_runs"]
+    assert any(
+        "TimeoutExpired" in d for d in data_ocaml["report"]["programs"][0]["differences"]
+    ), data_ocaml["report"]
+    _wait_for_lock_release(ocaml_lock)
+
+    # 3c. Outer harness timeout boundary (replay-all.py killing replay_controls.py's process group):
+    # launch the probe harness under _popen_supervised too so a timeout of this test itself
+    # cannot orphan the probe harness or its lock-holding children.
+    outer_drv_lock = work / "outer_drv.lock"
+    outer_cmp_lock = work / "outer_cmp.lock"
+    outer_ready = work / "outer.ready"
+    outer_driver = work / "outer_driver.py"
+    outer_driver.write_text(f'''"""Stand-in driver holding a lock while a compiler child also holds a lock."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+drv_fd = os.open({str(outer_drv_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(drv_fd, fcntl.LOCK_EX)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "outer.gadt"
+    src.write_text("LOCK_SLEEP:{str(outer_cmp_lock)}:{str(outer_ready)}\\n", encoding="utf-8")
+    subprocess.run([exe, src], text=True, capture_output=True, timeout=30)
+''', encoding="utf-8")
+
+    harness, harness_life_w, harness_status_path = replay_controls._popen_supervised(
+        [sys.executable, str(REPLAY_CONTROLS), "--compiler", str(compiler), "--mode", "none", str(outer_driver)],
+        cwd=HERE,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        status_dir=work,
+    )
+    try:
+        _wait_for_file(outer_ready, timeout=10.0)
+        assert _is_lock_held(outer_drv_lock), "driver lock was not held before kill"
+        assert _is_lock_held(outer_cmp_lock), "compiler lock was not held before kill"
+        os.close(harness_life_w)
+        harness_life_w = None
+        os.killpg(harness.pid, signal.SIGKILL)
+        harness.wait(timeout=5.0)
+    finally:
+        if harness_life_w is not None:
+            os.close(harness_life_w)
+        replay_controls._unlink_quiet(harness_status_path)
+        if harness.poll() is None:
+            os.killpg(harness.pid, signal.SIGKILL)
+            harness.wait(timeout=5.0)
+    _wait_for_lock_release(outer_drv_lock)
+    _wait_for_lock_release(outer_cmp_lock)
+
+    # 4. Relative PATH entry for ocaml is resolved before cwd changes to the driver directory.
+    rel_bin_root = work / "relpath_cwd"
+    rel_bin = rel_bin_root / "relbin"
+    rel_bin.mkdir(parents=True)
+    real_ocaml = Path(shutil.which("ocaml")).resolve()
+    (rel_bin / "ocaml").symlink_to(real_ocaml)
+    rel_env = dict(os.environ, PATH=f"relbin{os.pathsep}{os.environ.get('PATH', '')}")
+    res_rel = run_cli(
+        ["--compiler", str(compiler), "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=rel_bin_root,
+        env=rel_env,
+    )
+    assert res_rel.returncode == 0, res_rel.stdout + res_rel.stderr
+    data_rel = json.loads(res_rel.stdout)
+    assert len(data_rel["ocaml_runs"]) == 4 and all(r["returncode"] == 0 for r in data_rel["ocaml_runs"])
+
+
+def test_signed_status_and_launch_errors(work, compiler):
+    # 1. Distinguish compiler signal death (-9) from ordinary exit(137), in both JSON and driver.
+    obs_path = work / "status_observed.json"
+    status_driver = work / "status_driver.py"
+    status_driver.write_text(f'''"""Stand-in driver observing exact compiler and ocaml returncodes."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    out = Path(tmp)
+    p_sig = out / "killed.gadt"
+    p_sig.write_text("SIGNAL_KILL\\n", encoding="utf-8")
+    r_sig = subprocess.run([exe, p_sig], text=True, capture_output=True, timeout=10)
+    p_137 = out / "exited137.gadt"
+    p_137.write_text("EXIT_137\\n", encoding="utf-8")
+    r_137 = subprocess.run([exe, p_137], text=True, capture_output=True, timeout=10)
+    o_sig = subprocess.run(["ocaml", "SIGNAL_KILL"], text=True, capture_output=True, timeout=10)
+    o_137 = subprocess.run(["ocaml", "EXIT_137"], text=True, capture_output=True, timeout=10)
+    Path({str(obs_path)!r}).write_text(json.dumps({{
+        "comp_sig": r_sig.returncode,
+        "comp_137": r_137.returncode,
+        "ocaml_sig": o_sig.returncode,
+        "ocaml_137": o_137.returncode,
+    }}), encoding="utf-8")
+''', encoding="utf-8")
+
+    fake_ocaml_dir = work / "status_ocaml_bin"
+    fake_ocaml_dir.mkdir()
+    fake_ocaml = fake_ocaml_dir / "ocaml"
+    fake_ocaml.write_text(f'''#!{sys.executable}
+import os, signal, sys
+if "SIGNAL_KILL" in sys.argv[1:]:
+    os.kill(os.getpid(), signal.SIGKILL)
+if "EXIT_137" in sys.argv[1:]:
+    sys.exit(137)
+sys.exit(0)
+''', encoding="utf-8")
+    fake_ocaml.chmod(0o755)
+    status_env = dict(os.environ, PATH=f"{fake_ocaml_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    res_status = run_cli(
+        ["--compiler", str(compiler), "--mode", "none", "--json", str(status_driver)],
+        env=status_env,
+    )
+    assert res_status.returncode == 0, res_status.stdout + res_status.stderr
+    data_status = json.loads(res_status.stdout)
+    assert data_status["compiles"][0]["compiler_returncode"] == -9, data_status["compiles"][0]
+    assert data_status["compiles"][0]["exit_code"] == -9, data_status["compiles"][0]
+    assert data_status["compiles"][1]["compiler_returncode"] == 137, data_status["compiles"][1]
+    assert data_status["compiles"][1]["exit_code"] == 137, data_status["compiles"][1]
+    assert data_status["ocaml_runs"][0]["returncode"] == -9, data_status["ocaml_runs"][0]
+    assert data_status["ocaml_runs"][1]["returncode"] == 137, data_status["ocaml_runs"][1]
+    obs = json.loads(obs_path.read_text(encoding="utf-8"))
+    assert obs == {"comp_sig": -9, "comp_137": 137, "ocaml_sig": -9, "ocaml_137": 137}, obs
+
+    # 2. Distinguish driver signal death (-9) from driver ordinary exit(137).
+    drv_self = work / "drv_self.py"
+    drv_self.write_text('''"""Stand-in driver exiting with signal or 137."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import os, signal, sys
+if "--check-sigchld-dfl" in sys.argv:
+    assert signal.getsignal(signal.SIGCHLD) == signal.SIG_DFL, signal.getsignal(signal.SIGCHLD)
+if "--sigkill" in sys.argv:
+    os.kill(os.getpid(), signal.SIGKILL)
+sys.exit(137)
+''', encoding="utf-8")
+    res_drv_sig = run_cli([
+        "--compiler", str(compiler), "--mode", "none", "--strict",
+        "--driver-arg", "--sigkill", "--json", str(drv_self),
+    ])
+    assert res_drv_sig.returncode == 0, res_drv_sig.stdout + res_drv_sig.stderr
+    assert json.loads(res_drv_sig.stdout)["returncode"] == -9, res_drv_sig.stdout
+
+    res_drv_137 = run_cli([
+        "--compiler", str(compiler), "--mode", "none", "--strict", "--json", str(drv_self),
+    ])
+    assert res_drv_137.returncode == 0, res_drv_137.stdout + res_drv_137.stderr
+    assert json.loads(res_drv_137.stdout)["returncode"] == 137, res_drv_137.stdout
+
+    # 3. Launch failure (ENOEXEC truncated ELF binary): distinct from exit 1, fails harness.
+    bad_elf = work / "bad_elf_compiler"
+    bad_elf.write_bytes(b"\x7fELF\x00\x00\x00\x00")
+    bad_elf.chmod(0o755)
+    launch_driver = work / "launch_driver.py"
+    launch_driver.write_text('''"""Stand-in driver invoking compiler directly on a .gadt file."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "probe.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, src], text=True, capture_output=True, timeout=10)
+''', encoding="utf-8")
+
+    res_bad_comp = run_cli(["--compiler", str(bad_elf), "--mode", "none", "--json", str(launch_driver)])
+    assert res_bad_comp.returncode == 1, (res_bad_comp.returncode, res_bad_comp.stdout, res_bad_comp.stderr)
+    data_bad_comp = json.loads(res_bad_comp.stdout)
+    comp0 = data_bad_comp["compiles"][0]
+    assert comp0["compiler_returncode"] is None and comp0["exit_code"] is None, comp0
+    assert comp0.get("launch_error"), comp0
+    assert any("failed to launch compiler" in e for e in data_bad_comp["errors"]), data_bad_comp["errors"]
+
+    # Launch failure on ocaml shim (truncated ELF ocaml binary).
+    bad_ocaml_dir = work / "bad_ocaml_bin"
+    bad_ocaml_dir.mkdir()
+    bad_ocaml = bad_ocaml_dir / "ocaml"
+    bad_ocaml.write_bytes(b"\x7fELF\x00\x00\x00\x00")
+    bad_ocaml.chmod(0o755)
+    bad_ocaml_driver = work / "bad_ocaml_driver.py"
+    bad_ocaml_driver.write_text('''"""Stand-in driver compiling ok then running ocaml."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "probe.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True, check=True, timeout=10)
+    subprocess.run(["ocaml", str(src.with_suffix(".ml"))], text=True, capture_output=True, timeout=10)
+''', encoding="utf-8")
+    bad_ocaml_env = dict(os.environ, PATH=f"{bad_ocaml_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    res_bad_ocaml = run_cli(
+        ["--compiler", str(compiler), "--mode", "none", "--json", str(bad_ocaml_driver)],
+        env=bad_ocaml_env,
+    )
+    assert res_bad_ocaml.returncode == 1, (res_bad_ocaml.returncode, res_bad_ocaml.stdout, res_bad_ocaml.stderr)
+    data_bad_ocaml = json.loads(res_bad_ocaml.stdout)
+    oc0 = data_bad_ocaml["ocaml_runs"][0]
+    assert oc0["returncode"] is None and oc0.get("launch_error"), oc0
+    assert any("failed to launch ocaml" in e for e in data_bad_ocaml["errors"]), data_bad_ocaml["errors"]
+
+    # 4. Missing supervisor status is a supervision error (returncode=None), never child exit 1,
+    # even under --strict --mode none.
+    rc_empty, err_empty = replay_controls._decode_supervisor_status(b"", 1)
+    assert rc_empty is None and "without reporting child status" in err_empty, (rc_empty, err_empty)
+
+    def _silent_exit_supervisor(
+        cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None, status_dir=None
+    ):
+        life_r, life_w = os.pipe()
+        os.close(life_r)
+        status_path = work / "silent_status.json"
+        status_path.write_bytes(b"")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.exit(1)"],
+            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr, start_new_session=True,
+        )
+        return proc, life_w, status_path
+
+    orig_popen_sup = replay_controls._popen_supervised
+    try:
+        replay_controls._popen_supervised = _silent_exit_supervisor
+        res_missing = replay_controls.run_control(
+            launch_driver, compiler, mode="none", strict=True, timeout=5,
+        )
+    finally:
+        replay_controls._popen_supervised = orig_popen_sup
+    assert res_missing.returncode is None, res_missing
+    assert any("without reporting child status" in e for e in res_missing.errors), res_missing.errors
+
+    # 5. Large status payload (128 KiB, generated inside the child to stay well under Linux's
+    # per-argv MAX_ARG_STRLEN limit) succeeds without pipe-buffer deadlock across both readers.
+    big_msg = "Exec format error: " + ("x" * (128 * 1024))
+
+    def _big_status_supervisor(
+        cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None, status_dir=None
+    ):
+        life_r, life_w = os.pipe()
+        os.close(life_r)
+        status_path = work / "big_status.json"
+        status_path.write_bytes(b"")
+        writer_code = (
+            "import json, sys; from pathlib import Path; "
+            "msg = 'Exec format error: ' + ('x' * (128 * 1024)); "
+            "Path(sys.argv[1]).write_text(json.dumps({'kind': 'launch_error', 'message': msg}), encoding='utf-8'); "
+            "sys.exit(126)"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", writer_code, str(status_path)],
+            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr, start_new_session=True,
+        )
+        return proc, life_w, status_path
+
+    try:
+        replay_controls._popen_supervised = _big_status_supervisor
+        rc_big, err_big = replay_controls._run_child_tied_to_parent(["ignored"])
+        assert rc_big is None and err_big == big_msg, (rc_big, len(err_big or ""))
+        res_big = replay_controls.run_control(
+            launch_driver, compiler, mode="none", strict=True, timeout=5,
+        )
+    finally:
+        replay_controls._popen_supervised = orig_popen_sup
+    assert res_big.timed_out is False and res_big.returncode is None, res_big
+    assert any(big_msg in e for e in res_big.errors), res_big.errors
+
+    # 6. Supervisor uses selectors (no 1024-fd select() limit) when descriptors >= 1024 are used.
+    import resource as _resource
+    soft_nofile, _ = _resource.getrlimit(_resource.RLIMIT_NOFILE)
+    if soft_nofile > 1100:
+        life_r, life_w = os.pipe()
+        status_path = work / "high_fd_status.json"
+        status_path.write_bytes(b"")
+        high_life_r = None
+        try:
+            high_life_r = fcntl.fcntl(life_r, fcntl.F_DUPFD, 1050)
+            os.close(life_r)
+            life_r = None
+            os.set_inheritable(high_life_r, True)
+            proc = subprocess.Popen(
+                [
+                    sys.executable, str(REPLAY_CONTROLS),
+                    "--_supervise", str(high_life_r), str(status_path), "--",
+                    sys.executable, "-c", "import sys; sys.exit(42)",
+                ],
+                start_new_session=True,
+                pass_fds=(high_life_r,),
+            )
+            os.close(high_life_r)
+            high_life_r = None
+            proc_rc = proc.wait(timeout=10)
+            raw = replay_controls._read_status_file(status_path)
+            rc_high, err_high = replay_controls._decode_supervisor_status(raw, proc_rc)
+            assert rc_high == 42 and err_high is None, (rc_high, err_high, proc_rc)
+        finally:
+            for fd in (life_r, high_life_r, life_w):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            replay_controls._unlink_quiet(status_path)
+
+    # 7. Refused thread creation cannot break supervision or orphan a lock-holding child,
+    # and any post-Popen exception in run_control or _run_supervisor cleans up its group.
+    import threading as _threading
+    nothread_lock = work / "nothread.lock"
+    nothread_ready = work / "nothread.ready"
+    nothread_driver = work / "nothread_driver.py"
+    nothread_driver.write_text(f'''"""Stand-in driver holding a lock during timeout under refused Thread.start."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+drv_fd = os.open({str(nothread_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(drv_fd, fcntl.LOCK_EX)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "nt.gadt"
+    src.write_text("LOCK_SLEEP:{str(nothread_lock)}.cmp:{str(nothread_ready)}\\n", encoding="utf-8")
+    subprocess.run([exe, src], text=True, capture_output=True, timeout=1.5)
+''', encoding="utf-8")
+
+    orig_thread_start = _threading.Thread.start
+
+    def _refuse_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    try:
+        _threading.Thread.start = _refuse_thread
+        res_nt = replay_controls.run_control(
+            nothread_driver, compiler, mode="none", timeout=10,
+        )
+    finally:
+        _threading.Thread.start = orig_thread_start
+    assert res_nt.returncode == 0 and res_nt.errors == [], res_nt
+    assert nothread_ready.is_file(), "lock-holding child never started under refused Thread.start"
+    _wait_for_lock_release(nothread_lock)
+    _wait_for_lock_release(Path(f"{nothread_lock}.cmp"))
+
+    # Post-Popen failure inside run_control (simulated via communicate() raising RuntimeError)
+    # must close the lifetime pipe and kill the lock-holding driver before propagating.
+    fail_lock = work / "post_popen_fail.lock"
+    fail_ready = work / "post_popen_fail.ready"
+    fail_driver = work / "post_popen_fail_driver.py"
+    fail_driver.write_text(f'''"""Stand-in driver that holds a lock until killed."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import fcntl, os, time
+from pathlib import Path
+fd = os.open({str(fail_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(fd, fcntl.LOCK_EX)
+ready = Path({str(fail_ready)!r})
+tmp = ready.with_name(ready.name + ".tmp")
+tmp.write_text("ready\\n", encoding="utf-8")
+tmp.replace(ready)
+time.sleep(15)
+''', encoding="utf-8")
+
+    def _failing_communicate_supervisor(*args, **kwargs):
+        proc, life_w, status_path = orig_popen_sup(*args, **kwargs)
+        orig_comm = proc.communicate
+
+        def _boom(*c_args, **c_kwargs):
+            _wait_for_file(fail_ready, timeout=10.0)
+            assert _is_lock_held(fail_lock), "driver lock not held before post-Popen error"
+            raise RuntimeError("simulated post-Popen failure")
+
+        proc.communicate = _boom
+        proc._orig_comm = orig_comm
+        return proc, life_w, status_path
+
+    raised = False
+    try:
+        replay_controls._popen_supervised = _failing_communicate_supervisor
+        replay_controls.run_control(fail_driver, compiler, mode="none", timeout=10)
+    except RuntimeError as err:
+        raised = "simulated post-Popen failure" in str(err)
+    finally:
+        replay_controls._popen_supervised = orig_popen_sup
+    assert raised, "expected simulated post-Popen RuntimeError to propagate"
+    _wait_for_lock_release(fail_lock)
+
+    # Post-Popen failure inside _run_supervisor (selector.select raising after child holds lock)
+    # must kill the detached process group immediately so the lock is released.
+    inner_lock = work / "inner_fail.lock"
+    inner_ready = work / "inner_fail.ready"
+    inner_status = work / "inner_fail_status.json"
+    inner_status.write_bytes(b"")
+    life_r, life_w = os.pipe()
+    os.set_inheritable(life_r, True)
+    inner_child_code = (
+        "import fcntl, os, time; from pathlib import Path; "
+        f"fd = os.open({str(inner_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644); "
+        "fcntl.flock(fd, fcntl.LOCK_EX); "
+        f"r = Path({str(inner_ready)!r}); "
+        "t = r.with_name(r.name + '.tmp'); t.write_text('ready'); t.replace(r); "
+        "time.sleep(15)"
+    )
+    inner_probe = (
+        "import selectors, sys, time\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(HERE)!r})\n"
+        "import replay_controls\n"
+        "orig_sel = selectors.DefaultSelector\n"
+        "class BoomSel(orig_sel):\n"
+        "    def select(self, timeout=None):\n"
+        "        if timeout == 0:\n"
+        "            return super().select(timeout=0)\n"
+        f"        p = Path({str(inner_ready)!r})\n"
+        "        deadline = time.monotonic() + 10.0\n"
+        "        while not p.is_file() and time.monotonic() < deadline:\n"
+        "            time.sleep(0.02)\n"
+        "        raise RuntimeError('simulated supervisor loop error')\n"
+        "selectors.DefaultSelector = BoomSel\n"
+        f"replay_controls._run_supervisor({life_r}, {str(inner_status)!r}, "
+        f"[sys.executable, '-c', {inner_child_code!r}])\n"
+    )
+    try:
+        sup = subprocess.Popen(
+            [sys.executable, "-c", inner_probe],
+            start_new_session=True,
+            pass_fds=(life_r,),
+        )
+        os.close(life_r)
+        life_r = None
+        sup_rc = sup.wait(timeout=10)
+        assert sup_rc == -signal.SIGKILL, sup_rc
+        assert inner_ready.is_file(), "inner lock-holding child never started"
+        _wait_for_lock_release(inner_lock)
+    finally:
+        if life_r is not None:
+            os.close(life_r)
+        os.close(life_w)
+        replay_controls._unlink_quiet(inner_status)
+
+    # 8. Inherited blocked SIGCHLD must not turn a delayed exit 0 into a timeout.
+    delayed_driver = work / "delayed_driver.py"
+    delayed_driver.write_text('''"""Stand-in driver that sleeps briefly and exits 0."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import time
+time.sleep(0.15)
+print("delayed driver finished")
+''', encoding="utf-8")
+    blocked_sigchld_code = (
+        "import signal, subprocess, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})\n"
+        "res = subprocess.run([\n"
+        f"    sys.executable, {str(REPLAY_CONTROLS)!r},\n"
+        f"    '--compiler', {str(compiler)!r}, '--mode', 'none', '--timeout', '5',\n"
+        f"    '--json', {str(delayed_driver)!r},\n"
+        "], text=True, capture_output=True, timeout=10)\n"
+        "sys.stdout.write(res.stdout)\n"
+        "sys.stderr.write(res.stderr)\n"
+        "sys.exit(res.returncode)\n"
+    )
+    res_masked = subprocess.run(
+        [sys.executable, "-c", blocked_sigchld_code],
+        cwd=HERE,
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    assert res_masked.returncode == 0, res_masked.stdout + res_masked.stderr
+    data_masked = json.loads(res_masked.stdout)
+    assert data_masked["timed_out"] is False and data_masked["returncode"] == 0, data_masked
+
+    # 8b. Inherited SIG_IGN on SIGCHLD must be reset to SIG_DFL in _run_supervisor and must
+    # not turn SIGKILL (-9) or exit(137) into exit 0.
+    for extra_args, expected_rc in (
+        (["--driver-arg", "--check-sigchld-dfl", "--driver-arg", "--sigkill"], -9),
+        (["--driver-arg", "--check-sigchld-dfl"], 137),
+    ):
+        ign_code = (
+            "import os, signal, sys\n"
+            "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+            f"args = [sys.executable, {str(REPLAY_CONTROLS)!r}, "
+            f"'--compiler', {str(compiler)!r}, '--mode', 'none', '--strict', "
+            f"*{extra_args!r}, '--json', {str(drv_self)!r}]\n"
+            "os.execv(sys.executable, args)\n"
+        )
+        res_ign = subprocess.run(
+            [sys.executable, "-c", ign_code],
+            cwd=HERE,
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+        assert res_ign.returncode == 0, res_ign.stdout + res_ign.stderr
+        data_ign = json.loads(res_ign.stdout)
+        assert data_ign["returncode"] == expected_rc, (expected_rc, data_ign)
+
+    # 9. SIGTERM during _run_child_tied_to_parent's proc.wait() must release the child's lock
+    # and exit promptly without deadlocking on CPython 3.9's non-reentrant Popen.wait() lock.
+    term_lock = work / "sigterm_shim.lock"
+    term_ready = work / "sigterm_shim.ready"
+    term_child_code = (
+        "import fcntl, os, time; from pathlib import Path; "
+        f"fd = os.open({str(term_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644); "
+        "fcntl.flock(fd, fcntl.LOCK_EX); "
+        f"r = Path({str(term_ready)!r}); "
+        "t = r.with_name(r.name + '.tmp'); t.write_text('ready'); t.replace(r); "
+        "time.sleep(15)"
+    )
+    term_shim_code = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(HERE)!r})\n"
+        "import replay_controls\n"
+        f"replay_controls._run_child_tied_to_parent([sys.executable, '-c', {term_child_code!r}], "
+        f"status_dir={str(work)!r})\n"
+    )
+    shim_proc = subprocess.Popen(
+        [sys.executable, "-c", term_shim_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_file(term_ready, timeout=10.0)
+        assert _is_lock_held(term_lock), "child lock was not held before SIGTERM"
+        shim_proc.send_signal(signal.SIGTERM)
+        shim_rc = shim_proc.wait(timeout=5.0)
+    finally:
+        if shim_proc.poll() is None:
+            shim_proc.kill()
+            shim_proc.wait(timeout=5.0)
+    assert shim_rc == 128 + signal.SIGTERM, shim_rc
+    _wait_for_lock_release(term_lock)
+
+    # 10. A failing mkstemp in _popen_supervised must not leak pipe descriptors.
+    import errno as _errno
+    orig_mkstemp = replay_controls.tempfile.mkstemp
+
+    def _enospc_mkstemp(*_args, **_kwargs):
+        raise OSError(_errno.ENOSPC, "No space left on device")
+
+    probe_before = os.dup(0)
+    os.close(probe_before)
+    try:
+        replay_controls.tempfile.mkstemp = _enospc_mkstemp
+        for _ in range(4):
+            enospc_hit = False
+            try:
+                replay_controls._popen_supervised([sys.executable, "-c", "pass"])
+            except OSError as err:
+                enospc_hit = err.errno == _errno.ENOSPC
+            assert enospc_hit, "expected OSError(ENOSPC) from mkstemp"
+    finally:
+        replay_controls.tempfile.mkstemp = orig_mkstemp
+    probe_after = os.dup(0)
+    os.close(probe_after)
+    assert probe_after == probe_before, f"leaked {probe_after - probe_before} fd(s) on mkstemp failure"
+
+    # 11. Compiler resolution follows POSIX path semantics:
+    # - explicit relative --compiler ./invargent runs the local binary (never PATH) and fails
+    #   closed when missing;
+    # - bare --compiler invargent resolves on PATH even when cwd holds a distinct local
+    #   executable or a same-named directory.
+    path_bin = work / "path_compiler_bin"
+    local_dir = work / "local_compiler_dir"
+    dir_shadow_cwd = work / "dir_shadow_cwd"
+    path_bin.mkdir()
+    local_dir.mkdir()
+    (dir_shadow_cwd / "invargent").mkdir(parents=True)
+    who_ran = work / "compiler_who_ran.txt"
+
+    def _write_tagged_compiler(dest, tag):
+        dest.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            f"with open({str(who_ran)!r}, 'a', encoding='utf-8') as h: h.write({tag!r} + '\\n')\n"
+            f"os.execv({str(compiler)!r}, [{str(compiler)!r}, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        dest.chmod(0o755)
+
+    path_comp = path_bin / "invargent"
+    local_comp = local_dir / "invargent"
+    _write_tagged_compiler(path_comp, "PATH")
+    _write_tagged_compiler(local_comp, "LOCAL")
+    comp_env = dict(os.environ, PATH=f"{path_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    # Explicit ./invargent selects LOCAL.
+    who_ran.unlink(missing_ok=True)
+    res_local = run_cli(
+        ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=local_dir,
+        env=comp_env,
+    )
+    assert res_local.returncode == 0, res_local.stdout + res_local.stderr
+    assert set(who_ran.read_text(encoding="utf-8").splitlines()) == {"LOCAL"}, who_ran.read_text()
+
+    # Bare invargent from local_dir (with distinct local executable) selects PATH.
+    who_ran.unlink(missing_ok=True)
+    res_bare_exec = run_cli(
+        ["--compiler", "invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=local_dir,
+        env=comp_env,
+    )
+    assert res_bare_exec.returncode == 0, res_bare_exec.stdout + res_bare_exec.stderr
+    assert set(who_ran.read_text(encoding="utf-8").splitlines()) == {"PATH"}, who_ran.read_text()
+
+    # Bare invargent from dir_shadow_cwd (with same-named ./invargent/ directory) selects PATH.
+    who_ran.unlink(missing_ok=True)
+    res_bare_dir = run_cli(
+        ["--compiler", "invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=dir_shadow_cwd,
+        env=comp_env,
+    )
+    assert res_bare_dir.returncode == 0, res_bare_dir.stdout + res_bare_dir.stderr
+    assert set(who_ran.read_text(encoding="utf-8").splitlines()) == {"PATH"}, who_ran.read_text()
+
+    # Missing explicit ./invargent fails closed instead of falling back to PATH.
+    local_comp.unlink()
+    res_missing_local = run_cli(
+        ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=local_dir,
+        env=comp_env,
+    )
+    assert res_missing_local.returncode == 2 and "compiler not found" in res_missing_local.stderr, (
+        res_missing_local.returncode, res_missing_local.stderr
+    )
+
+
+def test_replay_all_registration():
+    spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "replay_controls.py" in mod.SELF
+    planned_self, skipped_self = mod.plan_python_checks(None, lambda n: n == "replay_controls.py")
+    assert planned_self == [] and skipped_self == [], (planned_self, skipped_self)
+    planned_test, skipped_test = mod.plan_python_checks(None, lambda n: n == "replay_controls_test.py")
+    assert [name for name, _ in planned_test] == ["replay_controls_test.py"] and skipped_test == []
+
+
+def main():
+    assert shutil.which("ocaml"), "ocaml must be on PATH to run replay_controls_test.py"
+    with TemporaryDirectory(prefix="replay-controls-test-") as tmp:
+        work = Path(tmp)
+        compiler = work / "standin_compiler"
+        compiler.write_text(STANDIN_COMPILER, encoding="utf-8")
+        compiler.chmod(0o755)
+        fixed_driver = work / "fixed_driver.py"
+        fixed_driver.write_text(FIXED_DRIVER, encoding="utf-8")
+
+        test_modes_and_targeting(work, compiler, fixed_driver)
+        test_fail_closed_errors(work, compiler, fixed_driver)
+        test_audit_hook(work, compiler)
+        test_check_timeout_and_strict(work, compiler, fixed_driver)
+        test_git_base_and_compare_base(work, compiler)
+        test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
+        test_signed_status_and_launch_errors(work, compiler)
+        test_replay_all_registration()
+
+    print(
+        "Injected-failure controls pass on all six modes, option targeting, "
+        "fail-closed misses, .ml write auditing, ocaml counting, and git-archive base comparisons."
+    )
+
+
+if __name__ == "__main__":
+    main()
