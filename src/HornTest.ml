@@ -142,14 +142,7 @@ let bsearch () =
   CheckerTest.replace_once (CheckerTest.fixture_source "liquid_bsearch")
     ~sub:"let m = div2 (hi + lo) in" ~by:"let m = lo in"
 
-(* The lines of the solver session that [k] runs. *)
-let solver_log_lines k =
-  with_temp_file ".smt2" (fun log ->
-      Out_channel.with_open_text log (fun ch ->
-          let saved = !Smt.log in
-          Smt.log := Some ch;
-          Fun.protect ~finally:(fun () -> Smt.log := saved) k);
-      String.split_on_char '\n' (InvarGenTTest.input_file log))
+let solver_log_lines = CheckerTest.solver_log_lines
 
 (* Pair each pushed obligation scope in [lines] with whether its assertions
    satisfy [over_pred] and the first solver check it sends. *)
@@ -735,22 +728,18 @@ let tests = "Horn" >::: [
           assert_failure ("expected refuted, got undecided:\n" ^ msg));
 
     "the default tactic decides a quantified definition in a pushed scope" >:: (fun () ->
-        with_temp_file ".smt2" (fun file ->
-            let saved = !Smt.log in
-            Out_channel.with_open_text file (fun ch ->
-                Smt.log := Some ch;
-                Fun.protect ~finally:(fun () -> Smt.log := saved) (fun () ->
-                    let solver = Smt.start "z3 -in" ~rlimit:10_000
-                        ~timeout_ms:!Checker.timeout_ms in
-                    Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
-                        Smt.declare solver
-                          "(define-fun p () Bool (forall ((x Real)) (exists ((y Real)) (> y x))))";
-                        Smt.push solver;
-                        Smt.assert_ solver "p";
-                        assert_equal Smt.Sat (Smt.check ~quantified:true ~default_first:true solver);
-                        Smt.pop solver)));
-            let text = InvarGenTTest.input_file file in
-            assert_bool text (not (contains text "(get-info :reason-unknown)"))));
+        let lines = solver_log_lines (fun () ->
+            let solver = Smt.start "z3 -in" ~rlimit:10_000
+                ~timeout_ms:!Checker.timeout_ms in
+            Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                Smt.declare solver
+                  "(define-fun p () Bool (forall ((x Real)) (exists ((y Real)) (> y x))))";
+                Smt.push solver;
+                Smt.assert_ solver "p";
+                assert_equal Smt.Sat (Smt.check ~quantified:true ~default_first:true solver);
+                Smt.pop solver)) in
+        let text = String.concat "\n" lines in
+        assert_bool text (not (contains text "(get-info :reason-unknown)")));
 
     "nested local packages use the earlier opening's index" >:: (fun () ->
         let source = CheckerTest.fixture_source "liquid_heapsort_heapify_simpler2" in
