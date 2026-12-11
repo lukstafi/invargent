@@ -1491,20 +1491,66 @@ let later_ok = need_pos 2
             assert_equal ~msg:"no temporary sibling remains"
               ~printer:InvarGenTTest.pr_listing ["old.smt2"; "out.smt2"]
               (InvarGenTTest.listing dir);
-            (* Symlinked destination is written in place without replacing the link. *)
+            (* Symlink to a regular file is refused before opening, leaving prior bytes intact. *)
             let target = Filename.concat dir "target.smt2" in
             let link = Filename.concat dir "link.smt2" in
-            Out_channel.with_open_text target (fun ch -> output_string ch "stale\n");
+            Out_channel.with_open_text target (fun ch -> output_string ch "prior target\n");
             Unix.symlink "target.smt2" link;
-            with_settings ~output:link (fun () -> Horn.export ~source:"test" annot);
+            assert_raises
+              (Sys_error (link ^ ": refusing non-atomic export through symbolic link"))
+              (fun () ->
+                 with_settings ~output:link (fun () -> Horn.export ~source:"test" annot));
             assert_equal ~msg:"symlink stays a symlink"
               Unix.S_LNK (Unix.lstat link).Unix.st_kind;
-            assert_bool "linked file receives the export"
-              (String.ends_with ~suffix:"\n(check-sat)\n" (InvarGenTTest.input_file target));
-            assert_equal ~msg:"symlink write leaves no sibling"
-              ~printer:InvarGenTTest.pr_listing
-              ["link.smt2"; "old.smt2"; "out.smt2"; "target.smt2"]
-              (InvarGenTTest.listing dir);
+            assert_equal ~msg:"prior target bytes survive refused symlink export"
+              ~printer:Fun.id "prior target\n" (InvarGenTTest.input_file target);
+            (* Dangling symlink is also refused without creating its target. *)
+            let dangling = Filename.concat dir "dangling.smt2" in
+            let missing_target = Filename.concat dir "absent.smt2" in
+            Unix.symlink "absent.smt2" dangling;
+            assert_raises
+              (Sys_error (dangling ^ ": refusing non-atomic export through symbolic link"))
+              (fun () ->
+                 with_settings ~output:dangling (fun () -> Horn.export ~source:"test" annot));
+            assert_bool "dangling symlink target is not created"
+              (not (Sys.file_exists missing_target));
+            (* Writable regular file in a 0555 directory is refused before opening,
+               leaving prior bytes intact (root bypasses 0555). *)
+            if Unix.geteuid () <> 0 then (
+              let locked = Filename.concat dir "locked" in
+              Unix.mkdir locked 0o755;
+              let inside = Filename.concat locked "out.smt2" in
+              Out_channel.with_open_text inside (fun ch -> output_string ch "prior locked\n");
+              Unix.chmod locked 0o555;
+              assert_raises
+                (Sys_error (inside ^ ": " ^ Unix.error_message Unix.EACCES))
+                (fun () ->
+                   with_settings ~output:inside (fun () -> Horn.export ~source:"test" annot));
+              assert_equal ~msg:"prior bytes survive refused export in read-only directory"
+                ~printer:Fun.id "prior locked\n" (InvarGenTTest.input_file inside));
+            (* Genuine stream destinations still stream in place. *)
+            with_settings ~output:"/dev/null" (fun () -> Horn.export ~source:"test" annot);
+            let fifo = Filename.concat dir "stream.smt2" in
+            Unix.mkfifo fifo 0o644;
+            let reader = Unix.openfile fifo [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
+            Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+                with_settings ~output:fifo (fun () -> Horn.export ~source:"test" annot);
+                let buf = Bytes.create 4096 in
+                let n = Unix.read reader buf 0 4096 in
+                let streamed = Bytes.sub_string buf 0 n in
+                assert_bool "FIFO receives the Horn export"
+                  (String.ends_with ~suffix:"\n(check-sat)\n" streamed));
+            assert_equal ~msg:"FIFO stays a FIFO"
+              Unix.S_FIFO (Unix.lstat fifo).Unix.st_kind;
+            let fifo_link = Filename.concat dir "stream_link.smt2" in
+            Unix.symlink "stream.smt2" fifo_link;
+            let reader2 = Unix.openfile fifo [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
+            Fun.protect ~finally:(fun () -> Unix.close reader2) (fun () ->
+                with_settings ~output:fifo_link (fun () -> Horn.export ~source:"test" annot);
+                let buf = Bytes.create 4096 in
+                let n = Unix.read reader2 buf 0 4096 in
+                assert_bool "symlink to FIFO receives the Horn export"
+                  (String.ends_with ~suffix:"\n(check-sat)\n" (Bytes.sub_string buf 0 n)));
             (* A 255-byte filename still publishes through the short fallback prefix. *)
             let long_out = Filename.concat dir (String.make 250 'h' ^ ".smt2") in
             with_settings ~output:long_out (fun () -> Horn.export ~source:"test" annot);

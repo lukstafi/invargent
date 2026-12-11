@@ -563,7 +563,7 @@ let equal_modulo_layout a b =
 (** {2 Files} *)
 
 (** Creates a new file [<prefix><random>.tmp] in [dir] with permissions
-    [perms] under the umask. Returns [None] when [dir] refuses a new entry
+    [perms] under the umask. Returns [Error err] when [dir] refuses a new entry
     ([EACCES], [EROFS], [EPERM], or [ENOENT], which macOS's [/dev/fd] gives);
     any other failure raises [Unix.Unix_error]. *)
 let create_sibling dir prefix perms =
@@ -572,11 +572,15 @@ let create_sibling dir prefix perms =
     let name = Filename.concat dir
         (Printf.sprintf "%s%06x.tmp" prefix (Random.State.bits rng land 0xFFFFFF)) in
     match Unix.openfile name Unix.[O_WRONLY; O_CREAT; O_EXCL; O_CLOEXEC] perms with
-    | fd -> Some (name, Unix.out_channel_of_descr fd)
+    | fd -> Ok (name, Unix.out_channel_of_descr fd)
     | exception Unix.Unix_error (Unix.EEXIST, _, _) when n < 1000 -> attempt (n + 1)
-    | exception Unix.Unix_error ((Unix.EACCES | Unix.EROFS | Unix.EPERM | Unix.ENOENT), _, _) ->
-      None in
+    | exception Unix.Unix_error ((Unix.EACCES | Unix.EROFS | Unix.EPERM | Unix.ENOENT as err), _, _) ->
+      Error err in
   attempt 0
+
+let is_stream_kind = function
+  | Unix.S_CHR | Unix.S_FIFO | Unix.S_SOCK -> true
+  | Unix.S_REG | Unix.S_DIR | Unix.S_BLK | Unix.S_LNK -> false
 
 (** Prints [x] with [printer] to [path] so that a reader of a regular file
     never finds partial text there. Recognised destinations (closed):
@@ -592,12 +596,17 @@ let create_sibling dir prefix perms =
       a new file, so it may change owner, group, ACLs and the setuid, setgid
       and sticky bits, and hard links or open descriptors to the old file
       keep the old text.
-    - anything else (a symbolic link, a FIFO, a device, [/dev/stdout], a
-      descriptor under [/dev/fd] or [/proc]), and a regular file whose
-      directory refuses the sibling: written in place through [path], as
-      [open_out] would.
+    - when [allow_in_place_regular] is [true] (the default): anything else (a
+      symbolic link, a FIFO, a device, [/dev/stdout], a descriptor under
+      [/dev/fd] or [/proc]), and a regular file whose directory refuses the
+      sibling, is written in place through [path], as [open_out] would.
+    - when [allow_in_place_regular] is [false]: only genuine stream
+      destinations ([S_CHR], [S_FIFO], [S_SOCK], directly or through a
+      symbolic link) are written in place; a symbolic link to any other
+      target, a dangling symbolic link, or a regular file whose directory
+      refuses sibling creation fails with [Sys_error] before [path] is opened.
     Errors are raised as [Sys_error]. *)
-let write_file_atomically path printer x =
+let write_file_atomically ?(allow_in_place_regular = true) path printer x =
   let print channel =
     let output = Format.formatter_of_out_channel channel in
     Format.fprintf output "%a@\n%!" printer x in
@@ -610,7 +619,20 @@ let write_file_atomically path printer x =
     (try print channel with exn -> close_out_noerr channel; raise exn);
     close_out channel in
   match existing with
-  | Some st when st.Unix.st_kind <> Unix.S_REG -> in_place ()
+  | Some st when st.Unix.st_kind <> Unix.S_REG ->
+    if allow_in_place_regular || is_stream_kind st.Unix.st_kind then in_place ()
+    else if st.Unix.st_kind = Unix.S_LNK then
+      (match Unix.stat path with
+       | target when is_stream_kind target.Unix.st_kind -> in_place ()
+       | target when target.Unix.st_kind = Unix.S_DIR -> fail Unix.EISDIR
+       | _ ->
+         raise (Sys_error (path ^ ": refusing non-atomic export through symbolic link"))
+       | exception Unix.Unix_error (Unix.ENOENT, _, _) ->
+         raise (Sys_error (path ^ ": refusing non-atomic export through symbolic link"))
+       | exception Unix.Unix_error (err, _, _) -> fail err)
+    else if st.Unix.st_kind = Unix.S_DIR then fail Unix.EISDIR
+    else
+      raise (Sys_error (path ^ ": refusing non-atomic export to special file"))
   | _ ->
     Option.iter (fun _ ->
         try Unix.access path [Unix.W_OK]
@@ -624,8 +646,9 @@ let write_file_atomically path printer x =
           (Option.value old_perms ~default:0o666)
       with Unix.Unix_error (err, _, _) -> fail err in
     match sibling with
-    | None -> in_place ()
-    | Some (tmp, channel) ->
+    | Error _ when allow_in_place_regular -> in_place ()
+    | Error err -> fail err
+    | Ok (tmp, channel) ->
     try
       Option.iter (Unix.fchmod (Unix.descr_of_out_channel channel)) old_perms;
       print channel;

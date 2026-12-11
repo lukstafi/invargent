@@ -1076,11 +1076,11 @@ let clauses annot =
   clauses, roots, lookup
 
 (** Publishes the exported Horn clauses to [!output_file] through
-    {!Aux.write_file_atomically}, inheriting its destination contract:
-    absent paths and regular files in writable directories publish via a
-    temporary sibling rename, while non-regular destinations (such as
-    symlinks or [/dev/stdout]) and directories that refuse sibling creation
-    write in place. *)
+    {!Aux.write_file_atomically} with [~allow_in_place_regular:false]: absent
+    paths and regular files publish via a temporary sibling rename, genuine
+    stream destinations (such as a FIFO or [/dev/null]) stream in place, and
+    symbolic links to regular files or regular files in directories that refuse
+    sibling creation fail with [Sys_error] before opening the destination. *)
 let export ~source annot =
   with_mode @@ fun () ->
   let order = order_of_annot_items annot in
@@ -1092,7 +1092,7 @@ let export ~source annot =
         let ks = LatticeDefs.poset_const_count c.lattice in
         if ks < k_max then Some ks else None) cls
     |> List.sort_uniq compare in
-  Aux.write_file_atomically !output_file (fun ppf () ->
+  Aux.write_file_atomically ~allow_in_place_regular:false !output_file (fun ppf () ->
       pr_header ppf ~source ~roots cls;
       Format.fprintf ppf "(set-logic HORN)@\n";
       if uses_datatypes cls then
