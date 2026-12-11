@@ -256,7 +256,8 @@ let solve driver ~finish ~leaf ~layers problem =
         | Tentative (p', k) ->
           let res =
             try eval_below ~tentative:true p' with
-            | Defs.Report_toplevel _ as exn -> Error (make_failure p' exn)
+            | (Defs.Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion) as exn ->
+              Error (make_failure p' exn)
             | NumS.Guard_search_limit _ as exn when speculative -> Error (make_failure p' exn) in
           run_candidates ~tentative ~speculative current (k res) in
       let run_layer () =

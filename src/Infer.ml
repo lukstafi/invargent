@@ -376,7 +376,10 @@ let extract_phantom_enumerations = function
        with Not_found -> Hashtbl.add phantom_enumeration c_name [])
     | _ -> ()
 
-let normalize_item = function
+let normalize_item item =
+  let name, loc = struct_item_name_loc item in
+  NumDefs.locate_size_limit name loc @@ fun () ->
+  match item with
   | (OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _) as item ->
     extract_phantom_enumerations item;
     (*[* Format.printf "phantom %d enumerations after: %a@\n"
@@ -2433,7 +2436,8 @@ let hole_reports ~item ~scheme ~written q sb chi_sb nice_sb observations =
       if Hashtbl.mem seen h.hole_loc then None else (
         Hashtbl.add seen h.hole_loc ();
         Some (try report h with
-            | (Contradiction _ | NoAnswer _ | Report_toplevel _ | Not_found
+            | (Contradiction _ | NoAnswer _ | Report_toplevel _
+              | NumDefs.Projection_limit NumDefs.Expansion | Not_found
               | Failure _ | Invalid_argument _) as exn ->
               {Holes.loc = h.hole_loc; item; item_scheme = Some scheme;
                status = Holes.Unavailable (Printexc.to_string exn); goal = None;
@@ -3450,6 +3454,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
+  NumDefs.locate_size_limit (cns_str name) lc @@ fun () ->
   let sb, phi = constructor_subst ~apply:true vs phi in
   let args = List.map (subst_typ sb) args in
   let c_args = List.map
@@ -5172,7 +5177,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                match answer_scheme ans with
                | Some scheme -> key_admission (Some (bands, scheme))
                | None -> Unavailable
-             with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
+             with Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion
+                | NoAnswer _ | Contradiction _ -> Unavailable) in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
           try
@@ -5287,7 +5293,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            a failed improvement keeps the incumbent. *)
         let safe_scheme ans =
           try answer_scheme ans with
-          | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> None
+          | NoAnswer _ | Contradiction _ | Report_toplevel _
+          | NumDefs.Projection_limit NumDefs.Expansion | NumS.Guard_search_limit _ -> None
           | Failure msg when msg = "int_of_big_int" -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)
@@ -5583,20 +5590,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->
-        let item_name_loc () = struct_item_name_loc (snd source) in
+        let name, loc = struct_item_name_loc (snd source) in
         (* A size limit that escapes the item's search names the item. *)
-        let size_limit msg =
-          let name, loc = item_name_loc () in
-          raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc)) in
-        (try infer_one source rest with
-         | Not_found ->
+        (try
+           NumDefs.locate_size_limit name loc (fun () -> infer_one source rest)
+         with Not_found ->
            let backtrace = Printexc.get_raw_backtrace () in
-           let name, loc = item_name_loc () in
-           raise (Internal_inference_error (name, loc, backtrace))
-         | Report_toplevel (msg, None) when msg = NumDefs.poly_limit_msg ->
-           size_limit msg
-         | NumS.Projection_limit cause ->
-           size_limit (NumS.solver_size_limit_msg cause));
+           raise (Internal_inference_error (name, loc, backtrace)));
         infer_items rest in
     infer_items prog;
     if !time_toplevel then
