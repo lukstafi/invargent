@@ -98,6 +98,7 @@
   InvariantsTest
   SearchTest
   OrderSortTest
+  LatticeSortTest
   InvarGenTTest
   CheckerTest
   HornTest

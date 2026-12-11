@@ -1,4 +1,5 @@
-(** Preparation shared by the finite sorts' abduction stages (#349).
+(** Preparation, candidate validation, and joint abduction shared by the
+    finite sorts ({!OrderSort} and {!LatticeSort}) (#349).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -24,5 +25,42 @@ val abd :
           Defs.var_name list * 'a list) ->
   dissociate:bool ->
   negatives:('a list * Defs.loc) list ->
+  (bool * 'c list * 'a list * 'a list) list ->
+  Defs.var_name list * 'a list
+
+(** Check one abduction candidate: it implies no discarded answer, is
+    satisfiable, produces no refused foreign-universal consequence, and keeps
+    every state in [verif_cns] and [validation] satisfiable. Returns the
+    extended validation states. *)
+val validate :
+  implies_discard:('f -> 'f list -> bool) ->
+  satisfiable:(?state:'s -> 'f -> (exn, 's) Aux.choice) ->
+  fvs:('f -> Defs.VarSet.t) ->
+  refuses_foreign:('s -> bool) ->
+  Defs.quant_ops -> bvs:Defs.VarSet.t ->
+  ?discard:'f list -> ?verif_cns:'s list ->
+  ?validation:(Defs.VarSet.t * 's) list ->
+  'f -> (Defs.VarSet.t * 's) list option
+
+(** Run {!JointAbd.run} over the live branches, collapse the answer, and trim
+    redundant atoms while preserving discard avoidance, satisfiability,
+    [verif_cns], and [branch_implies] on every live branch. *)
+val joint :
+  sort:Defs.sort ->
+  name:string ->
+  limit:int ->
+  observe:(JointAbd.stop -> unit) ->
+  note:(JointAbd.signal -> unit) ->
+  satisfiable:(?state:'s -> 'a list -> (exn, 's) Aux.choice) ->
+  fvs:('a list -> Defs.VarSet.t) ->
+  formula_of_sort:('a list -> Terms.formula) ->
+  implies_discard:('a list -> 'a list list -> bool) ->
+  branch_implies:('a list -> 'a list -> 'a list -> bool) ->
+  collapse:('a list -> 'a list) ->
+  attempt:(discard:'a list list -> validation:(Defs.VarSet.t * 's) list ->
+           'a list -> 'a list * 'a list ->
+           ('a list, (Defs.VarSet.t * 's) list) JointAbd.attempt) ->
+  discard:'a list list ->
+  verif_cns:'s list ->
   (bool * 'c list * 'a list * 'a list) list ->
   Defs.var_name list * 'a list
