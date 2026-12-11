@@ -86,6 +86,36 @@ class DiffCheckLogsTest(unittest.TestCase):
         cmd_diffs = dcl.compare_sessions(left, right, compare_commands=True)
         self.assertEqual(len(cmd_diffs), 1)
         self.assertIn("session 1 obligation 2:", cmd_diffs[0])
+        self.assertIn("(check-sat-using (then qsat smt))", cmd_diffs[0])
+        self.assertIn("(check-sat-using (then qe smt))", cmd_diffs[0])
+
+        # Differing earlier step command with identical final step command and answer.
+        log_c = LOG_A.replace(
+            "(check-sat-using (then qsat smt))",
+            "(check-sat-using (then default smt))",
+        )
+        right_c = dcl.parse_transcript(log_c.splitlines(), path="c.smt2")
+        earlier_cmd_diffs = dcl.compare_sessions(left, right_c, compare_commands=True)
+        self.assertEqual(len(earlier_cmd_diffs), 1)
+        self.assertIn("(check-sat-using (then qsat smt))", earlier_cmd_diffs[0])
+        self.assertIn("(check-sat-using (then default smt))", earlier_cmd_diffs[0])
+
+    def test_session_startup_diagnostics_are_compared(self):
+        fail_a = '(reset)\n(echo "ready")\n; diagnostic: (error "unknown option")\n'
+        fail_b = '(reset)\n(echo "ready")\n; diagnostic: (error "bad timeout")\n'
+        ok = '(reset)\n(echo "ready")\n; -> ready\n'
+        s_a = dcl.parse_transcript(fail_a.splitlines(), path="a.smt2")
+        s_b = dcl.parse_transcript(fail_b.splitlines(), path="b.smt2")
+        s_ok = dcl.parse_transcript(ok.splitlines(), path="ok.smt2")
+        diffs_ab = dcl.compare_sessions(s_a, s_b, left_label="a.smt2", right_label="b.smt2")
+        self.assertEqual(len(diffs_ab), 1)
+        self.assertIn("session 1 diagnostics:", diffs_ab[0])
+        self.assertIn('(error "unknown option")', diffs_ab[0])
+        self.assertIn('(error "bad timeout")', diffs_ab[0])
+        diffs_a_ok = dcl.compare_sessions(s_a, s_ok, left_label="a.smt2", right_label="ok.smt2")
+        self.assertEqual(len(diffs_a_ok), 1)
+        self.assertIn("<none>", diffs_a_ok[0])
+        self.assertEqual(dcl.compare_sessions(s_a, s_a), [])
 
     def test_unknown_reason_and_ignore_reason(self):
         base = "(reset)\n(push 1)\n(assert true)\n(check-sat)\n; -> unknown\n(get-info :reason-unknown)\n"

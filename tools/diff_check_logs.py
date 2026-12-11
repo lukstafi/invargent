@@ -16,7 +16,9 @@ Transcript boundary (closed allowlist of line prefixes written by `Smt.ml`):
 - `(get-info :reason-unknown)` attaches the following reply to the most
   recent query step as its unknown reason.
 - `; -> ` and `; diagnostic: ` supply the solver's reply to the preceding
-  query step or `:reason-unknown` query.
+  query step or `:reason-unknown` query; `; diagnostic: ` lines outside a
+  query (such as startup handshake failures) are recorded on the enclosing
+  session and compared too.
 - Every other line (`(set-option ...)`, `(declare-...)`, `(define-fun ...)`,
   `(echo "ready")`, blank lines, other `;` comments) is ignored for pairing.
 
@@ -86,6 +88,7 @@ class Session:
     index: int
     start_line: int
     obligations: List[Obligation] = field(default_factory=list)
+    diagnostics: List[Tuple[int, str]] = field(default_factory=list)
 
 
 def _is_check_cmd(line: str) -> bool:
@@ -134,6 +137,9 @@ def parse_transcript(lines: List[str], *, path: str = "<input>") -> List[Session
             payload = line[14:]
             if current_ob is not None and current_ob.steps and awaiting in ("check", "reason"):
                 current_ob.steps[-1].diagnostic = payload
+            else:
+                sess = ensure_session(lineno)
+                sess.diagnostics.append((lineno, payload))
             awaiting = None
             continue
 
@@ -200,17 +206,34 @@ def _snippet(text: str, limit: Optional[int]) -> str:
 
 
 def _format_obligation_detail(
-    ob: Obligation, *, all_steps: bool, include_reason: bool, max_assert: Optional[int]
+    ob: Obligation,
+    *,
+    all_steps: bool,
+    include_reason: bool,
+    compare_commands: bool,
+    max_assert: Optional[int],
 ) -> str:
-    if all_steps:
-        verdict = " -> ".join(ob.all_verdicts(include_reason=include_reason))
+    if not ob.steps:
+        detail = f"line {ob.start_line}: <no check-sat> [<none>]"
+    elif all_steps or compare_commands:
+        parts = [
+            f"{step.verdict(include_reason=include_reason)} [{step.command}]"
+            for step in ob.steps
+        ]
+        detail = f"line {ob.start_line}: " + " -> ".join(parts)
     else:
         verdict = ob.final_verdict(include_reason=include_reason)
-    cmd = ob.steps[-1].command if ob.steps else "<none>"
-    detail = f"line {ob.start_line}: {verdict} [{cmd}]"
+        cmd = ob.steps[-1].command
+        detail = f"line {ob.start_line}: {verdict} [{cmd}]"
     if ob.assertions:
         detail += f"\n      last assert: {_snippet(ob.assertions[-1], max_assert)}"
     return detail
+
+
+def _format_diagnostics(diags: List[Tuple[int, str]]) -> str:
+    if not diags:
+        return "<none>"
+    return "; ".join(f"line {lineno}: {msg}" for lineno, msg in diags)
 
 
 def compare_sessions(
@@ -244,6 +267,15 @@ def compare_sessions(
             )
             continue
 
+        l_diags = [msg for _, msg in left[s_idx].diagnostics]
+        r_diags = [msg for _, msg in right[s_idx].diagnostics]
+        if l_diags != r_diags:
+            diffs.append(
+                f"session {s_num} diagnostics:\n"
+                f"  {left_label}  {_format_diagnostics(left[s_idx].diagnostics)}\n"
+                f"  {right_label} {_format_diagnostics(right[s_idx].diagnostics)}"
+            )
+
         l_obs = left[s_idx].obligations
         r_obs = right[s_idx].obligations
         max_obs = max(len(l_obs), len(r_obs))
@@ -258,6 +290,7 @@ def compare_sessions(
                         r_ob,
                         all_steps=all_steps,
                         include_reason=include_reason,
+                        compare_commands=compare_commands,
                         max_assert=max_assert,
                     )
                 )
@@ -271,6 +304,7 @@ def compare_sessions(
                         l_ob,
                         all_steps=all_steps,
                         include_reason=include_reason,
+                        compare_commands=compare_commands,
                         max_assert=max_assert,
                     )
                 )
@@ -293,6 +327,7 @@ def compare_sessions(
                         l_ob,
                         all_steps=all_steps,
                         include_reason=include_reason,
+                        compare_commands=compare_commands,
                         max_assert=max_assert,
                     )
                     + "\n"
@@ -301,6 +336,7 @@ def compare_sessions(
                         r_ob,
                         all_steps=all_steps,
                         include_reason=include_reason,
+                        compare_commands=compare_commands,
                         max_assert=max_assert,
                     )
                 )

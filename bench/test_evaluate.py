@@ -3226,8 +3226,10 @@ class EntryAnyControlsTest(unittest.TestCase):
         consistent binder renaming (with shadowing, parallel let, unused
         binders, and _v0 collisions) and changes when a binder's role changes."""
         rng = random.Random(20261211)
-        free_pool = ["g0", "g1", "_v0", "|_v0|", "|LC_A|"]
-        name_pool = ["a", "b", "c", "x", "y", "z", "|x_1|", "|y_2|", "_v0", "|_v0|"]
+        # Keep quoted and unquoted names pairwise distinct as SMT-LIB symbols;
+        # canonical-name collisions (`_v0` and `|_v0|`) are tested separately below.
+        free_pool = ["g0", "g1", "|LC_A|"]
+        name_pool = ["a", "b", "c", "x", "y", "z", "|x_1|", "|y_2|"]
         sorts = ["Int", "Real", "Bool"]
         ops = ["+", "<=", "=", "and", "=>", "p"]
 
@@ -3409,6 +3411,21 @@ class EntryAnyControlsTest(unittest.TestCase):
         seq_c = ["forall", [["u", "Int"]], ["let", [["v", ["+", "u", "1"]]], ["let", [["w", "v"]], ["+", "v", "w"]]]]
         self.assertEqual(evaluate._smt_alpha_normalize(par_a), evaluate._smt_alpha_normalize(par_b))
         self.assertNotEqual(evaluate._smt_alpha_normalize(par_a), evaluate._smt_alpha_normalize(seq_c))
+
+        # Canonical-name collision: free `_v0` and free `|_v0|` each stay distinct
+        # from freshly numbered binders.
+        for free_v0 in ("_v0", "|_v0|"):
+            expr_a = ["forall", [["x", "Int"]], ["=", "x", free_v0]]
+            expr_b = ["forall", [["y", "Int"]], ["=", "y", free_v0]]
+            captured = ["forall", [["x", "Int"]], ["=", "x", "x"]]
+            self.assertEqual(
+                evaluate._smt_alpha_normalize(expr_a),
+                evaluate._smt_alpha_normalize(expr_b),
+            )
+            self.assertNotEqual(
+                evaluate._smt_alpha_normalize(expr_a),
+                evaluate._smt_alpha_normalize(captured),
+            )
 
     def test_entry_any_live_unconstrained_root_no_change(self):
         # capped_climb has an unconstrained root whose two exports differ only
