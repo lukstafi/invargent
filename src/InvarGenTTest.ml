@@ -122,7 +122,7 @@ let solver_version () =
     Checker.with_solver (fun solver ->
         Smt.send ~record:false solver "(get-info :version)";
         flush solver.Smt.oc;
-        Printf.sprintf "%s %s" solver.Smt.name (Smt.read_line solver))
+        Printf.sprintf "%s %s" solver.Smt.name (Smt.read_line ~record:false solver))
   with Defs.Report_toplevel _ | Unix.Unix_error _ | Sys_error _ ->
     "solver version unavailable"
 

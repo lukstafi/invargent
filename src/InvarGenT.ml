@@ -478,7 +478,8 @@ let cli_options () =
         standard input (default `%s`; also `cvc5 --incremental`)"
        !Checker.solver_command);
     "-check_log", Arg.Set_string Checker.log_file,
-    "<file> Write the commands sent to the checker's SMT solver to this file";
+    "<file> Write the commands sent to the checker's SMT solver to this file, \
+     each answer following its command as a comment line";
     "-check_verbose", Arg.Set Checker.verbose,
     " Print the checker's constraints and obligations";
     "-check_rlimit", Arg.Set_int Checker.rlimit,

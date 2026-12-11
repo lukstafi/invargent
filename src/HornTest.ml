@@ -412,6 +412,55 @@ let tests = "Horn" >::: [
         assert_bsearch_model_checks_with_plain_check_sat (fun text ->
             text ^ "\n(define-fun unused_q ((x Int)) Bool (forall ((y Int)) (>= (+ x y) y)))\n"));
 
+    "the solver log records each answer and replays to the same answers" >:: (fun () ->
+        with_export (bsearch ()) (fun annot file _ ->
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                (* The version query is sent unrecorded, so its reply must
+                   stay out of the log too. *)
+                let lines = solver_log_lines (fun () ->
+                    ignore (InvarGenTTest.solver_version ());
+                    check_model annot model) in
+                let text = String.concat "\n" lines in
+                let rec answered_unsat = function
+                  | "(check-sat)" :: "; -> unsat" :: _ -> true
+                  | _ :: rest -> answered_unsat rest
+                  | [] -> false in
+                assert_bool ("a valid obligation must be logged as unsat:\n" ^ text)
+                  (answered_unsat lines);
+                (* The answers are comments, so z3 replays the log and gives
+                   back exactly the answers it records. *)
+                let prefix = "; -> " in
+                let logged = List.filter_map (fun l ->
+                    if String.starts_with ~prefix l then
+                      let n = String.length prefix in
+                      Some (String.sub l n (String.length l - n))
+                    else None) lines in
+                let replayed = with_temp_file ".smt2" (fun log ->
+                    Out_channel.with_open_text log (fun ch -> output_string ch text);
+                    let ic = Unix.open_process_args_in "z3" [|"z3"; "-smt2"; log|] in
+                    let out = In_channel.input_all ic in
+                    assert_equal ~msg:"z3 must replay the log through EOF"
+                      (Unix.WEXITED 0) (Unix.close_process_in ic);
+                    List.filter (( <> ) "")
+                      (List.map String.trim (String.split_on_char '\n' out))) in
+                assert_equal ~printer:(String.concat " | ") logged replayed)));
+
+    "the solver log marks an error as a diagnostic, not an answer" >:: (fun () ->
+        let lines = solver_log_lines (fun () ->
+            let solver = Smt.start "z3 -in" ~rlimit:10_000
+                ~timeout_ms:!Checker.timeout_ms in
+            Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+                Smt.assert_ solver "undeclared_x";
+                match Smt.check solver with
+                | _ -> assert_failure "an undeclared constant must stop the solver"
+                | exception Smt.Solver_failure _ -> ())) in
+        let text = String.concat "\n" lines in
+        assert_bool ("the error must be logged as a diagnostic:\n" ^ text)
+          (List.exists (String.starts_with ~prefix:"; diagnostic: (error") lines);
+        assert_bool ("the error must not be logged as an answer:\n" ^ text)
+          (not (List.exists (String.starts_with ~prefix:"; -> (error") lines)));
+
     "a written existential type stays given, nested ones too" >:: (fun () ->
         let source = "external let make : ∃a.(a, ∃n[0≤n]. Integer n) = \"fun () -> assert false\"\n\
                       let use = let x, y = make in y\n" in
