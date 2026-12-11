@@ -14,7 +14,7 @@ The pages are rebuilt with `jca/scripts/build_jca_html.sh` and `jca/scripts/buil
 
 `jca/paper` holds a draft paper on the decidability results, written for FSCD 2027. `latexmk -pdf jca-finite-trees.tex` in that directory builds it. It uses the LIPIcs class when that is installed and a stand-in layout otherwise. Open items print in red.
 
-The checks in `jca/agent-collab` rerun with `replay-all.py` in that directory. The Python checks need Python 3 with the packages in its `requirements.txt` (z3-solver and sympy), and OCaml's `ocaml` to run the generated programs. The drivers that take an InvarGenT executable run against `--compiler`:
+The checks in `jca/agent-collab` rerun with `replay-all.py` in that directory. The Python checks need Python 3 with the packages in its `requirements.txt` (z3-solver and sympy), and OCaml's `ocaml` to run the generated programs. Before starting any Python check, `replay-all.py` verifies that those packages import and exits naming any missing module when they do not. The drivers that take an InvarGenT executable run against `--compiler`:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -r jca/agent-collab/requirements.txt
