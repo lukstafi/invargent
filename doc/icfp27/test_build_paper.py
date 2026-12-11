@@ -259,14 +259,13 @@ class BuildPaperTest(unittest.TestCase):
                 timeout=120,
             )
             self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            prefix = "build-paper.sh: kpsewhich cannot find these TeX packages:"
             diag_lines = [
-                line
-                for line in proc.stderr.splitlines()
-                if "build-paper.sh: kpsewhich cannot find these TeX packages:" in line
+                line for line in proc.stderr.splitlines() if prefix in line
             ]
             self.assertEqual(len(diag_lines), 1, proc.stderr)
-            self.assertIn(" acmart", diag_lines[0])
-            self.assertIn(" libertine", diag_lines[0])
+            reported = diag_lines[0].split(prefix, 1)[1].split()
+            self.assertEqual(sorted(reported), ["acmart", "libertine"], proc.stderr)
             self.assertIn("Install them with: tlmgr install", proc.stderr)
 
     def test_missing_latexmk_fails_fast(self):

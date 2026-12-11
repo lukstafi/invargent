@@ -43,7 +43,7 @@ jobs:
       - name: Install Dune
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ocaml-dune ocaml-nox
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ocaml-dune ocaml
 
       # Keep this package list in sync with README.md.
       - name: Install TeX packages from README.md
