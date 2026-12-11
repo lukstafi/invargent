@@ -115,3 +115,12 @@ val next : Settings.t -> t -> events -> t option
     supplier state, and [elapsed] pass index. Returns [None] when
     [after_failure.rounds_left <= 0] and [allow_finite_retry] is [false]. *)
 val retry : allow_finite_retry:bool -> t -> after_failure:t -> t option
+
+(** Transition for resuming a converged pass from a seed (mirrors re-entering
+    [Invariants.solve]'s loop at [pass + 1] with [~jump_at:disj_step.(5)] and
+    no [supplier_pass]). Returns [None] when [rounds_left <= 0]. Otherwise
+    spends 1 round, advances [elapsed], [entries], [before_sort_negatives],
+    and heuristics, resets [supplier] to [Untried], and resets the widening
+    window to [settings.widen_after - (elapsed + 1)]. Raises
+    [Invalid_argument] on prologue or restart stages, which cannot converge. *)
+val resume : Settings.t -> t -> t option
