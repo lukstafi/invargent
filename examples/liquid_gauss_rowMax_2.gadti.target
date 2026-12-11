@@ -71,6 +71,6 @@ val rowMax :
    ∀i, j, k, m, n[0 ≤ n ∧ 0 ≤ k ∧ i + 1 ≤ m ∧ i + 1 ≤ j ∧
    0 ≤ i].
    Matrix (j, m) → Integer i →
-     (Integer k → Float → Integer n → ∃k[0 ≤ k ∧
-        k≤max (n, j + -1)].Integer k,
+     ((Integer k → Float → Integer n → ∃k[0 ≤ k ∧
+         k≤max (n, j + -1)].Integer k),
        Float)

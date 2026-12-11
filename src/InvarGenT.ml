@@ -29,7 +29,7 @@ let solve_checked_with ?(search = Old_search) ?settings ?on_unreachable_arm
   | Old_search ->
     Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
   | New_search ->
-    SearchAdapters.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+    SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
 
 let solve_checked ?search check_only =
   solve_checked_with ?search check_only
@@ -53,6 +53,18 @@ let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
     parser stopped. *)
 let parse lexbuf =
   try Parser.program Lexer.token lexbuf
+  with Parsing.Parse_error ->
+    raise (Report_toplevel
+             ("Syntax error",
+              Some (make_loc (Lexing.lexeme_start_p lexbuf)
+                      (Lexing.lexeme_end_p lexbuf))))
+
+(** Parses a default printed [.gadti] signature (without [-show_extypes]),
+    reporting a parse error at the token where the parser stopped. Call
+    {!Terms.reset_state} before parsing an independent signature, as for
+    {!parse}. *)
+let parse_signature lexbuf =
+  try Parser.signature Lexer.token lexbuf
   with Parsing.Parse_error ->
     raise (Report_toplevel
              ("Syntax error",

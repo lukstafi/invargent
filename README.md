@@ -6,7 +6,7 @@ The thesis on the project: [GADTs for Reconstruction of Invariants and Postcondi
 
 [Slide-deck with basics on the formalism, constraint derivation, basics on the algorithms, and a worked-out example](doc/invargent-types-slides.pdf)
 
-The manual, the papers and the slides are in the `doc` directory. `doc/icfp27` holds the draft of a paper on checked inference and its evaluation; every number in it is generated from `bench/results` by `doc/icfp27/gen_numbers.py`. The API pages are not tracked: `dune build @doc-private` generates them from the modules in `src/`. Each module gets its own page under `_build/default/_doc/_html/<library>@<hash>/` (`invargent_shared`, `invargent_old_search`, `invargent_search`, `invargent_driver`); `Terms/index.html` under `invargent_shared@<hash>/` is the term language. The `index.html` one level up does not link to them.
+The manual, the papers and the slides are in the `doc` directory. `doc/icfp27` holds the draft of a paper on checked inference and its evaluation; every number in it is generated from `bench/results` by `doc/icfp27/gen_numbers.py`. The API pages are not tracked: `dune build @doc-private` generates them from the modules in `src/`, together with the module index at `_build/default/_doc/_html/invargent/index.html` (linked from `_build/default/_doc/_html/index.html`). `doc/index.mld` links each library's pages under `_build/default/_doc/_html/<library>@<hash>/` (`invargent_shared`, `invargent_old_search`, `invargent_search`, `invargent_driver`, `invargent_test_manifest`) by URL; `Terms/index.html` under `invargent_shared@<hash>/` is the term language. `python3 -B doc/check_api_index.py _build/default/_doc/_html` checks that every index link resolves and every private library page is listed.
 
 The `jca` directory holds the research notes on joint constraint abduction that grew out of §4.2 of the thesis. [Herbrand Constraint Abduction under Quantifier Prefixes](jca/Herbrand_JCA.md) is the index. The rounds, reviews, Lean proofs, patches and replay drivers are in `jca/agent-collab`. The notes are served as pages from [lukstafi.github.io/invargent/jca](https://lukstafi.github.io/invargent/jca/Herbrand_JCA.html).
 
@@ -50,7 +50,7 @@ dune install            # optionally, install invargent into the current opam sw
 dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
 dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3 and the TeX packages below)
 dune build @paper-check # check the same build in a sandbox without updating the draft files
-dune build @doc-private # build the API documentation into _build/default/_doc/_html with odoc warnings fatal
+dune build @doc-private # build the API documentation and module index into _build/default/_doc/_html with odoc warnings fatal
 dune clean              # remove the build directory
 ```
 

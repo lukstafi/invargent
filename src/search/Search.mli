@@ -23,14 +23,34 @@ module Make
     retry_proposal : Terms.answer Problem.Pred.Map.t option;
     flags : Defs.solver_flags;
     seen_finite_states : Sorts.finite_history;
+    call_inputs : Terms.sep_formula list;
   }
 
-  (** Result of a converged loop run prior to post-convergence settlement. *)
-  type converged = {
-    final_round : int;
-    residual : Terms.formula;
-    solution : Problem.solution;
-  }
+  (** Prepared per-solve environment holding the shared {!Quantifier.t},
+      classified clauses, negative checks, and per-session last round. *)
+  type session
+
+  (** Abstract result of a converged loop run prior to post-convergence checks.
+      Carries its originating {!type-session} so {!resume_seed}, {!check},
+      {!finalize}, and {!merge_num_abd_flags} preserve provenance and round
+      budget without allowing callers to forge or tamper with either. *)
+  type converged
+
+  val converged_solution : converged -> Problem.solution
+  val converged_phase : converged -> Phase.t
+  val converged_flags : converged -> Defs.solver_flags
+  val converged_round : converged -> int
+
+  (** Merge saved numeric abduction flags from a reachable-assert failure into
+      a retry's converged flags, preserving all other flags of [converged]. *)
+  val merge_num_abd_flags : Defs.solver_flags -> converged -> converged
+
+  (** Strengthen [owner]'s invariant in [converged] by conjoining [guard]
+      (extending its witness binder list with any free variables of [guard]
+      not already bound). Preserves [converged]'s originating session and
+      phase so export replays cannot mix solutions across runs. *)
+  val add_owner_guard :
+    owner:Defs.var_name -> guard:Terms.formula -> converged -> converged
 
   (** Budget and finite-domain history carried back from a failed descent so
       retries never restore spent rounds or forget visited finite states. *)
@@ -41,7 +61,8 @@ module Make
 
   (** Two distinct failure outcomes matching [Invariants.ml]:
       - [Backtrack (f, d)]: the caller's [finish] frame may cut a discard and
-        retry against [d]'s remaining budget;
+        retry against [d]'s remaining budget; at the top of a run, only a
+        [Backtrack] failure triggers driver replays;
       - [Abort (f, d)]: skips enclosing [finish] frames (mirroring an uncaught
         [raise] inside [finish]), intercepted only by the reachable-assert and
         term-abduction retry guards. *)
@@ -50,12 +71,133 @@ module Make
     | Backtrack of Problem.failure * descent
     | Abort of Problem.failure * descent
 
-  (** Solve a normalized constraint system using the phase-driven loop.
-      Returns [Ok result] on convergence and post-convergence settlement, or
-      [Error (failure, last_round)] on failure so the adapter can restore
-      diagnostic flags and re-raise [failure.exn]. *)
-  val solve :
+  (** Opaque seed derived from a converged run through {!resume_seed}. Binds
+      both the originating {!type-session} and the round-charged {!Phase.t}. *)
+  type seed
+
+  (** Derive a resume seed from [converged] by advancing its phase through
+      {!Phase.resume}. Returns [None] when no round budget remains. Optional
+      [flags] overrides the converged flags (for example, clearing flags before
+      an export replay). The solution always comes from [converged] itself so a
+      seed can never pair one run's solution with another run's session or
+      budget. *)
+  val resume_seed :
+    ?flags:Defs.solver_flags ->
+    converged ->
+    seed option
+
+  val seed_phase : seed -> Phase.t
+
+  (** Post-convergence validated state prior to arm reporting and package
+      construction. *)
+  type checked
+
+  (** Outcome when {!check} rejects a converged answer: either a refusal
+      failure or an export proposal from {!Sort.LEGACY.check_hidden_extrema}. *)
+  type refusal =
+    | Refused of Problem.failure
+    | Proposed of Legacy.proposal
+
+  val prepare :
     settings:Settings.t ->
+    check_only:Defs.loc list ->
+    arms:Problem.arm_premise list ->
+    ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+    ?written:Problem.written_contract ->
+    Defs.quant_ops ->
+    (int * Defs.loc) list ->
+    (int, int) Hashtbl.t ->
+    (Terms.formula * Terms.formula) list ->
+    session
+
+  val quantifier : session -> Quantifier.t
+  val branches : session -> Problem.raw_branch list
+  val is_rec_exchi : session -> int -> bool
+  val last_round : session -> int
+  val set_last_round : session -> int -> unit
+
+  (** Run the fixpoint loop from pass 0 on [session]. [branches] defaults to
+      the session's full positive branches (and must not contain [CFalse]
+      negative checks, which belong to {!prepare}); [call_inputs] applies to
+      the starting pass and its backtracking retries only. *)
+  val run :
+    session ->
+    ?branches:Problem.raw_branch list ->
+    ?call_inputs:Terms.sep_formula list ->
+    unit ->
+    run_outcome
+
+  (** Resume the fixpoint loop on [seed]'s originating session from its
+      solution, phase, and flags. [branches] defaults to the session's full
+      positive branches and must not contain [CFalse] negative checks. *)
+  val resume :
+    seed ->
+    ?branches:Problem.raw_branch list ->
+    ?call_inputs:Terms.sep_formula list ->
+    unit ->
+    run_outcome
+
+  (** Run post-convergence residual, hidden-extrema, negative-clause, and
+      dead-arm checks on [converged]'s originating session without firing
+      [on_unreachable_arm] or building packages. *)
+  val check :
+    can_export:bool -> converged -> (checked, refusal) result
+
+  (** Predicate solution of a validated {!checked} result. *)
+  val solution : checked -> Problem.solution
+
+  (** Check whether [owner]'s instantiated invariant in [solution] is
+      satisfiable across all installed sorts and implies [formula]. *)
+  val owner_implies :
+    session ->
+    owner:Defs.var_name ->
+    solution:Problem.solution ->
+    Terms.formula ->
+    bool
+
+  (** Report unreachable arms (if an observer is installed) and build
+      existential packages for a validated {!checked} result on its originating
+      session. Catches [NoAnswer] and [Contradiction] into a typed settlement
+      failure with empty flags. *)
+  val finish : checked -> (Problem.solve_result, Problem.failure) result
+
+  (** Run post-convergence settlement ([check], defaulting to
+      {!val-check}[ ~can_export:false], followed by {!finish}) on [converged]'s
+      originating session with uniform failure and end-observer handling.
+      Invokes [before_end flags_opt round] before [on_solve_end] on every
+      outcome ([Some result.flags] on convergence, [Some failure.flags] on
+      typed failure, [None] on unexpected exception) so callers publish the
+      round and restored flags through one path before a possibly raising
+      observer runs while still committing packages only after [finalize]
+      returns [Ok result]. *)
+  val finalize :
+    ?check:(converged -> (checked, Problem.failure) result) ->
+    ?before_end:(Defs.solver_flags option -> int -> unit) ->
+    converged ->
+    (Problem.solve_result, Problem.failure * int) result
+
+  (** Run (or resume from [seed]) and settle on a prepared [session].
+      [session] encodes the settings, negative ([CFalse]) checks, arms,
+      unreachable-arm observer, and written contract; callers vary only the
+      optional [seed], positive [branches] selection (defaulting to
+      [branches session]), and starting-pass [call_inputs]. Raises
+      [Invalid_argument] if [seed] belongs to a different session or if
+      [branches] contains a [CFalse] check. *)
+  val solve :
+    session ->
+    ?seed:seed ->
+    ?branches:Problem.raw_branch list ->
+    ?call_inputs:Terms.sep_formula list ->
+    unit ->
+    (Problem.solve_result, Problem.failure * int) result
+
+  (** Solve a fresh normalized constraint system using the phase-driven loop.
+      Convenience wrapper over {!prepare} and {!solve}. Returns [Ok result] on
+      convergence and settlement, or [Error (failure, last_round)] on
+      failure. *)
+  val solve_clauses :
+    settings:Settings.t ->
+    ?call_inputs:Terms.sep_formula list ->
     check_only:Defs.loc list ->
     arms:Problem.arm_premise list ->
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->

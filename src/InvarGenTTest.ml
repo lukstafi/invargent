@@ -253,6 +253,22 @@ let skip_non_63_bit_fixture run =
       skip_if (Sys.int_size <> 63) "63-bit int fixture";
       run ())
 
+(* Every fixture compared by a runnable golden case in [tests], with whether
+   it needs 63-bit ints. Cases skipped with [~todo_reason] are excluded so no
+   target goes uncompared silently. *)
+let golden_targets : (string, bool) Hashtbl.t = Hashtbl.create 300
+
+let register_golden_target ?(needs_63_bit=false) name =
+  let prev = Option.value ~default:false (Hashtbl.find_opt golden_targets name) in
+  Hashtbl.replace golden_targets name (prev || needs_63_bit)
+
+let compare_additional_target name =
+  register_golden_target name;
+  fun out ->
+    assert_equal ~cmp:equal_signature_tokens ~printer:(fun x -> x)
+      (input_file (example_path name ^ ".gadti.target"))
+      (input_file (out ^ ".gadti"))
+
 let test_case ?description ?around ?todo_reason
     ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
     ?drop_assert_false
@@ -263,6 +279,11 @@ let test_case ?description ?around ?todo_reason
     ?abd_rotations ?num_abd_timeout
     ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
     ?(after=fun _ -> ()) file =
+  if Option.is_none todo_reason then (
+    let needs_63_bit = match around with
+      | Some f -> f == skip_non_63_bit_fixture
+      | None -> false in
+    register_golden_target ~needs_63_bit (Filename.basename file));
   fixture_case ?description ?around ?todo_reason file @@ fun case ->
   if !debug then Printexc.record_backtrace true;
   Terms.reset_state ();
@@ -1530,6 +1551,43 @@ let tests =
                   | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
                 Some (place ^ " " ^ msg))) in
         assert_equal ~printer:(String.concat "\n") [] errors);
+      "#477: every .gadti.target parses back and is compared by a golden case" >:: (fun () ->
+        let dir = Filename.dirname (example_path "pointwise_head") in
+        let suffix = ".gadti.target" in
+        let targets =
+          Sys.readdir dir |> Array.to_list
+          |> List.filter (fun file -> Filename.check_suffix file suffix)
+          |> List.sort String.compare in
+        assert_bool "expected .gadti.target fixtures in examples/" (targets <> []);
+        let saved_file = !Defs.current_file_name in
+        let parse_errors = List.filter_map (fun file ->
+            let name = Filename.chop_suffix file suffix in
+            if Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
+            then None
+            else (
+              Terms.reset_state ();
+              let path = Filename.concat dir file in
+              Defs.current_file_name := file;
+              Fun.protect ~finally:(fun () ->
+                  Defs.current_file_name := saved_file;
+                  Terms.reset_state ()) (fun () ->
+                  match In_channel.with_open_text path (fun input ->
+                      let lexbuf = Lexing.from_channel input in
+                      Lexing.set_filename lexbuf path;
+                      ignore (InvarGenT.parse_signature lexbuf)) with
+                  | () -> None
+                  | exception Defs.Report_toplevel (msg, loc) ->
+                    let place = match loc with
+                      | None -> file
+                      | Some loc -> Format.asprintf "%a" Defs.pr_loc loc in
+                    Some (place ^ " " ^ msg)))) targets in
+        let orphans = List.filter_map (fun file ->
+            let name = Filename.chop_suffix file suffix in
+            if Hashtbl.mem golden_targets name then None else Some file) targets in
+        let errors =
+          parse_errors
+          @ List.map (fun file -> file ^ ": no golden test case compares this target") orphans in
+        assert_equal ~printer:(String.concat "\n") [] errors);
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
@@ -2341,7 +2399,7 @@ let bad = function arr ->
         assert_scheme ~check:true "Bool" "flag"
           "let rec flag : Bool = let flag = True in flag");
       "#261: a toplevel let generalizes a value" >:: (fun () ->
-        assert_scheme ~check:true "∀a, b. (a → a, b → b)" "pair"
+        assert_scheme ~check:true "∀a, b. ((a → a), (b → b))" "pair"
           "let pair = ((function x -> x), (function y -> y))";
         (* A match of values is a value. *)
         assert_scheme ~check:true "∀a. a → a" "pick"
@@ -7193,7 +7251,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
         ~todo_reason:"#207: no limit (cost only); unannotated passes via fixed_for_retry (see bench/results/results.csv) and is skipped for CI time; binary_plus_harder_annotated checks with the written type"
         ~around:skip_debug_fixture
         "binary_plus_harder";
-      test_case ~around:skip_debug_fixture "binary_plus_harder_annotated";
+      test_case ~around:skip_debug_fixture
+        ~after:(compare_additional_target "binary_plus_harder")
+        "binary_plus_harder_annotated";
       test_case ~around:skip_debug_fixture "flatten_pairs";
       test_case ~around:skip_debug_fixture "flatten_quadrs";
       test_case ~around:skip_debug_fixture ~ty_abd_timeout:3000 ~abd_rotations:4 "flatten_septs";
