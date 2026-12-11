@@ -1593,19 +1593,60 @@ Hole in m : ∀a. a → Bool
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole};
       assert_hole_report {hole|external let mk_ex : Integer 0 → ∃k[0 ≤ k]. Integer k = "fun x -> x"
+external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = "fun _ _ -> true"
 external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
-let f = fun u -> at_least ? (let id = fun z -> z in clamp u)
-|hole} {hole|File "<src>", line 4, characters 26-27:
-Hole in f : ∀n. Integer n → Bool
+let f_alias_direct = fun u -> at_least ? (let id = fun z -> z in clamp u)
+let f_called_alias = fun u -> at_least ? (let g = fun z -> clamp z in g u)
+let f_called_param = fun u -> (fun k x -> k x) (fun z -> positive z) ?
+let f_returned_param = fun u -> (fun k -> k) (fun z -> positive z) ?
+|hole} {hole|File "<src>", line 5, characters 39-40:
+Hole in f_alias_direct : ∀n. Integer n → Bool
   goal: Integer k
   requires: i=max (n, 0) ∧ i ≤ k
   u : Integer n
   in scope:
     clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
     at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
     mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 6, characters 39-40:
+Hole in f_called_alias : ∀n. Integer n → Bool
+  goal: Integer k
+  requires: i=max (n, 0) ∧ i ≤ k
+  u : Integer n
+  in scope:
+    f_alias_direct : ∀n. Integer n → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+    mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
+File "<src>", line 7, characters 69-70:
+Hole in f_called_param : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    f_called_alias : ∀n. Integer n → Bool
+    f_alias_direct : ∀n. Integer n → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+    mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
+File "<src>", line 8, characters 67-68:
+Hole in f_returned_param : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    f_called_param : ∀a. a → Bool
+    f_called_alias : ∀n. Integer n → Bool
+    f_alias_direct : ∀n. Integer n → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+    mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
+InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: an applied lambda attaches body obligations only to argument holes" >:: (fun () ->
       assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
@@ -1614,6 +1655,7 @@ let f_guarded = fun u -> (fun x -> if 0 <= x then positive x else False) ?
 let f_partial = fun u -> (fun ignored y -> positive u) ?
 let f_tuple = fun u -> (fun x -> (0, (fun y -> positive x))) ?
 let f_ignored_closure = fun u -> (fun x ignored -> x) ? (fun y -> positive u)
+let f_returned_partial = fun u -> (fun k -> k) (fun a b -> positive b) ?
 |hole} {hole|File "<src>", line 2, characters 39-40:
 Hole in f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
   goal: any type
@@ -1663,7 +1705,18 @@ Hole in f_ignored_closure : ∀n, a[0 ≤ n]. Integer n → a
     f_guarded : ∀a. a → Bool
     f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
     positive : ∀n[0 ≤ n]. Integer n → Bool
-InvarGenT: 6 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 7, characters 71-72:
+Hole in f_returned_partial : ∀n, a[0 ≤ n]. a → Integer n → Bool
+  goal: any type
+  u : a
+  in scope:
+    f_ignored_closure : ∀n, a[0 ≤ n]. Integer n → a
+    f_tuple : ∀a, b. a → (Integer 0, b → Bool)
+    f_partial : ∀n, a[0 ≤ n]. Integer n → a → Bool
+    f_guarded : ∀a. a → Bool
+    f_fn_vs_arg : ∀n, a[0 ≤ n]. Integer n → a
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
 ]
 
