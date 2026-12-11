@@ -883,7 +883,7 @@ type arm_check = Check_with_postconditions of int option | No_assertion_goal
 type assertion_goals =
   | No_assertion_goals
   | Collect_assertion_goals of (source_arm * (unit -> arm_check)) list ref * guard_bounds
-  | Certified_assertion_goals of source_arm list * (source_arm * int) list
+  | Check_assertion_goals of source_arm list * (source_arm * int) list
 
 type numeric_band = NumDefs.term guard_band
 (* A call policy types each recursive call at one instance of its scheme,
@@ -1534,7 +1534,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       else concl in
     let checked = impl (neg_prem @ g_cond) arm_concl in
     let checked = match assertion_goals with
-      | Certified_assertion_goals (_, bounds) when List.mem_assq arm bounds ->
+      | Check_assertion_goals (_, bounds) when List.mem_assq arm bounds ->
         (* Make the failed comparison a conclusion at this opening. All uses
            share its call instance. The original negative remains checked. *)
         (match integer_complement (List.nth g_cond (List.assq arm bounds)) with
@@ -3816,7 +3816,7 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
 let solve_item_layers ~propose_call ~refutation ~admitted =
   let exception Key_refuted in
   let open Proposer in
-  (* Layer 1: assertion goals (Collect_assertion_goals -> Certified_assertion_goals
+  (* Layer 1: assertion goals (Collect_assertion_goals -> Check_assertion_goals
      subsets), gated by [Strategy.guard_erasure].
      Peek before collecting so items without an opened-package guarded assert
      or an intervening guard budget leave [guard_erasure] unreached. Budget
@@ -3869,7 +3869,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                                 not (List.exists (function _, _, AssertFalse _ -> true | _ -> false) checked) in
                             if repeated then retry rest
                             else
-                              Problem ({ p with assertion_goals = Certified_assertion_goals (checked, comparisons) }, function
+                              Problem ({ p with assertion_goals = Check_assertion_goals (checked, comparisons) }, function
                                   | Ok ans -> Keep ans
                                   | Error { exn = (NoAnswer (_, _, _, loc) | Contradiction (_, _, _, loc)); _ } ->
                                     let keep = List.filter (fun (_, _, e) -> expr_loc e <> loc) checked in
@@ -5217,7 +5217,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let run_solver ~guard_budget ~mode ~packages ~written ~preserve cn =
       let packages = live_packages packages in
       let solver = match mode, check_excluded with
-        | Certified_assertion_goals ((_ :: _ as checked), _), Some check ->
+        | Check_assertion_goals ((_ :: _ as checked), _), Some check ->
           check (List.map (fun (_, _, body) -> expr_loc body) checked)
         | _ -> solver in
       let solve () = solver ?written ~uses_pos_assertions:!uses_pos_assertions
@@ -5232,7 +5232,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let solution = match guard_budget, mode with
         | Some budget, Collect_assertion_goals (pending, _) when !pending <> [] ->
           run_budgeted budget
-        | Some budget, Certified_assertion_goals _ ->
+        | Some budget, Check_assertion_goals _ ->
           run_budgeted budget
         | _ -> solve () in
       packages, solution in

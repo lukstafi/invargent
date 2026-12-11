@@ -68,7 +68,7 @@
     - {!guard_erasure} ([Infer.solve_item_layers], layer 1; [Infer.infer_prog],
       [run_solver]): marks reach as a budgeted solve exits whenever the shared
       guard budget installed by [Collect_assertion_goals] or
-      [Certified_assertion_goals]
+      [Check_assertion_goals]
       intervened (a work charge was refused, a required-projection stop fired,
       or a subsequent separator check was skipped), including when
       [NumS.strict_deadcode_unsat] catches [Guard_search_limit] locally or when
