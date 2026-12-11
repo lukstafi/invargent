@@ -641,10 +641,34 @@ let c2_disjelim_and_neg_tests =
           assert_same_disj "Observe mode affine_search" r_o r_n;
           assert_equal ~msg:"Observe ref transition matches" !obs_o !obs_n;
           assert_bool "Observe saw affine opportunity" (!obs_n = NumDefs.Possible);
+          NumS.affine_search := NumDefs.Ordinary;
+          (* Ratio 5:7 exceeds disjelim_rotations=3, so Ordinary misses 7i + 5j <= 35
+             while Recover synthesizes it via aggregate_result_caps. *)
+          let simplex_brs = [
+            [], parse_num_formula "0 <= i ∧ i <= 5 ∧ j = 0";
+            [], parse_num_formula "i = 0 ∧ 0 <= j ∧ j <= 7";
+          ] in
+          let ord_r =
+            Terms.preserving_fresh_ids (fun () ->
+                N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+                  ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
+                  ~initstep:false simplex_brs) in
+          check "Ordinary mode without aggregate_result_caps"
+            ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+            ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
+            ~initstep:false simplex_brs;
           NumS.affine_search := NumDefs.Recover;
+          let rec_r =
+            Terms.preserving_fresh_ids (fun () ->
+                N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+                  ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
+                  ~initstep:false simplex_brs) in
           check "Recover mode aggregate_result_caps"
-            ~target_vs:(vars_of_list [i; j]) ~preserve ~bvs:preserve
-            ~param_bvs:(VarSet.singleton k) ~guess:false ~initstep:false aff_brs));
+            ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+            ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
+            ~initstep:false simplex_brs;
+          assert_bool "Recover emits aggregate cap missing in Ordinary mode"
+            (pr_disj ord_r <> pr_disj rec_r)));
 
     "c2: disjelim knob plumbing (disjelim_rotations, max_opti_postcond, max_subopti_postcond, subopti_of_cst)" >:: (fun () ->
       let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
@@ -692,8 +716,16 @@ let c2_disjelim_and_neg_tests =
             let with_sub = run sub_brs in
             assert_bool "max_subopti_postcond=0 drops Subopti vs 4"
               (pr_disj zero_sub <> pr_disj with_sub);
+            let cst_brs = [
+              [], parse_num_formula "i <= 5 ∧ 0 <= j";
+              [], parse_num_formula "i <= j ∧ 0 <= j";
+            ] in
+            NumS.subopti_of_cst := `Both_sides;
+            let cst_both = run cst_brs in
             NumS.subopti_of_cst := `No_sides;
-            ignore (run sub_brs);
+            let cst_none = run cst_brs in
+            assert_bool "subopti_of_cst=No_sides drops constant-arm Subopti vs Both_sides"
+              (pr_disj cst_both <> pr_disj cst_none);
             NumS.disjelim_rotations := 1;
             let rot_brs = [
               [], parse_num_formula "0 <= i ∧ i <= 2 ∧ 0 <= j ∧ j <= 1";
