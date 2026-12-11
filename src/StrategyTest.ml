@@ -41,9 +41,6 @@ let infer_fixture file =
 type change =
   | Rejects of InvarGenTTest.rejection
   | Rejects_saying of string  (** a rejection that [rejection] does not name *)
-  | Rejects_rigid_or of string * InvarGenTTest.rejection
-    (** under [-rigid_schemes], refuses with a message naming the string;
-        otherwise fails with the rejection class *)
   | Other_type
 
 (* Each strategy with a fixture whose outcome changes when that strategy
@@ -77,7 +74,7 @@ let witnesses : (Strategy.t * string * change) list =
     cycle_word, "word_guard_cycle", r Num_abduction;
     cycle_spectral, "spectral_cyclic_value", r Num_abduction;
     cycle_caller, "caller_cyclic_value",
-      Rejects_rigid_or ("The written type of starts is a contract", Num_abduction);
+      Rejects_saying "The written type of starts is a contract";
     cycle_folded, "folded_quadratic_cycle", r Num_abduction;
     alias_reuse, "weighted_prefix_cycle", Other_type;
   ]
@@ -116,11 +113,6 @@ let tests = "Strategy" >::: [
             assert_bool (file ^ " does not reach " ^ s.Strategy.name ^ " by default")
               reached;
             let off = Strategy.without [s.Strategy.name] (fun () -> infer_fixture file) in
-            let expected = match expected with
-              | Rejects_rigid_or (part, reason) ->
-                if !InvarGenT.rigid_schemes then Rejects_saying part
-                else Rejects reason
-              | other -> other in
             match default, off, expected with
             | Error exn, _, _ ->
               assert_failure (file ^ " is rejected by default: " ^ Printexc.to_string exn)
@@ -138,7 +130,6 @@ let tests = "Strategy" >::: [
                 (not (Aux.equal_modulo_layout before after))
             | Ok _, Error exn, Other_type ->
               assert_failure (file ^ " is rejected without " ^ s.Strategy.name ^ ": "
-                              ^ Printexc.to_string exn)
-            | _, _, Rejects_rigid_or _ -> assert false))
+                              ^ Printexc.to_string exn)))
       witnesses;
   ]

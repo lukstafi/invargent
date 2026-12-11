@@ -849,6 +849,11 @@ let lacks ?binder_images ~ambient ~written ~published () =
   preserving_fresh_ids (fun () ->
       lacks_raw ?binder_images ~ambient ~written ~published ())
 
+let covers_written_domain written published =
+  match lacks ~ambient:[] ~written ~published () with
+  | Satisfied, _, _ -> true
+  | (Strengthened _ | Undetermined _), _, _ -> false
+
 (* Collect every local written scheme of a source expression keyed by [(loc, name)]. *)
 let collect_local_written exprs =
   let tbl = Hashtbl.create 8 in

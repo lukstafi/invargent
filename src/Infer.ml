@@ -3034,72 +3034,6 @@ let strictly_broader_guard (vs,old_guard,old_ty) (ws,new_guard,new_ty) =
     | _ -> false
   with Not_found | Contradiction _ -> false
 
-(* True when every instance admitted by the written scheme is already an
-   instance of the inferred scheme, so a value-pattern retry cannot broaden
-   the published guard. Handles numeric guards whose inferred variables are
-   determined by the type and single-cell linear projection for rational
-   existential variables. Fails closed on non-numeric constraints, type
-   mismatches, integer existential variables, extremum constraints mentioning
-   existential variables, or projection limits. *)
-let covers_written_domain (_, written_guard, written_ty) inferred loc =
-  preserving_fresh_ids @@ fun () ->
-  let gvs, guard, ty = freshen_val_scheme inferred in
-  let gvs_set = vars_of_list gvs in
-  let rec match_typ (num_sb, typ_sb, eqs as acc) a b =
-    match a, b with
-    | Fun (a1, b1), Fun (a2, b2) ->
-      match_typ (match_typ acc a1 a2) b1 b2
-    | TCons (c1, args1), TCons (c2, args2)
-      when c1 = c2 && List.length args1 = List.length args2 ->
-      List.fold_left2 match_typ acc args1 args2
-    | _ when typ_is_numeric a && typ_is_numeric b ->
-      (match index_variable a with
-       | Some v when VarSet.mem v gvs_set && not (VarMap.mem v num_sb) &&
-                     typ_fits_sort b (var_sort v) ->
-         VarMap.add v (NumS.num_of b) num_sb, typ_sb, eqs
-       | _ ->
-         num_sb, typ_sb, NumDefs.Eq (NumS.num_of a, NumS.num_of b, loc) :: eqs)
-    | _ when typ_sort a = typ_sort b ->
-      (match a with
-       | TVar v when VarSet.mem v gvs_set ->
-         (match VarMap.find_opt v typ_sb with
-          | Some prev when prev = b -> acc
-          | Some _ -> raise Not_found
-          | None -> num_sb, VarMap.add v b typ_sb, eqs)
-       | _ when a = b -> acc
-       | _ -> raise Not_found)
-    | _ -> raise Not_found in
-  let is_extremum = function
-    | NumDefs.Opti _ | NumDefs.Subopti _ -> true
-    | NumDefs.Eq _ | NumDefs.Leq _ -> false in
-  try
-    let num_sb, _, eqs = match_typ (VarMap.empty, VarMap.empty, []) ty written_ty in
-    let written_num = numeric_admission written_guard
-    and guard_num = numeric_admission guard in
-    let max_rows = 4096 in
-    let goal = List.map (NumDefs.nsubst_atom num_sb) (eqs @ guard_num) in
-    let rem = VarSet.inter (NumDefs.fvs_formula goal)
-        (VarSet.filter (fun v ->
-             is_numeric_sort (var_sort v) && not (VarMap.mem v num_sb)) gvs_set) in
-    let mentions_rem_extremum = List.exists (fun atom ->
-        is_extremum atom &&
-        not (VarSet.is_empty (VarSet.inter rem (NumDefs.fvs_atom atom)))) goal in
-    if not (VarSet.is_empty rem) &&
-       (VarSet.exists (fun v -> var_sort v = Int_sort) rem || mentions_rem_extremum) then
-      false
-    else
-    match NumS.satisfiable ~max_rows written_num with
-    | Left _ -> false
-    | Right state ->
-      if VarSet.is_empty rem then
-        NumS.implies_cnj ~max_rows state goal
-      else
-        match NumS.project_exists ~max_rows ~vars:rem goal with
-        | [projected] -> NumS.implies_cnj ~max_rows state projected
-        | _ -> false
-  with Not_found | Contradiction _ | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false
-     | Failure msg when msg = "int_of_big_int" -> false
-
 (* A recursive occurrence instantiates the quantified variables of the written
    scheme. When their projection fits in a scheme predicate, give that domain
    directly to the abducer. Replay still checks the original signature. *)
@@ -5248,7 +5182,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
   !uses
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
-    ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_written_schemes
+    ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes
+    ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) solver prog =
   (* The thesis gives [let rec x = e] a meaning only for a value [e], as
      [μx.v]. Refuse any other right-hand side before typing anything: a
@@ -5362,7 +5297,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         contract = None;
         guard_budget;
       } in
-    let checking_rigid = on_written_schemes <> None in
+    let item_has_written source =
+      match snd source with
+      | LetRecVal (_, _, e, w_opt, tests, _) ->
+        w_opt <> None || List.exists has_written_local (e :: tests)
+      | LetVal (_, _, e, w_opt, _) ->
+        w_opt <> None || has_written_local e
+      | _ -> false in
     let infer_one source remaining =
       (* A definition with a hole reports it from the selected candidate,
          when the caller asked for reports (#432). Without that request a
@@ -5375,8 +5316,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         on_holes <> None &&
         Terms.struct_item_holes
           ~filter:(function Cases _ -> true | Fill -> false) (snd source) <> [] in
+      let checks_written = item_has_written source in
       let item_reporting ~leaf ~layers p =
-        if reports_holes || checking_rigid then (
+        if reports_holes || checks_written then (
           let produced = ref [] in
           let finish ans =
             let fc, holes, solved = finish_with_meta ans in
@@ -5389,9 +5331,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             (match on_holes with
              | Some report when reports_holes -> report (holes fc.Proposer.items)
              | _ -> ());
-            Option.iter (fun check_fn ->
-                check_fn (Contract.check_item ~solved (snd source) fc.Proposer.items))
-              on_written_schemes in
+            if checks_written then
+              on_written_schemes (Contract.check_item ~solved (snd source) fc.Proposer.items) in
           Proposer.item ~selected driver ~finish ~leaf ~layers p)
         else Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
       if Trace.any_enabled () then (match snd source with
@@ -5516,7 +5457,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let paired_openings = ref [] in
             let package_openings = ref [] in
             let holes = if reports_holes then Some (ref []) else None in
-            let local_written = if checking_rigid then Some (ref []) else None in
+            let has_local_w = List.exists has_written_local (p.expr :: p.tests) in
+            let local_written = if has_local_w then Some (ref []) else None in
             let chi_id, _, cn, e, tests, elim_cells, preserve =
               constr_gen_letrec ~paired_openings ~package_openings ?holes ?local_written ?call_signature
                 ~assume_precondition
@@ -5567,7 +5509,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   ILetRecVal (docu, x, e, typ_sch, tests,
                               { opened = elim_extypes; packages = pkg_ws; uses = idx_uses }, prov, loc) in
               let solved =
-                if not checking_rigid then Contract.empty_item_solved
+                if defsig_sch = None && not has_local_w then Contract.empty_item_solved
                 else
                   let binder_images = match defsig_sch with
                     | Some wsch ->
@@ -5672,7 +5614,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   switch = Some Strategy.value_patterns;
                   ask = On_answer (fun p incumbent ->
                       (* Check [peek_enabled] without marking reached so [-disable value_patterns]
-                         skips [covers_written_domain] and forcing [value_families]. *)
+                         skips [Contract.covers_written_domain] and forcing [value_families]. *)
                       if not (p.ctx.peek_enabled Strategy.value_patterns) then None
                       else
                         let ans = found_value incumbent in
@@ -5680,7 +5622,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                         | [], Some ((_, (_ :: _ as guard), ty) as best_scheme) ->
                           let covered = match defsig_sch with
                             | Some ((_, _ :: _, _) as written_scheme) ->
-                              covers_written_domain written_scheme best_scheme loc
+                              Contract.covers_written_domain written_scheme best_scheme
                             | _ -> false in
                           if covered then None
                           else
@@ -5783,7 +5725,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             uses_pos_assertions := false;
             let package_openings = ref [] in
             let holes = if reports_holes then Some (ref []) else None in
-            let local_written = if checking_rigid then Some (ref []) else None in
+            let has_local_w = has_written_local p.expr in
+            let local_written = if has_local_w then Some (ref []) else None in
             let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
               constr_gen_let ~package_openings ?holes ?local_written ~written:sig_cn
                 ~assertion_goals:p.assertion_goals p.ctx.gamma p_pat p.expr t in
@@ -5926,7 +5869,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       ~written:(defsig <> None) ~annotated ~constructors
                       sb_raw sb_chi nice_sb !recorded in
               let solved =
-                if not checking_rigid then Contract.empty_item_solved
+                if defsig_sch = None && not has_local_w then Contract.empty_item_solved
                 else
                   let binder_images = match defsig_sch with
                     | Some wsch ->

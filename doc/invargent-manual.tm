@@ -881,6 +881,22 @@
   monomorphic, one should use the <verbatim|let rec<math|\<ldots\>>in> syntax
   to get a polymorphic <verbatim|let>-binding.
 
+  Toplevel <verbatim|let> and <verbatim|let rec> definitions and local
+  <verbatim|let rec<math|\<ldots\>>in> definitions may carry a written type
+  scheme, as in <verbatim|let rec f : <math|\<forall\>>n[0 <math|\<leq\>> n].
+  Integer n <math|\<rightarrow\>> Bool = ...>. A written scheme is rigid by
+  default: inference takes its precondition as a premise of the body, adds no
+  atom to it, and neither equates nor instantiates its variables. Putting
+  <verbatim|_> as a conjunct of the precondition (as in
+  <verbatim|<math|\<forall\>>n[_]. ...>,
+  <verbatim|<math|\<forall\>>n[0 <math|\<leq\>> n <math|\<wedge\>> _]. ...>,
+  or <verbatim|<math|\<forall\>>[_]. ...> on a local helper over enclosing
+  variables) marks the scheme flexible and lets inference add atoms and
+  specialize variables. Declarations without a body (<verbatim|external>,
+  <verbatim|datacons>, <verbatim|type +=>) refuse <verbatim|_>. Generated
+  <verbatim|.gadti>, <verbatim|.ml>, and Horn outputs print the solved scheme
+  without <verbatim|_>.
+
   Tests list expressions of type <verbatim|Bool> that at runtime have to
   evaluate to <verbatim|True>. Type inference is affected by the constraints
   generated to typecheck the expressions.

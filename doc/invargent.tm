@@ -400,16 +400,16 @@
   <math|\<delta\><rprime|'><wide|=|\<dot\>><around*|(|<wide|\<alpha\>|\<bar\>>|)>\<in\>\<varphi\>>
   are substituted-out by <math|<around*|[|<wide|\<alpha\>|\<bar\>>\<assign\><wide|r|\<bar\>>|]>>.
 
-  For simplicity, only toplevel definitions accept type and invariant
-  annotations from the user. The constraints are modified according to the
+  Toplevel definitions (<verbatim|LetRecVal>, <verbatim|LetVal>) and local
+  <verbatim|let rec> definitions (<verbatim|Letrec>) accept written type
+  schemes from the user. The constraints are modified according to the
   <math|<around*|\<llbracket\>|\<Gamma\>,\<Sigma\>\<vdash\>ce:\<forall\><wide|\<alpha\>|\<bar\>><around|[|D|]>.\<tau\>|\<rrbracket\>>>
-  rule. Where <verbatim|Letrec> uses a fresh variable <math|\<beta\>>,
-  <verbatim|LetRecVal> incorporates the type from the annotation. The
-  annotation is considered partial, <math|D> becomes part of the constraint
-  generated for the recursive function but more constraints will be added if
-  needed. The polymorphism of <math|\<forall\><wide|\<alpha\>|\<bar\>>>
-  variables from the annotation is preserved since they are universally
-  quantified in the generated constraint.
+  rule, incorporating <math|D> as a premise of the body and the annotated
+  type into the definition. By default a written scheme is rigid: after
+  selection, the contract check verifies that <math|D> entails the published
+  precondition and that no written variable was equated or instantiated.
+  Putting <verbatim|_> as a conjunct of the precondition marks the annotation
+  flexible so inference may add constraints and specialize variables.
 
   The constraints solver returns three components: the <em|residue>, which
   implies the constraint when the predicate variables are instantiated, and
