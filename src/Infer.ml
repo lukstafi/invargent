@@ -1074,6 +1074,12 @@ let run_obs_graph ?on_hole_obs recorded root =
   let next_val_id = ref 0 in
   let attached_done = Hashtbl.create 32 in
   let has_holes (lo, hi) oe = oe.oe_lo <= oe.oe_hi && oe.oe_lo <= hi && lo <= oe.oe_hi in
+  let can_reach_hole allowed env oe =
+    has_holes allowed oe
+    || List.exists (fun x ->
+           match List.assoc_opt x env with
+           | Some v -> obs_val_has_holes v
+           | None -> false) oe.oe_fvs in
   let intersect (lo1, hi1) (lo2, hi2) = (max lo1 lo2, min hi1 hi2) in
   let mark_exhausted_in (lo, hi) =
     List.iter (fun h ->
@@ -1198,8 +1204,8 @@ let run_obs_graph ?on_hole_obs recorded root =
       let env' = bind_obs_env env whole_names other_names v in
       let res = walk allowed env' body in
       List.iter (fun boe ->
-          if has_holes allowed boe then
-            ignore (walk (intersect allowed (boe.oe_lo, boe.oe_hi)) env' boe))
+          if can_reach_hole allowed env' boe then
+            ignore (walk allowed env' boe))
         extra;
       res
     | Oe_letrec (x, rhs, body) ->
@@ -1255,11 +1261,12 @@ let run_obs_graph ?on_hole_obs recorded root =
           Hashtbl.replace discover_cache key Ov_none;
           let env' = bind_obs_env cap_env whole_names other_names v2 in
           let res = walk eff_allowed env' body in
-          List.iter (fun (bw, bo, boe) ->
-              if has_holes eff_allowed boe then
-                ignore (walk (intersect eff_allowed (boe.oe_lo, boe.oe_hi))
-                          (bind_obs_env env' bw bo Ov_none) boe))
-            branches;
+          if any_holes then
+            List.iter (fun (bw, bo, boe) ->
+                let branch_env = bind_obs_env cap_env bw bo v2 in
+                if can_reach_hole eff_allowed branch_env boe then
+                  ignore (walk eff_allowed branch_env boe))
+              branches;
           Hashtbl.replace discover_cache key res;
           res
         end in
@@ -1336,9 +1343,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           fvs, merge_range [rhs; body]
         | Oe_lam (_, whole, other, body, branches) ->
           let body_fvs = drop_names (whole @ other) body.oe_fvs in
-          let branch_fvs = List.filter_map (fun (bw, bo, boe) ->
-              if boe.oe_lo <= boe.oe_hi then Some (drop_names (bw @ bo) boe.oe_fvs)
-              else None) branches in
+          let branch_fvs = List.map (fun (bw, bo, boe) ->
+              drop_names (bw @ bo) boe.oe_fvs) branches in
           let fvs = merge_fvs (body_fvs :: branch_fvs) in
           fvs, merge_range (body :: List.map (fun (_, _, boe) -> boe) branches)
         | Oe_attach (_, inner) ->
@@ -1533,7 +1539,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
               ~constrain_scrutinee:(not in_neg && all_neg)
               0 gamma t1 t2 cl in
           let add_branch acc e =
-            if e.oe_lo <= e.oe_hi then (whole_names, other_names, e) :: acc else acc in
+            if e.oe_id <> 0 || e.oe_lo <= e.oe_hi then (whole_names, other_names, e) :: acc else acc in
           let arm0_oe, branches =
             if first then
               Some (whole_names, other_names, cl_oe),

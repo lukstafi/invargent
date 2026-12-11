@@ -1972,6 +1972,41 @@ Hole in f_callback_passed : ∀a. a → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 9 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#470: match-arm replay binds each arm to its own pattern and reaches outer callbacks" >:: (fun () ->
+      assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let f_guarded_cb = fun u -> match (fun cb x -> cb x) with k when u <= 10 -> k (fun z -> positive z) ? | _ -> False
+let f_later_arm_outer = fun u v -> let k = fun cb x -> False in (function k when v <= 0 -> False | _ -> k (fun z -> positive u) ?) (fun cb x -> cb x)
+let f_match_arms_cb = fun b -> let cb = fun k -> k ? in match b with True -> cb (fun z -> positive z) | False -> cb (fun z -> positive z)
+|hole} {hole|File "<src>", line 2, characters 100-101:
+Hole in f_guarded_cb : ∀n. Integer n → Bool
+  goal: Integer i
+  given: n ≤ 10
+  requires: 0 ≤ i
+  u : Integer n
+  k : (Integer i → Bool) → Integer i → Bool
+  in scope:
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 3, characters 128-129:
+Hole in f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
+  goal: a
+  u : Integer k
+  v : Integer n
+  k : (b → Bool) → a → Bool
+  in scope:
+    f_guarded_cb : ∀n. Integer n → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+File "<src>", line 4, characters 51-52:
+Hole in f_match_arms_cb : Bool → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  b : Bool
+  k : Integer n → Bool
+  in scope:
+    f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
+    f_guarded_cb : ∀n. Integer n → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in
       Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun x -> true\"\n";
