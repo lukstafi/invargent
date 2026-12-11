@@ -5544,26 +5544,33 @@ class ToolOutputDecodingTest(unittest.TestCase):
         self.assertEqual(err, "t10 \\xe2\\x86")
 
     def test_run_split_decodes_truncated_utf8_on_timeout(self):
-        # Real child: writes the first two bytes of UTF-8 U+2192 plus CRLF
-        # unbuffered, leaves stderr unread (None), and sleeps past timeout.
+        # Real child: POSIX /bin/sh builtin printf writes the first two bytes
+        # of UTF-8 U+2192 plus CRLF without interpreter startup latency, leaves
+        # stderr unread (None), and execs sleep so timeout kill closes pipes.
         cmd = [
-            sys.executable, "-I", "-c",
-            "import os, time; os.write(1, b't10 \\xe2\\x86\\r\\n'); time.sleep(60)",
+            "/bin/sh", "-c",
+            "printf 't10 \\342\\206\\r\\n'; exec sleep 60",
         ]
         status, out, err, _ = evaluate.run_split(cmd, 2)
         self.assertIsNone(status)
         self.assertEqual(out, "t10 \\xe2\\x86\n")
         self.assertEqual(err, "")
 
-        # Deterministic control for non-UTF-8 stderr with unread (None) stdout.
-        exc = subprocess.TimeoutExpired(
-            cmd=["x"], timeout=1, output=None, stderr=b"err \xff\r\n"
-        )
-        with mock.patch.object(evaluate.subprocess, "run", side_effect=exc):
-            status2, out2, err2, _ = evaluate.run_split(["x"], 1)
-        self.assertIsNone(status2)
-        self.assertEqual(out2, "")
-        self.assertEqual(err2, "err \\xff\n")
+        # Deterministic controls for partial non-UTF-8 on either stream while
+        # the other stream is unread (None).
+        for raw_out, raw_err, exp_out, exp_err in (
+            (b"t10 \xe2\x86\r\n", None, "t10 \\xe2\\x86\n", ""),
+            (None, b"err \xff\r\n", "", "err \\xff\n"),
+        ):
+            with self.subTest(raw_out=raw_out, raw_err=raw_err):
+                exc = subprocess.TimeoutExpired(
+                    cmd=["x"], timeout=1, output=raw_out, stderr=raw_err
+                )
+                with mock.patch.object(evaluate.subprocess, "run", side_effect=exc):
+                    status2, out2, err2, _ = evaluate.run_split(["x"], 1)
+                self.assertIsNone(status2)
+                self.assertEqual(out2, exp_out)
+                self.assertEqual(err2, exp_err)
 
     def test_first_line_and_strategies_decode_invalid_utf8(self):
         cmd_out = [
