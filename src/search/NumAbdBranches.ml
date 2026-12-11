@@ -447,23 +447,31 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
          !cache_hits * 10 < !cache_hits + !cache_misses then (
         cache_active := false;
         ValidateTbl.clear validate_cache) in
+    let notify_validate kind ~hit ~rows ~guarded =
+      match venv.on_validate with
+      | None -> ()
+      | Some observe -> observe { NumEnv.kind; hit; rows; guarded } in
     let solve_validated kind ~ei_hash ~eqn_hash ~charge
         ~eqs ~ineqs ~optis ~suboptis ~eqn ~ineqn =
-      if guarded || not !cache_active then (
-        let rows = ref 0 in
-        let counted_charge n = rows := !rows + n; charge n in
-        match
-          solve ~charge:counted_charge ~eqs ~ineqs ~optis ~suboptis
-            ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v
-        with
-        | st ->
-          venv.on_event
-            (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded });
-          st, dummy_hash
-        | exception exn ->
-          venv.on_event
-            (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded });
-          raise exn)
+      if guarded || not !cache_active then
+        match venv.on_validate with
+        | None ->
+          solve ~charge ~eqs ~ineqs ~optis ~suboptis
+            ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v,
+          dummy_hash
+        | Some observe ->
+          let rows = ref 0 in
+          let counted_charge n = rows := !rows + n; charge n in
+          (match
+             solve ~charge:counted_charge ~eqs ~ineqs ~optis ~suboptis
+               ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v
+           with
+           | st ->
+             observe { NumEnv.kind; hit = false; rows = !rows; guarded };
+             st, dummy_hash
+           | exception exn ->
+             observe { NumEnv.kind; hit = false; rows = !rows; guarded };
+             raise exn)
       else
         let key =
           ValidateKey.make ~ei_hash:(Lazy.force ei_hash)
@@ -473,14 +481,12 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
         | Some (Valid_ok (st, out_h, rows)) ->
           incr cache_hits;
           if rows > 0 then charge rows;
-          venv.on_event
-            (NumEnv.Validate_solve { kind; hit = true; rows; guarded = false });
+          notify_validate kind ~hit:true ~rows ~guarded:false;
           st, out_h
         | Some (Valid_contr (e, rows)) ->
           incr cache_hits;
           if rows > 0 then charge rows;
-          venv.on_event
-            (NumEnv.Validate_solve { kind; hit = true; rows; guarded = false });
+          notify_validate kind ~hit:true ~rows ~guarded:false;
           raise e
         | None ->
           let rows = ref 0 in
@@ -497,20 +503,17 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
               else dummy_hash in
             if !cache_active && ValidateTbl.length validate_cache < max_validate_cache then
               ValidateTbl.add validate_cache key (Valid_ok (st, out_h, !rows));
-            venv.on_event
-              (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded = false });
+            notify_validate kind ~hit:false ~rows:!rows ~guarded:false;
             st, out_h
           | exception (Terms.Contradiction _ as e) ->
             record_miss ();
             if !cache_active && ValidateTbl.length validate_cache < max_validate_cache then
               ValidateTbl.add validate_cache key (Valid_contr (e, !rows));
-            venv.on_event
-              (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded = false });
+            notify_validate kind ~hit:false ~rows:!rows ~guarded:false;
             raise e
           | exception exn ->
             record_miss ();
-            venv.on_event
-              (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded = false });
+            notify_validate kind ~hit:false ~rows:!rows ~guarded:false;
             raise exn in
     let chi_sb = lazy (
       local_split ~cmp_v:q.cmp_v ~bvs ~xbvs

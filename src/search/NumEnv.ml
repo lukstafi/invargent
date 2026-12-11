@@ -88,6 +88,13 @@ type retry_mode = Direct | Const_global | Const_local
 type split_mode = Unsplit | Split | Unsplit_fallback
 type validate_query_kind = Validate_prem | Validate_concl | Validate_live
 
+type validate_solve = {
+  kind : validate_query_kind;
+  hit : bool;
+  rows : int;
+  guarded : bool;
+}
+
 type event =
   | Abd of {
       iter_no : int;
@@ -111,12 +118,6 @@ type event =
     }
   | Proved of { iter_no : int; site : string option; goals : formula }
   | Witness_order of { source : string; displaced : string }
-  | Validate_solve of {
-      kind : validate_query_kind;
-      hit : bool;
-      rows : int;
-      guarded : bool;
-    }
 
 type quietly = { quietly : 'a. (unit -> 'a) -> 'a }
 
@@ -128,6 +129,7 @@ type t = {
   strategy_on : strategy -> bool;
   traced : unit -> bool;
   on_event : event -> unit;
+  on_validate : (validate_solve -> unit) option;
   quietly : quietly;
 }
 
@@ -139,6 +141,7 @@ let default_env = {
   strategy_on = (fun _ -> true);
   traced = (fun () -> false);
   on_event = ignore;
+  on_validate = None;
   quietly = { quietly = fun f -> f () };
 }
 

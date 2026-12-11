@@ -310,7 +310,6 @@ let emit_num_event = function
     if Trace.enabled () then
       Trace.emit ("TRACE num_abd witness-order source=[" ^ Trace.one_line source ^
                   "] displaced=[" ^ Trace.one_line displaced ^ "]")
-  | NumEnv.Validate_solve _ -> ()
 
 let num_env () : NumEnv.t =
   let guard =
@@ -362,6 +361,7 @@ let num_env () : NumEnv.t =
     strategy_on = (fun s -> Strategy.on (strategy_of_num s));
     traced = Trace.enabled;
     on_event = emit_num_event;
+    on_validate = None;
     quietly = {
       NumEnv.quietly = fun f -> fst (Trace.capture ~search:false ~answers:false f)
     };

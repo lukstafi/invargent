@@ -1662,7 +1662,6 @@ type r4_counts = {
   mutable guarded_hits : int;
   mutable hit_rows_pos : int;
   mutable validate_limits : (int * int) list;
-  mutable hit_followed_by_limit : int;
   mutable cutoff_tripped : bool;
   mutable misses_after_cutoff : int;
   mutable hits_after_cutoff : int;
@@ -1675,7 +1674,6 @@ let fresh_r4_counts () = {
   guarded_total = 0; guarded_hits = 0;
   hit_rows_pos = 0;
   validate_limits = [];
-  hit_followed_by_limit = 0;
   cutoff_tripped = false;
   misses_after_cutoff = 0;
   hits_after_cutoff = 0;
@@ -1683,7 +1681,6 @@ let fresh_r4_counts () = {
 
 let run_observed_abd ~settings q call ~discard ~negatives brs =
   let counts = fresh_r4_counts () in
-  let last_was_pos_hit = ref false in
   let call_hits = ref 0 in
   let call_misses = ref 0 in
   let call_cutoff = ref false in
@@ -1693,48 +1690,42 @@ let run_observed_abd ~settings q call ~discard ~negatives brs =
         let on_event ev =
           (match ev with
            | NumEnv.Abd _ ->
-             last_was_pos_hit := false;
              call_hits := 0;
              call_misses := 0;
              call_cutoff := false
-           | NumEnv.Validate_solve { kind; hit; rows; guarded } ->
-             if guarded then (
-               last_was_pos_hit := false;
-               counts.guarded_total <- counts.guarded_total + 1;
-               if hit then counts.guarded_hits <- counts.guarded_hits + 1)
-             else (
-               last_was_pos_hit := hit && rows > 0;
-               if hit && rows > 0 then
-                 counts.hit_rows_pos <- counts.hit_rows_pos + 1;
-               if !call_cutoff then (
-                 if hit then counts.hits_after_cutoff <- counts.hits_after_cutoff + 1
-                 else counts.misses_after_cutoff <- counts.misses_after_cutoff + 1)
-               else (
-                 if hit then incr call_hits
-                 else (
-                   incr call_misses;
-                   if !call_misses >= 1024 &&
-                      !call_hits * 10 < !call_hits + !call_misses then (
-                     call_cutoff := true;
-                     counts.cutoff_tripped <- true)));
-               match kind with
-               | NumEnv.Validate_prem ->
-                 counts.prem_total <- counts.prem_total + 1;
-                 if hit then counts.prem_hits <- counts.prem_hits + 1
-               | NumEnv.Validate_concl ->
-                 counts.concl_total <- counts.concl_total + 1;
-                 if hit then counts.concl_hits <- counts.concl_hits + 1
-               | NumEnv.Validate_live ->
-                 counts.live_total <- counts.live_total + 1;
-                 if hit then counts.live_hits <- counts.live_hits + 1)
            | NumEnv.Limit { check = "abd_branches.validate"; used; limit } ->
-             counts.validate_limits <- (used, limit) :: counts.validate_limits;
-             if !last_was_pos_hit then (
-               counts.hit_followed_by_limit <- counts.hit_followed_by_limit + 1;
-               last_was_pos_hit := false)
+             counts.validate_limits <- (used, limit) :: counts.validate_limits
            | _ -> ());
           base.on_event ev in
-        { base with NumEnv.on_event }
+        let on_validate ({ NumEnv.kind; hit; rows; guarded } : NumEnv.validate_solve) =
+          if guarded then (
+            counts.guarded_total <- counts.guarded_total + 1;
+            if hit then counts.guarded_hits <- counts.guarded_hits + 1)
+          else (
+            if hit && rows > 0 then
+              counts.hit_rows_pos <- counts.hit_rows_pos + 1;
+            if !call_cutoff then (
+              if hit then counts.hits_after_cutoff <- counts.hits_after_cutoff + 1
+              else counts.misses_after_cutoff <- counts.misses_after_cutoff + 1)
+            else (
+              if hit then incr call_hits
+              else (
+                incr call_misses;
+                if !call_misses >= 1024 &&
+                   !call_hits * 10 < !call_hits + !call_misses then (
+                  call_cutoff := true;
+                  counts.cutoff_tripped <- true)));
+            match kind with
+            | NumEnv.Validate_prem ->
+              counts.prem_total <- counts.prem_total + 1;
+              if hit then counts.prem_hits <- counts.prem_hits + 1
+            | NumEnv.Validate_concl ->
+              counts.concl_total <- counts.concl_total + 1;
+              if hit then counts.concl_hits <- counts.concl_hits + 1
+            | NumEnv.Validate_live ->
+              counts.live_total <- counts.live_total + 1;
+              if hit then counts.live_hits <- counts.live_hits + 1) in
+        { base with NumEnv.on_event; on_validate = Some on_validate }
     end) in
   let res = Observed.abd ~settings q call ~discard ~negatives brs in
   res, counts
@@ -1757,6 +1748,28 @@ let c4_validate_memo_tests =
     true, [],
     (if prem = "" then [] else parse_num_formula prem),
     parse_num_formula concl in
+  (* Matches NumSTest.run_brs quantifier ordering (Same_params) and bound
+     variables (conclusion variables minus universals) so the #361 controls
+     exercise the exact same problem instances on oracle and native. *)
+  let run_brs_pair ~settings ~unis pairs =
+    let brs = List.map br_of pairs in
+    let qc = {
+      empty_q with
+      cmp_v = (fun _ _ -> Same_params);
+      uni_v = (fun v -> VarSet.mem v unis);
+    } in
+    let bvs =
+      List.fold_left (fun acc (_, _, _, c) ->
+          VarSet.union acc (VarSet.diff (fvs_formula c) unis))
+        VarSet.empty brs in
+    let call = mk_abd_call ~bvs () in
+    let ro =
+      Terms.preserving_fresh_ids (fun () ->
+          O.abd ~settings qc call ~discard:[] ~negatives:[] brs) in
+    let rn, counts =
+      Terms.preserving_fresh_ids (fun () ->
+          run_observed_abd ~settings qc call ~discard:[] ~negatives:[] brs) in
+    ro, rn, counts in
   let run_case ~settings ~unis ?(discard = []) pairs =
     let brs = List.map br_of pairs in
     let all_vs =
@@ -1773,15 +1786,18 @@ let c4_validate_memo_tests =
       Terms.preserving_fresh_ids (fun () ->
           run_observed_abd ~settings q call ~discard ~negatives:[] brs) in
     ro, rn, counts in
+  let ans_of_ok label = function
+    | Ok ((_, ans), _) -> ans
+    | Error (e, _) -> assert_failure (label ^ ": expected Ok, got " ^ Printexc.to_string e) in
   [
-    "c4: R4 validate memo records prem/concl/live hits and matches oracle on #331 shapes" >:: (fun () ->
+    "c4: R4 validate memo records prem/concl/live hits and matches oracle on full #361 matrix" >:: (fun () ->
       let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = true } in
       let saved_nd = !Defs.nodeadcode in
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nd) (fun () ->
           Defs.nodeadcode := true;
-          (* 1. Pattern-bound d_eqs Opti_w refusal + accepted neighbour (#331). *)
+          (* 1. Pattern-bound d_eqs Opti_w refusal + accepted neighbour (#331/#361). *)
           let pat_opt_unis = fvs_formula (parse_num_formula "0<=n_pat ∧ 0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
-          let ro1, rn1, c1 = run_case ~settings ~unis:pat_opt_unis [
+          let ro1, rn1, c1 = run_brs_pair ~settings ~unis:pat_opt_unis [
               "", "1 <= max(n, m)";
               "m <= 0 ∧ n_pat = n", "1 <= n_pat";
               "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
@@ -1790,16 +1806,21 @@ let c4_validate_memo_tests =
           assert_bool "#331 pattern-bound Opti_w must fail" (Result.is_error rn1);
           assert_bool "#331 pattern-bound Opti_w hits prem cache" (c1.prem_hits > 0);
           assert_bool "#331 pattern-bound Opti_w hits concl cache" (c1.concl_hits > 0);
-          let ro1_ok, rn1_ok, _ = run_case ~settings ~unis:pat_opt_unis [
+          let ro1_ok, rn1_ok, _ = run_brs_pair ~settings ~unis:pat_opt_unis [
               "", "1 <= max(n, m)";
               "m <= 0 ∧ n_pat = n", "1 <= n_pat";
               "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n + -1, k)";
             ] in
           assert_same_abd "#331 pattern-bound Opti_w neighbour" ro1_ok rn1_ok;
-          assert_bool "#331 pattern-bound Opti_w neighbour succeeds" (Result.is_ok rn1_ok);
-          (* 2. Pattern-bound d_eqs Subopti_w refusal + accepted neighbour (#331). *)
+          let pat_opt_ok = ans_of_ok "#331 pattern-bound Opti_w neighbour" rn1_ok in
+          assert_bool "pattern-bound Opti_w neighbour keeps B live (n=1 /\\ m=0 /\\ k=0)"
+            (Aux.is_right (NumLogic.satisfiable (pat_opt_ok @ parse_num_formula "n = 1 ∧ m = 0 ∧ k = 0")));
+          assert_bool "pattern-bound Opti_w neighbour implies both extrema"
+            (NumLogic.implies_cnj (NumLogic.satisfiable_exn pat_opt_ok)
+               (parse_num_formula "1 <= max(n, m) ∧ 0 = max(n + -1, k)"));
+          (* 2. Pattern-bound d_eqs Subopti_w refusal + accepted neighbour (#331/#361). *)
           let pat_sub_unis = fvs_formula (parse_num_formula "0<=n_pat ∧ 0<=m1 ∧ 0<=m2 ∧ 0<=m3 ∧ 0<=m4") in
-          let ro2, rn2, c2 = run_case ~settings ~unis:pat_sub_unis [
+          let ro2, rn2, c2 = run_brs_pair ~settings ~unis:pat_sub_unis [
               "", "min(i, k) <= 0 ∧ 0 <= k";
               "1 <= i ∧ n_pat = k", "n_pat <= 0";
               "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(1 + -k, i) <= 0";
@@ -1808,14 +1829,96 @@ let c4_validate_memo_tests =
           assert_bool "#331 pattern-bound Subopti_w must fail" (Result.is_error rn2);
           assert_bool "#331 pattern-bound Subopti_w hits prem/concl cache"
             (c2.prem_hits > 0 && c2.concl_hits > 0);
-          let ro2_ok, rn2_ok, _ = run_case ~settings ~unis:pat_sub_unis [
+          let ro2_ok, rn2_ok, _ = run_brs_pair ~settings ~unis:pat_sub_unis [
               "", "min(i, k) <= 0 ∧ 0 <= k";
               "1 <= i ∧ n_pat = k", "n_pat <= 0";
               "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(-k, i) <= 0";
             ] in
           assert_same_abd "#331 pattern-bound Subopti_w neighbour" ro2_ok rn2_ok;
-          assert_bool "#331 pattern-bound Subopti_w neighbour succeeds" (Result.is_ok rn2_ok);
-          (* 3. Multi-branch liveness hits Validate_live cache (untouched branch
+          let pat_sub_ok = ans_of_ok "#331 pattern-bound Subopti_w neighbour" rn2_ok in
+          assert_bool "pattern-bound Subopti_w neighbour keeps B live (i=1 /\\ k=0)"
+            (Aux.is_right (NumLogic.satisfiable (pat_sub_ok @ parse_num_formula "i = 1 ∧ k = 0")));
+          assert_bool "pattern-bound Subopti_w neighbour implies both extrema"
+            (NumLogic.implies_cnj (NumLogic.satisfiable_exn pat_sub_ok)
+               (parse_num_formula "min(i, k) <= 0 ∧ 0 <= k ∧ min(-k, i) <= 0"));
+          (* 3. Candidate alias in eqs: both directions (B=n1,A=n2 and B=n2,A=n1),
+             both Opti_w and linear conclusions, plus accepted neighbour (#331/#361). *)
+          let alias2_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2") in
+          let check_alias_dir label b_var a_var =
+            let ro_o, rn_o, _ = run_brs_pair ~settings ~unis:alias2_unis [
+                "", "n1 = n2";
+                "", "1 <= max(" ^ b_var ^ ", m)";
+                "m <= 0", "1 <= " ^ b_var;
+                "0 <= j1 ∧ 0 <= j2", "0 = max(" ^ a_var ^ ", k)";
+              ] in
+            assert_same_abd (label ^ " Opti_w") ro_o rn_o;
+            assert_bool (label ^ " Opti_w must fail") (Result.is_error rn_o);
+            let ro_l, rn_l, _ = run_brs_pair ~settings ~unis:alias2_unis [
+                "", "n1 = n2";
+                "", "1 <= max(" ^ b_var ^ ", m)";
+                "m <= 0", "1 <= " ^ b_var;
+                "0 <= j1 ∧ 0 <= j2", a_var ^ " <= 0";
+              ] in
+            assert_same_abd (label ^ " linear") ro_l rn_l;
+            assert_bool (label ^ " linear must fail") (Result.is_error rn_l) in
+          check_alias_dir "#331 eqs alias (B=n1, A=n2)" "n1" "n2";
+          check_alias_dir "#331 eqs alias (B=n2, A=n1)" "n2" "n1";
+          let ro3_ok, rn3_ok, _ = run_brs_pair ~settings ~unis:alias2_unis [
+              "", "n1 = n2";
+              "", "1 <= max(n1, m)";
+              "m <= 0", "1 <= n1";
+              "0 <= j1 ∧ 0 <= j2", "0 = max(n2 + -1, k)";
+            ] in
+          assert_same_abd "#331 eqs alias neighbour" ro3_ok rn3_ok;
+          let alias_ok = ans_of_ok "#331 eqs alias neighbour" rn3_ok in
+          assert_bool "eqs alias neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)"
+            (Aux.is_right (NumLogic.satisfiable
+                             (alias_ok @ parse_num_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")));
+          (* 4. Constant-collapse alias: both directions + accepted neighbour (#331/#361). *)
+          let alias3_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
+          let check_collapse label b_var a_var =
+            let ro_c, rn_c, _ = run_brs_pair ~settings ~unis:alias3_unis [
+                "", "n1 = n2";
+                "", "1 <= max(" ^ b_var ^ " + k, m)";
+                "m <= 0 ∧ k <= 0", "1 <= " ^ b_var;
+                "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", a_var ^ " = 0";
+              ] in
+            assert_same_abd label ro_c rn_c;
+            assert_bool (label ^ " must fail") (Result.is_error rn_c) in
+          check_collapse "#331 constant-collapse alias (B=n1, A=n2)" "n1" "n2";
+          check_collapse "#331 constant-collapse alias (B=n2, A=n1)" "n2" "n1";
+          let ro4_ok, rn4_ok, _ = run_brs_pair ~settings ~unis:alias3_unis [
+              "", "n1 = n2";
+              "", "1 <= max(n2 + k, m)";
+              "m <= 0 ∧ k <= 0", "1 <= n2";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 = 1";
+            ] in
+          assert_same_abd "#331 constant-collapse neighbour" ro4_ok rn4_ok;
+          let collapse_ok = ans_of_ok "#331 constant-collapse neighbour" rn4_ok in
+          assert_bool "constant-collapse neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)"
+            (Aux.is_right (NumLogic.satisfiable
+                             (collapse_ok @ parse_num_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")));
+          (* 5. Alternating eqs -> d_eqs -> eqs chain refusal + accepted neighbour (#331/#361). *)
+          let ro5, rn5, _ = run_brs_pair ~settings ~unis:alias3_unis [
+              "", "n1 = n2 ∧ n3 = n4";
+              "", "1 <= max(n4, m)";
+              "m <= 0 ∧ n2 = n3", "1 <= n4";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 0";
+            ] in
+          assert_same_abd "#331 alternating chain refusal" ro5 rn5;
+          assert_bool "#331 alternating chain must fail" (Result.is_error rn5);
+          let ro5_ok, rn5_ok, _ = run_brs_pair ~settings ~unis:alias3_unis [
+              "", "n1 = n2 ∧ n3 = n4";
+              "", "1 <= max(n4, m)";
+              "m <= 0 ∧ n2 = n3", "1 <= n4";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 1";
+            ] in
+          assert_same_abd "#331 alternating chain neighbour" ro5_ok rn5_ok;
+          let chain_ok = ans_of_ok "#331 alternating chain neighbour" rn5_ok in
+          assert_bool "alternating chain neighbour keeps B live (n1=n2=n3=n4=1 /\\ m=0)"
+            (Aux.is_right (NumLogic.satisfiable
+                             (chain_ok @ parse_num_formula "n1 = 1 ∧ n2 = 1 ∧ n3 = 1 ∧ n4 = 1 ∧ m = 0")));
+          (* 6. Multi-branch liveness hits Validate_live cache (untouched branch
              whose premise shares variables with repeated candidate states). *)
           let live_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3 ∧ 0<=j5") in
           let ro_lv, rn_lv, c_lv = run_case ~settings ~unis:live_unis [
@@ -1828,34 +1931,7 @@ let c4_validate_memo_tests =
           assert_bool
             (Printf.sprintf "multi-branch Validate_live hits live cache (total=%d hits=%d)"
                c_lv.live_total c_lv.live_hits)
-            (c_lv.live_hits > 0);
-          (* 3. Candidate alias in eqs (both directions), constant-collapse alias,
-             and alternating eqs -> d_eqs -> eqs chain (#331). *)
-          let alias_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
-          let ro3, rn3, _ = run_case ~settings ~unis:alias_unis [
-              "", "n1 = n2";
-              "", "1 <= max(n1, m)";
-              "m <= 0", "1 <= n1";
-              "0 <= j1 ∧ 0 <= j2", "0 = max(n2, k)";
-            ] in
-          assert_same_abd "#331 eqs alias refusal" ro3 rn3;
-          assert_bool "#331 eqs alias must fail" (Result.is_error rn3);
-          let ro4, rn4, _ = run_case ~settings ~unis:alias_unis [
-              "", "n1 = n2";
-              "", "1 <= max(n2 + k, m)";
-              "m <= 0 ∧ k <= 0", "1 <= n2";
-              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 = 0";
-            ] in
-          assert_same_abd "#331 constant-collapse alias refusal" ro4 rn4;
-          assert_bool "#331 constant-collapse alias must fail" (Result.is_error rn4);
-          let ro5, rn5, _ = run_case ~settings ~unis:alias_unis [
-              "", "n1 = n2 ∧ n3 = n4";
-              "", "1 <= max(n4, m)";
-              "m <= 0 ∧ n2 = n3", "1 <= n4";
-              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 0";
-            ] in
-          assert_same_abd "#331 alternating chain refusal" ro5 rn5;
-          assert_bool "#331 alternating chain must fail" (Result.is_error rn5)));
+            (c_lv.live_hits > 0)));
 
     "c4: R4 validate memo bypasses caching under active guard budget" >:: (fun () ->
       let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = true } in
@@ -1918,14 +1994,73 @@ let c4_validate_memo_tests =
           assert_same_abd "row limit stops numeric candidate validation" ro_lim rn_lim;
           assert_bool "abd_branches.validate limit fires at (2, 2)"
             (List.mem (2, 2) c_lim.validate_limits);
-          (* 2. Cached Valid_ok with rows > 0 replayed into seeded_validate's
+          (* 2. Port of NumSTest 'row limit in a kept-dead retry preserves the
+             first rejection' (NumSTest.ml:3130-3160) through Native_num_sort.abd. *)
+          let split_branch =
+            true, [], parse_num_formula "0=min(i, 1 + -i) ∧ 0<=j", parse_num_formula "i<=j" in
+          let kd_branches = [
+            split_branch;
+            split_branch;
+            true, [], parse_num_formula "0<=i ∧ i<=2", parse_num_formula "j<=0";
+            true, [], parse_num_formula "k<=i ∧ m<=i ∧ l<=i", parse_num_formula "j<=0";
+          ] in
+          let kd_public = vars_of_list (List.map iv ["i"; "j"; "k"; "m"; "l"]) in
+          let kd_q = { empty_q with cmp_v = (fun _ _ -> Same_params) } in
+          let kd_call = mk_abd_call ~bvs:kd_public () in
+          let kd_settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = false } in
+          Defs.nodeadcode := false;
+          let run_kd disabled =
+            Strategy.without disabled (fun () ->
+                NumS.search_max_rows := 2;
+                let ro, lines_o = Trace.capture (fun () ->
+                    Terms.preserving_fresh_ids (fun () ->
+                        O.abd ~settings:kd_settings kd_q kd_call
+                          ~discard:[] ~negatives:[] kd_branches)) in
+                let (rn, c_kd), lines_n = Trace.capture (fun () ->
+                    Terms.preserving_fresh_ids (fun () ->
+                        run_observed_abd ~settings:kd_settings kd_q kd_call
+                          ~discard:[] ~negatives:[] kd_branches)) in
+                assert_same_abd ("kept-dead retry (" ^ String.concat "," disabled ^ ")") ro rn;
+                let msg = match rn with
+                  | Error (Terms.Contradiction (Num_sort, msg, _, _), _) -> msg
+                  | _ -> assert_failure "kept-dead retry expected Contradiction(Num_sort)" in
+                msg, lines_o, lines_n, c_kd) in
+          let first_msg, _, first_lines, c_first = run_kd ["keep_discarded_retry"] in
+          assert_bool first_msg (String.starts_with ~prefix:"A branch discarded as dead code" first_msg);
+          assert_bool ("pass 1 hit abd_branches.validate row limit:\n" ^ String.concat "\n" first_lines)
+            (c_first.validate_limits = [] &&
+             not (List.exists (String.starts_with ~prefix:"TRACE num_limit check=abd_branches.validate ")
+                    first_lines));
+          let retried_msg, _, retried_lines, c_kd = run_kd [] in
+          assert_equal ~printer:Fun.id first_msg retried_msg;
+          assert_bool "kept-dead retry hits abd_branches.validate limit (2, 2)"
+            (List.mem (2, 2) c_kd.validate_limits &&
+             List.exists (fun l ->
+                 String.starts_with ~prefix:"TRACE num_limit check=abd_branches.validate used=2 limit=2" l)
+               retried_lines);
+          NumS.search_max_rows := saved_rows;
+          let ro_kd_ok =
+            Terms.preserving_fresh_ids (fun () ->
+                O.abd ~settings:kd_settings kd_q kd_call ~discard:[] ~negatives:[] kd_branches) in
+          let rn_kd_ok, _ =
+            Terms.preserving_fresh_ids (fun () ->
+                run_observed_abd ~settings:kd_settings kd_q kd_call ~discard:[] ~negatives:[] kd_branches) in
+          assert_same_abd "kept-dead retry default budget matches oracle" ro_kd_ok rn_kd_ok;
+          let kd_ans = ans_of_ok "kept-dead retry default budget" rn_kd_ok in
+          assert_bool "kept-dead retry default budget implies i<=j /\\ j<=0"
+            (NumLogic.implies_cnj (NumLogic.satisfiable_exn kd_ans)
+               (parse_num_formula "i<=j ∧ j<=0"));
+          Defs.nodeadcode := true;
+          (* 3. Cached Valid_ok with rows > 0 replayed into seeded_validate's
              require_case on the same row charge: main search solves branch 0
              (x = k), tries candidate (k <= 0 /\ 0 <= m) on branch 1, validates
              branch 2 (caching a positive-row Valid_ok whose state carries an
              extremum), then fails on branch 3 (1 <= x). With fail budget 0,
              probe_unsolvable runs seeded_validate on branch 1 from x = k,
-             hitting the exact cached entry on branch 2 and running require_case
-             on the same row charge. *)
+             hitting the cached entry on branch 2 and running require_case on
+             the same row charge. At search_max_rows = 6, replaying the cached
+             rows makes require_case trip Projection_limit and preserves
+             num_fail = true (skipping replay flips num_fail to false). *)
           NumS.abd_fail_timeout_count := 0;
           let replay_brs = [
             "", "x = k";
@@ -1938,25 +2073,24 @@ let c4_validate_memo_tests =
           NumS.search_max_rows := 20;
           let ro_rep, rn_rep, c_rep = run_case ~settings ~unis:replay_unis replay_brs in
           assert_same_abd "cached row charge replay under seeded_validate (limit=20)" ro_rep rn_rep;
-          (* Check exact parity and validate-limit behavior across tight row
-             limits 1..12, verifying specifically that at least one limit fires
-             immediately after a positive-row cache hit (inside require_case on
-             the same row charge, with no intervening solve). *)
-          let replayed_limit_seen = ref false in
-          for lim = 1 to 12 do
-            NumS.search_max_rows := lim;
-            let ro_l, rn_l, c_l = run_case ~settings ~unis:replay_unis replay_brs in
-            assert_same_abd (Printf.sprintf "seeded_validate row limit %d" lim) ro_l rn_l;
-            if c_l.hit_followed_by_limit > 0 then
-              replayed_limit_seen := true
-          done;
           assert_bool
             (Printf.sprintf "replay test exercises positive-row cache hits (got %d, prem=%d/%d concl=%d/%d)"
                c_rep.hit_rows_pos c_rep.prem_hits c_rep.prem_total c_rep.concl_hits c_rep.concl_total)
             (c_rep.hit_rows_pos > 0);
-          assert_bool
-            "tight row limit triggers abd_branches.validate immediately after a positive-row cache hit"
-            !replayed_limit_seen));
+          for lim = 1 to 12 do
+            NumS.search_max_rows := lim;
+            let ro_l, rn_l, c_l = run_case ~settings ~unis:replay_unis replay_brs in
+            assert_same_abd (Printf.sprintf "seeded_validate row limit %d" lim) ro_l rn_l;
+            if lim = 6 then (
+              assert_bool "seeded_validate row limit 6 exercises positive-row cache hit"
+                (c_l.hit_rows_pos > 0);
+              match rn_l with
+              | Error (Terms.NoAnswer (Num_sort, _, _, _), fl) ->
+                assert_bool "seeded_validate row limit 6 preserves num_fail=true via replayed charge"
+                  fl.num_fail
+              | _ ->
+                assert_failure "seeded_validate row limit 6 expected NoAnswer(Num_sort) with num_fail=true")
+          done));
 
     "c4: R4 validate memo disables past warmup on high-miss workload" >:: (fun () ->
       let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = false } in
