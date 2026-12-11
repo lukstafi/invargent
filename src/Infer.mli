@@ -154,6 +154,7 @@ val infer_prog :
   ?accept:(Terms.annot_item list -> Proposer.verdict) ->
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
+  ?on_hole_obs:(int -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
   solver ->
   program ->

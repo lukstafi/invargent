@@ -1568,7 +1568,7 @@ Hole in g : ∀a. a → Bool
 File "<src>", line 7, characters 43-44:
 Hole in h : ∀n. Integer n → Bool
   goal: Integer i
-  requires: k=max (n, 0) ∧ i ≤ k
+  requires: i ≤ k ∧ k=max (n, 0)
   u : Integer n
   in scope:
     g : ∀a. a → Bool
@@ -1600,6 +1600,9 @@ let f_alias_direct = fun u -> at_least ? (let id = fun z -> z in clamp u)
 let f_called_alias = fun u -> at_least ? (let g = fun z -> clamp z in g u)
 let f_called_param = fun u -> (fun k x -> k x) (fun z -> positive z) ?
 let f_returned_param = fun u -> (fun k -> k) (fun z -> positive z) ?
+let f_indirect_called = fun u -> (fun f -> f) (fun k x -> k x) (fun z -> positive z) ?
+let f_indirect_returned = fun u -> (fun f -> f) (fun k -> k) (fun z -> positive z) ?
+let f_pattern_alias = fun u -> (fun (k as callback) x -> callback x) (fun z -> positive z) ?
 |hole} {hole|File "<src>", line 5, characters 39-40:
 Hole in f_alias_direct : ∀n. Integer n → Bool
   goal: Integer k
@@ -1646,7 +1649,52 @@ Hole in f_returned_param : ∀a. a → Bool
     at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
     mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
-InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 9, characters 85-86:
+Hole in f_indirect_called : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    f_returned_param : ∀a. a → Bool
+    f_called_param : ∀a. a → Bool
+    f_called_alias : ∀n. Integer n → Bool
+    f_alias_direct : ∀n. Integer n → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+    mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
+File "<src>", line 10, characters 83-84:
+Hole in f_indirect_returned : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    f_indirect_called : ∀a. a → Bool
+    f_returned_param : ∀a. a → Bool
+    f_called_param : ∀a. a → Bool
+    f_called_alias : ∀n. Integer n → Bool
+    f_alias_direct : ∀n. Integer n → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+    mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
+File "<src>", line 11, characters 91-92:
+Hole in f_pattern_alias : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  in scope:
+    f_indirect_returned : ∀a. a → Bool
+    f_indirect_called : ∀a. a → Bool
+    f_returned_param : ∀a. a → Bool
+    f_called_param : ∀a. a → Bool
+    f_called_alias : ∀n. Integer n → Bool
+    f_alias_direct : ∀n. Integer n → Bool
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+    mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
+InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: an applied lambda attaches body obligations only to argument holes" >:: (fun () ->
       assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
@@ -1718,6 +1766,33 @@ Hole in f_returned_partial : ∀n, a[0 ≤ n]. a → Integer n → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
+      let buf = Buffer.create 1024 in
+      Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun x -> true\"\n";
+      Buffer.add_string buf "let f = fun u ->\n  let g0 = fun k x -> let _ = k x in x in\n";
+      for i = 1 to 25 do
+        Buffer.add_string buf
+          (Printf.sprintf "  let g%d = fun k x -> g%d k (g%d k x) in\n" i (i - 1) (i - 1))
+      done;
+      Buffer.add_string buf "  let _ = g25 (fun z -> positive z) ? in True\n";
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let program = Infer.normalize_program
+          (InvarGenT.parse (Lexing.from_string (Buffer.contents buf))) in
+      let reports = ref [] and visits = ref 0 in
+      ignore (Infer.infer_prog ~check:false
+                ~on_holes:(fun rs -> reports := rs @ !reports)
+                ~on_hole_obs:(fun n -> visits := !visits + n)
+                (selected_solve []) program);
+      assert_equal ~printer:string_of_int 1 (List.length !reports);
+      let report = List.hd !reports in
+      assert_bool
+        ("expected non-empty requires from g0, got:\n" ^
+         Format.asprintf "%a" Holes.pr_report report)
+        (report.Holes.requires <> []);
+      assert_bool
+        (Printf.sprintf "expected linear observation visits (< 1000), got %d" !visits)
+        (!visits > 0 && !visits < 1000));
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
