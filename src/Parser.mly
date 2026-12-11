@@ -446,8 +446,8 @@ let finalize_program raw_items =
 %nonassoc prec_constr_appl              /* above AS BAR COLONCOLON COMMA */
 %nonassoc LPAREN LBRACKET
 
-%start program typ formula cn_branches
-%type <Terms.struct_item list> program
+%start program signature typ formula cn_branches
+%type <Terms.struct_item list> program signature
 %type <Terms.typ> simple_typ typ
 %type <Terms.formula> formula
 %type <(Terms.formula * Terms.formula) list> cn_branches
@@ -1155,6 +1155,57 @@ structure_item_list:
 program:
   | EOF              { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
   | structure_item_list EOF { finalize_program (List.concat (List.rev $1)) }
+;
+
+sig_item_raw:
+  | opt_docucomment ORDER order_chains
+      { Ready (OrderDecl ($1, List.rev $3, get_loc ())) }
+  | opt_docucomment LATTICE lattice_chains
+      { Ready (LatticeDecl ($1, List.rev $3, get_loc ())) }
+  | opt_docucomment DATATYPE UIDENT COLON sort_star_list
+      { if List.length $5 = 1 then Hashtbl.add unary_typs $3 ();
+        Ready (TypConstr ($1, CNam $3, List.rev $5, get_loc ())) }
+  | opt_docucomment DATATYPE UIDENT
+      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+  | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list
+      { if List.length $6 = 1 then Hashtbl.add unary_typs $4 ();
+        Ready (PrimTyp ($1, CNam $4, List.rev $6, $4, get_loc ())) }
+  | opt_docucomment EXTERNAL TYPE UIDENT
+      { Ready (PrimTyp ($1, CNam $4, [], $4, get_loc ())) }
+  | opt_docucomment
+    DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW typ
+      { let n = CNam $3 in
+        if List.length $6 = 1 then Hashtbl.add unary_vals n ();
+        let vs, phi = $5 in
+        RawValConstr ($1, n, vs, phi, List.rev $6, $8, None, rhs_loc 8, get_loc ()) }
+  | opt_docucomment DATACONS UIDENT COLON opt_constr_intro typ
+      { let n = CNam $3 in
+        let vs, phi = $5 in
+        RawValConstr ($1, n, vs, phi, [], $6, None, rhs_loc 6, get_loc ()) }
+  | opt_docucomment EXTERNAL lident COLON opt_constr_intro typ
+      { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $3, get_loc ())) }
+  | opt_docucomment EXTERNAL LIDENT_RESERVED lident COLON opt_constr_intro typ
+      { if $3 <> "val" then syntax_error ("expected val, got " ^ $3) 3;
+        Ready (PrimVal ($1, $4, (fst $6, snd $6, $7), Aux.Right $4, get_loc ())) }
+  | opt_docucomment LIDENT_RESERVED lident COLON opt_constr_intro typ
+      { if $2 <> "val" then syntax_error ("expected val, got " ^ $2) 2;
+        Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Right $3, get_loc ())) }
+;
+
+sig_item:
+  | sig_item_raw
+      { let res = List.map (fun it -> Ready it) (List.rev !more_items) @ [ $1 ] in
+        more_items := []; res }
+;
+
+sig_item_list:
+  | sig_item    { [ $1 ] }
+  | sig_item_list sig_item { $2 :: $1 }
+;
+
+signature:
+  | EOF              { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
+  | sig_item_list EOF { finalize_program (List.concat (List.rev $1)) }
 ;
 
 lident:

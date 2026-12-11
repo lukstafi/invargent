@@ -932,5 +932,71 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal ~printer:(pr_to_str NumDefs.pr_formula)
         [Eq (Lin (1, 1, n), Lin (1, 1, m), dummy_loc)] (NumS.sort_formula [atom]));
 
+  "#477: function types inside tuples and multi-argument constructors round-trip" >::
+    (fun () ->
+      let parse_val_typ prelude val_decl =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            let items = InvarGenT.parse_signature
+                (Lexing.from_string (prelude ^ "\n" ^ val_decl)) in
+            match List.rev items with
+            | PrimVal (_, _, (_, _, ty), _, _) :: _ -> ty, pr_to_str pr_ty ty
+            | _ -> assert_failure ("expected val item in: " ^ val_decl)) in
+      let a = TVar (VNam (Type_sort, "a"))
+      and b = TVar (VNam (Type_sort, "b"))
+      and c = TVar (VNam (Type_sort, "c")) in
+      let prelude = "datatype Wrap : type\ndatatype Pair : type * type" in
+      (* Single-argument constructor keeps one pair of parentheses. *)
+      let ty_wrap = TCons (CNam "Wrap", [Fun (a, b)]) in
+      let s_wrap = pr_to_str pr_ty ty_wrap in
+      assert_equal ~printer:Fun.id "Wrap (a → b)" s_wrap;
+      let parsed_wrap, _ = parse_val_typ prelude ("val f : ∀a, b. " ^ s_wrap) in
+      assert_equal ~printer:(pr_to_str pr_ty) ty_wrap parsed_wrap;
+      (* Multi-argument constructor and tuple parenthesize arrow arguments because
+         COMMA binds more tightly than ARROW in the source grammar. *)
+      let ty_pair = TCons (CNam "Pair", [Fun (a, b); Fun (b, c)]) in
+      let s_pair = pr_to_str pr_ty ty_pair in
+      assert_equal ~printer:Fun.id "Pair ((a → b), (b → c))" s_pair;
+      let parsed_pair, _ = parse_val_typ prelude ("val f : ∀a, b, c. " ^ s_pair) in
+      assert_equal ~printer:(pr_to_str pr_ty) ty_pair parsed_pair;
+      let ty_tup = TCons (tuple, [Fun (a, b); c]) in
+      let s_tup = pr_to_str pr_ty ty_tup in
+      assert_equal ~printer:Fun.id "((a → b), c)" s_tup;
+      let parsed_tup, _ = parse_val_typ prelude ("val f : ∀a, b, c. " ^ s_tup) in
+      assert_equal ~printer:(pr_to_str pr_ty) ty_tup parsed_tup;
+      (* Existential in a tuple stays distinct from an existential over a tuple. *)
+      let parsed_ex_tup, s_ex_tup = parse_val_typ prelude "val f : ∀b. (∃a.a, b)" in
+      (match parsed_ex_tup with
+       | TCons (CNam "Tuple", [TCons (Extype _, _); TVar _]) -> ()
+       | _ -> assert_failure ("expected tuple of existential and var, got: " ^ s_ex_tup));
+      (* Signature parser accepts every printed item kind and rejects bad forms. *)
+      let full_sig =
+        "order Low ≤ High\n\
+         lattice Read, Write\n\
+         (** doc *)\n\
+         datatype Box : type * int\n\
+         external type Matrix : int * int\n\
+         external type Token\n\
+         datacons Mk : ∀a, n[0 ≤ n].a * Integer n ⟶ Box (a, n)\n\
+         external raw : ∀n. Integer n → Token\n\
+         external val prim : ∀n, e[0 ≤ n ∧ Read ≤ e]. Integer n → Matrix (n, n)\n\
+         val run : ∀o, a[Low ≤ o]. Box (a, 0) → ((a → a), Token)" in
+      reset_state ();
+      Fun.protect ~finally:reset_state (fun () ->
+          let items = InvarGenT.parse_signature (Lexing.from_string full_sig) in
+          assert_bool "full signature yields items" (List.length items >= 9));
+      let expect_sig_error label text =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            match InvarGenT.parse_signature (Lexing.from_string text) with
+            | _ -> assert_failure ("expected signature parse failure for " ^ label)
+            | exception Report_toplevel _ -> ()) in
+      expect_sig_error "non-val leading word" "var x : Int";
+      expect_sig_error "non-val after external" "external var x : Int";
+      expect_sig_error "unparenthesized arrow in 2-arg constructor"
+        "datatype Pair : type * type\ndatacons P : ∀a, b, c. Pair (a → b, b → c)";
+      expect_sig_error "sort mismatch in signature"
+        "datatype Box : int\nval f : ∀a. Box a");
+
 ]
 

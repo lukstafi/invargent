@@ -253,6 +253,11 @@ let skip_non_63_bit_fixture run =
       skip_if (Sys.int_size <> 63) "63-bit int fixture";
       run ())
 
+(* Every fixture registered by [test_case] or [run_example] in [tests],
+   active or under [~todo_reason]. Checked against [examples/*.gadti.target]
+   so no target goes uncompared silently. *)
+let golden_targets : (string, unit) Hashtbl.t = Hashtbl.create 300
+
 let test_case ?description ?around ?todo_reason
     ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
     ?drop_assert_false
@@ -263,6 +268,7 @@ let test_case ?description ?around ?todo_reason
     ?abd_rotations ?num_abd_timeout
     ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
     ?(after=fun _ -> ()) file =
+  Hashtbl.replace golden_targets (Filename.basename file) ();
   fixture_case ?description ?around ?todo_reason file @@ fun case ->
   if !debug then Printexc.record_backtrace true;
   Terms.reset_state ();
@@ -1529,6 +1535,40 @@ let tests =
                   | None -> file
                   | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
                 Some (place ^ " " ^ msg))) in
+        assert_equal ~printer:(String.concat "\n") [] errors);
+      "#477: every .gadti.target parses back and is compared by a golden case" >:: (fun () ->
+        let dir = Filename.dirname (example_path "pointwise_head") in
+        let suffix = ".gadti.target" in
+        let targets =
+          Sys.readdir dir |> Array.to_list
+          |> List.filter (fun file -> Filename.check_suffix file suffix)
+          |> List.sort String.compare in
+        assert_bool "expected .gadti.target fixtures in examples/" (targets <> []);
+        let saved_file = !Defs.current_file_name in
+        let parse_errors = List.filter_map (fun file ->
+            Terms.reset_state ();
+            let path = Filename.concat dir file in
+            Defs.current_file_name := file;
+            Fun.protect ~finally:(fun () ->
+                Defs.current_file_name := saved_file;
+                Terms.reset_state ()) (fun () ->
+                match In_channel.with_open_text path (fun input ->
+                    let lexbuf = Lexing.from_channel input in
+                    Lexing.set_filename lexbuf path;
+                    InvarGenT.parse_signature lexbuf) with
+                | [] -> Some (file ^ ": empty signature")
+                | _ -> None
+                | exception Defs.Report_toplevel (msg, loc) ->
+                  let place = match loc with
+                    | None -> file
+                    | Some loc -> Format.asprintf "%a" Defs.pr_loc loc in
+                  Some (place ^ " " ^ msg))) targets in
+        let orphans = List.filter_map (fun file ->
+            let name = Filename.chop_suffix file suffix in
+            if Hashtbl.mem golden_targets name then None else Some file) targets in
+        let errors =
+          parse_errors
+          @ List.map (fun file -> file ^ ": no golden test case compares this target") orphans in
         assert_equal ~printer:(String.concat "\n") [] errors);
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
