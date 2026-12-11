@@ -18,6 +18,16 @@
  (action
   (progn)))
 
+; `@doc-private` builds the private library pages but omits the package index
+; page (`@doc`); include `@doc` so `_build/default/_doc/_html/index.html` and
+; `invargent/index.html` always land together (#484).
+(rule
+ (alias doc-private)
+ (deps
+  (alias doc))
+ (action
+  (progn)))
+
 ; The compiler's own warning defaults, none of them fatal.
 ; odoc warnings are fatal so API doc comments stay clean.
 (env
