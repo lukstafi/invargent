@@ -199,6 +199,8 @@ let one_line_terms pr x =
                                      (String.split_on_char '\n' (Buffer.contents buf)))))
 
 let audit_written_schemes ~corpus ~source_id =
+  if !current_audit_case = "" then None
+  else
   match Sys.getenv_opt "INVARGENT_WRITTEN_SCHEMES" with
   | None | Some "" -> None
   | Some path ->
@@ -500,9 +502,18 @@ let run_example ?description ?around ?todo_reason
 let selected_solve ?(search = selected_search ()) ?on_unreachable_arm check_only =
   InvarGenT.solve_checked_with ~search ?on_unreachable_arm check_only
 
-let infer_program ?search ?check ?solver ?on_commit ?on_written_schemes ?extra_layers program =
+let infer_program ?search ?check ?solver ?on_commit ?on_written_schemes ?(audit=true) ?extra_layers program =
   let check_excluded check_only = selected_solve ?search check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
+  let on_written_schemes =
+    match on_written_schemes with
+    | Some _ as cb -> cb
+    | None when audit && !current_audit_case <> "" ->
+      let source_id =
+        !current_audit_case ^ "#"
+        ^ Digest.to_hex (Digest.string (Terms.pr_to_str Terms.pr_program program)) in
+      audit_written_schemes ~corpus:"inline" ~source_id
+    | None -> None in
   InvarGenT.infer ?check ?on_commit ?on_written_schemes ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
@@ -521,7 +532,7 @@ let infer_source ?search ?check ?on_written_schemes ?(audit=true) ?extra_layers 
     Terms.reset_state ();
     Infer.reset_state ();
     let program = InvarGenT.parse (Lexing.from_string source) in
-    infer_program ~search ?check ?on_written_schemes ?extra_layers program in
+    infer_program ~search ?check ?on_written_schemes ~audit:false ?extra_layers program in
   match fixture with
   | None -> infer ()
   | Some (case, name) -> with_fixture_pass_count search ~case name infer
@@ -554,7 +565,11 @@ let assert_fixture_refuted name expected =
   Checker.timeout_ms := 0;
   Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) (fun () ->
       with_scratch_copy (example_path name) (fun out ->
-          match InvarGenT.process_file ~search:(selected_search ()) (out ^ ".gadt") with
+          let on_written_schemes =
+            audit_written_schemes ~corpus:"example"
+              ~source_id:("examples/" ^ name ^ ".gadt") in
+          match InvarGenT.process_file ~search:(selected_search ()) ?on_written_schemes
+                  (out ^ ".gadt") with
           | _ -> assert_failure (name ^ " passed the checker")
           | exception Checker.Rejected {refuted = true; msg; _} ->
             assert_bool msg (contains msg expected)))
