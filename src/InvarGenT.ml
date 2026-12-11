@@ -93,7 +93,7 @@ exception Incomplete_program_failed of int
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
     gets an entry that says so. *)
-let report_holes ~search ~json fname parsed =
+let report_holes ~search ~json ~source fname parsed =
   (* The definitions that hold holes, in the order inference meets them;
      each one whose answer is committed reports once, perhaps nothing. *)
   let holed = List.filter_map (fun item ->
@@ -130,14 +130,14 @@ let report_holes ~search ~json fname parsed =
           if List.mem loc reached then None
           else Some {Holes.loc; item; item_scheme = None; status;
                      goal = None; any_type = false; given = []; requires = [];
-                     bindings = []}) locs) holed) in
+                     bindings = []; split = None}) locs) holed) in
   let reports = !reports @ unreached in
   let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
   let note = Printf.sprintf
       "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
        checked and no file was written." count (if count = 1 then "" else "s") in
   if json then (
-    print_string (Holes.to_json ~file:fname reports);
+    print_string (Holes.to_json ~source ~file:fname reports);
     print_newline ();
     prerr_endline note)
   else (
@@ -156,12 +156,13 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
-  let file = try open_in fname
+  let file = try open_in_bin fname
     with Sys_error msg -> raise (Report_toplevel (msg, None)) in
-  let parsed =
-    try parse (Lexing.from_channel file)
+  let source =
+    try In_channel.input_all file
     with exn -> close_in_noerr file; raise exn in
   close_in file;
+  let parsed = parse (Lexing.from_string source) in
   let restore_annotations () =
     Infer.annotating_fun := infer_annot_fun;
     Infer.annotating_letin := infer_annot_letin in
@@ -169,7 +170,7 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   Infer.annotating_letin := infer_annot_letin || full_annot;
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();
-    report_holes ~search ~json:holes_json fname parsed);
+    report_holes ~search ~json:holes_json ~source fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in

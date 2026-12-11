@@ -299,6 +299,10 @@ let holds ?num_cmp q ~avs (ty_st, num_st, ord_st, lat_st) cnj =
   ty_st, num_st, ord_st, lat_st
 
 let satisfiable ?max_rows ?charge q (ty_st, num_st, ord_st, lat_st) cnj =
+  (match List.find_opt (function CFalse _ -> true | _ -> false) cnj with
+   | Some (CFalse lc) ->
+     raise (Contradiction (Type_sort, "Contradiction from false premise", None, lc))
+   | _ -> ());
   let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
   let num_st = match charge with
@@ -360,24 +364,9 @@ let is_reachable_assert = function
   | _ -> false
 
 let check_neg_clause q ans (cnj, loc) =
-  try
-    let {cnj_typ=_; cnj_num=num_cn; cnj_ord=ord_cn; cnj_lat=lat_cn; cnj_so=_} =
-      unify ~use_quants:false q.op (ans @ cnj) in
-    if num_cn = [] && ord_cn = [] && lat_cn = [] then
-      raise (NoAnswer (Type_sort, reachable_assert_msg, None, loc));
-    let num_sat =
-      num_cn = [] ||
-      (Aux.is_right (NumS.satisfiable num_cn) &&
-       NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows num_cn) in
-    let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
-    let lat_sat = lat_cn = [] || Aux.is_right (LatticeS.satisfiable lat_cn) in
-    if num_sat && ord_sat && lat_sat then
-      let sort =
-        if lat_cn <> [] && num_cn = [] && ord_cn = [] then Lattice_sort
-        else if ord_cn <> [] && num_cn = [] then Order_sort
-        else Num_sort in
-      raise (NoAnswer (sort, reachable_assert_msg, None, loc))
-  with Contradiction _ -> ()
+  match Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:false q.op (ans @ cnj) with
+  | Error () -> ()
+  | Ok (_, sort) -> raise (NoAnswer (sort, reachable_assert_msg, None, loc))
 
 let discard_of_sep ~empty_disc sort s_discard =
   (* The complication is because we do not always do alien subterm dissociation. *)
