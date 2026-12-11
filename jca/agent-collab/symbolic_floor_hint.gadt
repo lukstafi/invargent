@@ -9,7 +9,7 @@ external let step : ∀j, m, n [j≤n ∧ n≤max(m+20,j)]. Integer j → Intege
   "fun j m n -> assert (j <= n && n <= max (m+20) j); if m+19 <= j then Floor else B (min (n+1) (m+19))"
 
 let rec climb :
-  ∀i,k,j,m [k≤1 ∧ i≤max(0,k) ∧ i≤max(0,-j+m+20) ∧ _].
+  ∀i,k,j,m [k≤1 ∧ i≤max(0,k) ∧ i≤max(0,-j+m+20)].
   Integer i → Integer k → Integer j → Integer m → Nat → ∃n[j≤n ∧ n≤max(j,m+19)].Integer n =
   fun e d j m -> efunction
   | Z -> j

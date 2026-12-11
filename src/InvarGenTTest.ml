@@ -1057,10 +1057,10 @@ let real_code_original name =
 
 (* The JCA notes in jca/agent-collab keep their own copies of the programs
    they review. A copy that shares its name with a fixture in examples/
-   should match it byte for byte, except for these three, which the notes
-   reviewed before examples/ moved on (#21). *)
+   should match it byte for byte, except for these four, which the notes
+   reviewed before examples/ moved on (#21, #468). *)
 let jca_copies_that_differ =
-  ["guarded_interval_bands"; "interior_interval"; "packed_payload"]
+  ["guarded_interval_bands"; "interior_interval"; "packed_payload"; "symbolic_floor_hint"]
 
 let read_file path =
   In_channel.with_open_bin path In_channel.input_all
