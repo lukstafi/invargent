@@ -5766,7 +5766,45 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             (List.init 16 (fun i -> Printf.sprintf "      | K%d -> True" (i + 1))) ^
           "\n      | K17a -> True\n      | K17b -> False)" in
         assert_cli_dead_arm_hint many_disjoint_ok;
-        assert_cli_dead_arm_new_search many_disjoint_ok);
+        assert_cli_dead_arm_new_search many_disjoint_ok;
+        (* Captured [let] bindings whose RHS matches produce [Tag Bool] stay
+           admitted when used at [Tag Bool] in both top-level and nested dead
+           arms, as do valid numeric obligations and numerically dead inner
+           arms inside a type-dead outer arm. *)
+        let let_match_outside_ok =
+          tag_decls ^
+          "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
+          "let g =\n" ^
+          "  let y = (match True with True -> A | False -> A) in\n" ^
+          "  match B with B -> True | A -> as_bool y" in
+        assert_cli_dead_arm_hint let_match_outside_ok;
+        assert_cli_dead_arm_new_search let_match_outside_ok;
+        let let_match_nested_ok =
+          tag_decls ^
+          "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A ->\n" ^
+          "    let y = (match True with True -> A | False -> A) in\n" ^
+          "    match B with B -> True | A -> as_bool y" in
+        assert_cli_dead_arm_hint let_match_nested_ok;
+        assert_cli_dead_arm_new_search let_match_nested_ok;
+        let numeric_dead_body_ok =
+          tag_decls ^
+          "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with B -> True | A -> let y = 1 in check y" in
+        assert_cli_dead_arm_hint numeric_dead_body_ok;
+        assert_cli_dead_arm_new_search numeric_dead_body_ok;
+        let numeric_dead_inner_arm =
+          tag_decls ^
+          "datatype N : int\n" ^
+          "datacons Z : N 0\n" ^
+          "datacons O : N 1\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match Z with Z -> True | O -> \"dead\")" in
+        assert_cli_dead_arm_hint numeric_dead_inner_arm;
+        assert_cli_dead_arm_new_search numeric_dead_inner_arm);
       "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -6015,6 +6053,58 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           many_disjoint_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] many_disjoint_mismatch;
+        (* Captured [let] bindings whose RHS branches produce [Tag Bool] must
+           stay enforced across both top-level and nested dead-arm boundaries. *)
+        let let_match_outside_mismatch =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g =\n" ^
+          "  let y = (match True with True -> A | False -> A) in\n" ^
+          "  match B with B -> True | A -> as_string y" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          let_match_outside_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] let_match_outside_mismatch;
+        let let_match_nested_mismatch =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A ->\n" ^
+          "    let y = (match True with True -> A | False -> A) in\n" ^
+          "    match B with B -> True | A -> as_string y" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          let_match_nested_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] let_match_nested_mismatch;
+        (* False numeric obligations inside a type-dead arm must produce a
+           located refusal under [-allow_dead_code] and no hint by default. *)
+        let numeric_dead_body_bad =
+          tag_decls ^
+          "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with B -> True | A -> let y = 0 in check y" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          numeric_dead_body_bad;
+        let status, out =
+          run_invargent_cli_on_source ["-allow_dead_code"] numeric_dead_body_bad in
+        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool ("expected located numeric contradiction:\n" ^ out)
+          (contains out "line " && contains out "Contradiction in num");
+        assert_bool ("unexpected hint:\n" ^ out)
+          (not (contains out dead_code_hint));
+        let numeric_captured_bad =
+          tag_decls ^
+          "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
+          "let g = let y = 0 in match B with B -> True | A -> check y" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          numeric_captured_bad;
+        let status2, out2 =
+          run_invargent_cli_on_source ["-allow_dead_code"] numeric_captured_bad in
+        assert_equal ~msg:out2 ~printer:pr_process_status (Unix.WEXITED 2) status2;
+        assert_bool ("expected located numeric contradiction:\n" ^ out2)
+          (contains out2 "line " && contains out2 "Contradiction in num");
+        assert_bool ("unexpected hint:\n" ^ out2)
+          (not (contains out2 dead_code_hint));
         (* Nonconflicting sibling tuple entry bindings [(A, x)] stay enforced
            during dead-arm validation. *)
         let dead_tuple_entry_mismatch =
