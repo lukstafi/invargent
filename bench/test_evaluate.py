@@ -750,10 +750,6 @@ class ExportOnlyTest(unittest.TestCase):
                     if program == "liquid_bcopy":
                         horn.write_text(counts + body)
                         time.sleep(5)
-                    elif program == "binomial_heap_nonrec":
-                        horn.write_text(counts + body)
-                    elif program == "liquid_bcopy_simpler":
-                        horn.write_text(body + counts + "(check-sat)\\n")
                     else:
                         horn.write_text(counts + body + "(check-sat)\\n")
                     """))
@@ -765,8 +761,7 @@ class ExportOnlyTest(unittest.TestCase):
             os.chmod(solver, 0o755)
 
             programs = ["affine_tag", "avl_tree", "binary_plus", "binary_upper_bound",
-                        "binomial_heap", "binomial_heap_nonrec", "broader_guard",
-                        "liquid_bcopy", "liquid_bcopy_simpler"]
+                        "binomial_heap", "broader_guard", "liquid_bcopy"]
 
             def export(directory, check_timeout=None):
                 out = os.path.join(scratch, directory)
@@ -811,15 +806,13 @@ class ExportOnlyTest(unittest.TestCase):
             timed_out = by_name["liquid_bcopy"]
             self.assertEqual(accepted["invargent"], "accepts")
             self.assertEqual(accepted["checker_verdict"], "accepted")
-            self.assertEqual(accepted["horn_export"], "complete")
+            self.assertEqual(accepted["horn_export"], "yes")
             counts = ("predicates", "rules", "queries", "existential", "quantified")
             self.assertEqual([accepted[key] for key in counts], ["1", "2", "3", "1", "0"])
             self.assertEqual(timed_out["invargent"], "timeout")
-            for program, expected in (("binary_upper_bound", "missing"),
-                                      ("binomial_heap_nonrec", "incomplete"),
-                                      ("liquid_bcopy_simpler", "incomplete")):
-                self.assertEqual(by_name[program]["invargent"], "accepts", program)
-                self.assertEqual(by_name[program]["horn_export"], expected, program)
+            self.assertEqual(timed_out["horn_export"], "")
+            self.assertEqual(by_name["binary_upper_bound"]["invargent"], "accepts")
+            self.assertEqual(by_name["binary_upper_bound"]["horn_export"], "missing")
             for row in records:
                 if row is accepted:
                     continue
@@ -841,6 +834,41 @@ class ExportOnlyTest(unittest.TestCase):
             self.assertIn(f"Paired rows: {len(programs)}. Unpaired rows: 0.", same.stdout)
             self.assertRegex(same.stdout, r"Only timings changed\.|No row differences\.")
             self.assertFalse(os.path.exists(trap))
+
+    def test_malformed_horn_export_is_tool_error(self):
+        counts = (
+            "; pre_f: description\n"
+            "; Clauses: 2 rules, 3 queries.\n"
+            "; Existential heads: 1.\n"
+            "; Quantified bodies: 0.\n"
+        )
+        body = "(set-logic HORN)\n"
+        bad_cases = [
+            ("missing_check_sat", (counts + body).encode("utf-8"), "missing final (check-sat)"),
+            ("header_after_body", (body + counts + "(check-sat)\n").encode("utf-8"),
+             "header check failed"),
+            ("duplicate_header", (counts + "; Existential heads: 1.\n" + body + "(check-sat)\n").encode("utf-8"),
+             "header check failed"),
+            ("invalid_utf8", b"\xff\xfe(check-sat)\n", "not valid UTF-8"),
+        ]
+        for label, payload, expected_err in bad_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                compiler = os.path.join(scratch, "supplied compiler")
+                with open(compiler, "w", encoding="utf-8") as f:
+                    f.write(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                            "argv = sys.argv[1:]\n"
+                            "horn = Path(argv[argv.index('-horn') + 1])\n"
+                            f"horn.write_bytes({payload!r})\n")
+                os.chmod(compiler, 0o755)
+                out = os.path.join(scratch, "results")
+                proc = run_evaluate([
+                    "--export-only", "--compiler", compiler, "--solvers", "",
+                    "--out", out, "broader_guard",
+                ])
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("error: broader_guard: broader_guard.smt2:", proc.stderr)
+                self.assertIn(expected_err, proc.stderr)
+                self.assertFalse(os.path.exists(out))
 
 
 class GenNumbersTest(unittest.TestCase):
@@ -1754,26 +1782,24 @@ class RejectionKindTest(unittest.TestCase):
                 self.assertEqual(rows[0][column], "fails")
 
     def test_horn_export_retry_stops_on_checker_tool_error(self):
-        # The first attempt leaves an export without its final command, so
-        # the evaluator retries, and the retry meets a tool error.
+        # The first attempt leaves no export, so the evaluator retries, and the
+        # retry meets a checker tool error.
         diagnostic = "Checker: z3 stopped responding"
-        truncated = SYNTHETIC_HORN_EXPORT.replace("(check-sat)\n", "")
         for integer in (False, True):
             with self.subTest(integer=integer):
                 attempts = []
 
                 def fake_run(cmd, timeout, cwd=None):
-                    text = SYNTHETIC_HORN_EXPORT
                     if ("-horn_entry" in cmd and "-horn_check_answer" in cmd
                             and ("-horn_int" in cmd) == integer):
                         attempts.append(list(cmd))
                         if len(attempts) > 1:
                             return 2, diagnostic + "\n", 0.01
-                        text = truncated
+                        return 0, "", 0.01
                     if "-horn" in cmd:
                         path = os.path.join(cwd, cmd[cmd.index("-horn") + 1])
                         with open(path, "w", encoding="utf-8") as f:
-                            f.write(text)
+                            f.write(SYNTHETIC_HORN_EXPORT)
                     return 0, "", 0.01
 
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
@@ -1784,6 +1810,39 @@ class RejectionKindTest(unittest.TestCase):
                     self.assertEqual(len(attempts), 2, attempts)
                     self.assertEqual(attempts[0], attempts[1])
                     self.assertFalse(os.path.exists(out))
+
+    def test_malformed_published_horn_export_is_tool_error_across_modes(self):
+        # A published export that fails the content check is a tool error in
+        # default and --entry any modes too, without retrying.
+        truncated = SYNTHETIC_HORN_EXPORT.replace("(check-sat)\n", "")
+        targets = [
+            "broader_guard.smt2",
+            "broader_guard.int.smt2",
+            "broader_guard.any.smt2",
+            "broader_guard.any.int.smt2",
+        ]
+        for bad_name in targets:
+            with self.subTest(target=bad_name), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+                bad_calls = []
+
+                def fake_run(cmd, timeout, cwd=None):
+                    if "-horn" in cmd:
+                        fname = cmd[cmd.index("-horn") + 1]
+                        path = os.path.join(cwd, fname)
+                        text = SYNTHETIC_HORN_EXPORT
+                        if fname == bad_name:
+                            bad_calls.append(list(cmd))
+                            text = truncated
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write(text)
+                    return 0, "", 0.01
+
+                result, stderr, out = self.run_entry_any_main(scratch, fake_run)
+                self.assertEqual(result, 1, stderr)
+                self.assertIn(f"error: broader_guard: {bad_name}:", stderr)
+                self.assertIn("missing final (check-sat)", stderr)
+                self.assertEqual(len(bad_calls), 1, bad_calls)
+                self.assertFalse(os.path.exists(out))
 
     def test_classify_rejection_and_evaluate_rejection_kind(self):
         long_id = "x" * 150
@@ -2277,7 +2336,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             {"program": "changed", "tier": "sprint", "entries_differ": "yes"},
             {"program": "parse_failure", "tier": "sprint", "entries_differ": "",
              "any_export_note": "clause comparison failed: unexpected \\|\nat end of input"},
-            {"program": "incomplete_export", "tier": "sprint"},
+            {"program": "missing_export", "tier": "sprint"},
             {"program": "unchanged", "tier": "gadt", "entries_differ": "no",
              "any_export_note": "unchanged.any.smt2: exported on a second try"},
         ]
@@ -2292,7 +2351,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             "|---|---|\n"
             r"| parse_failure | clause comparison failed: unexpected \\\| at end of input |"
             "\n"
-            "| incomplete_export |  |\n\n",
+            "| missing_export |  |\n\n",
             md,
         )
 
@@ -2330,7 +2389,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 rows.writerow(["constructor_value_bounds", "sprint", "yes", "fails",
                                "fails", "the definition of unpack; the entry of use",
                                "sat", "passes", "unsat"])
-                rows.writerow(["incomplete_export", "sprint", "", "passes", "", "",
+                rows.writerow(["missing_export", "sprint", "", "passes", "", "",
                                "sat", "passes", "error"])
             env = dict(os.environ, PATH=out)
             proc = run_evaluate(["--entry-any-render", "--out", out], env=env)
@@ -2352,7 +2411,7 @@ class EntryAnyControlsTest(unittest.TestCase):
             self.assertIn("differ textually (including binder numbering", md)
             self.assertNotIn("which happens when a root's inferred scheme has a numeric constraint", md)
             self.assertIn("| constructor_value_bounds | spacer | no prediction | unsat |", md)
-            self.assertIn("| incomplete_export |  |\n", md)
+            self.assertIn("| missing_export |  |\n", md)
 
             # With the alpha-normalized provenance marker, --entry-any-render
             # restores the "entry clauses change" label and caption.
@@ -2799,7 +2858,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                         evaluate.clauses_of(p)
 
             # 5. A malformed assertion in an export that still satisfies
-            #    complete_horn must be recorded on the row rather than aborting.
+            #    horn_stats must be recorded on the row rather than aborting.
             bad_export = (
                 "; Clauses: 1 rules, 0 queries.\n"
                 "; Existential heads: 0.\n"
@@ -5401,7 +5460,8 @@ class DoctestTest(unittest.TestCase):
                 evaluate.SOLVERS["spacer_int"]["stdin"](horn)
                 evaluate.root_preconditions(horn, gadti)
                 evaluate.clauses_of(horn)
-                evaluate.complete_horn(horn)
+                evaluate.horn_stats(horn)
+                evaluate.check_horn_export(horn)
                 evaluate.ablation_header(scratch)
                 evaluate.liquidhaskell_table()
                 evaluate.dsolve_table()

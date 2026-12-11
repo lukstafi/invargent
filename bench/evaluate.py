@@ -125,12 +125,19 @@ Only the Python standard library is needed.
 
 With --export-only, the script runs the manifest's compiler command once
 per program and writes export_only.csv. --compiler selects an existing
-binary and skips the build. The typing checker runs as usual. Counts come
-from the leading Horn comments for clauses, existential heads, quantified
-bodies and predicate descriptions, with a final (check-sat) required for
-a complete export. For an older compiler, explicit legacy checker
-headlines supply the verdict. The mode neither interprets the clauses nor
-solves them, and skips the answer and model checks.
+binary and skips the build. The typing checker runs as usual. On a
+successful compiler run, horn_export records `yes` when the exported .smt2
+file exists and passes the content check, or `missing` when no file was
+published; non-zero exits leave horn_export and the count cells blank. The
+content check requires valid UTF-8, a leading `;` comment block with
+exactly one `; Clauses:`, `; Existential heads:`, and `; Quantified bodies:`
+line, and a final `\n(check-sat)` line after stripping trailing whitespace;
+a published file that fails this check is a tool error and ends evaluation
+with exit 1 before writing tables. Counts come only from that leading
+comment block (`; pre_`, `; inv_`, `; post_` lines for predicates). For an
+older compiler, explicit legacy checker headlines supply the verdict. The
+mode neither parses nor solves SMT-LIB assertions, and skips the answer and
+model checks.
 
 With --entry any the script compares two starting points instead. Each
 ordinary CHC problem is exported a second time with -horn_entry any, which
@@ -148,9 +155,10 @@ in `any_export_note` and leaves `entries_differ` blank. Solver checks
 still run on the export. The comparison displays root preconditions only
 for names with a single signature. A passing `any`
 check predicts sat. Only a passing default check and reported failures
-at entry obligations predict unsat. An export is usable once its clause
-counts and final check-sat are present. A completed run without a usable
-`any` export gets one retry, and a timed-out run is recorded as incomplete.
+at entry obligations predict unsat. Each published export must pass the same leading-header and final
+`(check-sat)` content check; a file that fails it is a tool error. A
+completed run that leaves no `any` export gets one retry, and a timed-out
+run with no export is recorded without retrying.
 The comparison uses the solver's verdict line and checks models through
 `-horn_model`. It does not infer predictions from source annotations, parse
 arbitrary SMT-LIB beyond those S-expression binding forms, or validate an
@@ -660,7 +668,11 @@ def undecided_or(status, out):
     return "fails"
 
 
-class CheckerToolError(Exception):
+class ToolError(Exception):
+    """A tool or Horn export content-check failure that invalidates the run."""
+
+
+class CheckerToolError(ToolError):
     """The checker could not run to a verdict."""
 
 
@@ -864,24 +876,32 @@ HEADER = {
 }
 
 
-def horn_stats(path, *, require_complete=False):
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    if require_complete:
-        if not text.rstrip().endswith("\n(check-sat)"):
-            return None
-        text = "\n".join(itertools.takewhile(lambda line: line.startswith(";"),
-                                              text.splitlines()))
-        if any(len(HEADER[key].findall(text)) != 1
-               for key in ("rules", "existential", "quantified")):
-            return None
-    m = HEADER["rules"].search(text)
+def horn_stats(path):
+    """Validate a published Horn export's leading header and final
+    `(check-sat)`, and return its counts. Raises ToolError on failure."""
+    label = os.path.basename(path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except UnicodeDecodeError as e:
+        raise ToolError(f"{label}: Horn export is not valid UTF-8 ({e})") from e
+    if not text.rstrip().endswith("\n(check-sat)"):
+        raise ToolError(f"{label}: Horn export missing final (check-sat)")
+    header = "\n".join(itertools.takewhile(lambda line: line.startswith(";"),
+                                           text.splitlines()))
+    bad = [key for key in ("rules", "existential", "quantified")
+           if len(HEADER[key].findall(header)) != 1]
+    if bad:
+        raise ToolError(
+            f"{label}: Horn export header check failed ({', '.join(bad)})"
+        )
+    m = HEADER["rules"].search(header)
     return {
-        "predicates": len(HEADER["predicates"].findall(text)),
-        "rules": int(m.group(1)) if m else 0,
-        "queries": int(m.group(2)) if m else 0,
-        "existential": int(HEADER["existential"].search(text).group(1)),
-        "quantified": int(HEADER["quantified"].search(text).group(1)),
+        "predicates": len(HEADER["predicates"].findall(header)),
+        "rules": int(m.group(1)),
+        "queries": int(m.group(2)),
+        "existential": int(HEADER["existential"].search(header).group(1)),
+        "quantified": int(HEADER["quantified"].search(header).group(1)),
     }
 
 
@@ -1211,34 +1231,31 @@ def checker_items(out):
     return []
 
 
-def complete_horn(path):
-    """Recognise the header counts and final command of InvarGenT's export."""
+def check_horn_export(path):
+    """Return True if a valid Horn export exists at path, False if absent.
+    Raises ToolError if a file exists at path and fails the content check."""
     if not os.path.exists(path):
         return False
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    return text.rstrip().endswith("\n(check-sat)") and all(
-        HEADER[key].search(text) for key in ("rules", "existential", "quantified"))
+    horn_stats(path)
+    return True
 
 
 def export_and_check_answer(cmd, path, res, args, work):
     """Export the clauses and check InvarGenT's answer against them in one
-    invocation. Retry a completed run without an export. Return the last
+    invocation. Retry a completed run that leaves no export. A published
+    export that fails the content check raises ToolError. Return the last
     attempt's time."""
     label = os.path.basename(path)
     outcome, out, secs = run_horn_check(cmd, label, args, work)
-    complete = complete_horn(path)
-    if not complete:
+    exported = check_horn_export(path)
+    if not exported:
         if outcome != "timeout":
-            # A partial first file cannot count as the second run's export.
-            if os.path.exists(path):
-                os.unlink(path)
             outcome, out, secs = run_horn_check(cmd, label, args, work)
-            complete = complete_horn(path)
-        note = "%s: %s" % (label, "exported on a second try" if complete else "no complete export")
+            exported = check_horn_export(path)
+        note = "%s: %s" % (label, "exported on a second try" if exported else "no export")
         previous = res.get("any_export_note")
         res["any_export_note"] = previous + "; " + note if previous else note
-    return outcome, out, complete, secs
+    return outcome, out, exported, secs
 
 
 def entry_any(res, name, st, horn, solvers, flags, work, args):
@@ -1356,7 +1373,7 @@ def evaluate(row, args, solvers):
                 res["detail"] = headline[:160]
                 if checker_verdict is None:
                     res["invargent"] = "error"
-                    res["checker_error"] = res["detail"]
+                    res["tool_error"] = res["detail"]
                 else:
                     res["invargent"] = "checker rejects"
                     res["checker_verdict"] = checker_verdict
@@ -1374,12 +1391,12 @@ def evaluate(row, args, solvers):
         horn = os.path.join(work, name + ".smt2")
         if args.export_only:
             if status == 0:
-                res["horn_export"] = "missing"
                 if os.path.exists(horn):
-                    st = horn_stats(horn, require_complete=True)
-                    res["horn_export"] = "incomplete" if st is None else "complete"
-                    if st is not None:
-                        res.update(st)
+                    st = horn_stats(horn)
+                    res["horn_export"] = "yes"
+                    res.update(st)
+                else:
+                    res["horn_export"] = "missing"
             return res
         signature_file = name + ".gadti"
         got = os.path.join(work, signature_file)
@@ -1419,7 +1436,8 @@ def evaluate(row, args, solvers):
                 ),
                 "answer_solves_int", args, work)
             res["answer_solves_int_time"] = "%.2f" % secs
-            if args.entry == "any" and not complete_horn(horn_int):
+            exported_int = check_horn_export(horn_int)
+            if args.entry == "any" and not exported_int:
                 horn_int = None
             else:
                 res["answer_solves_int"] = outcome
@@ -1436,8 +1454,9 @@ def evaluate(row, args, solvers):
                 and not (st["existential"] or st["quantified"]):
             entry_any(res, name, st, horn, solvers, flags, work, args)
         return res
-    except CheckerToolError as e:
-        res["checker_error"] = str(e)
+    except ToolError as e:
+        res["invargent"] = "error"
+        res["tool_error"] = str(e)
         return res
     finally:
         if not args.keep:
@@ -3043,7 +3062,7 @@ def main():
         for fut in concurrent.futures.as_completed(futures):
             r = fut.result()
             results.append(r)
-            outcome = "error" if "checker_error" in r else r["invargent"]
+            outcome = "error" if "tool_error" in r else r["invargent"]
             print("%-40s %-16s %s" % (r["program"], outcome,
                                       " ".join("%s=%s" % (s, r.get(s, "-")) for s in solvers)
                                       + ("  any: " + " ".join(r.get("any_" + s, "-") for s in solvers)
@@ -3051,10 +3070,10 @@ def main():
                   file=sys.stderr)
     order = {row[0]: i for i, row in enumerate(rows)}
     results.sort(key=lambda r: order[r["program"]])
-    errors = [r for r in results if "checker_error" in r]
+    errors = [r for r in results if "tool_error" in r]
     if errors:
         for r in errors:
-            print(f"error: {r['program']}: {r['checker_error']}", file=sys.stderr)
+            print(f"error: {r['program']}: {r['tool_error']}", file=sys.stderr)
         return 1
     os.makedirs(args.out, exist_ok=True)
     if args.export_only:

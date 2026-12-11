@@ -1468,4 +1468,55 @@ let later_ok = need_pos 2
                              what (List.length cls)))
                     ["requirement"; "satisfiability of the type of foo"])
                 [false; true]));
+    "#480: Horn.export publishes atomically via a temporary sibling" >:: (fun () ->
+        let dir = Filename.temp_dir "invargent_horn_480_" "" in
+        let rec rm_tree p =
+          match (Unix.lstat p).Unix.st_kind with
+          | Unix.S_DIR ->
+            Unix.chmod p 0o700;
+            Array.iter (fun f -> rm_tree (Filename.concat p f)) (Sys.readdir p);
+            Unix.rmdir p
+          | _ -> Unix.unlink p
+          | exception Unix.Unix_error (Unix.ENOENT, _, _) -> () in
+        let listing d = List.sort String.compare (Array.to_list (Sys.readdir d)) in
+        let pr_listing xs = "[" ^ String.concat "; " xs ^ "]" in
+        Fun.protect ~finally:(fun () -> rm_tree dir) (fun () ->
+            let annot = infer "let x = 1\n" in
+            let out = Filename.concat dir "out.smt2" in
+            let old = Filename.concat dir "old.smt2" in
+            Out_channel.with_open_text out (fun ch -> output_string ch "previous export\n");
+            Unix.chmod out 0o600;
+            Unix.link out old;
+            with_settings ~output:out (fun () -> Horn.export ~source:"test" annot);
+            let text = InvarGenTTest.input_file out in
+            assert_header_commented text;
+            assert_bool ("exported file ends with single newline after (check-sat):\n" ^ text)
+              (String.ends_with ~suffix:"\n(check-sat)\n" text
+               && not (String.ends_with ~suffix:"\n\n" text));
+            assert_equal ~msg:"hard link keeps the previous inode's text"
+              ~printer:Fun.id "previous export\n" (InvarGenTTest.input_file old);
+            assert_bool "replacement is a new inode"
+              ((Unix.stat out).Unix.st_ino <> (Unix.stat old).Unix.st_ino);
+            assert_equal ~msg:"replaced export keeps its 0600 mode"
+              ~printer:(Printf.sprintf "%o") 0o600 (Unix.stat out).Unix.st_perm;
+            assert_equal ~msg:"no temporary sibling remains"
+              ~printer:pr_listing ["old.smt2"; "out.smt2"] (listing dir);
+            (* Symlinked destination is written in place without replacing the link. *)
+            let target = Filename.concat dir "target.smt2" in
+            let link = Filename.concat dir "link.smt2" in
+            Out_channel.with_open_text target (fun ch -> output_string ch "stale\n");
+            Unix.symlink "target.smt2" link;
+            with_settings ~output:link (fun () -> Horn.export ~source:"test" annot);
+            assert_equal ~msg:"symlink stays a symlink"
+              Unix.S_LNK (Unix.lstat link).Unix.st_kind;
+            assert_bool "linked file receives the export"
+              (String.ends_with ~suffix:"\n(check-sat)\n" (InvarGenTTest.input_file target));
+            assert_equal ~msg:"symlink write leaves no sibling"
+              ~printer:pr_listing ["link.smt2"; "old.smt2"; "out.smt2"; "target.smt2"]
+              (listing dir);
+            (* A 255-byte filename still publishes through the short fallback prefix. *)
+            let long_out = Filename.concat dir (String.make 250 'h' ^ ".smt2") in
+            with_settings ~output:long_out (fun () -> Horn.export ~source:"test" annot);
+            assert_bool "255-byte export succeeds"
+              (String.ends_with ~suffix:"\n(check-sat)\n" (InvarGenTTest.input_file long_out))));
   ]

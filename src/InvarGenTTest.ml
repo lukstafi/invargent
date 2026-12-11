@@ -2733,21 +2733,21 @@ test (let rec g : Integer = 1 in g)
               seen := Some (if Sys.file_exists path then Some (input_file path) else None);
               raise Exit in
             assert_raises Exit (fun () ->
-                InvarGenT.write_file_atomically path interrupted ());
+                Aux.write_file_atomically path interrupted ());
             assert_equal ~msg:"mid-write, a first export is absent"
               (Some None) !seen;
             assert_equal ~msg:"an interrupted first write publishes nothing"
               ~printer:pr_listing [] (listing dir);
             write_text_file path "val f : Int\n";
             assert_raises Exit (fun () ->
-                InvarGenT.write_file_atomically path interrupted ());
+                Aux.write_file_atomically path interrupted ());
             assert_equal ~msg:"mid-write, a rewritten export holds the previous text"
               (Some (Some "val f : Int\n")) !seen;
             assert_equal ~msg:"an interrupted rewrite keeps the previous file"
               "val f : Int\n" (input_file path);
             assert_equal ~msg:"an interrupted rewrite leaves no sibling"
               ~printer:pr_listing ["prog.gadti"] (listing dir);
-            InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool";
+            Aux.write_file_atomically path Format.pp_print_string "val g : Bool";
             assert_equal ~msg:"a completed write publishes the whole text"
               "val g : Bool\n" (input_file path);
             assert_equal ~msg:"a completed write leaves no sibling"
@@ -2759,7 +2759,7 @@ test (let rec g : Integer = 1 in g)
                 let path = Filename.concat dir "prog.gadti" in
                 let mode file = (Unix.stat file).Unix.st_perm in
                 let pr_mode = Printf.sprintf "%o" in
-                InvarGenT.write_file_atomically path Format.pp_print_string "val f : Int";
+                Aux.write_file_atomically path Format.pp_print_string "val f : Int";
                 assert_equal ~msg:"a new export gets open_out's 0666 under the umask"
                   ~printer:pr_mode 0o644 (mode path);
                 (* The printer reports the widest mode of any file in [dir]
@@ -2770,12 +2770,12 @@ test (let rec g : Integer = 1 in g)
                     (Sys.readdir dir);
                   Format.pp_print_string ppf text in
                 Unix.chmod path 0o600;
-                InvarGenT.write_file_atomically path probe "val g : Int";
+                Aux.write_file_atomically path probe "val g : Int";
                 assert_equal ~msg:"a 0600 file stays 0600" ~printer:pr_mode 0o600 (mode path);
                 assert_equal ~msg:"mid-write, no file is wider than 0600"
                   ~printer:pr_mode 0o600 !widest;
                 Unix.chmod path 0o664;
-                InvarGenT.write_file_atomically path Format.pp_print_string "val h : Int";
+                Aux.write_file_atomically path Format.pp_print_string "val h : Int";
                 assert_equal ~msg:"a 0664 file keeps the bits the umask masks"
                   ~printer:pr_mode 0o664 (mode path))));
       "#441: a symlinked or descriptor destination is written in place" >:: (fun () ->
@@ -2784,7 +2784,7 @@ test (let rec g : Integer = 1 in g)
             let link = Filename.concat dir "link.gadti" in
             write_text_file path "val f : Int\n";
             Unix.symlink "prog.gadti" link;
-            InvarGenT.write_file_atomically link Format.pp_print_string "val k : Int";
+            Aux.write_file_atomically link Format.pp_print_string "val k : Int";
             assert_equal ~msg:"a link stays a link"
               Unix.S_LNK (Unix.lstat link).Unix.st_kind;
             assert_equal ~msg:"the linked file receives the text"
@@ -2801,14 +2801,14 @@ test (let rec g : Integer = 1 in g)
             let r, w = Unix.pipe () in
             Fun.protect ~finally:(fun () -> Unix.close r) (fun () ->
                 Fun.protect ~finally:(fun () -> Unix.close w) (fun () ->
-                    InvarGenT.write_file_atomically (fd_path w)
+                    Aux.write_file_atomically (fd_path w)
                       Format.pp_print_string "let x = 1");
                 assert_equal ~msg:"a pipe behind /dev/fd receives the text"
                   "let x = 1\n" (read_all r));
             let redirected = Filename.concat dir "redirected.ml" in
             let fd = Unix.openfile redirected [Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC] 0o644 in
             Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-                InvarGenT.write_file_atomically (fd_path fd)
+                Aux.write_file_atomically (fd_path fd)
                   Format.pp_print_string "let y = 1";
                 ignore (Unix.lseek fd 0 Unix.SEEK_SET);
                 assert_equal ~msg:"the open descriptor of a redirected file sees the text"
@@ -2821,7 +2821,7 @@ test (let rec g : Integer = 1 in g)
             (* Root may write a 0444 file, as open_out would let it. *)
             if Unix.geteuid () <> 0 then (
               assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.EACCES))
-                (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "x");
+                (fun () -> Aux.write_file_atomically path Format.pp_print_string "x");
               assert_equal ~msg:"a read-only file keeps its text"
                 "val f : Int\n" (input_file path);
               (* A writable file in a directory that refuses new files. *)
@@ -2830,14 +2830,14 @@ test (let rec g : Integer = 1 in g)
               let inside = Filename.concat locked "prog.gadti" in
               write_text_file inside "val f : Int\n";
               Unix.chmod locked 0o555;
-              InvarGenT.write_file_atomically inside Format.pp_print_string "val g : Int";
+              Aux.write_file_atomically inside Format.pp_print_string "val g : Int";
               assert_equal ~msg:"a read-only directory's file is written in place"
                 "val g : Int\n" (input_file inside));
             let fifo = Filename.concat dir "out.ml" in
             Unix.mkfifo fifo 0o644;
             let reader = Unix.openfile fifo [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
             Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
-                InvarGenT.write_file_atomically fifo Format.pp_print_string "let x = 1";
+                Aux.write_file_atomically fifo Format.pp_print_string "let x = 1";
                 let buf = Bytes.create 64 in
                 let n = Unix.read reader buf 0 64 in
                 assert_equal ~msg:"the FIFO receives the text"
@@ -2859,7 +2859,7 @@ test (let rec g : Integer = 1 in g)
             let path = Filename.concat dir (String.make 249 'b' ^ ".gadti") in
             let seen = ref true in
             assert_raises Exit (fun () ->
-                InvarGenT.write_file_atomically path
+                Aux.write_file_atomically path
                   (fun ppf () ->
                      Format.pp_print_string ppf "val f : Int";
                      Format.pp_print_flush ppf ();
@@ -2892,7 +2892,7 @@ test (let rec g : Integer = 1 in g)
               ~printer:string_of_int target_len (String.length path);
             write_text_file path "val f : Int\n";
             assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.ENAMETOOLONG))
-              (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool");
+              (fun () -> Aux.write_file_atomically path Format.pp_print_string "val g : Bool");
             assert_equal ~msg:"the signature keeps its bytes"
               "val f : Int\n" (input_file path);
             assert_equal ~msg:"no sibling is created"

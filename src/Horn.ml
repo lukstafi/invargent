@@ -1086,9 +1086,7 @@ let export ~source annot =
         let ks = LatticeDefs.poset_const_count c.lattice in
         if ks < k_max then Some ks else None) cls
     |> List.sort_uniq compare in
-  let ch = open_out !output_file in
-  Fun.protect ~finally:(fun () -> close_out ch) (fun () ->
-      let ppf = Format.formatter_of_out_channel ch in
+  Aux.write_file_atomically !output_file (fun ppf () ->
       pr_header ppf ~source ~roots cls;
       Format.fprintf ppf "(set-logic HORN)@\n";
       if uses_datatypes cls then
@@ -1099,7 +1097,7 @@ let export ~source annot =
           Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
             (String.concat " " (List.map (fun v -> Smt.smt_sort (var_sort v)) pr.params))) !preds;
       List.iter (fun c -> Format.fprintf ppf "(assert %s)@\n" c.text) cls;
-      Format.fprintf ppf "(check-sat)@\n%!");
+      Format.fprintf ppf "(check-sat)") ();
   Format.printf "InvarGenT: Generated file %s (%d rules, %d queries, \
                  %d existential heads, %d quantified bodies)@\n%!"
     !output_file (count Rule cls) (count Query cls)
