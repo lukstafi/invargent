@@ -1230,11 +1230,11 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
   let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x -> ? in f y
 |hole} {hole|File "<src>", line 2, characters 64-65:
 Hole in g : ∀n[0 ≤ n]. Integer n → Integer n
-  goal: Integer i
-  given: 0 ≤ i
+  goal: Integer k
+  given: 0 ≤ k
   y : Integer n
-  f : ∀j[0 ≤ j]. Integer j → Integer j
-  x : Integer i
+  f : ∀i[0 ≤ i]. Integer i → Integer i
+  x : Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: a later failure keeps the reports already made" >:: (fun () ->
@@ -1356,12 +1356,12 @@ let h = fun z -> let rec r = fun y -> r y in ?
 Hole in f : ∀n. Integer n → Integer n
   goal: Integer n
   x : Integer n
-  g : ∀i. Integer i → Integer n
+  g : ∀k. Integer k → Integer n
 File "<src>", line 3, characters 45-46:
 Hole in h : ∀a, b. a → b
   goal: any type
   z : a
-  r : ∀s, t. t → s
+  r : ∀c, s. s → c
   in scope:
     f : ∀n. Integer n → Integer n
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
@@ -1382,9 +1382,9 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       assert_hole_report {hole|let outer = fun y -> let rec g : ∀a. Integer 0 → a = fun x -> ? in g
 |hole} {hole|File "<src>", line 1, characters 66-67:
 Hole in outer : ∀a, b. a → Integer 0 → b
-  goal: r
+  goal: c
   y : a
-  g : ∀s. Integer 0 → s
+  g : ∀r. Integer 0 → r
   x : Integer 0
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
@@ -1394,12 +1394,12 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
 Hole in outer : ∀a, b. a → b
   goal: any type
   x : a
-  g : ∀s. s
+  g : ∀r. r
 File "<src>", line 1, characters 38-39:
 Hole in outer : ∀a, b. a → b
   goal: any type
   x : a
-  g : ∀r. r
+  g : ∀c. c
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: a local scheme keeps an enclosing type variable free" >:: (fun () ->
@@ -1417,6 +1417,102 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       (* A long temporary path can wrap the location line. *)
       assert_bool out (contains out "line 1," && contains out "characters 19-21:" &&
                        contains out "Named holes (?x) are not supported yet"));
+  "#470: a pattern refines a local scheme's free type variable" >:: (fun () ->
+      let source = {hole|datatype Ty : type
+datacons TInt : Ty Int
+let f : ∀a. a → Ty a → a = fun x ->
+  let rec g : a → a = fun y -> x in
+  function TInt -> ? | _ -> x
+|hole} in
+      assert_hole_report source {hole|File "<src>", line 5, characters 19-20:
+Hole in f : ∀a. a → Ty a → a
+  goal: Int
+  x : Int
+  g : Int → Int
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let filled = replace_once ~sub:"?" ~by:"g x" source in
+      let _, annot = infer_source filled in
+      check_and_run annot);
+  "#470: a local scheme captures an enclosing local binder" >:: (fun () ->
+      let type_source = {hole|let outer = fun y ->
+  let rec f : ∀a. a → a = fun x ->
+    let rec g : a → a = fun z -> x in
+    ?
+  in y
+|hole} in
+      assert_hole_report type_source {hole|File "<src>", line 4, characters 4-5:
+Hole in outer : ∀a. a → a
+  goal: b
+  y : a
+  f : ∀c. c → c
+  x : b
+  g : b → b
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let filled = replace_once ~sub:"?" ~by:"g x" type_source in
+      let _, annot = infer_source filled in
+      check_and_run annot;
+      assert_hole_report {hole|let outer = fun y ->
+  let rec f : ∀n. Integer n → Integer n = fun x ->
+    let rec g : Integer n → Integer n = fun z -> x in
+    ?
+  in y
+|hole} {hole|File "<src>", line 4, characters 4-5:
+Hole in outer : ∀a. a → a
+  goal: Integer n
+  y : a
+  f : ∀k. Integer k → Integer k
+  x : Integer n
+  g : Integer n → Integer n
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#470: refining a local scheme's own binder keeps its recursive binding polymorphic" >:: (fun () ->
+      assert_hole_report {hole|datatype Ty : type
+datacons TInt : Ty Int
+let outer = fun y ->
+  let rec g : ∀a. Ty a → a → a =
+    function TInt -> (fun x -> ?) | _ -> fun x -> x
+  in g
+|hole} {hole|File "<src>", line 5, characters 31-32:
+Hole in outer : ∀a, b. a → Ty b → b → b
+  goal: Int
+  y : a
+  g : ∀c. Ty c → c → c
+  x : Int
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_hole_report {hole|datatype Ty : type
+datacons TInt : Ty Int
+let outer = fun y ->
+  let rec f : ∀a. a → Ty a → a = fun x ->
+    let rec g : a → a = fun z -> x in
+    function TInt -> ? | _ -> x
+  in y
+|hole} {hole|File "<src>", line 6, characters 21-22:
+Hole in outer : ∀a. a → a
+  goal: Int
+  y : a
+  f : ∀b. b → Ty b → b
+  x : Int
+  g : Int → Int
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_hole_report {hole|let outer = fun y ->
+  let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x ->
+    let rec g : ∀k[n ≤ k]. Integer k → Integer n = fun z -> x in
+    ?
+  in y
+|hole} {hole|File "<src>", line 4, characters 4-5:
+Hole in outer : ∀a. a → a
+  goal: Integer n
+  given: 0 ≤ n
+  y : a
+  f : ∀k[0 ≤ k]. Integer k → Integer k
+  x : Integer n
+  g : ∀i[0 ≤ i ∧ n ≤ i]. Integer i → Integer n
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
 ]
 
 (** {2 The -allow_dead_code hint (#389)}

@@ -2084,28 +2084,43 @@ let norm_num_atom = function
   | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
   | atom -> atom
 
-let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observations =
-  (* The scheme annotation selected for each local [let rec], keyed by its
-     definition's location, which its predicate variable carries. *)
-  let local_schemes = Hashtbl.create 8 in
-  let rec collect = function
-    | Letrec (_, (sch, _, _), _, e1, e2, _) ->
-      Hashtbl.replace local_schemes (expr_loc e1) sch; collect e1; collect e2
-    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> collect a
-    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) -> collect a; collect b
-    | Cons (_, args, _) -> List.iter collect args
-    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> collect a; collect b; collect c
-    | Lam (_, cls, _) | ExLam (_, cls, _) ->
-      List.iter (fun (_, guards, body) ->
-          List.iter (fun (a, b) -> collect a; collect b) guards; collect body) cls in
-  List.iter (function
-      | ILetRecVal (_, _, e, _, tests, _, _, _) -> List.iter collect (e :: tests)
-      | ILetVal (_, _, e, _, _, _, _, _) -> collect e
-      | _ -> ()) annotated;
-  let selected_local phi = List.find_map (function
-      | PredVarU (_, _, lc) -> Hashtbl.find_opt local_schemes lc
+let hole_reports ~item ~scheme ~written q sb chi_sb nice_sb observations =
+  (* Derive a local [let rec] scheme from its predicate solution in the raw
+     inference-variable space, mirroring [annotate_expr_with_scopes] without
+     naming it early, so free variables stay in the hole's scope (#470). *)
+  let local_chi phi = List.find_map (function
+      | PredVarU (i, _, _) -> Some i
       | _ -> None) phi in
+  let raw_local_scheme chi_id =
+    let vs_raw, phi_raw =
+      match List.assoc_opt chi_id chi_sb with
+      | Some ans -> ans
+      | None -> [], [] in
+    (* Freshen bound variables before [separate_subst] so they stay disjoint
+       from [sb], [typ_sb], [nice_sb] and outer free variables, and have
+       [q.uni_v = false] as [nice_ans] gives them during annotation. *)
+    let vs_fresh, renaming = freshening vs_raw in
+    let phi_fresh = hvsubst_formula renaming phi_raw in
+    let bvs = vars_of_list vs_fresh in
+    let q_local = {
+      q with
+      cmp_v = (fun v1 v2 ->
+          if v1 = v2 then Same_params
+          else if v1 = delta then Right_of
+          else if v2 = delta then Left_of
+          else
+            let b1 = VarSet.mem v1 bvs and b2 = VarSet.mem v2 bvs in
+            if b1 <> b2 then (if b1 then Right_of else Left_of)
+            else q.cmp_v v1 v2);
+    } in
+    let local_sb, phi = separate_subst ~bvs ~apply:true q_local phi_fresh in
+    let res, fresh = match VarMap.find_opt delta local_sb with
+      | Some (res, _) -> res, []
+      | None -> let a = fresh_typ_var () in TVar a, [a] in
+    let vs = VarSet.inter
+        (VarSet.union (fvs_formula phi) (fvs_typ res))
+        (vars_of_list (fresh @ vs_fresh)) in
+    VarSet.elements vs, phi, res in
   (* [generalized] collects the copies of a predicate solution's own
      variables, which a local scheme quantifies. *)
   let inst_pred ?(generalized = ref VarSet.empty) = function
@@ -2153,6 +2168,16 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
     let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
     let typ_sb = update_sb ~more_sb:requires_sep.cnj_typ typ_sb in
     let solve_typ t = subst_typ typ_sb (subst_typ sb t) in
+    let solve_formula phi = subst_formula typ_sb (subst_formula sb phi) in
+    let drop_reflexive phi =
+      List.filter (function
+          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) -> norm_num_term t1 <> norm_num_term t2
+          | Terms.A (Order_atom (OrderDefs.Eq (t1, t2, _))) -> t1 <> t2
+          | Terms.A (Lattice_atom (LatticeDefs.Eq (t1, t2, _))) -> t1 <> t2
+          | Eqty (t1, t2, _) -> t1 <> t2
+          | _ -> true) (List.map norm_num_atom phi) in
+    let scheme_fvs (vs, phi, ty) =
+      VarSet.diff (VarSet.union (fvs_typ ty) (fvs_formula phi)) (vars_of_list vs) in
     let simplify_over visible phi =
       let num = List.map (fun a -> Terms.A (Num_atom a))
           (numeric (subst_formula typ_sb phi)) in
@@ -2185,11 +2210,7 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
         | Some (atom, (v, t)) ->
           eliminate (subst_formula (VarMap.singleton v (num_term t, dummy_loc))
                        (List.filter (( != ) atom) num)) in
-      let phi = eliminate num @ others (subst_formula typ_sb phi) in
-      let phi = List.filter (function
-          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) -> norm_num_term t1 <> norm_num_term t2
-          | Eqty (t1, t2, _) -> t1 <> t2
-          | _ -> true) (List.map norm_num_atom phi) in
+      let phi = drop_reflexive (eliminate num @ others (subst_formula typ_sb phi)) in
       let phi = List.fold_left (fun acc a ->
           if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
           then acc else a :: acc) [] phi in
@@ -2199,9 +2220,16 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
       let kept = snd (connected (VarSet.elements visible) ([], phi)) in
       List.filter (fun a -> List.memq a kept || VarSet.is_empty (fvs_atom a)) phi in
     let binding local (name, (vs, phi0, ty0)) =
-      (* A local [let rec] reports the scheme its annotation selected. *)
-      match selected_local phi0 with
-      | Some sch when local -> {Holes.name; scheme = sch; local}
+      (* A local [let rec] keeps the quantifiers of its predicate solution
+         while resolving its free variables through the hole's substitutions. *)
+      match local_chi phi0 with
+      | Some chi_id when local ->
+        let vs, phi, ty = raw_local_scheme chi_id in
+        let phi = drop_reflexive (solve_formula phi) in
+        let ty = solve_typ ty in
+        let shown = VarSet.union (fvs_typ ty) (fvs_formula phi) in
+        let vs = List.filter (fun v -> VarSet.mem v shown) vs in
+        {Holes.name; scheme = vs, phi, ty; local}
       | _ ->
       let generalized = ref VarSet.empty in
       let phi = resolve ~generalized phi0 in
@@ -2251,7 +2279,7 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
       | TVar v -> VarSet.mem v rigid
       | _ -> false in
     let visible = List.fold_left (fun vs b ->
-        let _, _, ty = b.Holes.scheme in VarSet.union vs (fvs_typ ty))
+        VarSet.union vs (scheme_fvs b.Holes.scheme))
         (VarSet.union nice_names (fvs_typ goal)) locals in
     (* Eliminate the local variables that equal something visible, such as
        the index a guard operand shares with the value it measures. *)
@@ -2272,17 +2300,17 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
     let goal = nice_typ goal in
     let nice_binding b =
       let vs, phi, ty = b.Holes.scheme in
-      {b with Holes.scheme = List.map (fun v -> try VarMap.find v nice_sb with Not_found -> v) vs,
-                             nice phi, nice_typ ty} in
+      let bound = vars_of_list vs in
+      let sb_free = VarMap.filter (fun v _ -> not (VarSet.mem v bound)) nice_sb in
+      {b with Holes.scheme = vs, hvsubst_formula sb_free phi, hvsubst_typ sb_free ty} in
     let locals = List.map nice_binding locals in
     let given = nice given and requires = nice requires in
-    (* Name the variables the answer left unnamed, such as the indices of
-       pattern variables, away from the names already shown. *)
-    let shown_typs = goal :: List.map (fun b -> let _, _, ty = b.Holes.scheme in ty) locals in
-    let shown = List.fold_left (fun vs t -> VarSet.union vs (fvs_typ t))
-        (fvs_formula (given @ requires @
-                      List.concat_map (fun b -> let _, phi, _ = b.Holes.scheme in phi) locals))
-        shown_typs in
+    (* Name the free variables the answer left unnamed, such as the indices of
+       pattern variables and captured local-scheme variables, away from the
+       names already shown. Local polymorphic binders are named in the next
+       round so they do not burn names first. *)
+    let shown = List.fold_left (fun vs b -> VarSet.union vs (scheme_fvs b.Holes.scheme))
+        (VarSet.union (fvs_typ goal) (fvs_formula (given @ requires))) locals in
     let unnamed = VarSet.elements (VarSet.filter (function VNam _ -> false | _ -> true) shown) in
     let named = VarSet.filter (function VNam _ -> true | _ -> false) shown in
     let _, sch_phi, sch_ty = scheme in
@@ -2297,16 +2325,18 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
     let rn_typ t = norm_num_typ (hvsubst_typ rename t) in
     let rn phi = List.map norm_num_atom (hvsubst_formula rename phi) in
     let goal = rn_typ goal and given = rn given and requires = rn requires in
-    let rn_var v = match hvsubst_typ rename (TVar v) with TVar w -> w | _ -> v in
     let locals = List.rev_map (fun b ->
         let vs, phi, ty = b.Holes.scheme in
-        {b with Holes.scheme = List.map rn_var vs, rn phi, rn_typ ty}) locals in
+        let bound = vars_of_list vs in
+        let rn_free = VarMap.filter (fun v _ -> not (VarSet.mem v bound)) rename in
+        {b with Holes.scheme = vs,
+                               List.map norm_num_atom (hvsubst_formula rn_free phi),
+                               norm_num_typ (hvsubst_typ rn_free ty)}) locals in
     (* The binders of a local polymorphic scheme get names of their own:
        a recursive call can instantiate them apart from the indices in
        scope. *)
     let avoid = ref (List.fold_left (fun acc b ->
-        let _, phi, ty = b.Holes.scheme in
-        VarSet.union acc (VarSet.union (fvs_typ ty) (fvs_formula phi)))
+        VarSet.union acc (scheme_fvs b.Holes.scheme))
         (add_vars program_names
            (VarSet.union (fvs_typ goal)
               (VarSet.union (fvs_formula (given @ requires))
@@ -3419,13 +3449,11 @@ type answer =
       scheme : Terms.typ_scheme Lazy.t;
       used_combined : bool;
       finished : Proposer.finished_candidate Lazy.t;
-      holes : Terms.annot_item list -> Holes.report list;
-      (** Called only for the candidate selected, with its annotated items
-          (#432). *)
+      holes : Holes.report list Lazy.t;
+      (** Forced only for the candidate selected (#432). *)
     }
   | Solved_letval of {
-      finish : unit -> Proposer.finished_candidate *
-                       (Terms.annot_item list -> Holes.report list);
+      finish : unit -> Proposer.finished_candidate * Holes.report list Lazy.t;
     }
 
 let problem_source p = p.ctx.source
@@ -3461,7 +3489,7 @@ let refuse_generalization loc (x, (_, _, ty)) =
     raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
 
 let finish_with_holes = function
-  | Direct fc -> fc, (fun _ -> [])
+  | Direct fc -> fc, lazy []
   | Solved_letrec r -> Lazy.force r.finished, r.holes
   | Solved_letval r -> r.finish ()
 
@@ -4969,7 +4997,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             fc in
           let selected fc =
             match List.assq_opt fc !produced with
-            | Some holes -> report (holes fc.Proposer.items)
+            | Some holes -> report (Lazy.force holes)
             | None -> () in
           Proposer.item ~selected driver ~finish ~leaf ~layers p
         | _ -> Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
@@ -5142,12 +5170,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 items = ex_items @ [annot_item];
                 reusable_schemes = [];
               }) in
-            let holes annotated = match holes with
+            let holes = lazy (match holes with
                 | None -> []
                 | Some recorded ->
                   let nice_sb, _, sb, typ_sch = Lazy.force answer_tuple in
                   hole_reports ~item:x ~scheme:typ_sch ~written:(defsig <> None)
-                    ~annotated sb sb_chi nice_sb !recorded in
+                    q sb sb_chi nice_sb !recorded) in
             Solved_letrec {
               packages;
               scheme;
@@ -5462,11 +5490,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     ~extra_items:(ex_items @ List.rev !more_items)
                     ~gamma:p.ctx.gamma ~elim_extypes ~pkg_ws ~scheme:top_sch ~e () in
               let prov = if defsig <> None then Written else Inferred in
-              let hole_reports annotated = match holes with
+              let hole_reports = lazy (match holes with
                   | None -> []
                   | Some recorded ->
                     hole_reports ~item:(item_name_of_pat p_pat) ~scheme:top_sch
-                      ~written:(defsig <> None) ~annotated sb_raw sb_chi nice_sb !recorded in
+                      ~written:(defsig <> None) q sb_raw sb_chi nice_sb !recorded) in
               Proposer.{
                 bindings = typ_schs;
                 items = ex_items @ List.rev !more_items @
