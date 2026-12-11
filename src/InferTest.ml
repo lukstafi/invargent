@@ -325,12 +325,53 @@ let tests = "Infer" >::: [
         ([k'; n'],
          [opti (cst 0) (NumDefs.diff (lin k') (lin n'))],
          Fun (int_ty n', Fun (int_ty k', int_ty n'))) in
-      match Contract.lacks ~ambient:[] ~written:w_bad ~published:p_bad () with
-      | Contract.Strengthened atoms, _, _ ->
-        let s = Terms.pr_to_str Terms.pr_formula atoms in
-        assert_bool ("expected n ≤ m for bad, got: " ^ s) (Aux.contains s "n ≤ m")
-      | Contract.Satisfied, _, _ -> assert_failure "expected bad to fail"
-      | Contract.Undetermined r, _, _ -> assert_failure ("unexpected Undetermined: " ^ r));
+      (match Contract.lacks ~ambient:[] ~written:w_bad ~published:p_bad () with
+       | Contract.Strengthened atoms, _, _ ->
+         let s = Terms.pr_to_str Terms.pr_formula atoms in
+         assert_bool ("expected n ≤ m for bad, got: " ^ s) (Aux.contains s "n ≤ m")
+       | Contract.Satisfied, _, _ -> assert_failure "expected bad to fail"
+       | Contract.Undetermined r, _, _ -> assert_failure ("unexpected Undetermined: " ^ r));
+      (* Written type equality exposes constructor argument before matching (#468 local review P2). *)
+      let box_ty t = TCons (CNam "Box", [t]) in
+      let a = tv "a" and b = tv "b" and c = tv "c" in
+      assert_satisfied "written type equality before match"
+        ([a; b], [Eqty (TVar a, box_ty (TVar b), dummy_loc)], Fun (TVar a, bool_ty))
+        ([c], [], Fun (box_ty (TVar c), bool_ty)) ();
+      (* Unsatisfiable index premise discharges type-only strengthening (#468 local review P2). *)
+      assert_satisfied "unsat index premise discharges type strengthening"
+        ([a; n], [leq (cst 0) (lin n); leq (lin n) (cst (-1))],
+         Fun (int_ty n, Fun (TVar a, TVar a)))
+        ([n], [leq (cst 0) (lin n); leq (lin n) (cst (-1))],
+         Fun (int_ty n, Fun (bool_ty, bool_ty))) ();
+      (* Nested check_item keeps outer published-only binder IDs disjoint from inner binders (#468 local review P1). *)
+      let outer_k = iv "k" and inner_y = iv "y" in
+      let loc1 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with Lexing.pos_lnum = 1; pos_cnum = 1 } } in
+      let loc2 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with Lexing.pos_lnum = 2; pos_cnum = 10 } } in
+      let outer_w = [n], [], Fun (int_ty n, bool_ty) in
+      let outer_p = [n; outer_k], [leq (cst 0) (lin outer_k)], Fun (int_ty n, bool_ty) in
+      let inner_w = [inner_y], [], Fun (int_ty inner_y, bool_ty) in
+      let inner_p = [inner_y], [eq (lin inner_y) (lin outer_k)], Fun (int_ty inner_y, bool_ty) in
+      let src_item =
+        LetRecVal (None, "outer",
+                   Letrec (None, Some { scheme = inner_w; flexible = false },
+                           "inner", Var ("x", loc2), Var ("x", loc2), loc2),
+                   Some { scheme = outer_w; flexible = true }, [], loc1) in
+      let ann_item =
+        ILetRecVal (None, "outer",
+                    Letrec (None, (inner_p, false, Written),
+                            "inner", Var ("x", loc2), Var ("x", loc2), loc2),
+                    outer_p, [], { opened = []; packages = []; uses = [] }, Written, loc1) in
+      match Contract.check_item src_item [ann_item] with
+      | [inner_v; _outer_v] ->
+        assert_equal ~printer:Fun.id "inner" inner_v.Contract.name;
+        (match inner_v.Contract.outcome with
+         | Contract.Strengthened _ -> ()
+         | Contract.Satisfied ->
+           assert_failure "inner y = k collided with outer published-only binder ID"
+         | Contract.Undetermined r ->
+           assert_failure ("unexpected Undetermined on inner y = k: " ^ r))
+      | vs ->
+        assert_failure (Printf.sprintf "expected 2 verdicts, got %d" (List.length vs)));
 
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*

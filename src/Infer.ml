@@ -970,7 +970,7 @@ type local_written_entry = {
   lw_chi_id : int;
   lw_loc : Defs.loc;
   lw_name : string;
-  lw_binders : (Defs.var_name * Defs.var_name) list;
+  lw_binders : (int * Defs.var_name) list;
   lw_scope : guard_observation Lazy.t list;
 }
 
@@ -1239,7 +1239,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          that has the written shape, and the body assumes the written
          precondition. The scheme generalizes only its own variables; any
          other name is a variable of an enclosing written scheme. *)
-      let orig_vs = vs in
       let vs, renaming = freshening vs in
       let sig_cn = hvsubst_formula renaming sig_cn
       and tb = hvsubst_typ renaming ty in
@@ -1253,7 +1252,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             lw_chi_id = chi_id;
             lw_loc = loc;
             lw_name = x;
-            lw_binders = List.combine orig_vs vs;
+            lw_binders = List.mapi (fun i v -> i, v) vs;
             lw_scope = scope;
           } :: !lw) local_written;
       let chi_b = PredVarU (chi_id, anchor, lc) in
@@ -2622,7 +2621,28 @@ let resolve_local_branch_facts ~res_sb ~chi_sb ~ws observations =
               | _ -> Some a') atoms in
           elim_num atoms in
       let all = elim_num all in
-      List.filter (fun a -> VarSet.subset (fvs_atom a) visible) all
+      let raw_typ_eqs =
+        VarMap.fold (fun v (t, lc) acc ->
+            let lhs = norm_num_typ (subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb (TVar v))) in
+            let rhs = norm_num_typ (subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb t)) in
+            if lhs = rhs then acc else (lhs, rhs, lc) :: acc)
+          typ_sb [] in
+      let direct_typ_eqs =
+        List.filter_map (fun (lhs, rhs, lc) ->
+            if VarSet.subset (VarSet.union (fvs_typ lhs) (fvs_typ rhs)) visible then
+              Some (Eqty (lhs, rhs, lc))
+            else None) raw_typ_eqs in
+      let hidden_reps = Hashtbl.create 4 in
+      let indirect_typ_eqs =
+        List.filter_map (fun (lhs, rhs, lc) ->
+            match lhs, rhs with
+            | TVar v, TVar u when VarSet.mem v visible && not (VarSet.mem u visible) ->
+              (match Hashtbl.find_opt hidden_reps u with
+               | None -> Hashtbl.add hidden_reps u v; None
+               | Some v0 -> Some (Eqty (TVar v0, TVar v, lc)))
+            | _ -> None) raw_typ_eqs in
+      direct_typ_eqs @ indirect_typ_eqs
+      @ List.filter (fun a -> VarSet.subset (fvs_atom a) visible) all
 
 (* Build a recorder for [annotate_expr_with_scopes]'s [~on_letrec] hook that
    collects per-local binder images and resolved branch facts for rigid
@@ -2643,12 +2663,12 @@ let make_local_solved_collector ~res_sb ~chi_sb local_entries =
           VarMap.mem u nice_sb_local
           || (not (VarSet.mem u nice_codom)
               && (VarSet.mem u s_set || VarMap.mem u local_sb)) in
-        let binder_images = List.filter_map (fun (w_orig, w_fresh) ->
+        let binder_images = List.filter_map (fun (idx, w_fresh) ->
             let t1 = subst_typ res_sb (TVar w_fresh) in
             if not (VarSet.for_all valid_pre_var (fvs_typ t1)) then None
             else
               let img = subst_typ local_sb (hvsubst_typ nice_sb_local t1) in
-              if VarSet.subset (fvs_typ img) s_set then Some (w_orig, img)
+              if VarSet.subset (fvs_typ img) s_set then Some (idx, img)
               else None) entry.lw_binders in
         let branch_facts =
           resolve_local_branch_facts ~res_sb ~chi_sb ~ws entry.lw_scope in

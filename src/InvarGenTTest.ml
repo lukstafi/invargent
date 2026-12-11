@@ -8579,6 +8579,29 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
           \    h x\n\
           \  else False\n" in
         assert_rigid_refuses ~line:4 ~expected_name:"h" ~expected_atom:"0 ≤ i" branch_bad;
+        (* Nested local shadowing preserves guard-only binder images by position (#468 local review P2). *)
+        let nested_shadow_src =
+          "external let need : ∀n[n ≤ 0]. Integer n → Bool = \"fun _ -> true\"\n\
+           let f = fun x ->\n\
+          \  let rec g : ∀n, k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun a ->\n\
+          \    let rec h : ∀n, k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun b -> need b in\n\
+          \    h a\n\
+          \  in g x\n" in
+        let _, annot_nested_shadow =
+          infer_source ~audit:false ~on_written_schemes:Contract.refuse nested_shadow_src in
+        check_and_run annot_nested_shadow;
+        (* GADT type refinement in enclosing pattern match reaches local contract check (#468 local review P2). *)
+        let gadt_local_src =
+          "datatype Tag : type\n\
+           datacons BoolTag : Tag Bool\n\
+           let f : ∀a. Tag a → a → a = fun t x ->\n\
+          \  match t with\n\
+          \  | BoolTag ->\n\
+          \    let rec h : a → a = fun y -> if y then False else True in\n\
+          \    h x\n" in
+        let _, annot_gadt_local =
+          infer_source ~audit:false ~on_written_schemes:Contract.refuse gadt_local_src in
+        check_and_run annot_gadt_local;
         (* Pattern let (#388): rigid refuses narrowing k <= 0 to k = 0; flexible allows it;
            exact precondition passes; packed pattern let compares pre-packing top_sch. *)
         let pat_preamble =

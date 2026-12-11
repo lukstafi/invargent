@@ -28,12 +28,13 @@ type verdict = {
 
 (** Per-local-definition data carried from candidate finishing:
     - [ls_binder_images]: solved images of the local scheme's written binders
-      in its published scheme's variable names;
-    - [ls_branch_facts]: resolved pattern, guard, and [let] facts in force
-      where the local [let rec] is defined (in the enclosing published
-      variables). *)
+      in its published scheme's variable names, keyed by binder position in the
+      source scheme so nested shadowing cannot drop an image;
+    - [ls_branch_facts]: resolved pattern, guard, and [let] facts (including
+      GADT type refinements) in force where the local [let rec] is defined
+      (in the enclosing published variables). *)
 type local_solved = {
-  ls_binder_images : (Defs.var_name * Terms.typ) list;
+  ls_binder_images : (int * Terms.typ) list;
   ls_branch_facts : Terms.formula;
 }
 

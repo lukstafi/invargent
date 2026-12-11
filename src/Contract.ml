@@ -20,7 +20,7 @@ type verdict = {
 }
 
 type local_solved = {
-  ls_binder_images : (Defs.var_name * Terms.typ) list;
+  ls_binder_images : (int * Terms.typ) list;
   ls_branch_facts : Terms.formula;
 }
 
@@ -234,6 +234,23 @@ let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
     | NumS.Nonlinear_elimination -> Limit "nonlinear elimination limit"
     | Failure msg when msg = "int_of_big_int" -> Limit "numeric coefficient overflow"
 
+let premise_is_unsat ~max_rows premise =
+  let premise = List.map norm_num_atom premise in
+  try
+    match NumS.satisfiable ~max_rows (numeric premise) with
+    | Left _ -> true
+    | Right _ ->
+      match OrderS.satisfiable (ordered premise) with
+      | Left _ -> true
+      | Right _ ->
+        match LatticeS.satisfiable (latticed premise) with
+        | Left _ -> true
+        | Right _ -> false
+  with
+  | NumS.Projection_limit _
+  | NumS.Nonlinear_elimination -> false
+  | Failure msg when msg = "int_of_big_int" -> false
+
 let index_var_of_typ = function
   | TVar v
   | Alien (Num_term (NumDefs.Lin (1, 1, v)))
@@ -384,14 +401,13 @@ let dedup_atoms atoms =
       if List.exists (eq_atom a) acc then acc else a :: acc) [] atoms
   |> List.rev
 
-let lacks ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
+let lacks_raw ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
     ~published:(s_vs, s_phi, s_ty) () =
   if binder_images = [] && (w_vs, w_phi, w_ty) = (s_vs, s_phi, s_ty) then
     let id_sb = List.fold_left (fun acc v -> VarMap.add v (TVar v, dummy_loc) acc)
         VarMap.empty s_vs in
     Satisfied, id_sb, w_phi
   else
-  preserving_fresh_ids @@ fun () ->
   let w_order = unique_list (w_vs @ typ_order_vars w_ty @ formula_order_vars w_phi) in
   let w_set = vars_of_list w_order in
   let premise_all = ambient @ w_phi in
@@ -420,7 +436,7 @@ let lacks ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
       let eq_reqs = ref [] in
       let rec match_pair a b =
         let a = norm_num_typ (subst_typ !sigma_s a)
-        and b = norm_num_typ b in
+        and b = norm_num_typ (subst_typ w_typ_sb b) in
         if a = b then ()
         else match a, b with
           | Fun (a1, a2), Fun (b1, b2) ->
@@ -627,11 +643,22 @@ let lacks ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
         let missing_idx = if missing_idx = [] then [] else prune missing_idx in
         let missing = type_reqs @ missing_idx in
         if missing <> [] then
-          Strengthened missing, sigma_orig, goal_public
+          if missing_idx = [] && premise_is_unsat ~max_rows:4096 w_premise_atoms then
+            Satisfied, sigma_orig, goal_public
+          else
+            Strengthened missing, sigma_orig, goal_public
         else
           match !undetermined_reason with
           | None -> Satisfied, sigma_orig, goal_public
-          | Some reason -> Undetermined reason, sigma_orig, goal_public
+          | Some reason ->
+            if premise_is_unsat ~max_rows:4096 w_premise_atoms then
+              Satisfied, sigma_orig, goal_public
+            else
+              Undetermined reason, sigma_orig, goal_public
+
+let lacks ?binder_images ~ambient ~written ~published () =
+  preserving_fresh_ids (fun () ->
+      lacks_raw ?binder_images ~ambient ~written ~published ())
 
 (* Collect every local written scheme of a source expression keyed by [(loc, name)]. *)
 let collect_local_written exprs =
@@ -741,18 +768,26 @@ let check_item ?(solved = empty_item_solved) source items =
         let branch_alpha =
           if local then subst_outer_formula sigma branch_facts else [] in
         let binder_images_alpha =
-          List.filter_map (fun (w_orig, t_img) ->
-              match VarMap.find_opt w_orig alpha_env' with
-              | Some w_u when VarSet.mem w_u own_alpha || not local ->
-                let t_img = if local then
-                    let s_bound = vars_of_list (let vs, _, _ = published in vs) in
-                    let outer_sb = VarMap.filter (fun v _ -> not (VarSet.mem v s_bound)) sigma in
-                    norm_num_typ (subst_typ outer_sb t_img)
-                  else t_img in
-                Some (w_u, t_img)
-              | _ -> None) binder_images in
+          let rewrite_img t_img =
+            if local then
+              let s_bound = vars_of_list (let vs, _, _ = published in vs) in
+              let outer_sb = VarMap.filter (fun v _ -> not (VarSet.mem v s_bound)) sigma in
+              norm_num_typ (subst_typ outer_sb t_img)
+            else t_img in
+          match binder_images with
+          | `By_var imgs ->
+            List.filter_map (fun (w_orig, t_img) ->
+                match VarMap.find_opt w_orig alpha_env' with
+                | Some w_u when VarSet.mem w_u own_alpha || not local ->
+                  Some (w_u, rewrite_img t_img)
+                | _ -> None) imgs
+          | `By_index imgs ->
+            List.filter_map (fun (idx, t_img) ->
+                match List.nth_opt w_vs' idx with
+                | Some w_u -> Some (w_u, rewrite_img t_img)
+                | None -> None) imgs in
         let outcome, sigma_this, goal =
-          lacks ~binder_images:binder_images_alpha
+          lacks_raw ~binder_images:binder_images_alpha
             ~ambient:(ambient @ branch_alpha)
             ~written:written_alpha
             ~published:published_alpha () in
@@ -807,7 +842,7 @@ let check_item ?(solved = empty_item_solved) source items =
              let v, alpha_env', spelling', sigma', ambient' =
                check_one ~alpha_env ~spelling ~sigma ~ambient ~local:true
                  ~name:x ~loc:lc ~written_orig:w_orig ~flexible
-                 ~published:sch ~binder_images ~branch_facts in
+                 ~published:sch ~binder_images:(`By_index binder_images) ~branch_facts in
              (* Walk inner body before appending [v] so verdicts are innermost first. *)
              walk_expr ~alpha_env:alpha_env' ~spelling:spelling'
                ~sigma:sigma' ~ambient:ambient' e1;
@@ -825,7 +860,7 @@ let check_item ?(solved = empty_item_solved) source items =
             check_one ~alpha_env:VarMap.empty ~spelling:VarMap.empty
               ~sigma:VarMap.empty ~ambient:[] ~local:false
               ~name:top_name ~loc:top_loc ~written_orig:w_orig ~flexible
-              ~published ~binder_images:solved.binder_images ~branch_facts:[] in
+              ~published ~binder_images:(`By_var solved.binder_images) ~branch_facts:[] in
           Some v, alpha', spelling', sigma', ambient' in
       walk_expr ~alpha_env:alpha0 ~spelling:spelling0 ~sigma:sigma0 ~ambient:ambient0 annot_e;
       (* Tests of [LetRecVal] are parsed and checked outside the definition's
