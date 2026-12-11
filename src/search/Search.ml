@@ -219,8 +219,8 @@ module Make
       let round = st.phase.elapsed in
       last_round := round;
       let facts = Phase.facts st.phase in
-      Trace.pass ~pass_count:st.phase.entries ~restart:facts.is_restart ~retry:(st.retry_proposal <> None)
-        ~supplier:facts.recover_caps round;
+      settings.on_pass ~pass_count:st.phase.entries ~restart:facts.is_restart
+        ~retry:(st.retry_proposal <> None) ~supplier:facts.recover_caps round;
       let flags = st.flags in
       let { sol = sol1; rol = rol1 } = st.solution in
       try
@@ -678,12 +678,12 @@ module Make
                     let ans_vs = fvs_formula ans in
                     let vs = List.filter (fun v -> VarSet.mem v ans_vs) vs in
                     Pred.Map.add pred (vs, ans) acc) Pred.Map.empty sol2_list in
-                if Trace.answers_enabled () then (
+                if settings.answers_traced () then (
                   Pred.Map.iter (fun p ans ->
-                      Trace.answer ~iter_no:round ~kind:Trace.Pre
+                      settings.on_answer ~round ~kind:Settings.Pre
                         (Pred.id p) (pr_to_str pr_ans ans)) sol2;
                   Pred.Map.iter (fun p ans ->
-                      Trace.answer ~iter_no:round ~kind:Trace.Post
+                      settings.on_answer ~round ~kind:Settings.Post
                         (Pred.id p) (pr_to_str pr_ans ans)) rol2);
                 let map_subformula m2 m1 =
                   List.for_all2 (fun (p2, (_, a2)) (p1, (_, a1)) ->
@@ -908,10 +908,10 @@ module Make
       seen_finite_states = Sorts.empty_finite_history;
     } in
 
-    Trace.solve_begin ();
+    settings.on_solve_begin ();
     match run initial_state with
     | Backtrack (f, _) | Abort (f, _) ->
-      Trace.solve_end (if f.flags.iter_timeout then "timeout" else "failed") !last_round;
+      settings.on_solve_end (if f.flags.iter_timeout then "timeout" else "failed") !last_round;
       Error (f, !last_round)
     | Run_ok { final_round; residual = ans_res; solution = { sol; rol } } ->
       let check_arm residual_state (arm_prem, arm_guard, arm_loc) =
@@ -929,7 +929,7 @@ module Make
          inherit budget or dead-code flags left behind by earlier passes
          (mirrors [Invariants.ml] #363). *)
       let settle_flags = ref Defs.empty_solver_flags in
-      try
+      match
         let residual_state = MS.satisfiable q MS.empty_state ans_res in
         let replacement =
           Legacy.check_hidden_extrema q ~written ~brs:branches ~rol ~sol
@@ -1025,7 +1025,6 @@ module Make
             let ety_n = Extype ex_i in
             ety_n, (VarSet.elements allvs, rphi, [rty], ety_n, pvs))
             new_ex_types in
-        Trace.solve_end "converged" final_round;
         let final_q_ops = {
           q.op with
           b_renaming = (fun b ->
@@ -1040,12 +1039,17 @@ module Make
           last_round = final_round;
         }
       with
-      | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
-        Trace.solve_end "failed-after-convergence" !last_round;
+      | result ->
+        (* Reported outside the handlers below, so an observer that raises is
+           not reported again as a failure. *)
+        settings.on_solve_end "converged" final_round;
+        result
+      | exception ((NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn) ->
+        settings.on_solve_end "failed-after-convergence" !last_round;
         let flags = !settle_flags in
         Error ({ sort; exn; flags; limit = Legacy.is_solver_limit flags exn }, !last_round)
-      | exn ->
+      | exception exn ->
         let bt = Printexc.get_raw_backtrace () in
-        Trace.solve_end "failed-after-convergence" !last_round;
+        settings.on_solve_end "failed-after-convergence" !last_round;
         Printexc.raise_with_backtrace exn bt
 end
