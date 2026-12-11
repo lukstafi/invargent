@@ -65,6 +65,9 @@ type guard_hooks = {
 type retry_mode = Direct | Const_global | Const_local
 type split_mode = Unsplit | Split | Unsplit_fallback
 
+(** Solver call site inside [NumAbdBranches.abd_branches.validate] (R4, #349). *)
+type validate_query_kind = Validate_prem | Validate_concl | Validate_live
+
 (** Trace events emitted by the native numeric sort and translated by the
     driver outside [invargent_search]. *)
 type event =
@@ -90,6 +93,12 @@ type event =
     }
   | Proved of { iter_no : int; site : string option; goals : NumDefs.formula }
   | Witness_order of { source : string; displaced : string }
+  | Validate_solve of {
+      kind : validate_query_kind;
+      hit : bool;
+      rows : int;
+      guarded : bool;
+    }
 
 (** Polymorphic runner for suppressing trace output during diagnostic probes. *)
 type quietly = { quietly : 'a. (unit -> 'a) -> 'a }

@@ -310,6 +310,7 @@ let emit_num_event = function
     if Trace.enabled () then
       Trace.emit ("TRACE num_abd witness-order source=[" ^ Trace.one_line source ^
                   "] displaced=[" ^ Trace.one_line displaced ^ "]")
+  | NumEnv.Validate_solve _ -> ()
 
 let num_env () : NumEnv.t =
   let guard =

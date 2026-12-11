@@ -1651,6 +1651,318 @@ let c3_abd_tests =
           assert_same_abd "non-default scoring/preference knobs" ro_p rn_p));
   ]
 
+type r4_counts = {
+  mutable prem_total : int;
+  mutable prem_hits : int;
+  mutable concl_total : int;
+  mutable concl_hits : int;
+  mutable live_total : int;
+  mutable live_hits : int;
+  mutable guarded_total : int;
+  mutable guarded_hits : int;
+  mutable hit_rows_pos : int;
+  mutable validate_limits : (int * int) list;
+}
+
+let fresh_r4_counts () = {
+  prem_total = 0; prem_hits = 0;
+  concl_total = 0; concl_hits = 0;
+  live_total = 0; live_hits = 0;
+  guarded_total = 0; guarded_hits = 0;
+  hit_rows_pos = 0;
+  validate_limits = [];
+}
+
+let run_observed_abd ~settings q call ~discard ~negatives brs =
+  let counts = fresh_r4_counts () in
+  let module Observed = NumSort.Make (NumLogic) (struct
+      let env () =
+        let base = SearchAdapters.num_env () in
+        let on_event ev =
+          (match ev with
+           | NumEnv.Validate_solve { kind; hit; rows; guarded } ->
+             if guarded then (
+               counts.guarded_total <- counts.guarded_total + 1;
+               if hit then counts.guarded_hits <- counts.guarded_hits + 1)
+             else (
+               if hit && rows > 0 then
+                 counts.hit_rows_pos <- counts.hit_rows_pos + 1;
+               match kind with
+               | NumEnv.Validate_prem ->
+                 counts.prem_total <- counts.prem_total + 1;
+                 if hit then counts.prem_hits <- counts.prem_hits + 1
+               | NumEnv.Validate_concl ->
+                 counts.concl_total <- counts.concl_total + 1;
+                 if hit then counts.concl_hits <- counts.concl_hits + 1
+               | NumEnv.Validate_live ->
+                 counts.live_total <- counts.live_total + 1;
+                 if hit then counts.live_hits <- counts.live_hits + 1)
+           | NumEnv.Limit { check = "abd_branches.validate"; used; limit } ->
+             counts.validate_limits <- (used, limit) :: counts.validate_limits
+           | _ -> ());
+          base.on_event ev in
+        { base with NumEnv.on_event }
+    end) in
+  let res = Observed.abd ~settings q call ~discard ~negatives brs in
+  res, counts
+
+let c4_validate_memo_tests =
+  let make_q_unis ~unis =
+    let is_uni v = VarSet.mem v unis in
+    {
+      empty_q with
+      uni_v = is_uni;
+      cmp_v = (fun a b ->
+          if a = b then Same_quant
+          else match is_uni a, is_uni b with
+            | false, false -> Same_params
+            | false, true -> Left_of
+            | true, false -> Right_of
+            | true, true -> Same_quant);
+    } in
+  let br_of (prem, concl) =
+    true, [],
+    (if prem = "" then [] else parse_num_formula prem),
+    parse_num_formula concl in
+  let run_case ~settings ~unis ?(discard = []) pairs =
+    let brs = List.map br_of pairs in
+    let all_vs =
+      List.fold_left (fun acc (_, _, p, c) ->
+          VarSet.union acc (VarSet.union (fvs_formula p) (fvs_formula c)))
+        VarSet.empty brs in
+    let bvs = VarSet.diff all_vs unis in
+    let q = make_q_unis ~unis in
+    let call = mk_abd_call ~bvs () in
+    let ro =
+      Terms.preserving_fresh_ids (fun () ->
+          O.abd ~settings q call ~discard ~negatives:[] brs) in
+    let rn, counts =
+      Terms.preserving_fresh_ids (fun () ->
+          run_observed_abd ~settings q call ~discard ~negatives:[] brs) in
+    ro, rn, counts in
+  [
+    "c4: R4 validate memo records prem/concl/live hits and matches oracle on #331 shapes" >:: (fun () ->
+      let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = true } in
+      let saved_nd = !Defs.nodeadcode in
+      Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nd) (fun () ->
+          Defs.nodeadcode := true;
+          (* 1. Pattern-bound d_eqs Opti_w refusal + accepted neighbour (#331). *)
+          let pat_opt_unis = fvs_formula (parse_num_formula "0<=n_pat ∧ 0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
+          let ro1, rn1, c1 = run_case ~settings ~unis:pat_opt_unis [
+              "", "1 <= max(n, m)";
+              "m <= 0 ∧ n_pat = n", "1 <= n_pat";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
+            ] in
+          assert_same_abd "#331 pattern-bound Opti_w refusal" ro1 rn1;
+          assert_bool "#331 pattern-bound Opti_w must fail" (Result.is_error rn1);
+          assert_bool "#331 pattern-bound Opti_w hits prem cache" (c1.prem_hits > 0);
+          assert_bool "#331 pattern-bound Opti_w hits concl cache" (c1.concl_hits > 0);
+          let ro1_ok, rn1_ok, _ = run_case ~settings ~unis:pat_opt_unis [
+              "", "1 <= max(n, m)";
+              "m <= 0 ∧ n_pat = n", "1 <= n_pat";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n + -1, k)";
+            ] in
+          assert_same_abd "#331 pattern-bound Opti_w neighbour" ro1_ok rn1_ok;
+          assert_bool "#331 pattern-bound Opti_w neighbour succeeds" (Result.is_ok rn1_ok);
+          (* 2. Pattern-bound d_eqs Subopti_w refusal + accepted neighbour (#331). *)
+          let pat_sub_unis = fvs_formula (parse_num_formula "0<=n_pat ∧ 0<=m1 ∧ 0<=m2 ∧ 0<=m3 ∧ 0<=m4") in
+          let ro2, rn2, c2 = run_case ~settings ~unis:pat_sub_unis [
+              "", "min(i, k) <= 0 ∧ 0 <= k";
+              "1 <= i ∧ n_pat = k", "n_pat <= 0";
+              "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(1 + -k, i) <= 0";
+            ] in
+          assert_same_abd "#331 pattern-bound Subopti_w refusal" ro2 rn2;
+          assert_bool "#331 pattern-bound Subopti_w must fail" (Result.is_error rn2);
+          assert_bool "#331 pattern-bound Subopti_w hits prem/concl cache"
+            (c2.prem_hits > 0 && c2.concl_hits > 0);
+          let ro2_ok, rn2_ok, _ = run_case ~settings ~unis:pat_sub_unis [
+              "", "min(i, k) <= 0 ∧ 0 <= k";
+              "1 <= i ∧ n_pat = k", "n_pat <= 0";
+              "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(-k, i) <= 0";
+            ] in
+          assert_same_abd "#331 pattern-bound Subopti_w neighbour" ro2_ok rn2_ok;
+          assert_bool "#331 pattern-bound Subopti_w neighbour succeeds" (Result.is_ok rn2_ok);
+          (* 3. Multi-branch liveness hits Validate_live cache (untouched branch
+             whose premise shares variables with repeated candidate states). *)
+          let live_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3 ∧ 0<=j5") in
+          let ro_lv, rn_lv, c_lv = run_case ~settings ~unis:live_unis [
+              "", "1 <= max(n, m)";
+              "m <= 0", "1 <= n";
+              "0 <= n ∧ n <= 5", "0 <= j5";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
+            ] in
+          assert_same_abd "multi-branch Validate_live parity" ro_lv rn_lv;
+          assert_bool
+            (Printf.sprintf "multi-branch Validate_live hits live cache (total=%d hits=%d)"
+               c_lv.live_total c_lv.live_hits)
+            (c_lv.live_hits > 0);
+          (* 3. Candidate alias in eqs (both directions), constant-collapse alias,
+             and alternating eqs -> d_eqs -> eqs chain (#331). *)
+          let alias_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
+          let ro3, rn3, _ = run_case ~settings ~unis:alias_unis [
+              "", "n1 = n2";
+              "", "1 <= max(n1, m)";
+              "m <= 0", "1 <= n1";
+              "0 <= j1 ∧ 0 <= j2", "0 = max(n2, k)";
+            ] in
+          assert_same_abd "#331 eqs alias refusal" ro3 rn3;
+          assert_bool "#331 eqs alias must fail" (Result.is_error rn3);
+          let ro4, rn4, _ = run_case ~settings ~unis:alias_unis [
+              "", "n1 = n2";
+              "", "1 <= max(n2 + k, m)";
+              "m <= 0 ∧ k <= 0", "1 <= n2";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 = 0";
+            ] in
+          assert_same_abd "#331 constant-collapse alias refusal" ro4 rn4;
+          assert_bool "#331 constant-collapse alias must fail" (Result.is_error rn4);
+          let ro5, rn5, _ = run_case ~settings ~unis:alias_unis [
+              "", "n1 = n2 ∧ n3 = n4";
+              "", "1 <= max(n4, m)";
+              "m <= 0 ∧ n2 = n3", "1 <= n4";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 0";
+            ] in
+          assert_same_abd "#331 alternating chain refusal" ro5 rn5;
+          assert_bool "#331 alternating chain must fail" (Result.is_error rn5)));
+
+    "c4: R4 validate memo bypasses caching under active guard budget" >:: (fun () ->
+      let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = true } in
+      let saved_nd = !Defs.nodeadcode in
+      Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nd) (fun () ->
+          Defs.nodeadcode := true;
+          let pat_opt_unis = fvs_formula (parse_num_formula "0<=n_pat ∧ 0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
+          let brs = List.map br_of [
+              "", "1 <= max(n, m)";
+              "m <= 0 ∧ n_pat = n", "1 <= n_pat";
+              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
+            ] in
+          let all_vs =
+            List.fold_left (fun acc (_, _, p, c) ->
+                VarSet.union acc (VarSet.union (fvs_formula p) (fvs_formula c)))
+              VarSet.empty brs in
+          let bvs = VarSet.diff all_vs pat_opt_unis in
+          let q = make_q_unis ~unis:pat_opt_unis in
+          let call = mk_abd_call ~bvs () in
+          let measure f =
+            let budget = NumS.make_guard_search_budget () in
+            let res_ref = ref None in
+            let (), lines = Trace.capture (fun () ->
+                NumS.with_guard_search_budget budget (fun () -> res_ref := Some (f ()));
+                NumS.trace_guard_search_budget budget) in
+            let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
+            let used = Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun u _ -> u) in
+            Option.get !res_ref, used in
+          let ro, w_o =
+            measure (fun () ->
+                Terms.preserving_fresh_ids (fun () ->
+                    O.abd ~settings q call ~discard:[] ~negatives:[] brs)) in
+          let (rn, counts), w_n =
+            measure (fun () ->
+                Terms.preserving_fresh_ids (fun () ->
+                    run_observed_abd ~settings q call ~discard:[] ~negatives:[] brs)) in
+          assert_same_abd "guarded R4 matches oracle" ro rn;
+          assert_equal ~msg:"guarded R4 charges exact same guard work as oracle"
+            ~printer:string_of_int w_o w_n;
+          assert_bool "guarded R4 observes guarded validate solves" (counts.guarded_total > 0);
+          assert_equal ~msg:"guarded R4 performs zero cache hits" ~printer:string_of_int
+            0 counts.guarded_hits));
+
+    "c4: R4 validate memo replays cached row charges and matches row-budget controls" >:: (fun () ->
+      let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = true } in
+      let saved_nd = !Defs.nodeadcode
+      and saved_rows = !NumS.search_max_rows
+      and saved_ft = !NumS.abd_fail_timeout_count in
+      Fun.protect ~finally:(fun () ->
+          Defs.nodeadcode := saved_nd;
+          NumS.search_max_rows := saved_rows;
+          NumS.abd_fail_timeout_count := saved_ft) (fun () ->
+          Defs.nodeadcode := true;
+          (* 1. Port of NumSTest 'row limit stops numeric candidate validation'. *)
+          NumS.search_max_rows := 2;
+          let ro_lim, rn_lim, c_lim = run_case ~settings ~unis:VarSet.empty [
+              "", "j<=0 ∧ -j<=2";
+              "-k<=2", "i+j+1<=2 ∧ 0<=-k ∧ j<=1";
+            ] in
+          assert_same_abd "row limit stops numeric candidate validation" ro_lim rn_lim;
+          assert_bool "abd_branches.validate limit fires at (2, 2)"
+            (List.mem (2, 2) c_lim.validate_limits);
+          (* 2. Cached Valid_ok with rows > 0 replayed into seeded_validate's
+             require_case on the same row charge: main search solves branch 0
+             (x = k), tries candidate (k <= 0 /\ 0 <= m) on branch 1, validates
+             branch 2 (caching a positive-row Valid_ok whose state carries an
+             extremum), then fails on branch 3 (1 <= x). With fail budget 0,
+             probe_unsolvable runs seeded_validate on branch 1 from x = k,
+             hitting the exact cached entry on branch 2 and running require_case
+             on the same row charge. *)
+          NumS.abd_fail_timeout_count := 0;
+          let replay_brs = [
+            "", "x = k";
+            "0 <= j ∧ j <= 2 ∧ -m <= 2",
+            "m + j <= 4 ∧ -j <= 1 ∧ 0 <= max(m + j + -10, j + -m + 2)";
+            "i <= 9", "1 <= x";
+            "0 <= n", "k <= 0 ∧ 0 <= m";
+          ] in
+          let replay_unis = fvs_formula (parse_num_formula "0 <= n") in
+          NumS.search_max_rows := 20;
+          let ro_rep, rn_rep, c_rep = run_case ~settings ~unis:replay_unis replay_brs in
+          assert_same_abd "cached row charge replay under seeded_validate (limit=20)" ro_rep rn_rep;
+          (* Check exact parity and validate-limit behavior across tight row
+             limits 1..12, covering the boundary where replaying the cached
+             solve rows causes require_case to trip abd_branches.validate. *)
+          let limit_seen = ref false in
+          for lim = 1 to 12 do
+            NumS.search_max_rows := lim;
+            let ro_l, rn_l, c_l = run_case ~settings ~unis:replay_unis replay_brs in
+            assert_same_abd (Printf.sprintf "seeded_validate row limit %d" lim) ro_l rn_l;
+            if c_l.hit_rows_pos > 0 && c_l.validate_limits <> [] then
+              limit_seen := true
+          done;
+          assert_bool
+            (Printf.sprintf "replay test exercises positive-row cache hits (got %d, prem=%d/%d concl=%d/%d)"
+               c_rep.hit_rows_pos c_rep.prem_hits c_rep.prem_total c_rep.concl_hits c_rep.concl_total)
+            (c_rep.hit_rows_pos > 0);
+          assert_bool "tight row limit hits cached positive-row replay + validate limit" !limit_seen));
+
+    "c4: R4 validate memo disables past warmup on high-miss workload" >:: (fun () ->
+      let settings = { (SearchAdapters.settings_of_globals ()) with nodeadcode = false } in
+      let saved_nd = !Defs.nodeadcode
+      and saved_cands = !NumS.abd_candidates_count
+      and saved_to = !NumS.abd_timeout_count in
+      Fun.protect ~finally:(fun () ->
+          Defs.nodeadcode := saved_nd;
+          NumS.abd_candidates_count := saved_cands;
+          NumS.abd_timeout_count := saved_to) (fun () ->
+          Defs.nodeadcode := false;
+          NumS.abd_candidates_count := 5000;
+          NumS.abd_timeout_count := 5000;
+          (* Branch 0 requires 1 <= i (only via i1) and 0 <= j,k,l (each with
+             5 choices in bvs -> 5^3 = 125 distinct candidates, all containing
+             1 <= i1). Ten passing branches run before the rejecting branch
+             (i1 <= 0), generating > 1024 distinct misses and < 12.5% hits. *)
+          let unis = fvs_formula (parse_num_formula "0 <= i ∧ 0 <= j ∧ 0 <= k ∧ 0 <= l ∧ 0 <= m1") in
+          let sum_all =
+            "i1 + j1 + j2 + j3 + j4 + j5 + k1 + k2 + k3 + k4 + k5 + l1 + l2 + l3 + l4 + l5" in
+          let passing =
+            List.init 10 (fun idx ->
+                let c = -10 - idx in
+                Printf.sprintf "%d <= i1" c, Printf.sprintf "%d <= %s" c sum_all) in
+          let ro, rn, c = run_case ~settings ~unis (
+              ("i1 <= i ∧ " ^
+               "j1 <= j ∧ j2 <= j ∧ j3 <= j ∧ j4 <= j ∧ j5 <= j ∧ " ^
+               "k1 <= k ∧ k2 <= k ∧ k3 <= k ∧ k4 <= k ∧ k5 <= k ∧ " ^
+               "l1 <= l ∧ l2 <= l ∧ l3 <= l ∧ l4 <= l ∧ l5 <= l",
+               "1 <= i ∧ 0 <= j ∧ 0 <= k ∧ 0 <= l")
+              :: passing
+              @ ["0 <= m1", "i1 <= 0"]) in
+          assert_same_abd "high-miss adaptive cutoff matches oracle" ro rn;
+          let total = c.prem_total + c.concl_total + c.live_total in
+          let hits = c.prem_hits + c.concl_hits + c.live_hits in
+          let misses = total - hits in
+          assert_bool
+            (Printf.sprintf "high-miss workload exceeded 1024 misses (got %d misses, %d hits)"
+               misses hits)
+            (misses >= 1024 && hits * 8 < misses)));
+  ]
+
 let tests =
   "NumSort" >::: (
     differential_core_tests @
@@ -1658,5 +1970,6 @@ let tests =
     r6_integrality_tests @
     wrapper_and_routing_tests @
     c2_disjelim_and_neg_tests @
-    c3_abd_tests
+    c3_abd_tests @
+    c4_validate_memo_tests
   )

@@ -86,6 +86,7 @@ type guard_hooks = {
 
 type retry_mode = Direct | Const_global | Const_local
 type split_mode = Unsplit | Split | Unsplit_fallback
+type validate_query_kind = Validate_prem | Validate_concl | Validate_live
 
 type event =
   | Abd of {
@@ -110,6 +111,12 @@ type event =
     }
   | Proved of { iter_no : int; site : string option; goals : formula }
   | Witness_order of { source : string; displaced : string }
+  | Validate_solve of {
+      kind : validate_query_kind;
+      hit : bool;
+      rows : int;
+      guarded : bool;
+    }
 
 type quietly = { quietly : 'a. (unit -> 'a) -> 'a }
 

@@ -13,6 +13,109 @@ open NumLogic
 open NumCands
 
 let verif_all_brs = false
+let max_validate_cache = 16_384
+let validate_cache_warmup = 1024
+
+module ValidateKey = struct
+  type t = {
+    hash : int;
+    eqs : w_subst;
+    ineqs : ineqs;
+    optis : optis;
+    suboptis : suboptis;
+    eqn : w list;
+    ineqn : w list;
+  }
+
+  let hash_num = function
+    | Num.Int i -> Hashtbl.hash i
+    | n ->
+      if Num.is_integer_num n then
+        match Num.int_of_num n with
+        | i -> Hashtbl.hash i
+        | exception Failure _ ->
+          Hashtbl.hash (Big_int.string_of_big_int (Num.big_int_of_num n))
+      else
+        let r = Ratio.normalize_ratio (Num.ratio_of_num n) in
+        Hashtbl.hash (Ratio.string_of_ratio r)
+
+  let mix h x = (h * 65599) + x
+
+  let hash_comb h comb =
+    List.fold_left (fun acc (m, n) ->
+        mix (mix acc (Hashtbl.hash m)) (hash_num n)) h comb
+
+  let hash_w h (comb, c, lc) =
+    mix (mix (hash_comb h comb) (hash_num c)) (Hashtbl.hash lc)
+
+  let hash_2w h (w1, w2) = hash_w (hash_w h w1) w2
+
+  let hash_w_list h ws = List.fold_left hash_w h ws
+  let hash_2w_list h ps = List.fold_left hash_2w h ps
+
+  let hash_affine h af =
+    CombMap.fold (fun comb (c, lc) acc ->
+        mix (mix (hash_comb acc comb) (hash_num c)) (Hashtbl.hash lc)) af h
+
+  let hash_ineqs ineqs =
+    MonMap.fold (fun m (l, r) acc ->
+        hash_affine (hash_affine (mix acc (Hashtbl.hash m)) l) r) ineqs 17
+
+  let hash_eqs ineqs_h eqs =
+    MonMap.fold (fun m w acc -> hash_w (mix acc (Hashtbl.hash m)) w) eqs ineqs_h
+
+  let hash_eq_ineqs eqs ineqs = hash_eqs (hash_ineqs ineqs) eqs
+
+  let hash_eqn_ineqn eqn ineqn = hash_w_list (hash_w_list 19 eqn) ineqn
+
+  let make ~ei_hash ~eqn_hash (eqs, ineqs, optis, suboptis) eqn ineqn =
+    let state_h = mix (mix ei_hash (hash_2w_list 1 optis)) (hash_2w_list 1 suboptis) in
+    { hash = mix state_h eqn_hash; eqs; ineqs; optis; suboptis; eqn; ineqn }
+
+  let hash k = k.hash
+
+  let rec equal_list eq l1 l2 =
+    l1 == l2 ||
+    match l1, l2 with
+    | [], [] -> true
+    | x1 :: t1, x2 :: t2 -> eq x1 x2 && equal_list eq t1 t2
+    | _ -> false
+
+  let equal_comb c1 c2 =
+    equal_list (fun (m1, n1) (m2, n2) -> m1 = m2 && Num.eq_num n1 n2) c1 c2
+
+  let equal_w ((c1, k1, lc1) as w1) ((c2, k2, lc2) as w2) =
+    w1 == w2 || (Num.eq_num k1 k2 && lc1 = lc2 && equal_comb c1 c2)
+
+  let equal_2w ((a1, b1) as p1) ((a2, b2) as p2) =
+    p1 == p2 || (equal_w a1 a2 && equal_w b1 b2)
+
+  let equal_w_list l1 l2 = equal_list equal_w l1 l2
+  let equal_2w_list l1 l2 = equal_list equal_2w l1 l2
+
+  let equal_affine a1 a2 =
+    a1 == a2 ||
+    CombMap.equal (fun (c1, lc1) (c2, lc2) -> Num.eq_num c1 c2 && lc1 = lc2) a1 a2
+
+  let equal k1 k2 =
+    k1.hash = k2.hash &&
+    equal_w_list k1.eqn k2.eqn &&
+    equal_w_list k1.ineqn k2.ineqn &&
+    equal_2w_list k1.optis k2.optis &&
+    equal_2w_list k1.suboptis k2.suboptis &&
+    (k1.eqs == k2.eqs || MonMap.equal equal_w k1.eqs k2.eqs) &&
+    (k1.ineqs == k2.ineqs ||
+     MonMap.equal (fun (l1, r1) (l2, r2) -> equal_affine l1 l2 && equal_affine r1 r2)
+       k1.ineqs k2.ineqs)
+end
+
+module ValidateTbl = Hashtbl.Make (ValidateKey)
+
+type validate_cached =
+  | Valid_ok of state * int Lazy.t * int
+  | Valid_contr of exn * int
+
+let dummy_hash = Lazy.from_val 0
 
 let fvs_br_prem (_, _, (d_eqn, d_ineqn), _) =
   vars_of_map (vars_of_map fvs_w) [d_eqn; d_ineqn]
@@ -310,12 +413,102 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       raise (Terms.Contradiction
                (Num_sort, "Incompatible numeric alternatives", None,
                 eqineq_loc_union (eqn, ineqn))) in
-  (* Parameterized by [vctx] so [JointAbd]'s diagnostic probes bind validation
+  (* Precomputed per-branch premise/conclusion row hashes for O(1) memo lookup. *)
+  let validate_entries =
+    List.map (fun ((_, _, _, _, _, _, _, (_, _, (d_eqn, d_ineqn), (c_eqn, c_ineqn, _, _))) as entry) ->
+        entry,
+        ValidateKey.hash_eqn_ineqn d_eqn d_ineqn,
+        ValidateKey.hash_eqn_ineqn c_eqn c_ineqn)
+      validate_brs in
+  (* Per-[abd_branches] adaptive memo of exact [solve] calls inside [validate].
+     Bypassed whenever an enclosing guard budget is active so [spend_work]
+     receives the exact sequence of per-debit row charges. Disables itself if
+     the first [validate_cache_warmup] misses achieve under 12.5% hits (e.g.
+     [binary_plus_harder], where candidate states are nearly all distinct) so
+     high-miss workloads avoid hashing overhead. [require_case], [has_case],
+     and branch-liveness updates stay outside the memo. *)
+  let validate_cache : validate_cached ValidateTbl.t = ValidateTbl.create 64 in
+  let cache_active = ref true in
+  let cache_hits = ref 0 in
+  let cache_misses = ref 0 in
+  (* Parameterized by [ctx] so [JointAbd]'s diagnostic probes bind validation
      to their own scratch context (no guard-budget debit or deadcode leak into
      the outer search). *)
   let make_validate ~(ctx : NumEnv.ctx) ~check_alternatives added_vs
       (eqs, ineqs, optis, suboptis) =
     let venv = ctx.env in
+    let guarded = venv.guard <> None in
+    let cand_ineqs_hash = lazy (ValidateKey.hash_ineqs ineqs) in
+    let cand_ei_hash = lazy (ValidateKey.hash_eqs (Lazy.force cand_ineqs_hash) eqs) in
+    let record_miss () =
+      incr cache_misses;
+      if !cache_misses >= validate_cache_warmup && !cache_hits * 8 < !cache_misses then (
+        cache_active := false;
+        ValidateTbl.clear validate_cache) in
+    let solve_validated kind ~ei_hash ~eqn_hash ~charge
+        ~eqs ~ineqs ~optis ~suboptis ~eqn ~ineqn =
+      if guarded || not !cache_active then (
+        let rows = ref 0 in
+        let counted_charge n = rows := !rows + n; charge n in
+        match
+          solve ~charge:counted_charge ~eqs ~ineqs ~optis ~suboptis
+            ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v
+        with
+        | st ->
+          venv.on_event
+            (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded });
+          st, dummy_hash
+        | exception exn ->
+          venv.on_event
+            (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded });
+          raise exn)
+      else
+        let key =
+          ValidateKey.make ~ei_hash:(Lazy.force ei_hash) ~eqn_hash
+            (eqs, ineqs, optis, suboptis) eqn ineqn in
+        match ValidateTbl.find_opt validate_cache key with
+        | Some (Valid_ok (st, out_h, rows)) ->
+          incr cache_hits;
+          if rows > 0 then charge rows;
+          venv.on_event
+            (NumEnv.Validate_solve { kind; hit = true; rows; guarded = false });
+          st, out_h
+        | Some (Valid_contr (e, rows)) ->
+          incr cache_hits;
+          if rows > 0 then charge rows;
+          venv.on_event
+            (NumEnv.Validate_solve { kind; hit = true; rows; guarded = false });
+          raise e
+        | None ->
+          let rows = ref 0 in
+          let counted_charge n = rows := !rows + n; charge n in
+          match
+            solve ~charge:counted_charge ~eqs ~ineqs ~optis ~suboptis
+              ~eqn ~ineqn ~cmp_v ~cmp_w q.uni_v
+          with
+          | (st_eqs, st_ineqs, _, _) as st ->
+            record_miss ();
+            let out_h =
+              if !cache_active then
+                lazy (ValidateKey.hash_eq_ineqs st_eqs st_ineqs)
+              else dummy_hash in
+            if !cache_active && ValidateTbl.length validate_cache < max_validate_cache then
+              ValidateTbl.add validate_cache key (Valid_ok (st, out_h, !rows));
+            venv.on_event
+              (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded = false });
+            st, out_h
+          | exception (Terms.Contradiction _ as e) ->
+            record_miss ();
+            if !cache_active && ValidateTbl.length validate_cache < max_validate_cache then
+              ValidateTbl.add validate_cache key (Valid_contr (e, !rows));
+            venv.on_event
+              (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded = false });
+            raise e
+          | exception exn ->
+            record_miss ();
+            venv.on_event
+              (NumEnv.Validate_solve { kind; hit = false; rows = !rows; guarded = false });
+            raise exn in
     let chi_sb = lazy (
       local_split ~cmp_v:q.cmp_v ~bvs ~xbvs
         (unsubst eqs) (unsolve ineqs) optis suboptis) in
@@ -403,10 +596,11 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           brs_r := brs_n; brs_live := false) validate_brs in
     try
       List.iter
-        (fun (br_vs, br_components, br_prem_vs, br_prem_nonlin,
-              brs_r, brs_live, _,
-              (chi_pos, _, (d_eqn, d_ineqn),
-               (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
+        (fun ((br_vs, br_components, br_prem_vs, br_prem_nonlin,
+               brs_r, brs_live, _,
+               (chi_pos, _, (d_eqn, d_ineqn),
+                (c_eqn, c_ineqn, c_optis, c_suboptis))),
+              prem_hash, concl_hash) ->
           let touches_concl =
             verif_all_brs ||
             (not (VarSet.is_empty added_vs || VarSet.is_empty br_vs) &&
@@ -426,13 +620,16 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
             let prem_state =
               try
                 let charge = NumEnv.validate_row_charge venv "abd_branches.validate" in
-                let state = solve ~charge ~eqs ~ineqs ~optis ~suboptis
-                    ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
+                let state, prem_ei_hash =
+                  solve_validated NumEnv.Validate_prem
+                    ~ei_hash:cand_ei_hash ~eqn_hash:prem_hash
+                    ~charge ~eqs ~ineqs ~optis ~suboptis
+                    ~eqn:d_eqn ~ineqn:d_ineqn in
                 if check_alternatives then require_case ~charge d_eqn d_ineqn state;
-                Right state
+                Right (state, prem_ei_hash)
               with Terms.Contradiction _ as e -> Left e in
             match prem_state with
-            | Right (eqs, ineqs, optis, suboptis) ->
+            | Right ((eqs, ineqs, optis, suboptis), prem_ei_hash) ->
               brs_live := true;
               let u_eqn, u_ineqn, u_optis, u_suboptis as u =
                 if chi_pos = [] then [], [], [], []
@@ -449,12 +646,19 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
               then (
                 try
                   let charge = NumEnv.validate_row_charge venv "abd_branches.validate" in
-                  let state =
-                    solve ~charge ~eqs ~ineqs
-                      ~eqn:(u_eqn @ c_eqn) ~ineqn:(u_ineqn @ c_ineqn)
+                  let eqn_all = if u_eqn = [] then c_eqn else u_eqn @ c_eqn
+                  and ineqn_all = if u_ineqn = [] then c_ineqn else u_ineqn @ c_ineqn in
+                  let eqn_hash =
+                    if not !cache_active || guarded then 0
+                    else if u_eqn = [] && u_ineqn = [] then concl_hash
+                    else ValidateKey.hash_eqn_ineqn eqn_all ineqn_all in
+                  let state, _ =
+                    solve_validated NumEnv.Validate_concl
+                      ~ei_hash:prem_ei_hash ~eqn_hash
+                      ~charge ~eqs ~ineqs
+                      ~eqn:eqn_all ~ineqn:ineqn_all
                       ~optis:(optis @ u_optis @ c_optis)
-                      ~suboptis:(suboptis @ u_suboptis @ c_suboptis)
-                      ~cmp_v ~cmp_w q.uni_v in
+                      ~suboptis:(suboptis @ u_suboptis @ c_suboptis) in
                   if check_alternatives then require_case ~charge c_eqn c_ineqn state
                 with Terms.Contradiction _ as e ->
                   if ctx.nodeadcode || check_alternatives ||
@@ -473,14 +677,19 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
             | None -> brs_live := true
             | Some eqs_sub ->
               (try
-                 ignore (solve ~charge:(NumEnv.validate_row_charge venv "abd_branches.validate")
+                 let ei_hash =
+                   if eqs_sub == eqs then cand_ei_hash
+                   else lazy (ValidateKey.hash_eqs (Lazy.force cand_ineqs_hash) eqs_sub) in
+                 ignore (solve_validated NumEnv.Validate_live
+                           ~ei_hash ~eqn_hash:prem_hash
+                           ~charge:(NumEnv.validate_row_charge venv "abd_branches.validate")
                            ~eqs:eqs_sub ~ineqs ~optis ~suboptis
-                           ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v);
+                           ~eqn:d_eqn ~ineqn:d_ineqn);
                  brs_live := true
                with Terms.Contradiction _ as e ->
                  decr brs_r;
                  if !brs_r <= 0 then (ctx.flags.deadcode <- true; raise e))))
-        validate_brs;
+        validate_entries;
       reset_brs ()
     with e ->
       reset_brs ();
