@@ -29,6 +29,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Some AWS ubuntu-26.04 runners boot with an empty ubuntu.sources, so
+      # setup-ocaml cannot install musl-tools (actions/runner-images#15501).
+      # Remove this step and the apt-fallback job once that issue closes.
+      - name: Ensure Ubuntu apt sources are present
+        run: .github/scripts/ensure-ubuntu-apt-sources.sh
+
       - uses: ocaml/setup-ocaml@v3
         with:
           # The version the README names as tested.
@@ -78,3 +84,26 @@ jobs:
             echo "$untracked"
             exit 1
           fi
+
+  # Exercises the fallback path of ensure-ubuntu-apt-sources.sh, which a
+  # healthy runner skips (actions/runner-images#15501). Remove this job with
+  # that step once the upstream issue closes.
+  apt-fallback:
+    name: Test apt fallback
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Empty ubuntu.sources and test fallback restoration
+        run: |
+          sudo truncate -s 0 /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          if apt-cache show musl-tools >/dev/null 2>&1; then
+            echo "Expected musl-tools to be absent after emptying ubuntu.sources" >&2
+            exit 1
+          fi
+          .github/scripts/ensure-ubuntu-apt-sources.sh
+          test -s /etc/apt/sources.list.d/ubuntu-fallback.sources
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y musl-tools
+          dpkg-query -W -f='${Status}\n' musl-tools
