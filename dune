@@ -19,12 +19,20 @@
   (progn)))
 
 ; `@doc-private` builds the private library pages but omits the package index
-; page (`@doc`); include `@doc` so `_build/default/_doc/_html/index.html` and
-; `invargent/index.html` always land together (#484).
+; page (`@doc`), while `@doc` builds `invargent/index.html` without the private
+; library pages it links to. Couple both aliases so `dune build @doc` and
+; `dune build @doc-private` each produce a complete tree (#484).
 (rule
  (alias doc-private)
  (deps
   (alias doc))
+ (action
+  (progn)))
+
+(rule
+ (alias doc)
+ (deps
+  (alias_rec src/doc-private))
  (action
   (progn)))
 

@@ -208,7 +208,25 @@ class TestCheckApiIndex(unittest.TestCase):
                 encoding="utf-8",
             )
             errors, _, _ = check_api_index.check_api_index(root)
-            self.assertTrue(any("broken link" in e for e in errors), errors)
+            self.assertTrue(any("trailing slash" in e for e in errors), errors)
+
+    def test_file_link_with_trailing_slash_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_valid_tree(root)
+            pkg = root / "invargent" / "index.html"
+            pkg.write_text(
+                pkg.read_text(encoding="utf-8").replace(
+                    "Terms/index.html", "Terms/index.html/"
+                ),
+                encoding="utf-8",
+            )
+            errors, _, _ = check_api_index.check_api_index(root)
+            self.assertTrue(any("trailing slash" in e for e in errors), errors)
+            self.assertTrue(
+                any("does not link to private library page" in e for e in errors),
+                errors,
+            )
 
     def test_broken_fragment_and_external_scheme_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

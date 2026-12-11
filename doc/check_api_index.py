@@ -8,14 +8,15 @@ or naming and any broken or missing module link.
 
 Checked boundary (closed allowlist):
 - `<html_root>/index.html`: must exist and link to `invargent/index.html`.
-  Every `<a href>` must be a relative path (no scheme, host, query, or leading
-  `/`) that stays inside `<html_root>` and resolves to a regular file.
+  Every `<a href>` must be a relative path (no scheme, host, query, leading
+  `/`, or trailing `/`) that stays inside `<html_root>` and resolves to a
+  regular file.
 - `<html_root>/invargent/index.html`: must exist and contain a
   `<div class="odoc-content">` element. Every `<a href>` must be either a
   same-page `#fragment` whose `id` is defined on the page, or a relative path
-  (no scheme, host, query, or leading `/`) that stays inside `<html_root>`,
-  resolves to a regular file, and (when a `#fragment` is present) targets an
-  `id` defined in that file.
+  (no scheme, host, query, leading `/`, or trailing `/`) that stays inside
+  `<html_root>`, resolves to a regular file, and (when a `#fragment` is
+  present) targets an `id` defined in that file.
 - Direct child directories of `<html_root>`: only `invargent`, `odoc.support`,
   and private-library directories matching `<lib>@<hex>` are allowed; any other
   directory fails closed. At least one private-library directory must exist.
@@ -138,9 +139,16 @@ def _resolve_local_href(
             None,
             f"{page_path.relative_to(html_root)}: absolute path href {href!r} is not relocatable",
         )
+    if decoded_path.endswith("/"):
+        return (
+            None,
+            f"{page_path.relative_to(html_root)}: trailing slash in href {href!r} (link the HTML file directly)",
+        )
 
     resolved = (page_path.parent / decoded_path).resolve()
-    if not resolved.is_relative_to(html_root):
+    try:
+        resolved.relative_to(html_root)
+    except ValueError:
         return (
             None,
             f"{page_path.relative_to(html_root)}: href {href!r} escapes {html_root}",
