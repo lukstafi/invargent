@@ -354,7 +354,17 @@ let wrapper_and_routing_tests =
       assert_bool "implies_cnj holds" (Routed.implies_cnj st (parse_num_formula "0 <= j"));
       assert_equal ~printer:string_of_int 1 !impl_calls;
       assert_bool "satisfiable_sorted holds" (Routed.satisfiable_sorted f);
-      assert_equal ~printer:string_of_int 2 !sat_calls);
+      assert_equal ~printer:string_of_int 2 !sat_calls;
+      (* Uncharged negation_elim decisions (scoring, exclusion, fractional margin)
+         also route through Prim.satisfiable and Prim.implies_cnj. *)
+      let sat_before = !sat_calls and impl_before = !impl_calls in
+      let live_half = [NumLogic.satisfiable_exn (parse_num_formula "2 i = 1")] in
+      let neg_res =
+        Routed.negation_elim empty_q ~bvs:VarSet.empty ~upward_of:(fun _ _ -> false)
+          ~verif_cns:live_half [parse_num_formula "i <= 0", loc] in
+      assert_bool "Routed.negation_elim synthesized guard preserving 2i = 1" (neg_res <> []);
+      assert_bool "Routed.negation_elim called Prim.satisfiable" (!sat_calls > sat_before);
+      assert_bool "Routed.negation_elim called Prim.implies_cnj" (!impl_calls > impl_before));
 
     "independent make_cmp_with_clone and whole Sorts.split agree on partial order" >:: (fun () ->
       let a = iv "i" and b = iv "j" and c = iv "k" in
@@ -823,33 +833,121 @@ let c2_disjelim_and_neg_tests =
         (NumNeg.separating_guard skip_env ~variables:(vars_of_list [i; j])
            ~live ~forbidden ~fuel:(ref 100) ~accept:(fun f -> Some f) loc);
       assert_equal ~printer:string_of_int 0 !spent;
-      (* Active guard budget: Hybrid_num_sort.negation_elim charges the real
-         guard budget once (matching N.negation_elim) even under INVARGENT_NUM_SHADOW=1. *)
+      (* Active guard budget: compare Hybrid_num_sort.negation_elim against oracle
+         O.negation_elim on fresh budgets and assert a positive separator debit so
+         both missed and doubled debits are caught. *)
       let run_with_budget f =
         let budget = NumS.make_guard_search_budget () in
         let res, lines =
-          Trace.capture ~search:true ~answers:false (fun () ->
-              let r = NumS.with_guard_search_budget budget f in
-              NumS.trace_guard_search_budget budget;
-              r) in
+          Terms.preserving_fresh_ids (fun () ->
+              Trace.capture ~search:true ~answers:false (fun () ->
+                  let r = NumS.with_guard_search_budget budget f in
+                  NumS.trace_guard_search_budget budget;
+                  r)) in
         let strip_t s =
           match String.rindex_opt s ' ' with
           | Some idx -> String.sub s 0 idx
           | None -> s in
         res, List.map strip_t lines in
+      let extract_separator lines =
+        List.find_map (fun line ->
+            let prefix = "separator=" in
+            let plen = String.length prefix in
+            let rec scan idx =
+              if idx + plen > String.length line then None
+              else if String.sub line idx plen = prefix then
+                let start = idx + plen in
+                let stop =
+                  match String.index_from_opt line start ' ' with
+                  | Some j -> j
+                  | None -> String.length line in
+                int_of_string_opt (String.sub line start (stop - start))
+              else scan (idx + 1) in
+            scan 0) lines in
+      let res_o, trace_o =
+        run_with_budget (fun () ->
+            O.negation_elim q ~bvs:VarSet.empty
+              ~upward_of:(fun _ _ -> false) ~verif_cns:live forbidden) in
       let res_h, trace_h =
         run_with_budget (fun () ->
             SearchAdapters.Hybrid_num_sort.negation_elim q ~bvs:VarSet.empty
               ~upward_of:(fun _ _ -> false) ~verif_cns:live forbidden) in
-      let res_n, trace_n =
-        run_with_budget (fun () ->
-            N.negation_elim q ~bvs:VarSet.empty
-              ~upward_of:(fun _ _ -> false) ~verif_cns:live forbidden) in
-      assert_same_formula "guard-budgeted negation_elim matches native" res_n res_h;
-      assert_bool "guard-budgeted negation_elim emitted guard_work line"
-        (List.exists (fun l -> String.length l >= 16 && String.sub l 0 16 = "TRACE guard_work") trace_n);
-      assert_equal ~msg:"shadow mode did not double-charge guard budget"
-        ~printer:(String.concat " | ") trace_n trace_h);
+      assert_same_formula "guard-budgeted negation_elim matches oracle" res_o res_h;
+      (match extract_separator trace_h with
+       | Some n when n > 0 -> ()
+       | Some n -> assert_failure (Printf.sprintf "expected positive separator debit, got %d" n)
+       | None -> assert_failure ("missing separator= field in trace: " ^ String.concat " | " trace_h));
+      assert_equal ~msg:"guard-budgeted hybrid trace matches oracle (no missed or doubled debit)"
+        ~printer:(String.concat " | ") trace_o trace_h);
+
+    "c2: CLI budget boundaries for disjelim (search_max_rows 13 vs 14) and negation_elim (abd_timeout_count)" >:: (fun () ->
+      (* 1. Three independent Opti atoms need 2^(3+1)-2 = 14 case-split visits:
+         refused at search_max_rows=13, accepted retaining x0 <= 5 at 14. *)
+      let x0 = iv "x0" in
+      let optis3 =
+        List.init 3 (fun idx ->
+            let y = Lin (1, 1, iv (Printf.sprintf "y%d" idx)) in
+            Opti (y, Add [y; Lin (-1, 1, iv (Printf.sprintf "x%d" idx))], loc)) in
+      let br = Leq (Lin (1, 1, x0), Cst (5, 1), loc) :: optis3 in
+      let target = VarSet.singleton x0 in
+      let saved_rows = !NumS.search_max_rows in
+      Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved_rows) (fun () ->
+          NumS.search_max_rows := 13;
+          let run_o () =
+            O.disjelim empty_q ~target_vs:target ~preserve:target ~bvs:target
+              ~param_bvs:VarSet.empty ~guess:false ~initstep:false [[], br] in
+          let run_n () =
+            N.disjelim empty_q ~target_vs:target ~preserve:target ~bvs:target
+              ~param_bvs:VarSet.empty ~guess:false ~initstep:false [[], br] in
+          (match run_o (), run_n () with
+           | Error (Terms.NoAnswer (Num_sort, mo, _, _), _),
+             Error (Terms.NoAnswer (Num_sort, mn, _, _), _) ->
+             assert_equal ~printer:(fun s -> s) NumLogic.case_split_limit_msg mo;
+             assert_equal ~printer:(fun s -> s) mo mn
+           | ro, rn ->
+             assert_failure
+               (Printf.sprintf "expected case-split refusal at search_max_rows=13; o=%s n=%s"
+                  (pr_disj ro) (pr_disj rn)));
+          NumS.search_max_rows := 14;
+          let ro14 = run_o () and rn14 = run_n () in
+          assert_same_disj "disjelim at search_max_rows=14 matches oracle" ro14 rn14;
+          match rn14 with
+          | Ok (_, _, ans, _) ->
+            assert_bool "disjelim retains x0 <= 5 at search_max_rows=14"
+              (NumLogic.implies_cnj (NumLogic.satisfiable_exn ans)
+                 [Leq (Lin (1, 1, x0), Cst (5, 1), loc)])
+          | Error (e, _) ->
+            assert_failure ("expected Ok at search_max_rows=14, got " ^ Printexc.to_string e));
+      (* 2. Fractional-gap negation_elim under abd_timeout_count=0 vs sufficient fuel. *)
+      let q = q_of_order ~unis:[] [i, 0] in
+      let live = [NumLogic.satisfiable_exn (parse_num_formula "2 i = 1")] in
+      let forbidden = [parse_num_formula "i <= 0", loc] in
+      let saved_to = !NumS.abd_timeout_count in
+      Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved_to) (fun () ->
+          NumS.abd_timeout_count := 0;
+          let ro0 =
+            Terms.preserving_fresh_ids (fun () ->
+                O.negation_elim q ~bvs:VarSet.empty ~upward_of:(fun _ _ -> false)
+                  ~verif_cns:live forbidden) in
+          let rn0 =
+            Terms.preserving_fresh_ids (fun () ->
+                N.negation_elim q ~bvs:VarSet.empty ~upward_of:(fun _ _ -> false)
+                  ~verif_cns:live forbidden) in
+          assert_same_formula "negation_elim at abd_timeout_count=0 matches oracle" ro0 rn0;
+          assert_bool "zero fuel fails to preserve live 2i = 1"
+            (not (Aux.is_right (NumLogic.satisfiable ~state:(List.hd live) rn0)));
+          NumS.abd_timeout_count := saved_to;
+          let ro_ok =
+            Terms.preserving_fresh_ids (fun () ->
+                O.negation_elim q ~bvs:VarSet.empty ~upward_of:(fun _ _ -> false)
+                  ~verif_cns:live forbidden) in
+          let rn_ok =
+            Terms.preserving_fresh_ids (fun () ->
+                N.negation_elim q ~bvs:VarSet.empty ~upward_of:(fun _ _ -> false)
+                  ~verif_cns:live forbidden) in
+          assert_same_formula "negation_elim at sufficient fuel matches oracle" ro_ok rn_ok;
+          assert_bool "sufficient fuel preserves live 2i = 1"
+            (Aux.is_right (NumLogic.satisfiable ~state:(List.hd live) rn_ok))));
   ]
 
 let tests =

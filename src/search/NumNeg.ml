@@ -244,7 +244,10 @@ let sparse_separating_guard env ~variables ~live ~forbidden_states ~fuel ~accept
         | guard -> guard in
     of_size 1
 
-let negation_elim_pre_solved (env : NumEnv.t) q ~bvs ~verif_cns neg_cns =
+let negation_elim_pre_solved
+    ?(satisfiable = fun ?state f -> NumLogic.satisfiable ?state f)
+    ?(implies_cnj = fun st f -> NumLogic.implies_cnj st f)
+    (env : NumEnv.t) q ~bvs ~verif_cns neg_cns =
   let live = List.map snd verif_cns in
   if neg_cns = [] then [] else
   (* Pre-solve any forbidden branch the caller has not already solved: drop
@@ -274,8 +277,10 @@ let negation_elim_pre_solved (env : NumEnv.t) q ~bvs ~verif_cns neg_cns =
     loop [] [] false neg_cns in
   if neg_cns = [] then [] else
   let contradicted state d =
-    try ignore (satisfiable_exn ~state d); false
-    with Terms.Contradiction _ -> true in
+    match satisfiable ~state d with
+    | Right _ -> false
+    | Left (Terms.Contradiction _) -> true
+    | Left exn -> raise exn in
   let validated_num d =
     List.fold_left
       (fun count state -> if contradicted state d then count + 1 else count)
@@ -448,7 +453,9 @@ let negation_elim_pre_solved (env : NumEnv.t) q ~bvs ~verif_cns neg_cns =
             decr fuel;
             try
               let extend state =
-                let next = satisfiable_exn ~state side in
+                let next = match satisfiable ~state side with
+                  | Right st -> st
+                  | Left exn -> raise exn in
                 if implies_cnj next nonpositive then raise Not_found;
                 next in
               choose (List.map extend states) (List.rev_append side chosen) rest
@@ -473,7 +480,7 @@ let negation_elim_pre_solved (env : NumEnv.t) q ~bvs ~verif_cns neg_cns =
          | Some guard -> guard | None -> res)
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
 
-let negation_elim env q ~bvs ~verif_cns neg_cns =
+let negation_elim ?satisfiable ?implies_cnj env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in
-  negation_elim_pre_solved env q ~bvs ~verif_cns
+  negation_elim_pre_solved ?satisfiable ?implies_cnj env q ~bvs ~verif_cns
     (List.map (fun (cnj, loc) -> cnj, loc, None) neg_cns)

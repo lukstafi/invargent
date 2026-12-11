@@ -26,6 +26,8 @@ val sparse_separating_guard :
   Defs.loc -> 'a option
 
 val negation_elim_pre_solved :
+  ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
+  ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
   NumEnv.t ->
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
@@ -34,6 +36,8 @@ val negation_elim_pre_solved :
   NumDefs.formula
 
 val negation_elim :
+  ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
+  ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
   NumEnv.t ->
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->

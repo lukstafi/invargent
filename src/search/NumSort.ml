@@ -95,7 +95,10 @@ module Make_core
       ?localvs ?guard ~initstep f
 
   let negation_elim q ~bvs ~upward_of:_ ~verif_cns negs =
-    NumNeg.negation_elim (E.env ()) q ~bvs ~verif_cns negs
+    NumNeg.negation_elim
+      ~satisfiable:(fun ?state f -> Prim.satisfiable ?state f)
+      ~implies_cnj:(fun st f -> Prim.implies_cnj st f)
+      (E.env ()) q ~bvs ~verif_cns negs
 
   let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep
       brs =
