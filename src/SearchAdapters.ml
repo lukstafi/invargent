@@ -381,6 +381,10 @@ let record_shadow_call op =
   let cur = Option.value ~default:0 (Hashtbl.find_opt shadow_counts op) in
   Hashtbl.replace shadow_counts op (cur + 1)
 
+let record_shadow_skip op =
+  let cur = Option.value ~default:0 (Hashtbl.find_opt shadow_skipped op) in
+  Hashtbl.replace shadow_skipped op (cur + 1)
+
 let () =
   if shadow_enabled then
     match Sys.getenv_opt "INVARGENT_NUM_SHADOW_LOG" with
@@ -488,6 +492,21 @@ let outcome_pp pp = function
   | Ok v -> "Ok:" ^ pp v
   | Error e -> "Err:" ^ exn_pp e
 
+let snapshot_obs_modes () =
+  let read mode = match !mode with
+    | NumDefs.Observe r -> Some !r
+    | Ordinary | Recover -> None in
+  read NumS.affine_search, read NumS.joint_search, read NumS.guard_choice
+
+let obs_str = function
+  | None -> "-"
+  | Some NumDefs.Unseen -> "Unseen"
+  | Some NumDefs.Redundant -> "Redundant"
+  | Some NumDefs.Possible -> "Possible"
+
+let obs_triple_str (a, j, g) =
+  Printf.sprintf "(%s,%s,%s)" (obs_str a) (obs_str j) (obs_str g)
+
 let with_shadow_oracle f =
   let saved_obs mode = match !mode with
     | NumDefs.Observe r -> Some (r, !r)
@@ -512,7 +531,7 @@ let with_shadow_oracle f =
           let reached_names =
             List.map (fun (s : Strategy.t) -> s.name) reached
             |> List.sort String.compare in
-          res, reached_names, List.map strip_trace_time lines))
+          res, reached_names, List.map strip_trace_time lines, snapshot_obs_modes ()))
 
 let check_shadow_outcomes op ~eq ~pp native_res oracle_res =
   if not (outcome_eq eq native_res oracle_res) then
@@ -531,7 +550,7 @@ let shadow_compare op ~eq ~pp ~native ~oracle =
   if not shadow_enabled then native ()
   else (
     record_shadow_call op;
-    let oracle_res, oracle_reached, oracle_trace = with_shadow_oracle oracle in
+    let oracle_res, oracle_reached, oracle_trace, oracle_obs = with_shadow_oracle oracle in
     let native_trace = ref [] in
     let traced = Trace.enabled () in
     let tee line =
@@ -540,6 +559,7 @@ let shadow_compare op ~eq ~pp ~native ~oracle =
     let native_res =
       Trace.with_tee tee (fun () ->
           try Ok (native ()) with exn -> Error exn) in
+    let native_obs = snapshot_obs_modes () in
     let after_reached = List.map (fun (s : Strategy.t) -> s.name) (Strategy.reached ()) in
     let native_new_reached =
       List.filter (fun name -> not (List.mem name before_reached)) after_reached
@@ -548,6 +568,9 @@ let shadow_compare op ~eq ~pp ~native ~oracle =
       List.filter (fun name -> not (List.mem name before_reached)) oracle_reached
       |> List.sort String.compare in
     check_shadow_outcomes op ~eq ~pp native_res oracle_res;
+    if native_obs <> oracle_obs then
+      failwith (Printf.sprintf "INVARGENT_NUM_SHADOW observe mismatch in %s:\n  native: %s\n  oracle: %s"
+                  op (obs_triple_str native_obs) (obs_triple_str oracle_obs));
     if native_new_reached <> oracle_new_reached then
       failwith (Printf.sprintf "INVARGENT_NUM_SHADOW reached mismatch in %s:\n  native: [%s]\n  oracle: [%s]"
                   op (String.concat "," native_new_reached) (String.concat "," oracle_new_reached));
@@ -661,10 +684,45 @@ module Hybrid_num_sort : Sort.S
       ~oracle:(fun () ->
           Num_sort.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
 
-  (* Legacy operations ported in c2 (disjelim, negation_elim) and c3 (abd). *)
-  let negation_elim = Num_sort.negation_elim
+  let negation_elim q ~bvs ~upward_of ~verif_cns negs =
+    if shadow_enabled && NumS.active_guard_hooks () <> None then (
+      record_shadow_skip "negation_elim";
+      Native_num_core.negation_elim q ~bvs ~upward_of ~verif_cns negs)
+    else
+      shadow_compare "negation_elim" ~eq:equal_residual ~pp:formula_pp
+        ~native:(fun () ->
+            Native_num_core.negation_elim q ~bvs ~upward_of ~verif_cns negs)
+        ~oracle:(fun () ->
+            Num_sort.negation_elim q ~bvs ~upward_of ~verif_cns negs)
+
+  let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep
+      brs =
+    let disjelim_eq a b = match a, b with
+      | Ok (avs1, abd1, cnj1, brs1), Ok (avs2, abd2, cnj2, brs2) ->
+        avs1 = avs2 && equal_residual abd1 abd2 && equal_residual cnj1 cnj2 &&
+        List.length brs1 = List.length brs2 &&
+        List.for_all2 (fun (i1, f1) (i2, f2) -> i1 = i2 && equal_residual f1 f2)
+          brs1 brs2
+      | Error (e1, fl1), Error (e2, fl2) -> exn_eq e1 e2 && fl1 = fl2
+      | _ -> false in
+    let disjelim_pp = function
+      | Ok (avs, abd, cnj, brs) ->
+        Printf.sprintf "Ok([%s]|%s|%s|[%s])"
+          (String.concat "," (List.map var_str avs))
+          (formula_pp abd) (formula_pp cnj)
+          (String.concat ";" (List.map (fun (i, f) ->
+               Printf.sprintf "%d:%s" i (formula_pp f)) brs))
+      | Error (e, _) -> "Error:" ^ exn_pp e in
+    shadow_compare "disjelim" ~eq:disjelim_eq ~pp:disjelim_pp
+      ~native:(fun () ->
+          Native_num_core.disjelim q ?previous ~target_vs ~preserve ~bvs
+            ~param_bvs ~guess ~initstep brs)
+      ~oracle:(fun () ->
+          Num_sort.disjelim q ?previous ~target_vs ~preserve ~bvs
+            ~param_bvs ~guess ~initstep brs)
+
+  (* Legacy abduction ported in c3. *)
   let abd = Num_sort.abd
-  let disjelim = Num_sort.disjelim
 end
 
 module Native_order_sort = OrderSort.Make (struct
@@ -678,10 +736,10 @@ module Native_lattice_sort = LatticeSort.Make (struct
 (* Order [Num; Order; Lattice] is load-bearing: it matches the blamed-sort
    priority in [Invariants.check_neg_clause] and the atom ordering in
    [Invariants.simplify], [Invariants.converge], and [Infer.separate_subst].
-   The numeric entry runs [Hybrid_num_sort] ([Native_num_core] for the ten
-   ported core operations and [Num_sort] for [disjelim], [negation_elim],
-   and [abd] until c2/c3); [Num_sort], [Order_sort], and [Lattice_sort]
-   above are the differential oracles the tests compare them with. *)
+   The numeric entry runs [Hybrid_num_sort] ([Native_num_core] for the core
+   operations, [disjelim], and [negation_elim], and [Num_sort] for [abd] until
+   c3); [Num_sort], [Order_sort], and [Lattice_sort] above are the differential
+   oracles the tests compare them with. *)
 module Sort_list = struct
   let sorts : Sort.packed list = [
     Sort.Sort (module Hybrid_num_sort);

@@ -15,13 +15,14 @@ module Num_sort : Invargent_search.Sort.S
     switches, and trace observers into {!Invargent_search.NumEnv.t}. *)
 val num_env : unit -> Invargent_search.NumEnv.t
 
-(** The native numeric core operations installed in {!Sort_list} (PR c1). *)
+(** The native numeric core, disjunction elimination, and negative-synthesis
+    operations installed in {!Sort_list} (PRs c1–c2). *)
 module Native_num_core : module type of
   Invargent_search.NumSort.Make_core (NumLogic) (struct let env = num_env end)
 
-(** The hybrid numeric sort installed in {!Sort_list} until c3: native core
-    operations wrapped by the [INVARGENT_NUM_SHADOW=1] comparator, with
-    [disjelim], [negation_elim], and [abd] still delegating to {!Num_sort}. *)
+(** The hybrid numeric sort installed in {!Sort_list} until c3: native core,
+    [disjelim], and [negation_elim] wrapped by the [INVARGENT_NUM_SHADOW=1]
+    comparator, with [abd] still delegating to {!Num_sort}. *)
 module Hybrid_num_sort : Invargent_search.Sort.S
   with type atom = NumDefs.atom
    and type state = NumLogic.state
@@ -44,9 +45,9 @@ module Lattice_sort : Invargent_search.Sort.S
    and type state = LatticeS.state
 
 (** The sorts the new search runs, in the order [Num; Order; Lattice]. The
-    numeric entry runs {!Invargent_search.NumSort.Make_core} for the ten
-    ported core operations (with [disjelim], [negation_elim], and [abd] still
-    delegating to {!Num_sort} until c2/c3); the order and lattice entries are
+    numeric entry runs {!Invargent_search.NumSort.Make_core} for the core
+    operations, [disjelim], and [negation_elim] (with [abd] still delegating to
+    {!Num_sort} until c3); the order and lattice entries are
     {!Invargent_search.OrderSort} and {!Invargent_search.LatticeSort} over
     their declared posets. *)
 module Sort_list : sig

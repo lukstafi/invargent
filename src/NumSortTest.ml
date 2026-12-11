@@ -566,10 +566,265 @@ let wrapper_and_routing_tests =
             assert_equal ["inside"] (List.rev !tee2)));
   ]
 
+let c2_disjelim_and_neg_tests =
+  let i = iv "i" and j = iv "j" and k = iv "k" and l = iv "l"
+  and n = iv "n" and m = iv "m" in
+  let pr_disj = function
+    | Ok (avs, abd, cnj, brs) ->
+      Printf.sprintf "Ok([%s]|%s|%s|[%s])"
+        (String.concat "," (List.map var_str avs))
+        (formula_str abd) (formula_str cnj)
+        (String.concat ";" (List.map (fun (idx, f) ->
+             Printf.sprintf "%d:%s" idx (formula_str f)) brs))
+    | Error (e, _) -> "Error:" ^ Printexc.to_string e in
+  let assert_same_disj msg r_o r_n =
+    assert_equal ~msg ~printer:pr_disj r_o r_n in
+  [
+    "c2: disjelim agrees with oracle across single, dead-middle, repeated-region, and opti/subopti shapes" >:: (fun () ->
+      let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2; n, 3] in
+      let preserve = vars_of_list [i; j; k] in
+      let check label ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs =
+        let r_o =
+          Terms.preserving_fresh_ids (fun () ->
+              O.disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs) in
+        let r_n =
+          Terms.preserving_fresh_ids (fun () ->
+              N.disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs) in
+        assert_same_disj label r_o r_n in
+      (* Single branch. *)
+      check "single branch"
+        ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve ~param_bvs:(VarSet.singleton j)
+        ~guess:false ~initstep:true
+        [[], parse_num_formula "0 <= j ∧ i = j + 1"];
+      (* Dead middle branch (index 1 unsatisfiable -> regions carry indices 0 and 2). *)
+      let dead_brs = [
+        [], parse_num_formula "0 <= j ∧ i = j";
+        [], parse_num_formula "0 <= j ∧ j <= -1 ∧ i = 0";
+        [], parse_num_formula "0 <= k ∧ i = k";
+      ] in
+      check "dead middle branch"
+        ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve ~param_bvs:(vars_of_list [j; k])
+        ~guess:false ~initstep:false dead_brs;
+      (* Repeated regions: one branch with an extremum splits into two regions with index 0. *)
+      let opti_brs = [
+        [], [Leq (Cst (0, 1), vterm j, loc); Leq (Cst (0, 1), vterm k, loc);
+             Subopti (Add [vterm i; Lin (-1, 1, j)], Add [vterm i; Lin (-1, 1, k)], loc)];
+        [], parse_num_formula "0 <= j ∧ 0 <= k ∧ i <= j";
+      ] in
+      check "repeated regions with subopti"
+        ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve ~param_bvs:(vars_of_list [j; k])
+        ~guess:true ~initstep:false opti_brs;
+      (* Previous threshold transfer. *)
+      let prev = [Subopti (Add [vterm i; Cst (-5, 1)], Add [vterm i; Lin (-1, 1, j)], loc)] in
+      check "previous threshold transfer" ~previous:prev
+        ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve ~param_bvs:(VarSet.singleton j)
+        ~guess:false ~initstep:false
+        [[], parse_num_formula "i <= 5"; [], parse_num_formula "i <= j"];
+      (* Affine fit modes: Observe (verifying Observe ref transitions match) and Recover. *)
+      let aff_brs = [
+        [], parse_num_formula "i = 0 ∧ j = k ∧ 0 <= k";
+        [], parse_num_formula "i = k ∧ j = 0 ∧ 0 <= k";
+      ] in
+      let saved_aff = !NumS.affine_search in
+      Fun.protect ~finally:(fun () -> NumS.affine_search := saved_aff) (fun () ->
+          let obs_o = ref NumDefs.Unseen and obs_n = ref NumDefs.Unseen in
+          NumS.affine_search := NumDefs.Observe obs_o;
+          let r_o =
+            Terms.preserving_fresh_ids (fun () ->
+                O.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve ~bvs:preserve
+                  ~param_bvs:(VarSet.singleton k) ~guess:false ~initstep:false aff_brs) in
+          NumS.affine_search := NumDefs.Observe obs_n;
+          let r_n =
+            Terms.preserving_fresh_ids (fun () ->
+                N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve ~bvs:preserve
+                  ~param_bvs:(VarSet.singleton k) ~guess:false ~initstep:false aff_brs) in
+          assert_same_disj "Observe mode affine_search" r_o r_n;
+          assert_equal ~msg:"Observe ref transition matches" !obs_o !obs_n;
+          assert_bool "Observe saw affine opportunity" (!obs_n = NumDefs.Possible);
+          NumS.affine_search := NumDefs.Recover;
+          check "Recover mode aggregate_result_caps"
+            ~target_vs:(vars_of_list [i; j]) ~preserve ~bvs:preserve
+            ~param_bvs:(VarSet.singleton k) ~guess:false ~initstep:false aff_brs));
+
+    "c2: disjelim knob plumbing (disjelim_rotations, max_opti_postcond, max_subopti_postcond, subopti_of_cst)" >:: (fun () ->
+      let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
+      let preserve = vars_of_list [i; j; k] in
+      let two_brs = [
+        [], parse_num_formula "i = j ∧ k <= j ∧ 0 <= k";
+        [], parse_num_formula "i = k ∧ j <= k ∧ 0 <= j";
+      ] in
+      let sub_brs = [
+        [], parse_num_formula "i <= j ∧ 0 <= j ∧ 0 <= k";
+        [], parse_num_formula "i <= k ∧ 0 <= j ∧ 0 <= k";
+      ] in
+      let saved_rot = !NumS.disjelim_rotations
+      and saved_opti = !NumS.max_opti_postcond
+      and saved_sub = !NumS.max_subopti_postcond
+      and saved_cst = !NumS.subopti_of_cst in
+      Fun.protect
+        ~finally:(fun () ->
+            NumS.disjelim_rotations := saved_rot;
+            NumS.max_opti_postcond := saved_opti;
+            NumS.max_subopti_postcond := saved_sub;
+            NumS.subopti_of_cst := saved_cst)
+        (fun () ->
+            let run brs =
+              let r_o =
+                O.disjelim q ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve
+                  ~param_bvs:(vars_of_list [j; k]) ~guess:false ~initstep:false brs in
+              let r_n =
+                N.disjelim q ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve
+                  ~param_bvs:(vars_of_list [j; k]) ~guess:false ~initstep:false brs in
+              assert_same_disj "disjelim knob plumbing" r_o r_n;
+              r_n in
+            NumS.max_opti_postcond := 0;
+            NumS.max_subopti_postcond := 0;
+            let zero_opti = run two_brs in
+            NumS.max_opti_postcond := 4;
+            let with_opti = run two_brs in
+            assert_bool "max_opti_postcond=0 drops Opti vs 4"
+              (pr_disj zero_opti <> pr_disj with_opti);
+            NumS.max_opti_postcond := 0;
+            NumS.max_subopti_postcond := 0;
+            let zero_sub = run sub_brs in
+            NumS.max_subopti_postcond := 4;
+            NumS.subopti_of_cst := `Both_sides;
+            let with_sub = run sub_brs in
+            assert_bool "max_subopti_postcond=0 drops Subopti vs 4"
+              (pr_disj zero_sub <> pr_disj with_sub);
+            NumS.subopti_of_cst := `No_sides;
+            ignore (run sub_brs);
+            NumS.disjelim_rotations := 1;
+            let rot_brs = [
+              [], parse_num_formula "0 <= i ∧ i <= 2 ∧ 0 <= j ∧ j <= 1";
+              [], parse_num_formula "2 <= i ∧ i <= 4 ∧ 1 <= j ∧ j <= 3";
+            ] in
+            let r_o =
+              O.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+                ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false ~initstep:false rot_brs in
+            let r_n =
+              N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+                ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false ~initstep:false rot_brs in
+            assert_same_disj "disjelim_rotations=1" r_o r_n));
+
+    "c2: direct differential NumNeg (negation_elim, negation_elim_pre_solved, separating_guard)" >:: (fun () ->
+      let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2; l, 3; n, 4; m, 5] in
+      let sat s = NumLogic.satisfiable_exn (parse_num_formula s) in
+      let check_neg label required forbidden =
+        let live = List.map sat required in
+        let bad = List.map (fun s -> parse_num_formula s, loc) forbidden in
+        let r_o =
+          Terms.preserving_fresh_ids (fun () ->
+              O.negation_elim q ~bvs:VarSet.empty ~upward_of:(fun _ _ -> false)
+                ~verif_cns:live bad) in
+        let r_n =
+          Terms.preserving_fresh_ids (fun () ->
+              N.negation_elim q ~bvs:VarSet.empty ~upward_of:(fun _ _ -> false)
+                ~verif_cns:live bad) in
+        assert_same_formula label r_o r_n in
+      check_neg "unit gap" ["0 <= i ∧ i <= 1"] ["i <= 0"; "1 <= i"];
+      check_neg "fractional gap" ["2 i = 1"; "4 i = 3"] ["i = 0"; "i = 1"];
+      check_neg "multi-cell overlap" ["i + j = 0"] ["i <= 0 ∧ j <= 0"; "i <= 0"];
+      check_neg "two-cell affine" ["i = 1 ∧ j = 0"; "i = 0 ∧ j = 1"] ["i <= 0 ∧ j <= 0"];
+      check_neg "two forbidden cells" ["i = 1 ∧ j = 0"; "i = 0 ∧ j = 1"] ["i <= 0 ∧ j <= 0"; "1 <= i ∧ 1 <= j"];
+      check_neg "4-var sparse subset" ["i = 1 ∧ j = 0 ∧ k = 0 ∧ l = 0"; "i = 0 ∧ j = 1 ∧ k = 0 ∧ l = 0"]
+        ["i <= 0 ∧ j <= 0 ∧ k <= 0 ∧ l <= 0"];
+      check_neg "opposite quadrants" ["i = 0 ∧ j <= 0"; "i <= 0 ∧ j = 0"] ["0 <= i ∧ 0 <= j"];
+      check_neg "oblique separation" ["i = 3 ∧ j = -4"; "i = -2 ∧ j = 3"] ["i <= 0 ∧ j <= 0"];
+      check_neg "extremum min|max" ["2 i = -1 ∧ 3 j = -1"] ["min|max(i,j)"];
+      check_neg "extremum min||max" ["3 i = 1 ∧ 4 j = 1"] ["min||max(i,j)"];
+      check_neg "unsat forbidden" ["i = 2"] ["i <= 0 ∧ 1 <= i"];
+      check_neg "mixed sat/unsat" ["i = 2 ∧ j = 0"] ["0 <= i ∧ i <= 1 ∧ min(i+1, 2 + -i) <= 0"; "1 <= j"];
+      (* Direct negation_elim_pre_solved (#323 premise-killing vs conclusion-refuting). *)
+      let bvs = vars_of_list [n; m] in
+      let prem1 = sat "1 <= n" and full1 = sat "1 <= n ∧ m = n"
+      and prem2 = sat "n <= 0" and full2 = sat "n <= 0 ∧ m = 1" in
+      let verif_pairs = [Lazy.from_val prem1, full1; Lazy.from_val prem2, full2] in
+      List.iter (fun (label, bad_s, pre) ->
+          let bad = parse_num_formula bad_s in
+          let st_opt = if pre then Some (NumLogic.satisfiable_exn bad) else None in
+          let r_o =
+            Terms.preserving_fresh_ids (fun () ->
+                NumS.negation_elim_pre_solved q ~bvs ~verif_cns:verif_pairs [bad, loc, st_opt]) in
+          let r_n =
+            Terms.preserving_fresh_ids (fun () ->
+                NumNeg.negation_elim_pre_solved (SearchAdapters.num_env ()) q ~bvs
+                  ~verif_cns:verif_pairs [bad, loc, st_opt]) in
+          assert_same_formula ("pre_solved: " ^ label) r_o r_n)
+        ["eq before guard", "m = n ∧ 1 <= n", false;
+         "guard before eq", "1 <= n ∧ m = n", true;
+         "rewritten onto m", "m = n ∧ 1 <= m", false];
+      (* Direct separating_guard against NumS.separating_guard. *)
+      let variables = vars_of_list [i; j] in
+      let live = [sat "i = 1 ∧ j = 0"; sat "i = 0 ∧ j = 1"] in
+      let forbidden = [parse_num_formula "i <= 0 ∧ j <= 0", loc] in
+      let accept forms = Some forms in
+      let g_o =
+        Terms.preserving_fresh_ids (fun () ->
+            NumS.separating_guard ~variables ~live ~forbidden ~fuel:(ref 100) ~accept loc) in
+      let g_n =
+        Terms.preserving_fresh_ids (fun () ->
+            NumNeg.separating_guard (SearchAdapters.num_env ())
+              ~variables ~live ~forbidden ~fuel:(ref 100) ~accept loc) in
+      assert_equal ~msg:"separating_guard matches NumS" g_o g_n;
+      assert_bool "separating_guard synthesized a nonempty guard" (g_n <> None));
+
+    "c2: NumNeg respects guard budget hooks and skips shadow double-charging" >:: (fun () ->
+      let q = q_of_order ~unis:[] [i, 0; j, 1] in
+      let sat s = NumLogic.satisfiable_exn (parse_num_formula s) in
+      let live = [sat "i = 1 ∧ j = 0"; sat "i = 0 ∧ j = 1"] in
+      let forbidden = [parse_num_formula "i <= 0 ∧ j <= 0", loc] in
+      (* Guard hook with separator_skip=true short-circuits separating_guard with zero work. *)
+      let spent = ref 0 in
+      let skip_env = {
+        NumEnv.default_env with
+        guard = Some {
+            spend_work = (fun _ n -> spent := !spent + n);
+            separator_limit = ignore;
+            separator_skip = (fun () -> true);
+            projection_exhausted = ignore;
+            push_probe = ignore;
+            pop_probe = ignore;
+          };
+      } in
+      assert_equal ~msg:"separator_skip=true returns None" None
+        (NumNeg.separating_guard skip_env ~variables:(vars_of_list [i; j])
+           ~live ~forbidden ~fuel:(ref 100) ~accept:(fun f -> Some f) loc);
+      assert_equal ~printer:string_of_int 0 !spent;
+      (* Active guard budget: Hybrid_num_sort.negation_elim charges the real
+         guard budget once (matching N.negation_elim) even under INVARGENT_NUM_SHADOW=1. *)
+      let run_with_budget f =
+        let budget = NumS.make_guard_search_budget () in
+        let res, lines =
+          Trace.capture ~search:true ~answers:false (fun () ->
+              let r = NumS.with_guard_search_budget budget f in
+              NumS.trace_guard_search_budget budget;
+              r) in
+        let strip_t s =
+          match String.rindex_opt s ' ' with
+          | Some idx -> String.sub s 0 idx
+          | None -> s in
+        res, List.map strip_t lines in
+      let res_h, trace_h =
+        run_with_budget (fun () ->
+            SearchAdapters.Hybrid_num_sort.negation_elim q ~bvs:VarSet.empty
+              ~upward_of:(fun _ _ -> false) ~verif_cns:live forbidden) in
+      let res_n, trace_n =
+        run_with_budget (fun () ->
+            N.negation_elim q ~bvs:VarSet.empty
+              ~upward_of:(fun _ _ -> false) ~verif_cns:live forbidden) in
+      assert_same_formula "guard-budgeted negation_elim matches native" res_n res_h;
+      assert_bool "guard-budgeted negation_elim emitted guard_work line"
+        (List.exists (fun l -> String.length l >= 16 && String.sub l 0 16 = "TRACE guard_work") trace_n);
+      assert_equal ~msg:"shadow mode did not double-charge guard budget"
+        ~printer:(String.concat " | ") trace_n trace_h);
+  ]
+
 let tests =
   "NumSort" >::: (
     differential_core_tests @
     r3_min_int_tests @
     r6_integrality_tests @
-    wrapper_and_routing_tests
+    wrapper_and_routing_tests @
+    c2_disjelim_and_neg_tests
   )

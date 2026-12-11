@@ -137,6 +137,15 @@ let default_env = {
 
 let strategy_on env s = env.strategy_on s
 
+let use_fit = function
+  | Ordinary -> false
+  | Observe seen -> seen := Possible; false
+  | Recover -> true
+
+let use_affine_fit env = use_fit env.fits.affine
+let use_joint_fit env = use_fit env.fits.joint
+let use_guard_fit env = use_fit env.fits.guard
+
 let traced_row_charge env check =
   let limit = env.knobs.search_max_rows in
   NumLogic.row_charge

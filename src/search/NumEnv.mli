@@ -111,6 +111,12 @@ val default_env : t
 (** Mark [s] as reached and return whether it is enabled, matching [Strategy.on]. *)
 val strategy_on : t -> strategy -> bool
 
+(** Consult a fit mode, recording {!NumDefs.Possible} when in [Observe] mode. *)
+val use_fit : NumDefs.search_mode -> bool
+val use_affine_fit : t -> bool
+val use_joint_fit : t -> bool
+val use_guard_fit : t -> bool
+
 (** Row charge bounded by [env.knobs.search_max_rows] emitting {!Limit} on
     exhaustion, without debiting an enclosing guard budget. *)
 val traced_row_charge : t -> string -> int -> unit

@@ -94,6 +94,17 @@ module Make_core
     NumPrune.prune_redundant (E.env ()) q ~allow_weakening:initstep
       ?localvs ?guard ~initstep f
 
+  let negation_elim q ~bvs ~upward_of:_ ~verif_cns negs =
+    NumNeg.negation_elim (E.env ()) q ~bvs ~verif_cns negs
+
+  let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep
+      brs =
+    try
+      Ok (NumDisjElim.disjelim_indexed (E.env ()) q ?previous
+            ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep brs)
+    with (NoAnswer _ | Contradiction _ | Suspect _) as exn ->
+      Error (exn, empty_solver_flags)
+
   let converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2 =
     NumPrune.converge (E.env ()) q ?recover_caps ?localvs ?guard ?suppliers
       ~initstep c1 c2
