@@ -337,6 +337,13 @@ val project_single_cell :
     may contain products. *)
 val linear_atoms : NumDefs.formula -> NumDefs.formula
 
+(** Disjunctive complement branches of a numeric atom: each branch is a
+    conjunction of strict inequalities [hi > lo] built by [positive loc hi lo].
+    Covers [Eq], [Leq], [Subopti] ([min(a,b) <= 0]), and all three violation
+    branches of [Opti] ([max(a,b) = 0]). *)
+val atom_violations :
+  (Defs.loc -> NumDefs.term -> NumDefs.term -> 'a) -> NumDefs.atom -> 'a list list
+
 (** Check a numeric value alias after identifying the requested public tuple. *)
 val cycle_alias : premise:NumDefs.formula -> hidden:Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> bool
 (** A definition of a hidden index: a linear term, or the absolute value

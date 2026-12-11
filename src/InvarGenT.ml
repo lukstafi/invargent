@@ -43,11 +43,11 @@ let solver = default_check_excluded []
     candidate inside the driver when [check] is true. *)
 let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
-    ?accept ?on_commit ?on_holes ?(extra_layers = []) prog =
+    ?accept ?on_commit ?on_holes ?on_written_schemes ?(extra_layers = []) prog =
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes
-    ~extra_layers solver prog
+    ?on_written_schemes ~extra_layers solver prog
 
 (** Parses a program, reporting a parse error at the token where the
     parser stopped. *)
@@ -93,7 +93,7 @@ exception Incomplete_program_failed of int
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
     gets an entry that says so. *)
-let report_holes ~search ~json ~source fname parsed =
+let report_holes ~search ~json ~source ?on_written_schemes fname parsed =
   (* The definitions that hold holes, in the order inference meets them;
      each one whose answer is committed reports once, perhaps nothing. *)
   let holed = List.filter_map (fun item ->
@@ -111,16 +111,30 @@ let report_holes ~search ~json ~source fname parsed =
   (* Progress lines would break the JSON document on standard output. *)
   let inform = !Infer.inform_toplevel and time = !Infer.time_toplevel in
   if json then (Infer.inform_toplevel := false; Infer.time_toplevel := false);
-  let failure =
+  let collected_verdicts = ref [] in
+  let deferred_written =
+    Option.map (fun _ vs -> collected_verdicts := !collected_verdicts @ vs)
+      on_written_schemes in
+  let infer_failure =
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
           ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
                     ~on_holes:(fun rs -> incr committed; reports := rs @ !reports)
+                    ?on_written_schemes:deferred_written
                     (Infer.normalize_program parsed));
           None
         with (Report_toplevel _ | Contradiction _ | NoAnswer _
              | Internal_inference_error _) as exn -> Some exn) in
+  (* Deliver accumulated rigid-scheme verdicts even when a later definition
+     failed inference so earlier contract diagnostics are not lost. *)
+  let contract_failure =
+    match on_written_schemes with
+    | Some check_fn when !collected_verdicts <> [] ->
+      (try check_fn !collected_verdicts; None
+       with (Report_toplevel _ | Contradiction _ | NoAnswer _
+            | Internal_inference_error _) as exn -> Some exn)
+    | _ -> None in
   (* A hole of a committed definition that has no report is one typing
      skipped. A hole of a definition inference did not finish is unsolved. *)
   let reached = List.map (fun r -> r.Holes.loc) !reports in
@@ -142,17 +156,22 @@ let report_holes ~search ~json ~source fname parsed =
     prerr_endline note)
   else (
     Format.printf "%a%s@\n%!" Holes.pr_text reports note);
-  match failure with
-  | None -> raise (Incomplete_program count)
-  | Some exn when json ->
-    (* The error goes to standard error, after the reports. *)
-    Format.eprintf "%a@\n%!" pr_exception exn;
+  match contract_failure, infer_failure with
+  | None, None -> raise (Incomplete_program count)
+  | _, _ when json ->
+    (* The errors go to standard error, after the reports. *)
+    Option.iter (fun exn -> Format.eprintf "%a@\n%!" pr_exception exn) contract_failure;
+    Option.iter (fun exn -> Format.eprintf "%a@\n%!" pr_exception exn) infer_failure;
     raise (Incomplete_program_failed count)
-  | Some exn -> raise exn
+  | Some exn, None | None, Some exn -> raise exn
+  | Some c_exn, Some i_exn ->
+    Format.printf "%a@\n%!" pr_exception c_exn;
+    raise i_exn
 
 let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
-    ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false) ?check fname =
+    ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
+    ?on_written_schemes ?check fname =
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
   let infer_annot_letin = !Infer.annotating_letin in
@@ -170,14 +189,15 @@ let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
   Infer.annotating_letin := infer_annot_letin || full_annot;
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();
-    report_holes ~search ~json:holes_json ~source fname parsed);
+    report_holes ~search ~json:holes_json ~source ?on_written_schemes fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
   let check_excluded check_only = solve_checked ~search check_only in
   let solver = check_excluded [] in
   let _, annot =
-    try infer ~check_excluded ~solver ~check:check_in_driver (Infer.normalize_program parsed)
+    try infer ~check_excluded ~solver ~check:check_in_driver ?on_written_schemes
+          (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
   (match check with
@@ -270,6 +290,7 @@ let cli_options () =
   and verif_ml = ref true
   and full_annot = ref false
   and holes_json = ref false
+  and rigid_schemes = ref false
   and search = ref Old_search in
   let set_convergence_step i =
     Invariants.disj_step.(5) <- i in
@@ -464,12 +485,17 @@ let cli_options () =
     " Print each search pass's proposed predicate answers, to stderr";
     "-new_search", Arg.Unit (fun () -> search := New_search),
     " Use the rewritten phase-driven search loop (#349)";
+    "-rigid_schemes", Arg.Set rigid_schemes,
+    " Refuse written type schemes without _ that inference strengthens \
+     (the default-to-be of #468)";
   ] in
   let run fname =
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
+    let on_written_schemes =
+      if !rigid_schemes then Some Contract.refuse else None in
     process_file ~search:!search fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
-      ~full_annot:!full_annot ~holes_json:!holes_json in
+      ~full_annot:!full_annot ~holes_json:!holes_json ?on_written_schemes in
   cli, run
 
 let main () =

@@ -231,6 +231,14 @@ let make_leq loc t1 t2 =
      | _ ->
        raise (Report_toplevel ("Syntax error: incompatible operands for ≤", Some loc)))
 
+let rigid_intro (vs, phi, flex) =
+  match flex with
+  | [] -> vs, phi
+  | loc :: _ ->
+    raise (Report_toplevel
+             ("Syntax error: _ in a precondition needs a definition with a body",
+              Some loc))
+
 let scheme_uses_order (vs, phi, ty) =
   List.exists (fun v -> var_sort v = Order_sort) vs
   || formula_uses_order phi || typ_uses_order ty
@@ -249,7 +257,7 @@ let struct_item_uses_order = function
     let local = ref false in
     List.iter (fun e -> ignore (map_written_schemes (fun _ _ _ sch ->
         if scheme_uses_order sch then local := true; sch) VarSet.empty e)) (e :: tests);
-    !local || Option.fold ~none:false ~some:scheme_uses_order sch
+    !local || Option.fold ~none:false ~some:(fun w -> scheme_uses_order w.scheme) sch
 
 let finalize_program raw_items =
   let order_decls = List.filter_map (function
@@ -322,7 +330,8 @@ let finalize_program raw_items =
     resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc ty in
   (* Every name of a toplevel written scheme is bound, quantified or not. *)
   let written_names = function
-    | Some (vs, phi, ty) -> add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty))
+    | Some { scheme = (vs, phi, ty); _ } ->
+      add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty))
     | None -> VarSet.empty in
   (* A local scheme binds the names its ∀ lists. Any other name must be bound
      by an enclosing written scheme, and refers to that variable. *)
@@ -356,13 +365,13 @@ let finalize_program raw_items =
       | Ready (PrimVal (doc, x, sch, ext, loc)) ->
         PrimVal (doc, x, resolve_scheme loc sch, ext, loc)
       | Ready (LetVal (doc, p, e, sch, loc)) ->
-        let sch = Option.map (resolve_scheme loc) sch in
+        let sch = Option.map (fun w -> { w with scheme = resolve_scheme loc w.scheme }) sch in
         (* Inference binds the written variables of a pattern binding
            nowhere around its body, so they do not reach local schemes. *)
         let bound = match p with PVar _ -> written_names sch | _ -> VarSet.empty in
         LetVal (doc, p, resolve_local_schemes bound e, sch, loc)
       | Ready (LetRecVal (doc, x, e, sch, tests, loc)) ->
-        let sch = Option.map (resolve_scheme loc) sch in
+        let sch = Option.map (fun w -> { w with scheme = resolve_scheme loc w.scheme }) sch in
         LetRecVal (doc, x, resolve_local_schemes (written_names sch) e, sch,
                    List.map (resolve_local_schemes VarSet.empty) tests, loc)
       | Ready item -> item
@@ -941,9 +950,7 @@ simple_typ_with_star:
       { unclosed "(" 1 ")" 3 }
 ;
 
-formula:
-  | formula_logand_list %prec below_LOGAND
-      { List.rev $1 }
+formula_atom:
   | typ_with_star EQUAL typ_with_star
       { [make_eq (get_loc ()) $1 $3] }
   | typ_with_star LESSEQUAL typ_with_star
@@ -956,11 +963,33 @@ formula:
         else syntax_error ("unexpected identifier " ^ $1 ^ " in formula") 1 }
 ;
 
+formula:
+  | formula_logand_list %prec below_LOGAND
+      { List.rev $1 }
+  | formula_atom
+      { $1 }
+;
+
 formula_logand_list:
   | formula LOGAND formula
       { $3 @ $1 }
   | formula_logand_list LOGAND formula
       { $3 @ $1 }
+;
+
+precond_elem:
+  | UNDERSCORE
+      { [], [get_loc ()] }
+  | formula_atom
+      { $1, [] }
+;
+
+precond_formula:
+  | precond_elem
+      { $1 }
+  | precond_formula LOGAND precond_elem
+      { let phi1, f1 = $1 and phi2, f2 = $3 in
+        phi2 @ phi1, f1 @ f2 }
 ;
 
 cn_branch:
@@ -978,21 +1007,19 @@ cn_branches:
 
 opt_constr_intro:
   | ALL lident_list DOT
-      { List.rev $2, [] }
-  | ALL lident_list error
-      { unclosed "all" 1 "." 3 }
-  | ALL lident_list LBRACKET formula RBRACKET DOT
-      { List.rev $2, $4 }
-  | ALL lident_list LBRACKET formula RBRACKET error
+      { List.rev $2, [], [] }
+  | ALL lident_list LBRACKET precond_formula RBRACKET DOT
+      { let phi, flex = $4 in List.rev $2, List.rev phi, flex }
+  | ALL lident_list LBRACKET precond_formula RBRACKET error
       { unclosed "all" 1 "." 6 }
-  | ALL lident_list LBRACKET formula error
+  | ALL lident_list LBRACKET precond_formula error
       { unclosed "[" 3 "]" 5 }
   | ALL lident_list error
       { unclosed "all" 1 "." 3 }
   | ALL error
       { syntax_error "variables or [ expected" 2 }
   | /* empty */
-      { [], [] }
+      { [], [], [] }
 ;
 
 ex_binders:
@@ -1022,7 +1049,7 @@ decl_item_raw:
     DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW typ
       { let n = CNam $3 in
         if List.length $6 = 1 then Hashtbl.add unary_vals n ();
-        let vs, phi = $5 in
+        let vs, phi = rigid_intro $5 in
         RawValConstr ($1, n, vs, phi, List.rev $6, $8, None, rhs_loc 8, get_loc ()) }
   | opt_docucomment
     DATACONS UIDENT COLON opt_constr_intro typ_star_list error
@@ -1033,7 +1060,7 @@ decl_item_raw:
 	  "do not use --> for constructors without arguments" 6 }
   | opt_docucomment DATACONS UIDENT COLON opt_constr_intro typ
       { let n = CNam $3 in
-        let vs, phi = $5 in
+        let vs, phi = rigid_intro $5 in
         RawValConstr ($1, n, vs, phi, [], $6, None, rhs_loc 6, get_loc ()) }
   | opt_docucomment
     DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW error
@@ -1067,12 +1094,12 @@ structure_item_raw:
       LONGARROW typ
       { let n = CNam $5 in
         if List.length $8 = 1 then Hashtbl.add unary_vals n ();
-        let vs, phi = $7 in
+        let vs, phi = rigid_intro $7 in
         RawValConstr ($1, n, vs, phi, List.rev $8, $10,
                       Some (CNam $3, rhs_loc 3), rhs_loc 10, get_loc ()) }
   | opt_docucomment TYPE UIDENT PLUSEQUAL UIDENT COLON opt_constr_intro typ
       { let n = CNam $5 in
-        let vs, phi = $7 in
+        let vs, phi = rigid_intro $7 in
         RawValConstr ($1, n, vs, phi, [], $8,
                       Some (CNam $3, rhs_loc 3), rhs_loc 8, get_loc ()) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON sort_star_list
@@ -1089,13 +1116,16 @@ structure_item_raw:
       { Ready (PrimTyp ($1, CNam $4, [], $6, get_loc ())) }
   | opt_docucomment
     EXTERNAL lident COLON opt_constr_intro typ EQUAL STRING
-      { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $8, get_loc ())) }
+      { let vs, phi = rigid_intro $5 in
+        Ready (PrimVal ($1, $3, (vs, phi, $6), Aux.Left $8, get_loc ())) }
   | opt_docucomment
     EXTERNAL lident COLON opt_constr_intro typ
-      { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $3, get_loc ())) }
+      { let vs, phi = rigid_intro $5 in
+        Ready (PrimVal ($1, $3, (vs, phi, $6), Aux.Left $3, get_loc ())) }
   | opt_docucomment
     EXTERNAL LET lident COLON opt_constr_intro typ EQUAL STRING
-      { Ready (PrimVal ($1, $4, (fst $6, snd $6, $7), Aux.Right $9, get_loc ())) }
+      { let vs, phi = rigid_intro $6 in
+        Ready (PrimVal ($1, $4, (vs, phi, $7), Aux.Right $9, get_loc ())) }
   | opt_docucomment EXTERNAL COLON
       { syntax_error
 	  "lacking external binding identifier" 3 }
@@ -1133,7 +1163,18 @@ opt_sig_typ_scheme:
   | /* empty */
       { None }
   | COLON opt_constr_intro typ
-      { Some (fst $2, snd $2, $3) }
+      { let vs, phi, flex = $2 in
+        Some { scheme = (vs, phi, $3); flexible = flex <> [] } }
+  | COLON ALL LBRACKET precond_formula RBRACKET DOT typ
+      { let phi, flex = $4 in
+        if flex = [] then
+          syntax_error
+            "variables expected after ∀ (only flexible preconditions with _ may omit binders)" 3;
+        Some { scheme = ([], List.rev phi, $7); flexible = true } }
+  | COLON ALL LBRACKET precond_formula RBRACKET error
+      { unclosed "all" 2 "." 6 }
+  | COLON ALL LBRACKET precond_formula error
+      { unclosed "[" 3 "]" 5 }
 ;
 opt_tests:
   | /* empty */
@@ -1185,13 +1226,16 @@ sig_item_raw:
   | opt_docucomment EXTERNAL TYPE UIDENT
       { Ready (PrimTyp ($1, CNam $4, [], $4, get_loc ())) }
   | opt_docucomment EXTERNAL lident COLON opt_constr_intro typ
-      { Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Left $3, get_loc ())) }
+      { let vs, phi = rigid_intro $5 in
+        Ready (PrimVal ($1, $3, (vs, phi, $6), Aux.Left $3, get_loc ())) }
   | opt_docucomment EXTERNAL LIDENT_RESERVED lident COLON opt_constr_intro typ
       { if $3 <> "val" then syntax_error ("expected val, got " ^ $3) 3;
-        Ready (PrimVal ($1, $4, (fst $6, snd $6, $7), Aux.Right $4, get_loc ())) }
+        let vs, phi = rigid_intro $6 in
+        Ready (PrimVal ($1, $4, (vs, phi, $7), Aux.Right $4, get_loc ())) }
   | opt_docucomment LIDENT_RESERVED lident COLON opt_constr_intro typ
       { if $2 <> "val" then syntax_error ("expected val, got " ^ $2) 2;
-        Ready (PrimVal ($1, $3, (fst $5, snd $5, $6), Aux.Right $3, get_loc ())) }
+        let vs, phi = rigid_intro $5 in
+        Ready (PrimVal ($1, $3, (vs, phi, $6), Aux.Right $3, get_loc ())) }
 ;
 
 sig_item:

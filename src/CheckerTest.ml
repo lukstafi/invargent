@@ -80,7 +80,7 @@ let rec texpr : uexpr -> texpr = function
   | App (a, b, l) -> App (texpr a, texpr b, l)
   | Lam ((), cls, l) -> Lam (None, List.map clause cls, l)
   | ExLam (k, cls, l) -> ExLam (k, List.map clause cls, l)
-  | Letrec (d, Some ((vs, phi, ty) as sch), x, a, b, l) ->
+  | Letrec (d, Some { scheme = ((vs, phi, ty) as sch); _ }, x, a, b, l) ->
     let free = VarSet.diff (VarSet.union (fvs_formula phi) (fvs_typ ty)) (vars_of_list vs) in
     Letrec (d, (sch, not (VarSet.is_empty free), Written), x, texpr a, texpr b, l)
   | Letrec (_, None, _, _, _, _) -> invalid_arg "CheckerTest.texpr: a local let rec without its type"
@@ -111,7 +111,7 @@ let annotated ?(normalize=false) source =
         IValConstr (d, name, vs, phi, args, c_n,
                     List.map (fun v -> TVar v) c_args, Written, l)
       | PrimVal (d, x, sch, ext, l) -> IPrimVal (d, x, sch, ext, l)
-      | LetRecVal (d, x, e, Some sch, tests, l) ->
+      | LetRecVal (d, x, e, Some { scheme = sch; _ }, tests, l) ->
         ILetRecVal (d, x, texpr e, sch, List.map texpr tests, no_choices, Written, l)
       | _ -> invalid_arg "CheckerTest.annotated: a definition without its type")
     program
