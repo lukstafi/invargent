@@ -1144,6 +1144,14 @@ let rec simplify f =
       eliminate (vars_of_list vs) VarMap.empty VarMap.empty VarSet.empty ls in
     let st = {flex; sb; origins; blocked = VarSet.empty} in
     let restored = ref [] in
+    (* Pre-simplify [rest] when a substitution would capture a [SatEx]
+       coordinate so trivial inner [SatEx] checks disappear before we back out
+       outer definitions. *)
+    let rest =
+      if VarSet.is_empty (lattice_capture_bindings st.sb rest) then rest
+      else
+        List.filter (function Conj [] | Atoms [] -> false | _ -> true)
+          (List.map simplify rest) in
     let cap_bad = lattice_capture_bindings st.sb rest in
     if not (VarSet.is_empty cap_bad) then
       restored := back_out_state st cap_bad @ !restored;

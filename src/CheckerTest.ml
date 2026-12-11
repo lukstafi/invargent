@@ -2688,6 +2688,25 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
         expect_refuted "outer non-hoistable equality e = f /\\ A must not be captured by SatEx"
           "inner requires Top <= e" (fun () ->
             Checker.check_items_by_lattice ["capture_nonhoist", cap_nonhoistable, lat_a]);
+        (* Trivial SatEx disappearing under simplification must not leave a
+           redundant outer lattice existential for check_term_witnesses to reject. *)
+        let g = VNam (Lattice_sort, "g") in
+        let cap_trivial_satex =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_trivial") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([g],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_trivial") ~kind:Checker.Inhabitation
+                    ~what:"trivial inner equality"
+                    (lat_eq (LatticeDefs.LVar g) (LatticeDefs.LVar e));
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["capture_trivial", cap_trivial_satex, lat_a];
 
         (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
         Checker.check_program (annotated {|
