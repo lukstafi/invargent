@@ -1051,7 +1051,7 @@ type obs_val =
   | Ov_exhausted
   | Ov_ambiguous of int * obs_val list
   | Ov_cons of int * cns_name * obs_val list * bool
-  | Ov_lam of int * obs_arm list * (string * obs_val) list * bool
+  | Ov_lam of int * int * obs_arm list * (string * obs_val) list * bool
 
 type obs_pat_match =
   | Pm_match of (string * obs_val) list
@@ -1067,13 +1067,13 @@ let obs_val_id = function
   | Ov_exhausted -> -1
   | Ov_ambiguous (id, _) -> id
   | Ov_cons (id, _, _, _) -> id
-  | Ov_lam (id, _, _, _) -> id
+  | Ov_lam (id, _, _, _, _) -> id
 
 let obs_val_has_holes = function
   | Ov_none | Ov_exhausted -> false
   | Ov_ambiguous (_, vs) -> vs <> []
   | Ov_cons (_, _, _, has_h) -> has_h
-  | Ov_lam (_, _, _, has_h) -> has_h
+  | Ov_lam (_, _, _, _, has_h) -> has_h
 
 let rec obs_val_has_closure = function
   | Ov_none -> false
@@ -1142,7 +1142,7 @@ let collect_hole_vals vs =
 let captured_obs_entries fvs env =
   List.filter_map (fun x ->
       match List.assoc_opt x env with
-      | Some (Ov_lam (id, _, _, _) as v) -> Some (x, id, v)
+      | Some (Ov_lam (id, _, _, _, _) as v) -> Some (x, id, v)
       | Some (Ov_cons (id, _, _, _) as v) -> Some (x, id, v)
       | Some Ov_exhausted -> Some (x, -1, Ov_exhausted)
       | Some (Ov_ambiguous (id, _) as v) -> Some (x, id, v)
@@ -1185,7 +1185,7 @@ let run_obs_graph ?on_hole_obs recorded root =
           Hashtbl.add seen id ();
           List.iter mark vs
         end
-      | Ov_lam (id, arms, cap_env, has_h) ->
+      | Ov_lam (id, _, arms, cap_env, has_h) ->
         if has_h && not (Hashtbl.mem seen id) then begin
           Hashtbl.add seen id ();
           List.iter (fun arm ->
@@ -1245,7 +1245,7 @@ let run_obs_graph ?on_hole_obs recorded root =
         List.exists (fun arm ->
             List.exists (fun oe -> oe.oe_lo <= oe.oe_hi) (arm_oes arm)) arms
         || List.exists (fun (_, v) -> obs_val_has_holes v) cap_env in
-      let v = Ov_lam (!next_val_id, arms, cap_env, has_h) in
+      let v = Ov_lam (!next_val_id, oe_id, arms, cap_env, has_h) in
       Hashtbl.add lam_intern key v;
       v in
   let collect_for_hole env oe =
@@ -1303,7 +1303,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       | Ov_ambiguous _ as v ->
         if emit_enabled then set_unavail obs_ambiguous_msg;
         v
-      | Ov_lam (v1_id, arms, cap_env, _) ->
+      | Ov_lam (v1_id, _, arms, cap_env, _) ->
         let key = (emit_enabled, v1_id, obs_val_id v2) in
         match Hashtbl.find_opt active_cache key with
         | Some res ->
@@ -1346,6 +1346,8 @@ let run_obs_graph ?on_hole_obs recorded root =
     ignore (eval ~emit_enabled:true env oe);
     List.rev !atoms, !unavailable in
   let discover_cache = Hashtbl.create 32 in
+  let visited_arms = Hashtbl.create 32 in
+  let deferred_lams = ref [] in
   let d_steps = ref 0 in
   let rec walk allowed env oe =
     incr visits;
@@ -1361,14 +1363,8 @@ let run_obs_graph ?on_hole_obs recorded root =
       (match List.assoc_opt x env with Some v -> v | None -> Ov_none)
     | Oe_lam (_, arms, shadowed_arms) ->
       let v = intern_lam oe.oe_id oe.oe_fvs arms env in
-      let walk_unapplied_arm arm =
-        let env' = bind_obs_none env arm.oa_vars in
-        List.iter (fun sub ->
-            if has_holes allowed sub then
-              ignore (walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env' sub))
-          (arm_oes arm) in
-      List.iter walk_unapplied_arm arms;
-      List.iter walk_unapplied_arm shadowed_arms;
+      if has_holes allowed oe then
+        deferred_lams := (oe.oe_id, allowed, env, arms, shadowed_arms) :: !deferred_lams;
       v
     | Oe_let (pat, vars, rhs, body, _) ->
       let v = walk allowed env rhs in
@@ -1420,7 +1416,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
       mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
       v
-    | Ov_lam (v1_id, arms, cap_env, v1_has_h) ->
+    | Ov_lam (v1_id, lam_oe_id, arms, cap_env, v1_has_h) ->
       let any_holes = v1_has_h || obs_val_has_holes v2 in
       let eff_allowed = if any_holes then allowed else (1, 0) in
       let key = (v1_id, obs_val_id v2, eff_allowed) in
@@ -1436,16 +1432,18 @@ let run_obs_graph ?on_hole_obs recorded root =
           Ov_exhausted
         end else begin
           Hashtbl.replace discover_cache key Ov_none;
-          let rec walk_arms = function
+          let rec walk_arms idx = function
             | [] -> []
             | arm :: rest ->
               match match_obs_pat arm.oa_pat v2 with
-              | Pm_no_match -> walk_arms rest
+              | Pm_no_match -> walk_arms (idx + 1) rest
               | Pm_match binds when not arm.oa_guarded ->
+                Hashtbl.replace visited_arms (lam_oe_id, idx) ();
                 let env' = bind_obs_list cap_env binds in
                 if arm.oa_is_neg then []
                 else [walk eff_allowed env' arm.oa_body]
               | Pm_match binds | Pm_unknown binds ->
+                Hashtbl.replace visited_arms (lam_oe_id, idx) ();
                 let env' = bind_obs_list cap_env binds in
                 if any_holes then begin
                   Option.iter (fun g ->
@@ -1460,12 +1458,29 @@ let run_obs_graph ?on_hole_obs recorded root =
                 let v_this =
                   if arm.oa_is_neg then []
                   else [walk eff_allowed env' arm.oa_body] in
-                v_this @ walk_arms rest in
-          let res = join_obs_vals (walk_arms arms) in
+                v_this @ walk_arms (idx + 1) rest in
+          let res = join_obs_vals (walk_arms 0 arms) in
           Hashtbl.replace discover_cache key res;
           res
         end in
+  let walk_unapplied_arm allowed env arm =
+    let env' = bind_obs_none env arm.oa_vars in
+    List.iter (fun sub ->
+        if has_holes allowed sub then
+          ignore (walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env' sub))
+      (arm_oes arm) in
   ignore (walk (1, max_int) [] root);
+  while !deferred_lams <> [] do
+    let batch = List.rev !deferred_lams in
+    deferred_lams := [];
+    List.iter (fun (lam_oe_id, allowed, env, arms, shadowed_arms) ->
+        List.iteri (fun idx arm ->
+            if not (Hashtbl.mem visited_arms (lam_oe_id, idx)) then
+              walk_unapplied_arm allowed env arm)
+          arms;
+        List.iter (walk_unapplied_arm allowed env) shadowed_arms)
+      batch
+  done;
   Option.iter (fun f -> f !visits) on_hole_obs
 
 type local_written_entry = {
