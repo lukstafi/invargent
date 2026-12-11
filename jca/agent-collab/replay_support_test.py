@@ -21,7 +21,7 @@ if "--noisy" in sys.argv:
 sys.exit(0 if "good" in open(sys.argv[-1]).read() else 2)
 """
 
-DRIVER = '''"""Stand-in driver."""
+DRIVER_PREAMBLE = '''"""Stand-in driver."""
 import replay_support
 replay_support.guard(__name__, __file__, revision="{revision}", compiler="positional")
 import subprocess
@@ -38,7 +38,9 @@ def compile_and_run(name, text):
     if result.returncode:
         raise RuntimeError(name + " rejected")
     return name
+'''
 
+DRIVER = DRIVER_PREAMBLE + '''
 
 for name, text in (("first", "good"), ("second", "bad")):
     path = work / (name + ".gadt")
@@ -78,24 +80,7 @@ print("threaded driver finished")
 # A nested returning helper catches a raising helper's failure inside `return`,
 # binds the caller's variable to None, and leaves the next program's verdict
 # intact, as review 14's `check` does.
-NESTED_RETURN = '''"""Stand-in driver with a nested returning helper."""
-import replay_support
-replay_support.guard(__name__, __file__, revision="{revision}", compiler="positional")
-import subprocess
-import sys
-from pathlib import Path
-
-exe, work = sys.argv[1], Path(sys.argv[2])
-{before}
-
-def compile_and_run(name, text):
-    path = work / (name + ".gadt")
-    path.write_text(text)
-    result = subprocess.run([exe, "-inform", path])
-    if result.returncode:
-        raise RuntimeError(name + " rejected")
-    return name
-
+NESTED_RETURN = DRIVER_PREAMBLE + '''
 def main():
     with open(work / "probe.log", "w") as probe:
         def check(name, text):

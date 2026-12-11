@@ -237,8 +237,9 @@ let rec previous_indices old_ty new_ty indices =
     | _ -> indices
 
 (* Any sort can split a live branch into several indexed regions.
-   The join emits the Cartesian product of regions at each branch index
-   in each sort's order. *)
+   When the first sort returns an empty list, seed one empty formula per
+   live branch, then take the Cartesian product of regions at each branch
+   index with each later sort in each sort's order. *)
 let join_regions count = function
   | [] -> []
   | first :: others ->

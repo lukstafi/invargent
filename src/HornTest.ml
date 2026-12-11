@@ -423,8 +423,7 @@ let tests = "Horn" >::: [
                 assert_equal ~printer:Fun.id "sat" answer;
                 let text = InvarGenTTest.input_file model in
                 let pre_look_def =
-                  match List.find_opt (fun d -> SmtDecls.defined_name d = Some "pre_look")
-                          (Horn.definitions text) with
+                  match List.assoc_opt (Some "pre_look") (Horn.definitions_named text) with
                   | Some d -> d
                   | None -> assert_failure ("missing pre_look in model:\n" ^ text) in
                 let helper =

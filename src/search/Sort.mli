@@ -137,7 +137,9 @@ module type S = sig
       indexed from [0]. Each region in the fourth result component is paired
       with its source branch index. One source branch may return several
       indexed regions, and the host forms the Cartesian product of regions
-      with the same branch index across sorts in each sort's order. *)
+      with the same branch index across sorts in each sort's order; when the
+      first sort's list is empty, the host seeds one empty formula per live
+      branch before taking that product with each later sort. *)
   val disjelim :
     Defs.quant_ops ->
     ?previous:formula ->
