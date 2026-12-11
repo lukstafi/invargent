@@ -972,12 +972,13 @@ with TemporaryDirectory() as tmp:
     subprocess.run([exe, src], text=True, capture_output=True, timeout=30)
 ''', encoding="utf-8")
 
-    harness, harness_life_w, harness_status_r = replay_controls._popen_supervised(
+    harness, harness_life_w, harness_status_path = replay_controls._popen_supervised(
         [sys.executable, str(REPLAY_CONTROLS), "--compiler", str(compiler), "--mode", "none", str(outer_driver)],
         cwd=HERE,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        status_dir=work,
     )
     try:
         _wait_for_file(outer_ready, timeout=10.0)
@@ -990,7 +991,7 @@ with TemporaryDirectory() as tmp:
     finally:
         if harness_life_w is not None:
             os.close(harness_life_w)
-        os.close(harness_status_r)
+        replay_controls._unlink_quiet(harness_status_path)
         if harness.poll() is None:
             os.killpg(harness.pid, signal.SIGKILL)
             harness.wait(timeout=5.0)
@@ -1164,16 +1165,18 @@ with TemporaryDirectory() as tmp:
     rc_empty, err_empty = replay_controls._decode_supervisor_status(b"", 1)
     assert rc_empty is None and "without reporting child status" in err_empty, (rc_empty, err_empty)
 
-    def _silent_exit_supervisor(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
+    def _silent_exit_supervisor(
+        cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None, status_dir=None
+    ):
         life_r, life_w = os.pipe()
-        status_r, status_w = os.pipe()
         os.close(life_r)
-        os.close(status_w)
+        status_path = work / "silent_status.json"
+        status_path.write_bytes(b"")
         proc = subprocess.Popen(
             [sys.executable, "-c", "import sys; sys.exit(1)"],
             cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr, start_new_session=True,
         )
-        return proc, life_w, status_r
+        return proc, life_w, status_path
 
     orig_popen_sup = replay_controls._popen_supervised
     try:
@@ -1186,34 +1189,28 @@ with TemporaryDirectory() as tmp:
     assert res_missing.returncode is None, res_missing
     assert any("without reporting child status" in e for e in res_missing.errors), res_missing.errors
 
-    # 5. Large status payload (> 64 KiB pipe buffer) drains before wait without deadlocking,
-    # in both _run_child_tied_to_parent and run_control.
+    # 5. Large status payload (128 KiB, generated inside the child to stay well under Linux's
+    # per-argv MAX_ARG_STRLEN limit) succeeds without pipe-buffer deadlock across both readers.
     big_msg = "Exec format error: " + ("x" * (128 * 1024))
-    big_payload = json.dumps({"kind": "launch_error", "message": big_msg})
 
-    def _big_status_supervisor(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
+    def _big_status_supervisor(
+        cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None, status_dir=None
+    ):
         life_r, life_w = os.pipe()
-        status_r, status_w = os.pipe()
-        os.set_inheritable(status_w, True)
         os.close(life_r)
+        status_path = work / "big_status.json"
+        status_path.write_bytes(b"")
         writer_code = (
-            "import os, sys\n"
-            f"fd = int(sys.argv[1])\n"
-            f"data = {big_payload!r}.encode('utf-8')\n"
-            "view = memoryview(data)\n"
-            "n = 0\n"
-            "while n < len(data):\n"
-            "    n += os.write(fd, view[n:])\n"
-            "os.close(fd)\n"
-            "sys.exit(126)\n"
+            "import json, sys; from pathlib import Path; "
+            "msg = 'Exec format error: ' + ('x' * (128 * 1024)); "
+            "Path(sys.argv[1]).write_text(json.dumps({'kind': 'launch_error', 'message': msg}), encoding='utf-8'); "
+            "sys.exit(126)"
         )
         proc = subprocess.Popen(
-            [sys.executable, "-c", writer_code, str(status_w)],
-            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr,
-            start_new_session=True, pass_fds=(status_w,),
+            [sys.executable, "-c", writer_code, str(status_path)],
+            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr, start_new_session=True,
         )
-        os.close(status_w)
-        return proc, life_w, status_r
+        return proc, life_w, status_path
 
     try:
         replay_controls._popen_supervised = _big_status_supervisor
@@ -1232,39 +1229,175 @@ with TemporaryDirectory() as tmp:
     soft_nofile, _ = _resource.getrlimit(_resource.RLIMIT_NOFILE)
     if soft_nofile > 1100:
         life_r, life_w = os.pipe()
-        status_r, status_w = os.pipe()
+        status_path = work / "high_fd_status.json"
+        status_path.write_bytes(b"")
         high_life_r = None
         try:
             high_life_r = fcntl.fcntl(life_r, fcntl.F_DUPFD, 1050)
             os.close(life_r)
             life_r = None
             os.set_inheritable(high_life_r, True)
-            os.set_inheritable(status_w, True)
             proc = subprocess.Popen(
                 [
                     sys.executable, str(REPLAY_CONTROLS),
-                    "--_supervise", str(high_life_r), str(status_w), "--",
+                    "--_supervise", str(high_life_r), str(status_path), "--",
                     sys.executable, "-c", "import sys; sys.exit(42)",
                 ],
                 start_new_session=True,
-                pass_fds=(high_life_r, status_w),
+                pass_fds=(high_life_r,),
             )
             os.close(high_life_r)
             high_life_r = None
-            os.close(status_w)
-            status_w = None
-            raw = replay_controls._read_all_fd(status_r)
-            status_r = None
             proc_rc = proc.wait(timeout=10)
+            raw = replay_controls._read_status_file(status_path)
             rc_high, err_high = replay_controls._decode_supervisor_status(raw, proc_rc)
             assert rc_high == 42 and err_high is None, (rc_high, err_high, proc_rc)
         finally:
-            for fd in (life_r, high_life_r, life_w, status_r, status_w):
+            for fd in (life_r, high_life_r, life_w):
                 if fd is not None:
                     try:
                         os.close(fd)
                     except OSError:
                         pass
+            replay_controls._unlink_quiet(status_path)
+
+    # 7. Refused thread creation cannot break supervision or orphan a lock-holding child,
+    # and any post-Popen exception in run_control or _run_supervisor cleans up its group.
+    import threading as _threading
+    nothread_lock = work / "nothread.lock"
+    nothread_ready = work / "nothread.ready"
+    nothread_driver = work / "nothread_driver.py"
+    nothread_driver.write_text(f'''"""Stand-in driver holding a lock during timeout under refused Thread.start."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+drv_fd = os.open({str(nothread_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(drv_fd, fcntl.LOCK_EX)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "nt.gadt"
+    src.write_text("LOCK_SLEEP:{str(nothread_lock)}.cmp:{str(nothread_ready)}\\n", encoding="utf-8")
+    subprocess.run([exe, src], text=True, capture_output=True, timeout=1.5)
+''', encoding="utf-8")
+
+    orig_thread_start = _threading.Thread.start
+
+    def _refuse_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    try:
+        _threading.Thread.start = _refuse_thread
+        res_nt = replay_controls.run_control(
+            nothread_driver, compiler, mode="none", timeout=10,
+        )
+    finally:
+        _threading.Thread.start = orig_thread_start
+    assert res_nt.returncode == 0 and res_nt.errors == [], res_nt
+    assert nothread_ready.is_file(), "lock-holding child never started under refused Thread.start"
+    _wait_for_lock_release(nothread_lock)
+    _wait_for_lock_release(Path(f"{nothread_lock}.cmp"))
+
+    # Post-Popen failure inside run_control (simulated via communicate() raising RuntimeError)
+    # must close the lifetime pipe and kill the lock-holding driver before propagating.
+    fail_lock = work / "post_popen_fail.lock"
+    fail_ready = work / "post_popen_fail.ready"
+    fail_driver = work / "post_popen_fail_driver.py"
+    fail_driver.write_text(f'''"""Stand-in driver that holds a lock until killed."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import fcntl, os, time
+from pathlib import Path
+fd = os.open({str(fail_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(fd, fcntl.LOCK_EX)
+ready = Path({str(fail_ready)!r})
+tmp = ready.with_name(ready.name + ".tmp")
+tmp.write_text("ready\\n", encoding="utf-8")
+tmp.replace(ready)
+time.sleep(15)
+''', encoding="utf-8")
+
+    def _failing_communicate_supervisor(*args, **kwargs):
+        proc, life_w, status_path = orig_popen_sup(*args, **kwargs)
+        orig_comm = proc.communicate
+
+        def _boom(*c_args, **c_kwargs):
+            _wait_for_file(fail_ready, timeout=10.0)
+            assert _is_lock_held(fail_lock), "driver lock not held before post-Popen error"
+            raise RuntimeError("simulated post-Popen failure")
+
+        proc.communicate = _boom
+        proc._orig_comm = orig_comm
+        return proc, life_w, status_path
+
+    raised = False
+    try:
+        replay_controls._popen_supervised = _failing_communicate_supervisor
+        replay_controls.run_control(fail_driver, compiler, mode="none", timeout=10)
+    except RuntimeError as err:
+        raised = "simulated post-Popen failure" in str(err)
+    finally:
+        replay_controls._popen_supervised = orig_popen_sup
+    assert raised, "expected simulated post-Popen RuntimeError to propagate"
+    _wait_for_lock_release(fail_lock)
+
+    # Post-Popen failure inside _run_supervisor (selector.select raising after child holds lock)
+    # must kill the detached process group immediately so the lock is released.
+    inner_lock = work / "inner_fail.lock"
+    inner_ready = work / "inner_fail.ready"
+    inner_status = work / "inner_fail_status.json"
+    inner_status.write_bytes(b"")
+    life_r, life_w = os.pipe()
+    os.set_inheritable(life_r, True)
+    inner_child_code = (
+        "import fcntl, os, time; from pathlib import Path; "
+        f"fd = os.open({str(inner_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644); "
+        "fcntl.flock(fd, fcntl.LOCK_EX); "
+        f"r = Path({str(inner_ready)!r}); "
+        "t = r.with_name(r.name + '.tmp'); t.write_text('ready'); t.replace(r); "
+        "time.sleep(15)"
+    )
+    inner_probe = (
+        "import selectors, sys, time\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(HERE)!r})\n"
+        "import replay_controls\n"
+        "orig_sel = selectors.DefaultSelector\n"
+        "class BoomSel(orig_sel):\n"
+        "    def select(self, timeout=None):\n"
+        "        if timeout == 0:\n"
+        "            return super().select(timeout=0)\n"
+        f"        p = Path({str(inner_ready)!r})\n"
+        "        deadline = time.monotonic() + 10.0\n"
+        "        while not p.is_file() and time.monotonic() < deadline:\n"
+        "            time.sleep(0.02)\n"
+        "        raise RuntimeError('simulated supervisor loop error')\n"
+        "selectors.DefaultSelector = BoomSel\n"
+        f"replay_controls._run_supervisor({life_r}, {str(inner_status)!r}, "
+        f"[sys.executable, '-c', {inner_child_code!r}])\n"
+    )
+    try:
+        sup = subprocess.Popen(
+            [sys.executable, "-c", inner_probe],
+            start_new_session=True,
+            pass_fds=(life_r,),
+        )
+        os.close(life_r)
+        life_r = None
+        sup_rc = sup.wait(timeout=10)
+        assert sup_rc == -signal.SIGKILL, sup_rc
+        assert inner_ready.is_file(), "inner lock-holding child never started"
+        _wait_for_lock_release(inner_lock)
+    finally:
+        if life_r is not None:
+            os.close(life_r)
+        os.close(life_w)
+        replay_controls._unlink_quiet(inner_status)
 
 
 def test_replay_all_registration():

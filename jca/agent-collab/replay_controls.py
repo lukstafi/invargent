@@ -50,8 +50,8 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 from tempfile import TemporaryDirectory
-import threading
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -272,17 +272,20 @@ def _ml_output_path(source, driver_options):
     return source.with_suffix(".ml")
 
 
-def _read_all_fd(fd):
-    chunks = []
+def _read_status_file(status_path):
     try:
-        while True:
-            chunk = os.read(fd, 4096)
-            if not chunk:
-                break
-            chunks.append(chunk)
-    finally:
-        os.close(fd)
-    return b"".join(chunks)
+        return Path(status_path).read_bytes()
+    except OSError:
+        return b""
+
+
+def _unlink_quiet(path):
+    if path is None:
+        return
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
 
 
 def _decode_supervisor_status(raw, fallback_rc):
@@ -305,24 +308,28 @@ def _decode_supervisor_status(raw, fallback_rc):
     return None, f"supervisor reported unexpected status (supervisor rc={fallback_rc}): {payload!r}"
 
 
-def _popen_supervised(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
+def _popen_supervised(
+    cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None, status_dir=None
+):
     """Launch cmd inside a supervised session that kills its process group if this parent dies.
 
-    Returns (proc, life_w_fd, status_r_fd). The supervisor writes the child's signed
-    Popen.returncode or explicit OSError launch failure to status_r_fd.
+    Returns (proc, life_w_fd, status_path). The supervisor writes the child's signed
+    Popen.returncode or explicit OSError launch failure to status_path with no pipe
+    buffer limit and no helper threads.
     """
     life_r, life_w = os.pipe()
-    status_r, status_w = os.pipe()
+    status_fd, status_path = tempfile.mkstemp(
+        prefix="jca-sup-", suffix=".json", dir=str(status_dir) if status_dir is not None else None
+    )
+    os.close(status_fd)
     os.set_inheritable(life_r, True)
     os.set_inheritable(life_w, False)
-    os.set_inheritable(status_r, False)
-    os.set_inheritable(status_w, True)
     supervisor_cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
         "--_supervise",
         str(life_r),
-        str(status_w),
+        status_path,
         "--",
         *[str(arg) for arg in cmd],
     ]
@@ -335,104 +342,90 @@ def _popen_supervised(cmd, *, cwd=None, env=None, text=False, stdout=None, stder
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
-            pass_fds=(life_r, status_w),
+            pass_fds=(life_r,),
         )
     except BaseException:
         os.close(life_r)
         os.close(life_w)
-        os.close(status_r)
-        os.close(status_w)
+        _unlink_quiet(status_path)
         raise
     os.close(life_r)
-    os.close(status_w)
-    return proc, life_w, status_r
+    return proc, life_w, Path(status_path)
 
 
-def _run_supervisor(life_r, status_w, cmd):
+def _run_supervisor(life_r, status_path, cmd):
     """Session leader: spawn cmd in this process group and report signed status or launch error.
 
-    Supervision is established before cmd is launched, so parent death at any point
-    (including before Popen or during a driver/replay-all timeout) cannot orphan cmd.
+    Uses SIGCHLD + signal.set_wakeup_fd + selectors.DefaultSelector (zero threads,
+    no 1024-fd limit) and a per-invocation status file (no pipe buffer limit). All
+    supervision setup runs before Popen, and any error after Popen kills the group.
     """
-    def _send_status(payload):
+    def _write_status(payload):
         try:
-            data = json.dumps(payload, sort_keys=True).encode("utf-8")
-            view = memoryview(data)
-            written = 0
-            while written < len(data):
-                written += os.write(status_w, view[written:])
+            Path(status_path).write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         except OSError:
             pass
-        finally:
-            try:
-                os.close(status_w)
-            except OSError:
-                pass
 
+    sig_r, sig_w = os.pipe()
+    os.set_blocking(sig_r, False)
+    os.set_blocking(sig_w, False)
     selector = selectors.DefaultSelector()
     try:
         selector.register(life_r, selectors.EVENT_READ)
         if selector.select(timeout=0):
-            os.close(life_r)
-            os.close(status_w)
             os._exit(1)
 
         def _on_term(_signum, _frame):
             os.killpg(os.getpgrp(), signal.SIGKILL)
 
         signal.signal(signal.SIGTERM, _on_term)
+        signal.signal(signal.SIGCHLD, lambda _signum, _frame: None)
+        signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
+        selector.register(sig_r, selectors.EVENT_READ)
 
-        done_r, done_w = os.pipe()
         try:
             child = subprocess.Popen(cmd, close_fds=True)
         except OSError as err:
-            _send_status({
+            _write_status({
                 "kind": "launch_error",
                 "errno": err.errno,
                 "strerror": err.strerror,
                 "filename": err.filename,
                 "message": str(err),
             })
-            os.close(life_r)
-            os.close(done_r)
-            os.close(done_w)
             os._exit(126)
+
+        try:
+            while True:
+                rc = child.poll()
+                if rc is not None:
+                    break
+                ready_fds = {key.fd for key, _ in selector.select()}
+                if life_r in ready_fds:
+                    os.killpg(os.getpgrp(), signal.SIGKILL)
+                if sig_r in ready_fds:
+                    try:
+                        os.read(sig_r, 4096)
+                    except BlockingIOError:
+                        pass
         except BaseException:
-            os.close(life_r)
-            os.close(status_w)
-            os.close(done_r)
-            os.close(done_w)
+            os.killpg(os.getpgrp(), signal.SIGKILL)
             raise
 
-        result = [None]
-
-        def _wait_child():
-            result[0] = child.wait()
-            try:
-                os.write(done_w, b"x")
-            except OSError:
-                pass
-
-        waiter = threading.Thread(target=_wait_child, daemon=True)
-        waiter.start()
-
-        selector.register(done_r, selectors.EVENT_READ)
-        ready_fds = {key.fd for key, _ in selector.select()}
-        if life_r in ready_fds and done_r not in ready_fds:
-            os.killpg(os.getpgrp(), signal.SIGKILL)
-        waiter.join()
-        os.close(life_r)
-        os.close(done_r)
-        os.close(done_w)
-        _send_status({"kind": "exit", "returncode": result[0]})
+        _write_status({"kind": "exit", "returncode": rc})
         os._exit(0)
     finally:
         selector.close()
+        for fd in (life_r, sig_r, sig_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
-def _run_child_tied_to_parent(cmd):
+def _run_child_tied_to_parent(cmd, *, status_dir=None):
     """Run cmd under a supervised session; return (signed_returncode, error_message)."""
-    proc, life_w, status_r = _popen_supervised(cmd)
+    proc, life_w, status_path = _popen_supervised(cmd, status_dir=status_dir)
 
     def _on_term(signum, _frame):
         try:
@@ -444,27 +437,36 @@ def _run_child_tied_to_parent(cmd):
         except ProcessLookupError:
             pass
         proc.wait()
+        _unlink_quiet(status_path)
         sys.exit(128 + signum)
 
-    prev_term = signal.signal(signal.SIGTERM, _on_term)
+    prev_term = None
     try:
-        # Drain status_r before waiting for proc so a large status payload can never
-        # fill the pipe buffer and deadlock the supervisor.
-        raw_status = _read_all_fd(status_r)
-        status_r = None
+        prev_term = signal.signal(signal.SIGTERM, _on_term)
         proc_rc = proc.wait()
+        raw_status = _read_status_file(status_path)
         return _decode_supervisor_status(raw_status, proc_rc)
-    finally:
-        signal.signal(signal.SIGTERM, prev_term)
+    except BaseException:
         try:
             os.close(life_w)
         except OSError:
             pass
-        if status_r is not None:
+        life_w = None
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
+    finally:
+        if prev_term is not None:
+            signal.signal(signal.SIGTERM, prev_term)
+        if life_w is not None:
             try:
-                os.close(status_r)
+                os.close(life_w)
             except OSError:
                 pass
+        _unlink_quiet(status_path)
 
 
 def _matches_program(source, wanted):
@@ -559,7 +561,7 @@ def _run_wrapper(state_dir, argv):
     ml_existed_before = ml_stat_before is not None
 
     if not will_inject:
-        rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded])
+        rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded], status_dir=state_dir)
         if launch_error is not None:
             record_end(
                 injected=False,
@@ -600,7 +602,7 @@ def _run_wrapper(state_dir, argv):
         )
         sys.exit(config["exit_code"])
 
-    rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded])
+    rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded], status_dir=state_dir)
     if launch_error is not None:
         record_end(
             injected=True,
@@ -820,7 +822,7 @@ def _run_ocaml_shim(state_dir, argv):
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-    rc, launch_error = _run_child_tied_to_parent([real_ocaml, *argv])
+    rc, launch_error = _run_child_tied_to_parent([real_ocaml, *argv], status_dir=state_dir)
 
     with open(lock_path, "a+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
@@ -1150,30 +1152,21 @@ def run_control(
         )
 
         start = time.monotonic()
-        process, sup_w_fd, sup_status_r = _popen_supervised(
+        process, sup_w_fd, sup_status_path = _popen_supervised(
             command,
             cwd=driver_path.parent,
             env=env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            status_dir=state_dir,
         )
-        # Drain sup_status_r concurrently with communicate() so a large status payload
-        # can never fill the pipe buffer and block the supervisor before it exits.
-        raw_status_box = [b""]
-
-        def _drain_status(fd):
-            raw_status_box[0] = _read_all_fd(fd)
-
-        status_reader = threading.Thread(target=_drain_status, args=(sup_status_r,), daemon=True)
-        status_reader.start()
         timed_out = False
         driver_launch_error = None
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-            status_reader.join()
             returncode, driver_launch_error = _decode_supervisor_status(
-                raw_status_box[0], process.returncode
+                _read_status_file(sup_status_path), process.returncode
             )
         except subprocess.TimeoutExpired:
             timed_out = True
@@ -1187,7 +1180,6 @@ def run_control(
             except ProcessLookupError:
                 pass
             stdout, stderr = process.communicate()
-            status_reader.join()
             returncode = None
         except BaseException:
             if sup_w_fd is not None:
@@ -1200,7 +1192,7 @@ def run_control(
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            status_reader.join()
+            process.wait()
             raise
         finally:
             if sup_w_fd is not None:
@@ -1208,6 +1200,7 @@ def run_control(
                     os.close(sup_w_fd)
                 except OSError:
                     pass
+            _unlink_quiet(sup_status_path)
         seconds = time.monotonic() - start
 
         compiles = _merge_compiles(state_dir / "compiles.jsonl")
@@ -1412,7 +1405,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Internal entry points for supervision, the compiler wrapper, and the ocaml PATH shim.
     if len(argv) >= 5 and argv[0] == "--_supervise" and argv[3] == "--":
-        _run_supervisor(int(argv[1]), int(argv[2]), argv[4:])
+        _run_supervisor(int(argv[1]), argv[2], argv[4:])
         return
     if len(argv) >= 2 and argv[0] == "--_wrapper":
         _run_wrapper(argv[1], argv[2:])
