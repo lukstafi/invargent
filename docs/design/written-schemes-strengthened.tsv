@@ -1,5 +1,5 @@
 # Strengthened and undetermined rigid written schemes measured for #468 (PR 1)
-# Regenerate: env OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 INVARGENT_WRITTEN_SCHEMES=/tmp/raw.tsv dune test --force
+# Historical PR 1 measurement command (run at 57d47cae for the original 34 rows; removed in PR 3): env OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 INVARGENT_WRITTEN_SCHEMES=/tmp/raw.tsv dune test --force
 # Deduplicate by (corpus, source_id, beg_cnum, end_cnum, name) and keep rows with outcome != satisfied.
 # Summary (default strategies): 281 distinct schemes examined (106 in examples/, 175 inline in InvarGenTTest.ml); 249 satisfied, 32 strengthened (2 examples, 30 inline), 0 undetermined.
 # Summary (Strategy.without ablations): 11 distinct scheme runs (1 example, 10 inline); 9 satisfied, 2 strengthened (#130 without value_patterns), 0 undetermined.
