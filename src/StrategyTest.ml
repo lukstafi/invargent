@@ -107,9 +107,8 @@ let tests = "Strategy" >::: [
                default run reached, so a witness's own switch must be among
                them, or the ablation never shows the change asserted below. *)
             let default, reached =
-              Strategy.without [] (fun () ->
-                  let default = infer_fixture file in
-                  default, List.memq s (Strategy.reached ())) in
+              TestFixtures.reached_during (fun () -> infer_fixture file) in
+            let reached = List.memq s reached in
             assert_bool (file ^ " does not reach " ^ s.Strategy.name ^ " by default")
               reached;
             let off = Strategy.without [s.Strategy.name] (fun () -> infer_fixture file) in

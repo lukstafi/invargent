@@ -33,6 +33,10 @@ let example_path = TestFixtures.example_path
 let floor_path = TestFixtures.fixture_path "bench/floor"
 let floor_dir () = TestFixtures.fixture_dir "bench/floor" ""
 
+(* Strict fixture-editing helper from [TestFixtures]. Do not shadow this name
+   locally; use [TestFixtures.substitute_all] when an absent fragment is valid. *)
+let replace_all = TestFixtures.replace_all
+
 (** Runs [k] on the base name of a fresh copy of [file ^ ".gadt"] in the
     temporary directory, then removes the copy and everything generated
     next to it. Tests run in parallel and several share an example, so
@@ -573,33 +577,52 @@ let with_export_dir f =
 let listing dir = List.sort compare (Array.to_list (Sys.readdir dir))
 let pr_listing = String.concat ", "
 
-let run_invargent_cli args =
+type cli_streams =
+  | Merged  (** standard output and standard error share one file *)
+  | Split   (** standard output and standard error are captured separately *)
+
+(** Runs the built [invargent] executable on [args], returning its exit status,
+    stdout (or merged stdout+stderr under [Merged]), and stderr (empty under
+    [Merged]). *)
+let run_cli ~streams args =
   let args = match selected_search () with
     | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
     | _ -> args in
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-  let out_file = Filename.temp_file "invargent_cli_" ".txt" in
-  Fun.protect ~finally:(fun () -> remove_if_exists out_file) (fun () ->
-      let fd =
-        Unix.openfile out_file
-          [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-      let pid =
-        Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-            Unix.create_process exe (Array.of_list (exe :: args))
-              Unix.stdin fd fd) in
-      let rec wait () =
-        try Unix.waitpid [] pid
-        with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-      let _, status = wait () in
-      status, input_file out_file)
+  let open_out_fd path =
+    Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
+  let rec wait pid =
+    try Unix.waitpid [] pid
+    with Unix.Unix_error (Unix.EINTR, _, _) -> wait pid in
+  with_export_dir (fun dir ->
+      let out_file = Filename.concat dir "stdout.txt" in
+      match streams with
+      | Merged ->
+        let fd = open_out_fd out_file in
+        let pid =
+          Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+              Unix.create_process exe (Array.of_list (exe :: args))
+                Unix.stdin fd fd) in
+        let _, status = wait pid in
+        status, input_file out_file, ""
+      | Split ->
+        let err_file = Filename.concat dir "stderr.txt" in
+        let fd_out = open_out_fd out_file and fd_err = open_out_fd err_file in
+        let pid =
+          Fun.protect ~finally:(fun () -> Unix.close fd_out; Unix.close fd_err) (fun () ->
+              Unix.create_process exe (Array.of_list (exe :: args))
+                Unix.stdin fd_out fd_err) in
+        let _, status = wait pid in
+        status, input_file out_file, input_file err_file)
+
+let run_invargent_cli args =
+  let status, out, _ = run_cli ~streams:Merged args in
+  status, out
 
 let run_invargent_cli_on_source extra_args source =
-  let src_file = Filename.temp_file "invargent_cli_src_" ".gadt" in
-  let base = Filename.chop_suffix src_file ".gadt" in
-  Fun.protect ~finally:(fun () ->
-      List.iter (fun ext -> remove_if_exists (base ^ ext))
-        [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+  with_export_dir (fun dir ->
+      let src_file = Filename.concat dir "source.gadt" in
       write_text_file src_file source;
       run_invargent_cli (extra_args @ [src_file]))
 
@@ -772,19 +795,6 @@ let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
     must type-check and is never excluded. Each fixture below once relied
     on excluding an ill-typed arm of real code. It now writes that arm as
     [assert false]; its original program must be rejected. *)
-
-(** Replaces every occurrence of [sub] in [text], failing if there is none. *)
-let replace_all text ~sub ~by =
-  let n = String.length text and m = String.length sub in
-  let buf = Buffer.create n in
-  let rec go i found =
-    if i + m > n then (
-      Buffer.add_string buf (String.sub text i (n - i));
-      if not found then failwith ("no " ^ sub))
-    else if String.sub text i m = sub then (Buffer.add_string buf by; go (i + m) true)
-    else (Buffer.add_char buf text.[i]; go (i + 1) found) in
-  go 0 false;
-  Buffer.contents buf
 
 (* For each fixture: the guards whose arm was real code, with that code,
    and the reason the original program is rejected. *)
@@ -987,49 +997,20 @@ let cli_help_defaults =
 
 (** {2 Typed holes (#432)} *)
 
-(* Replaces every occurrence of [sub], which may be absent; for normalizing
-   output. The [replace_all] above, which a fixture edit must use, fails on
-   an absent fragment. *)
-let substitute_all ~sub ~by s =
-  let n = String.length sub in
-  let buf = Buffer.create (String.length s) in
-  let rec go i =
-    if i > String.length s - n then Buffer.add_string buf (String.sub s i (String.length s - i))
-    else if String.sub s i n = sub then (Buffer.add_string buf by; go (i + n))
-    else (Buffer.add_char buf s.[i]; go (i + 1)) in
-  if n = 0 then s else (go 0; Buffer.contents buf)
-
-(** Runs the CLI on [source] in a temporary file, with standard output and
+(** Runs the CLI on [source] in a fresh directory with standard output and
     standard error apart. Returns the status, both streams with the file's
     path shown as [<src>], and the outputs that exist beside it afterwards. *)
 let run_hole_cli ?(args = []) source =
-  let args = match selected_search () with
-    | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
-    | _ -> args in
-  let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-  assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
-  let src_file = Filename.temp_file "invargent_hole_" ".gadt" in
-  let base = Filename.chop_suffix src_file ".gadt" in
-  let out_file = Filename.temp_file "invargent_hole_out_" ".txt"
-  and err_file = Filename.temp_file "invargent_hole_err_" ".txt" in
   let outputs = [".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-  Fun.protect ~finally:(fun () ->
-      List.iter remove_if_exists
-        (src_file :: out_file :: err_file :: List.map (( ^ ) base) outputs)) (fun () ->
+  with_export_dir (fun dir ->
+      let base = Filename.concat dir "hole" in
+      let src_file = base ^ ".gadt" in
       write_text_file src_file source;
-      let open_out_fd path = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-      let fd_out = open_out_fd out_file and fd_err = open_out_fd err_file in
-      let pid =
-        Fun.protect ~finally:(fun () -> Unix.close fd_out; Unix.close fd_err) (fun () ->
-            Unix.create_process exe (Array.of_list (exe :: args @ [src_file]))
-              Unix.stdin fd_out fd_err) in
-      let rec wait () =
-        try Unix.waitpid [] pid
-        with Unix.Unix_error (Unix.EINTR, _, _) -> wait () in
-      let _, status = wait () in
+      let status, out, err = run_cli ~streams:Split (args @ [src_file]) in
       let produced = List.filter (fun ext -> Sys.file_exists (base ^ ext)) outputs in
-      let clean s = substitute_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
-      status, clean (input_file out_file), clean (input_file err_file), produced)
+      let clean s =
+        TestFixtures.substitute_all ~sub:("\"" ^ src_file ^ "\"") ~by:"\"<src>\"" s in
+      status, clean out, clean err, produced)
 
 let incomplete_note n =
   Printf.sprintf "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
@@ -2570,6 +2551,12 @@ let tag_pair_decls =
 
 let type_mismatch = "Contradiction in type: Type mismatch"
 
+type floor_fixture = {
+  case : string;
+  name : string;
+  source : string;
+}
+
 let tests =
   (* Every bench/floor verdict test registers its fixture name(s) here when
      the suite is constructed; the #329 coverage test compares that registered
@@ -2585,7 +2572,7 @@ let tests =
         if not (List.mem name names) then
           invalid_arg ("unregistered bench/floor variant: " ^ name);
         used := name :: !used;
-        (label, name), input_file (floor_path name ^ ".gadt") in
+        { case = label; name; source = input_file (floor_path name ^ ".gadt") } in
       f read;
       assert_equal
         ~msg:(label ^ ": registered bench/floor variant was not read")
@@ -2593,7 +2580,7 @@ let tests =
         (List.sort_uniq String.compare names)
         (List.sort_uniq String.compare !used)) in
   (* [read_floor] pairs each fixture with the label of the case reading it. *)
-  let infer_floor ((case, name), source) =
+  let infer_floor { case; name; source } =
     infer_source ~check:true ~fixture:(case, "bench/floor/" ^ name) source in
   let floor_fft_accepts name label expected =
     floor_test [name] label (fun read_floor ->
@@ -2603,6 +2590,23 @@ let tests =
       assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
         (equal_signature_tokens expected actual);
       ignore (compile_exported_ml annot)) in
+  (* Shared scaffold for solver-exhaustion controls: saves and restores
+     [Checker.rlimit] and [Checker.timeout_ms], and runs [run_fixture] on a
+     fresh scratch copy of [name] after resetting compiler state. *)
+  let with_low_limit_fixture name f =
+    let file = example_path name in
+    let search = selected_search () in
+    let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
+    let run ?expected_rejections ?must_decide ?quantifier_free () =
+      Terms.reset_state ();
+      Infer.reset_state ();
+      with_scratch_copy file (fun out ->
+          ignore (run_fixture ?expected_rejections ?must_decide ?quantifier_free
+                    ~search ~do_ml:false ~full_annot:false file out)) in
+    Fun.protect ~finally:(fun () ->
+        Checker.rlimit := rlimit;
+        Checker.timeout_ms := timeout)
+      (fun () -> f ~timeout run) in
   "InvarGenT" >::: hole_report_tests @ [
       cli_help_defaults;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
@@ -2700,22 +2704,13 @@ let tests =
           jca_copies_that_differ (jca_copy_differences ()));
       "an expected refutation with a required verdict fails on solver exhaustion" >:: (fun () ->
         let name = "liquid_bsearch_simpler_exact" in
-        let file = example_path name in
-        let search = selected_search () in
-        let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
-        let run must_decide =
-          Terms.reset_state ();
-          Infer.reset_state ();
-          with_scratch_copy file (fun out ->
-              ignore (run_fixture ~expected_rejections:[name, "#147"] ~must_decide
-                        ~search ~do_ml:false ~full_annot:false file out)) in
-        Fun.protect ~finally:(fun () ->
-            Checker.rlimit := rlimit;
-            Checker.timeout_ms := timeout) (fun () ->
-            run [name];
+        with_low_limit_fixture name (fun ~timeout run ->
+            let run_with must_decide =
+              run ~expected_rejections:[name, "#147"] ~must_decide () in
+            run_with [name];
             Checker.rlimit := 1;
-            run [];
-            match run [name] with
+            run_with [];
+            match run_with [name] with
             | () -> assert_failure "required refutation passed without a definite verdict"
             | exception Checker.Rejected {refuted = false; msg; _} ->
               assert_bool msg (contains msg "resource limit");
@@ -2730,33 +2725,23 @@ let tests =
            with the fixture's own abduction budget (bench/programs.tsv). *)
         let name = "limit_result_keys" in
         assert_bool (name ^ " is quantifier-free") (List.mem name quantifier_free);
-        let file = example_path name in
-        let search = selected_search () in
-        let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms
-        and abd = !NumS.abd_timeout_count in
-        let run quantifier_free =
-          Terms.reset_state ();
-          Infer.reset_state ();
-          with_scratch_copy file (fun out ->
-              ignore (run_fixture ~quantifier_free
-                        ~search ~do_ml:false ~full_annot:false file out)) in
-        Fun.protect ~finally:(fun () ->
-            Checker.rlimit := rlimit;
-            Checker.timeout_ms := timeout;
-            NumS.abd_timeout_count := abd) (fun () ->
+        let abd = !NumS.abd_timeout_count in
+        Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := abd) (fun () ->
             NumS.abd_timeout_count := 40;
-            run [name];
-            Checker.rlimit := 1;
-            Checker.timeout_ms := 0;
-            run [];
-            match run [name] with
-            | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
-            | exception OUnitTest.OUnit_failure msg ->
-              assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
-              assert_bool msg (contains msg "the solver could not decide");
-              assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
-              assert_bool msg (not (contains msg "ambiguous"));
-              assert_bool msg (not (contains msg "-check_timeout"))));
+            with_low_limit_fixture name (fun ~timeout:_ run ->
+                let run_with quantifier_free = run ~quantifier_free () in
+                run_with [name];
+                Checker.rlimit := 1;
+                Checker.timeout_ms := 0;
+                run_with [];
+                match run_with [name] with
+                | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
+                | exception OUnitTest.OUnit_failure msg ->
+                  assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
+                  assert_bool msg (contains msg "the solver could not decide");
+                  assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
+                  assert_bool msg (not (contains msg "ambiguous"));
+                  assert_bool msg (not (contains msg "-check_timeout")))));
       "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
         let selects selector name =
@@ -2849,10 +2834,8 @@ let tests =
         ~full_annot:true "caller_cyclic_value";
       "#386: inapplicable guards stay unreached when the caller guard proposes" >:: (fun () ->
         let source = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
-        let reached =
-          Strategy.without [] (fun () ->
-              ignore (infer_source source);
-              Strategy.reached ()) in
+        let _, reached =
+          TestFixtures.reached_during (fun () -> ignore (infer_source source)) in
         assert_bool "cycle_caller should be reached" (List.memq Strategy.cycle_caller reached);
         let earlier =
           [Strategy.cycle_affine; Strategy.cycle_planar;
@@ -2888,10 +2871,8 @@ let tests =
         ~full_annot:true "folded_quadratic_cycle";
       "#435: the caller guard stays unreached when only the folded guard proposes" >:: (fun () ->
         let source = input_file (example_path "folded_quadratic_cycle" ^ ".gadt") in
-        let reached =
-          Strategy.without [] (fun () ->
-              ignore (infer_source source);
-              Strategy.reached ()) in
+        let _, reached =
+          TestFixtures.reached_during (fun () -> ignore (infer_source source)) in
         assert_bool "cycle_folded should be reached" (List.memq Strategy.cycle_folded reached);
         assert_bool "cycle_caller should stay unreached"
           (not (List.memq Strategy.cycle_caller reached)));
@@ -4123,14 +4104,11 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~msg:"no sibling is created"
               ~printer:pr_listing [Filename.basename path] (listing deep)));
       "#278: ocamlc rejection of exported OCaml exits non-zero" >:: (fun () ->
-        let bad_source = Filename.temp_file "invargent_278_bad" ".gadt" in
-        let bad_base = Filename.chop_suffix bad_source ".gadt" in
-        let ok_source = Filename.temp_file "invargent_278_ok" ".gadt" in
-        let ok_base = Filename.chop_suffix ok_source ".gadt" in
-        let cleanup base =
-          List.iter (fun ext -> remove_if_exists (base ^ ext))
-            [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-        Fun.protect ~finally:(fun () -> cleanup bad_base; cleanup ok_base) (fun () ->
+        with_export_dir (fun dir ->
+            let bad_base = Filename.concat dir "invargent_278_bad" in
+            let bad_source = bad_base ^ ".gadt" in
+            let ok_base = Filename.concat dir "invargent_278_ok" in
+            let ok_source = ok_base ^ ".gadt" in
             write_text_file bad_source
               "external let bad : Int = \"unbound_ocaml_identifier_278\"\n\
                let x = bad\n";
@@ -4198,7 +4176,7 @@ test (let rec g : Integer = 1 in g)
               (contains signature_after_failure "val x");
             let temp_siblings =
               let prefix = Filename.basename bad_base ^ ".gadti." in
-              Array.to_list (Sys.readdir (Filename.dirname bad_base))
+              Array.to_list (Sys.readdir dir)
               |> List.filter (fun f -> String.starts_with ~prefix f) in
             assert_equal ~msg:"no temporary signature sibling is left"
               ~printer:(String.concat ", ") [] temp_siblings;
@@ -4220,25 +4198,15 @@ test (let rec g : Integer = 1 in g)
             assert_equal ~msg:"valid export runs under ocaml" ~printer:string_of_int
               0 (Sys.command ("ocaml -noinit " ^ Filename.quote (ok_base ^ ".ml")))));
       "#335: rerunning after a failed ocamlc check regenerates and exits non-zero" >:: (fun () ->
-        let bad_source = Filename.temp_file "invargent_335_bad" ".gadt" in
-        let bad_base = Filename.chop_suffix bad_source ".gadt" in
-        let custom_ml = bad_base ^ "_custom.ml" in
-        let custom_base = Filename.chop_suffix custom_ml ".ml" in
-        let user_source = Filename.temp_file "invargent_335_user" ".gadt" in
-        let user_base = Filename.chop_suffix user_source ".gadt" in
-        let blocked_source = Filename.temp_file "invargent_335_blocked" ".gadt" in
-        let blocked_base = Filename.chop_suffix blocked_source ".gadt" in
-        let blocked_dir = blocked_base ^ ".ml.failed" in
-        let cleanup base =
-          List.iter (fun ext -> remove_if_exists (base ^ ext))
-            [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-        Fun.protect ~finally:(fun () ->
-            cleanup bad_base;
-            cleanup custom_base;
-            cleanup user_base;
-            (if Sys.file_exists blocked_dir && Sys.is_directory blocked_dir then
-               Unix.rmdir blocked_dir);
-            cleanup blocked_base) (fun () ->
+        with_export_dir (fun dir ->
+            let bad_base = Filename.concat dir "invargent_335_bad" in
+            let bad_source = bad_base ^ ".gadt" in
+            let custom_ml = bad_base ^ "_custom.ml" in
+            let user_base = Filename.concat dir "invargent_335_user" in
+            let user_source = user_base ^ ".gadt" in
+            let blocked_base = Filename.concat dir "invargent_335_blocked" in
+            let blocked_source = blocked_base ^ ".gadt" in
+            let blocked_dir = blocked_base ^ ".ml.failed" in
             write_text_file bad_source
               "external let bad : Int = \"unbound_ocaml_identifier_335\"\n\
                let x = bad\n";
@@ -4503,10 +4471,10 @@ let pick = efunction
         "kept_discarded_retry";
       "#80: abd_branches retries with discarded cases kept under default flags" >:: (fun () ->
         let source = input_file (example_path "kept_discarded_retry" ^ ".gadt") in
-        let reached = Strategy.without [] (fun () ->
-            ignore (infer_source source);
-            List.memq Strategy.keep_discarded_retry (Strategy.reached ())) in
-        assert_bool "keep_discarded_retry should be reached" reached;
+        let _, reached =
+          TestFixtures.reached_during (fun () -> ignore (infer_source source)) in
+        assert_bool "keep_discarded_retry should be reached"
+          (List.memq Strategy.keep_discarded_retry reached);
         assert_rejects "k = 1 is outside the inferred domain"
           Num_abduction (source ^ "\nlet bad = f (Left CA) M 1 0"));
       "recursive uses satisfy the written guard" >:: (fun () ->
@@ -6266,10 +6234,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
          [NumS.aggregate_result_caps]. *)
       "#334: shared_result_allowance_2 reaches affine_retry and fails without affine recovery" >:: (fun () ->
         let source = input_file (example_path "shared_result_allowance_2" ^ ".gadt") in
-        let (sigs, _), (reached, trace) =
-          Strategy.without [] (fun () ->
-            let res, trace = Trace.capture (fun () -> infer_source ~check:false source) in
-            res, (Strategy.reached (), trace)) in
+        let ((sigs, _), trace), reached =
+          TestFixtures.reached_during (fun () ->
+              Trace.capture (fun () -> infer_source ~check:false source)) in
         assert_bool "default run must reach affine_retry"
           (List.memq Strategy.affine_retry reached);
         assert_bool "default run must stop at affine_retry without falling through to joint_retry"
@@ -7060,7 +7027,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
          "liquid_bsearch.existential.tested"]
         "#254: bench/floor tested bsearch variants mark the dead lo <= m branch with assert false"
         (fun read_floor ->
-        let (_, tested_annotated_src as tested_annotated) =
+        let tested_annotated =
           read_floor "liquid_bsearch.existential.tested_annotated" in
         let sigs, annot = infer_floor tested_annotated in
         Checker.check_program annot;
@@ -7085,7 +7052,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            rejects on the unreachable [else NotFound] arm of [if lo <= m]. *)
         let dead_arm = "      else assert false" in
         let orig_annotated =
-          replace_all tested_annotated_src ~sub:dead_arm ~by:"      else NotFound" in
+          replace_all tested_annotated.source ~sub:dead_arm ~by:"      else NotFound" in
         let saved_flag = !Defs.deadcode_flag in
         Defs.deadcode_flag := false;
         Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag) (fun () ->
@@ -7103,7 +7070,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            #247's hidden-witness premise completion it converges to the same
            signatures, checks, and runs; its pre-#254 original reaches #205's
            post-convergence arm check on line 38. *)
-        let (_, tested_src as tested) =
+        let tested =
           read_floor "liquid_bsearch.existential.tested" in
         let sigs_t, annot_t = infer_floor tested in
         Checker.check_program annot_t;
@@ -7125,7 +7092,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             "  assert (bsearch 5 [|1; 3; 4; 7|] = NotFound)")
           annot_t);
         let orig_tested =
-          replace_all tested_src ~sub:dead_arm ~by:"      else NotFound" in
+          replace_all tested.source ~sub:dead_arm ~by:"      else NotFound" in
         let saved_flag_t = !Defs.deadcode_flag in
         Defs.deadcode_flag := false;
         Fun.protect ~finally:(fun () -> Defs.deadcode_flag := saved_flag_t) (fun () ->
@@ -7446,18 +7413,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
           "File \"<inline source>\", line 1, characters 24-36:\n\
            No answer in type: assert false is reachable\n"
           "let rec fail = fun x -> assert false\ntest fail 0";
-        Strategy.without [] (fun () ->
-            check_message "guarded external caller preserves assert false through guardless_callers"
-              Defs.Type_sort
-              "File \"<inline source>\", line 4, characters 24-36:\n\
-               No answer in type: assert false is reachable\n"
-              ("datatype Box\n\
-                datacons B : ∀n[0 ≤ n]. Box\n\
-                external let box : Box = \"B\"\n\
-                let rec fail = fun x -> assert false\n\
-                test (match box with B -> fail True)");
-            assert_bool "guardless_callers should be reached"
-              (List.memq Strategy.guardless_callers (Strategy.reached ())));
+        let _, reached =
+          TestFixtures.reached_during (fun () ->
+              check_message "guarded external caller preserves assert false through guardless_callers"
+                Defs.Type_sort
+                "File \"<inline source>\", line 4, characters 24-36:\n\
+                 No answer in type: assert false is reachable\n"
+                ("datatype Box\n\
+                  datacons B : ∀n[0 ≤ n]. Box\n\
+                  external let box : Box = \"B\"\n\
+                  let rec fail = fun x -> assert false\n\
+                  test (match box with B -> fail True)")) in
+        assert_bool "guardless_callers should be reached"
+          (List.memq Strategy.guardless_callers reached);
         check_message "order sort reachable assert false" Defs.Order_sort
           "File \"<inline source>\", line 6, characters 26-38:\n\
            No answer in order: assert false is reachable\n"
@@ -7654,10 +7622,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  List.exists (starts_with "TRACE solve timeout") lines in
                let (default_flags, reached), default_trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "attempt 1 fails in term abduction" Type_abduction
                            (fun () -> ignore (infer_source ~check:false source));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "branch_packages should be reached"
                  (List.memq Strategy.branch_packages reached);
                assert_bool "branch_packages retry should actually hit solver timeout"
@@ -7704,10 +7672,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  List.exists (starts_with "TRACE solve failed") lines in
                let (default_flags, reached), default_trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "attempt 1 runs out of iterations" Not_converging
                            (fun () -> ignore (infer_source ~check:false iter_vs_num));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "value_patterns should be reached on iter_vs_num"
                  (List.memq Strategy.value_patterns reached);
                assert_bool "value_patterns retry should actually run and fail numerically"
@@ -7759,10 +7727,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  List.length (List.filter (starts_with "TRACE solve failed") lines) in
                let (default_flags, reached), default_trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "attempt 1 exhausts numeric timeout" Num_budget
                            (fun () -> ignore (infer_source ~check:false num_timeout_vs_deadcode));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "value_patterns should be reached on num_timeout_vs_deadcode"
                  (List.memq Strategy.value_patterns reached);
                assert_bool "numeric timeout flag from attempt 1 must survive"
@@ -7963,10 +7931,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
                assert_bool "producers must actually set deadcode" prod_flags.Defs.deadcode;
                assert_bool "producers do not set term_timeout" (not prod_flags.Defs.term_timeout);
                let default_flags, reached =
-                 Strategy.without [] (fun () ->
+                 TestFixtures.reached_during (fun () ->
                      assert_rejected "caller opening fails in term abduction" Type_abduction
                        (fun () -> ignore (infer_source ~check:false with_caller));
-                     Defs.save_solver_flags (), Strategy.reached ()) in
+                     Defs.save_solver_flags ()) in
                assert_bool "call_inputs should be reached"
                  (List.memq Strategy.call_inputs reached);
                assert_bool "producers' deadcode must not leak past call_inputs fallback"
@@ -8048,11 +8016,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
              Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) @@ fun () ->
                let (flags, reached), trace =
                  Trace.capture (fun () ->
-                     Strategy.without [] (fun () ->
+                     TestFixtures.reached_during (fun () ->
                          assert_rejected "failed export replay preserves Hidden_extremum"
                            Hidden_extremum
                            (fun () -> ignore (infer_source ~check:false source));
-                         Defs.save_solver_flags (), Strategy.reached ())) in
+                         Defs.save_solver_flags ())) in
                assert_bool "export_precondition should be reached"
                  (List.memq Strategy.export_precondition reached);
                assert_bool "export_precondition replay should actually run"
@@ -8677,14 +8645,15 @@ let check_half : ∀x. Num x → Bool = fun x ->
         ~around:(skip_long_fixture "long test: 57s")
         "liquid_fft_exact";
       "#381: the refuted exact FFT call needs one search" >:: (fun () ->
-        Strategy.without [] (fun () ->
-            let (), lines = Trace.capture (fun () ->
-                assert_fixture_refuted "liquid_fft_exact"
-                  "does not follow (type), in the definition of fft") in
-            assert_equal ~printer:string_of_int 1
-              (List.length (List.filter (starts_with "TRACE solve converged ") lines));
-            assert_bool "the failed divisibility check reached affine_retry"
-              (not (List.memq Strategy.affine_retry (Strategy.reached ())))));
+        let ((), lines), reached =
+          TestFixtures.reached_during (fun () ->
+              Trace.capture (fun () ->
+                  assert_fixture_refuted "liquid_fft_exact"
+                    "does not follow (type), in the definition of fft")) in
+        assert_equal ~printer:string_of_int 1
+          (List.length (List.filter (starts_with "TRACE solve converged ") lines));
+        assert_bool "the failed divisibility check reached affine_retry"
+          (not (List.memq Strategy.affine_retry reached)));
       test_case ~around:skip_debug_fixture "liquid_fft_tests";
       test_case ~around:skip_debug_fixture "liquid_fft_tests_existential_floor";
       test_case ~around:skip_debug_fixture "liquid_fft_tests_exact";
