@@ -1192,7 +1192,8 @@ let rec simplify f =
 
 (* Try the outer coordinates (via [sb]) as a witness for each whole [SatEx].
    If substituting [sb] simplifies a [SatEx] to trivial truth, discharge it;
-   otherwise leave it untouched for the capture guard. *)
+   otherwise simplify [sf] under its own coordinates so dropped inner equalities
+   no longer trigger the capture guard. *)
 and discharge_satex_under sb bound = function
   | Atoms _ as f -> f
   | Conj fs ->
@@ -1216,7 +1217,7 @@ and discharge_satex_under sb bound = function
         | Conj [] | Atoms [] -> true
         | _ -> false
       with e when is_int_overflow e -> false in
-    if discharged then Conj [] else sf
+    if discharged then Conj [] else simplify sf
 
 (* Give each group of existentials only the conjuncts that mention it:
    [(∃x. A) ∧ B] when [x] is not free in [B]. Keep [SatEx] unsplit so a

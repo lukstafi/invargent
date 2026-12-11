@@ -2707,6 +2707,30 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
                 ]);
             ]) in
         Checker.check_items_by_lattice ["capture_trivial", cap_trivial_satex, lat_a];
+        (* When a non-trivial inequality survives beside [g = e] inside SatEx,
+           simplifying [sf] on the fallback must drop [g = e] so the capture
+           guard sees [e] is no longer free. *)
+        let lat_ab_ord = match LatticeDefs.build_poset [["A"; "B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let cap_fallback_satex =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "capture_fallback") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([g],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "capture_fallback") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar g) (LatticeDefs.LVar e));
+                  Checker.mk_leaf ~ctx:(ctx "capture_fallback") ~kind:Checker.Inhabitation
+                    ~what:"independent inequality"
+                    (lat_leq (LatticeDefs.Const "A") (LatticeDefs.Const "B"));
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["capture_fallback", cap_fallback_satex, lat_ab_ord];
         (* Dependent outer equality that also discharges the whole SatEx under
            global coordinates must not lose its witness to the capture guard. *)
         let b = VNam (Type_sort, "b") in
