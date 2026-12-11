@@ -1329,7 +1329,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          Keep the binding in scope for every use of the alias. *)
       let value_cn, rhs = aux ?eval_obs:(value_obs eval_obs) gamma ta rhs in
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
-      let body_cn, body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
+      let body_cn, body = aux_in body_scope ?call ?eval_obs ((name, ([], [], ta)) :: gamma) t body in
       elim_extype := (p, None) :: !elim_extype;
       Ex (VarSet.singleton a, cn_and value_cn body_cn),
       Letin (docu, p, rhs, body, loc)

@@ -1591,6 +1591,21 @@ Hole in m : ∀a. a → Bool
     nonneg : ∀n[0 ≤ n]. Integer n → Integer n
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_hole_report {hole|external let mk_ex : Integer 0 → ∃k[0 ≤ k]. Integer k = "fun x -> x"
+external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = "fun _ _ -> true"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f = fun u -> at_least ? (let id = fun z -> z in clamp u)
+|hole} {hole|File "<src>", line 4, characters 26-27:
+Hole in f : ∀n. Integer n → Bool
+  goal: Integer k
+  requires: i=max (n, 0) ∧ i ≤ k
+  u : Integer n
+  in scope:
+    clamp : ∀n, k[k=max (n, 0)]. Integer n → Integer k
+    at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool
+    mk_ex : Integer 0 → ∃k[0 ≤ k].Integer k
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: an applied lambda attaches body obligations only to argument holes" >:: (fun () ->
       assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
