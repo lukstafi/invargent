@@ -45,14 +45,16 @@ def projection_oracle(driver):
     run = subprocess.run([driver], input="\n".join(lines)+"\n",capture_output=True,text=True)
     if run.returncode:
         raise RuntimeError((lines[len(run.stdout.splitlines())],run.stderr))
-    actual = run.stdout.splitlines()
-    assert len(actual) == len(expected)
-    for src,want,got in zip(lines,expected,actual):
-        formula, = z3.parse_smt2_string(f"(assert {got})",decls={str(x):x for x in xs})
-        s = z3.Solver()
-        s.add(z3.Xor(formula,want))
-        assert s.check() == z3.unsat,(src,got,s)
-    print(f"All {len(lines)} projections agree with quantified linear arithmetic.")
+    else:
+        # Report mode can absorb the raise above after an earlier difference; only a driver run that succeeded runs here.
+        actual = run.stdout.splitlines()
+        assert len(actual) == len(expected)
+        for src,want,got in zip(lines,expected,actual):
+            formula, = z3.parse_smt2_string(f"(assert {got})",decls={str(x):x for x in xs})
+            s = z3.Solver()
+            s.add(z3.Xor(formula,want))
+            assert s.check() == z3.unsat,(src,got,s)
+        print(f"All {len(lines)} projections agree with quantified linear arithmetic.")
 
 
 def check_digits(driver, paired=False):
