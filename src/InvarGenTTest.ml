@@ -7396,7 +7396,19 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let (s, _) = pack \"s\" in True" in
         assert_cli_dead_arm_hint guarded_pack_ok;
-        assert_cli_dead_arm_new_search guarded_pack_ok);
+        assert_cli_dead_arm_new_search guarded_pack_ok;
+        (* Closed integer witness that exists over Z ([2 k = 2]) stays admitted. *)
+        let div2_even_ok =
+          tag_decls ^
+          "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" ^
+          "let g = match B with B -> True | A -> let _ = div2 2 in True" in
+        assert_cli_dead_arm_hint div2_even_ok;
+        assert_cli_dead_arm_new_search div2_even_ok;
+        let div2_even_ret_ok =
+          tag_decls ^
+          "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" ^
+          "let g = match B with B -> 1 | A -> div2 2" in
+        assert_cli_dead_arm_hint div2_even_ret_ok);
       "#475: dead-arm admission keeps live and internal mismatches rejected" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -7680,6 +7692,32 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let g h = match B with B -> True | A -> (match h with Wrap n -> check n)" in
         assert_located_refusal ~expect:"specialize opened existential witness"
           hidden_ctor_num_bad;
+        (* Rational-only integer witnesses (both under a hidden constructor
+           index and on a closed odd argument) must get a located refusal and
+           no default hint. *)
+        let div2_decl =
+          "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" in
+        let hidden_ctor_div2_bad =
+          tag_decls ^ hidden_wrap ^ div2_decl ^
+          "let g h = match B with B -> True | A -> (match h with Wrap x -> let _ = div2 x in True)" in
+        assert_located_refusal ~expect:"specialize opened existential witness"
+          hidden_ctor_div2_bad;
+        let hidden_ctor_div2_chained_bad =
+          tag_decls ^ hidden_wrap ^ div2_decl ^
+          "external let add_zero : ∀m, n [n = m]. Integer m → Integer n = \"fun x -> x\"\n" ^
+          "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = add_zero x in let _ = div2 y in True)" in
+        assert_located_refusal ~expect:"specialize opened existential witness"
+          hidden_ctor_div2_chained_bad;
+        let closed_div2_odd_bad =
+          tag_decls ^ div2_decl ^
+          "let g = match B with B -> True | A -> let _ = div2 1 in True" in
+        assert_located_refusal ~expect:"integer witness"
+          closed_div2_odd_bad;
+        let captured_div2_odd_bad =
+          tag_decls ^ div2_decl ^
+          "let g = let y = 1 in match B with B -> True | A -> let _ = div2 y in True" in
+        assert_located_refusal ~expect:"integer witness"
+          captured_div2_odd_bad;
         (* Unresolved local recursive calls inside a dead arm must produce a
            located refusal at the call site and no default hint. *)
         let local_rec_call_bad =
