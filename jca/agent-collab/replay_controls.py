@@ -1036,20 +1036,18 @@ def _summarize_observed_compiles(compiles):
 
 
 def _resolve_compiler(compiler):
-    """Resolve an explicit path (without PATH fallback) or a bare executable name."""
+    """Resolve an explicit path (without PATH fallback) or a bare command on PATH."""
     raw = os.fspath(compiler)
     has_sep = os.sep in raw or (os.altsep is not None and os.altsep in raw)
     if has_sep:
         candidate = Path(raw)
+        if not candidate.exists():
+            raise FileNotFoundError(f"compiler not found: {raw}")
     else:
-        local = Path(raw)
-        if local.exists():
-            candidate = local
-        else:
-            found = shutil.which(raw)
-            candidate = Path(found) if found else local
-    if not candidate.exists():
-        raise FileNotFoundError(f"compiler not found: {raw}")
+        found = shutil.which(raw)
+        if not found:
+            raise FileNotFoundError(f"compiler not found on PATH: {raw}")
+        candidate = Path(found)
     resolved = candidate.resolve(strict=True)
     if not (resolved.is_file() and os.access(resolved, os.X_OK)):
         raise ValueError(f"not an executable: {resolved}")

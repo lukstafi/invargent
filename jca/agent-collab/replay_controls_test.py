@@ -1519,27 +1519,66 @@ print("delayed driver finished")
     os.close(probe_after)
     assert probe_after == probe_before, f"leaked {probe_after - probe_before} fd(s) on mkstemp failure"
 
-    # 11. Explicit relative --compiler ./invargent selects the local binary, never PATH,
-    # and a missing ./invargent fails closed instead of falling back to PATH.
+    # 11. Compiler resolution follows POSIX path semantics:
+    # - explicit relative --compiler ./invargent runs the local binary (never PATH) and fails
+    #   closed when missing;
+    # - bare --compiler invargent resolves on PATH even when cwd holds a distinct local
+    #   executable or a same-named directory.
     path_bin = work / "path_compiler_bin"
     local_dir = work / "local_compiler_dir"
+    dir_shadow_cwd = work / "dir_shadow_cwd"
     path_bin.mkdir()
     local_dir.mkdir()
+    (dir_shadow_cwd / "invargent").mkdir(parents=True)
+    who_ran = work / "compiler_who_ran.txt"
+
+    def _write_tagged_compiler(dest, tag):
+        dest.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            f"with open({str(who_ran)!r}, 'a', encoding='utf-8') as h: h.write({tag!r} + '\\n')\n"
+            f"os.execv({str(compiler)!r}, [{str(compiler)!r}, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        dest.chmod(0o755)
+
     path_comp = path_bin / "invargent"
-    path_comp.write_text("#!/bin/sh\necho FROM_PATH\nexit 9\n", encoding="utf-8")
-    path_comp.chmod(0o755)
     local_comp = local_dir / "invargent"
-    shutil.copyfile(compiler, local_comp)
-    local_comp.chmod(0o755)
+    _write_tagged_compiler(path_comp, "PATH")
+    _write_tagged_compiler(local_comp, "LOCAL")
     comp_env = dict(os.environ, PATH=f"{path_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    # Explicit ./invargent selects LOCAL.
+    who_ran.unlink(missing_ok=True)
     res_local = run_cli(
         ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
         cwd=local_dir,
         env=comp_env,
     )
     assert res_local.returncode == 0, res_local.stdout + res_local.stderr
-    assert len(json.loads(res_local.stdout)["compiles"]) == 3
+    assert set(who_ran.read_text(encoding="utf-8").splitlines()) == {"LOCAL"}, who_ran.read_text()
 
+    # Bare invargent from local_dir (with distinct local executable) selects PATH.
+    who_ran.unlink(missing_ok=True)
+    res_bare_exec = run_cli(
+        ["--compiler", "invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=local_dir,
+        env=comp_env,
+    )
+    assert res_bare_exec.returncode == 0, res_bare_exec.stdout + res_bare_exec.stderr
+    assert set(who_ran.read_text(encoding="utf-8").splitlines()) == {"PATH"}, who_ran.read_text()
+
+    # Bare invargent from dir_shadow_cwd (with same-named ./invargent/ directory) selects PATH.
+    who_ran.unlink(missing_ok=True)
+    res_bare_dir = run_cli(
+        ["--compiler", "invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=dir_shadow_cwd,
+        env=comp_env,
+    )
+    assert res_bare_dir.returncode == 0, res_bare_dir.stdout + res_bare_dir.stderr
+    assert set(who_ran.read_text(encoding="utf-8").splitlines()) == {"PATH"}, who_ran.read_text()
+
+    # Missing explicit ./invargent fails closed instead of falling back to PATH.
     local_comp.unlink()
     res_missing_local = run_cli(
         ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
