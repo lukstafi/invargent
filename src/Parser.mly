@@ -168,6 +168,13 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
         App (ExLam (!extype_id, cases, lc), cond, lc))
   else App (Lam ((), cases, lc), cond, lc)
 
+let split_expr is_ex scrutinee q_loc whole_loc =
+  let arm = [One q_loc, [], Hole (Cases whole_loc, q_loc)] in
+  let fn =
+    if is_ex then (incr extype_id; ExLam (!extype_id, arm, q_loc))
+    else Lam ((), arm, q_loc) in
+  App (fn, scrutinee, whole_loc)
+
 type parsed_item =
   | Ready of Terms.struct_item
   | RawValConstr of
@@ -668,6 +675,10 @@ expr:
         App (ExLam (!extype_id, List.rev $5,
                   make_loc (rhs_start_pos 3) (rhs_end_pos 5)),
              $2, get_loc ()) }
+  | MATCH expr WITH QUESTION
+      { split_expr false $2 (rhs_loc 4) (get_loc ()) }
+  | EMATCH expr WITH QUESTION
+      { split_expr true $2 (rhs_loc 4) (get_loc ()) }
   | MATCH expr error
       { unclosed "match" 1 "with" 3 }
   | EMATCH expr error
@@ -748,7 +759,7 @@ simple_expr:
   | STRING
       { String ($1, get_loc ()) }
   | QUESTION
-      { Hole (get_loc ()) }
+      { Hole (Fill, get_loc ()) }
   | LPAREN RPAREN
       { Cons (tuple, [], get_loc ()) }
   | LPAREN expr RPAREN
