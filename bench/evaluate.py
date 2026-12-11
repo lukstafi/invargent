@@ -874,6 +874,11 @@ HEADER = {
     "quantified": re.compile(r"^; Quantified bodies: (\d+)\.?$", re.M),
     "predicates": re.compile(r"^; (?:pre|inv|post)_", re.M),
 }
+HEADER_PREFIXES = (
+    ("rules", "; Clauses:"),
+    ("existential", "; Existential heads:"),
+    ("quantified", "; Quantified bodies:"),
+)
 
 
 def horn_stats(path):
@@ -887,21 +892,28 @@ def horn_stats(path):
         raise ToolError(f"{label}: Horn export is not valid UTF-8 ({e})") from e
     if not text.rstrip().endswith("\n(check-sat)"):
         raise ToolError(f"{label}: Horn export missing final (check-sat)")
-    header = "\n".join(itertools.takewhile(lambda line: line.startswith(";"),
-                                           text.splitlines()))
-    bad = [key for key in ("rules", "existential", "quantified")
-           if len(HEADER[key].findall(header)) != 1]
+    header_lines = list(itertools.takewhile(lambda line: line.startswith(";"),
+                                            text.splitlines()))
+    header = "\n".join(header_lines)
+    matches = {}
+    bad = []
+    for key, prefix in HEADER_PREFIXES:
+        lines = [line for line in header_lines if line.startswith(prefix)]
+        m = HEADER[key].fullmatch(lines[0]) if len(lines) == 1 else None
+        if m is None:
+            bad.append(key)
+        else:
+            matches[key] = m
     if bad:
         raise ToolError(
             f"{label}: Horn export header check failed ({', '.join(bad)})"
         )
-    m = HEADER["rules"].search(header)
     return {
         "predicates": len(HEADER["predicates"].findall(header)),
-        "rules": int(m.group(1)),
-        "queries": int(m.group(2)),
-        "existential": int(HEADER["existential"].search(header).group(1)),
-        "quantified": int(HEADER["quantified"].search(header).group(1)),
+        "rules": int(matches["rules"].group(1)),
+        "queries": int(matches["rules"].group(2)),
+        "existential": int(matches["existential"].group(1)),
+        "quantified": int(matches["quantified"].group(1)),
     }
 
 

@@ -849,6 +849,9 @@ class ExportOnlyTest(unittest.TestCase):
              "header check failed"),
             ("duplicate_header", (counts + "; Existential heads: 1.\n" + body + "(check-sat)\n").encode("utf-8"),
              "header check failed"),
+            ("malformed_plus_valid_header",
+             ("; Clauses: unknown\n" + counts + body + "(check-sat)\n").encode("utf-8"),
+             "header check failed"),
             ("invalid_utf8", b"\xff\xfe(check-sat)\n", "not valid UTF-8"),
         ]
         for label, payload, expected_err in bad_cases:
