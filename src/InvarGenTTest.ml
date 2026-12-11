@@ -7299,7 +7299,21 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           input_file (example_path "packed_closure" ^ ".gadt") ^
           "\nlet g = match B with B -> True | A -> let h = hide R in True" in
         assert_cli_dead_arm_hint hide_open_ok;
-        assert_cli_dead_arm_new_search hide_open_ok);
+        assert_cli_dead_arm_new_search hide_open_ok;
+        (* Unpacking existential constructor patterns without specializing or
+           escaping their hidden witnesses stays admitted. *)
+        let hidden_ctor_type_ok =
+          tag_decls ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀a. a ⟶ Hidden\n" ^
+          "let g h = match B with B -> True | A -> (match h with Wrap _ -> True)" in
+        assert_cli_dead_arm_hint hidden_ctor_type_ok;
+        assert_cli_dead_arm_new_search hidden_ctor_type_ok;
+        let hidden_ctor_num_ok =
+          tag_decls ^ hidden_wrap ^
+          "let g h = match B with B -> True | A -> (match h with Wrap _ -> True)" in
+        assert_cli_dead_arm_hint hidden_ctor_num_ok;
+        assert_cli_dead_arm_new_search hidden_ctor_num_ok);
       "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -7599,6 +7613,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  match B with B -> True | A -> same v" in
         assert_located_refusal ~expect:"multiple enclosing branches"
           joint_enclosing_agreeing;
+        (* A dependency chain across two enclosing matches also requires
+           combining enclosing branches and must get a located refusal. *)
+        let chained_enclosing_mismatch =
+          tag_decls ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g =\n" ^
+          "  let x = (match True with True -> A | False -> A) in\n" ^
+          "  let y = (match True with True -> x | False -> x) in\n" ^
+          "  match B with B -> True | A -> as_string y" in
+        assert_located_refusal ~expect:"multiple enclosing branches"
+          chained_enclosing_mismatch;
         (* False numeric obligations inside a type-dead arm must produce a
            located refusal under [-allow_dead_code] and no hint by default. *)
         let numeric_dead_body_bad =
@@ -7632,6 +7657,29 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let g = match B with B -> True | A -> let h = hide R in id_string h" in
         assert_located_refusal ~expect:"Quantifier violation"
           type_witness_bad;
+        (* An opened witness must not escape into a captured function type,
+           and constructor-pattern hidden witnesses (type and numeric) must
+           also reject specialization with a location and no default hint. *)
+        let witness_escape_fn_bad =
+          tag_decls ^
+          input_file (example_path "packed_closure" ^ ".gadt") ^
+          "\nlet g f = match B with B -> True | A -> let h = hide R in f h" in
+        assert_located_refusal ~expect:"Quantifier violation"
+          witness_escape_fn_bad;
+        let hidden_ctor_type_bad =
+          tag_decls ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀a. a ⟶ Hidden\n" ^
+          "external let id_string : String → String = \"fun s -> s\"\n" ^
+          "let g h = match B with B -> True | A -> (match h with Wrap x -> id_string x)" in
+        assert_located_refusal ~expect:"Quantifier violation"
+          hidden_ctor_type_bad;
+        let hidden_ctor_num_bad =
+          tag_decls ^ hidden_wrap ^
+          "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with B -> True | A -> (match h with Wrap n -> check n)" in
+        assert_located_refusal ~expect:"specialize opened existential witness"
+          hidden_ctor_num_bad;
         (* Unresolved local recursive calls inside a dead arm must produce a
            located refusal at the call site and no default hint. *)
         let local_rec_call_bad =

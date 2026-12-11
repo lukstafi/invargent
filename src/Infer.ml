@@ -6029,13 +6029,41 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           | exception Contradiction _ -> None in
   let dead_arm_brs = ref [] in
   let live_arm_brs = ref [] in
-  let opened_witnesses = ref VarSet.empty in
+  let visible_bvs = ref VarSet.empty in
+  let visible_pattern_vars scrut_vs raw_prem =
+    let rec expand seen frontier =
+      let next =
+        List.fold_left (fun acc -> function
+            | Eqty (TCons (c, args), TVar v, _)
+            | Eqty (TVar v, TCons (c, args), _)
+              when VarSet.mem v frontier ->
+              let arg_vs =
+                List.fold_left (fun s t -> VarSet.union s (fvs_typ t))
+                  VarSet.empty args in
+              if c = tuple then VarSet.union acc arg_vs
+              else acc
+            | _ -> acc)
+          VarSet.empty raw_prem in
+      let added = VarSet.diff next seen in
+      if VarSet.is_empty added then seen
+      else expand (VarSet.union seen added) added in
+    let reachable = expand scrut_vs scrut_vs in
+    List.fold_left (fun acc -> function
+        | Eqty (TCons (_, args), TVar v, _)
+        | Eqty (TVar v, TCons (_, args), _)
+          when VarSet.mem v reachable ->
+          List.fold_left (fun s t -> VarSet.union s (fvs_typ t)) acc args
+        | _ -> acc)
+      VarSet.empty raw_prem in
   (* Predicate variables for invariants of recursive definitions (some
      positive occs of unary pred vars are for postconditions). *)
   let chi_rec = Hashtbl.create 2 in
   let collect_chi_rec prem = List.iter
-      (function PredVarU (i, _, _) -> Hashtbl.replace chi_rec i ()
-              | _ -> ()) prem in
+      (function
+        | PredVarU (i, t, _) ->
+          Hashtbl.replace chi_rec i ();
+          visible_bvs := VarSet.union (fvs_typ t) !visible_bvs
+        | _ -> ()) prem in
   (* From unary predicate variable to the existential type of its
      result (if any). *)
   let chi_exty = Hashtbl.create 2 in
@@ -6194,7 +6222,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
     | Impl ([], concl) -> flat_and concl
     | Impl (prem, concl) ->
       collect_chi_rec prem; [], [prem, concl], [], []
-    | Or (_, disjs, cn) ->
+    | Or (b0, disjs, cn) ->
+      visible_bvs := VarSet.add b0 !visible_bvs;
       [], [], [disjs, cn], []
     | All _ | Ex _ -> assert false in
   (* Produces: normal branches, disjunction branches, and unsplit source-arm
@@ -6227,22 +6256,26 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                  variable from [raw_prem] before [eq_atom] deduplication drops
                  zero-index constructor equalities like [Pair = a1]. *)
               let raw_vs = fvs_formula raw_prem in
-              let step_link, step_ret_vars =
-                List.fold_left (fun (links, rets) -> function
+              let scrut_vs, step_link, step_ret_vars =
+                List.fold_left (fun (scruts, links, rets) -> function
                     | Eqty (Fun (TVar a1, TVar a2), other, lc)
                       when VarSet.mem a1 raw_vs ->
                       let links = match other with
                         | Fun (t_arg, _) -> Eqty (TVar a1, t_arg, lc) :: links
                         | _ -> links in
-                      links, VarSet.add a2 rets
+                      VarSet.add a1 scruts, links, VarSet.add a2 rets
                     | Eqty (other, Fun (TVar a1, TVar a2), lc)
                       when VarSet.mem a1 raw_vs ->
                       let links = match other with
                         | Fun (t_arg, _) -> Eqty (TVar a1, t_arg, lc) :: links
                         | _ -> links in
-                      links, VarSet.add a2 rets
-                    | _ -> links, rets)
-                  ([], VarSet.empty) guard_cnj in
+                      VarSet.add a1 scruts, links, VarSet.add a2 rets
+                    | _ -> scruts, links, rets)
+                  (VarSet.empty, [], VarSet.empty) guard_cnj in
+              if not (VarSet.is_empty scrut_vs) then
+                visible_bvs :=
+                  VarSet.union (visible_pattern_vars scrut_vs raw_prem)
+                    !visible_bvs;
               (* Record each implication step's id, premise, opening
                  assumptions, prior body facts, scrutinee link, and result
                  variable so [check_dead_arms] can split at whichever step
@@ -6404,8 +6437,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
         pr_cnstrnt cn; *]*)
       forced := false; if run_triggers then trigger ();
       if not (VarSet.is_empty bs) then (
-        (* Only variables absent from the [Extype] head arguments are hidden
-           existential witnesses; head arguments are visible package params. *)
+        (* Record only visible [Extype] head arguments as non-rigid; variables
+           in [bs] absent from the head stay rigid existential witnesses. *)
         let visible =
           List.fold_left (fun acc -> function
               | Eqty (TCons (Extype _, args), _, _)
@@ -6413,7 +6446,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                 List.fold_left (fun s t -> VarSet.union s (fvs_typ t)) acc args
               | _ -> acc)
             VarSet.empty prem in
-        opened_witnesses := VarSet.union (VarSet.diff bs visible) !opened_witnesses);
+        visible_bvs := VarSet.union visible !visible_bvs);
       Left (guard_cnj, arm_extra, let_depth, c_impls, prem, e_impls, e_disjs, e_arms)
     | (bs, cn, c_impls, prem, trigger)::_ when !forced ->
       (*[* Format.printf "dsj-test: forced selected\n%a@\n%!"
@@ -6427,7 +6460,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                 List.fold_left (fun s t -> VarSet.union s (fvs_typ t)) acc args
               | _ -> acc)
             VarSet.empty prem in
-        opened_witnesses := VarSet.union (VarSet.diff bs visible) !opened_witnesses);
+        visible_bvs := VarSet.union visible !visible_bvs);
       Left (guard_cnj, arm_extra, let_depth, c_impls, prem, e_impls, e_disjs, e_arms)
     | _ ->
       Right (more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, let_depth, dsjs,
@@ -6510,20 +6543,19 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
       else
         List.filter (fun a -> VarSet.is_empty (VarSet.inter ret_vars (fvs_atom a)))
           atoms in
-    let opened = !opened_witnesses in
-    let opened_num =
-      VarSet.filter (fun v -> is_numeric_sort (var_sort v)) opened in
-    let opened_ord =
-      VarSet.filter (fun v -> var_sort v = Order_sort) opened in
-    let opened_lat =
-      VarSet.filter (fun v -> var_sort v = Lattice_sort) opened in
+    let bvs = !visible_bvs in
+    let is_rigid v = q.uni_v v && not (VarSet.mem v bvs) in
     let empty_state =
       VarMap.empty,
       NumS.satisfiable_exn [],
       OrderS.satisfiable_exn [],
       LatticeS.satisfiable_exn [] in
-    let extend_state_info ~check_body (sb, num_st, ord_st, lat_st) atoms =
-      let {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} = unify ~sb atoms in
+    let extend_state_info ?(use_quants = false) ~check_body
+        (sb, num_st, ord_st, lat_st) atoms =
+      let {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} =
+        if use_quants || check_body then
+          solve ~use_quants:true ~bvs ~sb q atoms
+        else unify ~sb atoms in
       if check_body then (
         List.iter (function
             | PredVarU (id, t, lc) when Hashtbl.mem chi_rec id ->
@@ -6536,45 +6568,21 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                           Some lc))
             | _ -> ())
           cnj_so;
-        if not (VarSet.is_empty opened) then (
-          let seen = Hashtbl.create 4 in
-          VarSet.iter (fun w ->
-              if var_sort w = Type_sort then
-                match subst_typ cnj_typ (TVar w) with
-                | TVar v ->
-                  (match Hashtbl.find_opt seen v with
-                   | Some w0 when subst_typ sb (TVar w0) <> subst_typ sb (TVar w) ->
-                     raise (Contradiction (Type_sort, "Quantifier violation",
-                                           Some (TVar w, TVar v),
-                                           formula_loc atoms))
-                   | _ -> Hashtbl.replace seen v w);
-                  let before_t = subst_typ sb (TVar w) in
-                  if before_t <> TVar v && q.cmp_v v w = Left_of then
-                    raise (Contradiction (Type_sort, "Quantifier violation",
-                                          Some (TVar w, TVar v),
-                                          formula_loc atoms))
-                | t ->
-                  let lc = match VarMap.find_opt w cnj_typ with
-                    | Some (_, lc) -> lc
-                    | None -> formula_loc atoms in
-                  raise (Contradiction (Type_sort, "Quantifier violation",
-                                        Some (TVar w, t), lc)))
-            opened);
-        if cnj_num <> [] && not (VarSet.is_empty opened_num) then (
+        if cnj_num <> [] then (
           let num_vs = NumDefs.fvs_formula cnj_num in
-          let body_opened_num = VarSet.inter opened_num num_vs in
-          if not (VarSet.is_empty body_opened_num) then (
+          let body_rigid_num = VarSet.filter is_rigid num_vs in
+          if not (VarSet.is_empty body_rigid_num) then (
             let keep_vs =
               VarSet.filter (fun v ->
-                  VarSet.mem v body_opened_num
+                  VarSet.mem v body_rigid_num
                   || VarSet.exists (fun w -> q.cmp_v v w = Left_of)
-                       body_opened_num)
+                       body_rigid_num)
                 num_vs in
             let elim_vs = VarSet.diff num_vs keep_vs in
             let witness_atoms phi =
               List.filter (fun a ->
                   not (VarSet.is_empty
-                         (VarSet.inter body_opened_num (NumDefs.fvs_atom a))))
+                         (VarSet.inter body_rigid_num (NumDefs.fvs_atom a))))
                 phi in
             let loc = match witness_atoms cnj_num with
               | a :: _ -> NumDefs.atom_loc a
@@ -6592,18 +6600,16 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
               raise (Report_toplevel
                        ("Dead-arm validation cannot specialize opened existential witness",
                         Some loc))));
-        if cnj_ord <> [] && not (VarSet.is_empty opened_ord)
-           && not (VarSet.is_empty
-                     (VarSet.inter opened_ord
-                        (fvs_formula (OrderS.formula_of_sort cnj_ord))))
+        if cnj_ord <> []
+           && VarSet.exists is_rigid
+                (fvs_formula (OrderS.formula_of_sort cnj_ord))
            && not (OrderS.implies_cnj ord_st cnj_ord) then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
                     Some (formula_loc atoms)));
-        if cnj_lat <> [] && not (VarSet.is_empty opened_lat)
-           && not (VarSet.is_empty
-                     (VarSet.inter opened_lat
-                        (fvs_formula (LatticeS.formula_of_sort cnj_lat))))
+        if cnj_lat <> []
+           && VarSet.exists is_rigid
+                (fvs_formula (LatticeS.formula_of_sort cnj_lat))
            && not (LatticeS.implies_cnj lat_st cnj_lat) then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
@@ -6624,8 +6630,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
         else LatticeS.satisfiable_exn ~state:lat_st cnj_lat in
       let has_sort = cnj_num <> [] || cnj_ord <> [] || cnj_lat <> [] in
       (cnj_typ, num_st, ord_st, lat_st), has_sort in
-    let extend_state ~check_body st atoms =
-      fst (extend_state_info ~check_body st atoms) in
+    let extend_state ?use_quants ~check_body st atoms =
+      fst (extend_state_info ?use_quants ~check_body st atoms) in
     let unify_consistent_state st atoms =
       let rec add st = function
         | [] -> st
@@ -6693,35 +6699,61 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
       groups :=
         if !subsumed then List.rev next_groups
         else (st_live, live_has_sort, st_body) :: List.rev next_groups in
-    let check_outer_live ~body_atoms ret_vars outer_live st =
-      let sb_st, _, _, _ = st in
-      let body_vs =
-        VarSet.fold (fun v acc ->
-            VarSet.add v (VarSet.union (fvs_typ (subst_typ sb_st (TVar v))) acc))
-          (fvs_formula body_atoms) VarSet.empty in
+    let check_outer_live ~sb_base ~body_atoms ret_vars outer_live st =
+      let close_equiv sb vs =
+        let rec loop cur =
+          let next =
+            VarMap.fold (fun v (t, _) acc ->
+                let tvs = fvs_typ t in
+                if VarSet.mem v acc
+                   || not (VarSet.is_empty (VarSet.inter acc tvs))
+                then VarSet.add v (VarSet.union acc tvs)
+                else acc)
+              sb cur in
+          if VarSet.cardinal next = VarSet.cardinal cur then cur
+          else loop next in
+        loop vs in
+      let compat_outer =
+        List.filter_map (fun (b_prem, b_concl) ->
+            match extend_state ~check_body:false st b_prem with
+            | st_prem ->
+              let body = strip_ret ret_vars b_concl in
+              Some (st_prem, body, close_equiv sb_base (fvs_formula body))
+            | exception Contradiction _ -> None)
+          outer_live in
+      let rec expand_deps dep_vs =
+        let next =
+          List.fold_left (fun acc (_, _, b_vs) ->
+              if VarSet.is_empty (VarSet.inter acc b_vs) then acc
+              else VarSet.union acc b_vs)
+            dep_vs compat_outer in
+        if VarSet.cardinal next = VarSet.cardinal dep_vs then dep_vs
+        else expand_deps next in
+      let shared_vs =
+        VarMap.fold (fun v (t, _) acc ->
+            VarSet.add v (VarSet.union (fvs_typ t) acc))
+          sb_base (fvs_formula body_atoms) in
+      let dep_vs =
+        VarSet.inter shared_vs
+          (expand_deps (close_equiv sb_base (fvs_formula body_atoms))) in
       let spec_count = ref 0 in
-      List.iter (fun (b_prem, b_concl) ->
-          match extend_state ~check_body:false st b_prem with
-          | st_prem ->
-            let body = strip_ret ret_vars b_concl in
-            let sb_prem, _, _, _ = st_prem in
-            let (sb_body, _, _, _), body_has_sort =
-              extend_state_info ~check_body:false st_prem body in
-            let touches_body =
-              not (VarSet.is_empty (VarSet.inter body_vs (fvs_formula body))) in
-            let specialized =
-              (body_has_sort && touches_body)
-              || VarSet.exists (fun v ->
-                     subst_typ sb_prem (TVar v) <> subst_typ sb_body (TVar v))
-                   body_vs in
-            if specialized then (
-              incr spec_count;
-              if !spec_count >= 2 then
-                raise (Report_toplevel
-                         ("Dead-arm validation cannot combine multiple enclosing branches",
-                          Some (formula_loc body_atoms))))
-          | exception Contradiction _ -> ())
-        outer_live in
+      List.iter (fun (st_prem, body, b_vs) ->
+          let sb_prem, _, _, _ = st_prem in
+          let (sb_body, _, _, _), body_has_sort =
+            extend_state_info ~check_body:false st_prem body in
+          let touches_dep = not (VarSet.is_empty (VarSet.inter dep_vs b_vs)) in
+          let specialized =
+            (body_has_sort && touches_dep)
+            || VarSet.exists (fun v ->
+                   subst_typ sb_prem (TVar v) <> subst_typ sb_body (TVar v))
+                 dep_vs in
+          if specialized then (
+            incr spec_count;
+            if !spec_count >= 2 then
+              raise (Report_toplevel
+                       ("Dead-arm validation cannot combine multiple enclosing branches",
+                        Some (formula_loc body_atoms)))))
+        compat_outer in
     let top_live_all =
       List.map (fun (sids, p, c) -> sids, strip_notex p, strip_notex c)
         !live_arm_brs in
@@ -6753,7 +6785,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
         List.concat_map (fun (_, _, arm_facts, concl) -> concl @ arm_facts)
           uncond_brs in
       let st_assume =
-        extend_state ~check_body:false st_entry uncond_opens in
+        extend_state ~use_quants:true ~check_body:false st_entry uncond_opens in
       let st_uncond =
         extend_state ~check_body:true st_assume uncond_body in
       let sb_entry, _, _, _ = st_entry in
@@ -6767,7 +6799,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           acc_facts = function
         | [] -> `Live (st_prem, prem_has_sort, acc_prems, acc_opens, acc_facts)
         | (sid, sp, so, sf, sl, sr) :: rest ->
-          let st_open = extend_state ~check_body:false st_facts so in
+          let st_open =
+            extend_state ~use_quants:true ~check_body:false st_facts so in
           let st_before = extend_state ~check_body:true st_open sf in
           match extend_state ~check_body:false st_before sp with
           | st_facts' ->
@@ -6784,7 +6817,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           | `Live (st_live, live_has_sort, flat_prems, step_opens, step_facts) ->
             let opens = arm_opens @ step_opens in
             let body = concl @ arm_facts @ step_facts in
-            let st_open = extend_state ~check_body:false st_live opens in
+            let st_open =
+              extend_state ~use_quants:true ~check_body:false st_live opens in
             let st_body = extend_state ~check_body:true st_open body in
             cond_bodies := body :: !cond_bodies;
             live_brs := (flat_prems, concl @ arm_facts) :: !live_brs;
@@ -6800,10 +6834,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
               (prev_prem, prev_link, prev_ret, prev_facts,
                (rest, arm_opens, arm_facts, concl) :: prev_brs))
         cond_brs;
-      check_outer_live ~body_atoms:uncond_body own_ret outer_live st_uncond;
+      check_outer_live ~sb_base:sb_entry ~body_atoms:uncond_body
+        own_ret outer_live st_uncond;
       let all_cond_body = List.concat !cond_bodies in
       List.iter (fun (_, _, g_all_st) ->
-          check_outer_live ~body_atoms:(all_cond_body @ uncond_body)
+          check_outer_live ~sb_base:sb_entry
+            ~body_atoms:(all_cond_body @ uncond_body)
             own_ret outer_live g_all_st)
         !live_groups;
       let nested_live = !live_brs @ outer_live in
