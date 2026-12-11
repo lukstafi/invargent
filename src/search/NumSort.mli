@@ -1,11 +1,9 @@
 (** Native numeric sort over {!Sort.S} and {!Sort.NUM} (#349).
 
-    PR c1 delivers the core operations ([satisfiable], [satisfiable_sorted],
-    [implies_cnj], [holds], [abductive_holds], [separate_subst],
-    [solved_form], [simplify], [prune_redundant], [converge]) in {!Make_core},
-    routing formula-level satisfiability and implication through [Prim :
-    Sort.NUM]. Disjunction elimination, negative synthesis, and abduction
-    follow in c2 and c3.
+    PRs c1 and c2 deliver the core operations, disjunction elimination, and
+    negative guard synthesis in {!Make_core}, routing formula-level
+    satisfiability and implication through [Prim : Sort.NUM]. Native abduction
+    follows in c3.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -88,6 +86,27 @@ module Make_core
     ?localvs:Defs.VarSet.t -> ?guard:formula ->
     initstep:bool ->
     formula -> formula
+
+  val negation_elim :
+    Defs.quant_ops ->
+    bvs:Defs.VarSet.t ->
+    upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
+    verif_cns:state list ->
+    (formula * Defs.loc) list ->
+    formula
+
+  val disjelim :
+    Defs.quant_ops ->
+    ?previous:formula ->
+    target_vs:Defs.VarSet.t ->
+    preserve:Defs.VarSet.t ->
+    bvs:Defs.VarSet.t ->
+    param_bvs:Defs.VarSet.t ->
+    guess:bool ->
+    initstep:bool ->
+    (formula * formula) list ->
+    (Defs.var_name list * formula * formula * (int * formula) list,
+     exn * Defs.solver_flags) result
 
   val converge :
     Defs.quant_ops ->

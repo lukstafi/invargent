@@ -1,0 +1,46 @@
+(** Negative-branch guard synthesis and separating hyperplanes for the native
+    numeric sort ({!NumSort}, #349).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+val separating_guard_max_rows : int
+val separating_guard_max_variables : int
+
+val separating_guard :
+  NumEnv.t ->
+  variables:Defs.VarSet.t ->
+  live:NumLogic.state list ->
+  forbidden:(NumDefs.formula * Defs.loc) list ->
+  fuel:int ref ->
+  accept:(NumDefs.term list -> 'a option) ->
+  Defs.loc -> 'a option
+
+val sparse_separating_guard :
+  NumEnv.t ->
+  variables:Defs.VarSet.t ->
+  live:NumLogic.state list ->
+  forbidden_states:NumLogic.state list ->
+  fuel:int ref ->
+  accept:(NumDefs.term list -> 'a option) ->
+  Defs.loc -> 'a option
+
+val negation_elim_pre_solved :
+  ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
+  ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
+  NumEnv.t ->
+  Defs.quant_ops ->
+  bvs:Defs.VarSet.t ->
+  verif_cns:(NumLogic.state Lazy.t * NumLogic.state) list ->
+  (NumDefs.formula * Defs.loc * NumLogic.state option) list ->
+  NumDefs.formula
+
+val negation_elim :
+  ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
+  ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
+  NumEnv.t ->
+  Defs.quant_ops ->
+  bvs:Defs.VarSet.t ->
+  verif_cns:NumLogic.state list ->
+  (NumDefs.formula * Defs.loc) list ->
+  NumDefs.formula

@@ -4,6 +4,10 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
+val atomic_impl :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  NumLogic.w_atom -> NumLogic.w_atom -> bool
+
 val project :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   cmp_w:(NumLogic.w -> NumLogic.w -> int) ->
