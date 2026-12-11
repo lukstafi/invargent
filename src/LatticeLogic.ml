@@ -344,12 +344,16 @@ let satisfiable poset ?(state = Empty) cnj =
   | Some (_, _, lc) ->
     Left (Terms.Contradiction (Lattice_sort, "Lattice contradiction: ⊤ ≤ ⊥", None, lc))
   | None ->
-    let base_cl, prev_edges, prev_pure = match state with
-      | Empty -> None, [], true
-      | Closed s -> Some s.cl, s.edges, s.pure_atomic in
+    let base_cl, prev_edges, prev_pure, edges_to_close = match state with
+      | Empty -> None, [], true, new_edges
+      | Closed s when poset_equal s.poset poset ->
+        Some s.cl, s.edges, s.pure_atomic, new_edges
+      | Closed s ->
+        let re_prev = decompose_formula poset (List.map (fun (u, v, lc) -> Leq (u, v, lc)) s.edges) in
+        None, re_prev, List.for_all is_pure_atomic_edge re_prev, re_prev @ new_edges in
     let all_edges = prev_edges @ new_edges in
     let pure_atomic = prev_pure && List.for_all is_pure_atomic_edge new_edges in
-    match Cl.close ?state:base_cl poset new_edges with
+    match Cl.close ?state:base_cl poset edges_to_close with
     | Error (msg, loc) ->
       Left (Terms.Contradiction (Lattice_sort, reword_closure_error msg, None, loc))
     | Ok cl ->
@@ -373,12 +377,14 @@ let implies_leq poset st u v =
     match st with
     | Empty -> prop_implies_leq poset [] u v
     | Closed s ->
-      if Cl.implies_leq s.cl u v then true
-      else if s.pure_atomic &&
-              (match u, v with
-               | (Bot | Const _ | LVar _), (Top | Const _ | LVar _) -> true
-               | _ -> false)
-      then false
+      if poset_equal s.poset poset then (
+        if Cl.implies_leq s.cl u v then true
+        else if s.pure_atomic &&
+                (match u, v with
+                 | (Bot | Const _ | LVar _), (Top | Const _ | LVar _) -> true
+                 | _ -> false)
+        then false
+        else prop_implies_leq poset s.edges u v)
       else prop_implies_leq poset s.edges u v
 
 let implies_atom poset st a =

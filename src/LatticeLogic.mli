@@ -81,9 +81,12 @@ val split_edges_on_var :
   * (LatticeDefs.term * LatticeDefs.term * Defs.loc) list
   * (LatticeDefs.term * LatticeDefs.term * Defs.loc) list
 
-(** Exact existential projection: eliminates every variable in [vars] whose
-    constraints admit an equivalent quantifier-free lattice conjunction,
-    returning [(surviving_vars, formula)] for any remaining variables. *)
+(** Equivalence-preserving existential projection: returns
+    [(surviving_vars, formula)] equivalent to [∃vars. cnj]. Eliminates each
+    variable in [vars] whenever an explicit definition [z = r] ([z ∉ fvs(r)])
+    is found or its split bounds are pure lowers ([a ≤ z]) or pure uppers
+    ([z ≤ d]), iterating to a fixpoint and retaining any variable whose bounds
+    remain mixed. *)
 val project_exists :
   LatticeDefs.poset -> vars:Defs.VarSet.t -> LatticeDefs.formula ->
   Defs.var_name list * LatticeDefs.formula

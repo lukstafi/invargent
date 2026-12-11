@@ -8,10 +8,14 @@
     Termination argument (no pass or step budget): over [v] lattice
     parameters and [k] declared constants, the free bounded distributive
     lattice [FDL(P ⊔ V)] is finite and every formula denotes a subset of the
-    finite model space [U(P) × 2^v]. {!Make.converge} strictly enlarges this
-    model set at every non-fixpoint step, and {!Make.abd} runs {!JointAbd.run}
-    with [limit = max_int] over semantic discards and per-attempt
-    [local_visited] deduplication modulo {!LatticeLogic.equiv_formula}.
+    finite model space [U(P) × 2^v]. When both guarded inputs
+    ([guard @ old_cnj] and [guard @ new_cnj]) are satisfiable, {!Make.converge}
+    preserves every model of both inputs and strictly enlarges the model set at
+    every non-fixpoint step; if either guarded input is unsatisfiable, it falls
+    back to {!Make.prune_redundant} on [new_cnj]. {!Make.abd} runs
+    {!JointAbd.run} with [limit = max_int] over semantic discards and
+    per-attempt [local_visited] deduplication modulo
+    {!LatticeLogic.equiv_formula}.
 
     One difference from the old search is intended. A derived consequence is
     checked against every maximal universal among its variables via

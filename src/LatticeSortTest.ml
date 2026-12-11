@@ -69,8 +69,11 @@ let pr_outcome pr = function
   | Error e -> "Error " ^ e
 
 let pr_flags (f : solver_flags) =
-  Printf.sprintf "{deadcode=%b; order_timeout=%b; order_fail=%b}"
-    f.deadcode f.order_timeout f.order_fail
+  Printf.sprintf
+    "{deadcode=%b; term_to=%b; term_fail=%b; num_to=%b; num_cand=%b; \
+     num_fail=%b; order_to=%b; order_fail=%b; iter_to=%b; unfin_post=%b}"
+    f.deadcode f.term_timeout f.term_fail f.num_timeout f.num_candidates
+    f.num_fail f.order_timeout f.order_fail f.iter_timeout f.unfinished_postcond
 
 let pr_bindings bindings =
   String.concat "; " (List.map (fun (x, (t, lc)) ->
@@ -120,86 +123,9 @@ let gen_formula rng base ~counter ~depth ~max_len =
   List.init (Random.State.int rng (max_len + 1)) (fun _ ->
       incr counter; gen_atom rng base ~depth (10 * !counter))
 
-(* Brute-force T_DL(P) oracles for satisfiability and entailment. *)
-let eval_world world env t =
-  let rec go = function
-    | Bot -> false
-    | Top -> true
-    | Const s -> world s
-    | LVar x -> Hashtbl.find env x
-    | Join (a, b) -> go a || go b
-    | Meet (a, b) -> go a && go b in
-  go t
-
-let check_atom_world world env = function
-  | Leq (a, b, _) -> (not (eval_world world env a)) || eval_world world env b
-  | Eq (a, b, _) -> eval_world world env a = eval_world world env b
-
-let check_formula_world world env cnj =
-  List.for_all (check_atom_world world env) cnj
-
-let world_has_model world vars cnj =
-  let env = Hashtbl.create 8 in
-  let rec assign = function
-    | [] -> check_formula_world world env cnj
-    | x :: rest ->
-      Hashtbl.replace env x false;
-      if assign rest then true
-      else (Hashtbl.replace env x true; assign rest) in
-  assign vars
-
-let brute_force_sat poset cnj =
-  let vs = VarSet.elements (fvs_formula cnj) in
-  let elems = poset_elements poset in
-  if elems = [] then world_has_model (fun _ -> false) vs cnj
-  else
-    List.for_all (fun a ->
-        let world s = poset_leq_term poset (Const a) (Const s) in
-        world_has_model world vs cnj) elems
-
-let all_upsets poset =
-  let elems = Array.of_list (poset_elements poset) in
-  let k = Array.length elems in
-  let worlds = ref [] in
-  let bits = Array.make k false in
-  let rec enum i =
-    if i = k then (
-      let ok = ref true in
-      for a = 0 to k - 1 do
-        if bits.(a) then
-          for b = 0 to k - 1 do
-            if poset_leq_id poset (a + 1) (b + 1) && not bits.(b) then ok := false
-          done
-      done;
-      if !ok then (
-        let snap = Array.copy bits in
-        let world s =
-          match poset_const_id poset s with
-          | Some id -> snap.(id - 1)
-          | None -> false in
-        worlds := world :: !worlds))
-    else (
-      bits.(i) <- false;
-      enum (i + 1);
-      bits.(i) <- true;
-      enum (i + 1)) in
-  enum 0;
-  !worlds
-
-let brute_force_implies poset prem goal =
-  let vs = VarSet.elements (VarSet.union (fvs_formula prem) (fvs_atom goal)) in
-  let worlds = all_upsets poset in
-  let env = Hashtbl.create 8 in
-  List.for_all (fun world ->
-      let rec assign = function
-        | [] ->
-          (not (check_formula_world world env prem))
-          || check_atom_world world env goal
-        | x :: rest ->
-          Hashtbl.replace env x false;
-          if not (assign rest) then false
-          else (Hashtbl.replace env x true; assign rest) in
-      assign vs) worlds
+(* Reuse the brute-force T_DL(P) SAT and entailment oracles from LatticeSTest. *)
+let brute_force_sat = LatticeSTest.brute_force_sat
+let brute_force_implies = LatticeSTest.brute_force_implies
 
 let call ?(dissociate = false) ?(upward_of = fun _ _ -> false) bvs : Sort.abd_call = {
   bvs; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id; upward_of;
@@ -243,14 +169,23 @@ let compare_operations rng poset_name poset =
   let other = formula 3 in
   let eq_n = Option.get N.finite_equiv and eq_o = Option.get O.finite_equiv in
   agree ~msg:(ctx "finite_equiv") ~printer:string_of_bool (eq_n cnj other) (eq_o cnj other);
-  (* Quantifier-scoped checks, in two steps (verifying both returned atoms and state handoff). *)
+  (* Quantifier-scoped checks, in two steps (probing both states with input
+     and extra atoms to catch silent state-handoff drops). *)
   let half1, half2 = List.partition (fun _ -> Random.State.bool rng) cnj in
   let avs = VarSet.of_list (subset rng vars) in
-  agree ~msg:(ctx "holds") ~printer:(pr_outcome (fun () -> ""))
-    (outcome (fun () -> ignore (N.holds q avs (N.holds q avs N.empty_state half1) half2)))
-    (outcome (fun () -> ignore (O.holds q avs (O.holds q avs O.empty_state half1) half2)));
+  let probe_atoms = cnj @ formula ~depth:1 2 in
+  let pr_probes ps =
+    String.concat "," (List.map (fun (b1, b2) -> Printf.sprintf "%b:%b" b1 b2) ps) in
+  let h_n () =
+    let st1 = N.holds q avs N.empty_state half1 in
+    let st2 = N.holds q avs st1 half2 in
+    List.map (fun a -> N.implies_cnj st1 [a], N.implies_cnj st2 [a]) probe_atoms in
+  let h_o () =
+    let st1 = O.holds q avs O.empty_state half1 in
+    let st2 = O.holds q avs st1 half2 in
+    List.map (fun a -> O.implies_cnj st1 [a], O.implies_cnj st2 [a]) probe_atoms in
+  agree ~msg:(ctx "holds") ~printer:(pr_outcome pr_probes) (outcome h_n) (outcome h_o);
   let bvs = VarSet.of_list (subset rng vars) in
-  let probe_atoms = formula ~depth:1 2 in
   let ab_n () =
     let st1, m1 = N.abductive_holds q ~bvs N.empty_state half1 in
     let st2, m2 = N.abductive_holds q ~bvs st1 half2 in
@@ -261,8 +196,7 @@ let compare_operations rng poset_name poset =
     m1, m2, List.map (fun a -> O.implies_cnj st1 [a], O.implies_cnj st2 [a]) probe_atoms in
   agree ~msg:(ctx "abductive_holds")
     ~printer:(pr_outcome (fun (m1, m2, ps) ->
-        pr_formula m1 ^ " / " ^ pr_formula m2 ^ " / " ^
-        String.concat "," (List.map (fun (b1, b2) -> Printf.sprintf "%b:%b" b1 b2) ps)))
+        pr_formula m1 ^ " / " ^ pr_formula m2 ^ " / " ^ pr_probes ps))
     (outcome ab_n) (outcome ab_o);
   (* Substitution separation under every option combination. *)
   let pr_sep (sb, rem) = pr_bindings sb ^ " | " ^ pr_formula rem in
@@ -323,10 +257,12 @@ let compare_operations rng poset_name poset =
   let discard = if Random.State.int rng 4 = 0 then [formula ~depth:1 1] else [] in
   let negatives = if Random.State.int rng 4 = 0 then [formula ~depth:1 1, at 2000] else [] in
   let acall = call ~upward_of:q.upward_of (VarSet.of_list (subset rng vars)) in
-  let pr_abd = pr_outcome (fun ((_, f), flags) -> pr_formula f ^ " " ^ pr_flags flags) in
-  let abd_result r = match r with
+  let pr_abd = function
+    | Ok ((_, f), flags) -> "Ok " ^ pr_formula f ^ " " ^ pr_flags flags
+    | Error (e, flags) -> "Error " ^ e ^ " " ^ pr_flags flags in
+  let abd_result = function
     | Ok ans -> Ok ans
-    | Error (exn, flags) -> Error (describe_exn exn ^ " " ^ pr_flags flags) in
+    | Error (exn, flags) -> Error (describe_exn exn, flags) in
   agree ~msg:(ctx "abd") ~printer:pr_abd
     (abd_result (N.abd ~settings:Settings.default q acall ~discard ~negatives brs))
     (abd_result (O.abd ~settings:Settings.default q acall ~discard ~negatives brs));
@@ -794,5 +730,34 @@ let tests = "LatticeSort" >::: [
           assert_bool "native abductive_holds rejects A <= e <= Bot under extended lattice A"
             (is_contra (fun () -> N.abductive_holds q ~bvs:VarSet.empty st_n [leq (c "A") (LVar e)]));
           assert_bool "adapter abductive_holds rejects A <= e <= Bot under extended lattice A"
-            (is_contra (fun () -> O.abductive_holds q ~bvs:VarSet.empty st_o [leq (c "A") (LVar e)]))));
+            (is_contra (fun () -> O.abductive_holds q ~bvs:VarSet.empty st_o [leq (c "A") (LVar e)])));
+      (* Redundant bounds implied only under the extended order must still be
+         recognized as already entailed by the incoming state, not flagged as
+         new quantifier violations (both upper and dual lower forms). *)
+      let q_uni = make_q ~uni_v:(fun x -> x = e) ~cmp_v:(fun _ _ -> Same_quant) () in
+      let p_a = poset_exn [["A"]] in
+      let p_ab = extend_exn p_a [["A"; "B"]] in
+      let st_upper_n, st_upper_o = LatticeDefs.with_lattice p_a (fun () ->
+          N.holds q_uni (VarSet.singleton e) N.empty_state [leq (LVar e) (c "A")],
+          O.holds q_uni (VarSet.singleton e) O.empty_state [leq (LVar e) (c "A")]) in
+      let red_upper = [leq (LVar e) (c "B"); leq (meet (LVar e) (c "B")) (c "A")] in
+      LatticeDefs.with_lattice p_ab (fun () ->
+          ignore (N.holds q_uni VarSet.empty st_upper_n red_upper);
+          ignore (O.holds q_uni VarSet.empty st_upper_o red_upper);
+          let _, m_n = N.abductive_holds q_uni ~bvs:VarSet.empty st_upper_n red_upper in
+          let _, m_o = O.abductive_holds q_uni ~bvs:VarSet.empty st_upper_o red_upper in
+          assert_equal ~msg:"upper redundant bound collects nothing (native)" ~printer:pr_formula [] m_n;
+          assert_equal ~msg:"upper redundant bound collects nothing (adapter)" ~printer:pr_formula [] m_o);
+      let p_ba = extend_exn p_a [["B"; "A"]] in
+      let st_lower_n, st_lower_o = LatticeDefs.with_lattice p_a (fun () ->
+          N.holds q_uni (VarSet.singleton e) N.empty_state [leq (c "A") (LVar e)],
+          O.holds q_uni (VarSet.singleton e) O.empty_state [leq (c "A") (LVar e)]) in
+      let red_lower = [leq (c "B") (LVar e); leq (c "A") (join (LVar e) (c "B"))] in
+      LatticeDefs.with_lattice p_ba (fun () ->
+          ignore (N.holds q_uni VarSet.empty st_lower_n red_lower);
+          ignore (O.holds q_uni VarSet.empty st_lower_o red_lower);
+          let _, m_n = N.abductive_holds q_uni ~bvs:VarSet.empty st_lower_n red_lower in
+          let _, m_o = O.abductive_holds q_uni ~bvs:VarSet.empty st_lower_o red_lower in
+          assert_equal ~msg:"lower redundant bound collects nothing (native)" ~printer:pr_formula [] m_n;
+          assert_equal ~msg:"lower redundant bound collects nothing (adapter)" ~printer:pr_formula [] m_o));
 ]
