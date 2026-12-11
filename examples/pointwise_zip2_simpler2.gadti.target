@@ -8,7 +8,7 @@ datatype Zip2 : type * type
 
 datacons Zero2 : ∀a. Zip2 (a, List a)
 
-datacons Succ2 : ∀a, b, c.Zip2 (a, b) ⟶ Zip2 (c → a, List c → b)
+datacons Succ2 : ∀a, b, c.Zip2 (a, b) ⟶ Zip2 ((c → a), (List c → b))
 
 external zipZ : ∀a, b. Zip2 (a, b) → b
 
