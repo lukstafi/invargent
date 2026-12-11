@@ -3569,7 +3569,7 @@ type problem = {
 }
 
 type answer =
-  | Direct of Proposer.finished_candidate
+  | Direct of Proposer.finished_candidate * Contract.item_solved
   | Solved_letrec of {
       packages : (int * Defs.loc) list;
       scheme : Terms.typ_scheme Lazy.t;
@@ -3594,7 +3594,7 @@ let problem_peek_enabled p s = p.ctx.peek_enabled s
 let problem_value_bounds_computed p = Lazy.is_val p.ctx.value_families
 let problem_with_contract contract p = { p with contract }
 
-let direct_answer fc = Direct fc
+let direct_answer ?(solved = Contract.empty_item_solved) fc = Direct (fc, solved)
 
 let answer_packages = function
   | Solved_letrec r -> r.packages
@@ -3602,7 +3602,7 @@ let answer_packages = function
 
 let answer_scheme = function
   | Solved_letrec r -> Some (Lazy.force r.scheme)
-  | Direct { bindings = [_, sch]; _ } -> Some sch
+  | Direct ({ bindings = [_, sch]; _ }, _) -> Some sch
   | Direct _ | Solved_letval _ -> None
 
 let answer_used_combined = function
@@ -3618,7 +3618,7 @@ let refuse_generalization loc (x, (_, _, ty)) =
     raise (Report_toplevel (non_value_generalized_msg x vs, Some loc))
 
 let finish_with_meta = function
-  | Direct fc -> fc, (fun _ -> []), Contract.empty_item_solved
+  | Direct (fc, solved) -> fc, (fun _ -> []), solved
   | Solved_letrec r ->
     let fc, solved = Lazy.force r.finished in
     fc, r.holes, solved
@@ -5149,7 +5149,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       match source with
       | _, OrderDecl (docu, chains, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
-        let leaf _ = Direct Proposer.{
+        let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [IOrderDecl (docu, chains, lc)];
             reusable_schemes = [];
@@ -5160,7 +5160,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
          | Ok lat -> LatticeDefs.set_lattice lat
          | Error msg -> raise (Report_toplevel (msg, Some lc)));
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
-        let leaf _ = Direct Proposer.{
+        let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [ILatticeDecl (docu, chains, lc)];
             reusable_schemes = [];
@@ -5168,7 +5168,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, TypConstr (docu, n, sorts, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
-        let leaf _ = Direct Proposer.{
+        let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [ITypConstr (docu, n, sorts, lc)];
             reusable_schemes = [];
@@ -5176,7 +5176,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, PrimTyp (docu, n, sorts, expansion, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
-        let leaf _ = Direct Proposer.{
+        let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [IPrimTyp (docu, n, sorts, expansion, lc)];
             reusable_schemes = [];
@@ -5185,7 +5185,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
         let val_item = convert_val_constr docu name vs phi args c_n c_args lc in
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
-        let leaf _ = Direct Proposer.{
+        let leaf _ = direct_answer Proposer.{
             bindings = [];
             items = [val_item];
             reusable_schemes = [];
@@ -5193,7 +5193,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, PrimVal (docu, x, tsch, ext_def, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
-        let leaf _ = Direct Proposer.{
+        let leaf _ = direct_answer Proposer.{
             bindings = [x, tsch];
             items = [IPrimVal (docu, x, tsch, ext_def, lc)];
             reusable_schemes = [];
@@ -5477,7 +5477,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                                 (try opening_witnesses ~premise:sphi ~outer:svs old us lc
                                  with Not_found -> None)
                               | _ -> None in
-                            Answer (Direct (build_alias_candidate ?witness docu pat y lc written_sch loc x s)))
+                            let (svs, _, _) = s in
+                            let solved =
+                              Contract.{ empty_item_solved with
+                                         binder_images = List.map (fun v -> v, TVar v) svs } in
+                            Answer (direct_answer ~solved
+                                      (build_alias_candidate ?witness docu pat y lc written_sch loc x s)))
                       | _ -> None);
                 };
                 {
@@ -5486,10 +5491,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                       match List.assoc_opt y p.ctx.gamma, written_sch, fail.exn with
                       | Some old, None, NoAnswer _ ->
                         Some (fun () ->
-                            Answer (Direct (build_alias_candidate docu pat y lc written_sch loc x old)))
+                            Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
                       | Some old, None, Failure msg when msg = "int_of_big_int" ->
                         Some (fun () ->
-                            Answer (Direct (build_alias_candidate docu pat y lc written_sch loc x old)))
+                            Answer (direct_answer (build_alias_candidate docu pat y lc written_sch loc x old)))
                       | _ -> None);
                 };
               ];

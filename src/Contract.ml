@@ -123,11 +123,91 @@ let norm_num_atom = function
   | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
   | atom -> atom
 
+let canonical_linear_diff t1 t2 =
+  let open Num in
+  let neg_term t =
+    match linear_of_term t with
+    | Some (vs, c) -> Some (List.map (fun (v, k) -> v, minus_num k) vs, minus_num c)
+    | None -> None in
+  match linear_of_term t1, neg_term t2 with
+  | Some (vs1, c1), Some (vs2, c2) ->
+    let merged = List.fold_left (fun acc (v, k) ->
+        match List.assoc_opt v acc with
+        | Some k' -> (v, k' +/ k) :: List.remove_assoc v acc
+        | None -> (v, k) :: acc) vs1 vs2 in
+    let merged =
+      List.filter (fun (_, k) -> sign_num k <> 0) merged
+      |> List.sort (fun (v1, _) (v2, _) -> compare v1 v2) in
+    Some (merged, c1 +/ c2)
+  | _ -> None
+
+let scale_linear factor (vs, c) =
+  let open Num in
+  List.map (fun (v, k) -> v, k // factor) vs, c // factor
+
+let eq_linear (vs1, c1) (vs2, c2) =
+  let open Num in
+  c1 =/ c2 && List.length vs1 = List.length vs2
+  && List.for_all2 (fun (v1, k1) (v2, k2) -> v1 = v2 && k1 =/ k2) vs1 vs2
+
+let norm_leq_linear (vs, c as lin) =
+  let open Num in
+  match vs with
+  | (_, k) :: _ -> scale_linear (abs_num k) lin
+  | [] -> [], if sign_num c < 0 then num_of_int (-1)
+              else if sign_num c > 0 then num_of_int 1 else num_of_int 0
+
+let norm_eq_linear (vs, c as lin) =
+  let open Num in
+  match vs with
+  | (_, k) :: _ -> scale_linear k lin
+  | [] -> [], if sign_num c = 0 then num_of_int 0 else num_of_int 1
+
+let is_trivial_atom = function
+  | Eqty (t1, t2, _) -> t1 = t2
+  | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
+    (match canonical_linear_diff t1 t2 with
+     | Some ([], c) -> Num.sign_num c = 0
+     | _ -> t1 = t2)
+  | Terms.A (Num_atom (NumDefs.Leq (t1, t2, _))) ->
+    (match canonical_linear_diff t1 t2 with
+     | Some ([], c) -> Num.sign_num c <= 0
+     | _ -> t1 = t2)
+  | Terms.A (Order_atom (OrderDefs.Eq (t1, t2, _) | OrderDefs.Leq (t1, t2, _))) ->
+    t1 = t2
+  | Terms.A (Lattice_atom (LatticeDefs.Eq (t1, t2, _) | LatticeDefs.Leq (t1, t2, _))) ->
+    t1 = t2
+  | _ -> false
+
+let same_atom a b =
+  eq_atom a b ||
+  match a, b with
+  | Terms.A (Num_atom (NumDefs.Leq (a1, a2, _))),
+    Terms.A (Num_atom (NumDefs.Leq (b1, b2, _))) ->
+    (match canonical_linear_diff a1 a2, canonical_linear_diff b1 b2 with
+     | Some l1, Some l2 -> eq_linear (norm_leq_linear l1) (norm_leq_linear l2)
+     | _ -> false)
+  | Terms.A (Num_atom (NumDefs.Eq (a1, a2, _))),
+    Terms.A (Num_atom (NumDefs.Eq (b1, b2, _))) ->
+    (match canonical_linear_diff a1 a2, canonical_linear_diff b1 b2 with
+     | Some l1, Some l2 -> eq_linear (norm_eq_linear l1) (norm_eq_linear l2)
+     | _ -> false)
+  | _ -> false
+
 let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
   if goal = [] then Unimplied []
   else
     let premise = List.map norm_num_atom premise in
     let goal = List.map norm_num_atom goal in
+    (* Drop tautologies and atoms already present in [premise] before invoking
+       Fourier-Motzkin, so identical large polyhedra (e.g. folded_cyclic_value)
+       do not hit projection row limits. *)
+    let goal =
+      List.filter (fun a ->
+          not (is_trivial_atom a) && not (List.exists (same_atom a) premise))
+        goal in
+    if goal = [] then Unimplied []
+    else
     try
       match NumS.satisfiable ~max_rows (numeric premise) with
       | Left _ -> Unsat_premise
@@ -139,7 +219,6 @@ let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
           | Left _ -> Unsat_premise
           | Right lat_state ->
             let implies_atom = function
-              | atom when List.exists (eq_atom atom) premise -> true
               | Terms.A (Num_atom a) ->
                 NumS.implies_cnj ~max_rows num_state [a]
                 || (round_int && not (NumDefs.is_nonlinear_atom a)

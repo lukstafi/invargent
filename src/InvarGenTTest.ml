@@ -204,6 +204,13 @@ let audit_written_schemes ~corpus ~source_id =
   match Sys.getenv_opt "INVARGENT_WRITTEN_SCHEMES" with
   | None | Some "" -> None
   | Some path ->
+    let source_id =
+      match !Strategy.disabled with
+      | [] -> source_id
+      | ds ->
+        let names =
+          List.sort String.compare (List.map (fun s -> s.Strategy.name) ds) in
+        source_id ^ "[without:" ^ String.concat "," names ^ "]" in
     Some (fun verdicts ->
         let case = tsv_clean !current_audit_case in
         let buf = Buffer.create 256 in
@@ -8657,6 +8664,10 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
                       ~do_sig:true ~do_ml:false ~verif_ml:false
                       ~on_written_schemes:Contract.refuse tmp_gadt);
             assert_equal ~printer:Fun.id gauss_target (input_file (tmp_base ^ ".gadti")));
+        (* Large syntactically identical polyhedron (folded_cyclic_value) must pass
+           rigid checking without hitting Fourier-Motzkin projection row limits. *)
+        let folded_src = input_file (example_path "folded_cyclic_value" ^ ".gadt") in
+        ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse folded_src);
         (* CLI: -rigid_schemes exits 2 and writes no files; with _ exits 0 and writes files;
            -help lists -rigid_schemes. *)
         let cli_options, _ = InvarGenT.cli_options () in

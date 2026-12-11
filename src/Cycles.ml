@@ -1224,7 +1224,11 @@ let layers () =
               Some (fun () ->
                   let fc = build_cycle_candidate ~reusable:false
                       docu x tag args lc (Some scheme) loc scheme in
-                  Answer (Infer.direct_answer fc))
+                  let (w_vs, _, _) = scheme in
+                  let solved =
+                    Contract.{ empty_item_solved with
+                               binder_images = List.map (fun v -> v, Terms.TVar v) w_vs } in
+                  Answer (Infer.direct_answer ~solved fc))
             | _ -> None);
     } in
     (* One coordinated strategy over inferred direct cycles so [direct_cycle]
