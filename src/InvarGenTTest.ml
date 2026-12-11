@@ -7138,12 +7138,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match as_bool x with True -> False | False -> True)" in
         assert_cli_dead_arm_hint nested_in_dead;
         assert_cli_dead_arm_new_search nested_in_dead;
-        (* A [let rec] inside a dead arm keeps its predicate registration. *)
+        (* A local [let rec] definition inside a dead arm keeps its predicate
+           registration when no unresolved call depends on it. *)
         let dead_letrec =
           tag_decls ^
           "let g = match B with\n" ^
           "  | B -> True\n" ^
-          "  | A -> let rec f x = f x in f True" in
+          "  | A -> let rec f x = x in True" in
         assert_cli_dead_arm_hint dead_letrec;
         assert_cli_dead_arm_new_search dead_letrec;
         (* A valid dead inner arm after a local [let] inside a dead arm stays
@@ -7282,14 +7283,23 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match Z with Z -> True | O -> \"dead\")" in
         assert_cli_dead_arm_hint numeric_dead_inner_arm;
         assert_cli_dead_arm_new_search numeric_dead_inner_arm;
-        let joint_enclosing_ok =
+        (* Opaque external tuple scrutinee keeps its nonconflicting sibling
+           field usable at its real type. *)
+        let external_tuple_ok =
           tag_decls ^
-          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
-          "let g t x y =\n" ^
-          "  let v = (match t with True -> (True, x) | False -> (y, True)) in\n" ^
-          "  match B with B -> True | A -> same v" in
-        assert_cli_dead_arm_hint joint_enclosing_ok;
-        assert_cli_dead_arm_new_search joint_enclosing_ok);
+          "external let pair : (Tag String, Tag Bool) = \"(B, A)\"\n" ^
+          "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
+          "let g = match pair with (A, x) -> as_bool x | _ -> True" in
+        assert_cli_dead_arm_hint external_tuple_ok;
+        assert_cli_dead_arm_new_search external_tuple_ok;
+        (* Opening an existential type package without specializing its witness
+           stays admitted. *)
+        let hide_open_ok =
+          tag_decls ^
+          input_file (example_path "packed_closure" ^ ".gadt") ^
+          "\nlet g = match B with B -> True | A -> let h = hide R in True" in
+        assert_cli_dead_arm_hint hide_open_ok;
+        assert_cli_dead_arm_new_search hide_open_ok);
       "#475: dead arm opening an existential package admits under -allow_dead_code" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -7562,46 +7572,87 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           let_match_nested_mismatch;
         assert_cli_rejects_without_hint ~expect:type_mismatch
           ["-allow_dead_code"] let_match_nested_mismatch;
-        (* Jointly compatible enclosing live branches must be accumulated
-           together when validating a dead arm against a captured binding. *)
+        let assert_located_refusal ~expect source =
+          assert_cli_rejects_without_hint ~expect:type_mismatch [] source;
+          let status, out =
+            run_invargent_cli_on_source ["-allow_dead_code"] source in
+          assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool ("expected located refusal matching " ^ expect ^ ":\n" ^ out)
+            (contains out "line " && contains out expect);
+          assert_bool ("unexpected hint:\n" ^ out)
+            (not (contains out dead_code_hint)) in
+        (* When dead-arm validation would need to combine multiple enclosing
+           live branches together, refuse with a source location and no hint. *)
         let joint_enclosing_mismatch =
           tag_decls ^
           "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
           "let g t x y =\n" ^
           "  let v = (match t with True -> (True, x) | False -> (y, \"s\")) in\n" ^
           "  match B with B -> True | A -> same v" in
-        assert_cli_rejects_without_hint ~expect:type_mismatch []
+        assert_located_refusal ~expect:"multiple enclosing branches"
           joint_enclosing_mismatch;
-        assert_cli_rejects_without_hint ~expect:type_mismatch
-          ["-allow_dead_code"] joint_enclosing_mismatch;
+        let joint_enclosing_agreeing =
+          tag_decls ^
+          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
+          "let g t x y =\n" ^
+          "  let v = (match t with True -> (True, x) | False -> (y, True)) in\n" ^
+          "  match B with B -> True | A -> same v" in
+        assert_located_refusal ~expect:"multiple enclosing branches"
+          joint_enclosing_agreeing;
         (* False numeric obligations inside a type-dead arm must produce a
            located refusal under [-allow_dead_code] and no hint by default. *)
         let numeric_dead_body_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g = match B with B -> True | A -> let y = 0 in check y" in
-        assert_cli_rejects_without_hint ~expect:type_mismatch []
+        assert_located_refusal ~expect:"Contradiction in num"
           numeric_dead_body_bad;
-        let status, out =
-          run_invargent_cli_on_source ["-allow_dead_code"] numeric_dead_body_bad in
-        assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
-        assert_bool ("expected located numeric contradiction:\n" ^ out)
-          (contains out "line " && contains out "Contradiction in num");
-        assert_bool ("unexpected hint:\n" ^ out)
-          (not (contains out dead_code_hint));
         let numeric_captured_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g = let y = 0 in match B with B -> True | A -> check y" in
-        assert_cli_rejects_without_hint ~expect:type_mismatch []
+        assert_located_refusal ~expect:"Contradiction in num"
           numeric_captured_bad;
-        let status2, out2 =
-          run_invargent_cli_on_source ["-allow_dead_code"] numeric_captured_bad in
-        assert_equal ~msg:out2 ~printer:pr_process_status (Unix.WEXITED 2) status2;
-        assert_bool ("expected located numeric contradiction:\n" ^ out2)
-          (contains out2 "line " && contains out2 "Contradiction in num");
-        assert_bool ("unexpected hint:\n" ^ out2)
-          (not (contains out2 dead_code_hint));
+        (* Specializing an opened existential witness (numeric or type) in a
+           dead arm must produce a located refusal and no default hint. *)
+        let numeric_witness_bad =
+          tag_decls ^
+          "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
+          "let pack_aux = efunction | (x, True) -> (x, 0) | (x, False) -> (x, 1)\n" ^
+          "let pack x = pack_aux (x, True)\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let (_, y) = pack \"s\" in check y" in
+        assert_located_refusal ~expect:"specialize opened existential witness"
+          numeric_witness_bad;
+        let type_witness_bad =
+          tag_decls ^
+          input_file (example_path "packed_closure" ^ ".gadt") ^
+          "\nexternal let id_string : String → String = \"fun s -> s\"\n" ^
+          "let g = match B with B -> True | A -> let h = hide R in id_string h" in
+        assert_located_refusal ~expect:"Quantifier violation"
+          type_witness_bad;
+        (* Unresolved local recursive calls inside a dead arm must produce a
+           located refusal at the call site and no default hint. *)
+        let local_rec_call_bad =
+          tag_decls ^
+          "external let id_string : String → String = \"fun s -> s\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let rec f x = True in id_string (f True)" in
+        assert_located_refusal ~expect:"unresolved local recursive call"
+          local_rec_call_bad;
+        (* Opaque external tuple scrutinee preserves sibling field types after
+           substituting before constructor decomposition. *)
+        let external_tuple_mismatch =
+          tag_decls ^
+          "external let pair : (Tag String, Tag Bool) = \"(B, A)\"\n" ^
+          "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
+          "let g = match pair with (A, x) -> as_string x | _ -> True" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          external_tuple_mismatch;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] external_tuple_mismatch;
         (* Nonconflicting sibling tuple entry bindings [(A, x)] stay enforced
            during dead-arm validation. *)
         let dead_tuple_entry_mismatch =
