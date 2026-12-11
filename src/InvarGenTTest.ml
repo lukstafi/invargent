@@ -2014,6 +2014,7 @@ let f_known_ctor = fun u -> let cb = fun k -> k ? in match True with True -> cb 
 let f_returned_cb = fun b -> let cb = fun k -> k ? in (match b with True -> cb | False -> cb) (fun z -> positive z)
 let f_ambiguous = fun b -> (match b with True -> (fun z -> positive z) | False -> (fun z -> True)) ?
 let f_ambiguous_cb = fun b -> let cb = fun k -> k ? in (match b with True -> cb | False -> (fun k -> True)) (fun z -> positive z)
+let f_ambiguous_pair = fun b -> let cb1 = fun k -> k ? in let cb2 = fun k -> k ? in let id = fun x -> x in let _ = id (match b with True -> cb1 | False -> (fun k -> True)) (fun z -> positive z) in id (match b with True -> cb2 | False -> (fun k -> True)) (fun z -> positive z)
 |hole} {hole|File "<src>", line 2, characters 46-47:
 Hole in f_shadowed : ∀a. a → Bool
   goal: Integer n
@@ -2045,7 +2046,13 @@ Hole in f_ambiguous : Bool → Bool
 File "<src>", line 6, characters 50-51:
 Hole in f_ambiguous_cb : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
-InvarGenT: 5 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 7, characters 53-54:
+Hole in f_ambiguous_pair : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 7, characters 79-80:
+Hole in f_ambiguous_pair : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: shared closure replay deduplicates a 25-deep call DAG" >:: (fun () ->
       let buf = Buffer.create 1024 in

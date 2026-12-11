@@ -1049,7 +1049,7 @@ and obs_kind =
 type obs_val =
   | Ov_none
   | Ov_exhausted
-  | Ov_ambiguous of obs_val list
+  | Ov_ambiguous of int * obs_val list
   | Ov_cons of int * cns_name * obs_val list * bool
   | Ov_lam of int * obs_arm list * (string * obs_val) list * bool
 
@@ -1065,13 +1065,13 @@ let obs_ambiguous_msg = "hole requirement depends on an unresolved branch"
 let obs_val_id = function
   | Ov_none -> 0
   | Ov_exhausted -> -1
-  | Ov_ambiguous _ -> -2
+  | Ov_ambiguous (id, _) -> id
   | Ov_cons (id, _, _, _) -> id
   | Ov_lam (id, _, _, _) -> id
 
 let obs_val_has_holes = function
   | Ov_none | Ov_exhausted -> false
-  | Ov_ambiguous vs -> vs <> []
+  | Ov_ambiguous (_, vs) -> vs <> []
   | Ov_cons (_, _, _, has_h) -> has_h
   | Ov_lam (_, _, _, has_h) -> has_h
 
@@ -1130,28 +1130,14 @@ let bind_obs_none env vars =
 let collect_hole_vals vs =
   let add acc v =
     match v with
-    | Ov_ambiguous inner -> List.fold_left (fun a x -> if List.exists (fun y -> obs_val_id y = obs_val_id x) a then a else x :: a) acc inner
+    | Ov_ambiguous (_, inner) ->
+      List.fold_left (fun a x ->
+          if List.exists (fun y -> obs_val_id y = obs_val_id x) a then a else x :: a)
+        acc inner
     | _ when obs_val_has_holes v ->
       if List.exists (fun y -> obs_val_id y = obs_val_id v) acc then acc else v :: acc
     | _ -> acc in
-  List.fold_left add [] vs
-
-let join_obs_vals vs =
-  let rec loop acc = function
-    | [] -> acc
-    | v :: rest ->
-      match acc, v with
-      | None, v -> loop (Some v) rest
-      | Some Ov_exhausted, _ | _, Ov_exhausted -> Some Ov_exhausted
-      | Some (Ov_ambiguous a), v ->
-        loop (Some (Ov_ambiguous (collect_hole_vals (v :: a)))) rest
-      | Some v, Ov_ambiguous a ->
-        loop (Some (Ov_ambiguous (collect_hole_vals (v :: a)))) rest
-      | Some v1, v2 when obs_val_id v1 = obs_val_id v2 -> loop (Some v1) rest
-      | Some v1, v2 when obs_val_has_closure v1 || obs_val_has_closure v2 ->
-        loop (Some (Ov_ambiguous (collect_hole_vals [v1; v2]))) rest
-      | Some _, _ -> loop (Some Ov_none) rest in
-  match loop None vs with Some v -> v | None -> Ov_none
+  List.sort (fun a b -> compare (obs_val_id a) (obs_val_id b)) (List.fold_left add [] vs)
 
 let captured_obs_entries fvs env =
   List.filter_map (fun x ->
@@ -1159,7 +1145,7 @@ let captured_obs_entries fvs env =
       | Some (Ov_lam (id, _, _, _) as v) -> Some (x, id, v)
       | Some (Ov_cons (id, _, _, _) as v) -> Some (x, id, v)
       | Some Ov_exhausted -> Some (x, -1, Ov_exhausted)
-      | Some (Ov_ambiguous _ as v) -> Some (x, -2, v)
+      | Some (Ov_ambiguous (id, _) as v) -> Some (x, id, v)
       | _ -> None) fvs
 
 let arm_oes arm =
@@ -1172,6 +1158,7 @@ let run_obs_graph ?on_hole_obs recorded root =
   let visits = ref 0 in
   let lam_intern = Hashtbl.create 32 in
   let cons_intern = Hashtbl.create 32 in
+  let amb_intern = Hashtbl.create 16 in
   let next_val_id = ref 0 in
   let attached_done = Hashtbl.create 32 in
   let has_holes (lo, hi) oe = oe.oe_lo <= oe.oe_hi && oe.oe_lo <= hi && lo <= oe.oe_hi in
@@ -1192,7 +1179,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     let seen = Hashtbl.create 8 in
     let rec mark = function
       | Ov_none | Ov_exhausted -> ()
-      | Ov_ambiguous vs -> List.iter mark vs
+      | Ov_ambiguous (_, vs) -> List.iter mark vs
       | Ov_cons (id, _, vs, has_h) ->
         if has_h && not (Hashtbl.mem seen id) then begin
           Hashtbl.add seen id ();
@@ -1210,6 +1197,32 @@ let run_obs_graph ?on_hole_obs recorded root =
           List.iter (fun (_, cv) -> mark cv) cap_env
         end in
     mark v in
+  let intern_ambiguous vs =
+    let hole_vs = collect_hole_vals vs in
+    let key = List.map obs_val_id hole_vs in
+    match Hashtbl.find_opt amb_intern key with
+    | Some v -> v
+    | None ->
+      incr next_val_id;
+      let v = Ov_ambiguous (!next_val_id, hole_vs) in
+      Hashtbl.add amb_intern key v;
+      v in
+  let join_obs_vals vs =
+    let rec loop acc = function
+      | [] -> acc
+      | v :: rest ->
+        match acc, v with
+        | None, v -> loop (Some v) rest
+        | Some Ov_exhausted, _ | _, Ov_exhausted -> Some Ov_exhausted
+        | Some (Ov_ambiguous (_, a)), v ->
+          loop (Some (intern_ambiguous (v :: a))) rest
+        | Some v, Ov_ambiguous (_, a) ->
+          loop (Some (intern_ambiguous (v :: a))) rest
+        | Some v1, v2 when obs_val_id v1 = obs_val_id v2 -> loop (Some v1) rest
+        | Some v1, v2 when obs_val_has_closure v1 || obs_val_has_closure v2 ->
+          loop (Some (intern_ambiguous [v1; v2])) rest
+        | Some _, _ -> loop (Some Ov_none) rest in
+    match loop None vs with Some v -> v | None -> Ov_none in
   let intern_cons k vs =
     let key = (k, List.map obs_val_id vs) in
     match Hashtbl.find_opt cons_intern key with
@@ -1403,7 +1416,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Ov_exhausted ->
       mark_val_holes_unavailable obs_exhausted_msg allowed v2;
       Ov_exhausted
-    | Ov_ambiguous hole_vs as v ->
+    | Ov_ambiguous (_, hole_vs) as v ->
       List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
       mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
       v
