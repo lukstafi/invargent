@@ -1908,31 +1908,37 @@ let eliminate_premise_eqs ob =
     let goal', _, _ = subst_f_pruning sb ob.goal in
     simplify goal'
 
-let unwitnessed_failure solver sort loc where answer =
+type unwitnessed_kind =
+  | Order_witness
+  | Lattice_witness
+  | Order_and_lattice_witness
+
+let unwitnessed_failure solver kind loc where answer =
   let place = match where with
     | None -> ""
     | Some w -> ", in " ^ w in
-  let detail = match sort with
-    | Order_sort ->
+  let detail = match kind with
+    | Order_witness ->
       "order existential requires a term witness (variable in scope or declared constant)"
-    | Lattice_sort ->
+    | Lattice_witness ->
       "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
-    | _ -> assert false in
+    | Order_and_lattice_witness ->
+      "order and lattice existentials require simultaneous term witnesses" in
   detail ^ place ^ failure_reason_for solver answer, loc, (answer = Smt.Sat)
 
 let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary)
     ?(lattice = LatticeDefs.empty_poset) solver ob =
   let goal = eliminate_premise_eqs ob in
-  let first =
-    match unwitnessed_ex Order_sort goal with
-    | Some (_, ls) -> Some (Order_sort, ls)
-    | None ->
-      match unwitnessed_ex Lattice_sort goal with
-      | Some (_, ls) -> Some (Lattice_sort, ls)
-      | None -> None in
-  match first with
+  let surviving =
+    match unwitnessed_ex Order_sort goal, unwitnessed_ex Lattice_sort goal with
+    | None, None -> None
+    | Some (_, ls), None -> Some (Order_witness, ls)
+    | None, Some (_, ls) -> Some (Lattice_witness, ls)
+    | Some (_, ols), Some (_, lls) ->
+      Some (Order_and_lattice_witness, if ols <> [] then ols else lls) in
+  match surviving with
   | None -> None
-  | Some (sort, ls) ->
+  | Some (kind, ls) ->
     match query ~decl_summary ~lattice solver ob (reject_unwitnessed_ex goal) with
     | Smt.Unsat -> None
     | (Smt.Sat | Smt.Unknown _) as answer ->
@@ -1940,15 +1946,15 @@ let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary)
       let loc, where = match ls with
         | l :: _ -> atom_loc l.atom, Some (where_of l)
         | [] -> dummy_loc, None in
-      Some (sort, answer, loc, where)
+      Some (kind, answer, loc, where)
 
 let diagnose ?(budget = new_diag_budget !timeout_ms)
     ?(decl_summary = SmtDecls.empty_summary) ?(lattice = LatticeDefs.empty_poset) solver ob =
   match query ~decl_summary ~lattice solver ob ob.goal with
   | Smt.Unsat ->
     (match check_term_witnesses ~decl_summary ~lattice solver ob with
-     | Some (sort, answer, loc, where) ->
-       Some (unwitnessed_failure solver sort loc where answer)
+     | Some (kind, answer, loc, where) ->
+       Some (unwitnessed_failure solver kind loc where answer)
      | None -> None)
   | (Smt.Sat | Smt.Unknown _) as answer ->
     Some (diagnose_failure ~budget ~decl_summary ~lattice solver ob answer)
@@ -2095,8 +2101,8 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
             match query ~decl_summary ~lattice solver ob ob.goal with
             | Smt.Unsat ->
               (match check_term_witnesses ~decl_summary ~lattice solver ob with
-               | Some (sort, answer, loc, where) ->
-                 Some (`TermWitness (sort, ob, answer, loc, where))
+               | Some (kind, answer, loc, where) ->
+                 Some (`TermWitness (kind, ob, answer, loc, where))
                | None -> None)
             | (Smt.Sat | Smt.Unknown _) as answer -> Some (`Query (ob, answer)) in
           match fail_opt with
@@ -2118,8 +2124,8 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
       | [] -> List.rev acc
       | `Query (ob, answer) :: rest ->
         take (n - 1) (diagnose_failure ~budget ~decl_summary ~lattice solver ob answer :: acc) rest
-      | `TermWitness (sort, _, answer, loc, where) :: rest ->
-        take (n - 1) (unwitnessed_failure solver sort loc where answer :: acc) rest in
+      | `TermWitness (kind, _, answer, loc, where) :: rest ->
+        take (n - 1) (unwitnessed_failure solver kind loc where answer :: acc) rest in
     take limit [] raw in
   let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->

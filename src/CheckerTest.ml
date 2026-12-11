@@ -3247,12 +3247,23 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
         Checker.check_program
           (probe_ab_prog [eq_fa; eq_gb] [eq_fa; g_leq_top; meet_ab_bot]);
         (* Order and lattice existentials in one Ex must be checked together so
-           neither sort can serve as an unwitnessed escape hatch for the other. *)
+           neither sort can serve as an unwitnessed escape hatch for the other,
+           and a joint failure reports both sorts rather than blaming order alone. *)
         expect_refuted "mixed order and lattice existential with no simultaneous term witness"
-          "existential requires a term witness" (fun () ->
+          "order and lattice existentials require simultaneous term witnesses" (fun () ->
             Checker.check_program (annotated {|
 datatype Gate : order * order * lattice * lattice
 datacons Same : ∀o,p,e,f[o = p && e = f]. Gate (o,p,e,f)
+datatype Out : order * lattice
+datacons Pack : ∀o,p,e,f. (Gate (o,p,e,f) → Bool) ⟶ Out (o,e)
+let rec bad : ∀o,e. Bool → Out (o,e) =
+  fun _ -> Pack (function Same -> assert false)
+|}));
+        expect_refuted "mixed order and lattice existential where only lattice lacks a witness"
+          "order and lattice existentials require simultaneous term witnesses" (fun () ->
+            Checker.check_program (annotated {|
+datatype Gate : order * order * lattice * lattice
+datacons Same : ∀o,p,e,f[p <= p && e = f]. Gate (o,p,e,f)
 datatype Out : order * lattice
 datacons Pack : ∀o,p,e,f. (Gate (o,p,e,f) → Bool) ⟶ Out (o,e)
 let rec bad : ∀o,e. Bool → Out (o,e) =
