@@ -2396,6 +2396,31 @@ class EntryAnyControlsTest(unittest.TestCase):
             md = evaluate.markdown([result], ["spacer"], [], args)
         self.assertIn(r"|  the definition of g \\\| h |", md)
 
+    def test_entry_any_undecided_table_escapes_cells(self):
+        # Every cell in the Undecided table goes through markdown_cell:
+        # backslashes, pipes, and `\|` must all be escaped in order.
+        diag = r"error: a \ b | c \| d"
+        inferred = r"unknown: x \ y | z \| w"
+        row = {
+            "program": r"prog\a|b\|c",
+            "tier": "sprint",
+            "entries_differ": "no",
+            "any_expected": r"exp\1|2\|3",
+            "any_spacer": diag,
+            "spacer": inferred,
+        }
+        md = evaluate.entry_any_markdown([row], ["spacer"], [])
+        self.assertIn(
+            "Undecided under `-horn_entry any`:\n\n"
+            "| program | solver | expected | any | inferred |\n"
+            "|---|---|---|---|---|\n"
+            r"| prog\\a\|b\\\|c | spacer | exp\\1\|2\\\|3 "
+            r"| error: a \\ b \| c \\\| d "
+            r"| unknown: x \\ y \| z \\\| w |"
+            "\n",
+            md,
+        )
+
     def test_entry_any_render_legacy_csv(self):
         with tempfile.TemporaryDirectory(
             prefix="invargent-render-legacy-", dir=temp_parent()
@@ -3808,6 +3833,127 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 "outside the manifest",
                 res_floor_listed.stderr,
             )
+
+    def test_floor_division_tables_escape_cells(self):
+        # floor_division.row must escape backslashes before pipes across
+        # all three tables (Whole programs, Edited variants, and other
+        # division-primitive programs).
+        cell = r"a \ b | c \| d"
+        escaped = r"a \\ b \| c \\\| d"
+        self.assertEqual(floor_division.row([cell]), f"| {escaped} |")
+
+        sig_orig = [r"val f : a \ b | c \| d"]
+        sig_other = [r"val g : x \ y | z \| w"]
+        edit_label = r"guard a \ b | c \| d"
+        results = {
+            r"whole_div\1|2\|3": {
+                "primitives": ["div2"],
+                "calls": 1,
+                "original": {
+                    "outcome": "accepts",
+                    "signature": sig_orig,
+                    "time": "0.10",
+                    "annotations": 0,
+                },
+                "existential": {
+                    "outcome": "rejects",
+                    "time": "0.20",
+                    "annotations": 0,
+                    "message": r"a \ b | c \| d",
+                },
+                "universal": {
+                    "outcome": "accepts",
+                    "signature": sig_other,
+                    "time": "0.30",
+                    "annotations": 0,
+                },
+                "edits": {
+                    "existential": [
+                        {
+                            "file": r"whole_div.existential.a\b|c\|d.gadt",
+                            "edit": edit_label,
+                            "outcome": "accepts",
+                            "signature": sig_orig,
+                            "time": "0.25",
+                            "annotations": 0,
+                        }
+                    ],
+                    "universal": [],
+                },
+            },
+            r"whole_plain\1|2\|3": {
+                "primitives": [],
+                "calls": 0,
+                "original": {
+                    "outcome": "checker error",
+                    "time": "0.05",
+                    "annotations": 0,
+                },
+                "edits": {"existential": [], "universal": []},
+            },
+            r"other_div\1|2\|3": {
+                "primitives": ["div2"],
+                "calls": 1,
+                "original": {
+                    "outcome": "accepts",
+                    "signature": sig_orig,
+                    "time": "0.11",
+                    "annotations": 0,
+                },
+                "existential": {
+                    "outcome": "checker rejects",
+                    "time": "0.21",
+                    "annotations": 0,
+                },
+                "universal": {
+                    "outcome": "accepts",
+                    "signature": sig_other,
+                    "time": "0.31",
+                    "annotations": 0,
+                },
+                "edits": {"existential": [], "universal": []},
+            },
+        }
+        args = types.SimpleNamespace(infer_timeout=180)
+        md = floor_division.markdown(
+            results,
+            [r"whole_div\1|2\|3", r"whole_plain\1|2\|3"],
+            ["test: 1"],
+            args,
+        )
+        # Whole programs table: primitive row and non-primitive row.
+        # Plain-text cells double backslashes before escaping pipes; inline
+        # code spans from sig_cell escape only pipes so GFM keeps literal
+        # backslashes undoubled.
+        self.assertIn(
+            r"| whole_div\\1\|2\\\|3 | accepts "
+            r"| `val f : a \ b \| c \\| d` | 0.10 "
+            r"| rejects |  | 0.20 "
+            r"| guard a \\ b \| c \\\| d "
+            r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.30 "
+            r"| no matching signature |",
+            md,
+        )
+        self.assertIn(
+            r"| whole_plain\\1\|2\\\|3 | checker error "
+            r"|  | 0.05 | no division primitive |  |  | baseline unavailable "
+            r"| no division primitive |  |  | baseline unavailable |",
+            md,
+        )
+        # Edited variants table.
+        self.assertIn(
+            r"| whole_div.existential.a\\b\|c\\\|d.gadt "
+            r"| guard a \\ b \| c \\\| d | accepts | same | 0.25 |",
+            md,
+        )
+        # Other division-primitive programs table.
+        self.assertIn(
+            r"| other_div\\1\|2\\\|3 | accepts "
+            r"| `val f : a \ b \| c \\| d` | 0.11 "
+            r"| checker rejects |  | 0.21 "
+            r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.31 |",
+            md,
+        )
 
 
 class SelectionValidationTest(unittest.TestCase):
