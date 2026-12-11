@@ -1159,6 +1159,113 @@ with TemporaryDirectory() as tmp:
     assert oc0["returncode"] is None and oc0.get("launch_error"), oc0
     assert any("failed to launch ocaml" in e for e in data_bad_ocaml["errors"]), data_bad_ocaml["errors"]
 
+    # 4. Missing supervisor status is a supervision error (returncode=None), never child exit 1,
+    # even under --strict --mode none.
+    rc_empty, err_empty = replay_controls._decode_supervisor_status(b"", 1)
+    assert rc_empty is None and "without reporting child status" in err_empty, (rc_empty, err_empty)
+
+    def _silent_exit_supervisor(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
+        life_r, life_w = os.pipe()
+        status_r, status_w = os.pipe()
+        os.close(life_r)
+        os.close(status_w)
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.exit(1)"],
+            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr, start_new_session=True,
+        )
+        return proc, life_w, status_r
+
+    orig_popen_sup = replay_controls._popen_supervised
+    try:
+        replay_controls._popen_supervised = _silent_exit_supervisor
+        res_missing = replay_controls.run_control(
+            launch_driver, compiler, mode="none", strict=True, timeout=5,
+        )
+    finally:
+        replay_controls._popen_supervised = orig_popen_sup
+    assert res_missing.returncode is None, res_missing
+    assert any("without reporting child status" in e for e in res_missing.errors), res_missing.errors
+
+    # 5. Large status payload (> 64 KiB pipe buffer) drains before wait without deadlocking,
+    # in both _run_child_tied_to_parent and run_control.
+    big_msg = "Exec format error: " + ("x" * (128 * 1024))
+    big_payload = json.dumps({"kind": "launch_error", "message": big_msg})
+
+    def _big_status_supervisor(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
+        life_r, life_w = os.pipe()
+        status_r, status_w = os.pipe()
+        os.set_inheritable(status_w, True)
+        os.close(life_r)
+        writer_code = (
+            "import os, sys\n"
+            f"fd = int(sys.argv[1])\n"
+            f"data = {big_payload!r}.encode('utf-8')\n"
+            "view = memoryview(data)\n"
+            "n = 0\n"
+            "while n < len(data):\n"
+            "    n += os.write(fd, view[n:])\n"
+            "os.close(fd)\n"
+            "sys.exit(126)\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", writer_code, str(status_w)],
+            cwd=cwd, env=env, text=text, stdout=stdout, stderr=stderr,
+            start_new_session=True, pass_fds=(status_w,),
+        )
+        os.close(status_w)
+        return proc, life_w, status_r
+
+    try:
+        replay_controls._popen_supervised = _big_status_supervisor
+        rc_big, err_big = replay_controls._run_child_tied_to_parent(["ignored"])
+        assert rc_big is None and err_big == big_msg, (rc_big, len(err_big or ""))
+        res_big = replay_controls.run_control(
+            launch_driver, compiler, mode="none", strict=True, timeout=5,
+        )
+    finally:
+        replay_controls._popen_supervised = orig_popen_sup
+    assert res_big.timed_out is False and res_big.returncode is None, res_big
+    assert any(big_msg in e for e in res_big.errors), res_big.errors
+
+    # 6. Supervisor uses selectors (no 1024-fd select() limit) when descriptors >= 1024 are used.
+    import resource as _resource
+    soft_nofile, _ = _resource.getrlimit(_resource.RLIMIT_NOFILE)
+    if soft_nofile > 1100:
+        life_r, life_w = os.pipe()
+        status_r, status_w = os.pipe()
+        high_life_r = None
+        try:
+            high_life_r = fcntl.fcntl(life_r, fcntl.F_DUPFD, 1050)
+            os.close(life_r)
+            life_r = None
+            os.set_inheritable(high_life_r, True)
+            os.set_inheritable(status_w, True)
+            proc = subprocess.Popen(
+                [
+                    sys.executable, str(REPLAY_CONTROLS),
+                    "--_supervise", str(high_life_r), str(status_w), "--",
+                    sys.executable, "-c", "import sys; sys.exit(42)",
+                ],
+                start_new_session=True,
+                pass_fds=(high_life_r, status_w),
+            )
+            os.close(high_life_r)
+            high_life_r = None
+            os.close(status_w)
+            status_w = None
+            raw = replay_controls._read_all_fd(status_r)
+            status_r = None
+            proc_rc = proc.wait(timeout=10)
+            rc_high, err_high = replay_controls._decode_supervisor_status(raw, proc_rc)
+            assert rc_high == 42 and err_high is None, (rc_high, err_high, proc_rc)
+        finally:
+            for fd in (life_r, high_life_r, life_w, status_r, status_w):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
 
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)

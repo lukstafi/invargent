@@ -43,7 +43,7 @@ import os
 from pathlib import Path
 import re
 import resource
-import select
+import selectors
 import shlex
 import shutil
 import signal
@@ -286,17 +286,23 @@ def _read_all_fd(fd):
 
 
 def _decode_supervisor_status(raw, fallback_rc):
-    if raw:
-        try:
-            payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            payload = None
-        if isinstance(payload, dict):
-            if payload.get("kind") == "exit":
-                return payload.get("returncode"), None
-            if payload.get("kind") == "launch_error":
-                return None, payload.get("message") or "failed to launch child"
-    return fallback_rc, None
+    """Decode supervisor status JSON into (signed_returncode, error_message).
+
+    Never substitutes the supervisor's own exit code as a child returncode: an empty
+    or invalid payload is reported as a supervision error with returncode=None.
+    """
+    if not raw:
+        return None, f"supervisor exited without reporting child status (supervisor rc={fallback_rc})"
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        return None, f"supervisor reported malformed status (supervisor rc={fallback_rc}): {err}"
+    if isinstance(payload, dict):
+        if payload.get("kind") == "exit":
+            return payload.get("returncode"), None
+        if payload.get("kind") == "launch_error":
+            return None, payload.get("message") or "failed to launch child"
+    return None, f"supervisor reported unexpected status (supervisor rc={fallback_rc}): {payload!r}"
 
 
 def _popen_supervised(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
@@ -363,73 +369,74 @@ def _run_supervisor(life_r, status_w, cmd):
             except OSError:
                 pass
 
-    ready, _, _ = select.select([life_r], [], [], 0)
-    if ready:
-        os.close(life_r)
-        os.close(status_w)
-        os._exit(1)
-
-    def _on_term(_signum, _frame):
-        os.killpg(os.getpgrp(), signal.SIGKILL)
-
-    signal.signal(signal.SIGTERM, _on_term)
-
-    done_r, done_w = os.pipe()
+    selector = selectors.DefaultSelector()
     try:
-        child = subprocess.Popen(cmd, close_fds=True)
-    except OSError as err:
-        _send_status({
-            "kind": "launch_error",
-            "errno": err.errno,
-            "strerror": err.strerror,
-            "filename": err.filename,
-            "message": str(err),
-        })
-        os.close(life_r)
-        os.close(done_r)
-        os.close(done_w)
-        os._exit(126)
-    except BaseException:
-        os.close(life_r)
-        os.close(status_w)
-        os.close(done_r)
-        os.close(done_w)
-        raise
+        selector.register(life_r, selectors.EVENT_READ)
+        if selector.select(timeout=0):
+            os.close(life_r)
+            os.close(status_w)
+            os._exit(1)
 
-    result = [None]
+        def _on_term(_signum, _frame):
+            os.killpg(os.getpgrp(), signal.SIGKILL)
 
-    def _wait_child():
-        result[0] = child.wait()
+        signal.signal(signal.SIGTERM, _on_term)
+
+        done_r, done_w = os.pipe()
         try:
-            os.write(done_w, b"x")
-        except OSError:
-            pass
+            child = subprocess.Popen(cmd, close_fds=True)
+        except OSError as err:
+            _send_status({
+                "kind": "launch_error",
+                "errno": err.errno,
+                "strerror": err.strerror,
+                "filename": err.filename,
+                "message": str(err),
+            })
+            os.close(life_r)
+            os.close(done_r)
+            os.close(done_w)
+            os._exit(126)
+        except BaseException:
+            os.close(life_r)
+            os.close(status_w)
+            os.close(done_r)
+            os.close(done_w)
+            raise
 
-    waiter = threading.Thread(target=_wait_child, daemon=True)
-    waiter.start()
+        result = [None]
 
-    ready, _, _ = select.select([life_r, done_r], [], [])
-    if life_r in ready and done_r not in ready:
-        os.killpg(os.getpgrp(), signal.SIGKILL)
-    waiter.join()
-    os.close(life_r)
-    os.close(done_r)
-    os.close(done_w)
-    _send_status({"kind": "exit", "returncode": result[0]})
-    os._exit(0)
+        def _wait_child():
+            result[0] = child.wait()
+            try:
+                os.write(done_w, b"x")
+            except OSError:
+                pass
+
+        waiter = threading.Thread(target=_wait_child, daemon=True)
+        waiter.start()
+
+        selector.register(done_r, selectors.EVENT_READ)
+        ready_fds = {key.fd for key, _ in selector.select()}
+        if life_r in ready_fds and done_r not in ready_fds:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        waiter.join()
+        os.close(life_r)
+        os.close(done_r)
+        os.close(done_w)
+        _send_status({"kind": "exit", "returncode": result[0]})
+        os._exit(0)
+    finally:
+        selector.close()
 
 
 def _run_child_tied_to_parent(cmd):
-    """Run cmd under a supervised session; return (signed_returncode, launch_error)."""
+    """Run cmd under a supervised session; return (signed_returncode, error_message)."""
     proc, life_w, status_r = _popen_supervised(cmd)
 
     def _on_term(signum, _frame):
         try:
             os.close(life_w)
-        except OSError:
-            pass
-        try:
-            os.close(status_r)
         except OSError:
             pass
         try:
@@ -441,9 +448,11 @@ def _run_child_tied_to_parent(cmd):
 
     prev_term = signal.signal(signal.SIGTERM, _on_term)
     try:
-        proc_rc = proc.wait()
+        # Drain status_r before waiting for proc so a large status payload can never
+        # fill the pipe buffer and deadlock the supervisor.
         raw_status = _read_all_fd(status_r)
         status_r = None
+        proc_rc = proc.wait()
         return _decode_supervisor_status(raw_status, proc_rc)
     finally:
         signal.signal(signal.SIGTERM, prev_term)
@@ -1149,13 +1158,23 @@ def run_control(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        # Drain sup_status_r concurrently with communicate() so a large status payload
+        # can never fill the pipe buffer and block the supervisor before it exits.
+        raw_status_box = [b""]
+
+        def _drain_status(fd):
+            raw_status_box[0] = _read_all_fd(fd)
+
+        status_reader = threading.Thread(target=_drain_status, args=(sup_status_r,), daemon=True)
+        status_reader.start()
         timed_out = False
         driver_launch_error = None
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-            raw_status = _read_all_fd(sup_status_r)
-            sup_status_r = None
-            returncode, driver_launch_error = _decode_supervisor_status(raw_status, process.returncode)
+            status_reader.join()
+            returncode, driver_launch_error = _decode_supervisor_status(
+                raw_status_box[0], process.returncode
+            )
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
@@ -1168,6 +1187,7 @@ def run_control(
             except ProcessLookupError:
                 pass
             stdout, stderr = process.communicate()
+            status_reader.join()
             returncode = None
         except BaseException:
             if sup_w_fd is not None:
@@ -1180,16 +1200,12 @@ def run_control(
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            status_reader.join()
             raise
         finally:
             if sup_w_fd is not None:
                 try:
                     os.close(sup_w_fd)
-                except OSError:
-                    pass
-            if sup_status_r is not None:
-                try:
-                    os.close(sup_status_r)
                 except OSError:
                     pass
         seconds = time.monotonic() - start
