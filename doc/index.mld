@@ -36,6 +36,7 @@ Constraint generation and fixpoint search coupled to [NumS] and the legacy sort 
 - {{:../invargent_old_search@c32d1b4d57ae/OrderS/index.html}[OrderS]} — Closed-world order sort operations.
 - {{:../invargent_old_search@c32d1b4d57ae/LatticeS/index.html}[LatticeS]} — Open-world distributive lattice sort operations.
 - {{:../invargent_old_search@c32d1b4d57ae/NumS/index.html}[NumS]} — Numeric sort operations (linear solving, projection, abduction, generalization).
+- {{:../invargent_old_search@c32d1b4d57ae/Contract/index.html}[Contract]} — Rigid written-scheme checking, counterexample-certified entailment, and refusal reports.
 - {{:../invargent_old_search@c32d1b4d57ae/Proposer/index.html}[Proposer]} — Proposer interface and single strategy driver.
 - {{:../invargent_old_search@c32d1b4d57ae/Infer/index.html}[Infer]} — Constraint generation, normalization, and per-item inference driver.
 - {{:../invargent_old_search@c32d1b4d57ae/DisjElim/index.html}[DisjElim]} — Multi-sort disjunction elimination and anti-unification.

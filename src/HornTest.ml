@@ -1606,4 +1606,16 @@ let later_ok = need_pos 2
             with_settings ~output:long_out (fun () -> Horn.export ~source:"test" annot);
             assert_bool "255-byte export succeeds"
               (String.ends_with ~suffix:"\n(check-sat)\n" (InvarGenTTest.input_file long_out))));
+    "#468: flexible _ written scheme exports its solved precondition to Horn clauses" >:: (fun () ->
+        let src = {|
+external let need : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+let rec f : ∀n[_]. Integer n → Bool = fun x -> need x
+|} in
+        let annot, clauses_text = export src in
+        Checker.check_program annot;
+        assert_bool ("expected no unknown predicate pre_f for written flexible scheme:\n" ^ clauses_text)
+          (not (contains clauses_text "pre_f"));
+        assert_bool ("expected solved precondition (0 <= n) in Horn clauses:\n" ^ clauses_text)
+          (contains clauses_text "(<= 0");
+        check_answer annot);
   ]
