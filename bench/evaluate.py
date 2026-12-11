@@ -2700,7 +2700,8 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         out += ["Undecided under `-horn_entry any`:", ""]
         head = ["program", "solver", "expected", "any", "inferred"]
         out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-        out += ["| " + " | ".join(row) + " |" for row in undecided]
+        out += ["| " + " | ".join(markdown_cell(c) for c in row) + " |"
+                for row in undecided]
         out.append("")
     near_cap = near_cap_answer_checks(rs, header)
     if near_cap:

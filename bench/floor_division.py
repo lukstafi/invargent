@@ -206,7 +206,7 @@ def needed(r, form):
 
 
 def row(cells):
-    return "| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |"
+    return "| " + " | ".join(ev.markdown_cell(c) for c in cells) + " |"
 
 
 def table(names, results, with_needed):
