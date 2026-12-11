@@ -1491,6 +1491,10 @@ let rec quantified = function
   | Imp (_, f) -> quantified f
   | All _ | Ex _ | SatEx _ -> true
 
+let is_witnessed_sort = function
+  | Order_sort | Lattice_sort -> true
+  | Int_sort | Num_sort | Type_sort -> false
+
 let rec unwitnessed_ex sort = function
   | Atoms _ | SatEx _ -> None
   | Conj fs -> List.find_map (unwitnessed_ex sort) fs
@@ -1500,19 +1504,21 @@ let rec unwitnessed_ex sort = function
     if svs <> [] then Some (svs, leaves_of body)
     else unwitnessed_ex sort body
 
-let rec reject_unwitnessed_ex sort = function
+let rec reject_unwitnessed_ex = function
   | (Atoms _ | SatEx _) as f -> f
-  | Conj fs -> Conj (List.map (reject_unwitnessed_ex sort) fs)
-  | Imp (p, g) -> Imp (p, reject_unwitnessed_ex sort g)
-  | All (vs, g) -> All (vs, reject_unwitnessed_ex sort g)
+  | Conj fs -> Conj (List.map reject_unwitnessed_ex fs)
+  | Imp (p, g) -> Imp (p, reject_unwitnessed_ex g)
+  | All (vs, g) -> All (vs, reject_unwitnessed_ex g)
   | Ex (vs, body) ->
-    let svs, rest = List.partition (fun v -> var_sort v = sort) vs in
-    if svs <> [] then
-      (* If [body] holds for every value of [svs], then [Bot] (a valid closed
-         term of the sort) witnesses [svs]. *)
-      all svs (ex rest (reject_unwitnessed_ex sort body))
+    let wvs, rest = List.partition (fun v -> is_witnessed_sort (var_sort v)) vs in
+    if wvs <> [] then
+      (* If [body] holds for every value of [wvs], then [Bot] (a valid closed
+         term of each witnessed sort) witnesses [wvs]. Checking [Order_sort]
+         and [Lattice_sort] together prevents either sort from serving as an
+         unwitnessed escape hatch for the other. *)
+      all wvs (ex rest (reject_unwitnessed_ex body))
     else
-      Ex (vs, reject_unwitnessed_ex sort body)
+      Ex (vs, reject_unwitnessed_ex body)
 
 let rec typ_has_nonlinear = function
   | TVar _ -> false
@@ -1902,21 +1908,6 @@ let eliminate_premise_eqs ob =
     let goal', _, _ = subst_f_pruning sb ob.goal in
     simplify goal'
 
-let check_term_witness ?(decl_summary = SmtDecls.empty_summary)
-    ?(lattice = LatticeDefs.empty_poset) sort solver ob =
-  let goal = eliminate_premise_eqs ob in
-  match unwitnessed_ex sort goal with
-  | None -> None
-  | Some (_, ls) ->
-    match query ~decl_summary ~lattice solver ob (reject_unwitnessed_ex sort goal) with
-    | Smt.Unsat -> None
-    | (Smt.Sat | Smt.Unknown _) as answer ->
-      let ls = if ls <> [] then ls else leaves_of goal in
-      let loc, where = match ls with
-        | l :: _ -> atom_loc l.atom, Some (where_of l)
-        | [] -> dummy_loc, None in
-      Some (answer, loc, where)
-
 let unwitnessed_failure solver sort loc where answer =
   let place = match where with
     | None -> ""
@@ -1931,12 +1922,25 @@ let unwitnessed_failure solver sort loc where answer =
 
 let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary)
     ?(lattice = LatticeDefs.empty_poset) solver ob =
-  match check_term_witness ~decl_summary ~lattice Order_sort solver ob with
-  | Some (answer, loc, where) -> Some (Order_sort, answer, loc, where)
-  | None ->
-    match check_term_witness ~decl_summary ~lattice Lattice_sort solver ob with
-    | Some (answer, loc, where) -> Some (Lattice_sort, answer, loc, where)
-    | None -> None
+  let goal = eliminate_premise_eqs ob in
+  let first =
+    match unwitnessed_ex Order_sort goal with
+    | Some (_, ls) -> Some (Order_sort, ls)
+    | None ->
+      match unwitnessed_ex Lattice_sort goal with
+      | Some (_, ls) -> Some (Lattice_sort, ls)
+      | None -> None in
+  match first with
+  | None -> None
+  | Some (sort, ls) ->
+    match query ~decl_summary ~lattice solver ob (reject_unwitnessed_ex goal) with
+    | Smt.Unsat -> None
+    | (Smt.Sat | Smt.Unknown _) as answer ->
+      let ls = if ls <> [] then ls else leaves_of goal in
+      let loc, where = match ls with
+        | l :: _ -> atom_loc l.atom, Some (where_of l)
+        | [] -> dummy_loc, None in
+      Some (sort, answer, loc, where)
 
 let diagnose ?(budget = new_diag_budget !timeout_ms)
     ?(decl_summary = SmtDecls.empty_summary) ?(lattice = LatticeDefs.empty_poset) solver ob =

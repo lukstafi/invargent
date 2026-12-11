@@ -3073,7 +3073,7 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
           "lattice existential requires a term witness" (fun () ->
             Checker.check_items_by_lattice ["strengthen_sound", strengthen_soundness, lat_ac]);
         (* Non-hoistable outer equality beside an open-world SatEx conjunct (A /\ B = Bot)
-           pins only A via v_A = A and keeps B existential: accepted before Sub, refuted after. *)
+           aliases only the outer definition and leaves A and B existential: accepted before Sub, refuted after. *)
         let lat_ab_sub = match LatticeDefs.build_poset [["Sub"; "A"]; ["Sub"; "B"]] with
           | Ok p -> p | Error m -> assert_failure m in
         let nonhoist_open_world =
@@ -3218,6 +3218,18 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
         let g_leq_top = lat_leq (LatticeDefs.LVar g) LatticeDefs.Top in
         Checker.check_program
           (probe_ab_prog [eq_fa; eq_gb] [eq_fa; g_leq_top; meet_ab_bot]);
+        (* Order and lattice existentials in one Ex must be checked together so
+           neither sort can serve as an unwitnessed escape hatch for the other. *)
+        expect_refuted "mixed order and lattice existential with no simultaneous term witness"
+          "existential requires a term witness" (fun () ->
+            Checker.check_program (annotated {|
+datatype Gate : order * order * lattice * lattice
+datacons Same : ∀o,p,e,f[o = p && e = f]. Gate (o,p,e,f)
+datatype Out : order * lattice
+datacons Pack : ∀o,p,e,f. (Gate (o,p,e,f) → Bool) ⟶ Out (o,e)
+let rec bad : ∀o,e. Bool → Out (o,e) =
+  fun _ -> Pack (function Same -> assert false)
+|}));
 
         (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
         Checker.check_program (annotated {|
