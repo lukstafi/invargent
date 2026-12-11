@@ -1399,6 +1399,99 @@ time.sleep(15)
         os.close(life_w)
         replay_controls._unlink_quiet(inner_status)
 
+    # 8. Inherited blocked SIGCHLD must not turn a delayed exit 0 into a timeout.
+    delayed_driver = work / "delayed_driver.py"
+    delayed_driver.write_text('''"""Stand-in driver that sleeps briefly and exits 0."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import time
+time.sleep(0.15)
+print("delayed driver finished")
+''', encoding="utf-8")
+    blocked_sigchld_code = (
+        "import signal, subprocess, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})\n"
+        "res = subprocess.run([\n"
+        f"    sys.executable, {str(REPLAY_CONTROLS)!r},\n"
+        f"    '--compiler', {str(compiler)!r}, '--mode', 'none', '--timeout', '5',\n"
+        f"    '--json', {str(delayed_driver)!r},\n"
+        "], text=True, capture_output=True, timeout=10)\n"
+        "sys.stdout.write(res.stdout)\n"
+        "sys.stderr.write(res.stderr)\n"
+        "sys.exit(res.returncode)\n"
+    )
+    res_masked = subprocess.run(
+        [sys.executable, "-c", blocked_sigchld_code],
+        cwd=HERE,
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    assert res_masked.returncode == 0, res_masked.stdout + res_masked.stderr
+    data_masked = json.loads(res_masked.stdout)
+    assert data_masked["timed_out"] is False and data_masked["returncode"] == 0, data_masked
+
+    # 9. SIGTERM during _run_child_tied_to_parent's proc.wait() must release the child's lock
+    # and exit promptly without deadlocking on CPython 3.9's non-reentrant Popen.wait() lock.
+    term_lock = work / "sigterm_shim.lock"
+    term_ready = work / "sigterm_shim.ready"
+    term_child_code = (
+        "import fcntl, os, time; from pathlib import Path; "
+        f"fd = os.open({str(term_lock)!r}, os.O_CREAT | os.O_RDWR, 0o644); "
+        "fcntl.flock(fd, fcntl.LOCK_EX); "
+        f"r = Path({str(term_ready)!r}); "
+        "t = r.with_name(r.name + '.tmp'); t.write_text('ready'); t.replace(r); "
+        "time.sleep(15)"
+    )
+    term_shim_code = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(HERE)!r})\n"
+        "import replay_controls\n"
+        f"replay_controls._run_child_tied_to_parent([sys.executable, '-c', {term_child_code!r}], "
+        f"status_dir={str(work)!r})\n"
+    )
+    shim_proc = subprocess.Popen(
+        [sys.executable, "-c", term_shim_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_file(term_ready, timeout=10.0)
+        assert _is_lock_held(term_lock), "child lock was not held before SIGTERM"
+        shim_proc.send_signal(signal.SIGTERM)
+        shim_rc = shim_proc.wait(timeout=5.0)
+    finally:
+        if shim_proc.poll() is None:
+            shim_proc.kill()
+            shim_proc.wait(timeout=5.0)
+    assert shim_rc == 128 + signal.SIGTERM, shim_rc
+    _wait_for_lock_release(term_lock)
+
+    # 10. A failing mkstemp in _popen_supervised must not leak pipe descriptors.
+    import errno as _errno
+    orig_mkstemp = replay_controls.tempfile.mkstemp
+
+    def _enospc_mkstemp(*_args, **_kwargs):
+        raise OSError(_errno.ENOSPC, "No space left on device")
+
+    probe_before = os.dup(0)
+    os.close(probe_before)
+    try:
+        replay_controls.tempfile.mkstemp = _enospc_mkstemp
+        for _ in range(4):
+            enospc_hit = False
+            try:
+                replay_controls._popen_supervised([sys.executable, "-c", "pass"])
+            except OSError as err:
+                enospc_hit = err.errno == _errno.ENOSPC
+            assert enospc_hit, "expected OSError(ENOSPC) from mkstemp"
+    finally:
+        replay_controls.tempfile.mkstemp = orig_mkstemp
+    probe_after = os.dup(0)
+    os.close(probe_after)
+    assert probe_after == probe_before, f"leaked {probe_after - probe_before} fd(s) on mkstemp failure"
+
 
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)

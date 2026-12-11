@@ -317,11 +317,15 @@ def _popen_supervised(
     Popen.returncode or explicit OSError launch failure to status_path with no pipe
     buffer limit and no helper threads.
     """
-    life_r, life_w = os.pipe()
     status_fd, status_path = tempfile.mkstemp(
         prefix="jca-sup-", suffix=".json", dir=str(status_dir) if status_dir is not None else None
     )
     os.close(status_fd)
+    try:
+        life_r, life_w = os.pipe()
+    except BaseException:
+        _unlink_quiet(status_path)
+        raise
     os.set_inheritable(life_r, True)
     os.set_inheritable(life_w, False)
     supervisor_cmd = [
@@ -356,9 +360,10 @@ def _popen_supervised(
 def _run_supervisor(life_r, status_path, cmd):
     """Session leader: spawn cmd in this process group and report signed status or launch error.
 
-    Uses SIGCHLD + signal.set_wakeup_fd + selectors.DefaultSelector (zero threads,
-    no 1024-fd limit) and a per-invocation status file (no pipe buffer limit). All
-    supervision setup runs before Popen, and any error after Popen kills the group.
+    Uses selectors.DefaultSelector with a bounded wait and child.poll() (zero threads,
+    no 1024-fd limit, independent of inherited SIGCHLD masks) and a per-invocation
+    status file (no pipe buffer limit). All supervision setup runs before Popen, and
+    any error after Popen kills the group.
     """
     def _write_status(payload):
         try:
@@ -366,9 +371,6 @@ def _run_supervisor(life_r, status_path, cmd):
         except OSError:
             pass
 
-    sig_r, sig_w = os.pipe()
-    os.set_blocking(sig_r, False)
-    os.set_blocking(sig_w, False)
     selector = selectors.DefaultSelector()
     try:
         selector.register(life_r, selectors.EVENT_READ)
@@ -379,9 +381,6 @@ def _run_supervisor(life_r, status_path, cmd):
             os.killpg(os.getpgrp(), signal.SIGKILL)
 
         signal.signal(signal.SIGTERM, _on_term)
-        signal.signal(signal.SIGCHLD, lambda _signum, _frame: None)
-        signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
-        selector.register(sig_r, selectors.EVENT_READ)
 
         try:
             child = subprocess.Popen(cmd, close_fds=True)
@@ -400,14 +399,8 @@ def _run_supervisor(life_r, status_path, cmd):
                 rc = child.poll()
                 if rc is not None:
                     break
-                ready_fds = {key.fd for key, _ in selector.select()}
-                if life_r in ready_fds:
+                if selector.select(timeout=0.05):
                     os.killpg(os.getpgrp(), signal.SIGKILL)
-                if sig_r in ready_fds:
-                    try:
-                        os.read(sig_r, 4096)
-                    except BlockingIOError:
-                        pass
         except BaseException:
             os.killpg(os.getpgrp(), signal.SIGKILL)
             raise
@@ -416,11 +409,10 @@ def _run_supervisor(life_r, status_path, cmd):
         os._exit(0)
     finally:
         selector.close()
-        for fd in (life_r, sig_r, sig_w):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        try:
+            os.close(life_r)
+        except OSError:
+            pass
 
 
 def _run_child_tied_to_parent(cmd, *, status_dir=None):
@@ -428,17 +420,9 @@ def _run_child_tied_to_parent(cmd, *, status_dir=None):
     proc, life_w, status_path = _popen_supervised(cmd, status_dir=status_dir)
 
     def _on_term(signum, _frame):
-        try:
-            os.close(life_w)
-        except OSError:
-            pass
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
-        _unlink_quiet(status_path)
-        sys.exit(128 + signum)
+        # Raise out of proc.wait() so the exception block below closes the lifetime
+        # pipe, kills the group, and reaps proc once without re-entering Popen.wait().
+        raise SystemExit(128 + signum)
 
     prev_term = None
     try:
