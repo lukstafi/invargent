@@ -2707,6 +2707,26 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
                 ]);
             ]) in
         Checker.check_items_by_lattice ["capture_trivial", cap_trivial_satex, lat_a];
+        (* Dependent outer equality that also discharges the whole SatEx under
+           global coordinates must not lose its witness to the capture guard. *)
+        let b = VNam (Type_sort, "b") in
+        let bool_ty = TCons (booltype, []) in
+        let id_sch =
+          ([b],
+           [lat_eq (LatticeDefs.LVar e)
+              (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A"))],
+           Fun (TVar b, TVar b)) in
+        let dep_eq_prog = [
+          ILatticeDecl (None, [["A"]], lc);
+          ILetRecVal (None, "outer",
+            Lam (None, [(PVar ("x", lc), [],
+              Letrec (None, (id_sch, true, Inferred), "id",
+                Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                App (Var ("id", lc), Var ("x", lc), lc), lc))], lc),
+            ([], [], Fun (bool_ty, bool_ty)),
+            [], no_choices, Written, lc);
+        ] in
+        Checker.check_program dep_eq_prog;
 
         (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
         Checker.check_program (annotated {|

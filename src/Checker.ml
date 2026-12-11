@@ -1144,14 +1144,16 @@ let rec simplify f =
       eliminate (vars_of_list vs) VarMap.empty VarMap.empty VarSet.empty ls in
     let st = {flex; sb; origins; blocked = VarSet.empty} in
     let restored = ref [] in
-    (* Pre-simplify [rest] when a substitution would capture a [SatEx]
-       coordinate so trivial inner [SatEx] checks disappear before we back out
-       outer definitions. *)
+    (* When an outer defining substitution would introduce a declared lattice
+       constant into a [SatEx], try the outer coordinates as a witness for the
+       whole [SatEx]: if substituting [st.sb] simplifies it to trivial truth,
+       discharge it (the global coordinates satisfy the up-set axioms). Any
+       remaining [SatEx] keeps the capture guard and backs out the binding. *)
     let rest =
       if VarSet.is_empty (lattice_capture_bindings st.sb rest) then rest
       else
         List.filter (function Conj [] | Atoms [] -> false | _ -> true)
-          (List.map simplify rest) in
+          (List.map (discharge_satex_under st.sb VarSet.empty) rest) in
     let cap_bad = lattice_capture_bindings st.sb rest in
     if not (VarSet.is_empty cap_bad) then
       restored := back_out_state st cap_bad @ !restored;
@@ -1187,6 +1189,34 @@ let rec simplify f =
     match body with
     | Conj [] | Atoms [] -> Conj []
     | _ -> all hvs (imp heqs body)
+
+(* Try the outer coordinates (via [sb]) as a witness for each whole [SatEx].
+   If substituting [sb] simplifies a [SatEx] to trivial truth, discharge it;
+   otherwise leave it untouched for the capture guard. *)
+and discharge_satex_under sb bound = function
+  | Atoms _ as f -> f
+  | Conj fs ->
+    (match List.filter (function Conj [] | Atoms [] -> false | _ -> true)
+             (List.map (discharge_satex_under sb bound) fs) with
+     | [f] -> f
+     | fs -> Conj fs)
+  | Imp (p, f) -> imp p (discharge_satex_under sb bound f)
+  | All (ws, f) -> all ws (discharge_satex_under sb (add_vars ws bound) f)
+  | Ex (ws, f) -> ex ws (discharge_satex_under sb (add_vars ws bound) f)
+  | SatEx _ as sf ->
+    let sb' =
+      if VarSet.is_empty bound then sb
+      else
+        VarMap.filter (fun v (rhs, _) ->
+            not (VarSet.mem v bound)
+            && VarSet.is_empty (VarSet.inter bound (fvs_typ rhs))) sb in
+    let discharged =
+      try
+        match simplify (subst_f sb' sf) with
+        | Conj [] | Atoms [] -> true
+        | _ -> false
+      with e when is_int_overflow e -> false in
+    if discharged then Conj [] else sf
 
 (* Give each group of existentials only the conjuncts that mention it:
    [(∃x. A) ∧ B] when [x] is not free in [B]. Keep [SatEx] unsplit so a
