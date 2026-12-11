@@ -95,6 +95,12 @@ type formula = atom list
 
 val is_nonlinear_atom : atom -> bool
 val is_nonlinear_rational_atom : atom -> bool
+(** Exact integrality check for a linear or polynomial equation/inequality.
+    Expands [t1 - t2] via [diff_poly] and requires every surviving nonzero
+    monomial to have an integer coefficient and only [Int_sort] variables
+    ([integer_poly]). Fails closed to [false] when expansion exceeds
+    {!max_poly_monomials}, and returns [false] for [Opti] and [Subopti]. *)
+val is_integral_atom : atom -> bool
 
 (** The complement of a weak inequality between integer terms. *)
 val int_complement : atom -> atom option
@@ -163,3 +169,30 @@ val ratio_of_pair : int -> int -> ratio
 val div_ratio : ratio -> ratio -> ratio
 val inv_ratio : ratio -> ratio
 val equal_ratio : ratio -> ratio -> bool
+
+(** [Redundant] means every fit seen so far would leave the inferred
+    equations unchanged. *)
+type opportunity = Unseen | Redundant | Possible
+
+(** Search modes read by numeric abduction. *)
+type search_mode = Ordinary | Observe of opportunity ref | Recover
+
+type fits = {
+  affine : search_mode;
+  joint : search_mode;
+  guard : search_mode;
+}
+
+val ordinary_fits : fits
+
+(** Accounting buckets for the guarded-search work budget. *)
+type guard_work_kind =
+  | Guard_separator
+  | Guard_validate
+  | Guard_candidate
+  | Guard_candidate_prep
+  | Guard_other_rows
+
+exception Guard_search_limit of string
+val guard_search_limit_msg : string
+val guard_projection_limit_msg : string

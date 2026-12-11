@@ -13,6 +13,7 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/Trace/index.html}[Trace]} — Search trace output for [-trace] and [-trace_answers].
 - {{:../invargent_shared@c32d1b4d57ae/OrderClosure/index.html}[OrderClosure]} — Located transitive-closure kernel shared by the order and lattice sorts.
 - {{:../invargent_shared@c32d1b4d57ae/NumDefs/index.html}[NumDefs]} — Definitions for the numeric sort (monomials, linear terms, numeric atoms).
+- {{:../invargent_shared@c32d1b4d57ae/NumLogic/index.html}[NumLogic]} — Stateless row algebra and Fourier-Motzkin elimination kernel for the numeric sort.
 - {{:../invargent_shared@c32d1b4d57ae/OrderDefs/index.html}[OrderDefs]} — Definitions for the closed-world finite partial-order sort.
 - {{:../invargent_shared@c32d1b4d57ae/LatticeDefs/index.html}[LatticeDefs]} — Definitions for the open-world distributive lattice sort.
 - {{:../invargent_shared@c32d1b4d57ae/LatticeLogic/index.html}[LatticeLogic]} — Stateless decision kernel and equality-orientation helper for the lattice sort.
@@ -58,6 +59,10 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/FiniteAbd/index.html}[FiniteAbd]} — Preparation, candidate validation, and joint abduction shared by finite sorts.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/OrderSort/index.html}[OrderSort]} — Closed-world order sort over [Sort.S].
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/LatticeSort/index.html}[LatticeSort]} — Open-world distributive lattice sort over [Sort.S].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumEnv/index.html}[NumEnv]} — Explicit runtime environment and per-invocation context for the native numeric sort.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumSubst/index.html}[NumSubst]} — Substitution separation, transitive closure, and solved form for the native numeric sort.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumPrune/index.html}[NumPrune]} — Redundancy pruning, simplification, and widening for the native numeric sort.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumSort/index.html}[NumSort]} — Native numeric sort over [Sort.S] and [Sort.NUM].
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermAbd/index.html}[TermAbd]} — Term-equality candidates and branch admission checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermDisjElim/index.html}[TermDisjElim]} — Term anti-unification and index-sort generalization across live branches.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermHost/index.html}[TermHost]} — Term host using constructor families to exclude phantom cases.

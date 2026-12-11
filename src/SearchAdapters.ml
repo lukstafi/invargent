@@ -8,8 +8,9 @@ open Defs
 open Terms
 open Invargent_search
 
-(* Compile-time proof that [NumS] implements the kept numeric primitives
-   signature as it stands, with no wrapper. *)
+(* Compile-time proof that both [NumLogic] and [NumS] implement the kept
+   numeric primitives signature as they stand, with no wrapper. *)
+module _ : Sort.NUM = NumLogic
 module _ : Sort.NUM = NumS
 
 (* Snapshot, clear, run [f], capture the diagnostic flags fired during [f],
@@ -271,6 +272,401 @@ module Lattice_sort : Sort.S
     LatticeS.converge q ?localvs ?guard ~initstep c1 c2
 end
 
+let strategy_of_num = function
+  | NumEnv.Unsplit_retry -> Strategy.unsplit_retry
+  | Fixed_for_retry -> Strategy.fixed_for_retry
+  | Keep_discarded_retry -> Strategy.keep_discarded_retry
+  | Hidden_witness_bounds -> Strategy.hidden_witness_bounds
+  | Recover_caller -> Strategy.recover_caller
+  | Supplier_pass -> Strategy.supplier_pass
+
+let trace_retry_mode = function
+  | NumEnv.Direct -> Trace.Direct
+  | Const_global -> Trace.Const_global
+  | Const_local -> Trace.Const_local
+
+let trace_split_mode = function
+  | NumEnv.Unsplit -> Trace.Unsplit
+  | Split -> Trace.Split
+  | Unsplit_fallback -> Trace.Unsplit_fallback
+
+let emit_num_event = function
+  | NumEnv.Abd { iter_no; site; retry; split; kept_dead; round_int; retry_budget } ->
+    Trace.num_abd ~iter_no ~site ~retry:(trace_retry_mode retry)
+      ~split:(trace_split_mode split) ~kept_dead ~round_int ?retry_budget ()
+  | NumEnv.Limit { check; used; limit } ->
+    Trace.num_limit check used limit
+  | NumEnv.Retry { kind; used; limit; exhausted } ->
+    Trace.num_retry ~kind ~used ~limit ~exhausted
+  | NumEnv.Neg { iter_no; site; stage; live; dead; kept; dropped } ->
+    if Trace.enabled () then
+      Trace.neg_num ~iter_no ~site ~stage ~live ~dead
+        ~kept:(pr_to_str NumDefs.pr_formula kept)
+        ~dropped:(pr_to_str NumDefs.pr_formula dropped)
+  | NumEnv.Proved { iter_no; site; goals } ->
+    if Trace.enabled () then
+      Trace.num_proved ~iter_no ~site ~goals:(pr_to_str NumDefs.pr_formula goals)
+  | NumEnv.Witness_order { source; displaced } ->
+    if Trace.enabled () then
+      Trace.emit ("TRACE num_abd witness-order source=[" ^ Trace.one_line source ^
+                  "] displaced=[" ^ Trace.one_line displaced ^ "]")
+
+let num_env () : NumEnv.t =
+  let guard =
+    Option.map (fun (b : NumS.guard_hooks) : NumEnv.guard_hooks -> {
+        spend_work = b.spend_work;
+        separator_limit = b.separator_limit;
+        separator_skip = b.separator_skip;
+        projection_exhausted = b.projection_exhausted;
+        push_probe = (fun s -> b.push_probe (strategy_of_num s));
+        pop_probe = b.pop_probe;
+      }) (NumS.active_guard_hooks ()) in
+  {
+    knobs = {
+      abd_rotations = !NumS.abd_rotations;
+      abd_prune_at = !NumS.abd_prune_at;
+      abd_timeout_count = !NumS.abd_timeout_count;
+      abd_candidates_count = !NumS.abd_candidates_count;
+      search_max_rows = !NumS.search_max_rows;
+      abd_fail_timeout_count = !NumS.abd_fail_timeout_count;
+      disjelim_rotations = !NumS.disjelim_rotations;
+      strong_int_pruning = !NumS.strong_int_pruning;
+      passing_ineq_trs = !NumS.passing_ineq_trs;
+      subopti_of_cst = !NumS.subopti_of_cst;
+      revert_csts = !NumS.revert_csts;
+      discard_penalty = !NumS.discard_penalty;
+      more_general = !NumS.more_general;
+      affine_penalty = !NumS.affine_penalty;
+      reward_constrn = !NumS.reward_constrn;
+      complexity_penalty = !NumS.complexity_penalty;
+      nonparam_vars_penalty = !NumS.nonparam_vars_penalty;
+      prefer_bound_to_local = !NumS.prefer_bound_to_local;
+      prefer_bound_to_outer = !NumS.prefer_bound_to_outer;
+      only_off_by_1 = !NumS.only_off_by_1;
+      concl_abd_penalty = !NumS.concl_abd_penalty;
+      complexity_scale = !NumS.complexity_scale;
+      max_opti_postcond = !NumS.max_opti_postcond;
+      max_subopti_postcond = !NumS.max_subopti_postcond;
+      drop_csts = !DisjElim.drop_csts;
+      no_num_abduction = !Abduction.no_num_abduction;
+      force_nodeadcode = !Defs.force_nodeadcode;
+    };
+    fits = {
+      affine = !NumS.affine_search;
+      joint = !NumS.joint_search;
+      guard = !NumS.guard_choice;
+    };
+    guard;
+    strategy_enabled = (fun s -> Strategy.is_enabled (strategy_of_num s));
+    strategy_on = (fun s -> Strategy.on (strategy_of_num s));
+    traced = Trace.enabled;
+    on_event = emit_num_event;
+    quietly = {
+      NumEnv.quietly = fun f -> fst (Trace.capture ~search:false ~answers:false f)
+    };
+  }
+
+module Native_num_core =
+  NumSort.Make_core (NumLogic) (struct let env = num_env end)
+
+let shadow_enabled =
+  match Sys.getenv_opt "INVARGENT_NUM_SHADOW" with
+  | Some "1" -> true
+  | _ -> false
+
+let shadow_counts : (string, int) Hashtbl.t = Hashtbl.create 16
+let shadow_skipped : (string, int) Hashtbl.t = Hashtbl.create 4
+
+let record_shadow_call op =
+  let cur = Option.value ~default:0 (Hashtbl.find_opt shadow_counts op) in
+  Hashtbl.replace shadow_counts op (cur + 1)
+
+let () =
+  if shadow_enabled then
+    match Sys.getenv_opt "INVARGENT_NUM_SHADOW_LOG" with
+    | Some path when path <> "" ->
+      at_exit (fun () ->
+          let entries =
+            Hashtbl.fold (fun k v acc -> (k, v) :: acc) shadow_counts []
+            |> List.sort (fun (a, _) (b, _) -> String.compare a b) in
+          let skips =
+            Hashtbl.fold (fun k v acc -> (k, v) :: acc) shadow_skipped []
+            |> List.sort (fun (a, _) (b, _) -> String.compare a b) in
+          let fmt xs =
+            String.concat "," (List.map (fun (k, v) -> Printf.sprintf "%s=%d" k v) xs) in
+          if entries <> [] || skips <> [] then
+            let oc = open_out_gen [Open_creat; Open_append; Open_wronly] 0o644 path in
+            Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
+                Printf.fprintf oc "compared:%s skipped:%s\n" (fmt entries) (fmt skips)))
+    | _ -> ()
+
+let strip_trace_time line =
+  (* Strip trailing " t=0.123s" elapsed-time suffix added by Trace. *)
+  let len = String.length line in
+  if len < 5 || line.[len - 1] <> 's' then line
+  else
+    match String.rindex_from_opt line (len - 2) ' ' with
+    | Some idx when idx + 3 < len && line.[idx + 1] = 't' && line.[idx + 2] = '=' ->
+      String.sub line 0 idx
+    | _ -> line
+
+let exn_eq e1 e2 =
+  match e1, e2 with
+  | Terms.Contradiction (s1, m1, t1, lc1), Terms.Contradiction (s2, m2, t2, lc2) ->
+    s1 = s2 && m1 = m2 && t1 = t2 && lc1 = lc2
+  | Terms.NoAnswer (s1, m1, t1, lc1), Terms.NoAnswer (s2, m2, t2, lc2) ->
+    s1 = s2 && m1 = m2 && t1 = t2 && lc1 = lc2
+  | Terms.Suspect (f1, lc1), Terms.Suspect (f2, lc2) ->
+    f1 = f2 && lc1 = lc2
+  | Sort.Charge_limit, Sort.Charge_limit -> true
+  | NumLogic.Projection_limit l1, NumLogic.Projection_limit l2 -> l1 = l2
+  | NumLogic.Nonlinear_elimination, NumLogic.Nonlinear_elimination -> true
+  | _ -> Printexc.to_string e1 = Printexc.to_string e2
+
+let exn_pp = function
+  | Terms.Contradiction (s, msg, _, lc) ->
+    Printf.sprintf "Contradiction(%s,%s,%s)" (sort_str s) msg (pr_to_str pr_loc lc)
+  | Terms.NoAnswer (s, msg, _, lc) ->
+    Printf.sprintf "NoAnswer(%s,%s,%s)" (sort_str s) msg (pr_to_str pr_loc lc)
+  | Terms.Suspect (f, lc) ->
+    Printf.sprintf "Suspect(%s,%s)" (pr_to_str pr_formula f) (pr_to_str pr_loc lc)
+  | Sort.Charge_limit -> "Charge_limit"
+  | NumLogic.Projection_limit lim ->
+    Printf.sprintf "Projection_limit(%s)" (NumDefs.solver_size_limit_msg lim)
+  | NumLogic.Nonlinear_elimination -> "Nonlinear_elimination"
+  | e -> Printexc.to_string e
+
+let exact_w_eq (comb1, c1, lc1) (comb2, c2, lc2) =
+  Num.eq_num c1 c2 && lc1 = lc2 &&
+  List.length comb1 = List.length comb2 &&
+  List.for_all2 (fun (m1, n1) (m2, n2) -> m1 = m2 && Num.eq_num n1 n2) comb1 comb2
+
+let exact_affine_eq a1 a2 =
+  NumLogic.CombMap.equal
+    (fun (c1, lc1) (c2, lc2) -> Num.eq_num c1 c2 && lc1 = lc2)
+    a1 a2
+
+let exact_state_eq (eqs1, ineqs1, optis1, suboptis1) (eqs2, ineqs2, optis2, suboptis2) =
+  NumDefs.MonMap.equal exact_w_eq eqs1 eqs2 &&
+  NumDefs.MonMap.equal
+    (fun (l1, r1) (l2, r2) -> exact_affine_eq l1 l2 && exact_affine_eq r1 r2)
+    ineqs1 ineqs2 &&
+  List.length optis1 = List.length optis2 &&
+  List.for_all2 (fun (a1, b1) (a2, b2) -> exact_w_eq a1 a2 && exact_w_eq b1 b2) optis1 optis2 &&
+  List.length suboptis1 = List.length suboptis2 &&
+  List.for_all2 (fun (a1, b1) (a2, b2) -> exact_w_eq a1 a2 && exact_w_eq b1 b2) suboptis1 suboptis2
+
+let state_pp st = pr_to_str NumLogic.pr_state st
+
+let atom_pp = function
+  | NumDefs.Eq (_, _, lc) as a ->
+    Printf.sprintf "Eq(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+  | NumDefs.Leq (_, _, lc) as a ->
+    Printf.sprintf "Leq(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+  | NumDefs.Opti (_, _, lc) as a ->
+    Printf.sprintf "Opti(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+  | NumDefs.Subopti (_, _, lc) as a ->
+    Printf.sprintf "Subopti(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+
+let formula_pp f = String.concat " ∧ " (List.map atom_pp f)
+
+let subst_eq sb1 sb2 = VarMap.equal ( = ) sb1 sb2
+
+let subst_pp sb =
+  VarMap.bindings sb
+  |> List.map (fun (v, (t, lc)) ->
+      Printf.sprintf "%s:=%s@%s" (var_str v) (pr_to_str pr_ty t) (pr_to_str pr_loc lc))
+  |> String.concat ";"
+
+let outcome_eq eq a b =
+  match a, b with
+  | Ok x, Ok y -> eq x y
+  | Error e1, Error e2 -> exn_eq e1 e2
+  | _ -> false
+
+let outcome_pp pp = function
+  | Ok v -> "Ok:" ^ pp v
+  | Error e -> "Err:" ^ exn_pp e
+
+let with_shadow_oracle f =
+  let saved_obs mode = match !mode with
+    | NumDefs.Observe r -> Some (r, !r)
+    | Ordinary | Recover -> None in
+  let restore_obs = function
+    | Some (r, v) -> r := v
+    | None -> () in
+  let o_aff = saved_obs NumS.affine_search
+  and o_jnt = saved_obs NumS.joint_search
+  and o_grd = saved_obs NumS.guard_choice in
+  let restore () =
+    restore_obs o_aff;
+    restore_obs o_jnt;
+    restore_obs o_grd in
+  Fun.protect ~finally:restore (fun () ->
+      Terms.preserving_fresh_ids (fun () ->
+          let traced = Trace.enabled () in
+          let (res, reached), lines =
+            Trace.capture ~search:traced ~answers:false (fun () ->
+                Strategy.preserving_reached (fun () ->
+                    try Ok (f ()) with exn -> Error exn)) in
+          let reached_names =
+            List.map (fun (s : Strategy.t) -> s.name) reached
+            |> List.sort String.compare in
+          res, reached_names, List.map strip_trace_time lines))
+
+let check_shadow_outcomes op ~eq ~pp native_res oracle_res =
+  if not (outcome_eq eq native_res oracle_res) then
+    failwith (Printf.sprintf "INVARGENT_NUM_SHADOW mismatch in %s:\n  native: %s\n  oracle: %s"
+                op (outcome_pp pp native_res) (outcome_pp pp oracle_res))
+
+let equal_residual (f1 : NumDefs.formula) (f2 : NumDefs.formula) = f1 = f2
+
+let check_shadow_state s1 s2 =
+  check_shadow_outcomes "state" ~eq:exact_state_eq ~pp:state_pp (Ok s1) (Ok s2)
+
+let check_shadow_formula (f1 : NumDefs.formula) (f2 : NumDefs.formula) =
+  check_shadow_outcomes "formula" ~eq:equal_residual ~pp:formula_pp (Ok f1) (Ok f2)
+
+let shadow_compare op ~eq ~pp ~native ~oracle =
+  if not shadow_enabled then native ()
+  else (
+    record_shadow_call op;
+    let oracle_res, oracle_reached, oracle_trace = with_shadow_oracle oracle in
+    let native_trace = ref [] in
+    let traced = Trace.enabled () in
+    let tee line =
+      if traced then native_trace := strip_trace_time line :: !native_trace in
+    let before_reached = List.map (fun (s : Strategy.t) -> s.name) (Strategy.reached ()) in
+    let native_res =
+      Trace.with_tee tee (fun () ->
+          try Ok (native ()) with exn -> Error exn) in
+    let after_reached = List.map (fun (s : Strategy.t) -> s.name) (Strategy.reached ()) in
+    let native_new_reached =
+      List.filter (fun name -> not (List.mem name before_reached)) after_reached
+      |> List.sort String.compare in
+    let oracle_new_reached =
+      List.filter (fun name -> not (List.mem name before_reached)) oracle_reached
+      |> List.sort String.compare in
+    check_shadow_outcomes op ~eq ~pp native_res oracle_res;
+    if native_new_reached <> oracle_new_reached then
+      failwith (Printf.sprintf "INVARGENT_NUM_SHADOW reached mismatch in %s:\n  native: [%s]\n  oracle: [%s]"
+                  op (String.concat "," native_new_reached) (String.concat "," oracle_new_reached));
+    let n_lines = List.rev !native_trace in
+    if n_lines <> oracle_trace then
+      failwith (Printf.sprintf "INVARGENT_NUM_SHADOW trace mismatch in %s:\n  native: [%s]\n  oracle: [%s]"
+                  op (String.concat " | " n_lines) (String.concat " | " oracle_trace));
+    match native_res with
+    | Ok v -> v
+    | Error exn -> raise exn)
+
+(* Pair each native split comparator with its own persistent oracle comparator
+   in an unhashed ephemeron bucket (physical identity): OCaml's [Hashtbl.hash]
+   traverses closure environments, which mutate as [make_cmp] assigns ranks,
+   and keeping one oracle comparator preserves its arrival-order history across
+   the split's [holds] and [abductive_holds] calls. *)
+let cmp_pairs :
+  (var_name -> var_name -> int, var_name -> var_name -> int)
+    Ephemeron.K1.Bucket.t =
+  Ephemeron.K1.Bucket.make ()
+
+let oracle_cmp_opt = function
+  | None -> None
+  | Some cmp ->
+    match Ephemeron.K1.Bucket.find cmp_pairs cmp with
+    | Some oracle_cmp -> Some oracle_cmp
+    | None ->
+      failwith
+        "INVARGENT_NUM_SHADOW: comparator was not created by Hybrid_num_sort.make_cmp"
+
+module Hybrid_num_sort : Sort.S
+  with type atom = NumDefs.atom
+   and type state = NumLogic.state = struct
+  include Native_num_core
+
+  let make_cmp q_ops =
+    if not shadow_enabled then Native_num_core.make_cmp q_ops
+    else
+      let native_cmp = NumLogic.make_cmp q_ops in
+      let oracle_cmp = NumS.make_cmp q_ops in
+      Ephemeron.K1.Bucket.add cmp_pairs native_cmp oracle_cmp;
+      Some native_cmp
+
+  let satisfiable ?charge_label ?state f =
+    shadow_compare "satisfiable"
+      ~eq:(fun a b -> match a, b with
+          | Aux.Right s1, Aux.Right s2 -> exact_state_eq s1 s2
+          | Aux.Left e1, Aux.Left e2 -> exn_eq e1 e2
+          | _ -> false)
+      ~pp:(function Aux.Right st -> "R:" ^ state_pp st | Aux.Left e -> "L:" ^ exn_pp e)
+      ~native:(fun () -> Native_num_core.satisfiable ?charge_label ?state f)
+      ~oracle:(fun () -> Num_sort.satisfiable ?charge_label ?state f)
+
+  let satisfiable_sorted f =
+    shadow_compare "satisfiable_sorted" ~eq:( = ) ~pp:string_of_bool
+      ~native:(fun () -> Native_num_core.satisfiable_sorted f)
+      ~oracle:(fun () -> Num_sort.satisfiable_sorted f)
+
+  let implies_cnj st f =
+    shadow_compare "implies_cnj" ~eq:( = ) ~pp:string_of_bool
+      ~native:(fun () -> Native_num_core.implies_cnj st f)
+      ~oracle:(fun () -> Num_sort.implies_cnj st f)
+
+  let holds ?cmp_v q avs st f =
+    let oracle_cmp = if shadow_enabled then oracle_cmp_opt cmp_v else cmp_v in
+    shadow_compare "holds" ~eq:exact_state_eq ~pp:state_pp
+      ~native:(fun () -> Native_num_core.holds ?cmp_v q avs st f)
+      ~oracle:(fun () -> Num_sort.holds ?cmp_v:oracle_cmp q avs st f)
+
+  let abductive_holds ?cmp_v q ~bvs st f =
+    let oracle_cmp = if shadow_enabled then oracle_cmp_opt cmp_v else cmp_v in
+    shadow_compare "abductive_holds"
+      ~eq:(fun (s1, m1) (s2, m2) -> exact_state_eq s1 s2 && equal_residual m1 m2)
+      ~pp:(fun (st', more) -> state_pp st' ^ "||" ^ formula_pp more)
+      ~native:(fun () -> Native_num_core.abductive_holds ?cmp_v q ~bvs st f)
+      ~oracle:(fun () -> Num_sort.abductive_holds ?cmp_v:oracle_cmp q ~bvs st f)
+
+  let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
+    shadow_compare "separate_subst"
+      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && equal_residual r1 r2)
+      ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
+      ~native:(fun () ->
+          Native_num_core.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f)
+      ~oracle:(fun () ->
+          Num_sort.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f)
+
+  let solved_form q ~keep ~bvs f =
+    shadow_compare "solved_form"
+      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && equal_residual r1 r2)
+      ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
+      ~native:(fun () -> Native_num_core.solved_form q ~keep ~bvs f)
+      ~oracle:(fun () -> Num_sort.solved_form q ~keep ~bvs f)
+
+  let simplify q ?keepvs ?localvs ?guard elimvs f =
+    shadow_compare "simplify"
+      ~eq:(fun (v1, a1) (v2, a2) -> v1 = v2 && equal_residual a1 a2)
+      ~pp:(fun (vs, ans) ->
+          String.concat "," (List.map var_str vs) ^ "||" ^ formula_pp ans)
+      ~native:(fun () -> Native_num_core.simplify q ?keepvs ?localvs ?guard elimvs f)
+      ~oracle:(fun () -> Num_sort.simplify q ?keepvs ?localvs ?guard elimvs f)
+
+  let prune_redundant q ?localvs ?guard ~initstep f =
+    shadow_compare "prune_redundant" ~eq:equal_residual ~pp:formula_pp
+      ~native:(fun () -> Native_num_core.prune_redundant q ?localvs ?guard ~initstep f)
+      ~oracle:(fun () -> Num_sort.prune_redundant q ?localvs ?guard ~initstep f)
+
+  let converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2 =
+    shadow_compare "converge" ~eq:equal_residual ~pp:formula_pp
+      ~native:(fun () ->
+          Native_num_core.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
+      ~oracle:(fun () ->
+          Num_sort.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
+
+  (* Legacy operations ported in c2 (disjelim, negation_elim) and c3 (abd). *)
+  let negation_elim = Num_sort.negation_elim
+  let abd = Num_sort.abd
+  let disjelim = Num_sort.disjelim
+end
+
 module Native_order_sort = OrderSort.Make (struct
     let poset = OrderDefs.current_order
   end)
@@ -282,12 +678,13 @@ module Native_lattice_sort = LatticeSort.Make (struct
 (* Order [Num; Order; Lattice] is load-bearing: it matches the blamed-sort
    priority in [Invariants.check_neg_clause] and the atom ordering in
    [Invariants.simplify], [Invariants.converge], and [Infer.separate_subst].
-   The order and lattice entries are the new library's own sorts; [Order_sort]
-   and [Lattice_sort] above are the differential oracles the tests compare
-   them with. *)
+   The numeric entry runs [Hybrid_num_sort] ([Native_num_core] for the ten
+   ported core operations and [Num_sort] for [disjelim], [negation_elim],
+   and [abd] until c2/c3); [Num_sort], [Order_sort], and [Lattice_sort]
+   above are the differential oracles the tests compare them with. *)
 module Sort_list = struct
   let sorts : Sort.packed list = [
-    Sort.Sort (module Num_sort);
+    Sort.Sort (module Hybrid_num_sort);
     Sort.Sort (module Native_order_sort);
     Sort.Sort (module Native_lattice_sort);
   ]

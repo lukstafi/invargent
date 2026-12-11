@@ -152,3 +152,13 @@ let without names f =
         active_enabled := saved_active;
         List.iter (fun (s, r) -> s.reached <- r) saved_reached)
     (fun () -> List.iter disable names; f ())
+
+let preserving_reached f =
+  let saved_reached = List.map (fun s -> s, s.reached) (all ()) in
+  List.iter (fun s -> s.reached <- false) (all ());
+  Fun.protect
+    ~finally:(fun () ->
+        List.iter (fun (s, r) -> s.reached <- r) saved_reached)
+    (fun () ->
+        let res = f () in
+        res, reached ())
