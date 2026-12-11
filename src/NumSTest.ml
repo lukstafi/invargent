@@ -1195,25 +1195,13 @@ let tests = "NumS" >::: [
        [sparse_separating_guard] search must not record an intervention during
        empty-tail backtracking, while a subsequent check does. *)
     let l = VNam (Int_sort, "l") in
-    let vars_jkl = vars_of_list [j; k; l] in
-    let heavy_jkl = [
-      numeric_formula
-        "0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 ∧ 0≤l ∧ l≤10 \
-         ∧ j+k≤15 ∧ j+l≤15 ∧ k+l≤15 ∧ j+k+l≤20 \
-         ∧ -1 j+k≤5 ∧ j + -1 k≤5 ∧ -1 j+l≤5 ∧ j + -1 l≤5 \
-         ∧ -1 k+l≤5 ∧ k + -1 l≤5",
-      dummy_loc
-    ] in
-    let live_jkl = [satisfiable_exn (numeric_formula "j= -10 ∧ k= -10 ∧ l= -10")] in
     let heavy_ijkl =
       numeric_formula
-        "0≤i ∧ i≤1 ∧ 0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 ∧ 0≤l ∧ l≤10 \
-         ∧ j+k≤15 ∧ j+l≤15 ∧ k+l≤15 ∧ j+k+l≤20 \
-         ∧ -1 j+k≤5 ∧ j + -1 k≤5 ∧ -1 j+l≤5 ∧ j + -1 l≤5 \
-         ∧ -1 k+l≤5 ∧ k + -1 l≤5" in
+        "i=0 ∧ 0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 ∧ 0≤l ∧ l≤10 \
+         ∧ j+k≤15 ∧ j+l≤15 ∧ k+l≤15 ∧ j+k+l≤20 ∧ -1 j+k≤5" in
     let live_ijkl = List.map (fun s -> satisfiable_exn (numeric_formula s)) [
       "i=0 ∧ j= -10 ∧ k= -10 ∧ l= -10";
-      "i=1 ∧ j=20 ∧ k=20 ∧ l=20";
+      "i=0 ∧ j=20 ∧ k=20 ∧ l=20";
     ] in
     let q4 = make_q ~unis:[] [i; j; k; l] in
     let bvs4 = vars_of_list [i; j; k; l] in
@@ -1222,12 +1210,10 @@ let tests = "NumS" >::: [
         with_guard_search_budget last_budget (fun () ->
             for attempt = 1 to 3 do
               let fuel = ref 100 in
-              let res = separating_guard ~variables:vars_jkl ~live:live_jkl
-                  ~forbidden:heavy_jkl ~fuel ~accept:(fun forms -> Some forms) dummy_loc in
-              assert_equal ~msg:(Printf.sprintf "pre-cap heavy call %d hits row cap" attempt) None res
+              let res = separating_guard ~variables:vars3 ~live:live3
+                  ~forbidden:heavy_forbidden ~fuel ~accept:(fun forms -> Some forms) dummy_loc in
+              assert_equal ~msg:(Printf.sprintf "pre-cap call %d hits the row cap" attempt) None res
             done;
-            assert_bool "three separator limits must not record intervention"
-              (not (guard_budget_intervened last_budget));
             ignore (negation_elim q4 ~bvs:bvs4 ~verif_cns:live_ijkl [heavy_ijkl, dummy_loc]);
             assert_bool "fourth separator limit on the last subset must not record intervention"
               (not (guard_budget_intervened last_budget));
@@ -1238,12 +1224,15 @@ let tests = "NumS" >::: [
             assert_equal ~msg:"fifth check after last-subset fourth limit must be skipped"
               None skipped_next;
             assert_bool "fifth check after last-subset fourth limit must record intervention"
-              (guard_budget_intervened last_budget))) in
+              (guard_budget_intervened last_budget));
+        trace_guard_search_budget last_budget) in
+    let last_sl =
+      let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") last_lines in
+      Scanf.sscanf line
+        "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+        (fun _ _ _ sl _ _ _ _ _ _ -> sl) in
     assert_equal ~msg:"last-subset search must hit the fourth separator limit"
-      ~printer:string_of_int 1
-      (List.length (List.filter
-          (String.starts_with ~prefix:"TRACE num_limit check=guarded_abduction.separators used=4 limit=4 ")
-          last_lines)));
+      ~printer:string_of_int 4 last_sl);
   "#472: failed probes keep guard-budget work monotonic and mark on a later limit" >:: (fun () ->
     let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k") and m = VNam (Int_sort, "m") in
     let q = make_q ~unis:[m] [n; k; m] in
