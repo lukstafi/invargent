@@ -6,7 +6,10 @@ README describes; files imported by a sibling are compiled first. Export
 macOS 27 run `lake` setup commands with `LEAN_CC=/usr/bin/clang` and
 `LIBRARY_PATH` pointing to the Lean 4.19.0 toolchain's `lib` and `lib/lean`
 directories so `dyld` loads the linked cache tool. The Python scripts that take
-no executable run without arguments. The drivers that take an InvarGenT
+no executable run without arguments. Before running any Python check, this
+script checks that the modules from `requirements.txt` (`z3`, `sympy`, `mpmath`)
+import under the active interpreter and exits naming any missing module when
+they do not. The drivers that take an InvarGenT
 executable, those that call `replay_support.guard`, run against `--compiler`
 with JCA_COMPILER_REVISION set to `--revision`. A driver whose note describes
 another revision reports each program whose behaviour differs, with its time,
@@ -23,6 +26,7 @@ Exits 0 when every check passes, 1 otherwise.
 """
 import argparse
 import ast
+import importlib
 import os
 from pathlib import Path
 import re
@@ -47,6 +51,13 @@ COMPILER_NAMES = {"invargent", "compiler", "solver"}
 # run without an executable.
 NEEDS_SOME_EXECUTABLE = {"thesis-review-38.py", "thesis-review-39.py",
                          "thesis-review-40.py", "thesis-review-61.py"}
+DEFAULT_VENV = Path("~/.venvs/invargent-jca")
+# Modules installed by requirements.txt: (import_name, requirement_name).
+REQUIRED_MODULES = (
+    ("z3", "z3-solver"),
+    ("sympy", "sympy"),
+    ("mpmath", "mpmath"),
+)
 
 
 def driver_contract(path):
@@ -198,8 +209,7 @@ def main():
     if compiler and not revision:
         revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, text=True,
                                   capture_output=True, check=True).stdout.strip()
-    if compiler:
-        print(f"Drivers run against {compiler} as revision {revision}.", flush=True)
+    compiler_display = compiler
 
     env = dict(os.environ)
     env.pop("JCA_COMPILER_REVISION", None)
@@ -217,12 +227,44 @@ def main():
             wrapper.chmod(0o755)
             compiler = wrapper
             env["JCA_CHECK_TIMEOUT_MS"] = str(args.check_timeout)
-        replay(args, run, compiler, wanted, env)
+        replay(args, run, compiler, wanted, env, compiler_display=compiler_display, revision=revision)
 
 
-def replay(args, run, compiler, wanted, env):
-    if args.lean:
-        check_lean(run, compiler, wanted, env)
+def check_python_imports():
+    """Verify the packages from requirements.txt import under sys.executable."""
+    missing = []
+    broken = []
+    for module, package in REQUIRED_MODULES:
+        try:
+            importlib.import_module(module)
+        except ModuleNotFoundError as error:
+            top = (error.name or "").split(".")[0]
+            if top == module:
+                label = f"{module} ({package})" if package != module else module
+                missing.append(label)
+            else:
+                broken.append(f"{module} ({type(error).__name__}: {error})")
+        except Exception as error:
+            broken.append(f"{module} ({type(error).__name__}: {error})")
+    if not missing and not broken:
+        return
+    lines = []
+    if missing:
+        lines.append(f"Missing Python module(s) for {sys.executable}: {', '.join(missing)}.")
+    if broken:
+        lines.append(f"Failed to import Python module(s) for {sys.executable}: {', '.join(broken)}.")
+    lines.append(
+        f"Run with a Python environment built from jca/agent-collab/requirements.txt "
+        f"(on fleet boxes: {DEFAULT_VENV}/bin/python3), or create one:\n"
+        f"  python3 -m venv {DEFAULT_VENV} && "
+        f"{DEFAULT_VENV}/bin/pip install -r jca/agent-collab/requirements.txt"
+    )
+    sys.exit("\n".join(lines))
+
+
+def plan_python_checks(compiler, wanted):
+    """Collect the runnable Python checks and those skipped for missing inputs."""
+    planned = []
     skipped = []
     for script in sorted(HERE.glob("*.py")):
         name = script.name
@@ -240,6 +282,19 @@ def replay(args, run, compiler, wanted, env):
         elif contract and contract["required"]:
             skipped.append(f"{name} (needs --compiler)")
             continue
+        planned.append((name, command))
+    return planned, skipped
+
+
+def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=None):
+    planned, skipped = plan_python_checks(compiler, wanted)
+    if planned:
+        check_python_imports()
+    if compiler_display:
+        print(f"Drivers run against {compiler_display} as revision {revision}.", flush=True)
+    if args.lean:
+        check_lean(run, compiler, wanted, env)
+    for name, command in planned:
         run(name, command, env=env)
 
     for line in skipped:
