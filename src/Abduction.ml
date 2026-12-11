@@ -1233,29 +1233,42 @@ let abd_num q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars
     (* Removing an input bound can preserve today's result and lose the
        same bound at a recursive call. Preserve the call obligations
        already established by the full answer, including empty conclusions. *)
-    let base_checks = List.map (fun (_, _, p, c) -> p, c) brs_num in
-    let caller_checks = lazy (
-      let full = lazy (NumS.satisfiable_exn ans_num) in
+    let check_caller = recover_caller && Strategy.is_enabled Strategy.recover_caller in
+    let full = lazy (NumS.satisfiable_exn ans_num) in
+    let branch_checks =
       List.map (fun (_, uses, prem, concl) ->
-          let obligations = concat_map (at_call ans_num) uses in
-          let holds =
+          let holds = lazy (
+            let obligations = concat_map (at_call ans_num) uses in
             if obligations = [] then [] else
             try
               let state = NumS.satisfiable_exn ~state:(Lazy.force full) prem in
               List.filter (fun atom -> NumS.implies_cnj state [atom]) obligations
-            with Contradiction _ -> [] in
-          prem, concl @ holds) proved_verif_brs_num) in
+            with Contradiction _ -> []) in
+          prem, concl, holds) proved_verif_brs_num in
     let sat_local cnj = NumS.satisfiable_exn cnj
     and extend state prem = NumS.satisfiable_exn ~state prem
     and impl state cnj = NumS.implies_cnj state cnj in
     let sufficient atoms =
       let state = sat_local atoms in
-      if not (satisfies_checks ~extend ~impl state base_checks) then false
-      else if not (recover_caller && Strategy.is_enabled Strategy.recover_caller) then true
-      else if satisfies_checks ~extend ~impl state (Lazy.force caller_checks) then true
-      else (
-        ignore (Strategy.on Strategy.recover_caller);
-        false) in
+      let rec loop caller_vetoed = function
+        | [] ->
+          if caller_vetoed then (
+            ignore (Strategy.on Strategy.recover_caller);
+            false)
+          else true
+        | (prem, concl, holds) :: rest ->
+          let holds = if check_caller && not caller_vetoed then Lazy.force holds else [] in
+          if concl = [] && holds = [] then loop caller_vetoed rest
+          else
+            match extend state prem with
+            | exception Contradiction _ -> loop caller_vetoed rest
+            | ext ->
+              if concl <> [] && not (impl ext concl) then false
+              else
+                let caller_vetoed =
+                  caller_vetoed || (holds <> [] && not (impl ext holds)) in
+                loop caller_vetoed rest in
+      loop false branch_checks in
     trim_atoms (fun a others ->
         match a with
         | NumDefs.Eq _ -> false

@@ -1359,6 +1359,7 @@ type guard_search_budget = {
   separator_limit : unit -> unit;
   separator_exhausted : unit -> bool;
   projection_exhausted : unit -> unit;
+  snapshot : unit -> unit -> unit;
   trace_summary : unit -> unit;
 }
 
@@ -1407,7 +1408,20 @@ let make_guard_search_budget () =
     if !stops >= max_stops then (
       Trace.num_limit "guarded_abduction.projections" !stops max_stops;
       raise (Guard_search_limit guard_projection_limit_msg)) in
-  {spend_work; separator_limit; separator_exhausted; projection_exhausted; trace_summary}
+  let snapshot () =
+    let u = !used and sep = !separator and sl = !separator_limits
+    and v = !validate and c = !candidates and p = !prep
+    and o = !other and st = !stops in
+    fun () ->
+      used := u; separator := sep; separator_limits := sl;
+      validate := v; candidates := c; prep := p;
+      other := o; stops := st in
+  {spend_work; separator_limit; separator_exhausted; projection_exhausted; snapshot; trace_summary}
+
+let snapshot_guard_budget () =
+  match !active_guard_budget with
+  | None -> ignore
+  | Some budget -> budget.snapshot ()
 
 let guard_budget_separator_exhausted budget = budget.separator_exhausted ()
 let trace_guard_search_budget budget = budget.trace_summary ()
@@ -3864,6 +3878,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
         expand 0 (seed_rounded @ witness_seeds);
         List.rev !derived in
       if witness_seeds <> [] && has_hidden_witness_candidate () then
+        let restore_budget = snapshot_guard_budget () in
         let saved_candidates = !candidates
         and saved_counter = !counter
         and saved_skip = !skip
@@ -3899,10 +3914,15 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
               Some (d_eqs1, d_ineqs1, complete_ineqs ~cmp_v d_ineqs1,
                     d_implicits1 @ d_implicits,
                     extra_d_ineqn @ d_ineqn, extra_d_ineqn @ d_ineqn')
-          with Terms.Contradiction _ | Projection_limit _ | Candidates_exhausted ->
-            None in
+          with
+          | Terms.Contradiction _ | Projection_limit _ | Candidates_exhausted ->
+            None
+          | Guard_search_limit _ as exn ->
+            ignore (Strategy.on Strategy.hidden_witness_bounds);
+            raise exn in
         match completed_premise with
         | None ->
+          restore_budget ();
           restore_state ();
           run_premise base_premise
         | Some completed ->
@@ -4947,11 +4967,19 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
   let ans = match caller_checks, ans with
     | Some checks, (_, _, _, _::_)
       when Strategy.is_enabled Strategy.recover_caller ->
-      (match recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans with
+      let restore_budget = snapshot_guard_budget () in
+      (match
+         try recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
+         with (Projection_limit _ | Guard_search_limit _) as exn ->
+           ignore (Strategy.on Strategy.recover_caller);
+           raise exn
+       with
        | Some candidate ->
          ignore (Strategy.on Strategy.recover_caller);
          candidate
-       | None -> ans)
+       | None ->
+         restore_budget ();
+         ans)
     | _ -> ans in
   match check_discarded ans with
   | () -> [], ans_to_num_formula ans
@@ -6571,20 +6599,32 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
            List.exists (fun (n,p,_) -> n < size && subformula p d) providers)
          (Lazy.force guards)) in
     if not has_candidate || not (Strategy.is_enabled Strategy.fixed_for_retry) then give_up ();
+    let restore_budget = snapshot_guard_budget () in
+    let retried = ref false in
+    let give_up_probing () =
+      if not !retried then restore_budget ();
+      give_up () in
+    let retry retry_kind fixed_for =
+      retried := true;
+      retry retry_kind fixed_for in
     let constants vars cnj =
-      attempt (fun () ->
-          let eqs,_,_,_ = satisfiable_case_charged
-              ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
-          Some (MonMap.filter (fun m (vs,_,_) ->
-              match Mon.as_var m with
-              | Some v -> vs=[] && VarSet.mem v vars
-              | None -> false) eqs)) in
+      try
+        attempt (fun () ->
+            let eqs,_,_,_ = satisfiable_case_charged
+                ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
+            Some (MonMap.filter (fun m (vs,_,_) ->
+                match Mon.as_var m with
+                | Some v -> vs=[] && VarSet.mem v vars
+                | None -> false) eqs))
+      with Guard_search_limit _ as exn ->
+        ignore (Strategy.on Strategy.fixed_for_retry);
+        raise exn in
     let global = match constants used given with
-      | None -> give_up () | Some fixed -> fixed in
+      | None -> give_up_probing () | Some fixed -> fixed in
     let result = if MonMap.is_empty global then None else
         retry Trace.Const_global (fun _ -> global) in
     match result with Some answer -> answer | None ->
-      if providers=[] then give_up ();
+      if providers=[] then give_up_probing ();
       let local = map_some (fun d ->
           let size = List.length d in
           let supplied = concat_map (fun (n,p,c) ->
@@ -6594,10 +6634,10 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
             | Some fixed when not (MonMap.for_all (fun m _ -> MonMap.mem m global) fixed) ->
               Some (d,fixed)
             | _ -> None) (Lazy.force guards) in
-      if local=[] then give_up ();
+      if local=[] then give_up_probing ();
       let fixed_for d = try List.assoc d local with Not_found -> global in
       match retry Trace.Const_local fixed_for with
-      | Some answer -> answer | None -> give_up ()) with
+      | Some answer -> answer | None -> give_up_probing ()) with
   | answer -> answer
   | exception Projection_limit _ ->
     if required then
