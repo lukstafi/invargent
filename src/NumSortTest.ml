@@ -293,24 +293,28 @@ let wrapper_and_routing_tests =
   [
     "satisfiable_sorted returns false on rational contradiction under tight search_max_rows" >:: (fun () ->
       let events = ref [] in
-      let tight_env () = {
+      let tight_env max_rows () = {
         NumEnv.default_env with
-        knobs = { NumEnv.default_knobs with search_max_rows = 1 };
+        knobs = { NumEnv.default_knobs with search_max_rows = max_rows };
         on_event = (fun ev -> events := ev :: !events);
       } in
-      let module Tight = NumSort.Make_core (NumLogic) (struct let env = tight_env end) in
-      (* Rational contradiction: 0 <= i /\ i <= -1, where even a 1-row bounded
-         satisfiable_sorted fallback would return true on Projection_limit. *)
+      let module Tight_zero = NumSort.Make_core (NumLogic) (struct let env = tight_env 0 end) in
+      let module Tight_one = NumSort.Make_core (NumLogic) (struct let env = tight_env 1 end) in
+      (* Rational contradiction: 0 <= i /\ i <= -1. Under max_rows=0, the bounded
+         sorted check exhausts its row cap and falls back to true, so returning
+         false requires the unbounded rational precheck. *)
       let unsat = [Leq (Cst (0, 1), vterm i, loc); Leq (vterm i, Cst (-1, 1), loc)] in
-      assert_bool "rational contradiction stays false under tight search_max_rows"
-        (not (Tight.satisfiable_sorted unsat));
+      assert_bool "bounded satisfiable_sorted with max_rows=0 falls back to true"
+        (NumLogic.satisfiable_sorted ~max_rows:0 unsat);
+      assert_bool "rational precheck catches contradiction despite max_rows=0"
+        (not (Tight_zero.satisfiable_sorted unsat));
       (* Labelled satisfiable with search_max_rows=1 hitting row cap returns
          Aux.Left Sort.Charge_limit and emits Limit event. *)
       let many_pairs =
         [Leq (Cst (0, 1), vterm i, loc); Leq (Cst (1, 1), vterm i, loc);
          Leq (vterm i, vterm j, loc); Leq (vterm i, Add [vterm j; Cst (1, 1)], loc);
          Leq (vterm j, Cst (5, 1), loc)] in
-      (match Tight.satisfiable ~charge_label:"test.arm" many_pairs with
+      (match Tight_one.satisfiable ~charge_label:"test.arm" many_pairs with
        | Aux.Left Sort.Charge_limit -> ()
        | Aux.Left exn ->
          assert_failure ("expected Sort.Charge_limit, got " ^ Printexc.to_string exn)
@@ -352,39 +356,54 @@ let wrapper_and_routing_tests =
       assert_bool "satisfiable_sorted holds" (Routed.satisfiable_sorted f);
       assert_equal ~printer:string_of_int 2 !sat_calls);
 
-    "independent make_cmp_with_clone isolates partial-order arrival order" >:: (fun () ->
+    "independent make_cmp_with_clone and whole Sorts.split agree on partial order" >:: (fun () ->
       let a = iv "i" and b = iv "j" and c = iv "k" in
-      (* Partial order: i Left_of j, k incomparable with both. *)
+      (* Acyclic partial order [k Left_of i] with incomparable [j] and "i" < "j" < "k":
+         arrival orders [i; j; k] and [j; k; i] give opposite comparisons for (i, j). *)
       let q_po = {
         empty_q with
         cmp_v = (fun x y ->
             if x = y then Same_quant
-            else if x = a && y = b then Left_of
-            else if x = b && y = a then Right_of
+            else if x = c && y = a then Left_of
+            else if x = a && y = c then Right_of
             else Same_quant);
       } in
       let cmp1, clone = NumLogic.make_cmp_with_clone q_po in
       let cmp2 = clone () in
-      (* Encounter different orders in cmp1 vs cmp2; clone must stay independent. *)
-      ignore (cmp1 a c);
-      ignore (cmp1 b c);
+      ignore (List.sort cmp1 [a; b; c]);
+      ignore (List.sort cmp2 [b; c; a]);
+      assert_bool "independent arrival orders diverge on incomparable pair (i, j)"
+        (cmp1 a b * cmp2 a b < 0);
       let cmp3 = clone () in
-      (* cmp2 never saw i or k yet; encounter j then i then k. *)
-      assert_bool "cmp2 respects i Left_of j" (cmp2 a b > 0);
-      assert_bool "cmp3 inherited cmp1's ranks at clone time" (cmp3 a b = cmp1 a b);
-      (* Compare holds and abductive_holds under independent comparators on partial order. *)
-      let f = parse_num_formula "i <= k ∧ k <= j" in
-      let s_n = N.holds ~cmp_v:(NumLogic.make_cmp q_po) q_po VarSet.empty N.empty_state f in
-      let s_o = O.holds ~cmp_v:(NumS.make_cmp q_po) q_po VarSet.empty O.empty_state f in
-      assert_equal ~printer:(fun s -> s) (state_str s_o) (state_str s_n);
-      let sa_n, ma_n =
-        N.abductive_holds ~cmp_v:(NumLogic.make_cmp q_po) q_po ~bvs:(vars_of_list [a; b])
-          N.empty_state f in
-      let sa_o, ma_o =
-        O.abductive_holds ~cmp_v:(NumS.make_cmp q_po) q_po ~bvs:(vars_of_list [a; b])
-          O.empty_state f in
-      assert_equal ~printer:(fun s -> s) (state_str sa_o) (state_str sa_n);
-      assert_same_formula "partial-order abductive_holds" ma_o ma_n);
+      assert_equal ~printer:string_of_int (cmp1 a b) (cmp3 a b);
+      (* Compare whole Sorts.split across holds + successive abductive_holds calls
+         from independent quantifier environments. *)
+      let module S_native = Invargent_search.Sorts.Make (struct
+          let sorts = [Sort.Sort (module SearchAdapters.Hybrid_num_sort)]
+        end) in
+      let module S_oracle = Invargent_search.Sorts.Make (struct
+          let sorts = [Sort.Sort (module SearchAdapters.Num_sort)]
+        end) in
+      let b_pred = VNam (Type_sort, "b_split") in
+      let mk_q () =
+        let q, _ = Invargent_search.Quantifier.create q_po in
+        q.negbs <- [b_pred];
+        Hashtbl.add q.b_vs b_pred (vars_of_list [a; b]);
+        Hashtbl.add q.b_qvs b_pred [a; b];
+        q.add_bchi b_pred 1 ~posi:false ~chiK:false;
+        q in
+      let ans0 =
+        List.map (fun atom -> Terms.A (Terms.Num_atom atom))
+          (parse_num_formula "0 <= k ∧ i <= k ∧ k <= j") in
+      let bvs = vars_of_list [a; b; c] in
+      let res_n = S_native.split false ~avs:[a; b; c] ans0 ~bvs (mk_q ()) in
+      let res_o = S_oracle.split false ~avs:[a; b; c] ans0 ~bvs (mk_q ()) in
+      let pr_split (r, d, ps) =
+        Terms.pr_to_str Terms.pr_formula r ^ "||" ^ Terms.pr_to_str Terms.pr_formula d ^ "||" ^
+        String.concat ";" (List.map (fun (v, (vs, f)) ->
+            var_str v ^ ":" ^ String.concat "," (List.map var_str vs) ^
+            ":" ^ Terms.pr_to_str Terms.pr_formula f) ps) in
+      assert_equal ~printer:(fun s -> s) (pr_split res_o) (pr_split res_n));
 
     "knob plumbing: non-default strong_int_pruning and drop_csts match oracle" >:: (fun () ->
       let f_prune = parse_num_formula "0 <= 2 i + -1 ∧ 0 <= i" in
@@ -404,22 +423,72 @@ let wrapper_and_routing_tests =
           assert_same_formula "drop_csts=false" rem_o rem_n;
           assert_bool "drop_csts=false retains constant binding i := 0" (VarMap.mem i sb_n)));
 
-    "converge marks supplier_pass reached even when disabled" >:: (fun () ->
-      let module H = SearchAdapters.Hybrid_num_sort in
+    "converge marks supplier_pass reached and consults selection once" >:: (fun () ->
       let k = iv "k" in
       let arm1 = Add [Lin (1, 1, k); Cst (-1, 1)] in
       let c1 = [Subopti (arm1, Add [Lin (1, 1, i); Cst (1, 1)], dummy_loc)] in
       let c2 = [Subopti (arm1, Add [Lin (1, 1, i); Cst (2, 1)], dummy_loc)] in
       let suppliers = vars_of_list [i; k], [c2] in
-      let res, reached =
-        Strategy.without [Strategy.supplier_pass.name] (fun () ->
-            Strategy.preserving_reached (fun () ->
-                H.converge empty_q ~recover_caps:true ~suppliers ~initstep:false c1 c2)) in
-      assert_bool "converge kept narrowed cap" (res <> []);
-      assert_bool "supplier_pass marked reached despite being disabled"
-        (List.exists (fun (s : Strategy.t) -> s.name = Strategy.supplier_pass.name) reached));
+      let run_with_counter f =
+        let calls = ref 0 in
+        let res, reached =
+          Strategy.with_selection
+            (fun s -> incr calls; s.name <> Strategy.supplier_pass.name)
+            (fun () -> Strategy.preserving_reached f) in
+        res, reached, !calls in
+      let res_n, reached_n, calls_n =
+        run_with_counter (fun () ->
+            N.converge empty_q ~recover_caps:true ~suppliers ~initstep:false c1 c2) in
+      let res_o, reached_o, calls_o =
+        run_with_counter (fun () ->
+            O.converge empty_q ~recover_caps:true ~suppliers ~initstep:false c1 c2) in
+      assert_same_formula "converge narrowed cap matches oracle" res_o res_n;
+      assert_equal ~printer:string_of_int 1 calls_n;
+      assert_equal ~printer:string_of_int 1 calls_o;
+      assert_bool "native marks supplier_pass reached despite disabled selection"
+        (List.exists (fun (s : Strategy.t) -> s.name = Strategy.supplier_pass.name) reached_n);
+      assert_bool "oracle marks supplier_pass reached despite disabled selection"
+        (List.exists (fun (s : Strategy.t) -> s.name = Strategy.supplier_pass.name) reached_o));
 
-    "shadow comparator survives rank mutation and large exact coefficients" >:: (fun () ->
+    "NumEnv.with_retry_pool emits Limit before Retry and runs finally once on observer error" >:: (fun () ->
+      let log = ref [] in
+      let ctx_ref = ref None in
+      let env = {
+        NumEnv.default_env with
+        on_event = (fun ev ->
+            let pool = Option.bind !ctx_ref NumEnv.retry_pool_usage in
+            log := (ev, pool) :: !log);
+      } in
+      let ctx = NumEnv.new_ctx ~nodeadcode:false env in
+      ctx_ref := Some ctx;
+      let res =
+        NumEnv.with_retry_pool ctx ~kind:"rounded" ~check:"abd.rounded_retry" ~limit:0
+          (fun () -> NumEnv.spend_retry_fuel ctx) in
+      assert_bool "zero-fuel pool returns None on exhaustion" (res = None);
+      assert_bool "retry pool cleared after exhaustion" (NumEnv.retry_pool_usage ctx = None);
+      (match List.rev !log with
+       | [NumEnv.Limit { check = "abd.rounded_retry"; used = 0; limit = 0 }, Some (0, 0);
+          NumEnv.Retry { kind = "rounded"; used = 0; limit = 0; exhausted = true }, None] -> ()
+       | _ -> assert_failure "expected Limit (with active pool) followed by Retry (with cleared pool)");
+      let exception Observer_boom in
+      let retry_calls = ref 0 in
+      let env2 = {
+        NumEnv.default_env with
+        on_event = (function
+            | NumEnv.Retry _ -> incr retry_calls; raise Observer_boom
+            | _ -> ());
+      } in
+      let ctx2 = NumEnv.new_ctx ~nodeadcode:false env2 in
+      let raised =
+        try
+          ignore (NumEnv.with_retry_pool ctx2 ~kind:"rounded" ~limit:1 (fun () -> ()));
+          false
+        with Fun.Finally_raised Observer_boom -> true in
+      assert_bool "observer exception propagates" raised;
+      assert_equal ~printer:string_of_int 1 !retry_calls;
+      assert_bool "retry pool cleared after observer error" (NumEnv.retry_pool_usage ctx2 = None));
+
+    "shadow comparator survives rank mutation, large coefficients, and catches residual/location diffs" >:: (fun () ->
       let module H = SearchAdapters.Hybrid_num_sort in
       let a = iv "i" and b = iv "j" in
       let q_po = {
@@ -439,9 +508,29 @@ let wrapper_and_routing_tests =
         Eq (Lin (1, 1, i), Cst (max_int, 1), dummy_loc);
         Eq (Lin (1, 1, j), Add [Lin (1, 1, i); Cst (max_int, 1)], dummy_loc);
       ] in
-      match H.satisfiable big_f with
-      | Aux.Right _ -> ()
-      | Aux.Left e -> assert_failure ("expected sat for large exact sum: " ^ Printexc.to_string e));
+      let big_st = match H.satisfiable big_f with
+        | Aux.Right st -> st
+        | Aux.Left e ->
+          assert_failure ("expected sat for large exact sum: " ^ Printexc.to_string e) in
+      (* Exact state comparison runs even when INVARGENT_NUM_SHADOW is unset. *)
+      SearchAdapters.check_shadow_state big_st big_st;
+      (* Residual comparison must distinguish Opti vs identically printed Leq
+         and distinct locations. *)
+      let loc1 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 10 } } in
+      let loc2 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 20 } } in
+      let opti_atom = Opti (Cst (0, 1), Lin (1, 1, i), loc1) in
+      let leq_atom = Leq (Lin (1, 1, i), Cst (0, 1), loc1) in
+      let leq_loc2 = Leq (Lin (1, 1, i), Cst (0, 1), loc2) in
+      assert_equal ~printer:(fun s -> s)
+        (Terms.pr_to_str NumDefs.pr_atom leq_atom) (Terms.pr_to_str NumDefs.pr_atom opti_atom);
+      assert_equal ~printer:(fun s -> s)
+        (Terms.pr_to_str NumDefs.pr_atom leq_atom) (Terms.pr_to_str NumDefs.pr_atom leq_loc2);
+      let raises_failure f =
+        try f (); false with Failure _ -> true in
+      assert_bool "Opti vs identically printed Leq reports mismatch"
+        (raises_failure (fun () -> SearchAdapters.check_shadow_formula [opti_atom] [leq_atom]));
+      assert_bool "identical Leq at distinct locations reports mismatch"
+        (raises_failure (fun () -> SearchAdapters.check_shadow_formula [leq_atom] [leq_loc2])));
   ]
 
 let tests =

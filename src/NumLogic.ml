@@ -2349,10 +2349,10 @@ let satisfiable_sorted ?max_rows ?max_points cnj =
 
 (* For an affine template with the given coefficient columns and constant,
    eliminate the Farkas multipliers witnessing its validity on a linear cell. *)
-let affine_validity ~charge loc columns constant eqs bounds =
+let affine_validity ~fresh ~charge loc columns constant eqs bounds =
   let add_row nonnegative (private_vars, cols, constant, signs) (vs,c,_ as w) =
     if w_has_nonlinear w then raise Not_found;
-    let u = Terms.fresh_num_var () in
+    let u = fresh () in
     let cols = List.fold_left (fun map (m,k) ->
         match m with
         | [v] ->

@@ -26,6 +26,11 @@ module Hybrid_num_sort : Invargent_search.Sort.S
   with type atom = NumDefs.atom
    and type state = NumLogic.state
 
+(** Compare two solver states or residual formulas using the shadow comparator's
+    exact structural equality, raising [Failure] on any difference. *)
+val check_shadow_state : NumLogic.state -> NumLogic.state -> unit
+val check_shadow_formula : NumDefs.formula -> NumDefs.formula -> unit
+
 (** The old order sort behind {!Invargent_search.Sort.S}. Not installed:
     the tests compare the new library's order sort with it. *)
 module Order_sort : Invargent_search.Sort.S

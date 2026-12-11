@@ -5892,7 +5892,7 @@ let separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept 
   let spend () = if !fuel <= 0 then raise Not_found else decr fuel in
   let validity columns constant eqs bounds =
     spend ();
-    affine_validity ~charge:(charge ()) loc columns constant eqs bounds in
+    affine_validity ~fresh ~charge:(charge ()) loc columns constant eqs bounds in
   let columns = VarMap.map (fun a -> [a,!/1],!/0) normal in
   let case_cones state =
     let cases = ref [] in

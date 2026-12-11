@@ -290,46 +290,7 @@ let trace_split_mode = function
   | Split -> Trace.Split
   | Unsplit_fallback -> Trace.Unsplit_fallback
 
-let format_num_event = function
-  | NumEnv.Abd { iter_no; site; retry; split; kept_dead; round_int; retry_budget } ->
-    let site_str = match site with None -> "" | Some s -> " site=" ^ s in
-    let attempt_str =
-      let s = match split with
-        | Unsplit -> "unsplit" | Split -> "split" | Unsplit_fallback -> "unsplit-fallback" in
-      let base = match retry with
-        | Direct -> s | Const_global -> "const-retry-global/" ^ s | Const_local -> "const-retry-local/" ^ s in
-      if kept_dead then base ^ "+keep-dead" else base in
-    let retry_str = match retry_budget with
-      | None -> ""
-      | Some (used, limit) -> Printf.sprintf " retry_used=%d retry_limit=%d" used limit in
-    Printf.sprintf "TRACE num_abd pass=%d%s attempt=%s round_int=%b%s"
-      iter_no site_str attempt_str round_int retry_str
-  | NumEnv.Limit { check; used; limit } ->
-    Printf.sprintf "TRACE num_limit check=%s used=%d limit=%d" check used limit
-  | NumEnv.Retry { kind; used; limit; exhausted } ->
-    Printf.sprintf "TRACE num_retry kind=%s used=%d limit=%d exhausted=%b"
-      kind used limit exhausted
-  | NumEnv.Neg { iter_no; site; stage; live; dead; kept; dropped } ->
-    let site_str = match site with None -> "" | Some s -> " site=" ^ s in
-    Printf.sprintf "TRACE neg_num pass=%d%s stage=%s live=%d dead=%d kept=[%s] dropped=[%s]"
-      iter_no site_str stage live dead
-      (Trace.one_line (pr_to_str NumDefs.pr_formula kept))
-      (Trace.one_line (pr_to_str NumDefs.pr_formula dropped))
-  | NumEnv.Proved { iter_no; site; goals } ->
-    let site_str = match site with None -> "" | Some s -> " site=" ^ s in
-    Printf.sprintf "TRACE num_proved pass=%d%s goals=[%s]"
-      iter_no site_str (Trace.one_line (pr_to_str NumDefs.pr_formula goals))
-  | NumEnv.Witness_order { source; displaced } ->
-    "TRACE num_abd witness-order source=[" ^ Trace.one_line source ^
-    "] displaced=[" ^ Trace.one_line displaced ^ "]"
-
-let shadow_native_tee : (string list ref) option ref = ref None
-
-let emit_num_event ev =
-  (match !shadow_native_tee with
-   | Some acc when Trace.enabled () -> acc := format_num_event ev :: !acc
-   | _ -> ());
-  match ev with
+let emit_num_event = function
   | NumEnv.Abd { iter_no; site; retry; split; kept_dead; round_int; retry_budget } ->
     Trace.num_abd ~iter_no ~site ~retry:(trace_retry_mode retry)
       ~split:(trace_split_mode split) ~kept_dead ~round_int ?retry_budget ()
@@ -397,7 +358,7 @@ let num_env () : NumEnv.t =
     };
     guard;
     strategy_enabled = (fun s -> Strategy.is_enabled (strategy_of_num s));
-    strategy_reached = (fun s -> ignore (Strategy.on (strategy_of_num s)));
+    strategy_on = (fun s -> Strategy.on (strategy_of_num s));
     traced = Trace.enabled;
     on_event = emit_num_event;
     quietly = {
@@ -553,17 +514,29 @@ let with_shadow_oracle f =
             |> List.sort String.compare in
           res, reached_names, List.map strip_trace_time lines))
 
+let check_shadow_outcomes op ~eq ~pp native_res oracle_res =
+  if not (outcome_eq eq native_res oracle_res) then
+    failwith (Printf.sprintf "INVARGENT_NUM_SHADOW mismatch in %s:\n  native: %s\n  oracle: %s"
+                op (outcome_pp pp native_res) (outcome_pp pp oracle_res))
+
+let check_shadow_state s1 s2 =
+  check_shadow_outcomes "state" ~eq:exact_state_eq ~pp:state_pp (Ok s1) (Ok s2)
+
+let check_shadow_formula (f1 : NumDefs.formula) (f2 : NumDefs.formula) =
+  check_shadow_outcomes "formula" ~eq:( = ) ~pp:formula_pp (Ok f1) (Ok f2)
+
 let shadow_compare op ~eq ~pp ~native ~oracle =
   if not shadow_enabled then native ()
   else (
     record_shadow_call op;
     let oracle_res, oracle_reached, oracle_trace = with_shadow_oracle oracle in
-    let prev_tee = !shadow_native_tee in
     let native_trace = ref [] in
-    shadow_native_tee := Some native_trace;
+    let traced = Trace.enabled () in
+    let tee line =
+      if traced then native_trace := strip_trace_time line :: !native_trace in
     let before_reached = List.map (fun (s : Strategy.t) -> s.name) (Strategy.reached ()) in
     let native_res =
-      Fun.protect ~finally:(fun () -> shadow_native_tee := prev_tee) (fun () ->
+      Trace.with_tee tee (fun () ->
           try Ok (native ()) with exn -> Error exn) in
     let after_reached = List.map (fun (s : Strategy.t) -> s.name) (Strategy.reached ()) in
     let native_new_reached =
@@ -572,9 +545,7 @@ let shadow_compare op ~eq ~pp ~native ~oracle =
     let oracle_new_reached =
       List.filter (fun name -> not (List.mem name before_reached)) oracle_reached
       |> List.sort String.compare in
-    if not (outcome_eq eq native_res oracle_res) then
-      failwith (Printf.sprintf "INVARGENT_NUM_SHADOW mismatch in %s:\n  native: %s\n  oracle: %s"
-                  op (outcome_pp pp native_res) (outcome_pp pp oracle_res));
+    check_shadow_outcomes op ~eq ~pp native_res oracle_res;
     if native_new_reached <> oracle_new_reached then
       failwith (Printf.sprintf "INVARGENT_NUM_SHADOW reached mismatch in %s:\n  native: [%s]\n  oracle: [%s]"
                   op (String.concat "," native_new_reached) (String.concat "," oracle_new_reached));
@@ -586,22 +557,21 @@ let shadow_compare op ~eq ~pp ~native ~oracle =
     | Ok v -> v
     | Error exn -> raise exn)
 
-(* Key comparators in an unhashed ephemeron bucket (physical identity): OCaml's
-   [Hashtbl.hash] traverses closure environments, which change as [make_cmp]
-   assigns variable ranks. *)
-let cmp_clones :
-  (var_name -> var_name -> int, unit -> var_name -> var_name -> int)
+(* Pair each native split comparator with its own persistent oracle comparator
+   in an unhashed ephemeron bucket (physical identity): OCaml's [Hashtbl.hash]
+   traverses closure environments, which mutate as [make_cmp] assigns ranks,
+   and keeping one oracle comparator preserves its arrival-order history across
+   the split's [holds] and [abductive_holds] calls. *)
+let cmp_pairs :
+  (var_name -> var_name -> int, var_name -> var_name -> int)
     Ephemeron.K1.Bucket.t =
   Ephemeron.K1.Bucket.make ()
 
-let register_cmp_clone cmp clone =
-  Ephemeron.K1.Bucket.add cmp_clones cmp clone
-
-let clone_cmp_opt = function
+let oracle_cmp_opt = function
   | None -> None
   | Some cmp ->
-    match Ephemeron.K1.Bucket.find cmp_clones cmp with
-    | Some clone -> Some (clone ())
+    match Ephemeron.K1.Bucket.find cmp_pairs cmp with
+    | Some oracle_cmp -> Some oracle_cmp
     | None ->
       failwith
         "INVARGENT_NUM_SHADOW: comparator was not created by Hybrid_num_sort.make_cmp"
@@ -614,9 +584,10 @@ module Hybrid_num_sort : Sort.S
   let make_cmp q_ops =
     if not shadow_enabled then Native_num_core.make_cmp q_ops
     else
-      let cmp, clone = NumLogic.make_cmp_with_clone q_ops in
-      register_cmp_clone cmp clone;
-      Some cmp
+      let native_cmp = NumLogic.make_cmp q_ops in
+      let oracle_cmp = NumS.make_cmp q_ops in
+      Ephemeron.K1.Bucket.add cmp_pairs native_cmp oracle_cmp;
+      Some native_cmp
 
   let satisfiable ?charge_label ?state f =
     shadow_compare "satisfiable"
@@ -639,13 +610,13 @@ module Hybrid_num_sort : Sort.S
       ~oracle:(fun () -> Num_sort.implies_cnj st f)
 
   let holds ?cmp_v q avs st f =
-    let oracle_cmp = if shadow_enabled then clone_cmp_opt cmp_v else cmp_v in
+    let oracle_cmp = if shadow_enabled then oracle_cmp_opt cmp_v else cmp_v in
     shadow_compare "holds" ~eq:exact_state_eq ~pp:state_pp
       ~native:(fun () -> Native_num_core.holds ?cmp_v q avs st f)
       ~oracle:(fun () -> Num_sort.holds ?cmp_v:oracle_cmp q avs st f)
 
   let abductive_holds ?cmp_v q ~bvs st f =
-    let oracle_cmp = if shadow_enabled then clone_cmp_opt cmp_v else cmp_v in
+    let oracle_cmp = if shadow_enabled then oracle_cmp_opt cmp_v else cmp_v in
     shadow_compare "abductive_holds"
       ~eq:(fun (s1, m1) (s2, m2) -> exact_state_eq s1 s2 && m1 = m2)
       ~pp:(fun (st', more) -> state_pp st' ^ "||" ^ formula_pp more)

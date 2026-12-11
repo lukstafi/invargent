@@ -118,7 +118,7 @@ type t = {
   fits : fits;
   guard : guard_hooks option;
   strategy_enabled : strategy -> bool;
-  strategy_reached : strategy -> unit;
+  strategy_on : strategy -> bool;
   traced : unit -> bool;
   on_event : event -> unit;
   quietly : quietly;
@@ -129,15 +129,13 @@ let default_env = {
   fits = ordinary_fits;
   guard = None;
   strategy_enabled = (fun _ -> true);
-  strategy_reached = ignore;
+  strategy_on = (fun _ -> true);
   traced = (fun () -> false);
   on_event = ignore;
   quietly = { quietly = fun f -> f () };
 }
 
-let strategy_on env s =
-  env.strategy_reached s;
-  env.strategy_enabled s
+let strategy_on env s = env.strategy_on s
 
 let traced_row_charge env check =
   let limit = env.knobs.search_max_rows in
@@ -245,27 +243,20 @@ let with_retry_pool ctx ~kind ?check ?limit f =
       | None ->
         max 0 (min ctx.env.knobs.abd_timeout_count ctx.env.knobs.abd_candidates_count) in
     let pool = { limit; remaining = limit } in
-    let exhausted = ref false in
-    let finish () =
-      ctx.retry <- None;
-      ctx.env.on_event
-        (Retry { kind; used = limit - pool.remaining; limit; exhausted = !exhausted }) in
     ctx.retry <- Some pool;
-    try
-      let res = f () in
-      finish ();
-      Some res
-    with
-    | Retry_exhausted ->
-      exhausted := true;
-      finish ();
-      Option.iter (fun check ->
-          ctx.env.on_event (Limit { check; used = limit; limit })) check;
-      None
-    | exn ->
-      let bt = Printexc.get_raw_backtrace () in
-      finish ();
-      Printexc.raise_with_backtrace exn bt
+    let exhausted = ref false in
+    Fun.protect
+      ~finally:(fun () ->
+          ctx.retry <- None;
+          ctx.env.on_event
+            (Retry { kind; used = limit - pool.remaining; limit; exhausted = !exhausted }))
+      (fun () ->
+          try Some (f ())
+          with Retry_exhausted ->
+            exhausted := true;
+            Option.iter (fun check ->
+                ctx.env.on_event (Limit { check; used = limit; limit })) check;
+            None)
 
 let with_retry_budget ctx ?check ?limit f =
   let kind = Option.value ~default:"retry" check in

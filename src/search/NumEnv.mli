@@ -100,7 +100,7 @@ type t = {
   fits : NumDefs.fits;
   guard : guard_hooks option;
   strategy_enabled : strategy -> bool;
-  strategy_reached : strategy -> unit;
+  strategy_on : strategy -> bool;
   traced : unit -> bool;
   on_event : event -> unit;
   quietly : quietly;

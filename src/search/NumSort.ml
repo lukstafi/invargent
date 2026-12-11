@@ -29,12 +29,7 @@ module Make_core
   let sort_formula =
     Aux.map_some (function A (Num_atom a) -> Some a | _ -> None)
 
-  let of_homogeneous =
-    List.map (function
-        | Eqty (t1, t2, loc) ->
-          NumDefs.Eq (NumLogic.num_of t1, NumLogic.num_of t2, loc)
-        | A (Num_atom a) -> a
-        | _ -> assert false)
+  let of_homogeneous = NumLogic.sort_formula
 
   let project f =
     of_homogeneous (List.filter (fun a -> handles_sort (atom_sort a)) f)

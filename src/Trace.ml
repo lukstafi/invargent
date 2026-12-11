@@ -32,6 +32,18 @@ let emit line =
   | None -> ()
   | Some f -> f line
 
+(** Runs [f] while forwarding every line emitted to the current sink also to
+    [observer], without changing the active flags or elapsed-time clock. *)
+let with_tee observer f =
+  let saved_sink = !sink in
+  (match saved_sink with
+   | None -> ()
+   | Some orig ->
+     sink := Some (fun line ->
+         observer line;
+         orig line));
+  Fun.protect ~finally:(fun () -> sink := saved_sink) f
+
 let install_stderr () =
   sink := Some (fun line ->
       try Printf.eprintf "%s\n%!" line

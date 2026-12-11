@@ -759,6 +759,7 @@ val satisfiable_sorted_charged :
 val satisfiable_sorted :
   ?max_rows:int -> ?max_points:int -> NumDefs.atom list -> bool
 val affine_validity :
+  fresh:(unit -> Defs.var_name) ->
   charge:(int -> unit) ->
   Defs.loc ->
   ((Defs.var_name * Num.num) list * Num.num) Defs.VarMap.t ->
