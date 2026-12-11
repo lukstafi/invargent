@@ -48,3 +48,17 @@
   (glob_files sec-*.tex)
   appendix.tex)
  (action (run sh build-paper.sh %{project_root})))
+
+(rule
+ (alias runtest)
+ (deps
+  test_gen_numbers.py
+  gen_numbers.py
+  numbers.tex
+  tables.tex
+  %{project_root}/bench/results/results.csv
+  %{project_root}/bench/results/toolchain.txt
+  %{project_root}/bench/dsolve.tsv
+  %{project_root}/bench/liquidhaskell.tsv)
+ (action
+  (run python3 -B test_gen_numbers.py)))
