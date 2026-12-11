@@ -133,6 +133,11 @@ module type S = sig
     ((Defs.var_name list * formula) * Defs.solver_flags,
      exn * Defs.solver_flags) result
 
+  (** Disjunction elimination over live source branches [(premise, conclusion)]
+      indexed from [0]. Each region in the fourth result component is paired
+      with its source branch index. One source branch may return several
+      indexed regions, and the host joins regions across sorts at the same
+      branch index in each sort's order. *)
   val disjelim :
     Defs.quant_ops ->
     ?previous:formula ->

@@ -236,8 +236,8 @@ let rec previous_indices old_ty new_ty indices =
     | Some _, Some v -> VarSet.add v indices
     | _ -> indices
 
-(* The first sort can split one live branch into several regions.
-   The other sorts contribute at most one region at each live branch index. *)
+(* Any sort can split a live branch into several indexed regions.
+   The join pairs regions at the same branch index in each sort's order. *)
 let join_regions count = function
   | [] -> []
   | first :: others ->
