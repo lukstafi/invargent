@@ -6271,22 +6271,22 @@ class TestSetupSh(unittest.TestCase):
         sysname, machine = uname_pair
         self._write_stub(
             bin_dir, "uname",
-            f'#!/usr/bin/env bash\n'
-            f'case "${{1:-}}" in\n'
-            f'  -s) printf "%s\\n" "{sysname}" ;;\n'
-            f'  -m) printf "%s\\n" "{machine}" ;;\n'
-            f'  *) printf "%s\\n" "{sysname}" ;;\n'
-            f'esac\n',
+            '#!/usr/bin/env bash\n'
+            'case "${1:-}" in\n'
+            '  -s) printf "%s\\n" "$STUB_UNAME_S" ;;\n'
+            '  -m) printf "%s\\n" "$STUB_UNAME_M" ;;\n'
+            '  *) printf "%s\\n" "$STUB_UNAME_S" ;;\n'
+            'esac\n',
         )
         # Stub curl so no test reaches the network.
         self._write_stub(
             bin_dir, "curl",
-            f'#!/usr/bin/env bash\n'
-            f'printf "curl %s\\n" "$*" >> "{call_log}"\n'
-            f'exit 99\n',
+            '#!/usr/bin/env bash\n'
+            'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
+            'exit 99\n',
         )
         for name, body in (stubs or {}).items():
-            self._write_stub(bin_dir, name, body.replace("__LOG__", call_log))
+            self._write_stub(bin_dir, name, body)
         script = SETUP_SH
         if copy_script:
             bench_copy = os.path.join(root, "bench")
@@ -6299,6 +6299,10 @@ class TestSetupSh(unittest.TestCase):
             "PREFIX": prefix_dir,
             "HOME": home_dir,
             "TMPDIR": tmp_dir,
+            "STUB_LOG": call_log,
+            "STUB_GHCUP_BIN": bin_dir,
+            "STUB_UNAME_S": sysname,
+            "STUB_UNAME_M": machine,
         }
         return script, env, prefix_dir, call_log
 
@@ -6318,12 +6322,12 @@ class TestSetupSh(unittest.TestCase):
         )
 
     @staticmethod
-    def _ghcup_stubs(ghcup_bin):
+    def _ghcup_stubs():
         return {
             "ghcup": (
                 "#!/usr/bin/env bash\n"
-                "printf 'ghcup %s\\n' \"$*\" >> \"__LOG__\"\n"
-                f"if [ \"${{1:-}}\" = whereis ]; then printf '%s\\n' \"{ghcup_bin}\"; fi\n"
+                'printf "ghcup %s\\n" "$*" >> "$STUB_LOG"\n'
+                'if [ "${1:-}" = whereis ]; then printf "%s\\n" "$STUB_GHCUP_BIN"; fi\n'
             ),
             "ghc-9.14.1": (
                 "#!/usr/bin/env bash\n"
@@ -6331,10 +6335,10 @@ class TestSetupSh(unittest.TestCase):
             ),
             "cabal-3.16.1.0": (
                 "#!/usr/bin/env bash\n"
-                "printf 'cabal %s\\n' \"$*\" >> \"__LOG__\"\n"
-                "if [ \"${1:-}\" = --version ]; then\n"
+                'printf "cabal %s\\n" "$*" >> "$STUB_LOG"\n'
+                'if [ "${1:-}" = --version ]; then\n'
                 "  printf 'cabal-install version 3.16.1.0\\n'\n"
-                "elif [ \"${1:-}\" = build ]; then\n"
+                'elif [ "${1:-}" = build ]; then\n'
                 "  printf 'LIQUID: SAFE\\n'\n"
                 "fi\n"
             ),
@@ -6343,10 +6347,10 @@ class TestSetupSh(unittest.TestCase):
     def test_unknown_and_extra_arguments_refused(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
             stubs = {
-                "z3": "#!/usr/bin/env bash\nprintf 'z3\\n' >> '__LOG__'\nprintf 'Z3 version 5.4.1 - 64 bit\\n'\n",
-                "eld": "#!/usr/bin/env bash\nprintf 'eld\\n' >> '__LOG__'\nprintf 'Eldarica v2.3\\n'\n",
-                "golem": "#!/usr/bin/env bash\nprintf 'golem\\n' >> '__LOG__'\nprintf 'Golem 0.9.0\\n'\n",
-                **self._ghcup_stubs(os.path.join(td, "bin")),
+                "z3": '#!/usr/bin/env bash\nprintf "z3\\n" >> "$STUB_LOG"\nprintf "Z3 version 5.4.1 - 64 bit\\n"\n',
+                "eld": '#!/usr/bin/env bash\nprintf "eld\\n" >> "$STUB_LOG"\nprintf "Eldarica v2.3\\n"\n',
+                "golem": '#!/usr/bin/env bash\nprintf "golem\\n" >> "$STUB_LOG"\nprintf "Golem 0.9.0\\n"\n',
+                **self._ghcup_stubs(),
             }
             script, env, _, call_log = self._make_env(td, stubs=stubs)
             bad_invocations = [
@@ -6431,35 +6435,34 @@ class TestSetupSh(unittest.TestCase):
             )
 
     def test_lone_solver_unsupported_platform(self):
-        # JVM Eldarica 2.3 on PATH on Linux arm64 passes --eldarica.
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
-            stubs = {"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n"}
-            script, env, _, call_log = self._make_env(
-                td, uname_pair=("Linux", "arm64"), stubs=stubs,
-            )
-            proc = self._run_setup(script, env, "--eldarica")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("eldarica: Eldarica v2.3 at ", proc.stdout)
-            self.assertFalse(os.path.exists(call_log))
+        # JVM Eldarica 2.3 on PATH on Linux arm64 passes --eldarica, including
+        # when the JVM prints startup notices such as JAVA_TOOL_OPTIONS on stderr.
+        for eld_stub in (
+            "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n",
+            "#!/usr/bin/env bash\nprintf 'Picked up JAVA_TOOL_OPTIONS: -Xmx2g\\n' >&2\nprintf 'Eldarica v2.3\\n'\n",
+        ):
+            with self.subTest(stderr_notice=("JAVA_TOOL_OPTIONS" in eld_stub)):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    script, env, _, call_log = self._make_env(
+                        td, uname_pair=("Linux", "arm64"), stubs={"eld": eld_stub},
+                    )
+                    proc = self._run_setup(script, env, "--eldarica")
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertIn("eldarica: Eldarica v2.3 at ", proc.stdout)
+                    self.assertFalse(os.path.exists(call_log))
 
-        # Missing eld on Linux arm64 fails --eldarica with exit 1.
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
-            script, env, _, _ = self._make_env(td, uname_pair=("Linux", "arm64"))
-            proc = self._run_setup(script, env, "--eldarica")
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-            self.assertIn("no native build for Linux arm64", proc.stderr)
-            self.assertNotIn("Skipping", proc.stdout + proc.stderr)
-            self.assertNotIn("Add ", proc.stdout)
-
-        # Wrong Eldarica version on Linux arm64 fails --eldarica with exit 1.
-        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
-            stubs = {"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.2\\n'\n"}
-            script, env, _, _ = self._make_env(
-                td, uname_pair=("Linux", "arm64"), stubs=stubs,
-            )
-            proc = self._run_setup(script, env, "--eldarica")
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-            self.assertIn("no native build for Linux arm64", proc.stderr)
+        # Missing or wrong-version eld on Linux arm64 fails --eldarica with exit 1.
+        for stubs in ({}, {"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.2\\n'\n"}):
+            with self.subTest(eld_present=bool(stubs)):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    script, env, _, _ = self._make_env(
+                        td, uname_pair=("Linux", "arm64"), stubs=stubs,
+                    )
+                    proc = self._run_setup(script, env, "--eldarica")
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn("no native build for Linux arm64", proc.stderr)
+                    self.assertNotIn("Skipping", proc.stdout + proc.stderr)
+                    self.assertNotIn("Add ", proc.stdout)
 
         # Golem 0.9.0 already on PATH on Linux arm64 passes --golem.
         with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
@@ -6471,10 +6474,15 @@ class TestSetupSh(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("golem: Golem 0.9.0 at ", proc.stdout)
 
-        # Missing or wrong-version Golem on Linux arm64 fails --golem with exit 1.
-        for stubs in ({}, {"golem": "#!/usr/bin/env bash\nprintf 'Golem 0.8.0\\n'\n"}):
-            with self.subTest(golem_present=bool(stubs)):
+        # Missing or wrong-version Golem (including a prefix match) fails --golem.
+        for version in (None, "Golem 0.8.0", "Golem 0.9.0-rc1"):
+            with self.subTest(golem_version=version):
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    stubs = (
+                        {}
+                        if version is None
+                        else {"golem": f"#!/usr/bin/env bash\nprintf '{version}\\n'\n"}
+                    )
                     script, env, _, _ = self._make_env(
                         td, uname_pair=("Linux", "arm64"), stubs=stubs,
                     )
@@ -6488,7 +6496,7 @@ class TestSetupSh(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
             stubs = {
                 "z3": "#!/usr/bin/env bash\nprintf 'Z3 version 5.4.1 - 64 bit\\n'\n",
-                **self._ghcup_stubs(os.path.join(td, "bin")),
+                **self._ghcup_stubs(),
             }
             script, env, _, call_log = self._make_env(
                 td, uname_pair=("Linux", "arm64"), stubs=stubs, copy_script=True,

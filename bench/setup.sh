@@ -94,8 +94,13 @@ install_eldarica() {
     *)
       eld_asset="" ;;
   esac
-  if command -v eld >/dev/null && eld -h 2>&1 | head -1 | grep -q "v$ELDARICA_VERSION\$"; then
-    say "eldarica: $(eld -h 2>&1 | head -1) at $(command -v eld)"
+  eld_path="$(command -v eld || true)"
+  eld_ver=""
+  if [ -n "$eld_path" ]; then
+    eld_ver="$("$eld_path" -h 2>/dev/null | head -1 || true)"
+  fi
+  if [ "$eld_ver" = "Eldarica v$ELDARICA_VERSION" ]; then
+    say "eldarica: $eld_ver at $eld_path"
   elif [ -z "$eld_asset" ]; then
     if [ "${1:-}" = alone ]; then
       die "eldarica: no native build for $(uname -s) $(uname -m); the release's eldarica-bin-$ELDARICA_VERSION.zip runs on a JVM"
@@ -114,7 +119,7 @@ install_eldarica() {
     install -m 755 "$etmp/eld" "$PREFIX/eld"
     rm -rf "$etmp"
     trap - EXIT
-    say "eldarica: installed $("$PREFIX/eld" -h 2>&1 | head -1) as $PREFIX/eld"
+    say "eldarica: installed $("$PREFIX/eld" -h 2>/dev/null | head -1 || true) as $PREFIX/eld"
   fi
 }
 
@@ -133,8 +138,13 @@ install_golem() {
     *)
       golem_asset="" ;;
   esac
-  if command -v golem >/dev/null && golem --version 2>&1 | grep -q "$GOLEM_VERSION"; then
-    say "golem: $(golem --version 2>&1 | head -1) at $(command -v golem)"
+  golem_path="$(command -v golem || true)"
+  golem_ver=""
+  if [ -n "$golem_path" ]; then
+    golem_ver="$("$golem_path" --version 2>/dev/null | head -1 || true)"
+  fi
+  if [ "$golem_ver" = "Golem $GOLEM_VERSION" ]; then
+    say "golem: $golem_ver at $golem_path"
   elif [ -z "$golem_asset" ]; then
     if [ "${1:-}" = alone ]; then
       die "golem: no release build for $(uname -s) $(uname -m)"
@@ -152,7 +162,7 @@ install_golem() {
     install -m 755 "$gtmp/golem" "$PREFIX/golem"
     rm -rf "$gtmp"
     trap - EXIT
-    say "golem: installed $("$PREFIX/golem" --version 2>&1 | head -1) as $PREFIX/golem"
+    say "golem: installed $("$PREFIX/golem" --version 2>/dev/null | head -1 || true) as $PREFIX/golem"
   fi
 }
 
