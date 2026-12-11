@@ -115,7 +115,7 @@ val answer_packages : answer -> (int * Defs.loc) list
 val answer_scheme : answer -> Terms.typ_scheme option
 val finish_answer : answer -> Proposer.finished_candidate
 
-val has_signature_target : Terms.typ_scheme option -> bool
+val has_signature_target : Terms.written_scheme option -> bool
 val numeric_admission : Terms.formula -> NumDefs.formula
 val export_defs :
   resolve:(Defs.var_name -> Terms.wref) ->
@@ -154,6 +154,7 @@ val infer_prog :
   ?accept:(Terms.annot_item list -> Proposer.verdict) ->
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
+  ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
   solver ->
   program ->

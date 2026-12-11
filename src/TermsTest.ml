@@ -600,7 +600,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let prog = Fun.protect ~finally:reset_state (fun () ->
           Parser.program Lexer.token (Lexing.from_string source)) in
       match prog with
-      | [LetRecVal (_, "large", _, Some (_, [], Fun (TCons (a, [left]), TCons (b, [right]))), _, _)]
+      | [LetRecVal (_, "large", _, Some { scheme = (_, [], Fun (TCons (a, [left]), TCons (b, [right]))); _ }, _, _)]
         when a = numtype && b = numtype ->
         assert_equal (Some expected) (num_term_of left);
         assert_equal (Some expected) (num_term_of right)
@@ -931,6 +931,76 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal ~printer:sort_str Num_sort (atom_sort atom);
       assert_equal ~printer:(pr_to_str NumDefs.pr_formula)
         [Eq (Lin (1, 1, n), Lin (1, 1, m), dummy_loc)] (NumS.sort_formula [atom]));
+
+  "#468: flexible precondition marker _ parses on definitions and fails on body-less declarations" >::
+    (fun () ->
+      let parse source =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            Parser.program Lexer.token (Lexing.from_string source)) in
+      (* Accepted forms on let, let rec, and local let rec. *)
+      List.iter (fun (label, expected_phi_len, source) ->
+          match parse source with
+          | [LetRecVal (_, _, _, Some { scheme = (_, phi, _); flexible = true }, _, _)]
+          | [LetVal (_, _, _, Some { scheme = (_, phi, _); flexible = true }, _)] ->
+            assert_equal ~msg:label ~printer:string_of_int expected_phi_len (List.length phi)
+          | _ -> assert_failure (label ^ ": expected a single flexible definition"))
+        [
+          "sole _", 0, "let id : ∀a[_]. a → a = fun x -> x";
+          "trailing _", 1, "let rec f : ∀n[0 ≤ n ∧ _]. Integer n → Integer n = fun x -> x";
+          "leading _", 1, "let rec f : ∀n[_ ∧ 0 ≤ n]. Integer n → Integer n = fun x -> x";
+          "middle _", 2, "let rec f : ∀n, k[0 ≤ n ∧ _ ∧ n ≤ k]. Integer n → Integer k → Bool = fun _ _ -> True";
+          "binderless _", 0, "let id : ∀[_]. a → a = fun x -> x";
+        ];
+      (* Local binderless _ referencing an outer written binder. *)
+      (match parse "let g : ∀n. Integer n → Bool = fun x -> let rec loop : ∀[_]. Integer n → Bool = fun y -> True in loop x" with
+       | [LetVal (_, _, Lam (_, [(_, _, Letrec (_, Some { scheme = ([], [], _); flexible = true }, "loop", _, _, _))], _),
+                  Some { flexible = false; _ }, _)] -> ()
+       | _ -> assert_failure "expected rigid outer g with flexible binderless local loop");
+      (* Refused on body-less declarations with located error pointing at _. *)
+      let assert_rigid_error label source =
+        let under_col = String.index source '_' in
+        match parse source with
+        | _ -> assert_failure (label ^ ": expected syntax error on _")
+        | exception Report_toplevel (msg, Some loc) ->
+          assert_bool (label ^ ": unexpected message: " ^ msg)
+            (Aux.contains msg "_ in a precondition needs a definition with a body");
+          assert_equal ~msg:(label ^ ": location on _") ~printer:string_of_int
+            under_col loc.beg_pos.Lexing.pos_cnum
+        | exception Report_toplevel (msg, None) ->
+          assert_failure (label ^ ": expected located error, got unlocated: " ^ msg) in
+      assert_rigid_error "external let" "external let f : ∀a[_]. a → a = \"fun x -> x\"";
+      assert_rigid_error "external" "external f : ∀a[_]. a → a";
+      assert_rigid_error "external with string" "external f : ∀a[_]. a → a = \"f\"";
+      assert_rigid_error "datacons arrow" "datatype T : int\ndatacons C : ∀n[_]. Integer n ⟶ T n";
+      assert_rigid_error "datacons nullary" "datatype T : int\ndatacons C : ∀n[_]. T n";
+      assert_rigid_error "type += arrow" "type T = .. : int\ntype T += C : ∀n[_]. Integer n ⟶ T n";
+      assert_rigid_error "type += nullary" "type T = .. : int\ntype T += C : ∀n[_]. T n";
+      (* Refused in existential types and Parser.formula. *)
+      let ex_src = "let f : ∀n. Integer n → ∃k[_]. Integer k = fun x -> x" in
+      (match InvarGenT.parse (Lexing.from_string ex_src) with
+       | _ -> assert_failure "existential [_] must be rejected"
+       | exception Report_toplevel (msg, Some loc) ->
+         assert_bool msg (Aux.contains msg "Syntax error");
+         assert_equal ~printer:string_of_int (String.index ex_src '_')
+           loc.beg_pos.Lexing.pos_cnum
+       | exception Report_toplevel (_, None) ->
+         assert_failure "expected located error for existential [_]");
+      (match Parser.formula Lexer.token (Lexing.from_string "_") with
+       | _ -> assert_failure "Parser.formula must reject _"
+       | exception Parsing.Parse_error -> ());
+      (* Marker-free binderless ∀[D]. τ stays rejected everywhere. *)
+      List.iter (fun (label, src) ->
+          match InvarGenT.parse (Lexing.from_string src) with
+          | _ -> assert_failure (label ^ ": marker-free binderless guard must be rejected")
+          | exception Report_toplevel (_, Some _) -> ()
+          | exception Report_toplevel (_, None) ->
+            assert_failure (label ^ ": expected located syntax error"))
+        [
+          "let", "let f : ∀[0 ≤ 0]. Bool = True";
+          "external", "external f : ∀[0 ≤ 0]. Bool";
+          "datacons", "datatype T\ndatacons C : ∀[0 ≤ 0]. T";
+        ]);
 
 ]
 

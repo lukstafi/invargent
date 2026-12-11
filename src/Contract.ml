@@ -1,0 +1,814 @@
+(** Checking that inference honors written type schemes as rigid contracts (#468). *)
+
+open Defs
+open Terms
+open Aux
+
+type outcome =
+  | Satisfied
+  | Strengthened of Terms.formula
+  | Undetermined of string
+
+type verdict = {
+  name : string;
+  loc : Defs.loc;
+  local : bool;
+  written : Terms.typ_scheme;
+  published : Terms.typ_scheme;
+  flexible : bool;
+  outcome : outcome;
+}
+
+type local_solved = {
+  ls_binder_images : (Defs.var_name * Terms.typ) list;
+  ls_branch_facts : Terms.formula;
+}
+
+type item_solved = {
+  published_scheme : Terms.typ_scheme option;
+  binder_images : (Defs.var_name * Terms.typ) list;
+  locals : ((Defs.loc * string) * local_solved) list;
+}
+
+let empty_item_solved = {
+  published_scheme = None;
+  binder_images = [];
+  locals = [];
+}
+
+type entailment =
+  | Unsat_premise
+  | Unimplied of Terms.formula
+  | Limit of string
+
+let numeric = map_some (function Terms.A (Num_atom a) -> Some a | _ -> None)
+let ordered = map_some (function Terms.A (Order_atom a) -> Some a | _ -> None)
+let latticed = map_some (function Terms.A (Lattice_atom a) -> Some a | _ -> None)
+
+(* Combine like summands in linear numeric terms so syntactic checks and
+   reported atoms do not show unsimplified [n + -1 + 1]. *)
+let linear_of_term t =
+  let open Num in
+  let exception Nonlinear in
+  let rec flat (vars, cst as acc) = function
+    | NumDefs.Add sum -> List.fold_left flat acc sum
+    | NumDefs.Cst (j, k) -> vars, cst +/ (num_of_int j // num_of_int k)
+    | NumDefs.Lin (j, k, v) ->
+      let c = num_of_int j // num_of_int k in
+      (match List.assoc_opt v vars with
+       | Some c' -> (v, c' +/ c) :: List.remove_assoc v vars
+       | None -> (v, c) :: vars), cst
+    | NumDefs.Mul _ -> raise Nonlinear in
+  try
+    let vars, cst = flat ([], num_of_int 0) t in
+    Some (List.rev (List.filter (fun (_, c) -> sign_num c <> 0) vars), cst)
+  with Nonlinear -> None
+
+let term_of_linear (vars, cst) =
+  let open Num in
+  let frac c = match NumDefs.source_fraction_opt c with
+    | Some jk -> jk | None -> raise Not_found in
+  let summands =
+    List.map (fun (v, c) -> let j, k = frac c in NumDefs.Lin (j, k, v)) vars
+    @ (if sign_num cst = 0 then [] else let j, k = frac cst in [NumDefs.Cst (j, k)]) in
+  match summands with
+  | [] -> NumDefs.Cst (0, 1)
+  | [t] -> t
+  | ts -> NumDefs.Add ts
+
+let norm_num_term t =
+  match linear_of_term t with
+  | Some lin -> (try term_of_linear lin with Not_found -> t)
+  | None -> t
+
+let rec norm_num_typ = function
+  | TVar _ as t -> t
+  | TCons (n, args) -> TCons (n, List.map norm_num_typ args)
+  | Fun (a, b) -> Fun (norm_num_typ a, norm_num_typ b)
+  | Alien (Num_term t) -> Alien (Num_term (norm_num_term t))
+  | Alien _ as t -> t
+
+let leq_of_nonpositive t lc =
+  match linear_of_term t with
+  | Some (vars, cst) ->
+    let pos, neg = List.partition (fun (_, c) -> Num.sign_num c > 0) vars in
+    let neg_pos = List.map (fun (v, c) -> v, Num.minus_num c) neg in
+    let lhs_cst, rhs_cst =
+      if Num.sign_num cst >= 0 then cst, Num.num_of_int 0
+      else Num.num_of_int 0, Num.minus_num cst in
+    (try
+       let lhs = term_of_linear (pos, lhs_cst)
+       and rhs = term_of_linear (neg_pos, rhs_cst) in
+       NumDefs.Leq (lhs, rhs, lc)
+     with Not_found -> NumDefs.Leq (t, NumDefs.Cst (0, 1), lc))
+  | None -> NumDefs.Leq (t, NumDefs.Cst (0, 1), lc)
+
+let is_zero_term t =
+  match norm_num_term t with
+  | NumDefs.Cst (0, _) -> true
+  | _ -> false
+
+let norm_num_atom = function
+  | Terms.A (Num_atom a) ->
+    let n = norm_num_term in
+    Terms.A (Num_atom (match a with
+        | NumDefs.Eq (t1, t2, lc) -> NumDefs.Eq (n t1, n t2, lc)
+        | NumDefs.Leq (t1, t2, lc) -> NumDefs.Leq (n t1, n t2, lc)
+        | NumDefs.Opti (t1, t2, lc) ->
+          let t1 = n t1 and t2 = n t2 in
+          if is_zero_term t1 then leq_of_nonpositive t2 lc
+          else if is_zero_term t2 then leq_of_nonpositive t1 lc
+          else NumDefs.Opti (t1, t2, lc)
+        | NumDefs.Subopti (t1, t2, lc) -> NumDefs.Subopti (n t1, n t2, lc)))
+  | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
+  | atom -> atom
+
+let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
+  if goal = [] then Unimplied []
+  else
+    let premise = List.map norm_num_atom premise in
+    let goal = List.map norm_num_atom goal in
+    try
+      match NumS.satisfiable ~max_rows (numeric premise) with
+      | Left _ -> Unsat_premise
+      | Right num_state ->
+        match OrderS.satisfiable (ordered premise) with
+        | Left _ -> Unsat_premise
+        | Right ord_state ->
+          match LatticeS.satisfiable (latticed premise) with
+          | Left _ -> Unsat_premise
+          | Right lat_state ->
+            let implies_atom = function
+              | atom when List.exists (eq_atom atom) premise -> true
+              | Terms.A (Num_atom a) ->
+                NumS.implies_cnj ~max_rows num_state [a]
+                || (round_int && not (NumDefs.is_nonlinear_atom a)
+                    && NumS.implies_cnj ~max_rows ~round_int:true num_state [a])
+              | Terms.A (Order_atom a) ->
+                OrderS.implies_cnj ord_state [a]
+              | Terms.A (Lattice_atom a) ->
+                LatticeS.implies_cnj lat_state [a]
+              | _ -> false in
+            Unimplied (List.filter (fun a -> not (implies_atom a)) goal)
+    with
+    | NumS.Projection_limit _ -> Limit "numeric projection limit"
+    | NumS.Nonlinear_elimination -> Limit "nonlinear elimination limit"
+    | Failure msg when msg = "int_of_big_int" -> Limit "numeric coefficient overflow"
+
+let index_var_of_typ = function
+  | TVar v
+  | Alien (Num_term (NumDefs.Lin (1, 1, v)))
+  | Alien (Order_term (OrderDefs.OVar v))
+  | Alien (Lattice_term (LatticeDefs.LVar v)) -> Some v
+  | _ -> None
+
+let freshening_vars vs =
+  let fresh, sb = List.fold_left (fun (vs, sb) v ->
+      let w = fresh_var (var_sort v) in
+      w :: vs, VarMap.add v w sb) ([], VarMap.empty) vs in
+  List.rev fresh, sb
+
+let typ_order_vars ty =
+  let seen = ref VarSet.empty and rev = ref [] in
+  let add v =
+    if not (VarSet.mem v !seen) then (
+      seen := VarSet.add v !seen;
+      rev := v :: !rev) in
+  let rec go = function
+    | TVar v -> add v
+    | TCons (_, args) -> List.iter go args
+    | Fun (a, b) -> go a; go b
+    | Alien (Num_term t) -> VarSet.iter add (NumDefs.fvs_term t)
+    | Alien (Order_term t) -> VarSet.iter add (OrderDefs.fvs_term t)
+    | Alien (Lattice_term t) -> VarSet.iter add (LatticeDefs.fvs_term t) in
+  go ty;
+  List.rev !rev
+
+let formula_order_vars phi =
+  let seen = ref VarSet.empty and rev = ref [] in
+  List.iter (fun a ->
+      VarSet.iter (fun v ->
+          if not (VarSet.mem v !seen) then (
+            seen := VarSet.add v !seen;
+            rev := v :: !rev)) (fvs_atom a)) phi;
+  List.rev !rev
+
+let unique_list xs =
+  let seen = ref VarSet.empty and rev = ref [] in
+  List.iter (fun v ->
+      if not (VarSet.mem v !seen) then (
+        seen := VarSet.add v !seen;
+        rev := v :: !rev)) xs;
+  List.rev !rev
+
+let index_of v xs =
+  let rec aux i = function
+    | [] -> max_int
+    | x :: _ when x = v -> i
+    | _ :: tl -> aux (i + 1) tl in
+  aux 0 xs
+
+let orient_pair ~w_set ~w_order a b =
+  match index_var_of_typ a, index_var_of_typ b with
+  | Some u, Some v when VarSet.mem u w_set && VarSet.mem v w_set ->
+    if index_of v w_order < index_of u w_order then b, a else a, b
+  | None, Some v when VarSet.mem v w_set -> b, a
+  | _ -> a, b
+
+let make_eq_atom ~w_set ~w_order a b =
+  let a = norm_num_typ a and b = norm_num_typ b in
+  if a = b then []
+  else
+    let a, b = orient_pair ~w_set ~w_order a b in
+    if typ_is_numeric a && typ_is_numeric b then
+      [Terms.A (Num_atom (NumDefs.Eq (NumS.num_of a, NumS.num_of b, dummy_loc)))]
+    else if typ_is_order a && typ_is_order b then
+      [Terms.A (Order_atom (OrderDefs.Eq (OrderS.order_of a, OrderS.order_of b, dummy_loc)))]
+    else if typ_is_lattice a && typ_is_lattice b then
+      [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeS.lattice_of a, LatticeS.lattice_of b, dummy_loc)))]
+    else
+      [Eqty (a, b, dummy_loc)]
+
+(* Eliminate any private numeric variable defined linearly with coefficient ±1. *)
+let elim_linear_private ~private_set atoms =
+  let rec loop rem_priv atoms =
+    let defines = function
+      | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) ->
+        (match linear_of_term (NumDefs.Add [t1; NumDefs.scale_term (-1) 1 t2]) with
+         | None -> None
+         | Some (vars, cst) ->
+           List.find_map (fun (v, c) ->
+               if not (VarSet.mem v rem_priv)
+                  || not (Num.eq_num (Num.abs_num c) (Num.num_of_int 1)) then None
+               else
+                 let rest = List.remove_assoc v vars in
+                 let sign = Num.minus_num c in
+                 let rhs_lin =
+                   List.map (fun (u, k) -> u, Num.mult_num sign k) rest,
+                   Num.mult_num sign cst in
+                 (try
+                    let rhs = term_of_linear rhs_lin in
+                    if not (VarSet.mem v (NumDefs.fvs_term rhs))
+                       && subsort (NumDefs.term_sort rhs) (var_sort v)
+                    then Some (v, Alien (Num_term rhs))
+                    else None
+                  with Not_found -> None)) vars)
+      | _ -> None in
+    match List.find_map defines atoms with
+    | None -> rem_priv, atoms
+    | Some (v, rhs) ->
+      let sb = VarMap.singleton v (rhs, dummy_loc) in
+      let atoms = List.filter_map (fun a ->
+          let a' = norm_num_atom (subst_atom sb a) in
+          match a' with
+          | Terms.A (Num_atom (NumDefs.Eq (t1, t2, _))) when t1 = t2 -> None
+          | _ -> Some a') atoms in
+      loop (VarSet.remove v rem_priv) atoms in
+  loop private_set atoms
+
+(* Eliminate any private order or lattice variable given by a direct equation. *)
+let elim_direct_ord_lat ~private_set atoms =
+  let rec loop rem_priv atoms =
+    let defines = function
+      | Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar v, t, _)))
+        when VarSet.mem v rem_priv && not (VarSet.mem v (OrderDefs.fvs_term t)) ->
+        Some (v, Alien (Order_term t))
+      | Terms.A (Order_atom (OrderDefs.Eq (t, OrderDefs.OVar v, _)))
+        when VarSet.mem v rem_priv && not (VarSet.mem v (OrderDefs.fvs_term t)) ->
+        Some (v, Alien (Order_term t))
+      | Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v, t, _)))
+        when VarSet.mem v rem_priv && not (VarSet.mem v (LatticeDefs.fvs_term t)) ->
+        Some (v, Alien (Lattice_term t))
+      | Terms.A (Lattice_atom (LatticeDefs.Eq (t, LatticeDefs.LVar v, _)))
+        when VarSet.mem v rem_priv && not (VarSet.mem v (LatticeDefs.fvs_term t)) ->
+        Some (v, Alien (Lattice_term t))
+      | _ -> None in
+    match List.find_map defines atoms with
+    | None -> rem_priv, atoms
+    | Some (v, rhs) ->
+      let sb = VarMap.singleton v (rhs, dummy_loc) in
+      let atoms = List.filter_map (fun a ->
+          let a' = subst_atom sb a in
+          match a' with
+          | Terms.A (Order_atom (OrderDefs.Eq (t1, t2, _))) when t1 = t2 -> None
+          | Terms.A (Lattice_atom (LatticeDefs.Eq (t1, t2, _))) when t1 = t2 -> None
+          | _ -> Some a') atoms in
+      loop (VarSet.remove v rem_priv) atoms in
+  loop private_set atoms
+
+let is_extremum = function
+  | NumDefs.Opti _ | NumDefs.Subopti _ -> true
+  | NumDefs.Eq _ | NumDefs.Leq _ -> false
+
+let dedup_atoms atoms =
+  List.fold_left (fun acc a ->
+      if List.exists (eq_atom a) acc then acc else a :: acc) [] atoms
+  |> List.rev
+
+let lacks ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
+    ~published:(s_vs, s_phi, s_ty) () =
+  if binder_images = [] && (w_vs, w_phi, w_ty) = (s_vs, s_phi, s_ty) then
+    let id_sb = List.fold_left (fun acc v -> VarMap.add v (TVar v, dummy_loc) acc)
+        VarMap.empty s_vs in
+    Satisfied, id_sb, w_phi
+  else
+  preserving_fresh_ids @@ fun () ->
+  let w_order = unique_list (w_vs @ typ_order_vars w_ty @ formula_order_vars w_phi) in
+  let w_set = vars_of_list w_order in
+  let premise_all = ambient @ w_phi in
+  let w_all_vars = VarSet.union w_set (fvs_formula premise_all) in
+  match Terms.unify ~use_quants:false empty_q premise_all with
+  | exception Contradiction _ -> Satisfied, VarMap.empty, []
+  | w_sep ->
+    if List.exists (function CFalse _ -> true | _ -> false) w_sep.cnj_so then
+      Satisfied, VarMap.empty, []
+    else
+      let w_typ_sb = w_sep.cnj_typ in
+      let w_num = w_sep.cnj_num
+      and w_ord = w_sep.cnj_ord
+      and w_lat = w_sep.cnj_lat in
+      let w_premise_atoms =
+        List.map (fun a -> Terms.A (Num_atom a)) w_num
+        @ List.map (fun a -> Terms.A (Order_atom a)) w_ord
+        @ List.map (fun a -> Terms.A (Lattice_atom a)) w_lat in
+      let s_vs_f, ren_s = freshening_vars s_vs in
+      let s_set = vars_of_list s_vs_f in
+      let s_phi' = hvsubst_formula ren_s s_phi in
+      let s_ty' = hvsubst_typ ren_s s_ty in
+      let binder_images' =
+        List.map (fun (w, t) -> w, hvsubst_typ ren_s t) binder_images in
+      let sigma_s = ref VarMap.empty in
+      let eq_reqs = ref [] in
+      let rec match_pair a b =
+        let a = norm_num_typ (subst_typ !sigma_s a)
+        and b = norm_num_typ b in
+        if a = b then ()
+        else match a, b with
+          | Fun (a1, a2), Fun (b1, b2) ->
+            match_pair a1 b1; match_pair a2 b2
+          | TCons (c1, args1), TCons (c2, args2)
+            when c1 = c2 && List.length args1 = List.length args2 ->
+            List.iter2 match_pair args1 args2
+          | _ ->
+            (match index_var_of_typ a with
+             | Some s when VarSet.mem s s_set
+                           && not (VarSet.mem s (fvs_typ b))
+                           && typ_fits_sort b (var_sort s) ->
+               sigma_s := update_one_sb s (b, dummy_loc) !sigma_s
+             | _ ->
+               eq_reqs := !eq_reqs @ make_eq_atom ~w_set ~w_order a b) in
+      (* Match the type first so argument/earlier written binders bind published
+         variables in written type order (e.g. [m] before [k] in [bad]), then
+         process [binder_images] for guard-only binders and specializations. *)
+      match_pair s_ty' w_ty;
+      let bare_imgs, compound_imgs =
+        List.partition (fun (_, t) ->
+            match index_var_of_typ t with
+            | Some s -> VarSet.mem s s_set
+            | None -> false) binder_images' in
+      let by_w_order (w1, _) (w2, _) =
+        compare (index_of w1 w_order) (index_of w2 w_order) in
+      List.iter (fun (w, t) -> match_pair t (TVar w)) (List.sort by_w_order bare_imgs);
+      List.iter (fun (w, t) -> match_pair t (TVar w)) (List.sort by_w_order compound_imgs);
+      let apply_sigma atoms =
+        List.map (fun a -> norm_num_atom (subst_atom !sigma_s a)) atoms in
+      let match_reqs = apply_sigma !eq_reqs in
+      let phi_reqs = apply_sigma s_phi' in
+      let sigma_orig =
+        List.fold_left (fun acc s ->
+            match VarMap.find_opt s ren_s with
+            | None -> acc
+            | Some sf ->
+              let t = subst_typ !sigma_s (TVar sf) in
+              VarMap.add s (t, dummy_loc) acc)
+          VarMap.empty s_vs in
+      (* Decompose type equalities under the written type substitution so mixed
+         equations like [a = Integer m] reduce to index checks. *)
+      let decompose_type_eqs atoms =
+        let type_missing = ref [] and index_extra = ref [] in
+        let rec check_eq orig_a orig_b t1 t2 =
+          let t1 = norm_num_typ t1 and t2 = norm_num_typ t2 in
+          if t1 = t2 then ()
+          else match t1, t2 with
+            | Fun (a1, a2), Fun (b1, b2) ->
+              check_eq a1 b1 a1 b1; check_eq a2 b2 a2 b2
+            | TCons (c1, args1), TCons (c2, args2)
+              when c1 = c2 && List.length args1 = List.length args2 ->
+              List.iter2 (fun x y -> check_eq x y x y) args1 args2
+            | _ when typ_is_numeric t1 && typ_is_numeric t2 ->
+              index_extra := !index_extra @ make_eq_atom ~w_set ~w_order t1 t2
+            | _ when typ_is_order t1 && typ_is_order t2 ->
+              index_extra := !index_extra @ make_eq_atom ~w_set ~w_order t1 t2
+            | _ when typ_is_lattice t1 && typ_is_lattice t2 ->
+              index_extra := !index_extra @ make_eq_atom ~w_set ~w_order t1 t2
+            | _ ->
+              let oa, ob = orient_pair ~w_set ~w_order orig_a orig_b in
+              type_missing := Eqty (oa, ob, dummy_loc) :: !type_missing in
+        let other = List.filter_map (function
+            | Eqty (t1, t2, _) ->
+              check_eq t1 t2 (subst_typ w_typ_sb t1) (subst_typ w_typ_sb t2);
+              None
+            | CFalse _ as a ->
+              type_missing := a :: !type_missing;
+              None
+            | a -> Some a) atoms in
+        List.rev !type_missing, other @ !index_extra in
+      let type_phi, idx_phi = decompose_type_eqs phi_reqs in
+      let type_match, idx_match = decompose_type_eqs match_reqs in
+      let type_reqs = dedup_atoms (type_phi @ type_match) in
+      (* Rename any remaining fresh type variables in definite Herbrand type
+         instantiations (e.g. [a = (b, c)]) nicely away from [w_all_vars]. *)
+      let rename_type_reqs reqs =
+        let priv_in_ty = VarSet.inter s_set (fvs_formula reqs) in
+        if VarSet.is_empty priv_in_ty then reqs
+        else
+          let _, ren = VarSet.fold (fun v (used, sb) ->
+              let w = next_var used (var_sort v) in
+              VarSet.add w used, VarMap.add v w sb)
+              priv_in_ty (w_all_vars, VarMap.empty) in
+          hvsubst_formula ren reqs in
+      let type_reqs = rename_type_reqs type_reqs in
+      (* Track origin (`Phi vs `Match) for pruning match equations before
+         precondition atoms. *)
+      let tagged_idx =
+        List.map (fun a -> `Phi, a) idx_phi
+        @ List.map (fun a -> `Match, a) idx_match in
+      let all_idx = List.map snd tagged_idx in
+      let rem_priv = VarSet.inter s_set (fvs_formula all_idx) in
+      let rem_priv, all_idx, tagged_idx =
+        if VarSet.is_empty rem_priv then rem_priv, all_idx, tagged_idx
+        else
+          let rem_priv, all_idx' = elim_linear_private ~private_set:rem_priv all_idx in
+          let rem_priv, all_idx' = elim_direct_ord_lat ~private_set:rem_priv all_idx' in
+          let tagged' = List.map (fun a ->
+              let tag = if List.exists (fun (t, b) -> t = `Match && eq_atom a b) tagged_idx
+                then `Match else `Phi in
+              tag, a) all_idx' in
+          rem_priv, all_idx', tagged' in
+      let undetermined_reason = ref None in
+      let set_undetermined reason =
+        if !undetermined_reason = None then undetermined_reason := Some reason in
+      let is_private_atom a =
+        not (VarSet.is_empty (VarSet.inter rem_priv (fvs_atom a))) in
+      let pub_tagged, priv_atoms =
+        List.partition (fun (_, a) -> not (is_private_atom a)) tagged_idx in
+      let priv_atoms = List.map snd priv_atoms in
+      let extra_pub = ref [] in
+      (* Discharge private numeric existentials. *)
+      let priv_num = numeric priv_atoms in
+      let rem_num = VarSet.inter rem_priv (NumDefs.fvs_formula priv_num) in
+      if not (VarSet.is_empty rem_num) then (
+        let all_rat = VarSet.for_all (fun v -> var_sort v = Num_sort) rem_num in
+        let has_ext = List.exists (fun a ->
+            is_extremum a && not (VarSet.is_empty (VarSet.inter rem_num (NumDefs.fvs_atom a))))
+            priv_num in
+        if all_rat && not has_ext then (
+          try
+            match NumS.project_exists ~max_rows:4096 ~vars:rem_num priv_num with
+            | [projected] ->
+              extra_pub := !extra_pub @ List.map (fun a -> `Phi, Terms.A (Num_atom a)) projected
+            | [] -> set_undetermined "unsatisfiable private numeric existential"
+            | _ -> set_undetermined "disjunctive rational existential projection"
+          with
+          | NumS.Nonlinear_elimination -> set_undetermined "nonlinear elimination limit"
+          | NumS.Projection_limit _ -> set_undetermined "numeric projection limit"
+          | Failure msg when msg = "int_of_big_int" ->
+            set_undetermined "numeric coefficient overflow")
+        else
+          (try
+             match NumS.instance_opening ~premise:w_num ~hidden:rem_num priv_num dummy_loc with
+             | Some defs ->
+               let sb_ok = List.for_all (fun (v, d) ->
+                   match d with
+                   | NumS.Opening_eq t -> subsort (NumDefs.term_sort t) (var_sort v)
+                   | NumS.Opening_abs _ -> false) defs in
+               if sb_ok then (
+                 let sb = List.fold_left (fun acc (v, d) ->
+                     match d with
+                     | NumS.Opening_eq t -> VarMap.add v (Alien (Num_term t), dummy_loc) acc
+                     | NumS.Opening_abs _ -> acc) VarMap.empty defs in
+                 let inst = List.map (fun a ->
+                     norm_num_atom (subst_atom sb (Terms.A (Num_atom a)))) priv_num in
+                 if List.exists (fun a ->
+                     not (VarSet.is_empty (VarSet.inter rem_num (fvs_atom a)))) inst then
+                   set_undetermined "unwitnessed integer existential"
+                 else
+                   extra_pub := !extra_pub @ List.map (fun a -> `Phi, a) inst)
+               else set_undetermined "unwitnessed integer existential"
+             | None -> set_undetermined "unwitnessed integer existential"
+           with
+           | NumS.Projection_limit _ -> set_undetermined "numeric projection limit"
+           | NumS.Nonlinear_elimination -> set_undetermined "nonlinear elimination limit"
+           | Failure msg when msg = "int_of_big_int" ->
+             set_undetermined "numeric coefficient overflow"));
+      (* Discharge private order existentials. *)
+      let priv_ord = ordered priv_atoms in
+      let rem_ord = VarSet.inter rem_priv (OrderDefs.fvs_formula priv_ord) in
+      if not (VarSet.is_empty rem_ord) then (
+        let scope_ord = VarSet.filter (fun v -> var_sort v = Order_sort) w_all_vars in
+        match OrderS.find_witness ~premise:w_ord ~scope:scope_ord
+                ~hidden:(VarSet.elements rem_ord) priv_ord with
+        | Some _ -> ()
+        | None -> set_undetermined "unwitnessed order existential");
+      (* Discharge private lattice existentials. *)
+      let priv_lat = latticed priv_atoms in
+      let rem_lat = VarSet.inter rem_priv (LatticeDefs.fvs_formula priv_lat) in
+      if not (VarSet.is_empty rem_lat) then (
+        let scope_lat = VarSet.filter (fun v -> var_sort v = Lattice_sort) w_all_vars in
+        match LatticeS.find_witness ~premise:w_lat ~scope:scope_lat
+                ~hidden:(VarSet.elements rem_lat) priv_lat with
+        | Some _ -> ()
+        | None -> set_undetermined "unwitnessed lattice existential");
+      let pub_tagged = pub_tagged @ !extra_pub in
+      let pub_atoms = dedup_atoms (List.map snd pub_tagged) in
+      let goal_public = type_reqs @ pub_atoms in
+      match unimplied_checked ~max_rows:4096 ~round_int:true w_premise_atoms pub_atoms with
+      | Unsat_premise -> Satisfied, sigma_orig, goal_public
+      | Limit reason ->
+        if type_reqs <> [] then Strengthened type_reqs, sigma_orig, goal_public
+        else Undetermined reason, sigma_orig, goal_public
+      | Unimplied missing_idx ->
+        let is_match_atom a =
+          List.exists (fun (t, b) -> t = `Match && eq_atom a b) pub_tagged
+          && not (List.exists (fun (t, b) -> t = `Phi && eq_atom a b) pub_tagged) in
+        let prune atoms =
+          (* Try dropping match equations first so [bad] keeps [n ≤ m] and
+             drops [k = m] when entailed under [k = max (m, n) ∧ n ≤ m]. *)
+          let match_a, phi_a = List.partition is_match_atom atoms in
+          let drop_redundant pool candidates =
+            List.fold_left (fun kept a ->
+                let others = List.filter (fun b -> not (eq_atom a b)) kept in
+                match unimplied_checked ~max_rows:4096 ~round_int:true
+                        (w_premise_atoms @ others) [a] with
+                | Unimplied [] | Unsat_premise -> others
+                | Unimplied _ | Limit _ -> kept)
+              pool candidates in
+          let kept = drop_redundant (phi_a @ match_a) match_a in
+          drop_redundant kept phi_a in
+        let missing_idx = if missing_idx = [] then [] else prune missing_idx in
+        let missing = type_reqs @ missing_idx in
+        if missing <> [] then
+          Strengthened missing, sigma_orig, goal_public
+        else
+          match !undetermined_reason with
+          | None -> Satisfied, sigma_orig, goal_public
+          | Some reason -> Undetermined reason, sigma_orig, goal_public
+
+(* Collect every local written scheme of a source expression keyed by [(loc, name)]. *)
+let collect_local_written exprs =
+  let tbl = Hashtbl.create 8 in
+  let rec go = function
+    | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
+    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> go a
+    | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) -> go a; go b
+    | Cons (_, args, _) -> List.iter go args
+    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) -> go a; go b; go c
+    | Lam (_, cls, _) | ExLam (_, cls, _) ->
+      List.iter (fun (_, gs, b) ->
+          List.iter (fun (g1, g2) -> go g1; go g2) gs; go b) cls
+    | Letrec (_, w_opt, x, e1, e2, lc) ->
+      Option.iter (fun w -> Hashtbl.replace tbl (lc, x) w) w_opt;
+      go e1; go e2 in
+  List.iter go exprs;
+  tbl
+
+(* Apply an enclosing published->written substitution only to free variables of
+   a local scheme (not its own quantified binders). *)
+let subst_local_scheme sigma (s_vs, s_phi, s_ty) =
+  let bound = vars_of_list s_vs in
+  let outer_sb = VarMap.filter (fun v _ -> not (VarSet.mem v bound)) sigma in
+  if VarMap.is_empty outer_sb then s_vs, s_phi, s_ty
+  else
+    let s_phi = List.map (fun a -> norm_num_atom (subst_atom outer_sb a)) s_phi in
+    let s_ty = norm_num_typ (subst_typ outer_sb s_ty) in
+    s_vs, s_phi, s_ty
+
+let subst_outer_formula sigma phi =
+  if VarMap.is_empty sigma then phi
+  else List.map (fun a -> norm_num_atom (subst_atom sigma a)) phi
+
+(* Alpha-rename a written scheme's own binders into fresh unique variables so
+   same-name shadowing cannot conflate an inner binder with an outer one in
+   [ambient], while keeping original user spellings for reports. *)
+let enter_written_scope ~alpha_env ~spelling ~own_binders (w_vs, w_phi, w_ty) =
+  let own_fresh, own_ren = freshening_vars own_binders in
+  let alpha_env' =
+    VarMap.union (fun _ _ inner -> Some inner) alpha_env own_ren in
+  let own_spellings = vars_of_list own_binders in
+  let spelling' =
+    List.fold_left2 (fun acc orig fresh -> VarMap.add fresh orig acc)
+      spelling own_binders own_fresh in
+  let w_vs' = List.map (fun v ->
+      match VarMap.find_opt v alpha_env' with Some u -> u | None -> v) w_vs in
+  let w_phi' = hvsubst_formula alpha_env' w_phi in
+  let w_ty' = hvsubst_typ alpha_env' w_ty in
+  alpha_env', spelling', own_spellings, (w_vs', w_phi', w_ty')
+
+(* Render missing atoms back in the user's written variable spellings, renaming
+   any outer variable whose spelling collides with the inner scheme's own
+   binders away from those spellings. *)
+let render_for_user ~own_binders ~own_alpha ~spelling atoms =
+  let used_spellings = ref (vars_of_list own_binders) in
+  let fvs = fvs_formula atoms in
+  let ren = VarSet.fold (fun v acc ->
+      if VarSet.mem v own_alpha then
+        match VarMap.find_opt v spelling with
+        | Some orig -> VarMap.add v orig acc
+        | None -> acc
+      else
+        match VarMap.find_opt v spelling with
+        | Some orig when not (VarSet.mem orig !used_spellings) ->
+          used_spellings := VarSet.add orig !used_spellings;
+          VarMap.add v orig acc
+        | Some _ | None ->
+          let fresh_name = next_var !used_spellings (var_sort v) in
+          used_spellings := VarSet.add fresh_name !used_spellings;
+          VarMap.add v fresh_name acc)
+      fvs VarMap.empty in
+  hvsubst_formula ren atoms
+
+let check_item ?(solved = empty_item_solved) source items =
+  preserving_fresh_ids @@ fun () ->
+  let source_def = match source with
+    | LetRecVal (_, x, e, w_opt, tests, loc) ->
+      Some (x, loc, w_opt, e :: tests, true)
+    | LetVal (_, p, e, w_opt, loc) ->
+      Some (item_name_of_pat p, loc, w_opt, [e], false)
+    | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _
+    | ValConstr _ | PrimVal _ -> None in
+  match source_def with
+  | None -> []
+  | Some (top_name, top_loc, top_w_opt, source_exprs, _is_rec) ->
+    let annot_def = List.find_map (function
+        | ILetRecVal (_, _, e, sch, tests, _, _, _) -> Some (e, tests, sch)
+        | ILetVal (_, _, e, sch, _, _, _, _) -> Some (e, [], sch)
+        | _ -> None) items in
+    match annot_def with
+    | None -> []
+    | Some (annot_e, annot_tests, annot_sch) ->
+      let local_tbl = collect_local_written source_exprs in
+      let verdicts = ref [] in
+      let check_one ~alpha_env ~spelling ~sigma ~ambient ~local ~name ~loc
+          ~written_orig ~flexible ~published ~binder_images ~branch_facts =
+        let w_vs, w_phi, w_ty = written_orig in
+        let own_binders =
+          if local then unique_list w_vs
+          else unique_list (w_vs @ typ_order_vars w_ty @ formula_order_vars w_phi) in
+        let alpha_env', spelling', _, ((w_vs', w_phi', _) as written_alpha) =
+          enter_written_scope ~alpha_env ~spelling ~own_binders written_orig in
+        let own_alpha = vars_of_list w_vs' in
+        let published_alpha =
+          if local then subst_local_scheme sigma published else published in
+        let branch_alpha =
+          if local then subst_outer_formula sigma branch_facts else [] in
+        let binder_images_alpha =
+          List.filter_map (fun (w_orig, t_img) ->
+              match VarMap.find_opt w_orig alpha_env' with
+              | Some w_u when VarSet.mem w_u own_alpha || not local ->
+                let t_img = if local then
+                    let s_bound = vars_of_list (let vs, _, _ = published in vs) in
+                    let outer_sb = VarMap.filter (fun v _ -> not (VarSet.mem v s_bound)) sigma in
+                    norm_num_typ (subst_typ outer_sb t_img)
+                  else t_img in
+                Some (w_u, t_img)
+              | _ -> None) binder_images in
+        let outcome, sigma_this, goal =
+          lacks ~binder_images:binder_images_alpha
+            ~ambient:(ambient @ branch_alpha)
+            ~written:written_alpha
+            ~published:published_alpha () in
+        let outcome = match outcome with
+          | Satisfied -> Satisfied
+          | Undetermined reason -> Undetermined reason
+          | Strengthened atoms ->
+            Strengthened (render_for_user ~own_binders ~own_alpha ~spelling:spelling' atoms) in
+        let verdict = {
+          name; loc; local;
+          written = written_orig;
+          published;
+          flexible;
+          outcome;
+        } in
+        let sigma' =
+          if local then
+            let s_bound = vars_of_list (let vs, _, _ = published in vs) in
+            let outer = VarMap.filter (fun v _ -> not (VarSet.mem v s_bound)) sigma in
+            VarMap.union (fun _ _ inner -> Some inner) outer sigma_this
+          else sigma_this in
+        let ambient' = ambient @ branch_alpha @ w_phi' @ goal in
+        verdict, alpha_env', spelling', sigma', ambient' in
+      let rec walk_expr ~alpha_env ~spelling ~sigma ~ambient = function
+        | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> ()
+        | NumCoef (_, a, _) | RuntimeFailure (a, _) ->
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient a
+        | NumAdd (a, b, _) | App (a, b, _) | Letin (_, _, a, b, _) ->
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient a;
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient b
+        | Cons (_, args, _) ->
+          List.iter (walk_expr ~alpha_env ~spelling ~sigma ~ambient) args
+        | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient a;
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient b;
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient c
+        | Lam (_, cls, _) | ExLam (_, cls, _) ->
+          List.iter (fun (_, gs, b) ->
+              List.iter (fun (g1, g2) ->
+                  walk_expr ~alpha_env ~spelling ~sigma ~ambient g1;
+                  walk_expr ~alpha_env ~spelling ~sigma ~ambient g2) gs;
+              walk_expr ~alpha_env ~spelling ~sigma ~ambient b) cls
+        | Letrec (_, (sch, _, Written), x, e1, e2, lc) ->
+          (match Hashtbl.find_opt local_tbl (lc, x) with
+           | None ->
+             walk_expr ~alpha_env ~spelling ~sigma ~ambient e1;
+             walk_expr ~alpha_env ~spelling ~sigma ~ambient e2
+           | Some { scheme = w_orig; flexible } ->
+             let ls = List.assoc_opt (lc, x) solved.locals in
+             let binder_images = match ls with Some l -> l.ls_binder_images | None -> [] in
+             let branch_facts = match ls with Some l -> l.ls_branch_facts | None -> [] in
+             let v, alpha_env', spelling', sigma', ambient' =
+               check_one ~alpha_env ~spelling ~sigma ~ambient ~local:true
+                 ~name:x ~loc:lc ~written_orig:w_orig ~flexible
+                 ~published:sch ~binder_images ~branch_facts in
+             (* Walk inner body before appending [v] so verdicts are innermost first. *)
+             walk_expr ~alpha_env:alpha_env' ~spelling:spelling'
+               ~sigma:sigma' ~ambient:ambient' e1;
+             verdicts := v :: !verdicts;
+             walk_expr ~alpha_env ~spelling ~sigma ~ambient e2)
+        | Letrec (_, (_, _, Inferred), _, e1, e2, _) ->
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient e1;
+          walk_expr ~alpha_env ~spelling ~sigma ~ambient e2 in
+      let top_verdict, alpha0, spelling0, sigma0, ambient0 =
+        match top_w_opt with
+        | None -> None, VarMap.empty, VarMap.empty, VarMap.empty, []
+        | Some { scheme = w_orig; flexible } ->
+          let published = Option.value solved.published_scheme ~default:annot_sch in
+          let v, alpha', spelling', sigma', ambient' =
+            check_one ~alpha_env:VarMap.empty ~spelling:VarMap.empty
+              ~sigma:VarMap.empty ~ambient:[] ~local:false
+              ~name:top_name ~loc:top_loc ~written_orig:w_orig ~flexible
+              ~published ~binder_images:solved.binder_images ~branch_facts:[] in
+          Some v, alpha', spelling', sigma', ambient' in
+      walk_expr ~alpha_env:alpha0 ~spelling:spelling0 ~sigma:sigma0 ~ambient:ambient0 annot_e;
+      (* Tests of [LetRecVal] are parsed and checked outside the definition's
+         own written scope ([Parser.mly:360], [Checker.ml:638]). *)
+      List.iter (walk_expr ~alpha_env:VarMap.empty ~spelling:VarMap.empty
+                   ~sigma:VarMap.empty ~ambient:[]) annot_tests;
+      let inner_first = List.rev !verdicts in
+      match top_verdict with
+      | None -> inner_first
+      | Some v -> inner_first @ [v]
+
+let one_line pr x =
+  let buf = Buffer.create 80 in
+  let ppf = Format.formatter_of_buffer buf in
+  Format.pp_set_margin ppf 1_000_000;
+  Format.pp_set_max_indent ppf 999_999;
+  pr ppf x;
+  Format.pp_print_flush ppf ();
+  String.concat " " (List.filter (( <> ) "")
+                       (List.map String.trim
+                          (String.split_on_char '\n' (Buffer.contents buf))))
+
+let format_one v =
+  match v.outcome with
+  | Satisfied -> ""
+  | Strengthened atoms ->
+    Printf.sprintf
+      "The written type of %s is a contract, and the inferred type needs more:\n\
+      \  %s\n\
+      \  written: %s\n\
+      \  inferred: %s"
+      v.name
+      (String.concat " ∧ " (List.map (one_line pr_atom) atoms))
+      (one_line pr_typscheme v.written)
+      (one_line pr_typscheme v.published)
+  | Undetermined reason ->
+    Printf.sprintf
+      "The written type of %s is a contract, and the check could not decide whether it entails the inferred type (%s):\n\
+      \  written: %s\n\
+      \  inferred: %s"
+      v.name reason
+      (one_line pr_typscheme v.written)
+      (one_line pr_typscheme v.published)
+
+let failing_rigid verdicts =
+  List.filter (fun v ->
+      not v.flexible && match v.outcome with
+      | Satisfied -> false
+      | Strengthened _ | Undetermined _ -> true)
+    verdicts
+
+let format_refusal verdicts =
+  match failing_rigid verdicts with
+  | [] -> ""
+  | primary :: rest ->
+    let parts = format_one primary :: List.map format_one rest in
+    String.concat "\n" parts
+    ^ "\nThe search chose this answer; it does not prove that the written type fails.\n\
+       Write the atoms in the precondition, or add _ to let inference add them."
+
+let refuse verdicts =
+  match failing_rigid verdicts with
+  | [] -> ()
+  | primary :: _ as failing ->
+    raise (Report_toplevel (format_refusal failing, Some primary.loc))

@@ -1014,7 +1014,7 @@ let cycle_callers self name params remaining =
     | [] -> acc
     | (_, LetVal (_, PVar (v, _), Var (src, _), written, lc)) :: rest
       when Strings.mem src names ->
-      let acc = match written with None -> acc | Some s ->
+      let acc = match written with None -> acc | Some { Terms.scheme = s; _ } ->
           (match demand lc s with None -> acc | Some d -> d :: acc) in
       scan (Strings.add v names) acc rest
     | (_, LetVal (_, pat, _, _, _)) :: rest -> scan (remove names pat) acc rest
@@ -1181,7 +1181,7 @@ let program_has_direct_cycle prog =
          | Some (name, params, guard, fields) ->
            match written with
            | None -> true
-           | Some scheme ->
+           | Some { Terms.scheme; _ } ->
              tests = [] && written_cycle name params guard fields scheme loc)
       | _ -> false)
     prog
@@ -1218,12 +1218,12 @@ let layers () =
           if not (Infer.problem_peek_enabled p Strategy.cycle_written) then None
           else
             match direct_cycle_match ~expect_written:true p with
-            | Some (docu, x, tag, args, lc, (Some scheme as written), [], loc,
+            | Some (docu, x, tag, args, lc, Some { Terms.scheme; _ }, [], loc,
                     name, params, guard, fields)
               when written_cycle name params guard fields scheme loc ->
               Some (fun () ->
                   let fc = build_cycle_candidate ~reusable:false
-                      docu x tag args lc written loc scheme in
+                      docu x tag args lc (Some scheme) loc scheme in
                   Answer (Infer.direct_answer fc))
             | _ -> None);
     } in

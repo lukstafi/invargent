@@ -917,6 +917,11 @@ let sb_phi_binary arg1 arg2 = List.map (sb_atom_binary arg1 arg2)
 
 type typ_scheme = var_name list * formula * typ
 
+type written_scheme = {
+  scheme : typ_scheme;
+  flexible : bool;
+}
+
 (** Whether a scheme or constructor in an annotated program came from the
     source or was produced by inference. *)
 type provenance =
@@ -925,7 +930,7 @@ type provenance =
 
 type iexpr = (int * provenance, (var_name * var_name)) expr
 
-type uexpr = (typ_scheme option, unit) expr
+type uexpr = (written_scheme option, unit) expr
 
 let rec map_written_schemes f bound (e : uexpr) : uexpr =
   let aux = map_written_schemes f bound in
@@ -940,10 +945,10 @@ let rec map_written_schemes f bound (e : uexpr) : uexpr =
   | Lam (ann, cls, lc) -> Lam (ann, List.map aux_cl cls, lc)
   | ExLam (k, cls, lc) -> ExLam (k, List.map aux_cl cls, lc)
   | Letrec (docu, None, x, a, b, lc) -> Letrec (docu, None, x, aux a, aux b, lc)
-  | Letrec (docu, Some sch, x, a, b, lc) ->
-    let (vs, _, _) as sch = f bound x lc sch in
+  | Letrec (docu, Some w, x, a, b, lc) ->
+    let (vs, _, _) as scheme = f bound x lc w.scheme in
     let inner = map_written_schemes f (add_vars vs bound) in
-    Letrec (docu, Some sch, x, inner a, aux b, lc)
+    Letrec (docu, Some { w with scheme }, x, inner a, aux b, lc)
   | Letin (docu, p, a, b, lc) -> Letin (docu, p, aux a, aux b, lc)
   | RuntimeFailure (a, lc) -> RuntimeFailure (aux a, lc)
   | AssertLeq (a, b, c, lc) -> AssertLeq (aux a, aux b, aux c, lc)
@@ -970,9 +975,9 @@ type struct_item =
 | PrimVal of
     string option * string * typ_scheme * (string, string) choice * loc
 | LetRecVal of
-    string option * string * uexpr * typ_scheme option * uexpr list * loc
+    string option * string * uexpr * written_scheme option * uexpr list * loc
 | LetVal of
-    string option * pat * uexpr * typ_scheme option * loc
+    string option * pat * uexpr * written_scheme option * loc
 
 let struct_item_holes = function
   | LetRecVal (_, _, e, _, tests, _) -> List.concat_map expr_holes (e :: tests)
@@ -1585,9 +1590,23 @@ let pr_typ_loc ppf t =
   fprintf ppf "@[<2>%a@ <-@ [%a]@]" pr_ty t.typ_sub
     (pr_sep_list ";" pr_typ_dir) t.typ_ctx
 
+let pr_written_scheme ppf { scheme; flexible } =
+  if not flexible then pr_typscheme ppf scheme
+  else match scheme with
+    | [], [], ty ->
+      fprintf ppf "@[<0>∀[_].@ %a@]" pr_ty ty
+    | [], phi, ty ->
+      fprintf ppf "@[<0>∀[%a@ ∧ _].@ %a@]" pr_formula phi pr_ty ty
+    | vs, [], ty ->
+      fprintf ppf "@[<0>∀%a[_].@ %a@]"
+        (pr_sep_list "," pr_tyvar) vs pr_ty ty
+    | vs, phi, ty ->
+      fprintf ppf "@[<0>∀%a[%a@ ∧ _].@ %a@]"
+        (pr_sep_list "," pr_tyvar) vs pr_formula phi pr_ty ty
+
 let pr_opt_sig_tysch ppf = function
   | None -> ()
-  | Some tysch -> fprintf ppf "@ :@ %a" pr_typscheme tysch
+  | Some w -> fprintf ppf "@ :@ %a" pr_written_scheme w
 
 let pr_opt_tests pr_ann ppf = function
   | [] -> ()
@@ -1596,13 +1615,13 @@ let pr_opt_tests pr_ann ppf = function
       (pr_sep_list ";" (pr_expr pr_ann)) tests
 
 (* A source expression prints the written scheme of each local [let rec]. *)
-let pr_written_scheme ppf = function
-  | LetRecNode (Some tysch) -> fprintf ppf ":@ %a@ " pr_typscheme tysch
+let pr_local_written_scheme ppf = function
+  | LetRecNode (Some w) -> fprintf ppf ":@ %a@ " pr_written_scheme w
   | _ -> ()
 
-let pr_uexpr ppf = pr_expr pr_written_scheme ppf
+let pr_uexpr ppf = pr_expr pr_local_written_scheme ppf
 
-let pr_opt_utests = pr_opt_tests pr_written_scheme
+let pr_opt_utests = pr_opt_tests pr_local_written_scheme
 
 let next_var fvs sort =
   let letters = var_letters sort in
@@ -1967,7 +1986,7 @@ let check_source_sorts items =
         check_scheme_sorts lookup loc sch;
         item
       | (LetVal (_, _, e, sch, loc) | LetRecVal (_, _, e, sch, _, loc)) as item ->
-        Option.iter (check_scheme_sorts lookup loc) sch;
+        Option.iter (fun w -> check_scheme_sorts lookup loc w.scheme) sch;
         let tests = match item with LetRecVal (_, _, _, _, tests, _) -> tests | _ -> [] in
         List.iter (fun e -> ignore (map_written_schemes (fun _ _ lc sch ->
             check_scheme_sorts lookup lc sch; sch) VarSet.empty e)) (e :: tests);

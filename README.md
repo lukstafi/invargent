@@ -104,7 +104,7 @@ Index variables beginning with `n k i j m l` range over the integers and those b
 
 `Int` is OCaml's unindexed `int`. `Integer n` is an integer with index `n`. Literals, arithmetic and guard operands use `Integer`. `Num x` is indexed by a rational and exports to OCaml `float`. Programs obtain a value of this type from an external declaration, for instance `external let to_num : ∀n[-9007199254740992 ≤ n ∧ n ≤ 9007199254740992]. Integer n → Num n = "float_of_int"`. The bounds keep the conversion exact in IEEE binary64.
 
-A definition may carry a written type scheme, as in `let rec f : ∀n[0 ≤ n]. Integer n → Bool = ...`. Inference takes the written precondition as a premise of the body and may add atoms to it.
+A definition may carry a written type scheme, as in `let rec f : ∀n[0 ≤ n]. Integer n → Bool = ...`. Inference takes the written precondition as a premise of the body and may add atoms to it. Under `-rigid_schemes` (the transition flag for #468), a written scheme is checked as a contract unless `_` appears as a conjunct of its precondition (as in `∀n[_]. ...` or `∀n[0 ≤ n ∧ _]. ...`), which allows inference to add atoms and specialize variables. The `.gadti`, `.ml`, and Horn outputs always use the solved scheme without `_`.
 
 A toplevel pattern binding follows the same rule. Take `datacons A : ∀k[k = 0]. Integer k ⟶ T k` and a value `mk_zero_val` with scheme `∀k[k = 0]. T k`. The binding `let A n : ∀k[k ≤ 0]. T k = mk_zero_val` narrows the written precondition to `k = 0` and infers `n : Integer 0`.
 

@@ -174,6 +174,73 @@ let with_fixture_pass_count search ~case name f =
   | None | Some "" -> f ()
   | Some path -> record_fixture_pass_count ~path ~search ~case name f
 
+(* Opt-in measurement recorder for #468: when [INVARGENT_WRITTEN_SCHEMES=path]
+   is set, appends one TSV row per checked written scheme in [examples/] and
+   [InvarGenTTest.ml] inline programs (excluding [bench/floor/] and tests that
+   pass their own [~on_written_schemes] callback). *)
+let current_audit_case = ref ""
+
+let tsv_clean s =
+  let buf = Buffer.create (String.length s) in
+  String.iter (function
+      | '\t' | '\n' | '\r' -> Buffer.add_char buf ' '
+      | c -> Buffer.add_char buf c) s;
+  Buffer.contents buf
+
+let one_line_terms pr x =
+  let buf = Buffer.create 80 in
+  let ppf = Format.formatter_of_buffer buf in
+  Format.pp_set_margin ppf 1_000_000;
+  Format.pp_set_max_indent ppf 999_999;
+  pr ppf x;
+  Format.pp_print_flush ppf ();
+  tsv_clean (String.concat " " (List.filter (( <> ) "")
+                                  (List.map String.trim
+                                     (String.split_on_char '\n' (Buffer.contents buf)))))
+
+let audit_written_schemes ~corpus ~source_id =
+  match Sys.getenv_opt "INVARGENT_WRITTEN_SCHEMES" with
+  | None | Some "" -> None
+  | Some path ->
+    Some (fun verdicts ->
+        let case = tsv_clean !current_audit_case in
+        let buf = Buffer.create 256 in
+        List.iter (fun (v : Contract.verdict) ->
+            let scope = if v.local then "local" else "toplevel" in
+            let flex = if v.flexible then "flexible" else "rigid" in
+            let outcome, detail = match v.outcome with
+              | Contract.Satisfied -> "satisfied", ""
+              | Contract.Strengthened atoms ->
+                "strengthened",
+                String.concat " ∧ " (List.map (one_line_terms Terms.pr_atom) atoms)
+              | Contract.Undetermined reason ->
+                "undetermined", tsv_clean reason in
+            Printf.bprintf buf "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n"
+              corpus (tsv_clean source_id) case
+              v.loc.Defs.beg_pos.Lexing.pos_cnum
+              v.loc.Defs.end_pos.Lexing.pos_cnum
+              v.loc.Defs.beg_pos.Lexing.pos_lnum
+              (tsv_clean v.name) scope flex outcome
+              (one_line_terms Terms.pr_typscheme v.written)
+              (one_line_terms Terms.pr_typscheme v.published)
+              detail) verdicts;
+        let record = Buffer.contents buf in
+        if record <> "" then (
+          let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
+          Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+              if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
+                failwith ("Incomplete written-schemes audit record in " ^ path))))
+
+let rec with_audit_labels labels = function
+  | TestCase f ->
+    let label = String.concat ":" (List.rev labels) in
+    TestCase (fun () ->
+        let prev = !current_audit_case in
+        current_audit_case := label;
+        Fun.protect ~finally:(fun () -> current_audit_case := prev) f)
+  | TestList ts -> TestList (List.map (with_audit_labels labels) ts)
+  | TestLabel (l, t) -> TestLabel (l, with_audit_labels (l :: labels) t)
+
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
    assert rejection separately through the production driver. *)
@@ -184,20 +251,25 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
   let decide = List.mem name must_decide in
   let unquantified = List.mem name quantifier_free in
   let rlimit = !Checker.rlimit in
+  let on_written_schemes =
+    audit_written_schemes ~corpus:"example" ~source_id:("examples/" ^ name ^ ".gadt") in
   let run_checked () =
     if unquantified then (
       let before = Checker.stats.Checker.quantified in
-      let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
+      let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+          ?on_written_schemes (out ^ ".gadt") in
       assert_equal ~printer:string_of_int
         ~msg:("quantified solver queries for " ^ name) 0
         (Checker.stats.Checker.quantified - before);
       res)
     else
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot (out ^ ".gadt") in
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+        ?on_written_schemes (out ^ ".gadt") in
   match listed with
   | Some issue ->
     let verif_res =
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt") in
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+        ?on_written_schemes ~check:ignore (out ^ ".gadt") in
     Terms.reset_state ();
     Infer.reset_state ();
     let check () =
@@ -225,7 +297,8 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
       Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg;
       Terms.reset_state ();
       Infer.reset_state ();
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot ~check:ignore (out ^ ".gadt")
+      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+        ?on_written_schemes ~check:ignore (out ^ ".gadt")
 
 let fixture_case ?description ?(around=(fun run -> run ())) ?todo_reason file run =
   let name = Filename.basename file in
@@ -427,20 +500,28 @@ let run_example ?description ?around ?todo_reason
 let selected_solve ?(search = selected_search ()) ?on_unreachable_arm check_only =
   InvarGenT.solve_checked_with ~search ?on_unreachable_arm check_only
 
-let infer_program ?search ?check ?solver ?on_commit ?extra_layers program =
+let infer_program ?search ?check ?solver ?on_commit ?on_written_schemes ?extra_layers program =
   let check_excluded check_only = selected_solve ?search check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
-  InvarGenT.infer ?check ?on_commit ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
+  InvarGenT.infer ?check ?on_commit ?on_written_schemes ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
    labelled [case]. *)
-let infer_source ?check ?extra_layers ?fixture source =
-  let search = selected_search () in
+let infer_source ?search ?check ?on_written_schemes ?(audit=true) ?extra_layers ?fixture source =
+  let search = Option.value search ~default:(selected_search ()) in
+  let on_written_schemes =
+    match on_written_schemes with
+    | Some _ as cb -> cb
+    | None when audit ->
+      let source_id =
+        !current_audit_case ^ "#" ^ Digest.to_hex (Digest.string source) in
+      audit_written_schemes ~corpus:"inline" ~source_id
+    | None -> None in
   let infer () =
     Terms.reset_state ();
     Infer.reset_state ();
     let program = InvarGenT.parse (Lexing.from_string source) in
-    infer_program ~search ?check ?extra_layers program in
+    infer_program ~search ?check ?on_written_schemes ?extra_layers program in
   match fixture with
   | None -> infer ()
   | Some (case, name) -> with_fixture_pass_count search ~case name infer
@@ -1467,7 +1548,7 @@ let tests =
         (List.sort_uniq String.compare !used)) in
   (* [read_floor] pairs each fixture with the label of the case reading it. *)
   let infer_floor ((case, name), source) =
-    infer_source ~check:true ~fixture:(case, "bench/floor/" ^ name) source in
+    infer_source ~check:true ~audit:false ~fixture:(case, "bench/floor/" ^ name) source in
   let floor_fft_accepts name label expected =
     floor_test [name] label (fun read_floor ->
       let sigs, annot = infer_floor (read_floor name) in
@@ -1476,7 +1557,7 @@ let tests =
       assert_bool (Printf.sprintf "fft: expected %s, got %s" expected actual)
         (equal_signature_tokens expected actual);
       ignore (compile_exported_ml annot)) in
-  "InvarGenT" >::: hole_report_tests @ [
+  with_audit_labels [] ("InvarGenT" >::: hole_report_tests @ [
       cli_help_defaults;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
@@ -8296,7 +8377,298 @@ let bad_local_bot =
   let rec h : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = fun _ -> True in
   h LBot
 |});
-    ]
+      "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:: (fun () ->
+        let assert_rigid_refuses ?line ~expected_atom ~expected_name ?search source =
+          match infer_source ?search ~audit:false ~on_written_schemes:Contract.refuse source with
+          | _ -> assert_failure ("expected rigid-scheme refusal for " ^ expected_name)
+          | exception Defs.Report_toplevel (msg, loc_opt) ->
+            assert_bool ("missing definition name " ^ expected_name ^ " in:\n" ^ msg)
+              (contains msg ("The written type of " ^ expected_name ^ " is a contract"));
+            assert_bool ("missing atom " ^ expected_atom ^ " in:\n" ^ msg)
+              (contains msg expected_atom);
+            assert_bool ("missing search-answer caveat in:\n" ^ msg)
+              (contains msg "The search chose this answer; it does not prove that the written type fails.");
+            (match line, loc_opt with
+             | Some expected_line, Some loc ->
+               assert_equal ~msg:("error line for " ^ expected_name)
+                 ~printer:string_of_int expected_line loc.Defs.beg_pos.Lexing.pos_lnum
+             | Some _, None ->
+               assert_failure ("expected location for " ^ expected_name)
+             | None, Some _ -> ()
+             | None, None ->
+               assert_failure ("expected location for " ^ expected_name)) in
+        let id_src = "let id : ∀a. a → a = fun x -> True\n" in
+        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
+        let unbox_src =
+          "datatype Box : type\ndatacons B : ∀a. a ⟶ Box a\n\
+           let unbox : ∀a, b. Box a → b = fun x -> match x with B y -> y\n" in
+        let unbox_flex =
+          "datatype Box : type\ndatacons B : ∀a. a ⟶ Box a\n\
+           let unbox : ∀a, b[_]. Box a → b = fun x -> match x with B y -> y\n" in
+        let zero_src = "let rec zero : ∀n. Integer n → Integer n = fun x -> 0\n" in
+        let zero_flex = "let rec zero : ∀n[_]. Integer n → Integer n = fun x -> 0\n" in
+        let bad_src =
+          "let bad : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k = fun a b -> a\n" in
+        let bad_flex =
+          "let bad : ∀m, n, k[k = max (m, n) ∧ _]. Integer m → Integer n → Integer k = fun a b -> a\n" in
+        let bad_guarded =
+          "let bad : ∀m, n, k[k = max (m, n)]. Integer m → Integer n → Integer k =\n\
+          \  fun a b -> if b <= a then a else b\n" in
+        let g_src =
+          "datatype Phantom : int\n\
+           external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n\
+           external let use : ∀i,k[i ≤ max(k, 3)]. Integer i → Phantom k → Bool = \"fun a _ -> true\"\n\
+           let g : ∀n. Integer n → Bool = fun x ->\n\
+          \  let rec loop : ∀i. Integer i → Bool = fun i -> use i (mk 0) in\n\
+          \  loop x\n" in
+        let g_flex_loop_only =
+          "datatype Phantom : int\n\
+           external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n\
+           external let use : ∀i,k[i ≤ max(k, 3)]. Integer i → Phantom k → Bool = \"fun a _ -> true\"\n\
+           let g : ∀n. Integer n → Bool = fun x ->\n\
+          \  let rec loop : ∀i[_]. Integer i → Bool = fun i -> use i (mk 0) in\n\
+          \  loop x\n" in
+        let g_flex_both =
+          "datatype Phantom : int\n\
+           external let mk : ∀k[k ≤ 5]. Integer 0 → Phantom k = \"fun _ -> Obj.magic 0\"\n\
+           external let use : ∀i,k[i ≤ max(k, 3)]. Integer i → Phantom k → Bool = \"fun a _ -> true\"\n\
+           let g : ∀n[_]. Integer n → Bool = fun x ->\n\
+          \  let rec loop : ∀i[_]. Integer i → Bool = fun i -> use i (mk 0) in\n\
+          \  loop x\n" in
+        (* Default off: all five keep today's published types. *)
+        List.iter (fun (name, expected, src) ->
+            let sigs, _ = infer_source ~audit:false src in
+            let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+            assert_bool (Printf.sprintf "default %s: expected %s, got %s" name expected actual)
+              (equal_signature_tokens expected actual))
+          [
+            "id", "Bool → Bool", id_src;
+            "unbox", "∀a. Box a → a", unbox_src;
+            "zero", "Integer 0 → Integer 0", zero_src;
+            "bad", "∀k, n[k ≤ n]. Integer n → Integer k → Integer n", bad_src;
+            "g", "∀n[n ≤ 5]. Integer n → Bool", g_src;
+          ];
+        (* Rigid mode: all five are refused with the exact missing atom and culprit. *)
+        assert_rigid_refuses ~expected_name:"id" ~expected_atom:"a = Bool" id_src;
+        assert_rigid_refuses ~expected_name:"unbox" ~expected_atom:"a = b" unbox_src;
+        assert_rigid_refuses ~expected_name:"zero" ~expected_atom:"n = 0" zero_src;
+        assert_rigid_refuses ~expected_name:"bad" ~expected_atom:"n ≤ m" bad_src;
+        assert_rigid_refuses ~line:5 ~expected_name:"loop" ~expected_atom:"i ≤ 5" g_src;
+        assert_rigid_refuses ~line:4 ~expected_name:"g" ~expected_atom:"n ≤ 5" g_flex_loop_only;
+        (* Flexible twins with _ pass under Contract.refuse, print no _ in .gadti/.ml,
+           pass Checker, and run under ocaml. *)
+        List.iter (fun (name, expected, src) ->
+            let sigs, annot = infer_source ~audit:false ~on_written_schemes:Contract.refuse src in
+            let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+            assert_bool (Printf.sprintf "flex %s: expected %s, got %s" name expected actual)
+              (equal_signature_tokens expected actual);
+            let sig_text = Terms.pr_to_str Terms.pr_signature annot in
+            assert_bool ("_ leaked into .gadti for " ^ name ^ ":\n" ^ sig_text)
+              (not (contains sig_text "_"));
+            let ml_text = Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
+            assert_bool ("_ leaked into .ml for " ^ name ^ ":\n" ^ ml_text)
+              (not (contains ml_text "∧ _"));
+            check_and_run annot)
+          [
+            "id", "Bool → Bool", id_flex;
+            "unbox", "∀a. Box a → a", unbox_flex;
+            "zero", "Integer 0 → Integer 0", zero_flex;
+            "bad", "∀k, n[k ≤ n]. Integer n → Integer k → Integer n", bad_flex;
+            "g", "∀n[n ≤ 5]. Integer n → Bool", g_flex_both;
+          ];
+        (* Callback ordering: g produces [loop (local); g (toplevel)] innermost first. *)
+        let recorded = ref [] in
+        ignore (infer_source ~audit:false
+                  ~on_written_schemes:(fun vs -> recorded := !recorded @ vs) g_src);
+        (match !recorded with
+         | [v_loop; v_g] ->
+           assert_equal ~printer:Fun.id "loop" v_loop.Contract.name;
+           assert_bool "loop should be local" v_loop.Contract.local;
+           assert_equal ~printer:Fun.id "g" v_g.Contract.name;
+           assert_bool "g should be toplevel" (not v_g.Contract.local)
+         | vs ->
+           assert_failure (Printf.sprintf "expected 2 verdicts for g, got %d" (List.length vs)));
+        (* Positive neighbours: guarded bad (both searches + OCaml run), written equations,
+           and byte-for-byte output invariance with an observer callback active. *)
+        List.iter (fun search ->
+            assert_rigid_refuses ~search ~expected_name:"bad" ~expected_atom:"n ≤ m" bad_src;
+            let _, annot_ok =
+              infer_source ~search ~audit:false ~on_written_schemes:Contract.refuse bad_guarded in
+            check_and_run annot_ok)
+          [InvarGenT.Old_search; InvarGenT.New_search];
+        let eq_neighbours = {|
+let eq_zero : ∀n[n = 0]. Integer n → Integer n = fun x -> 0
+let eq_ty : ∀a, b[a = b]. a → b = fun x -> x
+let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
+|} in
+        let _, annot_plain = infer_source ~audit:false eq_neighbours in
+        let _, annot_obs =
+          infer_source ~audit:false ~on_written_schemes:Contract.refuse eq_neighbours in
+        assert_equal ~printer:Fun.id
+          (Terms.pr_to_str Terms.pr_signature annot_plain)
+          (Terms.pr_to_str Terms.pr_signature annot_obs);
+        assert_equal ~printer:Fun.id
+          (Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot_plain)
+          (Terms.pr_to_str (OCaml.pr_ml ~funtys:false ~lettys:false) annot_obs);
+        (* #129 guard-only k preserved under rigid check. *)
+        let src_129 =
+          "external let need : ∀n[n ≤ 0]. Integer n → Bool = \"fun _ -> true\"\n\
+           let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n\
+           let at_boundary = f 0\n" in
+        let v_129 = ref [] in
+        let _, annot_129 =
+          infer_source ~audit:false
+            ~on_written_schemes:(fun vs -> v_129 := !v_129 @ vs; Contract.refuse vs)
+            src_129 in
+        InvarGenT.check_annotated annot_129;
+        assert_bool "expected Satisfied verdict for #129 f"
+          (List.exists (fun v ->
+               v.Contract.name = "f" && v.Contract.outcome = Contract.Satisfied) !v_129);
+        (* Same-name shadowing: outer [0 <= n] must not discharge inner [g]'s own [n]. *)
+        let shadow_src =
+          "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+           let f : ∀n[0 ≤ n]. Integer n → Integer n = fun x ->\n\
+          \  let rec g : ∀n. Integer n → Integer n = fun y -> need_nonneg y in\n\
+          \  let _ = g x in x\n" in
+        assert_rigid_refuses ~line:3 ~expected_name:"g" ~expected_atom:"0 ≤ n" shadow_src;
+        (* Test expression scope reset: outer [0 <= n] must not leak into [test]. *)
+        let test_scope_src =
+          "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun x -> need_nonneg x\n\
+           test (let rec h : ∀n. Integer n → Bool = fun y -> need_nonneg y in h 0)\n" in
+        assert_rigid_refuses ~line:3 ~expected_name:"h" ~expected_atom:"0 ≤ n" test_scope_src;
+        (* Local let rec under an outer guard sees the branch fact on outer [n],
+           while still refusing constraints on its own quantified binder [i]. *)
+        let branch_ok =
+          "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let f : ∀n. Integer n → Bool = fun x ->\n\
+          \  if 0 <= x then\n\
+          \    let rec h : ∀i. Integer i → Bool = fun _ -> need_nonneg x in\n\
+          \    h 0\n\
+          \  else False\n" in
+        let _, annot_br =
+          infer_source ~audit:false ~on_written_schemes:Contract.refuse branch_ok in
+        check_and_run annot_br;
+        let branch_bad =
+          "external let need_nonneg : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let f : ∀n. Integer n → Bool = fun x ->\n\
+          \  if 0 <= x then\n\
+          \    let rec h : ∀i. Integer i → Bool = fun y -> need_nonneg y in\n\
+          \    h x\n\
+          \  else False\n" in
+        assert_rigid_refuses ~line:4 ~expected_name:"h" ~expected_atom:"0 ≤ i" branch_bad;
+        (* Pattern let (#388): rigid refuses narrowing k <= 0 to k = 0; flexible allows it;
+           exact precondition passes; packed pattern let compares pre-packing top_sch. *)
+        let pat_preamble =
+          "datatype T : int\n\
+           datacons A : ∀k[k = 0]. Integer k ⟶ T k\n\
+           external let mk_zero_val : ∀k[k = 0]. T k = \"A 0\"\n" in
+        assert_rigid_refuses ~expected_name:"n" ~expected_atom:"k = 0"
+          (pat_preamble ^ "let A n : ∀k[k ≤ 0]. T k = mk_zero_val\n");
+        let _, annot_pat_flex =
+          infer_source ~audit:false ~on_written_schemes:Contract.refuse
+            (pat_preamble ^ "let A n : ∀k[k ≤ 0 ∧ _]. T k = mk_zero_val\n") in
+        check_and_run annot_pat_flex;
+        let _, annot_pat_exact =
+          infer_source ~audit:false ~on_written_schemes:Contract.refuse
+            (pat_preamble ^ "let A n : ∀k[k = 0]. T k = mk_zero_val\n") in
+        check_and_run annot_pat_exact;
+        let pat_packed =
+          "datatype Pack\n\
+           datacons Mk : ∀n[0 ≤ n]. Integer n ⟶ Pack\n\
+           let Mk x : Pack = Mk 1\n" in
+        let _, annot_packed =
+          infer_source ~audit:false ~on_written_schemes:Contract.refuse pat_packed in
+        check_and_run annot_packed;
+        (* Order and lattice sorts: rigid refusal and flexible acceptance. *)
+        let ord_preamble =
+          "order Low ≤ High\n\
+           datatype Lvl : order\n\
+           external let need_high : ∀o[High ≤ o]. Lvl o → Bool = \"fun _ -> true\"\n" in
+        assert_rigid_refuses ~expected_name:"f" ~expected_atom:"High ≤ o"
+          (ord_preamble ^ "let f : ∀o. Lvl o → Bool = fun x -> need_high x\n");
+        ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                  (ord_preamble ^ "let f : ∀o[_]. Lvl o → Bool = fun x -> need_high x\n"));
+        ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                  (ord_preamble ^ "let f : ∀o[High ≤ o]. Lvl o → Bool = fun x -> need_high x\n"));
+        let lat_preamble =
+          "lattice A ≤ Top\n\
+           datatype Cap : lattice\n\
+           external let need_a : ∀e[A ≤ e]. Cap e → Bool = \"fun _ -> true\"\n" in
+        assert_rigid_refuses ~expected_name:"f" ~expected_atom:"A ≤ e"
+          (lat_preamble ^ "let f : ∀e. Cap e → Bool = fun x -> need_a x\n");
+        ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                  (lat_preamble ^ "let f : ∀e[_]. Cap e → Bool = fun x -> need_a x\n"));
+        ignore (infer_source ~audit:false ~on_written_schemes:Contract.refuse
+                  (lat_preamble ^ "let f : ∀e[A ≤ e]. Cap e → Bool = fun x -> need_a x\n"));
+        (* Source printer round-trip: stable printed text and preserved flexible bit. *)
+        let roundtrip_src =
+          "let f : ∀a[_]. a → a = fun x -> x\n\
+           let rec g : ∀n[0 ≤ n ∧ _]. Integer n → Integer n = fun x ->\n\
+          \  let rec h : ∀[_]. Integer n → Integer n = fun y -> y in\n\
+          \  h x\n" in
+        let print_prog s =
+          Terms.reset_state ();
+          Format.asprintf "%a" Terms.pr_program (InvarGenT.parse (Lexing.from_string s)) in
+        let printed = print_prog roundtrip_src in
+        assert_bool printed (contains printed "∀a[_]");
+        assert_bool printed (contains printed "0 ≤ n ∧ _");
+        assert_bool printed (contains printed "∀[_]");
+        assert_equal ~printer:Fun.id printed (print_prog printed);
+        Terms.reset_state ();
+        (match InvarGenT.parse (Lexing.from_string printed) with
+         | [Terms.LetVal (_, _, _, Some { flexible = true; _ }, _);
+            Terms.LetRecVal (_, _, Terms.Lam (_, [(_, _, Terms.Letrec (_, Some { flexible = true; _ }, "h", _, _, _))], _),
+                             Some { flexible = true; _ }, _, _)] -> ()
+         | _ -> assert_failure ("round-trip lost flexible bit:\n" ^ printed));
+        (* gauss scratch copy: refused without _, matches .gadti.target byte-for-byte with _. *)
+        let gauss_base = example_path "liquid_gauss_harder_annotated_inplace" in
+        let gauss_src = input_file (gauss_base ^ ".gadt") in
+        let gauss_target = input_file (gauss_base ^ ".gadti.target") in
+        let gauss_flex = replace_all gauss_src
+            ~sub:"let gauss : ∀n1, n2. Matrix (n1, n2) → ()"
+            ~by:"let gauss : ∀n1, n2[_]. Matrix (n1, n2) → ()" in
+        assert_bool "expected gauss signature in fixture" (gauss_flex <> gauss_src);
+        assert_rigid_refuses ~expected_name:"gauss" ~expected_atom:"1 ≤ n1" gauss_src;
+        let tmp_gadt = Filename.temp_file "invargent_gauss_flex_" ".gadt" in
+        let tmp_base = Filename.chop_suffix tmp_gadt ".gadt" in
+        Fun.protect ~finally:(fun () ->
+            List.iter (fun ext -> remove_if_exists (tmp_base ^ ext))
+              [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
+            write_text_file tmp_gadt gauss_flex;
+            Terms.reset_state ();
+            Infer.reset_state ();
+            ignore (InvarGenT.process_file ~search:(selected_search ())
+                      ~do_sig:true ~do_ml:false ~verif_ml:false
+                      ~on_written_schemes:Contract.refuse tmp_gadt);
+            assert_equal ~printer:Fun.id gauss_target (input_file (tmp_base ^ ".gadti")));
+        (* CLI: -rigid_schemes exits 2 and writes no files; with _ exits 0 and writes files;
+           -help lists -rigid_schemes. *)
+        let cli_options, _ = InvarGenT.cli_options () in
+        assert_bool "expected -rigid_schemes in cli_options"
+          (List.exists (fun ((flag, _, _), _) -> flag = "-rigid_schemes") cli_options);
+        let cli_src = Filename.temp_file "invargent_rigid_cli_" ".gadt" in
+        let cli_base = Filename.chop_suffix cli_src ".gadt" in
+        Fun.protect ~finally:(fun () ->
+            List.iter (fun ext -> remove_if_exists (cli_base ^ ext))
+              [".gadt"; ".gadti"; ".ml"; ".cmi"; ".cmo"]) (fun () ->
+            write_text_file cli_src zero_src;
+            let status, out = run_invargent_cli ["-rigid_schemes"; cli_src] in
+            assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 2) status;
+            assert_bool out (contains out "n = 0");
+            assert_bool out (contains out "The search chose this answer");
+            assert_bool "refused -rigid_schemes must not write .gadti"
+              (not (Sys.file_exists (cli_base ^ ".gadti")));
+            assert_bool "refused -rigid_schemes must not write .ml"
+              (not (Sys.file_exists (cli_base ^ ".ml")));
+            write_text_file cli_src zero_flex;
+            let status_ok, out_ok = run_invargent_cli ["-rigid_schemes"; cli_src] in
+            assert_equal ~msg:out_ok ~printer:pr_process_status (Unix.WEXITED 0) status_ok;
+            assert_bool "accepted flexible -rigid_schemes must write .gadti"
+              (Sys.file_exists (cli_base ^ ".gadti"));
+            assert_bool "flexible .gadti must not contain _"
+              (not (contains (input_file (cli_base ^ ".gadti")) "_"))));
+    ])
 
 let () =
   let executable = Filename.basename Sys.executable_name in
