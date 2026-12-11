@@ -3777,7 +3777,7 @@ class FloorDivisionControlsTest(unittest.TestCase):
                     "annotations": 0,
                 },
                 "existential": {
-                    "outcome": r"rejects: a \ b | c \| d",
+                    "outcome": "rejects",
                     "time": "0.20",
                     "annotations": 0,
                     "message": r"a \ b | c \| d",
@@ -3806,7 +3806,7 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 "primitives": [],
                 "calls": 0,
                 "original": {
-                    "outcome": r"checker error: a \ b | c \| d",
+                    "outcome": "checker error",
                     "time": "0.05",
                     "annotations": 0,
                 },
@@ -3822,7 +3822,7 @@ class FloorDivisionControlsTest(unittest.TestCase):
                     "annotations": 0,
                 },
                 "existential": {
-                    "outcome": r"checker rejects: a \ b | c \| d",
+                    "outcome": "checker rejects",
                     "time": "0.21",
                     "annotations": 0,
                 },
@@ -3849,14 +3849,14 @@ class FloorDivisionControlsTest(unittest.TestCase):
         self.assertIn(
             r"| whole_div\\1\|2\\\|3 | accepts "
             r"| `val f : a \ b \| c \\| d` | 0.10 "
-            r"| rejects: a \\ b \| c \\\| d |  | 0.20 "
+            r"| rejects |  | 0.20 "
             r"| guard a \\ b \| c \\\| d "
             r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.30 "
             r"| no matching signature |",
             md,
         )
         self.assertIn(
-            r"| whole_plain\\1\|2\\\|3 | checker error: a \\ b \| c \\\| d "
+            r"| whole_plain\\1\|2\\\|3 | checker error "
             r"|  | 0.05 | no division primitive |  |  | baseline unavailable "
             r"| no division primitive |  |  | baseline unavailable |",
             md,
@@ -3871,7 +3871,7 @@ class FloorDivisionControlsTest(unittest.TestCase):
         self.assertIn(
             r"| other_div\\1\|2\\\|3 | accepts "
             r"| `val f : a \ b \| c \\| d` | 0.11 "
-            r"| checker rejects: a \\ b \| c \\\| d |  | 0.21 "
+            r"| checker rejects |  | 0.21 "
             r"| accepts, other types | `val g : x \ y \| z \\| w` | 0.31 |",
             md,
         )
