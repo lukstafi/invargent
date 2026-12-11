@@ -1113,5 +1113,118 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       expect_sig_error "sort mismatch in signature"
         "datatype Box : int\nval f : ∀a. Box a");
 
+  "#489: LEXER_ALIASES entries match Lexer.token and printer spellings" >::
+    (fun () ->
+      let eval_path = TestFixtures.fixture_path "bench" "evaluate.py" in
+      let eval_text = In_channel.with_open_text eval_path In_channel.input_all in
+      let marker = "\nLEXER_ALIASES = {\n" in
+      let mlen = String.length marker and n = String.length eval_text in
+      let rec find_sub sub i =
+        let slen = String.length sub in
+        if i + slen > n then failwith ("missing " ^ sub ^ " in " ^ eval_path)
+        else if String.sub eval_text i slen = sub then i
+        else find_sub sub (i + 1) in
+      let body_start = find_sub marker 0 + mlen in
+      let body_end = find_sub "\n}" body_start in
+      let body = String.sub eval_text body_start (body_end - body_start) in
+      (* Parse Python double-quoted "alias": "canonical" pairs fail-closed. *)
+      let parse_py_string s i =
+        let len = String.length s in
+        if i >= len || s.[i] <> '"' then failwith ("expected '\"' in LEXER_ALIASES: " ^ s);
+        let buf = Buffer.create 8 in
+        let rec go j =
+          if j >= len then failwith ("unterminated string in LEXER_ALIASES: " ^ s)
+          else match s.[j] with
+            | '"' -> Buffer.contents buf, j + 1
+            | '\\' ->
+              if j + 1 >= len then failwith ("dangling escape in LEXER_ALIASES: " ^ s)
+              else (match s.[j + 1] with
+                  | '\\' | '"' as c -> Buffer.add_char buf c; go (j + 2)
+                  | c -> failwith (Printf.sprintf "unsupported escape \\%c in LEXER_ALIASES" c))
+            | c -> Buffer.add_char buf c; go (j + 1) in
+        go (i + 1) in
+      let skip_ws s i =
+        let len = String.length s in
+        let rec go j =
+          if j < len && (s.[j] = ' ' || s.[j] = '\t' || s.[j] = '\n' || s.[j] = '\r') then go (j + 1)
+          else j in
+        go i in
+      let rec parse_pairs s i acc =
+        let i = skip_ws s i in
+        if i >= String.length s then List.rev acc
+        else
+          let k, i = parse_py_string s i in
+          let i = skip_ws s i in
+          if i >= String.length s || s.[i] <> ':' then failwith "expected ':' in LEXER_ALIASES";
+          let v, i = parse_py_string s (skip_ws s (i + 1)) in
+          let i = skip_ws s i in
+          let i =
+            if i < String.length s && s.[i] = ',' then i + 1
+            else if i >= String.length s then i
+            else failwith "expected ',' in LEXER_ALIASES" in
+          parse_pairs s i ((k, v) :: acc) in
+      let aliases = parse_pairs body 0 [] in
+      assert_bool "LEXER_ALIASES must not be empty" (aliases <> []);
+      let lex_all text =
+        let buf = Lexing.from_string text in
+        let rec go acc = match Lexer.token buf with
+          | Parser.EOF -> List.rev acc
+          | tok -> go (tok :: acc) in
+        go [] in
+      let lex_single label text =
+        match lex_all text with
+        | [tok] -> tok
+        | toks ->
+          assert_failure (Printf.sprintf "%s (%S) lexed to %d tokens, expected 1"
+                            label text (List.length toks)) in
+      (* Every alias and its canonical spelling must lex to the exact same token. *)
+      let canonical_tokens = Hashtbl.create 16 in
+      List.iter (fun (alias, canonical) ->
+          let t_alias = lex_single "alias" alias in
+          let t_canon = lex_single "canonical" canonical in
+          assert_equal
+            ~msg:(Printf.sprintf "Lexer.token disagrees on %S vs %S" alias canonical)
+            t_canon t_alias;
+          match Hashtbl.find_opt canonical_tokens canonical with
+          | None -> Hashtbl.add canonical_tokens canonical t_canon
+          | Some prev -> assert_equal prev t_canon)
+        aliases;
+      (* Distinct canonical spellings must map to distinct lexer tokens. *)
+      let seen_tokens = Hashtbl.create 16 in
+      Hashtbl.iter (fun canon tok ->
+          match Hashtbl.find_opt seen_tokens tok with
+          | None -> Hashtbl.add seen_tokens tok canon
+          | Some other ->
+            assert_failure (Printf.sprintf "canonical spellings %S and %S share a lexer token"
+                              other canon))
+        canonical_tokens;
+      (* Every canonical spelling must appear in the OCaml printers' output and
+         lex to the same token when scanned from printed text. *)
+      let printed_text =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            let src =
+              "lattice A, B\n\
+               datatype Box : type * int * lattice\n\
+               datacons Mk : all a, n, e [0 <= n && \\bot <= e && e <= top && e <= A \\/ B && A /\\ B <= e]. \
+                 a * Integer n --> Box (a, n, e)\n\
+               external f : all a, n [0 <= n]. a -> ex k [k <= n]. Box (a, k, A)" in
+            let prog = Parser.program Lexer.token (Lexing.from_string src) in
+            let sig_str = pr_to_str pr_program prog in
+            let imp_str =
+              Format.asprintf "%a" Infer.pr_cnstrnt
+                (Infer.Impl ([CFalse dummy_loc], Infer.A [])) in
+            sig_str ^ "\n" ^ imp_str) in
+      let printed_tokens = lex_all printed_text in
+      Hashtbl.iter (fun canon tok ->
+          assert_bool
+            (Printf.sprintf "canonical spelling %S missing from printed output:\n%s"
+               canon printed_text)
+            (Aux.contains printed_text canon);
+          assert_bool
+            (Printf.sprintf "printed output does not lex canonical token for %S" canon)
+            (List.mem tok printed_tokens))
+        canonical_tokens);
+
 ]
 

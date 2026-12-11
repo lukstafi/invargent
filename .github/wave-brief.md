@@ -99,7 +99,9 @@ verified by running and what you verified by reading.
 - Both Macs and `minix-amd-linux` have z3 5.4.1, Eldarica 2.3 (`eld`) and Golem 0.9.0 (`golem`).
   On `minix-amd-linux`, z3, Eldarica, Golem and `ghcup` are in `~/.local/bin`; on the Macs, Golem
   is in `~/.local/bin`. Lean 4.19 is on `mac-studio` only (see the task part for the environment
-  Mathlib needs there); neither `macbook-pro` nor `minix-amd-linux` has Lean.
+  Mathlib needs there); neither `macbook-pro` nor `minix-amd-linux` has Lean. For paper tasks
+  (`@paper`, `@paper-check`), `README.md` lists the required TeX Live / Debian packages and notes
+  how `doc/icfp27/build-paper.sh` reports missing ones.
 - For the JCA replay (`jca/agent-collab/replay-all.py`) and its z3 drivers, use the Python
   environment at `~/.venvs/invargent-jca/bin/python3`, built from
   `jca/agent-collab/requirements.txt`. It is provisioned on `mac-studio` and `minix-amd-linux`. On

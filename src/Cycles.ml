@@ -1244,7 +1244,6 @@ let layers () =
                 let ty = Terms.TCons (name, List.map (fun v -> Terms.TVar v) params) in
                 let empty () =
                   Refuse (Terms.NoAnswer (Num_sort, empty_cycle_msg, None, lc)) in
-                let on s = Infer.problem_enabled p s in
                 (* Skip disabled guards and count only proposals, including
                    an empty domain that refutes the cycle. *)
                 let try_domain s propose =
@@ -1253,7 +1252,7 @@ let layers () =
                     match propose ~params ~guard ~fields loc with
                     | Outside_directions -> Outside_directions
                     | (Empty_cycle | Cycle_guard _) as proposal ->
-                      ignore (on s);
+                      ignore (Infer.problem_enabled p s);
                       proposal in
                 let try_optional_domain s propose =
                   if not (Infer.problem_peek_enabled p s) then None
@@ -1261,7 +1260,7 @@ let layers () =
                     match propose ~params ~guard ~fields loc with
                     | None -> None
                     | Some _ as proposal ->
-                      ignore (on s);
+                      ignore (Infer.problem_enabled p s);
                       proposal in
                 match try_domain Strategy.cycle_affine affine_cycle_guard with
                 | Empty_cycle -> empty ()

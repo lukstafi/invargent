@@ -35,6 +35,9 @@ val sort_of_subst : Terms.subst -> LatticeDefs.formula
 type state
 val empty_state : state
 
+(** Required by [Joint.AbductionParams]. Because {!abd} sets its failure
+    limit to [max_int] over the finite lattice state space, this flag is
+    unreachable in practice and stays [false] after {!abd}. *)
 val abd_fail_flag : bool ref
 
 (** {2 Satisfiability, implication, and semantic equivalence} *)
