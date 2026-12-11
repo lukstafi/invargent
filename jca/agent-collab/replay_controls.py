@@ -42,6 +42,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -49,6 +50,7 @@ import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -257,73 +259,110 @@ def _ml_output_path(source, driver_options):
     return source.with_suffix(".ml")
 
 
-def _run_child_tied_to_parent(cmd):
-    """Run cmd in its own process group and kill that group if this wrapper dies."""
+def _popen_supervised(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
+    """Launch cmd inside a supervised session that kills its process group if this parent dies."""
     r_fd, w_fd = os.pipe()
+    os.set_inheritable(r_fd, True)
+    os.set_inheritable(w_fd, False)
+    supervisor_cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--_supervise",
+        str(r_fd),
+        "--",
+        *[str(arg) for arg in cmd],
+    ]
     try:
-        child = subprocess.Popen(cmd, start_new_session=True, close_fds=True)
-    except BaseException:
-        os.close(r_fd)
-        os.close(w_fd)
-        raise
-
-    # The watchdog stays in its own session holding only the read end of the pipe.
-    # If this wrapper is killed (SIGKILL on driver timeout or process-group kill on
-    # outer timeout), the kernel closes w_fd, `read _` sees EOF, and the watchdog
-    # kills child's entire process group (including z3/ocamlc grandchildren).
-    watcher = None
-    try:
-        watcher = subprocess.Popen(
-            ["/bin/sh", "-c", f"read _; kill -9 -{child.pid} 2>/dev/null || true"],
-            stdin=r_fd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        proc = subprocess.Popen(
+            supervisor_cmd,
+            cwd=cwd,
+            env=env,
+            text=text,
+            stdout=stdout,
+            stderr=stderr,
             start_new_session=True,
-            close_fds=True,
+            pass_fds=(r_fd,),
         )
     except BaseException:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        child.wait()
         os.close(r_fd)
         os.close(w_fd)
         raise
     os.close(r_fd)
+    return proc, w_fd
 
-    def _kill_child_and_exit(signum, _frame):
+
+def _run_supervisor(r_fd, cmd):
+    """Session leader: spawn cmd in this process group and kill the group if r_fd hits EOF.
+
+    Supervision is established before cmd is launched, so parent death at any point
+    (including before Popen or during a driver/replay-all timeout) cannot orphan cmd.
+    """
+    ready, _, _ = select.select([r_fd], [], [], 0)
+    if ready:
+        os.close(r_fd)
+        os._exit(1)
+
+    def _on_term(_signum, _frame):
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+
+    signal.signal(signal.SIGTERM, _on_term)
+
+    done_r, done_w = os.pipe()
+    try:
+        child = subprocess.Popen(cmd, close_fds=True)
+    except BaseException:
+        os.close(r_fd)
+        os.close(done_r)
+        os.close(done_w)
+        raise
+
+    result = [None]
+
+    def _wait_child():
+        result[0] = child.wait()
         try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            os.write(done_w, b"x")
+        except OSError:
             pass
-        child.wait()
-        if watcher is not None:
-            watcher.terminate()
-            try:
-                watcher.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                watcher.kill()
-                watcher.wait()
+
+    waiter = threading.Thread(target=_wait_child, daemon=True)
+    waiter.start()
+
+    ready, _, _ = select.select([r_fd, done_r], [], [])
+    if r_fd in ready and done_r not in ready:
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+    waiter.join()
+    os.close(r_fd)
+    os.close(done_r)
+    os.close(done_w)
+    _exit_from_returncode(result[0])
+
+
+def _run_child_tied_to_parent(cmd):
+    """Run cmd under a supervised session so wrapper death kills cmd and its descendants."""
+    proc, w_fd = _popen_supervised(cmd)
+
+    def _on_term(signum, _frame):
         try:
             os.close(w_fd)
         except OSError:
             pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
         sys.exit(128 + signum)
 
-    prev_term = signal.signal(signal.SIGTERM, _kill_child_and_exit)
+    prev_term = signal.signal(signal.SIGTERM, _on_term)
     try:
-        return child.wait()
+        return proc.wait()
     finally:
         signal.signal(signal.SIGTERM, prev_term)
-        # Stop the watchdog before closing w_fd so it never signals a recycled PGID.
-        watcher.terminate()
         try:
-            watcher.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            watcher.kill()
-            watcher.wait()
-        os.close(w_fd)
+            os.close(w_fd)
+        except OSError:
+            pass
 
 
 def _matches_program(source, wanted):
@@ -430,8 +469,8 @@ def _run_wrapper(state_dir, argv):
             compiler_returncode=None,
             exit_code=config["exit_code"],
             ml_path=str(ml_path),
-            ml_existed=False,
-            gadti_existed=False,
+            ml_existed=ml_path.exists(),
+            gadti_existed=gadti_path.exists(),
         )
         sys.exit(config["exit_code"])
 
@@ -763,9 +802,12 @@ def _resolve_git_commit(rev, repo_root):
 
 
 def _extract_archive(commit_sha, dest_dir, repo_root):
+    # Archive the whole commit so drivers that read tracked fixtures outside
+    # jca/agent-collab (such as thesis-review-45.py reading examples/*.gadt)
+    # find them at their repository-relative paths.
     rel_collab = str(HERE.relative_to(repo_root))
     proc = subprocess.run(
-        ["git", "archive", "--format=tar", commit_sha, rel_collab],
+        ["git", "archive", "--format=tar", commit_sha],
         cwd=repo_root,
         capture_output=True,
     )
@@ -960,12 +1002,11 @@ def run_control(
         )
 
         start = time.monotonic()
-        process = subprocess.Popen(
+        process, sup_w_fd = _popen_supervised(
             command,
             cwd=driver_path.parent,
             env=env,
             text=True,
-            start_new_session=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -975,12 +1016,35 @@ def run_control(
             returncode = process.returncode
         except subprocess.TimeoutExpired:
             timed_out = True
-            os.killpg(process.pid, signal.SIGKILL)
+            try:
+                os.close(sup_w_fd)
+            except OSError:
+                pass
+            sup_w_fd = None
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             stdout, stderr = process.communicate()
             returncode = None
         except BaseException:
-            os.killpg(process.pid, signal.SIGKILL)
+            if sup_w_fd is not None:
+                try:
+                    os.close(sup_w_fd)
+                except OSError:
+                    pass
+                sup_w_fd = None
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             raise
+        finally:
+            if sup_w_fd is not None:
+                try:
+                    os.close(sup_w_fd)
+                except OSError:
+                    pass
         seconds = time.monotonic() - start
 
         compiles = _merge_compiles(state_dir / "compiles.jsonl")
@@ -1167,7 +1231,10 @@ def _bind_flag_values(argv, flags):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    # Internal entry points for the compiler wrapper and ocaml PATH shim.
+    # Internal entry points for supervision, the compiler wrapper, and the ocaml PATH shim.
+    if len(argv) >= 4 and argv[0] == "--_supervise" and argv[2] == "--":
+        _run_supervisor(int(argv[1]), argv[3:])
+        return
     if len(argv) >= 2 and argv[0] == "--_wrapper":
         _run_wrapper(argv[1], argv[2:])
         return
