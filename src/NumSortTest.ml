@@ -1023,6 +1023,21 @@ let assert_same_abd label ro rn =
   | _ ->
     assert_failure (Printf.sprintf "%s:\n  oracle: %s\n  native: %s" label (pp ro) (pp rn))
 
+let run_installed_num_abd ~settings q call ~discard ~negatives brs =
+  match List.find_opt (fun (Sort.Sort (module S)) -> S.sort = Num_sort)
+          SearchAdapters.sorts with
+  | None -> assert_failure "no numeric sort installed in SearchAdapters.sorts"
+  | Some (Sort.Sort (module S)) ->
+    let to_s f = S.sort_formula (NumLogic.formula_of_sort f) in
+    let discard = List.map to_s discard in
+    let negatives = List.map (fun (f, lc) -> to_s f, lc) negatives in
+    let brs =
+      List.map (fun (nr, chi, prem, concl) -> nr, chi, to_s prem, to_s concl) brs in
+    match S.abd ~settings q call ~discard ~negatives brs with
+    | Ok ((vs, f), flags) ->
+      Ok ((vs, NumLogic.sort_formula (S.formula_of_sort f)), flags)
+    | Error _ as err -> err
+
 let c3_abd_tests =
   let i = iv "i" and j = iv "j" and k = iv "k"
   and n = iv "n" and m = iv "m" and x = iv "x" in
@@ -1088,7 +1103,7 @@ let c3_abd_tests =
        | Error (Terms.NoAnswer (Num_sort, _, _, _), _) -> ()
        | _ -> assert_failure "expected NoAnswer(Num_sort) on unsat refusal"));
 
-    "c3: R1 numeric joint stop reports sort=Num_sort through settings.on_joint_stop" >:: (fun () ->
+    "c3: R1 numeric joint stop reports sort=Num_sort through installed SearchAdapters.sorts" >:: (fun () ->
       let stops = ref [] in
       let settings = {
         (SearchAdapters.settings_of_globals ()) with
@@ -1099,7 +1114,7 @@ let c3_abd_tests =
       let brs = [
         true, [], parse_num_formula "0 <= n", parse_num_formula "k <= 0 ∧ 1 <= k";
       ] in
-      (match N.abd ~settings q call ~discard:[] ~negatives:[] brs with
+      (match run_installed_num_abd ~settings q call ~discard:[] ~negatives:[] brs with
        | Error (Terms.NoAnswer (Num_sort, _, _, _), _) -> ()
        | _ -> assert_failure "expected numeric refusal");
       assert_bool "on_joint_stop observed at least one Num_sort stop"
@@ -1107,7 +1122,7 @@ let c3_abd_tests =
       (* Through SearchAdapters.settings_of_globals, Trace emits TRACE joint sort=num. *)
       let (), lines =
         Trace.capture ~search:true ~answers:false (fun () ->
-            ignore (N.abd ~settings:(SearchAdapters.settings_of_globals ())
+            ignore (run_installed_num_abd ~settings:(SearchAdapters.settings_of_globals ())
                       q call ~discard:[] ~negatives:[] brs)) in
       assert_bool "TRACE joint sort=num emitted on numeric joint stop"
         (List.exists (String.starts_with ~prefix:"TRACE joint sort=num ") lines);
@@ -1371,7 +1386,7 @@ let c3_abd_tests =
       assert_equal ~msg:"Shadow_num_sort.abd charges exact same guard work as oracle"
         ~printer:string_of_int w_oracle w_shadow);
 
-    "c3: R6 normalized integrality in Native_num_sort.abd and Legacy.allow_fractional" >:: (fun () ->
+    "c3: R6 normalized integrality in installed SearchAdapters.sorts and Legacy.allow_fractional" >:: (fun () ->
       let q = make_bvs_q ~bvs:VarSet.empty ~unis:[n] in
       let call = mk_abd_call ~bvs:VarSet.empty ~allow_fractional:(fun _ -> false) () in
       let settings = SearchAdapters.settings_of_globals () in
@@ -1384,18 +1399,19 @@ let c3_abd_tests =
          Legacy [Abduction.is_integral_num_atom] rejects the 1/2 coefficients,
          so [O.abd] cannot discharge [n <= 0] and fails (n is universal outside bvs). *)
       let r_num = rv "r" in
+      let r_atom = Leq (Cst (0, 1), Lin (1, 1, r_num), loc) in
       let half_n = Lin (1, 2, n) in
       let two_n_unnorm = Add [Add [half_n; half_n]; Add [half_n; half_n]] in
       let prem = [
         Leq (two_n_unnorm, Cst (1, 1), loc);
         Leq (Cst (0, 1), Lin (1, 1, n), loc);
-        Leq (Cst (0, 1), Lin (1, 1, r_num), loc);
+        r_atom;
       ] in
       let concl = [Leq (Lin (1, 1, n), Cst (0, 1), loc)] in
       let brs = [true, [], prem, concl] in
       let res_n, trace_n =
         Trace.capture ~search:true ~answers:false (fun () ->
-            N.abd ~settings q call ~discard:[] ~negatives:[] brs) in
+            run_installed_num_abd ~settings q call ~discard:[] ~negatives:[] brs) in
       (match res_n with
        | Ok ((_, []), _) -> ()
        | Ok ((_, ans), _) ->
@@ -1403,7 +1419,7 @@ let c3_abd_tests =
                          Terms.pr_to_str NumDefs.pr_formula ans)
        | Error (e, _) ->
          assert_failure ("R6: expected Ok([], _), got Error " ^ Printexc.to_string e));
-      assert_bool "R6: native abd emitted TRACE num_proved"
+      assert_bool "R6: installed numeric sort emitted TRACE num_proved"
         (List.exists (String.starts_with ~prefix:"TRACE num_proved ") trace_n);
       (* Negative control: legacy Num_sort.abd rejects unnormalized 1/2 coefficients. *)
       let res_o, trace_o =
@@ -1418,9 +1434,14 @@ let c3_abd_tests =
          assert_failure ("R6 negative control: unexpected exn " ^ Printexc.to_string e));
       assert_bool "R6 negative control: legacy abd did not emit TRACE num_proved"
         (not (List.exists (String.starts_with ~prefix:"TRACE num_proved ") trace_o));
-      (* Shadow wrapper aligns its oracle with R6 normalized integrality so
-         valid native runs do not abort under INVARGENT_NUM_SHADOW=1. *)
-      (match SearchAdapters.Shadow_num_sort.abd ~settings q call ~discard:[] ~negatives:[] brs with
+      (* Shadow wrapper reaches its oracle when only the written [0 <= r] atom
+         is whitelisted (so [has_r6_mixed_sort_diff] is false while the
+         unnormalized integer premise still requires [oracle_call] alignment). *)
+      let shadow_call =
+        mk_abd_call ~bvs:VarSet.empty
+          ~allow_fractional:(fun a -> NumDefs.eq_atom a r_atom) () in
+      (match SearchAdapters.Shadow_num_sort.abd ~settings q shadow_call
+               ~discard:[] ~negatives:[] brs with
        | Ok ((_, []), _) -> ()
        | Ok ((_, ans), _) ->
          assert_failure ("R6 shadow: expected empty answer, got " ^

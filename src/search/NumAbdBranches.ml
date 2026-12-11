@@ -17,11 +17,6 @@ let verif_all_brs = false
 let fvs_br_prem (_, _, (d_eqn, d_ineqn), _) =
   vars_of_map (vars_of_map fvs_w) [d_eqn; d_ineqn]
 
-let fvs_sep_w_formula (c_eqn, c_ineqn, c_optis, c_suboptis) =
-  VarSet.union
-    (vars_of_map (vars_of_map fvs_w) [c_eqn; c_ineqn])
-    (vars_of_map (vars_of_map fvs_2w) [c_optis; c_suboptis])
-
 let recover_caller_bound (ctx : NumEnv.ctx) q ~cmp_v ~cmp_w ~bvs ~upward_of
     ~validate ~calls checks (eqs, ineqs, optis, suboptis as answer) =
   let env = ctx.env in

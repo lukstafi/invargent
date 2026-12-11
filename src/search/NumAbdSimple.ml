@@ -389,23 +389,19 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
             raise (Terms.Contradiction
                      (Num_sort, no_pass_msg, None, dummy_loc)) in
       try
-        let fvs_sep (eqn, ineqn, optis, suboptis) =
-          VarSet.union
-            (vars_of_map fvs_w (eqn @ ineqn))
-            (vars_of_map fvs_2w (optis @ suboptis)) in
+        let goal_vs =
+          fvs_sep_w_formula (c_eqn0, c_ineqn0, c_optis0, c_suboptis0) in
         let used_outside_eq =
           let acc_vs =
-            fvs_sep (unsubst eqs_i, unsolve ineqs_i, optis_i, suboptis_i) in
-          let goal_vs =
-            fvs_sep (c_eqn0, c_ineqn0, c_optis0, c_suboptis0) in
+            fvs_sep_w_formula (unsubst eqs_i, unsolve ineqs_i, optis_i, suboptis_i) in
           VarSet.union shared_br_vars
             (VarSet.union bvs (VarSet.union acc_vs goal_vs)) in
         let discard_vs =
-          List.fold_left (fun acc d -> VarSet.union acc (fvs_sep d))
+          List.fold_left (fun acc d -> VarSet.union acc (fvs_sep_w_formula d))
             VarSet.empty discard in
         let goal_ex_vs =
           VarSet.filter (fun v -> not (uni_v v) && not (VarSet.mem v bvs))
-            (fvs_sep (c_eqn0, c_ineqn0, c_optis0, c_suboptis0)) in
+            goal_vs in
         let can_bind_for_discard u =
           VarSet.exists (fun x ->
               qcmp_v u x = Left_of &&

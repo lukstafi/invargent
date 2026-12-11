@@ -106,6 +106,11 @@ let rec taut = function
   | Subopti_w (w1, w2) ->
     taut (Leq_w w1) || taut (Leq_w w2)
 
+let fvs_sep_w_formula (eqn, ineqn, optis, suboptis) =
+  VarSet.union
+    (vars_of_map fvs_w (eqn @ ineqn))
+    (vars_of_map fvs_2w (optis @ suboptis))
+
 let split_w_atom = function
   | Eq_w w -> [w], [], [], []
   | Leq_w w -> [], [w], [], []

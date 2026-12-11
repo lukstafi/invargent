@@ -23,6 +23,10 @@ val implies_discard :
 
 val taut : NumLogic.w_atom -> bool
 
+val fvs_sep_w_formula :
+  NumLogic.w list * NumLogic.w list * NumLogic.optis * NumLogic.suboptis ->
+  Defs.VarSet.t
+
 val split_w_atom :
   NumLogic.w_atom ->
   NumLogic.w list * NumLogic.w list * NumLogic.optis * NumLogic.suboptis
