@@ -299,6 +299,10 @@ let holds ?num_cmp q ~avs (ty_st, num_st, ord_st, lat_st) cnj =
   ty_st, num_st, ord_st, lat_st
 
 let satisfiable ?max_rows ?charge q (ty_st, num_st, ord_st, lat_st) cnj =
+  (match List.find_opt (function CFalse _ -> true | _ -> false) cnj with
+   | Some (CFalse lc) ->
+     raise (Contradiction (Type_sort, "Contradiction from false premise", None, lc))
+   | _ -> ());
   let {cnj_typ=ty_st; cnj_num; cnj_ord; cnj_lat; cnj_so=_} =
     solve ~use_quants:false ~sb:ty_st q.op cnj in
   let num_st = match charge with
@@ -360,7 +364,7 @@ let is_reachable_assert = function
   | _ -> false
 
 let check_neg_clause q ans (cnj, loc) =
-  match Infer.check_conjunction_sat q.op (ans @ cnj) with
+  match Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:false q.op (ans @ cnj) with
   | Error () -> ()
   | Ok (_, sort) -> raise (NoAnswer (sort, reachable_assert_msg, None, loc))
 

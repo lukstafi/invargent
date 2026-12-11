@@ -135,14 +135,16 @@ let separate_subst ?avoid ?keep ?bvs ?(keep_uni=false) ~apply q phi =
 (* Bounded multi-sort satisfiability of an already-unified conjunction.
    A numeric row limit, nonlinearity stop, or coefficient overflow is
    treated conservatively as satisfiable. *)
-let check_sep_sat sep =
+let check_sep_sat ?(bound_base = true) sep =
   let num_cn = sep.cnj_num and ord_cn = sep.cnj_ord and lat_cn = sep.cnj_lat in
   let num_sat =
     num_cn = [] ||
     let base_sat =
-      try Aux.is_right (NumS.satisfiable ~max_rows:!NumS.search_max_rows num_cn)
-      with NumS.Projection_limit _ -> true
-         | Failure msg when msg = "int_of_big_int" -> true in
+      if bound_base then
+        try Aux.is_right (NumS.satisfiable ~max_rows:!NumS.search_max_rows num_cn)
+        with NumS.Projection_limit _ -> true
+           | Failure msg when msg = "int_of_big_int" -> true
+      else Aux.is_right (NumS.satisfiable num_cn) in
     base_sat &&
     NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows num_cn in
   let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
@@ -156,13 +158,13 @@ let check_sep_sat sep =
     Ok sort
   else Error ()
 
-let check_conjunction_sat ?(check_cfalse = false) q atoms =
+let check_conjunction_sat ?(check_cfalse = false) ?(bound_base = true) q atoms =
   if check_cfalse && List.exists (function CFalse _ -> true | _ -> false) atoms then
     Error ()
   else
     try
       let sep = unify ~use_quants:false q atoms in
-      match check_sep_sat sep with
+      match check_sep_sat ~bound_base sep with
       | Ok sort -> Ok (sep, sort)
       | Error () -> Error ()
     with Contradiction _ -> Error ()
@@ -1041,6 +1043,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
   let is_split_exlam = function
     | ExLam (_, [One _, [], Hole (Cases _, _)], _) -> true
     | _ -> false in
+  let is_split_lam = function
+    | Lam (_, [One _, [], Hole (Cases _, _)], _)
+    | ExLam (_, [One _, [], Hole (Cases _, _)], _) -> true
+    | _ -> false in
   let rec aux_in scope ?in_neg ?scrutinee ?cases ?operator ?call gamma t e =
     match holes with
     | None -> aux_gen scope ?in_neg ?scrutinee ?cases ?operator ?call gamma t e
@@ -1173,8 +1179,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let call = match call with Some outer -> outer | None -> loc in
           let fn = aux_in scope ?operator ~call gamma (Fun (ta, t)) e1 in
           fn, aux gamma ta e2 in
+      let notex =
+        (* Let a split request on an existential scrutinee reach [hole_reports]
+           so it can explain that the package must be opened with [let] first;
+           completed matches keep the normal [NotEx] check. *)
+        if holes <> None && is_split_lam e1 then And []
+        else A [NotEx (ta, loc)] in
       Ex (VarSet.singleton a,
-          cn_and cn1 (cn_and cn2 (A [NotEx (ta, loc)]))),
+          cn_and cn1 (cn_and cn2 notex)),
       App (e1, e2, loc)
     | Lam ((), cls, loc) ->
       let a1 = fresh_typ_var () in
@@ -5285,7 +5297,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let finished = lazy (
               let elim_extypes = concat_map (!) elim_cells in
               let nice_sb, sb_res, sb, ((vs, phi, ty) as typ_sch) = Lazy.force answer_tuple in
-              if not generalizes then refuse_generalization loc (x, typ_sch);
+              (* Report-only inference for an item with holes/splits retains an
+                 unresolved result variable; completed code enforces #261. *)
+              if not generalizes && not reports_holes then refuse_generalization loc (x, typ_sch);
               let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
               let paired_packages = conditional_package_witness ~gamma:p.ctx.gamma ~name:x
                   ~scheme:typ_sch ~body:e ~opened:elim_extypes !paired_openings in
@@ -5627,7 +5641,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   (VarSet.elements gvs, phi, ty) in
               (* The definition's scheme is the one the checker tests, after
                  any hidden type has been packed. *)
-              if not generalizes then
+              if not generalizes && not reports_holes then
                 List.iter (refuse_generalization loc)
                   ((item_name_of_pat p_pat, top_sch) :: typ_schs);
               let pkg_ws =

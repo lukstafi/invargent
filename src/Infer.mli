@@ -32,9 +32,11 @@ val cn_and : cnstrnt -> cnstrnt -> cnstrnt
 (** Bounded multi-sort satisfiability of a conjunction of atoms.
     Returns [Ok (sep, witness_sort)] when satisfiable (treating numeric row
     limits, nonlinearity stops, and coefficient overflow conservatively as
-    satisfiable), or [Error ()] when a contradiction is proved. *)
+    satisfiable), or [Error ()] when a contradiction is proved. When
+    [bound_base] is false, the initial [NumS.satisfiable] pass runs without
+    [!NumS.search_max_rows], matching ordinary assertion checking. *)
 val check_conjunction_sat :
-  ?check_cfalse:bool -> Defs.quant_ops -> Terms.formula ->
+  ?check_cfalse:bool -> ?bound_base:bool -> Defs.quant_ops -> Terms.formula ->
   (Terms.sep_formula * Defs.sort, unit) result
 
 (** {2 Constraint inference} *)

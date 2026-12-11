@@ -1988,7 +1988,75 @@ let f : Outer → Bool → Integer 0 = fun a b ->
         replace_once ~sub:"| False -> ?" ~by:"| False -> 0"
           (replace_once ~sub:"| True -> ?" ~by:"| True -> 0" nested_spliced) in
       let _, nested_annot = infer_source nested_filled in
-      check_and_run nested_annot);
+      check_and_run nested_annot;
+      (* 4. False-guarded constructor round trip on both searches. *)
+      let deadc_src = {hole|datatype BadC
+datacons OkC : BadC
+datacons DeadC : ∀a[false]. a ⟶ BadC
+let f_cfalse : BadC → Bool = fun x -> match x with ?
+|hole} in
+      let deadc_spliced = apply_split deadc_src in
+      let deadc_filled = replace_once ~sub:"| OkC -> ?" ~by:"| OkC -> True" deadc_spliced in
+      let _, deadc_annot = infer_source deadc_filled in
+      check_and_run deadc_annot;
+      let status, _, _, _ =
+        run_hole_cli ~args:["-new_search"; "-no_ml"; "-no_sig"] deadc_filled in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status);
+  "#432 split: unannotated top-level call, packaged scrutinee, and ordinary assertion budget" >:: (fun () ->
+      assert_hole_report {hole|external let read_bool : () → Bool = "fun () -> true"
+let r = match read_bool () with ?
+|hole} {hole|File "<src>", line 2, characters 32-33:
+Hole in r : ∀a. a
+  goal: any type
+  split on Bool:
+    | True -> ?
+      goal: any type
+    | False -> ?
+      goal: any type
+  in scope:
+    read_bool : () → Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Completed non-value call binding still enforces the value restriction (#261). *)
+      let completed_nonval = {hole|external let read_bool : () → Bool = "fun () -> true"
+let r = match read_bool () with | True -> (fun x -> x) | False -> (fun x -> x)
+|hole} in
+      let status, out, _, _ = run_hole_cli completed_nonval in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool out (contains out "not a value");
+      let pkg_direct = {hole|datatype T : int
+datacons A : ∀k[k = 0]. Integer k ⟶ T k
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let produce : Integer 0 → ∃k[1 ≤ k]. T k = "fun _ -> B 1"
+let f x = match produce x with ?
+|hole} in
+      assert_hole_report pkg_direct {hole|File "<src>", line 5, characters 31-32:
+Hole in f : ∀a. Integer 0 → a
+  goal: any type
+  x : Integer 0
+  split on ∃k[1 ≤ k].T k: cannot split on an existential type; open it with let first
+  in scope:
+    produce : Integer 0 → ∃k[1 ≤ k].T k
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let status, out, _, _ = run_hole_cli ~args:["-holes_json"] pkg_direct in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool out (contains out "\"replacement\": null");
+      (* Ordinary assertion checks keep the unbounded first numeric pass even when
+         [-num_search_rows] is 0, while bounded split checks treat the limit conservatively. *)
+      let n = Defs.VNam (Defs.Int_sort, "n") in
+      let cnj = [
+        Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Lin (1, 1, n), Defs.dummy_loc)));
+        Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Cst (0, 1), Defs.dummy_loc)));
+      ] in
+      let saved = !NumS.search_max_rows in
+      Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
+          NumS.search_max_rows := 0;
+          assert_equal ~msg:"unbounded base refutes under 0-row limit" (Error ())
+            (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:false Defs.empty_q cnj);
+          assert_bool "bounded split check is conservative under 0-row limit"
+            (Result.is_ok
+               (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:true Defs.empty_q cnj))));
   "#432 split: no export on CLI, OCaml printer refusal, and infer_prog refusal" >:: (fun () ->
       let split_src = "let f : Bool → Bool = fun b -> match b with ?\n" in
       List.iter (fun args ->
