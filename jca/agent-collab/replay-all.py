@@ -26,10 +26,11 @@ Exits 0 when every check passes, 1 otherwise.
 """
 import argparse
 import ast
-import importlib
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -230,22 +231,38 @@ def main():
         replay(args, run, compiler, wanted, env, compiler_display=compiler_display, revision=revision)
 
 
-def check_python_imports():
-    """Verify the packages from requirements.txt import under sys.executable."""
-    missing = []
-    broken = []
-    for module, package in REQUIRED_MODULES:
-        try:
-            importlib.import_module(module)
-        except ModuleNotFoundError as error:
-            top = (error.name or "").split(".")[0]
-            if top == module:
-                label = f"{module} ({package})" if package != module else module
-                missing.append(label)
-            else:
-                broken.append(f"{module} ({type(error).__name__}: {error})")
-        except Exception as error:
+_IMPORT_PROBE = """
+import importlib, json, sys
+out = sys.stdout
+sys.stdout = sys.stderr
+missing = []
+broken = []
+for module, package in json.loads(sys.argv[1]):
+    try:
+        importlib.import_module(module)
+    except ModuleNotFoundError as error:
+        top = (error.name or "").split(".")[0]
+        if top == module:
+            missing.append(f"{module} ({package})" if package != module else module)
+        else:
             broken.append(f"{module} ({type(error).__name__}: {error})")
+    except Exception as error:
+        broken.append(f"{module} ({type(error).__name__}: {error})")
+out.write(json.dumps({"missing": missing, "broken": broken}))
+"""
+
+
+def check_python_imports(env):
+    """Verify the packages from requirements.txt import under sys.executable in HERE."""
+    probe = subprocess.run(
+        [sys.executable, "-c", _IMPORT_PROBE, json.dumps(REQUIRED_MODULES)],
+        cwd=HERE, env=env, text=True, capture_output=True,
+    )
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout).strip()
+        sys.exit(f"Failed to probe Python imports for {sys.executable} (exit {probe.returncode}): {detail}")
+    result = json.loads(probe.stdout)
+    missing, broken = result["missing"], result["broken"]
     if not missing and not broken:
         return
     lines = []
@@ -253,11 +270,12 @@ def check_python_imports():
         lines.append(f"Missing Python module(s) for {sys.executable}: {', '.join(missing)}.")
     if broken:
         lines.append(f"Failed to import Python module(s) for {sys.executable}: {', '.join(broken)}.")
+    requirements = shlex.quote(str(HERE / "requirements.txt"))
     lines.append(
-        f"Run with a Python environment built from jca/agent-collab/requirements.txt "
+        f"Run with a Python environment built from requirements.txt "
         f"(on fleet boxes: {DEFAULT_VENV}/bin/python3), or create one:\n"
         f"  python3 -m venv {DEFAULT_VENV} && "
-        f"{DEFAULT_VENV}/bin/pip install -r jca/agent-collab/requirements.txt"
+        f"{DEFAULT_VENV}/bin/pip install -r {requirements}"
     )
     sys.exit("\n".join(lines))
 
@@ -289,7 +307,7 @@ def plan_python_checks(compiler, wanted):
 def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=None):
     planned, skipped = plan_python_checks(compiler, wanted)
     if planned:
-        check_python_imports()
+        check_python_imports(env)
     if compiler_display:
         print(f"Drivers run against {compiler_display} as revision {revision}.", flush=True)
     if args.lean:

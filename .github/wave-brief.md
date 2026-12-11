@@ -103,7 +103,7 @@ verified by running and what you verified by reading.
 - For the JCA replay (`jca/agent-collab/replay-all.py`) and its z3 drivers, use the Python
   environment at `~/.venvs/invargent-jca/bin/python3`, built from
   `jca/agent-collab/requirements.txt`. It is provisioned on `mac-studio` and `minix-amd-linux`. On
-  another box, create it with `python3 -m venv ~/.venvs/invargent-jca &&
+  `macbook-pro` or another box without it, create it with `python3 -m venv ~/.venvs/invargent-jca &&
   ~/.venvs/invargent-jca/bin/pip install -r jca/agent-collab/requirements.txt`. `replay-all.py`
   checks these imports up front and refuses with the missing module names when run under an
   interpreter that lacks them.
