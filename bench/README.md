@@ -152,6 +152,12 @@ scratch=$(mktemp -d) &&
 
 Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run, so read the headroom from the `_pass_headroom` column.
 
+### Current parity table
+
+[The corpus parity table](results/parity.csv) records both searches over all 285 fixtures at `0d83636089dc743595e86af5fe35c84bf88a7fcb` (after [PR #465](https://github.com/lukstafi/invargent/pull/465) ported the order sort), run on `minix-amd-linux` under OCaml 5.5.1 and Z3 5.4.1 (`--scope all --search both --jobs 4 --infer-timeout 180 --check-timeout 60000`). Both searches agree with identical normalized signatures on 243 fixtures (`same_type`, including all four `order_*` examples) and disagree on zero accepted types (`different_type`). Both refute all 14 listed expected rejections, with all 14 unchecked signatures matching their targets under both searches. Both reject 17 (`todo` and manifest-only) fixtures and time out on one (`binomial_heap_merge_unannotated`). The ten remaining active fixtures (`new_rejects`) are the same ten proposer-replay fixtures seen at `18e1ab6`.
+
+Five-field pass counts came from both full OUnit suite runs at the same revision (`OUNIT_SHARDS=2`, `INVARGENT_CHECK_TIMEOUT_MS=60000`, unsliced). The default run passed 1,178 of 1,189 cases (0 failures, 0 errors, 11 skipped). The `INVARGENT_SEARCH=new` run passed 1,140 cases (21 failures, 17 errors, 11 skipped). Its 38 failures match the 38 proposer-replay cases classified at `18e1ab6`. Every active example (263 rows) carries both searches' maximum pass count, producing case, budget, and headroom in the CSV. In the suite count files, all nine `bench/floor/` fixtures matched identically under both searches. Under the default search, `capped_pair` reached 22 of 24 (headroom 2), `crossing_caps` and `shared_result_allowance_2` entered 12 passes under budget 11 (headroom -1), and `double_rate_supplier` and `equal_assert` reached 11 of 11 (headroom 0). All 253 passing active examples reached identical pass counts, budgets, and cases under both searches.
+
 ### Suite failures at `18e1ab6`
 
 [The suite classification](results/parity_suite_18e1ab6.csv) covers the 38
