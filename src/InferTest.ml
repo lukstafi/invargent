@@ -140,7 +140,23 @@ let tests = "Infer" >::: [
       let leq_5 = A (Num_atom (Leq (Lin (1, 1, n), Cst (5, 1), loc))) in
       let geq_0 = A (Num_atom (Leq (Cst (0, 1), Lin (1, 1, n), loc))) in
       assert_bool "strengthened numeric guard must not be covered"
-        (not (Contract.covers_written_domain ([n], [leq_5], int_ty) ([n], [geq_0; leq_5], int_ty))));
+        (not (Contract.covers_written_domain ([n], [leq_5], int_ty) ([n], [geq_0; leq_5], int_ty)));
+      (* Coefficient overflow during matching substitution fails closed instead of raising. *)
+      let big = 1 lsl 40 in
+      let x = VNam (Int_sort, "x") and y = VNam (Int_sort, "y") in
+      let w_ovf =
+        [y],
+        [A (Num_atom (Leq (Lin (1, 1, y), Cst (0, 1), loc)))],
+        TCons (integertype, [Alien (Num_term (Lin (big, 1, y)))]) in
+      let p_ovf =
+        [x],
+        [A (Num_atom (Leq (Lin (big, 1, x), Cst (0, 1), loc)))],
+        TCons (integertype, [TVar x]) in
+      assert_bool "coefficient overflow during substitution must fail closed"
+        (not (Contract.covers_written_domain w_ovf p_ovf));
+      (match Contract.lacks ~ambient:[] ~written:w_ovf ~published:p_ovf () with
+       | Contract.Undetermined "numeric coefficient overflow", _, _ -> ()
+       | _ -> assert_failure "expected Undetermined on coefficient overflow in Contract.lacks"));
 
   "#338: Infer.numeric_guard and Checker.numeric agree on all guard atoms" >::
     (fun () ->
