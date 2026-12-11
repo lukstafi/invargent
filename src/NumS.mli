@@ -132,12 +132,12 @@ val merge_abd_flags : Defs.solver_flags -> Defs.solver_flags -> Defs.solver_flag
 val with_retry_budget : ?check:string -> ?limit:int -> (unit -> 'a) -> 'a option
 val abd_projection_limit_msg : string
 (** The limit a {!Projection_limit} reached: [Expansion] is a polynomial
-    product past {!NumDefs.max_poly_monomials}, [Rows] is a check's row budget
+    expansion past {!NumDefs.max_poly_monomials}, [Rows] is a check's row budget
     ([max_rows], or the guard separator's), and [Enumeration] is a cap on
     candidate bounds or integer points. [Unbounded] is no cap: it marks a
     projection with infinitely many integer points, which no larger cap
     would enumerate. *)
-type size_limit =
+type size_limit = NumDefs.size_limit =
   | Expansion
   | Rows
   | Enumeration
@@ -158,6 +158,7 @@ val guard_projection_limit_msg : string
 val guard_abduction_work : int ref
 val make_guard_search_budget : unit -> guard_search_budget
 val with_guard_search_budget : guard_search_budget -> (unit -> 'a) -> 'a
+val guard_budget_intervened : guard_search_budget -> bool
 val trace_guard_search_budget : guard_search_budget -> unit
 (** For uniformity, return an empty list as introduced
     variables. Raise [Contradiction] if constraints are contradictory
@@ -257,12 +258,12 @@ val empty_state : state
 val formula_of_state : state -> NumDefs.formula
 val num_to_formula : NumDefs.formula -> Terms.formula
 val pr_state : Format.formatter -> state -> unit
-(** Raised by a check given [max_rows] once its derived rows (pairs of
-    opposite bounds combined), nontrivial polynomial products, and visited
-    extremum branches exceed that budget. It is not a verdict: the formula
-    may be satisfiable or not. A check without [max_rows] raises it only when
-    a polynomial product exceeds {!NumDefs.max_poly_monomials}. The payload
-    names the limit reached. *)
+(** Alias of {!NumDefs.Projection_limit}. Raised by a check given [max_rows]
+    once its derived rows (pairs of opposite bounds combined), nontrivial
+    polynomial products, and visited extremum branches exceed that budget. It
+    is not a verdict: the formula may be satisfiable or not. A check without
+    [max_rows] raises it only when a polynomial expansion exceeds
+    {!NumDefs.max_poly_monomials}. The payload names the limit reached. *)
 exception Projection_limit of size_limit
 (** Raised when an exact, complementing, or enumerating path cannot eliminate
     a variable that still occurs inside a degree >= 2 monomial after linear

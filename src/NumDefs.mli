@@ -38,12 +38,29 @@ type poly = Num.num MonMap.t * Num.num
 (** Maximum number of monomials allowed during polynomial expansion. *)
 val max_poly_monomials : int
 
-(** Message of the [Report_toplevel] raised past {!max_poly_monomials}. *)
-val poly_limit_msg : string
+(** The limit a {!Projection_limit} reached: [Expansion] is a polynomial
+    expansion past {!max_poly_monomials}, [Rows] is a check's row budget
+    ([max_rows], or the guard separator's), and [Enumeration] is a cap on
+    candidate bounds or integer points. [Unbounded] is no cap: it marks a
+    projection with infinitely many integer points, which no larger cap
+    would enumerate. *)
+type size_limit =
+  | Expansion
+  | Rows
+  | Enumeration
+  | Unbounded
 
-(** Run [f], reporting an expansion past {!max_poly_monomials} at the
+(** Raised when polynomial expansion exceeds {!max_poly_monomials}, or when a
+    numeric solver check exhausts its row or enumeration budget or meets an
+    unbounded projection. The payload names the limit reached. *)
+exception Projection_limit of size_limit
+
+(** Message reported for a {!Projection_limit} that escapes a definition. *)
+val solver_size_limit_msg : size_limit -> string
+
+(** Run [f], reporting any {!Projection_limit} as a [Report_toplevel] at the
     definition [name] located at [loc]. *)
-val locate_poly_limit : string -> Defs.loc -> (unit -> 'a) -> 'a
+val locate_size_limit : string -> Defs.loc -> (unit -> 'a) -> 'a
 
 val poly_of_term : term -> poly
 val add_poly : poly -> poly -> poly
@@ -51,7 +68,13 @@ val scale_poly : Num.num -> poly -> poly
 val mul_poly : poly -> poly -> poly
 val integer_poly : poly -> bool
 val is_nonlinear_poly : poly -> bool
+(** Exact nonlinearity check. A product's degree is read from its factors
+    without expanding it, and degree-at-most-1 summands are dropped before
+    any tie at the maximal degree expands. *)
 val is_nonlinear_term : term -> bool
+(** Exact nonlinearity check on [t1 - t2]. Drops degree-at-most-1 summands
+    and avoids expanding a unique highest-degree product or an identical pair;
+    only ties at the maximal degree expand. *)
 val is_nonlinear_diff : term -> term -> bool
 val is_nonlinear_rational_term : term -> bool
 val is_nonlinear_rational_diff : term -> term -> bool

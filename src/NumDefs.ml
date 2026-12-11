@@ -141,20 +141,36 @@ let rational j k = Num.(div_num (num_of_int j) (num_of_int k))
 
 let max_poly_monomials = 4096
 
-let poly_limit_msg = "Polynomial expansion exceeded term limit"
+type size_limit =
+  | Expansion
+  | Rows
+  | Enumeration
+  | Unbounded
 
-let poly_limit_exn () = Report_toplevel (poly_limit_msg, None)
+exception Projection_limit of size_limit
 
-let locate_poly_limit name loc f =
-  try f () with Report_toplevel (msg, None) when msg = poly_limit_msg ->
-    raise (Report_toplevel (msg ^ " in the definition of " ^ name, Some loc))
+let solver_size_limit_msg = function
+  | Expansion ->
+    Printf.sprintf
+      "numerical solving exceeded its expansion limit of %d monomials"
+      max_poly_monomials
+  | Rows -> "numerical solving exceeded its projection row limit"
+  | Enumeration -> "numerical solving exceeded its enumeration limit"
+  | Unbounded -> "numerical solving needed finitely many values of an unbounded term"
+
+let locate_size_limit name loc f =
+  try f () with Projection_limit cause ->
+    raise (Report_toplevel
+             (solver_size_limit_msg cause ^ " in the definition of " ^ name,
+              Some loc))
 
 let add_poly (left, left_cst) (right, right_cst) =
   let mons =
     MonMap.union (fun _ a b ->
         let sum = Num.add_num a b in
         if Num.sign_num sum = 0 then None else Some sum) left right in
-  if MonMap.cardinal mons > max_poly_monomials then raise (poly_limit_exn ());
+  if MonMap.cardinal mons > max_poly_monomials then
+    raise (Projection_limit Expansion);
   mons, Num.add_num left_cst right_cst
 
 let scale_poly c (mons, cst) =
@@ -165,7 +181,7 @@ let mul_poly (m1, c1) (m2, c2) =
   let n1 = MonMap.cardinal m1 + (if Num.sign_num c1 = 0 then 0 else 1) in
   let n2 = MonMap.cardinal m2 + (if Num.sign_num c2 = 0 then 0 else 1) in
   if n1 > 0 && n2 > 0 && n1 > max_poly_monomials / n2 then
-    raise (poly_limit_exn ());
+    raise (Projection_limit Expansion);
   let acc = ref (add_poly (scale_poly c2 (m1, c1)) (scale_poly c1 (m2, Num.num_of_int 0))) in
   MonMap.iter (fun k1 a1 ->
       MonMap.iter (fun k2 a2 ->
@@ -177,7 +193,7 @@ let mul_poly (m1, c1) (m2, c2) =
             | None ->
               if Num.sign_num p = 0 then mons else (
                 if MonMap.cardinal mons >= max_poly_monomials then
-                  raise (poly_limit_exn ());
+                  raise (Projection_limit Expansion);
                 MonMap.add k p mons)
             | Some prev ->
               let sum = Num.add_num prev p in
@@ -204,12 +220,96 @@ let integer_poly (mons, cst) =
 let diff_poly t1 t2 =
   add_poly (poly_of_term t1) (scale_poly (Num.num_of_int (-1)) (poly_of_term t2))
 
+let is_zero_poly (mons, cst) = MonMap.is_empty mons && Num.sign_num cst = 0
+
+(* The factors of a product, each expanded on its own. [None] stands for
+   the zero polynomial. A sum expands its summands in full, because their
+   monomials can cancel. *)
+let rec poly_factors fs = function
+  | Mul terms ->
+    List.fold_left (fun acc t ->
+        match acc with
+        | None -> None
+        | Some fs -> poly_factors fs t) (Some fs) terms
+  | Add [t] -> poly_factors fs t
+  | t ->
+    let p = poly_of_term t in
+    if is_zero_poly p then None else Some (p :: fs)
+
+(* The total degree of a polynomial, or -1 for zero. *)
+let poly_degree (mons, _ as p) =
+  if is_zero_poly p then -1
+  else MonMap.fold (fun m _ d -> max d (Mon.degree m)) mons 0
+
+(* Over the rationals there are no zero divisors, so a product of nonzero
+   polynomials has degree equal to the sum of its factors' degrees without
+   expanding the product. *)
+let product_degree t =
+  match poly_factors [] t with
+  | None -> -1
+  | Some fs -> List.fold_left (fun d p -> d + poly_degree p) 0 fs
+
+let rec additive_summands acc = function
+  | Add terms -> List.fold_left additive_summands acc terms
+  | t -> t :: acc
+
+let nonlinear_summands t =
+  List.filter_map (function
+      | Cst _ | Lin _ -> None
+      | Mul _ as s ->
+        let d = product_degree s in
+        if d >= 2 then Some (s, d) else None
+      | Add _ -> assert false)
+    (additive_summands [] t)
+
+let has_unique_max_degree terms =
+  let _, count =
+    List.fold_left (fun (best, count) (_, d) ->
+        if d > best then d, 1
+        else if d = best then best, count + 1
+        else best, count)
+      (-1, 0) terms in
+  count = 1
+
+let drop_affine_poly (mons, _) =
+  MonMap.filter (fun m _ -> Mon.degree m >= 2) mons, Num.num_of_int 0
+
+(* Expand only the degree-at-least-2 part of a term, preserving original
+   summand order and nested sum grouping so intermediate cancellations stay
+   under [max_poly_monomials], and dropping affine monomials before merging. *)
+let rec nonlinear_poly_of_term = function
+  | Cst _ | Lin _ -> MonMap.empty, Num.num_of_int 0
+  | Mul _ as t ->
+    if product_degree t < 2 then MonMap.empty, Num.num_of_int 0
+    else drop_affine_poly (poly_of_term t)
+  | Add terms ->
+    List.fold_left (fun acc t -> add_poly acc (nonlinear_poly_of_term t))
+      (MonMap.empty, Num.num_of_int 0) terms
+
 let is_nonlinear_poly (mons, _) =
   MonMap.exists (fun m _ -> Mon.degree m >= 2) mons
 
-let is_nonlinear_term t = is_nonlinear_poly (poly_of_term t)
+(* Summands of degree at most 1 cannot cancel a monomial of degree at least 2.
+   A single summand of strictly highest degree therefore settles nonlinearity
+   without expanding it; only ties at the maximal degree expand. *)
+let is_nonlinear_term t =
+  match nonlinear_summands t with
+  | [] -> false
+  | nl ->
+    has_unique_max_degree nl ||
+    is_nonlinear_poly (nonlinear_poly_of_term t)
 
-let is_nonlinear_diff t1 t2 = is_nonlinear_poly (diff_poly t1 t2)
+let is_nonlinear_diff t1 t2 =
+  if t1 = t2 then false else
+  match nonlinear_summands t1, nonlinear_summands t2 with
+  | [], [] -> false
+  | [a, _], [b, _] when a = b -> false
+  | nl1, nl2 ->
+    has_unique_max_degree (nl1 @ nl2) ||
+    let diff =
+      add_poly (nonlinear_poly_of_term t1)
+        (scale_poly (Num.num_of_int (-1)) (nonlinear_poly_of_term t2)) in
+    is_nonlinear_poly diff
 
 let is_nonlinear_rational_poly p =
   is_nonlinear_poly p && not (integer_poly p)
@@ -233,22 +333,6 @@ let rec integer_summands = function
   | Lin (_, 1, v) -> var_sort v = Int_sort
   | Add terms | Mul terms -> List.for_all integer_summands terms
   | _ -> false
-
-let is_zero_poly (mons, cst) = MonMap.is_empty mons && Num.sign_num cst = 0
-
-(* The factors of a product, each expanded on its own. [None] stands for
-   the zero polynomial. A sum expands its summands in full, because their
-   monomials can cancel. *)
-let rec poly_factors fs = function
-  | Mul terms ->
-    List.fold_left (fun acc t ->
-        match acc with
-        | None -> None
-        | Some fs -> poly_factors fs t) (Some fs) terms
-  | Add [t] -> poly_factors fs t
-  | t ->
-    let p = poly_of_term t in
-    if is_zero_poly p then None else Some (p :: fs)
 
 (* The greatest rational that divides a nonzero polynomial to integer
    coefficients: the gcd of the numerators over the lcm of the denominators. *)
@@ -603,7 +687,7 @@ let rec is_zero_term t =
     (try
        let mons, cst = poly_of_term t in
        MonMap.is_empty mons && Num.sign_num cst = 0
-     with Report_toplevel _ -> false)
+     with Projection_limit Expansion -> false)
 
 (* [t ≤ 0] with the variables of negative coefficient moved to the right,
    so that [k + -n ≤ 0] prints as [k ≤ n]. *)

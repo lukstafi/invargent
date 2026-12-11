@@ -1581,7 +1581,10 @@ let tests =
             | () -> assert_failure "a quantifier-free fixture passed without an accepted verdict"
             | exception OUnitTest.OUnit_failure msg ->
               assert_bool msg (contains msg ("quantifier-free " ^ name ^ " undecided"));
-              assert_bool msg (contains msg "the solver could not decide")));
+              assert_bool msg (contains msg "the solver could not decide");
+              assert_bool msg (contains msg "[the solver ran out of its resource limit: canceled; see -check_rlimit]");
+              assert_bool msg (not (contains msg "ambiguous"));
+              assert_bool msg (not (contains msg "-check_timeout"))));
       "fixture basenames select both fixture runners and the README verdict selectors one fixture through -only-name" >:: (fun () ->
         let exe = Sys.executable_name in
         let selects selector name =
@@ -2733,21 +2736,21 @@ test (let rec g : Integer = 1 in g)
               seen := Some (if Sys.file_exists path then Some (input_file path) else None);
               raise Exit in
             assert_raises Exit (fun () ->
-                InvarGenT.write_file_atomically path interrupted ());
+                Aux.write_file_atomically path interrupted ());
             assert_equal ~msg:"mid-write, a first export is absent"
               (Some None) !seen;
             assert_equal ~msg:"an interrupted first write publishes nothing"
               ~printer:pr_listing [] (listing dir);
             write_text_file path "val f : Int\n";
             assert_raises Exit (fun () ->
-                InvarGenT.write_file_atomically path interrupted ());
+                Aux.write_file_atomically path interrupted ());
             assert_equal ~msg:"mid-write, a rewritten export holds the previous text"
               (Some (Some "val f : Int\n")) !seen;
             assert_equal ~msg:"an interrupted rewrite keeps the previous file"
               "val f : Int\n" (input_file path);
             assert_equal ~msg:"an interrupted rewrite leaves no sibling"
               ~printer:pr_listing ["prog.gadti"] (listing dir);
-            InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool";
+            Aux.write_file_atomically path Format.pp_print_string "val g : Bool";
             assert_equal ~msg:"a completed write publishes the whole text"
               "val g : Bool\n" (input_file path);
             assert_equal ~msg:"a completed write leaves no sibling"
@@ -2759,7 +2762,7 @@ test (let rec g : Integer = 1 in g)
                 let path = Filename.concat dir "prog.gadti" in
                 let mode file = (Unix.stat file).Unix.st_perm in
                 let pr_mode = Printf.sprintf "%o" in
-                InvarGenT.write_file_atomically path Format.pp_print_string "val f : Int";
+                Aux.write_file_atomically path Format.pp_print_string "val f : Int";
                 assert_equal ~msg:"a new export gets open_out's 0666 under the umask"
                   ~printer:pr_mode 0o644 (mode path);
                 (* The printer reports the widest mode of any file in [dir]
@@ -2770,12 +2773,12 @@ test (let rec g : Integer = 1 in g)
                     (Sys.readdir dir);
                   Format.pp_print_string ppf text in
                 Unix.chmod path 0o600;
-                InvarGenT.write_file_atomically path probe "val g : Int";
+                Aux.write_file_atomically path probe "val g : Int";
                 assert_equal ~msg:"a 0600 file stays 0600" ~printer:pr_mode 0o600 (mode path);
                 assert_equal ~msg:"mid-write, no file is wider than 0600"
                   ~printer:pr_mode 0o600 !widest;
                 Unix.chmod path 0o664;
-                InvarGenT.write_file_atomically path Format.pp_print_string "val h : Int";
+                Aux.write_file_atomically path Format.pp_print_string "val h : Int";
                 assert_equal ~msg:"a 0664 file keeps the bits the umask masks"
                   ~printer:pr_mode 0o664 (mode path))));
       "#441: a symlinked or descriptor destination is written in place" >:: (fun () ->
@@ -2784,7 +2787,7 @@ test (let rec g : Integer = 1 in g)
             let link = Filename.concat dir "link.gadti" in
             write_text_file path "val f : Int\n";
             Unix.symlink "prog.gadti" link;
-            InvarGenT.write_file_atomically link Format.pp_print_string "val k : Int";
+            Aux.write_file_atomically link Format.pp_print_string "val k : Int";
             assert_equal ~msg:"a link stays a link"
               Unix.S_LNK (Unix.lstat link).Unix.st_kind;
             assert_equal ~msg:"the linked file receives the text"
@@ -2801,14 +2804,14 @@ test (let rec g : Integer = 1 in g)
             let r, w = Unix.pipe () in
             Fun.protect ~finally:(fun () -> Unix.close r) (fun () ->
                 Fun.protect ~finally:(fun () -> Unix.close w) (fun () ->
-                    InvarGenT.write_file_atomically (fd_path w)
+                    Aux.write_file_atomically (fd_path w)
                       Format.pp_print_string "let x = 1");
                 assert_equal ~msg:"a pipe behind /dev/fd receives the text"
                   "let x = 1\n" (read_all r));
             let redirected = Filename.concat dir "redirected.ml" in
             let fd = Unix.openfile redirected [Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC] 0o644 in
             Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-                InvarGenT.write_file_atomically (fd_path fd)
+                Aux.write_file_atomically (fd_path fd)
                   Format.pp_print_string "let y = 1";
                 ignore (Unix.lseek fd 0 Unix.SEEK_SET);
                 assert_equal ~msg:"the open descriptor of a redirected file sees the text"
@@ -2821,7 +2824,7 @@ test (let rec g : Integer = 1 in g)
             (* Root may write a 0444 file, as open_out would let it. *)
             if Unix.geteuid () <> 0 then (
               assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.EACCES))
-                (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "x");
+                (fun () -> Aux.write_file_atomically path Format.pp_print_string "x");
               assert_equal ~msg:"a read-only file keeps its text"
                 "val f : Int\n" (input_file path);
               (* A writable file in a directory that refuses new files. *)
@@ -2830,14 +2833,14 @@ test (let rec g : Integer = 1 in g)
               let inside = Filename.concat locked "prog.gadti" in
               write_text_file inside "val f : Int\n";
               Unix.chmod locked 0o555;
-              InvarGenT.write_file_atomically inside Format.pp_print_string "val g : Int";
+              Aux.write_file_atomically inside Format.pp_print_string "val g : Int";
               assert_equal ~msg:"a read-only directory's file is written in place"
                 "val g : Int\n" (input_file inside));
             let fifo = Filename.concat dir "out.ml" in
             Unix.mkfifo fifo 0o644;
             let reader = Unix.openfile fifo [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
             Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
-                InvarGenT.write_file_atomically fifo Format.pp_print_string "let x = 1";
+                Aux.write_file_atomically fifo Format.pp_print_string "let x = 1";
                 let buf = Bytes.create 64 in
                 let n = Unix.read reader buf 0 64 in
                 assert_equal ~msg:"the FIFO receives the text"
@@ -2859,7 +2862,7 @@ test (let rec g : Integer = 1 in g)
             let path = Filename.concat dir (String.make 249 'b' ^ ".gadti") in
             let seen = ref true in
             assert_raises Exit (fun () ->
-                InvarGenT.write_file_atomically path
+                Aux.write_file_atomically path
                   (fun ppf () ->
                      Format.pp_print_string ppf "val f : Int";
                      Format.pp_print_flush ppf ();
@@ -2892,7 +2895,7 @@ test (let rec g : Integer = 1 in g)
               ~printer:string_of_int target_len (String.length path);
             write_text_file path "val f : Int\n";
             assert_raises (Sys_error (path ^ ": " ^ Unix.error_message Unix.ENAMETOOLONG))
-              (fun () -> InvarGenT.write_file_atomically path Format.pp_print_string "val g : Bool");
+              (fun () -> Aux.write_file_atomically path Format.pp_print_string "val g : Bool");
             assert_equal ~msg:"the signature keeps its bytes"
               "val f : Int\n" (input_file path);
             assert_equal ~msg:"no sibling is created"
@@ -3476,7 +3479,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             Strategy.without [] (fun () ->
                 assert_scheme ~check:true "∀n[n ≤ 0]. Integer n → Bool" "f" source);
             Strategy.without ["export_precondition"] (fun () ->
-                assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source)));
+                assert_rejects "weak written extremum does not cover n = 1" Hidden_extremum source;
+                assert_bool "disabled export_precondition must stay unreached"
+                  (not (List.memq Strategy.export_precondition (Strategy.reached ()))))));
       "#181: written-guard component drop and extremum budget fallback" >:: (fun () ->
         (* Solve an unannotated body against a synthetic written guard so
            [relevant_written] is exercised past [hidden_extremum_budget = 12]
@@ -3864,16 +3869,24 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                 (String.concat " + " xs) (String.concat " + " ys) in
             Printf.sprintf "let rec large : ∀%s. Num (%s) → Num (%s) = fun v -> v"
               (String.concat ", " (xs @ ys)) product product in
-          (* 3,600 monomials fit the numeric solver's expansion limit. *)
-          let schemes, annot = infer_source (source 60) in
-          assert_equal ~printer:(fun s -> s) "∀x. Num x → Num x"
-            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "large" schemes));
-          check_and_run annot;
+          (* Both 3,600 and 4,096 monomials fit the numeric solver's expansion
+             limit; at 64x64, [NumDefs.is_nonlinear_diff] strips the linear
+             interface variable before checking the residual equation so the
+             4,097-monomial difference does not exceed the cap. *)
+          List.iter (fun n ->
+              let schemes, annot = infer_source (source n) in
+              assert_equal ~msg:(Printf.sprintf "%dx%d" n n)
+                ~printer:(fun s -> s) "∀x. Num x → Num x"
+                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "large" schemes));
+              check_and_run annot)
+            [60; 64];
           (* Type abduction classifies the 4,225-monomial product from its
-             factors. The numeric solver still expands it and reaches its
-             monomial cap, which is reported at the definition by name. The
-             refusal records that cap, not a typing verdict: with a cap of 8,192
-             the identity is inferred as above. *)
+             factors. The numeric solver still expands it across validation,
+             abduction, quantifier splitting and [separate_subst] and reaches
+             its monomial cap, which is reported at the definition by name.
+             Carrying factored products through the numeric solver is tracked
+             on #349; the refusal pins that boundary until the numeric port
+             replaces the expanded-row representation. *)
           match infer_source (source 65) with
           | exception Defs.Report_toplevel (msg, Some loc)
             when msg = "numerical solving exceeded its expansion limit of 4096 \
@@ -3882,6 +3895,57 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           | exception Defs.Report_toplevel (msg, _) ->
             assert_failure ("expected the solver's expansion limit at the definition, got: " ^ msg)
           | _ -> assert_failure "expected the solver's expansion limit at the definition");
+        "#497: monomial expansion cap reports one typed Expansion cause from NumDefs and NumS" >:: (fun () ->
+          let xs = List.init 65 (Printf.sprintf "x%d")
+          and ys = List.init 65 (Printf.sprintf "y%d") in
+          let vars = String.concat ", " (xs @ ys) in
+          let prod = Printf.sprintf "(%s) * (%s)"
+              (String.concat " + " xs) (String.concat " + " ys) in
+          let expected name =
+            "numerical solving exceeded its expansion limit of 4096 \
+             monomials in the definition of " ^ name in
+          let check_located label name line f =
+            match f () with
+            | exception Defs.Report_toplevel (msg, Some loc) when msg = expected name ->
+              assert_equal ~msg:label ~printer:string_of_int line loc.Defs.beg_pos.Lexing.pos_lnum
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_failure (label ^ ": expected the expansion limit at the definition, got: " ^ msg)
+            | _ -> assert_failure (label ^ ": expected the expansion limit at the definition") in
+          (* NumDefs during inference: adding one forces exact sort expansion in
+             type abduction after parsing accepts the Num index without expanding.
+             The preceding #439 case pins the NumS bare-product refusal, and
+             TermsTest pins source sort checks. *)
+          let sum_prod = prod ^ " + 1" in
+          let numdefs_infer_src =
+            Printf.sprintf "let rec large_sum : ∀%s. Num (%s) → Num (%s) = fun v -> v"
+              vars sum_prod sum_prod in
+          check_located "NumDefs during inference" "large_sum" 1
+            (fun () -> ignore (infer_source numdefs_infer_src));
+          (* Constructor normalization and program_declarations locate an
+             oversized constructor guard at the constructor, and -holes_json
+             still reports the unsolved hole on stdout and the error on stderr. *)
+          let guard_vars = List.init 13 (fun i -> Printf.sprintf "n%d" (i + 1)) in
+          let guard_prod = String.concat " * " (List.map (Printf.sprintf "(%s + 1)") guard_vars) in
+          let pack_src =
+            "datatype Box : int\n" ^
+            Printf.sprintf "datacons Pack : ∀n, %s[0 ≤ %s]. Box n\n"
+              (String.concat ", " guard_vars) guard_prod in
+          check_located "constructor normalization" "Pack" 2
+            (fun () -> ignore (infer_source pack_src));
+          let parsed_pack =
+            Terms.reset_state ();
+            Fun.protect ~finally:Terms.reset_state (fun () ->
+                InvarGenT.parse (Lexing.from_string pack_src)) in
+          check_located "program_declarations" "Pack" 2
+            (fun () -> ignore (Infer.program_declarations
+                                 (List.map (fun item -> [], item) parsed_pack)));
+          let status, out, err, _ =
+            run_hole_cli ~args:["-holes_json"] (pack_src ^ "let x = ?\n") in
+          assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_bool ("expected unsolved hole JSON on stdout, got: " ^ out)
+            (contains out "\"status\": \"unsolved\"" && not (contains out "expansion limit"));
+          assert_bool ("expected located Pack error on stderr, got: " ^ err)
+            (contains err (expected "Pack") && contains err "line 2"));
       ];
       "#243: layer 2 marks branch_packages and name_consumed_matches reached only when a rewrite applies" >::: [
         "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->
@@ -4048,6 +4112,197 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           InvarGenT.check_annotated annot_small_off;
           assert_bool "disabled cycle_written must stay unreached on inductive written cycle"
             (not (List.memq Strategy.cycle_written reached_small_off)));
+      ];
+      "#472: remaining Strategy.on and enabled sites follow the proposal rule" >::: [
+        "guard_erasure stays unreached without an opened-package guard or budget stop" >:: (fun () ->
+          let cyclic_src = input_file (example_path "caller_cyclic_value" ^ ".gadt") in
+          let (_, annot_cyclic), reached_cyclic =
+            Strategy.without [] (fun () ->
+                let res = infer_source cyclic_src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot_cyclic;
+          assert_bool "caller_cyclic_value must not reach guard_erasure"
+            (not (List.memq Strategy.guard_erasure reached_cyclic));
+          let refutation_unavail_src =
+            "external let need : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n" ^
+            "let rec f : ∀n[n ≤ -1]. Integer n → Bool = fun n -> need n\n" ^
+            "test (f -1)\n" in
+          let reached_refut =
+            Strategy.without [] (fun () ->
+                assert_rejected "unavailable key refutation fails in abduction" Num_abduction
+                  (fun () -> ignore (infer_source ~check:false refutation_unavail_src));
+                Strategy.reached ()) in
+          assert_bool "guard_erasure must stay unreached when refutation is unavailable"
+            (not (List.memq Strategy.guard_erasure reached_refut));
+          assert_bool "exclude_bands must stay unreached when refutation is unavailable"
+            (not (List.memq Strategy.exclude_bands reached_refut));
+          (* If the guard budget intervenes during a solve whose candidate later
+             aborts with [Proposer.Undecided] (bypassing layer 1's callbacks and
+             [on_escape]), [guard_erasure] must still be marked reached. *)
+          let guarded_src =
+            "let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun n ->\n" ^
+            "  match n with\n" ^
+            "  | a when a <= -1 -> assert false\n" ^
+            "  | _ -> True\n" ^
+            "test (f 0)\n" in
+          let i_v = Defs.VNam (Defs.Int_sort, "i")
+          and j_v = Defs.VNam (Defs.Int_sort, "j")
+          and k_v = Defs.VNam (Defs.Int_sort, "k") in
+          let vars3 = Defs.vars_of_list [i_v; j_v; k_v] in
+          let parse_num s =
+            match InvarGenT.parse
+                    (Lexing.from_string ("external let p : ∀i,j,k[" ^ s ^ "]. Bool = \"true\"")) with
+            | [Terms.PrimVal (_, _, (_, phi, _), _, _)] ->
+              List.filter_map (function Terms.A (Terms.Num_atom a) -> Some a | _ -> None) phi
+            | _ -> assert_failure "expected parsed numeric formula" in
+          let heavy3 = [
+            parse_num
+              "0≤i ∧ i≤10 ∧ 0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 \
+               ∧ i+j≤15 ∧ i+k≤15 ∧ j+k≤15 ∧ i+j+k≤20 \
+               ∧ -1 i+j≤5 ∧ i + -1 j≤5 ∧ -1 i+k≤5 ∧ i + -1 k≤5 \
+               ∧ -1 j+k≤5 ∧ j + -1 k≤5",
+            Defs.dummy_loc
+          ] in
+          let live3 = [NumS.satisfiable_exn (parse_num "i= -10 ∧ j= -10 ∧ k= -10")] in
+          let live_pos = [NumS.satisfiable_exn (parse_num "i=1")] in
+          let simple = [parse_num "i≤0", Defs.dummy_loc] in
+          let solver ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+            for _ = 1 to 4 do
+              ignore (NumS.separating_guard ~variables:vars3 ~live:live3
+                        ~forbidden:heavy3 ~fuel:(ref 100)
+                        ~accept:(fun forms -> Some forms) Defs.dummy_loc)
+            done;
+            ignore (NumS.separating_guard ~variables:(Defs.VarSet.singleton i_v)
+                      ~live:live_pos ~forbidden:simple ~fuel:(ref 100)
+                      ~accept:(fun forms -> Some forms) Defs.dummy_loc);
+            selected_solve [] ?written ~uses_pos_assertions ~new_ex_types ~preserve cn in
+          let reached_undecided =
+            Strategy.without [] (fun () ->
+                Terms.reset_state ();
+                Infer.reset_state ();
+                let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string guarded_src)) in
+                (match Infer.infer_prog ~check:false
+                         ~accept:(fun _ -> Proposer.Undecided Exit) solver prog with
+                 | exception Exit -> ()
+                 | _ -> assert_failure "expected Undecided Exit to abort inference");
+                Strategy.reached ()) in
+          assert_bool "guard_erasure must be marked before Proposer.Undecided aborts"
+            (List.memq Strategy.guard_erasure reached_undecided));
+        "exclude_bands stays unreached when try_keys or key_admission proposes nothing, and marks refutations" >:: (fun () ->
+          let try_keys_empty_src =
+            "let rec f : ∀n[0 ≤ n]. Integer n → ∃k[0 ≤ k]. Bool =\n" ^
+            "  efunction\n" ^
+            "  | a ->\n" ^
+            "    let x = f a in\n" ^
+            "    match a with\n" ^
+            "    | b when 0 <= b -> assert false\n" ^
+            "    | _ -> True\n" in
+          let reached_try =
+            Strategy.without [] (fun () ->
+                assert_rejected "non-integer package cannot use exclude_bands" Reachable_assert
+                  (fun () -> ignore (infer_source ~check:false try_keys_empty_src));
+                Strategy.reached ()) in
+          assert_bool "guard_erasure should be reached by the opened-package guard"
+            (List.memq Strategy.guard_erasure reached_try);
+          assert_bool "complement_proofs should be reached before try_keys"
+            (List.memq Strategy.complement_proofs reached_try);
+          assert_bool "boundary_probes should be reached before try_keys"
+            (List.memq Strategy.boundary_probes reached_try);
+          assert_bool "exclude_bands must stay unreached when interval_call_key returns []"
+            (not (List.memq Strategy.exclude_bands reached_try));
+          let two_input_src = input_file (example_path "two_input_interval" ^ ".gadt") in
+          let reached_two =
+            Strategy.without [] (fun () ->
+                assert_rejected "two_input_interval hits guard projection budget"
+                  Guard_projection_budget
+                  (fun () -> ignore (infer_source ~check:false two_input_src));
+                Strategy.reached ()) in
+          assert_bool "guard_erasure stays reached when guard budget stops the run"
+            (List.memq Strategy.guard_erasure reached_two);
+          assert_bool "exclude_bands must stay unreached when key_admission returns Unavailable"
+            (not (List.memq Strategy.exclude_bands reached_two));
+          let reflected_src = input_file (example_path "reflected_result_key" ^ ".gadt") in
+          let reached_reflected =
+            Strategy.without [] (fun () ->
+                assert_rejected "reflected_result_key is refuted by key_admission"
+                  Unavailable_key
+                  (fun () -> ignore (infer_source ~check:false reflected_src));
+                Strategy.reached ()) in
+          assert_bool "guard_erasure should be reached on a key refutation"
+            (List.memq Strategy.guard_erasure reached_reflected);
+          assert_bool "exclude_bands should be reached on a key refutation"
+            (List.memq Strategy.exclude_bands reached_reflected));
+        "call_inputs and guardless_callers stay unreached when no caller retry is proposed" >:: (fun () ->
+          let src = input_file (example_path "non_pointwise_vary" ^ ".gadt") in
+          let reached =
+            Strategy.without [] (fun () ->
+                assert_rejected "non_pointwise_vary fails in term abduction" Type_abduction
+                  (fun () -> ignore (infer_source ~check:false src));
+                Strategy.reached ()) in
+          assert_bool "call_inputs must stay unreached without callers or samples"
+            (not (List.memq Strategy.call_inputs reached));
+          assert_bool "guardless_callers must stay unreached without guarded recursive callers"
+            (not (List.memq Strategy.guardless_callers reached));
+          assert_bool "guard_erasure must stay unreached on non_pointwise_vary"
+            (not (List.memq Strategy.guard_erasure reached)));
+        "supplier_pass stays unreached when no tighter supplier caps are proposed" >:: (fun () ->
+          let src = input_file (example_path "liquid_gauss_harder" ^ ".gadt") in
+          let reached =
+            Strategy.without [] (fun () ->
+                assert_rejected "liquid_gauss_harder fails to converge" Not_converging
+                  (fun () -> ignore (infer_source ~check:false src));
+                Strategy.reached ()) in
+          assert_bool "supplier_pass must stay unreached when converge proposes no caps"
+            (not (List.memq Strategy.supplier_pass reached));
+          let enabled_peek, reached_peek =
+            Strategy.without [] (fun () ->
+                let settings = SearchAdapters.settings_of_globals () in
+                let peeked = settings.Invargent_search.Settings.supplier_pass () in
+                peeked, Strategy.reached ()) in
+          assert_bool "SearchAdapters.settings_of_globals supplier_pass should be true by default"
+            enabled_peek;
+          assert_bool "SearchAdapters supplier_pass hook must peek without marking reached"
+            (not (List.memq Strategy.supplier_pass reached_peek));
+          let disabled_peek, reached_disabled =
+            Strategy.without ["supplier_pass"] (fun () ->
+                let settings = SearchAdapters.settings_of_globals () in
+                let peeked = settings.Invargent_search.Settings.supplier_pass () in
+                peeked, Strategy.reached ()) in
+          assert_bool "SearchAdapters supplier_pass hook should reflect -disable supplier_pass"
+            (not disabled_peek);
+          assert_bool "disabled SearchAdapters supplier_pass hook must not mark reached"
+            (not (List.memq Strategy.supplier_pass reached_disabled)));
+        "recover_caller stays unreached when neither trimming nor caller recovery changes the answer" >:: (fun () ->
+          let src = input_file (example_path "max_capped_climb" ^ ".gadt") in
+          let (_, annot), reached =
+            Strategy.without [] (fun () ->
+                let res = infer_source src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot;
+          assert_bool "recover_caller must stay unreached on max_capped_climb"
+            (not (List.memq Strategy.recover_caller reached));
+          assert_bool "guard_erasure must stay unreached on max_capped_climb"
+            (not (List.memq Strategy.guard_erasure reached)));
+        "fixed_for_retry stays unreached when no global or local constants are found" >:: (fun () ->
+          List.iter (fun fixture ->
+              let src = input_file (example_path fixture ^ ".gadt") in
+              let (_, annot), reached =
+                Strategy.without [] (fun () ->
+                    let res = infer_source src in
+                    res, Strategy.reached ()) in
+              InvarGenT.check_annotated annot;
+              assert_bool (fixture ^ ": fixed_for_retry must stay unreached")
+                (not (List.memq Strategy.fixed_for_retry reached)))
+            ["folded_quadratic_cycle"; "moving_floor_rising_test"]);
+        "hidden_witness_bounds stays unreached when witness completion produces no premise" >:: (fun () ->
+          let src = input_file (example_path "binomial_heap" ^ ".gadt") in
+          let (_, annot), reached =
+            Strategy.without [] (fun () ->
+                let res = infer_source src in
+                res, Strategy.reached ()) in
+          InvarGenT.check_annotated annot;
+          assert_bool "hidden_witness_bounds must stay unreached on binomial_heap"
+            (not (List.memq Strategy.hidden_witness_bounds reached)));
       ];
       "#336: switched-axis rational written cycle replays inside the default row budget" >:: (fun () ->
         let header =
