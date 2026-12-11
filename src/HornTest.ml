@@ -151,6 +151,24 @@ let solver_log_lines k =
           Fun.protect ~finally:(fun () -> Smt.log := saved) k);
       String.split_on_char '\n' (InvarGenTTest.input_file log))
 
+(* Pair each pushed obligation scope in [lines] with whether its assertions
+   satisfy [over_pred] and the first solver check it sends. *)
+let check_scopes ~over_pred lines =
+  let is_check = String.starts_with ~prefix:"(check-sat" in
+  let rec scopes acc = function
+    | [] -> List.rev acc
+    | l :: rest when String.starts_with ~prefix:"(push" l ->
+      let rec scope over = function
+        | l :: rest when is_check l -> Some (over, l), rest
+        | l :: rest when String.starts_with ~prefix:"(pop" l -> None, rest
+        | l :: rest -> scope (over || over_pred l) rest
+        | [] -> None, [] in
+      (match scope false rest with
+       | Some s, rest -> scopes (s :: acc) rest
+       | None, rest -> scopes acc rest)
+    | _ :: rest -> scopes acc rest in
+  scopes [] lines
+
 (* Check InvarGenT's answer for [source]. Return the answer's quantified
    predicates and, for each obligation's scope, whether its assertions
    reference one of them and the first solver check it sends. Building the
@@ -169,20 +187,7 @@ let answer_check_routes source =
       && (contains l "(exists" || contains l "(forall")
       then Some (List.nth (String.split_on_char ' ' l) 1) else None) lines in
   let over_quantified l = List.exists (fun p -> contains l p) quantified in
-  let is_check = String.starts_with ~prefix:"(check-sat" in
-  let rec scopes acc = function
-    | [] -> List.rev acc
-    | l :: rest when String.starts_with ~prefix:"(push" l ->
-      let rec scope over = function
-        | l :: rest when is_check l -> Some (over, l), rest
-        | l :: rest when String.starts_with ~prefix:"(pop" l -> None, rest
-        | l :: rest -> scope (over || over_quantified l) rest
-        | [] -> None, [] in
-      (match scope false rest with
-       | Some s, rest -> scopes (s :: acc) rest
-       | None, rest -> scopes acc rest)
-    | _ :: rest -> scopes acc rest in
-  quantified, scopes [] lines
+  quantified, check_scopes ~over_pred:over_quantified lines
 
 (* Every obligation over a quantified answer starts the quantified portfolio
    with the default tactic, and no other obligation does. *)
@@ -411,6 +416,45 @@ let tests = "Horn" >::: [
     "#387: an unused quantified helper keeps quantifier-free checks" >:: (fun () ->
         assert_bsearch_model_checks_with_plain_check_sat (fun text ->
             text ^ "\n(define-fun unused_q ((x Int)) Bool (forall ((y Int)) (>= (+ x y) y)))\n"));
+
+    "#387: a referenced quantified helper routes to check-sat-using" >:: (fun () ->
+        with_export (bsearch ()) (fun annot file _ ->
+            with_spacer file (fun answer model ->
+                assert_equal ~printer:Fun.id "sat" answer;
+                let text = InvarGenTTest.input_file model in
+                let pre_look_def =
+                  match List.find_opt (fun d -> SmtDecls.defined_name d = Some "pre_look")
+                          (Horn.definitions text) with
+                  | Some d -> d
+                  | None -> assert_failure ("missing pre_look in model:\n" ^ text) in
+                let helper =
+                  "(define-fun q_helper ((x Int)) Bool (forall ((y Int)) (>= (+ x y) y)))" in
+                let wrapped =
+                  CheckerTest.replace_once pre_look_def ~sub:") Bool"
+                    ~by:") Bool (and (q_helper 0) " ^ ")" in
+                let text =
+                  CheckerTest.replace_once text ~sub:pre_look_def
+                    ~by:(helper ^ "\n  " ^ wrapped) in
+                Out_channel.with_open_text model (fun ch -> output_string ch text);
+                let lines = solver_log_lines (fun () -> check_model annot model) in
+                let rec from_model = function
+                  | [] -> assert_failure "the model check defines no helper"
+                  | l :: _ as rest when String.starts_with ~prefix:"(define-fun q_helper" l -> rest
+                  | _ :: rest -> from_model rest in
+                let scopes =
+                  check_scopes ~over_pred:(fun l -> contains l "|pre_look|") (from_model lines) in
+                assert_bool "some obligation must reference pre_look"
+                  (List.exists fst scopes);
+                assert_bool "some obligation must not reference pre_look"
+                  (List.exists (fun (over, _) -> not over) scopes);
+                List.iter (fun (over, check) ->
+                    if over then
+                      assert_bool ("an obligation over pre_look sent " ^ check)
+                        (String.starts_with ~prefix:"(check-sat-using " check
+                         && contains check "default")
+                    else
+                      assert_equal ~printer:Fun.id "(check-sat)" check)
+                  scopes)));
 
     "the solver log records each answer and replays to the same answers" >:: (fun () ->
         with_export (bsearch ()) (fun annot file _ ->
