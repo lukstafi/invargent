@@ -34,12 +34,15 @@ def check(directory, exe, name, source, error=None, options=()):
     if error is None:
         if result.returncode:
             raise RuntimeError(f"{name}\n{log}")
-        subprocess.run(["ocaml", str(path.with_suffix(".ml"))], check=True, timeout=30)
-        print(f"{name} accepted and executed", flush=True)
+        else:
+            # Report mode can absorb the raise above, after a timeout say; only a compile that succeeded runs here.
+            subprocess.run(["ocaml", str(path.with_suffix(".ml"))], check=True, timeout=30)
+            print(f"{name} accepted and executed", flush=True)
     else:
         if result.returncode == 0 or error not in log:
             raise RuntimeError(f"{name} expected {error!r}\n{log}")
-        print(f"{name} rejected ({error})", flush=True)
+        else:
+            print(f"{name} rejected ({error})", flush=True)
 
 
 def main():

@@ -28,19 +28,22 @@ def check(exe, out, name, source, *, error=None, assertion=False, options=()):
     if error:
         if run.returncode == 0 or error not in log:
             raise RuntimeError(f"{name} expected {error}\n{log}")
-        print(f"{name} reported {error}")
-        return
-    if run.returncode:
+        else:
+            print(f"{name} reported {error}")
+    elif run.returncode:
         raise RuntimeError(f"{name} failed inference or compilation\n{log}")
-    result = subprocess.run(["ocaml", str(path.with_suffix(".ml"))],
-                            text=True, capture_output=True, timeout=30)
-    if assertion:
-        if result.returncode == 0 or "Assert_failure" not in result.stderr:
-            raise RuntimeError(f"{name} expected a runtime assertion\n{result.stderr}")
-        print(f"{name} compiled and failed the runtime assertion")
     else:
-        result.check_returncode()
-        print(f"{name} compiled and ran")
+        # Report mode can absorb the raise above, after a timeout say; only a compile that succeeded runs here.
+        result = subprocess.run(["ocaml", str(path.with_suffix(".ml"))],
+                                text=True, capture_output=True, timeout=30)
+        if assertion:
+            if result.returncode == 0 or "Assert_failure" not in result.stderr:
+                raise RuntimeError(f"{name} expected a runtime assertion\n{result.stderr}")
+            else:
+                print(f"{name} compiled and failed the runtime assertion")
+        else:
+            result.check_returncode()
+            print(f"{name} compiled and ran")
 
 
 def main():
