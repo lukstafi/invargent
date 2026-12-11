@@ -23,7 +23,10 @@
     decomposed. Both steps preserve equivalence, so the checker searches
     for no witness: the solver receives the remaining quantifiers in
     program order. A closed existential is decided as the satisfiability
-    of its body.
+    of its body. A scheme's satisfiability check ([SatEx]) binds declared
+    lattice constants' symbolic coordinates existentially, so both the
+    closed shortcut and the validity path require the constraint to hold
+    in some extension of the lattice.
 
     One rule goes beyond the plain typing rules. Every value of a datatype
     satisfies an invariant of its indices, which the checker derives from
@@ -899,15 +902,88 @@ let back_out_state st bad =
       {atom; ctx; kind; what})
     restored
 
+let rec fvs_f = function
+  | Atoms ls -> List.fold_left (fun acc l -> VarSet.union acc (fvs_atom l.atom)) VarSet.empty ls
+  | Conj fs -> List.fold_left (fun acc f -> VarSet.union acc (fvs_f f)) VarSet.empty fs
+  | Imp (p, f) -> VarSet.union (fvs_formula p) (fvs_f f)
+  | All (vs, f) | Ex (vs, f) | SatEx (vs, f) -> VarSet.diff (fvs_f f) (vars_of_list vs)
+
+let rec lat_term_has_const = function
+  | LatticeDefs.Bot | LatticeDefs.Top | LatticeDefs.LVar _ -> false
+  | LatticeDefs.Const _ -> true
+  | LatticeDefs.Join (a, b) | LatticeDefs.Meet (a, b) ->
+    lat_term_has_const a || lat_term_has_const b
+
+let rec typ_has_lattice_const = function
+  | TVar _ -> false
+  | Fun (a, b) -> typ_has_lattice_const a || typ_has_lattice_const b
+  | TCons (_, args) -> List.exists typ_has_lattice_const args
+  | Alien (Lattice_term t) -> lat_term_has_const t
+  | Alien (Num_term _ | Order_term _) -> false
+
+let rec lat_term_consts acc = function
+  | LatticeDefs.Bot | LatticeDefs.Top | LatticeDefs.LVar _ -> acc
+  | LatticeDefs.Const c -> if List.mem c acc then acc else c :: acc
+  | LatticeDefs.Join (a, b) | LatticeDefs.Meet (a, b) ->
+    lat_term_consts (lat_term_consts acc a) b
+
+let rec typ_lattice_consts acc = function
+  | TVar _ -> acc
+  | Fun (a, b) -> typ_lattice_consts (typ_lattice_consts acc a) b
+  | TCons (_, args) -> List.fold_left typ_lattice_consts acc args
+  | Alien (Lattice_term t) -> lat_term_consts acc t
+  | Alien (Num_term _ | Order_term _) -> acc
+
+let rec replace_lat_consts_term cmap = function
+  | (LatticeDefs.Bot | LatticeDefs.Top | LatticeDefs.LVar _) as t -> t
+  | LatticeDefs.Const c as t ->
+    (match List.assoc_opt c cmap with
+     | Some v -> LatticeDefs.LVar v
+     | None -> t)
+  | LatticeDefs.Join (a, b) ->
+    LatticeDefs.Join (replace_lat_consts_term cmap a, replace_lat_consts_term cmap b)
+  | LatticeDefs.Meet (a, b) ->
+    LatticeDefs.Meet (replace_lat_consts_term cmap a, replace_lat_consts_term cmap b)
+
+let rec replace_lat_consts_typ cmap = function
+  | TVar _ as t -> t
+  | Fun (a, b) -> Fun (replace_lat_consts_typ cmap a, replace_lat_consts_typ cmap b)
+  | TCons (c, args) -> TCons (c, List.map (replace_lat_consts_typ cmap) args)
+  | Alien (Lattice_term t) -> Alien (Lattice_term (replace_lat_consts_term cmap t))
+  | Alien (Num_term _ | Order_term _) as t -> t
+
+let rec satex_fvs_in bound acc = function
+  | Atoms _ -> acc
+  | Conj fs -> List.fold_left (satex_fvs_in bound) acc fs
+  | Imp (_, f) -> satex_fvs_in bound acc f
+  | All (vs, f) | Ex (vs, f) -> satex_fvs_in (add_vars vs bound) acc f
+  | SatEx _ as sf -> VarSet.union acc (VarSet.diff (fvs_f sf) bound)
+
+(* Bindings whose right-hand side carries a declared lattice constant and whose
+   variable occurs free inside a [SatEx]. Substituting them across [SatEx] would
+   let the inner existential coordinate binder capture an outer constant. *)
+let lattice_capture_bindings sb fs =
+  let sfvs = List.fold_left (satex_fvs_in VarSet.empty) VarSet.empty fs in
+  if VarSet.is_empty sfvs then VarSet.empty
+  else
+    VarMap.fold (fun v (rhs, _) acc ->
+        if VarSet.mem v sfvs && typ_has_lattice_const rhs
+        then VarSet.add v acc else acc)
+      sb VarSet.empty
+
 let subst_f_pruning sb f =
-  let sb_ref = ref sb and bad_ref = ref VarSet.empty and eqs_ref = ref [] in
+  let cap_bad = lattice_capture_bindings sb [f] in
+  let sb, cap_restored = prune_bindings sb cap_bad in
+  let sb_ref = ref sb
+  and bad_ref = ref cap_bad
+  and eqs_ref = ref (List.map snd cap_restored) in
   let f' = with_pruning ~get_sb:(fun () -> !sb_ref)
       ~overflowing:overflowing_in_f
       ~on_prune:(fun bad ->
           let sb_ok, restored = prune_bindings !sb_ref bad in
           sb_ref := sb_ok;
-          bad_ref := bad;
-          eqs_ref := List.map snd restored)
+          bad_ref := VarSet.union !bad_ref bad;
+          eqs_ref := List.map snd restored @ !eqs_ref)
       subst_f f in
   f', !bad_ref, !eqs_ref
 
@@ -1011,12 +1087,6 @@ let one_point flex ls =
   let flex, sb, leaves, _, _ = one_point_with ~blocked:VarSet.empty flex ls in
   flex, sb, leaves
 
-let rec fvs_f = function
-  | Atoms ls -> List.fold_left (fun acc l -> VarSet.union acc (fvs_atom l.atom)) VarSet.empty ls
-  | Conj fs -> List.fold_left (fun acc f -> VarSet.union acc (fvs_f f)) VarSet.empty fs
-  | Imp (p, f) -> VarSet.union (fvs_formula p) (fvs_f f)
-  | All (vs, f) | Ex (vs, f) | SatEx (vs, f) -> VarSet.diff (fvs_f f) (vars_of_list vs)
-
 (* A defining equation for a single variable of [flex] whose solution exists
    for every valuation of the remaining variables. *)
 let hoistable_var flex leaf =
@@ -1105,6 +1175,20 @@ let rec simplify f =
       eliminate (vars_of_list vs) VarMap.empty VarMap.empty VarSet.empty ls in
     let st = {flex; sb; origins; blocked = VarSet.empty} in
     let restored = ref [] in
+    (* When an outer defining substitution would introduce a declared lattice
+       constant into a [SatEx], alias those outer constants in [st.sb] via
+       fresh universal variables [v_c = c] while leaving the inner [SatEx]
+       atoms and their existential coordinate binder intact. On overflow or
+       capture, fall back to backing out the outer binding. *)
+    let rest =
+      let init_cap = lattice_capture_bindings st.sb rest in
+      if VarSet.is_empty init_cap then rest
+      else
+        List.filter (function Conj [] | Atoms [] -> false | _ -> true)
+          (List.map (alias_satex_under st.sb init_cap VarSet.empty) rest) in
+    let cap_bad = lattice_capture_bindings st.sb rest in
+    if not (VarSet.is_empty cap_bad) then
+      restored := back_out_state st cap_bad @ !restored;
     let rest = with_pruning ~get_sb:(fun () -> st.sb)
         ~overflowing:(fun sb acc fs -> List.fold_left (overflowing_in_f sb) acc fs)
         ~on_prune:(fun bad -> restored := back_out_state st bad @ !restored)
@@ -1137,6 +1221,59 @@ let rec simplify f =
     match body with
     | Conj [] | Atoms [] -> Conj []
     | _ -> all hvs (imp heqs body)
+
+(* Simplify each [SatEx] under its own coordinates; if it still references a
+   capturing binding in [sb], substitute [sb] using fresh universal aliases
+   [v_c = c] for outer lattice constants while leaving [inner] and its
+   existential coordinate binder intact. *)
+and alias_satex_under sb cap_vars bound = function
+  | Atoms _ as f -> f
+  | Conj fs ->
+    (match List.filter (function Conj [] | Atoms [] -> false | _ -> true)
+             (List.map (alias_satex_under sb cap_vars bound) fs) with
+     | [f] -> f
+     | fs -> Conj fs)
+  | Imp (p, f) -> imp p (alias_satex_under sb cap_vars bound f)
+  | All (ws, f) -> all ws (alias_satex_under sb cap_vars (add_vars ws bound) f)
+  | Ex (ws, f) -> ex ws (alias_satex_under sb cap_vars (add_vars ws bound) f)
+  | SatEx _ as sf ->
+    let sf' = simplify sf in
+    match sf' with
+    | Conj [] | Atoms [] -> Conj []
+    | SatEx (us, inner) ->
+      let free_sf = VarSet.diff (fvs_f sf') bound in
+      let used_cap = VarSet.inter free_sf cap_vars in
+      if VarSet.is_empty used_cap then sf'
+      else
+        let bound' = add_vars us bound in
+        let sb' =
+          if VarSet.is_empty bound' then sb
+          else
+            VarMap.filter (fun v (rhs, _) ->
+                not (VarSet.mem v bound')
+                && VarSet.is_empty (VarSet.inter bound' (fvs_typ rhs))) sb in
+        let consts =
+          VarSet.fold (fun v acc ->
+              match VarMap.find_opt v sb' with
+              | Some (rhs, _) -> typ_lattice_consts acc rhs
+              | None -> acc) used_cap [] in
+        let cmap = List.map (fun c -> c, fresh Lattice_sort) (List.rev consts) in
+        let sb_v =
+          VarMap.map (fun (rhs, loc) -> replace_lat_consts_typ cmap rhs, loc) sb' in
+        (try
+           let t = simplify (sat_ex us (subst_f sb_v inner)) in
+           if not (VarSet.is_empty (lattice_capture_bindings sb [t])) then sf'
+           else
+             let fvs_t = fvs_f t in
+             let used = List.filter (fun (_, v_c) -> VarSet.mem v_c fvs_t) cmap in
+             if used = [] then t
+             else
+               let pin_atoms = List.map (fun (c, v_c) ->
+                   A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar v_c, LatticeDefs.Const c, dummy_loc))))
+                   used in
+               all (List.map snd used) (imp pin_atoms t)
+         with e when is_int_overflow e -> sf')
+    | other -> other
 
 (* Give each group of existentials only the conjuncts that mention it:
    [(∃x. A) ∧ B] when [x] is not free in [B]. Keep [SatEx] unsplit so a
@@ -1253,15 +1390,21 @@ let opposite_bounds premises =
       | _ -> bounds, atom :: rev) (bounds, []) premises in
   List.rev rev
 
-let rec smt_of ?(premises=Smt.formula) = function
+let rec smt_of ?(lattice = LatticeDefs.empty_poset) ?(premises = Smt.formula) = function
   | Atoms ls -> Smt.conj (List.map (fun l -> Smt.atom l.atom) ls)
-  | Conj fs -> Smt.conj (List.map (smt_of ~premises) fs)
-  | Imp (p, f) -> "(=> " ^ premises p ^ " " ^ smt_of ~premises f ^ ")"
-  | All (vs, f) -> Smt.forall vs (smt_of ~premises f)
-  | Ex (vs, f) | SatEx (vs, f) -> Smt.exists vs (smt_of ~premises f)
+  | Conj fs -> Smt.conj (List.map (smt_of ~lattice ~premises) fs)
+  | Imp (p, f) -> "(=> " ^ premises p ^ " " ^ smt_of ~lattice ~premises f ^ ")"
+  | All (vs, f) -> Smt.forall vs (smt_of ~lattice ~premises f)
+  | Ex (vs, f) -> Smt.exists vs (smt_of ~lattice ~premises f)
+  | SatEx (vs, f) ->
+    let body = Smt.exists vs (smt_of ~lattice ~premises f) in
+    if LatticeDefs.poset_const_count lattice > 0 && Smt.contains body "|LC_"
+    then Smt.exists_lattice_cex lattice body
+    else body
 
-let smt_query = smt_of ~premises:(fun p ->
-    Smt.formula (List.concat_map index_equalities (opposite_bounds p)))
+let smt_query ?(lattice = LatticeDefs.empty_poset) f =
+  smt_of ~lattice ~premises:(fun p ->
+      Smt.formula (List.concat_map index_equalities (opposite_bounds p))) f
 
 let rec leaves_of = function
   | Atoms ls -> ls
@@ -1348,6 +1491,10 @@ let rec quantified = function
   | Imp (_, f) -> quantified f
   | All _ | Ex _ | SatEx _ -> true
 
+let is_witnessed_sort = function
+  | Order_sort | Lattice_sort -> true
+  | Int_sort | Num_sort | Type_sort -> false
+
 let rec unwitnessed_ex sort = function
   | Atoms _ | SatEx _ -> None
   | Conj fs -> List.find_map (unwitnessed_ex sort) fs
@@ -1357,16 +1504,21 @@ let rec unwitnessed_ex sort = function
     if svs <> [] then Some (svs, leaves_of body)
     else unwitnessed_ex sort body
 
-let rec reject_unwitnessed_ex sort = function
+let rec reject_unwitnessed_ex = function
   | (Atoms _ | SatEx _) as f -> f
-  | Conj fs -> Conj (List.map (reject_unwitnessed_ex sort) fs)
-  | Imp (p, g) -> Imp (p, reject_unwitnessed_ex sort g)
-  | All (vs, g) -> All (vs, reject_unwitnessed_ex sort g)
+  | Conj fs -> Conj (List.map reject_unwitnessed_ex fs)
+  | Imp (p, g) -> Imp (p, reject_unwitnessed_ex g)
+  | All (vs, g) -> All (vs, reject_unwitnessed_ex g)
   | Ex (vs, body) ->
-    if List.exists (fun v -> var_sort v = sort) vs then
-      Atoms [{atom = CFalse dummy_loc; ctx = {item = ""; arm = None}; kind = Other; what = ""}]
+    let wvs, rest = List.partition (fun v -> is_witnessed_sort (var_sort v)) vs in
+    if wvs <> [] then
+      (* If [body] holds for every value of [wvs], then [Bot] (a valid closed
+         term of each witnessed sort) witnesses [wvs]. Checking [Order_sort]
+         and [Lattice_sort] together prevents either sort from serving as an
+         unwitnessed escape hatch for the other. *)
+      all wvs (ex rest (reject_unwitnessed_ex body))
     else
-      Ex (vs, reject_unwitnessed_ex sort body)
+      Ex (vs, reject_unwitnessed_ex body)
 
 let rec typ_has_nonlinear = function
   | TVar _ -> false
@@ -1428,7 +1580,8 @@ let facts_for_obligation summary ob goal =
   add_f goal;
   !acc
 
-let query ?deadline ?(decl_summary = SmtDecls.empty_summary) solver ob goal =
+let query ?deadline ?(decl_summary = SmtDecls.empty_summary)
+    ?(lattice = LatticeDefs.empty_poset) solver ob goal =
   let expired = match deadline with
     | Some d -> Unix.gettimeofday () >= d
     | None -> false in
@@ -1446,23 +1599,30 @@ let query ?deadline ?(decl_summary = SmtDecls.empty_summary) solver ob goal =
    let quantified_decls = decl_facts.has_quantifier in
    let free = VarSet.diff
        (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
-   match ob.univ, ob.prems, goal with
-   | [], [], (Ex (us, g) | SatEx (us, g)) when not quantified_decls
-                          && VarSet.is_empty free && not (quantified g)
-                          && (match goal with
-                              | SatEx _ -> true
-                              | _ -> not (Smt.contains (smt_query g) "|LC_")) ->
+   let closed_body =
+     match ob.univ, ob.prems, goal with
+     | [], [], (Ex (_, g) | SatEx (_, g))
+       when not quantified_decls && VarSet.is_empty free && not (quantified g) ->
+       let body = smt_query ~lattice g in
+       (match goal with
+        | SatEx _ -> Some (g, body)
+        | _ when not (Smt.contains body "|LC_") -> Some (g, body)
+        | _ -> None)
+     | _ -> None in
+   match closed_body with
+   | Some (g, body) ->
      (* A closed existential holds iff its body is satisfiable.
         Over nonlinear [Real], a model can use irrational coordinates, so [Sat]
         cannot witness a rational point, while [Unsat] still refutes it.
         A lattice constant's symbolic coordinate is a solver constant. A
         requirement ranges over it, and a satisfiability check would choose
-        it, so a requirement that names one takes the validity check. A
-        scheme's constraint needs to hold in some extension of the lattice
-        only (#26), so its satisfiability check may choose the coordinate. *)
+        it, so a requirement that names one takes the validity check. For a
+        scheme's constraint ([SatEx]), the free global coordinates and their
+        up-set axioms are the Skolem form of [smt_query]'s existential
+        coordinate prefix, so both paths read a lattice [SatEx] identically. *)
      Smt.push solver;
      List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
-     Smt.assert_ solver (smt_query g);
+     Smt.assert_ solver body;
      let answer = match Smt.check ?deadline solver with
        | Smt.Sat ->
          if has_nonlinear_real_ob then Smt.Unknown (Smt.Single "nonlinear rational witness")
@@ -1470,9 +1630,8 @@ let query ?deadline ?(decl_summary = SmtDecls.empty_summary) solver ob goal =
        | Smt.Unsat -> Smt.Sat
        | Smt.Unknown _ as answer -> answer in
      Smt.pop solver;
-     ignore us;
      answer
-   | _ ->
+   | None ->
    if has_nonlinear_real_ob && (has_real_existential goal || decl_facts.has_real_quantifier) then
      Smt.Unknown (Smt.Single (if has_real_existential goal then "nonlinear rational existential"
                               else "nonlinear rational quantifier in declarations"))
@@ -1484,7 +1643,7 @@ let query ?deadline ?(decl_summary = SmtDecls.empty_summary) solver ob goal =
         rewrite for quantifier elimination. *)
      List.iter (fun a -> Smt.assert_ solver (Smt.atom a))
        (List.concat_map index_equalities ob.prems);
-     Smt.assert_ solver ("(not " ^ smt_query goal ^ ")");
+     Smt.assert_ solver ("(not " ^ smt_query ~lattice goal ^ ")");
      let raw =
        Smt.check ?deadline ~quantified:(quantified_decls || quantified goal)
          ~default_first:(quantified_decls || has_nonlinear_ob || decl_facts.has_nonlinear_real) solver in
@@ -1639,22 +1798,23 @@ let diag_exhausted budget =
 (* The solver's resource limit bounds each diagnosis sub-query. With a
    timer, building the filtered goal and solving it share a deadline and
    both spend [budget]. A spent budget skips both steps. *)
-let diag_query ~decl_summary budget solver ob make_goal =
+let diag_query ~decl_summary ~lattice budget solver ob make_goal =
   match budget.remaining_ms with
   | Some ms when ms < 1. -> None
-  | None -> Some (query ~decl_summary solver ob (make_goal ()))
+  | None -> Some (query ~decl_summary ~lattice solver ob (make_goal ()))
   | Some remaining_ms ->
     let start = Unix.gettimeofday () in
     let deadline = start +. remaining_ms /. 1000. in
     let goal = make_goal () in
-    let answer = query ~deadline ~decl_summary solver ob goal in
+    let answer = query ~deadline ~decl_summary ~lattice solver ob goal in
     let elapsed_ms = max 0. ((Unix.gettimeofday () -. start) *. 1000.) in
     budget.remaining_ms <- Some (max 0. (remaining_ms -. elapsed_ms));
     Some answer
 
 (* The description of a failing obligation whose initial check returned
    [answer], with a location. All follow-up queries draw from [budget]. *)
-let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary) solver ob answer =
+let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary)
+    ?(lattice = LatticeDefs.empty_poset) solver ob answer =
   let list ?decided ?blamed ppf ls =
     Format.pp_print_list (fun ppf l ->
         Format.fprintf ppf "    %a: %s" pr_place (atom_loc l.atom)
@@ -1692,7 +1852,7 @@ let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary) solver ob 
         let rec find_single = function
           | [] -> `None
           | l :: rest ->
-            match diag_query ~decl_summary budget solver ob (fun () ->
+            match diag_query ~decl_summary ~lattice budget solver ob (fun () ->
                     keep_where (fun x -> fixed x || x == l) goal) with
             | None -> `Exhausted
             | Some Smt.Sat -> `Found l
@@ -1705,7 +1865,7 @@ let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary) solver ob 
           let rec find_blamed acc = function
             | [] -> `Done (List.rev acc)
             | l :: rest ->
-              match diag_query ~decl_summary budget solver ob (fun () ->
+              match diag_query ~decl_summary ~lattice budget solver ob (fun () ->
                       keep_where (fun x -> x != l) goal) with
               | None -> `Exhausted
               | Some Smt.Unsat -> find_blamed (l :: acc) rest
@@ -1731,7 +1891,7 @@ let diagnose_failure ~budget ?(decl_summary = SmtDecls.empty_summary) solver ob 
       diagnose_scope ob.goal (fun _ -> false) ls
     else
       let type_goal = lazy (keep_where is_type_eq ob.goal) in
-      match diag_query ~decl_summary budget solver ob (fun () -> Lazy.force type_goal) with
+      match diag_query ~decl_summary ~lattice budget solver ob (fun () -> Lazy.force type_goal) with
       | None -> fallback ~exhausted:true ls
       | Some Smt.Unsat -> diagnose_scope ob.goal is_type_eq others
       | Some Smt.Sat -> diagnose_scope (Lazy.force type_goal) (fun _ -> false) type_eqs
@@ -1748,59 +1908,67 @@ let eliminate_premise_eqs ob =
     let goal', _, _ = subst_f_pruning sb ob.goal in
     simplify goal'
 
-let check_term_witness ?(decl_summary = SmtDecls.empty_summary) sort solver ob =
+type unwitnessed_kind =
+  | Order_witness
+  | Lattice_witness
+  | Order_and_lattice_witness
+
+let unwitnessed_failure solver kind loc where answer =
+  let place = match where with
+    | None -> ""
+    | Some w -> ", in " ^ w in
+  let detail = match kind with
+    | Order_witness ->
+      "order existential requires a term witness (variable in scope or declared constant)"
+    | Lattice_witness ->
+      "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
+    | Order_and_lattice_witness ->
+      "order and lattice existentials require simultaneous term witnesses" in
+  detail ^ place ^ failure_reason_for solver answer, loc, (answer = Smt.Sat)
+
+let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary)
+    ?(lattice = LatticeDefs.empty_poset) solver ob =
   let goal = eliminate_premise_eqs ob in
-  match unwitnessed_ex sort goal with
+  let surviving =
+    match unwitnessed_ex Order_sort goal, unwitnessed_ex Lattice_sort goal with
+    | None, None -> None
+    | Some (_, ls), None -> Some (Order_witness, ls)
+    | None, Some (_, ls) -> Some (Lattice_witness, ls)
+    | Some (_, ols), Some (_, lls) ->
+      Some (Order_and_lattice_witness, if ols <> [] then ols else lls) in
+  match surviving with
   | None -> None
-  | Some (_, ls) ->
-    match query ~decl_summary solver ob (reject_unwitnessed_ex sort goal) with
+  | Some (kind, ls) ->
+    match query ~decl_summary ~lattice solver ob (reject_unwitnessed_ex goal) with
     | Smt.Unsat -> None
     | (Smt.Sat | Smt.Unknown _) as answer ->
       let ls = if ls <> [] then ls else leaves_of goal in
       let loc, where = match ls with
         | l :: _ -> atom_loc l.atom, Some (where_of l)
         | [] -> dummy_loc, None in
-      Some (answer, loc, where)
+      Some (kind, answer, loc, where)
 
-let unwitnessed_failure solver sort loc where answer =
-  let place = match where with
-    | None -> ""
-    | Some w -> ", in " ^ w in
-  let detail = match sort with
-    | Order_sort ->
-      "order existential requires a term witness (variable in scope or declared constant)"
-    | Lattice_sort ->
-      "lattice existential requires a term witness (lattice term over variables in scope and declared constants)"
-    | _ -> assert false in
-  detail ^ place ^ failure_reason_for solver answer, loc, (answer = Smt.Sat)
-
-let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary) solver ob =
-  match check_term_witness ~decl_summary Order_sort solver ob with
-  | Some (answer, loc, where) -> Some (Order_sort, answer, loc, where)
-  | None ->
-    match check_term_witness ~decl_summary Lattice_sort solver ob with
-    | Some (answer, loc, where) -> Some (Lattice_sort, answer, loc, where)
-    | None -> None
-
-let diagnose ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = SmtDecls.empty_summary) solver ob =
-  match query ~decl_summary solver ob ob.goal with
+let diagnose ?(budget = new_diag_budget !timeout_ms)
+    ?(decl_summary = SmtDecls.empty_summary) ?(lattice = LatticeDefs.empty_poset) solver ob =
+  match query ~decl_summary ~lattice solver ob ob.goal with
   | Smt.Unsat ->
-    (match check_term_witnesses ~decl_summary solver ob with
-     | Some (sort, answer, loc, where) ->
-       Some (unwitnessed_failure solver sort loc where answer)
+    (match check_term_witnesses ~decl_summary ~lattice solver ob with
+     | Some (kind, answer, loc, where) ->
+       Some (unwitnessed_failure solver kind loc where answer)
      | None -> None)
   | (Smt.Sat | Smt.Unknown _) as answer ->
-    Some (diagnose_failure ~budget ~decl_summary solver ob answer)
+    Some (diagnose_failure ~budget ~decl_summary ~lattice solver ob answer)
 
 (* At most this many failures are reported. *)
 let max_reported = 4
 
 (* The failures of [obligations], until [limit] failures. *)
 let failures_of ?(limit=max_reported) ?(budget = new_diag_budget !timeout_ms)
-    ?(decl_summary = SmtDecls.empty_summary) solver obligations =
+    ?(decl_summary = SmtDecls.empty_summary) ?(lattice = LatticeDefs.empty_poset)
+    solver obligations =
   List.rev (List.fold_left (fun acc ob ->
       if List.length acc >= limit then acc else
-      match diagnose ~budget ~decl_summary solver ob with
+      match diagnose ~budget ~decl_summary ~lattice solver ob with
       | None -> acc
       | Some failure -> failure :: acc) [] obligations)
 
@@ -1819,8 +1987,10 @@ let report failures =
 let obligations_of items =
   List.concat_map (fun (_, f) -> List.rev (split [] [] [] (simplify f))) items
 
-let check_all ?(budget = new_diag_budget !timeout_ms) ?(decl_summary = SmtDecls.empty_summary) solver obligations =
-  report (failures_of ~budget ~decl_summary solver obligations)
+let check_all ?(budget = new_diag_budget !timeout_ms)
+    ?(decl_summary = SmtDecls.empty_summary) ?(lattice = LatticeDefs.empty_poset)
+    solver obligations =
+  report (failures_of ~budget ~decl_summary ~lattice solver obligations)
 
 (* The items of [annot] in order, each with whether it assumes an
    invariant. *)
@@ -1928,11 +2098,11 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
         | [] -> List.rev acc, false
         | ob :: rest ->
           let fail_opt =
-            match query ~decl_summary solver ob ob.goal with
+            match query ~decl_summary ~lattice solver ob ob.goal with
             | Smt.Unsat ->
-              (match check_term_witnesses ~decl_summary solver ob with
-               | Some (sort, answer, loc, where) ->
-                 Some (`TermWitness (sort, ob, answer, loc, where))
+              (match check_term_witnesses ~decl_summary ~lattice solver ob with
+               | Some (kind, answer, loc, where) ->
+                 Some (`TermWitness (kind, ob, answer, loc, where))
                | None -> None)
             | (Smt.Sat | Smt.Unknown _) as answer -> Some (`Query (ob, answer)) in
           match fail_opt with
@@ -1953,9 +2123,9 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
       match xs with
       | [] -> List.rev acc
       | `Query (ob, answer) :: rest ->
-        take (n - 1) (diagnose_failure ~budget ~decl_summary solver ob answer :: acc) rest
-      | `TermWitness (sort, _, answer, loc, where) :: rest ->
-        take (n - 1) (unwitnessed_failure solver sort loc where answer :: acc) rest in
+        take (n - 1) (diagnose_failure ~budget ~decl_summary ~lattice solver ob answer :: acc) rest
+      | `TermWitness (kind, _, answer, loc, where) :: rest ->
+        take (n - 1) (unwitnessed_failure solver kind loc where answer :: acc) rest in
     take limit [] raw in
   let complete = match !second with None -> true | Some (_, c) -> c in
   let again = List.concat (List.mapi (fun i (_, again) ->
@@ -1984,7 +2154,7 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
           let limit = max_reported - List.length acc in
           let failures =
             if limit <= 0 then []
-            else if again then failures_of ~limit ~budget ~decl_summary solver (List.assoc i per_item)
+            else if again then failures_of ~limit ~budget ~decl_summary ~lattice solver (List.assoc i per_item)
             else diagnose_raw limit raw in
           i + 1, List.rev_append failures acc) (0, []) first)))))
   else
@@ -2083,7 +2253,7 @@ let check_items_in_solver ?(order = OrderDefs.empty_poset)
   Smt.with_types ctors @@ fun () ->
   let budget = new_diag_budget !timeout_ms in
   match retry with
-  | None -> check_all ~budget ~decl_summary solver obligations
+  | None -> check_all ~budget ~decl_summary ~lattice solver obligations
   | Some retry ->
     check_retrying ~order ~lattice ~lookup ~budget ~decl_summary ?declared solver retry per_item
 
