@@ -29,15 +29,25 @@ def _temp_parent():
     return parent if parent and os.path.isdir(parent) else None
 
 
-def _kpse_var(name):
+def _base_tex_env():
+    # Strip inherited TeX search-path overrides (e.g. TEXINPUTS_pdflatex) so an
+    # external copy of a hidden file cannot leak past the mirrored TEXMF root.
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if not re.match(r"^(TEXINPUTS|BSTINPUTS)(_|$)", k)
+    }
+
+
+def _kpse_var(name, env):
     return subprocess.check_output(
-        ["kpsewhich", f"-var-value={name}"], text=True, timeout=30
+        ["kpsewhich", f"-var-value={name}"], env=env, text=True, timeout=30
     ).strip()
 
 
-def _kpse_expand_roots():
+def _kpse_expand_roots(env):
     expanded = subprocess.check_output(
-        ["kpsewhich", "-expand-braces=$TEXMF"], text=True, timeout=30
+        ["kpsewhich", "-expand-braces=$TEXMF"], env=env, text=True, timeout=30
     ).strip()
     roots = []
     for raw in expanded.split(":"):
@@ -116,16 +126,17 @@ def _mirror_tree_hiding(src_root, dst_root, hide_rels):
 
 
 def _make_env_hiding(tmp, filenames, home_dir):
-    roots = _kpse_expand_roots()
-    texmf = _kpse_var("TEXMF")
-    texmfdbs = _kpse_var("TEXMFDBS")
-    texmfdist = _kpse_var("TEXMFDIST")
+    env = _base_tex_env()
+    roots = _kpse_expand_roots(env)
+    texmf = _kpse_var("TEXMF", env)
+    texmfdbs = _kpse_var("TEXMFDBS", env)
+    texmfdist = _kpse_var("TEXMFDIST", env)
 
     # Group hidden files by the most specific TEXMF root containing each file.
     by_root = {}
     for fn in filenames:
         located = subprocess.check_output(
-            ["kpsewhich", fn], text=True, timeout=30
+            ["kpsewhich", "--progname=pdflatex", fn], env=env, text=True, timeout=30
         ).strip()
         if not located:
             raise AssertionError(f"Host TeX installation is missing {fn}")
@@ -161,7 +172,6 @@ def _make_env_hiding(tmp, filenames, home_dir):
         if texmfdist in old_roots:
             texmfdist = str(mirror)
 
-    env = os.environ.copy()
     env["TEXMF"] = texmf
     env["TEXMFDBS"] = texmfdbs
     env["TEXMFDIST"] = texmfdist
@@ -169,7 +179,11 @@ def _make_env_hiding(tmp, filenames, home_dir):
 
     for fn in filenames:
         probe = subprocess.run(
-            ["kpsewhich", fn], env=env, capture_output=True, text=True, timeout=30
+            ["kpsewhich", "--progname=pdflatex", fn],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         if probe.returncode == 0:
             raise AssertionError(

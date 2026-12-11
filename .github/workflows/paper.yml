@@ -8,6 +8,9 @@ name: Paper check
 on:
   pull_request:
     paths:
+      - 'dune-project'
+      - 'dune'
+      - 'doc/dune'
       - 'doc/icfp27/**'
       - 'bench/results/**'
       - 'bench/dsolve.tsv'
