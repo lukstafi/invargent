@@ -1025,11 +1025,39 @@ let assert_scheme ?(check=false) expected name source =
   if check then InvarGenT.check_annotated annot
 
 (** Asserts that [source] is refused under [Contract.refuse] at [expected_name]
-    with [expected_atom] and the non-minimal search-answer caveat (#468). *)
+    with a [Contract.Strengthened] verdict whose missing atoms contain
+    [expected_atom], and checks the resulting diagnostic and location (#468). *)
 let assert_rigid_refuses ?line ?check ~expected_atom ~expected_name ?search source =
-  match infer_source ?search ?check ~audit:false ~on_written_schemes:Contract.refuse source with
+  let failing = ref None in
+  let check_and_refuse vs =
+    (if !failing = None then
+       match List.find_opt (fun (v : Contract.verdict) ->
+           not v.flexible && v.outcome <> Contract.Satisfied) vs with
+       | Some v -> failing := Some v
+       | None -> ());
+    Contract.refuse vs in
+  match infer_source ?search ?check ~audit:false ~on_written_schemes:check_and_refuse source with
   | _ -> assert_failure ("expected rigid-scheme refusal for " ^ expected_name)
   | exception Defs.Report_toplevel (msg, loc_opt) ->
+    (match !failing with
+     | None ->
+       assert_failure ("expected a non-satisfied rigid verdict before refusal:\n" ^ msg)
+     | Some v ->
+       assert_equal ~msg:"failing rigid definition name" ~printer:Fun.id
+         expected_name v.Contract.name;
+       (match v.Contract.outcome with
+        | Contract.Strengthened (ws, atoms) ->
+          let missing = Contract.format_strengthened ws atoms in
+          assert_bool
+            (Printf.sprintf "expected missing atom %S in %S (refusal:\n%s)"
+               expected_atom missing msg)
+            (contains missing expected_atom)
+        | Contract.Undetermined reason ->
+          assert_failure
+            (Printf.sprintf "expected Strengthened verdict for %s, got Undetermined: %s"
+               expected_name reason)
+        | Contract.Satisfied ->
+          assert_failure ("unexpected Satisfied verdict for " ^ expected_name)));
     assert_bool ("missing definition name " ^ expected_name ^ " in:\n" ^ msg)
       (contains msg ("The written type of " ^ expected_name ^ " is a contract"));
     assert_bool ("missing atom " ^ expected_atom ^ " in:\n" ^ msg)
@@ -5077,7 +5105,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           "external let use : ∀n[0 ≤ n ∧ n ≤ 5]. Packet n → Bool = \"fun _ -> true\"\n" in
         let count_solves lines =
           List.length (List.filter (fun line -> contains line "TRACE solve converged") lines) in
-        let check_kept label def =
+        let check_kept label expected_narrowed def =
           let (schemes, annot), lines =
             Strategy.without [] (fun () ->
                 let res = Trace.capture (fun () ->
@@ -5100,12 +5128,14 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           let narrowed, _ =
             Strategy.without ["value_patterns"] (fun () ->
                 infer_source (packet ^ flex_def)) in
-          assert_bool (label ^ ": disabling value_patterns must leave a narrower guard")
-            (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" narrowed)
-             <> "∀n[n ≤ 5]. Packet n → Bool") in
-        check_kept "nonrecursive narrowed"
+          let actual_narrowed = Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" narrowed) in
+          assert_bool
+            (Printf.sprintf "%s: disabling value_patterns expected %s, got %s"
+               label expected_narrowed actual_narrowed)
+            (equal_signature_tokens expected_narrowed actual_narrowed) in
+        check_kept "nonrecursive narrowed" "∀n[0 ≤ n ∧ n ≤ 5]. Packet n → Bool"
           "let f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p";
-        check_kept "recursive narrowed"
+        check_kept "recursive narrowed" "∀n[n ≤ 5 ∧ 0 ≤ n]. Packet n → Bool"
           "let rec f : ∀n[n ≤ 5]. Packet n → Bool = fun p -> use p");
       "#182: value_patterns is reached only when a pattern trial runs" >::: [
         "on-answer layer stays unreached without applicable constructor bounds" >:: (fun () ->

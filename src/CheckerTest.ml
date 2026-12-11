@@ -116,6 +116,55 @@ let annotated ?(normalize=false) source =
       | _ -> invalid_arg "CheckerTest.annotated: a definition without its type")
     program
 
+(* Mirror [record_decls] in [Infer.infer_prog] for hand-annotated items and
+   attach [Infer.solved_index_witnesses] to each [ILetRecVal], returning the
+   updated items together with all emitted call witnesses. *)
+let attach_solved_index_witnesses items =
+  let saved_ord = OrderDefs.current_order () in
+  let saved_lat = LatticeDefs.current_lattice () in
+  Fun.protect
+    ~finally:(fun () ->
+        OrderDefs.set_order saved_ord;
+        LatticeDefs.set_lattice saved_lat)
+    (fun () ->
+        let typ_sorts = Hashtbl.create 16 in
+        let cns_table = Hashtbl.create 16 in
+        Hashtbl.replace cns_table (CNam "True") ([], [], [], booltype, []);
+        Hashtbl.replace cns_table (CNam "False") ([], [], [], booltype, []);
+        let gamma = ref [] in
+        let lat = ref LatticeDefs.empty_poset in
+        let all_uses = ref [] in
+        let items' = List.map (function
+            | IOrderDecl (_, chains, _) as item ->
+              (match OrderDefs.build_poset chains with
+               | Ok poset -> OrderDefs.set_order poset
+               | Error msg -> assert_failure msg);
+              item
+            | ILatticeDecl (_, chains, _) as item ->
+              (match LatticeDefs.extend_poset !lat chains with
+               | Ok poset -> lat := poset; LatticeDefs.set_lattice poset
+               | Error msg -> assert_failure msg);
+              item
+            | (ITypConstr (_, c, sorts, _) | IPrimTyp (_, c, sorts, _, _)) as item ->
+              Hashtbl.replace typ_sorts c sorts;
+              item
+            | IValConstr (_, k, vs, phi, args, c_n, c_args, _, _) as item ->
+              Hashtbl.replace cns_table k (vs, phi, args, c_n, c_args);
+              item
+            | IPrimVal (_, x, sch, _, _) as item ->
+              gamma := (x, sch) :: !gamma;
+              item
+            | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
+              let gamma_item = (x, sch) :: !gamma in
+              let uses = Infer.solved_index_witnesses
+                  ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
+                  ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
+              all_uses := !all_uses @ uses;
+              gamma := gamma_item;
+              ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, loc)
+            | item -> item) items in
+        items', !all_uses)
+
 (* The checker refutes the written scheme of [source], and its message
    names each of [branches]. *)
 let refutes ?normalize source branches () =
@@ -3441,58 +3490,14 @@ let rec f : ∀n[0 ≤ n]. Integer n → Bool = fun x ->
         let check_parity ~label ~expect_h items =
           expect_refuted (label ^ " (unwitnessed control)")
             "existential requires a term witness" items;
-          let saved_ord = OrderDefs.current_order () in
-          let saved_lat = LatticeDefs.current_lattice () in
-          Fun.protect
-            ~finally:(fun () ->
-                OrderDefs.set_order saved_ord;
-                LatticeDefs.set_lattice saved_lat)
-            (fun () ->
-                (* The constructor and datatype registration below mirrors
-                   [record_decls] in [Infer.infer_prog]. The test builds only
-                   the environment needed by these annotated items. *)
-                let typ_sorts = Hashtbl.create 16 in
-                let cns_table = Hashtbl.create 16 in
-                Hashtbl.replace cns_table (CNam "True") ([], [], [], booltype, []);
-                Hashtbl.replace cns_table (CNam "False") ([], [], [], booltype, []);
-                let gamma = ref [] in
-                let lat = ref LatticeDefs.empty_poset in
-                let h_count = ref 0 in
-                let items' = List.map (function
-                    | IOrderDecl (_, chains, _) as item ->
-                      (match OrderDefs.build_poset chains with
-                       | Ok poset -> OrderDefs.set_order poset
-                       | Error msg -> assert_failure msg);
-                      item
-                    | ILatticeDecl (_, chains, _) as item ->
-                      (match LatticeDefs.extend_poset !lat chains with
-                       | Ok poset -> lat := poset; LatticeDefs.set_lattice poset
-                       | Error msg -> assert_failure msg);
-                      item
-                    | (ITypConstr (_, c, sorts, _) | IPrimTyp (_, c, sorts, _, _)) as item ->
-                      Hashtbl.replace typ_sorts c sorts;
-                      item
-                    | IValConstr (_, k, vs, phi, args, c_n, c_args, _, _) as item ->
-                      Hashtbl.replace cns_table k (vs, phi, args, c_n, c_args);
-                      item
-                    | IPrimVal (_, x, sch, _, _) as item ->
-                      gamma := (x, sch) :: !gamma;
-                      item
-                    | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
-                      let gamma_item = (x, sch) :: !gamma in
-                      let uses = Infer.solved_index_witnesses
-                          ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
-                          ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
-                      h_count := !h_count + List.length (List.filter (fun ((k, _), _) -> k = "h") uses);
-                      gamma := gamma_item;
-                      ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, loc)
-                    | item -> item) items in
-                assert_equal ~msg:(label ^ ": witness count for h")
-                  ~printer:string_of_int expect_h !h_count;
-                match Checker.check_program items' with
-                | () -> ()
-                | exception Checker.Rejected { msg; _ } ->
-                  assert_failure (Printf.sprintf "%s: Checker rejected:\n%s" label msg)) in
+          let items', uses = attach_solved_index_witnesses items in
+          let h_count = List.length (List.filter (fun ((k, _), _) -> k = "h") uses) in
+          assert_equal ~msg:(label ^ ": witness count for h")
+            ~printer:string_of_int expect_h h_count;
+          match Checker.check_program items' with
+          | () -> ()
+          | exception Checker.Rejected { msg; _ } ->
+            assert_failure (Printf.sprintf "%s: Checker rejected:\n%s" label msg) in
         check_parity ~label:"order param in e2" ~expect_h:1 ord_param_items;
         check_parity ~label:"order hidden in e2" ~expect_h:1 (annotated {|
 order Low ≤ High
@@ -3558,24 +3563,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |} in
-        let typ_sorts = Hashtbl.create 8 in
-        let cns_table = Hashtbl.create 8 in
-        let gamma = ref [] in
-        let outer_lat_witnessed = List.map (function
-            | ITypConstr (_, n, sorts, _) as item ->
-              Hashtbl.replace typ_sorts n sorts; item
-            | IValConstr (_, n, vs, phi, args, c_n, c_args, _, _) as item ->
-              Hashtbl.replace cns_table n (vs, phi, args, c_n, c_args); item
-            | IPrimVal (_, x, sch, _, _) as item ->
-              gamma := (x, sch) :: !gamma; item
-            | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
-              let gamma_item = (x, sch) :: !gamma in
-              let uses = Infer.solved_index_witnesses
-                  ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
-                  ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
-              gamma := gamma_item;
-              ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, loc)
-            | item -> item) outer_lat_items in
+        let outer_lat_witnessed, _ = attach_solved_index_witnesses outer_lat_items in
         (match Checker.check_program outer_lat_witnessed with
          | () -> ()
          | exception Checker.Rejected {msg; _} -> assert_failure msg);
