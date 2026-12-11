@@ -1063,6 +1063,160 @@ let hole_avl_skipped () =
   replace_once ~sub:"    | Empty -> assert false" ~by:"    | Empty -> let y = assert false in ?"
     (avl_before "let rotl")
 
+let decode_strict_utf8_json s =
+  assert_bool "JSON output must be valid UTF-8" (String.is_valid_utf_8 s);
+  let len = String.length s in
+  let i = ref 0 in
+  let skip_ws () =
+    while !i < len && match s.[!i] with ' ' | '\n' | '\r' | '\t' -> true | _ -> false do
+      incr i
+    done in
+  let expect c =
+    if !i >= len || s.[!i] <> c then
+      assert_failure (Printf.sprintf "JSON: expected %C at %d" c !i);
+    incr i in
+  let expect_lit lit =
+    let n = String.length lit in
+    if !i + n > len || String.sub s !i n <> lit then
+      assert_failure (Printf.sprintf "JSON: expected %s at %d" lit !i);
+    i := !i + n in
+  let is_digit = function '0'..'9' -> true | _ -> false in
+  let parse_string () =
+    expect '"';
+    let buf = Buffer.create 32 in
+    while !i < len && s.[!i] <> '"' do
+      let c = s.[!i] in
+      if Char.code c < 0x20 then
+        assert_failure (Printf.sprintf "JSON: unescaped control byte at %d" !i);
+      incr i;
+      if c = '\\' then begin
+        if !i >= len then assert_failure "JSON: truncated escape";
+        match s.[!i] with
+        | '"' -> Buffer.add_char buf '"'; incr i
+        | '\\' -> Buffer.add_char buf '\\'; incr i
+        | '/' -> Buffer.add_char buf '/'; incr i
+        | 'b' -> Buffer.add_char buf '\b'; incr i
+        | 'f' -> Buffer.add_char buf '\012'; incr i
+        | 'n' -> Buffer.add_char buf '\n'; incr i
+        | 'r' -> Buffer.add_char buf '\r'; incr i
+        | 't' -> Buffer.add_char buf '\t'; incr i
+        | 'u' ->
+          incr i;
+          if !i + 4 > len then assert_failure "JSON: truncated \\u escape";
+          let hex = String.sub s !i 4 in
+          String.iter (function
+              | '0'..'9' | 'a'..'f' | 'A'..'F' -> ()
+              | _ -> assert_failure "JSON: bad \\u hex digit") hex;
+          i := !i + 4;
+          Buffer.add_utf_8_uchar buf (Uchar.of_int (int_of_string ("0x" ^ hex)))
+        | _ -> assert_failure "JSON: bad escape"
+      end else Buffer.add_char buf c
+    done;
+    expect '"';
+    Buffer.contents buf in
+  let parse_number () =
+    let start = !i in
+    if !i < len && s.[!i] = '-' then incr i;
+    if !i >= len then assert_failure "JSON: bare '-'";
+    (match s.[!i] with
+     | '0' -> incr i
+     | '1'..'9' ->
+       incr i;
+       while !i < len && is_digit s.[!i] do incr i done
+     | _ -> assert_failure (Printf.sprintf "JSON: bad number at %d" !i));
+    if !i < len && s.[!i] = '.' then begin
+      incr i;
+      if !i >= len || not (is_digit s.[!i]) then
+        assert_failure (Printf.sprintf "JSON: missing fraction digits at %d" !i);
+      while !i < len && is_digit s.[!i] do incr i done
+    end;
+    if !i < len && (s.[!i] = 'e' || s.[!i] = 'E') then begin
+      incr i;
+      if !i < len && (s.[!i] = '+' || s.[!i] = '-') then incr i;
+      if !i >= len || not (is_digit s.[!i]) then
+        assert_failure (Printf.sprintf "JSON: missing exponent digits at %d" !i);
+      while !i < len && is_digit s.[!i] do incr i done
+    end;
+    `Num (String.sub s start (!i - start)) in
+  let rec parse_value () =
+    skip_ws ();
+    if !i >= len then assert_failure "JSON: unexpected EOF";
+    match s.[!i] with
+    | '"' -> `Str (parse_string ())
+    | '{' ->
+      incr i; skip_ws ();
+      if !i < len && s.[!i] = '}' then (incr i; `Obj [])
+      else begin
+        let fields = ref [] in
+        let more = ref true in
+        while !more do
+          skip_ws ();
+          let k = parse_string () in
+          skip_ws (); expect ':';
+          let v = parse_value () in
+          fields := (k, v) :: !fields;
+          skip_ws ();
+          if !i < len && s.[!i] = ',' then incr i else more := false
+        done;
+        expect '}';
+        `Obj (List.rev !fields)
+      end
+    | '[' ->
+      incr i; skip_ws ();
+      if !i < len && s.[!i] = ']' then (incr i; `Arr [])
+      else begin
+        let items = ref [] in
+        let more = ref true in
+        while !more do
+          items := parse_value () :: !items;
+          skip_ws ();
+          if !i < len && s.[!i] = ',' then incr i else more := false
+        done;
+        expect ']';
+        `Arr (List.rev !items)
+      end
+    | 't' -> expect_lit "true"; `Bool true
+    | 'f' -> expect_lit "false"; `Bool false
+    | 'n' -> expect_lit "null"; `Null
+    | '-' | '0'..'9' -> parse_number ()
+    | c -> assert_failure (Printf.sprintf "JSON: unexpected %C at %d" c !i) in
+  let v = parse_value () in
+  skip_ws ();
+  assert_equal ~printer:string_of_int len !i;
+  v
+
+let jfield k = function
+  | `Obj fs ->
+    (match List.assoc_opt k fs with
+     | Some v -> v
+     | None -> assert_failure ("JSON: missing field " ^ k))
+  | _ -> assert_failure ("JSON: expected object for field " ^ k)
+
+let assert_withheld_json ~expected_patterns ~reason_substr src =
+  let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+  assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+  assert_equal ~printer:(String.concat ", ") [] produced;
+  assert_equal ~printer:Fun.id (incomplete_note 1) err;
+  let doc = decode_strict_utf8_json out in
+  let split = match jfield "holes" doc with
+    | `Arr [h] -> jfield "split" h
+    | _ -> assert_failure "expected one hole in JSON" in
+  assert_equal ~msg:"replacement must be null" `Null (jfield "replacement" split);
+  (match jfield "reason" split with
+   | `Str msg ->
+     assert_bool (Printf.sprintf "expected %S in reason %S" reason_substr msg)
+       (contains msg reason_substr)
+   | _ -> assert_failure "expected string reason");
+  match jfield "arms" split with
+  | `Arr arms ->
+    let pats = List.map (fun a ->
+        assert_equal ~msg:"open arm" (`Bool false) (jfield "assert_false" a);
+        match jfield "pattern" a with
+        | `Str p -> p
+        | _ -> assert_failure "expected string pattern") arms in
+    assert_equal ~printer:(String.concat ", ") expected_patterns pats
+  | _ -> assert_failure "expected arms array"
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       assert_hole_report hole_bad {hole|File "<src>", line 2, characters 13-14:
@@ -2077,7 +2231,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
 datacons MkPos : ∀k[0 ≤ k]. Integer k ⟶ Pos k
 let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b with ?)
 |hole} in
-      let run_req_split ~report_rows =
+      let run_req_hole ~report_rows src =
         let saved = !NumS.search_max_rows in
         Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
             Terms.reset_state ();
@@ -2089,25 +2243,39 @@ let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b 
               Proposer.Accepted in
             ignore (InvarGenT.infer ~check:false ~accept
                       ~on_holes:(fun rs -> reports := rs @ !reports)
-                      (Infer.normalize_program (InvarGenT.parse (Lexing.from_string req_src))));
-            match !reports with
-            | [{ Holes.split = Some { Holes.arms = [_, Holes.Open arm; _]; _ }; _ }] ->
-              arm.Holes.requires
-            | _ -> assert_failure "expected a two-arm Bool split") in
+                      (Infer.normalize_program (InvarGenT.parse (Lexing.from_string src))));
+            !reports) in
+      let run_req_split ~report_rows =
+        match run_req_hole ~report_rows req_src with
+        | [{ Holes.split = Some { Holes.arms = [_, Holes.Open arm; _]; _ }; _ }] ->
+          arm.Holes.requires
+        | _ -> assert_failure "expected a two-arm Bool split" in
       assert_equal ~msg:"implied requirement dropped with normal budget" []
         (run_req_split ~report_rows:8192);
       assert_bool "requirement retained when report-time row budget is 0"
-        (run_req_split ~report_rows:0 <> []));
+        (run_req_split ~report_rows:0 <> []);
+      (* A plain Fill hole must not inherit the split's row budget. *)
+      let plain_req_src = {hole|datatype Pos : int
+datacons MkPos : ∀k[0 ≤ k]. Integer k ⟶ Pos k
+let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b with | _ -> ?)
+|hole} in
+      (match run_req_hole ~report_rows:0 plain_req_src with
+       | [r] ->
+         assert_equal ~msg:"plain hole drops implied requirement even under 0-row split budget"
+           [] r.Holes.requires
+       | _ -> assert_failure "expected one plain hole report"));
   "#432 split: declaration-point constructor schemes, shadowing, built-ins, and singleton Tuple" >:: (fun () ->
-      (* True : Shade declared AFTER f must not affect f's Bool split. *)
-      assert_hole_report {hole|let f : Bool → Bool = fun b -> match b with ?
+      (* True : Shade declared AFTER f keeps declaration-point Bool arms but
+         withholds the replacement because inference resolves True in sigma. *)
+      let later_true_src = {hole|let f : Bool → Bool = fun b -> match b with ?
 datatype Shade
 datacons True : Shade
-|hole} {hole|File "<src>", line 1, characters 46-47:
+|hole} in
+      assert_hole_report later_true_src {hole|File "<src>", line 1, characters 46-47:
 Hole in f : Bool → Bool
   goal: Bool
   b : Bool
-  split on Bool:
+  split on Bool (replacement withheld: constructor True of Bool is redeclared later in the file, so inference would misresolve the edited pattern):
     | True -> ?
       goal: Bool
       b : Bool
@@ -2115,6 +2283,82 @@ Hole in f : Bool → Bool
       goal: Bool
       b : Bool
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_withheld_json ~expected_patterns:["True"; "False"]
+        ~reason_substr:"redeclared later" later_true_src;
+      (* Earlier unary K : Bool ⟶ A poisons parser_unary_vals for multi-arg K on B:
+         keep declaration-point arm facts, withhold replacement. *)
+      let earlier_unary_src = {hole|datatype A
+datacons K : Bool ⟶ A
+datatype B
+datacons K : Bool * Bool ⟶ B
+let f : B → Bool = fun b -> match b with ?
+|hole} in
+      assert_hole_report earlier_unary_src {hole|File "<src>", line 5, characters 43-44:
+Hole in f : B → Bool
+  goal: Bool
+  b : B
+  split on B (replacement withheld: constructor K of B follows an earlier unary declaration of the same name, so the parser would read its pattern as a single tuple argument):
+    | K (x1, x2) -> ?
+      goal: Bool
+      b : B
+      x1 : Bool
+      x2 : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_withheld_json ~expected_patterns:["K (x1, x2)"]
+        ~reason_substr:"earlier unary declaration" earlier_unary_src;
+      (* User constructor named Tuple collides with built-in tuple pattern syntax:
+         keep declaration-point arm facts, withhold replacement. *)
+      let user_tuple_src = {hole|datatype T
+datacons Tuple : T
+let f : T → Bool = fun t -> match t with ?
+|hole} in
+      assert_hole_report user_tuple_src {hole|File "<src>", line 3, characters 43-44:
+Hole in f : T → Bool
+  goal: Bool
+  t : T
+  split on T (replacement withheld: constructor Tuple of T collides with built-in tuple pattern syntax):
+    | () -> ?
+      goal: Bool
+      t : T
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_withheld_json ~expected_patterns:["()"]
+        ~reason_substr:"built-in tuple pattern syntax" user_tuple_src;
+      (* Rebinding edits that DO remain valid must apply, infer, and check. *)
+      let round_trip_edit ~fill_sub ~fill_by src =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let reports = ref [] in
+        ignore (InvarGenT.infer ~check:false
+                  ~on_holes:(fun rs -> reports := rs @ !reports)
+                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string src))));
+        let split_r = match List.filter (fun r -> r.Holes.split <> None) !reports with
+          | [r] -> r
+          | _ -> assert_failure "expected one split report" in
+        let rep = match Holes.split_replacement ~source:src split_r with
+          | Some rep -> rep
+          | None -> assert_failure "expected available split replacement" in
+        let beg = rep.Holes.rep_start.Lexing.pos_cnum in
+        let end_ = rep.Holes.rep_end.Lexing.pos_cnum in
+        let spliced =
+          String.sub src 0 beg ^ rep.Holes.rep_text ^
+          String.sub src end_ (String.length src - end_) in
+        let filled = replace_once ~sub:fill_sub ~by:fill_by spliced in
+        Terms.reset_state ();
+        Infer.reset_state ();
+        ignore (InvarGenT.infer ~check:true
+                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string filled)))) in
+      round_trip_edit ~fill_sub:"| K x1 -> ?" ~fill_by:"| K x1 -> x1" {hole|datatype A
+datacons K : Bool * Bool ⟶ A
+datatype B
+datacons K : Bool ⟶ B
+let f : B → Bool = fun b -> match b with ?
+|hole};
+      round_trip_edit ~fill_sub:"| True -> ?" ~fill_by:"| True -> False" {hole|datatype T
+datacons True : T
+let f : T → Bool = fun t -> match t with ?
 |hole};
       (* True : Shade declared BEFORE f shadows Bool's True. *)
       assert_hole_report {hole|datatype Shade
@@ -2239,95 +2483,9 @@ Hole in outer : ∀a. () → a
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432 split: non-UTF-8 bytes in split prefix withhold replacement and keep strict UTF-8 JSON" >:: (fun () ->
-      (* Strict RFC 8259 JSON validator over valid UTF-8. *)
-      let assert_strict_utf8_json s =
-        assert_bool "JSON output must be valid UTF-8" (String.is_valid_utf_8 s);
-        let len = String.length s in
-        let i = ref 0 in
-        let skip_ws () =
-          while !i < len && match s.[!i] with ' ' | '\n' | '\r' | '\t' -> true | _ -> false do
-            incr i
-          done in
-        let expect c =
-          if !i >= len || s.[!i] <> c then
-            assert_failure (Printf.sprintf "JSON: expected %C at %d" c !i);
-          incr i in
-        let expect_lit lit =
-          let n = String.length lit in
-          if !i + n > len || String.sub s !i n <> lit then
-            assert_failure (Printf.sprintf "JSON: expected %s at %d" lit !i);
-          i := !i + n in
-        let parse_string () =
-          expect '"';
-          while !i < len && s.[!i] <> '"' do
-            let c = s.[!i] in
-            if Char.code c < 0x20 then
-              assert_failure (Printf.sprintf "JSON: unescaped control byte at %d" !i);
-            incr i;
-            if c = '\\' then begin
-              if !i >= len then assert_failure "JSON: truncated escape";
-              match s.[!i] with
-              | '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' -> incr i
-              | 'u' ->
-                incr i;
-                for _ = 1 to 4 do
-                  if !i >= len then assert_failure "JSON: truncated \\u escape";
-                  (match s.[!i] with
-                   | '0'..'9' | 'a'..'f' | 'A'..'F' -> incr i
-                   | _ -> assert_failure "JSON: bad \\u hex digit")
-                done
-              | _ -> assert_failure "JSON: bad escape"
-            end
-          done;
-          expect '"' in
-        let rec parse_value () =
-          skip_ws ();
-          if !i >= len then assert_failure "JSON: unexpected EOF";
-          match s.[!i] with
-          | '"' -> parse_string ()
-          | '{' ->
-            incr i; skip_ws ();
-            if !i < len && s.[!i] = '}' then incr i
-            else begin
-              let more = ref true in
-              while !more do
-                skip_ws (); parse_string (); skip_ws (); expect ':'; parse_value ();
-                skip_ws ();
-                if !i < len && s.[!i] = ',' then incr i else more := false
-              done;
-              expect '}'
-            end
-          | '[' ->
-            incr i; skip_ws ();
-            if !i < len && s.[!i] = ']' then incr i
-            else begin
-              let more = ref true in
-              while !more do
-                parse_value (); skip_ws ();
-                if !i < len && s.[!i] = ',' then incr i else more := false
-              done;
-              expect ']'
-            end
-          | 't' -> expect_lit "true"
-          | 'f' -> expect_lit "false"
-          | 'n' -> expect_lit "null"
-          | '-' | '0'..'9' ->
-            if s.[!i] = '-' then incr i;
-            while !i < len && match s.[!i] with '0'..'9' -> true | _ -> false do incr i done
-          | c -> assert_failure (Printf.sprintf "JSON: unexpected %C at %d" c !i) in
-        parse_value ();
-        skip_ws ();
-        assert_equal ~printer:string_of_int len !i in
       let src = "let f : Bool \xe2\x86\x92 Bool = fun b -> match (* caf\xe9 *) b with ?\n" in
-      let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:(String.concat ", ") [] produced;
-      assert_equal ~printer:Fun.id (incomplete_note 1) err;
-      assert_strict_utf8_json out;
-      assert_bool out (contains out "\"pattern\": \"True\""
-                       && contains out "\"pattern\": \"False\""
-                       && contains out "\"replacement\": null"
-                       && contains out "non-UTF-8"));
+      assert_withheld_json ~expected_patterns:["True"; "False"]
+        ~reason_substr:"non-UTF-8" src);
   "#432 split: no export on CLI, OCaml printer refusal, and infer_prog refusal" >:: (fun () ->
       let split_src = "let f : Bool → Bool = fun b -> match b with ?\n" in
       List.iter (fun args ->

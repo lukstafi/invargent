@@ -112,7 +112,7 @@ let ends_with_space s =
 
 let split_replacement_checked ?source r =
   match r.split, source with
-  | Some { whole; arms = (_ :: _ as arms); _ }, Some src ->
+  | Some { whole; arms = (_ :: _ as arms); reason = None; _ }, Some src ->
     let beg = whole.beg_pos.Lexing.pos_cnum in
     let q_beg = r.loc.beg_pos.Lexing.pos_cnum in
     if 0 <= beg && beg <= q_beg && q_beg <= String.length src then
@@ -163,8 +163,10 @@ let pr_split ppf s =
     fprintf ppf "  split on %s: %s@\n" scrut msg
   | [], None ->
     fprintf ppf "  split on %s: no constructors@\n" scrut
-  | arms, _ ->
-    fprintf ppf "  split on %s:@\n" scrut;
+  | arms, reason ->
+    (match reason with
+     | None -> fprintf ppf "  split on %s:@\n" scrut
+     | Some msg -> fprintf ppf "  split on %s (replacement withheld: %s):@\n" scrut msg);
     List.iter (fun (pat, arm) ->
         fprintf ppf "    %s@\n" (arm_line (pat, arm));
         match arm with

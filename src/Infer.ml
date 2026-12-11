@@ -2173,7 +2173,7 @@ type cns_decl = {
 
 type constructor_family =
   | Tuple_family
-  | Constructors of cns_decl list
+  | Constructors of cns_decl list * string option
   | Unsplittable of string
 
 let builtin_bool_decls = [
@@ -2194,6 +2194,12 @@ let constructors_of ~committed ~all_decls d =
   let all_cns = builtin_bool_decls @ val_constrs_of all_decls in
   let latest_idx = Hashtbl.create 32 in
   List.iteri (fun idx c -> Hashtbl.replace latest_idx c.c_name idx) committed_cns;
+  let all_latest_idx = Hashtbl.create 32 in
+  List.iteri (fun idx c -> Hashtbl.replace all_latest_idx c.c_name idx) all_cns;
+  let earlier_unary = Hashtbl.create 16 in
+  List.iter (fun c ->
+      if List.length c.c_args = 1 then Hashtbl.replace earlier_unary c.c_name ())
+    committed_cns;
   let indexed_committed = List.mapi (fun idx c -> idx, c) committed_cns in
   match d with
   | Extype _ ->
@@ -2209,7 +2215,30 @@ let constructors_of ~committed ~all_decls d =
             Hashtbl.find latest_idx c.c_name <> idx) avail with
         | Some (_, c) ->
           Unsplittable ("constructor " ^ cns_str c.c_name ^ " of " ^ name ^ " is shadowed")
-        | None -> Constructors (List.map snd avail) in
+        | None ->
+          (* Keep declaration-point arm facts, but withhold the replacement
+             when the parser or ordinary inference would give a pattern a
+             different meaning. *)
+          let withhold =
+            match List.find_opt (fun (_, c) -> c.c_name = tuple) avail with
+            | Some _ ->
+              Some ("constructor Tuple of " ^ name
+                    ^ " collides with built-in tuple pattern syntax")
+            | None ->
+              match List.find_opt (fun (idx, c) ->
+                  Hashtbl.find all_latest_idx c.c_name <> idx) avail with
+              | Some (_, c) ->
+                Some ("constructor " ^ cns_str c.c_name ^ " of " ^ name
+                      ^ " is redeclared later in the file, so inference would misresolve the edited pattern")
+              | None ->
+                match List.find_opt (fun (_, c) ->
+                    List.length c.c_args >= 2
+                    && Hashtbl.mem earlier_unary c.c_name) avail with
+                | Some (_, c) ->
+                  Some ("constructor " ^ cns_str c.c_name ^ " of " ^ name
+                        ^ " follows an earlier unary declaration of the same name, so the parser would read its pattern as a single tuple argument")
+                | None -> None in
+          Constructors (List.map snd avail, withhold) in
     if d = tuple then
       if List.exists (fun c -> c.c_parent = tuple) all_cns then
         Unsplittable "built-in type Tuple has custom constructors"
@@ -2347,7 +2376,7 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
     | (Contradiction _ | NoAnswer _ | Report_toplevel _
       | NumDefs.Projection_limit NumDefs.Expansion | Not_found
       | Failure _ | Invalid_argument _) as exn -> unavailable loc exn in
-  let report_resolved h ~given ~given_sep ~requires ~extra_scrut =
+  let report_resolved ?max_rows h ~given ~given_sep ~requires ~extra_scrut =
     let typ_sb = given_sep.cnj_typ in
     let requires_sep = unify ~use_quants:false empty_q (subst_formula typ_sb requires) in
     let typ_sb = update_sb ~more_sb:requires_sep.cnj_typ typ_sb in
@@ -2466,11 +2495,10 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
     let requires =
       if requires = [] then []
       else
-        let max_rows = !NumS.search_max_rows in
         try
-          let state = NumS.satisfiable_exn ~max_rows (numeric given) in
+          let state = NumS.satisfiable_exn ?max_rows (numeric given) in
           List.filter (function
-              | Terms.A (Num_atom a) -> not (NumS.implies_cnj ~max_rows state [a])
+              | Terms.A (Num_atom a) -> not (NumS.implies_cnj ?max_rows state [a])
               | atom ->
                 let plain = replace_loc_atom dummy_loc in
                 not (List.exists (fun g -> plain g = plain atom) given)) requires
@@ -2560,27 +2588,28 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
         resolve (List.concat_map (fun o ->
             match Lazy.force o with Local_precond a -> [a] | _ -> [])
             h.hole_scope) in
-      let arm_specs = match raw_scrut with
+      let arm_specs, withhold_reason = match raw_scrut with
         | TCons (d, arg_tys) ->
           (match constructors d with
-           | Unsplittable msg -> Error msg
+           | Unsplittable msg -> Error msg, None
            | Tuple_family ->
              let arity = List.length arg_tys in
              if arity = 1 then
-               Error "singleton tuple type Tuple cannot be split"
+               Error "singleton tuple type Tuple cannot be split", None
              else
                let names = fresh_pat_names used arity in
                let pat = PCons (tuple, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
-               Ok [pat, `Tuple]
-           | Constructors cs ->
+               Ok [pat, `Tuple], None
+           | Constructors (cs, withhold) ->
              Ok (List.map (fun c ->
                  let names = fresh_pat_names used (List.length c.c_args) in
                  let pat = PCons (c.c_name, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
                  pat, `Cns (c, names))
-                 cs))
-        | TVar _ -> Error "the scrutinee's type is not determined"
-        | Fun _ -> Error "cannot split on a function type"
-        | Alien _ -> Error "cannot split on an index term" in
+                 cs),
+             withhold)
+        | TVar _ -> Error "the scrutinee's type is not determined", None
+        | Fun _ -> Error "cannot split on a function type", None
+        | Alien _ -> Error "cannot split on an index term", None in
       let arms, reason = match arm_specs with
         | Error msg -> [], Some msg
         | Ok specs ->
@@ -2625,11 +2654,12 @@ let hole_reports ~item ~scheme ~written ~annotated ~constructors sb chi_sb nice_
               } in
               let arm_r = try_report h.hole_loc (fun () ->
                   let r, _, _ =
-                    report_resolved arm_h ~given:arm_given ~given_sep:arm_sep
+                    report_resolved ~max_rows:!NumS.search_max_rows arm_h
+                      ~given:arm_given ~given_sep:arm_sep
                       ~requires:base_requires ~extra_scrut:None in
                   r) in
               pat, Holes.Open arm_r in
-          List.map build_arm specs, None in
+          List.map build_arm specs, withhold_reason in
       { outer_report with
         Holes.split = Some { Holes.scrutinee = scrut_shown; whole; arms; reason } }
     | _ -> outer_report in
@@ -5257,23 +5287,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let reports_holes =
         on_holes <> None && Terms.struct_item_holes (snd source) <> [] in
       let reports_split =
-        let rec expr_has_split = function
-          | Hole (Cases _, _) -> true
-          | Var _ | Num _ | String _ | AssertFalse _ | Hole (Fill, _) -> false
-          | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_has_split a
-          | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
-          | Letrec (_, _, _, a, b, _) -> expr_has_split a || expr_has_split b
-          | Cons (_, args, _) -> List.exists expr_has_split args
-          | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-            expr_has_split a || expr_has_split b || expr_has_split c
-          | Lam (_, cls, _) | ExLam (_, cls, _) ->
-            List.exists (fun (_, gs, body) ->
-                List.exists (fun (a, b) -> expr_has_split a || expr_has_split b) gs
-                || expr_has_split body) cls in
-        on_holes <> None && match snd source with
-        | LetRecVal (_, _, e, _, tests, _) -> List.exists expr_has_split (e :: tests)
-        | LetVal (_, _, e, _, _) -> expr_has_split e
-        | _ -> false in
+        on_holes <> None &&
+        Terms.struct_item_holes
+          ~filter:(function Cases _ -> true | Fill -> false) (snd source) <> [] in
       let item_reporting ~leaf ~layers p =
         match on_holes with
         | Some report when reports_holes ->

@@ -78,8 +78,9 @@ val clause_loc : ('a, 'b) clause -> lc
     patterns and local bindings. *)
 val expr_uses_var : string -> ('a, 'b) expr -> bool
 (** The holes ([?]) of an expression in source order, including those in
-    clause guards and in code that typing skips (#432). *)
-val expr_holes : ('a, 'b) expr -> lc list
+    clause guards and in code that typing skips (#432). When [filter] is
+    given, only holes whose request satisfies it are returned. *)
+val expr_holes : ?filter:(hole_request -> bool) -> ('a, 'b) expr -> lc list
 (** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
     and literals, with arithmetic on values, and with a [let] or a [match]
     of values around values. Only the definition of a value is generalized
@@ -227,8 +228,9 @@ type struct_item =
 | LetVal of
     string option * pat * uexpr * typ_scheme option * lc
 
-(** The holes of a definition's body and tests (#432). *)
-val struct_item_holes : struct_item -> lc list
+(** The holes of a definition's body and tests (#432). When [filter] is
+    given, only holes whose request satisfies it are returned. *)
+val struct_item_holes : ?filter:(hole_request -> bool) -> struct_item -> lc list
 
 (** {2 Witnesses}
 

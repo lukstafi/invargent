@@ -240,13 +240,14 @@ let rec expr_uses_var name = function
 (* The holes of an expression, in source order, including those in clause
    guards and in code that typing skips, such as the continuation of a
    [let] over [assert false] (#432). *)
-let expr_holes e =
+let expr_holes ?(filter = fun _ -> true) e =
   let rec aux acc = function
-    | Hole (_, loc) -> loc :: acc
-    | App ((Lam (_, [One _, [], Hole (Cases _, q)], _)
-           | ExLam (_, [One _, [], Hole (Cases _, q)], _)), scrut, _) ->
+    | Hole (req, loc) -> if filter req then loc :: acc else acc
+    | App ((Lam (_, [One _, [], Hole (Cases _ as req, q)], _)
+           | ExLam (_, [One _, [], Hole (Cases _ as req, q)], _)), scrut, _) ->
       (* Visit the scrutinee before the split's [?] to keep source order. *)
-      q :: aux acc scrut
+      let acc = aux acc scrut in
+      if filter req then q :: acc else acc
     | Var _ | Num _ | String _ | AssertFalse _ -> acc
     | NumCoef (_, a, _) | RuntimeFailure (a, _) -> aux acc a
     | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
@@ -982,9 +983,10 @@ type struct_item =
 | LetVal of
     string option * pat * uexpr * typ_scheme option * loc
 
-let struct_item_holes = function
-  | LetRecVal (_, _, e, _, tests, _) -> List.concat_map expr_holes (e :: tests)
-  | LetVal (_, _, e, _, _) -> expr_holes e
+let struct_item_holes ?filter = function
+  | LetRecVal (_, _, e, _, tests, _) ->
+    List.concat_map (expr_holes ?filter) (e :: tests)
+  | LetVal (_, _, e, _, _) -> expr_holes ?filter e
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _
   | PrimVal _ -> []
 
@@ -1099,7 +1101,7 @@ type annot_item =
 
 let annot_item_holes = function
   | ILetRecVal (_, _, e, _, tests, _, _, _) ->
-    List.concat_map expr_holes (e :: tests)
+    List.concat_map (fun e -> expr_holes e) (e :: tests)
   | ILetVal (_, _, e, _, _, _, _, _) -> expr_holes e
   | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _
   | IPrimVal _ -> []
