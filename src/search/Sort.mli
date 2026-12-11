@@ -136,8 +136,8 @@ module type S = sig
   (** Disjunction elimination over live source branches [(premise, conclusion)]
       indexed from [0]. Each region in the fourth result component is paired
       with its source branch index. One source branch may return several
-      indexed regions, and the host joins regions across sorts at the same
-      branch index in each sort's order. *)
+      indexed regions, and the host forms the Cartesian product of regions
+      with the same branch index across sorts in each sort's order. *)
   val disjelim :
     Defs.quant_ops ->
     ?previous:formula ->
