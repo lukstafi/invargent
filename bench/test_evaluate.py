@@ -2092,6 +2092,17 @@ class RejectionKindTest(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn(expected_msg, proc.stderr, label)
 
+            # A signal-killed row fails closed cleanly before writing any TeX files.
+            proc, killed_out = _gen_numbers_on_rows(
+                tmp, header, base_cols,
+                mutate_one("non_pointwise_vary", "", "killed"),
+                out_name="out-killed",
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("unsupported invargent outcome", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertEqual(os.listdir(killed_out), [])
+
             # Duplicate rejection_kind column fails closed.
             proc, _ = _gen_numbers_on_rows(
                 tmp, header, base_cols + ["rejection_kind"], base_rows, out_name="out-dup"

@@ -11,13 +11,17 @@ Inputs: bench/results/results.csv, bench/results/toolchain.txt,
 bench/dsolve.tsv and bench/liquidhaskell.tsv. A count with missing
 measurements stays open until the table is rerun.
 
-Rejection classification boundary: only rows with ``invargent == "rejects"``
-are subdivided (``detail``, free-text ``note`` cells, ``bench/programs.tsv``,
-and non-``rejects`` outcomes are deliberately not scanned). ``gen_numbers.py``
-reads the required ``rejection_kind`` column directly against the closed
-allowlist (``value_restriction``, ``parse_error``, ``search_failure``) and
-fails closed when ``rejection_kind`` is absent, duplicated, missing a cell,
-blank or unknown on a ``rejects`` row, or non-blank on a non-``rejects`` row.
+Rejection classification boundary: only rows with ``invargent`` in
+``TABLE_VERDICTS`` (``accepts``, ``checker rejects``, ``rejects``, ``timeout``)
+can enter the paper tables; any other outcome (such as ``killed``) fails closed
+before writing ``numbers.tex`` or ``tables.tex``. Only rows with
+``invargent == "rejects"`` are subdivided (``detail``, free-text ``note`` cells,
+``bench/programs.tsv``, and non-``rejects`` outcomes are deliberately not
+scanned). ``gen_numbers.py`` reads the required ``rejection_kind`` column
+directly against the closed allowlist (``value_restriction``, ``parse_error``,
+``search_failure``) and fails closed when ``rejection_kind`` is absent,
+duplicated, missing a cell, blank or unknown on a ``rejects`` row, or non-blank
+on a non-``rejects`` row.
 """
 import argparse
 import csv
@@ -37,6 +41,12 @@ MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_isort", "liquid_tower", "liquid_matmult", "liquid_heapsort",
         "liquid_fft", "liquid_simplex", "liquid_gauss"]
 TBD = r"\tbd{}"
+TABLE_VERDICTS = {
+    "accepts": "accepts",
+    "rejects": "search fails",
+    "checker rejects": "checker rej.",
+    "timeout": "timeout",
+}
 REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
 
 
@@ -137,6 +147,13 @@ def main():
                  "rerun bench/evaluate.py to regenerate it")
     try:
         for r in rows:
+            outcome = r.get("invargent")
+            if outcome not in TABLE_VERDICTS:
+                raise ValueError(
+                    "%s: unsupported invargent outcome %r (expected one of %s)"
+                    % (r.get("program", "?"), outcome,
+                       ", ".join(sorted(TABLE_VERDICTS)))
+                )
             rejection_kind(r)
     except ValueError as e:
         sys.exit("gen_numbers.py: %s" % e)
@@ -365,8 +382,6 @@ def main():
                           "Ex.\\,h.", *solver_names]) + "\\midrule\n"
         f.write(head + "\\endfirsthead\n\\toprule\n" + head + "\\endhead\n"
                 "\\bottomrule\n\\endfoot\n")
-        verdict = {"accepts": "accepts", "rejects": "search fails",
-                   "checker rejects": "checker rej.", "timeout": "timeout"}
         for r in sorted(rows, key=lambda r: (TIERS.index(r["tier"]), r["program"])):
             acc = r["invargent"] == "accepts"
             kind = rejection_kind(r)
@@ -375,7 +390,7 @@ def main():
             elif kind == "parse_error":
                 row_verdict = "parse error"
             else:
-                row_verdict = verdict[r["invargent"]]
+                row_verdict = TABLE_VERDICTS[r["invargent"]]
             solver_cells = [cell(r[s]) if r[s] in RAN else "--" for s in solvers]
             f.write(table_row([
                 "\\texttt{%s}" % tex(r["program"]), r["tier"], row_verdict,
