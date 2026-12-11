@@ -178,3 +178,8 @@ val reached : unit -> t list
 (** Run [f] with the named strategies disabled and all reach marks cleared,
     restoring the selection and marks on return or exception. *)
 val without : string list -> (unit -> 'a) -> 'a
+
+(** Run [f] with all reach marks temporarily cleared while preserving the active
+    selection and disabled list; returns [f]'s result and the strategies marked
+    reached during [f], then restores the prior reach marks. *)
+val preserving_reached : (unit -> 'a) -> 'a * t list

@@ -11,6 +11,14 @@ module Num_sort : Invargent_search.Sort.S
   with type atom = NumDefs.atom
    and type state = NumS.state
 
+(** Snapshot live numeric settings, fit modes, guard budget hooks, strategy
+    switches, and trace observers into {!Invargent_search.NumEnv.t}. *)
+val num_env : unit -> Invargent_search.NumEnv.t
+
+(** The native numeric core operations installed in {!Sort_list} (PR c1). *)
+module Native_num_core : module type of
+  Invargent_search.NumSort.Make_core (NumLogic) (struct let env = num_env end)
+
 (** The old order sort behind {!Invargent_search.Sort.S}. Not installed:
     the tests compare the new library's order sort with it. *)
 module Order_sort : Invargent_search.Sort.S
@@ -24,8 +32,11 @@ module Lattice_sort : Invargent_search.Sort.S
    and type state = LatticeS.state
 
 (** The sorts the new search runs, in the order [Num; Order; Lattice]. The
-    order and lattice entries are {!Invargent_search.OrderSort} and
-    {!Invargent_search.LatticeSort} over their declared posets. *)
+    numeric entry runs {!Invargent_search.NumSort.Make_core} for the ten
+    ported core operations (with [disjelim], [negation_elim], and [abd] still
+    delegating to {!Num_sort} until c2/c3); the order and lattice entries are
+    {!Invargent_search.OrderSort} and {!Invargent_search.LatticeSort} over
+    their declared posets. *)
 module Sort_list : sig
   val sorts : Invargent_search.Sort.packed list
 end

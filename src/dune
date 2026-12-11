@@ -100,6 +100,7 @@
   SearchTest
   OrderSortTest
   LatticeSortTest
+  NumSortTest
   InvarGenTTest
   CheckerTest
   HornTest
@@ -124,6 +125,7 @@
   ../bench/evaluate.py
   (env_var INVARGENT_TEST_SLICE)
   (env_var INVARGENT_SEARCH)
+  (env_var INVARGENT_NUM_SHADOW)
   (env_var INVARGENT_PASS_COUNTS)))
 
 (test
