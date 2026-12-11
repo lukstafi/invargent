@@ -27,7 +27,9 @@ diffing, target matching under the lexer's aliases (checked against
 src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
 locale independence, invalid UTF-8 on normal and timeout paths, binary Git
 reads, and an AST guard over `evaluate.py`), and CLI selection validation for
-programs, tiers, solvers, recheck/render modes, and `floor_division.py`.
+programs, tiers, solvers, recheck/render modes, `floor_division.py`, and
+`setup.sh` (one-solver modes, unsupported-platform exit rules, and argument
+refusal, run against stub tools on PATH).
 With CI's warning setting, the smoke wrappers read only lines beginning
 with `ResourceWarning: unclosed file ` in these two drivers' stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
@@ -64,6 +66,7 @@ EVALUATE_PY = os.path.join(BENCH_DIR, "evaluate.py")
 FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 GEN_NUMBERS_PY = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
 PARITY_TALLY_PY = os.path.join(BENCH_DIR, "parity_tally.py")
+SETUP_SH = os.path.join(BENCH_DIR, "setup.sh")
 sys.path.insert(0, BENCH_DIR)
 
 import evaluate  # noqa: E402
@@ -6240,6 +6243,277 @@ class ToolOutputDecodingTest(unittest.TestCase):
                     )
 
         self.assertEqual(violations, [], "\n".join(violations))
+
+
+class TestSetupSh(unittest.TestCase):
+    """Tests for bench/setup.sh using isolated stub tools on PATH."""
+
+    HOST_UTILS = (
+        "bash", "env", "uname", "grep", "head", "mktemp", "cut", "mkdir",
+        "install", "rm", "dirname", "sed", "gunzip", "tar", "unzip",
+        "sha256sum", "shasum", "printf", "cat",
+    )
+
+    def _make_env(self, root, *, uname_pair=("Darwin", "arm64"),
+                  prefix_on_path=False, stubs=None, copy_script=False):
+        bin_dir = os.path.join(root, "bin")
+        prefix_dir = os.path.join(root, "prefix")
+        home_dir = os.path.join(root, "home")
+        tmp_dir = os.path.join(root, "tmp")
+        call_log = os.path.join(root, "calls.log")
+        for d in (bin_dir, prefix_dir, home_dir, tmp_dir):
+            os.makedirs(d, exist_ok=True)
+        for util in self.HOST_UTILS:
+            found = shutil.which(util)
+            if found:
+                os.symlink(found, os.path.join(bin_dir, util))
+        # Override uname so tests are independent of the host platform.
+        sysname, machine = uname_pair
+        self._write_stub(
+            bin_dir, "uname",
+            f'#!/usr/bin/env bash\n'
+            f'case "${{1:-}}" in\n'
+            f'  -s) printf "%s\\n" "{sysname}" ;;\n'
+            f'  -m) printf "%s\\n" "{machine}" ;;\n'
+            f'  *) printf "%s\\n" "{sysname}" ;;\n'
+            f'esac\n',
+        )
+        # Stub curl so no test reaches the network.
+        self._write_stub(
+            bin_dir, "curl",
+            f'#!/usr/bin/env bash\n'
+            f'printf "curl %s\\n" "$*" >> "{call_log}"\n'
+            f'exit 99\n',
+        )
+        for name, body in (stubs or {}).items():
+            self._write_stub(bin_dir, name, body.replace("__LOG__", call_log))
+        script = SETUP_SH
+        if copy_script:
+            bench_copy = os.path.join(root, "bench")
+            os.makedirs(os.path.join(bench_copy, "liquid"), exist_ok=True)
+            script = os.path.join(bench_copy, "setup.sh")
+            shutil.copy2(SETUP_SH, script)
+        path_val = f"{prefix_dir}:{bin_dir}" if prefix_on_path else bin_dir
+        env = {
+            "PATH": path_val,
+            "PREFIX": prefix_dir,
+            "HOME": home_dir,
+            "TMPDIR": tmp_dir,
+        }
+        return script, env, prefix_dir, call_log
+
+    @staticmethod
+    def _write_stub(bin_dir, name, content):
+        path = os.path.join(bin_dir, name)
+        if os.path.lexists(path):
+            os.unlink(path)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(path, 0o755)
+
+    def _run_setup(self, script, env, *args):
+        return subprocess.run(
+            ["bash", script, *args],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    @staticmethod
+    def _ghcup_stubs(ghcup_bin):
+        return {
+            "ghcup": (
+                "#!/usr/bin/env bash\n"
+                "printf 'ghcup %s\\n' \"$*\" >> \"__LOG__\"\n"
+                f"if [ \"${{1:-}}\" = whereis ]; then printf '%s\\n' \"{ghcup_bin}\"; fi\n"
+            ),
+            "ghc-9.14.1": (
+                "#!/usr/bin/env bash\n"
+                "printf 'The Glorious Glasgow Haskell Compilation System, version 9.14.1\\n'\n"
+            ),
+            "cabal-3.16.1.0": (
+                "#!/usr/bin/env bash\n"
+                "printf 'cabal %s\\n' \"$*\" >> \"__LOG__\"\n"
+                "if [ \"${1:-}\" = --version ]; then\n"
+                "  printf 'cabal-install version 3.16.1.0\\n'\n"
+                "elif [ \"${1:-}\" = build ]; then\n"
+                "  printf 'LIQUID: SAFE\\n'\n"
+                "fi\n"
+            ),
+        }
+
+    def test_unknown_and_extra_arguments_refused(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {
+                "z3": "#!/usr/bin/env bash\nprintf 'z3\\n' >> '__LOG__'\nprintf 'Z3 version 5.4.1 - 64 bit\\n'\n",
+                "eld": "#!/usr/bin/env bash\nprintf 'eld\\n' >> '__LOG__'\nprintf 'Eldarica v2.3\\n'\n",
+                "golem": "#!/usr/bin/env bash\nprintf 'golem\\n' >> '__LOG__'\nprintf 'Golem 0.9.0\\n'\n",
+                **self._ghcup_stubs(os.path.join(td, "bin")),
+            }
+            script, env, _, call_log = self._make_env(td, stubs=stubs)
+            bad_invocations = [
+                ("--bogus",),
+                ("",),
+                ("--z3",),
+                ("--eldarica", "--golem"),
+                ("--solvers", "extra"),
+            ]
+            for args in bad_invocations:
+                with self.subTest(args=args):
+                    proc = self._run_setup(script, env, *args)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertEqual(proc.stdout, "")
+                    self.assertIn("setup:", proc.stderr)
+                    self.assertFalse(os.path.exists(call_log))
+
+    def test_eldarica_alone_runs_only_eldarica(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {
+                "eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\nUsage: eld\\n'\n",
+            }
+            script, env, prefix, call_log = self._make_env(
+                td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+            )
+            proc = self._run_setup(script, env, "--eldarica")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("eldarica: Eldarica v2.3 at ", proc.stdout)
+            self.assertIn(f"Add {prefix} to PATH for the solvers.", proc.stdout)
+            self.assertNotIn("z3:", proc.stdout)
+            self.assertNotIn("golem:", proc.stdout)
+            self.assertNotIn("ghc:", proc.stdout)
+            self.assertFalse(os.path.exists(call_log))
+
+        # When PREFIX is on PATH, no PATH hint is emitted.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n"}
+            script, env, _, _ = self._make_env(
+                td, uname_pair=("Darwin", "arm64"), prefix_on_path=True, stubs=stubs,
+            )
+            proc = self._run_setup(script, env, "--eldarica")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("Add ", proc.stdout)
+
+        # Missing eld on a supported platform fetches only Eldarica, without z3/golem/ghcup.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            script, env, _, call_log = self._make_env(
+                td, uname_pair=("Darwin", "arm64"),
+            )
+            proc = self._run_setup(script, env, "--eldarica")
+            self.assertEqual(proc.returncode, 99, proc.stdout + proc.stderr)
+            self.assertIn(
+                "eldarica/releases/download/v2.3/eldarica-arm64-osx.gz",
+                read_text(call_log),
+            )
+
+    def test_golem_alone_runs_only_golem(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {"golem": "#!/usr/bin/env bash\nprintf 'Golem 0.9.0\\n'\n"}
+            script, env, prefix, call_log = self._make_env(
+                td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+            )
+            proc = self._run_setup(script, env, "--golem")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("golem: Golem 0.9.0 at ", proc.stdout)
+            self.assertIn(f"Add {prefix} to PATH for the solvers.", proc.stdout)
+            self.assertNotIn("z3:", proc.stdout)
+            self.assertNotIn("eldarica:", proc.stdout)
+            self.assertNotIn("ghc:", proc.stdout)
+            self.assertFalse(os.path.exists(call_log))
+
+        # Missing golem on a supported platform fetches only Golem.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            script, env, _, call_log = self._make_env(
+                td, uname_pair=("Linux", "x86_64"),
+            )
+            proc = self._run_setup(script, env, "--golem")
+            self.assertEqual(proc.returncode, 99, proc.stdout + proc.stderr)
+            self.assertIn(
+                "golem/releases/download/v0.9.0/golem-x64-linux.tar.bz2",
+                read_text(call_log),
+            )
+
+    def test_lone_solver_unsupported_platform(self):
+        # JVM Eldarica 2.3 on PATH on Linux arm64 passes --eldarica.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n"}
+            script, env, _, call_log = self._make_env(
+                td, uname_pair=("Linux", "arm64"), stubs=stubs,
+            )
+            proc = self._run_setup(script, env, "--eldarica")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("eldarica: Eldarica v2.3 at ", proc.stdout)
+            self.assertFalse(os.path.exists(call_log))
+
+        # Missing eld on Linux arm64 fails --eldarica with exit 1.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            script, env, _, _ = self._make_env(td, uname_pair=("Linux", "arm64"))
+            proc = self._run_setup(script, env, "--eldarica")
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("no native build for Linux arm64", proc.stderr)
+            self.assertNotIn("Skipping", proc.stdout + proc.stderr)
+            self.assertNotIn("Add ", proc.stdout)
+
+        # Wrong Eldarica version on Linux arm64 fails --eldarica with exit 1.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.2\\n'\n"}
+            script, env, _, _ = self._make_env(
+                td, uname_pair=("Linux", "arm64"), stubs=stubs,
+            )
+            proc = self._run_setup(script, env, "--eldarica")
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("no native build for Linux arm64", proc.stderr)
+
+        # Golem 0.9.0 already on PATH on Linux arm64 passes --golem.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {"golem": "#!/usr/bin/env bash\nprintf 'Golem 0.9.0\\n'\n"}
+            script, env, _, _ = self._make_env(
+                td, uname_pair=("Linux", "arm64"), stubs=stubs,
+            )
+            proc = self._run_setup(script, env, "--golem")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("golem: Golem 0.9.0 at ", proc.stdout)
+
+        # Missing or wrong-version Golem on Linux arm64 fails --golem with exit 1.
+        for stubs in ({}, {"golem": "#!/usr/bin/env bash\nprintf 'Golem 0.8.0\\n'\n"}):
+            with self.subTest(golem_present=bool(stubs)):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    script, env, _, _ = self._make_env(
+                        td, uname_pair=("Linux", "arm64"), stubs=stubs,
+                    )
+                    proc = self._run_setup(script, env, "--golem")
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn("no release build for Linux arm64", proc.stderr)
+                    self.assertNotIn("Skipping", proc.stdout + proc.stderr)
+
+    def test_existing_modes_preserved(self):
+        # On Linux arm64 with only z3 present, multi-tool modes still skip eld/golem.
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+            stubs = {
+                "z3": "#!/usr/bin/env bash\nprintf 'Z3 version 5.4.1 - 64 bit\\n'\n",
+                **self._ghcup_stubs(os.path.join(td, "bin")),
+            }
+            script, env, _, call_log = self._make_env(
+                td, uname_pair=("Linux", "arm64"), stubs=stubs, copy_script=True,
+            )
+            proc_solvers = self._run_setup(script, env, "--solvers")
+            self.assertEqual(proc_solvers.returncode, 0, proc_solvers.stderr)
+            self.assertIn("z3: Z3 version 5.4.1", proc_solvers.stdout)
+            self.assertIn("Skipping.", proc_solvers.stdout)
+            self.assertFalse(os.path.exists(call_log))
+
+            proc_default = self._run_setup(script, env)
+            self.assertEqual(proc_default.returncode, 0, proc_default.stderr)
+            self.assertIn("ghc: ", proc_default.stdout)
+            self.assertIn("cabal: ", proc_default.stdout)
+            calls_default = read_text(call_log)
+            self.assertIn("ghcup install ghc 9.14.1", calls_default)
+            self.assertNotIn("cabal build", calls_default)
+
+            os.unlink(call_log)
+            proc_liquid = self._run_setup(script, env, "--liquid")
+            self.assertEqual(proc_liquid.returncode, 0, proc_liquid.stderr)
+            self.assertIn("LIQUID: SAFE", proc_liquid.stdout)
+            calls_liquid = read_text(call_log)
+            self.assertIn("cabal update", calls_liquid)
+            self.assertIn("cabal build", calls_liquid)
 
 
 if __name__ == "__main__":

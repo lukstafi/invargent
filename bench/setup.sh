@@ -5,6 +5,8 @@
 #
 #   bench/setup.sh            z3, Eldarica, Golem, GHC and cabal
 #   bench/setup.sh --solvers  only the solvers: z3, Eldarica and Golem
+#   bench/setup.sh --eldarica only Eldarica
+#   bench/setup.sh --golem    only Golem
 #   bench/setup.sh --liquid   also build LiquidHaskell and check the ports
 #
 # Eldarica and Golem go to $PREFIX (default ~/.local/bin). GHC and cabal come from ghcup,
@@ -24,6 +26,16 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 say() { printf '%s\n' "$*"; }
 die() { printf 'setup: %s\n' "$*" >&2; exit 1; }
 
+mode=""
+if [ "$#" -gt 1 ]; then
+  die "expected at most one argument (--solvers, --eldarica, --golem or --liquid); got $#"
+elif [ "$#" -eq 1 ]; then
+  case "$1" in
+    --solvers | --eldarica | --golem | --liquid) mode="$1" ;;
+    *) die "unknown argument '$1' (expected --solvers, --eldarica, --golem or --liquid)" ;;
+  esac
+fi
+
 sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -33,109 +45,136 @@ sha256() {
 # moving_interval_guard and moving_native_menu checker tests. On x86_64 Linux
 # the release build CI uses goes to $PREFIX; its z3 links libz3 statically.
 z3_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | grep -q "version $Z3_VERSION "; }
-z3_path="$(command -v z3 || true)"
 z3_prefix=""   # set when the z3 to use is $PREFIX/z3, not the one PATH finds
-if z3_ok "$z3_path"; then
-  say "z3: $("$z3_path" --version) at $z3_path"
-elif z3_ok "$PREFIX/z3"; then
-  z3_prefix="$PREFIX"
-  say "z3: $("$PREFIX/z3" --version) at $PREFIX/z3"
-elif [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
-  z3_dir=z3-$Z3_VERSION-x64-glibc-2.39
-  z3_sha=b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85
-  ztmp="$(mktemp -d)"
-  trap 'rm -rf "$ztmp"' EXIT
-  curl -sSLf -o "$ztmp/$z3_dir.zip" \
-    "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/$z3_dir.zip"
-  [ "$(sha256 "$ztmp/$z3_dir.zip")" = "$z3_sha" ] \
-    || die "z3: checksum mismatch for $z3_dir.zip"
-  unzip -q "$ztmp/$z3_dir.zip" "$z3_dir/bin/z3" -d "$ztmp"
-  # The release needs glibc 2.39 or later; try it before it replaces anything.
-  z3_ok "$ztmp/$z3_dir/bin/z3" \
-    || die "z3: the $z3_dir build does not run here; install z3 $Z3_VERSION by hand"
-  mkdir -p "$PREFIX"
-  install -m 755 "$ztmp/$z3_dir/bin/z3" "$PREFIX/z3"
-  rm -rf "$ztmp"
-  z3_prefix="$PREFIX"
-  say "z3: installed $("$PREFIX/z3" --version) as $PREFIX/z3"
-elif [ -n "$z3_path" ]; then
-  say "z3: $("$z3_path" --version), not $Z3_VERSION; resource-limited verdicts may differ."
-else
-  die "z3 is not on PATH: brew install z3, or apt-get install z3"
-fi
-if [ -n "$z3_prefix" ] && [ -n "$z3_path" ] && [ "$z3_path" != "$PREFIX/z3" ]; then
-  say "z3: $z3_path comes first on PATH; put $PREFIX ahead of it."
-fi
+install_z3() {
+  z3_path="$(command -v z3 || true)"
+  if z3_ok "$z3_path"; then
+    say "z3: $("$z3_path" --version) at $z3_path"
+  elif z3_ok "$PREFIX/z3"; then
+    z3_prefix="$PREFIX"
+    say "z3: $("$PREFIX/z3" --version) at $PREFIX/z3"
+  elif [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+    z3_dir=z3-$Z3_VERSION-x64-glibc-2.39
+    z3_sha=b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85
+    ztmp="$(mktemp -d)"
+    trap 'rm -rf "$ztmp"' EXIT
+    curl -sSLf -o "$ztmp/$z3_dir.zip" \
+      "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/$z3_dir.zip"
+    [ "$(sha256 "$ztmp/$z3_dir.zip")" = "$z3_sha" ] \
+      || die "z3: checksum mismatch for $z3_dir.zip"
+    unzip -q "$ztmp/$z3_dir.zip" "$z3_dir/bin/z3" -d "$ztmp"
+    # The release needs glibc 2.39 or later; try it before it replaces anything.
+    z3_ok "$ztmp/$z3_dir/bin/z3" \
+      || die "z3: the $z3_dir build does not run here; install z3 $Z3_VERSION by hand"
+    mkdir -p "$PREFIX"
+    install -m 755 "$ztmp/$z3_dir/bin/z3" "$PREFIX/z3"
+    rm -rf "$ztmp"
+    trap - EXIT
+    z3_prefix="$PREFIX"
+    say "z3: installed $("$PREFIX/z3" --version) as $PREFIX/z3"
+  elif [ -n "$z3_path" ]; then
+    say "z3: $("$z3_path" --version), not $Z3_VERSION; resource-limited verdicts may differ."
+  else
+    die "z3 is not on PATH: brew install z3, or apt-get install z3"
+  fi
+  if [ -n "$z3_prefix" ] && [ -n "$z3_path" ] && [ "$z3_path" != "$PREFIX/z3" ]; then
+    say "z3: $z3_path comes first on PATH; put $PREFIX ahead of it."
+  fi
+}
 
 # Eldarica: the native build of the release, which needs no Java.
-case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64)
-    eld_asset=eldarica-arm64-osx.gz
-    eld_sha=8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93 ;;
-  Linux-x86_64)
-    eld_asset=eldarica-x86-linux-static.gz
-    eld_sha=6815742c34e92d26b379006029eeeb1877757947206b5af9c2f7ff61a5e9440d ;;
-  *)
-    eld_asset="" ;;
-esac
-if command -v eld >/dev/null && eld -h 2>&1 | head -1 | grep -q "v$ELDARICA_VERSION\$"; then
-  say "eldarica: $(eld -h 2>&1 | head -1) at $(command -v eld)"
-elif [ -z "$eld_asset" ]; then
-  say "eldarica: no native build for $(uname -s) $(uname -m); the release's" \
-      "eldarica-bin-$ELDARICA_VERSION.zip runs on a JVM. Skipping."
-else
-  etmp="$(mktemp -d)"
-  trap 'rm -rf "$etmp"' EXIT
-  curl -sSLf -o "$etmp/$eld_asset" \
-    "https://github.com/uuverifiers/eldarica/releases/download/v$ELDARICA_VERSION/$eld_asset"
-  [ "$(sha256 "$etmp/$eld_asset")" = "$eld_sha" ] \
-    || die "eldarica: checksum mismatch for $eld_asset"
-  gunzip -c "$etmp/$eld_asset" > "$etmp/eld"
-  mkdir -p "$PREFIX"
-  install -m 755 "$etmp/eld" "$PREFIX/eld"
-  rm -rf "$etmp"
-  say "eldarica: installed $("$PREFIX/eld" -h 2>&1 | head -1) as $PREFIX/eld"
-fi
+install_eldarica() {
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64)
+      eld_asset=eldarica-arm64-osx.gz
+      eld_sha=8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93 ;;
+    Linux-x86_64)
+      eld_asset=eldarica-x86-linux-static.gz
+      eld_sha=6815742c34e92d26b379006029eeeb1877757947206b5af9c2f7ff61a5e9440d ;;
+    *)
+      eld_asset="" ;;
+  esac
+  if command -v eld >/dev/null && eld -h 2>&1 | head -1 | grep -q "v$ELDARICA_VERSION\$"; then
+    say "eldarica: $(eld -h 2>&1 | head -1) at $(command -v eld)"
+  elif [ -z "$eld_asset" ]; then
+    if [ "${1:-}" = alone ]; then
+      die "eldarica: no native build for $(uname -s) $(uname -m); the release's eldarica-bin-$ELDARICA_VERSION.zip runs on a JVM"
+    fi
+    say "eldarica: no native build for $(uname -s) $(uname -m); the release's" \
+        "eldarica-bin-$ELDARICA_VERSION.zip runs on a JVM. Skipping."
+  else
+    etmp="$(mktemp -d)"
+    trap 'rm -rf "$etmp"' EXIT
+    curl -sSLf -o "$etmp/$eld_asset" \
+      "https://github.com/uuverifiers/eldarica/releases/download/v$ELDARICA_VERSION/$eld_asset"
+    [ "$(sha256 "$etmp/$eld_asset")" = "$eld_sha" ] \
+      || die "eldarica: checksum mismatch for $eld_asset"
+    gunzip -c "$etmp/$eld_asset" > "$etmp/eld"
+    mkdir -p "$PREFIX"
+    install -m 755 "$etmp/eld" "$PREFIX/eld"
+    rm -rf "$etmp"
+    trap - EXIT
+    say "eldarica: installed $("$PREFIX/eld" -h 2>&1 | head -1) as $PREFIX/eld"
+  fi
+}
 
 # Golem: the release's static build, an archive holding the one binary.
-case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64)
-    golem_asset=golem-arm-osx.tar.bz2
-    golem_sha=a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc ;;
-  Darwin-x86_64)
-    golem_asset=golem-x64-osx.tar.bz2
-    golem_sha=0c1a2855b1c64bbb43d472d87794134d2cce2d1df1f7859b8be7bb148eb561ad ;;
-  Linux-x86_64)
-    golem_asset=golem-x64-linux.tar.bz2
-    golem_sha=8209e804c6d4870e52d8d53b605a19145309445bffbd7e89f3ab4db31afdc490 ;;
-  *)
-    golem_asset="" ;;
-esac
-if command -v golem >/dev/null && golem --version 2>&1 | grep -q "$GOLEM_VERSION"; then
-  say "golem: $(golem --version 2>&1 | head -1) at $(command -v golem)"
-elif [ -z "$golem_asset" ]; then
-  say "golem: no release build for $(uname -s) $(uname -m). Skipping."
-else
-  gtmp="$(mktemp -d)"
-  trap 'rm -rf "$gtmp"' EXIT
-  curl -sSLf -o "$gtmp/$golem_asset" \
-    "https://github.com/usi-verification-and-security/golem/releases/download/v$GOLEM_VERSION/$golem_asset"
-  [ "$(sha256 "$gtmp/$golem_asset")" = "$golem_sha" ] \
-    || die "golem: checksum mismatch for $golem_asset"
-  tar -xjf "$gtmp/$golem_asset" -C "$gtmp" golem
-  mkdir -p "$PREFIX"
-  install -m 755 "$gtmp/golem" "$PREFIX/golem"
-  rm -rf "$gtmp"
-  say "golem: installed $("$PREFIX/golem" --version 2>&1 | head -1) as $PREFIX/golem"
-fi
-
-if [ "${1:-}" = "--solvers" ]; then
-  case ":$PATH:" in
-    *":$PREFIX:"*) ;;
-    *) say "Add $PREFIX to PATH for the solvers." ;;
+install_golem() {
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64)
+      golem_asset=golem-arm-osx.tar.bz2
+      golem_sha=a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc ;;
+    Darwin-x86_64)
+      golem_asset=golem-x64-osx.tar.bz2
+      golem_sha=0c1a2855b1c64bbb43d472d87794134d2cce2d1df1f7859b8be7bb148eb561ad ;;
+    Linux-x86_64)
+      golem_asset=golem-x64-linux.tar.bz2
+      golem_sha=8209e804c6d4870e52d8d53b605a19145309445bffbd7e89f3ab4db31afdc490 ;;
+    *)
+      golem_asset="" ;;
   esac
-  exit 0
-fi
+  if command -v golem >/dev/null && golem --version 2>&1 | grep -q "$GOLEM_VERSION"; then
+    say "golem: $(golem --version 2>&1 | head -1) at $(command -v golem)"
+  elif [ -z "$golem_asset" ]; then
+    if [ "${1:-}" = alone ]; then
+      die "golem: no release build for $(uname -s) $(uname -m)"
+    fi
+    say "golem: no release build for $(uname -s) $(uname -m). Skipping."
+  else
+    gtmp="$(mktemp -d)"
+    trap 'rm -rf "$gtmp"' EXIT
+    curl -sSLf -o "$gtmp/$golem_asset" \
+      "https://github.com/usi-verification-and-security/golem/releases/download/v$GOLEM_VERSION/$golem_asset"
+    [ "$(sha256 "$gtmp/$golem_asset")" = "$golem_sha" ] \
+      || die "golem: checksum mismatch for $golem_asset"
+    tar -xjf "$gtmp/$golem_asset" -C "$gtmp" golem
+    mkdir -p "$PREFIX"
+    install -m 755 "$gtmp/golem" "$PREFIX/golem"
+    rm -rf "$gtmp"
+    trap - EXIT
+    say "golem: installed $("$PREFIX/golem" --version 2>&1 | head -1) as $PREFIX/golem"
+  fi
+}
+
+case "$mode" in
+  --eldarica) install_eldarica alone ;;
+  --golem) install_golem alone ;;
+  "" | --solvers | --liquid)
+    install_z3
+    install_eldarica
+    install_golem
+    ;;
+esac
+
+case "$mode" in
+  --solvers | --eldarica | --golem)
+    case ":$PATH:" in
+      *":$PREFIX:"*) ;;
+      *) say "Add $PREFIX to PATH for the solvers." ;;
+    esac
+    exit 0
+    ;;
+esac
 
 # GHC and cabal, from ghcup. bench/liquid/cabal.project names ghc-$GHC_VERSION,
 # so the defaults ghcup sets do not matter to the build.
@@ -147,7 +186,7 @@ GHCUP_BIN="$(ghcup whereis bindir)"
 say "ghc: $("$GHCUP_BIN/ghc-$GHC_VERSION" --version)"
 say "cabal: $("$GHCUP_BIN/cabal-$CABAL_VERSION" --version | head -1)"
 
-if [ "${1:-}" = "--liquid" ]; then
+if [ "$mode" = "--liquid" ]; then
   # The first build compiles LiquidHaskell (several minutes). The versions are
   # those of cabal.project.freeze.
   cd "$HERE/liquid"
