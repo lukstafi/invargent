@@ -253,6 +253,22 @@ let skip_non_63_bit_fixture run =
       skip_if (Sys.int_size <> 63) "63-bit int fixture";
       run ())
 
+(* Every fixture compared by a runnable golden case in [tests], with whether
+   it needs 63-bit ints. Cases skipped with [~todo_reason] are excluded so no
+   target goes uncompared silently. *)
+let golden_targets : (string, bool) Hashtbl.t = Hashtbl.create 300
+
+let register_golden_target ?(needs_63_bit=false) name =
+  let prev = Option.value ~default:false (Hashtbl.find_opt golden_targets name) in
+  Hashtbl.replace golden_targets name (prev || needs_63_bit)
+
+let compare_additional_target name =
+  register_golden_target name;
+  fun out ->
+    assert_equal ~cmp:equal_signature_tokens ~printer:(fun x -> x)
+      (input_file (example_path name ^ ".gadti.target"))
+      (input_file (out ^ ".gadti"))
+
 let test_case ?description ?around ?todo_reason
     ?(test_annot=false) ?(full_annot=test_annot) ?(do_ml=true) ?(cmp_sig=equal_signature_tokens)
     ?drop_assert_false
@@ -263,6 +279,11 @@ let test_case ?description ?around ?todo_reason
     ?abd_rotations ?num_abd_timeout
     ?num_abd_fail_timeout ?nodeadcode ?iterations_timeout
     ?(after=fun _ -> ()) file =
+  if Option.is_none todo_reason then (
+    let needs_63_bit = match around with
+      | Some f -> f == skip_non_63_bit_fixture
+      | None -> false in
+    register_golden_target ~needs_63_bit (Filename.basename file));
   fixture_case ?description ?around ?todo_reason file @@ fun case ->
   if !debug then Printexc.record_backtrace true;
   Terms.reset_state ();
@@ -1063,6 +1084,160 @@ let hole_avl_skipped () =
   replace_once ~sub:"    | Empty -> assert false" ~by:"    | Empty -> let y = assert false in ?"
     (avl_before "let rotl")
 
+let decode_strict_utf8_json s =
+  assert_bool "JSON output must be valid UTF-8" (String.is_valid_utf_8 s);
+  let len = String.length s in
+  let i = ref 0 in
+  let skip_ws () =
+    while !i < len && match s.[!i] with ' ' | '\n' | '\r' | '\t' -> true | _ -> false do
+      incr i
+    done in
+  let expect c =
+    if !i >= len || s.[!i] <> c then
+      assert_failure (Printf.sprintf "JSON: expected %C at %d" c !i);
+    incr i in
+  let expect_lit lit =
+    let n = String.length lit in
+    if !i + n > len || String.sub s !i n <> lit then
+      assert_failure (Printf.sprintf "JSON: expected %s at %d" lit !i);
+    i := !i + n in
+  let is_digit = function '0'..'9' -> true | _ -> false in
+  let parse_string () =
+    expect '"';
+    let buf = Buffer.create 32 in
+    while !i < len && s.[!i] <> '"' do
+      let c = s.[!i] in
+      if Char.code c < 0x20 then
+        assert_failure (Printf.sprintf "JSON: unescaped control byte at %d" !i);
+      incr i;
+      if c = '\\' then begin
+        if !i >= len then assert_failure "JSON: truncated escape";
+        match s.[!i] with
+        | '"' -> Buffer.add_char buf '"'; incr i
+        | '\\' -> Buffer.add_char buf '\\'; incr i
+        | '/' -> Buffer.add_char buf '/'; incr i
+        | 'b' -> Buffer.add_char buf '\b'; incr i
+        | 'f' -> Buffer.add_char buf '\012'; incr i
+        | 'n' -> Buffer.add_char buf '\n'; incr i
+        | 'r' -> Buffer.add_char buf '\r'; incr i
+        | 't' -> Buffer.add_char buf '\t'; incr i
+        | 'u' ->
+          incr i;
+          if !i + 4 > len then assert_failure "JSON: truncated \\u escape";
+          let hex = String.sub s !i 4 in
+          String.iter (function
+              | '0'..'9' | 'a'..'f' | 'A'..'F' -> ()
+              | _ -> assert_failure "JSON: bad \\u hex digit") hex;
+          i := !i + 4;
+          Buffer.add_utf_8_uchar buf (Uchar.of_int (int_of_string ("0x" ^ hex)))
+        | _ -> assert_failure "JSON: bad escape"
+      end else Buffer.add_char buf c
+    done;
+    expect '"';
+    Buffer.contents buf in
+  let parse_number () =
+    let start = !i in
+    if !i < len && s.[!i] = '-' then incr i;
+    if !i >= len then assert_failure "JSON: bare '-'";
+    (match s.[!i] with
+     | '0' -> incr i
+     | '1'..'9' ->
+       incr i;
+       while !i < len && is_digit s.[!i] do incr i done
+     | _ -> assert_failure (Printf.sprintf "JSON: bad number at %d" !i));
+    if !i < len && s.[!i] = '.' then begin
+      incr i;
+      if !i >= len || not (is_digit s.[!i]) then
+        assert_failure (Printf.sprintf "JSON: missing fraction digits at %d" !i);
+      while !i < len && is_digit s.[!i] do incr i done
+    end;
+    if !i < len && (s.[!i] = 'e' || s.[!i] = 'E') then begin
+      incr i;
+      if !i < len && (s.[!i] = '+' || s.[!i] = '-') then incr i;
+      if !i >= len || not (is_digit s.[!i]) then
+        assert_failure (Printf.sprintf "JSON: missing exponent digits at %d" !i);
+      while !i < len && is_digit s.[!i] do incr i done
+    end;
+    `Num (String.sub s start (!i - start)) in
+  let rec parse_value () =
+    skip_ws ();
+    if !i >= len then assert_failure "JSON: unexpected EOF";
+    match s.[!i] with
+    | '"' -> `Str (parse_string ())
+    | '{' ->
+      incr i; skip_ws ();
+      if !i < len && s.[!i] = '}' then (incr i; `Obj [])
+      else begin
+        let fields = ref [] in
+        let more = ref true in
+        while !more do
+          skip_ws ();
+          let k = parse_string () in
+          skip_ws (); expect ':';
+          let v = parse_value () in
+          fields := (k, v) :: !fields;
+          skip_ws ();
+          if !i < len && s.[!i] = ',' then incr i else more := false
+        done;
+        expect '}';
+        `Obj (List.rev !fields)
+      end
+    | '[' ->
+      incr i; skip_ws ();
+      if !i < len && s.[!i] = ']' then (incr i; `Arr [])
+      else begin
+        let items = ref [] in
+        let more = ref true in
+        while !more do
+          items := parse_value () :: !items;
+          skip_ws ();
+          if !i < len && s.[!i] = ',' then incr i else more := false
+        done;
+        expect ']';
+        `Arr (List.rev !items)
+      end
+    | 't' -> expect_lit "true"; `Bool true
+    | 'f' -> expect_lit "false"; `Bool false
+    | 'n' -> expect_lit "null"; `Null
+    | '-' | '0'..'9' -> parse_number ()
+    | c -> assert_failure (Printf.sprintf "JSON: unexpected %C at %d" c !i) in
+  let v = parse_value () in
+  skip_ws ();
+  assert_equal ~printer:string_of_int len !i;
+  v
+
+let jfield k = function
+  | `Obj fs ->
+    (match List.assoc_opt k fs with
+     | Some v -> v
+     | None -> assert_failure ("JSON: missing field " ^ k))
+  | _ -> assert_failure ("JSON: expected object for field " ^ k)
+
+let assert_withheld_json ~expected_patterns ~reason_substr src =
+  let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+  assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+  assert_equal ~printer:(String.concat ", ") [] produced;
+  assert_equal ~printer:Fun.id (incomplete_note 1) err;
+  let doc = decode_strict_utf8_json out in
+  let split = match jfield "holes" doc with
+    | `Arr [h] -> jfield "split" h
+    | _ -> assert_failure "expected one hole in JSON" in
+  assert_equal ~msg:"replacement must be null" `Null (jfield "replacement" split);
+  (match jfield "reason" split with
+   | `Str msg ->
+     assert_bool (Printf.sprintf "expected %S in reason %S" reason_substr msg)
+       (contains msg reason_substr)
+   | _ -> assert_failure "expected string reason");
+  match jfield "arms" split with
+  | `Arr arms ->
+    let pats = List.map (fun a ->
+        assert_equal ~msg:"open arm" (`Bool false) (jfield "assert_false" a);
+        match jfield "pattern" a with
+        | `Str p -> p
+        | _ -> assert_failure "expected string pattern") arms in
+    assert_equal ~printer:(String.concat ", ") expected_patterns pats
+  | _ -> assert_failure "expected arms array"
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       assert_hole_report hole_bad {hole|File "<src>", line 2, characters 13-14:
@@ -1244,20 +1419,23 @@ let g = missing
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id "" err;
-      (* The error follows the report; its location line may wrap. *)
-      assert_bool out (String.starts_with ~prefix:{hole|File "<src>", line 1, characters 8-9:
+      assert_equal ~printer:Fun.id {hole|File "<src>", line 1, characters 8-9:
 Hole in f : ∀a. a
   goal: any type
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole} out &&
-                       contains out "Undefined variable missing");
+File "<src>", line 2, characters 8-15:
+Undefined variable missing
+
+|hole} out;
       let status, out, err, _ = run_hole_cli ~args:["-holes_json"] {hole|let f = ?
 let g = missing
 |hole} in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
       assert_bool out (contains out "\"status\": \"goal\"" &&
                        not (contains out "Undefined"));
-      assert_bool err (contains err "Undefined variable missing"));
+      assert_equal ~printer:Fun.id
+        (incomplete_note 1 ^ "File \"<src>\", line 2, characters 8-15:\nUndefined variable missing\n\n")
+        err);
   "#432: an earlier definition of the same name keeps its own scheme" >:: (fun () ->
       let status, out, _, _ = run_hole_cli ~args:["-holes_json"] {hole|let f = 0
 let h = fun x -> ?
@@ -1284,8 +1462,7 @@ let rotr = fun x -> let y = assert false in ?
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id "" err;
-      (* The error follows the report; its location line may wrap. *)
-      assert_bool out (String.starts_with ~prefix:{hole|File "<src>", line 1, characters 8-9:
+      assert_equal ~printer:Fun.id {hole|File "<src>", line 1, characters 8-9:
 Hole in f : ∀a. a
   goal: any type
 File "<src>", line 2, characters 9-10:
@@ -1298,8 +1475,10 @@ File "<src>", line 4, characters 44-45:
 Hole in rotr
   goal: unsolved: inference did not finish this definition
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole} out &&
-                       contains out "Undefined variable missing"));
+File "<src>", line 2, characters 12-19:
+Undefined variable missing
+
+|hole} out);
   "#432: earlier definitions keep their declared schemes, contradictions included" >:: (fun () ->
       assert_hole_report {hole|let builtin_progseq = 0
 external let even : ∀n,k[k = 1/2 n]. Integer n → Bool = "fun _ -> true"
@@ -1414,9 +1593,965 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
   "#432: named holes are refused at the token" >:: (fun () ->
       let status, out = run_invargent_cli_on_source [] "let f = fun x -> f ?x\n" in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
-      (* A long temporary path can wrap the location line. *)
-      assert_bool out (contains out "line 1," && contains out "characters 19-21:" &&
-                       contains out "Named holes (?x) are not supported yet"));
+      match String.split_on_char '\n' out with
+      | loc_line :: msg :: _ ->
+        assert_bool loc_line
+          (String.starts_with ~prefix:"File \"" loc_line &&
+           String.ends_with ~suffix:".gadt\", line 1, characters 19-21:" loc_line);
+        assert_bool msg (contains msg "Named holes (?x) are not supported yet")
+      | _ -> assert_failure out);
+  "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
+      let source = avl_before "let rotr" ^ {hole|let rotr :
+   ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i) =
+  fun l x r ->
+    ematch l with ?
+|hole} in
+      let expected = {hole|File "<src>", line 32, characters 18-19:
+Hole in rotr : ∀k, n, a[n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k]. Avl (a, n) → a → Avl (a, k) → ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)
+  goal: ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)
+  given: n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k
+  l : Avl (a, n)
+  x : a
+  r : Avl (a, k)
+  split on Avl (a, n):
+    | Empty -> assert false
+    | Node (x1, x2, x3, x4) -> ?
+      goal: ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)
+      given: i + 1 = n ∧ n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k ∧ i=max (j, m) ∧ j ≤ m + 2 ∧ m ≤ j + 2 ∧ 0 ≤ m ∧ 0 ≤ j
+      l : Avl (a, n)
+      x : a
+      r : Avl (a, k)
+      x1 : Avl (a, j)
+      x2 : a
+      x3 : Avl (a, m)
+      x4 : Integer (i + 1)
+  in scope:
+    singleton : ∀a. a → Avl (a, 1)
+    create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole} in
+      assert_hole_report source expected;
+      assert_hole_report ~args:["-new_search"] source expected);
+  "#432 split: unwritten rotr inner ematch lr refutes Empty" >:: (fun () ->
+      let source = replace_once
+          ~sub:{hole|        ematch lr with
+        | Empty -> assert false
+        | Node (lrl, lrx, lrr, _) ->
+          let l' = create ll lx lrl in
+          let r' = create lrr x r in
+          create l' lrx r'|hole}
+          ~by:"        ematch lr with ?"
+          (avl_before "let rotl") in
+      assert_hole_report source {hole|File "<src>", line 36, characters 23-24:
+Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
+  goal: ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
+  given: k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j
+  l : Avl (a, k)
+  x : a
+  r : Avl (a, n)
+  lr : Avl (a, j)
+  lx : a
+  ll : Avl (a, i)
+  split on Avl (a, j):
+    | Empty -> assert false
+    | Node (x1, x2, x3, x4) -> ?
+      goal: ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
+      given: m + 1 = j ∧ k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ m=max (n1, k1) ∧ n1 ≤ k1 + 2 ∧ k1 ≤ n1 + 2 ∧ 0 ≤ k1 ∧ 0 ≤ n1
+      l : Avl (a, k)
+      x : a
+      r : Avl (a, n)
+      lr : Avl (a, j)
+      lx : a
+      ll : Avl (a, i)
+      x1 : Avl (a, n1)
+      x2 : a
+      x3 : Avl (a, k1)
+      x4 : Integer (m + 1)
+  in scope:
+    singleton : ∀a. a → Avl (a, 1)
+    create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: height with written scheme opens both arms" >:: (fun () ->
+      let source = avl_before "let height" ^
+        "let height : ∀n, a. Avl (a, n) → Integer n = fun t -> match t with ?\n" in
+      assert_hole_report source {hole|File "<src>", line 18, characters 71-72:
+Hole in height : ∀n, a. Avl (a, n) → Integer n
+  goal: Integer n
+  t : Avl (a, n)
+  split on Avl (a, n):
+    | Empty -> ?
+      goal: Integer n
+      given: 0 = n
+      t : Avl (a, n)
+    | Node (x1, x2, x3, x4) -> ?
+      goal: Integer n
+      given: k + 1 = n ∧ k=max (i, j) ∧ i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ j ∧ 0 ≤ i
+      t : Avl (a, n)
+      x1 : Avl (a, i)
+      x2 : a
+      x3 : Avl (a, j)
+      x4 : Integer (k + 1)
+  in scope:
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: opened package refutes impossible arm and pins JSON" >:: (fun () ->
+      let source = {hole|datatype T : int
+datacons A : ∀k[k = 0]. Integer k ⟶ T k
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let produce : Integer 0 → ∃k[1 ≤ k]. T k = "fun _ -> B 1"
+let f x = let y = produce x in match y with ?
+|hole} in
+      assert_hole_report source {hole|File "<src>", line 5, characters 44-45:
+Hole in f : ∀a. Integer 0 → a
+  goal: any type
+  given: 1 ≤ n
+  x : Integer 0
+  y : T n
+  split on T n:
+    | A _ -> assert false
+    | B x1 -> ?
+      goal: any type
+      given: k = n ∧ 1 ≤ n ∧ 1 ≤ k
+      x : Integer 0
+      y : T n
+      x1 : Integer k
+  in scope:
+    produce : Integer 0 → ∃k[1 ≤ k].T k
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let status, out, err, produced = run_hole_cli ~args:["-holes_json"] source in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id (incomplete_note 1) err;
+      assert_equal ~printer:Fun.id {hole|{"file": "<src>", "holes": [{"start": {"line": 5, "col": 44, "offset": 224}, "end": {"line": 5, "col": 45, "offset": 225}, "item": "f", "scheme": "∀a. Integer 0 → a", "status": "goal", "goal": "a", "any_type": true, "given": ["1 ≤ n"], "requires": [], "variables": [{"name": "x", "type": "Integer 0", "local": true}, {"name": "y", "type": "T n", "local": true}, {"name": "produce", "type": "Integer 0 → ∃k[1 ≤ k].T k", "local": false}], "split": {"scrutinee": "T n", "reason": null, "arms": [{"pattern": "A _", "assert_false": true}, {"pattern": "B x1", "assert_false": false, "status": "goal", "goal": "a", "any_type": true, "given": ["k = n", "1 ≤ n", "1 ≤ k"], "requires": [], "variables": [{"name": "x", "type": "Integer 0", "local": true}, {"name": "y", "type": "T n", "local": true}, {"name": "x1", "type": "Integer k", "local": true}]}], "replacement": {"start": {"line": 5, "col": 31, "offset": 211}, "end": {"line": 5, "col": 45, "offset": 225}, "text": "(match y with | A _ -> assert false\n| B x1 -> ?)"}}}]}
+|hole} out);
+  "#432 split: type-indexed GADT refutes clash and polymorphic eval refines goal" >:: (fun () ->
+      assert_hole_report {hole|datatype Expr : type
+datacons EInt : Integer 0 ⟶ Expr (Integer 0)
+datacons EBool : Bool ⟶ Expr Bool
+let eval_bool : Expr Bool → Bool = fun e -> match e with ?
+let eval : ∀a. Expr a → a = fun e -> match e with ?
+|hole} {hole|File "<src>", line 4, characters 59-60:
+Hole in eval_bool : Expr Bool → Bool
+  goal: Bool
+  e : Expr Bool
+  split on Expr Bool:
+    | EInt _ -> assert false
+    | EBool x1 -> ?
+      goal: Bool
+      e : Expr Bool
+      x1 : Bool
+File "<src>", line 5, characters 54-55:
+Hole in eval : ∀a. Expr a → a
+  goal: a
+  e : Expr a
+  split on Expr a:
+    | EInt x1 -> ?
+      goal: Integer 0
+      e : Expr (Integer 0)
+      x1 : Integer 0
+    | EBool x1 -> ?
+      goal: Bool
+      e : Expr Bool
+      x1 : Bool
+  in scope:
+    eval_bool : Expr Bool → Bool
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: order, lattice, and false-guarded constructors" >:: (fun () ->
+      assert_hole_report {hole|order Lo <= Hi
+lattice LA, LB
+datatype Level : order
+datacons Low : Level Lo
+datacons High : Level Hi
+let f_ord : Level Hi → Bool = fun x -> match x with ?
+datatype LTag : lattice
+datacons LTA : LTag LA
+datacons LTB : LTag LB
+let f_lat : LTag LA → Bool = fun x -> match x with ?
+datatype BadC
+datacons OkC : BadC
+datacons DeadC : ∀a[false]. a ⟶ BadC
+let f_cfalse : BadC → Bool = fun x -> match x with ?
+|hole} {hole|File "<src>", line 6, characters 54-55:
+Hole in f_ord : Level Hi → Bool
+  goal: Bool
+  x : Level Hi
+  split on Level Hi:
+    | Low -> assert false
+    | High -> ?
+      goal: Bool
+      x : Level Hi
+File "<src>", line 10, characters 53-54:
+Hole in f_lat : LTag LA → Bool
+  goal: Bool
+  x : LTag LA
+  split on LTag LA:
+    | LTA -> ?
+      goal: Bool
+      x : LTag LA
+    | LTB -> assert false
+  in scope:
+    f_ord : Level Hi → Bool
+File "<src>", line 14, characters 53-54:
+Hole in f_cfalse : BadC → Bool
+  goal: Bool
+  x : BadC
+  split on BadC:
+    | OkC -> ?
+      goal: Bool
+      x : BadC
+    | DeadC _ -> assert false
+  in scope:
+    f_lat : LTag LA → Bool
+    f_ord : Level Hi → Bool
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: inferred scheme precondition refutes arm in body but not in test" >:: (fun () ->
+      assert_hole_report {hole|datatype T : int
+datacons Z : T 0
+datacons Pos : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let need_pos : ∀k[1 ≤ k]. T k → Bool = "fun _ -> true"
+external let any_t : ∀k. () → T k = "fun _ -> Z"
+let rec g = fun b t ->
+  if b then need_pos t else match t with ?
+  test let u = any_t () in match u with ?
+|hole} {hole|File "<src>", line 7, characters 41-42:
+Hole in g : ∀n[1 ≤ n]. Bool → T n → Bool
+  goal: Bool
+  b : Bool
+  t : T n
+  split on T n:
+    | Z -> assert false
+    | Pos x1 -> ?
+      goal: Bool
+      given: k = n ∧ 1 ≤ k
+      b : Bool
+      t : T n
+      x1 : Integer k
+  in scope:
+    g : ∀n[1 ≤ n]. Bool → T n → Bool
+    any_t : ∀k. () → T k
+    need_pos : ∀k[1 ≤ k]. T k → Bool
+File "<src>", line 8, characters 40-41:
+Hole in g : ∀n[1 ≤ n]. Bool → T n → Bool
+  goal: Bool
+  u : T k
+  split on T k:
+    | Z -> ?
+      goal: Bool
+      given: 0 = k
+      u : T k
+    | Pos x1 -> ?
+      goal: Bool
+      given: i = k ∧ 1 ≤ i
+      u : T k
+      x1 : Integer i
+  in scope:
+    g : ∀n[1 ≤ n]. Bool → T n → Bool
+    any_t : ∀k. () → T k
+    need_pos : ∀k[1 ≤ k]. T k → Bool
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: call scrutinee, Bool, Tuple with collision avoidance, and constructor requires" >:: (fun () ->
+      let source = avl_before "let create" ^ {hole|let cmp = fun x y -> match compare x y with ?
+let tup : ∀a, b. (a, b) → a = fun x1 -> match x1 with ?
+let unit_split : () → Bool = fun u -> match u with ?
+let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Bool → Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun b l x r ->
+    eif height l <= height r then Node (l, x, r, match b with ?)
+    else Node (l, x, r, height l + 1)
+|hole} in
+      assert_hole_report source {hole|File "<src>", line 22, characters 44-45:
+Hole in cmp : ∀a, b. b → b → a
+  goal: any type
+  x : b
+  y : b
+  split on LinOrder:
+    | LT -> ?
+      goal: any type
+      x : b
+      y : b
+    | EQ -> ?
+      goal: any type
+      x : b
+      y : b
+    | GT -> ?
+      goal: any type
+      x : b
+      y : b
+  in scope:
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
+File "<src>", line 23, characters 58-59:
+Hole in tup : ∀a, b. (a, b) → a
+  goal: a
+  x1 : (a, b)
+  split on (a, b):
+    | (x2, x3) -> ?
+      goal: a
+      x1 : (a, b)
+      x2 : a
+      x3 : b
+  in scope:
+    cmp : ∀a, b. b → b → a
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
+File "<src>", line 24, characters 53-54:
+Hole in unit_split : () → Bool
+  goal: Bool
+  u : ()
+  split on ():
+    | () -> ?
+      goal: Bool
+      u : ()
+  in scope:
+    tup : ∀a, b. (a, b) → a
+    cmp : ∀a, b. b → b → a
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
+File "<src>", line 29, characters 62-63:
+Hole in create : ∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Bool → Avl (a, n) → a → Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
+  goal: Integer i
+  given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
+  requires: i=max (n + 1, k + 1)
+  b : Bool
+  l : Avl (a, n)
+  x : a
+  r : Avl (a, k)
+  split on Bool:
+    | True -> ?
+      goal: Integer i
+      given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
+      requires: i=max (n + 1, k + 1)
+      b : Bool
+      l : Avl (a, n)
+      x : a
+      r : Avl (a, k)
+    | False -> ?
+      goal: Integer i
+      given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
+      requires: i=max (n + 1, k + 1)
+      b : Bool
+      l : Avl (a, n)
+      x : a
+      r : Avl (a, k)
+  in scope:
+    unit_split : () → Bool
+    tup : ∀a, b. (a, b) → a
+    cmp : ∀a, b. b → b → a
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: unsplittable types, primitive with constructor, later constructor, and empty datatype" >:: (fun () ->
+      let source = {hole|datatype Integer : int
+datacons NZero : Integer 0
+let f_int : Integer 0 → Bool = fun x -> match x with ?
+external type Ext = "int"
+datacons MkExt : Ext
+let f_ext : Ext → Bool = fun x -> match x with ?
+datatype Cargo : int
+datacons Load : ∀n[0 ≤ n]. Integer n ⟶ Cargo n
+let f_cargo : Cargo 0 → Bool = fun c -> match c with ?
+datacons Owed : Cargo (-1)
+datatype Void
+let f_void : Void → Bool = fun v -> match v with ?
+let f_free = fun x -> match x with ?
+|hole} in
+      assert_hole_report source {hole|File "<src>", line 3, characters 55-56:
+Hole in f_int : Integer 0 → Bool
+  goal: Bool
+  x : Integer 0
+  split on Integer 0: primitive type Integer cannot be split
+File "<src>", line 6, characters 49-50:
+Hole in f_ext : Ext → Bool
+  goal: Bool
+  x : Ext
+  split on Ext: primitive type Ext cannot be split
+  in scope:
+    f_int : Integer 0 → Bool
+File "<src>", line 9, characters 55-56:
+Hole in f_cargo : Cargo 0 → Bool
+  goal: Bool
+  c : Cargo 0
+  split on Cargo 0: datatype Cargo declares additional constructors later in the file
+  in scope:
+    f_ext : Ext → Bool
+    f_int : Integer 0 → Bool
+File "<src>", line 12, characters 51-52:
+Hole in f_void : Void → Bool
+  goal: Bool
+  v : Void
+  split on Void: datatype Void has no constructors
+  in scope:
+    f_cargo : Cargo 0 → Bool
+    f_ext : Ext → Bool
+    f_int : Integer 0 → Bool
+File "<src>", line 13, characters 35-36:
+Hole in f_free : ∀a, b. b → a
+  goal: any type
+  x : b
+  split on b: the scrutinee's type is not determined
+  in scope:
+    f_void : Void → Bool
+    f_cargo : Cargo 0 → Bool
+    f_ext : Ext → Bool
+    f_int : Integer 0 → Bool
+InvarGenT: 5 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* None of these unsplittable splits emits a replacement. *)
+      let status, out, _, _ = run_hole_cli ~args:["-holes_json"] source in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool out (not (contains out "\"text\":")));
+  "#432 split: ordinary ematch hole unchanged, unwritten ematch split, skipped, unsolved, and nested hole" >:: (fun () ->
+      assert_hole_report {hole|datatype LinOrder
+datacons LT : LinOrder
+datacons EQ : LinOrder
+datacons GT : LinOrder
+external let compare : ∀a. a → a → LinOrder = "fun _ _ -> EQ"
+datatype Z : int
+datacons Z0 : Z 0
+datacons Z1 : ∀k[1 ≤ k]. Integer k ⟶ Z k
+let ematch_plain = fun x y -> ematch compare x y with | LT -> ? | EQ -> True | GT -> False
+let ematch_split = fun x y -> ematch compare x y with ?
+let skipped : Z 0 → Bool → Integer 0 = fun z b ->
+  match z with | Z0 -> 0 | Z1 _ -> let y = assert false in match b with ?
+let both = fun x -> match ? with ?
+|hole} {hole|File "<src>", line 9, characters 62-63:
+Hole in ematch_plain : ∀a. a → a → ∃.Bool
+  goal: ∃.Bool
+  x : a
+  y : a
+  in scope:
+    compare : ∀a. a → a → LinOrder
+File "<src>", line 10, characters 54-55:
+Hole in ematch_split : ∀a, b. b → b → a
+  goal: any type
+  x : b
+  y : b
+  split on LinOrder:
+    | LT -> ?
+      goal: any type
+      x : b
+      y : b
+    | EQ -> ?
+      goal: any type
+      x : b
+      y : b
+    | GT -> ?
+      goal: any type
+      x : b
+      y : b
+  in scope:
+    ematch_plain : ∀a. a → a → ∃.Bool
+    compare : ∀a. a → a → LinOrder
+File "<src>", line 12, characters 72-73:
+Hole in skipped
+  goal: unreached: typing skipped this code
+File "<src>", line 13, characters 26-27:
+Hole in both : ∀a, b. a → b
+  goal: any type
+  x : a
+  in scope:
+    skipped : Z 0 → Bool → Integer 0
+    ematch_split : ∀a, b. b → b → a
+    ematch_plain : ∀a. a → a → ∃.Bool
+    compare : ∀a. a → a → LinOrder
+File "<src>", line 13, characters 33-34:
+Hole in both : ∀a, b. a → b
+  goal: any type
+  x : a
+  split on c: the scrutinee's type is not determined
+  in scope:
+    skipped : Z 0 → Bool → Integer 0
+    ematch_split : ∀a, b. b → b → a
+    ematch_plain : ∀a. a → a → ∃.Bool
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 5 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let status, out, _, produced = run_hole_cli {hole|let f = fun b -> (match b with ?, missing)
+|hole} in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_bool out (contains out "goal: unsolved: inference did not finish this definition"
+                       && contains out "Undefined variable missing"));
+  "#432 split: round-trip replacement on package, written rotr with comment, and nested outer match" >:: (fun () ->
+      let apply_split source =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let reports = ref [] in
+        ignore (InvarGenT.infer ~check:false
+                  ~on_holes:(fun rs -> reports := rs @ !reports)
+                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string source))));
+        let split_r = match List.filter (fun r -> r.Holes.split <> None) !reports with
+          | [r] -> r
+          | rs -> assert_failure (Printf.sprintf "expected 1 split report, got %d" (List.length rs)) in
+        match Holes.split_replacement ~source split_r with
+        | None -> assert_failure "expected a split replacement"
+        | Some rep ->
+          let beg = rep.Holes.rep_start.Lexing.pos_cnum in
+          let end_ = rep.Holes.rep_end.Lexing.pos_cnum in
+          String.sub source 0 beg ^ rep.Holes.rep_text ^
+          String.sub source end_ (String.length source - end_) in
+      (* 1. Package fixture round trip. *)
+      let pkg_src = {hole|datatype T : int
+datacons A : ∀k[k = 0]. Integer k ⟶ T k
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let produce : Integer 0 → ∃k[1 ≤ k]. T k = "fun _ -> B 1"
+let f x = let y = produce x in match y with ?
+|hole} in
+      let pkg_spliced = apply_split pkg_src in
+      let pkg_filled = replace_once ~sub:"| B x1 -> ?"
+          ~by:"| B x1 -> if 1 <= x1 then True else assert false" pkg_spliced in
+      let _, pkg_annot = infer_source pkg_filled in
+      check_and_run pkg_annot;
+      (* 2. Written rotr with comment inside scrutinee preserved. *)
+      let rotr_src = avl_before "let rotr" ^ {hole|let rotr :
+   ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i) =
+  fun l x r ->
+    ematch (* tree *) l with ?
+|hole} in
+      let rotr_spliced = apply_split rotr_src in
+      assert_bool ("comment lost in replacement:\n" ^ rotr_spliced)
+        (contains rotr_spliced "(* tree *)");
+      assert_bool ("Empty arm missing:\n" ^ rotr_spliced)
+        (contains rotr_spliced "| Empty -> assert false");
+      let rotr_filled = replace_once
+          ~sub:"| Node (x1, x2, x3, x4) -> ?"
+          ~by:{hole|| Node (x1, x2, x3, x4) ->
+      eif height x3 <= height x1 then
+        let r' = create x3 x r in
+        create x1 x2 r'
+      else
+        ematch x3 with
+        | Empty -> assert false
+        | Node (lrl, lrx, lrr, _) ->
+          let l' = create x1 x2 lrl in
+          let r' = create lrr x r in
+          create l' lrx r'|hole}
+          rotr_spliced in
+      let rotr_sigs, rotr_annot = infer_source rotr_filled in
+      let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "rotr" rotr_sigs) in
+      let expected = "∀k, n, a[n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k]. Avl (a, n) → a → \
+                      Avl (a, k) → ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)" in
+      assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
+        (signature_tokens expected = signature_tokens actual);
+      check_and_run rotr_annot;
+      (* 3. Nested split in a non-final arm of an outer match: outer arm stays outside. *)
+      let nested_src = {hole|datatype Outer
+datacons X : Outer
+datacons Y : Outer
+let f : Outer → Bool → Integer 0 = fun a b ->
+  match a with
+  | X -> match b with ?
+  | Y -> 0
+|hole} in
+      let nested_spliced = apply_split nested_src in
+      Terms.reset_state ();
+      let parsed_nested = InvarGenT.parse (Lexing.from_string nested_spliced) in
+      let outer_arm_count = List.find_map (function
+          | Terms.LetVal (_, Terms.PVar ("f", _),
+              Terms.Lam (_, [_, _, Terms.Lam (_, [_, _, Terms.App (Terms.Lam (_, cls, _), _, _)], _)], _),
+              _, _) -> Some (List.length cls)
+          | _ -> None) parsed_nested in
+      assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n)
+        (Some 2) outer_arm_count;
+      let nested_filled =
+        replace_once ~sub:"| False -> ?" ~by:"| False -> 0"
+          (replace_once ~sub:"| True -> ?" ~by:"| True -> 0" nested_spliced) in
+      let _, nested_annot = infer_source nested_filled in
+      check_and_run nested_annot;
+      (* 4. False-guarded constructor round trip on both searches. *)
+      let deadc_src = {hole|datatype BadC
+datacons OkC : BadC
+datacons DeadC : ∀a[false]. a ⟶ BadC
+let f_cfalse : BadC → Bool = fun x -> match x with ?
+|hole} in
+      let deadc_spliced = apply_split deadc_src in
+      let deadc_filled = replace_once ~sub:"| OkC -> ?" ~by:"| OkC -> True" deadc_spliced in
+      let _, deadc_annot = infer_source deadc_filled in
+      check_and_run deadc_annot;
+      let status, _, _, _ =
+        run_hole_cli ~args:["-new_search"; "-no_ml"; "-no_sig"] deadc_filled in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status);
+  "#432 split: unannotated top-level call, packaged scrutinee, and ordinary assertion budget" >:: (fun () ->
+      assert_hole_report {hole|external let read_bool : () → Bool = "fun () -> true"
+let r = match read_bool () with ?
+|hole} {hole|File "<src>", line 2, characters 32-33:
+Hole in r : ∀a. a
+  goal: any type
+  split on Bool:
+    | True -> ?
+      goal: any type
+    | False -> ?
+      goal: any type
+  in scope:
+    read_bool : () → Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Completed non-value call binding still enforces the value restriction (#261). *)
+      let completed_nonval = {hole|external let read_bool : () → Bool = "fun () -> true"
+let r = match read_bool () with | True -> (fun x -> x) | False -> (fun x -> x)
+|hole} in
+      let status, out, _, _ = run_hole_cli completed_nonval in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool out (contains out "not a value");
+      (* A plain Fill hole in a non-value call still hits #261, unchanged from stage 1. *)
+      let plain_nonval = "let id x = x\nlet r = id ?\n" in
+      let status, out, _, _ = run_hole_cli plain_nonval in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool out (contains out "goal: unsolved" && contains out "not a value");
+      let pkg_direct = {hole|datatype T : int
+datacons A : ∀k[k = 0]. Integer k ⟶ T k
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let produce : Integer 0 → ∃k[1 ≤ k]. T k = "fun _ -> B 1"
+let f x = match produce x with ?
+|hole} in
+      assert_hole_report pkg_direct {hole|File "<src>", line 5, characters 31-32:
+Hole in f : ∀a. Integer 0 → a
+  goal: any type
+  x : Integer 0
+  split on ∃k[1 ≤ k].T k: cannot split on an existential type; open it with let first
+  in scope:
+    produce : Integer 0 → ∃k[1 ≤ k].T k
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let status, out, _, _ = run_hole_cli ~args:["-holes_json"] pkg_direct in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool out (contains out "\"replacement\": null");
+      (* Ordinary assertion checks keep the unbounded first numeric pass even when
+         [-num_search_rows] is 0, while bounded split checks treat the limit conservatively. *)
+      let n = Defs.VNam (Defs.Int_sort, "n") in
+      let cnj = [
+        Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Lin (1, 1, n), Defs.dummy_loc)));
+        Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Cst (0, 1), Defs.dummy_loc)));
+      ] in
+      let saved = !NumS.search_max_rows in
+      Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
+          NumS.search_max_rows := 0;
+          assert_equal ~msg:"unbounded base refutes under 0-row limit" (Error ())
+            (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:false Defs.empty_q cnj);
+          assert_bool "bounded split check is conservative under 0-row limit"
+            (Result.is_ok
+               (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:true Defs.empty_q cnj)));
+      (* Open-arm requires filtering also respects [!NumS.search_max_rows]: when
+         the row budget drops to 0 right before reporting, it retains [requires]
+         instead of running unbounded. *)
+      let req_src = {hole|datatype Pos : int
+datacons MkPos : ∀k[0 ≤ k]. Integer k ⟶ Pos k
+let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b with ?)
+|hole} in
+      let run_req_hole ~report_rows src =
+        let saved = !NumS.search_max_rows in
+        Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let reports = ref [] in
+            let accept items =
+              if List.exists (function Terms.ILetVal _ | Terms.ILetRecVal _ -> true | _ -> false) items then
+                NumS.search_max_rows := report_rows;
+              Proposer.Accepted in
+            ignore (InvarGenT.infer ~check:false ~accept
+                      ~on_holes:(fun rs -> reports := rs @ !reports)
+                      (Infer.normalize_program (InvarGenT.parse (Lexing.from_string src))));
+            !reports) in
+      let run_req_split ~report_rows =
+        match run_req_hole ~report_rows req_src with
+        | [{ Holes.requires = outer_req;
+             split = Some { Holes.arms = [_, Holes.Open arm1; _, Holes.Open arm2]; _ }; _ }] ->
+          outer_req, arm1.Holes.requires, arm2.Holes.requires
+        | _ -> assert_failure "expected a two-arm Bool split" in
+      let outer_ok, arm1_ok, arm2_ok = run_req_split ~report_rows:8192 in
+      assert_equal ~msg:"outer split drops implied requirement with normal budget" [] outer_ok;
+      assert_equal ~msg:"first arm drops implied requirement with normal budget" [] arm1_ok;
+      assert_equal ~msg:"second arm drops implied requirement with normal budget" [] arm2_ok;
+      let outer_zero, arm1_zero, arm2_zero = run_req_split ~report_rows:0 in
+      assert_bool "outer split retains requirement when report-time row budget is 0"
+        (outer_zero <> []);
+      assert_bool "first arm retains requirement when report-time row budget is 0"
+        (arm1_zero <> []);
+      assert_bool "second arm retains requirement when report-time row budget is 0"
+        (arm2_zero <> []);
+      (* A plain Fill hole must not inherit the split's row budget. *)
+      let plain_req_src = {hole|datatype Pos : int
+datacons MkPos : ∀k[0 ≤ k]. Integer k ⟶ Pos k
+let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b with | _ -> ?)
+|hole} in
+      (match run_req_hole ~report_rows:0 plain_req_src with
+       | [r] ->
+         assert_equal ~msg:"plain hole drops implied requirement even under 0-row split budget"
+           [] r.Holes.requires
+       | _ -> assert_failure "expected one plain hole report"));
+  "#432 split: declaration-point constructor schemes, shadowing, built-ins, and singleton Tuple" >:: (fun () ->
+      (* True : Shade declared AFTER f keeps declaration-point Bool arms but
+         withholds the replacement because inference resolves True in sigma. *)
+      let later_true_src = {hole|let f : Bool → Bool = fun b -> match b with ?
+datatype Shade
+datacons True : Shade
+|hole} in
+      assert_hole_report later_true_src {hole|File "<src>", line 1, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool (replacement withheld: constructor True of Bool is redeclared later in the file, so inference would misresolve the edited pattern):
+    | True -> ?
+      goal: Bool
+      b : Bool
+    | False -> ?
+      goal: Bool
+      b : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_withheld_json ~expected_patterns:["True"; "False"]
+        ~reason_substr:"redeclared later" later_true_src;
+      (* Earlier unary K : Bool ⟶ A poisons parser_unary_vals for multi-arg K on B:
+         keep declaration-point arm facts, withhold replacement. *)
+      let earlier_unary_src = {hole|datatype A
+datacons K : Bool ⟶ A
+datatype B
+datacons K : Bool * Bool ⟶ B
+let f : B → Bool = fun b -> match b with ?
+|hole} in
+      assert_hole_report earlier_unary_src {hole|File "<src>", line 5, characters 43-44:
+Hole in f : B → Bool
+  goal: Bool
+  b : B
+  split on B (replacement withheld: constructor K of B follows an earlier unary declaration of the same name, so the parser would read its pattern as a single tuple argument):
+    | K (x1, x2) -> ?
+      goal: Bool
+      b : B
+      x1 : Bool
+      x2 : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_withheld_json ~expected_patterns:["K (x1, x2)"]
+        ~reason_substr:"earlier unary declaration" earlier_unary_src;
+      (* User constructor named Tuple collides with built-in tuple pattern syntax:
+         keep declaration-point arm facts, withhold replacement. *)
+      let user_tuple_src = {hole|datatype T
+datacons Tuple : T
+let f : T → Bool = fun t -> match t with ?
+|hole} in
+      assert_hole_report user_tuple_src {hole|File "<src>", line 3, characters 43-44:
+Hole in f : T → Bool
+  goal: Bool
+  t : T
+  split on T (replacement withheld: constructor Tuple of T collides with built-in tuple pattern syntax):
+    | () -> ?
+      goal: Bool
+      t : T
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_withheld_json ~expected_patterns:["()"]
+        ~reason_substr:"built-in tuple pattern syntax" user_tuple_src;
+      (* Rebinding edits that DO remain valid must apply, infer, and check. *)
+      let round_trip_edit ~fill_sub ~fill_by src =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let reports = ref [] in
+        ignore (InvarGenT.infer ~check:false
+                  ~on_holes:(fun rs -> reports := rs @ !reports)
+                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string src))));
+        let split_r = match List.filter (fun r -> r.Holes.split <> None) !reports with
+          | [r] -> r
+          | _ -> assert_failure "expected one split report" in
+        let rep = match Holes.split_replacement ~source:src split_r with
+          | Some rep -> rep
+          | None -> assert_failure "expected available split replacement" in
+        let beg = rep.Holes.rep_start.Lexing.pos_cnum in
+        let end_ = rep.Holes.rep_end.Lexing.pos_cnum in
+        let spliced =
+          String.sub src 0 beg ^ rep.Holes.rep_text ^
+          String.sub src end_ (String.length src - end_) in
+        let filled = replace_once ~sub:fill_sub ~by:fill_by spliced in
+        Terms.reset_state ();
+        Infer.reset_state ();
+        ignore (InvarGenT.infer ~check:true
+                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string filled)))) in
+      round_trip_edit ~fill_sub:"| K x1 -> ?" ~fill_by:"| K x1 -> x1" {hole|datatype A
+datacons K : Bool * Bool ⟶ A
+datatype B
+datacons K : Bool ⟶ B
+let f : B → Bool = fun b -> match b with ?
+|hole};
+      round_trip_edit ~fill_sub:"| True -> ?" ~fill_by:"| True -> False" {hole|datatype T
+datacons True : T
+let f : T → Bool = fun t -> match t with ?
+|hole};
+      (* True : Shade declared BEFORE f shadows Bool's True. *)
+      assert_hole_report {hole|datatype Shade
+datacons True : Shade
+let f : Bool → Bool = fun b -> match b with ?
+|hole} {hole|File "<src>", line 3, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool: constructor True of Bool is shadowed
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Same-name constructor redeclared AFTER split on T. *)
+      assert_hole_report {hole|datatype T
+datacons K : T
+let f : T → Bool = fun x -> match x with ?
+datacons K : Bool ⟶ T
+|hole} {hole|File "<src>", line 3, characters 43-44:
+Hole in f : T → Bool
+  goal: Bool
+  x : T
+  split on T: datatype T declares additional constructors later in the file
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Duplicate constructor name BEFORE split shadows the earlier one. *)
+      assert_hole_report {hole|datatype T
+datacons K : T
+datacons K : Bool ⟶ T
+let f : T → Bool = fun x -> match x with ?
+|hole} {hole|File "<src>", line 4, characters 43-44:
+Hole in f : T → Bool
+  goal: Bool
+  x : T
+  split on T: constructor K of T is shadowed
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      (* Custom constructors on Bool or Tuple, and singleton Tuple Bool. *)
+      let custom_and_single = {hole|datacons Maybe : Bool
+let f : Bool → Bool = fun b -> match b with ?
+datacons Other : ()
+let g : () → Bool = fun u -> match u with ?
+let h : Tuple Bool → Bool = fun t -> match t with ?
+|hole} in
+      assert_hole_report custom_and_single {hole|File "<src>", line 2, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool: built-in type Bool has custom constructors
+File "<src>", line 4, characters 44-45:
+Hole in g : () → Bool
+  goal: Bool
+  u : ()
+  split on (): built-in type Tuple has custom constructors
+  in scope:
+    f : Bool → Bool
+File "<src>", line 5, characters 52-53:
+Hole in h : (Bool) → Bool
+  goal: Bool
+  t : (Bool)
+  split on (Bool): built-in type Tuple has custom constructors
+  in scope:
+    g : () → Bool
+    f : Bool → Bool
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_hole_report "let h : Tuple Bool → Bool = fun t -> match t with ?\n" {hole|File "<src>", line 1, characters 52-53:
+Hole in h : (Bool) → Bool
+  goal: Bool
+  t : (Bool)
+  split on (Bool): singleton tuple type Tuple cannot be split
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: local let rec inferred precondition refutes arm inside its body only" >:: (fun () ->
+      assert_hole_report {hole|datatype T : int
+datacons Z : T 0
+datacons Pos : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let need_pos : ∀k[1 ≤ k]. T k → Bool = "fun _ -> true"
+external let any_t : ∀k. () → T k = "fun _ -> Z"
+let outer () =
+  let rec g = fun b t -> if b then need_pos t else match t with ? in
+  let _ = g False (Pos 1) in
+  let u = any_t () in match u with ?
+|hole} {hole|File "<src>", line 7, characters 64-65:
+Hole in outer : ∀a. () → a
+  goal: Bool
+  g : ∀i[1 ≤ i]. Bool → T i → Bool
+  b : Bool
+  t : T k
+  split on T k:
+    | Z -> assert false
+    | Pos x1 -> ?
+      goal: Bool
+      given: i = k ∧ 1 ≤ i
+      g : ∀j[1 ≤ j]. Bool → T j → Bool
+      b : Bool
+      t : T k
+      x1 : Integer i
+  in scope:
+    any_t : ∀k. () → T k
+    need_pos : ∀k[1 ≤ k]. T k → Bool
+File "<src>", line 9, characters 35-36:
+Hole in outer : ∀a. () → a
+  goal: any type
+  given: 1 ≤ 1
+  g : ∀i[1 ≤ i]. Bool → T i → Bool
+  u : T k
+  split on T k:
+    | Z -> ?
+      goal: any type
+      given: 0 = k ∧ 1 ≤ 1
+      g : ∀i[1 ≤ i]. Bool → T i → Bool
+      u : T k
+    | Pos x1 -> ?
+      goal: any type
+      given: i = k ∧ 1 ≤ 1 ∧ 1 ≤ i
+      g : ∀j[1 ≤ j]. Bool → T j → Bool
+      u : T k
+      x1 : Integer i
+  in scope:
+    any_t : ∀k. () → T k
+    need_pos : ∀k[1 ≤ k]. T k → Bool
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole});
+  "#432 split: non-UTF-8 bytes in split prefix withhold replacement and keep strict UTF-8 JSON" >:: (fun () ->
+      let src = "let f : Bool \xe2\x86\x92 Bool = fun b -> match (* caf\xe9 *) b with ?\n" in
+      assert_withheld_json ~expected_patterns:["True"; "False"]
+        ~reason_substr:"non-UTF-8" src);
+  "#432 split: no export on CLI, OCaml printer refusal, and infer_prog refusal" >:: (fun () ->
+      let split_src = "let f : Bool → Bool = fun b -> match b with ?\n" in
+      List.iter (fun args ->
+          let status, out, _, produced = run_hole_cli ~args split_src in
+          let label = String.concat " " args in
+          assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
+          assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
+          assert_bool (label ^ ": split report")
+            (contains out "split on Bool:" && contains out "| True -> ?"))
+        [[]; ["-no_check"]; ["-overwrite_ml"]];
+      let sentinel = Filename.temp_file "invargent_split_sentinel_" ".ml" in
+      Fun.protect ~finally:(fun () -> remove_if_exists sentinel) (fun () ->
+          write_text_file sentinel "let sentinel = ()\n";
+          let status, out, _, _ =
+            run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel] split_src in
+          assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+          assert_bool "split report" (contains out "split on Bool:");
+          assert_equal ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel));
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let parsed = Infer.normalize_program (InvarGenT.parse (Lexing.from_string split_src)) in
+      (match InvarGenT.infer ~check:false parsed with
+       | _ -> assert_failure "inference accepted a split without on_holes"
+       | exception Defs.Report_toplevel (msg, Some loc) ->
+         assert_bool msg (contains msg "typed hole");
+         assert_equal ~printer:string_of_int 46
+           (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let _, annot = InvarGenT.infer ~check:false ~on_holes:ignore
+          (Infer.normalize_program (InvarGenT.parse (Lexing.from_string split_src))) in
+      match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
+      | _ -> assert_failure "the OCaml printer accepted a split"
+      | exception Defs.Report_toplevel (msg, Some loc) ->
+        assert_bool msg (contains msg "typed hole");
+        assert_equal ~printer:string_of_int 46
+          (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
@@ -1521,6 +2656,43 @@ let tests =
                   | None -> file
                   | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
                 Some (place ^ " " ^ msg))) in
+        assert_equal ~printer:(String.concat "\n") [] errors);
+      "#477: every .gadti.target parses back and is compared by a golden case" >:: (fun () ->
+        let dir = Filename.dirname (example_path "pointwise_head") in
+        let suffix = ".gadti.target" in
+        let targets =
+          Sys.readdir dir |> Array.to_list
+          |> List.filter (fun file -> Filename.check_suffix file suffix)
+          |> List.sort String.compare in
+        assert_bool "expected .gadti.target fixtures in examples/" (targets <> []);
+        let saved_file = !Defs.current_file_name in
+        let parse_errors = List.filter_map (fun file ->
+            let name = Filename.chop_suffix file suffix in
+            if Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
+            then None
+            else (
+              Terms.reset_state ();
+              let path = Filename.concat dir file in
+              Defs.current_file_name := file;
+              Fun.protect ~finally:(fun () ->
+                  Defs.current_file_name := saved_file;
+                  Terms.reset_state ()) (fun () ->
+                  match In_channel.with_open_text path (fun input ->
+                      let lexbuf = Lexing.from_channel input in
+                      Lexing.set_filename lexbuf path;
+                      ignore (InvarGenT.parse_signature lexbuf)) with
+                  | () -> None
+                  | exception Defs.Report_toplevel (msg, loc) ->
+                    let place = match loc with
+                      | None -> file
+                      | Some loc -> Format.asprintf "%a" Defs.pr_loc loc in
+                    Some (place ^ " " ^ msg)))) targets in
+        let orphans = List.filter_map (fun file ->
+            let name = Filename.chop_suffix file suffix in
+            if Hashtbl.mem golden_targets name then None else Some file) targets in
+        let errors =
+          parse_errors
+          @ List.map (fun file -> file ^ ": no golden test case compares this target") orphans in
         assert_equal ~printer:(String.concat "\n") [] errors);
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
@@ -1913,6 +3085,56 @@ test (let p = run 3 (S (S Z)) in observe p)
             let shown = reject positive "(positive 1, (assert num 1 <= 0; 0))" in
             assert_bool shown (String.starts_with
                 ~prefix:"File \"<inline source>\", line 3, characters 24-44:" shown)));
+      "#478: error locations stay on one line when the file path is long" >:: (fun () ->
+        let long_path = "/tmp/" ^ String.make 85 'a' ^ "/long_location_test.gadt" in
+        assert_bool "path exceeds 80 characters" (String.length long_path > 80);
+        let pos line bol col =
+          {Lexing.pos_fname = long_path; pos_lnum = line; pos_bol = bol; pos_cnum = bol + col} in
+        let single_loc = Defs.make_loc (pos 1 0 10) (pos 1 0 20) in
+        let multi_loc = Defs.make_loc (pos 1 0 5) (pos 4 30 12) in
+        let expected_single = Printf.sprintf "File \"%s\", line 1, characters 10-20:" long_path in
+        let expected_multi = Printf.sprintf "File \"%s\", lines 1-4, characters 5-12:" long_path in
+        let old_file = !Defs.current_file_name in
+        Defs.current_file_name := long_path;
+        Fun.protect ~finally:(fun () -> Defs.current_file_name := old_file) (fun () ->
+            assert_equal ~printer:Fun.id expected_single
+              (Format.asprintf "%a" Defs.pr_loc_long single_loc);
+            assert_equal ~printer:Fun.id expected_multi
+              (Format.asprintf "%a" Defs.pr_loc_long multi_loc);
+            assert_bool "single-line location stays unbroken inside a box"
+              (contains (Format.asprintf "@[<2>error at@ %a@]" Defs.pr_loc_long single_loc)
+                 expected_single);
+            assert_bool "multi-line location stays unbroken inside a box"
+              (contains (Format.asprintf "@[<2>error at@ %a@]" Defs.pr_loc_long multi_loc)
+                 expected_multi);
+            let buf = Buffer.create 16 in
+            let ppf = Format.formatter_of_buffer buf in
+            Format.pp_set_margin ppf 4;
+            Defs.pr_loc_long ppf Defs.dummy_loc;
+            Format.pp_print_flush ppf ();
+            assert_equal ~printer:Fun.id "{no loc}" (Buffer.contents buf));
+        (* End-to-end CLI check with a temporary file whose path exceeds 80 characters. *)
+        let src_file = Filename.temp_file ("invargent_long_path_" ^ String.make 70 'x' ^ "_") ".gadt" in
+        assert_bool ("temp path exceeds 80 characters: " ^ src_file) (String.length src_file > 80);
+        let base = Filename.chop_suffix src_file ".gadt" in
+        Fun.protect ~finally:(fun () ->
+            List.iter (fun ext -> remove_if_exists (base ^ ext))
+              [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+            write_text_file src_file "let f = fun x -> f ?x\n";
+            let status, out = run_invargent_cli [src_file] in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+            let expected_line = Printf.sprintf "File \"%s\", line 1, characters 19-21:" src_file in
+            assert_bool out (contains out (expected_line ^ "\nNamed holes (?x) are not supported yet"));
+            write_text_file src_file
+              "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n\
+               external let negative : ∀i[i≤0]. Integer i → Integer i = \"fun x -> x\"\n\
+               let bad = function x ->\n  (positive x, negative x)\n";
+            let status, out = run_invargent_cli [src_file] in
+            assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+            let expected_multi_line = Printf.sprintf "File \"%s\", lines 1-4, characters 29-26:" src_file in
+            let expected_note_line = Printf.sprintf "File \"%s\", line 4, characters 3-13:" src_file in
+            assert_bool out (contains out (expected_multi_line ^ "\nNo answer in num:"));
+            assert_bool out (contains out (expected_note_line ^ "\nNote: A guard is required at this call."))));
       "a missing solver predicate names the binding being inferred" >:: (fun () ->
         Terms.reset_state ();
         Infer.reset_state ();
@@ -2283,7 +3505,7 @@ let bad = function arr ->
         assert_scheme ~check:true "Bool" "flag"
           "let rec flag : Bool = let flag = True in flag");
       "#261: a toplevel let generalizes a value" >:: (fun () ->
-        assert_scheme ~check:true "∀a, b. (a → a, b → b)" "pair"
+        assert_scheme ~check:true "∀a, b. ((a → a), (b → b))" "pair"
           "let pair = ((function x -> x), (function y -> y))";
         (* A match of values is a value. *)
         assert_scheme ~check:true "∀a. a → a" "pick"
@@ -7135,7 +8357,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
         ~todo_reason:"#207: no limit (cost only); unannotated passes via fixed_for_retry (see bench/results/results.csv) and is skipped for CI time; binary_plus_harder_annotated checks with the written type"
         ~around:skip_debug_fixture
         "binary_plus_harder";
-      test_case ~around:skip_debug_fixture "binary_plus_harder_annotated";
+      test_case ~around:skip_debug_fixture
+        ~after:(compare_additional_target "binary_plus_harder")
+        "binary_plus_harder_annotated";
       test_case ~around:skip_debug_fixture "flatten_pairs";
       test_case ~around:skip_debug_fixture "flatten_quadrs";
       test_case ~around:skip_debug_fixture ~ty_abd_timeout:3000 ~abd_rotations:4 "flatten_septs";

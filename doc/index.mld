@@ -1,0 +1,77 @@
+{0 InvarGenT API}
+
+InvarGenT's OCaml modules live in five private Dune libraries, so they are not installed as public libraries by [dune install]. Build the API pages together with this index by running [dune build @doc-private].
+
+Because package documentation cannot resolve cross-references to private libraries, this index links each module page by relative URL into Dune's hashed private-library directories ([@c32d1b4d57ae]). [doc/check_api_index.py] checks in CI that every link resolves and every private library page is listed.
+
+{1 Shared front end, checker, and exporters ([invargent_shared])}
+
+Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporters used by both search implementations.
+
+- {{:../invargent_shared@c32d1b4d57ae/Aux/index.html}[Aux]} — General-purpose auxiliary functions and sets ([Ints], [Strings]).
+- {{:../invargent_shared@c32d1b4d57ae/Defs/index.html}[Defs]} — Definitions shared across every sort (locations, variable names, sorts).
+- {{:../invargent_shared@c32d1b4d57ae/Trace/index.html}[Trace]} — Search trace output for [-trace] and [-trace_answers].
+- {{:../invargent_shared@c32d1b4d57ae/OrderClosure/index.html}[OrderClosure]} — Located transitive-closure kernel shared by the order and lattice sorts.
+- {{:../invargent_shared@c32d1b4d57ae/NumDefs/index.html}[NumDefs]} — Definitions for the numeric sort (monomials, linear terms, numeric atoms).
+- {{:../invargent_shared@c32d1b4d57ae/OrderDefs/index.html}[OrderDefs]} — Definitions for the closed-world finite partial-order sort.
+- {{:../invargent_shared@c32d1b4d57ae/LatticeDefs/index.html}[LatticeDefs]} — Definitions for the open-world distributive lattice sort.
+- {{:../invargent_shared@c32d1b4d57ae/LatticeLogic/index.html}[LatticeLogic]} — Stateless decision kernel and equality-orientation helper for the lattice sort.
+- {{:../invargent_shared@c32d1b4d57ae/Terms/index.html}[Terms]} — Term language, formulas, types, substitutions, unification, pretty-printing, and [.gadti] interface generation.
+- {{:../invargent_shared@c32d1b4d57ae/Holes/index.html}[Holes]} — Typed-hole ([?]) reports and JSON serialization.
+- {{:../invargent_shared@c32d1b4d57ae/Lexer/index.html}[Lexer]} — Ocamllex tokenizer for [.gadt] programs.
+- {{:../invargent_shared@c32d1b4d57ae/Parser/index.html}[Parser]} — Ocamlyacc parser for [.gadt] programs.
+- {{:../invargent_shared@c32d1b4d57ae/OCaml/index.html}[OCaml]} — OCaml [.ml] source exporter.
+- {{:../invargent_shared@c32d1b4d57ae/SmtDecls/index.html}[SmtDecls]} — Fail-closed analyzer of opaque SMT-LIB declarations for solver routing and soundness guards.
+- {{:../invargent_shared@c32d1b4d57ae/Smt/index.html}[Smt]} — SMT-LIB 2 printing and incremental SMT solver process interface.
+- {{:../invargent_shared@c32d1b4d57ae/Checker/index.html}[Checker]} — Independent z3-backed checker that regenerates and verifies typing obligations.
+- {{:../invargent_shared@c32d1b4d57ae/Horn/index.html}[Horn]} — Export of typing constraints as constrained Horn clauses and model checking.
+
+{1 Legacy search ([invargent_old_search])}
+
+Constraint generation and fixpoint search coupled to [NumS] and the legacy sort solvers.
+
+- {{:../invargent_old_search@c32d1b4d57ae/Strategy/index.html}[Strategy]} — Registry of proposal strategies and internal retries.
+- {{:../invargent_old_search@c32d1b4d57ae/Joint/index.html}[Joint]} — Joint abduction and algorithms shared across sorts.
+- {{:../invargent_old_search@c32d1b4d57ae/OrderS/index.html}[OrderS]} — Closed-world order sort operations.
+- {{:../invargent_old_search@c32d1b4d57ae/LatticeS/index.html}[LatticeS]} — Open-world distributive lattice sort operations.
+- {{:../invargent_old_search@c32d1b4d57ae/NumS/index.html}[NumS]} — Numeric sort operations (linear solving, projection, abduction, generalization).
+- {{:../invargent_old_search@c32d1b4d57ae/Proposer/index.html}[Proposer]} — Proposer interface and single strategy driver.
+- {{:../invargent_old_search@c32d1b4d57ae/Infer/index.html}[Infer]} — Constraint generation, normalization, and per-item inference driver.
+- {{:../invargent_old_search@c32d1b4d57ae/DisjElim/index.html}[DisjElim]} — Multi-sort disjunction elimination and anti-unification.
+- {{:../invargent_old_search@c32d1b4d57ae/Abduction/index.html}[Abduction]} — Multi-sort constraint abduction.
+- {{:../invargent_old_search@c32d1b4d57ae/Invariants/index.html}[Invariants]} — Fixpoint iteration solving second-order predicate variables.
+- {{:../invargent_old_search@c32d1b4d57ae/Cycles/index.html}[Cycles]} — Cyclic-value invariant strategies and numeric cycle guards.
+
+{1 Rewritten search ([invargent_search])}
+
+Wrapped search library built on [invargent_shared] alone. Start at {{:../invargent_search@c32d1b4d57ae/Invargent_search/index.html}[Invargent_search]} for the library overview, or jump directly to a module:
+
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Problem/index.html}[Problem]} — Typed problem and predicate representations.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Settings/index.html}[Settings]} — Explicit search settings record.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Phase/index.html}[Phase]} — Named search phases and their single transition function.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Quantifier/index.html}[Quantifier]} — Per-solve predicate-variable quantifier environment and substitution.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/QuantScope/index.html}[QuantScope]} — Quantifier-prefix ownership and scope checks for finite sorts.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Sort/index.html}[Sort]} — Module signatures for non-term sorts, numeric primitives, term host, and legacy checks.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Sorts/index.html}[Sorts]} — Cross-sort operations implemented as folds over packed sorts.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/JointAbd/index.html}[JointAbd]} — Shared joint abduction retry loop across branches.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/FiniteAbd/index.html}[FiniteAbd]} — Preparation, candidate validation, and joint abduction shared by finite sorts.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/OrderSort/index.html}[OrderSort]} — Closed-world order sort over [Sort.S].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/LatticeSort/index.html}[LatticeSort]} — Open-world distributive lattice sort over [Sort.S].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermAbd/index.html}[TermAbd]} — Term-equality candidates and branch admission checks.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermDisjElim/index.html}[TermDisjElim]} — Term anti-unification and index-sort generalization across live branches.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermHost/index.html}[TermHost]} — Term host using constructor families to exclude phantom cases.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S], [Sort.NUM], [Sort.HOST], and [Sort.LEGACY].
+
+{1 Driver ([invargent_driver])}
+
+CLI composition root and search-selection adapters above both searches.
+
+- {{:../invargent_driver@c32d1b4d57ae/SearchAdapters/index.html}[SearchAdapters]} — Adapters plugging the existing sort solvers and legacy numeric checks into [Invargent_search].
+- {{:../invargent_driver@c32d1b4d57ae/SearchReplays/index.html}[SearchReplays]} — Driver-level replays ([call_inputs], [guardless_callers], [export_precondition]) over the rewritten search loop.
+- {{:../invargent_driver@c32d1b4d57ae/InvarGenT/index.html}[InvarGenT]} — CLI option handling and top-level compilation driver.
+
+{1 Test manifest ([invargent_test_manifest])}
+
+Shared manifest reader used by the test drivers without pulling either parser into scope.
+
+- {{:../invargent_test_manifest@c32d1b4d57ae/ProgramManifest/index.html}[ProgramManifest]} — Reader for the five-column [bench/programs.tsv] manifest.

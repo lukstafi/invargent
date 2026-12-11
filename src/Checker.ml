@@ -488,7 +488,7 @@ let rec gen st env e t : f =
       (Conj (leaves st.ctx "type" [Eqty (Fun (t1, t2), t, loc)]
              :: List.map (gen_clause st env t1 t2) cls))
   | AssertFalse loc -> leaves ~kind:Assert_false st.ctx "assert false" [CFalse loc]
-  | Hole loc -> reject hole_msg loc
+  | Hole (_, loc) -> reject hole_msg loc
   | RuntimeFailure (e, _) -> gen st env e ty_string
   (* The continuation is skipped, but a hole in it still makes the program
      incomplete. *)
