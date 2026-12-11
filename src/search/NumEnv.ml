@@ -136,10 +136,8 @@ let default_env = {
 }
 
 let strategy_on env s =
-  if env.strategy_enabled s then (
-    env.strategy_reached s;
-    true)
-  else false
+  env.strategy_reached s;
+  env.strategy_enabled s
 
 let traced_row_charge env check =
   let limit = env.knobs.search_max_rows in

@@ -403,6 +403,45 @@ let wrapper_and_routing_tests =
           assert_equal ~printer:(fun s -> s) (subst_str sb_o) (subst_str sb_n);
           assert_same_formula "drop_csts=false" rem_o rem_n;
           assert_bool "drop_csts=false retains constant binding i := 0" (VarMap.mem i sb_n)));
+
+    "converge marks supplier_pass reached even when disabled" >:: (fun () ->
+      let module H = SearchAdapters.Hybrid_num_sort in
+      let k = iv "k" in
+      let arm1 = Add [Lin (1, 1, k); Cst (-1, 1)] in
+      let c1 = [Subopti (arm1, Add [Lin (1, 1, i); Cst (1, 1)], dummy_loc)] in
+      let c2 = [Subopti (arm1, Add [Lin (1, 1, i); Cst (2, 1)], dummy_loc)] in
+      let suppliers = vars_of_list [i; k], [c2] in
+      let res, reached =
+        Strategy.without [Strategy.supplier_pass.name] (fun () ->
+            Strategy.preserving_reached (fun () ->
+                H.converge empty_q ~recover_caps:true ~suppliers ~initstep:false c1 c2)) in
+      assert_bool "converge kept narrowed cap" (res <> []);
+      assert_bool "supplier_pass marked reached despite being disabled"
+        (List.exists (fun (s : Strategy.t) -> s.name = Strategy.supplier_pass.name) reached));
+
+    "shadow comparator survives rank mutation and large exact coefficients" >:: (fun () ->
+      let module H = SearchAdapters.Hybrid_num_sort in
+      let a = iv "i" and b = iv "j" in
+      let q_po = {
+        empty_q with
+        cmp_v = (fun x y ->
+            if x = y then Same_quant
+            else if x = a && y = b then Left_of
+            else if x = b && y = a then Right_of
+            else Same_quant);
+      } in
+      let cmp_v = H.make_cmp q_po in
+      let st1 = H.holds ?cmp_v q_po VarSet.empty H.empty_state (parse_num_formula "i <= k") in
+      let _st2, _more =
+        H.abductive_holds ?cmp_v q_po ~bvs:(vars_of_list [a; b]) st1
+          (parse_num_formula "k <= j") in
+      let big_f = [
+        Eq (Lin (1, 1, i), Cst (max_int, 1), dummy_loc);
+        Eq (Lin (1, 1, j), Add [Lin (1, 1, i); Cst (max_int, 1)], dummy_loc);
+      ] in
+      match H.satisfiable big_f with
+      | Aux.Right _ -> ()
+      | Aux.Left e -> assert_failure ("expected sat for large exact sum: " ^ Printexc.to_string e));
   ]
 
 let tests =

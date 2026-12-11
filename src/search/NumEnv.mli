@@ -108,7 +108,7 @@ type t = {
 
 val default_env : t
 
-(** Test whether [s] is enabled and mark it reached if so. *)
+(** Mark [s] as reached and return whether it is enabled, matching [Strategy.on]. *)
 val strategy_on : t -> strategy -> bool
 
 (** Row charge bounded by [env.knobs.search_max_rows] emitting {!Limit} on

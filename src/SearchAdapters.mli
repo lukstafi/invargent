@@ -19,6 +19,13 @@ val num_env : unit -> Invargent_search.NumEnv.t
 module Native_num_core : module type of
   Invargent_search.NumSort.Make_core (NumLogic) (struct let env = num_env end)
 
+(** The hybrid numeric sort installed in {!Sort_list} until c3: native core
+    operations wrapped by the [INVARGENT_NUM_SHADOW=1] comparator, with
+    [disjelim], [negation_elim], and [abd] still delegating to {!Num_sort}. *)
+module Hybrid_num_sort : Invargent_search.Sort.S
+  with type atom = NumDefs.atom
+   and type state = NumLogic.state
+
 (** The old order sort behind {!Invargent_search.Sort.S}. Not installed:
     the tests compare the new library's order sort with it. *)
 module Order_sort : Invargent_search.Sort.S

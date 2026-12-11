@@ -449,7 +449,20 @@ let strip_trace_time line =
       String.sub line 0 idx
     | _ -> line
 
-let exn_key = function
+let exn_eq e1 e2 =
+  match e1, e2 with
+  | Terms.Contradiction (s1, m1, t1, lc1), Terms.Contradiction (s2, m2, t2, lc2) ->
+    s1 = s2 && m1 = m2 && t1 = t2 && lc1 = lc2
+  | Terms.NoAnswer (s1, m1, t1, lc1), Terms.NoAnswer (s2, m2, t2, lc2) ->
+    s1 = s2 && m1 = m2 && t1 = t2 && lc1 = lc2
+  | Terms.Suspect (f1, lc1), Terms.Suspect (f2, lc2) ->
+    f1 = f2 && lc1 = lc2
+  | Sort.Charge_limit, Sort.Charge_limit -> true
+  | NumLogic.Projection_limit l1, NumLogic.Projection_limit l2 -> l1 = l2
+  | NumLogic.Nonlinear_elimination, NumLogic.Nonlinear_elimination -> true
+  | _ -> Printexc.to_string e1 = Printexc.to_string e2
+
+let exn_pp = function
   | Terms.Contradiction (s, msg, _, lc) ->
     Printf.sprintf "Contradiction(%s,%s,%s)" (sort_str s) msg (pr_to_str pr_loc lc)
   | Terms.NoAnswer (s, msg, _, lc) ->
@@ -462,21 +475,57 @@ let exn_key = function
   | NumLogic.Nonlinear_elimination -> "Nonlinear_elimination"
   | e -> Printexc.to_string e
 
-let state_key st =
-  pr_to_str NumLogic.pr_state st ^ "|" ^
-  pr_to_str NumDefs.pr_formula (NumLogic.formula_of_state st)
+let exact_w_eq (comb1, c1, lc1) (comb2, c2, lc2) =
+  Num.eq_num c1 c2 && lc1 = lc2 &&
+  List.length comb1 = List.length comb2 &&
+  List.for_all2 (fun (m1, n1) (m2, n2) -> m1 = m2 && Num.eq_num n1 n2) comb1 comb2
 
-let formula_key f = pr_to_str NumDefs.pr_formula f
+let exact_affine_eq a1 a2 =
+  NumLogic.CombMap.equal
+    (fun (c1, lc1) (c2, lc2) -> Num.eq_num c1 c2 && lc1 = lc2)
+    a1 a2
 
-let subst_key sb =
+let exact_state_eq (eqs1, ineqs1, optis1, suboptis1) (eqs2, ineqs2, optis2, suboptis2) =
+  NumDefs.MonMap.equal exact_w_eq eqs1 eqs2 &&
+  NumDefs.MonMap.equal
+    (fun (l1, r1) (l2, r2) -> exact_affine_eq l1 l2 && exact_affine_eq r1 r2)
+    ineqs1 ineqs2 &&
+  List.length optis1 = List.length optis2 &&
+  List.for_all2 (fun (a1, b1) (a2, b2) -> exact_w_eq a1 a2 && exact_w_eq b1 b2) optis1 optis2 &&
+  List.length suboptis1 = List.length suboptis2 &&
+  List.for_all2 (fun (a1, b1) (a2, b2) -> exact_w_eq a1 a2 && exact_w_eq b1 b2) suboptis1 suboptis2
+
+let state_pp st = pr_to_str NumLogic.pr_state st
+
+let atom_pp = function
+  | NumDefs.Eq (_, _, lc) as a ->
+    Printf.sprintf "Eq(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+  | NumDefs.Leq (_, _, lc) as a ->
+    Printf.sprintf "Leq(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+  | NumDefs.Opti (_, _, lc) as a ->
+    Printf.sprintf "Opti(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+  | NumDefs.Subopti (_, _, lc) as a ->
+    Printf.sprintf "Subopti(%s)@%s" (pr_to_str NumDefs.pr_atom a) (pr_to_str pr_loc lc)
+
+let formula_pp f = String.concat " ∧ " (List.map atom_pp f)
+
+let subst_eq sb1 sb2 = VarMap.equal ( = ) sb1 sb2
+
+let subst_pp sb =
   VarMap.bindings sb
   |> List.map (fun (v, (t, lc)) ->
       Printf.sprintf "%s:=%s@%s" (var_str v) (pr_to_str pr_ty t) (pr_to_str pr_loc lc))
   |> String.concat ";"
 
-let outcome_key to_key = function
-  | Ok v -> "Ok:" ^ to_key v
-  | Error e -> "Err:" ^ exn_key e
+let outcome_eq eq a b =
+  match a, b with
+  | Ok x, Ok y -> eq x y
+  | Error e1, Error e2 -> exn_eq e1 e2
+  | _ -> false
+
+let outcome_pp pp = function
+  | Ok v -> "Ok:" ^ pp v
+  | Error e -> "Err:" ^ exn_pp e
 
 let with_shadow_oracle f =
   let saved_obs mode = match !mode with
@@ -504,7 +553,7 @@ let with_shadow_oracle f =
             |> List.sort String.compare in
           res, reached_names, List.map strip_trace_time lines))
 
-let shadow_compare op to_key ~native ~oracle =
+let shadow_compare op ~eq ~pp ~native ~oracle =
   if not shadow_enabled then native ()
   else (
     record_shadow_call op;
@@ -523,11 +572,9 @@ let shadow_compare op to_key ~native ~oracle =
     let oracle_new_reached =
       List.filter (fun name -> not (List.mem name before_reached)) oracle_reached
       |> List.sort String.compare in
-    let n_key = outcome_key to_key native_res
-    and o_key = outcome_key to_key oracle_res in
-    if n_key <> o_key then
+    if not (outcome_eq eq native_res oracle_res) then
       failwith (Printf.sprintf "INVARGENT_NUM_SHADOW mismatch in %s:\n  native: %s\n  oracle: %s"
-                  op n_key o_key);
+                  op (outcome_pp pp native_res) (outcome_pp pp oracle_res));
     if native_new_reached <> oracle_new_reached then
       failwith (Printf.sprintf "INVARGENT_NUM_SHADOW reached mismatch in %s:\n  native: [%s]\n  oracle: [%s]"
                   op (String.concat "," native_new_reached) (String.concat "," oracle_new_reached));
@@ -539,21 +586,25 @@ let shadow_compare op to_key ~native ~oracle =
     | Ok v -> v
     | Error exn -> raise exn)
 
-module Cmp_clones = Ephemeron.K1.Make (struct
-    type t = var_name -> var_name -> int
-    let equal = ( == )
-    let hash = Hashtbl.hash
-  end)
+(* Key comparators in an unhashed ephemeron bucket (physical identity): OCaml's
+   [Hashtbl.hash] traverses closure environments, which change as [make_cmp]
+   assigns variable ranks. *)
+let cmp_clones :
+  (var_name -> var_name -> int, unit -> var_name -> var_name -> int)
+    Ephemeron.K1.Bucket.t =
+  Ephemeron.K1.Bucket.make ()
 
-let cmp_clones : (unit -> var_name -> var_name -> int) Cmp_clones.t =
-  Cmp_clones.create 16
+let register_cmp_clone cmp clone =
+  Ephemeron.K1.Bucket.add cmp_clones cmp clone
 
 let clone_cmp_opt = function
   | None -> None
   | Some cmp ->
-    match Cmp_clones.find_opt cmp_clones cmp with
+    match Ephemeron.K1.Bucket.find cmp_clones cmp with
     | Some clone -> Some (clone ())
-    | None -> Some cmp
+    | None ->
+      failwith
+        "INVARGENT_NUM_SHADOW: comparator was not created by Hybrid_num_sort.make_cmp"
 
 module Hybrid_num_sort : Sort.S
   with type atom = NumDefs.atom
@@ -564,41 +615,47 @@ module Hybrid_num_sort : Sort.S
     if not shadow_enabled then Native_num_core.make_cmp q_ops
     else
       let cmp, clone = NumLogic.make_cmp_with_clone q_ops in
-      Cmp_clones.replace cmp_clones cmp clone;
+      register_cmp_clone cmp clone;
       Some cmp
 
   let satisfiable ?charge_label ?state f =
     shadow_compare "satisfiable"
-      (function Aux.Right st -> "R:" ^ state_key st | Aux.Left e -> "L:" ^ exn_key e)
+      ~eq:(fun a b -> match a, b with
+          | Aux.Right s1, Aux.Right s2 -> exact_state_eq s1 s2
+          | Aux.Left e1, Aux.Left e2 -> exn_eq e1 e2
+          | _ -> false)
+      ~pp:(function Aux.Right st -> "R:" ^ state_pp st | Aux.Left e -> "L:" ^ exn_pp e)
       ~native:(fun () -> Native_num_core.satisfiable ?charge_label ?state f)
       ~oracle:(fun () -> Num_sort.satisfiable ?charge_label ?state f)
 
   let satisfiable_sorted f =
-    shadow_compare "satisfiable_sorted" string_of_bool
+    shadow_compare "satisfiable_sorted" ~eq:( = ) ~pp:string_of_bool
       ~native:(fun () -> Native_num_core.satisfiable_sorted f)
       ~oracle:(fun () -> Num_sort.satisfiable_sorted f)
 
   let implies_cnj st f =
-    shadow_compare "implies_cnj" string_of_bool
+    shadow_compare "implies_cnj" ~eq:( = ) ~pp:string_of_bool
       ~native:(fun () -> Native_num_core.implies_cnj st f)
       ~oracle:(fun () -> Num_sort.implies_cnj st f)
 
   let holds ?cmp_v q avs st f =
     let oracle_cmp = if shadow_enabled then clone_cmp_opt cmp_v else cmp_v in
-    shadow_compare "holds" state_key
+    shadow_compare "holds" ~eq:exact_state_eq ~pp:state_pp
       ~native:(fun () -> Native_num_core.holds ?cmp_v q avs st f)
       ~oracle:(fun () -> Num_sort.holds ?cmp_v:oracle_cmp q avs st f)
 
   let abductive_holds ?cmp_v q ~bvs st f =
     let oracle_cmp = if shadow_enabled then clone_cmp_opt cmp_v else cmp_v in
     shadow_compare "abductive_holds"
-      (fun (st', more) -> state_key st' ^ "||" ^ formula_key more)
+      ~eq:(fun (s1, m1) (s2, m2) -> exact_state_eq s1 s2 && m1 = m2)
+      ~pp:(fun (st', more) -> state_pp st' ^ "||" ^ formula_pp more)
       ~native:(fun () -> Native_num_core.abductive_holds ?cmp_v q ~bvs st f)
       ~oracle:(fun () -> Num_sort.abductive_holds ?cmp_v:oracle_cmp q ~bvs st f)
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     shadow_compare "separate_subst"
-      (fun (sb, rem) -> subst_key sb ^ "||" ^ formula_key rem)
+      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && r1 = r2)
+      ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
       ~native:(fun () ->
           Native_num_core.separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f)
       ~oracle:(fun () ->
@@ -606,24 +663,26 @@ module Hybrid_num_sort : Sort.S
 
   let solved_form q ~keep ~bvs f =
     shadow_compare "solved_form"
-      (fun (sb, rem) -> subst_key sb ^ "||" ^ formula_key rem)
+      ~eq:(fun (sb1, r1) (sb2, r2) -> subst_eq sb1 sb2 && r1 = r2)
+      ~pp:(fun (sb, rem) -> subst_pp sb ^ "||" ^ formula_pp rem)
       ~native:(fun () -> Native_num_core.solved_form q ~keep ~bvs f)
       ~oracle:(fun () -> Num_sort.solved_form q ~keep ~bvs f)
 
   let simplify q ?keepvs ?localvs ?guard elimvs f =
     shadow_compare "simplify"
-      (fun (vs, ans) ->
-          String.concat "," (List.map var_str vs) ^ "||" ^ formula_key ans)
+      ~eq:(fun (v1, a1) (v2, a2) -> v1 = v2 && a1 = a2)
+      ~pp:(fun (vs, ans) ->
+          String.concat "," (List.map var_str vs) ^ "||" ^ formula_pp ans)
       ~native:(fun () -> Native_num_core.simplify q ?keepvs ?localvs ?guard elimvs f)
       ~oracle:(fun () -> Num_sort.simplify q ?keepvs ?localvs ?guard elimvs f)
 
   let prune_redundant q ?localvs ?guard ~initstep f =
-    shadow_compare "prune_redundant" formula_key
+    shadow_compare "prune_redundant" ~eq:( = ) ~pp:formula_pp
       ~native:(fun () -> Native_num_core.prune_redundant q ?localvs ?guard ~initstep f)
       ~oracle:(fun () -> Num_sort.prune_redundant q ?localvs ?guard ~initstep f)
 
   let converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2 =
-    shadow_compare "converge" formula_key
+    shadow_compare "converge" ~eq:( = ) ~pp:formula_pp
       ~native:(fun () ->
           Native_num_core.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
       ~oracle:(fun () ->
