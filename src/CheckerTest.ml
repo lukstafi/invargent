@@ -2824,6 +2824,87 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
         expect_refuted "strengthened SatEx refutes conjunct contradicting global A"
           "contradicts global A" (fun () ->
             Checker.check_items_by_lattice ["strengthen_sound", strengthen_soundness, lat_ac]);
+        (* Non-hoistable outer equality beside an open-world SatEx conjunct (A /\ B = Bot)
+           pins only A via v_A = A and keeps B existential: accepted before Sub, refuted after. *)
+        let lat_ab_sub = match LatticeDefs.build_poset [["Sub"; "A"]; ["Sub"; "B"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let nonhoist_open_world =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "nonhoist_open") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_open") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar e)
+                       (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_open") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet" meet_ab_bot;
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["nonhoist_open", nonhoist_open_world, lat_ab];
+        expect_refuted "non-hoistable open-world meet refuted after Sub <= A, Sub <= B"
+          "open-world meet" (fun () ->
+            Checker.check_items_by_lattice ["nonhoist_open", nonhoist_open_world, lat_ab_sub]);
+        (* Surviving SatEx lattice binder g stays inside SatEx when pinning A. *)
+        let nonhoist_surviving_binder =
+          Checker.Ex ([e; f],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e)
+                     (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+              ];
+              Checker.SatEx ([g],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~kind:Checker.Inhabitation
+                    ~what:"inner binder bound"
+                    (lat_leq (LatticeDefs.LVar g) (LatticeDefs.Const "B"));
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar e)
+                       (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  Checker.mk_leaf ~ctx:(ctx "nonhoist_binder") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet" meet_ab_bot;
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["nonhoist_binder", nonhoist_surviving_binder, lat_ab];
+        (* Monotonicity soundness with pinned A under A <= B, C: pinning A via v_A = A
+           still enforces |LC_cex_A| => |LC_cex_B| inside SatEx. *)
+        let pinned_monotone_sound =
+          Checker.All ([h],
+            Checker.Imp ([lat_leq (LatticeDefs.LVar h)
+                            (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C"))],
+              Checker.Ex ([e; f],
+                Checker.Conj [
+                  Checker.Atoms [
+                    Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~what:"outer equality"
+                      (lat_eq (LatticeDefs.LVar e)
+                         (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  ];
+                  Checker.SatEx ([],
+                    Checker.Atoms [
+                      Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~kind:Checker.Inhabitation
+                        ~what:"inner equality"
+                        (lat_eq (LatticeDefs.LVar e)
+                           (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                      Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~kind:Checker.Inhabitation
+                        ~what:"h below A meet C"
+                        (lat_leq (LatticeDefs.LVar h)
+                           (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C")));
+                      Checker.mk_leaf ~ctx:(ctx "pinned_monotone") ~kind:Checker.Inhabitation
+                        ~what:"B disjoint from h"
+                        (lat_leq (LatticeDefs.Meet (LatticeDefs.Const "B", LatticeDefs.LVar h))
+                           LatticeDefs.Bot);
+                    ]);
+                ]))) in
+        expect_refuted "pinned A preserves A <= B monotonicity under SatEx"
+          "pinned_monotone" (fun () ->
+            Checker.check_items_by_lattice ["pinned_monotone", pinned_monotone_sound, lat_abc]);
 
         (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
         Checker.check_program (annotated {|
