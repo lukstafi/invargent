@@ -1519,6 +1519,37 @@ print("delayed driver finished")
     os.close(probe_after)
     assert probe_after == probe_before, f"leaked {probe_after - probe_before} fd(s) on mkstemp failure"
 
+    # 11. Explicit relative --compiler ./invargent selects the local binary, never PATH,
+    # and a missing ./invargent fails closed instead of falling back to PATH.
+    path_bin = work / "path_compiler_bin"
+    local_dir = work / "local_compiler_dir"
+    path_bin.mkdir()
+    local_dir.mkdir()
+    path_comp = path_bin / "invargent"
+    path_comp.write_text("#!/bin/sh\necho FROM_PATH\nexit 9\n", encoding="utf-8")
+    path_comp.chmod(0o755)
+    local_comp = local_dir / "invargent"
+    shutil.copyfile(compiler, local_comp)
+    local_comp.chmod(0o755)
+    comp_env = dict(os.environ, PATH=f"{path_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    res_local = run_cli(
+        ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=local_dir,
+        env=comp_env,
+    )
+    assert res_local.returncode == 0, res_local.stdout + res_local.stderr
+    assert len(json.loads(res_local.stdout)["compiles"]) == 3
+
+    local_comp.unlink()
+    res_missing_local = run_cli(
+        ["--compiler", "./invargent", "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=local_dir,
+        env=comp_env,
+    )
+    assert res_missing_local.returncode == 2 and "compiler not found" in res_missing_local.stderr, (
+        res_missing_local.returncode, res_missing_local.stderr
+    )
+
 
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)

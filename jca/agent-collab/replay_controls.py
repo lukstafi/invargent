@@ -1035,6 +1035,27 @@ def _summarize_observed_compiles(compiles):
     return "; ".join(parts) + suffix
 
 
+def _resolve_compiler(compiler):
+    """Resolve an explicit path (without PATH fallback) or a bare executable name."""
+    raw = os.fspath(compiler)
+    has_sep = os.sep in raw or (os.altsep is not None and os.altsep in raw)
+    if has_sep:
+        candidate = Path(raw)
+    else:
+        local = Path(raw)
+        if local.exists():
+            candidate = local
+        else:
+            found = shutil.which(raw)
+            candidate = Path(found) if found else local
+    if not candidate.exists():
+        raise FileNotFoundError(f"compiler not found: {raw}")
+    resolved = candidate.resolve(strict=True)
+    if not (resolved.is_file() and os.access(resolved, os.X_OK)):
+        raise ValueError(f"not an executable: {resolved}")
+    return resolved
+
+
 def run_control(
     driver_path,
     compiler,
@@ -1061,9 +1082,7 @@ def run_control(
         raise ValueError(f"invalid tamper_on {tamper_on!r}; expected one of {TAMPER_ON}")
 
     driver_path = Path(driver_path).resolve(strict=True)
-    compiler_path = Path(shutil.which(str(compiler)) or compiler).resolve(strict=True)
-    if not (compiler_path.is_file() and os.access(compiler_path, os.X_OK)):
-        raise ValueError(f"not an executable: {compiler_path}")
+    compiler_path = _resolve_compiler(compiler)
 
     import_root = Path(driver_root).resolve() if driver_root is not None else HERE
     found_ocaml = shutil.which("ocaml")
@@ -1406,7 +1425,7 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("driver", help="driver script in jca/agent-collab (or a path to one)")
-    parser.add_argument("--compiler", type=Path, required=True, help="InvarGenT executable")
+    parser.add_argument("--compiler", required=True, help="InvarGenT executable")
     parser.add_argument("--mode", choices=MODES, default="none", help="failure mode to inject (default: none)")
     parser.add_argument("--program", help="target .gadt stem or filename (required unless --option or mode=none)")
     parser.add_argument(
@@ -1508,13 +1527,10 @@ def main(argv=None):
             occurrence=1 if args.occurrence is None else args.occurrence,
         )
 
-    compiler_resolved = shutil.which(str(args.compiler)) or str(args.compiler)
-    compiler_path = Path(compiler_resolved)
-    if not compiler_path.exists():
-        parser.error(f"compiler not found: {args.compiler}")
-    compiler_path = compiler_path.resolve(strict=True)
-    if not (compiler_path.is_file() and os.access(compiler_path, os.X_OK)):
-        parser.error(f"not an executable: {compiler_path}")
+    try:
+        compiler_path = _resolve_compiler(args.compiler)
+    except (FileNotFoundError, ValueError) as err:
+        parser.error(str(err))
 
     git_rev = args.base or args.compare_base
     try:
