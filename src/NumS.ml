@@ -1350,8 +1350,11 @@ type guard_work_kind =
 type guard_search_budget = {
   spend_work : guard_work_kind -> int -> unit;
   separator_limit : unit -> unit;
-  separator_exhausted : unit -> bool;
+  separator_skip : unit -> bool;
   projection_exhausted : unit -> unit;
+  push_probe : Strategy.t -> unit;
+  pop_probe : unit -> unit;
+  intervened : unit -> bool;
   trace_summary : unit -> unit;
 }
 
@@ -1372,6 +1375,18 @@ let make_guard_search_budget () =
      running still lets forbidden-branch satisfiability checks, later
      strategies, and call-key admission checks succeed or refute the item. *)
   let max_separator_limits = 4 in
+  let intervened = ref false in
+  let active_probes : Strategy.t list ref = ref [] in
+  let work_probes : Strategy.t list ref = ref [] in
+  let sep_probes : Strategy.t list ref = ref [] in
+  let proj_probes : Strategy.t list ref = ref [] in
+  let note_probes target =
+    List.iter (fun s ->
+        if not (List.memq s !target) then target := s :: !target)
+      !active_probes in
+  let mark_probes target =
+    intervened := true;
+    List.iter (fun s -> ignore (Strategy.on s)) !target in
   let trace_summary () =
     Trace.guard_work ~used:!used ~limit ~separator:!separator
       ~separator_limits:!separator_limits ~validate:!validate
@@ -1385,23 +1400,46 @@ let make_guard_search_budget () =
   let spend_work kind =
     let bucket = bucket_of kind in
     fun n ->
+      if n > 0 then note_probes work_probes;
       if n > limit - !used then (
+        mark_probes work_probes;
         Trace.num_limit "guarded_abduction.work" !used limit;
         raise (Guard_search_limit guard_search_limit_msg));
       used := !used + n;
       bucket := !bucket + n in
   let separator_limit () =
+    note_probes sep_probes;
     incr separator_limits;
     if !separator_limits = max_separator_limits then
       Trace.num_limit "guarded_abduction.separators" !separator_limits max_separator_limits in
-  let separator_exhausted () = !separator_limits >= max_separator_limits in
+  let separator_skip () =
+    if !separator_limits >= max_separator_limits then (
+      mark_probes sep_probes;
+      true)
+    else false in
   let projection_exhausted () =
+    note_probes proj_probes;
     incr stops;
     if !stops >= max_stops then (
+      mark_probes proj_probes;
       Trace.num_limit "guarded_abduction.projections" !stops max_stops;
       raise (Guard_search_limit guard_projection_limit_msg)) in
-  {spend_work; separator_limit; separator_exhausted; projection_exhausted; trace_summary}
+  let push_probe s = active_probes := s :: !active_probes in
+  let pop_probe () =
+    match !active_probes with
+    | _ :: rest -> active_probes := rest
+    | [] -> () in
+  {spend_work; separator_limit; separator_skip; projection_exhausted;
+   push_probe; pop_probe; intervened = (fun () -> !intervened); trace_summary}
 
+let with_guard_probe s f =
+  match !active_guard_budget with
+  | None -> f ()
+  | Some budget ->
+    budget.push_probe s;
+    Fun.protect ~finally:budget.pop_probe f
+
+let guard_budget_intervened budget = budget.intervened ()
 let trace_guard_search_budget budget = budget.trace_summary ()
 
 let with_guard_search_budget budget search =
@@ -3855,8 +3893,7 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
             expand (round + 1) (List.rev !next) in
         expand 0 (seed_rounded @ witness_seeds);
         List.rev !derived in
-      if witness_seeds <> [] && has_hidden_witness_candidate ()
-         && Strategy.on Strategy.hidden_witness_bounds then
+      if witness_seeds <> [] && has_hidden_witness_candidate () then
         let saved_candidates = !candidates
         and saved_counter = !counter
         and saved_skip = !skip
@@ -3869,36 +3906,38 @@ let abd_simple ~deadcode_unsat ~round_int ~samples ~shared_br_vars ~qcmp_v ~cmp_
           | Some p, Some v -> p.remaining <- v
           | _ -> () in
         let completed_premise =
-          try
-            match complete_hidden_witness_bounds () with
-            | [] -> None
-            | extra_d_ineqn ->
-              (* Cap optional witness completion below the full projection limit
-                 so dense branches fall back to [base_premise] before
-                 Fourier-Motzkin coefficients blow up. *)
-              let hwb_limit = min !search_max_rows 1024 in
-              let hwb_charge =
-                charge_guard_rows
-                  (row_charge
-                     ~on_limit:(fun used ->
-                         Trace.num_limit "abd_simple.solve" used hwb_limit)
-                     (Some hwb_limit)) in
-              let (d_eqs1, d_ineqs1, _, _), _, _, d_implicits1, _ =
-                solve_get_eqn ~use_quants:Ignore_viol
-                  ~charge:hwb_charge
-                  ~eqs:d_eqs0 ~eqs':MonMap.empty ~ineqs:d_ineqs0
-                  ~eqn:[] ~ineqn:extra_d_ineqn
-                  ~optis:[] ~suboptis:[] ~cnj:[] ~cmp_v ~cmp_w uni_v in
-              Some (d_eqs1, d_ineqs1, complete_ineqs ~cmp_v d_ineqs1,
-                    d_implicits1 @ d_implicits,
-                    extra_d_ineqn @ d_ineqn, extra_d_ineqn @ d_ineqn')
-          with Terms.Contradiction _ | Projection_limit _ | Candidates_exhausted ->
-            None in
+          with_guard_probe Strategy.hidden_witness_bounds (fun () ->
+              try
+                match complete_hidden_witness_bounds () with
+                | [] -> None
+                | extra_d_ineqn ->
+                  (* Cap optional witness completion below the full projection limit
+                     so dense branches fall back to [base_premise] before
+                     Fourier-Motzkin coefficients blow up. *)
+                  let hwb_limit = min !search_max_rows 1024 in
+                  let hwb_charge =
+                    charge_guard_rows
+                      (row_charge
+                         ~on_limit:(fun used ->
+                             Trace.num_limit "abd_simple.solve" used hwb_limit)
+                         (Some hwb_limit)) in
+                  let (d_eqs1, d_ineqs1, _, _), _, _, d_implicits1, _ =
+                    solve_get_eqn ~use_quants:Ignore_viol
+                      ~charge:hwb_charge
+                      ~eqs:d_eqs0 ~eqs':MonMap.empty ~ineqs:d_ineqs0
+                      ~eqn:[] ~ineqn:extra_d_ineqn
+                      ~optis:[] ~suboptis:[] ~cnj:[] ~cmp_v ~cmp_w uni_v in
+                  Some (d_eqs1, d_ineqs1, complete_ineqs ~cmp_v d_ineqs1,
+                        d_implicits1 @ d_implicits,
+                        extra_d_ineqn @ d_ineqn, extra_d_ineqn @ d_ineqn')
+              with Terms.Contradiction _ | Projection_limit _ | Candidates_exhausted ->
+                None) in
         match completed_premise with
         | None ->
           restore_state ();
           run_premise base_premise
         | Some completed ->
+          ignore (Strategy.on Strategy.hidden_witness_bounds);
           (try run_premise completed
            with Projection_limit _ | Candidates_exhausted | Retry_exhausted ->
              restore_state ();
@@ -4179,7 +4218,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
       checked remaining (WSet.elements (wset_of_list linear)) disj
     with Terms.Contradiction _ -> deadcode_flag := old_deadcode; None in
   let rec replace kept = function
-    | [] -> answer
+    | [] -> None
     | goal::rest ->
         let remaining = List.rev_append kept rest in
         let needed = lazy (not (proves_all (eqs, ineqs, optis, remaining))) in
@@ -4230,7 +4269,7 @@ let recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks
             | Some _ as candidate -> candidate
             | None -> siblings sources in
         match find_map try_source sources with
-        | Some candidate -> candidate
+        | Some candidate -> Some candidate
         | None -> replace (goal::kept) rest in
   replace [] suboptis
 
@@ -4937,8 +4976,19 @@ let rec abd_branches ?(discard_dead=true) ~round_int ~kept_dead ~kept_dead_budge
          ((MonMap.empty, MonMap.empty, [], []), [], [], Ints.empty) brs) in
   deadcode_flag := saved_deadcode;
   let ans = match caller_checks, ans with
-    | Some checks, (_, _, _, _::_) when Strategy.on Strategy.recover_caller ->
-        recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
+    | Some checks, (_, _, _, _::_)
+      when Strategy.is_enabled Strategy.recover_caller ->
+      (match
+         with_guard_probe Strategy.recover_caller (fun () ->
+             try recover_caller_bound q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
+             with Projection_limit _ as exn ->
+               ignore (Strategy.on Strategy.recover_caller);
+               raise exn)
+       with
+       | Some candidate ->
+         ignore (Strategy.on Strategy.recover_caller);
+         candidate
+       | None -> ans)
     | _ -> ans in
   match check_discarded ans with
   | () -> [], ans_to_num_formula ans
@@ -6342,6 +6392,7 @@ let converge q ?(recover_caps=false) ?localvs ?(guard=[]) ?suppliers ~initstep c
     let caps = List.filter (fun pair ->
         VarSet.subset (fvs_2w pair) interface && List.exists (narrows pair) retained)
         suboptis2 in
+    if caps <> [] then ignore (Strategy.on Strategy.supplier_pass);
     List.map expand_subopti caps @ old in
   let more_guard, res =
     match localvs with
@@ -6527,6 +6578,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       | Terms.Contradiction _ | Terms.Suspect _ | Projection_limit _ -> None
       | Failure msg when msg = "int_of_big_int" -> None in
     let retry retry_kind fixed_for =
+      ignore (Strategy.on Strategy.fixed_for_retry);
       let kind = match retry_kind with
         | Trace.Const_global -> "const-retry-global"
         | Trace.Const_local -> "const-retry-local"
@@ -6541,6 +6593,7 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
       abd_fail_flag := first_failed;
       abd_candidates_flag := first_exhausted;
       raise first in
+    if not (Strategy.is_enabled Strategy.fixed_for_retry) then give_up ();
     let given = concat_map (function _,_,[],c -> c | _ -> []) brs in
     let used = vars_of_map (fun (_,_,d,_) -> fvs_formula d) brs in
     if VarSet.is_empty used then give_up ();
@@ -6555,15 +6608,16 @@ let abd q ~bvs ~xbvs ?orig_ren ?b_of_v ~upward_of ~nonparam_vars ?(required=true
            let size = List.length d in
            List.exists (fun (n,p,_) -> n < size && subformula p d) providers)
          (Lazy.force guards)) in
-    if not has_candidate || not (Strategy.on Strategy.fixed_for_retry) then give_up ();
+    if not has_candidate then give_up ();
     let constants vars cnj =
-      attempt (fun () ->
-          let eqs,_,_,_ = satisfiable_case_charged
-              ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
-          Some (MonMap.filter (fun m (vs,_,_) ->
-              match Mon.as_var m with
-              | Some v -> vs=[] && VarSet.mem v vars
-              | None -> false) eqs)) in
+      with_guard_probe Strategy.fixed_for_retry (fun () ->
+          attempt (fun () ->
+              let eqs,_,_,_ = satisfiable_case_charged
+                  ~charge:(search_row_charge "abd.retry_constants") (fun _ _ -> true) cnj in
+              Some (MonMap.filter (fun m (vs,_,_) ->
+                  match Mon.as_var m with
+                  | Some v -> vs=[] && VarSet.mem v vars
+                  | None -> false) eqs))) in
     let global = match constants used given with
       | None -> give_up () | Some fixed -> fixed in
     let result = if MonMap.is_empty global then None else
@@ -8136,7 +8190,7 @@ let separating_guard_max_rows = 1000
 let guard_separator_exhausted () =
   match !active_guard_budget with
   | None -> false
-  | Some budget -> budget.separator_exhausted ()
+  | Some budget -> budget.separator_skip ()
 
 let separating_guard_charge () =
   let on_limit _ =
@@ -8146,7 +8200,7 @@ let separating_guard_charge () =
     | None -> rows
     | Some budget ->
       fun n ->
-        if budget.separator_exhausted () then raise (Projection_limit Rows);
+        if budget.separator_skip () then raise (Projection_limit Rows);
         rows n in
   charge_guard_rows ~kind:Guard_separator rows
 
@@ -8327,7 +8381,7 @@ let separating_guard_of_states ~variables ~live ~forbidden_states ~fuel ~accept 
   with Projection_limit _ | Nonlinear_elimination -> None
 
 let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
-  if guard_separator_exhausted () then None else
+  if forbidden = [] || guard_separator_exhausted () then None else
   match solve_forbidden ~charge:separating_guard_charge forbidden with
   | None | Some [] -> None
   | Some forbidden_states ->
@@ -8349,18 +8403,25 @@ let sparse_separating_guard ~variables ~live ~forbidden_states ~fuel ~accept loc
   if VarSet.cardinal variables <= separating_guard_max_variables
   then search variables else
     let vs = VarSet.elements variables in
-    let rec search_subsets k chosen = function
-      | _ when guard_separator_exhausted () -> None
+    let n_vs = List.length vs in
+    let rec search_subsets k chosen rem_len = function
       | _ when k = 0 -> search chosen
+      | _ when rem_len < k -> None
       | [] -> None
       | v::vs ->
-        match search_subsets (k - 1) (VarSet.add v chosen) vs with
+        match search_subsets (k - 1) (VarSet.add v chosen) (rem_len - 1) vs with
         | Some _ as guard -> guard
-        | None -> search_subsets k chosen vs in
+        | None ->
+          if rem_len - 1 < k then None
+          else if guard_separator_exhausted () then None
+          else search_subsets k chosen (rem_len - 1) vs in
     let rec of_size k =
-      if k > separating_guard_max_variables || guard_separator_exhausted () then None else
-        match search_subsets k VarSet.empty vs with
-        | None -> of_size (k+1)
+      if k > separating_guard_max_variables then None else
+        match search_subsets k VarSet.empty n_vs vs with
+        | None ->
+          if k + 1 > separating_guard_max_variables then None
+          else if guard_separator_exhausted () then None
+          else of_size (k+1)
         | guard -> guard in
     of_size 1
 
