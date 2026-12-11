@@ -1,26 +1,8 @@
-(** The proposal strategies and internal retries of the search, each with
-    a name, so that a run can switch some of them off (the ablations of
-    #17 and #88).
+(* Registry of proposal strategies and internal retries; see Strategy.mli
+   for the proposal rule and its listed mode-retry exceptions.
 
-    A strategy is an alternative the search falls back to: a retry, a
-    source rewrite, a proposed call typing, a cyclic-value guard, an
-    abduction-internal retry, or a solver-iteration recovery pass. Its
-    site asks [on s] last in the condition under which the alternative
-    would be tried. When [s] is off, the site behaves as if the
-    alternative had no answer, so the search goes on to the next one.
-
-    [on] also records that the strategy was reached. A run that never
-    reads a switch cannot be changed by it, so the ablation reruns a
-    program only with the strategies its default run reached.
-
-    The driver of {!Proposer} owns the selection of enabled strategies for
-    all item-level layers and passes it to each strategy decision. Nine
-    solver-internal and abduction-internal switches in [NumS], [Abduction],
-    and [Invariants] still read the active selection through {!on} until
-    stage 4 (#25) replaces those modules.
-
-    Released under the GNU General Public Licence (version 2 or
-    higher), NO WARRANTY of correctness etc. *)
+   Released under the GNU General Public Licence (version 2 or
+   higher), NO WARRANTY of correctness etc. *)
 
 type t = {
   name : string;

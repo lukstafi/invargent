@@ -1155,11 +1155,15 @@ let tests = "NumS" >::: [
               assert_equal ~msg:(Printf.sprintf "heavy call %d hits the row cap" attempt) None res;
               assert_bool (Printf.sprintf "heavy call %d must run before the cap" attempt) (!fuel < 100)
             done;
+            assert_bool "four separator limits without a skipped check must not record intervention"
+              (not (guard_budget_intervened budget));
             let fuel_after = ref 100 in
             let skipped = separating_guard ~variables:(VarSet.singleton i) ~live:live_pos
                 ~forbidden:simple_forbidden ~fuel:fuel_after
                 ~accept:(fun forms -> Some forms) dummy_loc in
             assert_equal ~msg:"separator search must stop once the cap is reached" None skipped;
+            assert_bool "skipping a subsequent separator check must record intervention"
+              (guard_budget_intervened budget);
             assert_equal ~msg:"capped separator search must not spend fuel"
               ~printer:string_of_int 100 !fuel_after;
             let unsat_ans = negation_elim q ~bvs:VarSet.empty ~verif_cns:live_unsat
@@ -1186,7 +1190,225 @@ let tests = "NumS" >::: [
                 ~forbidden:simple_forbidden ~fuel:(ref 100)
                 ~accept:(fun forms -> Some forms) dummy_loc with
         | Some (_ :: _) -> ()
-        | _ -> assert_failure "fresh guarded budget must still find a simple separator"));
+        | _ -> assert_failure "fresh guarded budget must still find a simple separator");
+    (* A fourth separator limit on the last 3-variable subset of a 4-variable
+       [sparse_separating_guard] search must not record an intervention during
+       empty-tail backtracking, while a subsequent check does. *)
+    let l = VNam (Int_sort, "l") in
+    let heavy_ijkl =
+      numeric_formula
+        "i=0 ∧ 0≤j ∧ j≤10 ∧ 0≤k ∧ k≤10 ∧ 0≤l ∧ l≤10 \
+         ∧ j+k≤15 ∧ j+l≤15 ∧ k+l≤15 ∧ j+k+l≤20 ∧ -1 j+k≤5" in
+    let live_ijkl = List.map (fun s -> satisfiable_exn (numeric_formula s)) [
+      "i=0 ∧ j= -10 ∧ k= -10 ∧ l= -10";
+      "i=0 ∧ j=20 ∧ k=20 ∧ l=20";
+    ] in
+    let q4 = make_q ~unis:[] [i; j; k; l] in
+    let bvs4 = vars_of_list [i; j; k; l] in
+    let last_budget = make_guard_search_budget () in
+    let (), last_lines = Trace.capture (fun () ->
+        with_guard_search_budget last_budget (fun () ->
+            for attempt = 1 to 3 do
+              let fuel = ref 100 in
+              let res = separating_guard ~variables:vars3 ~live:live3
+                  ~forbidden:heavy_forbidden ~fuel ~accept:(fun forms -> Some forms) dummy_loc in
+              assert_equal ~msg:(Printf.sprintf "pre-cap call %d hits the row cap" attempt) None res
+            done;
+            ignore (negation_elim q4 ~bvs:bvs4 ~verif_cns:live_ijkl [heavy_ijkl, dummy_loc]);
+            assert_bool "fourth separator limit on the last subset must not record intervention"
+              (not (guard_budget_intervened last_budget));
+            let fuel_next = ref 100 in
+            let skipped_next = separating_guard ~variables:(VarSet.singleton i) ~live:live_pos
+                ~forbidden:simple_forbidden ~fuel:fuel_next
+                ~accept:(fun forms -> Some forms) dummy_loc in
+            assert_equal ~msg:"fifth check after last-subset fourth limit must be skipped"
+              None skipped_next;
+            assert_bool "fifth check after last-subset fourth limit must record intervention"
+              (guard_budget_intervened last_budget));
+        trace_guard_search_budget last_budget) in
+    let last_sl =
+      let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") last_lines in
+      Scanf.sscanf line
+        "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
+        (fun _ _ _ sl _ _ _ _ _ _ -> sl) in
+    assert_equal ~msg:"last-subset search must hit the fourth separator limit"
+      ~printer:string_of_int 4 last_sl);
+  "#472: failed probes keep guard-budget work monotonic and mark on a later limit" >:: (fun () ->
+    let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k") and m = VNam (Int_sort, "m") in
+    let q = make_q ~unis:[m] [n; k; m] in
+    let bvs = vars_of_list [n; k] in
+    (* [given] has both lower and upper bounds on [k] and [n], so
+       [fixed_for_retry]'s [constants] probe derives Fourier-Motzkin rows and
+       charges positive guard work without fixing any variable to a constant. *)
+    let probe_brs = [
+      true, [], [], numeric_formula "0≤k ∧ k≤n ∧ n≤10";
+      true, [], numeric_formula "0≤n", numeric_formula "m≤0 ∧ 1≤m";
+    ] in
+    let second_brs = [
+      true, [], numeric_formula "0≤n", numeric_formula "n≤5";
+    ] in
+    let run_probe () =
+      match abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+              ~discard:[] probe_brs with
+      | exception Terms.Suspect _ -> ()
+      | _ -> assert_failure "probe_brs must fail with Suspect after fixed_for_retry finds no constants" in
+    let run_second () =
+      ignore (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+                ~discard:[] second_brs) in
+    let measure f =
+      let budget = make_guard_search_budget () in
+      let (), lines = Trace.capture (fun () ->
+          with_guard_search_budget budget f;
+          trace_guard_search_budget budget) in
+      let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
+      Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun used _ -> used) in
+    let w_probe, probe_reached =
+      Strategy.without [] (fun () ->
+          let w = measure run_probe in
+          w, Strategy.reached ()) in
+    let w_probe_disabled =
+      Strategy.without ["fixed_for_retry"] (fun () -> measure run_probe) in
+    assert_bool "failed fixed_for_retry probe must charge strictly more guard work than disabled"
+      (w_probe > w_probe_disabled);
+    assert_bool "failed fixed_for_retry probe without budget stop leaves switch unreached"
+      (not (List.memq Strategy.fixed_for_retry probe_reached));
+    let w_second = Strategy.without [] (fun () -> measure run_second) in
+    assert_bool "second operation must charge positive guard work" (w_second > 0);
+    let combined_limit = max w_probe w_second in
+    assert_bool "combined limit must fit each operation individually but not both together"
+      (combined_limit < w_probe + w_second);
+    let saved_work = !guard_abduction_work in
+    guard_abduction_work := combined_limit;
+    Fun.protect ~finally:(fun () -> guard_abduction_work := saved_work) (fun () ->
+        let b1 = make_guard_search_budget () in
+        let reached1 = Strategy.without [] (fun () ->
+            with_guard_search_budget b1 run_probe;
+            Strategy.reached ()) in
+        assert_bool "probe fits alone under combined_limit" (not (guard_budget_intervened b1));
+        assert_bool "probe alone leaves fixed_for_retry unreached"
+          (not (List.memq Strategy.fixed_for_retry reached1));
+        let b2 = make_guard_search_budget () in
+        Strategy.without [] (fun () -> with_guard_search_budget b2 run_second);
+        assert_bool "second operation fits alone under combined_limit"
+          (not (guard_budget_intervened b2));
+        let shared = make_guard_search_budget () in
+        let hit_limit, reached_shared =
+          Strategy.without [] (fun () ->
+              let hit =
+                try
+                  with_guard_search_budget shared (fun () ->
+                      run_probe ();
+                      run_second ());
+                  false
+                with Guard_search_limit _ -> true in
+              hit, Strategy.reached ()) in
+        assert_bool "running both on one budget must hit Guard_search_limit (no work refund)"
+          hit_limit;
+        assert_bool "shared budget must record intervention on work limit"
+          (guard_budget_intervened shared);
+        assert_bool "contributing probe must be marked reached when shared budget stops"
+          (List.memq Strategy.fixed_for_retry reached_shared);
+        (* Refusing the probe's very first positive charge (at [w_probe_disabled])
+           also marks the probe and records intervention. *)
+        guard_abduction_work := w_probe_disabled;
+        let first_refusal = make_guard_search_budget () in
+        let hit_first, reached_first =
+          Strategy.without [] (fun () ->
+              let hit =
+                try
+                  with_guard_search_budget first_refusal run_probe;
+                  false
+                with Guard_search_limit _ -> true in
+              hit, Strategy.reached ()) in
+        assert_bool "refusing the probe's first positive charge must raise Guard_search_limit"
+          hit_first;
+        assert_bool "first-charge refusal must record budget intervention"
+          (guard_budget_intervened first_refusal);
+        assert_bool "first-charge refusal must mark fixed_for_retry reached"
+          (List.memq Strategy.fixed_for_retry reached_first)));
+  "#472: locally caught Guard_search_limit in strict_deadcode_unsat records budget intervention" >:: (fun () ->
+    let m = VNam (Int_sort, "m") and j = VNam (Int_sort, "j")
+    and l = VNam (Int_sort, "l")
+    and n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k")
+    and u = VNam (Int_sort, "i") in
+    let q = make_q ~unis:[u] [m; j; l; n; k; u] in
+    let bvs = vars_of_list [m; j; l; n; k] in
+    (* Hidden universal [i = m] keeps branch 2 out of [guard_brs] merging so
+       branch 1 stays live in [validate_brs], while [strict_deadcode_unsat]
+       eliminates [i] with exact integer witness [m]. Goal [m ≤ 10] has three
+       valid candidates ([m ≤ 10], [j ≤ 10], [l ≤ 10]); trying the first
+       recurses into [n ≤ -1] and trips [deadcode_flag], then trying later
+       candidates hits [Timeout] at [abd_timeout_count = 3] and enters
+       [strict_deadcode_unsat]. *)
+    let brs = [
+      true, [], numeric_formula "0≤k ∧ k≤n ∧ m≤j ∧ j≤l", [];
+      true, [], numeric_formula "i=m ∧ m≤j ∧ j≤l", numeric_formula "n≤-1 ∧ m≤10";
+    ] in
+    let saved_dead = !Defs.nodeadcode
+    and saved_timeout = !abd_timeout_count
+    and saved_work = !guard_abduction_work in
+    Defs.nodeadcode := true;
+    abd_timeout_count := 2;
+    Fun.protect ~finally:(fun () ->
+        Defs.nodeadcode := saved_dead;
+        abd_timeout_count := saved_timeout;
+        guard_abduction_work := saved_work) (fun () ->
+        let run_case limit =
+          guard_abduction_work := limit;
+          let budget = make_guard_search_budget () in
+          let outcome, lines =
+            Trace.capture (fun () ->
+                let res =
+                  Strategy.without ["unsplit_retry"; "fixed_for_retry"] (fun () ->
+                      with_guard_search_budget budget (fun () ->
+                          try
+                            let _, ans = abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                                ~nonparam_vars:VarSet.empty ~discard:[] brs in
+                            `Ok (Format.asprintf "%a" pr_formula ans)
+                          with
+                          | Terms.Suspect _ -> `Suspect
+                          | Guard_search_limit _ -> `Guard_limit)) in
+                trace_guard_search_budget budget;
+                res) in
+          let used =
+            let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
+            Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun u _ -> u) in
+          outcome, !abd_timeout_flag, !deadcode_flag, guard_budget_intervened budget, used in
+        (* With ample budget, strict_deadcode_unsat proves deadcode_unsat and
+           clears abd_timeout_flag without budget intervention. *)
+        let outcome_full, timeout_full, dead_full, intervened_full, used_full = run_case 10000 in
+        (match outcome_full with
+         | `Suspect -> ()
+         | `Ok s -> assert_failure ("ample budget unexpectedly succeeded with: " ^ s)
+         | `Guard_limit -> assert_failure "ample budget unexpectedly hit Guard_search_limit");
+        assert_bool
+          (Printf.sprintf "ample budget proves deadcode_unsat (timeout=%b dead=%b intervened=%b used=%d)"
+             timeout_full dead_full intervened_full used_full)
+          (not timeout_full);
+        assert_bool "ample budget must not record intervention" (not intervened_full);
+        (* Step down from [used_full - 1] to find the work threshold where
+           strict_deadcode_unsat itself catches Guard_search_limit locally:
+           abd still raises Suspect (not Guard_search_limit), abd_timeout_flag
+           flips to true, and guard_budget_intervened becomes true. *)
+        let rec find_threshold acc k =
+          if k < 0 then
+            assert_failure
+              (Printf.sprintf
+                 "could not trigger locally caught Guard_search_limit in strict_deadcode_unsat (used_full=%d): %s"
+                 used_full (String.concat "; " (List.rev acc)))
+          else
+            match run_case k with
+            | `Suspect, true, _, intervened, _ -> k, intervened
+            | out, t, d, iv, u ->
+              let tag = match out with `Suspect -> "S" | `Guard_limit -> "G" | `Ok _ -> "O" in
+              let acc =
+                if List.length acc < 20 then
+                  Printf.sprintf "%d:%s(%b,%b,%b,u=%d)" k tag t d iv u :: acc
+                else acc in
+              find_threshold acc (k - 1) in
+        let _, intervened_caught = find_threshold [] (used_full - 1) in
+        assert_bool "locally caught Guard_search_limit must record guard_budget_intervened"
+          intervened_caught));
   "native equations must have a simultaneous integral solution" >:: (fun () ->
     let possible pre =
       sorted_result_possible ~keys:VarSet.empty ~witnesses:VarSet.empty

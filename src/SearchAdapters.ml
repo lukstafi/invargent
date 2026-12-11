@@ -405,7 +405,7 @@ let settings_of_globals () : Settings.t = {
   check_negatives = !Invariants.neg_constrns;
   pure_lattice_bypass = !Invariants.pure_lattice_budget_bypass;
   nodeadcode = !Defs.nodeadcode;
-  supplier_pass = (fun () -> Strategy.on Strategy.supplier_pass);
+  supplier_pass = (fun () -> Strategy.is_enabled Strategy.supplier_pass);
 }
 
 let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
