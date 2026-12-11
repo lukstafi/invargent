@@ -30,6 +30,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 
@@ -46,7 +47,9 @@ if "-help" in args:
 gadt = Path([a for a in args if a.endswith(".gadt")][-1])
 text = gadt.read_text(encoding="utf-8")
 if text.startswith("LOCK_SLEEP:"):
-    _, lock_str, ready_str = text.strip().split(":", 2)
+    parts = text.strip().split(":")
+    _, lock_str, ready_str = parts[0], parts[1], parts[2]
+    done_str = parts[3] if len(parts) > 3 else None
     lock_fd = os.open(lock_str, os.O_CREAT | os.O_RDWR, 0o644)
     fcntl.flock(lock_fd, fcntl.LOCK_EX)
     ready_path = Path(ready_str)
@@ -54,7 +57,13 @@ if text.startswith("LOCK_SLEEP:"):
     tmp_ready.write_text("ready\\n", encoding="utf-8")
     tmp_ready.replace(ready_path)
     time.sleep(15)
+    if done_str:
+        Path(done_str).write_text("finished\\n", encoding="utf-8")
     sys.exit(0)
+if "SIGNAL_KILL" in text:
+    os.kill(os.getpid(), signal.SIGKILL)
+if "EXIT_137" in text:
+    sys.exit(137)
 if "FAIL_COMPILE" in text:
     print("forced compile failure", file=sys.stderr)
     sys.exit(2)
@@ -848,9 +857,11 @@ with TemporaryDirectory() as tmp:
     assert any("-overwrite_ml was omitted" in e for e in data_stale["errors"]), data_stale["errors"]
     assert sentinel_file.read_text(encoding="utf-8") == "(* user ml *)\n"
 
-    # 3a. Wrapper timeout boundary (compiler): synchronized flock verifies cleanup without PID kills.
+    # 3a. Wrapper timeout boundary (compiler): verify the timeout path actually fired
+    # (not an ordinary exit) before checking synchronized flock release.
     comp_lock = work / "comp.lock"
     comp_ready = work / "comp.ready"
+    comp_finished = work / "comp.finished"
     slow_driver = work / "slow_driver.py"
     slow_driver.write_text(f'''"""Stand-in driver whose compiler run exceeds its timeout."""
 import replay_support
@@ -863,7 +874,7 @@ from tempfile import TemporaryDirectory
 exe = Path(sys.argv[1]).resolve(strict=True)
 with TemporaryDirectory() as tmp:
     src = Path(tmp) / "slow.gadt"
-    src.write_text("LOCK_SLEEP:{str(comp_lock)}:{str(comp_ready)}\\n", encoding="utf-8")
+    src.write_text("LOCK_SLEEP:{str(comp_lock)}:{str(comp_ready)}:{str(comp_finished)}\\n", encoding="utf-8")
     subprocess.run([exe, src], text=True, capture_output=True, timeout=1.5)
 ''', encoding="utf-8")
 
@@ -874,12 +885,20 @@ with TemporaryDirectory() as tmp:
         str(slow_driver),
     ])
     assert res_slow.returncode == 0, res_slow.stdout + res_slow.stderr
+    data_slow = json.loads(res_slow.stdout)
     assert comp_ready.is_file(), "synchronized compiler child never reached its lock"
+    assert not comp_finished.exists(), "compiler child exited normally instead of timing out"
+    assert data_slow["compiles"][0].get("exit_code") is None, data_slow["compiles"]
+    assert any(
+        "no answer within 1.5 s" in d for d in data_slow["report"]["programs"][0]["differences"]
+    ), data_slow["report"]
     _wait_for_lock_release(comp_lock)
 
-    # 3b. Wrapper timeout boundary (ocaml shim): synchronized flock verifies ocaml cleanup.
+    # 3b. Wrapper timeout boundary (ocaml shim): verify the timeout path actually fired
+    # before checking synchronized flock release.
     ocaml_lock = work / "ocaml.lock"
     ocaml_ready = work / "ocaml.ready"
+    ocaml_finished = work / "ocaml.finished"
     slow_ocaml_dir = work / "slow_ocaml_bin"
     slow_ocaml_dir.mkdir()
     slow_ocaml = slow_ocaml_dir / "ocaml"
@@ -893,6 +912,7 @@ tmp = ready.with_name(ready.name + ".tmp")
 tmp.write_text("ready\\n", encoding="utf-8")
 tmp.replace(ready)
 time.sleep(15)
+Path({str(ocaml_finished)!r}).write_text("finished\\n", encoding="utf-8")
 ''', encoding="utf-8")
     slow_ocaml.chmod(0o755)
     slow_ocaml_driver = work / "slow_ocaml_driver.py"
@@ -917,11 +937,18 @@ with TemporaryDirectory() as tmp:
         env=slow_ocaml_env,
     )
     assert res_ocaml.returncode == 0, res_ocaml.stdout + res_ocaml.stderr
+    data_ocaml = json.loads(res_ocaml.stdout)
     assert ocaml_ready.is_file(), "synchronized ocaml child never reached its lock"
+    assert not ocaml_finished.exists(), "ocaml child exited normally instead of timing out"
+    assert data_ocaml["ocaml_runs"][0]["returncode"] is None, data_ocaml["ocaml_runs"]
+    assert any(
+        "TimeoutExpired" in d for d in data_ocaml["report"]["programs"][0]["differences"]
+    ), data_ocaml["report"]
     _wait_for_lock_release(ocaml_lock)
 
     # 3c. Outer harness timeout boundary (replay-all.py killing replay_controls.py's process group):
-    # verify BOTH the detached driver AND its detached compiler child die cleanly.
+    # launch the probe harness under _popen_supervised too so a timeout of this test itself
+    # cannot orphan the probe harness or its lock-holding children.
     outer_drv_lock = work / "outer_drv.lock"
     outer_cmp_lock = work / "outer_cmp.lock"
     outer_ready = work / "outer.ready"
@@ -945,21 +972,25 @@ with TemporaryDirectory() as tmp:
     subprocess.run([exe, src], text=True, capture_output=True, timeout=30)
 ''', encoding="utf-8")
 
-    harness = subprocess.Popen(
+    harness, harness_life_w, harness_status_r = replay_controls._popen_supervised(
         [sys.executable, str(REPLAY_CONTROLS), "--compiler", str(compiler), "--mode", "none", str(outer_driver)],
         cwd=HERE,
-        start_new_session=True,
+        text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
     )
     try:
         _wait_for_file(outer_ready, timeout=10.0)
         assert _is_lock_held(outer_drv_lock), "driver lock was not held before kill"
         assert _is_lock_held(outer_cmp_lock), "compiler lock was not held before kill"
+        os.close(harness_life_w)
+        harness_life_w = None
         os.killpg(harness.pid, signal.SIGKILL)
         harness.wait(timeout=5.0)
     finally:
+        if harness_life_w is not None:
+            os.close(harness_life_w)
+        os.close(harness_status_r)
         if harness.poll() is None:
             os.killpg(harness.pid, signal.SIGKILL)
             harness.wait(timeout=5.0)
@@ -981,6 +1012,152 @@ with TemporaryDirectory() as tmp:
     assert res_rel.returncode == 0, res_rel.stdout + res_rel.stderr
     data_rel = json.loads(res_rel.stdout)
     assert len(data_rel["ocaml_runs"]) == 4 and all(r["returncode"] == 0 for r in data_rel["ocaml_runs"])
+
+
+def test_signed_status_and_launch_errors(work, compiler):
+    # 1. Distinguish compiler signal death (-9) from ordinary exit(137), in both JSON and driver.
+    obs_path = work / "status_observed.json"
+    status_driver = work / "status_driver.py"
+    status_driver.write_text(f'''"""Stand-in driver observing exact compiler and ocaml returncodes."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    out = Path(tmp)
+    p_sig = out / "killed.gadt"
+    p_sig.write_text("SIGNAL_KILL\\n", encoding="utf-8")
+    r_sig = subprocess.run([exe, p_sig], text=True, capture_output=True, timeout=10)
+    p_137 = out / "exited137.gadt"
+    p_137.write_text("EXIT_137\\n", encoding="utf-8")
+    r_137 = subprocess.run([exe, p_137], text=True, capture_output=True, timeout=10)
+    o_sig = subprocess.run(["ocaml", "SIGNAL_KILL"], text=True, capture_output=True, timeout=10)
+    o_137 = subprocess.run(["ocaml", "EXIT_137"], text=True, capture_output=True, timeout=10)
+    Path({str(obs_path)!r}).write_text(json.dumps({{
+        "comp_sig": r_sig.returncode,
+        "comp_137": r_137.returncode,
+        "ocaml_sig": o_sig.returncode,
+        "ocaml_137": o_137.returncode,
+    }}), encoding="utf-8")
+''', encoding="utf-8")
+
+    fake_ocaml_dir = work / "status_ocaml_bin"
+    fake_ocaml_dir.mkdir()
+    fake_ocaml = fake_ocaml_dir / "ocaml"
+    fake_ocaml.write_text(f'''#!{sys.executable}
+import os, signal, sys
+if "SIGNAL_KILL" in sys.argv[1:]:
+    os.kill(os.getpid(), signal.SIGKILL)
+if "EXIT_137" in sys.argv[1:]:
+    sys.exit(137)
+sys.exit(0)
+''', encoding="utf-8")
+    fake_ocaml.chmod(0o755)
+    status_env = dict(os.environ, PATH=f"{fake_ocaml_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    res_status = run_cli(
+        ["--compiler", str(compiler), "--mode", "none", "--json", str(status_driver)],
+        env=status_env,
+    )
+    assert res_status.returncode == 0, res_status.stdout + res_status.stderr
+    data_status = json.loads(res_status.stdout)
+    assert data_status["compiles"][0]["compiler_returncode"] == -9, data_status["compiles"][0]
+    assert data_status["compiles"][0]["exit_code"] == -9, data_status["compiles"][0]
+    assert data_status["compiles"][1]["compiler_returncode"] == 137, data_status["compiles"][1]
+    assert data_status["compiles"][1]["exit_code"] == 137, data_status["compiles"][1]
+    assert data_status["ocaml_runs"][0]["returncode"] == -9, data_status["ocaml_runs"][0]
+    assert data_status["ocaml_runs"][1]["returncode"] == 137, data_status["ocaml_runs"][1]
+    obs = json.loads(obs_path.read_text(encoding="utf-8"))
+    assert obs == {"comp_sig": -9, "comp_137": 137, "ocaml_sig": -9, "ocaml_137": 137}, obs
+
+    # 2. Distinguish driver signal death (-9) from driver ordinary exit(137).
+    drv_self = work / "drv_self.py"
+    drv_self.write_text('''"""Stand-in driver exiting with signal or 137."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import os, signal, sys
+if "--sigkill" in sys.argv:
+    os.kill(os.getpid(), signal.SIGKILL)
+sys.exit(137)
+''', encoding="utf-8")
+    res_drv_sig = run_cli([
+        "--compiler", str(compiler), "--mode", "none", "--strict",
+        "--driver-arg", "--sigkill", "--json", str(drv_self),
+    ])
+    assert res_drv_sig.returncode == 0, res_drv_sig.stdout + res_drv_sig.stderr
+    assert json.loads(res_drv_sig.stdout)["returncode"] == -9, res_drv_sig.stdout
+
+    res_drv_137 = run_cli([
+        "--compiler", str(compiler), "--mode", "none", "--strict", "--json", str(drv_self),
+    ])
+    assert res_drv_137.returncode == 0, res_drv_137.stdout + res_drv_137.stderr
+    assert json.loads(res_drv_137.stdout)["returncode"] == 137, res_drv_137.stdout
+
+    # 3. Launch failure (ENOEXEC truncated ELF binary): distinct from exit 1, fails harness.
+    bad_elf = work / "bad_elf_compiler"
+    bad_elf.write_bytes(b"\x7fELF\x00\x00\x00\x00")
+    bad_elf.chmod(0o755)
+    launch_driver = work / "launch_driver.py"
+    launch_driver.write_text('''"""Stand-in driver invoking compiler directly on a .gadt file."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "probe.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, src], text=True, capture_output=True, timeout=10)
+''', encoding="utf-8")
+
+    res_bad_comp = run_cli(["--compiler", str(bad_elf), "--mode", "none", "--json", str(launch_driver)])
+    assert res_bad_comp.returncode == 1, (res_bad_comp.returncode, res_bad_comp.stdout, res_bad_comp.stderr)
+    data_bad_comp = json.loads(res_bad_comp.stdout)
+    comp0 = data_bad_comp["compiles"][0]
+    assert comp0["compiler_returncode"] is None and comp0["exit_code"] is None, comp0
+    assert comp0.get("launch_error"), comp0
+    assert any("failed to launch compiler" in e for e in data_bad_comp["errors"]), data_bad_comp["errors"]
+
+    # Launch failure on ocaml shim (truncated ELF ocaml binary).
+    bad_ocaml_dir = work / "bad_ocaml_bin"
+    bad_ocaml_dir.mkdir()
+    bad_ocaml = bad_ocaml_dir / "ocaml"
+    bad_ocaml.write_bytes(b"\x7fELF\x00\x00\x00\x00")
+    bad_ocaml.chmod(0o755)
+    bad_ocaml_driver = work / "bad_ocaml_driver.py"
+    bad_ocaml_driver.write_text('''"""Stand-in driver compiling ok then running ocaml."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "probe.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True, check=True, timeout=10)
+    subprocess.run(["ocaml", str(src.with_suffix(".ml"))], text=True, capture_output=True, timeout=10)
+''', encoding="utf-8")
+    bad_ocaml_env = dict(os.environ, PATH=f"{bad_ocaml_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    res_bad_ocaml = run_cli(
+        ["--compiler", str(compiler), "--mode", "none", "--json", str(bad_ocaml_driver)],
+        env=bad_ocaml_env,
+    )
+    assert res_bad_ocaml.returncode == 1, (res_bad_ocaml.returncode, res_bad_ocaml.stdout, res_bad_ocaml.stderr)
+    data_bad_ocaml = json.loads(res_bad_ocaml.stdout)
+    oc0 = data_bad_ocaml["ocaml_runs"][0]
+    assert oc0["returncode"] is None and oc0.get("launch_error"), oc0
+    assert any("failed to launch ocaml" in e for e in data_bad_ocaml["errors"]), data_bad_ocaml["errors"]
 
 
 def test_replay_all_registration():
@@ -1010,6 +1187,7 @@ def main():
         test_check_timeout_and_strict(work, compiler, fixed_driver)
         test_git_base_and_compare_base(work, compiler)
         test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
+        test_signed_status_and_launch_errors(work, compiler)
         test_replay_all_registration()
 
     print(

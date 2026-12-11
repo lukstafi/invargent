@@ -42,6 +42,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import select
 import shlex
 import shutil
@@ -213,9 +214,21 @@ class ControlResult:
         return data
 
 
-def _exit_from_returncode(returncode):
+def _exit_with_signed_returncode(returncode):
+    """Preserve signal death as a signal rather than collapsing it to 128 + sig."""
     if returncode < 0:
-        sys.exit(128 + (-returncode))
+        sig = -returncode
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        except (OSError, ValueError):
+            pass
+        if sig != signal.SIGKILL:
+            try:
+                signal.signal(sig, signal.SIG_DFL)
+            except (OSError, ValueError):
+                pass
+        os.kill(os.getpid(), sig)
+        os._exit(128 + sig)
     sys.exit(returncode)
 
 
@@ -259,16 +272,51 @@ def _ml_output_path(source, driver_options):
     return source.with_suffix(".ml")
 
 
+def _read_all_fd(fd):
+    chunks = []
+    try:
+        while True:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def _decode_supervisor_status(raw, fallback_rc):
+    if raw:
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+        if isinstance(payload, dict):
+            if payload.get("kind") == "exit":
+                return payload.get("returncode"), None
+            if payload.get("kind") == "launch_error":
+                return None, payload.get("message") or "failed to launch child"
+    return fallback_rc, None
+
+
 def _popen_supervised(cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None):
-    """Launch cmd inside a supervised session that kills its process group if this parent dies."""
-    r_fd, w_fd = os.pipe()
-    os.set_inheritable(r_fd, True)
-    os.set_inheritable(w_fd, False)
+    """Launch cmd inside a supervised session that kills its process group if this parent dies.
+
+    Returns (proc, life_w_fd, status_r_fd). The supervisor writes the child's signed
+    Popen.returncode or explicit OSError launch failure to status_r_fd.
+    """
+    life_r, life_w = os.pipe()
+    status_r, status_w = os.pipe()
+    os.set_inheritable(life_r, True)
+    os.set_inheritable(life_w, False)
+    os.set_inheritable(status_r, False)
+    os.set_inheritable(status_w, True)
     supervisor_cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
         "--_supervise",
-        str(r_fd),
+        str(life_r),
+        str(status_w),
         "--",
         *[str(arg) for arg in cmd],
     ]
@@ -281,25 +329,44 @@ def _popen_supervised(cmd, *, cwd=None, env=None, text=False, stdout=None, stder
             stdout=stdout,
             stderr=stderr,
             start_new_session=True,
-            pass_fds=(r_fd,),
+            pass_fds=(life_r, status_w),
         )
     except BaseException:
-        os.close(r_fd)
-        os.close(w_fd)
+        os.close(life_r)
+        os.close(life_w)
+        os.close(status_r)
+        os.close(status_w)
         raise
-    os.close(r_fd)
-    return proc, w_fd
+    os.close(life_r)
+    os.close(status_w)
+    return proc, life_w, status_r
 
 
-def _run_supervisor(r_fd, cmd):
-    """Session leader: spawn cmd in this process group and kill the group if r_fd hits EOF.
+def _run_supervisor(life_r, status_w, cmd):
+    """Session leader: spawn cmd in this process group and report signed status or launch error.
 
     Supervision is established before cmd is launched, so parent death at any point
     (including before Popen or during a driver/replay-all timeout) cannot orphan cmd.
     """
-    ready, _, _ = select.select([r_fd], [], [], 0)
+    def _send_status(payload):
+        try:
+            data = json.dumps(payload, sort_keys=True).encode("utf-8")
+            view = memoryview(data)
+            written = 0
+            while written < len(data):
+                written += os.write(status_w, view[written:])
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(status_w)
+            except OSError:
+                pass
+
+    ready, _, _ = select.select([life_r], [], [], 0)
     if ready:
-        os.close(r_fd)
+        os.close(life_r)
+        os.close(status_w)
         os._exit(1)
 
     def _on_term(_signum, _frame):
@@ -310,8 +377,21 @@ def _run_supervisor(r_fd, cmd):
     done_r, done_w = os.pipe()
     try:
         child = subprocess.Popen(cmd, close_fds=True)
+    except OSError as err:
+        _send_status({
+            "kind": "launch_error",
+            "errno": err.errno,
+            "strerror": err.strerror,
+            "filename": err.filename,
+            "message": str(err),
+        })
+        os.close(life_r)
+        os.close(done_r)
+        os.close(done_w)
+        os._exit(126)
     except BaseException:
-        os.close(r_fd)
+        os.close(life_r)
+        os.close(status_w)
         os.close(done_r)
         os.close(done_w)
         raise
@@ -328,23 +408,28 @@ def _run_supervisor(r_fd, cmd):
     waiter = threading.Thread(target=_wait_child, daemon=True)
     waiter.start()
 
-    ready, _, _ = select.select([r_fd, done_r], [], [])
-    if r_fd in ready and done_r not in ready:
+    ready, _, _ = select.select([life_r, done_r], [], [])
+    if life_r in ready and done_r not in ready:
         os.killpg(os.getpgrp(), signal.SIGKILL)
     waiter.join()
-    os.close(r_fd)
+    os.close(life_r)
     os.close(done_r)
     os.close(done_w)
-    _exit_from_returncode(result[0])
+    _send_status({"kind": "exit", "returncode": result[0]})
+    os._exit(0)
 
 
 def _run_child_tied_to_parent(cmd):
-    """Run cmd under a supervised session so wrapper death kills cmd and its descendants."""
-    proc, w_fd = _popen_supervised(cmd)
+    """Run cmd under a supervised session; return (signed_returncode, launch_error)."""
+    proc, life_w, status_r = _popen_supervised(cmd)
 
     def _on_term(signum, _frame):
         try:
-            os.close(w_fd)
+            os.close(life_w)
+        except OSError:
+            pass
+        try:
+            os.close(status_r)
         except OSError:
             pass
         try:
@@ -356,13 +441,21 @@ def _run_child_tied_to_parent(cmd):
 
     prev_term = signal.signal(signal.SIGTERM, _on_term)
     try:
-        return proc.wait()
+        proc_rc = proc.wait()
+        raw_status = _read_all_fd(status_r)
+        status_r = None
+        return _decode_supervisor_status(raw_status, proc_rc)
     finally:
         signal.signal(signal.SIGTERM, prev_term)
         try:
-            os.close(w_fd)
+            os.close(life_w)
         except OSError:
             pass
+        if status_r is not None:
+            try:
+                os.close(status_r)
+            except OSError:
+                pass
 
 
 def _matches_program(source, wanted):
@@ -379,7 +472,17 @@ def _run_wrapper(state_dir, argv):
     compiler = config["compiler"]
     source = replay_support._program_file([compiler, *argv])
     if source is None:
-        os.execv(compiler, [compiler, *argv])
+        try:
+            os.execv(compiler, [compiler, *argv])
+        except OSError as err:
+            _append_jsonl(state_dir / "launch_errors.jsonl", {
+                "kind": "compiler",
+                "argv": list(argv),
+                "error": str(err),
+            })
+            sys.stderr.write(f"replay_controls: failed to launch compiler {compiler}: {err}\n")
+            sys.stderr.flush()
+            sys.exit(126)
 
     driver_options = [arg for arg in argv if Path(arg) != source]
     target = config["target"]
@@ -447,7 +550,21 @@ def _run_wrapper(state_dir, argv):
     ml_existed_before = ml_stat_before is not None
 
     if not will_inject:
-        rc = _run_child_tied_to_parent([compiler, *forwarded])
+        rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded])
+        if launch_error is not None:
+            record_end(
+                injected=False,
+                injected_ok=None,
+                compiler_returncode=None,
+                exit_code=None,
+                launch_error=launch_error,
+                ml_path=str(ml_path),
+                ml_existed=ml_path.exists(),
+                gadti_existed=gadti_path.exists(),
+            )
+            sys.stderr.write(f"replay_controls: failed to launch compiler {compiler}: {launch_error}\n")
+            sys.stderr.flush()
+            sys.exit(126)
         record_end(
             injected=False,
             injected_ok=None,
@@ -457,7 +574,7 @@ def _run_wrapper(state_dir, argv):
             ml_existed=ml_path.exists(),
             gadti_existed=gadti_path.exists(),
         )
-        _exit_from_returncode(rc)
+        _exit_with_signed_returncode(rc)
 
     if mode == "reject":
         message = config["message"] or f"injected rejection: {source.stem}"
@@ -474,7 +591,22 @@ def _run_wrapper(state_dir, argv):
         )
         sys.exit(config["exit_code"])
 
-    rc = _run_child_tied_to_parent([compiler, *forwarded])
+    rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded])
+    if launch_error is not None:
+        record_end(
+            injected=True,
+            injected_ok=False,
+            reason=f"failed to launch compiler: {launch_error}",
+            compiler_returncode=None,
+            exit_code=None,
+            launch_error=launch_error,
+            ml_path=str(ml_path),
+            ml_existed=ml_path.exists(),
+            gadti_existed=gadti_path.exists(),
+        )
+        sys.stderr.write(f"replay_controls: failed to launch compiler {compiler}: {launch_error}\n")
+        sys.stderr.flush()
+        sys.exit(126)
     ml_stat_after = _file_stat(ml_path)
     ml_existed = ml_stat_after is not None
     gadti_existed = gadti_path.exists()
@@ -498,7 +630,7 @@ def _run_wrapper(state_dir, argv):
                 ml_existed=ml_existed,
                 gadti_existed=gadti_existed,
             )
-            _exit_from_returncode(rc)
+            _exit_with_signed_returncode(rc)
         if do_sig and not gadti_existed:
             record_end(
                 injected=True,
@@ -551,7 +683,7 @@ def _run_wrapper(state_dir, argv):
             ml_existed=ml_existed,
             gadti_existed=gadti_existed,
         )
-        _exit_from_returncode(rc)
+        _exit_with_signed_returncode(rc)
 
     if "-no_ml" in driver_options:
         record_end(
@@ -679,20 +811,27 @@ def _run_ocaml_shim(state_dir, argv):
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-    rc = _run_child_tied_to_parent([real_ocaml, *argv])
+    rc, launch_error = _run_child_tied_to_parent([real_ocaml, *argv])
 
     with open(lock_path, "a+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
-            _append_jsonl(log_path, {
+            end_record = {
                 "kind": "end",
                 "id": call_id,
                 "returncode": rc,
-            })
+            }
+            if launch_error is not None:
+                end_record["launch_error"] = launch_error
+            _append_jsonl(log_path, end_record)
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-    _exit_from_returncode(rc)
+    if launch_error is not None:
+        sys.stderr.write(f"replay_controls: failed to launch ocaml {real_ocaml}: {launch_error}\n")
+        sys.stderr.flush()
+        sys.exit(126)
+    _exit_with_signed_returncode(rc)
 
 
 def _merge_compiles(log_path):
@@ -1002,7 +1141,7 @@ def run_control(
         )
 
         start = time.monotonic()
-        process, sup_w_fd = _popen_supervised(
+        process, sup_w_fd, sup_status_r = _popen_supervised(
             command,
             cwd=driver_path.parent,
             env=env,
@@ -1011,9 +1150,12 @@ def run_control(
             stderr=subprocess.PIPE,
         )
         timed_out = False
+        driver_launch_error = None
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-            returncode = process.returncode
+            raw_status = _read_all_fd(sup_status_r)
+            sup_status_r = None
+            returncode, driver_launch_error = _decode_supervisor_status(raw_status, process.returncode)
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
@@ -1045,11 +1187,17 @@ def run_control(
                     os.close(sup_w_fd)
                 except OSError:
                     pass
+            if sup_status_r is not None:
+                try:
+                    os.close(sup_status_r)
+                except OSError:
+                    pass
         seconds = time.monotonic() - start
 
         compiles = _merge_compiles(state_dir / "compiles.jsonl")
         ocaml_runs = _merge_ocaml_runs(state_dir / "ocaml.jsonl")
         ml_writes = _read_jsonl(audit_log)
+        launch_errors = _read_jsonl(state_dir / "launch_errors.jsonl")
 
     injected = [c for c in compiles if c.get("will_inject")]
     report = parse_report(stdout)
@@ -1057,7 +1205,22 @@ def run_control(
     errors = []
     if timed_out:
         errors.append(f"driver timed out after {timeout} s")
-    if not strict and not timed_out and returncode != 0:
+    if driver_launch_error is not None:
+        errors.append(f"failed to launch driver: {driver_launch_error}")
+    for entry in launch_errors:
+        errors.append(f"failed to launch {entry['kind']}: {entry['error']}")
+    for entry in compiles:
+        if entry.get("launch_error"):
+            errors.append(
+                f"failed to launch compiler on compile #{entry['compile_index']} "
+                f"({entry['filename']}): {entry['launch_error']}"
+            )
+    for entry in ocaml_runs:
+        if entry.get("launch_error"):
+            errors.append(
+                f"failed to launch ocaml on run #{entry['id']}: {entry['launch_error']}"
+            )
+    if not strict and not timed_out and driver_launch_error is None and returncode != 0:
         errors.append(f"driver exited with {returncode}")
     if mode != "none":
         if not injected:
@@ -1067,7 +1230,7 @@ def run_control(
             )
         else:
             for entry in injected:
-                if entry.get("injected_ok") is not True:
+                if entry.get("injected_ok") is not True and not entry.get("launch_error"):
                     reason = entry.get("reason") or "injection did not complete"
                     errors.append(
                         f"injection {mode} on compile #{entry['compile_index']} "
@@ -1232,8 +1395,8 @@ def _bind_flag_values(argv, flags):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Internal entry points for supervision, the compiler wrapper, and the ocaml PATH shim.
-    if len(argv) >= 4 and argv[0] == "--_supervise" and argv[2] == "--":
-        _run_supervisor(int(argv[1]), argv[3:])
+    if len(argv) >= 5 and argv[0] == "--_supervise" and argv[3] == "--":
+        _run_supervisor(int(argv[1]), int(argv[2]), argv[4:])
         return
     if len(argv) >= 2 and argv[0] == "--_wrapper":
         _run_wrapper(argv[1], argv[2:])
