@@ -44,7 +44,7 @@ sha256() {
 # z3 runs the checker and Spacer. CI uses 5.4.1 for the resource-limited
 # moving_interval_guard and moving_native_menu checker tests. On x86_64 Linux
 # the release build CI uses goes to $PREFIX; its z3 links libz3 statically.
-z3_ok() { [ -x "$1" ] && "$1" --version 2>/dev/null | grep -q "version $Z3_VERSION "; }
+z3_ok() { [ -f "$1" ] && [ -x "$1" ] && "$1" --version 2>/dev/null | grep -q "version $Z3_VERSION "; }
 z3_prefix=""   # set when the z3 to use is $PREFIX/z3, not the one PATH finds
 install_z3() {
   z3_path="$(command -v z3 || true)"
@@ -67,9 +67,12 @@ install_z3() {
     z3_ok "$ztmp/$z3_dir/bin/z3" \
       || die "z3: the $z3_dir build does not run here; install z3 $Z3_VERSION by hand"
     mkdir -p "$PREFIX"
+    [ ! -d "$PREFIX/z3" ] || die "z3: $PREFIX/z3 is a directory"
     install -m 755 "$ztmp/$z3_dir/bin/z3" "$PREFIX/z3"
     rm -rf "$ztmp"
     trap - EXIT
+    z3_ok "$PREFIX/z3" \
+      || die "z3: installed $PREFIX/z3 does not run; install z3 $Z3_VERSION by hand"
     z3_prefix="$PREFIX"
     say "z3: installed $("$PREFIX/z3" --version) as $PREFIX/z3"
   elif [ -n "$z3_path" ]; then
@@ -83,6 +86,10 @@ install_z3() {
 }
 
 # Eldarica: the native build of the release, which needs no Java.
+eld_ok() {
+  [ -f "$1" ] && [ -x "$1" ] \
+    && "$1" -h 2>/dev/null | grep -Fx "Eldarica v$ELDARICA_VERSION" >/dev/null
+}
 install_eldarica() {
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)
@@ -95,12 +102,8 @@ install_eldarica() {
       eld_asset="" ;;
   esac
   eld_path="$(command -v eld || true)"
-  eld_ver=""
-  if [ -n "$eld_path" ]; then
-    eld_ver="$("$eld_path" -h 2>/dev/null | head -1 || true)"
-  fi
-  if [ "$eld_ver" = "Eldarica v$ELDARICA_VERSION" ]; then
-    say "eldarica: $eld_ver at $eld_path"
+  if eld_ok "$eld_path"; then
+    say "eldarica: Eldarica v$ELDARICA_VERSION at $eld_path"
   elif [ -z "$eld_asset" ]; then
     if [ "${1:-}" = alone ]; then
       die "eldarica: no native build for $(uname -s) $(uname -m); the release's eldarica-bin-$ELDARICA_VERSION.zip runs on a JVM"
@@ -116,14 +119,21 @@ install_eldarica() {
       || die "eldarica: checksum mismatch for $eld_asset"
     gunzip -c "$etmp/$eld_asset" > "$etmp/eld"
     mkdir -p "$PREFIX"
+    [ ! -d "$PREFIX/eld" ] || die "eldarica: $PREFIX/eld is a directory"
     install -m 755 "$etmp/eld" "$PREFIX/eld"
     rm -rf "$etmp"
     trap - EXIT
-    say "eldarica: installed $("$PREFIX/eld" -h 2>/dev/null | head -1 || true) as $PREFIX/eld"
+    eld_ok "$PREFIX/eld" \
+      || die "eldarica: installed $PREFIX/eld did not report Eldarica v$ELDARICA_VERSION"
+    say "eldarica: installed Eldarica v$ELDARICA_VERSION as $PREFIX/eld"
   fi
 }
 
 # Golem: the release's static build, an archive holding the one binary.
+golem_ok() {
+  [ -f "$1" ] && [ -x "$1" ] \
+    && "$1" --version 2>/dev/null | grep -Fx "Golem $GOLEM_VERSION" >/dev/null
+}
 install_golem() {
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)
@@ -139,12 +149,8 @@ install_golem() {
       golem_asset="" ;;
   esac
   golem_path="$(command -v golem || true)"
-  golem_ver=""
-  if [ -n "$golem_path" ]; then
-    golem_ver="$("$golem_path" --version 2>/dev/null | head -1 || true)"
-  fi
-  if [ "$golem_ver" = "Golem $GOLEM_VERSION" ]; then
-    say "golem: $golem_ver at $golem_path"
+  if golem_ok "$golem_path"; then
+    say "golem: Golem $GOLEM_VERSION at $golem_path"
   elif [ -z "$golem_asset" ]; then
     if [ "${1:-}" = alone ]; then
       die "golem: no release build for $(uname -s) $(uname -m)"
@@ -159,10 +165,13 @@ install_golem() {
       || die "golem: checksum mismatch for $golem_asset"
     tar -xjf "$gtmp/$golem_asset" -C "$gtmp" golem
     mkdir -p "$PREFIX"
+    [ ! -d "$PREFIX/golem" ] || die "golem: $PREFIX/golem is a directory"
     install -m 755 "$gtmp/golem" "$PREFIX/golem"
     rm -rf "$gtmp"
     trap - EXIT
-    say "golem: installed $("$PREFIX/golem" --version 2>/dev/null | head -1 || true) as $PREFIX/golem"
+    golem_ok "$PREFIX/golem" \
+      || die "golem: installed $PREFIX/golem did not report Golem $GOLEM_VERSION"
+    say "golem: installed Golem $GOLEM_VERSION as $PREFIX/golem"
   fi
 }
 

@@ -42,6 +42,7 @@ import csv
 import doctest
 import gc
 import glob
+import gzip
 import io
 import json
 import os
@@ -49,6 +50,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import types
@@ -6250,8 +6252,8 @@ class TestSetupSh(unittest.TestCase):
 
     HOST_UTILS = (
         "bash", "env", "uname", "grep", "head", "mktemp", "cut", "mkdir",
-        "install", "rm", "dirname", "sed", "gunzip", "tar", "unzip",
-        "sha256sum", "shasum", "printf", "cat",
+        "install", "rm", "dirname", "sed", "gunzip", "tar", "bzip2", "unzip",
+        "sha256sum", "shasum", "printf", "cat", "cp",
     )
 
     def _make_env(self, root, *, uname_pair=("Darwin", "arm64"),
@@ -6436,12 +6438,23 @@ class TestSetupSh(unittest.TestCase):
 
     def test_lone_solver_unsupported_platform(self):
         # JVM Eldarica 2.3 on PATH on Linux arm64 passes --eldarica, including
-        # when the JVM prints startup notices such as JAVA_TOOL_OPTIONS on stderr.
-        for eld_stub in (
-            "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n",
-            "#!/usr/bin/env bash\nprintf 'Picked up JAVA_TOOL_OPTIONS: -Xmx2g\\n' >&2\nprintf 'Eldarica v2.3\\n'\n",
+        # when the JVM prints startup notices on stderr or GC logs on stdout
+        # before the banner.
+        for label, eld_stub in (
+            ("plain", "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n"),
+            (
+                "stderr_notice",
+                "#!/usr/bin/env bash\n"
+                "printf 'Picked up JAVA_TOOL_OPTIONS: -Xmx2g\\n' >&2\n"
+                "printf 'Eldarica v2.3\\n'\n",
+            ),
+            (
+                "stdout_gc_prefix",
+                "#!/usr/bin/env bash\n"
+                "printf '[0.001s][info][gc] Using G1\\nEldarica v2.3\\n'\n",
+            ),
         ):
-            with self.subTest(stderr_notice=("JAVA_TOOL_OPTIONS" in eld_stub)):
+            with self.subTest(case=label):
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
                     script, env, _, call_log = self._make_env(
                         td, uname_pair=("Linux", "arm64"), stubs={"eld": eld_stub},
@@ -6522,6 +6535,112 @@ class TestSetupSh(unittest.TestCase):
             calls_liquid = read_text(call_log)
             self.assertIn("cabal update", calls_liquid)
             self.assertIn("cabal build", calls_liquid)
+
+    def test_post_install_verification_for_single_solvers(self):
+        # Exercise the real unpack + install -m 755 + destination probe path
+        # with local archive fixtures (no network access).
+        curl_copy_stub = (
+            "#!/usr/bin/env bash\n"
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'cp "$STUB_ARCHIVE" "$out"\n'
+        )
+        sha_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
+        )
+        cases = (
+            (
+                "--eldarica",
+                "eld",
+                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
+                "Eldarica v2.3",
+                "gz",
+            ),
+            (
+                "--golem",
+                "golem",
+                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
+                "Golem 0.9.0",
+                "tar.bz2",
+            ),
+        )
+
+        def write_archive(path, fmt, member_name, payload_bytes):
+            if fmt == "gz":
+                with open(path, "wb") as f:
+                    f.write(gzip.compress(payload_bytes))
+            else:
+                with tarfile.open(path, "w:bz2") as tf:
+                    info = tarfile.TarInfo(name=member_name)
+                    info.size = len(payload_bytes)
+                    info.mode = 0o755
+                    tf.addfile(info, io.BytesIO(payload_bytes))
+
+        for flag, binary, expected_sha, banner, fmt in cases:
+            # 1. Working installed binary passes the destination probe.
+            with self.subTest(flag=flag, outcome="ok"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    archive = os.path.join(td, f"payload.{fmt}")
+                    write_archive(
+                        archive, fmt, binary,
+                        f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
+                    )
+                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    script, env, prefix, _ = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+                    )
+                    env["STUB_ARCHIVE"] = archive
+                    env["STUB_SHA256"] = expected_sha
+                    proc = self._run_setup(script, env, flag)
+                    target = os.path.join(prefix, binary)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f"installed {banner} as {target}", proc.stdout)
+                    self.assertTrue(os.path.isfile(target))
+
+            # 2. Unrunnable binary at the destination (kernel refuses exec) fails.
+            with self.subTest(flag=flag, outcome="unrunnable"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    archive = os.path.join(td, f"payload.{fmt}")
+                    write_archive(
+                        archive, fmt, binary,
+                        b"#!/nonexistent/interpreter\n",
+                    )
+                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    script, env, prefix, _ = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+                    )
+                    env["STUB_ARCHIVE"] = archive
+                    env["STUB_SHA256"] = expected_sha
+                    proc = self._run_setup(script, env, flag)
+                    target = os.path.join(prefix, binary)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn(target, proc.stderr)
+                    self.assertNotIn("installed ", proc.stdout)
+
+            # 3. Pre-existing directory at destination fails without writing inside it.
+            with self.subTest(flag=flag, outcome="destination_is_dir"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    archive = os.path.join(td, f"payload.{fmt}")
+                    write_archive(
+                        archive, fmt, binary,
+                        f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
+                    )
+                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    script, env, prefix, _ = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+                    )
+                    target = os.path.join(prefix, binary)
+                    os.mkdir(target)
+                    env["STUB_ARCHIVE"] = archive
+                    env["STUB_SHA256"] = expected_sha
+                    proc = self._run_setup(script, env, flag)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn(target, proc.stderr)
+                    self.assertNotIn("installed ", proc.stdout)
+                    self.assertFalse(os.path.exists(os.path.join(target, binary)))
 
 
 if __name__ == "__main__":
