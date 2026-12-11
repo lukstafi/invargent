@@ -776,7 +776,11 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (* A linear sum over more than max_poly_monomials distinct variables hits add_poly's cap. *)
       let many = Add (List.init (max_poly_monomials + 1)
                         (fun i -> Lin (1, 1, VNam (Int_sort, Printf.sprintf "n%d" i)))) in
-      assert_raises (Projection_limit Expansion) (fun () -> ignore (poly_of_term many)));
+      assert_raises (Projection_limit Expansion) (fun () -> ignore (poly_of_term many));
+      (* Printing an undirected extremum falls back when its zero probe hits the cap. *)
+      let printed = pr_to_str NumDefs.pr_atom (Opti (t, Cst (1, 1), dummy_loc)) in
+      assert_bool ("expected factored max form, got: " ^ printed)
+        (String.starts_with ~prefix:"0=max" printed));
 
   "#439: source sort checks report the expansion limit at the item" >::
     (fun () ->

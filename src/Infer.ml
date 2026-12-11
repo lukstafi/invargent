@@ -2337,7 +2337,8 @@ let hole_reports ~item ~scheme ~written ~annotated sb chi_sb nice_sb observation
       if Hashtbl.mem seen h.hole_loc then None else (
         Hashtbl.add seen h.hole_loc ();
         Some (try report h with
-            | (Contradiction _ | NoAnswer _ | Report_toplevel _ | Not_found
+            | (Contradiction _ | NoAnswer _ | Report_toplevel _
+              | NumDefs.Projection_limit NumDefs.Expansion | Not_found
               | Failure _ | Invalid_argument _) as exn ->
               {Holes.loc = h.hole_loc; item; item_scheme = Some scheme;
                status = Holes.Unavailable (Printexc.to_string exn); goal = None;
@@ -5046,7 +5047,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                match answer_scheme ans with
                | Some scheme -> key_admission (Some (bands, scheme))
                | None -> Unavailable
-             with Report_toplevel _ | NoAnswer _ | Contradiction _ -> Unavailable) in
+             with Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion
+                | NoAnswer _ | Contradiction _ -> Unavailable) in
         let leaf p =
           Proposer.with_fits p.fits @@ fun () ->
           try
@@ -5161,7 +5163,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            a failed improvement keeps the incumbent. *)
         let safe_scheme ans =
           try answer_scheme ans with
-          | NoAnswer _ | Contradiction _ | Report_toplevel _ | NumS.Guard_search_limit _ -> None
+          | NoAnswer _ | Contradiction _ | Report_toplevel _
+          | NumDefs.Projection_limit NumDefs.Expansion | NumS.Guard_search_limit _ -> None
           | Failure msg when msg = "int_of_big_int" -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)

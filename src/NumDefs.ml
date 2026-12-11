@@ -687,7 +687,7 @@ let rec is_zero_term t =
     (try
        let mons, cst = poly_of_term t in
        MonMap.is_empty mons && Num.sign_num cst = 0
-     with Report_toplevel _ -> false)
+     with Projection_limit Expansion -> false)
 
 (* [t ≤ 0] with the variables of negative coefficient moved to the right,
    so that [k + -n ≤ 0] prints as [k ≤ n]. *)
