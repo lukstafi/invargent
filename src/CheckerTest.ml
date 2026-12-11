@@ -2751,6 +2751,79 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
             [], no_choices, Written, lc);
         ] in
         Checker.check_program dep_eq_prog;
+        (* Same dependent outer equality when an independent inequality survives
+           inside SatEx (reflexive [A <= A] or declared [A <= B]). *)
+        let dep_eq_with_ineq decls extra_atom =
+          let sch =
+            ([b],
+             [lat_eq (LatticeDefs.LVar e)
+                (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A"));
+              extra_atom],
+             Fun (TVar b, TVar b)) in
+          [
+            ILatticeDecl (None, decls, lc);
+            ILetRecVal (None, "outer",
+              Lam (None, [(PVar ("x", lc), [],
+                Letrec (None, (sch, true, Inferred), "id",
+                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
+                  App (Var ("id", lc), Var ("x", lc), lc), lc))], lc),
+              ([], [], Fun (bool_ty, bool_ty)),
+              [], no_choices, Written, lc);
+          ] in
+        Checker.check_program
+          (dep_eq_with_ineq [["A"]] (lat_leq (LatticeDefs.Const "A") (LatticeDefs.Const "A")));
+        Checker.check_program
+          (dep_eq_with_ineq [["A"; "B"]] (lat_leq (LatticeDefs.Const "A") (LatticeDefs.Const "B")));
+        (* Hoistable outer equality beside an open-world SatEx conjunct still
+           keeps the SatEx existential coordinates via hoisting. *)
+        let hoist_open_world =
+          Checker.Ex ([e],
+            Checker.Conj [
+              Checker.Atoms [
+                Checker.mk_leaf ~ctx:(ctx "hoist_open") ~what:"outer equality"
+                  (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+              ];
+              Checker.SatEx ([],
+                Checker.Atoms [
+                  Checker.mk_leaf ~ctx:(ctx "hoist_open") ~kind:Checker.Inhabitation
+                    ~what:"inner equality"
+                    (lat_eq (LatticeDefs.LVar e) (LatticeDefs.Const "A"));
+                  Checker.mk_leaf ~ctx:(ctx "hoist_open") ~kind:Checker.Inhabitation
+                    ~what:"open-world meet" meet_ab_bot;
+                ]);
+            ]) in
+        Checker.check_items_by_lattice ["hoist_open", hoist_open_world, lat_ab];
+        (* Soundness control: strengthening SatEx to Ex under global coordinates
+           still refutes a conjunct contradicting global A. *)
+        let h = VNam (Lattice_sort, "h") in
+        let lat_ac = match LatticeDefs.build_poset [["A"]; ["C"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        let strengthen_soundness =
+          Checker.All ([h],
+            Checker.Imp ([lat_leq (LatticeDefs.LVar h)
+                            (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.Const "C"))],
+              Checker.Ex ([e; f],
+                Checker.Conj [
+                  Checker.Atoms [
+                    Checker.mk_leaf ~ctx:(ctx "strengthen_sound") ~what:"outer equality"
+                      (lat_eq (LatticeDefs.LVar e)
+                         (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                  ];
+                  Checker.SatEx ([],
+                    Checker.Atoms [
+                      Checker.mk_leaf ~ctx:(ctx "strengthen_sound") ~kind:Checker.Inhabitation
+                        ~what:"inner equality"
+                        (lat_eq (LatticeDefs.LVar e)
+                           (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A")));
+                      Checker.mk_leaf ~ctx:(ctx "strengthen_sound") ~kind:Checker.Inhabitation
+                        ~what:"contradicts global A"
+                        (lat_leq (LatticeDefs.Meet (LatticeDefs.Const "A", LatticeDefs.LVar h))
+                           LatticeDefs.Bot);
+                    ]);
+                ]))) in
+        expect_refuted "strengthened SatEx refutes conjunct contradicting global A"
+          "contradicts global A" (fun () ->
+            Checker.check_items_by_lattice ["strengthen_sound", strengthen_soundness, lat_ac]);
 
         (* T7. Checker accepts open-shape SatEx with free lattice variable (note 2 via annotated). *)
         Checker.check_program (annotated {|

@@ -1145,15 +1145,29 @@ let rec simplify f =
     let st = {flex; sb; origins; blocked = VarSet.empty} in
     let restored = ref [] in
     (* When an outer defining substitution would introduce a declared lattice
-       constant into a [SatEx], try the outer coordinates as a witness for the
-       whole [SatEx]: if substituting [st.sb] simplifies it to trivial truth,
-       discharge it (the global coordinates satisfy the up-set axioms). Any
-       remaining [SatEx] keeps the capture guard and backs out the binding. *)
+       constant into a [SatEx], simplify each [SatEx] under its own coordinates
+       first, then test the outer coordinates as a witness for any whole [SatEx]
+       that still mentions a capturing variable. If substituting [st.sb]
+       simplifies it to true, discharge it. If it mentions a non-hoistable
+       lattice-witness binding, strengthen the whole [SatEx] to [Ex] under
+       [st.sb] (sound because global coordinates satisfy the up-set axioms)
+       when that leaves no capturing variable inside any inner [SatEx].
+       Otherwise keep the simplified [SatEx] for the capture guard. *)
     let rest =
-      if VarSet.is_empty (lattice_capture_bindings st.sb rest) then rest
+      let init_cap = lattice_capture_bindings st.sb rest in
+      if VarSet.is_empty init_cap then rest
       else
+        let nonhoist =
+          VarSet.filter (fun v ->
+              match VarMap.find_opt v st.sb with
+              | Some (rhs, _) ->
+                let flex_deps = VarSet.inter st.flex (fvs_typ rhs) in
+                not (VarSet.is_empty flex_deps)
+                && (var_sort v = Lattice_sort
+                    || VarSet.exists (fun u -> var_sort u = Lattice_sort) flex_deps)
+              | None -> false) init_cap in
         List.filter (function Conj [] | Atoms [] -> false | _ -> true)
-          (List.map (discharge_satex_under st.sb VarSet.empty) rest) in
+          (List.map (discharge_satex_under st.sb init_cap nonhoist VarSet.empty) rest) in
     let cap_bad = lattice_capture_bindings st.sb rest in
     if not (VarSet.is_empty cap_bad) then
       restored := back_out_state st cap_bad @ !restored;
@@ -1190,34 +1204,47 @@ let rec simplify f =
     | Conj [] | Atoms [] -> Conj []
     | _ -> all hvs (imp heqs body)
 
-(* Try the outer coordinates (via [sb]) as a witness for each whole [SatEx].
-   If substituting [sb] simplifies a [SatEx] to trivial truth, discharge it;
-   otherwise simplify [sf] under its own coordinates so dropped inner equalities
-   no longer trigger the capture guard. *)
-and discharge_satex_under sb bound = function
+(* Simplify each [SatEx] under its own coordinates; if it still references a
+   capturing binding in [sb], try the outer coordinates (via [sb]) as a witness
+   for the whole [SatEx]. Discharge when the trial simplifies to true, or
+   strengthen to [Ex] when a non-hoistable lattice-witness binding would
+   otherwise lose its witness to the capture guard. *)
+and discharge_satex_under sb cap_vars nonhoist bound = function
   | Atoms _ as f -> f
   | Conj fs ->
     (match List.filter (function Conj [] | Atoms [] -> false | _ -> true)
-             (List.map (discharge_satex_under sb bound) fs) with
+             (List.map (discharge_satex_under sb cap_vars nonhoist bound) fs) with
      | [f] -> f
      | fs -> Conj fs)
-  | Imp (p, f) -> imp p (discharge_satex_under sb bound f)
-  | All (ws, f) -> all ws (discharge_satex_under sb (add_vars ws bound) f)
-  | Ex (ws, f) -> ex ws (discharge_satex_under sb (add_vars ws bound) f)
+  | Imp (p, f) -> imp p (discharge_satex_under sb cap_vars nonhoist bound f)
+  | All (ws, f) -> all ws (discharge_satex_under sb cap_vars nonhoist (add_vars ws bound) f)
+  | Ex (ws, f) -> ex ws (discharge_satex_under sb cap_vars nonhoist (add_vars ws bound) f)
   | SatEx _ as sf ->
-    let sb' =
-      if VarSet.is_empty bound then sb
+    let sf' = simplify sf in
+    match sf' with
+    | Conj [] | Atoms [] -> Conj []
+    | SatEx (us, inner) ->
+      let free_sf = VarSet.diff (fvs_f sf') bound in
+      if VarSet.is_empty (VarSet.inter free_sf cap_vars) then sf'
       else
-        VarMap.filter (fun v (rhs, _) ->
-            not (VarSet.mem v bound)
-            && VarSet.is_empty (VarSet.inter bound (fvs_typ rhs))) sb in
-    let discharged =
-      try
-        match simplify (subst_f sb' sf) with
-        | Conj [] | Atoms [] -> true
-        | _ -> false
-      with e when is_int_overflow e -> false in
-    if discharged then Conj [] else simplify sf
+        let bound' = add_vars us bound in
+        let sb' =
+          if VarSet.is_empty bound' then sb
+          else
+            VarMap.filter (fun v (rhs, _) ->
+                not (VarSet.mem v bound')
+                && VarSet.is_empty (VarSet.inter bound' (fvs_typ rhs))) sb in
+        let trial =
+          try Some (simplify (ex us (subst_f sb' inner)))
+          with e when is_int_overflow e -> None in
+        (match trial with
+         | Some (Conj [] | Atoms []) -> Conj []
+         | Some t
+           when not (VarSet.is_empty (VarSet.inter free_sf nonhoist))
+                && VarSet.is_empty (lattice_capture_bindings sb [t]) ->
+           t
+         | _ -> sf')
+    | other -> other
 
 (* Give each group of existentials only the conjuncts that mention it:
    [(∃x. A) ∧ B] when [x] is not free in [B]. Keep [SatEx] unsplit so a
