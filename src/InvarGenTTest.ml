@@ -2095,33 +2095,60 @@ Hole in f_callback_passed : ∀a. a → Bool
     positive : ∀n[0 ≤ n]. Integer n → Bool
 InvarGenT: 9 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#470: match-arm replay binds each arm to its own pattern and reaches outer callbacks" >:: (fun () ->
+  "#470: conditional arm and refutable-let holes behind outer callbacks report Unavailable" >:: (fun () ->
       assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
 let f_guarded_cb = fun u -> match (fun cb x -> cb x) with k when u <= 10 -> k (fun z -> positive z) ? | _ -> False
 let f_later_arm_outer = fun u v -> let k = fun cb x -> False in (function k when v <= 0 -> False | _ -> k (fun z -> positive u) ?) (fun cb x -> cb x)
 let f_match_arms_cb = fun b -> let cb = fun k -> k ? in match b with True -> cb (fun z -> positive z) | False -> cb (fun z -> positive z)
-|hole} {hole|File "<src>", line 2, characters 100-101:
+let f_unreachable_arm = fun u -> let run = fun b k -> match b with True -> k ? | False -> u in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_unreachable_guard = fun u -> let run = fun b k -> match b with True when k ? <= 10 -> 0 | _ -> 0 in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_unreachable_let = fun u -> let run = fun b k -> let True = b in k ? in (run True (fun z -> u), run False (fun z -> nonneg u))
+let f_later_guard_cb = fun u -> match (fun cb x -> cb x) with k when u <= 10 && k (fun z -> nonneg z) ? <= 10 -> True | _ -> False
+let f_refutable_let_fn = fun b -> (let True = b in (fun z -> positive z)) ?
+let f_first_guard_cb = fun u -> match (fun cb x -> cb x) with k when k (fun z -> nonneg z) ? <= 10 -> True | _ -> False
+|hole} {hole|File "<src>", line 3, characters 100-101:
 Hole in f_guarded_cb : ∀n. Integer n → Bool
-  goal: Integer i
-  given: n ≤ 10
-  requires: 0 ≤ i
-  u : Integer n
-  k : (Integer i → Bool) → Integer i → Bool
-  in scope:
-    positive : ∀n[0 ≤ n]. Integer n → Bool
-File "<src>", line 3, characters 128-129:
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 4, characters 128-129:
 Hole in f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
-  goal: a
-  u : Integer k
-  v : Integer n
-  k : (b → Bool) → a → Bool
-  in scope:
-    f_guarded_cb : ∀n. Integer n → Bool
-    positive : ∀n[0 ≤ n]. Integer n → Bool
-File "<src>", line 4, characters 51-52:
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 5, characters 51-52:
 Hole in f_match_arms_cb : Bool → Bool
   goal: unavailable: hole requirement depends on an unresolved branch
-InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+File "<src>", line 6, characters 77-78:
+Hole in f_unreachable_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 7, characters 81-82:
+Hole in f_unreachable_guard : ∀n[0 ≤ n]. Integer n → (Integer 0, Integer 0)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 8, characters 72-73:
+Hole in f_unreachable_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 9, characters 102-103:
+Hole in f_later_guard_cb : ∀n. Integer n → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 10, characters 74-75:
+Hole in f_refutable_let_fn : Bool → Bool
+  goal: unavailable: hole requirement depends on an unresolved branch
+File "<src>", line 11, characters 91-92:
+Hole in f_first_guard_cb : ∀a. a → Bool
+  goal: Integer n
+  requires: 0 ≤ n
+  u : a
+  k : (Integer n → Integer n) → Integer n → Integer n
+  in scope:
+    f_refutable_let_fn : Bool → Bool
+    f_later_guard_cb : ∀n. Integer n → Bool
+    f_unreachable_let : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_unreachable_guard : ∀n[0 ≤ n]. Integer n → (Integer 0, Integer 0)
+    f_unreachable_arm : ∀n[0 ≤ n]. Integer n → (Integer n, Integer n)
+    f_match_arms_cb : Bool → Bool
+    f_later_arm_outer : ∀k, n[0 ≤ k]. Integer k → Integer n → Bool
+    f_guarded_cb : ∀n. Integer n → Bool
+    nonneg : ∀n[0 ≤ n]. Integer n → Integer n
+    positive : ∀n[0 ≤ n]. Integer n → Bool
+InvarGenT: 9 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#470: branch choices on the path to a hole report Unavailable" >:: (fun () ->
       assert_hole_report {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"

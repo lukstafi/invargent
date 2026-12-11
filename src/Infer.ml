@@ -1197,7 +1197,7 @@ let run_obs_graph ?on_hole_obs recorded root =
         intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env
       | Oe_let (whole, other, rhs, body, has_prem) ->
         let v = eval env rhs in
-        if has_prem then Ov_none
+        if has_prem then intern_ambiguous []
         else eval (bind_obs_env env whole other v) body
       | Oe_letrec (x, _, body) ->
         eval ((x, Ov_none) :: env) body
@@ -1246,6 +1246,12 @@ let run_obs_graph ?on_hole_obs recorded root =
           end in
     ignore (eval env oe);
     List.rev !atoms, !unavailable in
+  let taint_closures_for_branch env =
+    List.map (fun (x, v) ->
+        match v with
+        | Ov_lam _ -> (x, intern_ambiguous [])
+        | _ -> (x, v))
+      env in
   let discover_cache = Hashtbl.create 32 in
   let visited_arms = Hashtbl.create 32 in
   let deferred_lams = ref [] in
@@ -1275,7 +1281,8 @@ let run_obs_graph ?on_hole_obs recorded root =
             | None -> ())
           body.oe_fvs;
         if has_holes allowed body then
-          ignore (walk (intersect allowed (body.oe_lo, body.oe_hi)) env' body);
+          ignore (walk (intersect allowed (body.oe_lo, body.oe_hi))
+                    (taint_closures_for_branch env') body);
         intern_ambiguous (List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs)
       end
     | Oe_letrec (x, rhs, body) ->
@@ -1341,23 +1348,22 @@ let run_obs_graph ?on_hole_obs recorded root =
               walk eff_allowed (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
             end else begin
               (* Cutoff at a branch choice: mark any outer hole reachable through
-                 captured or argument closures as [Unavailable] before any arm
-                 can append requirements, while still discovering holes lexically
-                 inside each arm under that arm's own bindings. *)
+                 captured or argument closures as [Unavailable], and taint
+                 enclosing closures for every conditional arm or guard so a
+                 caller that cannot enter that alternative cannot attach its
+                 callback requirements to a lexical hole inside it. An
+                 unconditional first guard (arm 0 with no pattern premise) keeps
+                 its untainted environment. *)
               if any_holes then begin
                 List.iter (fun (_, cv) ->
                     mark_val_holes_unavailable obs_ambiguous_msg eff_allowed cv)
                   cap_env;
                 mark_val_holes_unavailable obs_ambiguous_msg eff_allowed v2;
                 List.iteri (fun idx arm ->
-                    let oes = arm_oes arm in
-                    if List.exists (has_holes eff_allowed) oes then begin
+                    if List.exists (has_holes eff_allowed) (arm_oes arm) then begin
                       Hashtbl.replace visited_arms (lam_oe_id, idx) ();
                       let env' = bind_obs_env cap_env arm.oa_whole arm.oa_other v2 in
-                      List.iter (fun sub ->
-                          if has_holes eff_allowed sub then
-                            ignore (walk (intersect eff_allowed (sub.oe_lo, sub.oe_hi)) env' sub))
-                        oes
+                      walk_choice_arm eff_allowed env' idx arm
                     end)
                   arms
               end;
@@ -1365,23 +1371,36 @@ let run_obs_graph ?on_hole_obs recorded root =
             end in
           Hashtbl.replace discover_cache key res;
           res
-        end in
-  let walk_unapplied_arm allowed env arm =
+        end
+  and walk_sub allowed env sub =
+    if has_holes allowed sub then
+      ignore (walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub)
+  and walk_choice_arm allowed env' idx arm =
+    let tainted = lazy (taint_closures_for_branch env') in
+    (match arm.oa_first_guard with
+     | Some g ->
+       let g_env = if idx = 0 && not arm.oa_has_prem then env' else Lazy.force tainted in
+       walk_sub allowed g_env g
+     | None -> ());
+    List.iter (fun g -> walk_sub allowed (Lazy.force tainted) g) arm.oa_later_guards;
+    walk_sub allowed (Lazy.force tainted) arm.oa_body in
+  let walk_unapplied_arm straight_line allowed env idx arm =
     let env' = bind_obs_none env arm.oa_vars in
-    List.iter (fun sub ->
-        if has_holes allowed sub then
-          ignore (walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env' sub))
-      (arm_oes arm) in
+    if straight_line then
+      List.iter (walk_sub allowed env') (arm_oes arm)
+    else
+      walk_choice_arm allowed env' idx arm in
   ignore (walk (1, max_int) [] root);
   while !deferred_lams <> [] do
     let batch = List.rev !deferred_lams in
     deferred_lams := [];
     List.iter (fun (lam_oe_id, allowed, env, arms, shadowed_arms) ->
+        let straight_line = is_straight_line_lam arms shadowed_arms in
         List.iteri (fun idx arm ->
             if not (Hashtbl.mem visited_arms (lam_oe_id, idx)) then
-              walk_unapplied_arm allowed env arm)
+              walk_unapplied_arm straight_line allowed env idx arm)
           arms;
-        List.iter (walk_unapplied_arm allowed env) shadowed_arms)
+        List.iter (walk_unapplied_arm false allowed env 1) shadowed_arms)
       batch
   done;
   Option.iter (fun f -> f !visits) on_hole_obs
