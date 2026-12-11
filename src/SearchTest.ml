@@ -1172,15 +1172,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
         | None -> assert_failure "expected solution witness to be registered in q.b_renaming b_pos" in
       assert_bool "positive occurrence must hold a non-identity renaming of the solution witness"
         (renamed_w <> sol_w);
-      let next_phase = Option.get (Phase.resume settings conv.phase) in
+      let seed = Option.get (S.resume_seed conv) in
+      let next_phase = S.seed_phase seed in
       assert_equal ~printer:string_of_int 3 next_phase.elapsed;
       assert_equal ~printer:string_of_int 2 next_phase.rounds_left;
-      let seed : S.seed = {
-        session;
-        solution = conv.solution;
-        phase = next_phase;
-        flags = conv.flags;
-      } in
       (* Resuming on the originating session via S.solve ~seed must reuse
          renamed_w without allocating a new witness. *)
       seen_pos_vars := [];
@@ -1194,21 +1189,17 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_equal ~msg:"resumed host must observe the exact same renamed witness"
         [renamed_w] !seen_pos_vars;
       assert_equal ~msg:"resumed solve must start at pass 3" [3] !abd_rounds;
-      (* Negative control: resuming the same solution on a freshly prepared
-         session allocates a different witness variable for b_pos. *)
+      (* Contrast: a fresh session allocates a distinct witness name for b_pos,
+         showing why opaque seeds bind to their originating session. *)
       let fresh_session =
         S.prepare ~settings ~check_only:[] ~arms:[] q_mock [] (Hashtbl.create 1) brs in
       seen_pos_vars := [];
-      (match S.resume { seed with session = fresh_session } () with
+      mode := `Producer;
+      (match S.run fresh_session () with
        | S.Run_ok _ -> ()
-       | _ -> assert_failure "expected fresh-session resume to converge");
-      (match !seen_pos_vars with
-       | [v] ->
-         assert_bool "fresh session must diverge from the original witness name"
-           (v <> renamed_w)
-       | vs ->
-         assert_failure (Printf.sprintf "expected one witness on fresh session, got %d"
-                           (List.length vs)));
+       | _ -> assert_failure "expected fresh-session run to converge");
+      assert_bool "fresh session must allocate a different witness name"
+        (List.exists (fun v -> v <> renamed_w) !seen_pos_vars);
       (* Budget charging: a diverging seeded run starting with rounds_left = 2
          executes passes 3, 4, 5 and stops with Answers do not converge. *)
       abd_rounds := [];
@@ -1371,7 +1362,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
             flags = reach_flags;
             limit = false }, d) in
       let round = ref 3 in
+      let dummy_session =
+        Search_impl.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
+          empty_q [] (Hashtbl.create 1) [] in
       let conv_ok : Search_impl.converged = {
+        session = dummy_session;
         phase = Phase.initial Settings.default;
         final_round = 5;
         residual = [];

@@ -26,8 +26,15 @@ module Make
     call_inputs : Terms.sep_formula list;
   }
 
-  (** Result of a converged loop run prior to post-convergence checks. *)
+  (** Prepared per-solve environment holding the shared {!Quantifier.t},
+      classified clauses, negative checks, and per-session last round. *)
+  type session
+
+  (** Result of a converged loop run prior to post-convergence checks.
+      Carries its originating {!type-session} so {!resume_seed} binds every
+      seed to the run that produced it. *)
   type converged = {
+    session : session;
     phase : Phase.t;
     final_round : int;
     residual : Terms.formula;
@@ -54,18 +61,21 @@ module Make
     | Backtrack of Problem.failure * descent
     | Abort of Problem.failure * descent
 
-  (** Prepared per-solve environment holding the shared {!Quantifier.t},
-      classified clauses, negative checks, and per-session last round. *)
-  type session
+  (** Opaque seed derived from a converged run through {!resume_seed}. Binds
+      both the originating {!type-session} and the round-charged {!Phase.t}. *)
+  type seed
 
-  (** Seed bound to its originating {!type-session} so resumed runs reuse the exact
-      quantifier renamings and keep spent rounds charged against [phase]. *)
-  type seed = {
-    session : session;
-    solution : Problem.solution;
-    phase : Phase.t;
-    flags : Defs.solver_flags;
-  }
+  (** Derive a resume seed from [converged] by advancing its phase through
+      {!Phase.resume}. Returns [None] when no round budget remains. Optional
+      [solution] and [flags] override the converged values (for example,
+      adding an exported guard or clearing flags before an export replay). *)
+  val resume_seed :
+    ?solution:Problem.solution ->
+    ?flags:Defs.solver_flags ->
+    converged ->
+    seed option
+
+  val seed_phase : seed -> Phase.t
 
   (** Post-convergence validated state prior to arm reporting and package
       construction. *)

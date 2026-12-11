@@ -69,24 +69,6 @@ module Make
     call_inputs : Terms.sep_formula list;
   }
 
-  type converged = {
-    phase : Phase.t;
-    final_round : int;
-    residual : formula;
-    solution : solution;
-    flags : solver_flags;
-  }
-
-  type descent = {
-    d_phase : Phase.t;
-    d_seen_finite_states : Sorts.finite_history;
-  }
-
-  type run_outcome =
-    | Run_ok of converged
-    | Backtrack of failure * descent
-    | Abort of failure * descent
-
   type session = {
     settings : Settings.t;
     check_only : Defs.loc list;
@@ -109,12 +91,42 @@ module Make
     mutable last_round : int;
   }
 
+  type converged = {
+    session : session;
+    phase : Phase.t;
+    final_round : int;
+    residual : formula;
+    solution : solution;
+    flags : solver_flags;
+  }
+
+  type descent = {
+    d_phase : Phase.t;
+    d_seen_finite_states : Sorts.finite_history;
+  }
+
+  type run_outcome =
+    | Run_ok of converged
+    | Backtrack of failure * descent
+    | Abort of failure * descent
+
   type seed = {
     session : session;
     solution : solution;
     phase : Phase.t;
     flags : solver_flags;
   }
+
+  let resume_seed ?solution ?flags (conv : converged) =
+    let s = conv.session in
+    Option.map (fun phase -> {
+          session = s;
+          solution = Option.value ~default:conv.solution solution;
+          phase;
+          flags = Option.value ~default:conv.flags flags;
+        }) (Phase.resume s.settings conv.phase)
+
+  let seed_phase (seed : seed) = seed.phase
 
   type checked = {
     converged : converged;
@@ -779,6 +791,7 @@ module Make
                   not dropped && finished1 && finished2 && finished3 in
                 if not facts.initial && finished then
                   Step_converged {
+                    session = s;
                     phase = st.phase;
                     final_round = round;
                     residual = ans_res;
@@ -1193,6 +1206,10 @@ module Make
         | result ->
           s.settings.on_solve_end "converged" result.last_round;
           Ok result
+        | exception ((NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn) ->
+          s.settings.on_solve_end "failed-after-convergence" s.last_round;
+          let flags = Defs.empty_solver_flags in
+          Error ({ sort; exn; flags; limit = Legacy.is_solver_limit flags exn }, s.last_round)
         | exception exn ->
           let bt = Printexc.get_raw_backtrace () in
           s.settings.on_solve_end "failed-after-convergence" s.last_round;

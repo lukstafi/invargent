@@ -27,8 +27,10 @@ val solve :
 
 module For_tests : sig
   module Search_impl : sig
+    type session
     type state
     type converged = {
+      session : session;
       phase : Invargent_search.Phase.t;
       final_round : int;
       residual : Terms.formula;
@@ -43,6 +45,18 @@ module For_tests : sig
       | Run_ok of converged
       | Backtrack of Invargent_search.Problem.failure * descent
       | Abort of Invargent_search.Problem.failure * descent
+
+    val prepare :
+      settings:Invargent_search.Settings.t ->
+      check_only:Defs.loc list ->
+      arms:Invargent_search.Problem.arm_premise list ->
+      ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+      ?written:Invargent_search.Problem.written_contract ->
+      Defs.quant_ops ->
+      (int * Defs.loc) list ->
+      (int, int) Hashtbl.t ->
+      (Terms.formula * Terms.formula) list ->
+      session
   end
 
   val preserving_reachable_assert :
