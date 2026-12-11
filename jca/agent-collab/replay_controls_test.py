@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 args = sys.argv[1:]
 trace_file = os.environ.get("STANDIN_COMPILER_TRACE")
@@ -40,13 +41,34 @@ if "-help" in args:
 
 gadt = Path([a for a in args if a.endswith(".gadt")][-1])
 text = gadt.read_text(encoding="utf-8")
+if text.startswith("SLOW_COMPILE:"):
+    pid_path = Path(text.split(":", 1)[1].strip())
+    pid_path.write_text(str(os.getpid()), encoding="utf-8")
+    time.sleep(60)
 if "FAIL_COMPILE" in text:
     print("forced compile failure", file=sys.stderr)
     sys.exit(2)
 
-gadt.with_suffix(".gadti").write_text(f"val {gadt.stem} : int\\n", encoding="utf-8")
+
+def write_atomic(target, content):
+    tmp = target.with_name(target.name + f".tmp.{os.getpid()}")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(target)
+
+
+if "-no_sig" not in args:
+    write_atomic(gadt.with_suffix(".gadti"), f"val {gadt.stem} : int\\n")
 if "-no_ml" not in args:
-    gadt.with_suffix(".ml").write_text(f"let {gadt.stem} = 1\\n", encoding="utf-8")
+    ml_target = gadt.with_suffix(".ml")
+    i = 0
+    while i < len(args):
+        if args[i] == "-ml_file" and i + 1 < len(args):
+            ml_target = Path(args[i + 1])
+            i += 2
+            continue
+        i += 1
+    if "-overwrite_ml" in args or not ml_target.exists():
+        write_atomic(ml_target, f"let {gadt.stem} = 1\\n")
 sys.exit(0)
 '''
 
@@ -385,6 +407,34 @@ def test_fail_closed_errors(work, compiler, fixed_driver):
     data = json.loads(res.stdout)
     assert any("compiler exited with 2" in e for e in data["errors"]), data["errors"]
 
+    # stall hitting a failing compile -> exits 2 immediately without stalling.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--driver-arg", "--fail-alpha",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 2, (res.returncode, res.stdout, res.stderr)
+    data = json.loads(res.stdout)
+    assert any("before stall could reach post-export state" in e for e in data["errors"]), data["errors"]
+    assert data["injected"][0].get("stalled") is not True, data["injected"]
+
+    # stall on a successful -no_ml compile (interface-only) still stalls cleanly.
+    res = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--program", "alpha",
+        "--option", "-no_ml",
+        "--json",
+        str(fixed_driver),
+    ])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    assert data["injected"][0]["injected_ok"] is True and data["injected"][0]["stalled"] is True, data["injected"]
+
 
 def test_audit_hook(work, compiler):
     driver = work / "audit_driver.py"
@@ -454,15 +504,18 @@ def test_git_base_and_compare_base(work, compiler):
         GIT_AUTHOR_EMAIL="test@example.com",
         GIT_COMMITTER_NAME="Test",
         GIT_COMMITTER_EMAIL="test@example.com",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_SYSTEM="/dev/null",
     )
     for cmd in (
         ["git", "init", "-q"],
         ["git", "add", "."],
-        ["git", "commit", "-q", "-m", "base"],
+        ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"],
     ):
         subprocess.run(cmd, cwd=repo, env=git_env, check=True)
 
-    # Fix the driver in the worktree (uncommitted), then run --compare-base HEAD in one command.
+    # Fix the driver in the worktree (uncommitted), then run --compare-base HEAD in one command,
+    # passing a repository-relative driver path from repo root.
     driver.write_text(FIXED_DRIVER, encoding="utf-8")
     log_dir = work / "logs"
     res = subprocess.run(
@@ -476,7 +529,7 @@ def test_git_base_and_compare_base(work, compiler):
             "--compare-base", "HEAD",
             "--log-dir", str(log_dir),
             "--json",
-            "standin_driver.py",
+            "jca/agent-collab/standin_driver.py",
         ],
         cwd=repo,
         text=True,
@@ -520,6 +573,141 @@ def test_git_base_and_compare_base(work, compiler):
     assert len(base_stall["ocaml_runs"]) == 3, base_stall["ocaml_runs"]
 
 
+def test_ml_file_stale_export_and_timeout_cleanup(work, compiler):
+    import time
+
+    # 1. -ml_file destination is honored by drop, export, and tamper.
+    ml_file_driver = work / "ml_file_driver.py"
+    ml_file_driver.write_text('''"""Stand-in driver using -ml_file."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    out = Path(tmp)
+    src = out / "control.gadt"
+    alt = out / "alternate.ml"
+    src.write_text("ok", encoding="utf-8")
+    res = subprocess.run([exe, "-overwrite_ml", "-ml_file", str(alt), src],
+                         text=True, capture_output=True, timeout=10)
+    assert res.returncode == 0, res.stderr
+    assert alt.exists(), "alternate.ml missing"
+    subprocess.run(["ocaml", "-stdin"], input=alt.read_text(encoding="utf-8"),
+                   text=True, capture_output=True, check=True, timeout=15)
+''', encoding="utf-8")
+
+    res_drop = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "drop",
+        "--program", "control",
+        "--json",
+        str(ml_file_driver),
+    ])
+    assert res_drop.returncode == 0, res_drop.stdout + res_drop.stderr
+    data_drop = json.loads(res_drop.stdout)
+    assert data_drop["injected"][0]["injected_ok"] is True, data_drop["injected"]
+    assert data_drop["injected"][0]["ml_path"].endswith("alternate.ml"), data_drop["injected"]
+    assert any("alternate.ml missing" in d for d in data_drop["report"]["programs"][0]["differences"]), data_drop["report"]
+
+    res_tamper = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "tamper",
+        "--program", "control",
+        "--json",
+        str(ml_file_driver),
+    ])
+    assert res_tamper.returncode == 0, res_tamper.stdout + res_tamper.stderr
+    data_tamper = json.loads(res_tamper.stdout)
+    assert data_tamper["ocaml_runs"][0]["returncode"] == 3, data_tamper["ocaml_runs"]
+
+    # 2. Pre-existing .ml without -overwrite_ml fails closed and leaves the file untouched.
+    stale_driver = work / "stale_driver.py"
+    sentinel_file = work / "sentinel.ml"
+    sentinel_file.write_text("(* user ml *)\n", encoding="utf-8")
+    stale_driver.write_text(f'''"""Stand-in driver omitting -overwrite_ml with pre-existing .ml."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "keep.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, "-ml_file", {str(sentinel_file)!r}, src],
+                   text=True, capture_output=True, check=True, timeout=10)
+''', encoding="utf-8")
+
+    res_stale = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "drop",
+        "--program", "keep",
+        "--json",
+        str(stale_driver),
+    ])
+    assert res_stale.returncode == 2, (res_stale.returncode, res_stale.stdout, res_stale.stderr)
+    data_stale = json.loads(res_stale.stdout)
+    assert any("-overwrite_ml was omitted" in e for e in data_stale["errors"]), data_stale["errors"]
+    assert sentinel_file.read_text(encoding="utf-8") == "(* user ml *)\n"
+
+    # 3. Timed-out wrapper kills the real compiler child process instead of leaking it.
+    child_pid_file = work / "slow_child.pid"
+    slow_driver = work / "slow_driver.py"
+    slow_driver.write_text(f'''"""Stand-in driver with a compiler run that exceeds its timeout."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "slow.gadt"
+    src.write_text("SLOW_COMPILE:{str(child_pid_file)}\\n", encoding="utf-8")
+    subprocess.run([exe, src], text=True, capture_output=True, timeout=0.6)
+''', encoding="utf-8")
+
+    res_slow = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "none",
+        "--json",
+        str(slow_driver),
+    ])
+    assert res_slow.returncode == 0, res_slow.stdout + res_slow.stderr
+    time.sleep(0.2)
+    assert child_pid_file.is_file(), "slow compiler never started"
+    child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+    try:
+        os.kill(child_pid, 0)
+        os.kill(child_pid, 9)
+        raise AssertionError(f"timed-out compiler child PID {child_pid} leaked after wrapper timeout")
+    except ProcessLookupError:
+        pass
+
+    # 4. Relative PATH entry for ocaml is resolved before cwd changes to the driver directory.
+    rel_bin_root = work / "relpath_cwd"
+    rel_bin = rel_bin_root / "relbin"
+    rel_bin.mkdir(parents=True)
+    real_ocaml = Path(shutil.which("ocaml")).resolve()
+    (rel_bin / "ocaml").symlink_to(real_ocaml)
+    rel_env = dict(os.environ, PATH=f"relbin{os.pathsep}{os.environ.get('PATH', '')}")
+    res_rel = run_cli(
+        ["--compiler", str(compiler), "--mode", "none", "--json", str(work / "fixed_driver.py")],
+        cwd=rel_bin_root,
+        env=rel_env,
+    )
+    assert res_rel.returncode == 0, res_rel.stdout + res_rel.stderr
+    data_rel = json.loads(res_rel.stdout)
+    assert len(data_rel["ocaml_runs"]) == 4 and all(r["returncode"] == 0 for r in data_rel["ocaml_runs"])
+
+
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)
     mod = importlib.util.module_from_spec(spec)
@@ -546,6 +734,7 @@ def main():
         test_audit_hook(work, compiler)
         test_check_timeout_and_strict(work, compiler, fixed_driver)
         test_git_base_and_compare_base(work, compiler)
+        test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
         test_replay_all_registration()
 
     print(

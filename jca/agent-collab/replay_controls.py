@@ -234,6 +234,98 @@ def _read_jsonl(path):
     return records
 
 
+def _file_stat(path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _ml_output_path(source, driver_options):
+    """Effective `.ml` path for a compile, honoring `-ml_file` (src/InvarGenT.ml)."""
+    ml_arg = None
+    i = 0
+    while i < len(driver_options):
+        if driver_options[i] == "-ml_file" and i + 1 < len(driver_options):
+            ml_arg = driver_options[i + 1]
+            i += 2
+            continue
+        i += 1
+    if ml_arg:
+        return Path(ml_arg)
+    return source.with_suffix(".ml")
+
+
+def _run_child_tied_to_parent(cmd):
+    """Run cmd in its own process group and kill that group if this wrapper dies."""
+    r_fd, w_fd = os.pipe()
+    try:
+        child = subprocess.Popen(cmd, start_new_session=True, close_fds=True)
+    except BaseException:
+        os.close(r_fd)
+        os.close(w_fd)
+        raise
+
+    # The watchdog stays in its own session holding only the read end of the pipe.
+    # If this wrapper is killed (SIGKILL on driver timeout or process-group kill on
+    # outer timeout), the kernel closes w_fd, `read _` sees EOF, and the watchdog
+    # kills child's entire process group (including z3/ocamlc grandchildren).
+    watcher = None
+    try:
+        watcher = subprocess.Popen(
+            ["/bin/sh", "-c", f"read _; kill -9 -{child.pid} 2>/dev/null || true"],
+            stdin=r_fd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except BaseException:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+        os.close(r_fd)
+        os.close(w_fd)
+        raise
+    os.close(r_fd)
+
+    def _kill_child_and_exit(signum, _frame):
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+        if watcher is not None:
+            watcher.terminate()
+            try:
+                watcher.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                watcher.kill()
+                watcher.wait()
+        try:
+            os.close(w_fd)
+        except OSError:
+            pass
+        sys.exit(128 + signum)
+
+    prev_term = signal.signal(signal.SIGTERM, _kill_child_and_exit)
+    try:
+        return child.wait()
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        # Stop the watchdog before closing w_fd so it never signals a recycled PGID.
+        watcher.terminate()
+        try:
+            watcher.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            watcher.kill()
+            watcher.wait()
+        os.close(w_fd)
+
+
 def _matches_program(source, wanted):
     if wanted is None:
         return True
@@ -310,17 +402,23 @@ def _run_wrapper(state_dir, argv):
     if config["check_timeout"] is not None:
         forwarded = ["-check_timeout", str(config["check_timeout"]), *forwarded]
 
+    ml_path = _ml_output_path(source, driver_options)
+    gadti_path = source.with_suffix(".gadti")
+    ml_stat_before = _file_stat(ml_path)
+    ml_existed_before = ml_stat_before is not None
+
     if not will_inject:
-        proc = subprocess.run([compiler, *forwarded])
+        rc = _run_child_tied_to_parent([compiler, *forwarded])
         record_end(
             injected=False,
             injected_ok=None,
-            compiler_returncode=proc.returncode,
-            exit_code=proc.returncode,
-            ml_existed=source.with_suffix(".ml").exists(),
-            gadti_existed=source.with_suffix(".gadti").exists(),
+            compiler_returncode=rc,
+            exit_code=rc,
+            ml_path=str(ml_path),
+            ml_existed=ml_path.exists(),
+            gadti_existed=gadti_path.exists(),
         )
-        _exit_from_returncode(proc.returncode)
+        _exit_from_returncode(rc)
 
     if mode == "reject":
         message = config["message"] or f"injected rejection: {source.stem}"
@@ -331,45 +429,90 @@ def _run_wrapper(state_dir, argv):
             injected_ok=True,
             compiler_returncode=None,
             exit_code=config["exit_code"],
+            ml_path=str(ml_path),
             ml_existed=False,
             gadti_existed=False,
         )
         sys.exit(config["exit_code"])
 
-    proc = subprocess.run([compiler, *forwarded])
-    ml_path = source.with_suffix(".ml")
-    gadti_path = source.with_suffix(".gadti")
-    ml_existed = ml_path.exists()
+    rc = _run_child_tied_to_parent([compiler, *forwarded])
+    ml_stat_after = _file_stat(ml_path)
+    ml_existed = ml_stat_after is not None
     gadti_existed = gadti_path.exists()
+    overwrite_ml = "-overwrite_ml" in driver_options
+    ml_written = ml_existed and (
+        not ml_existed_before or (overwrite_ml and ml_stat_after != ml_stat_before)
+    )
 
     if mode == "stall":
+        do_sig = "-no_sig" not in driver_options
+        do_ml = "-no_ml" not in driver_options
+        expect_ml = do_ml and (overwrite_ml or not ml_existed_before)
+        if rc != 0:
+            record_end(
+                injected=True,
+                injected_ok=False,
+                reason=f"compiler exited with {rc} before stall could reach post-export state",
+                compiler_returncode=rc,
+                exit_code=rc,
+                ml_path=str(ml_path),
+                ml_existed=ml_existed,
+                gadti_existed=gadti_existed,
+            )
+            _exit_from_returncode(rc)
+        if do_sig and not gadti_existed:
+            record_end(
+                injected=True,
+                injected_ok=False,
+                reason=f"compiler produced no .gadti file ({gadti_path.name}) before stall",
+                compiler_returncode=0,
+                exit_code=0,
+                ml_path=str(ml_path),
+                ml_existed=ml_existed,
+                gadti_existed=False,
+            )
+            sys.exit(0)
+        if expect_ml and not ml_written:
+            record_end(
+                injected=True,
+                injected_ok=False,
+                reason=f"compiler did not write {ml_path.name} before stall",
+                compiler_returncode=0,
+                exit_code=0,
+                ml_path=str(ml_path),
+                ml_existed=ml_existed,
+                gadti_existed=gadti_existed,
+            )
+            sys.exit(0)
         sys.stdout.flush()
         sys.stderr.flush()
         # Log before blocking so a SIGKILL from the driver's timeout still leaves the record.
         record_end(
             injected=True,
             injected_ok=True,
-            compiler_returncode=proc.returncode,
+            compiler_returncode=0,
             exit_code=None,
             stalled=True,
+            ml_path=str(ml_path),
             ml_existed=ml_existed,
             gadti_existed=gadti_existed,
         )
         while True:
             time.sleep(60)
 
-    # export, tamper, and drop all require a real ML export from a successful compile.
-    if proc.returncode != 0:
+    # export, tamper, and drop all require a fresh ML export from a successful compile.
+    if rc != 0:
         record_end(
             injected=True,
             injected_ok=False,
-            reason=f"compiler exited with {proc.returncode} before {mode} could apply",
-            compiler_returncode=proc.returncode,
-            exit_code=proc.returncode,
+            reason=f"compiler exited with {rc} before {mode} could apply",
+            compiler_returncode=rc,
+            exit_code=rc,
+            ml_path=str(ml_path),
             ml_existed=ml_existed,
             gadti_existed=gadti_existed,
         )
-        _exit_from_returncode(proc.returncode)
+        _exit_from_returncode(rc)
 
     if "-no_ml" in driver_options:
         record_end(
@@ -378,6 +521,7 @@ def _run_wrapper(state_dir, argv):
             reason=f"target compile passed -no_ml; {mode} needs an ML export",
             compiler_returncode=0,
             exit_code=0,
+            ml_path=str(ml_path),
             ml_existed=ml_existed,
             gadti_existed=gadti_existed,
         )
@@ -390,7 +534,34 @@ def _run_wrapper(state_dir, argv):
             reason=f"compiler produced no .ml file ({ml_path.name}); {mode} could not apply",
             compiler_returncode=0,
             exit_code=0,
+            ml_path=str(ml_path),
             ml_existed=False,
+            gadti_existed=gadti_existed,
+        )
+        sys.exit(0)
+
+    if ml_existed_before and not overwrite_ml:
+        record_end(
+            injected=True,
+            injected_ok=False,
+            reason=f"existing {ml_path.name} was not overwritten because -overwrite_ml was omitted",
+            compiler_returncode=0,
+            exit_code=0,
+            ml_path=str(ml_path),
+            ml_existed=True,
+            gadti_existed=gadti_existed,
+        )
+        sys.exit(0)
+
+    if not ml_written:
+        record_end(
+            injected=True,
+            injected_ok=False,
+            reason=f"compiler did not replace existing {ml_path.name}; {mode} will not modify a stale export",
+            compiler_returncode=0,
+            exit_code=0,
+            ml_path=str(ml_path),
+            ml_existed=True,
             gadti_existed=gadti_existed,
         )
         sys.exit(0)
@@ -406,6 +577,7 @@ def _run_wrapper(state_dir, argv):
             injected_ok=True,
             compiler_returncode=0,
             exit_code=config["exit_code"],
+            ml_path=str(ml_path),
             ml_existed=True,
             gadti_existed=gadti_existed,
         )
@@ -424,6 +596,7 @@ def _run_wrapper(state_dir, argv):
             injected_ok=True,
             compiler_returncode=0,
             exit_code=0,
+            ml_path=str(ml_path),
             ml_existed=True,
             gadti_existed=gadti_existed,
         )
@@ -436,6 +609,7 @@ def _run_wrapper(state_dir, argv):
             injected_ok=True,
             compiler_returncode=0,
             exit_code=0,
+            ml_path=str(ml_path),
             ml_existed=True,
             gadti_existed=gadti_existed,
         )
@@ -466,7 +640,7 @@ def _run_ocaml_shim(state_dir, argv):
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-    proc = subprocess.run([real_ocaml, *argv])
+    rc = _run_child_tied_to_parent([real_ocaml, *argv])
 
     with open(lock_path, "a+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
@@ -474,12 +648,12 @@ def _run_ocaml_shim(state_dir, argv):
             _append_jsonl(log_path, {
                 "kind": "end",
                 "id": call_id,
-                "returncode": proc.returncode,
+                "returncode": rc,
             })
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-    _exit_from_returncode(proc.returncode)
+    _exit_from_returncode(rc)
 
 
 def _merge_compiles(log_path):
@@ -613,20 +787,25 @@ def _resolve_driver(driver_arg, *, git_rev=None):
         if candidate.is_absolute():
             resolved = candidate.resolve()
             try:
-                rel = resolved.relative_to(HERE)
+                return resolved.relative_to(HERE), True
             except ValueError as err:
                 raise ValueError(
                     f"--base/--compare-base requires a driver inside {HERE}: {driver_arg}"
                 ) from err
-            return rel, True
+        # Accept repository-relative paths such as `jca/agent-collab/thesis-review-61.py`
+        # as well as bare names relative to `jca/agent-collab/`.
+        from_cwd = (Path.cwd() / candidate).resolve()
+        try:
+            return from_cwd.relative_to(HERE), True
+        except ValueError:
+            pass
         resolved = (HERE / candidate).resolve()
         try:
-            rel = resolved.relative_to(HERE)
+            return resolved.relative_to(HERE), True
         except ValueError as err:
             raise ValueError(
                 f"driver path escapes {HERE}: {driver_arg}"
             ) from err
-        return rel, True
 
     if (HERE / candidate).is_file():
         resolved = (HERE / candidate).resolve()
@@ -635,7 +814,11 @@ def _resolve_driver(driver_arg, *, git_rev=None):
         except ValueError:
             return resolved, False
     if candidate.is_file():
-        return candidate.resolve(), False
+        resolved = candidate.resolve()
+        try:
+            return resolved.relative_to(HERE), True
+        except ValueError:
+            return resolved, False
     raise FileNotFoundError(f"driver not found: {driver_arg}")
 
 
@@ -704,7 +887,8 @@ def run_control(
         raise ValueError(f"not an executable: {compiler_path}")
 
     import_root = Path(driver_root).resolve() if driver_root is not None else HERE
-    real_ocaml = shutil.which("ocaml")
+    found_ocaml = shutil.which("ocaml")
+    real_ocaml = str(Path(found_ocaml).resolve()) if found_ocaml else None
 
     with TemporaryDirectory(prefix="jca-control-") as tmp:
         state_dir = Path(tmp)
