@@ -67,6 +67,7 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 CLI composition root and search-selection adapters above both searches.
 
 - {{:../invargent_driver@c32d1b4d57ae/SearchAdapters/index.html}[SearchAdapters]} — Adapters plugging the existing sort solvers and legacy numeric checks into [Invargent_search].
+- {{:../invargent_driver@c32d1b4d57ae/SearchReplays/index.html}[SearchReplays]} — Driver-level replays ([call_inputs], [guardless_callers], [export_precondition]) over the rewritten search loop.
 - {{:../invargent_driver@c32d1b4d57ae/InvarGenT/index.html}[InvarGenT]} — CLI option handling and top-level compilation driver.
 
 {1 Test manifest ([invargent_test_manifest])}
