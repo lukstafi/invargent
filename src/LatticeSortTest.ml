@@ -169,35 +169,40 @@ let compare_operations rng poset_name poset =
   let other = formula 3 in
   let eq_n = Option.get N.finite_equiv and eq_o = Option.get O.finite_equiv in
   agree ~msg:(ctx "finite_equiv") ~printer:string_of_bool (eq_n cnj other) (eq_o cnj other);
-  (* Quantifier-scoped checks, in two steps (probing both states with input
-     and extra atoms to catch silent state-handoff drops). *)
+  (* Quantifier-scoped checks, comparing each step's outcome and probed state
+     before invoking the second step so a second-step refusal cannot hide a
+     first-step discrepancy. *)
   let half1, half2 = List.partition (fun _ -> Random.State.bool rng) cnj in
   let avs = VarSet.of_list (subset rng vars) in
   let probe_atoms = cnj @ formula ~depth:1 2 in
-  let pr_probes ps =
-    String.concat "," (List.map (fun (b1, b2) -> Printf.sprintf "%b:%b" b1 b2) ps) in
-  let h_n () =
-    let st1 = N.holds q avs N.empty_state half1 in
-    let st2 = N.holds q avs st1 half2 in
-    List.map (fun a -> N.implies_cnj st1 [a], N.implies_cnj st2 [a]) probe_atoms in
-  let h_o () =
-    let st1 = O.holds q avs O.empty_state half1 in
-    let st2 = O.holds q avs st1 half2 in
-    List.map (fun a -> O.implies_cnj st1 [a], O.implies_cnj st2 [a]) probe_atoms in
-  agree ~msg:(ctx "holds") ~printer:(pr_outcome pr_probes) (outcome h_n) (outcome h_o);
+  let pr_step_probes ps = String.concat "," (List.map string_of_bool ps) in
+  let probe_n st = List.map (fun a -> N.implies_cnj st [a]) probe_atoms
+  and probe_o st = List.map (fun a -> O.implies_cnj st [a]) probe_atoms in
+  let h1_n = outcome (fun () -> N.holds q avs N.empty_state half1)
+  and h1_o = outcome (fun () -> O.holds q avs O.empty_state half1) in
+  agree ~msg:(ctx "holds step 1") ~printer:(pr_outcome pr_step_probes)
+    (Result.map probe_n h1_n) (Result.map probe_o h1_o);
+  (match h1_n, h1_o with
+   | Ok st1_n, Ok st1_o ->
+     let h2_n = outcome (fun () -> probe_n (N.holds q avs st1_n half2))
+     and h2_o = outcome (fun () -> probe_o (O.holds q avs st1_o half2)) in
+     agree ~msg:(ctx "holds step 2") ~printer:(pr_outcome pr_step_probes) h2_n h2_o
+   | _ -> ());
   let bvs = VarSet.of_list (subset rng vars) in
-  let ab_n () =
-    let st1, m1 = N.abductive_holds q ~bvs N.empty_state half1 in
-    let st2, m2 = N.abductive_holds q ~bvs st1 half2 in
-    m1, m2, List.map (fun a -> N.implies_cnj st1 [a], N.implies_cnj st2 [a]) probe_atoms in
-  let ab_o () =
-    let st1, m1 = O.abductive_holds q ~bvs O.empty_state half1 in
-    let st2, m2 = O.abductive_holds q ~bvs st1 half2 in
-    m1, m2, List.map (fun a -> O.implies_cnj st1 [a], O.implies_cnj st2 [a]) probe_atoms in
-  agree ~msg:(ctx "abductive_holds")
-    ~printer:(pr_outcome (fun (m1, m2, ps) ->
-        pr_formula m1 ^ " / " ^ pr_formula m2 ^ " / " ^ pr_probes ps))
-    (outcome ab_n) (outcome ab_o);
+  let pr_ab_step (m, ps) = pr_formula m ^ " / " ^ pr_step_probes ps in
+  let ab1_n = outcome (fun () -> N.abductive_holds q ~bvs N.empty_state half1)
+  and ab1_o = outcome (fun () -> O.abductive_holds q ~bvs O.empty_state half1) in
+  agree ~msg:(ctx "abductive_holds step 1") ~printer:(pr_outcome pr_ab_step)
+    (Result.map (fun (st, m) -> m, probe_n st) ab1_n)
+    (Result.map (fun (st, m) -> m, probe_o st) ab1_o);
+  (match ab1_n, ab1_o with
+   | Ok (st1_n, _), Ok (st1_o, _) ->
+     let ab2_n = outcome (fun () ->
+         let st2, m2 = N.abductive_holds q ~bvs st1_n half2 in m2, probe_n st2)
+     and ab2_o = outcome (fun () ->
+         let st2, m2 = O.abductive_holds q ~bvs st1_o half2 in m2, probe_o st2) in
+     agree ~msg:(ctx "abductive_holds step 2") ~printer:(pr_outcome pr_ab_step) ab2_n ab2_o
+   | _ -> ());
   (* Substitution separation under every option combination. *)
   let pr_sep (sb, rem) = pr_bindings sb ^ " | " ^ pr_formula rem in
   let norm (sb, rem) = VarMap.bindings sb, rem in
