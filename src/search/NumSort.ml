@@ -3,6 +3,7 @@
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
+open Aux
 open Defs
 open Terms
 
@@ -10,7 +11,28 @@ module type ENV = sig
   val env : unit -> NumEnv.t
 end
 
-module Make_core
+let rec trim_atoms unneeded kept = function
+  | [] -> List.rev kept
+  | a :: rest ->
+    if unneeded a (List.rev_append kept rest) then trim_atoms unneeded kept rest
+    else trim_atoms unneeded (a :: kept) rest
+
+let dropped_atoms raw kept =
+  let remove_one x xs =
+    let rec aux acc = function
+      | [] -> None
+      | y :: ys when NumDefs.eq_atom x y -> Some (List.rev_append acc ys)
+      | y :: ys -> aux (y :: acc) ys in
+    aux [] xs in
+  let rec aux remaining acc = function
+    | [] -> List.rev acc
+    | a :: rest ->
+      match remove_one a remaining with
+      | Some remaining' -> aux remaining' acc rest
+      | None -> aux remaining (a :: acc) rest in
+  aux kept [] raw
+
+module Make
     (Prim : Sort.NUM
        with type state = NumLogic.state
         and type size_limit = NumDefs.size_limit)
@@ -36,6 +58,11 @@ module Make_core
 
   let formula_of_sort = NumLogic.formula_of_sort
   let hvsubst_formula sb = List.map (NumDefs.hvsubst_atom sb)
+
+  let prim_satisfiable_exn ?max_rows ?state f =
+    match Prim.satisfiable ?max_rows ?state f with
+    | Right st -> st
+    | Left e -> raise e
 
   let satisfiable_sorted f =
     let env = E.env () in
@@ -99,6 +126,728 @@ module Make_core
       ~satisfiable:(fun ?state f -> Prim.satisfiable ?state f)
       ~implies_cnj:(fun st f -> Prim.implies_cnj st f)
       (E.env ()) q ~bvs ~verif_cns negs
+
+  (* Run branch abduction with its nested split/unsplit-fallback and
+     constant-premise retries, all sharing [ctx]. *)
+  let run_abd_core (ctx : NumEnv.ctx) ~on_joint_stop q ~bvs ~xbvs ~orig_ren
+      ~upward_of ~nonparam_vars ~required ~discard ~iter_no ?site ?caller_checks
+      ~round_int brs =
+    let env = ctx.env in
+    let knobs = env.knobs in
+    let run_split ~kept_dead ~kept_dead_budget split fixed_for =
+      NumAbdBranches.abd_branches ctx ~on_joint_stop ~round_int
+        ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~xbvs
+        ~orig_ren ~upward_of ~nonparam_vars ~discard ?caller_checks brs in
+    let run retry_kind fixed_for =
+      let pre_split_deadcode = ctx.flags.deadcode in
+      let split = ref true and kept_dead = ref false and kept_dead_budget = ref None in
+      match run_split ~kept_dead ~kept_dead_budget split fixed_for with
+      | ans ->
+        let retry_budget = match NumEnv.retry_pool_usage ctx with
+          | Some _ as b -> b
+          | None -> !kept_dead_budget in
+        env.on_event
+          (NumEnv.Abd {
+              iter_no; site; retry = retry_kind;
+              split = (if !split then NumEnv.Split else NumEnv.Unsplit);
+              kept_dead = !kept_dead; round_int; retry_budget;
+            });
+        ans
+      | exception (Suspect _ as e)
+        when !split && NumEnv.strategy_on env Unsplit_retry ->
+        let split_flags = NumEnv.save_flags ctx in
+        let keep_split_failure () = NumEnv.restore_flags ctx split_flags in
+        ctx.flags.deadcode <- pre_split_deadcode;
+        let unsplit_kept_dead = ref false in
+        let unsplit () =
+          let ans = run_split ~kept_dead:unsplit_kept_dead
+              ~kept_dead_budget:(ref None) (ref false) fixed_for in
+          env.on_event
+            (NumEnv.Abd {
+                iter_no; site; retry = retry_kind;
+                split = NumEnv.Unsplit_fallback;
+                kept_dead = !unsplit_kept_dead; round_int;
+                retry_budget = NumEnv.retry_pool_usage ctx;
+              });
+          ans in
+        try
+          match NumEnv.with_retry_pool ctx ~kind:"unsplit-fallback"
+                  ~limit:knobs.abd_timeout_count unsplit with
+          | Some ans -> ans
+          | None -> keep_split_failure (); raise e
+        with
+        | Suspect _ | Contradiction _ ->
+          if split_flags.num_timeout || split_flags.num_candidates
+             || NumEnv.hit_abd_budget ctx then
+            keep_split_failure ();
+          raise e
+        | NumLogic.Projection_limit _ | Prim.Projection_limit _ ->
+          keep_split_failure (); raise e
+        | Failure msg when msg = "int_of_big_int" ->
+          keep_split_failure (); raise e
+        | exn ->
+          keep_split_failure (); raise exn in
+    match
+      (try run NumEnv.Direct (fun _ -> NumDefs.MonMap.empty)
+       with Suspect _ as first ->
+         let exhausted = ref false in
+         let first_flags = NumEnv.save_flags ctx in
+         let attempt f =
+           try f () with
+           | Contradiction _ | Suspect _
+           | NumLogic.Projection_limit _ | Prim.Projection_limit _ -> None
+           | Failure msg when msg = "int_of_big_int" -> None in
+         let retry retry_kind fixed_for =
+           ignore (NumEnv.strategy_on env Fixed_for_retry);
+           let kind = match retry_kind with
+             | NumEnv.Const_global -> "const-retry-global"
+             | NumEnv.Const_local -> "const-retry-local"
+             | NumEnv.Direct -> assert false in
+           attempt (fun () ->
+               match NumEnv.with_retry_pool ctx ~kind
+                       ~limit:knobs.abd_timeout_count (fun () -> run retry_kind fixed_for) with
+               | Some answer -> Some answer
+               | None -> exhausted := true; None) in
+         let give_up () =
+           ctx.flags.num_timeout <- first_flags.num_timeout || !exhausted;
+           ctx.flags.num_fail <- first_flags.num_fail;
+           ctx.flags.num_candidates <- first_flags.num_candidates;
+           raise first in
+         if not (env.strategy_enabled Fixed_for_retry) then give_up ();
+         let given = concat_map (function _, _, [], c -> c | _ -> []) brs in
+         let used = vars_of_map (fun (_, _, d, _) -> NumDefs.fvs_formula d) brs in
+         if VarSet.is_empty used then give_up ();
+         let providers = map_some (function
+             | _, _, (_ :: _ as d), (_ :: _ as c) -> Some (List.length d, d, c)
+             | _ -> None) brs in
+         let guards = lazy (unique_sorted (List.map (fun (_, _, d, _) -> d) brs)) in
+         let has_candidate =
+           given <> [] ||
+           (providers <> [] &&
+            List.exists (fun d ->
+                let size = List.length d in
+                List.exists (fun (n, p, _) -> n < size && NumDefs.subformula p d) providers)
+              (Lazy.force guards)) in
+         if not has_candidate then give_up ();
+         let constants vars cnj =
+           NumEnv.with_guard_probe env Fixed_for_retry (fun () ->
+               attempt (fun () ->
+                   let eqs, _, _, _ =
+                     NumLogic.satisfiable_case_charged
+                       ~charge:(NumEnv.search_row_charge env "abd.retry_constants")
+                       (fun _ _ -> true) cnj in
+                   Some (NumDefs.MonMap.filter (fun m (vs, _, _) ->
+                       match NumDefs.Mon.as_var m with
+                       | Some v -> vs = [] && VarSet.mem v vars
+                       | None -> false) eqs))) in
+         let global = match constants used given with
+           | None -> give_up () | Some fixed -> fixed in
+         let result = if NumDefs.MonMap.is_empty global then None else
+             retry NumEnv.Const_global (fun _ -> global) in
+         match result with
+         | Some answer -> answer
+         | None ->
+           if providers = [] then give_up ();
+           let local = map_some (fun d ->
+               let size = List.length d in
+               let supplied = concat_map (fun (n, p, c) ->
+                   if n < size && NumDefs.subformula p d then c else []) providers in
+               if supplied = [] then None else
+                 match constants (NumDefs.fvs_formula d) (given @ d @ supplied) with
+                 | Some fixed
+                   when not (NumDefs.MonMap.for_all
+                               (fun m _ -> NumDefs.MonMap.mem m global) fixed) ->
+                   Some (d, fixed)
+                 | _ -> None) (Lazy.force guards) in
+           if local = [] then give_up ();
+           let fixed_for d = try List.assoc d local with Not_found -> global in
+           match retry NumEnv.Const_local fixed_for with
+           | Some answer -> answer | None -> give_up ())
+    with
+    | answer -> answer
+    | exception (NumLogic.Projection_limit _ | Prim.Projection_limit _) ->
+      if required then
+        Option.iter (fun (b : NumEnv.guard_hooks) -> b.projection_exhausted ()) env.guard;
+      let loc = List.fold_left (fun loc (_, _, prem, concl) ->
+          List.fold_left (fun loc atom -> loc_union loc (NumDefs.atom_loc atom))
+            loc (prem @ concl))
+          dummy_loc brs in
+      raise (NoAnswer (Num_sort, NumLogic.abd_projection_limit_msg, None, loc))
+
+  let abd ~(settings : Settings.t) q (call : Sort.abd_call) ~discard ~negatives brs =
+    let env = E.env () in
+    let ctx = NumEnv.new_ctx ~nodeadcode:settings.nodeadcode env in
+    let bvs = call.bvs in
+    let xbvs = List.map (fun (p, vs) -> Problem.Pred.id p, vs) call.xbvs in
+    let verif_brs_num =
+      List.map (fun (is_nonrec, chi_pos, prem, concl) ->
+          is_nonrec,
+          List.map (fun (p, rn) -> Problem.Pred.id p, rn) chi_pos,
+          prem, concl) brs in
+    let run_body () =
+      let brs_num = List.filter (fun (_, _, _, concl) -> concl <> []) verif_brs_num in
+      let all_input a =
+        let vs = NumDefs.fvs_atom a in
+        not (VarSet.is_empty vs) &&
+        VarSet.for_all (fun v -> VarSet.mem v bvs || q.uni_v v) vs in
+      let still_excludes ~sat guards full =
+        let unsat atoms guard = not (is_right (sat (atoms @ guard))) in
+        let excluded = List.filter (unsat full) guards in
+        fun atoms -> List.for_all (unsat atoms) excluded in
+      let at_call atoms (i, rn) =
+        let vars = try List.assoc i xbvs with Not_found -> VarSet.empty in
+        map_some (fun atom ->
+            let vs = NumDefs.fvs_atom atom in
+            if VarSet.is_empty vs || not (VarSet.subset vs vars) then None
+            else Some (NumDefs.hvsubst_atom rn atom)) atoms in
+      let satisfies_checks ~extend ~impl state checks =
+        List.for_all (fun (prem, concl) ->
+            try impl (extend state prem) concl
+            with Contradiction _ -> true) checks in
+      let interface_redundant ~sat_local ~impl a atoms =
+        let vs = NumDefs.fvs_atom a in
+        List.for_all (fun (_, scope) ->
+            not (VarSet.subset vs scope) ||
+            let local = List.filter (fun x -> VarSet.subset (NumDefs.fvs_atom x) scope) atoms in
+            impl (sat_local local) [a]) xbvs in
+      let integer_linear = function
+        | (NumDefs.Eq _ | NumDefs.Leq _) as atom ->
+          VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom atom)
+        | _ -> false in
+      let concluded_under ?(strict = false) prem =
+        concat_map
+          (fun (_, _, prem2, concl2) ->
+             if NumDefs.subformula prem2 prem &&
+                (not strict || not (NumDefs.subformula prem prem2))
+             then concl2 else [])
+          verif_brs_num in
+      let neg_num ~stage ans_num =
+        if negatives = [] then [], [], 0, 0
+        else
+          let verif_cns_num =
+            map_some
+              (fun (_, _, prem, _) ->
+                 let allconcl = concluded_under prem in
+                 try
+                   let full = prim_satisfiable_exn (ans_num @ prem @ allconcl) in
+                   let prem_st =
+                     if allconcl = [] then Lazy.from_val full
+                     else lazy (
+                       let enclosing = concluded_under ~strict:true prem in
+                       prim_satisfiable_exn (ans_num @ prem @ enclosing)) in
+                   Some (prem_st, full)
+                 with Contradiction _ -> None)
+              verif_brs_num in
+          let num_neg_cns = map_some
+              (fun (cnj, lc) ->
+                 let elimvs = VarSet.diff (NumDefs.fvs_formula cnj) bvs in
+                 try Some (cnj, snd (NumPrune.simplify env q elimvs cnj), lc)
+                 with Contradiction _ -> None)
+              negatives in
+          let sorted_live cnj =
+            NumLogic.satisfiable_sorted ~max_rows:env.knobs.search_max_rows cnj in
+          let live_neg, dead_neg =
+            let rec partition live dead = function
+              | [] -> List.rev live, List.rev dead
+              | (orig, guard, lc) :: rest ->
+                (match Prim.satisfiable (ans_num @ guard) with
+                 | Right st when sorted_live (ans_num @ orig) ->
+                   let guard_st = if ans_num = [] then Some st else None in
+                   partition ((orig, guard, lc, guard_st) :: live) dead rest
+                 | _ ->
+                   partition live ((orig, guard, lc) :: dead) rest) in
+            partition [] [] num_neg_cns in
+          let live_origs = List.map (fun (orig, _, _, _) -> orig) live_neg in
+          let live_raw =
+            if live_neg = [] then []
+            else
+              NumNeg.negation_elim_pre_solved
+                ~satisfiable:(fun ?state f -> Prim.satisfiable ?state f)
+                ~implies_cnj:(fun st f -> Prim.implies_cnj st f)
+                env q ~bvs ~verif_cns:verif_cns_num
+                (List.map (fun (_, guard, lc, st) -> guard, lc, st) live_neg) in
+          let live_proposal =
+            if live_raw = [] then []
+            else
+              let excludes =
+                still_excludes ~sat:(fun f -> Prim.satisfiable f)
+                  live_origs (ans_num @ live_raw) in
+              let step1 =
+                trim_atoms (fun a others ->
+                    not (all_input a) && excludes (ans_num @ others))
+                  [] live_raw in
+              trim_atoms (fun a others ->
+                  all_input a && excludes (ans_num @ others))
+                [] step1 in
+          let live_count = List.length live_neg
+          and dead_count = List.length dead_neg in
+          if env.traced () && num_neg_cns <> [] then (
+            let kept = live_proposal in
+            let dropped = dropped_atoms live_raw kept in
+            env.on_event
+              (NumEnv.Neg {
+                  iter_no = call.round; site = Some call.trace_site; stage;
+                  live = live_count; dead = dead_count; kept; dropped;
+                }));
+          live_proposal, live_origs, live_count, dead_count in
+      let run_num_abd = not call.dissociate && not env.knobs.no_num_abduction in
+      let proved_verif_brs_num, brs_num =
+        if not run_num_abd then verif_brs_num, brs_num
+        else
+          let has_extremum =
+            List.exists (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false) in
+          let is_int_ineq = function
+            | NumDefs.Leq _ as atom ->
+              integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
+            | _ -> false in
+          let hyps_under prem =
+            concat_map
+              (fun (_, _, prem2, concl2) ->
+                 if not (NumDefs.subformula prem2 prem)
+                 then []
+                 else if NumDefs.subformula prem prem2 then
+                   List.filter (function NumDefs.Eq _ -> true | _ -> false) concl2
+                 else
+                   List.filter (function NumDefs.Eq _ | NumDefs.Leq _ -> true | _ -> false) concl2)
+              verif_brs_num in
+          let charge = NumEnv.search_row_charge env "abd.prove_integer_goals" in
+          let prove_integer_goals (nonrecursive_branch, chi_pos, prem, concl as br) =
+            if has_extremum prem || not (List.exists is_int_ineq concl) then br, []
+            else
+              let hyps = prem @ hyps_under prem in
+              (* R6: normalized integrality over the polynomial difference. *)
+              let int_hyps =
+                List.filter
+                  (fun a -> NumDefs.is_integral_atom a || call.allow_fractional a)
+                  hyps in
+              if int_hyps = [] then br, []
+              else
+                try
+                  match NumLogic.satisfiable_charged ~charge hyps with
+                  | Left _ -> br, []
+                  | Right rat_state ->
+                    let unproved = List.filter (fun a ->
+                        is_int_ineq a && not (NumLogic.implies_cnj_charged ~charge rat_state [a]))
+                        concl in
+                    if unproved = [] then br, []
+                    else
+                      match NumLogic.satisfiable_charged ~charge ~round_int:true int_hyps with
+                      | Left _ -> br, []
+                      | Right int_state ->
+                        let proved = List.filter (fun a ->
+                            NumLogic.implies_cnj_charged ~charge ~round_int:true int_state [a])
+                            unproved in
+                        if proved = [] then br, []
+                        else if not (NumLogic.satisfiable_sorted_charged ~charge ~on_limit:false hyps)
+                        then br, []
+                        else
+                          let kept = List.filter (fun a ->
+                              not (List.exists (fun p -> p == a) proved))
+                              concl in
+                          (nonrecursive_branch, chi_pos, prem, kept), proved
+                with
+                | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> br, []
+                | Failure msg when msg = "int_of_big_int" -> br, [] in
+          let proved_verif, proved_lists =
+            List.split (List.map prove_integer_goals verif_brs_num) in
+          let proved = List.concat proved_lists in
+          if env.traced () && proved <> [] then
+            env.on_event
+              (NumEnv.Proved {
+                  iter_no = call.round; site = Some call.trace_site; goals = proved;
+                });
+          let pruned_brs =
+            List.fold_right2
+              (fun (_, _, _, orig_concl) proved_br acc ->
+                 if orig_concl <> [] then proved_br :: acc else acc)
+              verif_brs_num proved_verif [] in
+          proved_verif, pruned_brs in
+      let live_proposal, live_origs, live_count, dead_count =
+        if call.neg_before_abd then neg_num ~stage:"search" []
+        else [], [], 0, 0 in
+      let nvs, ans_num, used_search_neg =
+        if not run_num_abd then [], [], []
+        else
+          try
+            let caller_checks =
+              if call.recover_caller && not call.any_negatives then
+                Some (List.map (fun (_, _, prem, concl) -> prem, concl) proved_verif_brs_num)
+              else None in
+            let run_abd ?(required = true) ~round_int neg_atoms =
+              run_abd_core ctx ~on_joint_stop:settings.on_joint_stop q
+                ~bvs ~xbvs ~orig_ren:call.orig_ren ~upward_of:call.upward_of
+                ~nonparam_vars:call.nonparam_vars ?caller_checks ~required
+                ~discard ~iter_no:call.round ~site:call.trace_site ~round_int
+                ((true, [], [], neg_atoms) :: brs_num) in
+            let saved_deadcode = ctx.flags.deadcode in
+            let choose round_int =
+              let nvs, ans_num = run_abd ~round_int live_proposal in
+              nvs, ans_num, live_proposal in
+            let integer_goal = function
+              | A (Num_atom atom) ->
+                integer_linear atom && not (VarSet.is_empty (NumDefs.fvs_atom atom))
+              | _ -> false in
+            let integer_linear_problem neg_atoms =
+              let linear = List.for_all integer_linear in
+              linear neg_atoms &&
+              List.for_all (fun (_, _, prem, concl) -> linear prem && linear concl)
+                brs_num in
+            let solve_with neg_atoms run_fn =
+              try
+                Ok (run_fn false)
+              with
+              | Suspect (goal, _) as first
+                when List.exists integer_goal goal && integer_linear_problem neg_atoms ->
+                let rational_flags = NumEnv.save_flags ctx in
+                let rational_budget = NumEnv.hit_abd_budget ctx in
+                let failed_deadcode = ctx.flags.deadcode in
+                ctx.flags.deadcode <- saved_deadcode;
+                NumEnv.clear_abd_flags ctx;
+                let retry_budget = ref false in
+                (match NumEnv.with_retry_budget ctx ~check:"abd.rounded_retry" (fun () ->
+                     try Some (run_fn true)
+                     with
+                     | NoAnswer _ ->
+                       retry_budget := true;
+                       None
+                     | Suspect _ | Contradiction _ ->
+                       if NumEnv.hit_abd_budget ctx then retry_budget := true;
+                       None) with
+                 | Some (Some res) -> Ok res
+                 | outcome ->
+                   let budget_stopped =
+                     rational_budget || !retry_budget || outcome = None in
+                   ctx.flags.deadcode <- failed_deadcode;
+                   NumEnv.restore_abd_flags ctx rational_flags;
+                   Error (first, budget_stopped))
+              | (Contradiction _ | Suspect _) as exn ->
+                Error (exn, NumEnv.hit_abd_budget ctx) in
+            NumEnv.clear_abd_flags ctx;
+            match solve_with live_proposal choose with
+            | Ok res -> res
+            | Error (first, budget_stopped)
+              when live_proposal <> [] && discard = [] && not budget_stopped ->
+              let failed_flags = NumEnv.save_flags ctx in
+              NumEnv.clear_abd_flags ctx;
+              ctx.flags.deadcode <- saved_deadcode;
+              (match
+                 try
+                   solve_with [] (fun round_int ->
+                       let nvs, ans_num = run_abd ~required:false ~round_int [] in
+                       nvs, ans_num, [])
+                 with NoAnswer _ -> Error (first, true)
+               with
+               | Ok res -> res
+               | Error _ ->
+                 NumEnv.restore_flags ctx failed_flags;
+                 raise first)
+            | Error (first, _) -> raise first
+          with
+          | Contradiction _ as e -> raise e
+          | Suspect (cnj, lc) ->
+            let lc =
+              if lc.call_guards = [] then lc else
+              let atoms = map_some (function
+                  | A (Num_atom atom) -> Some (guard_calls (NumDefs.atom_loc atom), atom)
+                  | _ -> None) cnj in
+              let ordinary, guarded = List.partition (fun (calls, _) -> calls = []) atoms in
+              let ordinary = List.map snd ordinary in
+              let satisfiable f = Prim.satisfiable ~max_rows:1000 f in
+              try match satisfiable ordinary with
+                | Left (Contradiction (_, _, _, where)) when where <> dummy_loc -> where
+                | Left (Contradiction _) -> { lc with call_guards = [] }
+                | Right _ ->
+                  (match guard_calls lc with
+                   | _ :: _ :: _ as calls ->
+                     let fails_at call =
+                       let local = List.filter_map (fun (uses, atom) ->
+                           if uses = [call] then Some atom else None) guarded in
+                       match satisfiable (ordinary @ local) with
+                       | Left _ -> true
+                       | Right _ -> false in
+                     (match List.filter fails_at calls with
+                      | [call] ->
+                        { lc with call_guards = List.filter (fun (use, _) -> use = call) lc.call_guards }
+                      | _ -> lc)
+                   | _ -> lc)
+                | _ -> lc
+              with Prim.Projection_limit _ | NumLogic.Projection_limit _ -> lc in
+            raise (NoAnswer (Num_sort, "numerical abduction failed", None, lc)) in
+      let ans_num =
+        if call.any_negatives || discard <> [] ||
+           not (List.exists (function NumDefs.Subopti _ -> true | _ -> false) ans_num)
+        then ans_num else
+        let check_caller = call.recover_caller && env.strategy_enabled Recover_caller in
+        let full = lazy (prim_satisfiable_exn ans_num) in
+        let branch_checks =
+          List.map (fun (_, uses, prem, concl) ->
+              let holds = lazy (
+                let obligations = concat_map (at_call ans_num) uses in
+                if obligations = [] then [] else
+                try
+                  let state = prim_satisfiable_exn ~state:(Lazy.force full) prem in
+                  List.filter (fun atom -> Prim.implies_cnj state [atom]) obligations
+                with Contradiction _ -> []) in
+              prem, concl, holds) proved_verif_brs_num in
+        let sat_local cnj = prim_satisfiable_exn cnj
+        and extend state prem = prim_satisfiable_exn ~state prem
+        and impl state cnj = Prim.implies_cnj state cnj in
+        let sufficient atoms =
+          let state = sat_local atoms in
+          let rec loop caller_vetoed = function
+            | [] ->
+              if caller_vetoed then (
+                ignore (NumEnv.strategy_on env Recover_caller);
+                false)
+              else true
+            | (prem, concl, holds) :: rest ->
+              let holds = if check_caller && not caller_vetoed then Lazy.force holds else [] in
+              if concl = [] && holds = [] then loop caller_vetoed rest
+              else
+                match extend state prem with
+                | exception Contradiction _ -> loop caller_vetoed rest
+                | ext ->
+                  if concl <> [] && not (impl ext concl) then false
+                  else
+                    let caller_vetoed =
+                      caller_vetoed || (holds <> [] && not (impl ext holds)) in
+                    loop caller_vetoed rest in
+          loop false branch_checks in
+        trim_atoms (fun a others ->
+            match a with
+            | NumDefs.Eq _ -> false
+            | _ -> interface_redundant ~sat_local ~impl a others && sufficient others)
+          [] ans_num in
+      let nvs, ans_num =
+        if not (call.neg_before_abd && run_num_abd) || used_search_neg = [] || discard <> []
+        then nvs, ans_num
+        else
+          let max_rows = env.knobs.search_max_rows in
+          let budget = ref env.knobs.abd_timeout_count in
+          let exception Reval_budget in
+          let spend () =
+            if !budget <= 0 then raise Reval_budget;
+            decr budget in
+          let sat ?state cnj = spend (); Prim.satisfiable ~max_rows ?state cnj in
+          let sat_exn ?state cnj = spend (); prim_satisfiable_exn ~max_rows ?state cnj in
+          let impl state cnj = spend (); Prim.implies_cnj ~max_rows state cnj in
+          let trace_answer final =
+            if env.traced () then
+              let dropped = dropped_atoms ans_num final in
+              env.on_event
+                (NumEnv.Neg {
+                    iter_no = call.round; site = Some call.trace_site; stage = "answer";
+                    live = live_count; dead = dead_count; kept = final; dropped;
+                  }) in
+          try
+            match sat ans_num with
+            | Left _ ->
+              trace_answer ans_num;
+              nvs, ans_num
+            | Right full_state ->
+              let excludes = still_excludes ~sat live_origs ans_num in
+              let br_checks = List.map (fun (_, _, p, c) -> p, c) brs_num in
+              let call_branches =
+                map_some (fun (_, uses, prem, _) ->
+                    if uses = [] then None else Some (uses, prem))
+                  verif_brs_num in
+              let call_states_for base_state =
+                List.map (fun (uses, prem) ->
+                    let prem_state =
+                      match sat ~state:base_state prem with
+                      | Right st -> Some st
+                      | Left _ -> None in
+                    uses, prem, prem_state)
+                  call_branches in
+              let call_branch_states = call_states_for full_state in
+              let preserves_calls_for branch_states state cand =
+                List.for_all (fun (uses, prem, full_prem_state_opt) ->
+                    let obligations = concat_map (at_call cand) uses in
+                    let holds =
+                      match full_prem_state_opt with
+                      | Some full_prem_state ->
+                        List.filter (fun atom -> impl full_prem_state [atom]) obligations
+                      | None -> obligations in
+                    if holds = [] then true
+                    else
+                      try impl (sat_exn ~state prem) holds
+                      with Contradiction _ -> true) branch_states in
+              let preserves_calls state cand =
+                preserves_calls_for call_branch_states state cand in
+              let scope_checks =
+                List.map (fun (_, scope) ->
+                    let in_scope atoms =
+                      List.filter (fun x -> VarSet.subset (NumDefs.fvs_atom x) scope) atoms in
+                    let baseline = lazy (
+                      let full_local = in_scope ans_num in
+                      match sat full_local with
+                      | Left _ -> None
+                      | Right full_local_state ->
+                        let local_excludes = still_excludes ~sat live_origs full_local in
+                        let local_brs =
+                          List.map (fun (prem, concl) ->
+                              let held_opt =
+                                match sat ~state:full_local_state prem with
+                                | Right st ->
+                                  Some (List.filter (fun c -> impl st [c]) concl)
+                                | Left _ -> None in
+                              prem, held_opt, concl) br_checks in
+                        let local_calls = call_states_for full_local_state in
+                        Some (local_excludes, local_brs, local_calls)) in
+                    scope, in_scope, baseline)
+                  xbvs in
+              let sat_local cnj = sat_exn cnj
+              and extend state prem = sat_exn ~state prem in
+              let preserves_scopes removed state cand =
+                List.for_all (fun x ->
+                    not (impl state [x]) || interface_redundant ~sat_local ~impl x cand)
+                  removed &&
+                let changed_fvs =
+                  List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) cand)) ans_num @
+                  List.filter (fun a -> not (List.exists (NumDefs.eq_atom a) ans_num)) cand
+                  |> List.map NumDefs.fvs_atom in
+                List.for_all (fun (scope, in_scope, baseline) ->
+                    if not (List.exists (fun vs -> VarSet.subset vs scope) changed_fvs)
+                    then true
+                    else
+                      match Lazy.force baseline with
+                      | None -> true
+                      | Some (local_excludes, local_brs, local_calls) ->
+                        let cand_local = in_scope cand in
+                        match sat cand_local with
+                        | Left _ -> false
+                        | Right local_state ->
+                          local_excludes cand_local &&
+                          List.for_all (fun (prem, held_opt, full_concl) ->
+                              let needed = match held_opt with
+                                | Some held -> held
+                                | None -> full_concl in
+                              if needed = [] then true
+                              else
+                                try impl (sat_exn ~state:local_state prem) needed
+                                with Contradiction _ -> true) local_brs &&
+                          preserves_calls_for local_calls local_state cand)
+                  scope_checks in
+              let sufficient_cand removed cand =
+                match sat cand with
+                | Left _ -> false
+                | Right state ->
+                  excludes cand &&
+                  satisfies_checks ~extend ~impl state br_checks &&
+                  preserves_calls state cand &&
+                  preserves_scopes removed state cand in
+              let stops_implying cur_state cand_state =
+                List.exists (fun h ->
+                    impl cur_state [h] && not (impl cand_state [h]))
+                  used_search_neg in
+              let init_implicated =
+                let rec collect acc prev = function
+                  | [] -> acc
+                  | a :: rest ->
+                    let others = List.rev_append prev rest in
+                    let acc =
+                      match sat others with
+                      | Right st when stops_implying full_state st -> a :: acc
+                      | _ -> acc in
+                    collect acc (a :: prev) rest in
+                try collect [] [] ans_num
+                with Prim.Projection_limit _ | NumLogic.Projection_limit _ | Reval_budget -> [] in
+              let relaxations = function
+                | NumDefs.Eq (t1, t2, lc) as a ->
+                  [([], [a]);
+                   ([NumDefs.Leq (t1, t2, lc)], [NumDefs.Leq (t2, t1, lc)]);
+                   ([NumDefs.Leq (t2, t1, lc)], [NumDefs.Leq (t1, t2, lc)])]
+                | a -> [([], [a])] in
+              let rec pass pred kept = function
+                | [] -> List.rev kept
+                | a :: rest ->
+                  if not (pred a) then pass pred (a :: kept) rest
+                  else
+                    let cur = List.rev_append kept (a :: rest) in
+                    try
+                      let cur_state = sat cur in
+                      let was_init = List.memq a init_implicated in
+                      let rec try_relax = function
+                        | [] -> pass pred (a :: kept) rest
+                        | (repl, removed) :: more ->
+                          let cand = List.rev_append kept (repl @ rest) in
+                          let implicated =
+                            match cur_state, sat cand with
+                            | Right cs, Right cands ->
+                              stops_implying cs cands || (repl = [] && was_init)
+                            | _ -> false in
+                          if implicated && sufficient_cand removed cand then
+                            pass pred (List.rev_append repl kept) rest
+                          else try_relax more in
+                      try_relax (relaxations a)
+                    with Prim.Projection_limit _ | NumLogic.Projection_limit _ | Reval_budget -> cur in
+              let trimmed =
+                let step1 = pass (fun a -> not (all_input a)) [] ans_num in
+                pass all_input [] step1 in
+              let try_reabduce (nvs_cur, ans_cur) dropped_pool reduced_neg =
+                if dropped_pool = [] then nvs_cur, ans_cur
+                else
+                  try
+                    match sat ans_cur with
+                    | Left _ -> nvs_cur, ans_cur
+                    | Right cur_state ->
+                      if not (List.exists (fun h -> impl cur_state [h]) dropped_pool)
+                      then nvs_cur, ans_cur
+                      else
+                        let saved = NumEnv.save_flags ctx in
+                        let adopted = ref false in
+                        let restore () =
+                          NumEnv.restore_abd_flags ctx saved;
+                          if not !adopted then ctx.flags.deadcode <- saved.deadcode in
+                        Fun.protect ~finally:restore (fun () ->
+                            try
+                              let nvs_wo, ans_wo =
+                                run_abd_core ctx ~on_joint_stop:settings.on_joint_stop q
+                                  ~bvs ~xbvs ~orig_ren:call.orig_ren ~upward_of:call.upward_of
+                                  ~nonparam_vars:call.nonparam_vars ~required:false
+                                  ~discard ~iter_no:call.round ~round_int:false
+                                  ((true, [], [], reduced_neg) :: brs_num) in
+                              let introduces_hidden_extremum =
+                                List.exists (function
+                                    | (NumDefs.Opti _ | NumDefs.Subopti _) as a ->
+                                      not (all_input a) &&
+                                      not (List.exists (NumDefs.eq_atom a) ans_cur)
+                                    | _ -> false) ans_wo in
+                              match sat ans_wo with
+                              | Right st_wo
+                                when not introduces_hidden_extremum &&
+                                     excludes ans_wo &&
+                                     preserves_calls st_wo ans_wo &&
+                                     preserves_scopes ans_cur st_wo ans_wo &&
+                                     impl cur_state ans_wo &&
+                                     not (impl st_wo ans_cur) ->
+                                adopted := true;
+                                nvs_wo, ans_wo
+                              | _ -> nvs_cur, ans_cur
+                            with Contradiction _ | Suspect _ | NoAnswer _
+                               | Prim.Projection_limit _ | NumLogic.Projection_limit _
+                               | Reval_budget -> nvs_cur, ans_cur)
+                  with Prim.Projection_limit _ | NumLogic.Projection_limit _ | Reval_budget ->
+                    nvs_cur, ans_cur in
+              let live_input, live_local = List.partition all_input live_proposal in
+              let nvs, trimmed = try_reabduce (nvs, trimmed) live_local live_input in
+              trace_answer trimmed;
+              nvs, trimmed
+          with Prim.Projection_limit _ | NumLogic.Projection_limit _ | Reval_budget ->
+            trace_answer ans_num;
+            nvs, ans_num in
+      let final_num =
+        if not call.neg_before_abd then
+          let live_post, _, _, _ = neg_num ~stage:"post" ans_num in
+          live_post @ ans_num
+        else if run_num_abd then ans_num
+        else live_proposal @ ans_num in
+      nvs, final_num in
+    try
+      let res = run_body () in
+      Ok (res, NumEnv.solver_flags_of_ctx ctx)
+    with (NoAnswer _ | Contradiction _ | Suspect _) as exn ->
+      Error (exn, NumEnv.solver_flags_of_ctx ctx)
 
   let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep
       brs =

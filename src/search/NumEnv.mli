@@ -94,7 +94,7 @@ type event =
 (** Polymorphic runner for suppressing trace output during diagnostic probes. *)
 type quietly = { quietly : 'a. (unit -> 'a) -> 'a }
 
-(** Environment injected into {!NumSort.Make_core}. *)
+(** Environment injected into {!NumSort.Make}. *)
 type t = {
   knobs : knobs;
   fits : NumDefs.fits;
@@ -176,8 +176,20 @@ type ctx = {
   mutable retry : retry_pool option;
 }
 
+(** Immutable snapshot of {!type-flags} for retry boundaries. *)
+type saved_flags = {
+  deadcode : bool;
+  num_timeout : bool;
+  num_candidates : bool;
+  num_fail : bool;
+}
+
 val new_ctx : nodeadcode:bool -> t -> ctx
 val clear_abd_flags : ctx -> unit
+val save_flags : ctx -> saved_flags
+val restore_flags : ctx -> saved_flags -> unit
+val restore_abd_flags : ctx -> saved_flags -> unit
+val hit_abd_budget : ctx -> bool
 val solver_flags_of_ctx : ctx -> Defs.solver_flags
 val retry_pool_usage : ctx -> (int * int) option
 val spend_retry_fuel : ctx -> unit

@@ -64,6 +64,9 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumPrune/index.html}[NumPrune]} — Redundancy pruning, simplification, and widening for the native numeric sort.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumDisjElim/index.html}[NumDisjElim]} — Disjunction elimination and convex-hull generalization for the native numeric sort.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumNeg/index.html}[NumNeg]} — Negative-branch guard synthesis and separating hyperplanes for the native numeric sort.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumCands/index.html}[NumCands]} — Candidate generation, scoring, rotation, and projection helpers for native numeric abduction.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumAbdSimple/index.html}[NumAbdSimple]} — Single-branch numeric abduction search and hidden-witness completion.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumAbdBranches/index.html}[NumAbdBranches]} — Multi-branch numeric abduction, validation, caller-bound recovery, and discarded-case checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumSort/index.html}[NumSort]} — Native numeric sort over [Sort.S] and [Sort.NUM].
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermAbd/index.html}[TermAbd]} — Term-equality candidates and branch admission checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermDisjElim/index.html}[TermDisjElim]} — Term anti-unification and index-sort generalization across live branches.
