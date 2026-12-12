@@ -43,7 +43,8 @@ a variable or constant as height one. [NoCross](Separate.lean) tests
 whether a variable occurs in two **different** positions of the K
 tuple or in two different positions of the U tuple. Repetition inside
 one term is allowed. A field parameter may of course occur in both
-Eᵢ(β) and the result of Kᵢ.
+Eᵢ(β) and the result of Kᵢ. [Profile](Profile.lean) supplies verified
+Boolean tests `bounded` and `noCross` for these conditions.
 
 A single scheme must type every substitution in the declared signature,
 including the datatype constructors and arrow. Both arms must open,
@@ -98,9 +99,11 @@ coverage among the surviving candidates.
 [Independent](Linear.lean) means that each variable occurs at most
 once in its entire tuple, separately for each K and U. In particular
 it excludes repeated occurrences within one index.
-[Residual.independent and image_iff](Image.lean) apply this test to the
-paper's MGU image. They also explain why the shallow lower bound cannot
-be a literal output of that translation.
+[noCross_independent](Profile.lean) proves equivalence of the two
+conditions when the variables have residual positions.
+[image_iff](Image.lean) applies this test to the paper's MGU image.
+[Shallow.Spec.not_residual](Image.lean) explains why the shallow lower
+bound cannot be a literal output of that translation.
 
 With linear tuples, constructor positions suffice to recognize their
 instances. Overlay the shapes of the two composites. At a clash of
@@ -130,6 +133,14 @@ accept, reject and outside cases. [Smoke](Smoke.lean) checks that a
 consumer really constructs f(x,x) from a scheme parameter. It also
 proves that a concrete family in each lower bound accepts exactly the
 one input leaf true.
+
+[Probe](Probe.lean) compiles a smaller pair of inputs with unrestricted
+premises. Both conclusions demand x = a in one input. The other switches
+the second demand to x = f(a,a). The executable checks confirm that both
+outputs have height exactly three and no sharing across indices. Both
+fall outside the solver. The unrestricted checker accepts the written
+candidate for the first and rejects its counterpart for the second.
+The proof of `Probe.raw` rules out **every** candidate in the second case.
 
 ## How the shallow reduction works
 
