@@ -16,3 +16,4 @@ import JCA.BitRun.Single
 import JCA.BitRun.Controls
 import JCA.BitRun.NoLetters
 import JCA.BitRun.Verifier
+import JCA.BitRun.Certificate
