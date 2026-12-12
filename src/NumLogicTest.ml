@@ -4184,6 +4184,46 @@ let tests = "NumLogic" >::: [
       (implies_cnj (satisfiable_exn ans) goal &&
        implies_cnj (satisfiable_exn goal) ans));
 
+  "hidden-witness fallback" >::: (
+    let open Invargent_search in
+    let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n")
+    and m = VNam (Int_sort, "m") in
+    let q = make_q ~same_params:[[i; n]] ~unis:[i; n; m] [i; n; m] in
+    let cmp_v = make_cmp q in
+    let rows s = split_flatten ~cmp_v (numeric_formula s) in
+    let attempt ?(skip=0) env prem goal =
+      let ctx = NumEnv.new_ctx ~nodeadcode:false env in
+      let _, ineqn, _, _ = rows prem in
+      NumAbdSimple.abd_simple ctx ~deadcode_unsat:(fun _ -> false)
+        ~round_int:false ~samples:[] ~shared_br_vars:VarSet.empty
+        ~qcmp_v:q.cmp_v ~cmp_w:(order_rows cmp_v) ~orig_ren:(Hashtbl.create 0)
+        ~upward_of:q.upward_of cmp_v q.uni_v ~bvs:(vars_of_list [i; n])
+        ~xbvs:[] ~nonparam_vars:VarSet.empty ~branch_source_extrema:[]
+        ~discard:[] ~validation:[] ~validate:(fun _ _ -> ()) skip
+        (empty_state, [], [], Ints.empty) (0, ([], ([], ineqn), rows goal)) in
+    let answer result =
+      match result with
+      | JointAbd.Solved ((st, _, _, _), _) -> formula_of_state st
+      | JointAbd.Unsolved -> assert_failure "base premise left unsolved"
+      | JointAbd.Out_of_budget -> assert_failure "base premise out of budget" in
+    let check ?skip prem goal =
+      let run () = attempt ?skip (SearchWiring.num_env ()) prem goal in
+      let base = answer (Strategy.without ["hidden_witness_bounds"] run) in
+      let actual, reached = TestFixtures.reached_during run in
+      assert_bool "a completed premise was tried"
+        (List.memq Strategy.hidden_witness_bounds reached);
+      assert_equal ~printer:(Terms.pr_to_str pr_formula) base (answer actual) in
+    [
+      "contradiction with the goal" >:: (fun () ->
+        (* The base admits n = i = 1 and m = 1/2. Completion adds 1 ≤ m,
+           which contradicts the goal only when the two are solved together. *)
+        check "1 ≤ n ∧ n ≤ 2 m ∧ 2 m ≤ i" "i ≤ 1");
+      "unsolved after skipping a solution" >:: (fun () ->
+        (* Completion proves the goal outright. The base has two answers,
+           1 ≤ i and 1 ≤ n, so the original skip must survive the retry. *)
+        check ~skip:1 "0 ≤ n ∧ n ≤ 2 m + 1 ∧ i ≤ 2 m + 1" "0 ≤ m");
+    ]);
+
   "hidden-witness premise completion derives inductive bounds and rounds integer witnesses" >:: (fun () ->
     let int_v s = VNam (Int_sort, s) and num_v s = VNam (Num_sort, s) in
     let vi = int_v "i" and vl = int_v "l" and vn = int_v "n" and vm = int_v "m" in
