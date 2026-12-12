@@ -15,14 +15,14 @@ def clause {k : Nat} (labels : List Nat) (c : Bool) (G : Globals) (Γ : Locals)
         (guarded G Γ' gs (body Γ')))
     else impossible
 
-theorem clause_ok {k : Nat} {labels : List Nat} {c : Bool} {G : Globals} {Γ : Locals}
+theorem clause_ok {k : Nat} {labels : List Nat} {c recv : Bool} {G : Globals} {Γ : Locals}
     {a : Arm} {gs : Fin k → Guard} {negative : Bool} {s t : TypeExpr}
     {body : Locals → F} {e : Expr} {ρ : Val}
-    (ok : valid ρ (clause labels c G Γ a gs negative s t body))
+    (ok : valid ρ (clause labels recv G Γ a gs negative s t body))
     (neg : negative → e = .reject)
     (go : ∀ Γ' τ, valid τ (body Γ') →
       Typed (invariant labels) c (env G τ Γ') e (t.eval τ)) :
-    Clause (invariant labels) c c (env G ρ Γ) a.erase (fun i => (gs i).left.erase)
+    Clause (invariant labels) recv c (env G ρ Γ) a.erase (fun i => (gs i).left.erase)
       (fun i => (gs i).right.erase) e (s.eval ρ) (t.eval ρ) := by
   unfold clause at ok
   split at ok
@@ -47,7 +47,7 @@ theorem clause_ok {k : Nat} {labels : List Nat} {c : Bool} {G : Globals} {Γ : L
       have next : env G σ (o.locals ++ Γ) = (env G ρ Γ).extend Δ := by
         unfold σ
         rw [extend_ground,same,fields]
-      have facts' : allHold σ (facts labels c s o.locals) := by
+      have facts' : allHold σ (facts labels recv s o.locals) := by
         rw [facts_iff]
         unfold σ
         rwa [left,fields]

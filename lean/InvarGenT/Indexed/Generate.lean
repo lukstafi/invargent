@@ -16,6 +16,7 @@ inductive Code where
   | assertEq (t : TypeExpr) (l r body : Code)
   | reject
   | letIn (x : Name) (u : TypeExpr) (rhs body : Code)
+  | openAt (a : Arm) (u : TypeExpr) (rhs body : Code)
   | hide (xs : List Name) (body : Code)
 
 namespace Code
@@ -32,6 +33,7 @@ def erase : Code → Expr
   | .assertLe l r e => .assertLe l.erase r.erase e.erase
   | .assertEq _ a b e => .assertEq a.erase b.erase e.erase
   | .letIn x _ rhs body => .letIn (.bind x) rhs.erase body.erase
+  | .openAt a _ rhs body => .letIn a.erase rhs.erase body.erase
   | .hide _ e => e.erase
 
 def negative : Code → Bool
@@ -60,6 +62,9 @@ def gen (labels : List Nat) (G : Globals) (c : Bool) (Γ : Locals) : Code → Ty
     .and (gen labels G false Γ l u) (.and (gen labels G false Γ r u) (gen labels G false Γ e t))
   | .letIn x u rhs body,t =>
     .and (gen labels G false Γ rhs u) (gen labels G c ((x,u)::Γ) body t)
+  | .openAt a u rhs body,t =>
+    .and (gen labels G false Γ rhs u) (clause labels false G Γ a (k := 0) Fin.elim0
+      body.negative u t (fun Γ' => gen labels G c Γ' body t))
   | .hide xs e,t =>
     if clear xs Γ t then .ex xs (gen labels G c Γ e t) else impossible
 
@@ -115,6 +120,15 @@ theorem generated (ok : valid ρ (gen labels G c Γ e t)) :
     have h := jh (Γ := (x,u)::Γ) ok.2
     rw [show (x,u)::Γ = [(x,u)] ++ Γ from rfl,extend_ground] at h
     exact h
+  | openAt a u rhs body ih jh =>
+    refine .letIn (ih (t := u) (c := false) ok.1) ?_
+    rw [gen] at ok
+    have test := clause_ok (c := c) (ρ := ρ) ok.2 (rejected (e := body))
+      (fun Γ' τ h => jh (Γ := Γ') (ρ := τ) h)
+    have empty (f : Fin 0 → Expr) : f = Fin.elim0 := funext fun i => Fin.elim0 i
+    rw [empty (fun i => ((Fin.elim0 i : Guard).left.erase)),
+      empty (fun i => ((Fin.elim0 i : Guard).right.erase))] at test
+    exact test
   | hide xs e ih =>
     rw [gen] at ok
     split at ok
