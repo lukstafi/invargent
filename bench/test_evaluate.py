@@ -1319,6 +1319,11 @@ class ExpectedTypeTest(unittest.TestCase):
                 f.write(target)
             examples = tmp
 
+        evaluated = self._evaluate_printed(name, printed, examples)
+        return evaluated, parity_tally.classify_run(0, "", printed, [], target)["target_match"]
+
+    @staticmethod
+    def _evaluate_printed(name, printed, examples):
         def fake_run(cmd, timeout, cwd):
             with open(os.path.join(cwd, name + ".gadti"), "w", encoding="utf-8") as f:
                 f.write(printed)
@@ -1331,8 +1336,25 @@ class ExpectedTypeTest(unittest.TestCase):
         )
         with mock.patch.object(evaluate, "run", side_effect=fake_run), \
              mock.patch.object(evaluate, "EXAMPLES", examples):
-            evaluated = evaluate.evaluate(row, args, [])["expected_type"]
-        return evaluated, parity_tally.classify_run(0, "", printed, [], target)["target_match"]
+            return evaluate.evaluate(row, args, [])["expected_type"]
+
+    def test_annotated_references(self):
+        for name in ("liquid_simplex_step_3", "non_pointwise_fd_comp_harder"):
+            with self.subTest(name=name):
+                target = self._target(name + "_annotated")
+                self.assertFalse(os.path.exists(
+                    os.path.join(evaluate.EXAMPLES, name + ".gadti.target")))
+                self.assertEqual(self._evaluate_printed(name, target, evaluate.EXAMPLES), "yes")
+                self.assertEqual(
+                    self._evaluate_printed(name, target + "\nval extra : Int", evaluate.EXAMPLES),
+                    "no",
+                )
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as examples:
+                    shutil.copy(os.path.join(evaluate.EXAMPLES, name + ".gadt"), examples)
+                    with self.assertRaisesRegex(
+                        FileNotFoundError, name + r"_annotated\.gadti\.target"
+                    ):
+                        self._evaluate_printed(name, target, examples)
 
     def test_wrapped_target_matches(self):
         name = "moving_floor"

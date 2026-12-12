@@ -432,6 +432,50 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertIn(" & Spacer & Spacer (Int) & Eldarica & Any & None ", tables)
             self.assertNotIn(" & Golem", tables)
 
+    def test_separates_missing_references_from_signature_mismatches(self):
+        header, cols, rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "results.csv"
+        )
+        for row in rows:
+            row["expected_type"] = "yes" if row["invargent"] == "accepts" else "no"
+        accepted = [r for r in rows if r["invargent"] == "accepts"]
+        accepted[0]["expected_type"] = "no"
+        accepted[1]["expected_type"] = "no target"
+        accepted[2]["expected_type"] = "no target"
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-references-", dir=_temp_parent()
+        ) as tmp:
+            proc, out_dir = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["AllUnexpected"], "1")
+            self.assertEqual(macros["AllNoTarget"], "2")
+
+    def test_refuses_invalid_accepted_reference_verdicts(self):
+        header, cols, rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "results.csv"
+        )
+        accepted = next(r for r in rows if r["invargent"] == "accepts")
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-invalid-reference-", dir=_temp_parent()
+        ) as tmp:
+            for label, columns, value in (
+                ("missing", [c for c in cols if c != "expected_type"], None),
+                ("blank", cols, ""),
+                ("unknown", cols, "unknown"),
+            ):
+                with self.subTest(label=label):
+                    accepted["expected_type"] = value
+                    proc, out_dir = _run_gen_numbers_on_rows(
+                        tmp, header, columns, rows, out_name="out-" + label
+                    )
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn(
+                        f"{accepted['program']}: invalid expected_type {value!r}",
+                        proc.stderr,
+                    )
+                    self.assertEqual(list(out_dir.iterdir()), [])
+
     def test_separates_value_restriction_from_search_fails(self):
         # Structural checks on the checked-in TeX files (independent of total
         # benchmark counts, which change on routine reruns).
