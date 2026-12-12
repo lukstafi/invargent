@@ -18,3 +18,6 @@ import JCA.Thesis.FlatGame
 import JCA.Thesis.Engine
 import JCA.Thesis.Coverage
 import JCA.Thesis.Examples
+import JCA.Thesis.Matching
+import JCA.Thesis.Budget
+import JCA.Thesis.Height
