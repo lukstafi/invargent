@@ -3707,7 +3707,92 @@ external let ext_t : T = "K"
 |} in
       ignore (compile_exported_ml
                 ~run_suffix:"let () = assert (t0 = ext_t)"
-                cns_first_ext));
+                cns_first_ext);
+      (* 8. Forward constructors targeting a user-redeclared built-in type name
+         (Bool) and an external type whose expansion references an earlier
+         datatype both emit preceding type headers in source order. *)
+      let _, cns_first_bool = infer_source ~check:true {|
+datacons K : Bool
+datatype Bool
+datacons K : Bool
+let b0 : Bool = K
+external let ext_b : Bool = "K"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b0 = ext_b)"
+                cns_first_bool);
+      let _, cns_first_prim = infer_source ~check:true {|
+datacons K : A ⟶ T
+datatype A
+datacons H : A
+external type T = "K of a"
+let t0 : T = K H
+external let ext_t : T = "K H"
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (t0 = ext_t)"
+                cns_first_prim);
+      (* 9. Two distinct datatypes sharing two constructors (K, L) both stay
+         public closed variants even when a value definition observes the
+         interleaved state; clients retain typed access to A's K and exhaustive
+         matching on B under warning 8 fatal. *)
+      let _, two_shared_annot = infer_source ~check:true {|
+datatype A
+datatype B
+datacons K : A
+datacons L : A
+datacons K : B
+let mid : (B, A) = (K, L)
+datacons L : B
+|} in
+      let two_shared_ml =
+        compile_exported_ml
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          two_shared_annot in
+      let two_dir = Filename.temp_dir "invargent_two_shared_" "" in
+      Fun.protect ~finally:(fun () ->
+          List.iter (fun f ->
+              let p = Filename.concat two_dir f in
+              if Sys.file_exists p then Sys.remove p)
+            ["lib.ml"; "lib.cmi"; "lib.cmo"; "client.ml"; "client.cmi"; "client.cmo"; "client.byte"];
+          Sys.rmdir two_dir) (fun () ->
+          let write_file name content =
+            let ch = open_out (Filename.concat two_dir name) in
+            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                output_string ch content) in
+          write_file "lib.ml" two_shared_ml;
+          write_file "client.ml"
+            "let () =\n\
+             \  let a : Lib.a = Lib.K in\n\
+             \  let f (b : Lib.b) = match b with Lib.K -> 1 | Lib.L -> 2 in\n\
+             \  let (bk, al) = Lib.mid in\n\
+             \  assert (f bk = 1);\n\
+             \  assert (al = (Lib.L : Lib.a));\n\
+             \  assert (a <> al)\n";
+          let lib_ml = Filename.quote (Filename.concat two_dir "lib.ml") in
+          let client_ml = Filename.quote (Filename.concat two_dir "client.ml") in
+          let exe = Filename.quote (Filename.concat two_dir "client.byte") in
+          assert_equal ~msg:("two-shared ocamlc failed:\n" ^ two_shared_ml) ~printer:string_of_int 0
+            (Sys.command (Printf.sprintf "ocamlc -I %s -w +8-25 -warn-error +8 -o %s %s %s"
+                            (Filename.quote two_dir) exe lib_ml client_ml));
+          assert_equal ~msg:"two-shared client failed" ~printer:string_of_int 0
+            (Sys.command exe));
+      (* 10. Embedded OCaml before the first datacons Some keeps Stdlib.Some
+         unshadowed, while later external lets see A's then B's Some. *)
+      let _, before_first_annot = infer_source ~check:true {|
+datatype A
+datatype B
+external let ok : Bool = "let _ = Some true in true"
+datacons Some : A
+external let ext_a : A = "Some"
+datacons Some : B
+external let ext_b : B = "Some"
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (ok = true); let _ : a = ext_a in let _ : b = ext_b in ()"
+                before_first_annot));
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
