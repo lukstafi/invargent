@@ -27,3 +27,11 @@ import JCA.Restricted.Wide
 import JCA.Restricted.Sound
 import JCA.Restricted.Instance
 import JCA.Restricted.Depth
+import JCA.Restricted.Tagged
+import JCA.Restricted.Test
+import JCA.Restricted.Names
+import JCA.Restricted.Force
+import JCA.Restricted.Erase
+import JCA.Restricted.Lower
+import JCA.Restricted.Raise
+import JCA.Restricted.Narrow
