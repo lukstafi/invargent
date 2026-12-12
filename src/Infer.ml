@@ -694,19 +694,22 @@ let rec refined_pattern = function
   | PAnd (a, b, _) -> refined_pattern a || refined_pattern b
   | Zero | One _ | PVar _ -> false
 
-let is_single_unrefined_cns k =
+let is_single_unrefined_cns ?family_counts k =
   match Hashtbl.find_opt sigma k with
   | Some (_, phi, _, c_n, _) when not (List.exists guard_atom phi) ->
-    Hashtbl.fold (fun k' (_, _, _, c_n', _) ok ->
-        ok && (k' = k || c_n' <> c_n))
-      sigma true
+    (match family_counts with
+     | Some tbl -> Option.value ~default:0 (Hashtbl.find_opt tbl c_n) = 1
+     | None ->
+       Hashtbl.fold (fun k' (_, _, _, c_n', _) ok ->
+           ok && (k' = k || c_n' <> c_n))
+         sigma true)
   | _ -> false
 
-let rec refutable_pat = function
-  | PCons ((Extype _ | CNam "Tuple"), args, _) -> List.exists refutable_pat args
+let rec refutable_pat ?family_counts = function
+  | PCons ((Extype _ | CNam "Tuple"), args, _) -> List.exists (refutable_pat ?family_counts) args
   | PCons (k, args, _) ->
-    not (is_single_unrefined_cns k) || List.exists refutable_pat args
-  | PAnd (a, b, _) -> refutable_pat a || refutable_pat b
+    not (is_single_unrefined_cns ?family_counts k) || List.exists (refutable_pat ?family_counts) args
+  | PAnd (a, b, _) -> refutable_pat ?family_counts a || refutable_pat ?family_counts b
   | Zero | One _ | PVar _ -> false
 
 (* Give a consumed GADT match its own unary arrow predicate. The ordinary
@@ -1470,7 +1473,7 @@ type local_written_entry = {
   lw_scope : guard_observation Lazy.t list;
 }
 
-let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
+let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -1987,7 +1990,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (* A refutable constructor pattern in [let] is a one-arm match, so it
          gets the same unreachability check unless [e1] unconditionally
          evaluates to [assert false]. Irrefutable bindings skip [ArmCheck]. *)
-      let is_arm = refutable_pat p && not (evals_to_assert_false e1) in
+      let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e1) in
       let (cn2, (p, _, e2)), oa =
         aux_cl_in body_scope ~is_arm ?call count gamma tb0 t (p, [], e2) in
       (*[* Format.printf
@@ -2213,17 +2216,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
 
 let live_packages packages = List.filter (fun (i, _) -> List.mem_assoc i !all_ex_types) packages
 
-let gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?written ~assertion_goals gamma e t =
-  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?written ~assertion_goals (Hashtbl.create 2) gamma e t
+let gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals gamma e t =
+  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals (Hashtbl.create 2) gamma e t
 
 let constr_gen_expr gamma e t = gen_expr ~assertion_goals:No_assertion_goals gamma e t
 
-let constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ~assertion_goals ~arities gamma tests =
+let constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ~assertion_goals ~arities gamma tests =
   let elim_cells = ref [] in
   let cns, tests, preserve = split3
       (List.map
          (fun e ->
-            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ~in_body:false ~assertion_goals arities gamma e
+            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ~in_body:false ~assertion_goals arities gamma e
                 (TCons (booltype, [])) in
             elim_cells := elim_ex :: !elim_cells;
             cn, e, preserve)
@@ -2322,7 +2325,7 @@ let prefer_unreachable ~fail retry =
   if is_unreachable_arm retry.Proposer.exn && not (is_unreachable_arm fail.Proposer.exn)
   then retry else fail
 
-let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
      the instances χ can admit, and each recursive use instantiates both. *)
   let anchor = match tb, sig_cn with
@@ -2363,7 +2366,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
       Some (def_typ,def_typ,other) in
   let written_local = has_written_local e in
   let (expr_cn, e), elim_cell, preserve =
-    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written
+    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts
       ~written:(if assume_precondition then signature_shape @ sig_cn else signature_shape)
       ~value_patterns ~assertion_goals arities gamma e anchor in
   let def_cn =
@@ -2387,7 +2390,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
         Impl ([chi_b], body) in
     All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
-    constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ~assertion_goals ~arities gamma tests in
+    constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ~assertion_goals ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
@@ -2402,11 +2405,11 @@ let rec erase_index_args extra = function
   | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
   | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
 
-let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?written ~assertion_goals gamma p e ta =
-  let is_arm = refutable_pat p && not (evals_to_assert_false e) in
+let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals gamma p e ta =
+  let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
   let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
-  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?written ~assertion_goals gamma e ta in
+  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals gamma e ta in
   (* OCaml retains GADT type indices on toplevel [let] patterns even when
      index-sort contradictions are allowed, so enforce type-level pattern
      equations unconditionally while erasing index arguments. *)
@@ -2466,7 +2469,19 @@ let can_use_assertion_goals prog =
     | _, LetVal (_,_,body,_,_) -> exact body
     | _ -> true) prog
 
+let family_constructor_counts (prog : program) =
+  let tbl = Hashtbl.create 32 in
+  Hashtbl.replace tbl booltype 2;
+  List.iter (function
+      | _, ValConstr (_, _, _, _, _, c_n, _, _) ->
+        let prev = Option.value ~default:0 (Hashtbl.find_opt tbl c_n) in
+        Hashtbl.replace tbl c_n (prev + 1)
+      | _ -> ()) prog;
+  tbl
+
 let infer_prog_mockup (prog : program) =
+  reset_user_constructors ();
+  let family_counts = family_constructor_counts prog in
   let assertion_goals = No_assertion_goals in
   let _, rev_cns = List.fold_left (fun (gamma, acc) item ->
     match item with
@@ -2474,7 +2489,10 @@ let infer_prog_mockup (prog : program) =
     | _, LatticeDecl _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, TypConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimTyp _ -> gamma, ([], VarSet.empty, And []) :: acc
-    | _, ValConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
+    | _, ValConstr (_, name, vs, phi, args, c_n, c_args, lc) ->
+      if name = tuple then raise (Report_toplevel (reserved_tuple_cns_msg, Some lc));
+      Hashtbl.replace sigma name (vs, phi, args, c_n, c_args);
+      gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimVal (_docu, x, tsch, _ext_def, _loc) ->
       (x, tsch) :: gamma, ([], VarSet.empty, And []) :: acc
     | new_ex_types,
@@ -2488,7 +2506,7 @@ let infer_prog_mockup (prog : program) =
       let preserve = VarSet.union (fvs_typ t) (fvs_formula sig_cn) in
       let nonrecursive_branch = match it with LetVal _ -> true | _ -> false in
       let _chi_id, typ_sch, cn, _e, _tests, _elim_cells, more_preserve =
-        constr_gen_letrec ~assertion_goals ~nonrecursive_branch gamma x e sig_cn t tests in
+        constr_gen_letrec ~family_counts ~assertion_goals ~nonrecursive_branch gamma x e sig_cn t tests in
       (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types,
       (LetVal (_docu, PVar (x, _), e, defsig, _loc) as it) ->
@@ -2501,7 +2519,7 @@ let infer_prog_mockup (prog : program) =
       let preserve = VarSet.union (fvs_typ t) (fvs_formula sig_cn) in
       let nonrecursive_branch = match it with LetVal _ -> true | _ -> false in
       let _chi_id, typ_sch, cn, _e, _tests, _elim_cells, more_preserve =
-        constr_gen_letrec ~assertion_goals ~nonrecursive_branch gamma x e sig_cn t [] in
+        constr_gen_letrec ~family_counts ~assertion_goals ~nonrecursive_branch gamma x e sig_cn t [] in
       (x, typ_sch) :: gamma, (new_ex_types, add_vars more_preserve preserve, cn) :: acc
     | new_ex_types, LetVal (_docu, p, e, defsig, loc) ->
       let sig_vs, sig_cn, t = match defsig with
@@ -2510,7 +2528,7 @@ let infer_prog_mockup (prog : program) =
           [], [], TVar a
         | Some { scheme = sch; _ } -> sch in
       let _is_arm, bs, _exeqs, exphi, env, cn, _cl, _elim_cell, preserve =
-        constr_gen_let ~assertion_goals gamma p e t in
+        constr_gen_let ~family_counts ~assertion_goals gamma p e t in
       let preserve = add_vars preserve
         (VarSet.union (fvs_typ t)
            (VarSet.union (fvs_formula sig_cn) (fvs_formula exphi))) in
@@ -2777,7 +2795,7 @@ type cns_decl = {
 
 type constructor_family =
   | Tuple_family
-  | Constructors of cns_decl list * string option
+  | Constructors of cns_decl list
   | Unsplittable of string
 
 let builtin_bool_decls = [
@@ -2798,12 +2816,6 @@ let constructors_of ~committed ~all_decls d =
   let all_cns = builtin_bool_decls @ val_constrs_of all_decls in
   let latest_idx = Hashtbl.create 32 in
   List.iteri (fun idx c -> Hashtbl.replace latest_idx c.c_name idx) committed_cns;
-  let all_latest_idx = Hashtbl.create 32 in
-  List.iteri (fun idx c -> Hashtbl.replace all_latest_idx c.c_name idx) all_cns;
-  let earlier_unary = Hashtbl.create 16 in
-  List.iter (fun c ->
-      if List.length c.c_args = 1 then Hashtbl.replace earlier_unary c.c_name ())
-    committed_cns;
   let indexed_committed = List.mapi (fun idx c -> idx, c) committed_cns in
   match d with
   | Extype _ ->
@@ -2820,29 +2832,7 @@ let constructors_of ~committed ~all_decls d =
         | Some (_, c) ->
           Unsplittable ("constructor " ^ cns_str c.c_name ^ " of " ^ name ^ " is shadowed")
         | None ->
-          (* Keep declaration-point arm facts, but withhold the replacement
-             when the parser or ordinary inference would give a pattern a
-             different meaning. *)
-          let withhold =
-            match List.find_opt (fun (_, c) -> c.c_name = tuple) avail with
-            | Some _ ->
-              Some ("constructor Tuple of " ^ name
-                    ^ " collides with built-in tuple pattern syntax")
-            | None ->
-              match List.find_opt (fun (idx, c) ->
-                  Hashtbl.find all_latest_idx c.c_name <> idx) avail with
-              | Some (_, c) ->
-                Some ("constructor " ^ cns_str c.c_name ^ " of " ^ name
-                      ^ " is redeclared later in the file, so inference would misresolve the edited pattern")
-              | None ->
-                match List.find_opt (fun (_, c) ->
-                    List.length c.c_args >= 2
-                    && Hashtbl.mem earlier_unary c.c_name) avail with
-                | Some (_, c) ->
-                  Some ("constructor " ^ cns_str c.c_name ^ " of " ^ name
-                        ^ " follows an earlier unary declaration of the same name, so the parser would read its pattern as a single tuple argument")
-                | None -> None in
-          Constructors (List.map snd avail, withhold) in
+          Constructors (List.map snd avail) in
     if d = tuple then
       if List.exists (fun c -> c.c_parent = tuple) all_cns then
         Unsplittable "built-in type Tuple has custom constructors"
@@ -3230,28 +3220,27 @@ let hole_reports ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observ
         resolve (List.concat_map (fun o ->
             match Lazy.force o with Local_precond a -> [a] | _ -> [])
             h.hole_scope) in
-      let arm_specs, withhold_reason = match raw_scrut with
+      let arm_specs = match raw_scrut with
         | TCons (d, arg_tys) ->
           (match constructors d with
-           | Unsplittable msg -> Error msg, None
+           | Unsplittable msg -> Error msg
            | Tuple_family ->
              let arity = List.length arg_tys in
              if arity = 1 then
-               Error "singleton tuple type Tuple cannot be split", None
+               Error "singleton tuple type Tuple cannot be split"
              else
                let names = fresh_pat_names used arity in
                let pat = PCons (tuple, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
-               Ok [pat, `Tuple], None
-           | Constructors (cs, withhold) ->
+               Ok [pat, `Tuple]
+           | Constructors cs ->
              Ok (List.map (fun c ->
                  let names = fresh_pat_names used (List.length c.c_args) in
                  let pat = PCons (c.c_name, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
                  pat, `Cns (c, names))
-                 cs),
-             withhold)
-        | TVar _ -> Error "the scrutinee's type is not determined", None
-        | Fun _ -> Error "cannot split on a function type", None
-        | Alien _ -> Error "cannot split on an index term", None in
+                 cs))
+        | TVar _ -> Error "the scrutinee's type is not determined"
+        | Fun _ -> Error "cannot split on a function type"
+        | Alien _ -> Error "cannot split on an index term" in
       let arms, reason = match arm_specs with
         | Error msg -> [], Some msg
         | Ok specs ->
@@ -3301,7 +3290,7 @@ let hole_reports ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observ
                       ~requires:base_requires ~extra_scrut:None in
                   r) in
               pat, Holes.Open arm_r in
-          List.map build_arm specs, withhold_reason in
+          List.map build_arm specs, None in
       { outer_report with
         Holes.split = Some { Holes.scrutinee = scrut_shown; whole; arms; reason } }
     | _ -> outer_report in
@@ -5903,6 +5892,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   LatticeDefs.with_lattice LatticeDefs.empty_poset @@ fun () ->
   let has_index_sorts = program_has_index_sorts prog in
   let run_with accept on_commit =
+    reset_user_constructors ();
+    let family_counts = family_constructor_counts prog in
     let typ_sorts = Hashtbl.create 32 in
     Hashtbl.replace typ_sorts booltype [];
     Hashtbl.replace typ_sorts integertype [Int_sort];
@@ -5911,6 +5902,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let cns_table = Hashtbl.create 32 in
     Hashtbl.replace cns_table (CNam "True") ([], [], [], booltype, []);
     Hashtbl.replace cns_table (CNam "False") ([], [], [], booltype, []);
+    let record_typ_sorts items =
+      List.iter (function
+          | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
+            Hashtbl.replace typ_sorts n sorts
+          | _ -> ()) items in
     let record_decls items =
       List.iter (function
           | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
@@ -5919,7 +5915,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
           | _ -> ()) items in
     let declarations = program_declarations prog in
-    record_decls declarations;
+    record_typ_sorts declarations;
     let on_commit items =
       record_decls items;
       on_commit items in
@@ -6068,6 +6064,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
+        if name = tuple then raise (Report_toplevel (reserved_tuple_cns_msg, Some lc));
         let val_item = convert_val_constr docu name vs phi args c_n c_args lc in
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
@@ -6075,7 +6072,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             items = [val_item];
             reusable_schemes = [];
           } in
-        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p;
+        Hashtbl.replace sigma name (vs, phi, args, c_n, c_args)
       | _, PrimVal (docu, x, tsch, ext_def, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{
@@ -6151,7 +6149,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let has_local_w = List.exists has_written_local (p.expr :: p.tests) in
             let local_written = if has_local_w then Some (ref []) else None in
             let chi_id, _, cn, e, tests, elim_cells, preserve =
-              constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?local_written ?call_signature
+              constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ?call_signature
                 ~assume_precondition
                 ~value_patterns:p.value_patterns ~call_constraints:p.calls
                 ~assertion_goals:p.assertion_goals ~nonrecursive_branch:(pat_loc <> None)
@@ -6422,7 +6420,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let has_local_w = has_written_local p.expr in
             let local_written = if has_local_w then Some (ref []) else None in
             let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
-              constr_gen_let ~package_openings ?holes ?on_hole_obs ?local_written ~written:sig_cn
+              constr_gen_let ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~written:sig_cn
                 ~assertion_goals:p.assertion_goals p.ctx.gamma p_pat p.expr t in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t)

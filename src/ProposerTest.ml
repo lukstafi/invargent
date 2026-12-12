@@ -769,4 +769,27 @@ let rec spiral = Step spiral
             assert_bool "with_assertion_settings re-raises exception" raised;
             assert_equal saved_reward !SearchConfig.reward_constrn;
             assert_equal saved_prefer !SearchConfig.prefer_bound_to_local));
+
+    "#540: Cycles.program_has_direct_cycle scopes shadowed constructors locally" >:: (fun () ->
+        let check expected src =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let prog = Infer.normalize_program
+              (Parser.program Lexer.token (Lexing.from_string src)) in
+          assert_equal ~printer:string_of_bool expected (Cycles.program_has_direct_cycle prog) in
+        check true {|
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+let rec forever = Grow forever
+datatype Other
+datacons Grow : Bool ⟶ Other
+|};
+        check false {|
+datatype Other
+datacons Grow : Bool ⟶ Other
+let rec bad = Grow bad
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+|};
+        assert_equal None (Hashtbl.find_opt Terms.sigma (Terms.CNam "Grow")));
   ]

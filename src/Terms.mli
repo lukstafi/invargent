@@ -16,6 +16,7 @@ type cns_name =
 | CNam of string
 | Extype of int
 val tuple : cns_name
+val reserved_tuple_cns_msg : string
 val numtype : cns_name
 val integertype : cns_name
 val booltype : cns_name
@@ -535,6 +536,10 @@ type sigma =
     Hashtbl.t
 
 val sigma : sigma
+(** Clear all named ([CNam _]) bindings from [sigma], keeping [Extype _]
+    packages intact, and reinstall the built-in [True] and [False]
+    constructors. *)
+val reset_user_constructors : unit -> unit
 val ex_type_chi : (int, int) Hashtbl.t
 val all_ex_types : (int * lc) list ref
 

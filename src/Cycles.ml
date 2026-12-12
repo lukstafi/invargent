@@ -946,30 +946,33 @@ let empty_cycle_msg =
 (* A direct recursive constructor allocates one node. Each recursive field
    opens that same node at its own indices. Hidden witnesses or other fields
    require a separate construction. *)
-let direct_cycle self =
+let direct_cycle ?(lookup = fun tag -> Hashtbl.find_opt Terms.sigma tag) self =
   let open Terms in
   function
   | Cons (tag, (_ :: _ as args), _loc)
-    when Hashtbl.mem sigma tag &&
+    when tag <> tuple &&
          List.for_all (function Var (x, _) -> x = self | _ -> false) args ->
-    let _, phi, fields, name, params = Infer.freshen_cns_scheme (Hashtbl.find sigma tag) in
-    let interface = vars_of_list params in
-    if VarSet.cardinal interface <> List.length params ||
-       List.length fields <> List.length args ||
-       not (List.for_all (fun v -> is_numeric_sort (var_sort v)) params)
-    then None
-    else
-      (try
-         let guard = Infer.numeric_admission phi in
-         let fields = List.map (function
-             | TCons (child, ts) when child = name && List.length ts = List.length params &&
-                 List.for_all (fun t -> typ_is_numeric t &&
-                                        VarSet.subset (fvs_typ t) interface) ts ->
-               List.map NumS.num_of ts
-             | _ -> raise Not_found) fields in
-         if VarSet.subset (NumDefs.fvs_formula guard) interface
-         then Some (name, params, guard, fields) else None
-       with Not_found -> None)
+    (match lookup tag with
+     | None -> None
+     | Some sch ->
+       let _, phi, fields, name, params = Infer.freshen_cns_scheme sch in
+       let interface = vars_of_list params in
+       if VarSet.cardinal interface <> List.length params ||
+          List.length fields <> List.length args ||
+          not (List.for_all (fun v -> is_numeric_sort (var_sort v)) params)
+       then None
+       else
+         (try
+            let guard = Infer.numeric_admission phi in
+            let fields = List.map (function
+                | TCons (child, ts) when child = name && List.length ts = List.length params &&
+                    List.for_all (fun t -> typ_is_numeric t &&
+                                           VarSet.subset (fvs_typ t) interface) ts ->
+                  List.map NumS.num_of ts
+                | _ -> raise Not_found) fields in
+            if VarSet.subset (NumDefs.fvs_formula guard) interface
+            then Some (name, params, guard, fields) else None
+          with Not_found -> None))
   | _ -> None
 
 let written_cycle name params guard fields scheme loc =
@@ -1173,10 +1176,15 @@ let direct_cycle_match ~expect_written p =
   | _ -> None
 
 let program_has_direct_cycle prog =
+  let cns = Hashtbl.create 32 in
+  let lookup tag = Hashtbl.find_opt cns tag in
   List.exists (function
+      | _, Terms.ValConstr (_, name, vs, phi, args, c_n, c_args, _) ->
+        Hashtbl.replace cns name (vs, phi, args, c_n, c_args);
+        false
       | [], Terms.LetRecVal (_, x, (Terms.Cons _ as e), written, tests, loc)
         when not (Infer.has_signature_target written) ->
-        (match direct_cycle x e with
+        (match direct_cycle ~lookup x e with
          | None -> false
          | Some (name, params, guard, fields) ->
            match written with

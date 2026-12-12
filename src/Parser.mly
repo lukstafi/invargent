@@ -99,6 +99,14 @@ let unary_vals = parser_unary_vals
 let last_typ = parser_last_typ
 let last_num = parser_last_num
 
+(* Refuse the built-in tuple constructor name and keep [unary_vals] in sync
+   with the arity of the latest declaration of [name]. *)
+let declare_val_constr name arity id_pos =
+  if name = tuple then
+    raise (Report_toplevel (reserved_tuple_cns_msg, Some (rhs_loc id_pos)));
+  if arity = 1 then Hashtbl.replace unary_vals name ()
+  else Hashtbl.remove unary_vals name
+
 let extract_datatyp allvs loc = function
   | TCons (CNam m as n, args) (*[*as ty*]*) ->
     (*[*Format.printf "Parser-extract_datatyp: ty=%a@\n%!" pr_ty ty; *]*)
@@ -360,7 +368,9 @@ let finalize_program raw_items =
         let lattice = !cur_lattice in
         let phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc phi in
         let args = List.map (resolve_index_typ ~lookup ~future_lattice:full_lattice ~order:poset ~lattice loc) args in
-        Hashtbl.replace sigma n (vs, phi, args, c_n, c_args);
+        (match n with
+         | Extype _ -> Hashtbl.replace sigma n (vs, phi, args, c_n, c_args)
+         | CNam _ -> ());
         ValConstr (doc, n, vs, phi, args, c_n, c_args, loc)
       | Ready (PrimVal (doc, x, sch, ext, loc)) ->
         PrimVal (doc, x, resolve_scheme loc sch, ext, loc)
@@ -395,7 +405,6 @@ let finalize_program raw_items =
         let more_phi = resolve_index_formula ~lookup ~future_lattice:full_lattice ~order:poset ~lattice res_loc more_phi in
         let vs = Aux.unique_sorted (c_args @ vs) in
         let phi = more_phi @ phi in
-        Hashtbl.add sigma n (vs, phi, args, c_n, c_args);
         ValConstr (doc, n, vs, phi, args, c_n, c_args, loc))
       raw_items in
   (* An order declaration may follow unrelated items, but must precede any
@@ -1054,7 +1063,7 @@ decl_item_raw:
   | opt_docucomment
     DATACONS UIDENT COLON opt_constr_intro typ_star_list LONGARROW typ
       { let n = CNam $3 in
-        if List.length $6 = 1 then Hashtbl.add unary_vals n ();
+        declare_val_constr n (List.length $6) 3;
         let vs, phi = rigid_intro $5 in
         RawValConstr ($1, n, vs, phi, List.rev $6, $8, None, rhs_loc 8, get_loc ()) }
   | opt_docucomment
@@ -1066,6 +1075,7 @@ decl_item_raw:
 	  "do not use --> for constructors without arguments" 6 }
   | opt_docucomment DATACONS UIDENT COLON opt_constr_intro typ
       { let n = CNam $3 in
+        declare_val_constr n 0 3;
         let vs, phi = rigid_intro $5 in
         RawValConstr ($1, n, vs, phi, [], $6, None, rhs_loc 6, get_loc ()) }
   | opt_docucomment
@@ -1099,12 +1109,13 @@ structure_item_raw:
     TYPE UIDENT PLUSEQUAL UIDENT COLON opt_constr_intro typ_star_list
       LONGARROW typ
       { let n = CNam $5 in
-        if List.length $8 = 1 then Hashtbl.add unary_vals n ();
+        declare_val_constr n (List.length $8) 5;
         let vs, phi = rigid_intro $7 in
         RawValConstr ($1, n, vs, phi, List.rev $8, $10,
                       Some (CNam $3, rhs_loc 3), rhs_loc 10, get_loc ()) }
   | opt_docucomment TYPE UIDENT PLUSEQUAL UIDENT COLON opt_constr_intro typ
       { let n = CNam $5 in
+        declare_val_constr n 0 5;
         let vs, phi = rigid_intro $7 in
         RawValConstr ($1, n, vs, phi, [], $8,
                       Some (CNam $3, rhs_loc 3), rhs_loc 8, get_loc ()) }

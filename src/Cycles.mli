@@ -85,8 +85,8 @@ val join_cycle_guards :
 (** Whether a normalized program contains a toplevel direct constructor cycle
     that {!layers} handles (an inferred direct cycle, or a written direct cycle
     without [test] items whose written scheme passes {!replay_cycle}).
-    Requires {!val:Terms.sigma} to hold the program's constructors, as left by
-    [InvarGenT.parse]. *)
+    Tracks constructor declarations in program order without mutating or
+    requiring {!val:Terms.sigma}. *)
 val program_has_direct_cycle : Infer.program -> bool
 
 (** Outermost {!Proposer} layers for cyclic values and cyclic alias reuse.
