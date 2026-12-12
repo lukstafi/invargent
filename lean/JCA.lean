@@ -95,3 +95,4 @@ import JCA.Turing
 import JCA.Numbered.Rename
 import JCA.Numbered.Question
 import JCA.TwoRigid.Base
+import JCA.TwoRigid.Interface
