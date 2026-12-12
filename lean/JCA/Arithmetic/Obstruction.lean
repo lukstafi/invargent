@@ -75,9 +75,9 @@ theorem Uniform.lower (h : Uniform rs step)
     (safe : ∀ v, 0 < v .den → Holds v rs → 0 ≤ v .x)
     (cover : ∃ w, Holds (value 1 N ((N : Int)*N) w) rs) :
     N < rs.length*rs.length := by
-  obtain ⟨w,admit⟩ := cover
+  obtain ⟨w,feasible⟩ := cover
   apply Affine.strict_lower (L := h.system safe) (v := value 1 N ((N : Int)*N) w)
-  refine ⟨(good_iff ..).mpr ⟨show (0 : Int) < 1 by decide,admit⟩,?_,?_⟩
+  refine ⟨(good_iff ..).mpr ⟨show (0 : Int) < 1 by decide,feasible⟩,?_,?_⟩
   · exact (Int.mul_one _).symm
   · exact (Int.mul_one _).symm
 
