@@ -13,3 +13,5 @@ import JCA.Thesis.Scope
 import JCA.Thesis.Candidate
 import JCA.Thesis.Search
 import JCA.Thesis.Enumerator
+import JCA.Thesis.Flat
+import JCA.Thesis.FlatGame
