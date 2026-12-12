@@ -108,8 +108,8 @@ verified by running and what you verified by reading.
   (`jca/agent-collab/replay_controls.py`), and its z3 drivers, use the Python
   environment at `~/.venvs/invargent-jca/bin/python3`, built from
   `jca/agent-collab/requirements.txt`. Use `replay_controls.py` for driver control runs instead of
-  writing ad-hoc scratch wrappers. The venv is provisioned on `mac-studio` and `minix-amd-linux`. On
-  `macbook-pro` or another box without it, create it with `python3 -m venv ~/.venvs/invargent-jca &&
+  writing ad-hoc scratch wrappers. The venv is provisioned on `mac-studio`, `macbook-pro`, and
+  `minix-amd-linux`. On a box without it, create it with `python3 -m venv ~/.venvs/invargent-jca &&
   ~/.venvs/invargent-jca/bin/pip install -r jca/agent-collab/requirements.txt`. `replay-all.py`
   checks these imports up front and refuses with the missing module names when run under an
   interpreter that lacks them.
