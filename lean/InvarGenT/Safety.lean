@@ -6,7 +6,7 @@ import InvarGenT.Evaluation
    are irrelevant to the choice. This overapproximates evaluation order. -/
 namespace InvarGenT.Runtime
 
-variable {V : Type} {heap : Heap V} {inv : Invariant} {ext : External} {calls : Calls V}
+variable {V : Type} {heap : Heap V} {mode : Mode} {inv : Invariant} {ext : External} {calls : Calls V}
 
 inductive Direct : Expr → Expr → Prop where
   | addLeft {a b} : Direct (.add a b) a
@@ -23,19 +23,19 @@ inductive Direct : Expr → Expr → Prop where
   | eqBody {a b e} : Direct (.assertEq a b e) e
   | rhs {p a e} : Direct (.letIn p a e) a
 
-theorem Direct.typed {e f c Γ t} (d : Direct e f) (h : Typed inv c Γ e t) :
-    ∃ u, Typed inv false Γ f u := by
+theorem Direct.typed {e f c Γ t} (d : Direct e f) (h : Judgment inv mode c Γ e t) :
+    ∃ u, Judgment inv mode false Γ f u := by
   cases d <;> cases h
-  all_goals first | exact ⟨_, by assumption⟩ | exact ⟨_, (by apply_assumption)⟩
+  all_goals first | exact ⟨_, by assumption⟩ | exact ⟨_, (by apply_assumption <;> assumption)⟩
 
 def Passed (heap : Heap V) (calls : Calls V) (ρ : Store V) (a b : Expr) :=
   ∃ u v m n, Eval heap calls ρ a u ∧ Eval heap calls ρ b v ∧
     heap u = .integer m ∧ heap v = .integer n ∧ m ≤ n
 
 theorem comparison {ρ c d Γ a b m n u v i j}
-    (accurate : Accurate inv ext heap) (prims : Contract inv ext heap calls)
-    (env : Models (Has inv ext heap) ρ Γ)
-    (left : Typed inv c Γ a (.int m)) (right : Typed inv d Γ b (.int n))
+    (accurate : AccurateAt mode inv ext heap) (prims : ContractAt mode inv ext heap calls)
+    (env : Models (HasAt mode inv ext heap) ρ Γ)
+    (left : Judgment inv mode c Γ a (.int m)) (right : Judgment inv mode d Γ b (.int n))
     (el : Eval heap calls ρ a u) (er : Eval heap calls ρ b v)
     (hl : heap u = .integer i) (hr : heap v = .integer j) :
     i ≤ j ↔ m ≤ n := by
@@ -60,12 +60,12 @@ inductive Visit (heap : Heap V) (calls : Calls V) :
         (next = e i ∧ ∀ j, Passed heap calls (saved.extend vs) (l i j) (r i j))) →
       Visit heap calls ρ (.app f a) (saved.extend vs) next
 
-def Ready (inv : Invariant) (ext : External) (heap : Heap V) (ρ : Store V) (e : Expr) :=
-  ∃ Γ c t, Models (Has inv ext heap) ρ Γ ∧ Typed inv c Γ e t
+def ReadyAt (mode : Mode) (inv : Invariant) (ext : External) (heap : Heap V) (ρ : Store V) (e : Expr) :=
+  ∃ Γ c t, Models (HasAt mode inv ext heap) ρ Γ ∧ Judgment inv mode c Γ e t
 
-theorem Visit.ready (accurate : Accurate inv ext heap) (prims : Contract inv ext heap calls)
-    {ρ e δ f} (step : Visit heap calls ρ e δ f) (start : Ready inv ext heap ρ e) :
-    Ready inv ext heap δ f := by
+theorem Visit.ready (accurate : AccurateAt mode inv ext heap) (prims : ContractAt mode inv ext heap calls)
+    {ρ e δ f} (step : Visit heap calls ρ e δ f) (start : ReadyAt mode inv ext heap ρ e) :
+    ReadyAt mode inv ext heap δ f := by
   obtain ⟨Γ, c, t, env, typed⟩ := start
   cases step with
   | direct d =>
@@ -76,6 +76,10 @@ theorem Visit.ready (accurate : Accurate inv ext heap) (prims : Contract inv ext
     | letIn h arm =>
       obtain ⟨_, inner, he⟩ := matched.opening (eval.preserves accurate prims env h) accurate env arm
       exact ⟨_, _, _, inner, he⟩
+    | shared first types checks _ numeric go =>
+      obtain ⟨Δ,common,aligned⟩ := matched.common first
+        (fun i => eval.preserves accurate prims env (checks i)) numeric
+      exact ⟨_,_,_,aligned.models env,go Δ common⟩
   | recBody built =>
     cases typed with
     | letRec safe defn _ he =>
@@ -103,30 +107,30 @@ inductive Reaches (heap : Heap V) (calls : Calls V) (ρ : Store V) (e : Expr) :
   | next {δ f η g} : Reaches heap calls ρ e δ f → Visit heap calls δ f η g →
       Reaches heap calls ρ e η g
 
-theorem Reaches.ready (accurate : Accurate inv ext heap) (prims : Contract inv ext heap calls)
-    {ρ e δ f} (path : Reaches heap calls ρ e δ f) (start : Ready inv ext heap ρ e) :
-    Ready inv ext heap δ f := by
+theorem Reaches.ready (accurate : AccurateAt mode inv ext heap) (prims : ContractAt mode inv ext heap calls)
+    {ρ e δ f} (path : Reaches heap calls ρ e δ f) (start : ReadyAt mode inv ext heap ρ e) :
+    ReadyAt mode inv ext heap δ f := by
   induction path with
   | here => exact start
   | next _ step ih => exact step.ready accurate prims ih
 
 /-- Bad primitive arguments are detectable before a primitive returns.
     The last case therefore requires no call result. -/
-inductive Failure (ext : External) (inv : Invariant) (heap : Heap V) (calls : Calls V) :
+inductive FailureAt (mode : Mode) (ext : External) (inv : Invariant) (heap : Heap V) (calls : Calls V) :
     Store V → Expr → Prop where
-  | reject {ρ} : Failure ext inv heap calls ρ .reject
+  | reject {ρ} : FailureAt mode ext inv heap calls ρ .reject
   | assertion {ρ a b e u v m n} :
       Eval heap calls ρ a u → Eval heap calls ρ b v →
       heap u = .integer m → heap v = .integer n → ¬ m ≤ n →
-      Failure ext inv heap calls ρ (.assertLe a b e)
+      FailureAt mode ext inv heap calls ρ (.assertLe a b e)
   | primitive {ρ f a fn arg x} :
       Eval heap calls ρ f fn → Eval heap calls ρ a arg → heap fn = .primitive x →
-      (¬ ∃ s t, ext x s t ∧ Has inv ext heap arg s) →
-      Failure ext inv heap calls ρ (.app f a)
+      (¬ ∃ s t, ext x s t ∧ HasAt mode inv ext heap arg s) →
+      FailureAt mode ext inv heap calls ρ (.app f a)
 
-theorem safety (accurate : Accurate inv ext heap) (prims : Contract inv ext heap calls)
-    {ρ e δ f} (start : Ready inv ext heap ρ e) (path : Reaches heap calls ρ e δ f) :
-    ¬ Failure ext inv heap calls δ f := by
+theorem safety (accurate : AccurateAt mode inv ext heap) (prims : ContractAt mode inv ext heap calls)
+    {ρ e δ f} (start : ReadyAt mode inv ext heap ρ e) (path : Reaches heap calls ρ e δ f) :
+    ¬ FailureAt mode ext inv heap calls δ f := by
   obtain ⟨_, _, _, env, typed⟩ := path.ready accurate prims start
   intro fail
   cases fail with
@@ -140,5 +144,8 @@ theorem safety (accurate : Accurate inv ext heap) (prims : Contract inv ext heap
     | app hf ha =>
       exact bad ⟨_, _, (ef.preserves accurate prims env hf).primitive eq,
         ea.preserves accurate prims env ha⟩
+
+abbrev Ready {V : Type} := ReadyAt (V := V) .single
+abbrev Failure {V : Type} := FailureAt (V := V) .single
 
 end InvarGenT.Runtime

@@ -7,10 +7,10 @@ namespace InvarGenT.Runtime
 
 abbrev Calls (V : Type) := Name → V → V → Prop
 
-variable {V : Type} {heap : Heap V} {inv : Invariant} {ext : External} {calls : Calls V}
+variable {V : Type} {heap : Heap V} {mode : Mode} {inv : Invariant} {ext : External} {calls : Calls V}
 
-def Contract (inv : Invariant) (ext : External) (heap : Heap V) (calls : Calls V) :=
-  ∀ x u v a b, ext x a b → Has inv ext heap u a → calls x u v → Has inv ext heap v b
+def ContractAt (mode : Mode) (inv : Invariant) (ext : External) (heap : Heap V) (calls : Calls V) :=
+  ∀ x u v a b, ext x a b → HasAt mode inv ext heap u a → calls x u v → HasAt mode inv ext heap v b
 
 inductive Eval (heap : Heap V) (calls : Calls V) : Store V → Expr → V → Prop where
   | var {ρ} (x) : Eval heap calls ρ (.var x) (ρ x)
@@ -54,23 +54,23 @@ inductive Eval (heap : Heap V) (calls : Calls V) : Store V → Expr → V → Pr
       Build heap (ρ.push x u) rhs u → Eval heap calls (ρ.push x u) e v →
       Eval heap calls ρ (.letRec x σ rhs e) v
 
-theorem Has.read {u m n} (good : Has inv ext heap u (.int m))
+theorem HasAt.read {u m n} (good : HasAt mode inv ext heap u (.int m))
     (eq : heap u = .integer n) : n = m := Node.integer.inj (eq.symm.trans good.integer)
 
-theorem Has.primitive {v x s t} (good : Has inv ext heap v (.arr s t))
+theorem HasAt.primitive {v x s t} (good : HasAt mode inv ext heap v (.arr s t))
     (eq : heap v = .primitive x) : ext x s t := by
   have frame := good.observe
   rw [eq] at frame
   cases frame with
   | primitive h => exact h
 
-theorem Has.enter {fn arg s t saved n} {p : Fin n → Pat} {m : Fin n → Nat}
+theorem HasAt.enter {fn arg s t saved n} {p : Fin n → Pat} {m : Fin n → Nat}
     {l r : (i : Fin n) → Fin (m i) → Expr} {e : Fin n → Expr} {i : Fin n} {vs}
-    (func : Has inv ext heap fn (.arr s t)) (value : Has inv ext heap arg s)
-    (accurate : Accurate inv ext heap) (eq : heap fn = .closure saved (.abs p m l r e))
+    (func : HasAt mode inv ext heap fn (.arr s t)) (value : HasAt mode inv ext heap arg s)
+    (accurate : AccurateAt mode inv ext heap) (eq : heap fn = .closure saved (.abs p m l r e))
     (matched : Matches heap (p i) arg vs) :
-    ∃ c Γ, Models (Has inv ext heap) (saved.extend vs) Γ ∧
-      Guarded inv c Γ (l i) (r i) (e i) t := by
+    ∃ c Γ, Models (HasAt mode inv ext heap) (saved.extend vs) Γ ∧
+      GuardChecks inv mode c Γ (l i) (r i) (e i) t := by
   have frame := func.observe
   rw [eq] at frame
   cases frame with
@@ -81,41 +81,41 @@ theorem Has.enter {fn arg s t saved n} {p : Fin n → Pat} {m : Fin n → Nat}
       exact ⟨_, _, ok.models env, body⟩
 
 theorem Matches.opening {ρ Γ c p e s t arg vs}
-    (matched : Matches heap p arg vs) (value : Has inv ext heap arg s)
-    (accurate : Accurate inv ext heap) (env : Models (Has inv ext heap) ρ Γ)
-    (arm : Clause inv false c Γ p Fin.elim0 Fin.elim0 e s t) :
-    ∃ Θ, Models (Has inv ext heap) (ρ.extend vs) Θ ∧ Typed inv c Θ e t := by
+    (matched : Matches heap p arg vs) (value : HasAt mode inv ext heap arg s)
+    (accurate : AccurateAt mode inv ext heap) (env : Models (HasAt mode inv ext heap) ρ Γ)
+    (arm : Branch inv mode false c Γ p Fin.elim0 Fin.elim0 e s t) :
+    ∃ Θ, Models (HasAt mode inv ext heap) (ρ.extend vs) Θ ∧ Judgment inv mode c Θ e t := by
   obtain ⟨_, aligned, guarded⟩ := Clause.enter arm accurate matched value
   cases guarded with
   | guards _ _ _ _ h => exact ⟨_, aligned.models env, h (fun i => Fin.elim0 i)⟩
 
-theorem Eval.preserves (accurate : Accurate inv ext heap) (prims : Contract inv ext heap calls)
+theorem Eval.preserves (accurate : AccurateAt mode inv ext heap) (prims : ContractAt mode inv ext heap calls)
     {ρ e v c Γ t} (run : Eval heap calls ρ e v)
-    (env : Models (Has inv ext heap) ρ Γ) (typed : Typed inv c Γ e t) :
-    Has inv ext heap v t := by
+    (env : Models (HasAt mode inv ext heap) ρ Γ) (typed : Judgment inv mode c Γ e t) :
+    HasAt mode inv ext heap v t := by
   induction run generalizing Γ c t with
   | var x => cases typed with
     | var h => exact env x t h
-  | lit eq => cases typed; apply Has.close; rw [eq]; exact .integer _
+  | lit eq => cases typed; apply HasAt.close; rw [eq]; exact .integer _
   | add _ _ left right eq il ir =>
     cases typed with
     | add hl hr =>
       rw [(il env hl).read left, (ir env hr).read right] at eq
-      apply Has.close; rw [eq]; exact .integer _
+      apply HasAt.close; rw [eq]; exact .integer _
   | scale _ left eq il =>
     cases typed with
     | scale _ hl =>
       rw [(il env hl).read left] at eq
-      apply Has.close; rw [eq]; exact .integer _
+      apply HasAt.close; rw [eq]; exact .integer _
   | block _ eq ih =>
     cases typed with
     | ctor a b guard fields =>
-      apply Has.close; rw [eq]
+      apply HasAt.close; rw [eq]
       exact .block a b guard fun i => ih i env (fields i)
   | closure eq =>
     cases typed with
     | abs arms =>
-      apply Has.close; rw [eq]
+      apply HasAt.close; rw [eq]
       exact .closure env (.abs arms)
   | call _ _ eq step fi ai =>
     cases typed with
@@ -142,9 +142,15 @@ theorem Eval.preserves (accurate : Accurate inv ext heap) (prims : Contract inv 
     | letIn hr arm =>
       obtain ⟨_, inner, he⟩ := matched.opening (ir env hr) accurate env arm
       exact ie inner he
+    | shared first types checks _ numeric go =>
+      obtain ⟨Δ,common,aligned⟩ :=
+        matched.common first (fun i => ir env (checks i)) numeric
+      exact ie (aligned.models env) (go Δ common)
   | letRec built _ ih =>
     cases typed with
     | letRec safe defn _ he =>
       exact ih (env.push (recursive_allocation env safe built defn)) he
+
+abbrev Contract {V : Type} := ContractAt (V := V) .single
 
 end InvarGenT.Runtime

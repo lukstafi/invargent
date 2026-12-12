@@ -2,7 +2,7 @@ import InvarGenT.Match
 
 namespace InvarGenT.Runtime
 
-variable {V : Type} {heap : Heap V} {inv : Invariant} {ext : External}
+variable {V : Type} {heap : Heap V} {mode : Mode} {inv : Invariant} {ext : External}
 
 /-- A recursive allocation describes graph edges, without evaluating any
     field by calling a function or forcing a back edge. The outer variable
@@ -18,16 +18,16 @@ inductive Build (heap : Heap V) (ρ : Store V) : Expr → V → Prop where
 
 /-- The candidate contains all the new objects at every type supplied
     by a derivation of their allocating expression in the recursive scope. -/
-def Candidate (inv : Invariant) (ext : External) (heap : Heap V)
+def CandidateAt (mode : Mode) (inv : Invariant) (ext : External) (heap : Heap V)
     (ρ : Store V) (Γ : Env) (v : V) (t : Ty) :=
-  Has inv ext heap v t ∨ ∃ e c, Build heap ρ e v ∧ Typed inv c Γ e t
+  HasAt mode inv ext heap v t ∨ ∃ e c, Build heap ρ e v ∧ Judgment inv mode c Γ e t
 
 private theorem build_frame {ρ : Store V} {Γ : Env} {x : Name} {σ : Scheme} {v : V}
-    (env : Models (Has inv ext heap) ρ Γ)
-    (self : ∀ u, σ u → Candidate inv ext heap (ρ.push x v) (Γ.push x σ) v u)
+    (env : Models (HasAt mode inv ext heap) ρ Γ)
+    (self : ∀ u, σ u → CandidateAt mode inv ext heap (ρ.push x v) (Γ.push x σ) v u)
     {w e t c} (built : Build heap (ρ.push x v) e w)
-    (typed : Typed inv c (Γ.push x σ) e t) (other : e ≠ .var x) :
-    Frame inv ext (Candidate inv ext heap (ρ.push x v) (Γ.push x σ)) (heap w) t := by
+    (typed : Judgment inv mode c (Γ.push x σ) e t) (other : e ≠ .var x) :
+    FrameAt mode inv ext (CandidateAt mode inv ext heap (ρ.push x v) (Γ.push x σ)) (heap w) t := by
   cases built with
   | var y =>
     have ne : y ≠ x := by intro eq; apply other; rw [eq]
@@ -48,24 +48,24 @@ private theorem build_frame {ρ : Store V} {Γ : Env} {x : Name} {σ : Scheme} {
     cases typed with
     | abs arms =>
       rw [eq]
-      have lifted : Models (Candidate inv ext heap (ρ.push x v) (Γ.push x σ)) ρ Γ :=
+      have lifted : Models (CandidateAt mode inv ext heap (ρ.push x v) (Γ.push x σ)) ρ Γ :=
         fun y u h => .inl (env y u h)
       exact .closure (lifted.push self) (.abs arms)
 
 /-- Polymorphic recursion on a graph. The proof constructs a consistent
     relation simultaneously for every instance of the recursive scheme. -/
 theorem recursive_allocation {ρ : Store V} {Γ : Env} {x : Name} {σ : Scheme} {v e}
-    (env : Models (Has inv ext heap) ρ Γ) (safe : Expr.RecValue (some x) e)
+    (env : Models (HasAt mode inv ext heap) ρ Γ) (safe : Expr.RecValue (some x) e)
     (built : Build heap (ρ.push x v) e v)
-    (typed : ∀ t, σ t → Typed inv true (Γ.push x σ) e t) :
-    ∀ t, σ t → Has inv ext heap v t := by
-  let R := Candidate inv ext heap (ρ.push x v) (Γ.push x σ)
+    (typed : ∀ t, σ t → Judgment inv mode true (Γ.push x σ) e t) :
+    ∀ t, σ t → HasAt mode inv ext heap v t := by
+  let R := CandidateAt mode inv ext heap (ρ.push x v) (Γ.push x σ)
   have self : ∀ t, σ t → R v t := fun t h => .inr ⟨e, true, built, typed t h⟩
   have guarded : e ≠ .var x := by
     intro eq
     subst e
     exact safe rfl
-  have consistent : Consistent inv ext heap R := by
+  have consistent : ConsistentAt mode inv ext heap R := by
     rintro w t (old | ⟨a, c, alloc, deriv⟩)
     · exact old.observe.mono fun _ _ h => .inl h
     by_cases eq : a = .var x
@@ -77,6 +77,7 @@ theorem recursive_allocation {ρ : Store V} {Γ : Env} {x : Name} {σ : Scheme} 
         exact build_frame env self built (typed t inst) guarded
     · exact build_frame env self alloc deriv eq
   exact fun t h => ⟨R, consistent, self t h⟩
+
 
 end InvarGenT.Runtime
 

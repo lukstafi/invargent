@@ -2,7 +2,7 @@ import InvarGenT.Heap
 
 namespace InvarGenT.Runtime
 open Formula
-variable {V : Type} {heap : Heap V} {inv : Invariant} {ext : External}
+variable {V : Type} {heap : Heap V} {mode : Mode} {inv : Invariant} {ext : External}
 
 abbrev Locals (V : Type) := List (Name × V)
 
@@ -81,8 +81,8 @@ inductive Matches (heap : Heap V) : Pat → V → Locals V → Prop where
 /-- Inversion needs no downward fit premise. This also covers a negative
     arm whose very pattern type is inconsistent with the scrutinee. -/
 theorem Matches.typed {p v vs t} (matched : Matches heap p v vs)
-    (value : Has inv ext heap v t) :
-    ∃ Δ, p.Binds t Δ ∧ Aligned (Has inv ext heap) vs Δ := by
+    (value : HasAt mode inv ext heap v t) :
+    ∃ Δ, p.Binds t Δ ∧ Aligned (HasAt mode inv ext heap) vs Δ := by
   induction matched generalizing t with
   | wild => exact ⟨_, .wild _, .nil⟩
   | bind => exact ⟨_, .bind _ _, .cons value .nil⟩
@@ -101,10 +101,10 @@ theorem Matches.typed {p v vs t} (matched : Matches heap p v vs)
         Aligned.fields (fun i => (children i).choose_spec.2)⟩
 
 theorem Clause.enter {p v vs t u c recv Γ m} {l r : Fin m → Expr} {e}
-    (arm : Clause inv recv c Γ p l r e t u)
-    (accurate : Accurate inv ext heap)
-    (matched : Matches heap p v vs) (value : Has inv ext heap v t) :
-    ∃ Δ, Aligned (Has inv ext heap) vs Δ ∧ Guarded inv c (Γ.extend Δ) l r e u := by
+    (arm : Branch inv mode recv c Γ p l r e t u)
+    (accurate : AccurateAt mode inv ext heap)
+    (matched : Matches heap p v vs) (value : HasAt mode inv ext heap v t) :
+    ∃ Δ, Aligned (HasAt mode inv ext heap) vs Δ ∧ GuardChecks inv mode c (Γ.extend Δ) l r e u := by
   cases arm with
   | arm _ go =>
     obtain ⟨Δ, bind, aligned⟩ := matched.typed value
@@ -112,5 +112,34 @@ theorem Clause.enter {p v vs t u c recv Γ m} {l r : Fin m → Expr} {e}
     intro entry mem
     obtain ⟨w, hw⟩ := aligned.all entry mem
     exact accurate w _ hw
+
+/-- An address may have many types, but the integer stored there
+    determines its index. -/
+theorem Aligned.same_numeric {vs : Locals V} {Δ Θ : Bindings}
+    (a : Aligned (HasAt mode inv ext heap) vs Δ) (b : Aligned (HasAt mode inv ext heap) vs Θ)
+    (l : Numeric Δ) (r : Numeric Θ) : Δ = Θ := by
+  induction a generalizing Θ with
+  | nil => cases b; rfl
+  | @cons x v t vs Δ here _ ih =>
+    cases b with
+    | @cons _ _ u _ Θ there rest =>
+      obtain ⟨i,ti⟩ := l _ (.head _)
+      obtain ⟨j,uj⟩ := r _ (.head _)
+      change t = .int i at ti
+      change u = .int j at uj
+      subst t u
+      have eq := Node.integer.inj (there.integer.symm.trans here.integer)
+      rw [eq,ih rest (fun e h => l e (.tail _ h)) (fun e h => r e (.tail _ h))]
+
+theorem Matches.common {p v vs} {I : Type} (first : I) {types : I → Ty}
+    (matched : Matches heap p v vs)
+    (values : ∀ i, HasAt mode inv ext heap v (types i))
+    (numeric : ∀ i Δ, p.Binds (types i) Δ → Numeric Δ) :
+    ∃ Δ, (∀ i, p.Binds (types i) Δ) ∧ Aligned (HasAt mode inv ext heap) vs Δ := by
+  obtain ⟨Δ,bind,aligned⟩ := matched.typed (values first)
+  refine ⟨Δ,?_,aligned⟩
+  intro i
+  obtain ⟨Θ,other,also⟩ := matched.typed (values i)
+  rwa [aligned.same_numeric also (numeric _ _ bind) (numeric _ _ other)]
 
 end InvarGenT.Runtime
