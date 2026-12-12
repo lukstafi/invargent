@@ -121,3 +121,4 @@ import JCA.TinyRigid.Reduction
 import JCA.TinyRigid.Machine
 import JCA.TinyRigid.Short
 import JCA.TinyRigid.Stream
+import JCA.TinyRigid.Controls
