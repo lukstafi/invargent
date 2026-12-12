@@ -26,6 +26,12 @@ theorem available (A : Alphabet rank) : Nonempty (Markers rank) := by
   · exact ⟨⟨x,A.second,h,fun eq => A.diff (e.symm.trans eq)⟩⟩
   · exact ⟨⟨x,A.first,h,e⟩⟩
 
+theorem positive_markers (t : Tree rank) (g : S) (h : 0 < rank g) :
+    ∃ M : Markers rank, 0 < rank M.b := by
+  obtain ⟨x,e⟩ := has_nullary t
+  have diff : x ≠ g := by intro eq; rw [eq] at e; omega
+  exact ⟨⟨x,g,e,diff⟩,h⟩
+
 /-- A separate algebra with just two constants. -/
 def binary (_ : Bool) := 0
 

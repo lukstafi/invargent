@@ -8,3 +8,4 @@ import JCA.BitPins.Size
 import JCA.BitPins.Reduction
 import JCA.BitPins.OneBit
 import JCA.BitPins.Controls
+import JCA.BitPins.Spine

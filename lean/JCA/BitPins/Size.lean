@@ -11,7 +11,7 @@ theorem base_nodes : M.base.nodes = 1 := by
     List.eq_nil_of_length_eq_zero (by rw [List.length_ofFn,M.nullary])
   rw [nil]; rfl
 
-private theorem ones (k : Nat) : (List.ofFn fun _ : Fin k => 1).sum = k := by
+theorem ones (k : Nat) : (List.ofFn fun _ : Fin k => 1).sum = k := by
   induction k with
   | zero => simp
   | succ k ih => rw [List.ofFn_succ,List.sum_cons,ih,Nat.add_comm]
