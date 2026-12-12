@@ -1080,12 +1080,16 @@ def _smt_parse_sexps(text):
 
 
 _SMT_SIMPLE_SYMBOL = re.compile(
-    r"^[A-Za-z~!@$%^&*_\-+=<>.?/][A-Za-z0-9~!@$%^&*_\-+=<>.?/]*$"
+    r"\A[A-Za-z~!@$%^&*_\-+=<>.?/][A-Za-z0-9~!@$%^&*_\-+=<>.?/]*\Z"
 )
 _SMT_RESERVED = frozenset({
     "_", "!", "as", "let", "exists", "forall", "match", "par",
     "BINARY", "DECIMAL", "HEXADECIMAL", "NUMERAL", "STRING",
 })
+
+
+def _smt_is_simple_symbol(tok):
+    return bool(_SMT_SIMPLE_SYMBOL.match(tok)) and tok not in _SMT_RESERVED
 
 
 def _smt_is_symbol(tok):
@@ -1096,13 +1100,24 @@ def _smt_is_symbol(tok):
         return False
     if tok.startswith("|") and tok.endswith("|"):
         return len(tok) >= 3
-    return bool(_SMT_SIMPLE_SYMBOL.match(tok)) and tok not in _SMT_RESERVED
+    return _smt_is_simple_symbol(tok)
+
+
+def _smt_symbol_key(tok):
+    """Canonical lookup key for an SMT-LIB 2 token: unquote `|s|` when `s` is
+    a non-reserved simple symbol, leaving non-simple quoted symbols and
+    non-symbol tokens untouched."""
+    if len(tok) >= 3 and tok[0] == "|" and tok[-1] == "|":
+        inner = tok[1:-1]
+        if _smt_is_simple_symbol(inner):
+            return inner
+    return tok
 
 
 def _smt_binding_pairs(expr):
     """Validate `(forall|exists|let ((v rhs) ...) body)` and return
-    `(head, [(v, rhs), ...], body)`, failing closed on malformed,
-    non-symbol, or duplicate binders."""
+    `(head, [(key, rhs), ...], body)` with normalized binder keys, failing
+    closed on malformed, non-symbol, or duplicate binders."""
     head = expr[0]
     if len(expr) != 3 or not isinstance(expr[1], list) or not expr[1]:
         raise ValueError("malformed SMT-LIB %s form" % head)
@@ -1113,10 +1128,11 @@ def _smt_binding_pairs(expr):
                 or not _smt_is_symbol(binding[0])):
             raise ValueError("malformed SMT-LIB %s binder" % head)
         name = binding[0]
-        if name in seen:
+        key = _smt_symbol_key(name)
+        if key in seen:
             raise ValueError("duplicate SMT-LIB %s binder: %s" % (head, name))
-        seen.add(name)
-        pairs.append((name, binding[1]))
+        seen.add(key)
+        pairs.append((key, binding[1]))
     return head, pairs, expr[2]
 
 
@@ -1137,17 +1153,20 @@ def _smt_resolve_binders(expr):
     Returns `(tree, free)`. In `tree`, each symbol bound by one of these
     forms becomes its `_SmtBinder`, a quantifier or `let` becomes a tuple
     `(head, [(binder, sort or resolved rhs), ...], resolved body)`, and other
-    lists stay lists. `free` holds every unbound symbol and every symbol of
-    a quantifier's sort. A `let` resolves its right-hand sides in the outer
-    scope. Symbols are visited in pre-order, so a binder's `first` orders it
-    by its first occurrence in its body.
+    lists stay lists. `free` holds the canonical key of every unbound token
+    and every token of a quantifier or `as` sort. Simple symbols and their
+    `|...|`-quoted spellings share one key during binder resolution;
+    non-simple quoted symbols and printed free symbols keep their original
+    spelling. A `let` resolves its right-hand sides in the outer scope.
+    Symbols are visited in pre-order, so a binder's `first` orders it by its
+    first occurrence in its body.
     """
     free = set()
     clock = [0]
 
     def scoped(env, names, binders, body):
         # One environment for the whole walk: install the binders, resolve
-        # the body, then restore what they shadowed. Binder names are
+        # the body, then restore what they shadowed. Binder keys are
         # distinct, and no binding maps to None.
         shadowed = [(name, env.get(name)) for name in names]
         env.update(zip(names, binders))
@@ -1161,9 +1180,10 @@ def _smt_resolve_binders(expr):
 
     def walk(node, env):
         if isinstance(node, str):
-            binder = env.get(node)
+            key = _smt_symbol_key(node)
+            binder = env.get(key)
             if binder is None:
-                free.add(node)
+                free.add(key)
                 return node
             if binder.first is None:
                 binder.first = clock[0]
@@ -1177,15 +1197,19 @@ def _smt_resolve_binders(expr):
             for _, sort_expr in pairs:
                 walk(sort_expr, {})
             binders = [(_SmtBinder(), sort_expr) for _, sort_expr in pairs]
-            return (head, binders, scoped(env, [name for name, _ in pairs],
+            return (head, binders, scoped(env, [key for key, _ in pairs],
                                           [b for b, _ in binders], body))
         if head == "let":
             _, pairs, body = _smt_binding_pairs(node)
             # Every right-hand side sees the outer scope, before any of
             # this let's binders is installed.
             bindings = [(_SmtBinder(), walk(rhs, env)) for _, rhs in pairs]
-            return (head, bindings, scoped(env, [name for name, _ in pairs],
+            return (head, bindings, scoped(env, [key for key, _ in pairs],
                                            [b for b, _ in bindings], body))
+        if head == "as" and len(node) == 3:
+            # The second operand of `(as ident sort)` is a sort expression,
+            # never a bound term variable.
+            return [head, walk(node[1], env), walk(node[2], {})]
         return [walk(sub, env) for sub in node]
 
     return walk(expr, {}), free
@@ -1209,9 +1233,9 @@ def _smt_alpha_normalize(expr):
         while True:
             idx = counter[0]
             counter[0] += 1
-            cand = "|_v%d|" % idx
-            if cand not in free and ("_v%d" % idx) not in free:
-                return cand
+            key = "_v%d" % idx
+            if key not in free:
+                return "|%s|" % key
 
     def go(node):
         if isinstance(node, str):
@@ -1246,10 +1270,13 @@ def clauses_of(path):
 
     Reads SMT-LIB 2 commands from `path`, ignoring `;` comments and
     whitespace, and alpha-normalizes `forall`, `exists`, and `let` binders.
-    Binder names must be symbols. Quantifier binders are ordered by their
-    first free occurrence in the body, and unused ones by sort. Does not
-    rewrite `define-fun` parameters, sort expressions, term attributes
-    (`!`), `match` binders, or commutative/associative operand order. Raises `ValueError` on malformed S-expressions or binder lists
+    Binder names must be symbols; a simple symbol and its `|...|`-quoted
+    spelling resolve to the same binder, while non-simple quoted symbols and
+    printed free symbols keep their spelling. Quantifier binders are ordered
+    by their first free occurrence in the body, and unused ones by sort.
+    Does not rewrite `define-fun` parameters, sort expressions, term
+    attributes (`!`), `match` binders, or commutative/associative operand
+    order. Raises `ValueError` on malformed S-expressions or binder lists
     and `RecursionError` on nesting beyond Python's recursion limit.
     """
     return [_smt_alpha_normalize(s) for s in _smt_parse_sexps(read_text(path))]

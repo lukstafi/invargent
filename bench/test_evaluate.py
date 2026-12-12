@@ -3591,6 +3591,154 @@ class EntryAnyControlsTest(unittest.TestCase):
                 f"fresh binder {bound_raw!r} captured free {free_v0!r}",
             )
 
+    def test_smt_quoted_and_bare_binders(self):
+        def norm(text):
+            sexps = evaluate._smt_parse_sexps(text)
+            self.assertEqual(len(sexps), 1)
+            return evaluate._smt_alpha_normalize(sexps[0])
+
+        # 1. Bare and quoted simple symbols resolve to the same binder in both
+        #    directions across forall, exists, and let.
+        for head, canonical in (
+            ("forall", "(forall ((|_v0| Int)) (= |_v0| 0))"),
+            ("exists", "(exists ((|_v0| Int)) (= |_v0| 0))"),
+        ):
+            for text in (
+                f"({head} ((x Int)) (= x 0))",
+                f"({head} ((x Int)) (= |x| 0))",
+                f"({head} ((|x| Int)) (= x 0))",
+                f"({head} ((|x| Int)) (= |x| 0))",
+                f"({head} ((i_n~2561 Int)) (= |i_n~2561| 0))",
+                f"({head} ((|i_n~2561| Int)) (= i_n~2561 0))",
+                f"({head} ((|_v0| Int)) (= _v0 0))",
+                f"({head} ((_v0 Int)) (= |_v0| 0))",
+            ):
+                with self.subTest(form=text):
+                    self.assertEqual(norm(text), canonical)
+
+        let_canonical = "(let ((|_v0| 1)) (= |_v0| 0))"
+        for text in (
+            "(let ((x 1)) (= x 0))",
+            "(let ((x 1)) (= |x| 0))",
+            "(let ((|x| 1)) (= x 0))",
+            "(let ((|x| 1)) (= |x| 0))",
+        ):
+            with self.subTest(form=text):
+                self.assertEqual(norm(text), let_canonical)
+
+        # Binder ordering uses first occurrence across spellings.
+        self.assertEqual(
+            norm("(forall ((x Int) (|y| Int)) (= |y| |x|))"),
+            norm("(forall ((a Int) (b Int)) (= a b))"),
+        )
+
+        # 2. Shadowing, restoration, and parallel let across spellings.
+        self.assertEqual(
+            norm("(forall ((x Int)) (and (forall ((|x| Int)) (= x |x|)) (= |x| 0)))"),
+            norm("(forall ((a Int)) (and (forall ((b Int)) (= b b)) (= a 0)))"),
+        )
+        self.assertEqual(
+            norm("(forall ((|x| Int)) (and (exists ((x Int)) (= |x| x)) (= x 0)))"),
+            norm("(forall ((a Int)) (and (exists ((b Int)) (= b b)) (= a 0)))"),
+        )
+        self.assertEqual(
+            norm("(forall ((|x| Int)) (let ((x (+ x 1)) (|y| |x|)) (+ |x| y)))"),
+            norm("(forall ((a Int)) (let ((b (+ a 1)) (c a)) (+ b c)))"),
+        )
+
+        # 3. Duplicate binders across bare and quoted spellings fail closed.
+        for dup in (
+            "(forall ((x Int) (|x| Int)) (= x 0))",
+            "(forall ((|x| Int) (x Int)) (= x 0))",
+            "(exists ((x Int) (|x| Int)) (= x 0))",
+            "(let ((x 1) (|x| 2)) x)",
+            "(let ((|x| 1) (x 2)) |x|)",
+        ):
+            with self.subTest(duplicate=dup):
+                with self.assertRaisesRegex(ValueError, "duplicate SMT-LIB"):
+                    norm(dup)
+
+        # 4. Non-simple quoted symbols stay distinct from numerals, decimals,
+        #    bitvectors, keywords, strings, reserved words, and simple symbols.
+        untouched_cases = [
+            ("(forall ((|0| Int)) (= |0| 0))", "(forall ((|_v0| Int)) (= |_v0| 0))"),
+            ("(forall ((|1.5| Real)) (= |1.5| 1.5))", "(forall ((|_v0| Real)) (= |_v0| 1.5))"),
+            ("(forall ((|#b01| (_ BitVec 2))) (= |#b01| #b01))",
+             "(forall ((|_v0| (_ BitVec 2))) (= |_v0| #b01))"),
+            ("(forall ((|:k| Int)) (f |:k| :k))", "(forall ((|_v0| Int)) (f |_v0| :k))"),
+            ('(forall ((|"s"| String)) (= |"s"| "s"))',
+             '(forall ((|_v0| String)) (= |_v0| "s"))'),
+            ("(forall ((|forall| Int)) (forall ((x Int)) (= |forall| |x|)))",
+             "(forall ((|_v0| Int)) (forall ((|_v1| Int)) (= |_v0| |_v1|)))"),
+            ("(forall ((|let| Int)) (let ((x |let|)) (= |x| |let|)))",
+             "(forall ((|_v0| Int)) (let ((|_v1| |_v0|)) (= |_v1| |_v0|)))"),
+            ("(forall ((|forall| Int)) (f |forall| forall))",
+             "(forall ((|_v0| Int)) (f |_v0| forall))"),
+            ("(forall ((|a b| Int)) (= |a b| a))", "(forall ((|_v0| Int)) (= |_v0| a))"),
+            ("(forall ((|i#1| Int)) (= |i#1| |i#2|))",
+             "(forall ((|_v0| Int)) (= |_v0| |i#2|))"),
+            ("(forall ((|x\n| Int)) (= |x\n| x))", "(forall ((|_v0| Int)) (= |_v0| x))"),
+            ("(forall ((x Int)) (= x |x\n|))", "(forall ((|_v0| Int)) (= |_v0| |x\n|))"),
+            ("(forall ((x Int) (|x\n| Int)) (= |x| |x\n|))",
+             "(forall ((|_v0| Int) (|_v1| Int)) (= |_v0| |_v1|))"),
+        ]
+        for text, expected in untouched_cases:
+            with self.subTest(untouched=text):
+                self.assertEqual(norm(text), expected)
+
+        # Bare token with trailing newline is not a valid simple symbol binder.
+        with self.assertRaisesRegex(ValueError, "malformed SMT-LIB forall binder"):
+            evaluate._smt_alpha_normalize(["forall", [["x\n", "Int"]], ["=", "x\n", "0"]])
+
+        # 5. Printed free symbols and sort symbols keep their original spelling,
+        #    while free `_v0` / `|_v0|` in sorts still blocks `|_v0|` reuse.
+        self.assertEqual(
+            norm("(forall ((x Int)) (= |x| |y|))"),
+            "(forall ((|_v0| Int)) (= |_v0| |y|))",
+        )
+        self.assertEqual(
+            norm("(forall ((|x| Int)) (= x y))"),
+            "(forall ((|_v0| Int)) (= |_v0| y))",
+        )
+        self.assertNotEqual(
+            norm("(forall ((x Int)) (= |x| |y|))"),
+            norm("(forall ((x Int)) (= x y))"),
+        )
+        self.assertEqual(
+            norm("(forall ((x |_v0|)) (= |x| 0))"),
+            "(forall ((|_v1| |_v0|)) (= |_v1| 0))",
+        )
+        self.assertEqual(
+            norm("(forall ((|x| _v0)) (= x 0))"),
+            "(forall ((|_v1| _v0)) (= |_v1| 0))",
+        )
+        # Sort operand of `(as ident sort)` is never captured by a term binder,
+        # and still reserves its symbol against fresh binder generation.
+        self.assertEqual(
+            norm("(forall ((S Int)) (= (as c |S|) c))"),
+            "(forall ((|_v0| Int)) (= (as c |S|) c))",
+        )
+        self.assertEqual(
+            norm("(forall ((|S| Int)) (= (as c S) c))"),
+            "(forall ((|_v0| Int)) (= (as c S) c))",
+        )
+        self.assertEqual(
+            norm("(forall ((x Int)) (= (as c |_v0|) c))"),
+            "(forall ((|_v1| Int)) (= (as c |_v0|) c))",
+        )
+
+        # 6. File-level clauses_of agrees when binder and body quoting differ.
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-clauses-quote-", dir=temp_parent()
+        ) as work:
+            bare_file = os.path.join(work, "bare.smt2")
+            mixed_file = os.path.join(work, "mixed.smt2")
+            with open(bare_file, "w", encoding="utf-8") as f:
+                f.write("(assert (forall ((x Int) (y Int)) (=> (<= x y) (|pre_f| x y))))\n")
+            with open(mixed_file, "w", encoding="utf-8") as f:
+                f.write("(assert (forall ((|x| Int) (y Int)) (=> (<= x |y|) (|pre_f| |x| y))))\n")
+            self.assertEqual(evaluate.clauses_of(bare_file), evaluate.clauses_of(mixed_file))
+
     def test_entry_any_live_unconstrained_root_no_change(self):
         # capped_climb has an unconstrained root whose two exports differ only
         # in fresh binder numbers (#314).
