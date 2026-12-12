@@ -57,3 +57,4 @@ import InvarGenT.Symbolic.Witness
 import InvarGenT.Lattice.Oracle
 import InvarGenT.Lattice.Substitute
 import InvarGenT.Lattice.Samples
+import InvarGenT.Lattice.Monotone
