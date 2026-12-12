@@ -28,6 +28,7 @@ structure Query (L : Language S) (s : S) where
   linear : ∀ {x y}, q.time x = q.time y → x = y
   premise : Pure L names s
   conclusion : Pure L names s
+  shape : premise = [] ∨ ∀ i, q.input i
 
 abbrev Batch (L : Language S) := (s : S) → Query L s
 
@@ -121,7 +122,7 @@ def strictCall (s : S) (D C : Pure L Y s) : Query L s := by
   let q := Schedule.universal (Y s)
   letI : DecidablePred q.input := fun _ => .isTrue trivial
   exact ⟨Y,c.side s,c.allSide s,q.linear (c.side s),inferInstanceAs (DecidablePred q.input),
-    fun {_ _} h => q.distinct (c.allSide s) h,D,C⟩
+    fun {_ _} h => q.distinct (c.allSide s) h,D,C,.inr (fun _ => trivial)⟩
 
 theorem strictCall_iff {D C : Pure L Y s} :
     (c.strictCall s D C).Positive M ↔ Live (D.Holds M) (C.Holds M) := by
@@ -167,7 +168,7 @@ def closedCall (A : Pure L Y s) : Query L s :=
   let vars := Component.moves c.q p s c.types (c.side s)
   have all := Component.moves_complete c.q p s c.allTypes (c.allSide s)
   ⟨Component.Move c.q p,vars,all,q.linear vars,sideDecidable c p s,
-    fun {_ _} h => q.distinct all h,[],c.closedMatrix p s A⟩
+    fun {_ _} h => q.distinct all h,[],c.closedMatrix p s A,.inl rfl⟩
 
 theorem frozen_iff {r : Component.Move c.q p s → V s} :
     Pure.Holds M ((Frozen.list c.q p s c.types).map (c.freeze p s)) r ↔

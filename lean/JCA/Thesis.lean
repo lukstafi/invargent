@@ -11,3 +11,4 @@ import JCA.Thesis.Query
 import JCA.Thesis.Compile
 import JCA.Thesis.Scope
 import JCA.Thesis.Candidate
+import JCA.Thesis.Search
