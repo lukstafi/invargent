@@ -21,8 +21,31 @@ every safe declaration in the new modules, including definitions,
 private helpers and compiler-generated lemmas. It allows only `propext`, `Classical.choice`
 and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
+It also imports the shared-opening results of thesis reviews 33, 35 and 39.
 
 ## ICFP 2027 and Chapter 3
+
+Start with the [executable integer checker](InvarGenT/Indexed/README.md).
+It takes append from an annotated recursive definition through invariant
+inference, arithmetic checking and derivation to a concrete execution on
+arbitrary lists. Lean also proves why the unbounded scheme needs the
+invariant and why a shorter return type fails.
+
+* The [symbolic checker](InvarGenT/Symbolic/README.md) uses named
+  variables. It simplifies and splits obligations and checks supplied
+  witnesses. The [integer solvers](InvarGenT/Linear/README.md) include
+  exact projection with alternating quantifiers.
+* [Rational indices](InvarGenT/Rational/README.md) covers linear transfer,
+  including quantified finite type trees. A countermodel shows how a
+  hidden index in a type witness can invalidate nonlinear transfer.
+* [Bounded distributive lattices](InvarGenT/Lattice/README.md) covers
+  the finite-join and two-summand rules, the bit-vector encoding,
+  and synthesis of a scoped term for a single unknown.
+* [Signed words](InvarGenT/Native/README.md) gives an accepted program
+  reaching a failed assertion on OCaml, the exact interval responsible,
+  a replay and a sufficient range check.
+
+### Interpreted obligations
 
 [Obligation.lean](InvarGenT/Obligation.lean) proves that splitting preserves
 validity and that a successful family of queries implies the original
@@ -161,6 +184,16 @@ have an empty result fiber. At an actual return, `live_pack` checks
 both the payload and the parameter. `no_escape` rules out returning an
 arbitrary hidden payload at a fixed type.
 
+### Several typings of a single result
+
+The [shared-opening extension](InvarGenT/Shared/README.md) adds a rule
+to the core. One call can check at several instances. Each instance may
+use different private witnesses for the same observed integer.
+Lean derives the recursive scheme of the staged example, refutes the
+ordinary derivation and follows the circular control to a failed
+assertion. A separate decision procedure characterizes safety of a
+client testing a hidden number for zero.
+
 ### Safety of finite runs
 
 [Loading.lean](InvarGenT/Loading.lean) proves `checked_safety`. Start in
@@ -248,6 +281,12 @@ input-only premises under an initial universal block,
 and a witness for each premise suffice. It also gives a rigid unification
 test. [Crossing](JCA/Nested/Crossing.lean) exhibits the failure when
 neither premise implies the other.
+
+[Answer synthesis](JCA/Decision/README.md) supplies an executable
+solver for a single implication. It parses a finite signature and a
+quantified list of coordinates and returns equations for a successful
+answer. The guide also covers common witnesses and the search for
+separate witnesses.
 
 ### One implication with few inputs
 
