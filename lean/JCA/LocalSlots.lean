@@ -5,3 +5,6 @@ import JCA.LocalSlots.Transport
 import JCA.LocalSlots.Labels
 import JCA.LocalSlots.Profile
 import JCA.LocalSlots.Finite
+import JCA.LocalSlots.Dickson
+import JCA.LocalSlots.Fiber
+import JCA.LocalSlots.Packet
