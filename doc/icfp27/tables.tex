@@ -42,8 +42,8 @@ isort & 33 & 12 & 0 & 1 & 0 & 0.09 & sat & sat & sat & sat \\
 tower & 36 & 8 & 1 & 2 & 0 & 0.24 & sat & sat & sat & sat \\
 matmult & 43 & 10 & 0 & 1 & 0 & 0.10 & sat & sat & sat & sat \\
 heapsort & 84 & 11 & 0 & 2 & 0 & 0.76 & sat & sat & sat & sat \\
-fft & 107 & 13 & 1 & 1 & 0 & 8.29 & not CHC & not CHC & not CHC & not CHC \\
-simplex & 118 & 33 & 0 & 1 & 0 & 1.79 & sat & sat & sat & sat \\
+fft & 107 & 13 & 1 & 1 & 0 & 8.28 & not CHC & not CHC & not CHC & not CHC \\
+simplex & 118 & 33 & 0 & 1 & 0 & 1.78 & sat & sat & sat & sat \\
 gauss & 142 & 22 & 1 & 2 & 0 & 0.56 & sat & sat & sat & sat \\
 \midrule
 Total & 632 & 125 & 3 & 13 & 0 &  &  &  &  &  \\
@@ -65,7 +65,7 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{liquid\_bcopy} & dsolve & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_bcopy\_simpler} & dsolve & accepts & yes & 0 & 0.02 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_bsearch} & dsolve & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_bsearch2} & dsolve & accepts & yes & 0 & 0.20 & 3 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_bsearch2} & dsolve & accepts & yes & 0 & 0.21 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_bsearch2\_harder1} & dsolve & accepts & yes & 0 & 0.21 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_bsearch2\_harder2} & dsolve & accepts & yes & 0 & 0.29 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_bsearch2\_harder3} & dsolve & accepts & yes & 0 & 0.35 & 4 & 0 & sat & sat & sat & sat \\
@@ -76,31 +76,31 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{liquid\_bsearch\_simpler} & dsolve & accepts & yes & 0 & 0.04 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_dotprod} & dsolve & accepts & yes & 0 & 0.02 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_dotprod\_simpler} & dsolve & accepts & yes & 0 & 0.02 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_fft} & dsolve & accepts & yes & 0 & 8.29 & 10 & 4 & -- & -- & -- & -- \\
+\texttt{liquid\_fft} & dsolve & accepts & yes & 0 & 8.28 & 10 & 4 & -- & -- & -- & -- \\
 \texttt{liquid\_fft\_ffor} & dsolve & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_fft\_full} & dsolve & accepts & yes & 0 & 9.15 & 18 & 6 & -- & -- & -- & -- \\
-\texttt{liquid\_fft\_full\_asserted} & dsolve & accepts & yes & 0 & 9.00 & 18 & 6 & -- & -- & -- & -- \\
-\texttt{liquid\_fft\_simpler} & dsolve & accepts & yes & 0 & 8.15 & 10 & 4 & -- & -- & -- & -- \\
+\texttt{liquid\_fft\_full} & dsolve & accepts & yes & 0 & 9.14 & 18 & 6 & -- & -- & -- & -- \\
+\texttt{liquid\_fft\_full\_asserted} & dsolve & accepts & yes & 0 & 8.98 & 18 & 6 & -- & -- & -- & -- \\
+\texttt{liquid\_fft\_simpler} & dsolve & accepts & yes & 0 & 8.18 & 10 & 4 & -- & -- & -- & -- \\
 \texttt{liquid\_fft\_tests} & dsolve & accepts & yes & 0 & 0.82 & 6 & 0 & -- & -- & -- & -- \\
 \texttt{liquid\_gauss} & dsolve & accepts & yes & 0 & 0.56 & 14 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_gauss2} & dsolve & accepts & yes & 0 & 0.27 & 14 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_gauss\_asserted} & dsolve & accepts & yes & 0 & 0.26 & 14 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_gauss\_harder} & dsolve & search fails & -- & 0 & 1.07 & -- & -- & -- & -- & -- & -- \\
-\texttt{liquid\_gauss\_harder\_asserted} & dsolve & accepts & yes & 0 & 0.65 & 16 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_gauss2} & dsolve & accepts & yes & 0 & 0.26 & 14 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_gauss\_asserted} & dsolve & accepts & yes & 0 & 0.27 & 14 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_gauss\_harder} & dsolve & search fails & -- & 0 & 1.06 & -- & -- & -- & -- & -- & -- \\
+\texttt{liquid\_gauss\_harder\_asserted} & dsolve & accepts & yes & 0 & 0.66 & 16 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_gauss\_rowElim} & dsolve & accepts & yes & 0 & 0.02 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_gauss\_rowMax\_2} & dsolve & accepts & yes & 0 & 0.12 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_gauss\_rowSwap} & dsolve & accepts & yes & 0 & 0.02 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_gauss\_simpler} & dsolve & accepts & yes & 0 & 0.61 & 5 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_gauss\_simpler\_asserted} & dsolve & accepts & yes & 0 & 0.51 & 5 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_heapsort} & dsolve & accepts & yes & 0 & 0.76 & 9 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_heapsort\_heapify} & dsolve & accepts & yes & 0 & 1.03 & 3 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_heapsort\_heapify} & dsolve & accepts & yes & 0 & 1.05 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_heapsort\_heapify\_simpler} & dsolve & accepts & yes & 0 & 0.33 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_heapsort\_heapify\_simpler2} & dsolve & accepts & yes & 0 & 1.20 & 3 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_heapsort\_heapify\_simpler3} & dsolve & accepts & yes & 0 & 1.87 & 3 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_heapsort\_heapify\_simpler3} & dsolve & accepts & yes & 0 & 1.86 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_heapsort\_heapsort} & dsolve & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_heapsort\_heapsort\_simpler} & dsolve & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_isort} & dsolve & accepts & yes & 0 & 0.09 & 4 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_isort\_full} & dsolve & accepts & yes & 0 & 0.23 & 7 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_isort\_full} & dsolve & accepts & yes & 0 & 0.24 & 7 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_isort\_harder} & dsolve & accepts & yes & 0 & 0.10 & 5 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_isort\_simpler} & dsolve & accepts & yes & 0 & 0.05 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_isort\_simpler1} & dsolve & accepts & yes & 0 & 0.04 & 3 & 0 & sat & sat & sat & sat \\
@@ -110,32 +110,32 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{liquid\_queen} & dsolve & accepts & yes & 0 & 0.13 & 5 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_queen\_simpler} & dsolve & accepts & yes & 0 & 0.06 & 7 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_quicksort} & dsolve & parse error & -- & 0 & 0.01 & -- & -- & -- & -- & -- & -- \\
-\texttt{liquid\_simplex} & dsolve & accepts & yes & 0 & 1.79 & 17 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_simplex\_harder} & dsolve & accepts & yes & 0 & 6.66 & 17 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_simplex} & dsolve & accepts & yes & 0 & 1.78 & 17 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_simplex\_harder} & dsolve & accepts & yes & 0 & 6.64 & 17 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_2} & dsolve & accepts & yes & 0 & 0.07 & 4 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_2a} & dsolve & accepts & yes & 0 & 0.06 & 5 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_simplex\_step\_3} & dsolve & accepts & no & 0 & 0.04 & 2 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_simplex\_step\_3} & dsolve & accepts & no target & 0 & 0.04 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_3a} & dsolve & accepts & yes & 0 & 0.53 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_4a} & dsolve & accepts & yes & 0 & 0.12 & 3 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_simplex\_step\_5a} & dsolve & accepts & yes & 0 & 0.78 & 5 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_simplex\_step\_5a} & dsolve & accepts & yes & 0 & 0.77 & 5 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_6\_2} & dsolve & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_6\_3} & dsolve & accepts & yes & 0 & 0.03 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_6a} & dsolve & accepts & yes & 0 & 0.44 & 7 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_6a\_1} & dsolve & accepts & yes & 0 & 0.11 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_6a\_2} & dsolve & accepts & yes & 0 & 0.16 & 3 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_simplex\_step\_6a\_3} & dsolve & accepts & yes & 0 & 0.12 & 3 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_simplex\_step\_6a\_3} & dsolve & accepts & yes & 0 & 0.13 & 3 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_7a} & dsolve & accepts & yes & 0 & 0.06 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_tower} & dsolve & accepts & yes & 0 & 0.24 & 6 & 0 & sat & sat & sat & sat \\
-\texttt{liquid\_tower\_asserted} & dsolve & accepts & yes & 0 & 0.50 & 6 & 0 & sat & sat & sat & sat \\
+\texttt{liquid\_tower\_asserted} & dsolve & accepts & yes & 0 & 0.51 & 6 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_tower\_harder} & dsolve & accepts & yes & 0 & 0.38 & 5 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_tower\_showposts} & dsolve & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_tower\_simpler} & dsolve & accepts & yes & 0 & 0.11 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_vecswap} & dsolve & accepts & yes & 0 & 0.07 & 4 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_vecswap\_simpler} & dsolve & accepts & yes & 0 & 0.07 & 4 & 0 & sat & sat & sat & sat \\
-\texttt{avl\_delmin\_simpler} & gadt & accepts & yes & 0 & 0.05 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{avl\_delmin\_simpler} & gadt & accepts & yes & 0 & 0.33 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{avl\_tree} & gadt & accepts & yes & 0 & 1.07 & 18 & 0 & sat & sat & sat & sat \\
 \texttt{binary\_plus} & gadt & accepts & yes & 0 & 0.16 & 1 & 10 & -- & -- & -- & -- \\
-\texttt{binary\_plus\_harder} & gadt & accepts & yes & 0 & 103.14 & 1 & 10 & -- & -- & -- & -- \\
+\texttt{binary\_plus\_harder} & gadt & accepts & yes & 0 & 102.97 & 1 & 10 & -- & -- & -- & -- \\
 \texttt{binary\_upper\_bound} & gadt & accepts & yes & 0 & 0.28 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{binomial\_heap} & gadt & accepts & yes & 0 & 0.24 & 11 & 2 & -- & -- & -- & -- \\
 \texttt{binomial\_heap\_nonrec} & gadt & accepts & yes & 0 & 0.02 & 2 & 0 & sat & sat & sat & sat \\
@@ -147,7 +147,7 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{equational\_reas} & gadt & accepts & yes & 0 & 0.22 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{eval} & gadt & accepts & yes & 0 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{eval\_alt\_syntax} & gadt & accepts & yes & 0 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{ex\_config\_pc} & gadt & accepts & yes & 0 & 0.03 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{ex\_config\_pc} & gadt & accepts & yes & 0 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{filter} & gadt & accepts & yes & 0 & 0.06 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{filter\_map} & gadt & accepts & yes & 0 & 0.07 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{flatten\_pairs} & gadt & accepts & yes & 0 & 0.02 & 1 & 0 & t/o & t/o & sat & sat \\
@@ -155,7 +155,7 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{flatten\_septs} & gadt & accepts & yes & 0 & 0.17 & 1 & 0 & t/o & t/o & sat & sat \\
 \texttt{issue2} & gadt & accepts & yes & 0 & 0.04 & 1 & 1 & -- & -- & -- & -- \\
 \texttt{list\_head} & gadt & accepts & yes & 0 & 0.02 & 1 & 0 & sat & sat & sat & sat \\
-\texttt{mutual\_recursion\_eval} & gadt & accepts & yes & 0 & 0.17 & 1 & 0 & sat & sat & sat & sat \\
+\texttt{mutual\_recursion\_eval} & gadt & accepts & yes & 0 & 0.18 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{mutual\_recursion\_eval\_docs} & gadt & accepts & yes & 0 & 0.17 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{mutual\_simple\_recursion\_eval} & gadt & accepts & yes & 0 & 0.04 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{non\_outsidein\_rx} & gadt & accepts & yes & 0 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
@@ -163,11 +163,11 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{non\_pointwise\_avl\_delmin} & gadt & accepts & yes & 0 & 0.09 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_avl\_delmin2} & gadt & accepts & yes & 0 & 0.09 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_avl\_delmin\_modified} & gadt & accepts & yes & 0 & 0.06 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{non\_pointwise\_avl\_small} & gadt & accepts & yes & 0 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{non\_pointwise\_avl\_small} & gadt & accepts & yes & 0 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_avl\_small\_rec} & gadt & accepts & yes & 0 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_fd\_comp} & gadt & accepts & yes & 0 & 0.06 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_fd\_comp2} & gadt & accepts & yes & 0 & 0.03 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{non\_pointwise\_fd\_comp\_harder} & gadt & accepts & no & 0 & 0.05 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{non\_pointwise\_fd\_comp\_harder} & gadt & accepts & no target & 0 & 0.05 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_leq} & gadt & accepts & yes & 0 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_run\_state} & gadt & accepts & yes & 0 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_run\_state2} & gadt & accepts & yes & 0 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
@@ -195,9 +195,9 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{pointwise\_zip2\_simpler4} & gadt & accepts & yes & 0 & 0.04 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{simple\_eval} & gadt & accepts & yes & 0 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{simple\_when} & gadt & accepts & yes & 0 & 0.02 & 1 & 0 & sat & sat & sat & sat \\
-\texttt{affine\_cyclic\_values} & sprint & accepts & yes & 8 & 0.05 & 6 & 1 & -- & -- & -- & -- \\
-\texttt{affine\_quarters} & sprint & accepts & yes & 0 & 0.07 & 2 & 0 & -- & -- & -- & -- \\
-\texttt{affine\_tag} & sprint & accepts & yes & 0 & 0.03 & 2 & 0 & sat & sat & sat & sat \\
+\texttt{affine\_cyclic\_values} & sprint & accepts & yes & 8 & 0.34 & 6 & 1 & -- & -- & -- & -- \\
+\texttt{affine\_quarters} & sprint & accepts & yes & 0 & 0.35 & 2 & 0 & -- & -- & -- & -- \\
+\texttt{affine\_tag} & sprint & accepts & yes & 0 & 0.30 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{avl\_tree\_merge3\_annotated} & sprint & accepts & yes & 1 & 0.43 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{binary\_plus\_harder\_annotated} & sprint & accepts & yes & 1 & 0.29 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{binomial\_heap\_merge} & sprint & accepts & yes & 1 & 0.64 & 13 & 3 & -- & -- & -- & -- \\
@@ -216,31 +216,31 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{diverging\_result} & sprint & value restr. & -- & 0 & 0.01 & -- & -- & -- & -- & -- & -- \\
 \texttt{double\_rate\_supplier} & sprint & accepts & yes & 0 & 1.15 & 2 & 0 & t/o & t/o & unk. & sat \\
 \texttt{equal\_triple} & sprint & accepts & yes & 0 & 0.01 & 1 & 0 & sat & sat & sat & sat \\
-\texttt{erased\_interval} & sprint & search fails & -- & 2 & 13.80 & -- & -- & -- & -- & -- & -- \\
+\texttt{erased\_interval} & sprint & search fails & -- & 2 & 13.78 & -- & -- & -- & -- & -- & -- \\
 \texttt{exported\_max\_precondition} & sprint & accepts & yes & 0 & 0.01 & 1 & 0 & -- & -- & -- & -- \\
 \texttt{exported\_min\_precondition} & sprint & accepts & yes & 0 & 0.01 & 1 & 0 & -- & -- & -- & -- \\
 \texttt{extremum\_split\_live} & sprint & accepts & yes & 0 & 0.02 & 1 & 1 & -- & -- & -- & -- \\
 \texttt{fixed\_orbit} & sprint & accepts & yes & 2 & 0.04 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{folded\_cyclic\_value} & sprint & accepts & yes & 2 & 0.03 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{folded\_quadratic\_cycle} & sprint & accepts & yes & 3 & 0.12 & 2 & 0 & t/o & t/o & unk. & t/o \\
-\texttt{four\_state\_interval} & sprint & accepts & yes & 2 & 22.71 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{four\_state\_interval} & sprint & accepts & yes & 2 & 22.62 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{fractional\_guard\_result} & sprint & accepts & yes & 1 & 0.13 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{function\_alias} & sprint & accepts & yes & 0 & 0.70 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{guard\_contract} & sprint & accepts & yes & 0 & 0.05 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{guard\_kills\_sibling\_arm} & sprint & accepts & yes & 0 & 0.01 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{guard\_overflow} & sprint & accepts & yes & 1 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{guarded\_client\_key} & sprint & accepts & yes & 1 & 0.30 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{guarded\_client\_key} & sprint & accepts & yes & 1 & 0.29 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{guarded\_interval\_bands} & sprint & accepts & yes & 1 & 0.12 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{guarded\_payload} & sprint & accepts & yes & 0 & 0.70 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{impossible\_maximum} & sprint & accepts & yes & 1 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{inferred\_folded\_cycle} & sprint & accepts & yes & 3 & 2.98 & 2 & 0 & t/o & t/o & sat & t/o \\
-\texttt{interior\_interval} & sprint & accepts & yes & 1 & 2.07 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{inferred\_folded\_cycle} & sprint & accepts & yes & 3 & 2.87 & 2 & 0 & t/o & t/o & sat & t/o \\
+\texttt{interior\_interval} & sprint & accepts & yes & 1 & 2.08 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{interior\_result\_key} & sprint & accepts & yes & 1 & 9.95 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{joint\_affine\_abduction} & sprint & accepts & yes & 0 & 1.02 & 3 & 1 & -- & -- & -- & -- \\
+\texttt{joint\_affine\_abduction} & sprint & accepts & yes & 0 & 1.03 & 3 & 1 & -- & -- & -- & -- \\
 \texttt{joint\_native\_guard} & sprint & accepts & yes & 1 & 8.08 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{kept\_discarded\_retry} & sprint & accepts & yes & 0 & 0.04 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{lattice\_guard} & sprint & accepts & yes & 1 & 0.83 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{limit\_result\_keys} & sprint & accepts & yes & 1 & 2.28 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{limit\_result\_keys} & sprint & accepts & yes & 1 & 2.29 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{liquid\_bsearch2\_harder4\_annotated} & sprint & accepts & yes & 1 & 0.06 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_bsearch2\_harder4\_annotated\_inplace} & sprint & accepts & yes & 1 & 0.08 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_gauss\_harder\_annotated} & sprint & accepts & yes & 1 & 0.23 & 14 & 0 & sat & sat & sat & sat \\
@@ -249,65 +249,65 @@ Program & Tier & \tool & Exp. & Ann. & Time & Preds & Ex.\,h. & Spacer & Spacer 
 \texttt{liquid\_simplex\_step\_3\_annotated} & sprint & accepts & yes & 1 & 0.06 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{liquid\_simplex\_step\_4\_annotated} & sprint & accepts & yes & 2 & 0.18 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{liquid\_simplex\_step\_4\_annotated\_inplace} & sprint & accepts & yes & 2 & 0.42 & 1 & 0 & sat & sat & sat & sat \\
-\texttt{local\_guard\_helper} & sprint & accepts & yes & 0 & 2.97 & 2 & 0 & sat & sat & sat & sat \\
+\texttt{local\_guard\_helper} & sprint & accepts & yes & 0 & 2.96 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{local\_guard\_pair} & sprint & accepts & yes & 0 & 0.06 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{local\_packed\_guards} & sprint & accepts & yes & 0 & 0.20 & 3 & 0 & sat & sat & sat & sat \\
-\texttt{marked\_calls} & sprint & accepts & yes & 0 & 0.65 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{marked\_calls} & sprint & accepts & yes & 0 & 0.64 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{matrix\_flatten} & sprint & accepts & yes & 1 & 0.04 & 5 & 1 & -- & -- & -- & -- \\
 \texttt{max\_capped\_climb} & sprint & accepts & yes & 0 & 0.04 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{moving\_cap\_interval} & sprint & accepts & yes & 0 & 0.12 & 2 & 0 & t/o & t/o & sat & sat \\
 \texttt{moving\_floor} & sprint & accepts & yes & 0 & 0.06 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{moving\_floor\_calls} & sprint & accepts & yes & 0 & 0.34 & 2 & 0 & t/o & t/o & unk. & sat \\
+\texttt{moving\_floor\_calls} & sprint & accepts & yes & 0 & 0.35 & 2 & 0 & t/o & t/o & unk. & sat \\
 \texttt{moving\_floor\_rising\_test} & sprint & accepts & yes & 0 & 0.20 & 2 & 0 & t/o & t/o & sat & sat \\
-\texttt{moving\_interval\_guard} & sprint & accepts & yes & 2 & 8.30 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{moving\_native\_menu} & sprint & accepts & yes & 1 & 1.62 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{moving\_interval\_guard} & sprint & accepts & yes & 2 & 8.38 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{moving\_native\_menu} & sprint & accepts & yes & 1 & 1.63 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{non\_pointwise\_fd\_comp\_harder\_annotated} & sprint & accepts & yes & 1 & 0.05 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{oblique\_guard} & sprint & accepts & yes & 0 & 0.04 & 4 & 2 & -- & -- & -- & -- \\
 \texttt{observed\_coordinate} & sprint & accepts & yes & 0 & 0.27 & 3 & 0 & sat & sat & sat & sat \\
-\texttt{observed\_tag} & sprint & accepts & yes & 0 & 0.55 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{observed\_tag} & sprint & accepts & yes & 0 & 0.56 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{only\_guarded\_arm} & sprint & accepts & yes & 0 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{opaque\_guard} & sprint & accepts & yes & 0 & 1.13 & 1 & 0 & sat & sat & sat & sat \\
-\texttt{opposite\_result\_bands} & sprint & accepts & yes & 1 & 16.53 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{opposite\_result\_bands} & sprint & accepts & yes & 1 & 16.56 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{ordered\_calls} & sprint & accepts & yes & 0 & 0.48 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{packed\_closure} & sprint & accepts & yes & 1 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{packed\_payload} & sprint & accepts & yes & 1 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{pattern\_written\_precondition} & sprint & accepts & yes & 1 & 0.02 & 1 & 0 & sat & sat & sat & sat \\
-\texttt{private\_result\_key} & sprint & accepts & yes & 1 & 14.97 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{private\_result\_key} & sprint & accepts & yes & 1 & 15.19 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{public\_interval\_bound} & sprint & accepts & yes & 3 & 0.13 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{punctured\_two\_keys} & sprint & accepts & yes & 1 & 7.03 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{redundant\_supplier} & sprint & accepts & yes & 0 & 0.38 & 2 & 0 & t/o & t/o & unk. & sat \\
+\texttt{punctured\_two\_keys} & sprint & accepts & yes & 1 & 7.09 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{redundant\_supplier} & sprint & accepts & yes & 0 & 0.37 & 2 & 0 & t/o & t/o & unk. & sat \\
 \texttt{reflected\_floor} & sprint & accepts & yes & 0 & 0.36 & 2 & 0 & t/o & t/o & unk. & sat \\
 \texttt{reflected\_result\_key} & sprint & search fails & -- & 1 & 1.44 & -- & -- & -- & -- & -- & -- \\
-\texttt{result\_dependent\_key} & sprint & search fails & -- & 1 & 1.32 & -- & -- & -- & -- & -- & -- \\
+\texttt{result\_dependent\_key} & sprint & search fails & -- & 1 & 1.33 & -- & -- & -- & -- & -- & -- \\
 \texttt{scaled\_coordinate} & sprint & accepts & yes & 0 & 0.51 & 3 & 1 & -- & -- & -- & -- \\
-\texttt{scaled\_result\_key} & sprint & accepts & yes & 1 & 12.49 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{scaled\_result\_key} & sprint & accepts & yes & 1 & 12.54 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{separate\_precondition} & sprint & accepts & yes & 1 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{separated\_result\_keys} & sprint & search fails & -- & 1 & 0.67 & -- & -- & -- & -- & -- & -- \\
 \texttt{separating\_pair} & sprint & accepts & yes & 0 & 0.03 & 1 & 0 & sat & sat & sat & sat \\
 \texttt{shared\_result\_allowance} & sprint & accepts & yes & 0 & 0.12 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{shared\_result\_allowance\_2} & sprint & accepts & yes & 0 & 0.35 & 2 & 0 & sat & sat & sat & sat \\
+\texttt{shared\_result\_allowance\_2} & sprint & accepts & yes & 0 & 0.36 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{shifted\_capped\_climb} & sprint & accepts & yes & 0 & 0.06 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{signed\_tag} & sprint & accepts & yes & 0 & 0.67 & 2 & 0 & sat & sat & unk. & sat \\
-\texttt{skew\_floor} & sprint & accepts & yes & 0 & 0.46 & 2 & 0 & t/o & t/o & unk. & sat \\
-\texttt{spectral\_cyclic\_value} & sprint & accepts & yes & 5 & 0.46 & 2 & 1 & -- & -- & -- & -- \\
+\texttt{signed\_tag} & sprint & accepts & yes & 0 & 0.68 & 2 & 0 & sat & sat & unk. & sat \\
+\texttt{skew\_floor} & sprint & accepts & yes & 0 & 0.45 & 2 & 0 & t/o & t/o & unk. & sat \\
+\texttt{spectral\_cyclic\_value} & sprint & accepts & yes & 5 & 0.47 & 2 & 1 & -- & -- & -- & -- \\
 \texttt{split\_shifted\_climb} & sprint & accepts & yes & 0 & 0.06 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{staged\_result\_keys} & sprint & search fails & -- & 1 & 1.86 & -- & -- & -- & -- & -- & -- \\
+\texttt{staged\_result\_keys} & sprint & search fails & -- & 1 & 1.88 & -- & -- & -- & -- & -- & -- \\
 \texttt{state\_coordinate} & sprint & accepts & yes & 0 & 0.32 & 2 & 0 & sat & sat & sat & sat \\
-\texttt{state\_dependent\_interval} & sprint & accepts & yes & 2 & 6.52 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{switched\_result\_band} & sprint & accepts & yes & 1 & 11.02 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{state\_dependent\_interval} & sprint & accepts & yes & 2 & 6.56 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{switched\_result\_band} & sprint & accepts & yes & 1 & 11.00 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{symbolic\_floor\_hint} & sprint & accepts & yes & 1 & 0.08 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{tagged\_floor} & sprint & accepts & yes & 0 & 0.64 & 2 & 0 & t/o & t/o & unk. & sat \\
-\texttt{tied\_result\_keys} & sprint & accepts & yes & 1 & 14.53 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{tied\_result\_keys} & sprint & accepts & yes & 1 & 14.55 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{tighter\_supplier} & sprint & accepts & yes & 0 & 0.45 & 2 & 0 & t/o & t/o & unk. & sat \\
-\texttt{toplevel\_pattern\_hidden} & sprint & accepts & yes & 0 & 0.03 & 9 & 2 & -- & -- & -- & -- \\
+\texttt{toplevel\_pattern\_hidden} & sprint & accepts & yes & 0 & 0.02 & 9 & 2 & -- & -- & -- & -- \\
 \texttt{translated\_coordinate} & sprint & accepts & yes & 0 & 0.58 & 3 & 1 & -- & -- & -- & -- \\
-\texttt{two\_input\_interval} & sprint & search fails & -- & 2 & 2.40 & -- & -- & -- & -- & -- & -- \\
+\texttt{two\_input\_interval} & sprint & search fails & -- & 2 & 2.42 & -- & -- & -- & -- & -- & -- \\
 \texttt{unconstrained\_result} & sprint & value restr. & -- & 0 & 0.01 & -- & -- & -- & -- & -- & -- \\
 \texttt{unit\_floor\_shift} & sprint & accepts & yes & 0 & 0.07 & 2 & 0 & sat & sat & sat & sat \\
 \texttt{unreachable\_payload} & sprint & accepts & yes & 1 & 0.05 & 1 & 0 & sat & sat & sat & sat \\
-\texttt{unused\_result\_key} & sprint & search fails & -- & 1 & 0.81 & -- & -- & -- & -- & -- & -- \\
-\texttt{variable\_width\_interval} & sprint & accepts & yes & 2 & 6.10 & 0 & 0 & -- & -- & -- & -- \\
-\texttt{weighted\_prefix\_cycle} & sprint & accepts & yes & 4 & 3.44 & 4 & 0 & t/o & t/o & unk. & t/o \\
+\texttt{unused\_result\_key} & sprint & search fails & -- & 1 & 0.82 & -- & -- & -- & -- & -- & -- \\
+\texttt{variable\_width\_interval} & sprint & accepts & yes & 2 & 6.15 & 0 & 0 & -- & -- & -- & -- \\
+\texttt{weighted\_prefix\_cycle} & sprint & accepts & yes & 4 & 3.31 & 4 & 0 & t/o & t/o & unk. & t/o \\
 \texttt{word\_guard\_cycle} & sprint & accepts & yes & 3 & 0.04 & 2 & 0 & t/o & t/o & unk. & sat \\
 \texttt{written\_callback} & sprint & accepts & yes & 1 & 0.02 & 0 & 0 & -- & -- & -- & -- \\
 \texttt{written\_precondition} & sprint & accepts & yes & 1 & 0.01 & 0 & 0 & -- & -- & -- & -- \\
