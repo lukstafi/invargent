@@ -17,3 +17,5 @@ import JCA.RationalSearch.Visit
 import JCA.RationalSearch.Plain
 import JCA.RationalSearch.Scan
 import JCA.RationalSearch.Examples
+import JCA.RationalSearch.Family
+import JCA.RationalSearch.Uniform

@@ -89,3 +89,14 @@ The search still has exponentially many candidates. The Lean results
 give executable finite stages and their exact success criterion.
 They do not provide a running-time bound or a formal encoding into
 a particular machine model.
+
+## Arbitrary finite families
+
+[Family](Family.lean) and [Uniform](Uniform.lean) remove the two-row
+and alphabet-size assumptions for the upper bound. `Family.run_iff`
+states the same finite-stage criterion for any finite lists covering
+the signature, public names and rows. No distinct letters need to be
+supplied. With one symbol, even one of positive arity, all ground trees
+coincide. With no symbols there are no ground trees. In that case only a
+nonempty public roster together with a nonempty row roster prevents
+activation. `Family.run_sound` checks each returned system.
