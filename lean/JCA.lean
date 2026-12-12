@@ -68,3 +68,4 @@ import JCA.Twice
 import JCA.LinearExamples.Scan
 import JCA.LinearExamples.Question
 import JCA.LinearExamples.Track
+import JCA.PairRun
