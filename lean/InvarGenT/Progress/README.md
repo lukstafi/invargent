@@ -22,6 +22,7 @@ open InvarGenT InvarGenT.Progress InvarGenT.Indexed
 
 #eval [1,2].map fun b => Screen.accepts (Envelope.job (-2) b) Linear.solve 0
 #eval [1,2].map fun b => Automatic.bands (-2) b (-3)
+#eval Envelope.diagnostic (-2) 2
 #eval Automatic.preview (Decision.test 0 Sign.key) Linear.piecewise 0 7
 #eval Automatic.preview (Missing.test Append.signature) Linear.solve 0 3
 #eval Automatic.preview (Missing.test [Append.nil]) Linear.solve 0 3
@@ -30,7 +31,7 @@ open InvarGenT InvarGenT.Progress InvarGenT.Indexed
 LEAN
 ```
 
-The first lines give `[true, false]`, then a boolean false and an unmatched call. The three previews give a covered return of zero, an uncovered match, then refusal to execute. Append cuts off at depth seven and returns `[3, -1, 8]` at depth eight. The last example observes one block after twenty trips around a cyclic value.
+The first lines give `[true, false]`, then a boolean false and an unmatched call. The diagnostic generates −3 and replays the failing match. The three previews give a covered return of zero, an uncovered match, then refusal to execute. Append cuts off at depth seven and returns `[3, -1, 8]` at depth eight. The last example observes one block after twenty trips around a cyclic value.
 
 Run `python3 lean/InvarGenT/Progress/replay.py` from the repository root with the project's OCaml build dependencies, Z3, `ocamlc` and `ocamlopt`. The script builds InvarGenT in a temporary directory and runs ten controls. It checks compiler diagnostics and the resulting programs separately. These comparisons do not constitute a proof about the OCaml front end.
 
@@ -67,6 +68,8 @@ In the replay, InvarGenT rejects the bare self reference. It emits `val x : ∀n
 [Screen.accepts](Job.lean) combines the [indexed typing checker](../Indexed/Link.lean), constructor [registration](Declared.lean) and [coverage](Traverse.lean). For each positive constructor row, [Cases.check](Screen.lean) can inspect every declaration of its family. An explicit rejection alone cannot constrain the argument type. A [guard that reads a bound integer](Reads.lean) can justify restricting the input to integers. [Symbolic](Symbolic.lean) reconstructs terms from erased guards, ignoring reference annotations. [Alternatives](Alternatives.lean) expresses coverage as an implication to a disjunction of conjunctions and checks it with the [verified Presburger solver](../Linear/Pipeline.lean).
 
 [Cases.real_iff](Family.lean) gives a converse for the family test when constructor identities are recognized, formulas lie in the supported fragment, the field bounds are accurate and sufficient for inhabitance, and guards use pattern-local arithmetic. In general, unsupported guards, dead fields or an unknown solver answer can make the screen conservative. [Screen.progress](Job.lean) guarantees that passing jobs with a trusted solver return a value at every promised type or run forever. One table serves every well-typed input environment.
+
+[Cases.verdict](Samples.lean) asks the solver for a [countermodel](Counter.lean) when the family test fails. A diagnostic reruns the guard translation for every row that could match. If all these rows translate and the constructor fields are integers, it builds a typed missed input. [Cases.witnessed](Samples.lean) proves that every closure with this matrix rejects that input at the [computed comparison depth](Replay.lean) and above. Other warnings can return `unknown`. For the opening example, [Envelope.gap_iff](FindGap.lean) proves that the diagnostic always produces a failing call when a hole exists.
 
 [Automatic.inspect](Execute.lean) executes closed jobs and reports the coverage check as a boolean. It needs no custom table. [Automatic.numbered](Automatic.lean) proves that field counts and [erased function syntax](CompareCode.lean) suffice for signatures where field counts distinguish constructors. The executable [distinct](Keys.lean) check enforces this restriction. A failed registration or typing check, a nonempty globals list or an ambiguous table returns `none`. [Automatic.report](Execute.lean) certifies every other result at every depth. An unmatched outcome implies the coverage bit is false.
 
