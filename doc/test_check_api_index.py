@@ -672,14 +672,13 @@ class TestCheckApiIndex(unittest.TestCase):
 
             # With auto-detected workspace: passes with a NOTE advising `dune clean`.
             out, err = io.StringIO(), io.StringIO()
-            with (
-                mock.patch.object(
-                    check_api_index, "load_workspace_libraries", return_value=ws_libs
-                ),
-                mock.patch.object(sys, "stdout", out),
-                mock.patch.object(sys, "stderr", err),
+            with mock.patch.object(
+                check_api_index, "load_workspace_libraries", return_value=ws_libs
             ):
-                rc = check_api_index.main([str(html_root)])
+                with mock.patch.object(sys, "stdout", out), mock.patch.object(
+                    sys, "stderr", err
+                ):
+                    rc = check_api_index.main([str(html_root)])
             self.assertEqual(rc, 0, err.getvalue())
             self.assertIn("OK:", out.getvalue())
             self.assertIn("NOTE: ignored 1 stale", err.getvalue())
@@ -687,28 +686,43 @@ class TestCheckApiIndex(unittest.TestCase):
 
             # With --fail-on-stale: fails on the stale entry.
             out, err = io.StringIO(), io.StringIO()
-            with (
-                mock.patch.object(
-                    check_api_index, "load_workspace_libraries", return_value=ws_libs
-                ),
-                mock.patch.object(sys, "stdout", out),
-                mock.patch.object(sys, "stderr", err),
+            with mock.patch.object(
+                check_api_index, "load_workspace_libraries", return_value=ws_libs
             ):
-                rc = check_api_index.main(["--fail-on-stale", str(html_root)])
+                with mock.patch.object(sys, "stdout", out), mock.patch.object(
+                    sys, "stderr", err
+                ):
+                    rc = check_api_index.main(["--fail-on-stale", str(html_root)])
             self.assertEqual(rc, 1)
             self.assertIn("stale private library entry", err.getvalue())
 
             # With --no-dune: fails and prints a HINT mentioning `dune clean`.
             out, err = io.StringIO(), io.StringIO()
-            with (
-                mock.patch.object(sys, "stdout", out),
-                mock.patch.object(sys, "stderr", err),
+            with mock.patch.object(sys, "stdout", out), mock.patch.object(
+                sys, "stderr", err
             ):
                 rc = check_api_index.main(["--no-dune", str(html_root)])
             self.assertEqual(rc, 1)
             self.assertIn("does not link to private library page", err.getvalue())
             self.assertIn("HINT:", err.getvalue())
             self.assertIn("dune clean", err.getvalue())
+
+            # --fail-on-stale without a detected workspace fails closed.
+            standalone = ws / "copied_html"
+            _build_valid_tree(standalone)
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(sys, "stdout", out), mock.patch.object(
+                sys, "stderr", err
+            ):
+                rc = check_api_index.main(["--fail-on-stale", str(standalone)])
+            self.assertEqual(rc, 1)
+            self.assertIn("--fail-on-stale requires Dune workspace", err.getvalue())
+
+            # --fail-on-stale with --no-dune is rejected by argument parsing.
+            with mock.patch.object(sys, "stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    check_api_index.main(["--fail-on-stale", "--no-dune", str(html_root)])
+            self.assertEqual(cm.exception.code, 2)
 
 
 if __name__ == "__main__":

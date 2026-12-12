@@ -40,6 +40,9 @@ Checked boundary (closed allowlist):
   `index.html` or `invargent/index.html` into a stale library or stale module
   fails closed. Unlinked stale entries are ignored with a `NOTE` advising
   `dune clean`, or fail closed when `--fail-on-stale` is passed (as in CI).
+  `--fail-on-stale` requires workspace reconciliation and fails closed if
+  `--no-dune` is passed or no Dune workspace is detected or given via
+  `--workspace-root`.
   Multiple `<lib>@<hex>` directories for the same live library fail closed.
   Failure to query Dune when a workspace is detected or requested fails closed.
 
@@ -452,6 +455,16 @@ def check_api_index(
     errors: list[str] = []
     checked_links = 0
 
+    if fail_on_stale and workspace_libraries is None:
+        return (
+            [
+                "--fail-on-stale requires Dune workspace reconciliation; "
+                "pass --workspace-root or run against <workspace>/_build/<context>/_doc/_html"
+            ],
+            0,
+            0,
+        )
+
     if not html_root.is_dir():
         return [f"HTML root does not exist or is not a directory: {html_root}"], 0, 0
 
@@ -635,6 +648,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Fail if any stale private-library directory or page exists under html_root.",
     )
     args = parser.parse_args(argv)
+    if args.fail_on_stale and args.no_dune:
+        parser.error("--fail-on-stale cannot be combined with --no-dune")
 
     html_root = Path(args.html_root)
     workspace_libraries: dict[str, set[str]] | None = None
