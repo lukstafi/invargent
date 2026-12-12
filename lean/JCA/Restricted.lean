@@ -63,3 +63,5 @@ import JCA.Restricted.Switch
 import JCA.Restricted.Enlarge
 import JCA.Restricted.Recover
 import JCA.Restricted.Tiny
+import JCA.Restricted.Solve
+import JCA.Restricted.Smoke
