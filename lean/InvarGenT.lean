@@ -110,3 +110,4 @@ import InvarGenT.Shared.RunTyping
 import InvarGenT.Shared.Staged
 import InvarGenT.Shared.Original
 import InvarGenT.Shared.Heap
+import InvarGenT.Shared.Evaluate
