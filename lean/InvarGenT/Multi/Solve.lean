@@ -1,3 +1,4 @@
+import InvarGenT.Multi.Sparse
 import InvarGenT.Multi.Independent
 import InvarGenT.Multi.Certificate
 
@@ -61,7 +62,8 @@ theorem verify_iff (r : Reading) (t : Terms p) : D.verify r t ↔ D.Works r t :=
 def solve (r : Reading) (budget := 0) : Option (Terms p) :=
   match D.shortcut with
   | some t => if D.verify r t then some t else none
-  | none => D.extract r budget .low
+  | none => if budget = 0 then D.projected r (if D.horn .high then .high else .low)
+            else D.extract r budget .low
 
 theorem solve_sound {r : Reading} {budget : Nat} {t : Terms p}
     (yes : D.solve r budget = some t) : D.Solution r t := by
@@ -73,7 +75,9 @@ theorem solve_sound {r : Reading} {budget : Nat} {t : Terms p}
       cases yes
       exact ⟨(D.shortcut_exact win r).1,(D.verify_iff ..).mp ok⟩
     · contradiction
-  · exact D.extract_sound yes
+  · split at yes
+    · exact D.projected_sound yes
+    · exact D.extract_sound yes
 
 theorem solve_iff (r : Reading) (budget : Nat) :
     (D.solve r budget).isSome ↔ D.Solvable r := by
@@ -82,7 +86,9 @@ theorem solve_iff (r : Reading) (budget : Nat) :
   · rename_i u win
     rw [← (D.shortcut_exact win r).2,← D.verify_iff]
     split <;> simp_all
-  · exact D.extract_iff ..
+  · split
+    · exact D.projected_iff ..
+    · exact D.extract_iff ..
 
 theorem solve_certified {r : Reading} {budget : Nat} {t : Terms p}
     (fresh : D.Fresh) (yes : D.solve r budget = some t) :

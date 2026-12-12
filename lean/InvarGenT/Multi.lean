@@ -49,3 +49,6 @@ import InvarGenT.Multi.Single
 import InvarGenT.Multi.Replay
 import InvarGenT.Multi.Stages
 import InvarGenT.Multi.StageExamples
+import InvarGenT.Multi.Projection
+import InvarGenT.Multi.Sparse
+import InvarGenT.Multi.SparseCost
