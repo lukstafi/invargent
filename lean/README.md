@@ -23,6 +23,25 @@ and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
 It also imports the shared-opening results of thesis reviews 33, 35 and 39.
 
+## Where to start
+
+| Question | Proof and scope |
+| --- | --- |
+| What does checker acceptance guarantee? | [Typing](InvarGenT/Program.lean), [finite-run safety](InvarGenT/Loading.lean) and [ordered execution](InvarGenT/Progress/README.md) in the core. The [native counterexample](InvarGenT/Native/README.md) exhibits the overflow proviso. |
+| Can two rigid equations express halting? | [Yes](JCA/FixedAlias/README.md), with ground hypotheses, two variables, one constant and a binary symbol. A single ground subtree can carry both machine and input. [One variable](JCA/OneRigidVar/README.md) gives exactly regular tree languages. |
+| Do cycles undo the two-implication reduction? | They admit spurious answers in the original construction. [Monitors](JCA/RationalWire/README.md) restore the halting equivalence over rational and arbitrary trees. |
+| How hard is monadic abduction? | [Reductions in both directions](JCA/Direct/README.md) preserve the alphabet and have polynomial work bounds. |
+| What changes with one example? | [Independent blanks](JCA/LinearExamples/README.md) admit small certificates. With a prefix and branching, [one repeated blank](JCA/Repeated/README.md) can express halting. |
+| Which constructor restrictions suffice? | [No sharing in the MGU image](JCA/Restricted/README.md) works at every depth. [Finite profiles](JCA/LocalSlots/README.md) give nonuniform bounds for more general declarations. |
+| Can we compute maximal answers? | [All maxima above a seed](JCA/Maximal/README.md) and a height enumeration of global maxima. |
+| Which thesis claims need repair? | [Constraint generation](InvarGenT/Reduction.lean), [package introduction](InvarGenT/Packages.lean), [shared opening](InvarGenT/Shared/README.md) and [Theorem 4.5R](JCA/Thesis/README.md). |
+
+The [halting guide](JCA/Halting/README.md) connects the reductions.
+The [diagonal argument](JCA/Turing/README.md) rules out a machine
+answering the constructed questions on program codes. A machine-level
+closure argument for preprocessing independent target encodings remains
+outside this library.
+
 ## ICFP 2027 and Chapter 3
 
 Start with the [executable integer checker](InvarGenT/Indexed/README.md).
@@ -41,6 +60,9 @@ invariant and why a shorter return type fails.
 * [Bounded distributive lattices](InvarGenT/Lattice/README.md) covers
   the finite-join and two-summand rules, the bit-vector encoding,
   and synthesis of a scoped term for a single unknown.
+  [Simultaneous synthesis](InvarGenT/Multi/README.md) allows each unknown
+  its own scope. It includes a three-way join missed by the default
+  candidate pool and accepted with a larger pool.
 * [Signed words](InvarGenT/Native/README.md) gives an accepted program
   reaching a failed assertion on OCaml, the exact interval responsible,
   a replay and a sufficient range check.
@@ -230,6 +252,12 @@ It leaves out evaluation of more general recursive right-hand sides.
 The safety statement does not guarantee progress, match exhaustiveness,
 termination, or safety under native overflow or effects.
 
+The [progress proof](InvarGenT/Progress/README.md) adds ordered matching.
+It distinguishes a typed return, an uncovered match and divergence.
+It supplies a coverage checker and shows why recursive allocation
+needs a structural condition. The ideal checker admits a hidden self-alias
+that OCaml rejects at export.
+
 ## FSCD 2027 and Chapter 4
 
 [Prefix.lean](Prefix.lean) proves (2) ↔ (3) of the
@@ -293,6 +321,12 @@ strategy as bitstrings and checks them without expanding shared terms.
 It includes a polynomial work bound and a polynomial bound on the
 length of a successful certificate for one implication.
 
+[Designated parameters](JCA/Designated/README.md) compares escape rules,
+bounds scoped certificates and checks the distinction between strong
+and weak escape. The [two-call construction](JCA/Designated/Tracks.md)
+ends at the observation interface. Packing it into a guarded implication
+for weak escape remains open.
+
 ### Monadic signatures
 
 The [word compilers](JCA/Direct/README.md) answer the
@@ -323,6 +357,33 @@ operations on individual names and indices.
   reduction from colouring, computes maximal and principal answers,
   and checks certificates with a polynomial work bound.
 
+[Front](JCA/Front/README.md) combines the forward compiler with
+[guard elimination](JCA/GuardRun/README.md). [Two plain rows](JCA/PairWords/README.md)
+also suffice for the reverse direction. The second row asks only for
+a witness. See the metered [two-row](JCA/PairRun/README.md) and
+[three-row](JCA/GroupRun/README.md) constructions. The partial example
+can use [each blank at most twice](JCA/Twice/README.md).
+With one unary letter, [offsets](JCA/Offsets/README.md) suffice.
+[OffsetRun](JCA/OffsetRun/README.md) and [BitRun](JCA/BitRun/README.md)
+give the respective compiler bounds.
+
+### One implication with examples
+
+[LinearExamples](JCA/LinearExamples/README.md) bounds the shared graph
+when each example has independent blanks. A name may recur in another
+example. [SampleDAG](JCA/SampleDAG/README.md) checks numbered certificates
+with a polynomial work bound. The [repeated-blank family](JCA/Repeated/README.md)
+uses one equality between two positions in a single example. Splitting
+those positions makes every instance in that family positive.
+
+Without a prefix, [bit probes](JCA/BitPins/README.md) reduce 3-Partition
+using logarithmically many examples. With constants alone and a fixed
+number of examples, [FixedSamples](JCA/FixedSamples/README.md) gives
+a polynomial solver. On infinite free tree domains, [one full ground
+example](JCA/PurePin/README.md) suffices for the reduction, even if
+the implication mentions only variables. [PureRun](JCA/PureRun/README.md)
+counts the work of writing the instance.
+
 ### One implication with few inputs
 
 The [colouring reductions](JCA/Colouring/README.md) verify both
@@ -341,8 +402,11 @@ premise from mB equations to one when mB is positive.
 system with ground hypotheses over constants and one binary symbol.
 Its output has two implications with one equation on each side.
 The [source construction](JCA/Chains/README.md) also bounds a circuit
-storing the eight output terms. The external hardness result for the
-source problem and construction time remain separate questions.
+storing the eight output terms. [Halting.finite](JCA/Halting/Trees.lean)
+supplies the source systems from a tape machine. The circuit bound
+concerns representation size. The [monitored construction](JCA/RationalWire/README.md)
+handles rational and arbitrary trees. [BinaryInput](JCA/BinaryInput/README.md)
+accepts bitstrings and searches for answers.
 
 * [Agreement](JCA/Agreement.lean) instantiates the binary parser with the
   counting algebra in [Appendix B](../jca/paper/sections/appendix.tex#L174).
@@ -373,6 +437,11 @@ the clauses to have different witnesses. `Fixed.executable` starts
 from the rigid equation problem and ends at the InvarGenT typing rules.
 The guide also contrasts the principal scheme for `slot` with the
 absence of a principal scheme for `example43`.
+
+[Halting.inhabits](JCA/Halting/Programs.lean) lets a machine fix
+the declarations except for one ground subtree in one consumer index.
+[Restricted](JCA/Restricted/README.md) and [LocalSlots](JCA/LocalSlots/README.md)
+separate height, arity and sharing restrictions.
 
 ### Two compatible input-only implications
 
