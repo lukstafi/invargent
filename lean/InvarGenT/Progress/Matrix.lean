@@ -74,6 +74,21 @@ theorem covered_let {p : Pat} (ok : (opening p).covers declared possible d t)
   obtain ⟨_,hit,_⟩ := match'.matching obs
   exact ⟨_,hit⟩
 
+theorem blocked {v a} (mem : M.Storage s) (deep : ∀ i, FitsDepth d (A.p i))
+    (legal : Legal declared possible d t a)
+    (obs : Describes M.heap (HasAt mode inv ext M.heap) v a)
+    (guards : ∀ i Δ, Capture (A.p i) a Δ →
+      ∀ j, ∃ x y, Computes Δ (A.l i j) x ∧ Computes Δ (A.r i j) y)
+    (no : ¬ A.accepts a) : ∀ ρ, A.stuck M.heap M.calls ρ v := by
+  intro ρ i vs hit
+  obtain ⟨Δ,pat,env⟩ := capture_of (deep i) hit legal obs
+  obtain ⟨j,miss⟩ := Classical.not_forall.mp
+    (show ¬ ∀ j, trueAt Δ (A.l i j) (A.r i j) from fun all => no ⟨i,Δ,pat,all⟩)
+  obtain ⟨x,y,l,r⟩ := guards i Δ pat j
+  obtain ⟨u,el,hl⟩ := l.realized mem env ρ
+  obtain ⟨w,er,hr⟩ := r.realized mem env ρ
+  exact ⟨j,u,w,x,y,el,er,hl,hr,Int.lt_of_not_ge (fun le => miss ⟨x,y,l,r,le⟩)⟩
+
 theorem counterexample (mem : M.Storage s) (deep : ∀ i, FitsDepth d (A.p i))
     (guards : A.arithmetic s.ctor (Live (HasAt mode inv ext M.heap)) d t)
     (bad : ¬ A.covers s.ctor (Live (HasAt mode inv ext M.heap)) d t) :
@@ -83,14 +98,7 @@ theorem counterexample (mem : M.Storage s) (deep : ∀ i, FitsDepth d (A.p i))
   have legal := (Classical.not_imp.mp h).1
   have no := (Classical.not_imp.mp h).2
   obtain ⟨v,typed,obs⟩ := realize mem legal
-  refine ⟨v,typed,fun ρ i vs hit => ?_⟩
-  obtain ⟨Δ,pat,env⟩ := capture_of (deep i) hit legal obs
-  obtain ⟨j,miss⟩ := Classical.not_forall.mp
-    (show ¬ ∀ j, trueAt Δ (A.l i j) (A.r i j) from fun all => no ⟨i,Δ,pat,all⟩)
-  obtain ⟨x,y,l,r⟩ := guards _ legal i Δ pat j
-  obtain ⟨u,el,hl⟩ := l.realized mem env ρ
-  obtain ⟨w,er,hr⟩ := r.realized mem env ρ
-  exact ⟨j,u,w,x,y,el,er,hl,hr,Int.lt_of_not_ge (fun le => miss ⟨x,y,l,r,le⟩)⟩
+  exact ⟨v,typed,blocked mem deep legal obs (guards a legal) no⟩
 
 /-- With actual field inhabitance on the observation frontier, coverage
     of arithmetic rows is exact at the given type. -/
