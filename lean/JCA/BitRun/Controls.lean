@@ -1,4 +1,4 @@
-import JCA.BitRun.Single
+import JCA.BitRun.Certificate
 
 namespace JCA.BitRun.Controls
 open Words
@@ -61,5 +61,24 @@ theorem single_count : (oneClause.result.1,oneClause.result.2.length,oneClause.t
 
 set_option maxRecDepth 4096 in
 theorem measured : ((sat true).1.length,(sat true).2) = (22,4066) := by rfl
+
+def table := Unary.CNF.tape 66 (fun i => decide (i ∈ [3,6,8,24,26]))
+def replay (bs : List Bool) := verify (fun _ => False) mono [false,true] [()] D (C true) bs
+
+def casesRun :=
+  [replay table,replay (true :: table.tail),replay table.tail,
+    replay (table ++ List.replicate 10000 false)]
+
+set_option maxRecDepth 4096 in
+theorem replay_ok : replay table = (true,4888) := by rfl
+
+def disjunction : ThreeSAT.Formula Nat := [((0,true),(1,true),(2,true))]
+
+theorem one_true : record (Check.verify disjunction [false,false,true]) = (true,45) := by rfl
+theorem all_false : record (Check.verify disjunction [false,false,false]) = (false,45) := by rfl
+
+theorem excess (tail : List Bool) :
+    record (Check.verify disjunction (false :: false :: true :: false :: tail)) = (false,12) := by
+  rfl
 
 end JCA.BitRun.Controls
