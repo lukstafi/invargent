@@ -70,13 +70,13 @@ theorem clauseGoal_iff {inv : Invariant} {receives chain : Bool} {Γ : Env} {p :
   simp only [clauseGoal, Holds, fitGoal_iff, Pat.up_iff, holds_each, hl, hr, hb]
   constructor
   · rintro ⟨fit, h⟩
-    refine .intro fit fun Δ bind facts => ?_
+    refine .arm fit fun Δ bind facts => ?_
     obtain ⟨a, b, lhs, rhs, rest⟩ := h Δ ⟨bind, facts⟩
-    exact .intro a b lhs rhs rest
+    exact .guards a b lhs rhs rest
   · rintro ⟨fit, h⟩
     refine ⟨fit, fun Δ ⟨bind, facts⟩ => ?_⟩
     cases h Δ bind facts with
-    | intro a b lhs rhs rest => exact ⟨a, b, lhs, rhs, rest⟩
+    | guards a b lhs rhs rest => exact ⟨a, b, lhs, rhs, rest⟩
 
 /-- Pointwise constraint derivation for fixed annotations. In particular,
     completeness here makes no claim about discovering the annotations. -/

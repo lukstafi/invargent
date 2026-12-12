@@ -25,7 +25,6 @@ elimination, constructor decomposition and explicit witnesses. A defining
 predicate for a witness needs a proof that it has a solution. An impossible
 definition would make the new universal obligation vacuous.
 
-
 [DatatypeInvariants.lean](DatatypeInvariants.lean) proves the
 [datatype-invariant lemma](../doc/icfp27/sec-checker.tex#L86).
 A ground constructor instance relates its result index to its field indices.
@@ -72,26 +71,31 @@ skips the fit test here, including with guards as in the paper. The OCaml
 checker's `single_assert_false` also examines certain nested bodies and
 requires an empty guard list before it skips the test.
 
-For the invariant
-rule, distinguish the index of an actual argument from an index the solver
+[Program.lean](InvarGenT/Program.lean) proves
+`checked_programs_are_typable` for lists of annotated definitions.
+It covers pattern exports, primitive contracts, recursive definitions,
+tests, and retries with stronger premises. A published type selects an
+instance of the right-hand side before the match reveals its hidden
+indices. [ProgramControls.lean](InvarGenT/ProgramControls.lean) rules out
+exporting a hidden field as a Boolean when an integer field is possible.
+The value restriction here asks for at most one ground type for a
+non-value and each of its exports. The OCaml check uses the stronger
+syntactic condition that each type be closed.
+
+For the invariant rule, distinguish the index of an actual argument from an index the solver
 can choose. The [free-witness regression](../src/CheckerTest.ml#L786)
 illustrates the risk. Choosing −1 makes a Packet premise false and can hide
 a bad function body. The [checker](../src/Checker.ml#L549) tracks witnesses
 from enclosing definitions too.
 
-This gives three separate proof obligations for the
-[acceptance theorem](../doc/icfp27/sec-checker.tex#L110).
-
-1. Prove that success on the split and simplified obligations implies the
-   original formula. Witness insertion needs only this direction.
-2. Reconstruct the derivation from that formula. Start with
-   [Theorem 3.1](../doc/lukstafi-phd-thesis.tm#L2909), then the
-   [existential extension](../doc/lukstafi-phd-thesis.tm#L3347).
-   Before encoding package introduction, reconcile the two presentations
-   of the constructor predicate flagged in the [generation figure](../doc/icfp27/sec-types.tex#L164).
-3. Relate the checker on annotated programs to this generator, including
-   top-level patterns and tests. A Lean model by itself leaves the OCaml
-   implementation and SMT translation to be justified.
+The proof of [acceptance](../doc/icfp27/sec-checker.tex#L110) in this
+model assumes sound solver answers and a fixed signature. Relating the
+OCaml generator, simplifier and SMT translation to the model remains open.
+The ground proof also leaves the symbolic context of
+[Theorem 3.1](../doc/lukstafi-phd-thesis.tm#L2909) and the elaboration of
+the [existential extension](../doc/lukstafi-phd-thesis.tm#L3347) to address.
+The [generation figure](../doc/icfp27/sec-types.tex#L164) flags a question
+about the constructor predicate at package introduction.
 
 The converse in Theorem 3.2 concerns completeness of constraint generation.
 It can wait. Runtime safety needs a separate argument from the

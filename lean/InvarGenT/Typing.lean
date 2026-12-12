@@ -100,7 +100,7 @@ mutual
   inductive Clause (inv : Invariant) :
       Bool → Bool → Env → Pat → {m : Nat} → (Fin m → Expr) → (Fin m → Expr) →
         Expr → Ty → Ty → Prop where
-    | intro {receives c Γ p m} {l r : Fin m → Expr} {e s t} :
+    | arm {receives c Γ p m} {l r : Fin m → Expr} {e s t} :
         (e = .reject ∨ Pat.Fits p s) →
         (∀ Δ, Pat.Binds p s Δ → Facts inv receives s Δ →
           Guarded inv c (Γ.extend Δ) l r e t) →
@@ -110,7 +110,7 @@ mutual
       assumed. There is no typing constructor for reject. -/
   inductive Guarded (inv : Invariant) :
       Bool → Env → {m : Nat} → (Fin m → Expr) → (Fin m → Expr) → Expr → Ty → Prop where
-    | intro {c Γ m} {l r : Fin m → Expr} {e t} (a b : Fin m → Int) :
+    | guards {c Γ m} {l r : Fin m → Expr} {e t} (a b : Fin m → Int) :
         (∀ j, Typed inv false Γ (l j) (.int (a j))) →
         (∀ j, Typed inv false Γ (r j) (.int (b j))) →
         ((∀ j, a j ≤ b j) → Typed inv c Γ e t) →

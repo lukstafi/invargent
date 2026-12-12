@@ -40,11 +40,11 @@ def gather {n : Nat} (xs : Fin n → Bindings) : Bindings :=
 namespace Formula
 
 /-- Finite conjunction, including the empty family. -/
-def conjoin {α : Type} (f : α → Formula) : List α → Formula
+def conjoin {α : Type u} (f : α → Formula) : List α → Formula
   | [] => .atom True
   | i :: is => .both (f i) (conjoin f is)
 
-@[simp] theorem holds_conjoin {α : Type} {f : α → Formula} {xs : List α} :
+@[simp] theorem holds_conjoin {α : Type u} {f : α → Formula} {xs : List α} :
     (conjoin f xs).Holds ↔ ∀ x ∈ xs, (f x).Holds := by
   induction xs with
   | nil => simp [conjoin]
