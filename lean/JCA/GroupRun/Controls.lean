@@ -1,4 +1,4 @@
-import JCA.GroupRun.Measured
+import JCA.GroupRun.Unfold
 
 namespace JCA.GroupRun.Controls
 open Words (Letter Signature Solvable System)
@@ -55,12 +55,19 @@ example : empty.ticks = 715 := by decide
 example : empty.result.size alphabet = 76 := by decide
 
 set_option maxRecDepth 4096 in
-example : (one b).ticks = 173969 := by decide
+example : (one b).ticks = 173969 := by decide +kernel
 
 example : count (one g).result.n = 3157 := by decide
 
 def report {m : Nat} (es : System (Letter rank) (Fin m)) :=
   let r := run sig b es
   (r.result.n,count r.result.n,r.ticks,r.result.size alphabet)
+
+def compareRuns {m : Nat} (es : System (Letter rank) (Fin m)) :=
+  let p := run sig b es
+  let d := Flat.run mono sig b es
+  (p.result.n,count p.result.n,p.ticks,d.ticks,d.result.size alphabet)
+
+example : compareRuns ([] : System _ (Fin 0)) = (1,7,715,1174,76) := by decide
 
 end JCA.GroupRun.Controls
