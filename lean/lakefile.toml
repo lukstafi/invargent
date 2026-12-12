@@ -1,0 +1,13 @@
+name = "invargent"
+defaultTargets = ["InvarGenT", "JCA"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "InvarGenT"
+roots = ["InvarGenT", "DatatypeInvariants"]
+
+[[lean_lib]]
+name = "JCA"
+roots = ["JCA", "Prefix"]

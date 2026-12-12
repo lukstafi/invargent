@@ -5,16 +5,26 @@ They meet at the same question. Given an annotated expression and a proof
 of its generated obligations, how do we build its typing derivation?
 The FSCD paper offers a second, more self-contained project in finite trees.
 
-Two small proofs test those choices. Both use only Lean 4.19.0 and Std.
+The development uses Lean 4.19.0 and Std.
 From the repository root run
 
 ```sh
 cd lean
-lean -DwarningAsError=true DatatypeInvariants.lean
-lean -DwarningAsError=true Prefix.lean
+lake build
 ```
 
 ## ICFP 2027 and Chapter 3
+
+[Obligation.lean](InvarGenT/Obligation.lean) proves that splitting preserves
+validity and that a successful family of queries implies the original
+formula. Atoms and binders have their meanings in the model. Universal
+variables index the family of queries. The proof treats conjunctions under
+an existential as a single goal. Otherwise the two halves could use
+different witnesses. Preprocessing has a proof relation for one-point
+elimination, constructor decomposition and explicit witnesses. A defining
+predicate for a witness needs a proof that it has a solution. An impossible
+definition would make the new universal obligation vacuous.
+
 
 [DatatypeInvariants.lean](DatatypeInvariants.lean) proves the
 [datatype-invariant lemma](../doc/icfp27/sec-checker.tex#L86).
