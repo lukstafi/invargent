@@ -68,3 +68,5 @@ import JCA.Restricted.Smoke
 import JCA.Restricted.Width
 import JCA.Restricted.FixedSize
 import JCA.Restricted.Image
+import JCA.Restricted.Profile
+import JCA.Restricted.Probe
