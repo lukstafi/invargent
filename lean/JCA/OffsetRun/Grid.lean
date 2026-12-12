@@ -60,15 +60,17 @@ def cellRun (l : Layer) (i : Fin n) (j : Port n) :
       by rw [r.correct]; simp [cell,number,Eqn.map,sub_spell,Pattern.sub,var],
       Nat.add_le_add_right (Nat.le_trans r.bound (mono (tag_le i j) (Nat.le_refl _))) _⟩
 
-def gridCost (n : Nat) := budget n (budget (count n) (cellCost n + 1)) + 4
+def gridCost (n : Nat) := budget n (budget (count n) (cellCost n + 1)) + 32
 
-/-- Traverse a rectangular layer directly onto its final tail. -/
+/-- Traverse a rectangular layer directly onto its final tail. The
+    fixed charge includes the scalar count and loop budget arithmetic
+    that strict compilation can retain even for an empty layer. -/
 def gridRun (l : Layer) (n : Nat) (tail : Row rank n) :
     DAG.Run (indexed (grid (cell s l)) ++ tail) (gridCost n) :=
   let f := fun i : Fin n => fun j : Port n => number (cell s l i j)
   let r := flatOnto (n := n) (fun i => (LowerRun.indices (count n)).map (f i))
     (fun i t => mapOnto (f i) (cellRun s l i) t) tail
-  (LowerRun.Meter.step r id 4).change (by
+  (LowerRun.Meter.step r id 32).change (by
     simp [indexed,grid,List.map_flatMap,Function.comp_def,f])
 
 end JCA.OffsetRun
