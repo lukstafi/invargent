@@ -2904,40 +2904,48 @@ let f_letrec_caller = fun u -> let rec cb = fun k -> k ? in cb positive
 let f_letrec_ap_bare = fun u -> let h = positive in let rec ap = fun f x -> f x in ap h ?
 let f_letrec_cap_cb = fun u -> let cb = fun k -> let rec ap = fun x -> k x in ap ? in cb positive
 let f_opaque_invoke_bare = fun u -> let h = positive in let rec ap = fun f x -> invoke f x in ap h ?
+let f_opaque_invoke_direct = fun u -> let h = positive in invoke h ?
 let f_opaque_invoke_box = fun u -> let boxed = Box positive in invoke_box boxed ?
 let f_tuple_cb = fun u -> let cb = fun (k, _) -> k ? in cb (positive, 0)
 let f_box_cb = fun u -> let Box k = Box positive in k ?
 let f_tuple_id_cb = fun u -> let (id, _) = ((fun x -> x), 0) in let cb = fun k -> k ? in cb (id positive)
 let f_tuple_lam_cb = fun u -> let cb = fun (k, _) -> k ? in cb ((fun z -> positive z), 0)
+let f_box_lam_cb = fun u -> let Box k = Box (fun z -> positive z) in k ?
 let f_tuple_ho_cb = fun u -> let (call, _) = ((fun f -> f positive), 0) in call (fun k -> k ?)
 let f_letrec_ap_lam = fun u -> let rec ap = fun f x -> f x in ap (fun z -> positive z) ?
 let f_letrec_cap_lam = fun u -> let cb = fun k -> let rec ap = fun x -> k x in ap ? in cb (fun z -> positive z)
+let f_letrec_unbound_cap = fun k -> let rec ap = fun x -> k x in ap ?
 let f_letrec_id_lam = fun u -> let rec id = fun x -> x in id (fun z -> positive z) ?
+let f_param_cb = fun k -> k ?
+let f_letrec_keep = fun u -> let rec keep = fun f x -> x in keep (fun z -> z) ?
+let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in at_least ? y
 let f_cb_eta = fun u -> let cb = fun k -> k ? in cb (fun z -> positive z)
 let f_inline_apply = fun u -> (fun f x -> f x) positive ?
 let f_inline_apply_tuple = fun u -> (0, (fun f x -> f x) positive ?)
-let f_param_cb = fun k -> k ?
 let f_ignored_bare = fun u -> (fun ignored -> ?) positive
 let f_letrec_direct = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> True in pos ?
-let f_letrec_keep = fun u -> let rec keep = fun f x -> x in keep (fun z -> z) ?
 let f_letrec_zero_arg = fun u -> let rec zero = fun x -> 0 in let y = zero 0 in at_least ? y
 let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
-let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in at_least ? y
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 30 (List.length rs);
+      assert_equal ~printer:string_of_int 33 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
-        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14];
+        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15];
       List.iter (fun (label, idx) ->
           assert_hole_unavail label "unresolved branch" (List.nth rs idx))
         [
-          "destructured lambda callback", 15;
-          "destructured higher-order callback", 16;
-          "letrec applying lambda callback", 17;
-          "letrec capturing lambda callback", 18;
-          "letrec returning lambda callback", 19;
+          "destructured lambda callback", 16;
+          "boxed lambda callback", 17;
+          "destructured higher-order callback", 18;
+          "letrec applying lambda callback", 19;
+          "letrec capturing lambda callback", 20;
+          "letrec capturing unbound callback", 21;
+          "letrec returning lambda callback", 22;
+          "unknown parameter callback (loud)", 23;
+          "letrec ignoring lambda callback (loud)", 24;
+          "branch-result integer arg to constrained external (loud)", 25;
         ];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
@@ -2948,16 +2956,13 @@ let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in a
           assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
             (Holes.atoms_str r.Holes.requires))
         [
-          "f_cb_eta", 20, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply", 21, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply_tuple", 22, Some "Integer n", ["0 ≤ n"];
-          "f_param_cb", 23, None, [];
-          "f_ignored_bare", 24, None, [];
-          "f_letrec_direct", 25, Some "Integer n", ["0 ≤ n"];
-          "f_letrec_keep", 26, None, [];
-          "f_letrec_zero_arg", 27, Some "Integer n", ["0 ≤ n"];
-          "f_sat_clamp_arg", 28, Some "Integer i", ["k ≤ i"];
-          "f_branch_int_arg", 29, Some "Integer n", ["0 ≤ n"];
+          "f_cb_eta", 26, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply", 27, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply_tuple", 28, Some "Integer n", ["0 ≤ n"];
+          "f_ignored_bare", 29, None, [];
+          "f_letrec_direct", 30, Some "Integer n", ["0 ≤ n"];
+          "f_letrec_zero_arg", 31, Some "Integer n", ["0 ≤ n"];
+          "f_sat_clamp_arg", 32, Some "Integer i", ["k ≤ i"];
         ]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
