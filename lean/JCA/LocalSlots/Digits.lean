@@ -76,18 +76,19 @@ def pins (h : 0 < b) (p d : Nat) : Pins (rank b p) (b^(p^(d+1))) where
   pin := some ⟨0,h⟩
   zero := rfl
   target := tree h p (d+1)
-  inj := injective h
   clash := by intro j f e; rw [tree] at e; cases (Tree.node.inj e).1
+
+theorem distinct (h : 0 < b) (p d : Nat) : (pins h p d).Distinct := injective h
 
 /-- At height d+2 any multiplicity cutoff must be at least
     b^(p^(d+1)), already doubly exponential for b = p = 2. -/
 theorem threshold_lower (h : 0 < b) (p d k : Nat) (t : Threshold (rank b p) (d+2) k) :
     b^(p^(d+1)) ≤ k :=
-  (pins h p d).lower (alphabet b) (Nat.zero_lt_succ _) (fun j => depth h j) t
+  (pins h p d).lower (distinct h p d) (alphabet b) (Nat.zero_lt_succ _) (fun j => depth h j) t
 
 theorem dictionary_lower (h : 0 < b) (p d : Nat) {words}
     (t : Dictionary (rank b p) (d+2) words) :
     b^(p^(d+1)) ≤ words.length :=
-  (pins h p d).dictionary_size (Nat.zero_lt_succ _) (fun j => depth h j) t
+  (pins h p d).dictionary_size (distinct h p d) (Nat.zero_lt_succ _) (fun j => depth h j) t
 
 end JCA.LocalSlots.Colours

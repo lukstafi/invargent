@@ -6,15 +6,16 @@ open Programs Pattern Branching
 
 variable {S H X : Type} {r : S → Nat} {n m l : Nat}
 
-/-- One nullary symbol and n distinct ground types different from it. -/
+/-- One nullary symbol and n ground types different from it. -/
 structure Pins (r : S → Nat) (n : Nat) where
   pin : S
   zero : r pin = 0
   target : Fin n → Tree r
-  inj : ∀ i j, target i = target j → i = j
   clash : ∀ i f, target i ≠ .node pin f
 
 namespace Pins
+
+def Distinct (A : Pins r n) := ∀ i j, A.target i = A.target j → i = j
 
 def indices (n : Nat) : Roster (Fin n) :=
   ⟨List.ofFn id,fun x => List.mem_ofFn.mpr ⟨x,rfl⟩, Constants.nodup_ofFn fun _ _ h => h⟩

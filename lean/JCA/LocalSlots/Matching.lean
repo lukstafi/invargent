@@ -49,7 +49,7 @@ theorem supplied {q : A.Answer m H} (ok : Restricted.Accept P q)
 /-- All n targets need different parameters, and each must be the
     entire scheme at a different donor. This applies to schemes over
     the full signature, including arrows, T and E. -/
-theorem matching {q : A.Answer m H} (ok : Restricted.Accept P q) :
+theorem matching (diff : A.Distinct) {q : A.Answer m H} (ok : Restricted.Accept P q) :
     ∃ (v : Fin n → H) (f : Fin n → Fin m),
       (∀ j, q (.inr j) = hole (v j) ∧ q (.inl (f j)) = hole (v j)) ∧
       (∀ i j, v i = v j → i = j) ∧ (∀ i j, f i = f j → i = j) := by
@@ -60,12 +60,12 @@ theorem matching {q : A.Answer m H} (ok : Restricted.Accept P q) :
   obtain ⟨η,t⟩ := ((A.accept_iff m q).mp ok).2.2
   have inj (i j) (e : v i = v j) : i = j := by
     have same : q (.inr i) = q (.inr j) := by rw [(pair i).1,(pair j).1,e]
-    exact A.inj i j (embed P ((t i).symm.trans ((congrArg (eval η) same).trans (t j))))
+    exact diff i j (embed P ((t i).symm.trans ((congrArg (eval η) same).trans (t j))))
   refine ⟨v,f,pair,inj,fun i j eq => inj _ _ (hole.inj (rank := (P).rank) ?_)⟩
   rw [← (pair i).2,← (pair j).2,eq]
 
-theorem necessary {q : A.Answer m H} (ok : Restricted.Accept P q) : n ≤ m := by
-  obtain ⟨_,f,_,_,inj⟩ := A.matching m ok
+theorem necessary (diff : A.Distinct) {q : A.Answer m H} (ok : Restricted.Accept P q) : n ≤ m := by
+  obtain ⟨_,f,_,_,inj⟩ := A.matching m diff ok
   have h := Thesis.Tuples.length_bound (Constants.nodup_ofFn inj)
     (fun _ _ => (indices m).complete _)
   simpa only [indices,List.length_ofFn] using h
@@ -81,11 +81,11 @@ theorem sufficient (h : n ≤ m) : Restricted.Accept P (A.scheme m h) := by
   intro j
   exact dif_pos j.isLt
 
-theorem raw (syms : Roster S) :
+theorem raw (diff : A.Distinct) (syms : Roster S) :
     HasPrefixAnswer (P).univ (P).premise (P).conclusion ↔ n ≤ m := by
   rw [Restricted.Equivalence.raw syms (fun _ _ => False) (fun _ => True),
     ← Restricted.exists_iff]
-  exact ⟨fun ⟨_,_,ok⟩ => A.necessary m ok, fun h => ⟨_,_,A.sufficient m h⟩⟩
+  exact ⟨fun ⟨_,_,ok⟩ => A.necessary m diff ok, fun h => ⟨_,_,A.sufficient m h⟩⟩
 
 end Pins
 end JCA.LocalSlots

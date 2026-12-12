@@ -53,7 +53,7 @@ theorem same {k l : Nat} (lo : k ≤ m) (hi : k ≤ l) (i : Profile r) :
 
 /-- For any family of n distinct ground targets below the height bound,
     fewer than n copies of the donor profile do not suffice. -/
-theorem lower (syms : Roster S) {k d : Nat} (pos : 0 < d)
+theorem lower (diff : A.Distinct) (syms : Roster S) {k d : Nat} (pos : 0 < d)
     (depth : ∀ j, (A.target j).depth ≤ d) (bound : Threshold r d k) : n ≤ k := by
   apply Nat.le_of_not_lt
   intro lt
@@ -61,17 +61,17 @@ theorem lower (syms : Roster S) {k d : Nat} (pos : 0 < d)
     (A.apart n) (A.bounded n pos depth) (A.clear n)
     (A.apart k) (A.bounded k pos depth) (A.clear k)
     (A.same n (Nat.le_of_lt lt) (Nat.le_refl _))
-  rw [A.raw n syms,A.raw k syms] at eq
+  rw [A.raw n diff syms,A.raw k diff syms] at eq
   exact Nat.not_le_of_lt lt (eq.mp (Nat.le_refl _))
 
 omit [DecidableEq S] in
-theorem dictionary_size {d : Nat} {words : List (Pattern (wire r) Nat)}
+theorem dictionary_size (diff : A.Distinct) {d : Nat} {words : List (Pattern (wire r) Nat)}
     (pos : 0 < d) (depth : ∀ j, (A.target j).depth ≤ d)
     (D : Dictionary r d words) : n ≤ words.length := by
   classical
   obtain ⟨p,mem,h⟩ := D (A.program n) (A.apart n) (A.bounded n pos depth)
     _ (A.sufficient n (Nat.le_refl _))
-  obtain ⟨v,_,pair,inj,_⟩ := A.matching n h
+  obtain ⟨v,_,pair,inj,_⟩ := A.matching n diff h
   have diff (i j) (e : p (.inr i) = p (.inr j)) : i = j :=
     inj i j (hole.inj ((pair i).1.symm.trans
       ((congrArg (load (A.program n)).term e).trans (pair j).1)))

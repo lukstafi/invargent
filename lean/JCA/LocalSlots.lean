@@ -20,3 +20,7 @@ import JCA.LocalSlots.Rows
 import JCA.LocalSlots.Matching
 import JCA.LocalSlots.Multiplicity
 import JCA.LocalSlots.Digits
+import JCA.LocalSlots.Samples
+import JCA.LocalSlots.Reader
+import JCA.LocalSlots.Words
+import JCA.LocalSlots.States
