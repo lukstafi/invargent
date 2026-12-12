@@ -32,7 +32,7 @@ theorem address_value (n i : Nat) (lt : i < 2^n) : unsigned (address n i) = i :=
     rw [address,inc_value _ (by rw [prev,address_length]; exact lt),prev]
 
 namespace Torus
-variable {n m : Nat} {B : Type} {D : Domino B m}
+variable {n m : Nat} {B X : Type} {D : Domino B m}
 
 /-- A word fitting on row zero and at least one legal pair in each direction. -/
 structure Rich (n : Nat) (D : Domino B m) : Prop where
@@ -52,7 +52,7 @@ theorem honors (r : Rich n D) (base : B) (i : Fin m) :
 
 /-- In the second row alone, no inter-array map constrains the boards.
     They can be filled freely except for the pins. -/
-theorem free_boards (r : Rich n D) (v : (net n D).Input → Ground)
+theorem free_boards (r : Rich n D) (v : (net n D).Input → Term X)
     (right : (net n D).Premise true v) : ∃ t, (net n D).Holds (Fact n D) v t := by
   obtain ⟨base,_,_⟩ := r.legal false
   let s := screen n D (contents m (free n D base))
@@ -95,7 +95,7 @@ theorem Rich.sample (r : Rich n D) (k : Id (net n D)) : ∃ c, (net n D).permits
     obtain ⟨a,ok⟩ := r.source ((net n D).source e)
     exact ⟨.privateCopy e a,rfl,ok⟩
 
-variable {v : (net n D).Input → Ground}
+variable {v : (net n D).Input → Term X}
 
 theorem transfers_ok (r : Rich n D) (h : (net n D).Joint v) (e : Link n) (b : Bool) :
     v ((net n D).finalReg (.privateCopy e) false) =
@@ -157,7 +157,7 @@ theorem joint_facts (h : (net n D).Joint v) (x : B) :
 
 /-- Every ground input admits suitable outputs under these assumptions,
     including on a domino instance with no possible tiling. -/
-theorem feasible (r : Rich n D) : (net n D).Feasible (Fact n D) := by
+theorem feasible (r : Rich n D) (X : Type := Empty) : (net n D).Feasible (Fact n D) X := by
   obtain ⟨x,_,_⟩ := r.legal false
   exact Net.feasible_of_branches (free_boards r) (fun _ h =>
     Net.both_ok h r.sample (transfers_ok r h) (joint_facts h x))
@@ -215,7 +215,7 @@ namespace Torus
 theorem promise {n m : Nat} {D : Domino B m} (tiles : Binary.Cover B) (r : Rich n D) :
     let J := compile n D tiles
     Sentence J.U J.D J.C :=
-  (compile n D tiles).sentence (feasible r)
+  (compile n D tiles).sentence (feasible r Empty)
 
 end Torus
 end JCA.Tiling

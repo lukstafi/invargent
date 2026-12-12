@@ -5,15 +5,15 @@ open TwoObservations
 
 variable {X S T' E C A B : Type} {N : Net S T' E C A B} {F : N.Facts}
 
-def grow (v : Ground) : Nat → Ground
+def grow (v : Term X) : Nat → Term X
   | 0 => v
   | n+1 => .fork (grow v n) (grow v n)
 
-theorem observe_perfect (f : X → Ground) (x : X) (d : Nat) :
+theorem observe_perfect {Y : Type} (f : Y → Term X) (x : Y) (d : Nat) :
     observe f (perfect x d) = grow (f x) d := by
   induction d <;> simp_all [perfect,observe,grow]
 
-theorem grow_pair (v : Ground) (n : Nat) :
+theorem grow_pair (v : Term X) (n : Nat) :
     grow (.fork v v) n = grow v (n+1) := by
   induction n with
   | zero => rfl
@@ -21,11 +21,11 @@ theorem grow_pair (v : Ground) (n : Nat) :
 
 namespace Net
 
-variable {v : N.Input → Ground}
+variable {v : N.Input → Term X}
 
 /-- At a joint input every permitted color of an array equals each
     probe. The argument works at an arbitrary joint input. -/
-def Joint (N : Net S T' E C A B) (v : N.Input → Ground) := ∀ row, N.Premise row v
+def Joint (N : Net S T' E C A B) (v : N.Input → Term X) := ∀ row, N.Premise row v
 
 namespace Joint
 
@@ -83,18 +83,18 @@ theorem expansion (joint : N.Joint v) (e : E) (a : A) (ok : N.allowed (N.source 
 
 end Joint
 
-def firstOnly (N : Net S T' E C A B) (v : N.Input → Ground) : N.Output Empty where
+def firstOnly (N : Net S T' E C A B) (v : N.Input → Term X) : N.Output X where
   check k j := if k.side then v (N.finalReg k j) else .atom
   transfer _ _ := .atom
 
-theorem first_ok (N : Net S T' E C A B) (F : N.Facts) (v : N.Input → Ground) :
+theorem first_ok (N : Net S T' E C A B) (F : N.Facts) (v : N.Input → Term X) :
     N.Conclusion F false v (N.firstOnly v) where
   check k j := by cases h : k.side <;> simp [firstOnly,h]
   transfer _ _ := rfl
   structureEq := by intro h; contradiction
 
-def secondOnly (N : Net S T' E C A B) (v : N.Input → Ground) (t : T' → Ground) :
-    N.Output Empty where
+def secondOnly (N : Net S T' E C A B) (v : N.Input → Term X) (t : T' → Term X) :
+    N.Output X where
   check k j :=
     match k with
     | .target u => t u
@@ -102,13 +102,13 @@ def secondOnly (N : Net S T' E C A B) (v : N.Input → Ground) (t : T' → Groun
     | .privateCopy _ => v (N.finalReg k j)
   transfer e b := if b then t (N.target e) else .atom
 
-theorem second_ok (t : T' → Ground) (h : N.Holds F v t) :
+theorem second_ok (t : T' → Term X) (h : N.Holds F v t) :
     N.Conclusion F true v (N.secondOnly v t) where
   check k _ := by cases k <;> rfl
   transfer _ b := by cases b <;> rfl
   structureEq _ := h
 
-def both (N : Net S T' E C A B) (v : N.Input → Ground) : N.Output Empty where
+def both (N : Net S T' E C A B) (v : N.Input → Term X) : N.Output X where
   check k j := v (N.finalReg k j)
   transfer e _ := v (N.finalReg (.privateCopy e) false)
 
@@ -126,13 +126,13 @@ theorem both_ok (joint : N.Joint v)
   transfer e b := by cases row; exact rfl; exact transfer e b
   structureEq _ := h
 
-def Feasible (N : Net S T' E C A B) (F : N.Facts) :=
-  ∀ v : N.Input → Ground, ∃ o, ∀ row, N.Premise row v → N.Conclusion F row v o
+def Feasible (N : Net S T' E C A B) (F : N.Facts) (X : Type := Empty) :=
+  ∀ v : N.Input → Term X, ∃ o, ∀ row, N.Premise row v → N.Conclusion F row v o
 
 theorem feasible_of_branches
-    (second : ∀ v : N.Input → Ground, N.Premise true v → ∃ t, N.Holds F v t)
-    (bothRows : ∀ v : N.Input → Ground, N.Joint v → ∀ row, N.Conclusion F row v (N.both v)) :
-    N.Feasible F := by
+    (second : ∀ v : N.Input → Term X, N.Premise true v → ∃ t, N.Holds F v t)
+    (bothRows : ∀ v : N.Input → Term X, N.Joint v → ∀ row, N.Conclusion F row v (N.both v)) :
+    N.Feasible F X := by
   intro v
   by_cases r : N.Premise true v
   · by_cases l : N.Premise false v
