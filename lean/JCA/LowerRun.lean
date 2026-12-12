@@ -7,3 +7,4 @@ import JCA.LowerRun.Normalize
 import JCA.LowerRun.Compact
 import JCA.LowerRun.Lookup
 import JCA.LowerRun.Work
+import JCA.LowerRun.Fixed
