@@ -3,7 +3,7 @@ import JCA.Restricted.Force
 namespace JCA.Restricted.Tagged
 open Binary.Signature Pattern Branching Programs
 
-variable {t : Binary.Raw} {X Y : Type} (P : Program (Tagged.rank t) X)
+variable {X Y : Type} (P : Program Tagged.rank X)
 
 /-- Forget all auxiliary tags and their contents. -/
 def erase : Frames P.rank arity where
@@ -13,7 +13,7 @@ def erase : Frames P.rank arity where
 
 theorem original (q : Term Y) : (erase P).term ((pad P).pad.term q) = q := by
   have undo (q : Term Y) :
-      (erase P).term (P.extend.term ((old t).term q)) = q := by
+      (erase P).term (P.extend.term (old.term q)) = q := by
     induction q with
     | hole => rfl
     | node b args ih =>
@@ -41,12 +41,12 @@ theorem projected {C : Constraint arity Y} {g : Y → P.Ty}
       simp [Frames.eqn,original,ih]
   exact id ▸ (erase P).holds h
 
-theorem drop_mark (i : Bool) (v : Grid.V t) (q : P.Term Y) (θ : Y → T) :
-    ((erase P).term (mark P i v q)).eval θ = atom := by
+theorem drop_mark (i : Bool) (p q : P.Term Y) (θ : Y → T) :
+    ((erase P).term (mark P i p q)).eval θ = atom := by
   simp only [mark,erase,Frames.term,leaf,sub,eval,atom]
   congr 1; funext j; exact nomatch j
 
-theorem drop_key (i : Bool) (v : Grid.V t) (u : P.Ty) :
+theorem drop_key (i : Bool) (v u : P.Ty) :
     (erase P).tree (key P i v u) = atom := by
   simp only [key,erase,Frames.tree,leaf,eval,atom]
   congr 1; funext j; exact nomatch j

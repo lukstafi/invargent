@@ -5,7 +5,7 @@ open Programs Binary Binary.Problem Binary.Signature Pattern Branching Decision
 
 variable {G I H X : Type} {L : Layout (G ⊕ I)} {R : Problem L H}
 
-theorem old_height (t : Raw) (q : Term X) : height ((old t).term q) = height q := by
+theorem old_height (q : Term X) : height (old.term q) = height q := by
   induction q with
   | hole => rfl
   | node b args ih =>
@@ -36,8 +36,10 @@ theorem depth (t : Raw) : Bounded (program E A t) (bound E A) := by
     · exact Nat.le_trans (show 1 ≤ 3 by decide) three
     · refine Nat.le_trans ((height_iff _).mp ?_) three
       intro j
-      change Within 2 ((old t).term ((Grid.shape v).sub
-        (fun w => hole (Sum.inr (α := H ⊕ I) w))))
+      change Within 2 (if j.val = 0 then hole (.inr v) else
+        old.term ((Grid.shape v).sub (fun w => hole (Sum.inr (α := H ⊕ I) w))))
+      split
+      · trivial
       rw [height_iff,old_height,Wide.rename_height]
       rcases v with ⟨(_|_|x|⟨l,u⟩),_⟩
       · exact Nat.le_succ _
@@ -52,17 +54,17 @@ def instanceOf (w : Chains.Data C) :=
   program (Fixed.Pin.E M x) (Wide.template M x) (Fixed.Pin.word M w)
 
 theorem instance_iff (w : Chains.Data C) (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) :
-    Core.Inhabits (instanceOf M x w) (alphabet _) Γ inv ↔ ∃ d, M.Solves d ∧ d x = w :=
+    Core.Inhabits (instanceOf M x w) alphabet Γ inv ↔ ∃ d, M.Solves d ∧ d x = w :=
   (reduction _ _ _ _ (Wide.fits M x w) (Chains.atom none M.base) Γ inv).trans
     (((Fixed.Pin.pin M x w).chains none).trans (exists_congr (Fixed.Pin.solves M x w)))
 
 /-- All symbol occurrences *inside* the index terms have arity at most
-    two. Both height and arity stay bounded over the entire input family. -/
+    two. Both the height bound and the index language stay fixed. -/
 theorem bounded (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) :
     ∃ k, ∀ w,
       Bounded (instanceOf M x w) k ∧
-      (∀ s, Tagged.rank (Fixed.Pin.word M w) s ≤ 2) ∧
-      (Core.Inhabits (instanceOf M x w) (alphabet _) Γ inv ↔ ∃ d, M.Solves d ∧ d x = w) :=
-  ⟨_,fun w => ⟨depth _ _ _,binary _,instance_iff M x w Γ inv⟩⟩
+      (∀ s, Tagged.rank s ≤ 2) ∧
+      (Core.Inhabits (instanceOf M x w) alphabet Γ inv ↔ ∃ d, M.Solves d ∧ d x = w) :=
+  ⟨_,fun w => ⟨depth _ _ _,binary,instance_iff M x w Γ inv⟩⟩
 
 end JCA.Restricted.Tagged

@@ -27,7 +27,7 @@ theorem expand_ok (fits : Wide.Fits R l A t) {Q : R.Var → (P).Term X}
   intro i
   constructor
   · obtain ⟨g,⟨θ,h⟩,pre⟩ := (ok i).1
-    refine ⟨Sum.elim θ (fun v => key P i v (Grid.solution F v)),?_,?_⟩
+    refine ⟨Sum.elim θ (fun v => key P i (Grid.solution F v) (Grid.solution F v)),?_,?_⟩
     · simp only [orig,Sum.elim_inl,← h]; exact pre
     · intro v
       simp only [slot,value,expand,eval_lift]
@@ -49,18 +49,20 @@ theorem expand_ok (fits : Wide.Fits R l A t) {Q : R.Var → (P).Term X}
       rw [tested]
       have fixed : ((F).term (Grid.shape v)).eval (Grid.solution F) = Grid.solution F v :=
         Grid.eval_side F true (v,true)
-      exact test.trans (congrArg (key P i v) fixed.symm)
+      exact test.trans (congrArg (key P i (Grid.solution F v)) fixed.symm)
 
 theorem reduction (fits : Wide.Fits R l A t) (base : Ground L)
     (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) :
-    Core.Inhabits P (alphabet t) Γ inv ↔ ∃ d, (Fixed.change R l).Solves d := by
+    Core.Inhabits P alphabet Γ inv ↔ ∃ d, (Fixed.change R l).Solves d := by
   have old : HasAnswer ((B).rows (Fixed.D E l)) C ↔ HasAnswer D C := by
     simp only [HasAnswer,Answers,unchanged E l A t]
   rw [← exists_iff,← Fixed.reduction E l base,← (B).extension rfl,old]
   constructor
   · rintro ⟨_,Q,ok⟩
+    obtain ⟨Y,Z,valid,separated⟩ := focus P ok
+    have strong : Strong E A t Z := ⟨valid,separated⟩
     exact (B).forward ((answers_are_patterns false E.variables.complete _ _).mpr
-      ⟨_,_,Live.reflect l ok fits⟩)
+      ⟨_,_,Live.reflect l strong fits⟩)
   · intro yes
     obtain ⟨X,Q,ok⟩ := (answers_are_patterns false E.variables.complete _ _).mp yes
     exact ⟨_,_,expand_ok E l A t fits ok⟩

@@ -18,7 +18,7 @@ theorem before_eq (fits : Wide.Fits R l A t) (i : Bool) (y : Coord H I)
     (solved : (fun v => c (.inr v)) = Grid.solution (t := t) F) :
     (P).useIndices i c (.inl y) =
       ((F).term (Fixed.U R l i y)).eval (fun x => c (.inl x)) := by
-  change ((P).extend.term ((old t).term ((A i y).sub _))).eval c = _
+  change ((P).extend.term (old.term ((A i y).sub _))).eval c = _
   rw [old_eq,← fits,← Frames.sub_term,← Frames.sub_term,eval_sub,eval_sub]
   apply congr_eval
   rintro (_|x) _
@@ -26,7 +26,7 @@ theorem before_eq (fits : Wide.Fits R l A t) (i : Bool) (y : Coord H I)
   · rfl
 
 
-variable {Q : Public R t → (program E A t).Term X} (ok : Accept (program E A t) Q)
+variable {Q : Public R t → (program E A t).Term X} (ok : Strong E A t Q)
 namespace Live
 
 include ok
@@ -34,8 +34,8 @@ include ok
 theorem consequence (fits : Wide.Fits R l A t) (i : Bool) (θ : X → (P).Ty)
     (pre : Pre E A t i (fun v => (Q v).eval θ)) :
     Holds (CC i) (fun v => (Q (.inl v)).eval θ) := by
-  obtain ⟨c,h⟩ := ((translated _ _ _ Q).mp ok i).2 θ pre
-  have sol := solved ok i θ pre c (fun v => h (.inr (v,true))) (fun v => h (.inr (v,false)))
+  obtain ⟨c,h⟩ := ((translated _ _ _ Q).mp ok.1 i).2 θ pre
+  have sol := solved ok i θ pre c (fun v => h (.inr (v,true)))
   rw [Padding.rows,Fixed.use _ _ _ (B).pad_keeps]
   exact ⟨fun x => c (.inl x),funext fun y =>
     (before_eq l fits i y c sol).symm.trans (h (.inl y)).symm⟩
@@ -90,10 +90,11 @@ theorem replay_old (i : Bool) (θ : X → T)
         (((F).term (Branching.rhs E.plan i s)).sub (prev E A t Q))).eval η
       rw [← Frames.sub_term,original,eval_sub]
       exact h
-    · change η (name ok v) = ((erase P).term (mark P i v (Q (value v)))).eval η
+    · change η v.val = ((erase P).term (mark P i
+        (Q (value (rep ok v))) (Q (value (rep ok v))))).eval η
       rw [drop_mark]
       unfold η
-      rw [freeze,if_pos (show ∃ u, name ok u = name ok v from ⟨v,rfl⟩),leaf,eval,atom]
+      rw [freeze,if_pos v.property,leaf,eval,atom]
       congr 1; funext j; exact nomatch j
   obtain ⟨ρ,run,same⟩ := d.lift (erase P) sat solved (init := fun x => (F).tree (η x))
     (fun _ => image P _)

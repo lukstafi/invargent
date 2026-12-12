@@ -1,4 +1,5 @@
 import JCA.Restricted.Test
+import JCA.Restricted.Focus
 
 namespace JCA.Restricted.Tagged
 open Binary Binary.Problem Binary.Signature Pattern Branching Programs
@@ -16,14 +17,18 @@ local notation "C" => Padding.rows B (Fixed.C E l)
 abbrev prev (E : R.Index) (A : Wide.Template H I) (t : Raw)
     (Q : Public R t → (program E A t).Term X) (v : R.Var) := Q (.inl v)
 
+def Strong (E : R.Index) (A : Wide.Template H I) (t : Raw)
+    (Q : Public R t → (program E A t).Term X) :=
+  Accept (program E A t) Q ∧ Focused (program E A t) Q
 
-variable {Q : Public R t → (program E A t).Term X} (ok : Accept (program E A t) Q)
+
+variable {Q : Public R t → (program E A t).Term X} (ok : Strong E A t Q)
 namespace Live
 
 include ok
 
 theorem witness (i : Bool) : ∃ θ, Pre E A t i (fun v => (Q v).eval θ) :=
-  (((translated E A t Q).mp ok) i).1
+  (((translated E A t Q).mp ok.1) i).1
 
 theorem before : (B).Compatible E (prev E A t Q) := by
   intro i
@@ -46,12 +51,26 @@ noncomputable def name (v : Grid.V t) := (bare ok v).choose
 theorem aux (v : Grid.V t) : Q (slot v) = hole (name ok v) :=
   (bare ok v).choose_spec
 
-theorem unique {v w : Grid.V t} (same : name ok v = name ok w) : v = w := by
-  obtain ⟨θ,h⟩ := witness ok false
-  have e := h.2 v
-  have k := h.2 w
-  simp only [aux ok,same] at e k
-  exact (key_inj P (e.symm.trans k)).1
+theorem tied_values {v w : Grid.V t} (same : name ok v = name ok w) :
+    Q (value v) = Q (value w) := by
+  obtain ⟨a,b,ha,pa,hb,pb,distinct⟩ := ok.2
+  have eq {g : (P).Indices} {i : Bool} (h : inst Q g) (p : inst (intro P i) g) :
+      g (value v) = g (value w) := by
+    obtain ⟨θ,f⟩ := h
+    obtain ⟨β,u⟩ := p
+    have sat := (guard E A t i g).mpr ⟨β,(funext u).symm⟩
+    have slots : g (slot v) = g (slot w) := by rw [f,f,aux ok,aux ok,same]
+    rw [sat.2 v,sat.2 w] at slots
+    exact (key_inj P slots).2.1
+  exact distinct _ _ (eq ha pa) (eq hb pb)
+
+/-- Different gates may choose the same parameter. Keep one rule per
+    name. The two openings force agreement of the right hand sides. -/
+def New := {x : X // ∃ v, name ok v = x}
+
+noncomputable def rep (x : New ok) : Grid.V t := x.property.choose
+
+theorem rep_eq (x : New ok) : name ok (rep ok x) = x.val := x.property.choose_spec
 
 theorem checked (s : R.Slot) (θ : X → (P).Ty)
     (pre : Pre E A t (R.group s.owner) (fun v => (Q v).eval θ)) :
@@ -72,22 +91,23 @@ theorem separate (s : R.Slot) (v : Grid.V t) : (before ok).name s ≠ name ok v 
   simp only [aux ok,eval,one] at two
   cases (Tree.node.inj two).1
 
-noncomputable def defs (i : Bool) : Definitions (P).rank (R.Slot ⊕ Grid.V t) X where
-  name := Sum.elim (before ok).name (name ok)
+noncomputable def defs (i : Bool) : Definitions (P).rank (R.Slot ⊕ New ok) X where
+  name := Sum.elim (before ok).name Subtype.val
   unique := by
     rintro (s|v) (q|w) eq
     · exact congrArg _ ((before ok).unique eq)
-    · exact (separate ok s w eq).elim
-    · exact (separate ok q v eq.symm).elim
-    · exact congrArg _ (unique ok eq)
-  rhs := Sum.elim ((before ok).rowDefs i).rhs (fun v => mark P i v (Q (value v)))
+    · exact (separate ok s _ (eq.trans (rep_eq ok w).symm)).elim
+    · exact (separate ok q _ (eq.symm.trans (rep_eq ok v).symm)).elim
+    · exact congrArg _ (Subtype.ext eq)
+  rhs := Sum.elim ((before ok).rowDefs i).rhs (fun v =>
+    mark P i (Q (value (rep ok v))) (Q (value (rep ok v))))
   depth θ x := (θ x).nodes
   decreases θ sat s x occ := by
     rw [sat]
     cases s with
     | inl s => exact (((B).rooted_rhs E.plan i s).sub (prev E A t Q)).shrinks occ θ
     | inr v =>
-      have root : Rooted (mark P i v (Q (value v))) := ⟨_,_,rfl⟩
+      have root : Rooted (mark P i (Q (value (rep ok v))) (Q (value (rep ok v)))) := ⟨_,_,rfl⟩
       exact root.shrinks occ θ
 
 theorem equation (i : Bool) (θ : X → (P).Ty) :
@@ -97,10 +117,18 @@ theorem equation (i : Bool) (θ : X → (P).Ty) :
   rw [← old]
   simp only [aux ok]
   constructor
-  · exact fun h => ⟨fun s => h (.inl s),fun v => h (.inr v)⟩
-  · rintro ⟨a,b⟩ (s|v)
+  · intro h
+    refine ⟨fun s => h (.inl s),fun v => ?_⟩
+    let x : New ok := ⟨name ok v,v,rfl⟩
+    have eq : Q (value (rep ok x)) = Q (value v) := tied_values ok (rep_eq ok x)
+    refine Eq.trans (h (.inr x)) ?_
+    change (mark P i (Q (value (rep ok x))) (Q (value (rep ok x)))).eval θ = _
+    rw [key_eval,eq]
+  · rintro ⟨a,b⟩ (s|x)
     · exact a s
-    · exact b v
+    · change θ x.val = (mark P i (Q (value (rep ok x))) (Q (value (rep ok x)))).eval θ
+      rw [key_eval,← rep_eq ok x]
+      exact b _
 
 end Live
 end JCA.Restricted.Tagged

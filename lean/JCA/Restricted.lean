@@ -35,3 +35,4 @@ import JCA.Restricted.Erase
 import JCA.Restricted.Lower
 import JCA.Restricted.Raise
 import JCA.Restricted.Narrow
+import JCA.Restricted.Focus

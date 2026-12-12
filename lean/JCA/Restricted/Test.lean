@@ -14,7 +14,7 @@ local notation "D" => Padding.rows B E.D
 local notation "C" => Padding.rows B (Fixed.C E l)
 
 def Pre (i : Bool) (g : (P).Indices) :=
-  Holds (D i) (fun v => g (.inl v)) ∧ ∀ v, g (slot v) = key P i v (g (value v))
+  Holds (D i) (fun v => g (.inl v)) ∧ ∀ v, g (slot v) = key P i (g (value v)) (g (value v))
 
 theorem unchanged (i : Bool) (g : R.Var → (P).Ty) :
     Holds ((B).rows (Fixed.D E l) i) g ↔ Holds (D i) g := by
@@ -41,9 +41,12 @@ theorem guard (i : Bool) (g : (P).Indices) :
   rw [Pre,← unchanged E R.lhs A t,Padding.rows,Fixed.guard _ _ _ (B).pad_keeps]
   have eq (b : Field H I t → (P).Ty) (v : R.Var) :
       (P).introIndices i b (.inl v) = ((F).term (Fixed.K E i v)).eval (fun y => b (.inl y)) := by
-    change ((P).extend.term (((old t).term (Fixed.K E i v)).sub _)).eval b = _
+    change ((P).extend.term ((old.term (Fixed.K E i v)).sub _)).eval b = _
     rw [← Frames.sub_term,eval_sub,old_eq]
     rfl
+  have tagged (b : Field H I t → (P).Ty) (v : Grid.V t) :
+      (P).introIndices i b (slot v) = key P i (b (.inr (v,false))) (b (.inr (v,false))) :=
+    tag_eval P i _ _ _
   constructor
   · rintro ⟨⟨b,h⟩,k⟩
     refine ⟨Sum.elim b (fun p => g (.inr (.inl p))),?_⟩
@@ -51,9 +54,9 @@ theorem guard (i : Bool) (g : (P).Indices) :
     rcases v with v | (p|v)
     · rw [eq]; exact congrFun h v
     · rfl
-    · exact (k v).symm
+    · exact (tagged _ v).trans (k v).symm
   · rintro ⟨b,rfl⟩
-    exact ⟨⟨fun y => b (.inl y),funext fun v => (eq _ _).symm⟩,fun _ => rfl⟩
+    exact ⟨⟨fun y => b (.inl y),funext fun v => (eq _ _).symm⟩,tagged b⟩
 
 def Post (i : Bool) (g : (P).Indices) :=
   ∃ c : Param H I t → (P).Ty,
