@@ -31,3 +31,4 @@ import JCA.FixedSamples.Restrict
 import JCA.FixedSamples.Synthesis
 import JCA.FixedSamples.TraceRun
 import JCA.FixedSamples.RecoverRun
+import JCA.FixedSamples.SynthesisRun
