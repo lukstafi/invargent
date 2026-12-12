@@ -60,3 +60,4 @@ import JCA.OffsetRun.Frequency
 import JCA.OffsetRun.Greedy
 import JCA.OffsetRun.Sparse
 import JCA.OffsetRun.Heavy
+import JCA.OffsetRun.Universal
