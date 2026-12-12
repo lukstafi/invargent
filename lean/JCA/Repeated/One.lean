@@ -1,4 +1,6 @@
 import JCA.Repeated.Boundary
+import JCA.Repeated.ReadInput
+import JCA.Repeated.Literal
 
 namespace JCA.Repeated
 open LinearExamples Branching Colouring Pattern
@@ -32,7 +34,34 @@ theorem prefix_merge {n : Nat} {X : Type} (U : Fin n → Prop)
     Prefix U [merge P d] c es ↔ Prefix U d c es := by
   simp only [Prefix,Ordinary,Answers,merge_iff]
 
+include P in
+theorem Indexed.one {X : Type} (F : Indexed X r) (length : X → Nat) (accepts : X → Prop)
+    (h : F.Correct accepts) (bound : Universal.WrittenLinear length F)
+    (inj : ∀ x y, F.family.conclusion x = F.family.conclusion y → x = y) :
+    ∃ p, ∃ d : Eqn r (Names 6 p), ∃ q : X → Eqn r (Names 6 p),
+      ∃ z : Fin p → Tree r, ∃ b k : Nat,
+        (∀ x y, q x = q y → x = y) ∧
+        (∀ x, b + length x ≤ written [q x] ∧ written [q x] ≤ b + length x * k) ∧
+        (blanks 6 z).count none = 2 ∧ (∀ i, (blanks 6 z).count (some i) = 1) ∧
+        ∀ x, (Prefix (U 6 p) [d] [q x] [sample 6 z] ↔ accepts x) ∧
+          Prefix (U 6 p) [d] [q x] [splitSample 6 z] := by
+  let T := F.family
+  obtain ⟨b,k,size⟩ := bound
+  refine ⟨_,merge P T.premise,fun x => first P (T.conclusion x),T.inputs,b,k,
+    ?_,?_,saved_count _ _,data_count _,?_⟩
+  · intro x y eq
+    apply inj
+    rw [← first_eq P _ (h x).2.1.2.1,← first_eq P _ (h y).2.1.2.1]
+    exact congrArg (fun e => [e]) eq
+  · intro x
+    rw [first_eq P _ (h x).2.1.2.1]
+    exact size x
+  · intro x
+    rw [first_eq P _ (h x).2.1.2.1,prefix_merge,prefix_merge]
+    exact ⟨(h x).1,(h x).2.2.1⟩
+
 namespace Universal
+open Stacks
 
 include P in
 /-- The single ordinary implication may use one equation on each side.
@@ -40,19 +69,20 @@ include P in
     configurations. Its repeated blank occurs in two distinct entries. -/
 theorem one :
     ∃ p, ∃ d : Eqn r (Names 6 p), ∃ q : Instance → Eqn r (Names 6 p),
-      ∃ z : Fin p → Tree r,
+      ∃ z : Fin p → Tree r, ∃ b k : Nat,
+        (∀ x y, q x = q y → x = y) ∧
+        (∀ x, b + length x ≤ written [q x] ∧ written [q x] ≤ b + length x * k) ∧
         (blanks 6 z).count none = 2 ∧ (∀ i, (blanks 6 z).count (some i) = 1) ∧
         Lower (fun x => Prefix (Repeated.U 6 p) [d] [q x] [sample 6 z]) ∧
         ∀ x, (Prefix (Repeated.U 6 p) [d] [q x] [sample 6 z] ↔ accepts x) ∧
           Prefix (Repeated.U 6 p) [d] [q x] [splitSample 6 z] := by
-  obtain ⟨F,h,_,hard,_⟩ := boundary P
-  let T := F.family
-  refine ⟨_,merge P T.premise,fun x => first P (T.conclusion x),T.inputs,
-    saved_count _ _,data_count _,?_⟩
-  have eq (x) : [first P (T.conclusion x)] = T.conclusion x :=
-    first_eq P _ (h x).2.1.2.1
-  simp only [eq,prefix_merge]
-  exact ⟨hard,fun x => ⟨(h x).1,(h x).2.2.1⟩⟩
+  obtain ⟨p,d,q,z,b,k,i,size,count,singles,ok⟩ :=
+    Indexed.one P _ _ _ (reduction P) (linear P) (fun x y eq =>
+      input_inj x y (Indexed.recovers Interpreter.E.diagram
+        (glyphs Interpreter.controls Interpreter.symbols)
+        (letters Interpreter.controls Interpreter.symbols)
+        (states Interpreter.controls Interpreter.symbols) P start eq))
+  exact ⟨p,d,q,z,b,k,i,size,count,singles,diagonal (fun x => (ok x).1),ok⟩
 
 end Universal
 end JCA.Repeated
