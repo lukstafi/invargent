@@ -29,6 +29,292 @@ let signature_tokens text =
 let equal_signature_tokens a b =
   signature_tokens a = signature_tokens b
 
+type linear_addend =
+  | Add_cst of int * int
+  | Add_lin of int * int * string
+
+(* Round-trip verifier for printed [.gadti] signatures (#546).
+
+   Boundary (fail-closed):
+   - Reads every [val], [external], and [external val] item parsed by
+     [InvarGenT.parse_signature], slicing each item's exact source span from
+     its parser location and verifying its optional doc-comment and header
+     tokens before reprinting its [typ_scheme] with [Terms.pr_typscheme].
+   - Canonicalizes only three benign parser/printer normalizations on both
+     target and reprinted token streams:
+     1. Order of comma-separated binders in [∃v1, ..., vk] headers.
+     2. Order of addends in flat linear [+] sums bounded by delimiter tokens.
+     3. Pivot choice in flat linear [Opti]/[Subopti] guard atoms
+        ([v ≤ max (a1, a2)], [min (a1, a2) ≤ v], [v = min/max (a1, a2)]).
+   - Deliberately does not normalize parentheses, arrows, tuples, type
+     constructors, [∀] binders, nonlinear [*] products, [Eqty]/order/lattice
+     atoms, or [datacons] declarations (whose result indices [extract_datatyp]
+     desugars). *)
+let check_signature_roundtrip ?filename label content =
+  let lident_of_token = function
+    | Parser.LIDENT_ABCRST s
+    | Parser.LIDENT_NUMERIC s
+    | Parser.LIDENT_RESERVED s
+    | Parser.LIDENT_OPQ s
+    | Parser.LIDENT_EFGH s -> Some s
+    | _ -> None in
+  let strip_val_header docu kind item_name tokens =
+    let tokens = match docu, tokens with
+      | Some doc, Parser.DOCUCOMMENT d :: rest when d = doc -> Some rest
+      | None, tokens -> Some tokens
+      | Some _, _ -> None in
+    match tokens with
+    | None -> None
+    | Some tokens ->
+      (match kind, tokens with
+       | Aux.Left _, Parser.EXTERNAL :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | Aux.Right _, Parser.EXTERNAL :: Parser.LIDENT_RESERVED "val"
+                      :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | Aux.Right _, Parser.LIDENT_RESERVED "val" :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | _ -> None) in
+  let take_linear_addend = function
+    | Parser.LPAREN :: Parser.INT n :: Parser.SLASH :: Parser.INT d
+      :: Parser.RPAREN :: Parser.LIDENT_NUMERIC v :: rest
+      when n <> 0 && d > 1 ->
+      Some (Add_lin (n, d, v), rest)
+    | Parser.LPAREN :: Parser.INT n :: Parser.SLASH :: Parser.INT d
+      :: Parser.RPAREN :: rest
+      when n <> 0 && d > 1 ->
+      Some (Add_cst (n, d), rest)
+    | Parser.INT n :: Parser.LIDENT_NUMERIC v :: rest
+      when n <> 0 && n <> 1 && n <> -1 ->
+      Some (Add_lin (n, 1, v), rest)
+    | Parser.MINUS :: Parser.LIDENT_NUMERIC v :: rest ->
+      Some (Add_lin (-1, 1, v), rest)
+    | Parser.LIDENT_NUMERIC v :: rest ->
+      Some (Add_lin (1, 1, v), rest)
+    | Parser.INT n :: rest ->
+      Some (Add_cst (n, 1), rest)
+    | _ -> None in
+  let negate_addend = function
+    | Add_cst (n, d) ->
+      if n = min_int then None else Some (Add_cst (-n, d))
+    | Add_lin (n, d, v) ->
+      if n = min_int then None else Some (Add_lin (-n, d, v)) in
+  let tokens_of_addend = function
+    | Add_cst (n, 1) -> [Parser.INT n]
+    | Add_cst (n, d) ->
+      [Parser.LPAREN; Parser.INT n; Parser.SLASH; Parser.INT d; Parser.RPAREN]
+    | Add_lin (1, 1, v) -> [Parser.LIDENT_NUMERIC v]
+    | Add_lin (-1, 1, v) -> [Parser.MINUS; Parser.LIDENT_NUMERIC v]
+    | Add_lin (n, 1, v) -> [Parser.INT n; Parser.LIDENT_NUMERIC v]
+    | Add_lin (n, d, v) ->
+      [Parser.LPAREN; Parser.INT n; Parser.SLASH; Parser.INT d; Parser.RPAREN;
+       Parser.LIDENT_NUMERIC v] in
+  let tokens_of_sorted_sum addends =
+    let rec join = function
+      | [] -> [Parser.INT 0]
+      | [a] -> tokens_of_addend a
+      | a :: rest -> tokens_of_addend a @ (Parser.PLUS :: join rest) in
+    join (List.sort compare addends) in
+  let take_linear_sum toks =
+    match take_linear_addend toks with
+    | None -> None
+    | Some (first, rest) ->
+      let rec loop acc = function
+        | Parser.PLUS :: rest ->
+          (match take_linear_addend rest with
+           | Some (a, rest') -> loop (a :: acc) rest'
+           | None -> None)
+        | rest -> Some (List.rev acc, rest) in
+      loop [first] rest in
+  let take_opti_pivot toks =
+    match take_linear_addend toks with
+    | Some ((Add_lin (n, _, _) | Add_cst (n, 1)) as pivot, rest)
+      when (match pivot with Add_lin _ -> n > 0 | Add_cst _ -> n = 0) ->
+      Some (pivot, rest)
+    | _ -> None in
+  let subtract_sums lhs rhs =
+    let lhs = match lhs with [Add_cst (0, 1)] -> [] | _ -> lhs in
+    let rhs = match rhs with [Add_cst (0, 1)] -> [] | _ -> rhs in
+    let neg_rhs = List.fold_right (fun a acc ->
+        match acc, negate_addend a with
+        | Some xs, Some na -> Some (na :: xs)
+        | _ -> None) rhs (Some []) in
+    Option.map (fun neg -> lhs @ neg) neg_rhs in
+  let canonicalize_opti_atom atom_toks =
+    let take_pair = function
+      | Parser.LPAREN :: rest ->
+        (match take_linear_sum rest with
+         | Some (a1, Parser.COMMA :: rest) ->
+           (match take_linear_sum rest with
+            | Some (a2, [Parser.RPAREN]) -> Some (a1, a2)
+            | _ -> None)
+         | _ -> None)
+      | _ -> None in
+    let emit_subopti t1 t2 =
+      match t1, t2 with
+      | Some s1, Some s2 ->
+        Some ([Parser.MIN; Parser.LPAREN]
+              @ tokens_of_sorted_sum s1
+              @ [Parser.COMMA]
+              @ tokens_of_sorted_sum s2
+              @ [Parser.RPAREN; Parser.LESSEQUAL; Parser.INT 0])
+      | _ -> None in
+    let emit_opti t1 t2 =
+      match t1, t2 with
+      | Some s1, Some s2 ->
+        Some ([Parser.INT 0; Parser.EQUAL; Parser.MAX; Parser.LPAREN]
+              @ tokens_of_sorted_sum s1
+              @ [Parser.COMMA]
+              @ tokens_of_sorted_sum s2
+              @ [Parser.RPAREN])
+      | _ -> None in
+    match atom_toks with
+    | Parser.MIN :: Parser.LPAREN :: rest ->
+      (match take_linear_sum rest with
+       | Some (a1, Parser.COMMA :: rest) ->
+         (match take_linear_sum rest with
+          | Some (a2, Parser.RPAREN :: Parser.LESSEQUAL :: rhs_toks) ->
+            (match take_opti_pivot rhs_toks with
+             | Some (rhs, []) ->
+               emit_subopti (subtract_sums a1 [rhs]) (subtract_sums a2 [rhs])
+             | _ -> None)
+          | _ -> None)
+       | _ -> None)
+    | _ ->
+      (match take_opti_pivot atom_toks with
+       | Some (lhs, Parser.LESSEQUAL :: Parser.MAX :: rest) ->
+         (match take_pair rest with
+          | Some (a1, a2) ->
+            emit_subopti (subtract_sums [lhs] a1) (subtract_sums [lhs] a2)
+          | None -> None)
+       | Some (lhs, Parser.EQUAL :: Parser.MIN :: rest) ->
+         (match take_pair rest with
+          | Some (a1, a2) ->
+            emit_opti (subtract_sums [lhs] a1) (subtract_sums [lhs] a2)
+          | None -> None)
+       | Some (lhs, Parser.EQUAL :: Parser.MAX :: rest) ->
+         (match take_pair rest with
+          | Some (a1, a2) ->
+            emit_opti (subtract_sums a1 [lhs]) (subtract_sums a2 [lhs])
+          | None -> None)
+       | _ -> None) in
+  let take_ex_binders toks =
+    let rec loop acc = function
+      | tok :: Parser.COMMA :: rest when lident_of_token tok <> None ->
+        loop (tok :: acc) rest
+      | tok :: ((Parser.LBRACKET | Parser.DOT) :: _ as rest)
+        when lident_of_token tok <> None ->
+        Some (List.rev (tok :: acc), rest)
+      | _ -> None in
+    loop [] toks in
+  let split_bracket_contents toks =
+    let rec loop depth acc = function
+      | [] -> None
+      | Parser.RBRACKET :: rest when depth = 0 -> Some (List.rev acc, rest)
+      | Parser.LBRACKET :: rest -> loop (depth + 1) (Parser.LBRACKET :: acc) rest
+      | Parser.RBRACKET :: rest -> loop (depth - 1) (Parser.RBRACKET :: acc) rest
+      | tok :: rest -> loop depth (tok :: acc) rest in
+    loop 0 [] toks in
+  let split_conjuncts toks =
+    let rec loop depth cur acc = function
+      | [] -> List.rev (List.rev cur :: acc)
+      | Parser.LOGAND :: rest when depth = 0 ->
+        loop 0 [] (List.rev cur :: acc) rest
+      | Parser.LBRACKET :: rest ->
+        loop (depth + 1) (Parser.LBRACKET :: cur) acc rest
+      | Parser.RBRACKET :: rest ->
+        loop (max 0 (depth - 1)) (Parser.RBRACKET :: cur) acc rest
+      | tok :: rest -> loop depth (tok :: cur) acc rest in
+    loop 0 [] [] toks in
+  let is_sum_start_prev = function
+    | None -> true
+    | Some (Parser.LPAREN | Parser.COMMA | Parser.LBRACKET
+           | Parser.LOGAND | Parser.LESSEQUAL | Parser.EQUAL) -> true
+    | Some _ -> false in
+  let is_sum_end_next = function
+    | [] -> true
+    | (Parser.RPAREN | Parser.COMMA | Parser.RBRACKET
+      | Parser.LOGAND | Parser.LESSEQUAL | Parser.EQUAL) :: _ -> true
+    | _ -> false in
+  let rec canonicalize_tokens prev = function
+    | [] -> []
+    | Parser.EX :: rest ->
+      (match take_ex_binders rest with
+       | Some (binders, after) ->
+         let sorted = List.sort compare binders in
+         let rec intersperse = function
+           | [] -> []
+           | [b] -> [b]
+           | b :: bs -> b :: Parser.COMMA :: intersperse bs in
+         let emitted = Parser.EX :: intersperse sorted in
+         let last = List.hd (List.rev emitted) in
+         emitted @ canonicalize_tokens (Some last) after
+       | None -> Parser.EX :: canonicalize_tokens (Some Parser.EX) rest)
+    | Parser.LBRACKET :: rest ->
+      (match split_bracket_contents rest with
+       | Some (inside, after) ->
+         let atoms = split_conjuncts inside in
+         let canon_atoms = List.map (fun atom ->
+             match canonicalize_opti_atom atom with
+             | Some canon -> canon
+             | None -> canonicalize_tokens None atom) atoms in
+         let rec join_and = function
+           | [] -> []
+           | [a] -> a
+           | a :: rest -> a @ (Parser.LOGAND :: join_and rest) in
+         (Parser.LBRACKET :: join_and canon_atoms)
+         @ (Parser.RBRACKET :: canonicalize_tokens (Some Parser.RBRACKET) after)
+       | None ->
+         Parser.LBRACKET :: canonicalize_tokens (Some Parser.LBRACKET) rest)
+    | (tok :: rest) as all ->
+      if is_sum_start_prev prev then
+        match take_linear_sum all with
+        | Some (addends, after)
+          when List.length addends >= 2 && is_sum_end_next after ->
+          let emitted = tokens_of_sorted_sum addends in
+          let last = List.hd (List.rev emitted) in
+          emitted @ canonicalize_tokens (Some last) after
+        | _ -> tok :: canonicalize_tokens (Some tok) rest
+      else tok :: canonicalize_tokens (Some tok) rest in
+  Terms.reset_state ();
+  Fun.protect ~finally:Terms.reset_state (fun () ->
+      let lexbuf = Lexing.from_string content in
+      Option.iter (Lexing.set_filename lexbuf) filename;
+      match InvarGenT.parse_signature lexbuf with
+      | items ->
+        List.filter_map (function
+            | Terms.PrimVal (docu, item_name, sch, kind, loc) ->
+              let start = loc.Defs.beg_pos.Lexing.pos_cnum in
+              let stop = loc.Defs.end_pos.Lexing.pos_cnum in
+              if start < 0 || stop < start || stop > String.length content then
+                Some (Printf.sprintf "%s (%s): invalid source span %d..%d"
+                        label item_name start stop)
+              else
+                let raw = String.sub content start (stop - start) in
+                (match strip_val_header docu kind item_name (signature_tokens raw) with
+                 | None ->
+                   Some (Printf.sprintf "%s (%s): unexpected item header in %S"
+                           label item_name raw)
+                 | Some target_tokens ->
+                   let reprinted = Terms.pr_to_str Terms.pr_typscheme sch in
+                   let target_canon = canonicalize_tokens None target_tokens in
+                   let reprinted_canon =
+                     canonicalize_tokens None (signature_tokens reprinted) in
+                   if target_canon = reprinted_canon then None
+                   else
+                     Some (Printf.sprintf
+                             "%s (%s): reprinted scheme differs\n  target:    %s\n  reprinted: %s"
+                             label item_name (String.trim raw) reprinted))
+            | Terms.OrderDecl _ | Terms.LatticeDecl _ | Terms.TypConstr _
+            | Terms.PrimTyp _ | Terms.ValConstr _ -> None
+            | Terms.LetVal _ | Terms.LetRecVal _ ->
+              Some (label ^ ": unexpected let item in parsed signature")) items
+      | exception Defs.Report_toplevel (msg, loc) ->
+        let place = match loc with
+          | None -> label
+          | Some loc -> Format.asprintf "%a" Defs.pr_loc loc in
+        [place ^ " " ^ msg])
+
 let example_path = TestFixtures.example_path
 let floor_path = TestFixtures.fixture_path "bench/floor"
 let floor_dir () = TestFixtures.fixture_dir "bench/floor" ""
@@ -3378,27 +3664,17 @@ let tests =
           |> List.sort String.compare in
         assert_bool "expected .gadti.target fixtures in examples/" (targets <> []);
         let saved_file = !Defs.current_file_name in
-        let parse_errors = List.filter_map (fun file ->
+        let parse_errors = List.concat_map (fun file ->
             let name = Filename.chop_suffix file suffix in
             if Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
-            then None
+            then []
             else (
-              Terms.reset_state ();
               let path = Filename.concat dir file in
+              let content = input_file path in
               Defs.current_file_name := file;
               Fun.protect ~finally:(fun () ->
-                  Defs.current_file_name := saved_file;
-                  Terms.reset_state ()) (fun () ->
-                  match In_channel.with_open_text path (fun input ->
-                      let lexbuf = Lexing.from_channel input in
-                      Lexing.set_filename lexbuf path;
-                      ignore (InvarGenT.parse_signature lexbuf)) with
-                  | () -> None
-                  | exception Defs.Report_toplevel (msg, loc) ->
-                    let place = match loc with
-                      | None -> file
-                      | Some loc -> Format.asprintf "%a" Defs.pr_loc loc in
-                    Some (place ^ " " ^ msg)))) targets in
+                  Defs.current_file_name := saved_file) (fun () ->
+                  check_signature_roundtrip ~filename:path file content))) targets in
         let orphans = List.filter_map (fun file ->
             let name = Filename.chop_suffix file suffix in
             if Hashtbl.mem golden_targets name then None else Some file) targets in
@@ -3406,6 +3682,70 @@ let tests =
           parse_errors
           @ List.map (fun file -> file ^ ": no golden test case compares this target") orphans in
         assert_equal ~printer:(String.concat "\n") [] errors);
+      "#546: signature round-trip check catches silent precedence misparses" >:: (fun () ->
+        let assert_roundtrip_ok label sig_text =
+          assert_equal ~msg:label ~printer:(String.concat "\n")
+            [] (check_signature_roundtrip label sig_text) in
+        let assert_silent_misparse label expected_item sig_text =
+          (* Confirm the broken signature parses silently first, then verify
+             the reprint comparison catches the regrouped scheme. *)
+          Terms.reset_state ();
+          Fun.protect ~finally:Terms.reset_state (fun () ->
+              ignore (InvarGenT.parse_signature (Lexing.from_string sig_text)));
+          match check_signature_roundtrip label sig_text with
+          | [] ->
+            assert_failure (label ^ ": expected reprint mismatch, but check passed")
+          | errs ->
+            let combined = String.concat "\n" errs in
+            assert_bool
+              (Printf.sprintf "%s: expected mismatch for %s, got:\n%s"
+                 label expected_item combined)
+              (contains combined ("(" ^ expected_item ^ "): reprinted scheme differs")) in
+        (* Real motivating fixture (#519 / #546): removing the parens around
+           rowMax's function element inside the returned pair still parses as a
+           five-argument function returning a pair, and must fail the sweep. *)
+        let rowmax_ok = input_file (example_path "liquid_gauss_rowMax_2" ^ ".gadti.target") in
+        assert_roundtrip_ok "liquid_gauss_rowMax_2 intact" rowmax_ok;
+        let rowmax_broken =
+          replace_all rowmax_ok
+            ~sub:"((Integer k → Float → Integer n → ∃k[0 ≤ k ∧\n         k≤max (n, j + -1)].Integer k),\n       Float)"
+            ~by:"(Integer k → Float → Integer n → ∃k[0 ≤ k ∧\n         k≤max (n, j + -1)].Integer k,\n       Float)" in
+        assert_silent_misparse "liquid_gauss_rowMax_2 unparenthesized arrow in pair"
+          "rowMax" rowmax_broken;
+        (* Unparenthesized arrow in a unary constructor wrapping a tuple. *)
+        assert_roundtrip_ok "unary constructor wrapping tuple of arrow"
+          "datatype Box : type\nval f : ∀a, b, c. Box (((a → b), c))";
+        assert_silent_misparse "unparenthesized arrow in Box tuple" "f"
+          "datatype Box : type\nval f : ∀a, b, c. Box (a → b, c)";
+        (* Multi-argument constructor with parenthesized arrow arguments. *)
+        assert_roundtrip_ok "multi-arg constructor with arrows"
+          "datatype Pair : type * type\nval f : ∀a, b, c. Pair ((a → b), (b → c))";
+        (* Right-associated arrow with redundant parens vs left-associated arrow. *)
+        assert_roundtrip_ok "left-associated arrow"
+          "val f : ∀a, b, c. (a → b) → c";
+        assert_silent_misparse "redundant parens on right-associated arrow" "f"
+          "val f : ∀a, b, c. a → (b → c)";
+        (* Unparenthesized tuple containing an existential. *)
+        assert_roundtrip_ok "parenthesized tuple with existential"
+          "val f : ∀b. (∃a.a, b)";
+        assert_silent_misparse "unparenthesized tuple with existential" "f"
+          "val f : ∀b. ∃a.a, b";
+        (* Redundant parens around a linear sum stay caught. *)
+        assert_silent_misparse "redundant parens around linear sum" "f"
+          "val f : ∀n. Integer ((n + 1))";
+        (* Guard formulas: Eqty regrouping and nonlinear * over parens stay caught. *)
+        assert_silent_misparse "Eqty with unparenthesized arrow in tuple" "f"
+          "val f : ∀a, b, c[a = (b → c, b)]. a → b";
+        assert_silent_misparse "nonlinear product over parenthesized sum" "f"
+          "val f : ∀i, k, n[2 * (i + k) = n]. Integer i → Integer k → Integer n";
+        (* Allowed benign normalizations and all val/external header forms pass. *)
+        assert_roundtrip_ok "headers, doc comments, and allowed normalizations"
+          "(** doc *)\n\
+           datatype T : int\n\
+           external raw : ∀i, k, n[i + k + 1 ≤ n]. Integer (n + k + i) → T n\n\
+           external val prim : ∀i, k, n[i = max (2 k + n, k + n + 19)]. Integer i → Bool\n\
+           (** val doc *)\n\
+           val f : ∀i, k, n. Integer i → ∃n, k[0 ≤ n ∧ n ≤ k ∧ i ≤ max (2 k + n, k + n + 19)]. (Integer n, Integer k)");
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
