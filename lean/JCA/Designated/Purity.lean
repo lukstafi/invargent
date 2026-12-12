@@ -8,12 +8,12 @@ variable {S B : Type} {rank : S → Nat}
 
 def Badge (c : Shade) : Raw rank B → Prop
   | .ink d => adj c d
-  | .mark u v => u ≠ v ∧ adj c u ∧ adj c v
+  | .mark u v _ => u ≠ v ∧ adj c u ∧ adj c v
   | _ => False
 
 def Plain (c : Shade) : Raw rank B → Prop
   | .ctor _ t xs => Badge c t ∧ ∀ i, Plain c (xs i)
-  | .mark u v => u ≠ v ∧ adj c u ∧ adj c v
+  | .mark u v _ => u ≠ v ∧ adj c u ∧ adj c v
   | _ => False
 
 theorem painted (h : adj c d) (x : Tree rank) : Plain (B := B) c (paint d x) := by
@@ -35,7 +35,7 @@ theorem badge {t} (h : Near R goal (ink c) t) : Badge c t := by
   cases h with
   | same => rw [← e]; exact refl c
   | shade a => cases e; exact a
-  | marker ne h a => cases e; exact marker_ok (x := ink c) (B := B) (rank := rank) rfl ne h a
+  | marker _ ne h a => cases e; exact marker_ok (x := ink c) (B := B) (rank := rank) rfl ne h a
   | @change _ _ x _ | @reverse _ _ x _ => cases x; cases e
   | _ => cases e
 
@@ -60,7 +60,7 @@ theorem plain {x : Tree rank} {t} (h : Near R goal (paint c x) t) : Plain c t :=
       rw [paint] at e
       cases e
       exact ⟨badge tag,fun i => ih i rfl⟩
-  | marker ne h a =>
+  | marker _ ne h a =>
     exact marker_ok ((congrArg owner e.symm).trans (owner_paint _ _)) ne h a
 
 variable (r : Arc) (i : Index)

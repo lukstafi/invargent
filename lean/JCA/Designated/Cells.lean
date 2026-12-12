@@ -12,7 +12,7 @@ def Next (R : Bool → Rules rank) (goal : B → Shade → Raw rank B)
     (b : B) (c : Shade) (x : Tree rank) (s : Raw rank B) : Raw rank B → Prop
   | .cell a u y t => b = a ∧ Badge c u ∧ Near R goal (paint c x) y ∧ Near R goal s t
   | .stop a d => b = a ∧ step c d ∧ goal b c = paint c x ∧ s = stop b c
-  | .mark u v => u ≠ v ∧ adj c u ∧ adj c v
+  | .mark u v _ => u ≠ v ∧ adj c u ∧ adj c v
   | _ => False
 
 theorem split_cons {x : Tree rank} {s t} (h : Near R goal (cons b c x s) t) :
@@ -29,7 +29,7 @@ theorem split_cons {x : Tree rank} {s t} (h : Near R goal (cons b c x s) t) :
   | byCell tag head tail =>
     cases e
     exact ⟨rfl,badge tag,head,tail⟩
-  | marker ne h a => cases e; exact marker_ok (x := cons b c x s) rfl ne h a
+  | marker _ ne h a => cases e; exact marker_ok (x := cons b c x s) rfl ne h a
   | _ => cases e
 
 variable {phase : Bool}
