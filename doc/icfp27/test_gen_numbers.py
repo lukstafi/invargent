@@ -4,15 +4,17 @@ r"""Regression tests for doc/icfp27/gen_numbers.py and Ubuntu TeX package list s
 Boundary for the Ubuntu TeX package list parsers (`_parse_readme_apt_tex_packages`
 and `_parse_workflow_apt_tex_packages`):
 - Recognized forms (closed allowlist):
-  - `README.md`: a single triple-backtick fenced block containing one
-    backslash-continued command `sudo apt-get install <pkg>...`.
+  - `README.md`: a single column-one triple-backtick fenced block containing one
+    backslash-continued command `sudo apt-get install <pkg>...` (indented fences
+    containing that command fail closed).
   - `.github/workflows/paper.yml`: a single step named
-    `Install TeX packages from README.md` whose literal `run: |` block contains
-    one backslash-continued command
+    `Install TeX packages from README.md` whose literal `run: |` block (dedented
+    by the first non-empty content line's leading space count) contains one
+    backslash-continued command
     `sudo DEBIAN_FRONTEND=noninteractive apt-get install -y <pkg>...`.
-  - Package tokens are split only on ASCII spaces and tabs and must match
-    `^[a-z0-9][a-z0-9+.-]*$` with no duplicates; `\<newline>` pairs are deleted
-    verbatim after removing a YAML literal block's common indentation.
+  - Lines are split on physical newlines (`\n` / `\r\n`) only, POSIX `\<newline>`
+    pairs are deleted verbatim, and package tokens are split only on ASCII spaces
+    and tabs and must match `^[a-z0-9][a-z0-9+.-]*$` with no duplicates.
 - Deliberately not read: prose outside fenced blocks, `tlmgr install` blocks,
   other workflow steps, YAML anchors/folded blocks, or arbitrary shell syntax.
   Missing, duplicated, unclosed, or malformed blocks fail closed with ValueError.
@@ -126,28 +128,53 @@ def _run_gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
 _APT_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 
 
-def _dedent_yaml_literal_block(lines):
-    """Strip common leading ASCII space indentation of a YAML `|` block."""
-    raw_lines = [raw.rstrip("\r\n") for raw in lines]
-    indents = []
-    for line in raw_lines:
-        if line.strip(" \t"):
+def _split_physical_lines(text):
+    """Split only on physical LF/CRLF newlines (never Unicode line separators)."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    if any("\r" in line for line in lines):
+        raise ValueError("bare carriage return in input")
+    return lines
+
+
+def _dedent_yaml_literal_block(lines, *, run_indent):
+    """Strip YAML `|` block scalar indentation taken from the first content line.
+
+    Content after that space prefix (including leading tabs) is preserved for
+    the shell tokenizer; any under-indented non-empty line fails closed.
+    """
+    scalar_indent = None
+    leading_blank_lens = []
+    for line in lines:
+        if line.strip(" "):
             lead_spaces = len(line) - len(line.lstrip(" "))
-            if lead_spaces < len(line) and line[lead_spaces] == "\t":
-                raise ValueError("paper.yml: tab indentation in YAML literal block")
-            indents.append(lead_spaces)
-    if not indents:
+            if lead_spaces <= run_indent:
+                raise ValueError("paper.yml: invalid indentation in YAML literal block")
+            scalar_indent = lead_spaces
+            break
+        leading_blank_lens.append(len(line))
+    if scalar_indent is None:
         return []
-    common = min(indents)
-    return [line[common:] if len(line) >= common else "" for line in raw_lines]
+    if any(n > scalar_indent for n in leading_blank_lens):
+        raise ValueError("paper.yml: over-indented blank line before YAML literal content")
+    prefix = " " * scalar_indent
+    dedented = []
+    for line in lines:
+        if not line.strip(" "):
+            dedented.append("" if len(line) <= scalar_indent else line[scalar_indent:])
+        else:
+            if not line.startswith(prefix):
+                raise ValueError(
+                    "paper.yml: under-indented line in YAML literal block"
+                )
+            dedented.append(line[scalar_indent:])
+    return dedented
 
 
 def _join_backslash_lines(lines):
     """Remove POSIX `\\<newline>` line continuations verbatim, preserving spaces."""
     joined = []
     cur = []
-    for raw in lines:
-        line = raw.rstrip("\r\n")
+    for line in lines:
         if not line.strip(" \t"):
             if cur:
                 raise ValueError("blank line inside backslash-continued command")
@@ -187,24 +214,33 @@ def _validate_packages(tokens, *, source):
 
 
 def _parse_readme_apt_tex_packages(text):
-    """Parse the single `sudo apt-get install` fenced block in README.md."""
+    """Parse the single column-one `sudo apt-get install` fenced block in README.md."""
     matches = []
-    lines = text.splitlines()
+    lines = _split_physical_lines(text)
+    fence_open_re = re.compile(r"^([ \t]*)```")
+    fence_close_re = re.compile(r"^([ \t]*)```[ \t]*$")
     i = 0
     while i < len(lines):
-        if lines[i].strip().startswith("```"):
+        m_open = fence_open_re.match(lines[i])
+        if m_open:
+            open_indent = m_open.group(1)
             block = []
             i += 1
             closed = False
+            close_indent = ""
             while i < len(lines):
-                if lines[i].strip() == "```":
+                m_close = fence_close_re.match(lines[i])
+                if m_close:
                     closed = True
+                    close_indent = m_close.group(1)
                     break
                 block.append(lines[i])
                 i += 1
             if not closed:
                 raise ValueError("README.md: unclosed fenced code block")
             if any(line.lstrip(" \t").startswith("sudo apt-get install ") for line in block):
+                if open_indent or close_indent:
+                    raise ValueError("README.md: indented fenced code block is not supported")
                 cmds = _join_backslash_lines(block)
                 if len(cmds) != 1:
                     raise ValueError(
@@ -229,8 +265,8 @@ def _parse_readme_apt_tex_packages(text):
 
 def _parse_workflow_apt_tex_packages(text):
     """Parse the `Install TeX packages from README.md` step in paper.yml."""
-    lines = text.splitlines()
-    step_re = re.compile(r"^(\s*)-\s+name:\s+Install TeX packages from README\.md\s*$")
+    lines = _split_physical_lines(text)
+    step_re = re.compile(r"^( *)-[ \t]+name:[ \t]+Install TeX packages from README\.md[ \t]*$")
     matches = []
     i = 0
     while i < len(lines):
@@ -241,10 +277,9 @@ def _parse_workflow_apt_tex_packages(text):
             run_indent = None
             while i < len(lines):
                 line = lines[i]
-                stripped = line.strip()
-                if stripped and (len(line) - len(line.lstrip(" "))) <= step_indent:
+                if line.strip(" \t") and (len(line) - len(line.lstrip(" "))) <= step_indent:
                     break
-                if re.match(r"^\s+run:\s*\|\s*$", line):
+                if re.match(r"^ +run:[ \t]*\|[ \t]*$", line):
                     run_indent = len(line) - len(line.lstrip(" "))
                     i += 1
                     break
@@ -254,12 +289,13 @@ def _parse_workflow_apt_tex_packages(text):
             block = []
             while i < len(lines):
                 line = lines[i]
-                stripped = line.strip()
-                if stripped and (len(line) - len(line.lstrip(" "))) <= run_indent:
+                if line.strip(" \t") and (len(line) - len(line.lstrip(" "))) <= run_indent:
                     break
                 block.append(line)
                 i += 1
-            cmds = _join_backslash_lines(_dedent_yaml_literal_block(block))
+            cmds = _join_backslash_lines(
+                _dedent_yaml_literal_block(block, run_indent=run_indent)
+            )
             if len(cmds) != 1:
                 raise ValueError(
                     f"paper.yml: expected 1 apt-get command in step, got {len(cmds)}"
@@ -489,6 +525,19 @@ class TexPackageListSyncTest(unittest.TestCase):
             _parse_readme_apt_tex_packages(indented_readme),
             ["latexmk", "texlive-latex-base", "texlive-publishers"],
         )
+        # Positive control: YAML literal content may contain a tab after the
+        # first content line's space indentation, and the shell splits on it.
+        tab_after_yaml_indent = (
+            "      - name: Install TeX packages from README.md\n"
+            "        run: |\n"
+            "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\\n"
+            "          \tlatexmk texlive-latex-base \\\n"
+            "            texlive-publishers\n"
+        )
+        self.assertEqual(
+            _parse_workflow_apt_tex_packages(tab_after_yaml_indent),
+            ["latexmk", "texlive-latex-base", "texlive-publishers"],
+        )
         # Negative control: `latexmk\` followed by column-1 `texlive-latex-base`
         # concatenates into one shell argument and fails comparison with workflow.
         joined_token_readme = (
@@ -506,7 +555,7 @@ class TexPackageListSyncTest(unittest.TestCase):
             _parse_workflow_apt_tex_packages(sample_workflow),
         )
         # Negative control: same concatenation at the YAML literal block's own
-        # left margin (common indentation stripped before deleting `\<newline>`).
+        # left margin (first-line scalar indentation stripped before deleting `\<newline>`).
         joined_token_workflow = (
             "      - name: Install TeX packages from README.md\n"
             "        run: |\n"
@@ -536,15 +585,23 @@ class TexPackageListSyncTest(unittest.TestCase):
             ),
         )
 
-        # Negative controls: malformed, missing, nonbreaking-space, or
-        # whitespace-after-backslash continuations fail closed.
+        # Negative controls: malformed, missing, indented-fence, Unicode-separator,
+        # nonbreaking-space, or whitespace-after-backslash continuations fail closed.
         for label, bad_readme in (
             ("missing_block", "no apt command here\n"),
             ("unclosed_fence", "```\nsudo apt-get install latexmk\n"),
+            (
+                "indented_fence",
+                "  ```\n  sudo apt-get install latexmk\\\n  texlive-latex-base\n  ```\n",
+            ),
             ("duplicate_pkg", "```\nsudo apt-get install latexmk latexmk\n```\n"),
             ("shell_meta", "```\nsudo apt-get install latexmk; true\n```\n"),
             ("extra_line", "```\nsudo apt-get install latexmk\necho ok\n```\n"),
             ("nbsp_separator", "```\nsudo apt-get install latexmk\u00a0texlive-latex-base\n```\n"),
+            (
+                "unicode_line_sep_after_backslash",
+                "```\nsudo apt-get install latexmk\\\u2028texlive-latex-base\n```\n",
+            ),
             (
                 "space_after_backslash",
                 "```\nsudo apt-get install latexmk \\ \n  texlive-latex-base\n```\n",
@@ -572,6 +629,13 @@ class TexPackageListSyncTest(unittest.TestCase):
                 "          sudo apt-get install -y latexmk\n",
             ),
             (
+                "under_indented_content_line",
+                "      - name: Install TeX packages from README.md\n"
+                "        run: |\n"
+                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\\n"
+                "         latexmk texlive-latex-base\n",
+            ),
+            (
                 "duplicate_pkg",
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
@@ -582,6 +646,12 @@ class TexPackageListSyncTest(unittest.TestCase):
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
                 "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk\u00a0texlive-latex-base\n",
+            ),
+            (
+                "unicode_line_sep_after_backslash",
+                "      - name: Install TeX packages from README.md\n"
+                "        run: |\n"
+                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk\\\u2028texlive-latex-base\n",
             ),
             (
                 "space_after_backslash",
