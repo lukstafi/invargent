@@ -11,35 +11,48 @@ def built : Pattern rank X → Bool
 def marks (nodes : List (Pattern rank X)) (v : X → Tree rank) :=
   (nodes.filter built).map (eval v)
 
-/-- Change the root of each value that no written constructor produces.
-    At a marked value keep the constructor and recurse on the children. -/
-noncomputable def vary (A : Alphabet rank) (ts : List (Tree rank)) : Tree rank → Tree rank
+/-- Keep each constructor that is observed at this value.
+    At an unobserved value the replacement may depend on its root. -/
+noncomputable def replace (f : S → Tree rank) (ts : List (Tree rank)) : Tree rank → Tree rank
   | .node g args =>
-    if Tree.node g args ∈ ts then .node g (fun i => vary A ts (args i))
-    else (A.avoid g).choose
+    if Tree.node g args ∈ ts then .node g (fun i => replace f ts (args i))
+    else f g
+
+noncomputable def vary (A : Alphabet rank) := replace fun g => (A.avoid g).choose
 
 variable (A : Alphabet rank) {nodes : List (Pattern rank X)}
     (closed : Closed nodes) (v : X → Tree rank)
 
 include closed in
-theorem commutes {p : Pattern rank X} (m : p ∈ nodes) :
-    p.eval (vary A (marks nodes v) ∘ v) = vary A (marks nodes v) (p.eval v) := by
+theorem replace_eval (f : S → Tree rank) {p : Pattern rank X} (m : p ∈ nodes) :
+    p.eval (replace f (marks nodes v) ∘ v) = replace f (marks nodes v) (p.eval v) := by
   induction p with
   | hole => rfl
   | node g args ih =>
     have yes : (node g args).eval v ∈ marks nodes v :=
       List.mem_map.mpr ⟨_,List.mem_filter.mpr ⟨m,rfl⟩,rfl⟩
     rw [eval] at yes
-    rw [eval,eval,vary,if_pos yes]
+    rw [eval,eval,replace,if_pos yes]
     congr 1
     funext i
     exact ih i (closed m i)
 
 include closed in
-theorem variation {E : Constraint rank X} (written : Contains nodes E) (ok : Holds E v) :
-    Holds E (vary A (marks nodes v) ∘ v) := by
+theorem replace_holds (f : S → Tree rank) {E : Constraint rank X} (written : Contains nodes E)
+    (ok : Holds E v) : Holds E (replace f (marks nodes v) ∘ v) := by
   intro e mem
-  rw [commutes A closed v (written _ mem).1,commutes A closed v (written _ mem).2,ok _ mem]
+  rw [replace_eval closed v f (written _ mem).1,replace_eval closed v f (written _ mem).2,
+    ok _ mem]
+
+include closed in
+theorem commutes {p : Pattern rank X} (m : p ∈ nodes) :
+    p.eval (vary A (marks nodes v) ∘ v) = vary A (marks nodes v) (p.eval v) :=
+  replace_eval closed v _ m
+
+include closed in
+theorem variation {E : Constraint rank X} (written : Contains nodes E) (ok : Holds E v) :
+    Holds E (vary A (marks nodes v) ∘ v) :=
+  replace_holds closed v _ written ok
 
 /-- All distinct subtrees of a fixed coordinate have to be produced by
     constructor nodes, even if the presentation uses private variables. -/
@@ -50,7 +63,8 @@ inductive Covered (ts : List (Tree rank)) : Tree rank → Prop
 theorem fixed {ts : List (Tree rank)} {t} (eq : vary A ts t = t) : Covered ts t := by
   induction t with
   | node g args ih =>
-    rw [vary] at eq
+    unfold vary at eq
+    rw [replace] at eq
     split at eq
     · rename_i yes
       exact .node yes fun i => ih i (congrFun (eq_of_heq (Tree.node.inj eq).2) i)
@@ -105,5 +119,47 @@ theorem projected_depth (A : Alphabet rank) {E : Constraint rank (X ⊕ B)}
     exact (show Sum.elim (fun i => u (.inl i)) (fun j => u (.inr j)) = u from
       funext fun z => by cases z <;> rfl).symm ▸ ok
   exact (force _ eq).trans same.symm
+
+end JCA.Certificate
+
+
+namespace JCA.Certificate
+variable {S X B : Type} {rank : S → Nat} (z : Zero rank)
+
+def Zero.tree (z : Zero rank) : Tree rank :=
+  .node z.letter fun i => Fin.elim0 (Fin.cast z.nullary i)
+
+noncomputable def prune (ts : List (Tree rank)) := replace (fun _ : S => z.tree) ts
+
+theorem prune_depth (ts : List (Tree rank)) (t : Tree rank) :
+    (prune z ts t).depth ≤ ts.length + 1 := by
+  suffices Covered (z.tree :: ts.map (prune z ts)) (prune z ts t) by
+    simpa only [List.length_cons,List.length_map] using this.depth
+  induction t with
+  | node g args ih =>
+    by_cases yes : Tree.node g args ∈ ts
+    · have m : prune z ts (.node g args) ∈ z.tree :: ts.map (prune z ts) :=
+        .tail _ (List.mem_map.mpr ⟨_,yes,rfl⟩)
+      unfold prune at *
+      rw [replace,if_pos yes] at m ⊢
+      exact .node m ih
+    · unfold prune
+      rw [replace,if_neg yes]
+      exact .node (.head _) fun i => Fin.elim0 (Fin.cast z.nullary i)
+
+include z in
+/-- Shrink all values simultaneously. Any additional equalities between
+    public variables survive because the same map acts on every value. -/
+theorem small_model {nodes : List (Pattern rank (X ⊕ B))} {E : Constraint rank (X ⊕ B)}
+    (closed : Closed nodes) (written : Contains nodes E) {a} (sat : projects E a) :
+    ∃ f : Tree rank → Tree rank, projects E (f ∘ a) ∧
+      ∀ t, (f t).depth ≤ (nodes.filter built).length + 1 := by
+  obtain ⟨b,h⟩ := sat
+  let v := Sum.elim a b
+  let f := prune z (marks nodes v)
+  refine ⟨f,⟨f ∘ b,?_⟩,fun t => ?_⟩
+  · rw [show Sum.elim (f ∘ a) (f ∘ b) = f ∘ v from funext fun x => by cases x <;> rfl]
+    exact replace_holds closed v (fun _ => z.tree) written h
+  · simpa only [marks,List.length_map] using prune_depth z (marks nodes v) t
 
 end JCA.Certificate
