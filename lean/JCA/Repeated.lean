@@ -5,3 +5,4 @@ import JCA.Repeated.Freeze
 import JCA.Repeated.Prefix
 import JCA.Repeated.Rules
 import JCA.Repeated.Reach
+import JCA.Repeated.Forward
