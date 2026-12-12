@@ -1,1 +1,1 @@
-import JCA.OneRigidVar.Collapse
+import JCA.OneRigidVar.Separation
