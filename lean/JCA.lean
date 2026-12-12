@@ -16,3 +16,4 @@ import JCA.Unification
 import JCA.Answers
 import JCA.Presentation
 import JCA.Strategy
+import JCA.StrategyExamples
