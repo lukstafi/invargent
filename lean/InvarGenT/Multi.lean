@@ -41,3 +41,5 @@ import InvarGenT.Multi.Direct
 import InvarGenT.Multi.Stabilize
 import InvarGenT.Multi.DirectCorrect
 import InvarGenT.Multi.DirectExamples
+import InvarGenT.Multi.Sharing
+import InvarGenT.Multi.Linear
