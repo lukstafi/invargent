@@ -26,3 +26,6 @@ import InvarGenT.Multi.Optimal
 import InvarGenT.Multi.Compact
 import InvarGenT.Multi.Controls
 import InvarGenT.Multi.SAT
+import InvarGenT.Multi.Chain
+import InvarGenT.Multi.Blocker
+import InvarGenT.Multi.Sharp
