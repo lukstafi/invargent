@@ -1,4 +1,5 @@
 import InvarGenT.Multi.Solve
+import InvarGenT.Multi.Distinguish
 import InvarGenT.Multi.Single
 import InvarGenT.Multi.Linear
 import InvarGenT.Multi.Tight
