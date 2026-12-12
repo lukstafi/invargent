@@ -13,3 +13,4 @@ import JCA.Colouring.Controls
 import JCA.Colouring.Triples
 import JCA.Colouring.Three
 import JCA.Colouring.ThreeProof
+import JCA.Colouring.ThreeSize
