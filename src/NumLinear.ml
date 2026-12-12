@@ -95,7 +95,7 @@ let eval_w point (vs,c,_) = List.fold_left (fun r (v,k) ->
    If the current feasible point violates a new closed half-space, their
    intersection is feasible exactly when its boundary contains a feasible
    point. Substitution on that boundary removes a coordinate. *)
-let cycle_point ?(pivot=(fun () -> ())) rows =
+let cycle_point ?pivot rows =
   let open CycleLinear in
   let rec solve rows =
     let rec add point kept = function
@@ -103,7 +103,7 @@ let cycle_point ?(pivot=(fun () -> ())) rows =
       | row::rest when eval_w point row <=/ !/0 -> add point (row::kept) rest
       | ([],_,_)::_ -> None
       | (((v,k)::vs,c,lc) as row)::rest ->
-        pivot ();
+        Option.iter (fun charge -> charge (max 1 (List.length kept))) pivot;
         let boundary = mult (!/(-1) // k) (vs,c,lc) in
         let replace = subst_w ~cmp_v:state_cmp_v (VarMap.singleton v boundary) in
         match solve (List.rev_map replace kept) with
