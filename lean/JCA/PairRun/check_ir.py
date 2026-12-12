@@ -6,6 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from JCA.Front.check_ir import IR, check, read_module
+from JCA.LowerRun.check_ir import check_array
 
 
 def check_lookup():
@@ -21,6 +22,7 @@ def check_lookup():
 
 
 if __name__ == "__main__":
+    check_array("PairRun/Render", "PairRun_buildRun___rarg")
     calls = {}
     for folder in ("PairRun", "PairWords", "GroupRun", "Groups", "LowerRun", "Words",
                    "Front", "GuardRun", "DAG"):
@@ -28,7 +30,7 @@ if __name__ == "__main__":
             read_module(path, calls)
 
     shared = {
-        "LowerRun_Meter_normalize", "LowerRun_Meter_array", "PairRun_render",
+        "LowerRun_Meter_normalize", "LowerRun_Meter_length", "PairRun_render",
         "PairRun_markersRun", "PairRun_push", "PairRun_pinRun", "PairRun_codeRun",
     }
     writer = {"GroupRun_Flat_pageRun", "Front_flattenRun"}

@@ -5,16 +5,18 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from JCA.Front.check_ir import IR, check, read_module
+from JCA.LowerRun.check_ir import check_array
 
 
 if __name__ == "__main__":
+    check_array("GroupRun/Render", "GroupRun_buildRun___rarg")
     calls = {}
     for folder in ("GroupRun", "Groups", "LowerRun", "Words", "Front", "GuardRun", "DAG"):
         for path in (IR / folder).glob("*.c"):
             read_module(path, calls)
 
     shared = {
-        "LowerRun_Meter_normalize", "LowerRun_Meter_array", "GroupRun_render",
+        "LowerRun_Meter_normalize", "LowerRun_Meter_length", "GroupRun_render",
         "GroupRun_writeTags", "GroupRun_push", "GroupRun_groupRun",
     }
     writer = {"GroupRun_Flat_pageRun", "Front_flattenRun"}

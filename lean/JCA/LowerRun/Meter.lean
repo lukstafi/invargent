@@ -52,8 +52,9 @@ def map {f : α → β} (body : ∀ x, Run (f x) d) :
       (by rw [List.length_cons,Nat.succ_mul]; omega)
 
 /-- Reading a list and laying out an array. The fee includes a length
-    pass and a second pass allocating and copying the cells. -/
-def array (xs : List α) : Run xs.toArray (5 * xs.length + 2) :=
+    pass and a second pass allocating and copying the cells. Inline
+    the pair so Lean 4.19 reuses the array when projecting both fields. -/
+@[inline] def array (xs : List α) : Run xs.toArray (5 * xs.length + 2) :=
   let size := length xs
   ⟨xs.toArray,size.ticks + 3 * size.result + 1,rfl,
     by have := size.bound; rw [size.correct]; omega⟩
