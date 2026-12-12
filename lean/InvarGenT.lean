@@ -38,3 +38,4 @@ import InvarGenT.Symbolic.Solver
 import InvarGenT.Lattice.Bits
 import InvarGenT.Lattice.Evaluate
 import InvarGenT.Lattice.Capture
+import InvarGenT.Lattice.Separate
