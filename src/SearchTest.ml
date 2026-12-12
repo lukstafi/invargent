@@ -377,15 +377,17 @@ let tests = "Search" >::: [
       end in
       let module H = TermHost.Make (struct let sorts = [Sort.Sort (module N); Sort.Sort (module O)] end)
           (struct let phantom_family _ = [] end) in
-      let guards = [[], dummy_loc; [A (Num_atom excluded)], dummy_loc; [A (Order_atom ord)], dummy_loc;
+      let guards_of pairs =
+        List.map (fun (cell, loc) -> Sort.{cell; premise = cell; loc}) pairs in
+      let guards = guards_of [[], dummy_loc; [A (Num_atom excluded)], dummy_loc; [A (Order_atom ord)], dummy_loc;
                     [A (Order_atom ord); A (Num_atom excluded)], dummy_loc] in
       (match H.abd ~settings:Settings.default ~sort_negatives:true ~call_inputs:[] empty_q
                (host_call ~bvs:VarSet.empty ~has_guards:true) ~discard:H.no_discard [] guards with
        | Ok ((_, _, (_, [A (Num_atom found)])), _) -> assert_equal positive found
        | _ -> assert_failure "expected the first sort's answer");
-      assert_equal [[], dummy_loc; [excluded], dummy_loc; [excluded], dummy_loc] !seen_num;
+      assert_equal (guards_of [[], dummy_loc; [excluded], dummy_loc; [excluded], dummy_loc]) !seen_num;
       assert_equal ~msg:"only the mixed guard has a later consumer" 1 !mixed_checks;
-      assert_equal [[ord], dummy_loc] !seen_order);
+      assert_equal (guards_of [[ord], dummy_loc]) !seen_order);
 
   "mixed and all-dead disjunctions drop dead arms" >:: (fun () ->
       let open Defs in

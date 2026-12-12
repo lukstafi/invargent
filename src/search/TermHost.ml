@@ -77,13 +77,16 @@ module Make
       Some (fvs_formula (unsep_formulas br.conclusion), MS.extend MS.empty_state facts)
     with Contradiction _ -> None
 
-  let negatives solve_guard guards =
-    List.filter_map (fun (f, loc) ->
-        try let p = solve_guard f in check early_sorts p; Some (p, loc)
+  let negatives solve_guard project guards =
+    List.filter_map (fun (g : formula Sort.negative) ->
+        try
+          let cell = solve_guard g.cell in
+          check early_sorts cell;
+          Some (project g cell)
         with Contradiction _ -> None) guards
 
   let term_exclusions q bvs states guards =
-    let candidates (p, _) =
+    let candidates p =
       List.filter_map (function
           | v, (TCons (name, _), loc) when VarSet.mem v bvs ->
             let names = List.filter (fun n ->
@@ -106,9 +109,11 @@ module Make
     let rec loop first vs answers guards = function
       | [] -> vs, List.concat (List.rev answers)
       | Sort.Sort (module S) :: tail ->
-        let negatives = List.filter_map (fun (sep, loc) ->
-            let f = S.part sep in
-            if f <> [] || (first && empty sep) then Some (f, loc) else None) guards in
+        let negatives = List.filter_map (fun Sort.{cell; premise; loc} ->
+            let f = S.part cell in
+            if f <> [] || (first && empty cell) then
+              Some Sort.{cell = f; premise = S.part premise; loc}
+            else None) guards in
         let brs = List.map (fun (br, (p, c)) ->
             br.input.is_nonrec, br.input.chi_pos,
             S.part p @ S.part br.premise, S.part c @ S.part br.conclusion) branches in
@@ -117,7 +122,7 @@ module Make
         | Error (exn, more) -> flags := Problem.merge_flags !flags more; raise exn
         | Ok ((new_vs, answer), more) ->
           flags := Problem.merge_flags !flags more;
-          let guards = if tail = [] then [] else List.filter (fun (sep, _) ->
+          let guards = if tail = [] then [] else List.filter (fun Sort.{cell = sep; _} ->
               let needed = List.exists (fun (Sort.Sort (module Next)) ->
                   Next.part sep <> []) tail in
               needed && (let part = S.part sep in
@@ -138,10 +143,11 @@ module Make
       let branches = List.filter_map (prepare q ~nodeadcode:settings.Settings.nodeadcode ~flags) inputs in
       let call_states = List.filter_map sample_validation call_inputs in
       let states = call_states @ List.filter_map (validation q) branches in
-      let prior = if call.neg_before_abd then negatives (unify ~use_quants:false q) guards
+      let prior = if call.neg_before_abd then
+          negatives (unify ~use_quants:false q) (fun _ p -> p) guards
         else [] in
       let neg_validate (_, ans) =
-        List.fold_left (fun count (p, _) ->
+        List.fold_left (fun count p ->
             try ignore (combine_sbs ~use_quants:false q [p.cnj_typ; ans]); count + 1
             with Contradiction _ -> count) 0 prior in
       let excluded = term_exclusions q call.bvs states prior in
@@ -151,7 +157,14 @@ module Make
           ~validation:states ~neg_validate ~discard:discard.terms ~flags
           ((sep_formulas [], excluded) :: terms) in
       let guards = if sort_negatives then
-          negatives (fun f -> combine_sbs ~use_quants:false q ~more_phi:f [ans]) guards
+          let solve_guard f = combine_sbs ~use_quants:false q ~more_phi:f [ans] in
+          negatives solve_guard (fun g cell ->
+              (* The term answer can link a pattern local to an index parameter.
+                 A failed projection must never discard the full guard. *)
+              let premise =
+                if g.cell == g.premise then cell
+                else try solve_guard g.premise with Contradiction _ -> sep_formulas [] in
+              Sort.{cell; premise; loc = g.loc}) guards
         else [] in
       let vs, atoms = run_sorts ~settings q call ~discard ~flags
           (List.combine branches (List.tl residuals)) guards in

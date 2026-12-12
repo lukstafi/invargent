@@ -6,6 +6,12 @@
 
 exception Charge_limit
 
+type 'f negative = {
+  cell : 'f;
+  premise : 'f;
+  loc : Defs.loc;
+}
+
 type abd_call = {
   bvs : Defs.VarSet.t;
   rigid_params : Defs.VarSet.t;
@@ -96,7 +102,7 @@ module type S = sig
   val abd :
     settings:Settings.t ->
     Defs.quant_ops -> abd_call -> discard:formula list ->
-    negatives:(formula * Defs.loc) list ->
+    negatives:formula negative list ->
     (bool * (Problem.Pred.t * Terms.hvsubst) list * formula * formula) list ->
     ((Defs.var_name list * formula) * Defs.solver_flags,
      exn * Defs.solver_flags) result
@@ -167,7 +173,7 @@ module type HOST = sig
     Defs.quant_ops -> abd_call ->
     discard:discard ->
     Problem.abd_branch list ->
-    (Terms.formula * Defs.loc) list ->
+    Terms.formula negative list ->
     ((Defs.VarSet.t * Terms.subst * Terms.answer) * Defs.solver_flags,
      exn * Defs.solver_flags) result
 

@@ -571,6 +571,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       ~discard ~verif_cns brs
 
   let abd ~settings q (call : Sort.abd_call) ~discard ~negatives brs =
+    let negatives = List.map (fun Sort.{cell; loc; _} -> cell, loc) negatives in
     let abd_bvs =
       if VarSet.is_empty call.bvs || VarSet.is_empty call.rigid_params then call.bvs
       else

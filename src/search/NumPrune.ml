@@ -346,8 +346,16 @@ let prune_redundant env q ?(allow_weakening = false) ?localvs ?(guard = [])
     | _ -> [], cnj in
   prune_redund env ~allow_weakening ~cmp_v ~cmp_w (more_guard @ guard) cnj
 
-let simplify env q ?(keepvs = VarSet.empty) ?localvs ?(guard = []) elimvs cnj =
-  let cmp_v = make_cmp q in
+let simplify env q ?(keepvs = VarSet.empty) ?localvs ?(guard = [])
+    ?(last = VarSet.empty) elimvs cnj =
+  let base_cmp = make_cmp q in
+  let cmp_v =
+    if VarSet.is_empty last then base_cmp
+    else fun v w ->
+      match VarSet.mem v last, VarSet.mem w last with
+      | true, false -> 1
+      | false, true -> -1
+      | _ -> base_cmp v w in
   let cmp_w = order_rows cmp_v in
   let eqs, ineqs, optis, suboptis = solve ~cnj ~cmp_v ~cmp_w q.uni_v in
   let eqs =

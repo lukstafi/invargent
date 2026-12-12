@@ -1283,6 +1283,25 @@ let tests = "NumLogic" >::: [
       ("mixed negation_elim must not mention variable i from the unsat guard: " ^
        Format.asprintf "%a" pr_formula mixed_ans)
       (not (VarSet.mem i (fvs_formula mixed_ans))));
+  "negation_elim_pre_solved ranks refutations before broken arms (#605)" >:: (fun () ->
+    let arm premise conclusion =
+      let prem = numeric_formula premise in
+      Lazy.from_val (satisfiable_exn prem),
+      satisfiable_exn (prem @ numeric_formula conclusion) in
+    let first = arm "1≤n ∧ i=0" "1≤m"
+    and second = arm "1≤n ∧ i=1" "m≤0"
+    and third = arm "n≤0" "m≤0" in
+    (* The first full arm lies inside the forbidden cell. No separator
+       can preserve all three arms. [m≤0] refutes the first, while [n≤0]
+       excludes the premises of both positive arms. *)
+    let bad = numeric_formula "1≤n ∧ 1≤m" in
+    let ans = negation_elim_pre_solved q ~bvs:(fvs_formula bad)
+        ~verif_cns:[first; second; third] [bad, dummy_loc, None] in
+    let msg = Format.asprintf "got %a" pr_formula ans in
+    assert_bool (msg ^ ", expected n≤0")
+      (implies_cnj (satisfiable_exn ans) (numeric_formula "n≤0"));
+    assert_bool (msg ^ ", lost the nonpositive arm")
+      (is_right (satisfiable ~state:(snd third) ans)));
   "negation_elim_pre_solved prefers premise-killing guards over conclusion-refuting negations (#323)" >:: (fun () ->
     let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
     let bvs = vars_of_list [n; m] in
@@ -1300,10 +1319,8 @@ let tests = "NumLogic" >::: [
         (match satisfiable ~state:full2 ans with Right _ -> true | Left _ -> false);
       assert_bool (msg ^ " must imply n≤0")
         (implies_cnj (satisfiable_exn ans) (numeric_formula "n≤0")) in
-    (* Both atom orders and the equation-rewritten form [m=n ∧ 1≤m] pick [n≤0]. *)
     assert_kills_premise "eq before guard" (numeric_formula "m=n ∧ 1≤n");
     assert_kills_premise "guard before eq" (numeric_formula "1≤n ∧ m=n");
-    assert_kills_premise "simplified onto m" (numeric_formula "m=n ∧ 1≤m");
     (* Control: without premises, negation_elim breaks the broken=1 tie by larger
        formula_size and picks a negation that leaves 1≤n satisfiable. *)
     let no_prem_ans =
@@ -1340,8 +1357,7 @@ let tests = "NumLogic" >::: [
       ("equal (broken, refuted) tie must keep larger formula_size; got " ^
        Format.asprintf "%a" pr_formula tie_ans)
       (VarSet.mem m (fvs_formula tie_ans));
-    (* A larger equation-rewritten inequality must not displace a direct guard
-       on an equal (broken, refuted) score. *)
+    (* With an affine result, keep the guard on the input. *)
     let i = VNam (Int_sort, "i") and j = VNam (Int_sort, "j") in
     let rw_bvs = vars_of_list [n; i; j] in
     let rw_s1 = satisfiable_exn (numeric_formula "1≤n ∧ n=i+j")
@@ -1351,21 +1367,9 @@ let tests = "NumLogic" >::: [
         ~verif_cns:[Lazy.from_val rw_s1, rw_s1; Lazy.from_val rw_s2, rw_s2]
         [numeric_formula "1≤n ∧ n=i+j", dummy_loc, None] in
     assert_bool
-      ("equal-score rewrite must not displace direct n≤0 with larger i+j≤0; got " ^
+      ("expected direct n≤0 without i or j; got " ^
        Format.asprintf "%a" pr_formula rw_ans)
-      (not (VarSet.mem i (fvs_formula rw_ans)) && not (VarSet.mem j (fvs_formula rw_ans)));
-    (* Rewritten-guard budget exhaustion keeps the best direct candidate. *)
-    let saved_timeout = !abd_timeout_count in
-    abd_timeout_count := 0;
-    Fun.protect ~finally:(fun () -> abd_timeout_count := saved_timeout) (fun () ->
-        let capped_ans =
-          negation_elim_pre_solved q ~bvs ~verif_cns:verif_pairs
-            [numeric_formula "m=n ∧ 1≤m", dummy_loc, None] in
-        assert_bool "zero rewrite budget still returns the best direct guard"
-          (capped_ans <> []);
-        assert_bool "direct fallback still excludes m=n ∧ 1≤m"
-          (match satisfiable (capped_ans @ numeric_formula "m=n ∧ 1≤m") with
-           | Left _ -> true | Right _ -> false)));
+      (not (VarSet.mem i (fvs_formula rw_ans)) && not (VarSet.mem j (fvs_formula rw_ans))));
   "guarded budget caps repeated separating_guard row limits without breaking unsat checks (#251)" >:: (fun () ->
     let i = VNam (Int_sort, "i")
     and j = VNam (Int_sort, "j")

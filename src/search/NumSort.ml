@@ -296,7 +296,7 @@ module Make
               else Some (List.filter (fun a ->
                   VarSet.subset (NumDefs.fvs_atom a) call.rigid_params) prem))
             verif_brs_num
-          @ List.filter_map (fun (cnj, _) ->
+          @ List.filter_map (fun Sort.{cell = cnj; _} ->
               if VarSet.disjoint call.rigid_params (NumDefs.fvs_formula cnj) then None
               else Some (List.filter (fun a ->
                   VarSet.subset (NumDefs.fvs_atom a) call.rigid_params) cnj))
@@ -443,10 +443,29 @@ module Make
                  with Contradiction _ -> None)
               verif_brs_num in
           let neg_keep_vs = VarSet.union bvs call.rigid_params in
+          (* A lowered guard can compare locals, as in [l ≤ k] under
+             [l = 1 ∧ k = n]. Follow enclosing bindings up to the parameters.
+             Following them through parameters would protect results too. *)
+          let premise_params premise =
+            let rec follow vs equations =
+              let locals = VarSet.diff vs neg_keep_vs in
+              let linked, rest = List.partition (fun vars ->
+                  not (VarSet.disjoint locals vars)) equations in
+              match linked with
+              | [] -> VarSet.inter vs neg_keep_vs
+              | _ -> follow (List.fold_left VarSet.union vs linked) rest in
+            let vs = NumDefs.fvs_formula premise in
+            if VarSet.subset vs neg_keep_vs then vs
+            else
+              let bindings = List.filter_map (function
+                  | NumDefs.Eq _ as a -> Some (NumDefs.fvs_atom a)
+                  | _ -> None) (concluded_under ~strict:true premise) in
+              follow vs bindings in
           let num_neg_cns = map_some
-              (fun (cnj, lc) ->
+              (fun Sort.{cell = cnj; premise; loc = lc} ->
                  let elimvs = VarSet.diff (NumDefs.fvs_formula cnj) neg_keep_vs in
-                 try Some (cnj, snd (NumPrune.simplify env q elimvs cnj), lc)
+                 let last = premise_params premise in
+                 try Some (cnj, snd (NumPrune.simplify env q ~last elimvs cnj), lc)
                  with Contradiction _ -> None)
               negatives in
           let sorted_live cnj =

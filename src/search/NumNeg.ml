@@ -302,9 +302,8 @@ let negation_elim_pre_solved
         (0, 0) verif_cns in
     broken, refuted, formula_size d in
   let better (b1, r1, s1) (b2, r2, s2) =
-    b1 < b2 || (b1 = b2 && (r1 < r2 || (r1 = r2 && s1 > s2))) in
-  let strictly_better_br (b1, r1, _) (b2, r2, _) =
-    b1 < b2 || (b1 = b2 && r1 < r2) in
+    (* A refuted arm still admits the input but contradicts the result. *)
+    r1 < r2 || (r1 = r2 && (b1 < b2 || (b1 = b2 && s1 > s2))) in
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
   let cmp_v v1 v2 =
@@ -351,70 +350,20 @@ let negation_elim_pre_solved
            VarSet.exists foreign_uni vs || not (rigid_anchored vs) in
          let guard_cnj, cnj = List.partition is_guard_atom cnj in
          NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj, loc) neg_cns in
-  let try_candidate ?(cmp = better) ?key ((_, sel) as acc) d =
+  let try_candidate ?key ((_, sel) as acc) d =
     if not (cand_scope_ok d) then acc
     else
       let key = match key with Some k -> k | None -> score d in
-      if cmp key sel then (d, key) else acc in
-  let try_leq ?cmp loc acc lhs rhs =
+      if better key sel then (d, key) else acc in
+  let try_leq loc acc lhs rhs =
     let w = NumDefs.diff lhs rhs in
     let k = denom w in
     match NumDefs.scale_term_big_int (Big_int.minus_big_int k) w with
     | None -> acc
-    | Some lhs -> try_candidate ?cmp acc [Leq (lhs, Cst (-1, 1), loc)] in
-  let try_rewritten_leqs loc cnj acc =
-    let eq_rows = map_some (function
-        | Eq (lhs, rhs, lc) ->
-          let vars, _, _ as row =
-            diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs) in
-          if vars <> [] && List.for_all (fun (m, _) -> List.length m = 1) vars
-          then Some row else None
-        | _ -> None) cnj in
-    if eq_rows = [] then acc
-    else
-      let seen = Hashtbl.create 16 in
-      let leq_rows = map_some (function
-          | Leq (lhs, rhs, lc) ->
-            let row =
-              diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs) in
-            (match expand_atom_opt false row with
-             | Some (Leq (l, r, _)) -> Hashtbl.replace seen (l, r) ()
-             | _ -> ());
-            Some row
-          | _ -> None) cnj in
-      let budget = ref env.knobs.abd_timeout_count in
-      let best = ref acc in
-      let exception Rewrite_done in
-      let stop () =
-        !budget <= 0 ||
-        match !best with _, (0, _, _) -> true | _ -> false in
-      (try
-         List.iter (fun (eq_vars, _, _ as eq_w) ->
-             List.iter (fun (ineq_vars, _, _ as ineq_w) ->
-                 List.iter (fun (m, c_eq) ->
-                     if stop () then raise Rewrite_done;
-                     match m with
-                     | [_] when c_eq <>/ !/0 ->
-                       (match List.assoc_opt m ineq_vars with
-                        | Some c_in when c_in <>/ !/0 ->
-                          decr budget;
-                          let elim_w =
-                            sum_w ~cmp_v ineq_w (mult (minus_num (c_in // c_eq)) eq_w) in
-                          let elim_vars, _, _ = elim_w in
-                          if elim_vars <> [] then
-                            (match expand_atom_opt false elim_w with
-                             | Some (Leq (lhs, rhs, _))
-                               when not (Hashtbl.mem seen (lhs, rhs)) ->
-                               Hashtbl.add seen (lhs, rhs) ();
-                               best := try_leq ~cmp:strictly_better_br loc !best lhs rhs
-                             | _ -> ())
-                        | _ -> ())
-                     | _ -> ()) eq_vars) leq_rows) eq_rows
-       with Rewrite_done -> ());
-      !best in
+    | Some lhs -> try_candidate acc [Leq (lhs, Cst (-1, 1), loc)] in
   let n_live = List.length live in
   let res = concat_map (fun (cnj, loc) ->
-      let acc = List.fold_left
+      let d, _ = List.fold_left
           (fun acc c ->
              match c with
              | Leq (lhs, rhs, _) -> try_leq loc acc lhs rhs
@@ -444,10 +393,6 @@ let negation_elim_pre_solved
                      Leq (lhs2, Cst (-1, 1), loc)]
                 | _ -> acc))
           ([], (n_live, n_live, 0)) cnj in
-      let d, _ =
-        match acc with
-        | _, (0, _, _) -> acc
-        | _ -> try_rewritten_leqs loc cnj acc in
       d) public in
   (* A fixed unit gap can eliminate a live fractional instance, and two
      independently chosen sides can eliminate it only in conjunction.
