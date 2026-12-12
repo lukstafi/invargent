@@ -31,3 +31,4 @@ import JCA.Constants.Witness
 import JCA.Constants.Input
 import JCA.Constants.Language
 import JCA.Constants.Meter
+import JCA.Constants.Machine
