@@ -53,3 +53,4 @@ import JCA.OffsetRun.Fourth
 import JCA.OffsetRun.CurveSAT
 import JCA.OffsetRun.CurvePrefix
 import JCA.OffsetRun.Tally
+import JCA.OffsetRun.CurveHigh
