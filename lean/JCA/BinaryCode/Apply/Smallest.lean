@@ -59,3 +59,58 @@ theorem smallest_size {I C : Type} [DecidableEq I] [DecidableEq C] (M : Chains.S
   exact h
 
 end JCA.BinaryCode
+
+/- Run both sides of the complete binary compiler with one ordinary
+   slot and no watched coordinates. The first observation is an atom,
+   the second a fork. Requesting the atom twice breaks the second row. -/
+namespace JCA.BinaryCode.Packed
+open RationalTrees RationalReplay RationalWire
+
+def xs : Binary.Cover Empty := ⟨[],fun x => nomatch x⟩
+def qs : Binary.Cover Unit := ⟨[()],by simp⟩
+
+def pin (b : Bool) : PinsFor Empty Unit := fun _ =>
+  if b then ⟨.fork,fun _ => Pins.atomPin.term⟩ else Pins.atomPin
+
+def demand (ok b : Bool) := premise qs.items (pin (ok && b))
+def trial (ok : Bool) := single xs qs pin (demand ok)
+
+def sizes (ok : Bool) :=
+  let o := trial ok
+  [occurrences (o.D false),occurrences (o.C false),
+   occurrences (o.D true),occurrences (o.C true)]
+
+/-- info: ([6, 6, 108, 108], [6, 6, 108, 210]) -/
+#guard_msgs in
+#eval (sizes false,sizes true)
+
+theorem valid : Admissible pin := by
+  constructor
+  · intro q h; cases h
+  · intro b v q
+    cases b
+    · exact .atom
+    · have eq : ports (pin true) v q = fork atom atom := by
+        apply congrArg (Rational.Tree.node (rank := arity) (Letter.fork (X := Empty)))
+        funext i
+        simp only [fork,ite_self]
+        rfl
+      rw [eq]
+      exact .left .atom
+  · exact fun _ _ {_ _} _ _ => Subsingleton.elim _ _
+
+theorem accepts (ok : Bool) : (trial ok).Yes ↔ ok = true := by
+  rw [trial,single_iff _ _ _ _ valid,reduction (detects _) (supplies _) valid]
+  constructor
+  · rintro ⟨_,w,_,_,_,r,_⟩
+    have eq := (holds_premise qs.complete (pin (ok && true)) (ports (pin true) w) w).mp r
+    cases ok
+    · cases (Rational.Tree.node.inj (congrFun eq ())).1
+    · rfl
+  · rintro rfl
+    refine ⟨Empty.elim,Empty.elim,(fun x => nomatch x),(fun x => nomatch x),
+      ?_,?_,fun x => nomatch x⟩
+    · exact (holds_premise qs.complete (pin false) _ _).mpr rfl
+    · exact (holds_premise qs.complete (pin true) _ _).mpr rfl
+
+end JCA.BinaryCode.Packed
