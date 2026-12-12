@@ -33,9 +33,7 @@ def singleRun (a : T) :
     fun cs eq => (Word.compile a cs).weaken
       (Word.budget_mono (by rw [eq]; exact sat_limit U mono alphabet is D C))
 
-def singleExecute (a : T) :=
-  let r := singleRun U mono alphabet is D C a
-  (r.result,r.ticks)
+def singleExecute (a : T) := record (singleRun U mono alphabet is D C a)
 
 variable (a : T) (A : Alphabet rank) (all : ∀ s, s ∈ alphabet) (cover : ∀ i, i ∈ is)
 include A all cover
@@ -47,9 +45,10 @@ theorem single_reduction :
     Direct.cells out.1.2 ≤ Direct.singleBound 1 * (l+1)^5 ∧
     (Solvable out.1.2 ↔ HasPrefixAnswer U D C) := by
   intro l
-  simp only [singleExecute]
-  refine ⟨Nat.le_trans (singleRun U mono alphabet is D C a).bound (single_degree l),?_⟩
-  rw [(singleRun U mono alphabet is D C a).correct]
+  unfold singleExecute
+  refine report (singleRun U mono alphabet is D C a) (single_degree l)
+    (fun out => Direct.cells out.2 ≤ Direct.singleBound 1 * (l+1)^5 ∧
+      (Solvable out.2 ↔ HasPrefixAnswer U D C)) ?_
   refine ⟨?_,(Word.solvable _ _).trans (Direct.prefix_sat U mono alphabet is D C A all cover)⟩
   have bound := Nat.mul_le_mul_left 28 (Direct.sat_size U mono alphabet is D C)
   rw [← Word.output_size a,← Nat.mul_assoc] at bound
@@ -67,8 +66,9 @@ theorem single_plain :
 theorem single_tiny :
     let out := (singleExecute U mono alphabet is D C a).1
     (∃ τ, Satisfies τ out.2 ∧ ∀ i, (τ i).length ≤ 2) ↔ HasPrefixAnswer U D C := by
-  simp only [singleExecute]
-  rw [(singleRun U mono alphabet is D C a).correct]
+  unfold singleExecute
+  refine report_result (singleRun U mono alphabet is D C a)
+    (fun out => (∃ τ, Satisfies τ out.2 ∧ ∀ i, (τ i).length ≤ 2) ↔ HasPrefixAnswer U D C) ?_
   exact (Unary.Links.tiny_iff a _ _ _ (Direct.simple is _)).trans
     (Direct.guarded_iff (U := U) (mono := mono) (D := D) (C := C) (Monadic.listed all) cover A)
 
