@@ -61,18 +61,22 @@ def inject (i : I) : X ⊕ Nat → Variables X I :=
 def joint (is : List I) (parts : I → Branches A X) :=
   combine (fun i => rename (inject i) (parts i)) is
 
+theorem extract {is : List I} {parts : I → Branches A X}
+    (cover : ∀ i, i ∈ is) {σ} (ok : Accepts σ (joint is parts)) (i : I) :
+    Possible (fun x => σ (.inl x)) (fun _ => []) 0 (parts i) := by
+  obtain ⟨s,m,h⟩ := (rename_iff _ _).mp (combine_iff.mp ok i (cover i))
+  refine ⟨s,m,fun j => σ (.inr (i,j)),fun _ ht => (Nat.not_lt_zero _ ht).elim,?_⟩
+  have eq : σ ∘ inject i =
+      Sum.elim (fun x => σ (.inl x)) (fun j => σ (.inr (i,j))) := by
+    funext x; cases x <;> rfl
+  rwa [eq] at h
+
 theorem joint_iff {is : List I} (cover : ∀ i, i ∈ is) (parts : I → Branches A X) :
     (∃ σ, Accepts σ (joint is parts)) ↔
       ∃ μ, ∀ i, Possible μ (fun _ => []) 0 (parts i) := by
   constructor
   · rintro ⟨σ,h⟩
-    refine ⟨fun x => σ (.inl x),fun i => ?_⟩
-    obtain ⟨s,m,ok⟩ := (rename_iff _ _).mp (combine_iff.mp h i (cover i))
-    refine ⟨s,m,fun j => σ (.inr (i,j)),fun _ lt => (Nat.not_lt_zero _ lt).elim,?_⟩
-    have eq : σ ∘ inject i =
-        Sum.elim (fun x => σ (.inl x)) (fun j => σ (.inr (i,j))) := by
-      funext x; cases x <;> rfl
-    rwa [eq] at ok
+    exact ⟨_,extract cover h⟩
   · rintro ⟨μ,h⟩
     have pick (i) : ∃ τ, Accepts (Sum.elim μ τ) (parts i) := by
       obtain ⟨s,m,τ,_,ok⟩ := h i
