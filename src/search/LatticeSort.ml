@@ -569,10 +569,11 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
   (* Whether [(a, b)] is a pure lower or upper bound on a local existential [f]
      whose pure join or meet witness stays in scope of every variable it
      depends on (#541). *)
-  let witnessable_local_existential q ~bvs poset prem_st concl a b =
+  let witnessable_local_existential q ~bvs ~upward_of poset prem_st concl a b =
     let is_local_ex f = not (q.uni_v f) && not (VarSet.mem f bvs) in
     let dep_in_scope f w =
-      if q.uni_v w || VarSet.mem w bvs then q.cmp_v w f = Left_of
+      if q.uni_v w then q.cmp_v w f = Left_of && upward_of w f
+      else if VarSet.mem w bvs then q.cmp_v w f = Left_of
       else q.cmp_v w f <> Right_of in
     let term_in_scope f t = VarSet.for_all (dep_in_scope f) (fvs_term t) in
     let all_edges = lazy (
@@ -594,7 +595,16 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =
     let a = normalize_term ~poset a and b = normalize_term ~poset b in
     let is_ext = function Bot | Top -> true | _ -> false in
-    let implies_leq = LatticeLogic.implies_leq poset prem_st in
+    (* Cache [implies_leq] across candidate generation and promotion so
+       reverse-entailment checks are not solved twice on compound premises. *)
+    let implies_cache = Hashtbl.create 32 in
+    let implies_leq x y =
+      match Hashtbl.find_opt implies_cache (x, y) with
+      | Some res -> res
+      | None ->
+        let res = LatticeLogic.implies_leq poset prem_st x y in
+        Hashtbl.add implies_cache (x, y) res;
+        res in
     let k = poset_const_count poset in
     let const_terms =
       Bot :: Top :: List.init k (fun i -> Const (poset_name_of_id poset (i + 1))) in
@@ -615,7 +625,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
         ~pool:(branch_terms @ bvs_terms @ const_terms)
         (a, b) in
     let pairs =
-      if witnessable_local_existential q ~bvs poset prem_st concl a b then
+      if witnessable_local_existential q ~bvs ~upward_of poset prem_st concl a b then
         let is_exact_no_ext (u, v) =
           (not (is_ext u) || u = a) &&
           (not (is_ext v) || v = b) &&

@@ -865,20 +865,56 @@ let tests = "LatticeSort" >::: [
           assert_bool ("expected parameter bound B <= q; got: " ^ pr_formula ans_np_n)
             (List.exists (eq_atom (leq (c "B") (LVar qv))) ans_np_n);
 
-          (* Boundary control 2: mixed/complement bounds stay ineligible for promotion. *)
+          (* Boundary control 2: mixed/complement bounds in prem leave B <= f
+             unentailed and ineligible for promotion, so N.abd falls back to
+             B <= e just like O.abd. *)
+          let e2 = v "e2" in
+          let q_comp = make_q
+              ~uni_v:(fun x -> x = e || x = e2)
+              ~upward_of:(fun a b -> (a = e || a = e2) && b = f)
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if (a = e || a = e2) && b = f then Left_of
+                  else if a = f && (b = e || b = e2) then Right_of
+                  else Same_quant) () in
+          let call_comp = call ~upward_of:q_comp.upward_of bvs_e in
           let comp_br = [(
             true, [],
-            [leq (LVar e) (LVar f)],
-            [leq (meet (LVar e) (LVar f)) Bot; leq Top (join (LVar e) (LVar f)); leq (c "B") (LVar f)]
+            [leq (c "A") (LVar e); leq (LVar e) (LVar f);
+             leq (meet (LVar e2) (LVar f)) Bot; leq Top (join (LVar e2) (LVar f))],
+            [leq (c "B") (LVar f)]
           )] in
-          let pr_abd = function
-            | Ok ((_, ans), fl) -> "Ok " ^ pr_formula ans ^ " " ^ pr_flags fl
-            | Error (exn, fl) -> "Error " ^ describe_exn exn ^ " " ^ pr_flags fl in
-          agree ~msg:"complement mixed bounds fall back identically to old search" ~printer:pr_abd
-            (N.abd ~settings:Settings.default q_ef call_e ~discard:[] ~negatives:[] comp_br)
-            (O.abd ~settings:Settings.default q_ef call_e ~discard:[] ~negatives:[] comp_br);
+          let ans_comp_n = run_native q_comp call_comp comp_br in
+          let ans_comp_o = run_old q_comp call_comp comp_br in
+          agree ~msg:"complement mixed bounds fall back identically to old search"
+            ~printer:pr_formula ans_comp_n ans_comp_o;
+          assert_bool ("complement mixed bounds must fall back to B <= e; got: " ^ pr_formula ans_comp_n)
+            (List.exists (eq_atom (leq (c "B") (LVar e))) ans_comp_n);
 
-          (* Boundary control 3: foreign universal in premise still jumps to B <= e. *)
+          (* Boundary control 3: an earlier universal outside lexical scope
+             (upward_of u f = false) disqualifies promotion, falling back to B <= e. *)
+          let q_unscoped = make_q
+              ~uni_v:(fun x -> x = e || x = u_for)
+              ~upward_of:(fun a b -> a = e && b = f)
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if (a = e || a = u_for) && b = f then Left_of
+                  else if a = f && (b = e || b = u_for) then Right_of
+                  else Same_quant) () in
+          let call_unscoped = call ~upward_of:q_unscoped.upward_of bvs_e in
+          let unscoped_br = [(
+            true, [],
+            [leq (c "A") (LVar e); leq (LVar e) (LVar f); leq (LVar u_for) (LVar f)],
+            [leq (c "B") (LVar f)]
+          )] in
+          let ans_unsc_n = run_native q_unscoped call_unscoped unscoped_br in
+          let ans_unsc_o = run_old q_unscoped call_unscoped unscoped_br in
+          agree ~msg:"out-of-scope universal disqualifies promotion"
+            ~printer:pr_formula ans_unsc_n ans_unsc_o;
+          assert_bool ("out-of-scope universal must fall back to B <= e; got: " ^ pr_formula ans_unsc_n)
+            (List.exists (eq_atom (leq (c "B") (LVar e))) ans_unsc_n);
+
+          (* Boundary control 4: foreign universal in premise still jumps to B <= e. *)
           let q_for = make_q ~uni_v:(fun x -> x = e || x = u_for) ~upward_of:(fun _ _ -> true)
               ~cmp_v:(fun a b ->
                   if a = b then Same_quant
