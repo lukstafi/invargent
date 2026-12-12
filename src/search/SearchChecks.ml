@@ -254,11 +254,19 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
     let is_linear_num = function
       | (NumDefs.Eq _ | NumDefs.Leq _) as a -> not (NumDefs.is_nonlinear_atom a)
       | NumDefs.Opti _ | NumDefs.Subopti _ -> false in
+    (* Eliminate existential [Num_sort] variables before existential [Int_sort]
+       variables, and both before universals, so constrained real existential
+       witnesses project completely onto the remaining integer witnesses and
+       universal parameters. *)
     let num_cmp_v v1 v2 =
       if v1 = v2 then 0
       else
         let u1 = is_uni v1 and u2 = is_uni v2 in
         if u1 <> u2 then (if u1 then 1 else -1)
+        else if not u1 then
+          let n1 = var_sort v1 = Num_sort and n2 = var_sort v2 = Num_sort in
+          if n1 <> n2 then (if n1 then -1 else 1)
+          else compare v1 v2
         else compare v1 v2 in
     let num_cmp_w = NumLogic.order_rows num_cmp_v in
     let charge = NumLogic.row_charge (Some max_rows) in
@@ -442,18 +450,29 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                   check_interval_gap ~w_l:w_uni ~w_r:w_uni lc))
             | _ -> ())
           eqs;
+        let same_mons_list m1 m2 =
+          List.length m1 = List.length m2
+          && List.for_all2 (fun (a, ca) (b, cb) -> a = b && Num.eq_num ca cb) m1 m2 in
         NumDefs.MonMap.iter (fun m (wl, wr) ->
             match NumDefs.Mon.as_var m with
             | Some k when not (is_uni k) && var_sort k = Int_sort ->
-              let all_uni_linear mons =
-                List.for_all (function ([v], _) -> is_uni v | _ -> false) mons in
+              let all_linear mons =
+                List.for_all (function ([_], _) -> true | _ -> false) mons in
               NumLogic.CombMap.iter (fun mons_l (cst_l, lc_l) ->
-                  if all_uni_linear mons_l then
-                    NumLogic.CombMap.iter (fun mons_r (cst_r, _lc_r) ->
-                        if all_uni_linear mons_r then
-                          check_interval_gap ~w_l:(mons_l, cst_l, lc_l)
-                            ~w_r:(mons_r, cst_r, lc_l) lc_l)
-                      wr)
+                  if all_linear mons_l then
+                    let uni_l, ex_l =
+                      List.partition (function ([v], _) -> is_uni v | _ -> false) mons_l in
+                    if List.for_all (function ([v], _) -> var_sort v = Int_sort | _ -> false) ex_l then
+                      NumLogic.CombMap.iter (fun mons_r (cst_r, _lc_r) ->
+                          if all_linear mons_r then
+                            let uni_r, ex_r =
+                              List.partition (function ([v], _) -> is_uni v | _ -> false) mons_r in
+                            if same_mons_list ex_l ex_r then (
+                              let d_ex = NumLogic.denom_w (ex_l, Num.Int 0, lc_l) in
+                              let w_l = NumLogic.mult d_ex (uni_l, cst_l, lc_l) in
+                              let w_r = NumLogic.mult d_ex (uni_r, cst_r, lc_l) in
+                              check_interval_gap ~w_l ~w_r lc_l))
+                        wr)
                 wl
             | _ -> ())
           ineqs in

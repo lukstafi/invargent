@@ -14764,6 +14764,18 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_num_shift =
               "external let need_shift : ∀x, k[x ≤ k ∧ k ≤ x + 1/2]. Num x → Bool = \"fun _ -> true\"\n\
                let bad : ∀x[0 ≤ x ∧ x ≤ 1]. Num x → Bool = fun v -> need_shift v\n" in
+            let bad_num_ex_bounded =
+              "external let need_ex : ∀x, k, y[k = y + x ∧ 0 ≤ y ∧ y ≤ 1/10]. Num x → Bool = \"fun _ -> true\"\n\
+               let bad : ∀x[1/5 ≤ x ∧ x ≤ 2/5]. Num x → Bool = fun v -> need_ex v\n" in
+            let bad_num_ex_ineq =
+              "external let need_ex : ∀x, k, y[y ≤ k ∧ k ≤ y + 1/10 ∧ x ≤ y ∧ y ≤ x + 1/10]. Num x → Bool = \"fun _ -> true\"\n\
+               let bad : ∀x[1/5 ≤ x ∧ x ≤ 2/5]. Num x → Bool = fun v -> need_ex v\n" in
+            let bad_coupled_int =
+              "external let need_pair : ∀n, k, j[2 * k + 1/2 ≤ j ∧ j ≤ 2 * k + 2/3]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun v -> need_pair v\n" in
+            let ok_num_ex_wide =
+              "external let need_ex : ∀x, k, y[k = y + x ∧ 0 ≤ y ∧ y ≤ 1]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x[1/5 ≤ x ∧ x ≤ 2/5]. Num x → Bool = fun v -> need_ex v\n" in
             let ok_num_pinned =
               "external let need_int : ∀x, k[k = x]. Num x → Bool = \"fun _ -> true\"\n\
                let ok : ∀x, n[x = n]. Num x → Bool = fun v -> need_int v\n" in
@@ -14801,6 +14813,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "ok_num_bounded_unit", ok_num_bounded_unit;
                 "ok_num_straddle", ok_num_straddle;
                 "ok_num_ex_absorb", ok_num_ex_absorb;
+                "ok_num_ex_wide", ok_num_ex_wide;
               ];
             List.iter (fun (label, src) ->
                 match infer_source ~search:InvarGenT.New_search ~check:false
@@ -14818,6 +14831,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_num_eq", bad_num_eq;
                 "bad_num_band", bad_num_band;
                 "bad_num_shift", bad_num_shift;
+                "bad_num_ex_bounded", bad_num_ex_bounded;
+                "bad_num_ex_ineq", bad_num_ex_ineq;
+                "bad_coupled_int", bad_coupled_int;
               ]);
           "scoped inhabitation refuses uninhabited cycles, aliases, nonlinear guards, and live-arm locals while allowing dead-arm locals" >:: (fun () ->
             let assert_refused_without_satisfied label src =
