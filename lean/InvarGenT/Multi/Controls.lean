@@ -78,7 +78,7 @@ theorem readings : vacuity.Solvable .finiteJoins ∧ ¬ vacuity.Solvable .pairs 
 def labels (i : Fin Coupled.schema.k) := ["A","B","C","D","X","U","V"][i.val]!
 
 def coupledResult (d : Direction) :=
-  (Coupled.joint.search d).map fun f =>
-    (Coupled.joint.bindings (Coupled.joint.compact d f)).map fun (x,u) => (x,Task.render labels u)
+  (Coupled.joint.projected .finiteJoins d).map fun t =>
+    (Coupled.joint.bindings t).map fun (x,u) => (x,Task.render labels u)
 
 end InvarGenT.Lattice.Multi.Controls

@@ -11,7 +11,7 @@ namespace Task
 variable {p : Order} (D : Task p)
 
 def form (d : Direction) (f : Table p) (x : Name) : Normal.Form p :=
-  Normal.compress d.bit (D.visible x) (D.selected f x d.bit)
+  Normal.compress d.bit (D.visible x) (D.pick f x d.bit)
 
 def compact (d : Direction) (f : Table p) : Terms p :=
   fun x => Normal.term d.bit (D.form d f x)
@@ -25,13 +25,13 @@ theorem compact_eq (d : Direction) (f : Table p) (x : Name) (v : Point p) :
   cases d with
   | low =>
     simp only [compact,form,Direction.bit,Normal.compress_iff,reconstruct,lower,Search.dnf_iff,
-      Normal.positive]
+      Normal.positive,pick_iff]
   | high =>
     suffices eq : ¬ v.val (D.compact .high f x) ↔ ¬ v.val (D.upper f x) from by
       simpa only [Classical.not_not] using not_congr eq
     rw [upper,cnf_iff]
     apply Iff.trans (Bool.eq_false_iff (b:=v.val (D.compact .high f x))).symm
-    simp only [compact,form,Direction.bit,Normal.compress_iff,Normal.negative]
+    simp only [compact,form,Direction.bit,Normal.compress_iff,Normal.negative,pick_iff]
 
 /-- Equality is required only in accepted models, including infinite
     ones. The empty premise supplies the reduction to arbitrary points. -/
@@ -72,7 +72,7 @@ theorem compact_solution {f : Table p} (h : D.Good f) (d : Direction) (r : Readi
   · exact D.vacuous live _
 
 def extract (r : Reading) (budget : Nat) (d : Direction) : Option (Terms p) :=
-  if D.live r then D.compact d <$> D.chooseTable budget else some (extreme p d)
+  if D.initial r then D.compact d <$> D.chooseTable budget else some (extreme p d)
 
 theorem extract_sound {r : Reading} {budget : Nat} {d : Direction} {t : Terms p}
     (yes : D.extract r budget d = some t) : D.Solution r t := by
@@ -82,7 +82,7 @@ theorem extract_sound {r : Reading} {budget : Nat} {d : Direction} {t : Terms p}
     exact D.compact_solution (D.chosen ok) d r
   · rename_i no
     cases yes
-    refine ⟨?_,D.vacuous (fun h => no ((D.live_iff r).mpr h)) _⟩
+    refine ⟨?_,D.vacuous (fun h => no ((D.initial_iff r).mpr h)) _⟩
     cases d <;> simp [Scoped,extreme,Tree.InScope,Tree.reads]
 
 theorem extract_iff (r : Reading) (budget : Nat) (d : Direction) :
@@ -90,9 +90,9 @@ theorem extract_iff (r : Reading) (budget : Nat) (d : Direction) :
   rw [extract,table_iff]
   split
   · rename_i yes
-    rw [Option.isSome_map,chooseTable_iff,or_iff_right (fun no => no ((D.live_iff r).mp yes))]
+    rw [Option.isSome_map,chooseTable_iff,or_iff_right (fun no => no ((D.initial_iff r).mp yes))]
   · rename_i no
-    exact iff_of_true rfl (.inl fun h => no ((D.live_iff r).mpr h))
+    exact iff_of_true rfl (.inl fun h => no ((D.initial_iff r).mpr h))
 
 def render (gen : Fin p.k → String) : Tree p → String
   | .top => "⊤"

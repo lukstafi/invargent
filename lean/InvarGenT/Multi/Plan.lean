@@ -1,4 +1,5 @@
 import InvarGenT.Multi.Cover
+import InvarGenT.Multi.Projection
 
 namespace InvarGenT.Lattice.Multi.Task
 variable {p : Order} (D : Task p)
@@ -15,14 +16,26 @@ def Valid (q : Plan p) :=
 theorem valid_iff (q : Plan p) : D.Valid q ↔ Hits q.2 (D.oriented q.1).graph := by
   simp only [Valid,System.horn_iff_hits,forall_const]
 
+def projectedSystem : Direction → System (Cell p)
+  | .low => D.sparse
+  | .high => D.sparse.dual
+
+theorem valid_sparse (q : Plan p) :
+    D.Valid q ↔ Hits q.2 (D.projectedSystem q.1).graph := by
+  rw [valid_iff]
+  obtain ⟨d,xs⟩ := q
+  cases d <;>
+    simp only [oriented,projectedSystem,Hits,System.graph,System.dual,List.forall_mem_flatMap,
+      List.forall_mem_map,same_rules]
+
 def tryPlan (k : Nat) : Option (Plan p) :=
-  match Cover.find k D.system.graph with
+  match Cover.find k D.sparse.graph with
   | some xs => some (.low,xs)
-  | none => (fun xs => (.high,xs)) <$> Cover.find k D.system.dual.graph
+  | none => (fun xs => (.high,xs)) <$> Cover.find k D.sparse.dual.graph
 
 theorem tryPlan_sound {k : Nat} {q : Plan p} (yes : D.tryPlan k = some q) :
     D.Valid q ∧ q.2.length ≤ k := by
-  rw [valid_iff]
+  rw [valid_sparse]
   rw [tryPlan] at yes
   split at yes
   · rename_i xs found
@@ -33,7 +46,7 @@ theorem tryPlan_sound {k : Nat} {q : Plan p} (yes : D.tryPlan k = some q) :
 
 theorem tryPlan_complete {k : Nat} {q : Plan p} (h : D.Valid q) (small : q.2.length ≤ k) :
     (D.tryPlan k).isSome := by
-  have win := Cover.complete ((D.valid_iff _).mp h) small
+  have win := Cover.complete ((D.valid_sparse _).mp h) small
   rw [tryPlan]
   split
   · rfl
@@ -42,7 +55,7 @@ theorem tryPlan_complete {k : Nat} {q : Plan p} (h : D.Valid q) (small : q.2.len
     obtain ⟨d,xs⟩ := q
     cases d with
     | low =>
-      change (Cover.find k D.system.graph).isSome at win
+      change (Cover.find k D.sparse.graph).isSome at win
       rw [none] at win
       contradiction
     | high => exact win
@@ -84,8 +97,8 @@ theorem plan_sound {k : Nat} {q : Plan p} (yes : D.plan k = some q) :
       exact ⟨ok,Nat.le_succ_of_le le,min⟩
 
 theorem plan_visits {k : Nat} {q : Plan p} (yes : D.plan k = some q) :
-    (D.oriented q.1).pinnedVisits D.cells q.2 ≤
-      2^q.2.length * ((System.residual D.cells q.2).length + 1) :=
-  System.pinned_bound ((D.valid_iff _).mp (D.plan_sound yes).1) D.cells
+    (D.projectedSystem q.1).pinnedVisits D.projectedCells q.2 ≤
+      2^q.2.length * ((System.residual D.projectedCells q.2).length + 1) :=
+  System.pinned_bound ((D.valid_sparse _).mp (D.plan_sound yes).1) D.projectedCells
 
 end InvarGenT.Lattice.Multi.Task

@@ -1,4 +1,4 @@
-import InvarGenT.Multi.Compile
+import InvarGenT.Multi.Synthesize
 
 /- Generate each kind of observation from its own inputs. Agreement
    includes every premise name, so a projected assignment extends to a
@@ -116,5 +116,43 @@ theorem same_rules (q : Rule (Cell p)) : q ∈ D.sparse.rules ↔ q ∈ D.system
 theorem sparse_iff (f : Table p) : D.sparse.Models f ↔ D.Good f := by
   rw [← system_iff]
   simp only [System.Models,same_rules]
+
+theorem projected_cover : D.sparse.Covered D.projectedCells := by
+  intro q m c h
+  exact (D.same_cells _).mpr (D.cover _ ((D.same_rules _).mp m) c h)
+
+theorem projected_dual_cover : D.sparse.dual.Covered D.projectedCells := by
+  intro q m c h
+  obtain ⟨r,mr,rfl⟩ := List.mem_map.mp m
+  exact (D.same_cells _).mpr (D.dual_cover _
+    (List.mem_map.mpr ⟨_,(D.same_rules _).mp mr,rfl⟩) c h)
+
+def sparseSearch : Direction → Option (Table p)
+  | .low => D.sparse.solve D.projectedCells
+  | .high => D.sparse.downward D.projectedCells
+
+theorem sparseSearch_iff (d : Direction) : (D.sparseSearch d).isSome ↔ ∃ f, D.Good f := by
+  cases d with
+  | low => simp only [sparseSearch,System.complete D.projected_cover,sparse_iff]
+  | high => simp only [sparseSearch,System.downward_complete D.projected_dual_cover,sparse_iff]
+
+theorem sparse_found {d : Direction} {f : Table p} (ok : D.sparseSearch d = some f) :
+    D.Good f := by
+  rw [← D.sparse_iff]
+  cases d with
+  | low => exact System.sound ok
+  | high => exact System.downward_sound ok
+
+def pick (f : Table p) (x : Name) (b : Bool) :=
+  (D.projectedCells.filter fun c => c.output == x && f c == b).map (fun c => D.lookup c false)
+
+theorem pick_iff (f : Table p) (x : Name) (b : Bool) (v : Point p) :
+    v ∈ D.pick f x b ↔ v ∈ D.selected f x b := by
+  simp only [pick,selected,List.mem_map,List.mem_filter,same_cells]
+
+def initial (r : Reading) := ({D with goals := []} : Task p).live r
+
+theorem initial_iff (r : Reading) : D.initial r ↔ r.Live D.pre :=
+  ({D with goals := []} : Task p).live_iff r
 
 end InvarGenT.Lattice.Multi.Task

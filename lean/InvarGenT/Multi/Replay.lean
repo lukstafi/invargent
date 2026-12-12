@@ -13,10 +13,9 @@ def word : Tree schema → String
   | .join x y => "|" ++ word x ++ word y
 
 def emit (d : Direction) : IO Unit := do
-  match joint.search d with
+  match joint.projected .finiteJoins d with
   | none => throw (IO.userError "Missing coupled solution")
-  | some f =>
-    let t := joint.compact d f
+  | some t =>
     IO.println (word (t 0))
     IO.println (word (t 1))
 

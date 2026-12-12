@@ -80,7 +80,7 @@ theorem projected_least (h : D.horn .low)
     intro x mx
     apply always_le
     intro v bit
-    rw [build_eq] at bit
+    rw [compact_eq] at bit
     exact bound x mx v.atBit v.env bit
   · cases ok
     exact fun _ _ a _ => a.d.least _
@@ -98,7 +98,7 @@ theorem projected_greatest (h : D.horn .high)
     intro x mx
     apply always_le
     intro v bit
-    rw [build_eq]
+    rw [compact_eq]
     exact bound x mx v.atBit v.env bit
   · cases ok
     exact fun _ _ a _ => a.d.greatest _
