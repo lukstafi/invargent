@@ -19,7 +19,10 @@ let solve_checked_with ?settings ?on_unreachable_arm
   let q_ops, cn = Infer.prenexize cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
   let rigid_inhabs = ref [] in
-  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms ~rigid_inhabs q_ops cn in
+  let allow_dead =
+    Option.map (fun s -> not s.Invargent_search.Settings.nodeadcode) settings in
+  let exty_res_of_chi, brs, arms =
+    Infer.normalize_with_arms ?allow_dead ~rigid_inhabs q_ops cn in
   (*[* Format.printf "solver: normalized=@\n%a@\n%!" Infer.pr_brs brs; *]*)
   let brs = Infer.simplify preserve q_ops brs in
   SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written

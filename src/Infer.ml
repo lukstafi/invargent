@@ -8954,6 +8954,18 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
     Hashtbl.replace v_exty v i;
     Hashtbl.replace head_exty v i in
   let v_chi = Hashtbl.create 8 in
+  let dead_guards = Hashtbl.create 8 in
+  let record_guard (id, prem, guard, _) =
+    match id with
+    | None -> ()
+    | Some id ->
+      (* The guard's operands belong to the enclosing conjunction. The
+         arm's own obligations cannot establish its unreachability. *)
+      match unify (guard @ prem) with
+      | exception Contradiction _ -> ()
+      | entry ->
+        if not (NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows
+                  entry.cnj_num) then Hashtbl.replace dead_guards id entry.cnj_typ in
   (* Raises [Contradiction] *)
   let simplify_brs = List.map
       (fun {guard_cnj; prem; concl; entry_clash; arm_opens; arm_facts; arm_prems} ->
@@ -9081,11 +9093,23 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
                   record_package b (Hashtbl.find chi_exty i)))
              v_chi;
            prem,
-           (* TODO: keep [sep_formula] *)
-           to_formula concl_typ @
-             NumLogic.formula_of_sort concl_num @
-             OrderLogic.formula_of_sort concl_ord @
-             LatticeLogic.formula_of_sort concl_lat @ concl_so) in
+           match List.find_map
+                   (fun (id, _, _, _, _, _) -> Hashtbl.find_opt dead_guards id)
+                   arm_prems with
+           | Some entry when not dead ->
+             (* Real code still determines types (#9). Keep the structural
+                equations left after applying the entry bindings. Abstract
+                their indices so a sibling cannot recreate a dead equality
+                such as Level P against Level Q during term abduction. *)
+             let body = unify (subst_formula entry (to_formula concl_typ)) in
+             to_formula (map_in_subst (erase_index_args (ref VarSet.empty)) body.cnj_typ)
+             @ concl_so
+           | _ ->
+             (* TODO: keep [sep_formula] *)
+             to_formula concl_typ @
+               NumLogic.formula_of_sort concl_num @
+               OrderLogic.formula_of_sort concl_ord @
+               LatticeLogic.formula_of_sort concl_lat @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
      disjuncts list list, real-code arm locations, and local rigid
      inhabitation obligations at this entry. *)
@@ -9113,7 +9137,14 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
   let rec flat_cn ?(entry_clash = fun _ -> None) ?(arm_opens = [])
       ?(arm_facts = []) ?(arm_prems = []) prem entry_guard cn =
     let cnj, impls, dsjs, arm_locs, inhabs = flat_and cn in
-    let arms0 = List.map (fun lc -> prem, entry_guard, lc) arm_locs in
+    (* Deduplication can leave a nested arm with its parent's premise.
+       Only descendants of this implication inherit its dead guard. *)
+    let guard_id = match arm_prems with
+      | (id, own, _, _, _, _) :: _ when List.exists (function
+          | Terms.A (Num_atom (NumDefs.Leq _)) -> true
+          | _ -> false) own -> Some id
+      | _ -> None in
+    let arms0 = List.map (fun lc -> guard_id, prem, entry_guard, lc) arm_locs in
     let inhabs0 = List.map (fun (phi, lc) -> prem, entry_guard, phi, lc) inhabs in
     let guard_cnj = cnj @ entry_guard in
     let next_arm_facts = cnj @ arm_facts in
@@ -9373,8 +9404,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
          let more_brs =
            c_impls @ List.map (add_let_prem ~let_depth more_prem) e_impls in
          let more_arms = List.map
-             (fun (arm_prem, arm_guard, arm_loc) ->
-                more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
+             (fun (id, arm_prem, arm_guard, arm_loc) ->
+                id, more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
              e_arms in
          let more_inhabs = List.map
              (fun (arm_prem, arm_guard, sig_cn, loc) ->
@@ -9389,6 +9420,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
       ([], [], ([], [])) more_brs in
   let prepare_brs (brs, dsjs, checks) =
     let dsjs = List.map flat_dsj dsjs in
+    if allow_dead && run_triggers && not !force_nodeadcode then
+      List.iter record_guard (fst checks);
     let brs = simplify_brs brs in
     brs, dsjs, checks in
   let rec loop (brs, dsj_brs, (arms, inhabs)) =
@@ -9809,13 +9842,13 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
   assert (dsj_brs = []);
   if allow_dead && !dead_arm_brs <> [] then check_dead_arms ();
   (*[* Format.printf "normalize: done@\n%!"; *]*)
-  exty_res_chi, brs, arms, inhabs
+  exty_res_chi, brs, List.map (fun (_, p, g, lc) -> p, g, lc) arms, inhabs
 
-let normalize_with_arms ?rigid_inhabs q cn =
+let normalize_with_arms ?(allow_dead=not !nodeadcode) ?rigid_inhabs q cn =
   let dead_hint = ref false in
   try
     let exty_res_chi, brs, arms, inhabs =
-      normalize_with_arms_inner ~allow_dead:(not !nodeadcode)
+      normalize_with_arms_inner ~allow_dead
         ~run_triggers:true ~dead_hint q cn in
     Option.iter (fun r -> r := inhabs) rigid_inhabs;
     exty_res_chi, brs, arms
@@ -9823,7 +9856,7 @@ let normalize_with_arms ?rigid_inhabs q cn =
     (* Under default flags, emit the [-allow_dead_code] hint only when a pure
        dry run with [allow_dead:true] clears deferred disjunct patterns and
        continuations as well. *)
-    if !nodeadcode && !dead_hint then (
+    if not allow_dead && !dead_hint then (
       let ok =
         try
           ignore (normalize_with_arms_inner ~allow_dead:true
