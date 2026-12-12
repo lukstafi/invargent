@@ -14,3 +14,5 @@ import JCA.Branching.Match
 import JCA.Branching.Directed
 import JCA.Branching.Circuit
 import JCA.Branching.Leaves
+import JCA.Branching.Three
+import JCA.Branching.Combine
