@@ -11,3 +11,4 @@ import JCA.BitRun.Widths
 import JCA.BitRun.Degree
 import JCA.BitRun.SAT
 import JCA.BitRun.WordNames
+import JCA.BitRun.WordOutput
