@@ -116,4 +116,4 @@ import JCA.PurePin.Size
 import JCA.PurePin.Interval
 import JCA.PurePin.Finite
 import JCA.PurePin.Verify
-import JCA.Rational.Core
+import JCA.Rational
