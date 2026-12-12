@@ -78,3 +78,4 @@ import JCA.LinearExamples.Small
 import JCA.LinearExamples.Presentation
 import JCA.LinearExamples.Degree
 import JCA.LinearExamples.Verify
+import JCA.LinearExamples.Height
