@@ -77,3 +77,4 @@ import JCA.Direct.Choices
 import JCA.Direct.Graph
 import JCA.Direct.Ranked
 import JCA.Direct.Equations
+import JCA.Direct.Guarded
