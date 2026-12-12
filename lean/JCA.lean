@@ -64,3 +64,4 @@ import JCA.Tandem.Shape
 import JCA.Tandem.Example
 import JCA.Tandem.Gates
 import JCA.Tandem.Reduction
+import JCA.Tandem.Size
