@@ -717,13 +717,7 @@ let rec id = function Z -> Z | S x -> S (id x)
         List.exists (fun ((flag, _, _), _) -> flag = name) cli_options in
       assert_bool "cli_options must register -new_search" (has_flag "-new_search");
       assert_bool "cli_options must register -old_search" (has_flag "-old_search");
-      let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
-      assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
       let run_with_shadow flags src_file shadow_log =
-        let out_file = Filename.temp_file "invargent_cli_shadow_out_" ".txt" in
-        let rec wait pid =
-          try Unix.waitpid [] pid
-          with Unix.Unix_error (Unix.EINTR, _, _) -> wait pid in
         let overrides = [
           "INVARGENT_NUM_SHADOW", Some "1";
           "INVARGENT_NUM_SHADOW_LOG", Some shadow_log;
@@ -737,14 +731,10 @@ let rec id = function Z -> Z | S x -> S (id x)
         let extra_env =
           List.filter_map (fun (k, v) -> Option.map (fun s -> k ^ "=" ^ s) v) overrides in
         let env = Array.of_list (base_env @ extra_env) in
-        Fun.protect ~finally:(fun () -> InvarGenTTest.remove_if_exists out_file) (fun () ->
-            let fd = Unix.openfile out_file [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
-            let argv = Array.of_list (exe :: (flags @ ["-no_ml"; "-no_verif"; src_file])) in
-            let pid =
-              Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-                  Unix.create_process_env exe argv env Unix.stdin fd fd) in
-            let _, status = wait pid in
-            status, input_file out_file) in
+        let status, out, _ =
+          InvarGenTTest.run_cli_raw ~env ~streams:InvarGenTTest.Merged
+            (flags @ ["-no_ml"; "-no_verif"; src_file]) in
+        status, out in
       let tmp = Filename.temp_file "invargent_cli_default_" ".gadt" in
       let base = Filename.chop_suffix tmp ".gadt" in
       let gadti = base ^ ".gadti" in

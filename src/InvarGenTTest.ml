@@ -591,15 +591,11 @@ type cli_streams =
   | Merged  (** standard output and standard error share one file *)
   | Split   (** standard output and standard error are captured separately *)
 
-(** Runs the built [invargent] executable on [args], returning its exit status,
-    stdout (or merged stdout+stderr under [Merged]), and stderr (empty under
-    [Merged]). *)
-let run_cli ~streams args =
-  let args =
-    if List.mem "-old_search" args || List.mem "-new_search" args then args
-    else match selected_search () with
-      | Old_search -> "-old_search" :: args
-      | New_search -> args in
+(** Runs the built [invargent] executable with exact [args] (without
+    injecting [INVARGENT_SEARCH] flags) and optional child [env], returning
+    its exit status, stdout (or merged stdout+stderr under [Merged]), and
+    stderr (empty under [Merged]). *)
+let run_cli_raw ?env ~streams args =
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
   let open_out_fd path =
@@ -607,6 +603,11 @@ let run_cli ~streams args =
   let rec wait pid =
     try Unix.waitpid [] pid
     with Unix.Unix_error (Unix.EINTR, _, _) -> wait pid in
+  let spawn argv fd_out fd_err =
+    match env with
+    | None -> Unix.create_process exe argv Unix.stdin fd_out fd_err
+    | Some env -> Unix.create_process_env exe argv env Unix.stdin fd_out fd_err in
+  let argv = Array.of_list (exe :: args) in
   with_export_dir (fun dir ->
       let out_file = Filename.concat dir "stdout.txt" in
       match streams with
@@ -614,8 +615,7 @@ let run_cli ~streams args =
         let fd = open_out_fd out_file in
         let pid =
           Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-              Unix.create_process exe (Array.of_list (exe :: args))
-                Unix.stdin fd fd) in
+              spawn argv fd fd) in
         let _, status = wait pid in
         status, input_file out_file, ""
       | Split ->
@@ -623,10 +623,21 @@ let run_cli ~streams args =
         let fd_out = open_out_fd out_file and fd_err = open_out_fd err_file in
         let pid =
           Fun.protect ~finally:(fun () -> Unix.close fd_out; Unix.close fd_err) (fun () ->
-              Unix.create_process exe (Array.of_list (exe :: args))
-                Unix.stdin fd_out fd_err) in
+              spawn argv fd_out fd_err) in
         let _, status = wait pid in
         status, input_file out_file, input_file err_file)
+
+(** Runs the built [invargent] executable on [args], validating
+    [INVARGENT_SEARCH] before letting explicit search flags in [args] take
+    precedence. *)
+let run_cli ~streams args =
+  let search = selected_search () in
+  let args =
+    if List.mem "-old_search" args || List.mem "-new_search" args then args
+    else match search with
+      | Old_search -> "-old_search" :: args
+      | New_search -> args in
+  run_cli_raw ~streams args
 
 let run_invargent_cli args =
   let status, out, _ = run_cli ~streams:Merged args in
