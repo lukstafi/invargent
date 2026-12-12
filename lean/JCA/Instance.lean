@@ -10,3 +10,5 @@ import JCA.Instance.MacroSize
 import JCA.Instance.SourceSize
 import JCA.Instance.RowSize
 import JCA.Instance.Size
+import JCA.Instance.Circuit
+import JCA.Instance.Finite
