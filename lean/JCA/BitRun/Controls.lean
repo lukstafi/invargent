@@ -1,0 +1,54 @@
+import JCA.BitRun.Single
+
+namespace JCA.BitRun.Controls
+open Words
+
+def rank (b : Bool) := if b then 1 else 0
+def alphabet : Alphabet rank := ⟨.node false Fin.elim0,false,true,Bool.false_ne_true⟩
+def letter : Letter rank := ⟨true,rfl⟩
+theorem mono (b : Bool) : rank b ≤ 1 := by cases b <;> decide
+local instance : Subsingleton (Letter rank) := by
+  have same (x : Letter rank) : x.val = true := by
+    obtain ⟨b,h⟩ := x
+    cases b <;> first | rfl | contradiction
+  exact ⟨fun x y => Subtype.ext ((same x).trans (same y).symm)⟩
+
+def k : Pattern rank (Fin 0) := .node false Fin.elim0
+def D (_ : Unit) : Constraint rank (Fin 0) := []
+def C (b : Bool) (_ : Unit) : Constraint rank (Fin 0) := [⟨k,if b then k else step letter k⟩]
+
+def sat (b : Bool) := execute (fun _ => False) mono [false,true] [()] D (C b)
+def words (b : Bool) := singleExecute (fun _ => False) mono [false,true] [()] D (C b) letter
+
+theorem boundary (b : Bool) : HasAnswer D (C b) ↔ b = true := by
+  constructor
+  · rintro ⟨H,E,h⟩
+    obtain ⟨⟨v,m,_⟩,imp⟩ := h ()
+    have eq := imp v m (by simp [D,Holds]) _ (.head _)
+    cases b with
+    | false => exact (Bool.false_ne_true (Tree.node.inj eq).1).elim
+    | true => rfl
+  · rintro rfl
+    exact ⟨Empty,[],fun _ =>
+      ⟨⟨Fin.elim0,⟨Empty.elim,by simp [Holds]⟩,by simp [D,Holds]⟩,by simp [C,Holds]⟩⟩
+
+theorem sat_ok (b : Bool) : ThreeSAT.Sat (sat b).1 ↔ b = true :=
+  (plain_reduction mono [false,true] [()] D (C b) alphabet
+    (by decide) (fun _ => by simp)).2.2.trans (boundary b)
+
+theorem words_ok (b : Bool) : Solvable (words b).1.2 ↔ b = true :=
+  (single_plain mono [false,true] [()] D (C b) letter alphabet
+    (by decide) (fun _ => by simp)).2.2.trans (boundary b)
+
+def counts (b : Bool) :=
+  let s := sat b
+  let w := words b
+  (s.1.length,s.2,w.1.1,w.1.2.length,GuardRun.cells w.1,w.2)
+
+/-- Matching a clause suffix requires looking beyond the first literal. -/
+def prefixSearch :=
+  let p : Unary.Guarded.Node Empty Empty Nat := .suffix [(7,true),(8,false)]
+  let q : Unary.Guarded.Node Empty Empty Nat := .suffix [(7,true),(9,false)]
+  lookup q [p,q,p]
+
+end JCA.BitRun.Controls
