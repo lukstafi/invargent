@@ -99,3 +99,4 @@ import JCA.PurePin.Bump
 import JCA.PurePin.Lift
 import JCA.PurePin.Edges
 import JCA.PurePin.Necessary
+import JCA.PurePin.Translate
