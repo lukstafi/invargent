@@ -35,3 +35,4 @@ import JCA.OffsetRun.ShortPrefix
 import JCA.OffsetRun.Counting
 import JCA.OffsetRun.Pairs
 import JCA.OffsetRun.Optimal
+import JCA.OffsetRun.Slots
