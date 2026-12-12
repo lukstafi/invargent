@@ -4,3 +4,5 @@ import JCA.BitPins.Shape
 import JCA.BitPins.Forward
 import JCA.BitPins.Force
 import JCA.BitPins.Reverse
+import JCA.BitPins.Size
+import JCA.BitPins.Reduction
