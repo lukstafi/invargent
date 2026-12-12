@@ -66,4 +66,40 @@ theorem rules_right (e : Hyp (Symbol C S)) :
       (∃ a ∈ P.ports, P.portRule true a = e) ∨ ∃ i s t, P.checkRule i s t = e := by
   simp [rules,mem_flags,P.machine.states.complete]
 
+/- Repetitions in either enumeration are included. The counts are
+   independent of the sizes of the trees substituted by each view. -/
+private theorem uniformLength {A B : Type} (xs : List A) (f : A → List B)
+    (n : Nat) (same : ∀ a, (f a).length = n) :
+    (xs.flatMap f).length = xs.length * n := by
+  induction xs with
+  | nil => simp
+  | cons a xs ih => simp [ih,same,Nat.succ_mul,Nat.add_comm]
+
+theorem length_ports : P.ports.length = 8 * P.machine.constants.items.length := by
+  rw [ports,uniformLength _ _ (P.machine.constants.items.length * 4)]
+  · simp only [flags,List.length_cons,List.length_nil]
+    omega
+  · intro i
+    exact uniformLength _ _ 4 fun _ => rfl
+
+theorem length_symbols :
+    P.symbols.items.length = 5 + 11 * P.machine.constants.items.length +
+      2 * P.machine.states.items.length := by
+  simp [symbols,flags,P.length_ports]
+  omega
+
+theorem length_rules_left :
+    (P.rules false).length = 8 * P.machine.constants.items.length + 4 := by
+  simp [rules,flags,P.length_ports]
+
+theorem length_rules_right :
+    (P.rules true).length = 8 * P.machine.constants.items.length +
+      2 * P.machine.states.items.length ^ 2 := by
+  rw [rules,if_pos rfl,List.length_append,List.length_map,P.length_ports,
+    uniformLength _ _ (P.machine.states.items.length ^ 2)]
+  · rfl
+  · intro i
+    rw [Nat.pow_two]
+    exact uniformLength _ _ _ fun _ => List.length_map _
+
 end JCA.TwoRigid.Spec
