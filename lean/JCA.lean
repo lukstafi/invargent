@@ -18,3 +18,4 @@ import JCA.Presentation
 import JCA.Strategy
 import JCA.StrategyExamples
 import JCA.BinarySignature
+import JCA.Certificate.Bounds
