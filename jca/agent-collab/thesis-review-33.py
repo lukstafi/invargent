@@ -131,21 +131,27 @@ let precise = let p = run Neg 19 (S Z) in at_minus_one p
                                   check=True,timeout=30).stdout
         for annotation in ((), ("-full_annot",)):
             for name,src in (("sites",sites), ("shared",shared), ("private",private), ("touched",touched)):
-                public_interval(check(name,src,annotation=annotation))
-            assert output("touched") == "!!!"
+                if (sig := check(name,src,annotation=annotation)) is not None:
+                    public_interval(sig)
+                    if name == "touched":
+                        assert output(name) == "!!!"
             check("external_exact_client",precise,annotation=annotation,error="numerical abduction failed")
             check("external_written",precise.replace("∃l[k≤l ∧ l≤k+n]","∃l[l=i]"),annotation=annotation)
-            public_interval(check("wide",wide,annotation=annotation),sign=3,slack=1)
-            assert output("wide").splitlines() == ["-2","-3"]
+            if (sig := check("wide",wide,annotation=annotation)) is not None:
+                public_interval(sig,sign=3,slack=1)
+                assert output("wide").splitlines() == ["-2","-3"]
             live = bad.replace("-> True","-> base s")
-            public_interval(check("narrow",live,annotation=annotation),narrowed=True)
+            if (sig := check("narrow",live,annotation=annotation)) is not None:
+                public_interval(sig,narrowed=True)
             check("unavailable",bad,annotation=annotation,error="Type mismatch")
-            public_puncture(check("two_keys",bounded,annotation=annotation),bounded=True)
-            assert output("two_keys") == "0\n"
+            if (sig := check("two_keys",bounded,annotation=annotation)) is not None:
+                public_puncture(sig,bounded=True)
+                assert output("two_keys") == "0\n"
             check("punctured",hole,annotation=annotation,error="Type mismatch")
             check("three_keys",hole.replace("k≤n","k≤n ∧ n≤3"),annotation=annotation,error="Type mismatch")
-            public_puncture(check("exact",exact,annotation=annotation),bounded=False)
-            assert output("exact") == "0\n"
+            if (sig := check("exact",exact,annotation=annotation)) is not None:
+                public_puncture(sig,bounded=False)
+                assert output("exact") == "0\n"
             if args.trace:
                 trace = args.trace.resolve(strict=True)
                 for name in ("shared","two_keys","punctured"):

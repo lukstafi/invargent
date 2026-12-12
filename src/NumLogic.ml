@@ -650,19 +650,32 @@ let row_vars_fit_sides (vars, _, _) =
 let row_fits_sides (vars, cst, _ as row) =
   num_fits_int (abs_num cst) && row_vars_fit_sides row
 
-let can_expand_w w = row_fits_int (norm_by_gcd w)
+let can_expand_term w = row_fits_int (norm_by_gcd w)
+
+let row_fits_rhs (vars, cst, loc) =
+  row_fits_int (vars, minus_num cst, loc)
+
+let can_expand_w w =
+  let row = norm_by_gcd w in
+  row_fits_int row || row_fits_rhs row
 
 let orient_expandable_eq w =
-  if can_expand_w w then Some w
+  let row = norm_by_gcd w in
+  if row_fits_int row then Some w
   else
     let neg = mult !/(-1) w in
-    if can_expand_w neg then Some neg else None
+    let neg_row = norm_by_gcd neg in
+    (* Prefer the established orientation of residual equalities. *)
+    if row_fits_int neg_row then Some neg
+    else if row_fits_rhs row then Some w
+    else if row_fits_rhs neg_row then Some neg else None
 
 let expandable_row ~equ w =
   if equ then orient_expandable_eq w
   else if can_expand_w w then Some w else None
 
-let can_expand_pair (w1, w2) = can_expand_w w1 && can_expand_w w2
+(* An extremum arm must fit in a single term. *)
+let can_expand_pair (w1, w2) = can_expand_term w1 && can_expand_term w2
 
 let denom_of_num k =
   let k = ratio_of_num k in
@@ -748,13 +761,12 @@ let expand_cst cst =
 let unexpand_sides ~cmp_v ((lhs, rhs), lc) =
   diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs)
 
-let expand_atom_row equ (_, _, loc as row) =
+let expand_atom_row equ (vars, cst, loc as row) =
   let left, right =
     if row_fits_sides row then expand_sides row
-    else
-      (* min_int is writable on the left even when its magnitude cannot be
-         written on the right. Keep its original sign. *)
-      expand_w row, Cst (0,1) in
+    else if num_fits_int cst then expand_w row, Cst (0,1)
+    (* The magnitude of min_int fits only with a negative sign. *)
+    else expand_w (vars, !/0, loc), expand_cst (minus_num cst) in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
 
 let expand_atom equ w = expand_atom_row equ (norm_by_gcd w)
@@ -1041,11 +1053,11 @@ let pr_transitive_cl (type k t)
     edges [] in
   pr_ineqn ppf ineqn
 
-(* Keep closure offsets exact for lookup. Weaken an offset only when the
-   row offered by the fold cannot be represented. *)
+(* Keep closure offsets exact for lookup. The fold offers rows that can
+   become extremum arms, so weaken offsets that cannot fit in one term. *)
 let fold_side_bound unsplit ~cmp_v f k (cst, lc as entry) acc =
   let entry =
-    if num_fits_int cst || can_expand_w (unsplit ~cmp_v (k, cst, lc)) then
+    if num_fits_int cst || can_expand_term (unsplit ~cmp_v (k, cst, lc)) then
       entry
     else
       match representable_lower_bound cst with
@@ -1501,7 +1513,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       (keep_one_nonredund ~index:affine_empty (round_rows (more_ineqn @ ineqn))) in
   
   (solved_eqs, ineqs, optis, suboptis), eqn0, ineqn0, WSet.elements (wset_of_list implicits),
-  !quant_viol_cnj, optis1 @ more_ineqn
+  !quant_viol_cnj, (optis1, more_ineqn)
 
 type num_solution = w_subst * ineqs * optis * suboptis
 
@@ -1513,19 +1525,21 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
   let all_eqn = ref [] in
   let all_ineqn = ref [] in
   let all_quant_viol_cnj = ref [] in
-  let rec loop ((eqs, ineqs, optis, suboptis),
-                eqn0, ineqn0, implicits, quant_viol_cnj, _) =
-    if implicits=[] then (
-      all_eqn := eqn0 @ !all_eqn;
-      all_ineqn := ineqn0 @ !all_ineqn;
-      all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
-      (eqs, ineqs, optis, suboptis))
+  let rec loop bounds ((eqs, ineqs, optis, suboptis as state),
+                       eqn0, ineqn0, implicits, quant_viol_cnj,
+                       (opti_bounds, subopti_bounds)) =
+    (* An Opti supplies both bounds on entry. A Subopti supplies one
+       only on the pass that resolves it, possibly the last pass. *)
+    let bounds = match bounds with
+      | None -> opti_bounds @ subopti_bounds
+      | Some prev -> subopti_bounds @ prev in
+    all_eqn := eqn0 @ !all_eqn;
+    all_ineqn := ineqn0 @ !all_ineqn;
+    all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
+    if implicits = [] then state, bounds
     else (
       all_implicit := implicits @ !all_implicit;
-      all_eqn := eqn0 @ !all_eqn;
-      all_ineqn := ineqn0 @ !all_ineqn;
-      all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
-      loop
+      loop (Some bounds)
         (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~optis ~suboptis
            ~eqn:implicits
            ~eqs':MonMap.empty
@@ -1533,17 +1547,18 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
   if eqn=[] && (MonMap.is_empty eqs' || (MonMap.is_empty eqs && MonMap.is_empty ineqs)) &&
      ineqn=[] && optis=[] &&
      suboptis=[] && cnj=[] && cnj'=[]
-  then (monmap_merge eqs eqs', ineqs, [], []), [], [], [], []
+  then (monmap_merge eqs eqs', ineqs, [], []), [], [], [], [], []
   else
-    let (eqs,ineqs,optis,suboptis as res) =
-      loop (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
-              ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
-    res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj
+    let res, bounds =
+      loop None
+        (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
+           ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
+    res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj, bounds
 
 let solve ?round_int ?strict ?charge
     ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
     ~cmp_v ~cmp_w uni_v =
-  let res, _, _, implicits, _ =
+  let res, _, _, _, _, _ =
     solve_get_eqn ~use_quants:Ignore_viol ?round_int ?strict ?charge
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
@@ -1581,8 +1596,8 @@ let rec eq_component_root c =
 (* Every equation connects all its variables. Joining each variable to one
    anchor gives that connectivity without building a set for each equation.
    Constant bindings need no entries. *)
-let eq_components ?(extra_eqns=[]) eqs =
-  if MonMap.is_empty eqs && extra_eqns = [] then None
+let eq_components eqs =
+  if MonMap.is_empty eqs then None
   else
     let index = lazy (Hashtbl.create 8) in
     let root index v =
@@ -1615,7 +1630,6 @@ let eq_components ?(extra_eqns=[]) eqs =
         List.iter (fun (m, _) -> link anchor m) terms in
     let add m (terms, _, _) = add_equation m terms in
     MonMap.iter add eqs;
-    List.iter (add []) extra_eqns;
     if Lazy.is_val index then Some (Lazy.force index) else None
 
 let close_vs_with_components components vs =
@@ -1721,7 +1735,7 @@ let implies_case ?(round_int=false) ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn 
    keep the whole disjunction as an obligation at its predicate scope. *)
 let solve_scoped ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
     ~cmp_v ~cmp_w uni_v =
-  let (eqs, ineqs, optis, suboptis as state), eqn, ineqn, implicit, viol =
+  let (eqs, ineqs, optis, suboptis as state), eqn, ineqn, implicit, viol, _ =
     solve_get_eqn ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
       ~cmp_v ~cmp_w uni_v in
   let check is_eq (((vars, _, _), (vars', _, _)) as pair) =

@@ -265,7 +265,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
       let cands = List.map
           (fun (_, w as sw) ->
              spend_candidate ();
-             let (_, ineqs, _, _), _, _, _, _ =
+             let (_, ineqs, _, _), _, _, _, _, _ =
                solve_get_eqn ~use_quants:Ignore_viol
                  ~charge:(NumEnv.search_row_charge env "abd_simple.score")
                  ~ineqs:b_ineqs ~ineqn:[w] ~cmp_v ~cmp_w uni_v in

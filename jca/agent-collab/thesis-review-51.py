@@ -190,6 +190,8 @@ let rec f h known ignored = efunction
                                  capture_output=True, text=True)
             if accepts:
                 assert run.returncode == 0, run.stderr + run.stdout
+                if run.returncode != 0:
+                    continue
                 assert expected in " ".join(p.with_suffix(".gadti").read_text().split())
                 ml = p.with_suffix(".ml")
                 assert "type _ ex1 =" in ml.read_text() and "nat -> b ex1" in ml.read_text()

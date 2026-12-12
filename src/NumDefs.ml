@@ -434,13 +434,13 @@ let rec iter_term_vars f = function
   | Add cmb | Mul cmb -> List.iter (iter_term_vars f) cmb
 
 
-let subst_term unbox sb t =
+let subst_term ?(scale = scale_term) unbox sb t =
   let rec aux = function
     | Cst _ as i -> i
     | Lin (j, k, v) as t ->
       (try
          let t, lc = VarMap.find v sb in
-         scale_term j k (unbox v lc t)
+         scale j k (unbox v lc t)
        with Not_found -> t)
     | Add cmb -> Add (List.map aux cmb)
     | Mul cmb -> Mul (List.map aux cmb) in
@@ -498,15 +498,13 @@ let int_complement = function
     Some (Leq (add b (Cst (1,1)),a,loc))
   | _ -> None
 
-let subst_atom unbox sb = function
-  | Eq (t1, t2, loc) ->
-    Eq (subst_term unbox sb t1, subst_term unbox sb t2, loc)
-  | Leq (t1, t2, loc) ->
-    Leq (subst_term unbox sb t1, subst_term unbox sb t2, loc)
-  | Opti (t1, t2, loc) ->
-    Opti (subst_term unbox sb t1, subst_term unbox sb t2, loc)
-  | Subopti (t1, t2, loc) ->
-    Subopti (subst_term unbox sb t1, subst_term unbox sb t2, loc)
+let subst_atom ?scale unbox sb =
+  let subst = subst_term ?scale unbox sb in
+  function
+  | Eq (t1, t2, loc) -> Eq (subst t1, subst t2, loc)
+  | Leq (t1, t2, loc) -> Leq (subst t1, subst t2, loc)
+  | Opti (t1, t2, loc) -> Opti (subst t1, subst t2, loc)
+  | Subopti (t1, t2, loc) -> Subopti (subst t1, subst t2, loc)
 
 let nsubst_atom sb = function
   | Eq (t1, t2, loc) ->

@@ -49,31 +49,34 @@ dune build              # build _build/install/default/bin/invargent and the tes
 dune build @install     # build only the executable (without ounit2)
 dune test               # run the tests, one worker process per processor
 dune install            # optionally, install invargent into the current opam switch
-dune build @pdf         # rebuild doc/invargent.pdf and doc/invargent-manual.pdf (needs TeXmacs)
+dune build @pdf         # build doc/invargent-manual.pdf and check the frozen design document
 dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3 and the TeX packages below)
 dune build @paper-check # check the same build in a sandbox without updating the draft files
 dune build @doc-private # build the API documentation and module index into _build/default/_doc/_html with odoc warnings fatal
 dune clean              # remove the build directory
 ```
 
-The paper's two aliases run pdfLaTeX through `latexmk`. On top of TeX Live's `scheme-basic`, they need these packages:
+Edit the [manual](doc/invargent-manual.tex) in LaTeX. `dune build @pdf` runs LuaLaTeX through `latexmk` so readers can copy the Unicode symbols in code examples. The advisory `Paper check` workflow uploads `invargent-manual.pdf` as the `invargent-manual` artifact. The [design document](doc/invargent.pdf) describes the 2015 solver with amendments from December 2026 on orders, lattices, written type schemes and the iteration schedule. `@pdf` checks [its source](doc/invargent.tex) with pdfLaTeX in a sandbox and leaves the archived PDF in place.
+
+The paper's two aliases run pdfLaTeX through `latexmk`. Together with `@pdf`, they need these packages on top of TeX Live's `scheme-basic`:
 
 ```
 tlmgr install latexmk acmart booktabs caption cmap comment environ everyshi \
   fancyvrb float fontaxes fontname hyperxmp ifmtarg inconsolata kastrup \
   libertine mathpartir microtype mmap mweights ncctools newtx newunicodechar \
-  pgf tcolorbox totpages trimspaces upquote xcolor xkeyval xstring
+  pgf tcolorbox totpages trimspaces upquote xcolor xkeyval xstring \
+  accsupp collection-luatex fontspec geometry lm lm-math stmaryrd
 ```
 
-On Debian or Ubuntu, these packages hold the same set (the advisory `Paper check` workflow in `.github/workflows/paper.yml` installs this list and runs `@paper-check`):
+On Debian or Ubuntu, these packages hold the same set (the advisory `Paper check` workflow in `.github/workflows/paper.yml` installs this list and runs `@pdf` and `@paper-check`):
 
 ```
 sudo apt-get install latexmk texlive-latex-base texlive-latex-recommended \
   texlive-latex-extra texlive-fonts-extra texlive-science texlive-pictures \
-  texlive-plain-generic texlive-publishers
+  texlive-plain-generic texlive-publishers texlive-luatex lmodern
 ```
 
-pdfLaTeX stops at the first file it cannot find. When the build fails, `doc/icfp27/build-paper.sh` names every listed package whose file `kpsewhich` cannot find, so one install covers them all. Without `libertine`, `inconsolata` or `newtx`, `acmart` would fall back to Computer Modern with only a warning. The script fails the build on that warning too. The build reads `fontname` and `mmap` when they are present, but does not need them. It never needs `mweights`, which the LaTeX kernel has replaced since its 2020-02-02 release. The script checks for none of the three. The list comes from the files that pdfLaTeX's `-recorder` log names in a full TeX Live 2025 build, each mapped to its package. A build that had only `scheme-basic` and this list produced the same 33 pages in the same fonts. A new `\usepackage` in the draft adds its package here and to the script's list.
+pdfLaTeX stops at the first file it cannot find. When the build fails, `doc/icfp27/build-paper.sh` names every required paper package whose file `kpsewhich` cannot find, so one install covers them all. Without `libertine`, `inconsolata` or `newtx`, `acmart` would fall back to Computer Modern with only a warning. The script fails the build on that warning too. The build reads `fontname` and `mmap` when they are present, but does not need them. It never needs `mweights`, which the LaTeX kernel has replaced since its 2020-02-02 release. The script checks for none of the three. The list comes from the files that pdfLaTeX's `-recorder` log names in a full TeX Live 2025 build, each mapped to its package. A build that had only `scheme-basic` and this list produced the same 33 pages in the same fonts. A new `\usepackage` in the draft adds its package here and to the script's list.
 
 For a compiler-only build of a pre-Dune revision, start in a separate checkout
 or source export. On `3804807~1`, use the OCaml 5 source edits from `ae3b6fd`
@@ -131,7 +134,7 @@ The phase-driven search (`invargent_search`) solves invariants across the numeri
 
 The search falls back on proposal strategies and internal retries when its first attempt fails: retries in other modes, rewrites of the source, proposed typings of calls, guards for cyclic values, abduction-internal retries, and solver-iteration recovery passes. Item-level strategies run behind a single driver (`src/Proposer.ml`), with cyclic-value strategies in `src/Cycles.ml`. `-list_strategies` prints their names. `-disable name1,name2` switches the named strategies off, and so does `-disable cycles` for the seven cyclic-value strategies, or `-disable all`. `-no_cycles` switches off the `Cycles` plugin module altogether. A strategy that is off behaves as if it had no answer, so the search goes on to the next alternative. With nothing disabled the search is unchanged. `-reached` prints, on exit, the strategies the run consulted. `bench/evaluate.py --ablation` switches each strategy off in turn over the examples (see `bench/README.md`).
 
-`-num_search_rows` caps the rows derived by one abduction projection, the rows derived (or, for linear cyclic replays, the rows checked and LP pivots) of one cyclic replay feasibility or implication check, the extremum arm choices materialized by an abduction `min`/`max` case split, or the branch combinations expanded by a pruning or disjunction-elimination `min`/`max` case split, at 8,192 by default. Running out ends that check without a verdict. `-num_abduction_candidates` allows 100,000 candidate generation, scoring and validation attempts in each first simple abduction search. `-num_abduction_timeout` still counts simple abduction steps and sets the separate retry pool. With `-trace`, a budget stop reports the check and its count.
+`-num_search_rows` caps the rows derived by one abduction projection, the rows derived (or, for linear cyclic replays, the rows checked and LP pivots) of one cyclic replay feasibility or implication check, the extremum arm choices materialized by an abduction `min`/`max` case split, or the branch combinations expanded by a pruning or disjunction-elimination `min`/`max` case split, at 8,192 by default. In disjunction elimination, each combination of extremum arms gets a fresh row limit. The projections of the branch and its premise share that limit. Running out ends that check without a verdict. `-num_abduction_candidates` allows 100,000 candidate generation, scoring and validation attempts in each first simple abduction search. `-num_abduction_timeout` still counts simple abduction steps and sets the separate retry pool. With `-trace`, a budget stop reports the check and its count.
 
 The test executable takes ounit2's options after `--`, plus `-only-name <substring>` for stable selection. `dune exec src/Tests.exe -- -list-test` lists the cases, and `-only-name <substring>` (repeatable) runs every case whose `Suite:Name` label contains any given substring — combine it with `-list-test` to preview the matches. The outer `InvarGenT` root is omitted from that label, so a suite's cases start with `Suite:` (for example `Horn:...`); use a plain word such as `-only-name Horn` (or `-only-name Horn:`), because `-only-name ":Horn:"` matches nothing. Every `-only-name` pattern is checked up front, and a pattern that matches nothing aborts the whole selection with exit status 2 even when other `-only-name` patterns match. OUnit2's positional `-only-test <path>` paths (`InvarGenT:7:InvarGenT:N`) shift whenever a case is inserted earlier in the list, so prefer `-only-name` across rebases. `-slice k/n` runs the k-th of n slices that together cover the selected cases (CI sets `INVARGENT_TEST_SLICE=k/n` to split `dune test` across jobs). `-shards <n>` sets the number of workers, and `-runner sequential` runs the cases one at a time in a single process. Each non-skipped case prints its wall time, OCaml CPU time, and checker wall time (`[time]`).
 

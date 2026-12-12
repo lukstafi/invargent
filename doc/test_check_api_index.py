@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Unit tests for doc/check_api_index.py."""
+"""Unit tests for doc/check_api_index.py.
+
+The syntax check parses only this file and check_api_index.py as Python 3.8.
+It checks syntax. Executing on Python 3.8 would also check runtime APIs.
+"""
 
 from __future__ import annotations
 
+import ast
 import io
 from pathlib import Path
 import sys
@@ -76,6 +81,15 @@ def _build_valid_tree(root: Path, lib_hash: str = "c32d1b4d57ae") -> None:
 
 
 class TestCheckApiIndex(unittest.TestCase):
+    def test_python_38_syntax(self) -> None:
+        for path in (Path(__file__), Path(check_api_index.__file__)):
+            with self.subTest(path=path.name):
+                ast.parse(
+                    path.read_text(encoding="utf-8"),
+                    filename=str(path),
+                    feature_version=(3, 8),
+                )
+
     def test_valid_tree_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

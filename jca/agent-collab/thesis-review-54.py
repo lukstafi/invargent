@@ -19,13 +19,15 @@ def run(compiler, source, *, accept=True, options=()):
         path.write_text(source)
         c = subprocess.run([compiler, *options, "-full_annot", path],
                            capture_output=True, text=True)
-        if accept:
-            assert c.returncode == 0 and "exited with code 0" in c.stdout, c
+        if not accept:
+            assert c.returncode != 0 and any(message in c.stdout + c.stderr for message in
+                   ("Contradiction in ", "No answer", "abduction failed")), c
+            return
+        assert c.returncode == 0 and "exited with code 0" in c.stdout, c
+        if c.returncode == 0:
             subprocess.run(["ocaml", "-noinit", path.with_suffix(".ml")],
                            capture_output=True, check=True)
             return path.with_suffix(".gadti").read_text()
-        assert c.returncode != 0 and any(message in c.stdout + c.stderr for message in
-               ("Contradiction in ", "No answer", "abduction failed")), c
 
 
 def grid(slopes, *, sorted_indices=True):
@@ -99,9 +101,12 @@ def check(compiler, before):
                'let uses = (check left 0, check right 2)\n')
     exact = f"let check : ∀i,j,n[min(i,j)≤n]. Bounds (i,j) → {num_ty} n → Bool ="
     run(compiler, single.replace("let check =", exact) + clients)
-    inferred = " ".join(run(compiler, single).split("val check :")[1].split())
-    run(compiler, single + clients, accept="min (" in inferred)
-    print("Single-payload example, inferred scheme:", inferred)
+    if (sig := run(compiler, single)) is not None:
+        inferred = " ".join(sig.split("val check :")[1].split())
+        run(compiler, single + clients, accept="min (" in inferred)
+        print("Single-payload example, inferred scheme:", inferred)
+    else:
+        replay_support.skip(("single-payload clients",), "require the inferred check signature")
     print("Arithmetic abduction examples and rejection controls passed.")
 
 

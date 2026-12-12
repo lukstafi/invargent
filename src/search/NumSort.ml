@@ -198,7 +198,7 @@ module Make
            | NumLogic.Projection_limit _ | Prim.Projection_limit _ -> None
            | Failure msg when msg = "int_of_big_int" -> None in
          let retry retry_kind fixed_for =
-           ignore (NumEnv.strategy_on env Fixed_for_retry);
+           NumEnv.strategy_mark env Fixed_for_retry;
            let kind = match retry_kind with
              | NumEnv.Const_global -> "const-retry-global"
              | NumEnv.Const_local -> "const-retry-local"
@@ -704,7 +704,7 @@ module Make
           let rec loop caller_vetoed = function
             | [] ->
               if caller_vetoed then (
-                ignore (NumEnv.strategy_on env Recover_caller);
+                NumEnv.strategy_mark env Recover_caller;
                 false)
               else true
             | (prem, concl, holds) :: rest ->

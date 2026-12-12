@@ -412,7 +412,7 @@ let state_formula = function
   | Empty -> []
   | Closed s -> atoms_of_edges s.edges
 
-let collapse_atoms ?(bvs = VarSet.empty) ?q poset ?guard atoms =
+let collapse_atoms ?(bvs = VarSet.empty) ?q ?(canonical_eqs = false) poset ?guard atoms =
   if atoms = [] then [] else
   let guard_atoms = match guard with None -> [] | Some g -> g in
   let base_st = match satisfiable poset guard_atoms with
@@ -451,6 +451,33 @@ let collapse_atoms ?(bvs = VarSet.empty) ?q poset ?guard atoms =
           let lc' = loc_union lc (Hashtbl.find eq_table (v, u)) in
           Some (Eq (u', v', lc')))
       else Some (Leq (u, v, lc))) edges in
+  (* Greedy pruning can leave a different tree each time simplification
+     reverses the atoms. In a whole precondition we can link every member
+     to the same representative. Scope checks need the original links. *)
+  let canonicalize atoms =
+    (* Closure also finds longer cycles and supplies the tautological
+       reverse edges omitted by [decompose_leq] at the extrema. *)
+    let atomic = function Bot | Top | Const _ | LVar _ -> true | Join _ | Meet _ -> false in
+    let atomic_edges = List.filter (fun (u, v, _) -> atomic u && atomic v) edges in
+    match Cl.close poset atomic_edges with
+    | Error _ -> atoms
+    | Ok cl ->
+      let bounds = List.filter (function
+          | Eq (u, v, _) | Leq (u, v, _) ->
+            not (atomic u && atomic v && Cl.implies_eq cl u v)) atoms in
+      let equations = function
+        | [] | [_] -> []
+        | t :: ts as members ->
+          let rep = List.fold_left (fun u v -> if prefer_left u v then u else v) t ts in
+          List.filter_map (fun v ->
+              if v = rep then None else
+              match rep with
+              | Bot -> Some (Leq (v, Bot, Cl.edge_loc cl v Bot))
+              | Top -> Some (Leq (Top, v, Cl.edge_loc cl Top v))
+              | _ ->
+                let lc = loc_union (Cl.edge_loc cl rep v) (Cl.edge_loc cl v rep) in
+                Some (Eq (rep, v, lc))) members in
+      bounds @ List.concat_map equations (Cl.equiv_classes cl) in
   let deduped = dedup_formula combined in
   let rec prune kept = function
     | [] -> List.rev kept
@@ -462,7 +489,7 @@ let collapse_atoms ?(bvs = VarSet.empty) ?q poset ?guard atoms =
         | Left _ -> false in
       if implied then prune kept rest
       else prune (a :: kept) rest in
-  prune [] deduped
+  prune [] (if canonical_eqs then canonicalize deduped else deduped)
 
 (* {2 Exact projection vs. quantifier-free consequence extraction} *)
 
@@ -1097,18 +1124,14 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
       let rigid_in_st1 =
         List.map (fun v -> LVar v)
           (VarSet.elements (VarSet.filter is_rigid st1_vars)) in
-      let rigid_linked_st1 =
-        let rec expand seen =
-          let next =
-            List.fold_left (fun acc a ->
-                let avs = fvs_atom a in
-                if not (VarSet.is_empty (VarSet.inter acc avs)) then
-                  VarSet.union acc avs
-                else acc)
-              seen st1_atoms in
-          if VarSet.cardinal next = VarSet.cardinal seen then seen
-          else expand next in
-        expand (VarSet.filter is_rigid st1_vars) in
+      (* A visible alias f of rigid e must carry the dependency to g
+         in e = f, f ≤ g. A direct obligation on f itself stays visible. *)
+      let rigid_sources = lazy (
+        VarSet.filter (fun v ->
+            is_rigid v || List.exists (fun r ->
+                implies_atom poset st1 (Eq (LVar v, r, dummy_loc)))
+              rigid_in_st1)
+          st1_vars) in
       let st1_subterms = subterms_of_formula st1_atoms in
       let witnessed st ~hidden req =
         if req = [] then true
@@ -1179,9 +1202,16 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
       VarSet.exists (fun r ->
           let is_local_ex = can_elim r in
           let is_fresh_ex v = is_local_ex v && not (VarSet.mem v st1_vars) in
-          let is_restricted v =
-            is_rigid v || (is_local_ex v && VarSet.mem v rigid_linked_st1) in
           let cnj_norm = subst_st1_aliases ~is_local_ex cnj in
+          let restricted =
+            if not (VarSet.exists (fun v -> is_local_ex v && VarSet.mem v st1_vars)
+                      (fvs_formula cnj_norm)) then VarSet.empty
+            else
+              (* The lattice state retains the decomposed input edges. *)
+              OrderClosure.restricted_vars ~rigid:(Lazy.force rigid_sources)
+                ~is_local:is_local_ex ~fvs:fvs_atom st1_atoms in
+          let is_restricted v =
+            is_rigid v || (is_local_ex v && VarSet.mem v restricted) in
           let cnj_rig = subst_fresh_rigid ~is_fresh_ex ~is_restricted cnj_norm in
           let cnj_elim = VarSet.filter is_fresh_ex (fvs_formula cnj_rig) in
           let cnj_surv, cnj_proj =

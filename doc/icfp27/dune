@@ -53,6 +53,7 @@
  (alias runtest)
  (deps
   test_gen_numbers.py
+  gen_numbers_test_support.py
   gen_numbers.py
   numbers.tex
   tables.tex

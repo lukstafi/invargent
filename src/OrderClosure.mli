@@ -99,6 +99,14 @@ module Make (T : TERM) : sig
     (T.t * T.t * Defs.loc) list
 end
 
+(** Rigid variables and locals connected to them through shared atoms.
+    A kept visible variable may constrain both sides independently, so it
+    stops a path. Supply the dependencies without transitive shortcuts. *)
+val restricted_vars :
+  rigid:Defs.VarSet.t ->
+  is_local:(Defs.var_name -> bool) ->
+  fvs:('a -> Defs.VarSet.t) -> 'a list -> Defs.VarSet.t
+
 (** Generate and rank single-atom candidate inequalities [(u, v)] for an
     unentailed goal [(a, b)] under an entailment relation [implies_leq].
 

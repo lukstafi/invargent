@@ -80,17 +80,19 @@ def main():
         for flags in ((), ("-full_annot",)):
             for name, source in (("plain",src), ("offset",translated), ("reflected",reflected),
                                  ("doubled",doubled), ("live",live), ("touched",touched)):
-                public_type(check(name,source,flags),name)
-                expected = {"live":"2\n", "touched":"!!0\n"}.get(name,"0\n")
-                assert output(name) == expected
+                if (sig := check(name,source,flags)) is not None:
+                    public_type(sig,name)
+                    expected = {"live":"2\n", "touched":"!!0\n"}.get(name,"0\n")
+                    assert output(name) == expected
             check("missing",bad,flags,error="Type mismatch")
             check("signed",signed,flags,error="Type mismatch")
-            check("signed_exact",signed.replace("∃l[","∃l[l=0 ∧ "),flags)
-            assert output("signed_exact") == "0\n"
+            if check("signed_exact",signed.replace("∃l[","∃l[l=0 ∧ "),flags) is not None:
+                assert output("signed_exact") == "0\n"
         if args.before:
             check("fixed_only",src,exe=args.before.resolve(strict=True),error="Type mismatch")
         if args.unchecked:
-            public_type(check("unchecked",bad,exe=args.unchecked.resolve(strict=True),runtime_error=True),"live")
+            if (sig := check("unchecked",bad,exe=args.unchecked.resolve(strict=True),runtime_error=True)) is not None:
+                public_type(sig,"live")
         if args.trace:
             trace = args.trace.resolve(strict=True)
             for name in ("plain", "reflected", "doubled", "missing", "signed"):

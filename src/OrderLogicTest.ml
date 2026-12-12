@@ -417,6 +417,11 @@ let tests = "OrderLogic" >::: [
       | Error (msg, _) -> assert_failure msg in
     let n_consts = poset_size p in
     let const_terms = List.init n_consts (poset_term_of_id p) in
+    let upper_checks = ref 0 and lower_checks = ref 0 in
+    let implies_leq u w =
+      if u = OVar o1 && w = c "A" then incr upper_checks;
+      if u = OVar o2_loc && w = OVar o2 then incr lower_checks;
+      Cl.implies_leq prem_cl u w in
     let ranked =
       OrderClosure.rank_goal_candidates
         ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
@@ -424,7 +429,7 @@ let tests = "OrderLogic" >::: [
         ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
         ~exact_weak_bonus:(n_consts + 1)
-        ~implies_leq:(Cl.implies_leq prem_cl)
+        ~implies_leq
         ~scope_ok:(fun _ _ -> true)
         ~is_taut:(fun u w -> taut_atom ~poset:p (leq u w))
         ~pool:(Cl.nodes prem_cl @ [OVar o1; OVar o2] @ const_terms)
@@ -434,6 +439,8 @@ let tests = "OrderLogic" >::: [
        assert_equal ~msg:"top-ranked candidate must be A <= o2 (strict_jumps = 0)"
          (c "A", OVar o2) (u, w)
      | [] -> assert_failure "expected non-empty ranked candidates");
+    assert_equal ~msg:"upper jump scored once" ~printer:string_of_int 1 !upper_checks;
+    assert_equal ~msg:"lower jump scored once" ~printer:string_of_int 1 !lower_checks;
     (* End-to-end OrderS.abd on the same rotating-call branch shape. *)
     with_order p @@ fun () ->
     let q_ord = make_q ~uni_v:(fun x -> x = o1 || x = o2) () in
@@ -744,6 +751,40 @@ let tests = "OrderLogic" >::: [
     assert_bool "refining unrelated prior local does not specialize rigid witness"
       (not (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
               st_unrel cnj_unrel st_unrel_ext)));
+
+  "#598: specializes_rigid across order bounds" >::: (
+    let chain = poset_exn [["P"; "Q"]] in
+    let crown = poset_exn [["P"; "R"]; ["P"; "S"]; ["Q"; "R"]; ["Q"; "S"]] in
+    let o = ov "o" and p = ov "p" and q = ov "q" and w = ov "w" in
+    let a = ov "o_app" and b = ov "p_app" in
+    let is_rigid x = x = v "o" in
+    let can_elim _ x = x <> v "p" && not (is_rigid x) in
+    let case name poset premise req expected =
+      name >:: (fun () ->
+        let st1 = satisfiable_exn ~poset premise in
+        let st2 = satisfiable_exn ~poset ~state:st1 req in
+        assert_equal ~printer:string_of_bool expected
+          (specializes_rigid ~poset ~is_rigid ~can_elim st1 req st2)) in
+    let visible = [leq o p; leq p q] and hidden = [leq o p; leq o q] in
+    let use t = [eq q a; leq a (c t)] in
+    let need_crown = [eq q a; leq a w; leq (c "Q") w; leq w (c "R"); leq w (c "S")] in
+    let shared = [eq o a; eq p b; leq b w; leq a w; leq w (c "R")] in
+    [
+      case "visible lower bound" chain visible (use "Q") false;
+      case "hidden lower bound" chain hidden (use "P") true;
+      case "visible alias of a rigid cannot justify a shortcut" chain
+        [eq o p; leq o q] (use "P") true;
+      case "visible interval" chain (leq q (c "Q") :: visible) (use "P") false;
+      case "hidden interval" chain (leq o (c "Q") :: leq q (c "Q") :: hidden)
+        (use "P") true;
+      case "crown above a visible lower bound" crown visible need_crown false;
+      case "crown above a hidden lower bound" crown hidden need_crown true;
+      (* At o = Q there is no w above P and Q and below both R and S. *)
+      case "hidden dependency through two lower bounds" crown
+        [leq o w; leq q w; leq w (c "R"); leq w (c "S")] [leq (c "P") q] true;
+      case "R witnesses both lower bounds" crown [leq o (c "R")] shared false;
+      case "R does not bound the hidden input" crown [] shared true;
+    ]);
 
   "#349: OrderLogic.find_witness and project_exists direct pinning" >:: (fun () ->
     let chain = poset_exn [["Low"; "Mid"; "High"]] in

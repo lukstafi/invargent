@@ -314,7 +314,7 @@ let wrapper_and_routing_tests =
           let sb_drop, _ = N.solved_form empty_q ~keep:VarSet.empty ~bvs:(VarSet.singleton i) f_cst in
           assert_bool "drop_csts=true drops constant binding i := 0" (not (VarMap.mem i sb_drop))));
 
-    "converge marks supplier_pass reached and consults selection once" >:: (fun () ->
+    "converge marks supplier_pass reached and does not consult the selection" >:: (fun () ->
       let k = iv "k" in
       let arm1 = Add [Lin (1, 1, k); Cst (-1, 1)] in
       let c1 = [Subopti (arm1, Add [Lin (1, 1, i); Cst (1, 1)], dummy_loc)] in
@@ -327,7 +327,7 @@ let wrapper_and_routing_tests =
           (fun () ->
               Strategy.preserving_reached (fun () ->
                   N.converge empty_q ~recover_caps:true ~suppliers ~initstep:false c1 c2)) in
-      assert_equal ~printer:string_of_int 1 !calls;
+      assert_equal ~printer:string_of_int 0 !calls;
       assert_bool "native marks supplier_pass reached despite disabled selection"
         (List.exists (fun (s : Strategy.t) -> s.name = Strategy.supplier_pass.name) reached_n));
 
@@ -413,11 +413,33 @@ let c2_disjelim_and_neg_tests =
         (String.concat ";" (List.map (fun (idx, f) ->
              Printf.sprintf "%d:%s" idx (formula_str f)) brs))
     | Error (e, _) -> "Error:" ^ Printexc.to_string e in
+  let disjelim_ok label = function
+    | Ok (_, _, ans, _) -> ans
+    | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
   [
+    "#601: disjelim keeps the bound from an Opti with a zero arm" >:: (fun () ->
+      let n = iv "n" in
+      let bvs = vars_of_list [k; n] in
+      let zero = Cst (0, 1) and t = diff (vterm k) (vterm n) in
+      let bound = Leq (vterm k, vterm n, at 1) in
+      let remainder f = snd (N.solved_form empty_q ~keep:VarSet.empty ~bvs f) in
+      let join atom =
+        let branches = [[], [atom]; [], [replace_loc_atom (at 2) atom]] in
+        match N.disjelim empty_q ~target_vs:bvs ~preserve:bvs ~bvs
+                ~param_bvs:VarSet.empty ~guess:false ~initstep:false branches with
+        | Error (e, _) -> raise e
+        | Ok (_, _, ans, _) -> remainder ans in
+      let opti = Opti (zero, t, at 1) and sub = Subopti (zero, t, at 1) in
+      assert_equiv "both branches imply k ≤ n" [bound] (join opti);
+      assert_same_formula "min (0, k - n) ≤ 0" [] (join sub);
+      (* The numeric join can already produce a Leq. Exercise the final
+         simplification with the original extrema as well. *)
+      assert_same_formula "max (0, k - n) = 0" [bound] (remainder [opti]);
+      assert_same_formula "right arm vanishes under i = j" [bound]
+        (remainder [Eq (vterm i, vterm j, loc); Opti (t, diff (vterm i) (vterm j), at 1)]);
+      assert_same_formula "Subopti adds no bound" [] (remainder [sub]));
+
     "c2: disjelim affine fit modes (Observe and Recover)" >:: (fun () ->
-      let disjelim_ok label = function
-        | Ok (_, _, ans, _) -> ans
-        | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
       let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
       let preserve = vars_of_list [i; j; k] in
       let aff_brs = [
@@ -461,9 +483,6 @@ let c2_disjelim_and_neg_tests =
             (NumLogic.implies_cnj (NumLogic.satisfiable_exn rec_ans) cap)));
 
     "c2: disjelim knob plumbing (disjelim_rotations, max_opti_postcond, max_subopti_postcond, subopti_of_cst)" >:: (fun () ->
-      let disjelim_ok label = function
-        | Ok (_, _, ans, _) -> ans
-        | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
       let has_opti = List.exists (function Opti _ -> true | _ -> false) in
       let has_subopti = List.exists (function Subopti _ -> true | _ -> false) in
       let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
@@ -822,6 +841,27 @@ let c3_abd_tests =
           false
         with Out_of_memory -> true in
       assert_bool "Out_of_memory escapes probe_unsolvable" escaped);
+
+    "#607: reusing the premise preserves liveness under a forced equality" >:: (fun () ->
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let bvs = VarSet.singleton n in
+      let q = make_bvs_q ~bvs ~unis:[m; i; k; iv "i1"; iv "i2"; iv "i3"] in
+      let check rigid_params =
+        let call = mk_abd_call ~bvs ~rigid_params () in
+        (* Visit the shorter branch first so only validation can catch
+           the later answer killing it. *)
+        let brs = [
+          true, [], parse_num_formula "0 <= i ∧ 0 <= k ∧ 0 <= i1 ∧ 0 <= i2 ∧ 0 <= i3",
+            parse_num_formula "n + 1 <= 0";
+          true, [], parse_num_formula "0 = max(n, m + -1) ∧ m = 0", parse_num_formula "0 <= m";
+        ] in
+        match run_n ~settings q call ~discard:[] ~negatives:[] brs with
+        | Error (Terms.NoAnswer (Num_sort, "numerical abduction failed", _, _), flags) ->
+          assert_bool "the refusal reports a dead branch" flags.deadcode
+        | Error (e, _) -> assert_failure (Printexc.to_string e)
+        | Ok _ -> assert_failure "n <= -1 kills the premise forcing n = 0" in
+      check VarSet.empty;
+      check (VarSet.singleton j));
 
     "c3: #383 real seeded-probe control through Native_num_sort.abd" >:: (fun () ->
       (* Dead extremum arm keeps sibling live under nodeadcode; zero fail budget

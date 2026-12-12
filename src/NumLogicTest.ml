@@ -129,6 +129,11 @@ let cases_361 : validate_case_361 list =
           "m <= 0 ∧ n_pat = n", "1 <= n_pat";
           "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
         ];
+        "implicit pattern-bound d_eqs Opti_w", [
+          "", "1 <= max(n, m)";
+          "m <= 0 ∧ n_pat <= n ∧ n <= n_pat", "1 <= n_pat";
+          "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
+        ];
       ];
       ok_label = "pattern-bound Opti_w neighbour";
       ok_branches = [
@@ -2698,6 +2703,35 @@ let tests = "NumLogic" >::: [
            numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl]
           opt_bad_concl));
 
+  "#607: the premise keeps each extremum bound once across passes" >:: (fun () ->
+    let cmp_v = make_cmp q in
+    let cmp_w = order_rows cmp_v in
+    let cnj = numeric_formula
+        "x <= y ∧ y <= x ∧ min(y + -x + 1, z) <= 0 ∧ 0 = max(i, j)" in
+    let (eqs, _, optis, suboptis), _, _, _, _, bounds =
+      solve_get_eqn ~use_quants:Ignore_viol ~cnj ~cmp_v ~cmp_w q.uni_v in
+    let eqn, expected, _, _ =
+      split_flatten ~cmp_v (numeric_formula "x = y ∧ i <= 0 ∧ j <= 0 ∧ z <= 0") in
+    assert_bool "the opposite bounds identify x and y"
+      (List.for_all (fun w -> zero_p (subst_w ~cmp_v eqs w)) eqn);
+    assert_equal 1 (List.length optis);
+    assert_equal [] suboptis;
+    assert_equal ~printer:string_of_int 3 (List.length bounds);
+    assert_bool "z is forced on the second pass while the Opti stays live"
+      (List.for_all (fun w -> List.exists (equal_w ~cmp_v w) bounds) expected));
+
+  "#607: a forced Opti equality guards the same branch as an explicit one" >:: (fun () ->
+    with_nodeadcode true (fun () ->
+        let unis = fvs_formula (numeric_formula "n = m ∧ m = j") in
+        let check prem =
+          let _, ans = run_brs ~unis
+              [numeric_formula "n = 0", numeric_formula "k <= 0";
+               numeric_formula prem, numeric_formula "0 <= j"] in
+          assert_bool prem
+            (implies_cnj (satisfiable_exn ans) (numeric_formula "k <= 0")) in
+        check "n = 0 ∧ m = 0 ∧ 1 <= k ∧ 0 <= j";
+        check "0 = max(n, m + -1) ∧ m = 0 ∧ 1 <= k ∧ 0 <= j"));
+
   "#331: shared conclusion-validation matrix" >:::
     List.map (fun (c : validate_case_361) ->
         c.test_name >:: (fun () ->
@@ -3890,14 +3924,16 @@ let tests = "NumLogic" >::: [
     let suboptis k =
       List.init k (fun i ->
           Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
-    let assert_limit ~expected_msg ~check ~limit f =
+    let assert_limit ?expected_loc ?(used=0) ~expected_msg ~check ~limit f =
       let outcome, lines =
         with_search_rows limit (fun () ->
             Trace.capture (fun () ->
                 try Ok (ignore (f ())) with
-                | Terms.NoAnswer (Num_sort, msg, _, _) when msg = expected_msg -> Error ())) in
+                | Terms.NoAnswer (Num_sort, msg, _, loc) when msg = expected_msg ->
+                  Option.iter (fun expected -> assert_equal expected loc) expected_loc;
+                  Error ())) in
       assert_equal ~msg:("expected row-budget refusal at " ^ check) (Error ()) outcome;
-      assert_row_stop ~check ~used:0 ~limit lines in
+      assert_row_stop ~check ~used ~limit lines in
     let assert_no_limit ~check ~limit f =
       let res, lines = with_search_rows limit (fun () -> Trace.capture f) in
       let prefix = Printf.sprintf "TRACE num_limit check=%s " check in
@@ -3905,6 +3941,16 @@ let tests = "NumLogic" >::: [
         (not (List.exists (String.starts_with ~prefix) lines));
       res in
     [
+      "#607: forced equations resolve extrema before charging choices" >:: (fun () ->
+        (* Pinning i forces k on the next pass. Only then does each
+           disjunction reduce to its bound on j. *)
+        let run = row_test_abduction
+            ["0 <= i ∧ i <= 0 ∧ 0 = max(i + -1, k) ∧ \
+              min(k + 1, j) <= 0 ∧ min(k + 1, j1) <= 0 ∧ min(k + 1, j2) <= 0",
+             "j <= 0 ∧ j1 <= 0 ∧ j2 <= 0"] in
+        let ans = assert_no_limit ~check:"abd_branches.choices" ~limit:8 run in
+        assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans);
+
       "abd_branches charges case-split rows and refuses past limit" >:: (fun () ->
         let vx = mk_var "x" 0 in
         let goal = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
@@ -4046,6 +4092,25 @@ let tests = "NumLogic" >::: [
         assert_limit ~expected_msg:case_split_limit_msg
           ~check:"disjelim.choices" ~limit:!search_max_rows (run_k 13));
 
+      "#29: disjelim bounds the projection of each extremum choice" >:: (fun () ->
+        (* Both choices fit at two. In the x arm, x <= 0 and x <= y
+           each pair with all three lower bounds on x. *)
+        let extremum = numeric_formula "min (x, y) ≤ 0" in
+        let expected_loc = atom_loc (List.hd extremum) in
+        let br = numeric_formula "z1 ≤ x ∧ z2 ≤ x ∧ z3 ≤ x" @ extremum in
+        let target = VarSet.remove (VNam (Num_sort, "x")) (fvs_formula br) in
+        let run prem () =
+          disjelim q ~target_vs:target ~preserve:target ~bvs:target
+            ~param_bvs:VarSet.empty ~guess:false ~initstep:false [prem, br] in
+        let check = "disjelim.region" in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check ~limit:2 (run []);
+        ignore (assert_no_limit ~check ~limit:6 (run []));
+        (* Projecting the premise adds one more row to this choice. *)
+        let prem = numeric_formula "z1 ≤ x ∧ x ≤ z2" in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check
+          ~used:6 ~limit:6 (run prem);
+        ignore (assert_no_limit ~check ~limit:7 (run prem)));
+
       "zero extrema charge nothing even when search_max_rows is zero" >:: (fun () ->
         let vx = mk_var "x" 0 in
         let linear = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
@@ -4053,11 +4118,13 @@ let tests = "NumLogic" >::: [
         let kept = assert_no_limit ~check:"prune_redund.atoms" ~limit:0
             (fun () -> prune_redundant q ~initstep:false linear) in
         assert_equal ~printer:string_of_int 1 (List.length kept);
+        (* With no choice, even a premise that pairs bounds has no split budget. *)
+        let prem = numeric_formula "0 ≤ x ∧ x ≤ 1" in
         let _, _, ans, _ = assert_no_limit ~check:"disjelim.choices" ~limit:0
             (fun () ->
                disjelim q ~target_vs:target ~preserve:target ~bvs:target
                  ~param_bvs:VarSet.empty ~guess:false ~initstep:false
-                 [[], linear]) in
+                 [prem, linear]) in
         assert_bool "linear disjelim succeeds at limit=0"
           (implies_cnj (satisfiable_exn ans) linear));
     ]);

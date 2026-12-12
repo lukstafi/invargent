@@ -1789,28 +1789,7 @@ let at_zero = f 0
               reject_nonlinear_rational, then exceed 4,096 monomials when
               derive_invariants compares them (#0 <= #1) in atom_has_nonlinear. *)
         let lc2 = { Defs.dummy_loc with beg_pos = { Defs.dummy_loc.beg_pos with pos_lnum = 2 } } in
-        let make_int_prod_term p1 p2 n =
-          let vs1 = List.init n (fun i -> Defs.VNam (Defs.Int_sort, Printf.sprintf "%s%d" p1 i))
-          and vs2 = List.init n (fun j -> Defs.VNam (Defs.Int_sort, Printf.sprintf "%s%d" p2 j)) in
-          vs1 @ vs2,
-          NumDefs.Mul [
-            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs1);
-            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs2);
-          ] in
-        let inv_vs1, inv_p1 = make_int_prod_term "n" "m" 46 in
-        let inv_vs2, inv_p2 = make_int_prod_term "k" "l" 46 in
-        let pair_cns = Terms.CNam "Pair" in
-        let inv_annot = [
-          Terms.ITypConstr (None, pair_cns, [Defs.Int_sort; Defs.Int_sort], Defs.dummy_loc);
-          (* An unsatisfiable guard discharges the single-index bounds (0 <= #0, etc.)
-             in milliseconds so derive_invariants reaches #0 <= #1 immediately. *)
-          Terms.IValConstr (None, Terms.CNam "MkPair", inv_vs1 @ inv_vs2,
-                            [Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc2)))],
-                            [], pair_cns,
-                            [Terms.Alien (Terms.Num_term inv_p1);
-                             Terms.Alien (Terms.Num_term inv_p2)],
-                            Terms.Written, lc2);
-        ] in
+        let inv_annot = TestFixtures.oversized_invariant_pair lc2 in
         with_temp_file ~prefix:"invargent_545_" ".smt2" (fun sentinel ->
             with_temp_file ~prefix:"invargent_545_" ".model" (fun model ->
                 List.iter (fun (label, name, line, annot) ->
