@@ -64,6 +64,7 @@ theorem post (w : Data C) (i : Bool) :
   cases i with
   | true => rfl
   | false =>
+    classical
     have e := at_blank M x w
     rw [Pair.post,pair,Context.write,Context.write_map,embed_reify,← e]
     rfl

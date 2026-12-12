@@ -65,11 +65,11 @@ namespace JCA.Programs.Fixed.Pin
 open Chains (System Data)
 variable {I C X : Type} [DecidableEq I] [DecidableEq C] (M : System I C X) (x : X)
 
-noncomputable def moved := (pair M x).shift (Roster.ofCover (E M x).variables)
+def moved [DecidableEq X] := (pair M x).shift (variables (E M x))
 
 /-- FSCD cor:fixed with the blank in a premise. As in the conclusion
     version, the source is a fixed system with one designated variable. -/
-theorem premise (w : Data C) :
+theorem premise [DecidableEq X] (w : Data C) :
     (moved M x).tests (Binary.Signature.ground (word M w)) ↔ ∃ d, M.Solves d ∧ d x = w :=
   ((pair M x).shifted _ _).trans (fixed M x w)
 

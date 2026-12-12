@@ -42,3 +42,6 @@ import JCA.Programs.Rigidity
 import JCA.Programs.Principal
 import JCA.Programs.ReplayResult
 import JCA.Programs.AllResults
+import JCA.Programs.Enumerate
+import JCA.Programs.Executable
+import JCA.Programs.Smoke

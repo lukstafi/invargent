@@ -40,7 +40,7 @@ def left (w : Data C) : Goal → Source M.augment.alphabet (Option I × X) :=
   (pin M x w).leftGoal
 
 /-- All indices, constructor parameters and arities stay fixed. -/
-noncomputable def matchOf (w : Data C) := program (E M x) (left M x w)
+def matchOf [DecidableEq X] (w : Data C) := program (E M x) (left M x w)
 
 theorem instance_iff (w : Data C) :
     HasAnswer (D (E M x) (left M x w)) (Fixed.C (E M x) (left M x w)) ↔
@@ -48,7 +48,7 @@ theorem instance_iff (w : Data C) :
   rw [reduction (E M x) (left M x w) (atom none M.base)]
   exact ((pin M x w).chains none).trans (exists_congr (solves M x w))
 
-theorem match_iff (w : Data C) (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) :
+theorem match_iff [DecidableEq X] (w : Data C) (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) :
     Core.Inhabits (matchOf M x w) Core.binary Γ inv ↔ ∃ d, M.Solves d ∧ d x = w :=
   (Core.typing _ (compiles _ _) Γ inv).trans
     ((compiles _ _).binary.trans (instance_iff M x w))
@@ -57,10 +57,10 @@ abbrev Field (I X : Type) := Problem.Coord (Option I × X) Goal
 
 def blank : Field I X := .inr (.test,true)
 
-theorem K_fixed (w v : Data C) (i : Bool) :
+theorem K_fixed [DecidableEq X] (w v : Data C) (i : Bool) :
     (matchOf M x w).K i = (matchOf M x v).K i := rfl
 
-theorem U_fixed (w v : Data C) (i : Bool) (j : Field I X)
+theorem U_fixed [DecidableEq X] (w v : Data C) (i : Bool) (j : Field I X)
     (outside : i ≠ false ∨ j ≠ blank) :
     (matchOf M x w).U i j = (matchOf M x v).U i j := by
   rcases j with y | ⟨(_|_|_),(_|_)⟩ <;> cases i <;> first | rfl | simp [blank] at outside

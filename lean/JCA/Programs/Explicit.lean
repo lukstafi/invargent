@@ -1,4 +1,4 @@
-import JCA.Programs.Slots
+import JCA.Programs.Enumerate
 
 namespace JCA.Programs.Fixed
 open Pattern Branching Binary Binary.Signature Binary.Problem
@@ -27,12 +27,12 @@ def U (R : Problem L H) (l : I → Source L H) (i : Bool) : Coord H I → Term (
   | .inr (j,false) => hole (.inr j)
   | .inr (j,true) => embed (start R l i j)
 
-noncomputable def program : Program arity R.Var where
-  xs := Roster.ofCover E.variables
+def program [DecidableEq H] : Program arity R.Var where
+  xs := variables E
   β _ := Coord H I
   γ _ := H ⊕ I
-  beta _ := Roster.ofCover E.coords
-  gamma _ := Roster.ofCover (E.data.sum E.goals)
+  beta _ := enumerate E.coords
+  gamma _ := enumerate (E.data.sum E.goals)
   K := K E
   U := U R l
 
@@ -97,7 +97,7 @@ theorem use (F : Frames arity r) (keep : F.Keeps) (i : Bool) (g : R.Var → Tree
     rw [funext same]
     exact (congrFun h (.inr (j,true))).symm
 
-noncomputable def compiles : Compiles (program E l) (D E l) (C E l) where
+def compiles [DecidableEq H] : Compiles (program E l) (D E l) (C E l) where
   copy _ := copy
   guard := guard E l _ (program E l).keeps
   use i b := use E l _ (program E l).keeps i ((program E l).introIndices i b)
@@ -105,7 +105,7 @@ noncomputable def compiles : Compiles (program E l) (D E l) (C E l) where
     change _ = c (show H ⊕ I from y)
     rcases y with _|_ <;> rfl
 
-theorem typing (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) (base : Ground L) :
+theorem typing [DecidableEq H] (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) (base : Ground L) :
     Core.Inhabits (program E l) Core.binary Γ inv ↔ ∃ d, (change R l).Solves d :=
   (Core.typing _ (compiles E l) Γ inv).trans
     ((compiles E l).binary.trans (reduction E l base))
