@@ -30,3 +30,4 @@ import InvarGenT.Symbolic.Fresh
 import InvarGenT.Symbolic.Binding
 import InvarGenT.Symbolic.Hoist
 import InvarGenT.Symbolic.Substitute
+import InvarGenT.Symbolic.Alias
