@@ -1,77 +1,17 @@
-import JCA.Repeated.Request
-import JCA.Repeated.Layout
-import JCA.Repeated.Counts
-import JCA.Repeated.Freeze
-import JCA.Repeated.Prefix
-import JCA.Repeated.Rules
-import JCA.Repeated.Reach
-import JCA.Repeated.Forward
-import JCA.Repeated.Monotone
-import JCA.Repeated.Counter
-import JCA.Repeated.Reverse
-import JCA.Repeated.Binary
-import JCA.Repeated.Reduction
-import JCA.Repeated.Branches
-import JCA.Repeated.Split
-import JCA.Repeated.Checks
-import JCA.Repeated.Trees
-import JCA.Repeated.Invariants
-import JCA.Repeated.Grammar
-import JCA.Repeated.Colors
-import JCA.Repeated.Agreement
-import JCA.Repeated.Shift
-import JCA.Repeated.Machine
-import JCA.Repeated.Records
-import JCA.Repeated.Readback
-import JCA.Repeated.Lower
-import JCA.Repeated.Template
-import JCA.Repeated.Semi
-import JCA.Repeated.Program
-import JCA.Repeated.Compile
-import JCA.Repeated.Halting
-import JCA.Repeated.Size
-import JCA.Repeated.Affine
-import JCA.Repeated.Growth
-import JCA.Repeated.Parity
-import JCA.Repeated.CM2
-import JCA.Repeated.CM2Reduction
-import JCA.Repeated.Equations
-import JCA.Repeated.Rigid
-import JCA.Repeated.SREU
-import JCA.Repeated.Ordinary
-import JCA.Repeated.Slots
-import JCA.Repeated.Change
-import JCA.Repeated.Stable
-import JCA.Repeated.Fixed
-import JCA.Repeated.Plain
-import JCA.Repeated.Stacks
-import JCA.Repeated.StackCheck
-import JCA.Repeated.StackWrite
-import JCA.Repeated.StackRead
-import JCA.Repeated.Interpreter
-import JCA.Repeated.Tape
-import JCA.Repeated.Jump
-import JCA.Repeated.Termination
-import JCA.Repeated.Universal
-import JCA.Repeated.Uniform
-import JCA.Repeated.UniversalPlain
-import JCA.Repeated.Numbering
-import JCA.Repeated.Diagonal
-import JCA.Repeated.Controls
-import JCA.Repeated.Source
-import JCA.Repeated.Mass
-import JCA.Repeated.Measure
-import JCA.Repeated.Linear
-import JCA.Repeated.Boundary
-import JCA.Repeated.One
-import JCA.Repeated.Parameter
-import JCA.Repeated.Literal
-import JCA.Repeated.Pinned
-import JCA.Repeated.Window
-import JCA.Repeated.Turing
-import JCA.Repeated.Veanes
-import JCA.Repeated.Undecidable
-import JCA.Repeated.Bare
-import JCA.Repeated.Samples
 import JCA.Repeated.Languages
-import JCA.Repeated.ReadInput
+import JCA.Repeated.Pinned
+import JCA.Repeated.Samples
+import JCA.Repeated.Checks
+import JCA.Repeated.Parity
+
+/-! One implication and one required example, Rounds 35 and 36.
+
+* `JCA.Repeated.Universal.one` fixes the entire prefix, premise
+  and sample for all two-counter programs and configurations.
+* `JCA.Repeated.TapeMachine.language` gives an injective, linear-size
+  conclusion for each language recognized by a Turing machine.
+* `JCA.Repeated.TapeMachine.undecidable` rules out Turing deciders
+  on binary program descriptions under the reduction.
+* `JCA.Repeated.Universal.solvers` compares unbounded search with
+  the bounded solver after the repeated blank has been split.
+-/
