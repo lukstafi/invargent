@@ -70,3 +70,4 @@ import InvarGenT.Symbolic.Pipeline
 import InvarGenT.Lattice.Pipeline
 import InvarGenT.Indexed.Arithmetic
 import InvarGenT.Indexed.Types
+import InvarGenT.Indexed.Environment
