@@ -21,7 +21,7 @@ abbrev table (gs : Array (Gate A (Fin m))) := layout s .original gs
 
 /-- All four layers go directly on their final tails. The two tagged
     layers share a shape but construct their own unary chains. -/
-def renderExtra (mode : Plan) (gs : Array (Gate A (Fin m)))
+@[inline] def renderExtra (mode : Plan) (gs : Array (Gate A (Fin m)))
     {extra : Clause rank (m+gs.size)} {cost : Nat}
     (add : ∀ tail : Row rank (m+gs.size), DAG.Run (indexed extra ++ tail) cost) :
     DAG.Run (let g := fun i : Fin gs.size => gs[i]
@@ -74,7 +74,7 @@ abbrev buildCost (m k : Nat) := buildFee .original m k
 
 def buildPlan (mode : Plan) (gs : List (Gate A (Fin m))) :
     DAG.Run (convert (buildBy s gs (mode.key (m+gs.length)).value)) (buildPrice mode m gs.length) :=
-  let t := LowerRun.Meter.array gs
+  let t := inline <| LowerRun.Meter.array gs
   let p := renderPlan s mode t.result
   ⟨p.result,t.ticks+p.ticks,by rw [p.correct,t.correct]; rfl,
     Nat.add_le_add t.bound (Nat.le_trans p.bound
