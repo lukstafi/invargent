@@ -3,13 +3,59 @@ import InvarGenT.Loading
 
 namespace InvarGenT.Native
 
+private def thunk (e : Expr) : Expr :=
+  .abs (n := 1) (fun _ => .wild) (fun _ => 0) (fun _ => Fin.elim0)
+    (fun _ => Fin.elim0) (fun _ => e)
+
+/-- The checker must type the dormant assertion. Nesting it in a
+    function keeps the ordinary value restriction intact. -/
+def carry (e proof : Expr) := Expr.app (thunk e) (thunk proof)
+
+private theorem thunk_iff {inv : Invariant} {Γ : Env} {e : Expr} {u t : Ty} :
+    Typed inv false Γ (thunk e) (.arr u t) ↔ Typed inv false Γ e t := by
+  have eq : Γ.extend [] = Γ := by funext x a; rfl
+  constructor
+  · intro h
+    cases h with
+    | abs arms =>
+      cases arms 0 with
+      | arm _ body =>
+        cases body [] (.wild u) (by intro h; cases h) with
+        | guards _ _ _ _ go => rw [← eq]; exact go (fun j => Fin.elim0 j)
+  · intro h
+    refine .abs fun _ => .arm (.inr (.wild _)) ?_
+    intro Δ b _
+    cases b
+    rw [eq]
+    exact .guards Fin.elim0 Fin.elim0 (fun j => Fin.elim0 j) (fun j => Fin.elim0 j) (fun _ => h)
+
+theorem carry_iff {inv : Invariant} {Γ : Env} {e p : Expr} {c : Bool} {t : Ty} :
+    Typed inv c Γ (carry e p) t ↔ Typed inv false Γ e t ∧ ∃ u, Typed inv false Γ p u := by
+  constructor
+  · intro h
+    cases h with
+    | app ret proof =>
+      refine ⟨thunk_iff.mp ret, ?_⟩
+      cases proof with
+      | abs arms => exact ⟨_, thunk_iff.mp (.abs arms)⟩
+  · rintro ⟨ret,_,proof⟩
+    exact .app (thunk_iff.mpr ret) ((thunk_iff (u := .bool)).mpr proof)
+
+@[simp] theorem carry_value (e p : Expr) : (carry e p).Value ↔ e.Value := by
+  simp [carry, thunk, Expr.Value]
+  exact fun _ j => Fin.elim0 j
+
+@[simp] theorem carry_rec (e p : Expr) (x) : ¬ (carry e p).RecValue x := by
+  simp [carry, Expr.RecValue]
+
 /-- The arithmetic result receives a single monomorphic index before
     either inequality is checked. Only the two comparisons and the
     return refer to the temporary name. -/
 def bounded (w : Nat) (e : Expr) : Expr :=
   .letIn (.bind 0) e
-    (.assertLe (.lit (-(2^w))) (.var 0)
-      (.assertLe (.var 0) (.lit (2^w - 1)) (.var 0)))
+    (carry (.var 0)
+      (.assertLe (.lit (-(2^w))) (.var 0)
+        (.assertLe (.var 0) (.lit (2^w - 1)) (.var 0))))
 
 variable {inv : Invariant} {Γ : Env} {e : Expr} {t : Ty} {c : Bool} {w : Nat}
 
@@ -24,17 +70,18 @@ theorem bounded_iff :
       | arm _ body =>
         cases body _ (.bind 0 _) (by intro h; cases h) with
         | guards _ _ _ _ go =>
-          cases go (fun j => Fin.elim0 j) with
+          obtain ⟨ret,_,proof⟩ := carry_iff.mp (go (fun j => Fin.elim0 j))
+          cases proof with
           | assertLe lo temp le rest =>
             cases lo
             cases temp with
             | var first =>
               cases rest with
-              | assertLe temp hi lt result =>
+              | assertLe temp hi lt _ =>
                 cases temp with
                 | var second =>
                   cases hi
-                  cases result with
+                  cases ret with
                   | var last =>
                     simp only [Env.extend, List.lookup_cons, beq_self_eq_true, if_true] at first second last
                     cases first
@@ -46,6 +93,7 @@ theorem bounded_iff :
     cases b
     refine .guards Fin.elim0 Fin.elim0 (fun j => Fin.elim0 j) (fun j => Fin.elim0 j) ?_
     intro _
+    refine carry_iff.mpr ⟨.var rfl, .int n, ?_⟩
     exact .assertLe (.lit _) (.var (t := .int n) rfl) lo
       (.assertLe (.var (t := .int n) rfl) (.lit _) (by omega) (.var rfl))
 
