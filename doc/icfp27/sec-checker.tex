@@ -12,14 +12,15 @@ The annotated program contains, beyond the source:
 \item the scheme of every $\kw{let\ rec}$, toplevel or nested;
 \item the declaration of every existential type, that is, a constructor $K$ with its constraint;
 \item for every $\kw{let}$, whether it opens an existential type and which;
-\item every match arm that the search decided is unreachable, with its body replaced by $\kw{assert\ false}$;
 \item the witnesses the search chose for types that the program does not show: the parameters of an existential type where it is packed, and the indices of a scheme that do not occur in its type, at a use.
 \end{itemize}
 This is the answer $\I$ of \S\ref{sec:types} in program form: a formula for every predicate variable and a choice for every disjunction.
 It is also what the tool exports, as an interface file and as OCaml source, so what is checked is what the user gets.
+The search never replaces a real-code arm with $\kw{assert\ false}$.
+Any guarded $\kw{assert\ false}$ arm comes from the source as an assertion goal, and the checker verifies that it is unreachable.
 
 The checker does not receive the constraint that the search solved.
-That constraint is produced by a generator that runs in the mode of the search: an arm the search has excluded contributes no obligation, and several strategies add or reshape clauses.
+That constraint is produced by a generator that runs in the mode of the search: assertion-goal strategies add comparison conclusions and defer negative goals until a final check, and other strategies reshape clauses.
 Checking the answer against it would check the search against its own reading of the program.
 
 \subsection{Obligations}
@@ -141,11 +142,12 @@ There were three kinds.
 \begin{description}
 \item[A dropped residue.] An atom with $\min$ or $\max$ that relates a parameter of the scheme to an existential variable was neither exported into the precondition nor rejected. \S\ref{sec:ov-reject} is the smallest instance. This was in the tool before the recent development.
 \item[A dropped branch.] Abduction discards a case of a premise as dead when it contradicts the conclusions of the other cases. When two cases came from splitting the same maximum, each removed the other, and the branch vanished with its obligation. This was also old.
-\item[A reachable arm erased.] A newer strategy proposes that a guarded arm is unreachable, from facts that hold only if a later step enforces them. The arm was exported as $\kw{assert\ false}$ and executed.
+\item[A reachable arm erased.] A newer strategy proposed that a guarded arm was unreachable, from facts that held only if a later step enforced them. The arm was exported as $\kw{assert\ false}$ and executed.
 \end{description}
 The checker rejects every reproduction of the three, each with a counterexample for the branch at fault.
 The first two have since been repaired in the search.
-The third is open at the time of writing: the search still proposes such erasures, and the checker refuses them.
+The third has since been repaired as well: the search no longer erases arms of real code.
+It now treats only guarded $\kw{assert\ false}$ arms from the source as assertion goals, and the checker still verifies that each is unreachable.
 
 The checker then ran over the expected outputs of the test suite, which had been accepted as correct.
 It refuted six of them, of the first and third kind below, and the second kind came up on the way.
