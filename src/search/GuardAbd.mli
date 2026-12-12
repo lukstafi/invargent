@@ -26,13 +26,17 @@ type abduce_result =
   | Failed of string
   | Undecided_abd of string
 
+(** Step IDs identify enclosing scopes. The formulas are in premise order,
+    which can differ from nesting order for deferred let openings. *)
+type guard_premise = (int * Terms.formula) list
+
 (** Scoped obligation for one branch ([then], [else], or [when] body) in the
     raw inference namespace. *)
 type scoped_problem = {
   q : Defs.quant_ops;
   prefix : NumQuery.quant_block list;
-  branches : (Terms.formula * Terms.formula) list;
-  arms : (Terms.formula * Terms.formula * Defs.loc) list;
+  branches : (guard_premise * Terms.formula) list;
+  arms : (guard_premise * Terms.formula * Defs.loc) list;
   nodeadcode : bool;
   has_unresolved_local_pred : bool;
   notex_violation : string option;

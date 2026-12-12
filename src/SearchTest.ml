@@ -1907,6 +1907,81 @@ let check_half : ∀x. Num x → Bool = fun x ->
         assert_equal [] (List.nth ns 1).prem
       | None -> assert_failure "expected Some strengthened branches");
 
+  ("#591 guard scope" >::: (
+      let open Defs in
+      let open Terms in
+      let open Infer in
+      let module GA = GuardAbd.Make (SearchWiring.Native_sorts) in
+      let env = SearchWiring.num_env () in
+      let m = VNam (Int_sort, "m") and k = VNam (Int_sort, "k") in
+      let lin v = NumDefs.Lin (1, 1, v) and c n = NumDefs.Cst (n, 1) in
+      let le x y = Terms.A (Num_atom (NumDefs.Leq (x, y, dummy_loc))) in
+      let outer = le (lin m) (c 0) and inner = le (lin k) (c (-1)) in
+      let def = A [Terms.A (Num_atom (NumDefs.Eq (lin k, c 0, dummy_loc)))] in
+      let arm = ArmCheck dummy_loc in
+      let problem body =
+        let cn = All (VarSet.singleton m, Ex (VarSet.singleton k, body)) in
+        let q, prefix, cn = prenexize_with_prefix cn in
+        let branches, arms = normalize_guard_cnstrnt q cn in
+        { GuardAbd.q; prefix; branches; arms; nodeadcode = true;
+          has_unresolved_local_pred = false; notex_violation = None } in
+      let check body = GA.check_branches ~env ~extra_guard:[] (problem body) in
+      let undecided reason = function
+        | GuardAbd.Undecided msg -> assert_equal ~printer:Fun.id reason msg
+        | GuardAbd.Checks -> assert_failure "certified an arm using a sibling definition"
+        | GuardAbd.Fails msg -> assert_failure (Option.value msg ~default:"unexpected failure") in
+      let incomplete = undecided "branch reachability depends on incomplete operand constraints" in
+      (* With k in the defining clause's premise, keeping k local also
+         prevents the quantified checker from certifying the clause. *)
+      let unlifted = undecided "existential variable occurs outside quantified clause scope" in
+      let same_prem () = problem (And [Impl ([inner], def); Impl ([inner], arm)]) in
+      let shared_type left right =
+        let t = VNam (Type_sort, "t") in
+        let bind prem name =
+          Impl (prem, A [Eqty (TVar t, TCons (name, []), dummy_loc)]) in
+        check (Ex (VarSet.singleton t,
+                   And [Impl ([outer], def); bind left booltype; bind right stringtype])) in
+      [
+        "an enclosing definition refutes the arm" >:: (fun () ->
+            assert_equal (GuardAbd.Fails (Some "unreachable match arm"))
+              (check (Impl ([outer], And [def; Impl ([inner], arm)]))));
+        "a sibling with a subset premise does not refute the arm" >:: (fun () ->
+            incomplete (check (And [Impl ([outer], def); Impl ([inner; outer], arm)])));
+        "a negative cannot inherit a sibling definition" >:: (fun () ->
+            let negative = A [CFalse dummy_loc] in
+            incomplete (check (And [Impl ([outer], def); Impl ([inner; outer], negative)])));
+        "an uncertain arm cannot choose the type of a live sibling" >:: (fun () ->
+            incomplete (shared_type [inner; outer] [le (c 1) (lin m)]));
+        "two uncertain arms cannot choose incompatible types independently" >:: (fun () ->
+            let prem = [le (lin k) (c 0); outer] in
+            incomplete (shared_type prem prem));
+        "equal premises do not make siblings one scope" >:: (fun () ->
+            unlifted (GA.check_branches ~env ~extra_guard:[] (same_prem ())));
+        "equal-premise siblings under both complements" >:: (fun () ->
+            let comparisons = [NumDefs.Leq (c 0, lin m, dummy_loc);
+                               NumDefs.Leq (lin m, c 5, dummy_loc)] in
+            unlifted (GA.check_else_negation ~env ~comparisons (same_prem ())));
+        "deduplication preserves the implication step" >:: (fun () ->
+            let p = problem (And [A [outer]; Impl ([outer], arm)]) in
+            match p.arms with
+            | [([_, []] as steps), _, _] ->
+              assert_bool "arm and body share a step" (List.mem (steps, []) p.branches)
+            | _ -> assert_failure "lost the step whose premise was redundant");
+        "a selected opening encloses the continuation only" >:: (fun () ->
+            let b = VNam (Type_sort, "b") in
+            let body = And [arm; Impl ([outer], arm)] in
+            let p = problem (Or (b, [VarSet.empty, def, [inner], (fun () -> assert false)], body)) in
+            match p.arms with
+            | [([id, _] as steps), _, _; nested, _, _] ->
+              assert_equal [id, [inner]] steps;
+              assert_bool "opening must reach the body" (List.mem (steps, []) p.branches);
+              assert_bool "opening must reach the nested arm" (List.mem (id, [inner]) nested);
+              assert_equal [inner; outer] (List.concat_map snd nested);
+              assert_bool "the pattern precedes the opening"
+                (List.exists (function [], _ :: _ -> true | _ -> false) p.branches)
+            | _ -> assert_failure "expected two arms under one opening");
+      ]));
+
   "#432 guard: GuardAbd proof boundaries, shared witnesses, and integer soundness" >:: (fun () ->
       let open Defs in
       let open Terms in
