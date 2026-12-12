@@ -62,3 +62,4 @@ import InvarGenT.Lattice.Least
 import InvarGenT.Lattice.Conflicts
 import InvarGenT.Lattice.Examples
 import InvarGenT.Symbolic.Opposite
+import InvarGenT.Symbolic.Attempt
