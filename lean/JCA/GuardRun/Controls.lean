@@ -19,8 +19,8 @@ theorem disabled : Solvable (run false).result := by
   exact ⟨fun _ => [],fun _ => false,by
     simp [Guarded,Allowed,Guard.Holds,impossible,Satisfies]⟩
 
-example : (run true).ticks = 1806 := by decide
-example : (run false).ticks = 1951 := by decide
+example : (run true).ticks = 1787 := by decide
+example : (run false).ticks = 1932 := by decide
 example : (packedRun true false [[((),false)]] [impossible] []).result.2.length = 13 := by decide
 example : (packedRun true false [[((),false)]] [impossible] []).result.1 = 34 := by decide
 
@@ -54,6 +54,6 @@ example : references[0]? = some [0,1] := by decide
 example : references[4]? = some [0,1] := by decide
 example : references[26]? = some [68] := by decide
 set_option maxRecDepth 2048 in
-example : duplicate.ticks = 5158 := by decide
+example : duplicate.ticks = 5120 := by decide
 
 end JCA.GuardRun.Controls
