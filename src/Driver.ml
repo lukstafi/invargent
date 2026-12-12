@@ -50,6 +50,7 @@ let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes
+    ~guard_solver:SearchReplays.guard_solver
     ~on_written_schemes ~extra_layers solver prog
 
 let parse lexbuf =
@@ -129,7 +130,7 @@ let report_holes ?(solve_branches : branch_solver = SearchReplays.solve)
           if List.mem loc reached then None
           else Some {Holes.loc; item; item_scheme = None; status;
                      goal = None; any_type = false; given = []; requires = [];
-                     bindings = []; split = None}) locs) holed) in
+                     bindings = []; split = None; guard = None}) locs) holed) in
   let reports = !reports @ unreached in
   let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
   let note = Printf.sprintf

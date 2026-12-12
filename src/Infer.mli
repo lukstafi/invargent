@@ -158,6 +158,38 @@ val build_alias_candidate :
     and the result is for reporting only: typing may have dropped a hole in
     code it skips, so the result must not be checked or exported as the
     program. *)
+type guard_check_verdict =
+  | Guard_checks
+  | Guard_fails of string option
+  | Guard_check_undecided of string
+
+type guard_abduce_result =
+  | Guard_abduced of NumDefs.atom list
+  | Guard_no_guard_needed
+  | Guard_abduce_failed of string
+  | Guard_abduce_undecided of string
+
+type guard_branch_input = {
+  gb_cn : cnstrnt;
+  gb_has_unresolved_local_pred : bool;
+}
+
+type guard_solver = {
+  gs_abduce :
+    guard_vars:Defs.VarSet.t ->
+    entry_prem:Terms.formula ->
+    ?else_input:guard_branch_input ->
+    guard_branch_input ->
+    guard_abduce_result;
+  gs_check_else_negation :
+    comparisons:NumDefs.formula ->
+    guard_branch_input ->
+    guard_check_verdict;
+  gs_check_branch :
+    guard_branch_input ->
+    guard_check_verdict;
+}
+
 val infer_prog :
   ?check_excluded:(Defs.loc list -> solver) ->
   ?enabled:(Strategy.t -> bool) ->
@@ -166,6 +198,7 @@ val infer_prog :
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
   ?on_hole_obs:(int -> unit) ->
+  ?guard_solver:guard_solver ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
   solver ->
@@ -181,6 +214,13 @@ type branch = Terms.formula * Terms.formula
 type arm_premise = Terms.formula * Terms.formula * Defs.loc
 
 val prenexize : cnstrnt -> Defs.quant_ops * cnstrnt
+val prenexize_with_prefix :
+  cnstrnt -> Defs.quant_ops * NumQuery.quant_block list * cnstrnt
+(** Normalize a detached guard-hole branch constraint without running opening
+    triggers or dropping [NotEx] atoms, returning both branches and real-code
+    arm premises (#432). *)
+val normalize_guard_cnstrnt :
+  Defs.quant_ops -> cnstrnt -> branch list * arm_premise list
 (** Returns a map from existential type to the unary predicate variable
     in which it will appear as result type. *)
 val normalize :

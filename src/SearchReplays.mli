@@ -41,6 +41,10 @@ val solve :
   (Terms.formula * Terms.formula) list ->
   Defs.quant_ops * Terms.formula * (int * Terms.answer) list
 
+(** Guard-hole abduction and complement-checking callback backed by
+    {!Invargent_search.GuardAbd} and {!SearchWiring.num_env} (#432). *)
+val guard_solver : Infer.guard_solver
+
 module For_tests : sig
   module Search_impl : sig
     type session

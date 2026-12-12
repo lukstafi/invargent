@@ -36,7 +36,34 @@ type replacement = {
   rep_text : string;
 }
 
-type split_arm =
+type guard_carrier = {
+  carrier_var : var_name;
+  carrier_bindings : (string * typ) list;
+}
+
+type guard_else =
+  | Else_checks
+  | Else_fails of string option
+  | Else_undecided of string
+  | Else_unreachable
+
+type guard_outcome =
+  | Guard_abduced
+  | Guard_not_needed
+  | Guard_failed
+  | Guard_undecided
+
+type guard = {
+  guard_kind : guard_hole_kind;
+  guard_outcome : guard_outcome;
+  comparisons : NumDefs.atom list;
+  carriers : guard_carrier list;
+  else_status : guard_else option;
+  guard_edit : string option;
+  guard_reason : string option;
+}
+
+and split_arm =
   | Impossible
     (** The constructor's premises contradict the context, so the arm is
         [assert false]. *)
@@ -72,6 +99,8 @@ and report = {
   bindings : binding list;
   split : split option;
   (** Present for [match e with ?] and [ematch e with ?]. *)
+  guard : guard option;
+  (** Present for [if ?], [eif ?], and [when ?]. *)
 }
 
 (** One source range, one report, in source order. *)
@@ -135,6 +164,32 @@ let split_replacement ?source r =
   | Ok rep -> rep
   | Error _ -> None
 
+let is_ident_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
+  | _ -> false
+
+let guard_replacement_checked ?source r =
+  match r.guard with
+  | Some { guard_edit = Some edit; _ } ->
+    let beg = r.loc.beg_pos.Lexing.pos_cnum in
+    let end_ = r.loc.end_pos.Lexing.pos_cnum in
+    let pad_left, pad_right = match source with
+      | Some src when 0 <= beg && beg <= end_ && end_ <= String.length src ->
+        (if beg > 0 && is_ident_char src.[beg - 1] then " " else ""),
+        (if end_ < String.length src && is_ident_char src.[end_] then " " else "")
+      | _ -> "", "" in
+    Ok (Some {
+      rep_start = r.loc.beg_pos;
+      rep_end = r.loc.end_pos;
+      rep_text = pad_left ^ edit ^ pad_right;
+    })
+  | _ -> Ok None
+
+let guard_replacement ?source r =
+  match guard_replacement_checked ?source r with
+  | Ok rep -> rep
+  | Error _ -> None
+
 let pr_outer_bindings ppf bindings =
   let open Format in
   match List.filter (fun b -> not b.local) bindings with
@@ -174,6 +229,54 @@ let pr_split ppf s =
         | Open arm_r -> pr_body ~indent:"      " ppf arm_r)
       arms
 
+let guard_kind_str = function
+  | Guard_if -> "if"
+  | Guard_eif -> "eif"
+  | Guard_when -> "when"
+
+let pr_guard_else ppf =
+  let open Format in
+  function
+  | None -> fprintf ppf "    else branch: none (when clause)@\n"
+  | Some Else_checks -> fprintf ppf "    else branch: checks under negation@\n"
+  | Some (Else_fails None) -> fprintf ppf "    else branch: does not check under negation@\n"
+  | Some (Else_fails (Some msg)) ->
+    fprintf ppf "    else branch: does not check under negation (%s)@\n" msg
+  | Some (Else_undecided msg) ->
+    fprintf ppf "    else branch: undecided under negation (%s)@\n" msg
+  | Some Else_unreachable ->
+    fprintf ppf "    else branch: unreachable under negation@\n"
+
+let pr_guard ppf g =
+  let open Format in
+  let kind = guard_kind_str g.guard_kind in
+  match g.guard_outcome with
+  | Guard_failed ->
+    (match g.guard_reason with
+     | Some msg -> fprintf ppf "  guard (%s): no guard found (%s)@\n" kind msg
+     | None -> fprintf ppf "  guard (%s): no guard found@\n" kind)
+  | Guard_undecided ->
+    (match g.guard_reason with
+     | Some msg -> fprintf ppf "  guard (%s): undecided (%s)@\n" kind msg
+     | None -> fprintf ppf "  guard (%s): undecided@\n" kind)
+  | Guard_not_needed ->
+    fprintf ppf "  guard (%s): true (no guard needed)@\n" kind;
+    pr_guard_else ppf g.else_status
+  | Guard_abduced ->
+    let conds = List.map (one_line NumDefs.pr_atom) g.comparisons in
+    fprintf ppf "  guard (%s): %s@\n" kind (String.concat " ∧ " conds);
+    if g.carriers <> [] then (
+      let fmt_carrier c =
+        let bs = List.map (fun (n, ty) -> n ^ " : " ^ one_line pr_ty ty) c.carrier_bindings in
+        var_str c.carrier_var ^ " in " ^ String.concat ", " bs in
+      fprintf ppf "    carried by: %s@\n"
+        (String.concat "; " (List.map fmt_carrier g.carriers)));
+    pr_guard_else ppf g.else_status;
+    (match g.guard_edit, g.guard_reason with
+     | Some edit, _ -> fprintf ppf "    suggest: %s@\n" edit
+     | None, Some msg -> fprintf ppf "    edit withheld: %s@\n" msg
+     | None, None -> ())
+
 let pr_report ppf r =
   let open Format in
   fprintf ppf "%s@\n" (one_line pr_loc_long r.loc);
@@ -182,6 +285,7 @@ let pr_report ppf r =
    | None -> fprintf ppf "Hole in %s@\n" r.item);
   pr_body ~indent:"  " ppf r;
   Option.iter (pr_split ppf) r.split;
+  Option.iter (pr_guard ppf) r.guard;
   pr_outer_bindings ppf r.bindings
 
 let pr_text ppf reports =
@@ -273,6 +377,43 @@ let json_split ?source r s =
     "replacement", json_replacement rep;
   ]
 
+let json_guard_outcome = function
+  | Guard_abduced -> "ok"
+  | Guard_not_needed -> "no_guard_needed"
+  | Guard_failed -> "failed"
+  | Guard_undecided -> "undecided"
+
+let json_guard_carrier c =
+  json_object [
+    "var", json_string (var_str c.carrier_var);
+    "bindings", json_list (List.map (fun (n, ty) ->
+        json_object [
+          "name", json_string n;
+          "type", json_string (one_line pr_ty ty);
+        ]) c.carrier_bindings);
+  ]
+
+let json_guard ?source r g =
+  let rep = guard_replacement ?source r in
+  let else_status, else_checks, else_reason = match g.else_status with
+    | None -> "null", "null", "null"
+    | Some Else_checks -> json_string "checks", "true", "null"
+    | Some (Else_fails None) -> json_string "fails", "false", "null"
+    | Some (Else_fails (Some msg)) -> json_string "fails", "false", json_string msg
+    | Some (Else_undecided msg) -> json_string "undecided", "null", json_string msg
+    | Some Else_unreachable -> json_string "unreachable", "null", "null" in
+  json_object [
+    "kind", json_string (guard_kind_str g.guard_kind);
+    "status", json_string (json_guard_outcome g.guard_outcome);
+    "condition", json_list (List.map (fun a -> json_string (one_line NumDefs.pr_atom a)) g.comparisons);
+    "carriers", json_list (List.map json_guard_carrier g.carriers);
+    "else_status", else_status;
+    "else_checks", else_checks;
+    "else_reason", else_reason;
+    "reason", (match g.guard_reason with None -> "null" | Some msg -> json_string msg);
+    "replacement", json_replacement rep;
+  ]
+
 let json_report ?source r =
   let fields = [
     "start", json_pos r.loc.beg_pos;
@@ -284,7 +425,10 @@ let json_report ?source r =
   ] @ json_body_fields ~show_outer:true r
     @ (match r.split with
        | None -> []
-       | Some s -> ["split", json_split ?source r s]) in
+       | Some s -> ["split", json_split ?source r s])
+    @ (match r.guard with
+       | None -> []
+       | Some g -> ["guard", json_guard ?source r g]) in
   json_object fields
 
 let to_json ?source ~file reports =
