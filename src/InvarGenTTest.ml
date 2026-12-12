@@ -8840,6 +8840,22 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match box with MkBox (x, y) -> let _ = need_comp y in (match True with True -> consume x))" in
         assert_cli_dead_arm_hint lat_vis_comp_step_ok;
         assert_cli_dead_arm_new_search lat_vis_comp_step_ok;
+        let lat_shared_witness_ok =
+          lat_vis_comp_header ^
+          "external let use_both : ∀e, f, g[f /\\ g = \\bot && f \\/ g = \\top && e /\\ g <= P]. Cap e → Cap f → Bool = \"fun _ _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> use_both x y)" in
+        assert_cli_dead_arm_hint lat_shared_witness_ok;
+        assert_cli_dead_arm_new_search lat_shared_witness_ok;
+        let lat_reuse_comp_step_ok =
+          lat_vis_comp_header ^
+          "external let make_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Cap f = \"fun x -> x\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let z = make_comp y in (match True with True -> need_comp z))" in
+        assert_cli_dead_arm_hint lat_reuse_comp_step_ok;
+        assert_cli_dead_arm_new_search lat_reuse_comp_step_ok;
         let ord_vis_crown_header =
           "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
           "datatype Level : order\n" ^
@@ -8861,6 +8877,22 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match box with MkBox (x, y) -> let _ = crown y in (match True with True -> consume x))" in
         assert_cli_dead_arm_hint ord_vis_crown_step_ok;
         assert_cli_dead_arm_new_search ord_vis_crown_step_ok;
+        let ord_shared_witness_ok =
+          ord_vis_crown_header ^
+          "external let use_both : ∀o, p, q[p <= q && Q <= q && q <= R && q <= S && o <= q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> use_both x y)" in
+        assert_cli_dead_arm_hint ord_shared_witness_ok;
+        assert_cli_dead_arm_new_search ord_shared_witness_ok;
+        let ord_reuse_crown_step_ok =
+          ord_vis_crown_header ^
+          "external let make_crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Level p = \"fun x -> x\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let z = make_crown y in (match True with True -> crown z))" in
+        assert_cli_dead_arm_hint ord_reuse_crown_step_ok;
+        assert_cli_dead_arm_new_search ord_reuse_crown_step_ok;
         (* Rigid witness specialization, cross-witness equality, outer-scope
            escape, and uneliminable lattice/non-lattice constraints must stay
            rejected with a source location and no default hint. *)
@@ -8928,8 +8960,20 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (lat_vis_comp_header ^
            "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let _ = need_comp y in need_comp x)");
         assert_witness_refusal
+          (lat_vis_comp_header ^
+           "external let use_bad : ∀e, f, g[f /\\ g = \\bot && f \\/ g = \\top && e \\/ g = \\top]. Cap e → Cap f → Bool = \"fun _ _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use_bad x y)");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "external let make_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Cap f = \"fun x -> x\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let z = make_comp y in (match True with True -> need_comp x))");
+        assert_witness_refusal
           (ord_vis_crown_header ^
            "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> crown x)");
+        assert_witness_refusal
+          (ord_vis_crown_header ^
+           "external let use_bad : ∀o, p, q[p <= q && Q <= q && q <= R && q <= S && q <= o]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use_bad x y)");
         assert_witness_refusal
           (lat_header ^
            "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = id_cap x in (match True with True -> consume_p y))");

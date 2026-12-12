@@ -588,6 +588,28 @@ let tests = "OrderS" >::: [
     assert_bool "subsequent no-op step preserves previously admitted visible crown witness"
       (not (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
               st_le_vis_ok [leq (OVar o_rig) (OVar o1)] st_le_vis_ok));
+    (* Shared crown witness: o_rig <= p_app follows from o_rig <= o1 <= p_app,
+       while flipping to p_app <= o_rig stays rejected. *)
+    let o_app2 = v "o_app2" in
+    let can_elim_shared _ w = w = o_app || w = o_app2 || w = p_app in
+    let cnj_shared_ok =
+      [eq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S"); eq (OVar o_rig) (OVar o_app2);
+       leq (OVar o_app2) (OVar p_app)] in
+    let st_shared_ok = satisfiable_exn ~state:st_le_vis cnj_shared_ok in
+    let cnj_shared_bad =
+      [eq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S"); eq (OVar o_rig) (OVar o_app2);
+       leq (OVar p_app) (OVar o_app2)] in
+    let st_shared_bad = satisfiable_exn ~state:st_le_vis cnj_shared_bad in
+    assert_bool "shared crown witness on visible index justifies o_rig <= p_app"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_shared
+              st_le_vis cnj_shared_ok st_shared_ok));
+    assert_bool "shared crown witness still rejects p_app <= o_rig"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_shared
+         st_le_vis cnj_shared_bad st_shared_bad);
     assert_bool "crown obligation on rigid witness under o_rig <= o1 stays rejected"
       (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
          st_le_vis cnj_crown st_le_vis_bad));

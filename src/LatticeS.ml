@@ -1212,96 +1212,124 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
     if VarSet.is_empty rigid_vars then false
     else
       let st1_vars = state_vars st1 in
+      let witnessed st ~hidden req =
+        if req = [] then true
+        else if hidden = [] then implies_cnj ~poset st req
+        else
+          let hidden_set = VarSet.of_list hidden in
+          let scope =
+            VarSet.diff (VarSet.union (state_vars st) (fvs_formula req))
+              hidden_set in
+          Option.is_some
+            (find_witness ~poset ~premise:(state_formula st) ~scope ~hidden req) in
       VarSet.exists (fun r ->
           let is_local_ex = can_elim r in
-          let to_elim = VarSet.filter is_local_ex all_vars in
-          let surviving, projected =
-            if VarSet.is_empty to_elim then [], f2
-            else project_exists ~poset ~vars:to_elim f2 in
-          (* Expand from [r] through all retained atoms so bounds routed
-             through retained aliases (e.g. [x = r && x <= P]) and surviving
-             application variables connected to [r] are both checked. *)
-          let comp_vars =
-            let rec reach seen =
-              let next =
-                List.fold_left (fun acc a ->
-                    let avs = fvs_atom a in
-                    if not (VarSet.is_empty (VarSet.inter acc avs)) then
-                      VarSet.union acc avs
-                    else acc)
-                  seen projected in
-              if VarSet.cardinal next = VarSet.cardinal seen then seen
-              else reach next in
-            reach (VarSet.singleton r) in
-          let comp_atoms =
-            List.filter (fun a ->
-                not (VarSet.is_empty (VarSet.inter comp_vars (fvs_atom a))))
-              projected in
-          if comp_atoms = [] then false
+          let is_fresh_ex v = is_local_ex v && not (VarSet.mem v st1_vars) in
+          let cnj_elim = VarSet.filter is_fresh_ex (fvs_formula cnj) in
+          let cnj_surv, cnj_proj =
+            if VarSet.is_empty cnj_elim then [], cnj
+            else project_exists ~poset ~vars:cnj_elim cnj in
+          (* Tier 1: if [st1] alone already witnesses [cnj_proj], no variable
+             in [st1] is newly restricted (covers incoming constructor and
+             prior-step witnesses reused across body steps). *)
+          if witnessed st1 ~hidden:cnj_surv cnj_proj then false
           else
-            (* Non-rigid obligations drawn from [cnj] alone may extend [st1],
-               including fresh existential obligations on visible indices (such
-               as a complement of a visible parameter) whose component in
-               [cnj_proj] does not touch any rigid variable or prior [st1]
-               local existential. *)
-            let cnj_elim =
-              VarSet.filter
-                (fun v -> is_local_ex v && not (VarSet.mem v st1_vars))
-                (fvs_formula cnj) in
-            let _, cnj_proj =
-              if VarSet.is_empty cnj_elim then [], cnj
-              else project_exists ~poset ~vars:cnj_elim cnj in
-            let cnj_tainted =
-              let seed =
-                VarSet.filter (fun v ->
-                    is_rigid v || (is_local_ex v && VarSet.mem v st1_vars))
-                  (fvs_formula cnj_proj) in
-              let rec expand seen =
-                let next =
-                  List.fold_left (fun acc a ->
-                      let avs = fvs_atom a in
-                      if not (VarSet.is_empty (VarSet.inter acc avs)) then
-                        VarSet.union acc (VarSet.filter is_local_ex avs)
-                      else acc)
-                    seen cnj_proj in
-                if VarSet.cardinal next = VarSet.cardinal seen then seen
-                else expand next in
-              expand seed in
-            let outer_facts =
-              List.filter (fun a ->
-                  VarSet.is_empty (VarSet.inter cnj_tainted (fvs_atom a)))
+            (* Tier 2: bind fresh witnesses by the visible-only atoms of
+               [cnj_proj] (mentioning no rigid variable and no prior [st1]
+               local existential), then check whether the remaining atoms
+               follow from [st1] plus those visible-only obligations. *)
+            let vis_atoms, rem_atoms =
+              List.partition (fun a ->
+                  not (VarSet.exists (fun v ->
+                      is_rigid v || (is_local_ex v && VarSet.mem v st1_vars))
+                      (fvs_atom a)))
                 cnj_proj in
-            let outer_local =
-              VarSet.filter is_local_ex (fvs_formula outer_facts) in
-            (* Previously admitted local witnesses in [st1] untouched by [cnj]
-               stay admitted so a later body step does not have to reconstruct
-               them. *)
-            let admitted_local v =
-              VarSet.mem v outer_local
-              || (is_local_ex v && VarSet.mem v st1_vars
-                  && not (VarSet.mem v cnj_tainted)) in
-            let base =
-              if outer_facts = [] then st1
-              else satisfiable_exn ~poset ~state:st1 outer_facts in
-            let comp_surv =
+            let vis_vars = fvs_formula vis_atoms in
+            let base_vis =
+              if vis_atoms = [] then st1
+              else satisfiable_exn ~poset ~state:st1 vis_atoms in
+            let fresh_rem =
               List.filter (fun v ->
-                  VarSet.mem v comp_vars && not (admitted_local v))
-                surviving in
-            if comp_surv = [] then
-              not (implies_cnj ~poset base comp_atoms)
+                  VarSet.mem v (fvs_formula rem_atoms)
+                  && not (VarSet.mem v vis_vars))
+                cnj_surv in
+            if vis_atoms <> [] && witnessed base_vis ~hidden:fresh_rem rem_atoms then
+              false
             else
-              let comp_surv_set = VarSet.of_list comp_surv in
-              let kept_comp_atoms =
+              let to_elim = VarSet.filter is_local_ex all_vars in
+              let surviving, projected =
+                if VarSet.is_empty to_elim then [], f2
+                else project_exists ~poset ~vars:to_elim f2 in
+              (* Expand from [r] through all retained atoms so bounds routed
+                 through retained aliases (e.g. [x = r && x <= P]) and surviving
+                 application variables connected to [r] are both checked. *)
+              let comp_vars =
+                let rec reach seen =
+                  let next =
+                    List.fold_left (fun acc a ->
+                        let avs = fvs_atom a in
+                        if not (VarSet.is_empty (VarSet.inter acc avs)) then
+                          VarSet.union acc avs
+                        else acc)
+                      seen projected in
+                  if VarSet.cardinal next = VarSet.cardinal seen then seen
+                  else reach next in
+                reach (VarSet.singleton r) in
+              let comp_atoms =
                 List.filter (fun a ->
-                    VarSet.is_empty (VarSet.inter comp_surv_set (fvs_atom a)))
-                  comp_atoms in
-              if not (implies_cnj ~poset base kept_comp_atoms) then true
+                    not (VarSet.is_empty (VarSet.inter comp_vars (fvs_atom a))))
+                  projected in
+              if comp_atoms = [] then false
               else
-                let scope =
-                  VarSet.filter (fun v ->
-                      not (is_local_ex v) || admitted_local v)
-                    (VarSet.union all_vars (state_vars base)) in
-                Option.is_none
-                  (find_witness ~poset ~premise:(state_formula base) ~scope
-                     ~hidden:comp_surv comp_atoms))
+                let cnj_tainted =
+                  let seed =
+                    VarSet.filter (fun v ->
+                        is_rigid v || (is_local_ex v && VarSet.mem v st1_vars))
+                      (fvs_formula cnj_proj) in
+                  let rec expand seen =
+                    let next =
+                      List.fold_left (fun acc a ->
+                          let avs = fvs_atom a in
+                          if not (VarSet.is_empty (VarSet.inter acc avs)) then
+                            VarSet.union acc (VarSet.filter is_local_ex avs)
+                          else acc)
+                        seen cnj_proj in
+                    if VarSet.cardinal next = VarSet.cardinal seen then seen
+                    else expand next in
+                  expand seed in
+                let outer_facts =
+                  List.filter (fun a ->
+                      VarSet.is_empty (VarSet.inter cnj_tainted (fvs_atom a)))
+                    cnj_proj in
+                let outer_local =
+                  VarSet.filter is_local_ex (fvs_formula outer_facts) in
+                let admitted_local v =
+                  VarSet.mem v outer_local
+                  || (is_local_ex v && VarSet.mem v st1_vars
+                      && not (VarSet.mem v cnj_tainted)) in
+                let base =
+                  if outer_facts = [] then st1
+                  else satisfiable_exn ~poset ~state:st1 outer_facts in
+                let comp_surv =
+                  List.filter (fun v ->
+                      VarSet.mem v comp_vars && not (admitted_local v))
+                    surviving in
+                if comp_surv = [] then
+                  not (implies_cnj ~poset base comp_atoms)
+                else
+                  let comp_surv_set = VarSet.of_list comp_surv in
+                  let kept_comp_atoms =
+                    List.filter (fun a ->
+                        VarSet.is_empty
+                          (VarSet.inter comp_surv_set (fvs_atom a)))
+                      comp_atoms in
+                  if not (implies_cnj ~poset base kept_comp_atoms) then true
+                  else
+                    let scope =
+                      VarSet.filter (fun v ->
+                          not (is_local_ex v) || admitted_local v)
+                        (VarSet.union all_vars (state_vars base)) in
+                    Option.is_none
+                      (find_witness ~poset ~premise:(state_formula base) ~scope
+                         ~hidden:comp_surv comp_atoms))
         rigid_vars

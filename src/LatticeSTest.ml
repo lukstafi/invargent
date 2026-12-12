@@ -640,6 +640,40 @@ let tests = "LatticeS" >::: [
     assert_bool "subsequent no-op step preserves previously admitted visible complement witness"
       (not (specializes_rigid ~is_rigid ~can_elim
               st_le_vis_ok [leq (LVar e_rig) (LVar e1)] st_le_vis_ok));
+    (* Shared complement witness: e_rig /\ f_app <= P follows from e_rig <= e1
+       and e1 /\ f_app = Bot, while e_rig \/ f_app = Top stays rejected. *)
+    let e_app2 = v "e_app2" and f_app2 = v "f_app2" in
+    let can_elim_ext _ w = w = e_app || w = f_app || w = e_app2 || w = f_app2 in
+    let cnj_shared_ok =
+      [eq (LVar e1) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top;
+       eq (LVar e_rig) (LVar e_app2);
+       leq (meet (LVar e_app2) (LVar f_app)) (c "P")] in
+    let st_shared_ok = satisfiable_exn ~state:st_le_vis cnj_shared_ok in
+    let cnj_shared_bad =
+      [eq (LVar e1) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top;
+       eq (LVar e_rig) (LVar e_app2);
+       eq (join (LVar e_app2) (LVar f_app)) Top] in
+    let st_shared_bad = satisfiable_exn ~state:st_le_vis cnj_shared_bad in
+    assert_bool "shared complement witness justifies e_rig /\\ f_app <= P"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_ext
+              st_le_vis cnj_shared_ok st_shared_ok));
+    assert_bool "shared complement witness still rejects e_rig \\/ f_app = Top"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_ext
+         st_le_vis cnj_shared_bad st_shared_bad);
+    (* Reuse across body steps: st_le_vis_ok supplies e1 as complement of
+       f_app, so calling need_comp on f_app in a later step succeeds. *)
+    let cnj_reuse =
+      [eq (LVar f_app) (LVar e_app2);
+       eq (meet (LVar e_app2) (LVar f_app2)) Bot;
+       eq (join (LVar e_app2) (LVar f_app2)) Top] in
+    let st_reuse = satisfiable_exn ~state:st_le_vis_ok cnj_reuse in
+    assert_bool "reusing returned complement across body steps is witnessed by e1"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_ext
+              st_le_vis_ok cnj_reuse st_reuse));
     assert_bool "complement on rigid witness under e_rig <= e1 stays rejected"
       (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_need_comp st_le_vis_bad));
 ]
