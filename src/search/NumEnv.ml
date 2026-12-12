@@ -127,6 +127,7 @@ type t = {
   guard : guard_hooks option;
   strategy_enabled : strategy -> bool;
   strategy_on : strategy -> bool;
+  strategy_mark : strategy -> unit;
   traced : unit -> bool;
   on_event : event -> unit;
   on_validate : (validate_solve -> unit) option;
@@ -139,6 +140,7 @@ let default_env = {
   guard = None;
   strategy_enabled = (fun _ -> true);
   strategy_on = (fun _ -> true);
+  strategy_mark = ignore;
   traced = (fun () -> false);
   on_event = ignore;
   on_validate = None;
@@ -146,6 +148,7 @@ let default_env = {
 }
 
 let strategy_on env s = env.strategy_on s
+let strategy_mark env s = env.strategy_mark s
 
 let use_fit = function
   | Ordinary -> false

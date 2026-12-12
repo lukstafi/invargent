@@ -653,7 +653,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           restore_state ();
           run_premise base_premise
         | Some completed ->
-          ignore (NumEnv.strategy_on env Hidden_witness_bounds);
+          NumEnv.strategy_mark env Hidden_witness_bounds;
           (try run_premise completed
            with Projection_limit _ | NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted ->
              restore_state ();

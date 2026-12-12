@@ -413,7 +413,7 @@ let converge env q ?(recover_caps = false) ?localvs ?(guard = []) ?suppliers
       let caps = List.filter (fun pair ->
           VarSet.subset (fvs_2w pair) interface && List.exists (narrows pair) retained)
           suboptis2 in
-      if caps <> [] then ignore (NumEnv.strategy_on env NumEnv.Supplier_pass);
+      if caps <> [] then NumEnv.strategy_mark env NumEnv.Supplier_pass;
       List.map expand_subopti caps @ old in
   let more_guard, res =
     match localvs with

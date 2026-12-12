@@ -147,7 +147,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                       ReplayHelpers.opens_result_at_caller ~is_rec_exchi br.prem in
                     let callers, producers = List.partition is_caller branches in
                     let propose samples =
-                      ignore (Strategy.on Strategy.call_inputs);
+                      Strategy.mark Strategy.call_inputs;
                       Trace.solve_retry "call_inputs";
                       if callers = [] then
                         (* No external result opening: fresh unseeded run on all
@@ -231,7 +231,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
                 with
                 | None -> err
                 | Some strengthened ->
-                  ignore (Strategy.on Strategy.guardless_callers);
+                  Strategy.mark Strategy.guardless_callers;
                   Trace.solve_retry "guardless_callers";
                   keeping ~orig:err (fun () -> search strengthened))
           | result -> result in

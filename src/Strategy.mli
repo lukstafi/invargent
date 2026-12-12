@@ -25,8 +25,8 @@
     [Empty_cycle], or [Key_refuted]), the site marks the switch via {!on},
     [Proposer.is_enabled], [Infer.problem_enabled], or returning [Some thunk]
     to [Proposer], even if the subsequent retry fails or its candidate is
-    discarded. Pure AST rewrites in [Proposer] may compute the rewrite before
-    [Proposer] consults the switch.
+    discarded. Use {!mark} at a site that only records reach. Pure AST rewrites
+    in [Proposer] may compute the rewrite before [Proposer] consults the switch.
 
     {1 Sites that cannot follow the proposal rule}
 
@@ -108,6 +108,9 @@ val default_enabled : t -> bool
     an applicability check so [-disable] skips the work while a no-proposal
     outcome leaves [s] unreached. *)
 val is_enabled : t -> bool
+
+(** Record that [s] was reached unconditionally. *)
+val mark : t -> unit
 
 (** Mark [s] reached and consult [enabled s]. Used by [Proposer] for
     item-level switches. *)
