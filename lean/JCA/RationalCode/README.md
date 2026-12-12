@@ -28,3 +28,7 @@ measure output size only.
 `Controls` checks shared wrappers, distinct decoded values, incorrect
 wrapper roles and impossible numeral changes. Run
 `lake build JCA.RationalCode` from the Lean directory.
+
+The [three-symbol variant](Compact/README.md) uses binary indices.
+`Compact.reduction_sreu` connects its four equations directly to
+simultaneous rigid E-unification.
