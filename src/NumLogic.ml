@@ -2463,7 +2463,7 @@ type residual_eq_kind =
   | Held_int_eq of var_name
   | Linear_eq
 
-let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
+let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
   (* Within one quantifier block, eliminate rational variables before
      integer ones so mixed equations like [2 y = n] stay sort-valid. *)
   let within v1 v2 =
@@ -2477,7 +2477,7 @@ let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply c
     if c1 <> c2 then (if c1 then 1 else -1)
     else base_cmp v1 v2 in
   let cmp_w = order_rows cmp_v in
-  let eqs, _, _, _ = solve ~cnj ~cmp_v ~cmp_w q.uni_v in
+  let eqs, _, _, _ = solve ?charge ~cnj ~cmp_v ~cmp_w q.uni_v in
   let single_eqs, comp_eqs =
     partition_map
       (function
@@ -2630,7 +2630,7 @@ let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply c
   if not apply then
     sb, more @ List.filter (function Eq _ -> false | _ -> true) cnj, more_classified
   else
-    let _, ineqn, optis, suboptis = split_flatten ~cmp_v cnj in
+    let _, ineqn, optis, suboptis = split_flatten ?charge ~cmp_v cnj in
     let ineqn = List.map (norm_by_lcd % subst_w ~cmp_v eqs_mon) ineqn in
     let optis = List.map (subst_2w ~cmp_v eqs_mon) optis in
     let suboptis = List.map (subst_2w ~cmp_v eqs_mon) suboptis in
@@ -2650,13 +2650,13 @@ let separate_subst_classified q ?(no_csts = false)
   phi,
   eq_kinds
 
-let separate_subst q ?(no_csts = false)
+let separate_subst_charged ~charge q ?(no_csts = false)
     ?(avoid = VarSet.empty) ?(keep = VarSet.empty) ?(keep_uni = true)
     ?(bvs = VarSet.empty) ~apply cnj =
   let sb, phi, _ =
-    separate_subst_aux q ~classify:false ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj in
+    separate_subst_aux ~charge q ~classify:false ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj in
   VarMap.map (fun (t, lc) -> Terms.num t, lc) sb,
   VarMap.map (fun (t, _) -> t) sb,
   phi
 
-
+let separate_subst = separate_subst_charged ~charge:ignore

@@ -1736,7 +1736,7 @@ let tests = "NumLogic" >::: [
   "#604: numeric obligations respect witness scope and integer parity" >:: (fun () ->
     let v name = VNam (Int_sort, name) in
     let m, n, k, j = v "m", v "n", v "k", v "j" in
-    let q = make_q ~unis:[n; j] [m; n; k; j] in
+    let q = make_q ~unis:[n; j] [m; n; k; VNam (Num_sort, "x"); j] in
     let nf s = if s = "" then [] else numeric_formula s in
     let specializes premise body =
       let can_elim r w = not (q.uni_v w) && q.cmp_v w r = Right_of in
@@ -1752,6 +1752,20 @@ let tests = "NumLogic" >::: [
       (not (specializes "n≤1" "m=0"));
     assert_bool "a hidden integer may be odd" (specializes "" "2 k=n");
     assert_bool "a fixed even index has a half" (not (specializes "n=2" "2 k=n"));
+    assert_bool "a premise alias cannot escape" (specializes "k=n" "m=k");
+    assert_raises (Projection_limit Rows) (fun () ->
+        ignore (separate_subst_charged ~charge:(row_charge (Some 0)) q
+                  ~apply:false (nf "n≤k ∧ k≤m ∧ k≤j")));
+    assert_bool "a fixed local cannot acquire the value of a hidden index"
+      (specializes "k=0" "k=n");
+    assert_bool "all bounds on a fresh local belong to its projection"
+      (not (specializes "" "0≤x ∧ n≤x"));
+    assert_bool "a later unrelated witness does not affect scope"
+      (not (specializes "j≤0" "n≤x"));
+    assert_bool "an integer lower bound admits its endpoint"
+      (not (specializes "" "n≤k"));
+    assert_bool "two projected regions together cover the premise"
+      (not (specializes "" "n≤x ∧ min(x + -2 n, x)≤0"));
     let implies = implies_projected ~max_rows:8192 ~keep_vars:(VarSet.singleton n) in
     assert_bool "projection retains parity" (not (implies [] (nf "2 k=n")));
     assert_bool "an integral definition is enough" (implies [] (nf "k=n+1"));

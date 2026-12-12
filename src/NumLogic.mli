@@ -780,6 +780,18 @@ type residual_eq_kind =
   | Held_int_eq of Defs.var_name
   | Linear_eq
 
+val separate_subst_charged :
+  charge:(int -> unit) ->
+  Defs.quant_ops ->
+  ?no_csts:bool ->
+  ?avoid:Defs.VarSet.t ->
+  ?keep:Defs.VarSet.t ->
+  ?keep_uni:bool ->
+  ?bvs:Defs.VarSet.t ->
+  apply:bool ->
+  NumDefs.formula ->
+  Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula
+
 val separate_subst :
   Defs.quant_ops ->
   ?no_csts:bool ->
