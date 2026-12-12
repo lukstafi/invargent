@@ -117,3 +117,4 @@ import JCA.PurePin.Interval
 import JCA.PurePin.Finite
 import JCA.PurePin.Verify
 import JCA.Rational
+import JCA.PurePin.Search
