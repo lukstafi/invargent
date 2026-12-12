@@ -28,16 +28,35 @@ theorem verify_joint (all : ∀ i, i ∈ rows) (A : Alphabet rank) (scope : Stra
 
 variable (U) [DecidablePred U] (letters : List S)
 
+omit [DecidablePred U] in
+theorem jointly_possible (A : Alphabet rank) (answer : Common U D C) :
+    (unify (joined D rows ++ joined C rows)).isSome = true := by
+  obtain ⟨_,_,_,⟨g,instanceOf,active⟩,relevance⟩ := answer
+  apply (unify_iff A.base _).mpr
+  refine ⟨g,?_⟩
+  intro e m
+  rcases List.mem_append.mp m with pre | post
+  · obtain ⟨i,_,h⟩ := List.mem_flatMap.mp pre
+    exact active i e h
+  · obtain ⟨i,_,h⟩ := List.mem_flatMap.mp post
+    exact relevance i g instanceOf (active i) e h
+
 def common : Option (Nat × Bodies rank n) :=
-  let W := written (joined D rows) (joined C rows)
-  best U letters (verifyJoint rows D C) (jointDepth n W.nodes.length rows.length)
+  if (unify (joined D rows ++ joined C rows)).isSome then
+    let W := written (joined D rows) (joined C rows)
+    best U letters (verifyJoint rows D C) (jointDepth n W.nodes.length rows.length)
+  else none
 
 /-- The same depth search decides the common-witness variant, even for
     empty families. -/
 theorem common_iff (all : ∀ i, i ∈ rows) (full : ∀ s, s ∈ letters) (A : Alphabet rank) :
     (common rows D C U letters).isSome = true ↔ Common U D C := by
   unfold common
-  rw [search_iff full,joint_iff _ _ _ A]
+  by_cases hit : (unify (joined D rows ++ joined C rows)).isSome
+  case neg =>
+    rw [if_neg hit]
+    exact ⟨fun h => by contradiction,fun h => (hit (jointly_possible rows D C U A h)).elim⟩
+  rw [if_pos hit,search_iff full,joint_iff _ _ _ A]
   constructor
   · rintro ⟨T,scope,ok,_⟩
     exact ⟨T,(verify_joint rows D C all A scope).mp ok⟩
@@ -50,6 +69,8 @@ theorem common_answer (all : ∀ i, i ∈ rows) (full : ∀ s, s ∈ letters) (A
     {d : Nat} (yes : common rows D C U letters = some (d,B)) :
     Valid U (emit U B) ∧ (∃ g, projects (emit U B) g ∧ ∀ i, Holds (D i) g) ∧
       ∀ i g, projects (emit U B) g → Holds (D i) g → Holds (C i) g := by
+  unfold common at yes
+  split at yes <;> try contradiction
   have w := (optimal full yes).2
   obtain ⟨η,ok⟩ := (verify_joint rows D C all A w.scope).mp w.yes
   rw [(emits_exact U w.scope).eq]

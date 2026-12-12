@@ -21,6 +21,14 @@ def proper : Problem :=
 def testsOutput : Problem :=
   ⟨[0,2],[true,false],[(var 1,f a a)],[(var 0,a)]⟩
 
+/-- A joint witness would contain itself as a proper subtree. -/
+def impossible : Problem :=
+  { testsOutput with conclusion := [(var 0,f (var 0) a)] }
+
+example : impossible.solve = .no := by
+  simp [Problem.solve,impossible,testsOutput,a,f,readRow,read,Problem.rank,Active.assemble]
+  rfl
+
 example : early.solve = .no := by
   simp [Problem.solve,early,a,f,readRow,read,Problem.rank,Active.assemble] <;> rfl
 example : late.solve = .answer [(var 2,var 1)] := by

@@ -16,17 +16,33 @@ theorem verify_iff (A : Alphabet rank) (B : Bodies rank n) :
     verify D C B = true ↔ Checks D C B :=
   (check_correct A _ _).trans (check_iff A)
 
+omit [DecidablePred U] in
+theorem possible (A : Alphabet rank)
+    (answer : HasPrefixAnswer U (fun _ : Unit => D) (fun _ => C)) :
+    (unify (D ++ C)).isSome = true := by
+  obtain ⟨_,_,_,rows⟩ := answer
+  obtain ⟨g,instanceOf,hit⟩ := (rows ()).1
+  have post := (rows ()).2 g instanceOf hit
+  exact (unify_iff A.base _).mpr ⟨g,fun e m => (List.mem_append.mp m).elim (hit e) (post e)⟩
+
 /-- Depth-bounded synthesis for a single implication. The bound is
     calculated from the actual constraints and the prefix length. -/
 def one : Option (Nat × Bodies rank n) :=
-  best U letters (verify D C) (depthBound n (written D C).nodes.length)
+  if (unify (D ++ C)).isSome then
+    best U letters (verify D C) (depthBound n (written D C).nodes.length)
+  else none
 
 def decideOne : Bool := (one U letters D C).isSome
 
 theorem one_iff (all : ∀ s, s ∈ letters) (A : Alphabet rank) :
     decideOne U letters D C = true ↔
       HasPrefixAnswer U (fun _ : Unit => D) (fun _ => C) := by
-  rw [decideOne,one,search_iff all]
+  rw [decideOne,one]
+  by_cases hit : (unify (D ++ C)).isSome
+  case neg =>
+    rw [if_neg hit]
+    exact ⟨fun h => by contradiction,fun h => (hit (possible U D C A h)).elim⟩
+  rw [if_pos hit,search_iff all]
   constructor
   · rintro ⟨B,s,yes,_⟩
     exact (term_strategy _ A _ _).mpr ⟨B,s,(verify_iff _ _ A _).mp yes⟩
@@ -40,6 +56,8 @@ theorem one_height (all : ∀ s, s ∈ letters) (A : Alphabet rank)
     {d : Nat} {B : Bodies rank n} (yes : one U letters D C = some (d,B)) :
     Strategy U B ∧ Checks D C B ∧ Fits U B d ∧
       ∀ T, Strategy U T → Checks D C T → ∀ k, Fits U T k → d ≤ k := by
+  unfold one at yes
+  split at yes <;> try contradiction
   have w := (optimal all yes).2
   exact ⟨w.scope,(verify_iff _ _ A _).mp w.yes,w.fits,fun T scope checks =>
     w.least T scope ((verify_iff _ _ A _).mpr checks)⟩
