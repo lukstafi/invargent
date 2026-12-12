@@ -9,7 +9,7 @@ open Terms
 open Invargent_search
 
 module Make (S : sig val sorts : Sort.packed list end) = struct
-  module Host = TermHost.Make (S) (SearchAdapters.Phantom_family)
+  module Host = TermHost.Make (S) (SearchWiring.Phantom_family)
   module Search_impl = Search.Make (S) (NumLogic) (Host)
 
   module Guard_abd_impl = GuardAbd.Make (S)
@@ -47,7 +47,7 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
             (match prepare_guard_problem ei with
              | Ok p -> Some p
              | Error _ -> None) in
-        let env = SearchAdapters.num_env () in
+        let env = SearchWiring.num_env () in
         match Guard_abd_impl.abduce ~env ~guard_vars ~entry_prem ?else_prob then_prob with
         | GuardAbd.Abduced cs -> Infer.Guard_abduced cs
         | GuardAbd.No_guard_needed -> Infer.Guard_no_guard_needed
@@ -57,13 +57,13 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
       match prepare_guard_problem else_input with
       | Error msg -> Infer.Guard_fails (Some msg)
       | Ok else_prob ->
-        let env = SearchAdapters.num_env () in
+        let env = SearchWiring.num_env () in
         map_check_verdict (Guard_abd_impl.check_else_negation ~env ~comparisons else_prob) in
     let gs_check_branch branch_input =
       match prepare_guard_problem branch_input with
       | Error msg -> Infer.Guard_fails (Some msg)
       | Ok prob ->
-        let env = SearchAdapters.num_env () in
+        let env = SearchWiring.num_env () in
         map_check_verdict (Guard_abd_impl.check_branches ~env ~extra_guard:[] prob) in
     { Infer.gs_abduce; gs_check_else_negation; gs_check_branch }
 
@@ -127,7 +127,7 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
       ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
     let settings = match settings with
       | Some s -> s
-      | None -> SearchAdapters.settings_of_globals () in
+      | None -> SearchWiring.settings_of_globals () in
     SearchConfig.with_assertion_settings ~uses_pos_assertions (fun () ->
         let session =
           Search_impl.prepare ~settings ~check_only ~arms ?on_unreachable_arm
@@ -333,4 +333,4 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
   end
 end
 
-include Make (SearchAdapters.Sort_list)
+include Make (SearchWiring.Native_sorts)
