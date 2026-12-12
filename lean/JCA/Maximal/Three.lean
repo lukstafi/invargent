@@ -14,8 +14,6 @@ theorem includes_iff (ps qs : List (Triple Nat)) :
 
 def predicted := [first,second,third]
 
-set_option maxRecDepth 8192 in
-set_option maxHeartbeats 1500000 in
 theorem computed :
     result.length = 3 ∧ includes result predicted ∧ includes predicted result := by
   decide +kernel
