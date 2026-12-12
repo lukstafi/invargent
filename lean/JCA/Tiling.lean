@@ -12,3 +12,6 @@ import JCA.Tiling.Prefix
 import JCA.Tiling.Enumeration
 import JCA.Tiling.Compiler
 import JCA.Tiling.Shallow
+import JCA.Tiling.Pointwise
+import JCA.Tiling.Promise
+import JCA.Tiling.Examples

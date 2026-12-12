@@ -99,7 +99,8 @@ theorem contents_final (W : Boards n B) (q : Request n m) (p : Bits) :
     contents m W (final q) p = W q.board (q.path ++ p) := by
   simp [contents,final]
 
-theorem glued {W : Boards n B} (ok : Layout D W) : Glued D (contents m W) where
+theorem glued_of_pins {W : Boards n B} (pins : ∀ i : Fin m, W 0 (pin n i.val) = D.word i) :
+    Glued D (contents m W) where
   halves _ _ _ _ := rfl
   start _ _ _ := rfl
   split q i b p _ := by
@@ -114,7 +115,7 @@ theorem glued {W : Boards n B} (ok : Layout D W) : Glued D (contents m W) where
     · rename_i ne
       have eq : b = !q.path[i.val] := by cases b <;> cases a : q.path[i.val] <;> simp_all
       rw [eq];rfl
-  initial i := by rw [contents_final,List.append_nil];exact ok.initial i
+  initial i := by rw [contents_final,List.append_nil];exact pins i
 
 def pairs (W : Boards n B) : Source n → Bits → B × B
   | .rotation j, p => (W j.castSucc (p++[false]), W j.castSucc (p++[true]))
@@ -141,7 +142,7 @@ def supply {W : Boards n B} (ok : Layout D W) : Witness n D where
       intro p _
       rw [contents_final]
       cases b <;> rfl
-  facts := (holds_iff n D _).mpr (glued ok)
+  facts := (holds_iff n D _).mpr (glued_of_pins ok.initial)
 
 theorem arrays_iff (D : Domino B m) (n : Nat) :
     Nonempty ((net n D).Arrays (Fact n D)) ↔ ∃ G, D.Tiled n G := by
