@@ -80,3 +80,4 @@ import InvarGenT.Indexed.Clause
 import InvarGenT.Indexed.Generate
 import InvarGenT.Indexed.Program
 import InvarGenT.Indexed.Append
+import InvarGenT.Indexed.Infer
