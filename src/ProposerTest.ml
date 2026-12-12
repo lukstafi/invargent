@@ -658,8 +658,15 @@ datacons Floor : Tower 0
 datacons Step : ∀n. Tower n ⟶ Tower (n+1)
 let rec spiral = Step spiral
 |};
-        (* #540: declaration-point scoping in Cycles.program_has_direct_cycle,
-           without relying on or mutating global Terms.sigma. *)
+        check false "let id x = x\n");
+
+    "#540: Cycles.program_has_direct_cycle scopes shadowed constructors locally" >:: (fun () ->
+        let check expected src =
+          Terms.reset_state ();
+          Infer.reset_state ();
+          let prog = Infer.normalize_program
+              (Parser.program Lexer.token (Lexing.from_string src)) in
+          assert_equal ~printer:string_of_bool expected (Cycles.program_has_direct_cycle prog) in
         check true {|
 datatype Scale : num
 datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
@@ -674,6 +681,5 @@ let rec bad = Grow bad
 datatype Scale : num
 datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
 |};
-        assert_equal None (Hashtbl.find_opt Terms.sigma (Terms.CNam "Grow"));
-        check false "let id x = x\n");
+        assert_equal None (Hashtbl.find_opt Terms.sigma (Terms.CNam "Grow")));
   ]

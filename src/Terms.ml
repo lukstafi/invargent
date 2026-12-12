@@ -1211,8 +1211,10 @@ let export_cns bools = function
   | CNam "False" -> (try List.assoc false bools with Not_found -> "False")
   | k -> cns_str k
 
-let pr_export_pat bools =
-  let print, _, _ = pattern_printers (export_cns bools) in print
+let pr_pat_with name =
+  let print, _, _ = pattern_printers name in print
+
+let pr_export_pat bools = pr_pat_with (export_cns bools)
 
 let collect_lambdas e =
   let rec aux pats = function
@@ -1237,14 +1239,16 @@ type ('a, 'b) pr_expr_annot =
   | LetInOpen of 'b
   | LetInNode of 'b
 
-let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
+let pr_expr ?export_num ?export_if ?export_bool ?export_cns:export_cns_opt ?export_progseq
     ?export_runtime_failure ?(branch_result_type=(fun _ -> false))
     ?(export_refutation=(fun _ -> None)) pr_ann ppf exp =
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
-  let pr_pat, pr_more_pat, pr_one_pat = match export_bool with
-    | None -> pr_pat, pr_more_pat, pr_one_pat
-    | Some bools -> pattern_printers (export_cns bools) in
+  let cns_name_of = match export_cns_opt, export_bool with
+    | Some f, _ -> f
+    | None, Some bools -> export_cns bools
+    | None, None -> cns_str in
+  let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_name_of in
   let bools_active = match export_bool with
     | None -> true
     | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
@@ -1268,8 +1272,6 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | Cons (CNam "Tuple", exps, _) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," aux) exps
-    | Cons ((CNam "True" | CNam "False") as k, [], _) when export_bool <> None ->
-      pp_print_string ppf (export_cns (unsome export_bool) k)
     | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
       let kwd_beg, kwd_mid, kwd_end =
         try unsome export_progseq
@@ -1314,11 +1316,11 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         (pr_sep_list "&&" pr_guard_leq) ineqs
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, [], _) ->
-      fprintf ppf "%s" (cns_str x)
+      fprintf ppf "%s" (cns_name_of x)
     | Cons (x, [exp], _) ->
-      fprintf ppf "@[<2>%s@ %a@]" (cns_str x) (pr_one_expr pr_ann) exp
+      fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
     | Cons (x, exps, _) ->
-      fprintf ppf "@[<2>%s@ (%a)@]" (cns_str x)
+      fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
         (pr_sep_list "," aux) exps
     | Lam (_, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in

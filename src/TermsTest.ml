@@ -1226,7 +1226,15 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             (List.mem tok printed_tokens))
         canonical_tokens);
 
-  "#540: parser_unary_vals tracks redeclared arity and rejects Tuple constructors" >::
+  "#540: parsing keeps named constructors out of Terms.sigma" >::
+    (fun () ->
+      reset_state ();
+      let src = "datatype A\ndatacons K : Bool ⟶ A\n" in
+      ignore (Parser.program Lexer.token (Lexing.from_string src));
+      assert_equal None (Hashtbl.find_opt sigma (CNam "K"));
+      reset_state ());
+
+  "#540: parser_unary_vals tracks redeclared arity across Cons and PCons" >::
     (fun () ->
       reset_state ();
       let src = {|
@@ -1246,8 +1254,6 @@ type D += K : D
 let f4 = fun (K ()) -> K ()
 |} in
       let prog = Parser.program Lexer.token (Lexing.from_string src) in
-      (* Parsing must not leak named user constructors into [Terms.sigma]. *)
-      assert_equal None (Hashtbl.find_opt sigma (CNam "K"));
       let find_let name =
         match List.find_opt (function
             | LetVal (_, PVar (x, _), _, _, _) -> x = name
@@ -1269,6 +1275,10 @@ let f4 = fun (K ()) -> K ()
       (match find_let "f4" with
        | PCons (CNam "K", [], _), Cons (CNam "K", [], _) -> ()
        | _ -> assert_failure "f4: expected nullary K via type += clearing unary_vals");
+      reset_state ());
+
+  "#540: parser and check_source_sorts refuse Tuple value constructors" >::
+    (fun () ->
       let assert_tuple_rejected ~label ~expected_cols parse_fn text =
         reset_state ();
         match parse_fn (Lexing.from_string text) with
