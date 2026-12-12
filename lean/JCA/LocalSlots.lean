@@ -28,3 +28,7 @@ import JCA.LocalSlots.Portable
 import JCA.LocalSlots.Validation
 import JCA.LocalSlots.Forward
 import JCA.LocalSlots.Bridge
+import JCA.LocalSlots.Candidates
+import JCA.LocalSlots.Train
+import JCA.LocalSlots.Converge
+import JCA.LocalSlots.Queries
