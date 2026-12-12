@@ -1,4 +1,4 @@
-import JCA.Maximal.Prune
+import JCA.Maximal.Fast
 import JCA.Maximal.Front
 import JCA.Decision.Finite
 
@@ -85,34 +85,33 @@ theorem accepts_iff (A : Alphabet rank) (all : ∀ i, i ∈ rows)
 variable [DecidableEq Y] (base : Tree rank) (Q : Tuple rank n Y)
 
 def pool : List (Candidate rank n) :=
-  (prunings Q).filter fun P => covers base P Q && accepts U rows D C P
+  (Search.candidates Q).filter (accepts U rows D C)
 
-def patterns := frontier (covers base) (pool U rows D C base Q)
+def patterns := frontier (covers base) (pool U rows D C Q)
 
 theorem pool_sound (A : Alphabet rank) (all : ∀ i, i ∈ rows)
-    (P : Candidate rank n) (mem : P ∈ pool U rows D C base Q) :
+    (P : Candidate rank n) (mem : P ∈ pool U rows D C Q) :
     Admissible U D C (inst P) ∧ Above (inst P) (inst Q) := by
-  obtain ⟨_,test⟩ := List.mem_filter.mp mem
-  rw [Bool.and_eq_true,covers_iff A,accepts_iff U rows D C A all] at test
-  exact test.symm
+  obtain ⟨m,test⟩ := List.mem_filter.mp mem
+  exact ⟨(accepts_iff U rows D C A all P).mp test,Search.sound A m⟩
 
 theorem pool_complete (A : Alphabet rank) (all : ∀ i, i ∈ rows)
     (R : Public rank n) (h : Admissible U D C R) (above : Above R (inst Q)) :
-    ∃ P ∈ pool U rows D C base Q, inst P = R := by
+    ∃ P ∈ pool U rows D C Q, inst P = R := by
   obtain ⟨_,p,rfl⟩ := h.pattern A
-  obtain ⟨P,m,same⟩ := prune_complete A p Q above
+  obtain ⟨P,m,same⟩ := Search.complete A p Q above
   refine ⟨P,List.mem_filter.mpr ⟨m,?_⟩,same⟩
-  rw [Bool.and_eq_true,covers_iff A,accepts_iff U rows D C A all,same]
-  exact ⟨above,h⟩
+  rw [accepts_iff U rows D C A all,same]
+  exact h
 
 theorem patterns_basis (A : Alphabet rank) (all : ∀ i, i ∈ rows) :
     Basis U D C (inst Q) inst (patterns U rows D C base Q) := by
   have front := frontier_spec _ (covers_iff (X := Nat) (Y := Nat) A base)
-    (pool U rows D C base Q)
-  refine ⟨fun p m => pool_sound U rows D C base Q A all p (front.from_pool p m),?_,
+    (pool U rows D C Q)
+  refine ⟨fun p m => pool_sound U rows D C Q A all p (front.from_pool p m),?_,
     front.antichain⟩
   intro R ok above
-  obtain ⟨p,m,rfl⟩ := pool_complete U rows D C base Q A all R ok above
+  obtain ⟨p,m,rfl⟩ := pool_complete U rows D C Q A all R ok above
   exact front.dominates p m
 
 end JCA.Maximal

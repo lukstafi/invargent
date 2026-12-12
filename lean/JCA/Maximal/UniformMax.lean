@@ -25,26 +25,25 @@ variable (U : Fin n → Prop) [DecidablePred U] [DecidableEq S] (rows : List I)
     [DecidableEq X] (Q : Tuple rank n X)
 
 def pool :=
-  (prunings Q).filter fun P => covers base P Q && accepts U rows D C P
+  (Search.candidates Q).filter (accepts U rows D C)
 
 def extend : List (Presentation rank n) :=
-  (frontier (covers base) (pool U rows D C base Q)).map emit
+  (frontier (covers base) (pool U rows D C Q)).map emit
 
 theorem extensions (A : Alphabet rank) (all : ∀ i, i ∈ rows) :
     Solutions U D C (inst Q) (extend U rows D C base Q) := by
-  let ps := pool U rows D C base Q
+  let ps := pool U rows D C Q
   have front := frontier_spec _ (covers_iff (X := Nat) (Y := Nat) A base) ps
   have sound (P) (m : P ∈ ps) : Accepted U D C (inst P) ∧ Above (inst P) (inst Q) := by
-    have test := (List.mem_filter.mp m).2
-    rw [Bool.and_eq_true,covers_iff A,accepts_iff U rows D C A all] at test
-    exact test.symm
+    obtain ⟨h,test⟩ := List.mem_filter.mp m
+    exact ⟨(accepts_iff U rows D C A all P).mp test,Search.sound A h⟩
   have complete (R) (ok : Accepted U D C R) (h : Above R (inst Q)) :
       ∃ P ∈ ps, inst P = R := by
     obtain ⟨_,p,rfl⟩ := (ordinary ok).pattern A
-    obtain ⟨P,m,same⟩ := prune_complete A p Q h
+    obtain ⟨P,m,same⟩ := Search.complete A p Q h
     refine ⟨P,List.mem_filter.mpr ⟨m,?_⟩,same⟩
-    rw [Bool.and_eq_true,covers_iff A,accepts_iff U rows D C A all,same]
-    exact ⟨h,ok⟩
+    rw [accepts_iff U rows D C A all,same]
+    exact ok
   constructor
   · intro E m
     obtain ⟨P,mp,rfl⟩ := List.mem_map.mp m
