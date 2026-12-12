@@ -8832,6 +8832,14 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match box with MkBox (x, y) -> need_comp y)" in
         assert_cli_dead_arm_hint lat_vis_comp_ok;
         assert_cli_dead_arm_new_search lat_vis_comp_ok;
+        let lat_vis_comp_step_ok =
+          lat_vis_comp_header ^
+          "external let consume : ∀e. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let _ = need_comp y in (match True with True -> consume x))" in
+        assert_cli_dead_arm_hint lat_vis_comp_step_ok;
+        assert_cli_dead_arm_new_search lat_vis_comp_step_ok;
         let ord_vis_crown_header =
           "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
           "datatype Level : order\n" ^
@@ -8845,6 +8853,14 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match box with MkBox (x, y) -> crown y)" in
         assert_cli_dead_arm_hint ord_vis_crown_ok;
         assert_cli_dead_arm_new_search ord_vis_crown_ok;
+        let ord_vis_crown_step_ok =
+          ord_vis_crown_header ^
+          "external let consume : ∀o. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let _ = crown y in (match True with True -> consume x))" in
+        assert_cli_dead_arm_hint ord_vis_crown_step_ok;
+        assert_cli_dead_arm_new_search ord_vis_crown_step_ok;
         (* Rigid witness specialization, cross-witness equality, outer-scope
            escape, and uneliminable lattice/non-lattice constraints must stay
            rejected with a source location and no default hint. *)

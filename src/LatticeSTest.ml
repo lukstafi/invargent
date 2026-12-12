@@ -637,6 +637,9 @@ let tests = "LatticeS" >::: [
     let st_le_vis_bad = satisfiable_exn ~state:st_le_vis cnj_need_comp in
     assert_bool "independent complement on visible index does not specialize rigid witness"
       (not (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_comp_vis st_le_vis_ok));
+    assert_bool "subsequent no-op step preserves previously admitted visible complement witness"
+      (not (specializes_rigid ~is_rigid ~can_elim
+              st_le_vis_ok [leq (LVar e_rig) (LVar e1)] st_le_vis_ok));
     assert_bool "complement on rigid witness under e_rig <= e1 stays rejected"
       (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_need_comp st_le_vis_bad));
 ]

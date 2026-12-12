@@ -585,6 +585,9 @@ let tests = "OrderS" >::: [
     assert_bool "independent crown obligation on visible index does not specialize rigid witness"
       (not (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
               st_le_vis cnj_crown_vis st_le_vis_ok));
+    assert_bool "subsequent no-op step preserves previously admitted visible crown witness"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
+              st_le_vis_ok [leq (OVar o_rig) (OVar o1)] st_le_vis_ok));
     assert_bool "crown obligation on rigid witness under o_rig <= o1 stays rejected"
       (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
          st_le_vis cnj_crown st_le_vis_bad));

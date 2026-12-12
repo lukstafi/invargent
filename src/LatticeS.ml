@@ -1201,6 +1201,9 @@ let implies_projected ?poset ~keep_vars st1 st2 =
 
 let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
   let poset = resolve_poset ?poset st2 in
+  let cnj = List.filter (fun a -> not (implies_atom ~poset st1 a)) cnj in
+  if cnj = [] then false
+  else
   let f2 = state_formula st2 in
   if f2 = [] then false
   else
@@ -1270,12 +1273,19 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
                 cnj_proj in
             let outer_local =
               VarSet.filter is_local_ex (fvs_formula outer_facts) in
+            (* Previously admitted local witnesses in [st1] untouched by [cnj]
+               stay admitted so a later body step does not have to reconstruct
+               them. *)
+            let admitted_local v =
+              VarSet.mem v outer_local
+              || (is_local_ex v && VarSet.mem v st1_vars
+                  && not (VarSet.mem v cnj_tainted)) in
             let base =
               if outer_facts = [] then st1
               else satisfiable_exn ~poset ~state:st1 outer_facts in
             let comp_surv =
               List.filter (fun v ->
-                  VarSet.mem v comp_vars && not (VarSet.mem v outer_local))
+                  VarSet.mem v comp_vars && not (admitted_local v))
                 surviving in
             if comp_surv = [] then
               not (implies_cnj ~poset base comp_atoms)
@@ -1289,7 +1299,7 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
               else
                 let scope =
                   VarSet.filter (fun v ->
-                      not (is_local_ex v) || VarSet.mem v outer_local)
+                      not (is_local_ex v) || admitted_local v)
                     (VarSet.union all_vars (state_vars base)) in
                 Option.is_none
                   (find_witness ~poset ~premise:(state_formula base) ~scope

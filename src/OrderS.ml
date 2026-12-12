@@ -1026,6 +1026,9 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
   | Empty -> false
   | Closed cl2 ->
     let poset = match poset with Some p -> p | None -> Cl.poset cl2 in
+    let cnj = List.filter (fun a -> not (implies_atom ~poset st1 a)) cnj in
+    if cnj = [] then false
+    else
     let all_vars = state_vars st2 in
     let rigid_vars = VarSet.filter is_rigid all_vars in
     if VarSet.is_empty rigid_vars then false
@@ -1087,6 +1090,13 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
               cnj in
           let outer_local =
             VarSet.filter is_local_ex (fvs_formula untainted_cnj) in
+          (* Previously admitted local witnesses in [st1] untouched by [cnj]
+             stay admitted so a later body step does not have to reconstruct
+             them. *)
+          let admitted_local v =
+            VarSet.mem v outer_local
+            || (is_local_ex v && VarSet.mem v st1_vars
+                && not (VarSet.mem v cnj_tainted)) in
           let kept_cnj_facts =
             List.filter_map (fun (u, v, lc) ->
                 if is_kept u && is_kept v
@@ -1114,7 +1124,7 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
               List.filter_map (function
                   | OVar v
                     when is_local_ex v
-                         && not (VarSet.mem v outer_local)
+                         && not (admitted_local v)
                          && List.mem (OVar v) reach ->
                     Some v
                   | _ -> None)
@@ -1127,7 +1137,7 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
                 | Bot | Top | Const _ -> false in
               let scope =
                 VarSet.filter (fun v ->
-                    not (is_local_ex v) || VarSet.mem v outer_local)
+                    not (is_local_ex v) || admitted_local v)
                   (VarSet.union all_vars (state_vars base)) in
               let req =
                 List.filter_map (fun (u, v, lc) ->
