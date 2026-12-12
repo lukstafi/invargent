@@ -11,3 +11,4 @@ import JCA.Repeated.Counter
 import JCA.Repeated.Reverse
 import JCA.Repeated.Binary
 import JCA.Repeated.Reduction
+import JCA.Repeated.Branches
