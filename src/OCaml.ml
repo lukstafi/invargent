@@ -500,7 +500,9 @@ let extensible_datatypes declared_types dt_constr_names prog =
   let rec fixpoint () =
     let before = !ext in
     let active_owner = Hashtbl.create 32 in
+    let seen_prim_typ = ref false in
     List.iter (function
+        | IPrimTyp _ -> seen_prim_typ := true
         | IValConstr (_, (CNam _ as name), _, _, _, c_n, _, _, _) ->
           Hashtbl.replace active_owner name c_n
         | IPrimVal (_, _, _, Right _, _) ->
@@ -516,7 +518,8 @@ let extensible_datatypes declared_types dt_constr_names prog =
                      match Hashtbl.find_opt active_owner m with
                      | Some e ->
                        e <> d && (CNames.mem e !ext || not (CNames.mem e declared_types))
-                     | None -> CNames.mem m stdlib_constr_names) (constrs_of_dt d)
+                     | None -> !seen_prim_typ || CNames.mem m stdlib_constr_names)
+                   (constrs_of_dt d)
               then ext := CNames.add d !ext)
             active_closed;
           let nodes = CNames.diff active_closed !ext in

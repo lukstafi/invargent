@@ -3806,7 +3806,20 @@ external let a_some : A = "Some"
 |} in
       ignore (compile_exported_ml
                 ~run_suffix:"let () = assert (b = (Some true : b)); let _ : a = a_some in ()"
-                ext_owner_annot));
+                ext_owner_annot);
+      (* 12. Same preservation when the external type's constructor has no
+         InvarGenT datacons declaration at all (opaque external constructor X). *)
+      let _, opaque_ext_annot = infer_source ~check:true {|
+datatype A
+external type B = "X of bool"
+datacons K : A
+external let b : B = "let v = X true in v"
+datacons X : A
+external let a_x : A = "X"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b = (X true : b)); let _ : a = a_x in ()"
+                opaque_ext_annot));
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
