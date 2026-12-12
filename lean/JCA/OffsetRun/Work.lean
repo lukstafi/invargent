@@ -46,7 +46,7 @@ def run (es : Words.System A (Fin m)) : DAG.Run (compile s es) (budget (extent e
 open Polynomial in
 def workGrowth : Growth budget := by
   change Growth (fun n => budget n)
-  simp only [budget,gridCost,cellCost,GroupRun.Loop.budget,peak,mark,radix,span,count]
+  simp only [budget,gridCost,layerCost,charge,GroupRun.Loop.budget,peak,mark,radix,span,count]
   repeat' first | exact linear | exact constant _ | apply plus | apply times
 
 set_option maxRecDepth 4096 in

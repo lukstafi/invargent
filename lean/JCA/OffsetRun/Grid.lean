@@ -1,4 +1,4 @@
-import JCA.OffsetRun.Lengths
+import JCA.OffsetRun.Dial
 import JCA.GroupRun.Loop
 
 namespace JCA.OffsetRun
@@ -31,46 +31,58 @@ theorem sub_spell (w : List (Words.Letter rank)) (t : Pattern rank (Wire n)) :
 inductive Layer
   | meet | pins | up | down
 
-def cell (l : Layer) (i : Fin n) (j : Port n) : Eqn rank (Wire n) :=
+def cellBy (w : Labels n) (l : Layer) (i : Fin n) (j : Port n) : Eqn rank (Wire n) :=
   match l with
   | .meet => ⟨.hole (.copy i j),.hole (.z i)⟩
   | .pins => ⟨.hole (.marker i j),Pattern.lift s.base⟩
-  | .up => ⟨.hole (.marker i j),spell (power s (tag i j)) (.hole (.h i))⟩
-  | .down => ⟨.hole (.copy i j),spell (power s (tag i j)) (.hole (.y i))⟩
+  | .up => ⟨.hole (.marker i j),spell (power s (w i j)) (.hole (.h i))⟩
+  | .down => ⟨.hole (.copy i j),spell (power s (w i j)) (.hole (.y i))⟩
 
-def cellCost (n : Nat) := budget (peak n) 2 + 48
+abbrev cell (l : Layer) (i : Fin n) (j : Port n) := cellBy s tag l i j
+
+def charge (cap : Nat) := budget cap 2 + 48
+abbrev cellCost (n : Nat) := charge (peak n)
+variable (key : Key) {cap : Nat}
 
 /-- The fixed fee includes dispatch, index, span, radix and tag
     arithmetic, two coordinate placements, holes and the equation.
     Only the two tagged layers pay for constructing the unary chain. -/
-def cellRun (l : Layer) (i : Fin n) (j : Port n) :
-    DAG.Run (number (cell s l i j)) (cellCost n) :=
+def emitCell (le : ∀ i j, key.value (n := n) i j ≤ cap) (l : Layer) (i : Fin n) (j : Port n) :
+    DAG.Run (number (cellBy s key.value l i j)) (charge cap) :=
   match l with
   | .meet => ⟨⟨var (.copy i j),var (.z i)⟩,48,rfl,Nat.le_add_left ..⟩
   | .pins => ⟨⟨var (.marker i j),Pattern.lift s.base⟩,48,
-      by simp [cell,number,Eqn.map,Pattern.sub,var],Nat.le_add_left ..⟩
+      by simp [cellBy,number,Eqn.map,Pattern.sub,var],Nat.le_add_left ..⟩
   | .up =>
-    let r := powerRun s (tag i j) (var (.h i))
+    let r := powerRun s (key.value i j) (var (.h i))
     ⟨⟨var (.marker i j),r.result⟩,r.ticks+48,
-      by rw [r.correct]; simp [cell,number,Eqn.map,sub_spell,Pattern.sub,var],
-      Nat.add_le_add_right (Nat.le_trans r.bound (mono (tag_le i j) (Nat.le_refl _))) _⟩
+      by rw [r.correct]; simp [cellBy,number,Eqn.map,sub_spell,Pattern.sub,var],
+      Nat.add_le_add_right (Nat.le_trans r.bound (mono (le i j) (Nat.le_refl _))) _⟩
   | .down =>
-    let r := powerRun s (tag i j) (var (.y i))
+    let r := powerRun s (key.value i j) (var (.y i))
     ⟨⟨var (.copy i j),r.result⟩,r.ticks+48,
-      by rw [r.correct]; simp [cell,number,Eqn.map,sub_spell,Pattern.sub,var],
-      Nat.add_le_add_right (Nat.le_trans r.bound (mono (tag_le i j) (Nat.le_refl _))) _⟩
+      by rw [r.correct]; simp [cellBy,number,Eqn.map,sub_spell,Pattern.sub,var],
+      Nat.add_le_add_right (Nat.le_trans r.bound (mono (le i j) (Nat.le_refl _))) _⟩
 
-def gridCost (n : Nat) := budget n (budget (count n) (cellCost n + 1)) + 32
+abbrev cellRun (l : Layer) (i : Fin n) (j : Port n) : DAG.Run (number (cell s l i j)) (cellCost n) :=
+  emitCell s .original tag_le l i j
+
+def layerCost (n cap : Nat) := budget n (budget (count n) (charge cap + 1)) + 32
+abbrev gridCost (n : Nat) := layerCost n (peak n)
 
 /-- Traverse a rectangular layer directly onto its final tail. The
     fixed charge includes the scalar count and loop budget arithmetic
     that strict compilation can retain even for an empty layer. -/
-def gridRun (l : Layer) (n : Nat) (tail : Row rank n) :
-    DAG.Run (indexed (grid (cell s l)) ++ tail) (gridCost n) :=
-  let f := fun i : Fin n => fun j : Port n => number (cell s l i j)
+def emitLayer (le : ∀ i j, key.value (n := n) i j ≤ cap) (l : Layer) (tail : Row rank n) :
+    DAG.Run (indexed (grid (cellBy s key.value l)) ++ tail) (layerCost n cap) :=
+  let f := fun i : Fin n => fun j : Port n => number (cellBy s key.value l i j)
   let r := flatOnto (n := n) (fun i => (LowerRun.indices (count n)).map (f i))
-    (fun i t => mapOnto (f i) (cellRun s l i) t) tail
+    (fun i t => mapOnto (f i) (emitCell s key le l i) t) tail
   (LowerRun.Meter.step r id 32).change (by
     simp [indexed,grid,List.map_flatMap,Function.comp_def,f])
+
+abbrev gridRun (l : Layer) (n : Nat) (tail : Row rank n) :
+    DAG.Run (indexed (grid (cell s l)) ++ tail) (gridCost n) :=
+  emitLayer s .original tag_le l tail
 
 end JCA.OffsetRun
