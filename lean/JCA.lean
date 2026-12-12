@@ -59,3 +59,4 @@ import JCA.DAG
 import JCA.Monadic.Ranked
 import JCA.Monadic.Encode
 import JCA.Monadic.Bridge
+import JCA.Monadic.Names
