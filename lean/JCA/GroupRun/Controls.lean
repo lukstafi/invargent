@@ -1,4 +1,5 @@
 import JCA.GroupRun.Unfold
+import JCA.GroupRun.Counts
 
 namespace JCA.GroupRun.Controls
 open Words (Letter Signature Solvable System)
@@ -66,8 +67,8 @@ def report {m : Nat} (es : System (Letter rank) (Fin m)) :=
 def compareRuns {m : Nat} (es : System (Letter rank) (Fin m)) :=
   let p := run sig b es
   let d := Flat.run mono sig b es
-  (p.result.n,count p.result.n,p.ticks,d.ticks,d.result.size alphabet)
+  (p.result.n,count p.result.n,p.result.equations,p.ticks,d.ticks,d.result.size alphabet)
 
-example : compareRuns ([] : System _ (Fin 0)) = (1,7,715,1174,76) := by decide
+example : compareRuns ([] : System _ (Fin 0)) = (1,7,15,715,1174,76) := by decide
 
 end JCA.GroupRun.Controls
