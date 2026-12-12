@@ -54,3 +54,4 @@ import InvarGenT.Lattice.Cover
 import InvarGenT.Lattice.Boundary
 import InvarGenT.Symbolic.Strengthen
 import InvarGenT.Symbolic.Witness
+import InvarGenT.Lattice.Oracle
