@@ -474,6 +474,13 @@ let make_constr_info ctx c_n vs args c_args =
     Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
   { c_vs; c_args = c_args_oty; c_res = c_res_oty }
 
+let stdlib_constr_names =
+  List.fold_left (fun acc s -> CNames.add (CNam s) acc) CNames.empty
+    ["Some"; "None"; "Ok"; "Error"; "Exit"; "Not_found"; "Invalid_argument";
+     "Failure"; "Match_failure"; "Assert_failure"; "Out_of_memory";
+     "Stack_overflow"; "Sys_error"; "End_of_file"; "Division_by_zero";
+     "Sys_blocked_io"; "Undefined_recursive_module"]
+
 (* Keep every datatype with unique constructor names as a public closed variant
    whenever possible. Only datatypes that duplicate a constructor name within
    themselves — or that participate in an unexpressible bare-scope conflict at
@@ -507,8 +514,9 @@ let extensible_datatypes declared_types dt_constr_names prog =
           CNames.iter (fun d ->
               if CNames.exists (fun m ->
                      match Hashtbl.find_opt active_owner m with
-                     | Some e -> CNames.mem e !ext
-                     | None -> false) (constrs_of_dt d)
+                     | Some e ->
+                       e <> d && (CNames.mem e !ext || not (CNames.mem e declared_types))
+                     | None -> CNames.mem m stdlib_constr_names) (constrs_of_dt d)
               then ext := CNames.add d !ext)
             active_closed;
           let nodes = CNames.diff active_closed !ext in
@@ -538,13 +546,6 @@ let extensible_datatypes declared_types dt_constr_names prog =
     if not (CNames.equal before !ext) then fixpoint () in
   fixpoint ();
   !ext
-
-let stdlib_constr_names =
-  List.fold_left (fun acc s -> CNames.add (CNam s) acc) CNames.empty
-    ["Some"; "None"; "Ok"; "Error"; "Exit"; "Not_found"; "Invalid_argument";
-     "Failure"; "Match_failure"; "Assert_failure"; "Out_of_memory";
-     "Stack_overflow"; "Sys_error"; "End_of_file"; "Division_by_zero";
-     "Sys_blocked_io"; "Undefined_recursive_module"]
 
 (* Closed datatypes that share a constructor name with another declaration — or
    that declare a Stdlib/external-type-shadowing constructor after an embedded

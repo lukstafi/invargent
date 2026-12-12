@@ -3792,7 +3792,21 @@ external let ext_b : B = "Some"
       ignore (compile_exported_ml
                 ~ocamlc_flags:"-w +8-25 -warn-error +8"
                 ~run_suffix:"let () = assert (ok = true); let _ : a = ext_a in let _ : b = ext_b in ()"
-                before_first_annot));
+                before_first_annot);
+      (* 11. Opening a datatype for an earlier constructor must not clobber an
+         active external-type constructor before its shadowing datacons. *)
+      let _, ext_owner_annot = infer_source ~check:true {|
+datatype A
+external type B = "Some of bool"
+datacons Some : Bool ⟶ B
+datacons K : A
+external let b : B = "let v = Some true in v"
+datacons Some : A
+external let a_some : A = "Some"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b = (Some true : b)); let _ : a = a_some in ()"
+                ext_owner_annot));
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
