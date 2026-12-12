@@ -10,3 +10,5 @@ import JCA.PureRun.Vector
 import JCA.PureRun.Table
 import JCA.PureRun.Share
 import JCA.PureRun.Shared
+import JCA.PureRun.Prefix
+import JCA.PureRun.Document
