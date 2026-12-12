@@ -65,3 +65,39 @@ the source side. The parser recovers a genuine transition and the
 hues fix every emitter choice. [ShortTrace.lean](ShortTrace.lean)
 repeats the argument on the suffix. At the terminal, the prescribed
 configuration must be the designated goal.
+
+## Reducing the first hypotheses to aliases
+
+Build `JCA.TwoVars.ShortLean` for the smaller rule sets. The two goals
+are unchanged. For each input token a, use three port constants,
+T(a), L(a) and R(a). The first hypothesis set contains only
+
+```text
+L(a) → T(a)       R(a) → T(a)
+```
+
+[ShortClasses.lean](ShortClasses.lean) proves that the congruence
+identifies exactly these disjoint triples among distinct constants.
+A fork stays a fork and equivalence compares both children separately.
+
+The second set maps each T(a) to its test state, each L(a) and R(a)
+to the corresponding output tree, and each fork of two test states to
+the state given by the parser table. There are 2m rules in the first
+set and 3m + n² in the second for m token entries and n state entries.
+
+[ShortLeanRules.lean](ShortLeanRules.lean) checks every rule against
+the earlier congruence. For the converse, use the T-labelled copy of a
+run as a test. Choose L and R at the leaves of the other two copies to
+realize the two required images. The first hypotheses identify these
+three copies componentwise. The second hypotheses read off the test
+result and both images. [ShortLean.halting](ShortLean.lean) therefore
+gives the same equivalence with halting.
+
+The arrows specify convenient orientations. The rigid goals still use
+ordinary symmetric congruence. [ShortRewrite.lean](ShortRewrite.lean)
+proves that each oriented step spends exactly one unit of a natural
+number measure. An emitter prepays the forks it will create.
+[ShortConfluence.lean](ShortConfluence.lean) gives a normalizing path
+and proves every pair of paths from a term joins at its irreducible
+normal form. Each individual congruence is easy to check. The shared
+substitution must work for both at once.
