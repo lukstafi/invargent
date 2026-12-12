@@ -960,13 +960,6 @@ let assert_cli_dead_arm_hint source =
   let status, out = run_invargent_cli_on_source ["-allow_dead_code"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
 
-(** Runs the CLI on [source] under [-allow_dead_code] and asserts
-    admission. *)
-let assert_cli_dead_arm_new_search source =
-  let status, out =
-    run_invargent_cli_on_source ["-allow_dead_code"] source in
-  assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
-
 (** Runs the CLI on [source] and asserts default [Type mismatch] with no
     [-allow_dead_code] hint, plus a located refusal matching [expect] and no
     hint under [-allow_dead_code]. *)
@@ -9752,7 +9745,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> False" in
         assert_cli_dead_arm_hint shape2;
-        assert_cli_dead_arm_new_search shape2;
         with_nodeadcode false (fun () ->
             let gamma, annot = infer_source shape2 in
             Checker.check_program annot;
@@ -9791,7 +9783,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A3 -> False\n" ^
           "  | C3 -> \"dead\"" in
         assert_cli_dead_arm_hint two_dead_siblings;
-        assert_cli_dead_arm_new_search two_dead_siblings;
         assert_cli_dead_arm_hint
           (tag_pair_decls ^
            "let g = function\n" ^
@@ -9807,7 +9798,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match as_bool x with True -> False | False -> True)" in
         assert_cli_dead_arm_hint nested_in_dead;
-        assert_cli_dead_arm_new_search nested_in_dead;
         (* A local [let rec] definition inside a dead arm keeps its predicate
            registration when no unresolved call depends on it. *)
         let dead_letrec =
@@ -9816,7 +9806,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let rec f x = x in True" in
         assert_cli_dead_arm_hint dead_letrec;
-        assert_cli_dead_arm_new_search dead_letrec;
         (* A valid dead inner arm after a local [let] inside a dead arm stays
            admitted (both with an ordinary body and using its own refinement). *)
         let dead_inner_after_let =
@@ -9825,7 +9814,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let y = A in (match y with A -> True | B -> False)" in
         assert_cli_dead_arm_hint dead_inner_after_let;
-        assert_cli_dead_arm_new_search dead_inner_after_let;
         let dead_inner_refines_let =
           tag_decls ^
           "external let as_string : Tag String → Bool = \"fun _ -> true\"\n" ^
@@ -9833,7 +9821,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let y = A in (match y with A -> True | B -> as_string y)" in
         assert_cli_dead_arm_hint dead_inner_refines_let;
-        assert_cli_dead_arm_new_search dead_inner_refines_let;
         (* Self-contradictory sibling inner arms under a live outer constructor
            arm get separate dead-arm ids so their return types do not clash. *)
         let self_contra_under_live =
@@ -9850,7 +9837,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "      | _ -> True)\n" ^
           "  | _ -> True" in
         assert_cli_dead_arm_hint self_contra_under_live;
-        assert_cli_dead_arm_new_search self_contra_under_live;
         (* Two dead inner sibling arms inside an outer dead arm also stay in
            separate nested validation groups. *)
         let two_dead_nested_siblings =
@@ -9865,7 +9851,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "      | A3 -> False\n" ^
           "      | C3 -> \"dead\")" in
         assert_cli_dead_arm_hint two_dead_nested_siblings;
-        assert_cli_dead_arm_new_search two_dead_nested_siblings;
         (* A less-specific live inner arm stays admitted when all branches
            agree on the result type. *)
         let less_specific_inner_ok =
@@ -9877,7 +9862,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | BAny -> True\n" ^
           "  | AAny -> (match t with AAny -> True | AnyTag -> True | BAny -> False)" in
         assert_cli_dead_arm_hint less_specific_inner_ok;
-        assert_cli_dead_arm_new_search less_specific_inner_ok;
         (* A nested dead arm inside a constrained return context keeps the same
            return-type isolation as a top-level dead arm, while captured
            enclosing variable types stay usable at their real type. *)
@@ -9888,13 +9872,11 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> id_bool (match B with B -> True | A -> \"dead\")" in
         assert_cli_dead_arm_hint nested_dead_constrained_ret;
-        assert_cli_dead_arm_new_search nested_dead_constrained_ret;
         let captured_var_ok =
           tag_decls ^
           "external let id_string : String → String = \"fun s -> s\"\n" ^
           "let g x = (id_string x, match B with B -> True | A -> id_string x)" in
         assert_cli_dead_arm_hint captured_var_ok;
-        assert_cli_dead_arm_new_search captured_var_ok;
         (* More than 16 mutually incompatible GADT inner arms stay admitted when
            the 17th refinement's branches agree. *)
         let many_disjoint_header =
@@ -9914,7 +9896,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             (List.init 16 (fun i -> Printf.sprintf "      | K%d -> True" (i + 1))) ^
           "\n      | K17a -> True\n      | K17b -> False)" in
         assert_cli_dead_arm_hint many_disjoint_ok;
-        assert_cli_dead_arm_new_search many_disjoint_ok;
         (* Captured [let] bindings whose RHS matches produce [Tag Bool] stay
            admitted when used at [Tag Bool] in both top-level and nested dead
            arms. *)
@@ -9925,7 +9906,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  let y = (match True with True -> A | False -> A) in\n" ^
           "  match B with B -> True | A -> as_bool y" in
         assert_cli_dead_arm_hint let_match_outside_ok;
-        assert_cli_dead_arm_new_search let_match_outside_ok;
         let let_match_nested_ok =
           tag_decls ^
           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
@@ -9935,7 +9915,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "    let y = (match True with True -> A | False -> A) in\n" ^
           "    match B with B -> True | A -> as_bool y" in
         assert_cli_dead_arm_hint let_match_nested_ok;
-        assert_cli_dead_arm_new_search let_match_nested_ok;
         (* Opaque external tuple scrutinee keeps its nonconflicting sibling
            field usable at its real type. *)
         let external_tuple_ok =
@@ -9944,7 +9923,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" ^
           "let g = match pair with (A, x) -> as_bool x | _ -> True" in
         assert_cli_dead_arm_hint external_tuple_ok;
-        assert_cli_dead_arm_new_search external_tuple_ok;
         (* Opening an existential type package without specializing its witness
            stays admitted. *)
         let hide_open_ok =
@@ -9952,7 +9930,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           input_file (example_path "packed_closure" ^ ".gadt") ^
           "\nlet g = match B with B -> True | A -> let h = hide R in True" in
         assert_cli_dead_arm_hint hide_open_ok;
-        assert_cli_dead_arm_new_search hide_open_ok;
         (* Unpacking existential constructor patterns without specializing or
            escaping their hidden witnesses stays admitted. *)
         let hidden_ctor_type_ok =
@@ -9961,12 +9938,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "datacons Wrap : ∀a. a ⟶ Hidden\n" ^
           "let g h = match B with B -> True | A -> (match h with Wrap _ -> True)" in
         assert_cli_dead_arm_hint hidden_ctor_type_ok;
-        assert_cli_dead_arm_new_search hidden_ctor_type_ok;
         let hidden_ctor_num_ok =
           tag_decls ^ hidden_wrap ^
           "let g h = match B with B -> True | A -> (match h with Wrap _ -> True)" in
         assert_cli_dead_arm_hint hidden_ctor_num_ok;
-        assert_cli_dead_arm_new_search hidden_ctor_num_ok;
         (* Positive typing control for [div2 2]: valid in a live arm alongside
            a type-only dead arm. *)
         let div2_live_ok =
@@ -9974,7 +9949,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" ^
           "let g = match B with B -> let _ = div2 2 in True | A -> False" in
         assert_cli_dead_arm_hint div2_live_ok;
-        assert_cli_dead_arm_new_search div2_live_ok;
         with_nodeadcode false (fun () ->
             let gamma, annot = infer_source div2_live_ok in
             Checker.check_program annot;
@@ -10032,7 +10006,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           input_file (example_path "packed_closure" ^ ".gadt") ^
           "\nlet g = match B with B -> True | A -> let h = hide R in True" in
         assert_cli_dead_arm_hint type_pack_shape;
-        assert_cli_dead_arm_new_search type_pack_shape;
         with_nodeadcode false (fun () ->
             let gamma, annot = infer_source type_pack_shape in
             Checker.check_program annot;
@@ -10051,7 +10024,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let y = as_bool x in y" in
         assert_cli_dead_arm_hint refinement_let;
-        assert_cli_dead_arm_new_search refinement_let;
         (* When [guard_cnj] itself clashes via a dead refinement, [let_cnj]
            still governs package opening on a valid type-only binding. *)
         assert_cli_dead_arm_hint
@@ -10078,8 +10050,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let g = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> let (s, _) = pack \"s\" in True" in
-        assert_cli_dead_arm_hint guarded_pack_ok;
-        assert_cli_dead_arm_new_search guarded_pack_ok);
+        assert_cli_dead_arm_hint guarded_pack_ok);
       "#475: dead-arm admission keeps live and internal mismatches rejected" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
@@ -10545,7 +10516,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint ord_eq_ok;
-        assert_cli_dead_arm_new_search ord_eq_ok;
         with_nodeadcode false (fun () ->
             let gamma, annot = infer_source ord_eq_ok in
             Checker.check_program annot;
@@ -10560,7 +10530,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint ord_bound_ok;
-        assert_cli_dead_arm_new_search ord_bound_ok;
         let ord_nonlat_ok =
           "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
           "datatype L : order\n" ^
@@ -10569,7 +10538,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint ord_nonlat_ok;
-        assert_cli_dead_arm_new_search ord_nonlat_ok;
         let ord_nonlat_dom_ok =
           "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
           "datatype L : order\n" ^
@@ -10579,7 +10547,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint ord_nonlat_dom_ok;
-        assert_cli_dead_arm_new_search ord_nonlat_dom_ok;
         let ord_nonlat_joint_ok =
           "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
           "datatype L : order\n" ^
@@ -10590,7 +10557,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint ord_nonlat_joint_ok;
-        assert_cli_dead_arm_new_search ord_nonlat_joint_ok;
         let lat_eq_ok =
           "lattice P <= Q\n" ^ tag_decls ^
           "datatype L : lattice\n" ^
@@ -10599,7 +10565,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint lat_eq_ok;
-        assert_cli_dead_arm_new_search lat_eq_ok;
         with_nodeadcode false (fun () ->
             let gamma, annot = infer_source lat_eq_ok in
             Checker.check_program annot;
@@ -10614,7 +10579,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint lat_bound_ok;
-        assert_cli_dead_arm_new_search lat_bound_ok;
         let lat_comp_9_ok =
           "lattice P <= Q\n" ^ tag_decls ^
           "datatype L : lattice\n" ^
@@ -10625,7 +10589,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint lat_comp_9_ok;
-        assert_cli_dead_arm_new_search lat_comp_9_ok;
         (* A mismatch in the 9th equivalent order or lattice arm, or behind a
            less-specific order constructor, must stay rejected without hint. *)
         let ord_9th_bad =
@@ -10678,7 +10641,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match h with Wrap x -> consume x)" in
         assert_cli_dead_arm_hint ord_poly_ok;
-        assert_cli_dead_arm_new_search ord_poly_ok;
         with_nodeadcode false (fun () ->
             let gamma, annot = infer_source ord_poly_ok in
             Checker.check_program annot;
@@ -10696,14 +10658,12 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match h with Wrap x -> consume_hi x)" in
         assert_cli_dead_arm_hint ord_premise_ok;
-        assert_cli_dead_arm_new_search ord_premise_ok;
         let ord_unrelated_param_ok =
           ord_header ^
           "let g k h = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> (match h with Wrap x -> let _ = consume x in consume_low k)" in
         assert_cli_dead_arm_hint ord_unrelated_param_ok;
-        assert_cli_dead_arm_new_search ord_unrelated_param_ok;
         let ord_pkg_ok =
           "order Low <= High\n" ^ tag_decls ^
           "datatype Level : order\n" ^
@@ -10715,7 +10675,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> let x = hide True in consume x" in
         assert_cli_dead_arm_hint ord_pkg_ok;
-        assert_cli_dead_arm_new_search ord_pkg_ok;
         let lat_header =
           "lattice P <= Q\n" ^ tag_decls ^
           "datatype Cap : lattice\n" ^
@@ -10733,7 +10692,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match h with Wrap x -> consume x)" in
         assert_cli_dead_arm_hint lat_poly_ok;
-        assert_cli_dead_arm_new_search lat_poly_ok;
         with_nodeadcode false (fun () ->
             let gamma, annot = infer_source lat_poly_ok in
             Checker.check_program annot;
@@ -10747,7 +10705,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match (h1, h2) with (Wrap x, Wrap y) -> consume (join_cap x y))" in
         assert_cli_dead_arm_hint lat_join_ok;
-        assert_cli_dead_arm_new_search lat_join_ok;
         (* When the constructor premise itself supplies the witness for a crown
            or complement precondition, calling the polymorphic callee stays
            admitted (paired with the missing-witness refusals below). *)
@@ -10761,7 +10718,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match h with Wrap x -> crown x)" in
         assert_cli_dead_arm_hint ord_crown_witnessed_ok;
-        assert_cli_dead_arm_new_search ord_crown_witnessed_ok;
         let lat_comp_witnessed_ok =
           "lattice P <= Q\n" ^ tag_decls ^
           "datatype Cap : lattice\n" ^
@@ -10772,7 +10728,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match h with Wrap x -> need_comp x)" in
         assert_cli_dead_arm_hint lat_comp_witnessed_ok;
-        assert_cli_dead_arm_new_search lat_comp_witnessed_ok;
         (* An independent existential obligation on a visible index [y : Cap p]
            or [y : Level p] does not specialize the hidden witness [e <= p] /
            [o <= p], whereas applying the same callee to [x] stays rejected
@@ -10789,7 +10744,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> need_comp y)" in
         assert_cli_dead_arm_hint lat_vis_comp_ok;
-        assert_cli_dead_arm_new_search lat_vis_comp_ok;
         let lat_vis_comp_step_ok =
           lat_vis_comp_header ^
           "external let consume : ∀e. Cap e → Bool = \"fun _ -> true\"\n" ^
@@ -10797,7 +10751,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> let _ = need_comp y in (match True with True -> consume x))" in
         assert_cli_dead_arm_hint lat_vis_comp_step_ok;
-        assert_cli_dead_arm_new_search lat_vis_comp_step_ok;
         let lat_shared_witness_ok =
           lat_vis_comp_header ^
           "external let use_both : ∀e, f, g[f /\\ g = \\bot && f \\/ g = \\top && e /\\ g <= P]. Cap e → Cap f → Bool = \"fun _ _ -> true\"\n" ^
@@ -10805,7 +10758,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> use_both x y)" in
         assert_cli_dead_arm_hint lat_shared_witness_ok;
-        assert_cli_dead_arm_new_search lat_shared_witness_ok;
         let lat_reuse_comp_step_ok =
           lat_vis_comp_header ^
           "external let make_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Cap f = \"fun x -> x\"\n" ^
@@ -10813,7 +10765,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> let z = make_comp y in (match True with True -> need_comp z))" in
         assert_cli_dead_arm_hint lat_reuse_comp_step_ok;
-        assert_cli_dead_arm_new_search lat_reuse_comp_step_ok;
         let lat_copy_vis_step_ok =
           lat_vis_comp_header ^
           "external let copy : ∀e, g[g = e]. Cap e → Cap g = \"fun x -> x\"\n" ^
@@ -10821,7 +10772,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> let z = copy y in (match True with True -> need_comp z))" in
         assert_cli_dead_arm_hint lat_copy_vis_step_ok;
-        assert_cli_dead_arm_new_search lat_copy_vis_step_ok;
         let ord_vis_crown_header =
           "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
           "datatype Level : order\n" ^
@@ -10834,7 +10784,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> crown y)" in
         assert_cli_dead_arm_hint ord_vis_crown_ok;
-        assert_cli_dead_arm_new_search ord_vis_crown_ok;
         let ord_vis_crown_step_ok =
           ord_vis_crown_header ^
           "external let consume : ∀o. Level o → Bool = \"fun _ -> true\"\n" ^
@@ -10842,7 +10791,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> let _ = crown y in (match True with True -> consume x))" in
         assert_cli_dead_arm_hint ord_vis_crown_step_ok;
-        assert_cli_dead_arm_new_search ord_vis_crown_step_ok;
         let ord_shared_witness_ok =
           ord_vis_crown_header ^
           "external let use_both : ∀o, p, q[p <= q && Q <= q && q <= R && q <= S && o <= q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
@@ -10850,7 +10798,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> use_both x y)" in
         assert_cli_dead_arm_hint ord_shared_witness_ok;
-        assert_cli_dead_arm_new_search ord_shared_witness_ok;
         let ord_reuse_crown_step_ok =
           ord_vis_crown_header ^
           "external let make_crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Level p = \"fun x -> x\"\n" ^
@@ -10858,7 +10805,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> let z = make_crown y in (match True with True -> crown z))" in
         assert_cli_dead_arm_hint ord_reuse_crown_step_ok;
-        assert_cli_dead_arm_new_search ord_reuse_crown_step_ok;
         let ord_copy_vis_step_ok =
           ord_vis_crown_header ^
           "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" ^
@@ -10866,7 +10812,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | B -> True\n" ^
           "  | A -> (match box with MkBox (x, y) -> let z = copy y in (match True with True -> crown z))" in
         assert_cli_dead_arm_hint ord_copy_vis_step_ok;
-        assert_cli_dead_arm_new_search ord_copy_vis_step_ok;
         let ord_chain_hidden_ok =
           "order P <= Q\n" ^ tag_decls ^
           "datatype Level : order\n" ^
@@ -10875,7 +10820,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "external let use : ∀o, p, q[o <= q && P <= q && q <= p && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
           "let g h = match B with B -> True | A -> (match h with Wrap (x, y) -> use x y)" in
         assert_cli_dead_arm_hint ord_chain_hidden_ok;
-        assert_cli_dead_arm_new_search ord_chain_hidden_ok;
         let ord_chain_vis_ok =
           "order P <= Q\n" ^ tag_decls ^
           "datatype Level : order\n" ^
@@ -10884,7 +10828,6 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "external let use : ∀o, p, q[p <= q && o <= q && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use x y)" in
         assert_cli_dead_arm_hint ord_chain_vis_ok;
-        assert_cli_dead_arm_new_search ord_chain_vis_ok;
         (* Rigid witness specialization, cross-witness equality, outer-scope
            escape, and uneliminable lattice/non-lattice constraints must stay
            rejected with a source location and no default hint. *)

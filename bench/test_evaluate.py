@@ -5982,6 +5982,10 @@ class ParityTallyTest(unittest.TestCase):
                             print("Usage: fake_invargent [OPTIONS] source.gadt")
                             print("  -old_search  Use the legacy search loop")
                             sys.exit(0)
+                        if mode == "new_search_only_help":
+                            print("Usage: fake_invargent [OPTIONS] source.gadt")
+                            print("  -new_search  Use the rewritten search loop")
+                            sys.exit(0)
                         if mode == "help_fail":
                             print("broken binary", file=sys.stderr)
                             sys.exit(2)
@@ -6214,14 +6218,15 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(lookalike.returncode, 0, lookalike.stderr)
             self.assertIn("  rejects: 1", lookalike.stdout)
 
-            # Negative control: an external --compiler whose -help advertises
-            # -old_search (dual-search binary) or fails -help is refused before
-            # running any fixture.
+            # Negative control: a prebuilt compiler (via --compiler or --no-build)
+            # whose -help advertises -old_search or -new_search (e.g. 0fbaf58c)
+            # or fails -help is refused before running any fixture.
             for mode, expected_err in (
-                ("dual_search_help", "exposes -old_search"),
+                ("dual_search_help", "exposes retired -old_search"),
+                ("new_search_only_help", "exposes retired -new_search"),
                 ("help_fail", "failed -help"),
             ):
-                with self.subTest(external_help_mode=mode):
+                with self.subTest(prebuilt_help_mode=mode, path="--compiler"):
                     with open(mode_file, "w", encoding="utf-8") as f:
                         f.write(mode)
                     if os.path.exists(calls_log):
@@ -6236,6 +6241,19 @@ class ParityTallyTest(unittest.TestCase):
                     )
                     self.assertNotEqual(bad_ext.returncode, 0)
                     self.assertIn(expected_err, bad_ext.stderr)
+                    self.assertFalse(os.path.exists(calls_log))
+                with self.subTest(prebuilt_help_mode=mode, path="--no-build"):
+                    with open(mode_file, "w", encoding="utf-8") as f:
+                        f.write(mode)
+                    if os.path.exists(calls_log):
+                        os.remove(calls_log)
+                    err_buf = io.StringIO()
+                    with mock.patch.object(evaluate, "EXE", compiler), \
+                         contextlib.redirect_stdout(io.StringIO()), \
+                         contextlib.redirect_stderr(err_buf):
+                        rc = parity_tally.main(["--no-build", "--jobs", "1", "broader_guard"])
+                    self.assertNotEqual(rc, 0)
+                    self.assertIn(expected_err, err_buf.getvalue())
                     self.assertFalse(os.path.exists(calls_log))
 
             # Negative control: missing SMT solver is a tool error.
@@ -7220,7 +7238,8 @@ class InvargentRevScopeTest(unittest.TestCase):
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
-                f.write(b"fake-bin")
+                f.write(b"#!/bin/sh\nexit 0\n")
+            os.chmod(fake_exe, 0o755)
             bin_hash = evaluate.file_sha256(fake_exe)
             box = evaluate.current_box()
 
@@ -7296,7 +7315,8 @@ class InvargentRevScopeTest(unittest.TestCase):
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
-                f.write(b"fake-bin")
+                f.write(b"#!/bin/sh\nexit 0\n")
+            os.chmod(fake_exe, 0o755)
             examples_dir = os.path.join(repo, "examples")
             floor_dir = os.path.join(repo, "bench", "floor")
 
@@ -7457,7 +7477,8 @@ class InvargentRevScopeTest(unittest.TestCase):
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
-                f.write(b"fake-bin")
+                f.write(b"#!/bin/sh\nexit 0\n")
+            os.chmod(fake_exe, 0o755)
             examples_dir = os.path.join(repo, "examples")
             fake_fixture = {
                 "program": "demo",

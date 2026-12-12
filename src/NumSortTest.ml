@@ -106,7 +106,16 @@ let r3_min_int_tests =
       let bvs = vars_of_list (List.map rv ["z1"; "z2"; "z3"]) in
       let sb_n, res_n = N.separate_subst empty_q ~bvs ~apply:true input in
       assert_equal ~printer:string_of_int 3 (VarMap.cardinal sb_n);
-      assert_equal ~printer:string_of_int 0 (List.length res_n));
+      assert_equal ~printer:string_of_int 0 (List.length res_n);
+      let output =
+        VarMap.fold (fun v (t, _) phi ->
+            let rhs = match t with
+              | Terms.Alien (Terms.Num_term nt) -> nt
+              | Terms.TVar w -> Lin (1, 1, w)
+              | _ -> assert_failure ("expected numeric binding for " ^ var_str v) in
+            Eq (Lin (1, 1, v), rhs, loc) :: phi)
+          sb_n res_n in
+      assert_equiv "repivoted substitution" input output);
 
     "R3: native transitive_cl preserves min_int signs without wraparound" >:: (fun () ->
       let cases = [
@@ -278,15 +287,23 @@ let wrapper_and_routing_tests =
       assert_equal ~printer:string_of_int (cmp1 a b) (cmp3 a b));
 
     "knob plumbing: non-default strong_int_pruning and drop_csts" >:: (fun () ->
-      let f_prune = parse_num_formula "0 <= 2 i + -1 ∧ 0 <= i" in
+      let guard = parse_num_formula "0 ≤ j ∧ j ≤ 1 ∧ 0 ≤ k ∧ k ≤ 1 ∧ 0 ≤ n ∧ n ≤ 1" in
+      let goal = parse_num_formula "n = max(j, k)" in
+      let rat_guard = parse_num_formula "0 ≤ y ∧ y ≤ 1 ∧ 0 ≤ z ∧ z ≤ 1 ∧ 0 ≤ x ∧ x ≤ 1" in
+      let rat_goal = parse_num_formula "x = max(y, z)" in
       let saved_sip = !SearchConfig.strong_int_pruning in
       Fun.protect ~finally:(fun () -> SearchConfig.strong_int_pruning := saved_sip) (fun () ->
           SearchConfig.strong_int_pruning := false;
-          let r_off = N.prune_redundant empty_q ~initstep:false f_prune in
+          let r_off = N.prune_redundant empty_q ~guard ~initstep:true goal in
+          assert_bool "strong_int_pruning=false keeps integer extremum equality"
+            (r_off <> []);
           SearchConfig.strong_int_pruning := true;
-          let r_on = N.prune_redundant empty_q ~initstep:false f_prune in
-          assert_bool "strong_int_pruning=true prunes strictly more or equal atoms"
-            (List.length r_on <= List.length r_off));
+          let r_on = N.prune_redundant empty_q ~guard ~initstep:true goal in
+          assert_equal ~msg:"strong_int_pruning=true prunes integer extremum equality within unit margin"
+            ~printer:(Terms.pr_to_str NumDefs.pr_formula) [] r_on;
+          let r_rat = N.prune_redundant empty_q ~guard:rat_guard ~initstep:true rat_goal in
+          assert_bool "strong_int_pruning=true still keeps rational extremum equality"
+            (r_rat <> []));
       let f_cst = parse_num_formula "i = 0 ∧ i <= j" in
       let saved_dc = !SearchConfig.drop_csts in
       Fun.protect ~finally:(fun () -> SearchConfig.drop_csts := saved_dc) (fun () ->
@@ -398,6 +415,9 @@ let c2_disjelim_and_neg_tests =
     | Error (e, _) -> "Error:" ^ Printexc.to_string e in
   [
     "c2: disjelim affine fit modes (Observe and Recover)" >:: (fun () ->
+      let disjelim_ok label = function
+        | Ok (_, _, ans, _) -> ans
+        | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
       let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
       let preserve = vars_of_list [i; j; k] in
       let aff_brs = [
@@ -408,8 +428,9 @@ let c2_disjelim_and_neg_tests =
       Fun.protect ~finally:(fun () -> Proposer.affine_search := saved_aff) (fun () ->
           let obs_n = ref NumDefs.Unseen in
           Proposer.affine_search := NumDefs.Observe obs_n;
-          ignore (N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve ~bvs:preserve
-                    ~param_bvs:(VarSet.singleton k) ~guess:false ~initstep:false aff_brs);
+          ignore (disjelim_ok "Observe"
+                    (N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve ~bvs:preserve
+                       ~param_bvs:(VarSet.singleton k) ~guess:false ~initstep:false aff_brs));
           assert_bool "Observe saw affine opportunity" (!obs_n = NumDefs.Possible);
           Proposer.affine_search := NumDefs.Ordinary;
           (* Ratio 5:7 exceeds disjelim_rotations=3, so Ordinary misses 7i + 5j <= 35
@@ -418,21 +439,33 @@ let c2_disjelim_and_neg_tests =
             [], parse_num_formula "0 <= i ∧ i <= 5 ∧ j = 0";
             [], parse_num_formula "i = 0 ∧ 0 <= j ∧ j <= 7";
           ] in
-          let ord_r =
-            Terms.preserving_fresh_ids (fun () ->
-                N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
-                  ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
-                  ~initstep:false simplex_brs) in
+          let cap = parse_num_formula "7 i + 5 j <= 35" in
+          let ord_ans =
+            disjelim_ok "Ordinary"
+              (Terms.preserving_fresh_ids (fun () ->
+                   N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+                     ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
+                     ~initstep:false simplex_brs)) in
           Proposer.affine_search := NumDefs.Recover;
-          let rec_r =
-            Terms.preserving_fresh_ids (fun () ->
-                N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
-                  ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
-                  ~initstep:false simplex_brs) in
-          assert_bool "Recover emits aggregate cap missing in Ordinary mode"
-            (pr_disj ord_r <> pr_disj rec_r)));
+          let rec_ans =
+            disjelim_ok "Recover"
+              (Terms.preserving_fresh_ids (fun () ->
+                   N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+                     ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false
+                     ~initstep:false simplex_brs)) in
+          assert_bool "Ordinary mode does not imply 7i + 5j <= 35"
+            (not (NumLogic.implies_cnj (NumLogic.satisfiable_exn ord_ans) cap));
+          assert_bool
+            ("Recover mode implies 7i + 5j <= 35; got " ^
+             Terms.pr_to_str NumDefs.pr_formula rec_ans)
+            (NumLogic.implies_cnj (NumLogic.satisfiable_exn rec_ans) cap)));
 
     "c2: disjelim knob plumbing (disjelim_rotations, max_opti_postcond, max_subopti_postcond, subopti_of_cst)" >:: (fun () ->
+      let disjelim_ok label = function
+        | Ok (_, _, ans, _) -> ans
+        | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
+      let has_opti = List.exists (function Opti _ -> true | _ -> false) in
+      let has_subopti = List.exists (function Subopti _ -> true | _ -> false) in
       let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
       let preserve = vars_of_list [i; j; k] in
       let two_brs = [
@@ -454,45 +487,53 @@ let c2_disjelim_and_neg_tests =
             SearchConfig.max_subopti_postcond := saved_sub;
             SearchConfig.subopti_of_cst := saved_cst)
         (fun () ->
-            let run brs =
-              N.disjelim q ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve
-                ~param_bvs:(vars_of_list [j; k]) ~guess:false ~initstep:false brs in
+            let run label brs =
+              disjelim_ok label
+                (N.disjelim q ~target_vs:(VarSet.singleton i) ~preserve ~bvs:preserve
+                   ~param_bvs:(vars_of_list [j; k]) ~guess:false ~initstep:false brs) in
             SearchConfig.max_opti_postcond := 0;
             SearchConfig.max_subopti_postcond := 0;
-            let zero_opti = run two_brs in
+            let zero_opti = run "max_opti=0" two_brs in
             SearchConfig.max_opti_postcond := 4;
-            let with_opti = run two_brs in
-            assert_bool "max_opti_postcond=0 drops Opti vs 4"
-              (pr_disj zero_opti <> pr_disj with_opti);
+            let with_opti = run "max_opti=4" two_brs in
+            assert_bool "max_opti_postcond=0 emits no Opti" (not (has_opti zero_opti));
+            assert_bool "max_opti_postcond=4 emits Opti" (has_opti with_opti);
             SearchConfig.max_opti_postcond := 0;
             SearchConfig.max_subopti_postcond := 0;
-            let zero_sub = run sub_brs in
+            let zero_sub = run "max_subopti=0" sub_brs in
             SearchConfig.max_subopti_postcond := 4;
             SearchConfig.subopti_of_cst := `Both_sides;
-            let with_sub = run sub_brs in
-            assert_bool "max_subopti_postcond=0 drops Subopti vs 4"
-              (pr_disj zero_sub <> pr_disj with_sub);
+            let with_sub = run "max_subopti=4" sub_brs in
+            assert_bool "max_subopti_postcond=0 emits no Subopti" (not (has_subopti zero_sub));
+            assert_bool "max_subopti_postcond=4 emits Subopti" (has_subopti with_sub);
             let cst_brs = [
               [], parse_num_formula "i <= 5 ∧ 0 <= j";
               [], parse_num_formula "i <= j ∧ 0 <= j";
             ] in
             SearchConfig.subopti_of_cst := `Both_sides;
-            let cst_both = run cst_brs in
+            let cst_both = run "subopti_of_cst=Both_sides" cst_brs in
             SearchConfig.subopti_of_cst := `No_sides;
-            let cst_none = run cst_brs in
-            assert_bool "subopti_of_cst=No_sides drops constant-arm Subopti vs Both_sides"
-              (pr_disj cst_both <> pr_disj cst_none);
-            SearchConfig.disjelim_rotations := 1;
+            let cst_none = run "subopti_of_cst=No_sides" cst_brs in
+            assert_bool "subopti_of_cst=Both_sides emits constant-arm Subopti" (has_subopti cst_both);
+            assert_bool "subopti_of_cst=No_sides drops constant-arm Subopti" (not (has_subopti cst_none));
+            (* Slope 2:1 diagonal (2 i + j <= 2) needs disjelim_rotations >= 2. *)
             let rot_brs = [
-              [], parse_num_formula "0 <= i ∧ i <= 2 ∧ 0 <= j ∧ j <= 1";
-              [], parse_num_formula "2 <= i ∧ i <= 4 ∧ 1 <= j ∧ j <= 3";
+              [], parse_num_formula "0 <= i ∧ i <= 1 ∧ j = 0";
+              [], parse_num_formula "i = 0 ∧ 0 <= j ∧ j <= 2";
             ] in
-            match
-              N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
-                ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false ~initstep:false rot_brs
-            with
-            | Ok _ -> ()
-            | Error (e, _) -> assert_failure ("disjelim_rotations=1 failed: " ^ Printexc.to_string e)));
+            let diag = parse_num_formula "2 i + j <= 2" in
+            let run_rot r =
+              SearchConfig.disjelim_rotations := r;
+              disjelim_ok (Printf.sprintf "disjelim_rotations=%d" r)
+                (N.disjelim q ~target_vs:(vars_of_list [i; j]) ~preserve:(vars_of_list [i; j])
+                   ~bvs:(vars_of_list [i; j]) ~param_bvs:VarSet.empty ~guess:false ~initstep:false rot_brs) in
+            let rot1 = run_rot 1 and rot2 = run_rot 2 in
+            assert_bool "disjelim_rotations=1 misses 2 i + j <= 2"
+              (not (NumLogic.implies_cnj (NumLogic.satisfiable_exn rot1) diag));
+            assert_bool
+              ("disjelim_rotations=2 derives 2 i + j <= 2; got " ^
+               Terms.pr_to_str NumDefs.pr_formula rot2)
+              (NumLogic.implies_cnj (NumLogic.satisfiable_exn rot2) diag)));
 
     "c2: NumNeg respects guard budget hooks" >:: (fun () ->
       let q = q_of_order ~unis:[] [i, 0; j, 1] in

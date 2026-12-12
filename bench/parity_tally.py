@@ -63,12 +63,13 @@ records written before the case and budget were recorded.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors, checker solver
-infrastructure failures, or exit 0 without `.gadti`). When `--compiler` is
-given, probes `[compiler, "-help"]` before running fixtures and fails closed
-on non-zero exit, timeout, or an advertised `-old_search` option so a
-dual-search binary (whose default may be the legacy backend) cannot be labeled
-as `# search: new`; pre-dual-search binaries that predate `-old_search` are
-indistinguishable by `-help` alone and lie outside this check.
+infrastructure failures, or exit 0 without `.gadti`). Whenever `--compiler` or
+`--no-build` is given (any run using a binary this invocation did not build),
+probes `[compiler, "-help"]` before running fixtures and fails closed on
+non-zero exit, timeout, or an advertised `-old_search` or `-new_search` option
+so a dual-search binary (including one whose default is the legacy backend)
+cannot be labeled as `# search: new`; pre-dual-search binaries that predate
+both options are indistinguishable by `-help` alone and lie outside this check.
 """
 import argparse
 import collections
@@ -103,7 +104,7 @@ CLI_OPTION_ERROR = re.compile(
     r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
-OLD_SEARCH_HELP_FLAG = re.compile(r"(?:^|\s)-old_search(?:\s|$)")
+RETIRED_SEARCH_HELP_FLAG = re.compile(r"(?:^|\s)(-old_search|-new_search)(?:\s|$)")
 SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([^\t\r\n]+)\t([0-9]+)\t([0-9]+)\n"
 )
@@ -602,20 +603,21 @@ def limits_header(infer_timeout, check_timeout):
     )
 
 
-def check_external_compiler(compiler):
-    """Fail closed when an external `--compiler` advertises `-old_search` or fails `-help`."""
+def check_single_search_compiler(compiler):
+    """Fail closed when a prebuilt compiler advertises a retired search flag or fails `-help`."""
     status, out, err, _ = ev.run_split([compiler, "-help"], 10)
     if status is None:
-        raise RuntimeError(f"external --compiler timed out on -help: {compiler}")
+        raise RuntimeError(f"compiler timed out on -help: {compiler}")
     if status != 0:
         detail = ev.join_output(out, err).strip()
         suffix = f": {detail[:160]}" if detail else ""
         raise RuntimeError(
-            f"external --compiler failed -help (exit {status}): {compiler}{suffix}"
+            f"compiler failed -help (exit {status}): {compiler}{suffix}"
         )
-    if OLD_SEARCH_HELP_FLAG.search(ev.join_output(out, err)):
+    match = RETIRED_SEARCH_HELP_FLAG.search(ev.join_output(out, err))
+    if match is not None:
         raise RuntimeError(
-            f"external --compiler exposes -old_search (dual-search binary): {compiler}; "
+            f"compiler exposes retired {match.group(1)} option (dual-search binary): {compiler}; "
             f"use a post-#350 single-search compiler"
         )
 
@@ -764,9 +766,9 @@ def main(argv=None):
             )
             return 1
 
-    if args.compiler:
+    if args.compiler or args.no_build:
         try:
-            check_external_compiler(compiler)
+            check_single_search_compiler(compiler)
         except (OSError, RuntimeError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
