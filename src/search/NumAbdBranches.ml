@@ -13,6 +13,7 @@ open NumLogic
 open NumCands
 
 let verif_all_brs = false
+let max_guard_cases = 512
 let max_validate_cache = 16_384
 let validate_cache_warmup = 1024
 
@@ -339,7 +340,36 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
            if ctx.nodeadcode then (ctx.flags.deadcode <- true; raise e)
            else [])
       brs in
-  let guard_brs = if discard_dead then List.concat brs else [] in
+  let guard_implies eqs ineqs eqn ineqn =
+    (eqn = [] && ineqn = []) ||
+    implies_case ~charge:(NumEnv.search_row_charge env "abd_branches.guard_implies")
+      ~cmp_v ~cmp_w q.uni_v eqs ineqs eqn ineqn [] [] in
+  (* One split can reach 512 cases at the default row limit. Bound the
+     combined pass by the same number of ordered pairs, even when each
+     implication projects zero rows. *)
+  let guard_brs =
+    if not discard_dead then []
+    else
+      let n = List.fold_left (fun n cases -> n + List.length cases) 0 brs in
+      let pairs = max_guard_cases * (max_guard_cases - 1) in
+      if n <= max_guard_cases then List.concat brs
+      else if n > pairs then []
+      else
+        (* Spend at most n checks removing guards whose linear goals
+           follow from their own premises. They add nothing to any case
+           implying those premises. Each remaining guard costs n-1 checks.
+           If only unconditional goals fit, they can still rule out arms.
+           Omitted guards stay in the ordinary validation set. *)
+        let useful (_, _, eqs, ineqs, _, (eqn, ineqn, _, _)) =
+          try not (guard_implies eqs ineqs eqn ineqn)
+          with Projection_limit _ -> true in
+        let fits gs = List.compare_length_with gs ((pairs - n) / (n - 1)) <= 0 in
+        let guards = concat_map (List.filter useful) brs in
+        if fits guards then guards
+        else
+          let guards = List.filter (fun (_, _, _, _, premise, _) ->
+              premise = ([], [])) guards in
+          if fits guards then guards else [] in
   let discarded = ref [] in
   let brs = concat_map
       (fun obrs ->
@@ -355,10 +385,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                        ((_, _, _, _, (d2_eqn, d2_ineqn),
                          (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2) ->
                        if br == br2 then g_acc
-                       else if implies_case
-                           ~charge:(NumEnv.search_row_charge env "abd_branches.guard_implies")
-                           ~cmp_v ~cmp_w q.uni_v d_eqs d_ineqs
-                           d2_eqn d2_ineqn [] []
+                       else if guard_implies d_eqs d_ineqs d2_eqn d2_ineqn
                        then
                          c2_eqn @ g_eqn, c2_ineqn @ g_ineqn,
                          c2_optis @ g_optis, c2_suboptis @ g_suboptis
