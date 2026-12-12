@@ -37,3 +37,4 @@ import JCA.OffsetRun.Pairs
 import JCA.OffsetRun.Optimal
 import JCA.OffsetRun.Slots
 import JCA.OffsetRun.Necessity
+import JCA.OffsetRun.Tight
