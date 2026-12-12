@@ -20,3 +20,4 @@ import JCA.Constants.MaximalColours
 import JCA.Constants.UniversalColours
 import JCA.Constants.Copies
 import JCA.Constants.Solutions
+import JCA.Constants.Rank
