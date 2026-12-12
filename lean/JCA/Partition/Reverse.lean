@@ -74,7 +74,9 @@ theorem capacity_le (A : Alphabet rank) (mono : Monadic rank) (j : R.Group) :
     exact rfl
   have up : Upward P := fun i h => ⟨i,h⟩
   have charge_j := charge mono A.base up W.run nd changed hit
-  rw [width,Instance.D,List.map_map,count_map] at charge_j
+  rw [width,count_map] at charge_j
+  change R.capacity ≤ count (R.tokens.map (R.premise rank)) _ at charge_j
+  rw [count_map] at charge_j
   rw [← R.load_count]
   apply Nat.le_trans charge_j
   apply count_mono

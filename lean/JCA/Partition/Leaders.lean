@@ -7,19 +7,25 @@ open Pattern
 variable {S : Type} {rank : S → Nat} {R : Instance}
 
 /-- A guided run of the premise unifier that also solves the conclusion. -/
-structure Success (rank : S → Nat) (R : Instance) where
+structure Witness (rank : S → Nat) (R : Instance) (E : Constraint rank R.Var) where
   B : R.Var → Pattern rank R.Var
   strategy : Strategy R.U B
   ps : List (Pivot rank R.Var)
-  run : Run ((R.D rank).map (Eqn.map B)) ps
+  run : Run (E.map (Eqn.map B)) ps
   goal : Unifies ((R.C rank).map (Eqn.map B)) (compose ps)
 
-theorem success_of_target (A : Alphabet rank) (answer : R.Target rank) :
-    Nonempty (Success rank R) := by
+abbrev Success (rank : S → Nat) (R : Instance) := Witness rank R (R.D rank)
+
+theorem witness_of_answer (A : Alphabet rank) {E : Constraint rank R.Var}
+    (answer : HasPrefixAnswer R.U (fun _ : Unit => E) (fun _ => R.C rank)) :
+    Nonempty (Witness rank R E) := by
   obtain ⟨B,scope,checked⟩ := (term_strategy _ A _ _).mp answer
   obtain ⟨⟨η,active⟩,valid⟩ := (check_iff A).mpr checked
   obtain ⟨ps,run,_⟩ := guided _ active _ (covered _)
   exact ⟨B,scope,ps,run,(run.mgu.entails A).mp valid⟩
+
+theorem success_of_target (A : Alphabet rank) (answer : R.Target rank) :
+    Nonempty (Success rank R) := witness_of_answer A answer
 
 def skip {n : Nat} (c : Fin (n+1)) (i : Fin n) : Fin (n+1) :=
   ⟨if i.val < c.val then i.val else i.val+1,by split <;> omega⟩
@@ -35,8 +41,8 @@ theorem skip_inj {n : Nat} (c : Fin (n+1)) {i j : Fin n} (eq : skip c i = skip c
   simp only [skip] at same
   split at same <;> split at same <;> omega
 
-namespace Success
-variable (W : Success rank R)
+namespace Witness
+variable {E : Constraint rank R.Var} (W : Witness rank R E)
 
 noncomputable def μ := compose W.ps
 
@@ -50,10 +56,6 @@ theorem equal_inputs (j : R.Group) (s : Fin (R.capacity+1)) :
   simp only [Instance.conclusion,Instance.h,Eqn.map,sub,
     W.strategy.1 _ (R.universal _)] at h
   exact h
-
-theorem eqs :
-    ((R.D rank).map (Eqn.map W.B)).length = R.groups * R.capacity := by
-  rw [List.length_map,(R.size rank).2.1]
 
 open Classical in
 /-- A group has at most one unchanged coordinate. Choose it if it exists,
@@ -96,6 +98,25 @@ theorem others_changed (x) (mem : x ∈ R.steps.map W.other) :
     compose W.ps x ≠ hole x := by
   obtain ⟨s,_,rfl⟩ := List.mem_map.mp mem
   exact W.other_ne s
+
+include W in
+/-- Even an arbitrary replacement for the generated premise, possibly
+    containing unary constructors, needs mB equations. -/
+theorem cost (A : Alphabet rank) (mono : Monadic rank) :
+    R.groups * R.capacity ≤ E.length := by
+  have pay := charge mono A.base (P := fun _ => True) (fun _ _ => trivial)
+    W.run W.others_nd W.others_changed (fun _ _ => trivial)
+  have le := Nat.le_trans pay (count_le _ _)
+  rwa [List.length_map,R.counts.2.2.2,List.length_map] at le
+
+end Witness
+
+namespace Success
+variable (W : Success rank R)
+
+theorem eqs :
+    ((R.D rank).map (Eqn.map W.B)).length = R.groups * R.capacity := by
+  rw [List.length_map,(R.size rank).2.1]
 
 /-- The other B inputs in each group already consume the mB equations.
     A change at the provisional leader would require one more equation. -/
