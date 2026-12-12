@@ -89,3 +89,4 @@ import InvarGenT.Indexed.Guarantee
 import InvarGenT.Indexed.Necessity
 import InvarGenT.Indexed.Key
 import InvarGenT.Indexed.Sign
+import InvarGenT.Shared.Opening
