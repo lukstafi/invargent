@@ -1701,6 +1701,62 @@ print("long timeout driver finished")
     assert strict_data["injected"][0]["stalled"] is True, strict_data["injected"]
     assert "TimeoutExpired" in strict_data["stderr"] and "0.5" in strict_data["stderr"], strict_data["stderr"]
 
+    # 3b. Drivers that omit timeout= on subprocess.run (such as thesis-review-54.py) still
+    # time out at --stall-timeout in both report mode and strict mode.
+    no_timeout_driver = work / "no_timeout_driver.py"
+    no_timeout_driver.write_text('''"""Stand-in driver compiling without a subprocess timeout."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "alpha.gadt"
+    src.write_text("ok", encoding="utf-8")
+    res = subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True)
+    if res.returncode:
+        raise RuntimeError(f"alpha failed (rc={res.returncode})")
+    else:
+        subprocess.run(["ocaml", str(src.with_suffix(".ml"))], text=True, capture_output=True, check=True, timeout=15)
+print("no timeout driver finished")
+''', encoding="utf-8")
+
+    res_notimeout = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--program", "alpha",
+        "--json",
+        str(no_timeout_driver),
+    ])
+    assert res_notimeout.returncode == 0, res_notimeout.stdout + res_notimeout.stderr
+    notimeout_data = json.loads(res_notimeout.stdout)
+    assert notimeout_data["stall_timeout"] == 0.5, notimeout_data
+    assert notimeout_data["injected"][0]["stalled"] is True, notimeout_data["injected"]
+    assert notimeout_data["ocaml_runs"] == [], notimeout_data["ocaml_runs"]
+    assert any(
+        "no answer within 0.5 s" in d
+        for p in notimeout_data["report"]["programs"] if p["status"] == "differs"
+        for d in p["differences"]
+    ), notimeout_data["report"]
+
+    res_notimeout_strict = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--strict",
+        "--program", "alpha",
+        "--show-output",
+        "--json",
+        str(no_timeout_driver),
+    ])
+    assert res_notimeout_strict.returncode == 0, res_notimeout_strict.stdout + res_notimeout_strict.stderr
+    notimeout_strict = json.loads(res_notimeout_strict.stdout)
+    assert notimeout_strict["returncode"] == 1 and "TimeoutExpired" in notimeout_strict["stderr"], notimeout_strict
+
     # 4. Invalid CLI and Python API arguments fail closed.
     for bad_args in (
         ["--mode", "none", "--stall-timeout", "1"],
@@ -1813,6 +1869,26 @@ print("long timeout driver finished")
             for p in item["report"]["programs"] if p["status"] == "differs"
             for d in p["differences"]
         ), item["report"]
+
+
+    # 5b. An absolute driver path whose own directory shadows replay_support.py with an older
+    # version fails closed even without --base/--compare-base.
+    shadow_dir = work / "shadow_old_checkout"
+    shadow_dir.mkdir()
+    (shadow_dir / "replay_support.py").write_text(old_support, encoding="utf-8")
+    shadow_driver = shadow_dir / "long_timeout_driver.py"
+    shadow_driver.write_text(long_driver.read_text(encoding="utf-8"), encoding="utf-8")
+    res_shadow = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--program", "alpha",
+        str(shadow_driver),
+    ])
+    assert res_shadow.returncode != 0 and "JCA_COMPILER_TIMEOUT_S" in res_shadow.stderr, (
+        res_shadow.returncode, res_shadow.stdout, res_shadow.stderr
+    )
+    assert str(shadow_dir / "replay_support.py") in res_shadow.stderr, res_shadow.stderr
 
 
 def test_replay_all_registration():

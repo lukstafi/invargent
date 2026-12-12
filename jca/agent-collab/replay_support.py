@@ -184,15 +184,15 @@ def _effective_check_timeout_ms(args, *, default_ms=None):
 
 def compiler_timeout(base_timeout, extra=(), *, default_ms=None):
     """Scale a compiler subprocess timeout (seconds) for the active checker timeout and cap."""
+    cap_s = _env_compiler_timeout_s()
     if base_timeout is None:
-        return None
+        return cap_s
     timeout = base_timeout
     timeout_ms = _effective_check_timeout_ms(extra, default_ms=default_ms)
     if timeout_ms is not None:
         headroom = (RLIMIT_ONLY_HEADROOM_S if timeout_ms <= 0
                     else (CHECKER_HEADROOM_MULTIPLIER * timeout_ms + 999) // 1000)
         timeout = max(timeout, BASE_COMPILER_TIMEOUT_S + headroom)
-    cap_s = _env_compiler_timeout_s()
     if cap_s is not None:
         return min(timeout, cap_s)
     return timeout
@@ -270,8 +270,9 @@ def _wrap_compiler_run(original, saver=None):
         if source is not None:
             if saver is not None:
                 saver.save(source, _options(args, source))
-            if "timeout" in kwargs and kwargs["timeout"] is not None:
-                kwargs["timeout"] = compiler_timeout(kwargs["timeout"], args[1:])
+            effective_timeout = compiler_timeout(kwargs.get("timeout"), args[1:])
+            if effective_timeout is not None:
+                kwargs["timeout"] = effective_timeout
         return original(args, *rest, **kwargs)
     return run
 
@@ -478,8 +479,9 @@ class _Replay:
             program = _Program(0, f"{source.stem} {options}".strip())
             if self.saver:
                 self.saver.save(source, options)
-            if "timeout" in kwargs and kwargs["timeout"] is not None:
-                kwargs["timeout"] = compiler_timeout(kwargs["timeout"], args[1:])
+            effective_timeout = compiler_timeout(kwargs.get("timeout"), args[1:])
+            if effective_timeout is not None:
+                kwargs["timeout"] = effective_timeout
             start = time.monotonic()
             try:
                 result = self.launch(original, args, rest, kwargs)

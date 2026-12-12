@@ -224,7 +224,7 @@ assert result.returncode == 0, result
         assert replay_support.compiler_timeout(180) == 360
 
         os.environ[replay_support.COMPILER_TIMEOUT_VARIABLE] = "2"
-        assert replay_support.compiler_timeout(None) is None
+        assert replay_support.compiler_timeout(None) == 2.0
         assert replay_support.compiler_timeout(180) == 2.0
         assert replay_support.compiler_timeout(1) == 2.0
         assert replay_support.compiler_timeout(60, default_ms=10000) == 2.0
