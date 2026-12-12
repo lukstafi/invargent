@@ -7,3 +7,4 @@ import JCA.Unary.Rounding
 import JCA.Unary.Residual
 import JCA.Unary.Collision
 import JCA.Unary.Bound
+import JCA.Unary.Bits
