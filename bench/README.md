@@ -47,6 +47,27 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 `liquid/` ports the eleven InvarGenT examples of those benchmarks to LiquidHaskell, and `liquid/check.py` counts the annotation each port needs and shows that every counted line is needed. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
+## Guard holes
+
+`python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.
+
+An original program qualifies when inference and `Checker.check_program` both accept it under its manifest flags. Each numeric `if`, `eif` or `when` in a definition or test counts once. A conjunction occupies one source range. The parser copies operands to express the complement of a comparison, so the driver visits only the original operands. It skips Boolean conditions.
+
+The driver replaces one guard at a time with `?`. It splices the report's single-comparison edit at the reported byte offsets and checks the whole program again. Acceptance means the edited program typechecks. An unwritten scheme may change, and the edit may change what the program computes.
+
+An index-only report gives a condition without a source edit. A failed `else` check has its own row outcome. An undecided guard, `else` check or edited program counts as undecided, as does a process timeout at a site. The totals list unreached holes, unsolved definitions and unavailable reports separately. A solver startup or communication error stops the run.
+
+At `b354fb21` on `minix-amd-linux`, 236 of 250 originals passed. Inference failed on 13 and one was untranslated. Of the 236, 113 had a numeric guard. The run predates #590.
+
+| Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
+|---|---:|---:|---:|---:|---:|
+| `if` | 170 | 1 | 1 | 0 | 1 |
+| `eif` | 56 | 0 | 0 | 7 | 0 |
+| `when` | 61 | 6 | 6 | 3 | 0 |
+| Total | 287 | 7 | 7 | 10 | 1 |
+
+Of the other 269 sites, 115 had no report available, 38 lay in definitions inference could no longer solve, and 114 yielded no guard. One needed no guard and one failed the `else` check. In `avl_tree_merge3_annotated`, the checker accepted `ht1 <= ht2' + 2` in place of `ht1 <= ht2'+2 && ht2' <= ht1+2`.
+
 ## What the CHC solvers are asked
 
 `invargent -horn` writes the problem InvarGenT solves, as constrained Horn clauses in SMT-LIB 2. It starts from the answer the checker of #16 has accepted.

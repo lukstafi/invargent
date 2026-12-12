@@ -1,0 +1,2321 @@
+\documentclass[a4paper]{article}
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,stmaryrd,accsupp}
+% LaTeX assembles the constructor arrow from two glyphs. The lexer reads one.
+\newcommand{\constructorarrow}{\BeginAccSupp{method=hex,unicode,ActualText=27F6}%
+  $\longrightarrow$\EndAccSupp{}}
+\SetSymbolFont{stmry}{bold}{U}{stmry}{m}{n}
+\allowdisplaybreaks
+
+\newcommand{\assign}{:=}
+\newcommand{\cdummy}{\cdot}
+\newcommand{\nin}{\not\in}
+\newcommand{\tmem}[1]{{\em #1\/}}
+\newcommand{\tmmathbf}[1]{\ensuremath{\boldsymbol{#1}}}
+\newcommand{\tmop}[1]{\ensuremath{\operatorname{#1}}}
+\newcommand{\tmverbatim}[1]{\texttt{#1}}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.2}
+\setlength{\emergencystretch}{2em}
+
+\begin{document}
+
+\title{InvarGenT: Implementation}
+
+\author{
+  {\L}ukasz Stafiniak
+  \\ Institute of Computer Science\\
+  University of Wroc{\l}aw
+}
+
+\date{}
+\maketitle
+
+\begin{abstract}
+  InvarGenT is a proof-of-concept system for invariant generation by full type
+  inference with Guarded Algebraic Data Types and existential types encoded as
+  automatically generated GADTs. This implementation documentation focuses on
+  source code, refers to separate technical reports on theory and algorithms.
+\end{abstract}
+
+\noindent\textbf{Historical note.} This document is frozen. It describes the 2015
+InvarGenT solver with amendments from December 2026 on orders, lattices,
+written type schemes and the iteration schedule. The current solver no
+longer uses the
+\texttt{Abduction}, \texttt{DisjElim} and \texttt{Joint} modules.
+
+\section{Data Structures and Concrete Syntax}
+
+We have the following nodes in the abstract syntax of patterns and
+expressions:
+\begin{description}
+  \item[\tmverbatim{p-Empty}] $0 :$ Pattern that never matches. Concrete
+  syntax: \tmverbatim{!}. Constructor: \tmverbatim{Zero}.
+
+  \item[\tmverbatim{p-Wild}] $1 :$ Pattern that always matches. Concrete
+  syntax: \tmverbatim{\_}. Constructor: \tmverbatim{One}.
+
+  \item[\tmverbatim{p-And}] $p_1 \wedge p_2$: Conjunctive pattern. Concrete
+  syntax: e.g. \tmverbatim{p1 as p2}. Constructor: \tmverbatim{PAnd}.
+
+  \item[\tmverbatim{p-Var}] $x :$ Pattern variable. Concrete syntax:
+  lower-case identifier e.g. \tmverbatim{x}. Constructor: \tmverbatim{PVar}.
+
+  \item[\tmverbatim{p-Cstr}] $K p_1 \ldots p_n :$ Constructor pattern.
+  Concrete syntax: e.g. \tmverbatim{K (p1, p2)}. Constructor:
+  \tmverbatim{PCons}.
+
+  \item[\tmverbatim{Var}] $x :$ Variable. Concrete syntax: lower-case
+  identifier e.g. \tmverbatim{x}. Constructor: \tmverbatim{Var}. External
+  functions are represented as variables in global environment.
+
+  \item[\tmverbatim{Cstr}] $K e_1 \ldots e_n :$ Constructor expression.
+  Concrete syntax: e.g. \tmverbatim{K (e1, e2)}. Constructor:
+  \tmverbatim{Cons}.
+
+  \item[\tmverbatim{App}] $e_1 e_2 :$ Application. Concrete syntax: e.g.
+  \tmverbatim{x y}. Constructor: \tmverbatim{App}.
+
+  \item[\tmverbatim{LetRec}] $\tmmathbf{\tmop{letrec}} x = e_1
+  \tmmathbf{\tmop{in}} e_2 :$ Recursive definition. Concrete syntax: e.g.
+  \tmverbatim{let rec f = function }...\tmverbatim{ in }... Constructor:
+  \tmverbatim{Letrec}.
+
+  \item[\tmverbatim{Abs}] $\lambda (c_1 \ldots c_n) :$ Function defined by
+  cases. Concrete syntax: \tmverbatim{function }...\tmverbatim{ \textbar }...;
+  for single branching via \tmverbatim{fun} keyword, e.g. \tmverbatim{fun x y
+  -> f x y} translates as $\lambda (x. \lambda (y. (f x) y))$; for multiple
+  branching via \tmverbatim{match} keyword, e.g. \tmverbatim{match e with }...
+  translates as $\lambda (\ldots) e$. Constructor: \tmverbatim{Lam}.
+
+  \item[\tmverbatim{Clause}] $p.e :$ Branch of pattern matching. Concrete
+  syntax: e.g. \tmverbatim{p -> e}.
+
+  \item[\tmverbatim{ClauseWhen}] $p \tmmathbf{\tmop{when}} \wedge_i m_i
+  \leqslant n_i .e :$ Branch of pattern matching with a condition. Concrete
+  syntax: e.g. \tmverbatim{p when a <= b \&\& c <= d -> e}.
+
+  \item[\tmverbatim{CstrIntro}] Does not figure in neither concrete nor
+  abstract syntax. Scope of existential types is thought to retroactively
+  cover the whole program.
+
+  \item[\tmverbatim{ExCases}] $\lambda [K] (p_1 .e_1 \ldots p_n .e_n) :$
+  Function defined by cases and abstracting over the type of result. Concrete
+  syntax: \tmverbatim{efunction} and \tmverbatim{ematch} keywords -- e.g.
+  \tmverbatim{efunction Nil -> }...\tmverbatim{ \textbar  Cons (x,xs) -> }...;
+  \tmverbatim{ematch l with }... Parsing introduces a fresh identifier for
+  $K$, but normalization keeps only one $K$ for nested \tmverbatim{ExCases}
+  (unless nesting in body of local definition or in argument of an
+  application). Constructor: \tmverbatim{ExLam}.
+
+  \item[\tmverbatim{LetIn}, \tmverbatim{ExLetIn}] $\tmmathbf{\tmop{let}} p =
+  e_1  \tmmathbf{\tmop{in}} e_2 :$ Elimination of existentially quantified
+  type. \ Concrete syntax: e.g. \tmverbatim{let v = f e }...\tmverbatim{ in
+  }... Constructor: \tmverbatim{Letin}.
+
+  \item[\tmverbatim{AssertFalse}] Check unreachability statically by negating
+  the premise of the clause with \tmverbatim{assert false} on the
+  right-hand-side.
+
+  \item[\tmverbatim{RuntimeFailure}] Fail at runtime with the given text
+  message. Only needed for introducing existential types, because a
+  user-defined equivalent of \tmverbatim{runtime\_failure} would introduce a
+  spurious branch for generalization.
+
+  \item[\tmverbatim{AssertLeq}] $\tmmathbf{\tmop{assert} \tmop{num}} m
+  \leqslant n ; e$: add the inequality to the constraints. Concrete syntax:
+  \tmverbatim{assert num m <= n; $\ldots$} Constructor:
+  \tmverbatim{AssertLeq}. There is a similar construct for adding an equation
+  over types of expressions -- concrete syntax: \tmverbatim{assert type m = n;
+  $\ldots$} Constructor: \tmverbatim{AssertEqty}.
+\end{description}
+We also have one sort-specific type of expression, numerals.
+
+For type and formula connectives, we have ASCII and unicode syntactic variants
+(the difference is only in lexer). Quantified variables can be space or comma
+separated. The first letter of a type variable gives its sort: \tmverbatim{a},
+\tmverbatim{b}, \tmverbatim{c}, \tmverbatim{r}, \tmverbatim{s}, \tmverbatim{t}
+for \tmverbatim{type}, \tmverbatim{i}, \tmverbatim{j}, \tmverbatim{k},
+\tmverbatim{l}, \tmverbatim{m}, \tmverbatim{n} for \tmverbatim{int},
+\tmverbatim{w}, \tmverbatim{x}, \tmverbatim{y}, \tmverbatim{z} for
+\tmverbatim{num}, \tmverbatim{o}, \tmverbatim{p}, \tmverbatim{q} for
+\tmverbatim{order}, and \tmverbatim{e}, \tmverbatim{f}, \tmverbatim{g},
+\tmverbatim{h} for \tmverbatim{lattice}. Remaining letters (\tmverbatim{d},
+\tmverbatim{u}, \tmverbatim{v}) are reserved for future sorts. The table below
+is analogous to information for expressions above. We pass variables
+environment \tmverbatim{gamma} as function parameters. We keep constructors
+environment \tmverbatim{sigma} as a global table. Existential type constructs
+introduce fresh identifiers $K$, we remember the identifiers in
+\tmverbatim{ex\_types} but store the information in \tmverbatim{sigma}. Note
+that inferred existential types will not be nested, thanks to normalization of
+nested occurrences of $\lambda [K]$. The abstract syntax of types is not
+sort-safe, but type variables carry sorts determined by first letter of the
+variable. In the future, sorts could be inferred after parsing. The syntax of
+types and formulas:
+
+\begin{center}\footnotesize\setlength{\tabcolsep}{2pt}
+\begin{tabular}{|l|l|l|l|l|}
+  \hline
+  type variable: types & $\alpha, \beta, \gamma, \tau$ & \tmverbatim{a},
+  \tmverbatim{b}, \tmverbatim{c}, \tmverbatim{r}, \tmverbatim{s},
+  \tmverbatim{t}, \tmverbatim{a1},... &
+  & \tmverbatim{TVar(VNam(Type\_sort,}...\tmverbatim{))}\\
+  \hline
+  type variable: nums & $k, m, n$ & \tmverbatim{i}, \tmverbatim{j},
+  \tmverbatim{k}, \tmverbatim{l}, \tmverbatim{m}, \tmverbatim{n},
+  \tmverbatim{i1},... & & \tmverbatim{TVar(VNam(Int\_sort,}...\tmverbatim{))}\\
+  \hline
+  type variable: rationals & $x, y, z, w$ & \tmverbatim{w}, \tmverbatim{x},
+  \tmverbatim{y}, \tmverbatim{z}, \tmverbatim{x1},... &
+  & \tmverbatim{TVar(VNam(Num\_sort,}...\tmverbatim{))}\\
+  \hline
+  type variable: order & $o, p, q$ & \tmverbatim{o}, \tmverbatim{p},
+  \tmverbatim{q}, \tmverbatim{o1},... &
+  & \tmverbatim{TVar(VNam(Order\_sort,}...\tmverbatim{))}\\
+  \hline
+  type variable: lattice & $e, f, g, h$ & \tmverbatim{e}, \tmverbatim{f},
+  \tmverbatim{g}, \tmverbatim{h}, \tmverbatim{e1},... &
+  & \tmverbatim{TVar(VNam(Lattice\_sort,}...\tmverbatim{))}\\
+  \hline
+  order/lattice extrema & $\bot, \top$ & \tmverbatim{\textbackslash bot},
+  \tmverbatim{\textbackslash top}, \tmverbatim{top} & \tmverbatim{$\bot$,
+  $\top$} & \tmverbatim{Alien(Order\_term\textbar Lattice\_term)}\\
+  \hline
+  lattice join, meet & $e \sqcup f, e \sqcap f$ & \tmverbatim{e \textbackslash
+  / f}, \tmverbatim{e /\textbackslash{} f} & \tmverbatim{e $\sqcup$ f},
+  \tmverbatim{e $\sqcap$ f} & \tmverbatim{Alien(Lattice\_term(Join\textbar
+  Meet))}\\
+  \hline
+  type var. with coef. & $\frac{1}{3} n$ & \tmverbatim{1/3 n} &
+  & \tmverbatim{Alien(Lin(1,3,VNam(Num\_sort,"n")))} \\
+  \hline
+  type constructor & $\tmop{List}$ & \tmverbatim{List} &  &
+  \tmverbatim{TCons(CNamed}...\tmverbatim{)}\\
+  \hline
+  number (type) & $7$ & \tmverbatim{7} &  & \tmverbatim{Alien (Cst$\ldots$)}\\
+  \hline
+  numeral (expr.) & $7$ & \tmverbatim{7} &  & \tmverbatim{Num}\\
+  \hline
+  numerical sum (type) & $m + n$ & \tmverbatim{m+n} &  & \tmverbatim{Alien
+  (Add$\ldots$)}\\
+  \hline
+  existential type & $\exists k, n [k \leqslant n] . \tau$ & \tmverbatim{ex k
+  n [k<=n].t} & \tmverbatim{$\exists$k,n[k$\leq$n].t} &
+  \tmverbatim{TCons(Extype}...\tmverbatim{)}\\
+  \hline
+  type sort & $s_{\tmop{ty}}$ & \tmverbatim{type} &  &
+  \tmverbatim{Type\_sort}\\
+  \hline
+  number sort & $s_R$ & \tmverbatim{num} &  & \tmverbatim{Num\_sort}\\
+  \hline
+  order sort & $s_O$ & \tmverbatim{order} &  & \tmverbatim{Order\_sort}\\
+  \hline
+  lattice sort & $s_L$ & \tmverbatim{lattice} &  &
+  \tmverbatim{Lattice\_sort}\\
+  \hline
+  function type & $\tau_1 \rightarrow \tau_2$ & \tmverbatim{t1 -> t2} &
+  \tmverbatim{t1 $\rightarrow$\tmverbatim{ t2}} & \tmverbatim{Fun}\\
+  \hline
+  equation & $a \dot{=} b$ & \tmverbatim{a = b} &  & \tmverbatim{Eqty}\\
+  \hline
+  inequation & $k \leqslant n$ & \tmverbatim{k <= n} & \tmverbatim{k $\leq$ n}
+  & \tmverbatim{A(Num\_atom(Leq$\ldots$))}\\
+  \hline
+  conjunction & $\varphi_1 \wedge \varphi_2$ & \tmverbatim{a=b \&\& b=a} &
+  \tmverbatim{a=b $\wedge$ b=a} & built-in lists\\
+  \hline
+\end{tabular}
+\end{center}
+
+For the syntax of expressions, we discourage non-ASCII symbols. Restating the
+first paragraph, below $e, e_i$ stand for any expression, $p, p_i$ stand for
+any pattern, $x$ stands for any lower-case identifier and $K$ for an
+upper-case identifier.
+
+\begin{center}\small
+\begin{tabular}{|l|l|l|l|}
+  \hline
+  named value & $x$ & \tmverbatim{x} \ --lower-case identifier &
+  \tmverbatim{Var}\\
+  \hline
+  numeral (expr.) & $7$ & \tmverbatim{7} & \tmverbatim{Num}\\
+  \hline
+  constructor & $K$ & \tmverbatim{K} \ --upper-case identifier &
+  \tmverbatim{Cons}\\
+  \hline
+  application & $e_1 e_2$ & \tmverbatim{e1 e2} & \tmverbatim{App}\\
+  \hline
+  non-br. function & $\lambda (p_1 . \lambda (p_2 .e))$ & \tmverbatim{fun
+  (p1,p2) p3 -> e} & \tmverbatim{Lam($\ldots$)}\\
+  \hline
+  branching function & $\lambda (p_1 .e_1 \ldots p_n .e_n)$ &
+  \tmverbatim{function p1->e1 \textbar}...\tmverbatim{\textbar  pn->en} &
+  \tmverbatim{Lam($\ldots$)}\\
+  \hline
+  cond. branch & $p \tmmathbf{\tmop{when}} \wedge_{i \in \tmmathbf{2}} m_i
+  \leqslant n_i .e$ & \tmverbatim{p when m1<=n1 \&\& $\ldots$ -> e} &
+  \tmverbatim{Lam($\ldots$)}\\
+  \hline
+  pattern match & $\lambda (p_1 .e_1 \ldots p_n .e_n) e$ & \tmverbatim{match e
+  with p1->e1 \textbar }... & \tmverbatim{App(Lam$\ldots$,e)}\\
+  \hline
+  if-then-else clause & $\lambda (K_T .e_1, K_F .e_2) e$ & \tmverbatim{if e
+  then e1 else e2} & \tmverbatim{App(Lam$\ldots$,e)}\\
+  \hline
+  postcond. function & $\lambda [K] (p_1 .e_1 \ldots p_n .e_n)$ &
+  \tmverbatim{efunction p1->e1 \textbar }... & \tmverbatim{ExLam}\\
+  \hline
+  postcond. match & $\lambda [K] (p_1 .e_1 \ldots p_n .e_n) e$ &
+  \tmverbatim{ematch e with p1->e1 \textbar }... &
+  \tmverbatim{App(ExLam}...\tmverbatim{)}\\
+  \hline
+  eif-then-else clause & $\lambda [K] (K_T .e_1, K_F .e_2) e$ &
+  \tmverbatim{eif e then e1 else e2} & \tmverbatim{App(ExLam$\ldots$)}\\
+  \hline
+  rec. definition & $\tmmathbf{\tmop{letrec}} x = e_1  \tmmathbf{\tmop{in}}
+  e_2$ & \tmverbatim{let rec x = e1 in e2} & \tmverbatim{Letrec}\\
+  \hline
+  definition & $\tmmathbf{\tmop{let}} p = e_1  \tmmathbf{\tmop{in}} e_2$ &
+  \tmverbatim{let p1,p2 = e1 in e2} & \tmverbatim{Letin}\\
+  \hline
+  asserting dead br. & $\tmmathbf{\tmop{assert} \tmop{false}}$ &
+  \tmverbatim{assert false} & \tmverbatim{AssertFalse}\\
+  \hline
+  assert equal types & $\tmmathbf{\tmop{assert} \tmop{type}} e_1 \dot{=} e_2 ;
+  e_3$ & \tmverbatim{assert type e1 = e2; e3} & \tmverbatim{AssertEqty}\\
+  \hline
+  assert inequality & $\tmmathbf{\tmop{assert} \tmop{num}} e_1 \leqslant e_2 ;
+  e_3$ & \tmverbatim{assert num e1 <= e2; e3} & \tmverbatim{AssertLeq}\\
+  \hline
+  runtime failure & $\tmmathbf{\tmop{runtime} \tmop{failure}} s$ &
+  \tmverbatim{runtime\_failure s} & \tmverbatim{RuntimeFailure}\\
+  \hline
+\end{tabular}
+\end{center}
+
+There are also variants of the if-then-else clause syntax supporting
+$\tmmathbf{\tmop{when}}$ conditions:
+\begin{itemize}
+  \item \tmverbatim{if m1 <= n1 \&\& m2 <= n2 \&\& $\ldots$ then e1 else e2}
+  is $\lambda (\_ \tmmathbf{\tmop{when}} \wedge_i m_i \leqslant n_i .e_1,
+  \_.e_2) K_u$,
+
+  \item \tmverbatim{if m <= n then e1 else e2} is $\lambda (\_
+  \tmmathbf{\tmop{when}} m \leqslant n.e_1, \_ \tmmathbf{\tmop{when}} n + 1
+  \leqslant m.e_2) K_u$ if integer mode is on (as in default setting),
+
+  \item similarly for the \tmverbatim{eif} variants.
+\end{itemize}
+We add the standard syntactic sugar for function definitions:
+\begin{itemize}
+  \item \tmverbatim{let $p_1$ $p_2$ $\ldots$ $p_n$ = $e_1$ in $e_2$} expands
+  to \tmverbatim{let $p_1$ = fun $p_2$ $\ldots$ $p_n$ -> $e_1$ in $e_2$}
+
+  \item \tmverbatim{let rec $l_1$ $p_2$ $\ldots$ $p_n$ = $e_1$ in $e_2$}
+  expands to \tmverbatim{let rec $l_1$ = fun $p_2$ $\ldots$ $p_n$ -> $e_1$ in
+  $e_2$}
+
+  \item top-level \tmverbatim{let} and \tmverbatim{let rec} definitions expand
+  correspondingly.
+\end{itemize}
+Parts of the logic hidden from the user:
+
+\begin{center}\small
+\begin{tabular}{|l|l|l|}
+  \hline
+  unary predicate variable & $\chi (\beta)$ & \tmverbatim{PredVarU(chi,TVar
+  "b",loc)}\\
+  \hline
+  binary predicate variable & $\chi_K (\gamma, \alpha)$ &
+  \tmverbatim{PredVarB(chi,TVar "g", TVar "a",loc)}\\
+  \hline
+  not an existential type & $\not{E} (\alpha)$ & \tmverbatim{NotEx(TVar
+  "a",loc)}\\
+  \hline
+  negation \tmverbatim{assert false} & $\tmmathbf{F}$ & \tmverbatim{CFalse
+  loc}\\
+  \hline
+\end{tabular}
+\end{center}
+
+Toplevel expressions (corresponding to structure items in OCaml) introduce
+types, type and value constructors, global variables with given type \
+(external names) or inferred type (definitions).
+
+\begin{center}\small
+\begin{tabular}{|l|l|l|}
+  \hline
+  type constructor & \tmverbatim{datatype List : type * num} &
+  \tmverbatim{TypConstr}\\
+  \hline
+  value constructor & \tmverbatim{datacons Cons : all n a. a *
+  List(a,n)-{}->List(a,n+1)} & \tmverbatim{ValConstr}\\
+  \hline
+  & \tmverbatim{datacons Cons : $\forall$n,a. a * List(a,n) \constructorarrow{}
+  List(a,n+1)} & \\
+  \hline
+  declaration & \tmverbatim{external filter :
+  $\forall$n,a.List(a,n)$\rightarrow \exists$k[k<=n].List(a,k)} &
+  \tmverbatim{PrimVal}\\
+  \hline
+  let-declaration & \tmverbatim{external let mult :
+  Int$\rightarrow$Int$\rightarrow$Int = "( * )"} & \tmverbatim{PrimVal}\\
+  \hline
+  rec. definition & \tmverbatim{let rec f =}... & \tmverbatim{LetRecVal}\\
+  \hline
+  non-rec. definition & \tmverbatim{let p1,p2 =}... & \tmverbatim{LetVal}\\
+  \hline
+  definition with test & \tmverbatim{let rec f =}...\tmverbatim{ test e1;
+  }...\tmverbatim{; en} & \tmverbatim{LetRecVal}\\
+  \hline
+\end{tabular}
+\end{center}
+
+Tests list expressions of type \tmverbatim{Boolean} that at runtime have to
+evaluate to \tmverbatim{True}. Type inference is affected by the constraints
+generated to typecheck the expressions.
+
+For simplicity of theory and implementation, mutual non-nested recursion and
+or-patterns are not provided. For mutual recursion, nest one recursive
+definition inside another.
+
+At any place between lexemes, regular comments encapsulated in
+\tmverbatim{(*$\ldots$*)} can occur. They are ignored during lexing. In front
+of all toplevel definitions and declarations, e.g. before a
+\tmverbatim{datatype}, \tmverbatim{datacons}, \tmverbatim{external},
+\tmverbatim{let rec} or \tmverbatim{let}, and in front of \tmverbatim{let rec}
+.. \tmverbatim{in} and \tmverbatim{let} .. \tmverbatim{in} nodes in
+expressions, documentation comments \tmverbatim{(**$\ldots$*)} can be put.
+Documentation comments at other places are syntax errors. Documentation
+comments are preserved both in generated interface files and in exported
+source code files. Documentation comments are the first parameters of
+corresponding constructors, and are of type \tmverbatim{string option}.
+
+\section{Generating and Normalizing Formulas}
+
+We inject the existential type and value constructors during parsing for
+user-provided existential types, and during constraint generation for inferred
+existential types, into the list of toplevel items. It faciliates exporting
+inference results as OCaml source code.
+
+Functions \tmverbatim{constr\_gen\_pat} and \tmverbatim{envfrag\_gen\_pat}
+compute the formulas for patterns in Table~3.6 of the thesis.
+\tmverbatim{constr\_gen\_expr} computes the formulas for expressions in
+Table~3.7. Due to the
+presentation of the type system, we ensure in \tmverbatim{ValConstr} that
+bounds on type parameters are introduced in the formula rather than being
+substituted into the result type. We preserve the FOL language presentation in
+the type \tmverbatim{cnstrnt}, only limiting the expressivity in ways not
+requiring any preprocessing. The toplevel definitions (from type
+\tmverbatim{struct\_item}) \tmverbatim{LetRecVal} and \tmverbatim{LetVal} are
+processed by \tmverbatim{constr\_gen\_letrec} and
+\tmverbatim{constr\_gen\_let}. The constraints generated by
+\tmverbatim{constr\_gen\_letrec}, resp. \tmverbatim{constr\_gen\_let}, are
+analogous to those generated for \tmverbatim{Letrec}, resp. for
+\tmverbatim{Letin} or a \tmverbatim{Lam} clause. If the LHS pattern of
+\tmverbatim{LetVal} is just a name, e.g. \tmverbatim{let x = $\ldots$}, then
+we call \tmverbatim{constr\_gen\_letrec}, telling it not to bind the name
+\tmverbatim{x}, and do the processing in the same way as for
+\tmverbatim{Letrec}.
+
+Toplevel definitions are intended as boundaries for constraint solving. This
+way the programmer can decompose functions that could be too complex for the
+solver. \tmverbatim{LetRecVal} only binds a single identifier, while
+\tmverbatim{LetVal} binds variables in a pattern. To preserve the flexibility
+of expression-level pattern matching, for \tmverbatim{LetVal} -- unless it
+just binds a value as discussed above -- we pack the constraints $\llbracket
+\Sigma \vdash p \uparrow \alpha \rrbracket$ which the pattern makes available,
+into existential types. Each pattern variable is a separate entry to the
+global environment, therefore the connection between them is lost.
+
+The \tmverbatim{Letin} syntax has two uses: binding values of existential
+types means ``eliminating the quantification'' -- the programmer has control
+over the scope of the existential constraint. The second use is if the value
+is not of existential type, the constraint is replaced by one that would be
+generated for a pattern matching branch. This recovers the common use of the
+\tmverbatim{let}...\tmverbatim{in} syntax, with exception of polymorphic
+\tmverbatim{let} cases, where \tmverbatim{let rec} needs to be used.
+
+We optimize the disjunctive constraint coming from \tmverbatim{let} bindings
+as follows. Rather than inspecting $K$ in $\Sigma$ directly, let $\llbracket
+\Sigma \vdash K x \uparrow \alpha_0 \rrbracket = \exists \bar{\beta} [D] \{ x
+\mapsto \tau' \}$. $\left\llbracket \Gamma \vdash K p.e_2 : {\nobreak}
+\alpha_0 \rightarrow {\nobreak} \tau \right\rrbracket$ is equivalent to, or at
+least implied by:
+\[ \llbracket \Sigma \vdash K p \downarrow \alpha_0 \rrbracket \wedge \forall
+   \bar{\beta} .D \Rightarrow \llbracket \Gamma \vdash p.e_2 : \tau'
+   \rightarrow \tau \rrbracket \]
+Let us set $\tmmathbf{C}_0 = \not{E} (\alpha_0)$, $\tmmathbf{C}_K = \llbracket
+\Sigma \vdash K p \downarrow \alpha_0 \rrbracket$, $\tmmathbf{D}_0 = \beta_0
+\dot{=} \alpha_0$ and $\tmmathbf{D}_K = \beta_0 \dot{=} \tau' \wedge D$. Then,
+\[ \exists \alpha_0 . \llbracket \Gamma \vdash e_1 : \alpha_0 \rrbracket
+   \wedge \left( \llbracket \Gamma \vdash p.e_2 : \alpha_0 \rightarrow \tau
+   \rrbracket \wedge \not{E} (\alpha_0) \vee_{\mathcal{E}} \llbracket \Gamma
+   \vdash K p.e_2 : \alpha_0 \rightarrow \tau \rrbracket \right) \]
+is equivalent to:
+\[ \exists \alpha_0 . \llbracket \Gamma \vdash e_1 : \alpha_0 \rrbracket
+   \wedge \vee_{i \in \{ 0 \} \cup \mathcal{E}} (\tmmathbf{C}_i \wedge \forall
+   \bar{\beta} \beta_0 . (\tmmathbf{D}_i \Rightarrow \llbracket \Gamma \vdash
+   p.e_2 : \beta_0 \rightarrow \tau \rrbracket)) \]
+We use the same variable $\beta_0$ across disjuncts of the same disjunction,
+so that $\llbracket \Gamma \vdash p.e_2 : \beta_0 \rightarrow \tau \rrbracket$
+can be derived and simplified only once.
+
+The second argument of the predicate variable $\chi_K (\gamma, \alpha)$ provides an ``escape route'' for free variables, i.e. precondition
+variables used in postcondition. In the implementation, we have user-defined
+existential types with explicit constraints in addition to inferred
+existential types. We expand the inferred existential types after they are
+solved into the fuller format. In the inferred form, the result type has a
+single parameter $\delta'$, without loss of generality because the actual
+parameters are passed as a tuple type. In the full format we recover after
+inference, we extract the parameters $\delta' \dot{=} (\bar{\beta})$, the
+non-local variables of the existential type, and the partially abstract type
+$\delta \dot{=} \tau$, and store them separately, i.e. $\varepsilon_K
+(\bar{\beta}) = \forall \bar{\beta} \exists \bar{\alpha} [D] . \tau$. The
+variables $\bar{\beta}$ are instantiated whenever the constructor is used. For
+\tmverbatim{LetVal}, we form existential types after solving the generated
+constraint, to have less intermediate variables in them.
+
+Both during parsing and during inference, we inject new structure items to the
+program, which capture the existential types. In parsing, they arise only for
+\tmverbatim{ValConstr} and \tmverbatim{PrimVal} and are added by
+\tmverbatim{Praser}. The inference happens only for \tmverbatim{LetRecVal} and
+\tmverbatim{LetVal} and injection is performed in \tmverbatim{Infer}. During
+printing existential types in concrete syntax $\exists i : \bar{\beta}
+[\varphi] .t$ for an occurrence $\varepsilon_K ((\bar{r}))$, the variables
+$\bar{\alpha}$ coming from $\delta' \dot{=} (\bar{\alpha}) \in \varphi$ are
+substituted-out by $[\bar{\alpha} \assign \bar{r}]$.
+
+Toplevel definitions (\tmverbatim{LetRecVal}, \tmverbatim{LetVal}) and local
+\tmverbatim{let rec} definitions (\tmverbatim{Letrec}) accept written type
+schemes from the user. The constraints are modified according to the
+$\llbracket \Gamma, \Sigma \vdash \tmop{ce} : \forall \bar{\alpha} [D] . \tau
+\rrbracket$ rule, incorporating $D$ as a premise of the body and the annotated
+type into the definition. By default a written scheme is rigid: after
+selection, the contract check verifies that $D$ entails the published
+precondition and that no written variable was equated or instantiated. Putting
+\tmverbatim{\_} as a conjunct of the precondition marks the annotation
+flexible so inference may add constraints and specialize variables.
+
+The constraints solver returns three components: the {\tmem{residue}}, which
+implies the constraint when the predicate variables are instantiated, and the
+solutions to unary and binary predicate variables. The residue and the
+predicate variable solutions are separated into {\tmem{solved variables}}
+part, which is a substitution, and remaining constraints (which are currently
+limited to linear inequalities). To get a predicate variable solution we look
+for the predicate variable identifier association and apply it to one or two
+type variable identifiers, which will instantiate the parameters of the
+predicate variable. We considered several ways to deal with multiple
+solutions:
+\begin{enumerate}
+  \item report a failure to the user;
+
+  \item ask the user for decision;
+
+  \item silently pick one solution, if the wrong one is picked the subsequent
+  program might fail;
+
+  \item perform backtracking search for the first solution that satisfies the
+  subsequent program.
+\end{enumerate}
+We use approach 3 as it is simplest to implement. Traditional type inference
+workflow rules out approach 2, approach 4 is computationally too expensive. We
+might use approach 1 in a future version of the system. Upon ``multiple
+solutions'' failure -- or currently, when a wrong type or invariant is picked
+-- the user can add \tmverbatim{assert} clauses (e.g. \tmverbatim{assert
+false} stating that a program branch is impossible), and \tmverbatim{test}
+clauses. The \tmverbatim{test} clauses are boolean expressions with
+operational semantics of run-time tests: the test clauses are executed right
+after the definition is executed, and run-time error is reported when a clause
+returns \tmverbatim{false}. The constraints from test clauses are included in
+the constraint for the toplevel definition, thus propagate more efficiently
+than backtracking would. The \tmverbatim{assert} clauses are:
+\tmverbatim{assert type e1 = e2} which translates as equality of types of
+\tmverbatim{e1} and \tmverbatim{e2}, \tmverbatim{assert false} which
+translates as \tmverbatim{CFalse}, and \tmverbatim{assert num e1 <= e2}, which
+translates as inequality $n_1 \leqslant n_2$ assuming that \tmverbatim{e1} has
+type \tmverbatim{Num n1} and \tmverbatim{e2} has type \tmverbatim{Num n2}.
+
+We treat a chain of single branch functions with only \tmverbatim{assert
+false} in the body of the last function specially. We put all information
+about the type of the functions in the premise of the generated constraint.
+Therefore the user can use them to exclude unintended types. See the example
+\tmverbatim{equal\_assert.gadt}.
+
+\subsection{Normalization}
+
+We reduce the constraint to alternation-minimizing prenex-normal form, as in
+the formalization. We return a \tmverbatim{var\_scope}-producing variable
+comparison function. The branches we return from normalization have unified
+conclusions, since we need to unify for solving disjunctions anyway.
+
+Releasing constraints \ from under \tmverbatim{Or} is done iteratively,
+somewhat similar to how disjunction would be treated in constraint solvers.
+Releasing the sub-constraints is essential for eliminating cases of further
+\tmverbatim{Or} constraints. When at the end more than one disjunct remains,
+we assume it is the traditional \tmverbatim{LetIn} rule and select its
+disjunct (the first one in the implementation).
+
+When one $\lambda [K]$ expression is a branch of another $\lambda [K]$
+expression, the corresponding branch does not introduce an \tmverbatim{Or}
+constraint -- the case is settled syntactically to be the same existential
+type.
+
+\subsubsection{Implementation details}
+
+The unsolved constraints are particularly weak with regard to variables
+constrained by predicate variables. We need to propagate which existential
+type to select for result type of recursive functions, if any. The information
+is collected from implication branches by \tmverbatim{simplify\_brs} in
+\tmverbatim{normalize}; it is used by \tmverbatim{check\_chi\_exty}.
+\tmverbatim{normalize} starts by flattening constraints into implications with
+conjunctions of atoms as premises and conclusions, and disjunctions with
+disjuncts and additional information. \tmverbatim{flat\_dsj} is used to
+flatten each disjunct in a disjunction, the additional information kept is
+\tmverbatim{guard\_cnj}, conjunction of atoms that hold together with the
+disjunction. \tmverbatim{solve\_dsj} takes the result of
+\tmverbatim{flat\_dsj} and tries to eliminate disjuncts. If only one disjunct
+is left, or we decide to pick \tmverbatim{LetIn} anyway (when no progress can
+be made otherwise), we return the disjunct. Otherwise we return the filtered
+disjunction. \tmverbatim{prepare\_brs} cleans up the initial flattened
+constraints or the constraints released from disjunctions: it calls
+\tmverbatim{simplify\_brs} on implications and \tmverbatim{flat\_dsj} on each
+disjunction.
+
+We collect information about existential return types of recursive definitions
+in \tmverbatim{simplify\_brs}:
+\begin{enumerate}
+  \item solving the conclusion of a branch together with additional
+  conclusions \tmverbatim{guard\_cnj}, to know the return types of variables,
+
+  \item registering existential return types for all variables in the
+  substitution,
+
+  \item registering existential return types for all \tmverbatim{RetType}
+  first arguments and their substitution instances,
+
+  \item traversing the premise and conclusion to find new variables that are
+  types of recursive definitions,
+
+  \item registering as ``type of recursive definition'' the return types for
+  all variables in the substitution registered as types of recursive
+  definitions,
+
+  \item traversing all variables known to be types of recursive definitions,
+  and registering existential type with recursive definition (i.e. unary
+  predicate variable) if it has been learned,
+
+  \item traversing all variables known to be types of recursive definitions
+  again, and registering existential type of the recursive definition (if any)
+  with the variable.
+\end{enumerate}
+
+\subsection{Simplification}
+
+During normalization, we remove from a nested premise the atoms it is
+conjoined with (as in ``modus ponens'').
+
+After normalization, we simplify the constraints by removing redundant atoms.
+We remove atoms that bind variables not occurring anywhere else in the
+constraint, and in case of atoms not in premises, not universally quantified.
+The simplification step is not currently proven correct and might need
+refining. We merge implications with the same premise, unless one of them is
+non-recursive and the other is recursive. We call an implication branch
+recursive when an unary predicate variable $\chi$ (not a $\chi_K$) appears in
+the conclusion {\tmem{or}} a binary predicate variable $\chi_K$ appears in the
+premise.
+
+\section{Abduction}
+
+Our formal specification of abduction provides a scheme for combining sorts
+that substitutes number sort subterms from type sort terms with variables, so
+that a single-sort term abduction algorithm can be called. Since we implement
+term abduction over the two-sorted datatype \tmverbatim{typ}, we keep these
+{\tmem{alien subterms}} in terms passed to term abduction.
+
+\subsection{Simple constraint abduction for terms}
+
+Our initial implementation of simple constraint abduction for terms follows
+{\cite{AbductionSolvMaher}} p. 13. The mentioned algorithm only gives
+{\tmem{fully maximal answers}} which is loss of generality w.r.t. our
+requirements. To solve $D \Rightarrow C$ the algorithm starts with
+$\tmmathbf{U} (D \wedge C)$ and iteratively replaces subterms by fresh
+variables $\alpha \in \bar{\alpha}$ for a final solution $\exists \bar{\alpha}
+.A$. As our primary approach to mitigate some of the limitations of fully
+maximal answers, we start from $\tmmathbf{U}  (\tilde{A} (D \wedge C))$, where
+$\exists \bar{\alpha} .A$ is the solution to previous problems solved by the
+joint abduction algorithm, and $\tilde{A} (\cdummy)$ is the corresponding
+substitution. Moreover, motivated by examples from Chuan-kai Lin
+{\cite{PracticalGADTsInfer}}, we intruduce variable-variable equations
+$\beta_1 \dot{=} \beta_2$, for $\beta_1 \beta_2 \subset \bar{\beta}$, not
+implied by $\tilde{A} (D \wedge C)$, as additional candidate answer atoms.
+During abduction $\tmop{Abd} (\mathcal{Q}, \bar{\beta}, \overline{D_i, C_i})$,
+we ensure that the (partial as well as final) answer $\exists \bar{\alpha} .A$
+satisfies $\vDash \mathcal{Q}.A [\bar{\alpha} \bar{\beta} \assign \bar{t}]$
+for some $\bar{t}$. We achieve this by normalizing the answer using
+parameterized unification under quantifiers $\tmmathbf{U}_{\bar{\alpha}
+\bar{\beta}} (\mathcal{Q}.A)$. $\bar{\beta}$ are the parameters of the
+invariants.
+
+In fact, when performing unification, we check more than
+$\tmmathbf{U}_{\bar{\alpha} \bar{\beta}} (\mathcal{Q}.A)$ requires. We also
+ensure that the use of parameters will not cause problems in the
+\tmverbatim{split} phase of the main algorithm. To this effect, we forbid
+substitution of a variable $\beta_1$ from $\bar{\beta}$ with a term containing
+a universally quantified variable that is not in $\bar{\beta}$ and to the
+right of $\beta_1$ in $\mathcal{Q}$. Also, we forbid substitution of a
+variable $\beta_1$ from $\bar{\beta}^{\chi}$ with a term containing a variable
+$\beta_2 \in \bar{\beta}^{\chi'}$ for $\chi \neq \chi'$.
+
+In implementing {\cite{AbductionSolvMaher}} p. 13, we follow a top-down
+approach where bigger subterms are abstracted first -- replaced by a fresh
+variable, \ together with an arbitrary selection of other occurrences of the
+subterm. If dropping the candidate atom maintains $T (F) \vDash A \wedge D
+\Rightarrow C$, we proceed to neighboring subterm or next equation. Otherwise,
+we try all of: replacing the subterm by the fresh variable; proceeding to
+subterms of the subterm; preserving the subterm; replacing the subterm by
+variables corresponding to earlier occurrences of the subterm. This results in
+a single, branching pass over all subterms considered. Finally, we clean-up
+the solution by eliminating fresh variables when possible (i.e.
+substituting-out equations $x \dot{=} \alpha$ for variable $x$ and fresh
+variable $\alpha$).
+
+Although there could be an infinite number of abduction answers, there is
+always a finite number of {\tmem{fully maximal}} answers, or more generally, a
+finite number of equivalence classes of formulas strictly stronger than a
+given conjunction of equations in the domain $T (F)$. We use a search scheme
+that tests as soon as possible. The simple abduction algorithm takes a partial
+solution -- a conjunction of candidate solutions for some other branches --
+and checks if the solution being generated is satisfiable together with the
+candidate partial solution. The algorithm also takes several indicators to let
+it select the expected answer:
+\begin{itemize}
+  \item a number that determines how many correct solutions to skip;
+
+  \item a validation procedure that checks whether the partial answer meets a
+  condition, in joint abduction the condition is consistency with premise and
+  conclusion of each branch;
+
+  \item the parameters and candidates for parameters of the invariants,
+  $\bar{\beta}$, updated as we add new atoms to the partial answer;
+  existential variables that are not to the left of parameters and are
+  connected to parameters become parameters; we process atoms containing
+  parameters first;
+
+  \item the quantifier $\mathcal{Q}$ (source \tmverbatim{q}) so that the
+  partial answer $\exists \bar{\alpha} .A$ (source \tmverbatim{vs,ans}) can be
+  checked for validity with parameters: $\vDash \mathcal{Q}.A [\bar{\alpha}
+  \assign \bar{t}]$ for some $\bar{t}$;
+
+  \item a discard list of partial answers to avoid (a tabu list) -- implements
+  backtracking, with answers from abductions raising ``fallback'' going there.
+\end{itemize}
+Since an atom can be mistakenly discarded when some variable could be
+considered an invariant parameter but is not at the time, we process atoms
+incident with candidates for invariant parameters first. A variable becomes a
+candidate for a parameter if there is a parameter that depends on it. That is,
+we process atoms $x \dot{=} t$ such that $x \in \bar{\beta}$ first, and if
+equation $x \dot{=} t$ is added to the partial solution, we add to
+$\bar{\beta}$ existential variables in $t$. Note that $x \dot{=} t$ can stand
+for either $x \assign t$, or $y \assign x$ for $t = y$. For a universally
+quantified variable $x \nin \bar{\beta}$, $x \assign t$ will not be part of
+the answer as it does not hold under the quantifier.
+
+To simplify the search in presence of a quantifier prefix, we preprocess the
+initial candidate by eliminating universally quantified variables:
+\begin{align*}
+  S &= [\overline{t_u} \assign \overline{t'_u}] \text{ for } \tmop{FV}
+  (t_u) \cap \overline{\beta_u} \neq \varnothing, \overline{\forall \beta_u}
+  \subset \mathcal{Q} \text{ such that } \mathcal{M} \vDash D \Rightarrow
+  \dot{S},\\
+  S' &= [\bar{u} \assign \overline{t'_u}] \text{ for } \bar{u} \subset
+  \overline{\beta_u}, \overline{\forall \beta_u} \subset \mathcal{Q} \text{
+  such that } \mathcal{M} \vDash D \wedge C \Rightarrow \dot{S}',\\
+  \tmop{Rev}_{\forall} (\mathcal{Q}, \bar{\beta}, D, C) &= \{ c' | c = x
+  \dot{=} t \in C, \text{if } x = S' (t) \text{ then } c' = S (c) \text{ else
+  } c' = SS' (c) \}
+\end{align*}
+Note that $S$ above is a substitution of subterms rather than of variables. To
+move further beyond fully maximal answers, we incorporate candidates $\beta_1
+\dot{=} \beta_2$ for which the following conditions hold: $\beta_1 \beta_2
+\subset \bar{\beta}$, $\beta_1 \assign t_1 \in \tmmathbf{U}  (\tilde{A} (D
+\wedge C))$, $\beta_2 \assign t_2 \in \tmmathbf{U}  (\tilde{A} (D \wedge C))$
+and $t_1 \dot{=} t_2$ is satisfiable. We also need to include the unifier of
+$t_1 \dot{=} t_2$ among the candidates, since otherwise the equation $\beta_1
+\dot{=} \beta_2$ would not suffice to imply that of the atoms $\beta_1 \dot{=}
+t_1$, $\beta_2 \dot{=} t_2$ which belongs to the conclusion $C$. The
+{\tmem{full candidates}} $\tmmathbf{U}  (\tilde{A} (D \wedge C))$ and the
+{\tmem{guess candidates}} $\overline{\beta_1 \assign \beta_2 ; \tmmathbf{U}
+(t_1 \dot{=} t_2)}$ are kept apart, the guess candidates are guessed before
+the full candidates. By default, we additionally limit consideration to atoms
+$\beta_1 \dot{=} t_1$, $\beta_2 \dot{=} t_2$ where $t_1, t_2$ are not
+themselves variables.
+
+To recapitulate, the implementation is:
+\begin{itemize}
+  \item \tmverbatim{abstract} is the entry point.
+
+  \item If \tmverbatim{guess\_cand=[]} and \tmverbatim{full\_cand=[]} -- no
+  more candidates to add to the partial solution: check for repeated answers,
+  skipping, and discarded answers.
+
+  \item If \tmverbatim{guess\_cand=[]}, pick the next \tmverbatim{full\_cand}
+  atom $\tmop{FV} (c) \cap \bar{\beta} \neq \varnothing$ if any, reordering
+  the candidates until one is found. Otherwise, pick the first
+  \tmverbatim{guess\_cand} atom without reordering.
+
+  \item \tmverbatim{step} works through a single atom of the form $x = t$.
+
+  \item The \tmverbatim{abstract}/\tmverbatim{step} choices are:
+  \begin{enumerate}
+    \item Try to drop the atom (if the partial answer + remaining candidates
+    can still be completed to a correct answer).
+
+    \item Replace the current subterm of the atom with a fresh parameter,
+    adding the subterm to replacements; if at the root of the atom, check
+    connected and validate before proceeding to remaining candidates.
+
+    \item Step into subterms of the current subterm, if any, and if at the
+    sort of types.
+
+    \item Keep the current part of the atom unchanged; if at the root of the
+    atom, check connected and validate before proceeding to remaining
+    candidates.
+
+    \item Replace the current subterm with a parameter introduced for an
+    earlier occurrence; branch over all matching parameters; if at the root of
+    the atom, check connected and validate before proceeding to remaining
+    candidates.
+
+    \item Keep a variant of the original atom, but with constants
+    substituted-out by variable-constant equations from the premise.
+    Redundant, and optional: only when \tmverbatim{revert\_cst} is true and
+    \tmverbatim{more\_general} is false.
+  \end{enumerate}
+  \item Choices 2-6 are guarded by \tmverbatim{try}-\tmverbatim{with}, as
+  tests raise \tmverbatim{Contradiction} if they fail, choice 1 only tests
+  \tmverbatim{implies\_concl} which returns a boolean.
+
+  \item Default ordering of choices is 1, 6, 2, 4, 3, 5 -- pushing 4 up
+  minimizes the amount of branching in 5.
+  \begin{itemize}
+    \item There is an option \tmverbatim{more\_general}, which reorders the
+    choices to: 1, 6, 4, 2, 3, 5; however the option is not exposed in the
+    interface because the cost of this reordering is prohibitive.
+
+    \item An option \tmverbatim{richer\_answers} reorders the choices to: 6,
+    1, 2, 4, 3, 5; it does not increase computational cost but sometimes leads
+    to answers that are not most general.
+
+    \item If choice 6 would lead to more negative constraints contradicted
+    than choice 1, we pick choice 6 first for a particular candidate atom.
+
+    \item An option \tmverbatim{prefer\_guess} reorders choice 6 prior to
+    choice 1, but only for guess candidates, i.e. \tmverbatim{guess\_cand}.
+  \end{itemize}
+  \item Form initial candidates $\tmop{Rev}_{\forall} (\mathcal{Q},
+  \bar{\beta}, \tmmathbf{U} (D \wedge A_p), \tmmathbf{U} (A_p \wedge D \wedge
+  C))$.
+
+  \item Form the substitution of subterms for choice-6 counterparts of initial
+  candidate atoms. For $\alpha_1 \dot{=} \tau, \ldots, \alpha_n \dot{=} \tau
+  \in \tmmathbf{U} (D \wedge A_p)$, form the substitution of subterms
+  $\alpha_1 \assign \alpha_i, \ldots, \alpha_n \assign \alpha_i, \tau \assign
+  \alpha_i$ (excluding $\alpha_i \assign \alpha_i$) where $\alpha_i$ is the
+  most upstream existential variable (or parameter) and $\tau$ is a constant.
+  Note that analogous transformation for a universally quantified variable as
+  right-hand-sides is performed by $\tmop{Rev}_{\forall}$.
+  \begin{itemize}
+    \item Since for efficiency reasons we do not always remove alien subterms,
+    we need to mitigate the problem of alien subterm variables causing
+    violation of the quantifier prefix. To this effect, we include the premise
+    equations from other sorts in the process generating the initial
+    candidates and choice 6 candidates, but not as candidates. Not to lose
+    generality of answer, we only keep a renaming substitution, in particular
+    we try to eliminate universal variables.
+  \end{itemize}
+  \item Sort the initial candidates by decreasing size, because shorter answer
+  atoms are more valuable and dropping a candidate from participating in an
+  answer is the first choice.
+  \begin{itemize}
+    \item There is an argument in favor of sorting by increasing size: so that
+    the replacements of step 2 are formed at a root position before they are
+    used in step 5 -- instead of forming a replacement at a subterm, and using
+    it in step 5 at a root.
+
+    \item If ordering in increasing size turns out to be necessary, a
+    workaround should be introduced to favor answers that, if possible, do not
+    have parameters $\bar{\beta}$ as left-hand-sides.
+  \end{itemize}
+\end{itemize}
+The above ordering of choices ensures that more general answers are tried
+first. Moreover:
+\begin{itemize}
+  \item choice 1 could be dropped as it is equivalent to choice 2 applied on
+  the root term;
+
+  \item choices 4 and 5 could be reordered but having choice 4 as soon as
+  possible is important for efficiency.
+\end{itemize}
+We perform a two-layer iterative deepening when \tmverbatim{more\_general} is
+false: in the first run we only try choices 1 and 6. It is an imperfect
+optimization since the running time gets longer whenever choices 2-5 are
+needed.
+
+\subsubsection{Heuristic for better answers to invariants}
+
+We implement an optional heuristic in forming the candidates proposed by
+choice 6. It may lead to better invariants when multiple maximally general
+types are possible, but also it may lead to getting the most general type
+without the need for backtracking across iterations of the main algorithm,
+which unfortunately often takes prohibitively long.
+
+We look at the types of substitutions for the invariant-holding variables
+\tmverbatim{bvs} in partial answer \tmverbatim{ans}, and try to form the
+initial candidates for choice 6 so that the return type variables cover the
+most of argument types variables, for each \tmverbatim{bvs} type found. We
+select from the candidates equations between any variable (case
+\tmverbatim{sb}) or only non-argument-type variable (case \tmverbatim{b\_sb}),
+and a $\tmop{FV} (\text{argument types}) \backslash \tmop{FV} (\text{return
+type})$ variable -- we turn the equation so that the latter is the RHS. We
+locate the equations among the candidates that have a \tmverbatim{bvs}
+variable or a $\tmop{FV} (\text{return type}) \backslash \tmop{FV}
+(\text{argument types})$ variable as LHS. We apply the substitution
+\tmverbatim{sb} (or \tmverbatim{b\_sb}) to the RHS of these equations
+(\tmverbatim{b\_sb} if the LHS is in \tmverbatim{bvs}). We preserve the order
+of equations in the candidate list.
+
+\subsection{Joint constraint abduction}
+
+We further lose generality by using a heuristic search scheme instead of
+testing all combinations of simple abduction answers. In particular, our
+search scheme returns from joint abduction for types with a single answer,
+which eliminates deeper interaction between the sort of types and other sorts.
+Some amount of interaction is provided by the validation procedure, which
+checks for consistency of the partial answer, the premise and the conclusion
+of each branch, including consistency for other sorts.
+
+We accumulate simple abduction answers into the partial abduction answer, we
+set aside branches that do not have any answer satisfiable with the partial
+answer so far. After all branches have been tried and the partial answer is
+not an empty conjunction (i.e. not $\top$), we retry the set-aside branches.
+If during the retry, any of the set-aside branches fails, we add the partial
+answer to discarded answers -- which are avoided during simple abduction --
+and restart. Restart puts the set-aside branches to be tried first. If, when
+left with set-aside branches only, the partial answer is an empty conjunction,
+i.e. all the answer-contributing branches have been set aside, we fail --
+return $\bot$ from the joint abduction. This does not peform complete
+backtracking (no completeness guarantee), but is therefore quicker to report
+unsolvable cases and does sufficient backtracking. After an answer working for
+all branches has been found, we perform additional check, which encapsulates
+negative constraints introduced by the \tmverbatim{assert false} construct. If
+the check fails, we add the answer to discarded answers and repeat the search.
+
+If a partial answer becomes as strong as one of the discarded answers inside
+SCA, simple constraint abduction skips to find a different answer. The
+discarded answers are initialized with a discard list passed from the main
+algorithm.
+
+To check validity of answers, we use a modified variant of unification under
+quantifiers: unification with parameters, where the parameters do not interact
+with the quantifiers and thus can be freely used and eliminated. Note that to
+compute conjunction of the candidate answer with a premise, unification does
+not check for validity under quantifiers.
+
+Because it would be difficult to track other sort constraints while updating
+the partial answer, we discard numeric sort constraints in simple abduction
+algorithm, and recover them after the final answer for terms (i.e. for the
+type sort) is found.
+
+Searching for abduction answer can fail in only one way: we have set aside all
+the branches that could contribute to the answer. It is difficult to pin-point
+the culprit. We remember which branch caused the restart when the number of
+set-aside branches was the smallest. We raise exception \tmverbatim{Suspect}
+that contains the conclusion of that branch.
+
+The core algorithm shared across sorts is provided in the \tmverbatim{Joint}
+module.
+
+\subsection{Abduction for terms with Alien Subterms}\label{AlienSubterms}
+
+The JCAQPAS problem is more complex than simply substituting alien subterms
+with variables and performing joint constraint abduction on resulting
+implications. The ability to ``outsource'' constraints to the alien sorts
+enables more general answers to the target sort, in our case the term algebra
+$T (F)$. Term abduction will offer answers that cannot be extended to
+multisort answers.
+
+One might mitigate the problem by preserving the joint abduction for terms
+algorithm, and after a solution $\exists \bar{\alpha} .A$ is found,
+``{\tmem{dissociating}}'' the alien subterms (including variables) in $A$ as
+follows. We replace every alien subterm $n_s$ in $A$ (including variables,
+even parameters) with a fresh variable $\alpha_s$, which results in $A'$ (in
+particular $A' [\overline{\alpha_s} \assign \overline{n_s}] = A$). Subsets
+$A^i_p \wedge A^i_c = A^i \subset \overline{\alpha_s \dot{=} n_s}$ such that
+$\exists \bar{\alpha} \overline{\alpha_s} .A', \overline{A^i_p, A^i_c}$ is a
+JCAQPAS answer will be recovered automatically by a residuum-finding process
+at the end of \tmverbatim{ans\_typ}. [FIXME: this approach might not work.]
+This process is needed regardless of the ``dissociation'' issue, to uncover
+the full content of numeric sort constraints.
+
+To face efficiency of numerical abduction with many variables, we modify the
+approach. On the first iteration of the main algorithm, we remove alien
+subterms both from the branches and from the answer (the \tmverbatim{purge}
+function), but we do not perform other-sort abduction at all. On the next
+iteration, we do not purge alien subterms, neither from the branches nor from
+the answer, as we expect the dissociation in the partial answers (to predicate
+variables) from the first step to be sufficient. Other-sort abduction
+algorithms now have less work, because only a fraction of alien subterm
+variables $\alpha_s$ remain in the partial answers (see main algorithm in
+section \ref{MainAlgo}). They also have more information to work with, present
+in the instatiation of partial answers. However, this optimization violates
+completeness guarantees of the combination of sorts algorithm. To faciliate
+finding term abduction solutions that hold under the quantifiers, we
+substitute-out other sort variables, by variables more to the left in the
+quantifier, using equations from the premise.
+
+The dissociation interacts with the discard list mechanism. Since dissociation
+introduces fresh variables, no answers with alien subterms would be
+syntactically identical. When checking whether a partial answer should be
+discarded, in case alien subterm dissociation is {\tmem{on}}, we ignore alien
+sort subterms in the comparison.
+
+\subsection{Simple constraint abduction for linear
+arithmetics}\label{SCAlinear}
+
+For checking validity or satisfiability, we use {\tmem{Fourier-Motzkin
+elimination}}. To avoid complexities we only handle the rational number
+domain. To extend the algorithm to integers, {\tmem{Omega-test}} procedure as
+presented in {\cite{ArithQuantElim}} needs to be adapted. The major operations
+are:
+\begin{itemize}
+  \item {\tmem{Elimination}} of a variable takes an equation and selects a
+  variable that is not upstream, i.e. to the left in $\mathcal{Q}$ regarding
+  alternations, of any other variable of the equation, and substitutes-out
+  this variable from the rest of the constraint. The solved form contains an
+  equation for this variable.
+
+  \item {\tmem{Projection}} of a variable takes a variable $x$ that is not
+  upstream of any other variable in the unsolved part of the constraint, and
+  reduces all inequalities containing $x$ to the form $x \dot{\leqslant} a$ or
+  $b \dot{\leqslant} x$, depending on whether the coefficient of $x$ is
+  positive or negative. For each such pair of inequalities: if $b = a$, we add
+  $x \dot{=} a$ to implicit equalities; otherwise, we add the inequality $b
+  \dot{\leqslant} a$ to the unsolved part of the constraint.
+\end{itemize}
+We use elimination to solve all equations before we proceed to inequalities.
+The starting point of our algorithm is {\cite{ArithQuantElim}} section
+{\tmem{4.2 Online Fourier-Motzkin Elimination for Reals}}. We add detection of
+implicit equalities, and more online treatment of equations, introducing known
+inequalities on eliminated variables to the projection process. When implicit
+equalities have been found, we iterate the process to normalize them as well.
+
+Our abduction algorithm follows a familiar incrementally-generate-and-test
+scheme as in term abduction. There are two new ideas, which can also be
+applied to abduction in other domains. We build a lazy list of possible
+transformations with linear combinations involving equations $a$ implied by $D
+\wedge C$. We pair each inequality $c$ in $C$ with all inequalities $d$
+implied by $D$ which share a variable with $c$ and try out the abduction
+answers to $d \Rightarrow c$ as contributions to the partial abduction answer
+to $D \Rightarrow C$.
+
+To simplify the search in presence of a quantifier prefix, we preprocess the
+initial candidate by eliminating universally quantified variables:
+\begin{align*}
+  S &= [\overline{\beta_u} \assign \overline{t_u}] \text{ for }
+  \overline{\forall \beta_u} \subset \mathcal{Q} \text{ such that }
+  \mathcal{M} \vDash D \Rightarrow \dot{S},\\
+  \tmop{Rev}_{\forall} (\mathcal{Q}, \bar{\beta}, D, C) &= \{ c' | c \in C,
+  \text{if } \mathcal{M} \vDash \mathcal{Q}.c [\bar{\beta} \assign \bar{t}]
+  \text{ for some } \bar{t} \text{ then } c' = c \text{ else } c' = S (c) \}
+\end{align*}
+Before accepting a new atom into the partial answer, we check that it would
+not violate the quantifier conditions from the {\tmem{split}} phase of the
+main algorithm, and that the partial answer is satisfiable with all
+implication branches of the joint abduction problem. As part of the quantifier
+conditions, we ensure that the escaping parameters are upward in the
+constraint before prenexization, i.e. are parameters of the type of a parent
+definition (containing a given definition in its body) rather than a parallel
+definition. The check of satisfiability we call {\tmem{validation}}. For
+domains other than the term domain, validation also involves instantiating
+use-sites of recursive definitions with parts of the partial answer, split in
+a simplified way.
+
+Abduction algorithm:
+\begin{enumerate}
+  \item Let ${C^=}' = \widetilde{A_i} (C^=)$, resp. ${C^{\leqslant}}' =
+  \widetilde{A_i} (C^{\leqslant})$ where $C^=$, resp. $C^{\leqslant}$ are the
+  equations, resp. inequalities in $C$ and $\widetilde{A_i}$ is the
+  substitution according to equations in $A_i$. Let $D' = \widetilde{A_i}
+  \left( D \wedge {\nobreak} A_i \right)$ and ${D^=}'$ be the equations in
+  $D'$, i.e. substituted equations and implicit equalities. Let
+  ${D^{\leqslant}}'$ be a solved form of inequalities.
+  \begin{enumerate}
+    \item Let $C^=_0 = \tmop{Rev}_{\forall} \left( \mathcal{Q}, \bar{\beta} {,
+    D^=}' {, C^=}' \right)$ and $C^{\leqslant}_0 = \tmop{Rev}_{\forall} \left(
+    \mathcal{Q}, \bar{\beta} {, D^=}' {, C^{\leqslant}}' \right)$.
+  \end{enumerate}
+  \item Prepare the initial transformations from atoms ${a \in D^=}'$:
+  \begin{enumerate}
+    \item Add combinations $k^s a + b$ for $k = - n \ldots n, s = - 1, 1$ to
+    the stack of transformations to be tried for atoms $b$.
+
+    \item The final transformations have the form: $b \mapsto b + \Sigma_{a
+    \in D} k_a^{s_a} a$.
+  \end{enumerate}
+  \item Modify ${C^=}'$ to promote answers with variables rather than
+  constants, as in term abduction: For $\alpha_1 \dot{=} \tau, \ldots,
+  \alpha_n \dot{=} {\tau \in C^=}'$, form the substitution of subterms
+  $\alpha_1 \assign \alpha_i, \ldots, \alpha_n \assign \alpha_i, \tau \assign
+  \alpha_i$ (excluding $\alpha_i \assign \alpha_i$) where $\alpha_i$ is the
+  most upstream existential variable (or parameter) and $\tau$ is a constant.
+
+  \item Start from $\tmop{Acc} \assign \{ \}$ and $C_0 {\assign C^=}' {\wedge
+  C^{\leqslant}}'$. Handle atoms $a$ in $C_0 = a C_0'$, equations first.
+
+  \item Let $B = A_i \wedge D \wedge C_0' \wedge \tmop{Acc}$.
+
+  \item If $a$ is a tautology ($0 \dot{=} 0$ or $c \leq 0$ for $c \leqslant
+  0$) or $B \Rightarrow C$, repeat with $C_0 \assign C_0'$. Corresponds to
+  choice 1 of term abduction.
+
+  \item If $B \nRightarrow C$, for a candidate $a'$ generated for $a$,
+  starting with $a$, which passes validation against other branches in a joint
+  problem: $\tmop{Acc} \assign \tmop{Acc} \cup \{ a' \}$, or fail if all $a'$
+  fail.
+  \begin{enumerate}
+    \item If $a$ is an inequality, let $a_0$ be an abduction answer to $d
+    \Rightarrow \tmop{Rev}_{\forall} \left( \mathcal{Q}, \bar{\beta} {, D^=}',
+    \widetilde{\tmop{Acc}^=} (a) \right)$, where $d$ belongs to the solved
+    form inequalities implied by $D'$. Otherwise, let $a_0 =
+    \widetilde{\tmop{Acc}^=} (a)$.
+
+    \item Sort the candidates $a_0$ in order of decreasing value, described
+    below. Let $a'$ be $a_0$ with some ${D^=}'$-derived transformation
+    applied.
+    \begin{itemize}
+      \item We increase the value of $a_0$ for each variable that is bound by
+      $a_0$ on the side that it is unbound in $B$. We decrease the value of
+      $a_0$ for:
+      \begin{itemize}
+        \item its size, proportionally to the sum of nominators and
+        denominators,
+
+        \item containing a constant term,
+
+        \item containing parameters from multiple invariants,
+
+        \item introducing an implicit equality,
+
+        \item binding a variable by a constant on the side where it is already
+        bounded by $B$,
+
+        \item binding a variable by a constant on the right (i.e. upper
+        bound),
+
+        \item optionally, being less general than some other candidate, modulo
+        $B$,
+
+        \item we include the value of inequalities implied by the candidate
+        together with the partial answer (but not the partial answer alone)
+        and not holding when parameters are universally quantified (see
+        {\tmem{atomization}}).
+      \end{itemize}
+      The score determines the order in which atoms are tried.
+
+      \item Currently, we do not perform transformations when $a_0$ is an
+      inequality, for simplicity and speed at cost of missing some answers.
+      However, we eliminate the universal variables, i.e. we use
+      $\tmop{Rev}_{\forall}$ above. If it proves necessary, we will also try
+      the transformations for the inequalities. For example, by trying all
+      candidates $a_0$ before proceeding to the next transformation.
+    \end{itemize}
+    \item If $A_i \wedge (\tmop{Acc} \cup \{ a' \})$ (resp. $A_i \wedge
+    (\tmop{Acc} \cup \{ a'' \})$) does not pass validation for all $a'$,
+    backtrack.
+
+    \item If $A_i \wedge (\tmop{Acc} \cup \{ a' \})$ (resp. $A_i \wedge
+    (\tmop{Acc} \cup \{ a'' \})$) passes validation, repeat from step 5 with
+    $C_0 \assign C_0', \tmop{Acc} \assign \tmop{Acc} \cup \{ a' \}$ (resp.
+    $\tmop{Acc} \assign \tmop{Acc} \cup \{ a'' \}$).
+  \end{enumerate}
+  \item The answers are $A_{i + 1} = A_i \wedge \tmop{Acc}$.
+\end{enumerate}
+We precompute the tranformation variants to try out. The parameter $n$ is
+called \tmverbatim{abd\_rotations} and defaults to a small value (currently
+3).
+
+To check whether $B \Rightarrow C$, we check for each $c \in C$:
+\begin{itemize}
+  \item if $c = x \dot{=} y$, that $A (x) = A (y)$, where $A (\cdummy)$ is the
+  substitution corresponding to equations and implicit equalities in $A$;
+
+  \item if $c = x \dot{\leqslant} y$, that $B \wedge y \dot{<} x$ is not
+  satisfiable.
+\end{itemize}
+We use the \tmverbatim{nums} library for exact precision rationals.
+
+To find the abduction answers to $d \Rightarrow c$, pick a common variable
+$\alpha \in \tmop{FV} (d) \cap \tmop{FV} (c)$ or the constant $\alpha = 1$. We
+have four possibilities:
+\begin{enumerate}
+  \item $d \Leftrightarrow \alpha \leqslant d_{\alpha}$ and $c \Leftrightarrow
+  \alpha \leqslant c_{\alpha}$: the abduction answers are $c$ and $d_{\alpha}
+  \leqslant c_{\alpha}$,
+
+  \item $d \Leftrightarrow \alpha \leqslant d_{\alpha}$ and $c \Leftrightarrow
+  c_{\alpha} \leqslant \alpha$: the abduction answer is only $c$,
+
+  \item $d \Leftrightarrow d_{\alpha} \leqslant \alpha$ and $c \Leftrightarrow
+  \alpha \leqslant c_{\alpha}$: the abduction answer is only $c$,
+
+  \item $d \Leftrightarrow d_{\alpha} \leqslant \alpha$ and $c \Leftrightarrow
+  c_{\alpha} \leqslant \alpha$: the abduction answers are $c$ and $c_{\alpha}
+  \leqslant d_{\alpha}$.
+\end{enumerate}
+Thanks to cases (1) and (4) above, the abduction algorithm can find some
+answers which are not fully maximal. The joint constraint abduction algorithm
+can help in some of the remaining cases where fully maximal abduction is
+insufficient for some implications, by solving simpler implications first.
+
+We provide an optional optimization: we do not pass, in the first call to
+numerical abduction (the second iteration of the main algorithm), branches
+that contain unary predicate variables in the conclusion, i.e. we only use the
+``non-recursive'' branches. Other optimizations that we use are: iterative
+deepening on the constant $n$ used to generate $k^s$ factors. We also
+constrain the algorithm by filtering out transformations that contain ``too
+many'' variables, which can lead to missing answers if the setting
+\tmverbatim{abd\_prune\_at} -- ``too many'' -- is too low. Similarly to term
+abduction, we count the number of steps of the loop and fail if more than
+\tmverbatim{abd\_timeout\_count} steps have been taken.
+
+\section{Constraint Generalization}
+
+{\tmem{Constraint generalization}} answers are the maximally specific
+conjunctions of atoms that are implied by each of a given set of conjunction
+of atoms. In case of term equations the disjunction elimination algorithm is
+based on the {\tmem{anti-unification}} algorithm. In case of linear arithmetic
+inequalities, disjunction elimination is exactly finding the convex hull of a
+set of possibly unbounded polyhedra. We employ our unification algorithm to
+separate sorts. Since as a result we do not introduce variables for
+{\tmem{alien subterms}}, we include the variables introduced by
+anti-unification in constraints sent to disjunction elimination for their
+respective sorts. We use ``disjunction elimination'' as a synonym of
+``constraint generalization''.
+
+The adjusted algorithm looks as follows:
+\begin{enumerate}
+  \item Let $\wedge_s D_{i, s} \equiv \tmmathbf{U} (D_i)$ where $D_{i, s}$ is
+  of sort $s$, be the result of our sort-separating unification.
+
+  \item For the sort $s_{\tmop{ty}}$:
+  \begin{enumerate}
+    \item Let $V = \{ x_j, \overline{t_{i, j}} | \forall i \exists t_{i, j}
+    .x_j \dot{=} t_{i, j} \in D_{i, s_{\tmop{ty}}} \}$.
+
+    \item Let $G = \{ \bar{\alpha}_j, u_j, \overline{\theta_{i, j}} |
+    \theta_{i, j} = [\bar{\alpha}_j \assign \bar{g}_j^i], \theta_{i, j} (u_j)
+    = t_{i, j} \}$ be the most specific anti-unifiers of $\overline{t_{i, j}}$
+    for each $j$.
+
+    \item Let $D_i^u = \wedge_j \bar{\alpha}_j \dot{=} \bar{g}_j^i$ and $D_i^g
+    = D_{i, s_{\tmop{ty}}} \wedge D_i^u$.
+
+    \item Let $D^v_i = \{ x \dot{=} y | x \dot{=} t_1 \in D_i^g, y \dot{=} t_2
+    \in D_i^g, D_i^g \vDash t_1 \dot{=} t_2 \}$.
+
+    \item Let $A_{s_{\tmop{ty}}} = \wedge_j x_j \dot{=} u_j \wedge \bigcap_i
+    (D_i^g \wedge D_i^v)$ (where conjunctions are treated as sets of conjuncts
+    and equations are ordered so that only one of $a \dot{=} b, b \dot{=} a$
+    appears anywhere), and $\bar{\alpha}_{s_{\tmop{ty}}} =
+    \overline{\bar{\alpha}_j}$.
+
+    \item Let $\wedge_s D^u_{i, s} \equiv D^u_i$ for $D^u_{i, s}$ of sort $s$.
+  \end{enumerate}
+  \item For sorts $s \neq s_{\tmop{ty}}$, let $\exists \bar{\alpha}_s .A_s =
+  \tmop{DisjElim}_s (\overline{D_i^s \wedge D^u_{i, s}})$.
+
+  \item The answer is $\exists \overline{\overline{\alpha^j_i}}
+  \overline{\bar{\alpha}_s} . \wedge_s A_s$.
+\end{enumerate}
+We simplify the result by substituting-out redundant answer variables.
+
+We follow the anti-unification algorithm provided in {\cite{AntiUnifAlg}},
+fig. 2.
+
+\subsection{Extended convex hull}
+
+{\cite{ConvexHull}} provides a polynomial-time algorithm to find the
+half-space represented convex hull of closed polytopes. It can be generalized
+to unbounded polytopes -- conjunctions of linear inequalities. Our
+implementation is inspired by this algorithm but very much simpler, at cost of
+losing the optimality requirement.
+
+First we find among the given inequalities those which are also the faces of
+resulting convex hull. The negation of such inequality is not satisfiable in
+conjunction with any of the polytopes -- any of the given sets of
+inequalities. Next we iterate over {\tmem{ridges}} touching the selected
+faces: pairs of the selected face and another face from the same polytope. We
+rotate one face towards the other: we compute a convex combination of the two
+faces of a ridge. We add to the result those half-spaces whose complements lie
+outside of the convex hull (i.e. negation of the inequality is unsatisfiable
+in conjunction with every polytope). For a given ridge, we add at most one
+face, the one which is farthest away from the already selected face, i.e. the
+coefficient of the selected face in the convex combination is smallest. We
+check a small number of rotations, where the algorithm from
+{\cite{ConvexHull}} would solve a linear programming problem to find the
+rotation which exactly touches another one of the polytopes.
+
+When all variables of an equation $a \dot{=} b$ appear in all branches $D_i$,
+we can turn the equation $a \dot{=} b$ into pair of inequalities $a \leqslant
+b \wedge b \leqslant a$. We eliminate all equations and implicit equalities
+which contain a variable not shared by all $D_i$, by substituting out such
+variables. We pass the resulting inequalities to the convex hull algorithm.
+Separately, we compute the equations common to all branches, because the
+convex hull algorithm is not guaranteed to recover them.
+
+\subsection{Issues in inferring postconditions}\label{NumConv}
+
+Although finding recursive function invariants -- predicate variables solved
+by abduction -- could theoretically fail to converge for both the type sort
+and the numerical sort constraints, neither problem was observed. Finding
+existential type constraints can only fail to converge for numerical sort,
+because solutions are expected to decrease in strength. But such diverging
+numerical constraints are commonplace. The main algorithm starts by performing
+disjunction elimination only on implication branches corresponding to
+non-recursive cases, i.e. without binary predicate variables in premise (or
+unary predicate variables in conclusion). This generates a stronger constraint
+than the correct one. Subsequent iterations include all branches in
+disjunction elimination, weakening the constraints, and so still weaker
+constraints are fed to disjunction elimination in each following step. To
+ensure convergence of the numerical part, starting from some step of the main
+loop, we compare consecutive solutions and extrapolate the trend. Currently we
+simply intersect the sets of atoms, but first we expand equations into pairs
+of inequalities.
+
+We ``lift'' variables escaping the scope of a postcondition by renaming them
+to fresh variables, which are added to the answer variables of generalization.
+We apply this renaming ater anti-unification, prior to performing
+generalization in other domains. We pass to other domains as parameters to
+preserve only non-escaping variables. The non-escaping variables are these
+which have in their scope a variable $\alpha_K$, passed as argument to the
+generalization algorithm.
+
+Disjunction elimination limited to non-recursive branches, the initial
+iteration of postcondition inference, will often generate constraints that
+contradict other branches. For another iteration to go through, the partial
+solutions need to be consistent. Therefore we filter the constraints using the
+same validation mechanism as in abduction. We add atoms to a constraint
+greedily, but to favor relevant atoms, we do the filtering while computing the
+connected component of disjunction elimination result. See the details of the
+main algorithm in section \ref{MainAlgoBody}.
+
+While reading section \ref{MainAlgoBody}, you will notice that postconditions
+are not subjected to stratification. This is because the type system does not
+support nested existential types.
+
+In \tmverbatim{simplify\_dsjelim}, we try to preserve alien variables that are
+parameters rather than substituting them by constants. A parameter can only
+equal a constant if not all branches have been considered for disjunction
+elimination. The parameter is both as informative as the constant, and less
+likely to contradict other branches.
+
+\subsection{Abductive disjunction elimination given quantifier prefix}
+
+{\tmem{Global variables}} here are the variables shared by all disjuncts, i.e.
+$\cap_i \tmop{FV} (D_i)$, remaining variables are {\tmem{non-global}}. Recall
+that for numerical disjunction elimination, we either substitute-out a
+non-global variable in a branch if it appears in an equation, or we drop the
+inequalities it appers in if it is not part of any equation. Non-global
+variables can also pose problems for the term sort, by forcing disjunction
+elimination answers to be too general. When inferring the type for a function,
+which has a branch that does not use one of arguments of the function, the
+existential type inferred would hide the corresponding information in the
+result, even if the remaining branches assume the argument has a single
+concrete type. We would like the corresponding non-local variable to resolve
+to the concrete type suggested by other branches of the resulting constraint.
+
+We extend the notion of disjunction elimination: substitution $U$ and solved
+form $\exists \bar{\alpha} .A$ is an answer to {\tmem{abductive disjunction
+elimination}} problem $\overline{D_i}$ given a quantifier prefix $\mathcal{Q}$
+when:
+\begin{enumerate}
+  \item $(\forall i) \vDash U (D_i) \Rightarrow \exists \bar{\alpha}
+  \backslash \tmop{FV} (U) .A$;
+
+  \item If $\alpha \in \tmop{Dom} (U)$, then $(\exists \alpha) \in
+  \mathcal{Q}$ -- variables substituted by $U$ are existentially quantified;
+
+  \item $(\forall i) \vDash \forall (\tmop{Dom} (U)) \exists (\tmop{FV} (D_i)
+  \backslash \tmop{Dom} (U)) .D_i$.
+\end{enumerate}
+The sort-integrating algorithm essentially does not change:
+\begin{enumerate}
+  \item Let $\wedge_s D_{i, s} \equiv \tmmathbf{U} (D_i)$ where $D_{i, s}$ is
+  of sort $s$, be the result of our sort-separating unification.
+
+  \item For the sort $s_{\tmop{ty}}$:
+  \begin{enumerate}
+    \item Let $V = \{ x_j, \overline{t_{i, j}} | \forall i \exists t_{i, j}
+    .x_j \dot{=} t_{i, j} \in D_{i, s_{\tmop{ty}}} \}$.
+
+    \item Let $G = \{ \bar{\alpha}_j, g_j, u_j, \overline{\theta_{i, j}} |
+    \theta_{i, j} = [\bar{\alpha}_j \assign \bar{g}_j^i], \theta_{i, j} (g_j)
+    = (\wedge_{k \leqslant j} u_k) (t_{i, j}) \}$ be the most specific
+    anti-unifiers of $\overline{ (\wedge_{k \leqslant j} u_k) (t_{i, j})}$ for
+    each $j$, where $\wedge_j u_j$ is the resulting $U $.
+
+    \item Let $D_i^u = \wedge_j \bar{\alpha}_j \dot{=} \bar{g}_j^i$ and $D_i^g
+    = D_{i, s_{\tmop{ty}}} \wedge D_i^u$.
+
+    \item Let $D^v_i = \{ x \dot{=} y | x \dot{=} t_1 \in D_i^g, y \dot{=} t_2
+    \in D_i^g, D_i^g \vDash t_1 \dot{=} t_2 \}$.
+
+    \item Let $A_{s_{\tmop{ty}}} = \wedge_j x_j \dot{=} g_j \wedge \bigcap_i
+    (D_i^g \wedge D_i^v)$ (where conjunctions are treated as sets of conjuncts
+    and equations are ordered so that only one of $a \dot{=} b, b \dot{=} a$
+    appears anywhere), and $\bar{\alpha}_{s_{\tmop{ty}}} =
+    \overline{\bar{\alpha}_j}$.
+
+    \item Let $\wedge_s D^u_{i, s} \equiv D^u_i$ for $D^u_{i, s}$ of sort $s$.
+  \end{enumerate}
+  \item For sorts $s \neq s_{\tmop{ty}}$, let $\exists \bar{\alpha}_s .A_s =
+  \tmop{DisjElim}_s (\overline{D_i^s \wedge D^u_{i, s}})$.
+
+  \item The answer is substitution $U = \wedge_j u_j$ and solved form $\exists
+  \overline{\overline{\alpha^j_i}} \overline{\bar{\alpha}_s} . \wedge_s A_s$.
+\end{enumerate}
+Our current generalized anti-unification algorithm:
+\begin{align*}
+  \tmop{au}_{U, G} (t ; \ldots ; t) &= \varnothing, t, U, G\\
+  \tmop{au}_{U, G} (f (\bar{t}^1) ; \ldots ; f (\bar{t}^n)) &=
+  \bar{\alpha}, f (\bar{g}), U', G'\\
+  \text{where \ } \bar{\alpha}, \bar{g}, U', G' &= \tmop{aun}_{U, G}
+  (\bar{t}^1 ; \ldots ; \bar{t}^n)\\
+  \tmop{au}_{U, G} (t_1 ; \ldots ; t_n) &= \varnothing, \alpha, U, G\\
+  \text{when} & ([t_1 ; \ldots ; t_n] \mapsto \alpha) \in G\\
+  \tmop{au}_{U, G} (\ldots ; \beta_i ; \ldots ; f (\bar{t}^j) ; \ldots \text{
+  as } \bar{t}) &= \bar{\alpha} \bar{\alpha}', g, U'', G'\\
+  \text{where \ } \bar{\alpha}', g, U'', G' &= \tmop{au}_{U', G} (\bar{t}
+  [\beta_i \assign f (\bar{\alpha})])\\
+  U' &= U [\beta_i \assign f (\bar{\alpha})] \wedge \beta_i \dot{=} f
+  (\bar{\alpha})\\
+  \text{when} & \exists \beta_i \in \mathcal{Q} \text{, treat }
+  \bar{\alpha} \text{ as quantified with } \exists \beta_i\\
+  \tmop{au}_{U, G} (\ldots ; \beta_i ; \ldots ; \beta_j ; \ldots \text{ as }
+  \bar{t}) &= \bar{\alpha}', g, U'', G'\\
+  \text{where \ } \bar{\alpha}', g, U'', G' &= \tmop{au}_{U', G} (\bar{t}
+  [\beta_i \assign \beta_j])\\
+  U' &= U [\beta_i \assign \beta_j] \wedge \beta_i \dot{=} \beta_j\\
+  \text{when} & \exists \beta_i \in \mathcal{Q}, \beta_j
+  \leqslant_{\mathcal{Q}} \beta_i\\
+  \tmop{au}_{U, G} (t_1 ; \ldots ; t_n) &= \alpha, \alpha, U, ([t_1 ;
+  \ldots ; t_n] \mapsto \alpha) G\\
+  \text{otherwise,} & \text{where } \alpha \# \tmop{FV} (t_1 ; \ldots ;
+  t_n, U, G)\\
+  \tmop{aun}_{U, G} (\varnothing) &= \varnothing, \varnothing, U, G\\
+  \tmop{aun}_{U, G} (\varnothing ; \ldots) &= \varnothing, \varnothing, U,
+  G\\
+  \tmop{aun}_{U, G} (t^1_1, \bar{t}^1 ; \ldots ; t^n_1, \bar{t}^n) &=
+  \bar{\alpha} \bar{\alpha}', g \bar{g}', U'', G''\\
+  \text{where \ } \bar{\alpha}, g, U', G' &= \tmop{au}_{U, G} (t_1^1 ;
+  \ldots ; t_1^n)\\
+  \text{and \ } \bar{\alpha}', \bar{g}', U'', G'' &= \tmop{aun}_{U', G'}
+  (\bar{t}^1 ; \ldots ; \bar{t}^n)
+\end{align*}
+The notational shorthand $\ldots ; \beta_i ; \ldots ; f (\bar{t}^j) ; \ldots$
+represents the case where all terms are either existential variables or start
+with a function symbol $f$. Similarly, $\ldots ; \beta_i ; \ldots ; \beta_j ;
+\ldots$ represents the case when there is a variable $\beta_j$ such that all
+terms are either $\beta_j$ or are existential variables to the right of
+$\beta_j$ in the quantifier.
+
+The task of disjunction elimination is to find postconditions. Usually, it is
+beneficial to make the postcondition, i.e. the existential type that is the
+return type of a function, more specific, at the expense of making the overal
+type of the function less general. To this effect, disjunction elimination,
+just as abduction takes invariant parameters $\bar{\beta}$. We replace
+conditions $\exists \beta_i \in \mathcal{Q}$ above by $\beta_i \in \bar{\beta}
+\vee \exists \beta_i \in \mathcal{Q}$. Recall that the right-hand-side (RHS)
+variable $\beta_j$ can in general be universally quantified: $\forall \beta_j
+\in \mathcal{Q}$. We exclude universal non-parameter RHS when a parameter is
+present: if for any $\beta_i$, $\beta_i \in \bar{\beta}$, then for all
+$\beta_i$ including RHS, $\beta_i \in \bar{\beta} \vee \exists \beta_i \in
+\mathcal{Q}$. Note that having weaker postconditions also results in correct
+types, just not the intended ones. In rare cases a weaker postcondition but a
+more general invariant can be beneficial. To this effect, the option
+\tmverbatim{-{\nobreak}more\_existential} turns off generating the
+substitution entries when the RHS is a variable, i.e. the case $\tmop{au}_{U,
+G} (\ldots ; \beta_i ; \ldots ; \beta_j ; \ldots \text{ as } \bar{t})$ is
+skipped.
+
+Due to greater flexibility of the numerical domain, abductive extension of
+numerical disjunction elimination does not seem necessary and is turned off by
+default. It could take a similar form, we experiment with the following
+heuristic. If atoms specific to a disjunct (i.e. not shared by all disjuncts)
+do not contain a variable, do not include the disjunct when considering
+inclusion of inequalities containing the variable in the constraint
+generalization answer.
+
+\subsection{Incorporating negative constraints}\label{NegElim}
+
+We call a {\tmem{negative constraint}} an implication $D \Rightarrow
+\tmmathbf{F}$ in the normalized constraint $\mathcal{Q}. \wedge_i (D_i
+\Rightarrow C_i)$, and we call $D$ the {\tmem{negated constraint}}. Such
+constraints are generated for pattern matching branches whose right-hand-side
+is the expression \tmverbatim{assert false}. A generic approach to account for
+negative constraints is as follows. We check whether the solution found by
+multisort abduction contradicts the negated constraints. If some negated
+constraint is satisfiable, we discard the answer and ``fall back'' to try
+finding another answer. Unfortunately, this approach is insufficient when the
+answer sought for is not among the maximally general answers to the remaining,
+{\tmem{positive part}} of the constraint. Therefore, we introduce
+{\tmem{negation elimination}}.
+
+For the numerical sort, our implementation of negation elimination can produce
+too strong constraints when the numerical domain is intended to contain
+non-integer rational numbers, and can be turned off by the
+\tmverbatim{-no\_int\_negation} option. It can also produce too weak
+constraints, because it produces at most one atom for a given negated
+constraint. If the abduction answer for terms does already contradict a
+negated constraint $D$, we are done. Otherwise, let $D = c_1 \wedge \ldots
+\wedge c_n$. For numerical sort atoms $c_i$, either drop them from
+consideration or convert their negation $\neg c_i$ into $d_i$ or $d_{i_1} \vee
+d_{i_2}$ as follows. The conversion assumes that the numerical domain is
+integers. We convert an inequality $w \leqslant 0$, e.g. $\frac{1}{3} x -
+\frac{1}{2} y - 2 \leqslant 0$, to $- kw + 1 \leqslant 0$, e.g. $3 y - 2 x +
+13 \leqslant 0$, where $k$ is the common denominator so that $kw$ has only
+integer numbers. Note that $\neg (w \leqslant 0) \Leftrightarrow w > 0
+\Leftrightarrow - w < 0 \Leftrightarrow - kw < 0 \Leftarrow - kw + 1 \leqslant
+0$. Similarly, we convert an equation $w \dot{=} 0$ to inequalities $- kw + 1
+\leqslant 0 \vee kw + 1 \leqslant 0$. Note that $\neg (w \geqslant 0)
+\Leftrightarrow w < 0 \Leftrightarrow kw < 0 \Leftarrow kw + 1 \leqslant 0$.
+In both cases the implications $\Leftarrow$ would be equivalences if the
+numerical domain was integers rather than rational numbers. At present, we
+ignore {\tmem{opti}} atoms. The disjunct $d_i$ is a conjunction of
+inequalities if $c_i$ is a {\tmem{subopti}} atom.
+
+Assuming that each negative constraint points to a single atomic fact, we try
+to find one disjunct $d_i$, resp. $d_{i_1}$ or $d_{i_2}$, corresponding to
+$\neg c_i$, discarding those disjuncts that contradict any implication branch.
+Specifically, let $\mathcal{Q}. \wedge_i (D_i \Rightarrow C_i)$ be the
+constraint we solve, and let $\exists \bar{\alpha} .A$ be a term abduction
+answer for $\mathcal{Q}. \wedge_{i : C_i \neq \tmmathbf{F}} (D_i \Rightarrow
+C_i)$. We search for $i$ such that for all $k$ with $C_k \neq \tmmathbf{F}$
+and $D_k$ satisfiable, $d_i \wedge A \wedge D_k \wedge C_k$ is satisfiable. We
+provide a function $\tmop{NegElim} (\neg D, \overline{B_i}) = d_{i_0}$, where
+$d_{i_0}$ is the biggest, syntactically, such atom, and $B_i = A \wedge D_i
+\wedge C_i$.
+
+Unfortunately, for the sort of terms we do not have well-defined
+representation of dis-equalities not using negations. The generic approach of
+relying on backtracking to find another abduction answer is more useful for
+terms than for the numeric sort. It falls short, however, when negation was
+intended to prevent the answer from being too general. Ideally, we would
+introduce disequation atoms $\tau \dot{\neq} \tau$ and follow the scheme we
+use for the numerical sort. For now, we only cover a very specific use of
+negation, to discriminate among type-level ``enumeration''. We limit negation
+elimination to considering atoms of the form $\beta \dot{=} \varepsilon_1$,
+and contradict them by introducing atoms $\beta \dot{=} \varepsilon_2$, for
+types $\varepsilon_1 \neq \varepsilon_2$ without parameters which we call
+{\tmem{phantom enumerations}}. The variables $\beta$ are limited to the answer
+variables generated in the previous iteration of the main algorithm. The
+nullary datatype constructor $\varepsilon_2$ is picked so that the atom is
+valid, using the same validation procedure as the one passed to the abduction
+algorithm. The heuristic defines phantom enumerations as nullary phantom types
+that do not share datype parameter position (in GADT constructor definitions)
+with non-enumeration types. When the equations derived for different negated
+constraints involve a common variable as the left-hand-side, we select a
+common right-hand-side. In the end, we only introduce the negation elimination
+result to the answer when a single disjunct remains.
+
+Since the {\tmem{discard}} (or taboo) list used by backtracking is based on
+complete answers, it is preferable to perform negation elimination prior to
+abduction. Otherwise, the search might fall into a loop where abduction keeps
+returning the same answer, since it is more general than the discarded answer
+incorporating negation elimination result.
+
+\section{{\tmem{opti}} and {\tmem{subopti}}: {\tmem{minimum}} and
+{\tmem{maximum}} relations in \tmverbatim{num}}\label{OptiAtoms}
+
+We extend the numerical domain with relations {\tmem{opti}} and
+{\tmem{subopti}} defined below. Operations {\tmem{min}} and {\tmem{max}} can
+then be defined using it. Let $k, v, w$ be any linear combinations. Note that
+the relations are introduced to smuggle in a limited form of disjunction into
+the solved forms.
+\begin{align*}
+  \tmop{opti} (v, w) &= v \leqslant 0 \wedge w \leqslant 0 \wedge (v
+  \dot{=} 0 \vee w \dot{=} 0)\\
+  k \dot{=} \min (v, w) &\equiv \tmop{opti} (k - v, k - w)\\
+  k \dot{=} \max (v, w) &\equiv \tmop{opti} (v - k, w - k)\\
+  \tmop{subopti} (v, w) &= v \leqslant 0 \vee w \leqslant 0\\
+  k \leqslant \max (v, w) &\equiv \tmop{subopti} (k - v, k - w)\\
+  \min (v, w) \leqslant k &\equiv \tmop{subopti} (v - k, w - k)
+\end{align*}
+In particular, $\tmop{opti} (v, w) \equiv \max (v, w) \dot{=} 0$ and
+$\tmop{subopti} (v, w) \equiv \min (v, w) \leqslant 0$. We call an
+{\tmem{opti}} or {\tmem{subopti}} atom {\tmem{directed}} when there is a
+variable $n$ that appears in $v$ and $w$ with the same sign. We do not
+prohibit undirected {\tmem{opti}} or {\tmem{subopti}} atoms, but we do not
+introduce them, to avoid bloat.
+
+For simplicity, we do not support {\tmem{min}} and {\tmem{max}} as subterms in
+concrete syntax. Instead, we parse atoms of the form
+\tmverbatim{k=min($\ldots$, $\ldots$)}, resp. \tmverbatim{k=max($\ldots$,
+$\ldots$)} into the corresponding {\tmem{opti}} atoms, where \tmverbatim{k} is
+any numerical term. Similarly for {\tmem{subopti}}. We also print directed
+{\tmem{opti}} and {\tmem{subopti}} atoms using the syntax with $\min$ and
+$\max$expressions. Not to pollute the syntax with a new keyword, we use
+concrete syntax \tmverbatim{min\textbar max($\ldots$, $\ldots$)} for parsing
+arbitrary, and printing non-directed, {\tmem{opti}} atoms, and
+\tmverbatim{min\textbar\textbar max($\ldots$, $\ldots$)} for {\tmem{subopti}}
+respectively.
+
+If need arises, in a future version, we can extend {\tmem{opti}} to a larger
+arity $N$.
+
+\subsection{Normalization, validity and implication checking}
+
+In the solved form producing function \tmverbatim{solve\_aux}, we treat
+{\tmem{opti}} clauses in an efficient but incomplete manner, doing a single
+step of constraint solving. We include the {\tmem{opti}} terms in processed
+inequalities. After equations have been solved, we apply the substitution to
+the {\tmem{opti}} and {\tmem{subopti}} disjunctions. When one of the
+{\tmem{opti}} resp. {\tmem{subopti}} disjunct terms becomes contradictory or
+the disjunct terms become equal, we include the other in implicit equalities,
+resp. in inequalities to solve. When one of the {\tmem{opti}} or
+{\tmem{subopti}} terms becomes tautological, we drop the disjunction. Recall
+that we iterate calls of \tmverbatim{solve\_aux} to propagate implicit
+equalities.
+
+We do not perform case splitting on {\tmem{opti}} and {\tmem{subopti}}
+disjunctions, therefore some contradictions may be undetected. However,
+abduction and disjunction elimination currently perform upfront case splitting
+on {\tmem{opti}} and {\tmem{subopti}} disjunctions, sometimes leading to
+splits that a smarter solver would avoid.
+
+\subsection{Abduction}
+
+We eliminate {\tmem{opti}} and {\tmem{subopti}} in premises by expanding the
+definition and converting the branch into two branches, e.g. $D \wedge (v
+\dot{=} 0 \vee w \dot{=} 0) \Rightarrow C$ into $(D \wedge v \dot{=} 0
+\Rightarrow C) \wedge (D \wedge w \dot{=} 0 \Rightarrow C)$. Recall that an
+{\tmem{opti}} atom also implies inequalities $v \leqslant \wedge w \leqslant
+0$ assumed to be in $D$ above. This is one form of {\tmem{case splitting}}: we
+consider cases $v \dot{=} 0$ and $w \dot{=} 0$, resp. $v \leqslant 0$ and $w
+\leqslant 0$, separately. We do not eliminate {\tmem{opti}} and
+{\tmem{subopti}} in conclusions. Rather, we consider whether to keep or drop
+it in the answer, like with other candidate atoms. The transformations apply
+to an {\tmem{opti}} atom by applying to both its arguments.
+
+Generating a new {\tmem{opti}} atom for inclusion in an answer means finding a
+pair of equations such that the following conditions hold. Each equation,
+together with remaining atoms of an answer but without the remaining equation
+selected, is a correct answer to a simple abduction problem. The equations
+selected share a variable and are oriented so that the variable appears with
+the same sign in them. The resulting {\tmem{opti}} atom passes the validation
+test for joint constraint abduction. We may implement generating new
+{\tmem{opti}} atoms for abduction answers in a future version, when need
+arises. Currently, we only generate new {\tmem{opti}} and {\tmem{subopti}}
+atoms for postconditions, i.e. during disjunction elimination.
+
+\subsection{Constraint generalization}
+
+We eliminate {\tmem{opti}} and {\tmem{subopti}} atoms prior to finding the
+extended convex hull of $\overline{D_i}$ by expanding the definition and
+converting the disjunction $\vee_i D_i$ to disjunctive normal form. This is
+another form of case splitting.
+
+In addition to finding the extended convex hull, we need to discover
+{\tmem{opti}} relations that are implied by $\vee_i D_i$. We select these
+faces of the convex hull which also appear as an equation in some disjuncts.
+Out of these faces, we find all minimal covers of size 2, i.e. pairs of faces
+such that in each disjunct, either one or the other linear combination appears
+as an equation. We only keep pairs of faces that share a same-sign variable.
+For the purposes of detecting {\tmem{opti}} relations, we need to perform
+transitive closure of the extended convex hull equations and inequalities,
+because the redundant inequalities might be required to find a cover.
+
+Finding {\tmem{subopti}} atoms is similar. We find all minimal covers of size
+2, i.e. pairs of inequalities such that one or the other appears in each
+disjunct. We only keep pairs of inequalities that share a same-sign variable.
+
+We provide an \tmverbatim{initstep\_heur} function for the numerical domain to
+remove {\tmem{opti}} atoms of the form $k \dot{=} \min (c, v)$, $k \dot{=}
+\min (v, c)$, $k \dot{=} \max (c, v)$ or $k \dot{=} \min (v, c)$ for a
+constant $c$, similarly for {\tmem{subopti}} atoms, while in initial
+iterations where disjunction elimination is only performed for non-recursive
+branches.
+
+We need to further extend the notion of (abductive) constraint generalization,
+to achieve the results required for postcondition inference. For constraint
+branches $\overline{D_i \Rightarrow C_i}$, we need not only the disjuncts
+$\overline{D_i \wedge C_i}$, but also the premises $\overline{D_i}$. We keep
+{\tmem{opti}} and {\tmem{subopti}} atoms $\tmop{opti} (v, w), \tmop{subopti}
+(v, w)$ such that either both $v \leqslant w$ and $w \leqslant v$ are
+{\tmem{satisfiable with}} all {\tmem{implication branches}}, or neither is. An
+atom $c$ is satisfiable with implication $D_i \Rightarrow C_i$ here, when
+either $c \wedge D_i$ is not satisfiable, or $c \wedge D_i \wedge C_i$ is
+satisfiable. The underlying idea is that since {\tmem{opti}} and
+{\tmem{subopti}} atoms express a disjunction, resp. $v \leqslant 0 \wedge w
+\leqslant 0 \wedge (v \dot{=} 0 \vee w \dot{=} 0)$ and $v \leqslant 0 \vee w
+\leqslant 0$, they are meaningful when both cases of the disjunction can
+obtain under some circumstances. When only one of the atoms, say $v \leqslant
+w$, is satisfiable with all implication branches, we make an abductive guess
+that $v \leqslant w$.
+
+\section{Solving for Predicate Variables}\label{MainAlgo}
+
+As we decided to provide the first solution to abduction problems, we
+similarly simplify the task of solving for predicate variables. Instead of a
+tree of solutions being refined, we have a single sequence which we unfold
+until reaching fixpoint or contradiction. Another choice point besides
+abduction in the original algorithm is the selection of invariants that leaves
+a consistent subset of atoms as residuum. Here we also select the first
+solution found. We introduce a form of backtracking, described in section
+\ref{Details}.
+
+\subsection{Invariant Parameter Candidates}
+
+We start from the variables $\beta_{\chi}$ that participate in negative
+occurrences of predicate variables: $\chi (\beta_{\chi})$ or $\chi
+(\beta_{\chi}, \alpha)$. We select sets of variables $\beta_{\chi}
+\bar{\zeta}^{\chi}$, the {\tmem{parameter candidates}}, by considering all
+atoms of the generated constraints. $\bar{\zeta}^{\chi}$ are existential
+variables that: are connected with $\beta_{\chi}$ in the hypergraph whose
+nodes are variables and hyperedges are atoms of the constraints, and are not
+connected with $\beta_{\chi'}$ for any $\beta_{\chi'}$ that is within scope of
+$\beta_{\chi}$. If $\tmop{FV} (c) \cap \beta_{\chi} \bar{\zeta}^{\chi} \neq
+\varnothing$ for an atom $c$, and $\beta_{\chi}$ is not in the scope of
+$\beta_{\chi'}$ for which $\tmop{FV} (c) \cap \beta_{\chi'}
+\bar{\zeta}^{\chi'} \neq \varnothing$, then $c$ is a candidate for atoms of
+the solution of $\chi$.
+
+\subsection{Solving for Predicates in Negative Positions}
+
+The core of our inference algorithm consists of distributing atoms of an
+abduction answer among the predicate variables. The negative occurrences of
+predicate variables, when instantiated with the updated solution, enrich the
+premises so that the next round of abduction leads to a smaller answer (in
+number of atoms).
+
+Let us discuss the algorithm for $\tmop{Split} (\mathcal{Q}, \bar{\alpha}, A,
+\overline{\bar{\beta}^{\chi}}, \overline{A_{\chi}^0})$. Note that due to
+existential types predicates, we actually compute $\tmop{Split} \left(
+\mathcal{Q}, \bar{\alpha}, A, \overline{\bar{\beta}^{\beta_{\chi}}},
+\overline{A_{\beta_{\chi}}^0} \right)$, i.e. we index by $\beta_{\chi}$ (which
+can be multiple for a single $\chi$) rather than $\chi$. We retain the
+notation indexing by $\chi$ as it better conveys the intent. We do not pass
+quantifiers around to reflect the source code: the helper function
+\tmverbatim{loop avs ans sol} of function \tmverbatim{split} corresponds to
+$\tmop{Split} \left( \bar{\alpha}, A, \overline{A_{\beta_{\chi}}^0} \right)$.
+\begingroup\small
+\begin{align*}
+  \alpha \prec \beta &\equiv \alpha <_{\mathcal{Q}} \beta \vee (\alpha
+  \leqslant_{\mathcal{Q}} \beta \wedge \beta \nless_{\mathcal{Q}} \alpha
+  \wedge \alpha \in \overline{\bar{\beta}^{\chi}} \wedge \beta \nin
+  \overline{\bar{\beta}^{\chi}})\\
+  A_{\alpha \beta} &= \{ \beta \dot{=} \alpha \in A | \beta \in
+  \overline{\bar{\beta}^{\chi}} \wedge (\exists \alpha) \in \mathcal{Q} \wedge
+  \beta \prec \alpha \}\\
+  A_0 &= A\backslash A_{\alpha \beta}\\
+  A^1_{\chi} &= \Bigl\{ c \in A_0 | \forall \alpha \in \tmop{FV} (c)
+  \backslash \bar{\beta}^{\chi} . (\exists \alpha) \in \mathcal{Q} \vee \alpha
+  <_{\mathcal{Q}} \beta_{\chi} \wedge \alpha \nin \tmop{PrimCV} (c) \\
+  &\qquad \vee
+  \alpha \in \overline{\bar{\beta}^{\chi}} \wedge \alpha \in \tmop{PrimCV} (c)
+  \Bigr\}\\
+  A^2_{\chi} &= \tmop{Atomized} (\overline{\bar{\beta}^{\chi}},
+  A_{\chi}^1)\\
+  A^3_{\chi} &= A^2_{\chi} \backslash \cup_{\chi'} A^1_{\chi'}\\
+  \text{if} & \mathcal{M} \nvDash \mathcal{Q}. (A \setminus \cup_{\chi}
+  A^2_{\chi}) [\bar{\alpha} \assign \bar{t}] \text{ \ for all } \bar{t}\\
+  \text{then return} & \bot\\
+  \text{for all } \overline{A_{\chi}^+} \text{ min. w.r.t. } \subset \text{
+  s.t.} & \wedge_{\chi} (A_{\chi}^+ \subset A^2_{\chi}) \wedge \mathcal{M}
+  \vDash \mathcal{Q}. (\cup_{\chi} A_{\chi}^+ \Rightarrow A) [\bar{\alpha}
+  \assign \bar{t}] \text{ \ for some } \bar{t} :\\
+  \text{if} & \tmop{Strat} (A^+_{\chi}, \bar{\beta}^{\chi}) \text{ \
+  returns } \bot \text{ for some } \chi\\
+  \text{then return} & \bot\\
+  \text{else \ } \bar{\alpha}_+^{\chi}, A_{\chi}^L, A^R_{\chi} &=
+  \tmop{Strat} (A^+_{\chi}, \bar{\beta}^{\chi})\\
+  A_{\chi} &= A_{\chi}^0 \cup A_{\chi}^L\\
+  \bar{\alpha}^{\chi}_0 &= \bar{\alpha} \cap \tmop{FV} (A_{\chi})\\
+  \bar{\alpha}^{\chi} &= \Bigl( \bar{\alpha}^{\chi}_0 \setminus
+  \bigcup_{\chi' <_{\mathcal{Q}} \chi} \bar{\alpha}^{\chi'}_0 \Bigr)
+  \bar{\alpha}_+^{\chi}\\
+  A_+ &= \cup_{\chi} A_{\chi}^R\\
+  A_{\tmop{res}} &= A_+ \cup \widetilde{A_+} (A \setminus \cup_{\chi}
+  A_{\chi}^+)\\
+  \text{if} & \cup_{\chi} \bar{\alpha}^{\chi} \neq \varnothing \vee
+  \cup_{\chi} A^3_{\chi} \neq \varnothing \text{ \ then}\\
+  \mathcal{Q}', A_{\tmop{res}}', \overline{\exists \bar{\alpha}^{\prime\chi}
+  .A_{\chi}'} &\in \tmop{Split} \Bigl( \mathcal{Q} [\overline{\forall
+  \bar{\beta}^{\chi}} \assign \overline{\forall (\bar{\beta}^{\chi} \cup
+  \bar{\alpha}^{\chi})}], \bar{\alpha} \setminus \cup_{\chi}
+  \bar{\alpha}^{\chi}, A_{\tmop{res}} \wedge_{\chi} A^3_{\chi}, \\
+  &\qquad \overline{\bar{\beta}^{\chi} \cup
+  \bar{\alpha}^{\chi}}, \overline{A_{\chi}} \Bigr)\\
+  \text{return} & \mathcal{Q}', A_{\alpha \beta} \wedge A_{\tmop{res}}',
+  \overline{\exists \bar{\alpha}^{\chi} \bar{\alpha}^{\prime\chi} .A_{\chi}'}\\
+  \text{else return} & \mathcal{Q} \exists (\bar{\alpha} \setminus
+  \cup_{\chi} \bar{\alpha}^{\chi}), A_{\alpha \beta} \wedge A_{\tmop{res}},
+  \overline{\exists \bar{\alpha}^{\chi} .A_{\chi}}
+\end{align*}
+\endgroup
+where $\tmop{Strat} (A, \bar{\beta}^{\chi})$ is computed as follows: for every
+$c \in A$, and for every $\beta_2 \in \tmop{FV} (c)$ such that $\beta_1
+<_{\mathcal{Q}} \beta_2$ for $\beta_1 \in \bar{\beta}^{\chi}$, if $\beta_2$ is
+universally quantified in $\mathcal{Q}$ and $\beta_2 \nin
+\overline{\bar{\beta}^{\chi}}$, then return $\bot$; otherwise, introduce a
+fresh variable $\alpha_f$, replace $c \assign c [\beta_2 \assign \alpha_f]$,
+add $\beta_2 \dot{=} \alpha_f$ to $A^R_{\chi}$ and $\alpha_f$ to
+$\bar{\alpha}_+^{\chi}$, after replacing all such $\beta_2$ add the resulting
+$c$ to $A_{\chi}^L$. $\tmop{PrimV} (c)$ stands for {\tmem{primary constrained
+variables}} of an atom $c$. These are defined as the substituted variables in
+solved forms for term constraints, and in the case of a numerical atom, the
+shared variable of a directed opti or subopti atom, i.e. the variable $v$ in
+$v \leqslant \max (\ldots)$, $\min (\ldots) \leqslant v$, $v = \max (\ldots)$,
+$v = \min (\ldots)$.
+
+Description of the algorithm in more detail:
+\begin{enumerate}
+  \item $\begin{array}{lll}
+    \alpha \prec \beta & \equiv & \alpha <_{\mathcal{Q}} \beta \vee (\alpha
+    \leqslant_{\mathcal{Q}} \beta \wedge \beta \nless_{\mathcal{Q}} \alpha
+    \wedge \alpha \in \overline{\bar{\beta}^{\chi}} \wedge \beta \nin
+    \overline{\bar{\beta}^{\chi}})
+  \end{array}$ The variables $\overline{\bar{\beta}^{\chi}}$ are the answer
+  variables of the solution from the previous round. We need to keep them
+  apart from other variables even when they're not separated by quantifier
+  alternation.
+
+  \item $\begin{array}{lll}
+    A_0 & = & A\backslash A_{\alpha \beta}
+  \end{array}$ where$\begin{array}{lll}
+    A_{\alpha \beta} & = & \{ \beta \dot{=} \alpha \in A | \beta \in
+    \overline{\bar{\beta}^{\chi}} \wedge (\exists \alpha) \in \mathcal{Q}
+    \wedge \beta \prec \alpha \}
+  \end{array}$ Discard the ``scaffolding'' information, in particular the
+  $A_+$ equations introduced by $\tmop{Strat}$ in an earlier iteration.
+
+  \item $\begin{array}{lll}
+    A^1_{\chi} & = & \{ c \in A_0 | \forall \alpha \in \tmop{FV} (c)
+    \backslash \bar{\beta}^{\chi} . (\exists \alpha) \in \mathcal{Q} \vee
+    \alpha <_{\mathcal{Q}} \beta_{\chi} \}
+  \end{array}$ Gather atoms pertaining to predicate $\chi$, which should not
+  remain in the residuum.
+
+  \item $\begin{array}{lll}
+    A^2_{\chi} & = & \tmop{Atomized} (\overline{\bar{\beta}^{\chi}},
+    A_{\chi}^1)
+  \end{array}$ An atomized form of $A_{\chi}^1$ wrt.
+  $\overline{\bar{\beta}^{\chi}}$: a conjunction of atoms equivalent to
+  $A_{\chi}^1$ containing some of the implications of $A_{\chi}^1$, see the
+  formal exposition of InvarGenT. Actually, rather than computing the atomized
+  form upfront, we generate its contribution to $A_{\chi}^+$ while performing
+  Fourier-Motzkin elimination to check $\mathcal{M} \vDash \mathcal{Q}. \left(
+  \cup_{\chi} A_{\chi}^+ \Rightarrow {\nobreak} A \right)$.
+
+  \item $\begin{array}{lll}
+    A^3_{\chi} & = & A^2_{\chi} \backslash \cup_{\chi'} A^1_{\chi'}
+  \end{array}$ We prune atoms coming from atomization that are already present
+  in the invariants. Actually, in the implementation we prune by redundancy
+  with the invariants assigned so far.
+
+  \item $\begin{array}{l}
+    \text{if } \mathcal{M} \nvDash \mathcal{Q}. (A \setminus \cup_{\chi}
+    A^1_{\chi}) [\bar{\alpha} \assign \bar{t}] \text{ \ for all } \bar{t}
+    \text{ then return } \bot
+  \end{array}$: Failed solution attempt. A common example is when the use site
+  of recursive definition, resp. the existential type introduction site, is
+  not in scope of a defining site of recursive definition, resp. an
+  existential type elimination site, and has too strong requirements. FIXME:
+
+  \item $\text{for all } \overline{A_{\chi}^+} \text{ min. w.r.t. } \subset
+  \text{ s.t.} \wedge_{\chi} (A_{\chi}^+ \subset A_{\chi}^2) \wedge
+  \mathcal{M} \vDash \mathcal{Q}. (\cup_{\chi} A_{\chi}^+ \Rightarrow A)
+  [\bar{\alpha} \assign \bar{t}] \text{ \ for some } \bar{t} :$ Select
+  invariants such that the residuum $A \setminus \cup_{\chi} A_{\chi}^+$ is
+  consistent. The final residuum $A_{\tmop{res}}$ represents the global
+  constraints, the solution for global type variables. The solutions
+  $A_{\chi}^+$ represent the invariants, the solution for invariant type
+  parameters.
+
+  \item $\begin{array}{lll}
+    \text{if} &  & \tmop{Strat} (A^+_{\chi}, \bar{\beta}^{\chi}) \text{ \
+    returns } \bot \text{ for some } \chi
+  \end{array} \text{then return } \bot$ In the implementation, we address
+  stratification issues already during abduction.
+
+  \item $\bar{\alpha}_+^{\chi}, A_{\chi}^L, A^R_{\chi} = \tmop{Strat}
+  (A^+_{\chi}, \bar{\beta}^{\chi})$ is computed as follows: for every $c \in
+  A^+_{\chi}$, and for every $\beta_2 \in \tmop{FV} (c)$ such that $\beta_1
+  <_{\mathcal{Q}} \beta_2$ for $\beta_1 \in \bar{\beta}^{\chi}$, if $\beta_2$
+  is universally quantified in $\mathcal{Q}$, then return $\bot$; otherwise,
+  introduce a fresh variable $\alpha_f$, replace $c \assign c [\beta_2 \assign
+  \alpha_f]$, add $\beta_2 \dot{=} \alpha_f$ to $A^R_{\chi}$ and $\alpha_f$ to
+  $\bar{\alpha}_+^{\chi}$, after replacing all such $\beta_2$ add the
+  resulting $c$ to $A_{\chi}^L$.
+  \begin{itemize}
+    \item We will add $\bar{\alpha}_+^{\chi}$ to $\bar{\beta}^{\chi}$.
+  \end{itemize}
+  \item $\begin{array}{lll}
+    A_{\chi} & = & A_{\chi}^0 \cup A_{\chi}^L
+  \end{array}$ is the updated solution formula for $\chi$, where $A_{\chi}^0$
+  is the solution from previous round.
+
+  \item $\begin{array}{lll}
+    \bar{\alpha}^{\chi}_0 & = & \bar{\alpha} \cap \tmop{FV} (A_{\chi})
+  \end{array}$ are the additional solution parameters coming from variables
+  generated by abduction.
+
+  \item $\begin{array}{lll}
+    \bar{\alpha}^{\chi} & = & \left( \bar{\alpha}^{\chi}_0 \setminus
+    \bigcup_{\chi' <_{\mathcal{Q}} \chi} \bar{\alpha}^{\chi'}_0 \right)
+    \bar{\alpha}_+^{\chi}
+  \end{array}$ The final solution parameters also include the variables
+  generated by $\tmop{Strat}$.
+
+  \item $\begin{array}{lll}
+    A_+ & = & \cup_{\chi} A_{\chi}^R
+  \end{array}$ and $\begin{array}{lll}
+    A_{\tmop{res}} & = & A_+ \cup \widetilde{A_+} (A \setminus \cup_{\chi}
+    A_{\chi}^+)
+  \end{array}$ is the resulting global constraint, where $\widetilde{A_+}$ is
+  the substitution corresponding to $A_+$.
+
+  \item $\begin{array}{lll}
+    \text{if} &  & \cup_{\chi} \bar{\alpha}^{\chi} \neq \varnothing \vee
+    \cup_{\chi} A^3_{\chi} \neq \varnothing \text{ \ then}
+  \end{array}$ -- If new parameters or new atoms have been introduced, we need
+  to redistribute the remaining atoms to make $\mathcal{Q}' .A_{\tmop{res}}$
+  valid again.
+
+  \item $\begin{array}{lll}
+    \mathcal{Q}', A_{\tmop{res}}', \overline{\exists \bar{\alpha}^{\prime\chi}
+    .A_{\chi}'} & \in & \tmop{Split} (\mathcal{Q} [\overline{\forall
+    \bar{\beta}^{\chi}} \assign \overline{\forall (\bar{\beta}^{\chi} \cup
+    \bar{\alpha}^{\chi})}], \bar{\alpha} \setminus \cup_{\chi}
+    \bar{\alpha}^{\chi}, A_{\tmop{res}} \wedge_{\chi} A^3,
+    \overline{\bar{\beta}^{\chi} \cup \bar{\alpha}^{\chi}},
+    \overline{A_{\chi}})
+  \end{array}$ Recursive call includes $\bar{\alpha}^{\chi}_+$ in
+  $\bar{\beta}^{\chi}$ so that, among other things, $A_+$ are redistributed
+  into $A_{\chi}$.
+
+  \item $\begin{array}{lll}
+    \text{return} &  & \mathcal{Q}', A_{\tmop{res}}', \overline{\exists
+    \bar{\alpha}^{\chi} \bar{\alpha}^{\prime\chi} .A_{\chi}'}
+  \end{array}$ We do not add $\forall \bar{\alpha}$ in front of $\mathcal{Q}'$
+  because it already includes these variables.
+  $\overline{\bar{\alpha}_+^{\chi} {\overline{\alpha }^{\chi}_+}'}$ lists all
+  variables introduced by $\tmop{Strat}$.
+
+  \item $\begin{array}{lll}
+    \text{else return} &  & \mathcal{Q} \exists (\bar{\alpha} \setminus
+    \cup_{\chi} \bar{\alpha}^{\chi}), A_{\tmop{res}}, \overline{\exists
+    \bar{\alpha}^{\chi} .A_{\chi}}
+  \end{array}$ Note that $\bar{\alpha} \setminus \cup_{\chi}
+  \bar{\alpha}^{\chi}$ does not contain the current $\bar{\beta}^{\chi}$,
+  because $\bar{\alpha}$ does not contain it initially and the recursive call
+  maintains that: $\bar{\alpha} \assign \bar{\alpha} \setminus \cup_{\chi}
+  \bar{\alpha}^{\chi}, \bar{\beta}^{\chi} \assign \bar{\beta}^{\chi}
+  \bar{\alpha}^{\chi}$.
+\end{enumerate}
+Finally we define $\tmop{Split} (\bar{\alpha}, A) \assign \tmop{Split}
+(\bar{\alpha}, A, \bar{\tmmathbf{T}})$. The complete algorithm for solving
+predicate variables is presented in the next section.
+
+\subsection{Solving for Existential Types Predicates and Main
+Algorithm}\label{MainAlgoBody}
+
+The general scheme is that we perform disjunction elimination on branches with
+positive occurrences of existential type predicate variables on each round.
+Since the branches are substituted with the solution from previous round,
+disjunction elimination will automatically preserve monotonicity. We retain
+existential types predicate variables in the later abduction step.
+
+What differentiates existential type predicate variables from recursive
+definition predicate variables is that the former are not local to context in
+our implementation, we ignore the \tmverbatim{CstrIntro} rule, while the
+latter are treated as local to context in the implementation. It means that
+free variables need to be bound in the former while they are retained in the
+latter.
+
+In the algorithm we operate on all predicate variables, and perform additional
+operations on existential type predicate variables; there are no operations
+pertaining only to recursive definition predicate variables. The equation
+numbers $(N)$ below are matched by comment numbers \tmverbatim{(* N *)} in the
+source code. Let $\chi_{\varepsilon K}$ be the invariant which will constrain
+the existential type $\varepsilon_K$, or $\top$. When $\chi_{\varepsilon K} =
+\top$, then we define $\bar{\beta}^{\chi_{\varepsilon K}, k} = \varnothing$.
+Step $k$ of the loop of the final algorithm:
+\begingroup\small
+\begin{align}
+  \overline{\exists \bar{\beta}^{\chi, k} .F_{\chi}} &= S_k \nonumber\\
+  & \text{In iteration 2, remove non-term-sort atoms} \nonumber\\
+  & \text{containing outer-scope parameters from } S_k . \nonumber\\
+  D_K^{\alpha} \Rightarrow C_K^{\alpha} \in R_k^- S_k (\Phi) &= \text{all
+  such that } \chi_K (\alpha, \alpha_{\alpha}^K) \in C_K^{\alpha}, \\
+  & \overline{C^{\alpha}_j} = \{ C | D \Rightarrow C \in S_k (\Phi) \wedge
+  D \subseteq D^{\alpha}_K \} \nonumber\\
+  \alpha_K &: \chi_K (\alpha_K) \text{ is a positive atom in } \Phi
+  \nonumber\\
+  U_{\chi_K}, \exists \bar{\alpha}^{\chi_K}_g .G_{\chi_K}, \overline{B_d^K} &= \tmop{DisjElim} \Bigl( \alpha_K, \overline{\delta \dot{=} \alpha \wedge
+  D^{\alpha}_K \wedge_j C^{\alpha}_j}_{\alpha \in \overline{\alpha_3^{i, K}}}
+  \Bigr) \\
+  \vec{\tau}_{\varepsilon_K} &= \overrightarrow{\{ \alpha \in \tmop{FV}
+  (G_{\chi_K}) \backslash \delta \delta' \bar{\alpha}^{\chi_K}_g | (\exists
+  \alpha) \in \mathcal{Q} \vee \alpha \in \overline{\bar{\beta}^{\chi}}
+  \backslash \bar{\beta}^{\chi_K} \}} \nonumber\\
+  \Xi (\exists \bar{\alpha}^{\chi_K}_g .G_{\chi_K}) &= \exists \tmop{FV}
+  (\vec{\tau}_{\varepsilon_K}, G_{\chi_K}) \backslash \delta \delta' . \delta'
+  \dot{=} \vec{\tau}_{\varepsilon_K} \wedge G_{\chi_K} \nonumber\\
+  (\exists \bar{\alpha}^{\chi_K} .F_{\chi_K}), \rho &= H (R_k (\chi_K), \Xi
+  (\exists \bar{\alpha}_g^{\chi_K} .G_{\chi_K}))  \label{Rg}\\
+  R_g (\chi_K) &= \exists \bar{\alpha}^{\chi_K} .F_{\chi_K} \nonumber\\
+  P_g (\chi_K (\delta, \delta')) = P_g (\chi_K (\delta')) &= \delta'
+  \dot{=} \vec{\tau}_{\varepsilon_K} \nonumber\\
+  F_{\chi}' &= F_{\chi} [\varepsilon_K (\vec{\tau}_{\tmop{old}}) \assign
+  \varepsilon_K (\vec{\tau}_{\varepsilon_K}) [\tmop{recover}
+  (\vec{\tau}_{\varepsilon_K}, \vec{\tau}_{\tmop{old}})]] \nonumber\\
+  S_k' &= \overline{\exists \bar{\beta}^{\chi, k} \{ \alpha \in \tmop{FV}
+  (F'_{\chi}) | \beta_{\chi} <_{\mathcal{Q}} \alpha \} {.F'_{\chi}} }
+  \label{CaptureEscParams}\\
+  \mathcal{Q}' . \wedge_i (D_i \Rightarrow C_i) \wedge_j (D_j^- \Rightarrow
+  \tmmathbf{F}) &= R_g^- P_g^+ S_k' (\Phi \wedge_{\chi_K} U_{\chi_K})
+  \nonumber\\
+  \exists \bar{\alpha} .A_0 &= \tmop{Abd} \Bigl( \mathcal{Q}', \bar{\beta}
+  = \overline{\beta_{\chi} \overline{\beta }^{\chi}}, \overline{D_i, C_i}
+  \Bigr) \\
+  A &= A_0 \wedge_j \tmop{NegElim} (\neg \tmop{Simpl} (\tmop{FV} (D_j^-)
+  \backslash \overline{\bar{\beta}^{\chi}} .D_j^-), A_0, \overline{D_i, C_i})
+  \nonumber\\
+  & \text{In later iterations, check negative constraints.} \\
+  \Bigl( \mathcal{Q}^{k + 1}, A_{\tmop{res}}, \overline{\exists
+  \bar{\alpha}^{\beta_{\chi}} .A_{\beta_{\chi}}} \Bigr) &= \tmop{Split}
+  \Bigl( \mathcal{Q}', \bar{\alpha}, A, \overline{\beta_{\chi} \overline{\beta
+  }^{\chi}} \Bigr) \nonumber\\
+  \vec{\tau}_{\varepsilon_K}' &= \overrightarrow{\tmop{FV}
+  (\widetilde{A_{\tmop{res}}} (\vec{\tau}_{\varepsilon_K}))} \nonumber\\
+  R_{k + 1} (\chi_K) &= \exists \bar{\beta}^{\chi_K, k}
+  \overline{\bar{\alpha}^{\beta_{\chi_K}}} \bar{\alpha}^{\chi_K} \backslash
+  \tmop{FV} (\vec{\tau}_{\varepsilon_K}') . \delta' \dot{=}
+  \vec{\tau}_{\varepsilon_K}' \wedge \widetilde{A_{\tmop{res}}} (F_{\chi_K}
+  \backslash \delta' \dot{=} \ldots) \nonumber\\
+  &\qquad \wedge_{\chi_K} A_{\beta_{\chi_K}} \Bigl[
+  \overline{\beta_{\chi_K} \overline{\beta }^{\beta_{\chi_K}}} \assign
+  \overline{\delta \overline{\beta }^{\chi_K, k}} \Bigr] \\
+  A_K^d &= \Bigl\{ c \in A_{\beta_{\chi_K}} \Bigl[ \overline{\beta_{\chi_K}
+  \overline{\beta }^{\beta_{\chi_K}}} \assign \overline{\delta \overline{\beta
+  }^{\chi_K, k}} \Bigr] | \tmop{FV} (c) \subseteq \tmop{FV} (\rho (B_d^K))
+  \Bigr\} \nonumber\\
+  \exists \bar{\alpha}'_K .A'_K &= \tmop{Abd} \Bigl( \mathcal{Q}',
+  \overline{\beta_{\chi} \overline{\beta }^{\chi}} \backslash
+  \overline{\beta_{\chi_K} \overline{\beta }^{\chi_K}}, \overline{\rho
+  (B_d^K), A_K^d} \Bigr) \\
+  \Bigl( \mathcal{Q}^{k + 1}, \varnothing, \overline{\exists
+  \bar{\alpha}^{\beta_{\chi}\prime} .A_{\beta_{\chi}}'} \Bigr) &=
+  \tmop{Split} \Bigl( \mathcal{Q}^{k + 1}, \overline{\bar{\alpha}'_K},
+  \wedge_K A'_K, \overline{\beta_{\chi} \overline{\beta }^{\chi}} \backslash
+  \overline{\beta_{\chi_K} \overline{\beta }^{\chi_K}} \Bigr) \nonumber\\
+  S_{k + 1} (\chi) &= \exists \bar{\beta}^{\chi, k} . \tmop{Simpl} \Bigl(
+  \exists \overline{\bar{\alpha}^{\beta_{\chi}}} .F_{\chi}' \nonumber\\
+  &\qquad \wedge A_{\beta_{\chi}} \Bigl[
+  \overline{\beta_{\chi} \overline{\beta }^{\chi}} \assign \overline{\delta
+  \overline{\beta }^{\chi, k}} \Bigr] \wedge A_{\beta_{\chi}}' \Bigr)
+  \label{Skp1}\\
+  \text{if} & (\forall \chi) S_{k + 1} (\chi) \subseteq S_k (\chi), \\
+  & (\forall \chi_K) R_{k + 1} (\chi_K) = R_k (\chi_K), \nonumber\\
+  & (\forall \beta_{\chi_K}) A_{\beta_{\chi_K}} =\tmmathbf{T}, \nonumber\\
+  & k > 1 \nonumber\\
+  \text{then return} & A_{\tmop{res}}, S_{k + 1}, R_{k + 1} \nonumber\\
+  \text{repeat} & k \assign k + 1 \nonumber
+\end{align}
+\endgroup
+Note that $\tmop{Split}$ returns $\overline{\exists
+\bar{\alpha}^{\beta_{\chi}} .A_{\beta_{\chi}}}$ rather than $\overline{\exists
+\bar{\alpha}^{\chi} .A_{\chi}}$. This is because in case of existential type
+predicate variables $\chi_K$, there can be multiple negative position
+occurrences $\chi_K (\beta_{\chi_K}, \cdummy)$ with different $\beta_{\chi_K}$
+when the corresponding value is used in multiple $\tmmathbf{\tmop{let}} \ldots
+\tmmathbf{\tmop{in}}$ expressions. The variant of the algorithm to achieve
+completeness would compute all answers for variants of $\tmop{Abd}$ and
+$\tmop{Split}$ algorithms that return multiple answers. Unary predicate
+variables $\chi (\beta_{\chi})$ can also have multiple negative occurrences in
+the normalized form, but always with the same argument $\beta_{\chi}$. The
+substitution $\left[ \overline{\beta_{\chi_K} \overline{\beta
+}^{\beta_{\chi_K}}} \assign \overline{\delta \overline{\beta }^{\chi_K, k}}
+\right]$ replaces the instance parameters introduced in $\chi_K
+(\beta_{\chi_K}, \cdummy)$ by the formal parameters used in $R_k (\chi_K)$.
+The renamings from instance parameters to formal parameters are stored as
+\tmverbatim{q.b\_renaming}.
+
+Even for a fixed $K$, the same branch $D_K^{\alpha} \Rightarrow C_K^{\alpha}$
+can contribute to multiple disjuncts, with different $\alpha = \alpha_3^{i,
+K}$. Substitution $R_g^-$ substitutes only negative occurrences of $\chi_K$,
+i.e. it affects only the premises. Substitution $P_g^+$ substitutes only
+positive occurrences of $\chi_K$, i.e. it affects only the conclusions.
+$P_g^+$ ensures that the parameter instances of the postcondition are
+connected with the argument variables. As a matter of implementation, the
+substitution $\tmop{recover} (\vec{\tau}_{\varepsilon_K},
+\vec{\tau}_{\tmop{old}})$ is actually derived from the way the variables are
+freshened in step \ref{CaptureEscParams} above. Its effect is currently
+implemented as a substitution over the intermediate formula $F_{\chi}
+[\varepsilon_K (\vec{\tau}_{\tmop{old}}) \assign \varepsilon_K
+(\vec{\tau}_{\varepsilon_K})]$.
+
+We start with $S_0 \assign \bar{\tmmathbf{T}}$ and $R_0 \assign
+\bar{\tmmathbf{T}}$. $S_k$ grow in strength by definition. The disjunction
+elimination parts $G_{\chi_K}$ of $R_1$ and $R_2$ are computed from
+non-recusrive branches only. Starting from $R_2$, $R_k$ are expected to
+decrease in strength, but monotonicity is not guaranteed because of
+contributions from abduction: mostly in form of $A_{\beta_{\chi_K}}$, but also
+from stronger premises due to $S_k$. We remove non-term-sort atoms containing
+containing outer-scope parameters from $S_2$, to enable considering a
+different solution when new facts about outer-scope parameters propagate.
+
+$\tmop{Connected} (\alpha, G)$ is the connected component of hypergraph $G$
+containing node $\alpha$, where nodes are variables $\tmop{FV} (G)$ and
+hyperedges are atoms $c \in G$. $\tmop{Connected}_0 (\delta, (\bar{\alpha},
+G))$ additionally removes atoms $c : \tmop{FV} (c) \# \delta \bar{\alpha}$. In
+initial iterations, when the branches $D_K^{\alpha} \Rightarrow C_K^{\alpha}$
+are selected from non-recursive branches only, we include a connected atom
+only if it is satisfiable in all branches. $H (R_k, R_{k + 1})$ is a
+convergence improving heuristic, with $H (R_k, R_{k + 1}) = \rho (R_g)$ for
+early iterations and ``roughly'' $H (R_k, R_g) = R_k \cap \rho (R_g)$ later.
+The substitution $H$, also computed by the function $H$, is a renaming that
+replaces the variables introduced by constraint generalization in the current
+iteration, by the corresponding variables introduced by constraint
+generalization in the previous iteration.
+
+The use sites of definitions with postconditions can introduce requirements
+$A_{\beta_{\chi_K}}$ on postconditions. The inferred postconditions can only
+meet those requirements which are guaranteed by all defining cases. We use
+abduction again to strengthen the preconditions, so that the postconditions
+meet the requirements. Abduction is applied directly to the constraint
+branches preprocessed by constraint generalization, so that the required
+postconditions will follow in the next iteration.
+
+The condition $(\forall \beta_{\chi_K}) A_{\beta_{\chi_K}} =\tmmathbf{T}$ is
+required for correctness of returned answer. Fixpoint of postconditions $R_k
+(\chi_K)$ is not a sufficient stopping condition, because it does not imply
+$A_{\beta_{\chi_K}} =\tmmathbf{T}$, the same $A_{\beta_{\chi_K}} \neq
+\tmmathbf{T}$ may be introduced in consecutive iterations. This is not the
+case for invariants, where $S_k (\chi)$ and $S_{k + 1} (\chi)$ differ by the
+portion $A_{\beta_{\chi}}$ of abduction answer.
+
+We introduced the \tmverbatim{assert false} construct into the programming
+language to indicate that a branch of code should not be reached. Type
+inference generates for it the logical connective $\tmmathbf{F}$ (falsehood).
+We partition the implication branches $D_i, C_i$ into $\{ D_i, C_i |
+\tmmathbf{F} \nin C_i \}$ which are fed to the algorithm and $\{ D_j^- \} = \{
+D_i | \tmmathbf{F} \in C_i \}$. After the main algorithm ends we check that
+for each $D_j^-$, \ $S_k (D_i)$ fails. Optionally, but by default, we perform
+the check in each iteration, starting from third, i.e.
+\tmverbatim{iter\_no>1}. Turning this option {\tmem{on}} gives a way to
+express negative constraints for the term domain. The option should be turned
+{\tmem{off}} when a single iteration (plus fallback backtracking described
+below) is insufficient to solve for the invariants. Moreover, for domains with
+negation elimination, i.e. the numerical domain, we incorporate negative
+constraints as described in section \ref{NegElim}. The corresponding
+computation is $A_0 \wedge_j \tmop{NegElim} (\neg \tmop{Simpl} (\tmop{FV}
+(D_j^-) \backslash \overline{\bar{\beta}^{\chi}} .D_j^-), \overline{D_i,
+C_i})$ in the specification of the main algorithm. The simplification reduces
+the number of atoms in the formula and keeps those that are most relevant to
+finding invariants and postconditions. For convenience, negation elimination
+is called from the \tmverbatim{Abduction.abd} function, which returns $\exists
+\bar{\alpha} .A$.
+
+We implement backtracking using a tabu-search-like discard list. When
+abduction raises an exception: for example contradiction arises in the
+branches $S_k (\Phi)$ passed to it, or it cannot find an answer and raises
+\tmverbatim{Suspect} with information on potential problem, we fall-back to
+step $k - 1$. Similarly, with checking for negative constraints {\tmem{on}},
+when the check of negative branches $D_i \in \Phi_{\tmmathbf{F}}$, \
+$\mathcal{M} \nvDash \exists \tmop{FV} (S_k (D_i)) .S_k (D_i)$ fails. In step
+$k - 1$, we maintain a discard list of different answers found not to work in
+this step and previous steps: initially empty, after fall-back we add there
+the latest answer. We redo step $k - 1$ starting from $S_{k - 1} (\Phi)$.
+Infinite loop is avoided because answers already attempted are discarded. When
+step $k - 1$ cannot find a new answer, we fall back to step $k - 2$, etc. We
+store discard lists for distinct sorts separately and we only add to the
+discard list of the sort that caused fallback. Unfortunately this means a
+slight loss of completeness, as an error in another sort might be due to bad
+choice in the sort of types. The loss is ``slight'' because of the
+dissociation step described previously. Moreover, the sort information from
+checking negative branches is likewise only approximate.
+
+\subsection{Stages of iteration}
+
+Changes in the algorithm between iterations were mentioned above but not
+clearly exposed. Invariant inference and postcondition inference go through
+similar stages. Abduction solves for invariants and helps solve for
+postconditions:
+\begin{enumerate}
+  \item $j_0 \leqslant k < j_2$ Only term abduction -- invariants of type
+  shapes -- is performed, for all branches.
+
+  \item $k < j_1$ Do not perform abduction for postconditions. Remove atoms
+  with variables containing postcondition parameters from conclusions sent to
+  abduction.
+
+  \item $j_2 \leqslant k$ Abduction is performed on all branches -- type and
+  numerical invariants are found.
+\end{enumerate}
+Default settings is $[j_0 ; j_1 ; j_2] = [0 ; 1 ; 1]$. $j_1$ is not tied to
+$j_0, j_2$. We have an option \tmverbatim{early\_postcond\_abd} that sets $j_1
+= 0$. In a single iteration, disjunction elimination precedes abduction.
+\begin{enumerate}
+  \item $k_0 \leqslant k < k_1$ Term disjunction elimination -- invariants of
+  type shapes -- is performed, only for non-recursive branches.
+
+  \item $k_1 \leqslant k < k_2$ Both term and numerical disjunction
+  elimination are performed, but only for non-recursive branches.
+
+  \item $k_2 \leqslant k < k_3$ Disjunction elimination is performed on all
+  branches -- type and numerical postconditions are found.
+
+  \item $k_3 \leqslant k$ Additionally, we enforce convergence by intersecting
+  the result with the previous-iteration result.
+\end{enumerate}
+Our current choice of parameters is $[k_0 ; k_1 ; k_2 ; k_3] = [0 ; 0 ; 2 ;
+5]$. We have an option \tmverbatim{converge\_at} for setting $k_3$.
+
+When existential types are used, the expected number of iterations is $k = 5$
+(six iterations), because the last iteration needs to verify that the
+last-but-one iteration has found the correct answer. The minimal number of
+iterations is $k = 2$ (three iterations), so that all branches are considered.
+
+\subsection{Implementation details}\label{Details}
+
+We represent $\vec{\alpha}$ as a tuple type rather than as a function type. We
+modify the quantifier $\mathcal{Q}$ imperatively, because it mostly grows
+monotonically, and when variables are dropped they do not conflict with fresh
+variables generated later.
+
+The code that selects $\wedge_{\chi} (A_{\chi}^+ \subset A_{\chi}^1) \wedge
+\mathcal{M} \vDash \mathcal{Q}.A \setminus \cup_{\chi} A_{\chi}^+$ is an
+incremental validity checker. It starts with $A \setminus \cup_{\chi}
+A_{\chi}^1$ and tries to add as many atoms $c \in \cup_{\chi} A_{\chi}^1$ as
+possible to what in effect becomes $A_{\tmop{res}}$.
+
+We count the number of iterations of the main loop, a fallback decreases the
+iteration number to the previous value. The main loop decides whether
+multisort abduction should dissociate alien subterms -- in the first iteration
+of the loop -- or should perform abductions for other sorts -- in subsequent
+iteration. See discussion in subsection \ref{AlienSubterms}. In the first two
+iterations, we remove branches that contain unary predicate variables in the
+conclusion (or binary predicate variables in the premise, keeping only
+\tmverbatim{nonrec} branches), as discussed at the end of subsection
+\ref{SCAlinear} and beginning of subsection \ref{NumConv}. As discussed in
+subsection \ref{NumConv}, starting from iteration $k_3$, we enforce
+convergence on solutions for binary predicate variables.
+
+Computing abduction is the ``axis'' of the main loop. If anything fails, the
+previous abduction answer is the culprit. We add the previous answer to the
+discard list and retry, without incrementing the iteration number. If
+abduction and splitting succeeds, we reset the discard list and increment the
+iteration number. We use recursion for backtracking, instead of making
+\tmverbatim{loop} tail-recursive.
+
+\section{Generating OCaml/Haskell Source and Interface Code}
+
+We have a single basis from which to generate all generated output files:
+\tmverbatim{.gadti}, \tmverbatim{.ml}, and in the future \tmverbatim{.hs} --
+\tmverbatim{annot\_item}. It contains a superset of information in
+\tmverbatim{struct\_item}: type scheme annotations on introduced names, and
+source code annotated with type schemes at recursive definition nodes. We use
+\tmverbatim{type a.} syntax instead of \tmverbatim{'a.} syntax because the
+former supports inference for GADTs in OCaml. A benefit of the nicer
+\tmverbatim{type a.} syntax is that nested type schemes can have free
+variables, which will be correctly captured by the outer type scheme. For
+completeness we sometimes need to annotate all \tmverbatim{function} nodes
+with types. To avoid clutter, we start by only annotating \tmverbatim{let rec}
+nodes, and in case \tmverbatim{ocamlc -c} fails on generated code, we
+re-annotate by putting type schemes on \tmverbatim{let rec} nodes and types on
+\tmverbatim{function} nodes. If need arises, \tmverbatim{let-in} node
+annotations can also be introduced in this fallback -- the corresponding
+\tmverbatim{Lam} constructors store the types. We provide an option to
+annotate the definitions on \tmverbatim{let-in} nodes. Type annotations are
+optional because they introduce a slight burden on the solver -- the
+corresponding variables cannot be removed by the initial simplification of the
+constraints, in \tmverbatim{Infer}. \tmverbatim{let-in} node annotations are
+more burdensome than \tmverbatim{function} node annotations.
+
+Annotated items \tmverbatim{annot\_item} use ``nice'' named variables instead
+of identifier-based variables. The renaming is computed by
+\tmverbatim{nice\_ans}, called at the toplevel and at each \tmverbatim{let
+rec} in the source code.
+
+In the signature declarations \tmverbatim{ITypConstr} and
+\tmverbatim{IValConstr} for existential types, we replace \tmverbatim{Extype}
+with \tmverbatim{CNam} as indentifiers of constructors, to get informative
+output for printing the various result files. We print constraint formulas and
+alien subterms in the original InvarGenT syntax, commented out.
+
+The types \tmverbatim{Int}, \tmverbatim{Num} and \tmverbatim{Bool} should be
+considered built-in. \tmverbatim{Int} and \tmverbatim{Bool} follow the general
+scheme of exporting a datatype constructor with the same name, only
+lower-case. However, numerals \tmverbatim{0}, \tmverbatim{1}, ... are always
+type-checked as \tmverbatim{Num 0}, \tmverbatim{Num 1}... A parameter
+\tmverbatim{-num\_is} decides the type alias definition added in the generated
+code: \tmverbatim{-num\_is bar} adds \tmverbatim{type num = bar} in front of
+an \tmverbatim{.ml} file, by default \tmverbatim{int}. Numerals are exported
+as integers passed to a \tmverbatim{bar\_of\_int} function. The variant
+\tmverbatim{-num\_is\_mod} exports numerals by passing to a
+\tmverbatim{Bar.of\_int} function. Special treatment for \tmverbatim{Bool}
+amounts to exporting \tmverbatim{True} and \tmverbatim{False} as
+\tmverbatim{true} and \tmverbatim{false}, unlike other constants. In addition,
+pattern matching \tmverbatim{match $\ldots$ with True -> $\ldots$ \textbar
+False -> $\ldots$}, i.e. the corresponding beta-redex, is exported as
+\tmverbatim{if $\ldots$ then $\ldots$ else $\ldots$}.
+
+In declarations \tmverbatim{PrimVal}, which have concrete syntax starting with
+the word \tmverbatim{external}, we provide names assumed to have given type
+scheme. The syntax has two variants, differing in the way the declaration is
+exported. It can be either an \tmverbatim{external} declaration in OCaml,
+which is the binding mechanism of the {\tmem{foreign function interface}}. But
+in the InvarGenT form \tmverbatim{external let}, the declaration provides an
+OCaml definition, which is exported as the toplevel \tmverbatim{let}
+definition of OCaml. It has the benefit that the OCaml compiler will verify
+this definition, since InvarGenT calls \tmverbatim{ocamlc -c} to verify the
+exported code.
+
+\begin{thebibliography}{1}
+  \bibitem[1]{ArithQuantElim}Sergey~Berezin, Vijay~Ganesh  and  David
+  L.~Dill.{\newblock} An online proof-producing decision procedure for
+  mixed-integer linear arithmetic.{\newblock} In \textit{Proceedings of the
+  9th international conference on Tools and algorithms for the construction
+  and analysis of systems}, TACAS'03,  pages  521--536. Berlin, Heidelberg,
+  2003. Springer-Verlag.{\newblock}
+
+  \bibitem[2]{ConvexHull}Komei~Fukuda, Thomas M.~Liebling  and
+  Christine~L{\"u}tolf.{\newblock} Extended convex hull.{\newblock} In
+  \textit{Proceedings of the 12th Canadian Conference on Computational
+  Geometry, Fredericton, New Brunswick, Canada, August 16-19, 2000}.
+  2000.{\newblock}
+
+  \bibitem[3]{PracticalGADTsInfer}Chuan-kai~Lin.{\newblock}
+  \textit{Practical type inference for the GADT type system}.{\newblock} PhD
+  dissertation, Portland State University, Department of Computer Science,
+  2010.{\newblock}
+
+  \bibitem[4]{AbductionSolvMaher}Michael~Maher  and  Ge~Huang.{\newblock} On
+  computing constraint abduction answers.{\newblock} In  Iliano~Cervesato,
+  Helmut~Veith  and  Andrei~Voronkov, editors, \textit{Logic for
+  Programming, Artificial Intelligence, and Reasoning},  volume  5330  of
+  \textit{Lecture Notes in Computer Science},  pages  421--435. Springer
+  Berlin / Heidelberg, 2008.{\newblock}
+  10.1007/978-3-540-89439-1\_30.{\newblock}
+
+  \bibitem[5]{AntiUnifAlg}B~{\O}stvold.{\newblock} A functional reconstruction
+  of anti-unification.{\newblock} Technical Report, Norwegian Computing
+  Center, Oslo, Norway, 2004.{\newblock}
+\end{thebibliography}
+
+\end{document}

@@ -25,16 +25,19 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
 
+if __package__:
+    from .gen_numbers_test_support import run_gen_numbers, run_gen_numbers_on_raw
+else:
+    from gen_numbers_test_support import run_gen_numbers, run_gen_numbers_on_raw
+
 DOC_DIR = Path(__file__).absolute().parent
 ROOT = DOC_DIR.parent.parent
-GEN_NUMBERS_PY = DOC_DIR / "gen_numbers.py"
 
 
 def _temp_parent():
@@ -59,37 +62,18 @@ def _read_csv_header(csv_path):
         return comments, list(reader.fieldnames or [])
 
 
+def _resource_warning_env():
+    return dict(os.environ, PYTHONWARNINGS="error::ResourceWarning")
+
+
 def _run_gen_numbers(args):
-    env = os.environ.copy()
-    env["PYTHONWARNINGS"] = "error::ResourceWarning"
-    proc = subprocess.run(
-        [sys.executable, "-B", str(GEN_NUMBERS_PY)] + list(args),
-        capture_output=True, text=True, timeout=60, env=env,
-    )
-    for line in proc.stderr.splitlines():
-        if line.startswith("ResourceWarning: unclosed file "):
-            raise AssertionError(
-                f"gen_numbers.py leaked an open file: {line}\n{proc.stderr}"
-            )
-    return proc
+    return run_gen_numbers(args, env=_resource_warning_env())
 
 
 def _run_gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
-    fake_root = Path(tmp) / "root"
-    results_dir = fake_root / "bench" / "results"
-    if not results_dir.is_dir():
-        results_dir.mkdir(parents=True)
-        for rel in (
-            Path("bench") / "dsolve.tsv",
-            Path("bench") / "liquidhaskell.tsv",
-            Path("bench") / "results" / "toolchain.txt",
-        ):
-            shutil.copy(ROOT / rel, fake_root / rel)
-    (results_dir / "results.csv").write_bytes(raw_csv)
-    out_dir = Path(tmp) / out_name
-    out_dir.mkdir(exist_ok=True)
-    proc = _run_gen_numbers(["--root", str(fake_root), "--out", str(out_dir)])
-    return proc, out_dir
+    return run_gen_numbers_on_raw(
+        tmp, raw_csv, out_name=out_name, env=_resource_warning_env()
+    )
 
 
 def _read_csv_with_header(csv_path):

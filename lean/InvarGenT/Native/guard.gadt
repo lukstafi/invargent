@@ -1,0 +1,5 @@
+datatype Seed
+datacons Pick : ∀i[i≤0]. Integer i ⟶ Seed
+let pack : ∀i[i≤0]. Integer i → Seed = fun n -> Pick (n+n)
+let seed = pack (-4611686018427387903)
+let answer = (match seed with Pick n when 1 <= n -> assert false | _ -> 0)

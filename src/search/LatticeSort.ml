@@ -216,7 +216,8 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       | None -> elimvs
       | Some ks -> VarSet.diff elimvs ks in
     let surviving, projected = LatticeLogic.project_exists poset ~vars:to_elim cnj in
-    let collapsed = LatticeLogic.collapse_atoms ~q poset ?guard projected in
+    let collapsed = LatticeLogic.collapse_atoms ~q ~canonical_eqs:(Option.is_none localvs)
+        poset ?guard projected in
     let atoms = match localvs with
       | None -> collapsed
       | Some lvs ->

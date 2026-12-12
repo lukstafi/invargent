@@ -467,18 +467,6 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
       let rigid_in_st1 =
         List.map (fun v -> OVar v)
           (VarSet.elements (VarSet.filter is_rigid st1_vars)) in
-      let rigid_linked_st1 =
-        let rec expand seen =
-          let next =
-            List.fold_left (fun acc a ->
-                let avs = fvs_atom a in
-                if not (VarSet.is_empty (VarSet.inter acc avs)) then
-                  VarSet.union acc avs
-                else acc)
-              seen st1_atoms in
-          if VarSet.cardinal next = VarSet.cardinal seen then seen
-          else expand next in
-        expand (VarSet.filter is_rigid st1_vars) in
       let witnessed st ~hidden req =
         if req = [] then true
         else if hidden = [] then implies_cnj poset st req
@@ -542,20 +530,21 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
             else
               List.filter (fun a -> not (taut_atom ~poset a))
                 (List.map (osubst_atom osb) atoms) in
+      let kept_edges ~is_fresh_ex cl =
+        let is_kept_term = function
+          | OVar v -> not (is_fresh_ex v)
+          | Bot | Top | Const _ -> true in
+        List.filter_map (fun (u, v, lc) ->
+            if is_kept_term u && is_kept_term v then
+              let a = Leq (u, v, lc) in
+              if taut_atom ~poset a then None else Some a
+            else None)
+          (Cl.edges cl) in
       let project_fresh ~is_fresh_ex atoms =
         match Cl.close poset (edges_of_formula atoms) with
         | Error _ -> atoms
         | Ok cl ->
-          if poset_is_lattice poset then
-            let is_kept_term = function
-              | OVar v -> not (is_fresh_ex v)
-              | Bot | Top | Const _ -> true in
-            List.filter_map (fun (u, v, lc) ->
-                if is_kept_term u && is_kept_term v then
-                  let a = Leq (u, v, lc) in
-                  if taut_atom ~poset a then None else Some a
-                else None)
-              (Cl.edges cl)
+          if poset_is_lattice poset then kept_edges ~is_fresh_ex cl
           else
             let cl_nodes = Cl.nodes cl in
             let non_fresh_terms =
@@ -578,9 +567,31 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
       VarSet.exists (fun r ->
           let is_local_ex = can_elim r in
           let is_fresh_ex v = is_local_ex v && not (VarSet.mem v st1_vars) in
-          let is_restricted v =
-            is_rigid v || (is_local_ex v && VarSet.mem v rigid_linked_st1) in
           let cnj_norm = subst_st1_aliases ~is_local_ex cnj in
+          let restricted =
+            if not (VarSet.exists (fun v -> is_local_ex v && VarSet.mem v st1_vars)
+                      (fvs_formula cnj_norm)) then rigid_vars
+            else
+              (* The closure of o ≤ p ≤ q also contains o ≤ q. Ignore
+                 shortcuts through a kept p unless p aliases a rigid.
+                 Tests on variable pairs use the existing closure. *)
+              let visible =
+                VarSet.filter (fun v ->
+                    not (is_local_ex v || is_rigid v) &&
+                    not (List.exists (fun r ->
+                        implies_atom poset st1 (Eq (OVar v, r, dummy_loc)))
+                      rigid_in_st1))
+                  st1_vars in
+              let direct = function
+                | Leq ((OVar _ as u), (OVar _ as v), _) ->
+                  not (VarSet.exists (fun p ->
+                      implies_atom poset st1 (Leq (u, OVar p, dummy_loc)) &&
+                      implies_atom poset st1 (Leq (OVar p, v, dummy_loc)))
+                    visible)
+                | _ -> false in
+              OrderClosure.restricted_vars ~rigid:rigid_vars ~is_local:is_local_ex
+                ~fvs:fvs_atom (List.filter direct st1_atoms) in
+          let is_restricted v = VarSet.mem v restricted in
           let cnj_rig = subst_fresh_rigid ~is_fresh_ex ~is_restricted cnj_norm in
           let cnj_sub = project_fresh ~is_fresh_ex cnj_rig in
           let fresh_in_sub =
@@ -609,5 +620,19 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
                 List.filter (fun v ->
                     is_fresh_ex v && not (VarSet.mem v vis_vars))
                   (VarSet.elements (fvs_formula rem_atoms)) in
-              not (witnessed base_vis ~hidden:fresh_rem rem_atoms))
+              if witnessed base_vis ~hidden:fresh_rem rem_atoms then false
+              else if not (VarSet.exists is_fresh_ex vis_vars) then true
+              else
+                (* Fixing a shared w at an arbitrary p ≤ w ≤ R may fail
+                   o ≤ w even when w = R works. Assume only the visible
+                   consequences and witness the whole call again. On a
+                   crown, closure alone cannot certify the witnesses. *)
+                match Cl.close poset (edges_of_formula vis_atoms) with
+                | Error _ -> true
+                | Ok cl ->
+                  let kept = kept_edges ~is_fresh_ex cl in
+                  if kept = [] then true
+                  else
+                    let base = satisfiable_exn poset ~search:false ~state:st1 kept in
+                    not (witnessed base ~hidden:fresh_in_sub cnj_sub))
         rigid_vars

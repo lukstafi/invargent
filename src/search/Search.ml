@@ -1087,7 +1087,8 @@ module Make
        (mirrors [Invariants.ml] #363). *)
     let settle_flags = ref Defs.empty_solver_flags in
     try
-      let residual_state = MS.satisfiable s.q MS.empty_state ans_res in
+      let residual = MS.solve_premise s.q MS.empty_state ans_res in
+      let residual_state = MS.extend MS.empty_state residual in
       let can_export =
         can_export && s.check_only = [] && conv.phase.rounds_left > 0 in
       let rigid_precond =
@@ -1129,16 +1130,19 @@ module Make
       with
       | Error proposal -> Error (Proposed proposal)
       | Ok replacement ->
-        let residual_state = match replacement with
-          | None -> residual_state
+        let residual_state, residual = match replacement with
+          | None -> residual_state, residual
           | Some num_formula ->
-            MS.replace_sort ~sort:Num_sort residual_state num_formula in
+            MS.replace_sort ~sort:Num_sort residual_state num_formula,
+            { residual with cnj_num = NumLogic.sort_formula num_formula } in
         List.iter (fun (cnj, loc) ->
             let reachable =
               try
                 let guard = Quantifier.sb_formula_pred s.q false rol sol cnj in
-                ignore (MS.satisfiable s.q residual_state guard);
-                true
+                (* The guard and the residual may each admit integers while
+                   their conjunction admits only fractional solutions. *)
+                let more = MS.solve_premise s.q residual_state guard in
+                MS.satisfiable_sorted (update_sep ~typ_updated:true ~more residual)
               with Contradiction _ -> false in
             if reachable then
               raise (Contradiction (Type_sort, reachable_assert_msg, None, loc)))

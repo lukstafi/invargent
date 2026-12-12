@@ -47,14 +47,6 @@ external let need_pos : ∀n[1 ≤ n]. Integer n → Bool = "fun _ -> true"
 let bad : ∀n[0 ≤ n]. Integer n → Bool = fun x -> need_pos x
 |}
 
-let contains haystack needle =
-  let hlen = String.length haystack and nlen = String.length needle in
-  let rec loop i =
-    if i + nlen > hlen then false
-    else if String.sub haystack i nlen = needle then true
-    else loop (i + 1) in
-  loop 0
-
 let () =
   (match Sys.getenv_opt "INVARGENT_CHECK_TIMEOUT_MS" with
    | Some s ->
@@ -102,7 +94,7 @@ let () =
       exit 1
     | Some block ->
       List.iter (fun tok ->
-          if not (contains block tok) then (
+          if not (Aux.contains block tok) then (
             Printf.eprintf "CheckNativeLink: missing %S in %S block:\n%s\n"
               tok prefix block;
             exit 1))
@@ -113,7 +105,7 @@ let () =
   check_val "val ok_boundary :" ["Bool"];
   check_val "val loop :" ["0 ≤"; "Loop"];
   List.iter (fun tok ->
-      if not (contains ml_text tok) then (
+      if not (Aux.contains ml_text tok) then (
         Printf.eprintf "CheckNativeLink: missing %S in generated OCaml:\n%s\n"
           tok ml_text;
         exit 1))
@@ -128,6 +120,6 @@ let () =
     prerr_endline "CheckNativeLink: expected rigid contract refusal on bad_contract_src";
     exit 1
   | exception Defs.Report_toplevel (msg, _) ->
-    if not (contains msg "1 ≤") then (
+    if not (Aux.contains msg "1 ≤") then (
       Printf.eprintf "CheckNativeLink: unexpected refusal message: %s\n" msg;
       exit 1)

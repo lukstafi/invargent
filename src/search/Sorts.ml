@@ -53,12 +53,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         st.sorts in
     { Sort.typ = sep.cnj_typ; sorts }
 
-  let satisfiable ?charge_label (q : Quantifier.t) (st : Sort.solver_state) cnj =
+  let solve_premise (q : Quantifier.t) (st : Sort.solver_state) cnj =
     (match List.find_opt (function CFalse _ -> true | _ -> false) cnj with
      | Some (CFalse lc) ->
        raise (Contradiction (Type_sort, "Contradiction from false premise", None, lc))
      | _ -> ());
-    extend ?charge_label st (Terms.solve ~use_quants:false ~sb:st.typ q.op cnj)
+    Terms.solve ~use_quants:false ~sb:st.typ q.op cnj
+
+  let satisfiable ?charge_label q st cnj =
+    extend ?charge_label st (solve_premise q st cnj)
 
   let replace_sort ~sort (st : Sort.solver_state) formula =
     let sorts = List.map (fun (Sort.State ((module S), s_st) as entry) ->
@@ -103,6 +106,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         st.sorts cmps ([], [], []) in
     { Sort.typ = sep.cnj_typ; sorts }, old_parts, more_parts
 
+  let satisfiable_sorted sep =
+    List.for_all (fun (Sort.Sort (module S)) ->
+        let part = S.part sep in
+        part = [] || S.satisfiable_sorted part) L.sorts
+
   let check_neg_clause (q : Quantifier.t) ans (cnj, loc) =
     if List.exists (function CFalse _ -> true | _ -> false) (ans @ cnj) then ()
     else
@@ -112,10 +120,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           S.part sep = []) L.sorts in
       if all_empty then
         raise (NoAnswer (Type_sort, Problem.reachable_assert_msg, None, loc));
-      let all_sat = List.for_all (fun (Sort.Sort (module S)) ->
-          let part = S.part sep in
-          part = [] || S.satisfiable_sorted part) L.sorts in
-      if all_sat then
+      if satisfiable_sorted sep then
         let blamed_sort =
           match List.find_opt (fun (Sort.Sort (module S)) ->
               S.part sep <> []) L.sorts with

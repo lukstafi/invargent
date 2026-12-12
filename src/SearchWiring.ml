@@ -98,6 +98,7 @@ let num_env () : NumEnv.t =
     guard;
     strategy_enabled = (fun s -> Strategy.is_enabled (strategy_of_num s));
     strategy_on = (fun s -> Strategy.on (strategy_of_num s));
+    strategy_mark = (fun s -> Strategy.mark (strategy_of_num s));
     traced = Trace.enabled;
     on_event = emit_num_event;
     on_validate = None;

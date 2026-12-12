@@ -78,7 +78,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
   and c_optis' = List.map (subst_2w ~cmp_v eqs_i) c_optis
   and c_suboptis' = List.map (subst_2w ~cmp_v eqs_i) c_suboptis in
   try
-    let (d_eqs0, d_ineqs0, _, _), _, _, d_implicits, _ =
+    let (d_eqs0, d_ineqs0, _, _), _, _, d_implicits, _, _ =
       solve_get_eqn ~use_quants:Ignore_viol
         ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
         ~eqs:eqs_i ~eqs':MonMap.empty
@@ -637,7 +637,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                              env.on_event
                                (NumEnv.Limit { check = "abd_simple.solve"; used; limit = hwb_limit }))
                          (Some hwb_limit)) in
-                  let (d_eqs1, d_ineqs1, _, _), _, _, d_implicits1, _ =
+                  let (d_eqs1, d_ineqs1, _, _), _, _, d_implicits1, _, _ =
                     solve_get_eqn ~use_quants:Ignore_viol
                       ~charge:hwb_charge
                       ~eqs:d_eqs0 ~eqs':MonMap.empty ~ineqs:d_ineqs0
@@ -653,7 +653,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           restore_state ();
           run_premise base_premise
         | Some completed ->
-          ignore (NumEnv.strategy_on env Hidden_witness_bounds);
+          NumEnv.strategy_mark env Hidden_witness_bounds;
           (try run_premise completed
            with Projection_limit _ | NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted ->
              restore_state ();

@@ -669,6 +669,21 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_raises (Contradiction (Num_sort, "Sort mismatch", Some (left, right), dummy_loc))
         (fun () -> ignore (atom_sort (Eqty (left, right, dummy_loc)))));
 
+  "#596: display substitution keeps an oversized coefficient factored" >::
+    (fun () ->
+      let n = VNam (Int_sort, "n") and k = VNam (Int_sort, "k") in
+      let replacement = Lin (max_int, 1, k) in
+      let sb = VarMap.singleton n (num replacement, dummy_loc) in
+      let lhs = Lin (2, 1, n) and rhs = Cst (0, 1) in
+      let comparison = Leq (lhs, rhs, dummy_loc) in
+      assert_raises (Failure "int_of_big_int")
+        (fun () -> ignore (NumDefs.subst_atom num_v_unbox sb comparison));
+      let scale j d = NumDefs.mul (Cst (j, d)) in
+      let expected = Mul [Cst (2, 1); replacement] in
+      assert_equal (Leq (expected, rhs, dummy_loc))
+        (NumDefs.subst_atom ~scale num_v_unbox sb comparison);
+      assert_equal (num expected) (subst_typ ~scale_num:scale sb (num lhs)));
+
   "#439: term_sort classifies a large product from its factors" >::
     (fun () ->
       let var sort prefix i = VNam (sort, Printf.sprintf "%s%d" prefix i) in

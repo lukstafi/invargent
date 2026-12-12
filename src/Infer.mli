@@ -231,20 +231,30 @@ type rigid_inhab = Terms.formula * Terms.formula * Terms.formula * Defs.loc
 val prenexize : cnstrnt -> Defs.quant_ops * cnstrnt
 val prenexize_with_prefix :
   cnstrnt -> Defs.quant_ops * NumQuery.quant_block list * cnstrnt
+(** Each step pairs a local scope ID with the assumptions it introduces.
+    Concatenate the formulas in list order to recover the premise. A scope
+    encloses another when all its IDs occur there, including steps whose
+    assumptions vanished during simplification. *)
+type guard_premise = (int * Terms.formula) list
+
 (** Normalize a detached guard-hole branch constraint without running opening
     triggers or dropping [NotEx] atoms, returning both branches and real-code
     arm premises (#432). *)
 val normalize_guard_cnstrnt :
-  Defs.quant_ops -> cnstrnt -> branch list * arm_premise list
+  Defs.quant_ops -> cnstrnt ->
+  (guard_premise * Terms.formula) list *
+  (guard_premise * Terms.formula * Defs.loc) list
 (** Returns a map from existential type to the unary predicate variable
     in which it will appear as result type. *)
 val normalize :
   Defs.quant_ops -> cnstrnt -> (int, int) Hashtbl.t * branch list
 (** Like {!normalize}, also returning the unsplit entry premises of real-code
     source arms as [(prem, guard_cnj, loc)]. When [rigid_inhabs] is supplied,
-    also records each local rigid definition's enclosing premises and guard. *)
+    also records each local rigid definition's enclosing premises and guard.
+    [allow_dead] defaults to [not !Defs.nodeadcode]. For numerically
+    unreachable arms it preserves type shapes and discharges index constraints. *)
 val normalize_with_arms :
-  ?rigid_inhabs:rigid_inhab list ref ->
+  ?allow_dead:bool -> ?rigid_inhabs:rigid_inhab list ref ->
   Defs.quant_ops -> cnstrnt ->
   (int, int) Hashtbl.t * branch list * arm_premise list
 

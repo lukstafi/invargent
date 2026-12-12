@@ -129,6 +129,11 @@ let cases_361 : validate_case_361 list =
           "m <= 0 ∧ n_pat = n", "1 <= n_pat";
           "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
         ];
+        "implicit pattern-bound d_eqs Opti_w", [
+          "", "1 <= max(n, m)";
+          "m <= 0 ∧ n_pat <= n ∧ n <= n_pat", "1 <= n_pat";
+          "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
+        ];
       ];
       ok_label = "pattern-bound Opti_w neighbour";
       ok_branches = [
@@ -2698,6 +2703,35 @@ let tests = "NumLogic" >::: [
            numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl]
           opt_bad_concl));
 
+  "#607: the premise keeps each extremum bound once across passes" >:: (fun () ->
+    let cmp_v = make_cmp q in
+    let cmp_w = order_rows cmp_v in
+    let cnj = numeric_formula
+        "x <= y ∧ y <= x ∧ min(y + -x + 1, z) <= 0 ∧ 0 = max(i, j)" in
+    let (eqs, _, optis, suboptis), _, _, _, _, bounds =
+      solve_get_eqn ~use_quants:Ignore_viol ~cnj ~cmp_v ~cmp_w q.uni_v in
+    let eqn, expected, _, _ =
+      split_flatten ~cmp_v (numeric_formula "x = y ∧ i <= 0 ∧ j <= 0 ∧ z <= 0") in
+    assert_bool "the opposite bounds identify x and y"
+      (List.for_all (fun w -> zero_p (subst_w ~cmp_v eqs w)) eqn);
+    assert_equal 1 (List.length optis);
+    assert_equal [] suboptis;
+    assert_equal ~printer:string_of_int 3 (List.length bounds);
+    assert_bool "z is forced on the second pass while the Opti stays live"
+      (List.for_all (fun w -> List.exists (equal_w ~cmp_v w) bounds) expected));
+
+  "#607: a forced Opti equality guards the same branch as an explicit one" >:: (fun () ->
+    with_nodeadcode true (fun () ->
+        let unis = fvs_formula (numeric_formula "n = m ∧ m = j") in
+        let check prem =
+          let _, ans = run_brs ~unis
+              [numeric_formula "n = 0", numeric_formula "k <= 0";
+               numeric_formula prem, numeric_formula "0 <= j"] in
+          assert_bool prem
+            (implies_cnj (satisfiable_exn ans) (numeric_formula "k <= 0")) in
+        check "n = 0 ∧ m = 0 ∧ 1 <= k ∧ 0 <= j";
+        check "0 = max(n, m + -1) ∧ m = 0 ∧ 1 <= k ∧ 0 <= j"));
+
   "#331: shared conclusion-validation matrix" >:::
     List.map (fun (c : validate_case_361) ->
         c.test_name >:: (fun () ->
@@ -3972,6 +4006,16 @@ let tests = "NumLogic" >::: [
         (not (List.exists (String.starts_with ~prefix) lines));
       res in
     [
+      "#607: forced equations resolve extrema before charging choices" >:: (fun () ->
+        (* Pinning i forces k on the next pass. Only then does each
+           disjunction reduce to its bound on j. *)
+        let run = row_test_abduction
+            ["0 <= i ∧ i <= 0 ∧ 0 = max(i + -1, k) ∧ \
+              min(k + 1, j) <= 0 ∧ min(k + 1, j1) <= 0 ∧ min(k + 1, j2) <= 0",
+             "j <= 0 ∧ j1 <= 0 ∧ j2 <= 0"] in
+        let ans = assert_no_limit ~check:"abd_branches.choices" ~limit:8 run in
+        assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans);
+
       "abd_branches charges case-split rows and refuses past limit" >:: (fun () ->
         let vx = mk_var "x" 0 in
         let goal = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in

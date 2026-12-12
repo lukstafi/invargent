@@ -1,0 +1,2 @@
+let rec x : ∀n. Integer n = let y = x in y
+let check = assert num 1 <= x; assert num x <= 0; 0

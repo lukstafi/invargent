@@ -504,21 +504,21 @@ let lattice_v_unbox v2 lc = function
     raise (Contradiction (Lattice_sort, "sort mismatch",
                           Some (TVar v2, t), lc))
 
-let subst_alien_term sb = function
+let subst_alien_term ?scale_num sb = function
   | Num_term t ->
-    Num_term (NumDefs.subst_term num_v_unbox sb t)
+    Num_term (NumDefs.subst_term ?scale:scale_num num_v_unbox sb t)
   | Order_term t ->
     Order_term (OrderDefs.subst_term order_v_unbox sb t)
   | Lattice_term t ->
     Lattice_term (LatticeDefs.subst_term lattice_v_unbox sb t)
 
-let subst_typ sb t =
+let subst_typ ?scale_num sb t =
   if VarMap.is_empty sb then t
   else typ_map
       {typ_id_map with
        map_tvar = (fun v -> try fst (VarMap.find v sb)
                     with Not_found -> TVar v);
-       map_alien = fun t -> Alien (subst_alien_term sb t)} t
+       map_alien = fun t -> Alien (subst_alien_term ?scale_num sb t)} t
 
 let hvsubst_alien_term sb = function
   | Num_term t -> Num_term (NumDefs.hvsubst_term sb t)
@@ -714,21 +714,23 @@ let formula_inter cnj1 cnj2 =
 let formula_diff cnj1 cnj2 =
     List.filter (fun a -> not (List.exists (eq_atom a) cnj2)) cnj1
 
-let subst_alien_atom sb = function
-  | Num_atom a -> Num_atom (NumDefs.subst_atom num_v_unbox sb a)
+let subst_alien_atom ?scale_num sb = function
+  | Num_atom a -> Num_atom (NumDefs.subst_atom ?scale:scale_num num_v_unbox sb a)
   | Order_atom a -> Order_atom (OrderDefs.subst_atom order_v_unbox sb a)
   | Lattice_atom a -> Lattice_atom (LatticeDefs.subst_atom lattice_v_unbox sb a)
 
-let subst_atom sb = function
-  | Eqty (t1, t2, loc) -> Eqty (subst_typ sb t1, subst_typ sb t2, loc)
+let subst_atom ?scale_num sb =
+  let subst = subst_typ ?scale_num sb in
+  function
+  | Eqty (t1, t2, loc) -> Eqty (subst t1, subst t2, loc)
   | CFalse _ as a -> a
-  | PredVarU (n, t, lc) -> PredVarU (n, subst_typ sb t, lc)
+  | PredVarU (n, t, lc) -> PredVarU (n, subst t, lc)
   | PredVarB (n, t1, t2, lc) ->
-    PredVarB (n, subst_typ sb t1, subst_typ sb t2, lc)
-  | NotEx (t, lc) -> NotEx (subst_typ sb t, lc)
+    PredVarB (n, subst t1, subst t2, lc)
+  | NotEx (t, lc) -> NotEx (subst t, lc)
   | RetType (t1, t2, lc) ->
-    RetType (subst_typ sb t1, subst_typ sb t2, lc)
-  | A a -> A (subst_alien_atom sb a)
+    RetType (subst t1, subst t2, lc)
+  | A a -> A (subst_alien_atom ?scale_num sb a)
 
 let hvsubst_alien_atom sb = function
   | Num_atom a ->
@@ -819,8 +821,8 @@ let fvs_sb sb =
     (fun v (t, _) acc -> VarSet.add v (VarSet.union (fvs_typ t) acc))
     sb VarSet.empty
 
-let subst_formula sb phi =
-  if VarMap.is_empty sb then phi else List.map (subst_atom sb) phi
+let subst_formula ?scale_num sb phi =
+  if VarMap.is_empty sb then phi else List.map (subst_atom ?scale_num sb) phi
 
 let hvsubst_formula sb phi =
   List.map (hvsubst_atom sb) phi
@@ -2619,10 +2621,9 @@ let () = pr_exty :=
     let vs, phi, ty, ety_n, pvs = Hashtbl.find sigma (Extype i) in
     let ty = match ty with [ty] -> ty | _ -> assert false in
     let sb =
-      try varmap_of_assoc
-            (List.map2 (fun v t -> v, (t, dummy_loc)) pvs args)
-      with Invalid_argument("List.map2") ->
-        (* assert false *) VarMap.empty in
+      if List.length pvs = List.length args then
+        varmap_of_assoc (List.map2 (fun v t -> v, (t, dummy_loc)) pvs args)
+      else VarMap.empty in
     let evs = VarSet.elements
         (VarSet.diff (vars_of_list vs) (vars_of_list pvs)) in
     (* Substitution into the body of ∃ must keep its binders distinct from

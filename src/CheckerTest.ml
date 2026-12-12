@@ -3721,27 +3721,7 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
               integer products (#0 <= #1 -> 4,232 > 4,096). Both check_program and
               check_candidate must report undecided Rejected naming the constructor, its
               location, and the expansion cause rather than losing the cause on bad. *)
-        let make_int_prod_term p1 p2 n =
-          let vs1 = List.init n (fun i -> VNam (Int_sort, Printf.sprintf "%s%d" p1 i))
-          and vs2 = List.init n (fun j -> VNam (Int_sort, Printf.sprintf "%s%d" p2 j)) in
-          vs1 @ vs2,
-          NumDefs.Mul [
-            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs1);
-            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs2);
-          ] in
-        let inv_vs1, inv_p1 = make_int_prod_term "n" "m" 46 in
-        let inv_vs2, inv_p2 = make_int_prod_term "k" "l" 46 in
-        let pair_cns = CNam "Pair" in
-        let inv_decls = [
-          ITypConstr (None, pair_cns, [Int_sort; Int_sort], dummy_loc);
-          (* An unsatisfiable guard discharges the single-index bounds in milliseconds
-             so derive_invariants_status reaches #0 <= #1 immediately. *)
-          IValConstr (None, CNam "MkPair", inv_vs1 @ inv_vs2,
-                      [A (Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc2)))],
-                      [], pair_cns,
-                      [Alien (Num_term inv_p1); Alien (Num_term inv_p2)],
-                      Written, lc2);
-        ] in
+        let inv_decls = TestFixtures.oversized_invariant_pair lc2 in
         let bad_items = annotated "\n\nlet rec bad : () → () = fun () -> assert false" in
         assert_undecided "derive_invariants (check_program)" "MkPair" 2
           (fun () -> Checker.check_program (inv_decls @ bad_items));

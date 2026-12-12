@@ -66,9 +66,12 @@ val equiv_formula :
 val state_formula : state -> LatticeDefs.formula
 
 (** Merge mutual inequalities into equalities (oriented by [?bvs] and [?q])
-    and prune redundant atoms under optional [guard]. *)
+    and prune redundant atoms under optional [guard]. With [canonical_eqs],
+    link each class of mutually reachable atomic terms to one representative
+    before pruning. Equalities to extrema use the nontrivial inequality.
+    Leave this off when individual links determine scope or ownership. *)
 val collapse_atoms :
-  ?bvs:Defs.VarSet.t -> ?q:Defs.quant_ops ->
+  ?bvs:Defs.VarSet.t -> ?q:Defs.quant_ops -> ?canonical_eqs:bool ->
   LatticeDefs.poset -> ?guard:LatticeDefs.formula ->
   LatticeDefs.formula -> LatticeDefs.formula
 
@@ -127,7 +130,8 @@ val default_witness_search_steps : int
 
 (** Find a lattice term (built from variables in [scope], declared constants,
     [⊥], [⊤], [⊔], and [⊓]) for each variable in [hidden] such that [premise]
-    propositional-entails [req] after substituting the witnesses. Calls
+    propositionally entails [req] after substituting the witnesses.
+    With [hidden = []], returns [Some []] without checking implication. Calls
     [on_pool_size 0] at entry and [on_pool_size n] as closure expands. *)
 val find_witness :
   ?pool_limit:int ->
@@ -152,6 +156,9 @@ val implies_projected :
   LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
+(** Does the body step constrain an opened witness beyond the incoming
+    facts and its obligations on visible terms? A prior local linked to a
+    rigid only through a kept visible term can itself be refined. *)
 val specializes_rigid :
   ?find_witness:(LatticeDefs.poset ->
     premise:LatticeDefs.formula ->

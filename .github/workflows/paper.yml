@@ -1,8 +1,8 @@
 name: Paper check
 
-# Advisory build of the ICFP 2027 draft on Ubuntu. Listed in
+# Advisory build of the manual, design document and ICFP 2027 draft on Ubuntu. Listed in
 # .github/ship-pr-advisory-checks so failures stay visible without blocking
-# merges. Triggered on pull_request (when paper inputs change) and
+# merges. Triggered on pull_request (when documentation inputs change) and
 # workflow_dispatch rather than push, so base-branch CI checks never wait on or
 # fail over paper builds.
 on:
@@ -10,8 +10,7 @@ on:
     paths:
       - 'dune-project'
       - 'dune'
-      - 'doc/dune'
-      - 'doc/icfp27/**'
+      - 'doc/**'
       - 'bench/results/**'
       - 'bench/dsolve.tsv'
       - 'bench/liquidhaskell.tsv'
@@ -51,7 +50,16 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             latexmk texlive-latex-base texlive-latex-recommended \
             texlive-latex-extra texlive-fonts-extra texlive-science texlive-pictures \
-            texlive-plain-generic texlive-publishers
+            texlive-plain-generic texlive-publishers texlive-luatex lmodern
+
+      - name: Build the manual and check the frozen design document
+        run: dune build @pdf
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: invargent-manual
+          path: doc/invargent-manual.pdf
+          if-no-files-found: error
 
       - name: Build @paper-check
         run: dune build @paper-check

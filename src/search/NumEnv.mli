@@ -113,6 +113,7 @@ type t = {
   guard : guard_hooks option;
   strategy_enabled : strategy -> bool;
   strategy_on : strategy -> bool;
+  strategy_mark : strategy -> unit;
   traced : unit -> bool;
   on_event : event -> unit;
   on_validate : (validate_solve -> unit) option;
@@ -123,6 +124,9 @@ val default_env : t
 
 (** Mark [s] as reached and return whether it is enabled, matching [Strategy.on]. *)
 val strategy_on : t -> strategy -> bool
+
+(** Mark [s] as reached, matching [Strategy.mark]. *)
+val strategy_mark : t -> strategy -> unit
 
 (** Consult a fit mode, recording {!NumDefs.Possible} when in [Observe] mode. *)
 val use_fit : NumDefs.search_mode -> bool
