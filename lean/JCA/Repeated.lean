@@ -29,3 +29,6 @@ import JCA.Repeated.Semi
 import JCA.Repeated.Program
 import JCA.Repeated.Compile
 import JCA.Repeated.Halting
+import JCA.Repeated.Size
+import JCA.Repeated.Affine
+import JCA.Repeated.Growth
