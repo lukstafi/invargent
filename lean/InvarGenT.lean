@@ -87,3 +87,4 @@ import InvarGenT.Indexed.Store
 import InvarGenT.Indexed.Execute
 import InvarGenT.Indexed.Guarantee
 import InvarGenT.Indexed.Necessity
+import InvarGenT.Indexed.Key
