@@ -1,4 +1,5 @@
 import JCA.Words.GuardWrite
+import JCA.Words.GuardCount
 
 namespace JCA.Words
 variable {A X B : Type}
