@@ -4,3 +4,6 @@ import JCA.RationalSearch.Read
 import JCA.RationalSearch.Compress
 import JCA.RationalSearch.Reflect
 import JCA.RationalSearch.Check
+import JCA.RationalSearch.Answers
+import JCA.RationalSearch.Number
+import JCA.RationalSearch.Search
