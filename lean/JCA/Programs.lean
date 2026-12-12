@@ -27,3 +27,7 @@ import JCA.Programs.Pin
 import JCA.Programs.Word
 import JCA.Programs.Context
 import JCA.Programs.Blank
+import JCA.Programs.Linear
+import JCA.Programs.Fold
+import JCA.Programs.Pair
+import JCA.Programs.Select
