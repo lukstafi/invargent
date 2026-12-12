@@ -10,6 +10,8 @@ import InvarGenT.Multi.DirectExamples
 import InvarGenT.Multi.StageExamples
 import InvarGenT.Multi.CheckerExamples
 import InvarGenT.Multi.Replay
+import InvarGenT.Multi.Envelope
+import InvarGenT.Multi.Best
 
 /-!
 # Simultaneous scoped witnesses for lattice indices
