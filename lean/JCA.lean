@@ -104,3 +104,4 @@ import JCA.TinyRigid
 import JCA.FixedAlias.Syntax
 import JCA.FixedAlias.Read
 import JCA.FixedAlias.Invariant
+import JCA.FixedAlias.Reduction
