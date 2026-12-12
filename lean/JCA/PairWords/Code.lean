@@ -73,7 +73,7 @@ private theorem count_replicate (n : Nat) : count b (List.replicate n b) = n := 
 
 include ne
 
-private theorem count_append (x y : List (Letter rank)) (h : Good s y) :
+private theorem count_append (x y : List (Letter rank)) (h : y = [] ∨ ∃ t, y = s.g :: t) :
     count b (x ++ y) = count b x := by
   induction x with
   | nil =>
@@ -84,13 +84,24 @@ private theorem count_append (x y : List (Letter rank)) (h : Good s y) :
 
 /-- At this boundary no run in the left word can extend into the right
     word. The left word need not itself come from the encoder. -/
-theorem decode_append (x y : List (Letter rank)) (h : Good s y) :
+theorem decode_separated (x y : List (Letter rank)) (h : y = [] ∨ ∃ t, y = s.g :: t) :
     decode s b f (x ++ y) = decode s b f x ++ decode s b f y := by
   induction x with
   | nil => rfl
   | cons a x ih =>
     simp only [List.cons_append,decode,count_append s b ne x y h,ih]
     split <;> simp [List.append_assoc]
+
+omit ne in
+private theorem separated (y : List (Letter rank)) (h : Good s y) :
+    y = [] ∨ ∃ t, y = s.g :: t := by
+  rcases h with rfl | ⟨z,rfl⟩
+  · exact .inl rfl
+  · exact .inr ⟨_,rfl⟩
+
+theorem decode_append (x y : List (Letter rank)) (h : Good s y) :
+    decode s b f (x ++ y) = decode s b f x ++ decode s b f y :=
+  decode_separated s b f ne x y (separated s y h)
 
 private theorem ignore_replicate (n : Nat) : decode s b f (List.replicate n b) = [] := by
   induction n <;> simp [List.replicate_succ,decode,Ne.symm ne, *]
@@ -102,11 +113,16 @@ private theorem read_self (a : A) : read f (f a + 1) = [a] := by
   have h : ∃ x, f x = f a := ⟨a,rfl⟩
   rw [read,dif_pos h,inj h.choose_spec]
 
-theorem decode_letter (a : A) (y : List (Letter rank)) (h : Good s y) :
+theorem letter_separated (a : A) (y : List (Letter rank))
+    (h : y = [] ∨ ∃ t, y = s.g :: t) :
     decode s b f (letter s b f a ++ y) = a :: decode s b f y := by
-  rw [decode_append s b f ne _ y h]
+  rw [decode_separated s b f ne _ y h]
   simp [letter,decode,count,ne,count_replicate,read_self f inj,ignore_replicate s b f ne,
     show read f 0 = [] from rfl]
+
+theorem decode_letter (a : A) (y : List (Letter rank)) (h : Good s y) :
+    decode s b f (letter s b f a ++ y) = a :: decode s b f y :=
+  letter_separated s b f ne inj a y (separated s y h)
 
 theorem decode_encode (w : List A) : decode s b f (encode s b f w) = w := by
   induction w with
