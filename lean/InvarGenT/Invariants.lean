@@ -5,3 +5,5 @@ import InvarGenT.Invariants.Arrows
 import InvarGenT.Invariants.Block
 import InvarGenT.Invariants.Controls
 import InvarGenT.Invariants.Guard
+import InvarGenT.Invariants.Route
+import InvarGenT.Invariants.Nested
