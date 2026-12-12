@@ -12,3 +12,6 @@ import JCA.PairRun.Size
 import JCA.PairRun.Measured
 import JCA.PairRun.Listed
 import JCA.PairRun.Eliminate
+import JCA.PairRun.Flat
+import JCA.PairRun.Explicit
+import JCA.PairRun.Fixed
