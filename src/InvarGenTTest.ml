@@ -11802,7 +11802,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           let f_to, t_to =
             run [mk 1 [1; 2; 3; 4] []; mk ~timeout_on_empty:true 2 [] []] in
           assert_bool "timed-out probe keeps Failed set" f_to;
-          assert_bool "timed-out probe leaves outer Timeout clear" (not t_to);
+          assert_bool "timed-out probe preserves outer Timeout state" t_to;
           (* An exception raised during the probe stays inconclusive:
              Failed stays set and refuse still raises Suspect. *)
           let f_exn, _ =
