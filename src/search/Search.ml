@@ -330,6 +330,9 @@ module Make
             [], [pms]
           with Not_found -> [], []) rol in
 
+    let post_atoms rol =
+      Pred.Map.fold (fun _ (_, phi) n -> n + List.length phi) rol 0 in
+
     let step (st : state) : step_outcome =
       let round = st.phase.elapsed in
       s.last_round <- round;
@@ -824,9 +827,11 @@ module Make
                     flags;
                   }
                 else
+                  let input_atoms = post_atoms rol1 and output_atoms = post_atoms rol2 in
                   let prologue_advance =
                     if facts.is_prologue_keep_sol && finished then
                       Phase.next settings st.phase {
+                        input_atoms; output_atoms;
                         postcond_restarted = !postcond_restarted;
                         request_supplier = false;
                         pure_finite_progress = false;
@@ -854,7 +859,7 @@ module Make
                       SearchChecks.check_recursive_guards q chi_rec branches
                         (List.map fst (Pred.Map.bindings sol1));
                     let pure_progress, next_history =
-                      if st.phase.rounds_left > 0 then false, st.seen_finite_states
+                      if st.phase.measure.rounds_left > 0 then false, st.seen_finite_states
                       else
                         MS.pure_finite_progress
                           ~enabled:settings.pure_lattice_bypass
@@ -870,6 +875,7 @@ module Make
                       not pc.dissoc_abdsj && not dropped &&
                       settings.supplier_pass () in
                     let events : Phase.events = {
+                      input_atoms; output_atoms;
                       postcond_restarted = !postcond_restarted;
                       request_supplier;
                       pure_finite_progress = pure_progress;
@@ -922,31 +928,18 @@ module Make
            steps skip enclosing [finish] frames, matching [Invariants.ml]. *)
         Step_abort { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn } in
 
-    (* Termination argument (#349, mid-wave decision issuecomment-7554961187,
-       rebased onto #339/#366):
-       1. Round bound: [st.phase.rounds_left] starts at [settings.budget]
-          (default 11) for an unseeded run, or at [seed.phase.rounds_left]
-          (which {!Phase.resume} made one less than that of the run it
-          continues) for a seeded run. It falls by 1 on every [step] entry —
-          both forward advances ({!Phase.next}) and backtracking retries
-          ({!Phase.retry}) — with no refill. Every [Backtrack] and [Abort]
-          returns the failing descent's [Phase.t], so retries never restore
-          spent budget. Outside the finite-domain bypass below, [run_loop]
-          executes at most [initial_state.phase.rounds_left + 1] calls to
-          [step] (or 3 when [budget = 1] and [Nonrecursive_branches] finishes
-          cleanly with [entries <= 2], matching the unretried prologue guard).
-       2. Finite-domain bypass: once [rounds_left = 0], only a finite-domain
-          sort with semantic equivalence ([Sort.S.finite_equiv]) may continue:
-          forward advances require a fresh semantic snapshot in the monotonic
-          [seen_finite_states] history ([pure_finite_progress]), and retries
-          require a pure-finite step adding a semantically new discard for that
-          sort ([has_new_finite_discard]). Both draw from finite quotient
-          spaces and halt once states or discards recur.
-       3. Post-parity target: once parity with the old search is established,
-          the loop moves to the decided lexicographic measure
-          [(least postcondition atom count since widening began,
-            strengthening rounds left since it last fell)]
-          by adding a budget refill on strict drops in [Phase.next]. *)
+    (* Each ordinary advance, retry or resume decreases the pair
+       (least postcondition atom count observed in widening, rounds left).
+       The first widening input sets the baseline. Only a new low in the
+       output restores the widening allowance, before charging the advance.
+       A restart keeps the minimum. A retry takes both components from the
+       failing descent, even when it returns to an earlier phase.
+
+       For initial budget B, first input n and allowance A, this gives at
+       most B + 1 + n * A entries, plus the unretried prologue exemption
+       and finite-domain steps. At zero credit the latter require a fresh
+       semantic snapshot on advance or a fresh finite discard on retry.
+       Both range over finite quotients within a run. *)
     let rec run_loop (st : state) : run_outcome =
       let descent_of (st : state) =
         { d_phase = st.phase; d_seen_finite_states = st.seen_finite_states } in
@@ -965,7 +958,7 @@ module Make
           | None -> Abort (orig_f, d)
           | Some (cut_sort, next_discard) ->
             let allow_finite_retry =
-              d.d_phase.rounds_left <= 0 &&
+              d.d_phase.measure.rounds_left <= 0 &&
               pure_finite_only &&
               MS.has_new_finite_discard ~sort:cut_sort
                 ~prev:(Host.sort_discards cut_sort st.discard)
@@ -1052,9 +1045,9 @@ module Make
   let resume (seed : seed) ?branches ?(call_inputs = []) () =
     let s = seed.session in
     let branches = select_branches s branches in
-    (* Finite-domain history grows only once [rounds_left = 0], while any
-       resumable phase had [rounds_left > 0] at convergence, so a resumed run
-       starts with an empty history. *)
+    (* A refill can follow finite progress at zero. History is local to
+       this run, whose branches may differ from the previous run's.
+       Each resume spends a round and preserves the minimum. *)
     let initial_state = {
       phase = seed.phase;
       discard = Host.no_discard;
@@ -1090,7 +1083,7 @@ module Make
       let residual = MS.solve_premise s.q MS.empty_state ans_res in
       let residual_state = MS.extend MS.empty_state residual in
       let can_export =
-        can_export && s.check_only = [] && conv.phase.rounds_left > 0 in
+        can_export && s.check_only = [] && conv.phase.measure.rounds_left > 0 in
       let rigid_precond =
         if VarSet.is_empty s.rigid_params then []
         else

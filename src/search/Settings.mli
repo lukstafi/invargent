@@ -61,7 +61,9 @@ type t = {
   widen_after : int;
   (** Total rounds before widening starts (matches [disj_step.(5)], default 8). *)
   budget : int;
-  (** Non-converged rounds allowed before giving up (matches [timeout_count], default 11). *)
+  (** Initial round budget (default 11). A new low in postcondition atoms
+      during widening restores [budget - widen_after] rounds before charging
+      the advance. *)
   early_postcond_abd : bool;
   (** Include postcondition parameters in abduction from the initial pass. *)
   use_prior_discards : bool;

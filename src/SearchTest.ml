@@ -102,6 +102,20 @@ let model_advance m ~postcond_restarted ~request_supplier =
     fallback_postcond = postcond_restarted;
     supplier_pass }
 
+let phase_events : Phase.events = {
+  input_atoms = 0; output_atoms = 0;
+  postcond_restarted = false;
+  request_supplier = false;
+  pure_finite_progress = false;
+  prologue_finished = false;
+}
+
+let advance_to settings pass =
+  let rec go ph =
+    if ph.Phase.elapsed = pass then ph
+    else go (Option.get (Phase.next settings ph phase_events)) in
+  go (Phase.initial settings)
+
 let assert_phase_matches_model ~label ~settings ~disj_step events_seq =
   let rec go step_idx ph m = function
     | [] -> ()
@@ -112,12 +126,7 @@ let assert_phase_matches_model ~label ~settings ~disj_step events_seq =
         ~msg:(Printf.sprintf "%s at round %d" label step_idx)
         expected actual;
       let req = request_supplier && expected.can_try_supplier in
-      let ev : Phase.events = {
-        postcond_restarted;
-        request_supplier = req;
-        pure_finite_progress = false;
-        prologue_finished = false;
-      } in
+      let ev = { phase_events with postcond_restarted; request_supplier = req } in
       match Phase.next settings ph ev with
       | None ->
         assert_equal
@@ -490,15 +499,13 @@ let tests = "Search" >::: [
       assert_bool "changing widen_after must diverge from default disj_step model"
         diverged);
 
-  "Phase.next halts after exactly settings.budget non-converged steps" >:: (fun () ->
+  "Phase.next spends exactly settings.budget advances without a drop" >:: (fun () ->
       List.iter (fun budget ->
           let settings = { Settings.default with budget } in
           let rec count steps ph =
-            let ev : Phase.events = {
+            let ev = { phase_events with
               postcond_restarted = (steps mod 3 = 2);
               request_supplier = (steps = 8);
-              pure_finite_progress = false;
-              prologue_finished = false;
             } in
             match Phase.next settings ph ev with
             | None -> steps
@@ -507,6 +514,84 @@ let tests = "Search" >::: [
             ~msg:(Printf.sprintf "budget=%d" budget)
             budget (count 0 (Phase.initial settings)))
         [0; 1; 3; 8; 11; 15]);
+
+  "Phase.next charges a refill and ignores growth and repeated lows" >:: (fun () ->
+      let settings = Settings.default in
+      let step ph input_atoms output_atoms =
+        Phase.next settings ph { phase_events with input_atoms; output_atoms } in
+      let advance ph a b = Option.get (step ph a b) in
+      let p8 = advance_to settings 8 in
+      let p9 = advance p8 6 5 in
+      assert_equal (Some 5, 2) (p9.measure.least_atoms, p9.measure.rounds_left);
+      let p11 = advance (advance p9 5 7) 7 5 in
+      assert_equal 0 p11.measure.rounds_left;
+      assert_equal None (step p11 5 5);
+      let p12 = advance p11 5 4 in
+      assert_equal 2 p12.measure.rounds_left;
+      let p14 = advance (advance p12 4 4) 4 4 in
+      assert_equal None (step p14 4 4);
+      let p15 = advance p14 4 0 in
+      assert_equal (Some 0, 2) (p15.measure.least_atoms, p15.measure.rounds_left);
+      let no_credit = { settings with budget = 8 } in
+      assert_equal None (Phase.next no_credit (advance_to no_credit 8)
+                           { phase_events with input_atoms = 1 }));
+
+  "Phase keeps the widening minimum through restart and retry" >:: (fun () ->
+      let settings = { Settings.default with budget = 24 } in
+      let advance ph ev = Option.get (Phase.next settings ph ev) in
+      let p8 = advance_to settings 8 in
+      let p9 = advance p8 { phase_events with input_atoms = 6; output_atoms = 5;
+                                             postcond_restarted = true } in
+      let p19 = List.fold_left advance p9 (List.init 10 (fun _ -> phase_events)) in
+      assert_bool "widening resumes at 19" (Phase.facts p19).widen;
+      assert_equal (Some 5, 5) (p19.measure.least_atoms, p19.measure.rounds_left);
+      let drop = { phase_events with input_atoms = 7; output_atoms = 6 } in
+      assert_equal 4 (advance p19 drop).measure.rounds_left;
+      let below = advance p19 { drop with output_atoms = 4 } in
+      assert_equal 15 below.measure.rounds_left;
+      let retry = Option.get (Phase.retry ~allow_finite_retry:false p8 ~after_failure:below) in
+      assert_equal (Some 4, 14) (retry.measure.least_atoms, retry.measure.rounds_left);
+      assert_equal 13 (advance retry { drop with output_atoms = 4 }).measure.rounds_left);
+
+  "Phase.resume into widening observes its input before crediting a drop" >:: (fun () ->
+      let settings = Settings.default in
+      let p7 = advance_to settings 7 in
+      let retry = Option.get (Phase.retry ~allow_finite_retry:false p7
+                                ~after_failure:(advance_to settings 8)) in
+      let p8 = Option.get (Phase.resume settings retry) in
+      assert_bool "resumed into widening" (Phase.facts p8).widen;
+      assert_equal 1 p8.measure.rounds_left;
+      let step output_atoms =
+        Phase.next settings p8 { phase_events with input_atoms = 3; output_atoms } in
+      let equal = Option.get (step 3) in
+      assert_equal (Some 3, 0) (equal.measure.least_atoms, equal.measure.rounds_left);
+      let p9 = Option.get (step 2) in
+      assert_equal (Some 2, 2) (p9.measure.least_atoms, p9.measure.rounds_left);
+      let p10 = Option.get (Phase.resume settings p9) in
+      assert_equal (Some 2, 1) (p10.measure.least_atoms, p10.measure.rounds_left));
+
+  "Phase.next stays within the atom and round bound across restarts" >:: (fun () ->
+      let settings = { Settings.default with budget = 5; widen_after = 3 } in
+      let rec visit ph input_atoms =
+        assert_bool "at most one refill of two rounds" (ph.Phase.entries <= 8);
+        List.iter (fun output_atoms ->
+            List.iter (fun postcond_restarted ->
+                let ev = { phase_events with input_atoms; output_atoms; postcond_restarted } in
+                Option.iter (fun next -> visit next output_atoms)
+                  (Phase.next settings ph ev))
+              [false; true])
+          [0; 1] in
+      visit (Phase.initial settings) 1);
+
+  "double_rate_supplier needs the last widening drop under budget 9" >:: (fun () ->
+      (* The postcondition loses its fifth atom on pass 9. The next pass
+         checks the fixpoint with the one transition earned by that drop. *)
+      let src = input_file (TestFixtures.example_path "double_rate_supplier" ^ ".gadt") in
+      let settings = { (SearchWiring.settings_of_globals ()) with budget = 9 } in
+      let entries = ref 0 in
+      Trace.with_max_pass_count (fun n -> entries := n)
+        (fun () -> ignore (infer_source_with ~settings src));
+      assert_equal ~printer:string_of_int 11 !entries);
 
   "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
       let cut_calls = ref 0 in
@@ -869,21 +954,16 @@ let check_half : ∀x. Num x → Bool = fun x ->
   "over-budget prologue retry does not advance past budget" >:: (fun () ->
       let settings = { Settings.default with budget = 1 } in
       let p0 = Phase.initial settings in
-      let quiet : Phase.events = {
-        postcond_restarted = false;
-        request_supplier = false;
-        pure_finite_progress = false;
-        prologue_finished = false;
-      } in
+      let quiet = phase_events in
       let p1 = match Phase.next settings p0 quiet with
         | Some p -> p
         | None -> assert_failure "pass 0 with budget=1 should advance to pass 1" in
       assert_equal ~printer:string_of_int 2 p1.entries;
-      assert_equal ~printer:string_of_int 0 p1.rounds_left;
-      let prolog_ev = { quiet with prologue_finished = true } in
+      assert_equal ~printer:string_of_int 0 p1.measure.rounds_left;
+      let prolog_ev = { quiet with prologue_finished = true; input_atoms = 2 } in
       (* Unretried pass 1 (entries = 2) still advances to pass 2. *)
-      assert_bool "unretried Nonrecursive_branches (entries=2) may advance"
-        (Option.is_some (Phase.next settings p1 prolog_ev));
+      let p2 = Option.get (Phase.next settings p1 prolog_ev) in
+      assert_equal ~msg:"the prologue exemption gives no credit" p1.measure p2.measure;
       (* After an initialization retry, pass 1 reaches entries = 4 with
          rounds_left = 0 and must NOT take the prologue exemption. *)
       let s3 = { Settings.default with budget = 3 } in
@@ -893,7 +973,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         Option.get (Phase.retry ~allow_finite_retry:false q0 ~after_failure:q1) in
       let q1_after_retry = Option.get (Phase.next s3 q0_retry quiet) in
       assert_equal ~printer:string_of_int 4 q1_after_retry.entries;
-      assert_equal ~printer:string_of_int 0 q1_after_retry.rounds_left;
+      assert_equal ~printer:string_of_int 0 q1_after_retry.measure.rounds_left;
       assert_bool "over-budget retried Nonrecursive_branches (entries=4) must stop"
         (Option.is_none (Phase.next s3 q1_after_retry prolog_ev)));
 
@@ -975,12 +1055,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
 
   "Phase.resume matches old re-entry at pass+1 across converged passes, restarts, and supplier states" >:: (fun () ->
       let settings = Settings.default in
-      let quiet : Phase.events = {
-        postcond_restarted = false;
-        request_supplier = false;
-        pure_finite_progress = false;
-        prologue_finished = false;
-      } in
+      let quiet = phase_events in
       let expected_resumed_facts ~next_pass =
         let m = {
           iter_no = next_pass;
@@ -1003,13 +1078,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
       (* Quiet sequence passes 2..budget: resume succeeds for 2..budget-1 and
          returns None at pass = budget (rounds_left = 0). *)
       let rec check_quiet ph =
-        if ph.Phase.rounds_left = 0 then
+        if ph.Phase.measure.rounds_left = 0 then
           assert_equal ~msg:"rounds_left=0 must return None" None (Phase.resume settings ph)
         else (
           let res = Option.get (Phase.resume settings ph) in
           assert_equal ~printer:string_of_int (ph.elapsed + 1) res.elapsed;
           assert_equal ~printer:string_of_int (ph.entries + 1) res.entries;
-          assert_equal ~printer:string_of_int (ph.rounds_left - 1) res.rounds_left;
+          assert_equal ~printer:string_of_int (ph.measure.rounds_left - 1) res.measure.rounds_left;
           assert_equal ~msg:(Printf.sprintf "resumed facts at pass %d" res.elapsed)
             (expected_resumed_facts ~next_pass:res.elapsed)
             (Phase.facts res);
@@ -1030,7 +1105,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "pass 10 after restart is still Strengthening under doubled window"
         (not (Phase.facts p10_settling).widen);
       let p11_resumed = Option.get (Phase.resume settings p10_settling) in
-      assert_equal ~printer:string_of_int 0 p11_resumed.rounds_left;
+      assert_equal ~printer:string_of_int 0 p11_resumed.measure.rounds_left;
       assert_bool "Phase.resume resets doubled restart window back to Widening"
         (Phase.facts p11_resumed).widen;
       assert_equal ~msg:"resumed pass 11 matches old re-entry"
@@ -1156,7 +1231,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let seed = Option.get (S.resume_seed conv) in
       let next_phase = S.seed_phase seed in
       assert_equal ~printer:string_of_int 3 next_phase.elapsed;
-      assert_equal ~printer:string_of_int 2 next_phase.rounds_left;
+      assert_equal ~printer:string_of_int 2 next_phase.measure.rounds_left;
       (* Resuming on the originating session via S.solve ~seed must reuse
          renamed_w without allocating a new witness. *)
       seen_pos_vars := [];

@@ -118,8 +118,9 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
      - [call_inputs]: at most two runs per proposal (producers + resumed full),
        at most one initial proposal plus one per strictly shrinking deferred set;
      - [guardless_callers]: at most one strengthened rerun of [search];
-     - [export_precondition]: at most [settings.budget] seeded replays, since
-       each replay calls [Phase.resume] which strictly decreases [rounds_left]. *)
+     - [export_precondition]: each [Phase.resume] spends a round and
+       preserves the least atom count. Only a new minimum can refill the
+       budget during the replay. *)
   let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
       ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
     let settings = match settings with

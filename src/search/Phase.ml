@@ -28,12 +28,17 @@ type stage =
       slack : int;
     }
 
+type measure = {
+  least_atoms : int option;
+  rounds_left : int;
+}
+
 type t = {
   before_sort_negatives : int;
   stage : stage;
   heuristics : heuristics;
   supplier : supplier_state;
-  rounds_left : int;
+  measure : measure;
   elapsed : int;
   entries : int;
 }
@@ -58,6 +63,8 @@ type facts = {
 }
 
 type events = {
+  input_atoms : int;
+  output_atoms : int;
   postcond_restarted : bool;
   request_supplier : bool;
   pure_finite_progress : bool;
@@ -73,7 +80,7 @@ let initial (settings : Settings.t) = {
     drop_crossparams = true;
   };
   supplier = Untried;
-  rounds_left = settings.budget;
+  measure = { least_atoms = None; rounds_left = max 0 settings.budget };
   elapsed = 0;
   entries = 1;
 }
@@ -195,21 +202,38 @@ let restart_slack ~elapsed slack =
     else next_pass + 1
   else slack - 1
 
+let spend m = { m with rounds_left = max 0 (m.rounds_left - 1) }
+
+(* Observe the input here so entry through a resume or restart needs no
+   special handling. Caller demands can grow an answer after widening. *)
+let observe (settings : Settings.t) st events =
+  match st.stage with
+  | Widening _ ->
+    let baseline = match st.measure.least_atoms with
+      | None -> events.input_atoms
+      | Some least -> min least events.input_atoms in
+    if events.output_atoms < baseline then
+      (* Both CLI settings accept signed integers. Clamp before subtracting. *)
+      let allowance = max 0 (max 0 settings.budget - max 0 settings.widen_after) in
+      { least_atoms = Some events.output_atoms; rounds_left = allowance }
+    else { st.measure with least_atoms = Some baseline }
+  | _ -> st.measure
+
 let tick_counters st =
-  max 0 (st.rounds_left - 1),
   st.elapsed + 1,
   st.entries + 1,
   max 0 (st.before_sort_negatives - 1)
 
 let next (settings : Settings.t) st events =
+  let measure = observe settings st events in
   let can_continue =
-    st.rounds_left > 0
+    measure.rounds_left > 0
     || events.pure_finite_progress
     || (events.prologue_finished && st.stage = Nonrecursive_branches
         && st.entries <= 2) in
   if not can_continue then None
   else
-    let rounds_left, elapsed, entries, before_sort_negatives =
+    let elapsed, entries, before_sort_negatives =
       tick_counters st in
     let supplier =
       next_supplier st.supplier ~request_supplier:events.request_supplier in
@@ -245,14 +269,15 @@ let next (settings : Settings.t) st events =
           heuristics
         else
           Widening { slack = slack - 1 }, heuristics in
-    Some { before_sort_negatives; stage; heuristics; supplier; rounds_left; elapsed; entries }
+    Some { before_sort_negatives; stage; heuristics; supplier;
+           measure = spend measure; elapsed; entries }
 
 let retry ~allow_finite_retry st ~after_failure =
-  if after_failure.rounds_left <= 0 && not allow_finite_retry then None
+  if after_failure.measure.rounds_left <= 0 && not allow_finite_retry then None
   else
     Some {
       st with
-      rounds_left = max 0 (after_failure.rounds_left - 1);
+      measure = spend after_failure.measure;
       entries = after_failure.entries + 1;
     }
 
@@ -261,9 +286,9 @@ let resume (settings : Settings.t) st =
    | No_postconditions | Nonrecursive_branches | Restart_base _ ->
      invalid_arg "Phase.resume: cannot resume an initial or restart stage"
    | Strengthening _ | Widening _ -> ());
-  if st.rounds_left <= 0 then None
+  if st.measure.rounds_left <= 0 then None
   else
-    let rounds_left, elapsed, entries, before_sort_negatives =
+    let elapsed, entries, before_sort_negatives =
       tick_counters st in
     let slack = settings.widen_after - elapsed in
     let stage =
@@ -274,7 +299,7 @@ let resume (settings : Settings.t) st =
       stage;
       heuristics = advance_heuristics st.heuristics;
       supplier = Untried;
-      rounds_left;
+      measure = spend st.measure;
       elapsed;
       entries;
     }
