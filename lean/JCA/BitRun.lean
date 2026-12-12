@@ -9,3 +9,4 @@ import JCA.BitRun.Build
 import JCA.BitRun.Compile
 import JCA.BitRun.Widths
 import JCA.BitRun.Degree
+import JCA.BitRun.SAT
