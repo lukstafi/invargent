@@ -19,6 +19,8 @@ lake build JCA.Unary
 lake env lean --stdin <<'LEAN'
 import JCA.Unary
 open JCA.Unary JCA.Unary.Examples
+example : Sat unique := by decide
+example : ¬ Sat half := by decide
 #eval recover unique
 #eval (solve half).isSome
 #eval Bits.produce unique
@@ -61,6 +63,8 @@ break the converse from lengths to words, as `Examples.boundary` shows.
 and requires its integer value to be nonnegative. The solver uses the
 [Presburger model search](../../InvarGenT/Linear/Presburger.lean).
 It needs decidable equality on unknowns and no enumeration of their type.
+Opening `JCA.Unary` enables `decideSat`, a scoped instance for
+`Decidable (Sat s)`.
 
 | Result | Guarantee |
 | --- | --- |

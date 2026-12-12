@@ -18,8 +18,10 @@ theorem nonintegral : (solve half).isSome = false := by decide
 theorem sign : (solve negative).isSome = false := by decide
 theorem empty : (solve noLetters).isSome := by decide
 
-theorem no_half : ¬Sat half := by rw [← solve_iff,nonintegral]; decide
-theorem no_negative : ¬Sat negative := by rw [← solve_iff,sign]; decide
+theorem satisfiable : Sat unique := by decide
+theorem no_half : ¬Sat half := by decide
+theorem no_negative : ¬Sat negative := by decide
+theorem empty_sat : Sat noLetters := by decide
 
 /-- Over two letters, length alone does not test equality. -/
 def distinct : System Bool Empty := [([.inl true],[.inl false])]

@@ -71,4 +71,8 @@ theorem none_iff (s : System A X) : solve s = none ↔ ¬ Sat s := by
   rw [← solve_iff]
   cases solve s <;> simp
 
+/-- Open JCA.Unary to use the solver through Lean's decidability interface. -/
+scoped instance decideSat (s : System A X) : Decidable (Sat s) :=
+  decidable_of_iff (solve s).isSome (solve_iff s)
+
 end JCA.Unary
