@@ -5,3 +5,5 @@ import JCA.Encoding
 import JCA.Counting
 import JCA.Agreement
 import JCA.Quotient
+import JCA.BinaryTrees
+import JCA.Rows
