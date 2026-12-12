@@ -130,3 +130,4 @@ import JCA.RationalWire.Read
 import JCA.RationalWire.Write
 import JCA.RationalWire.Binary
 import JCA.RationalWire.Source
+import JCA.RationalWire.Counts
