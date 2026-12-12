@@ -4,3 +4,4 @@ import JCA.Decoder
 import JCA.Encoding
 import JCA.Counting
 import JCA.Agreement
+import JCA.Quotient
