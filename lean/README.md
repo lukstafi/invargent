@@ -111,6 +111,29 @@ Types, environments and constraints are interpreted families. This does
 not establish syntactic definability in a chosen first-order language or
 completeness of inference for unknown schemes.
 
+### The predicate at package introduction
+
+[Packages.lean](InvarGenT/Packages.lean) distinguishes two uses of χ in
+[thesis Table 3.13](../doc/lukstafi-phd-thesis.tm#L3265). The binary
+constructor predicate relates the payload type to the package parameter.
+`pack_iff` checks it on every actual return. `opening_iff` makes the
+payload universal for the consumer, with its result type already fixed.
+
+The [ExAbs proof](../doc/lukstafi-phd-thesis.tm#L7426) assigns the **unary**
+predicate the solution α = τ′. Treat it as a fresh auxiliary. For a
+normalized abstraction, `exAbs_iff` proves the rule with this equality
+and `marked_iff` gives the [draft's version](../doc/icfp27/sec-types.tex#L152)
+with the parameter left existential. The latter returns a semantic family
+of parameters. To write the former as syntax one needs an in-scope term
+for that family. Neither theorem handles the normalization pass itself.
+
+Reading the unary predicate as “there exists a payload satisfying the
+binary predicate” adds a requirement. In `projection_is_stronger` the
+only arm has guard 1 ≤ 0. The function returns no package, so it can
+have an empty result fiber. At an actual return, `live_pack` checks
+both the payload and the parameter. `no_escape` rules out returning an
+arbitrary hidden payload at a fixed type.
+
 ### Safety of finite runs
 
 [Loading.lean](InvarGenT/Loading.lean) proves `checked_safety`. Start in
