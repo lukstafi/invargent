@@ -1,4 +1,5 @@
 import InvarGenT.Rational.Improved
+import InvarGenT.Rational.TypedCover
 import InvarGenT.Rational.Separation
 import InvarGenT.Rational.NamedControls
 
@@ -97,3 +98,29 @@ theorem named_recovered (M : Numbers) :
 
 end Controls
 end InvarGenT.Rational
+
+namespace InvarGenT.Rational.Hidden
+open Controls
+
+/-- ∃ y x t. t = Box(x) ∧ x + y = 2 ∧ 0 < x y. -/
+def packed : Typed boxes Unit 0 :=
+  .someNum (.someNum (.someTree (.both (.eq noneInt t box) (.numeric line))))
+
+theorem packed_recovered (M : Numbers) :
+    packed.Sat M ∧ packed.facts.filter .sat = .unknown ∧ packed.improve .sat = .sat ∧
+    (hidden (root 2)).neg.improve .unsat = .unknown := by
+  let vs := [M.cast 1,M.cast 1]
+  let b := box.eval M () (noneInt ()) (fun _ => plain M) vs
+  refine ⟨⟨(),[],[],Nat.le_refl _,M.cast 1,M.cast 1,b,?_,?_,?_⟩,by decide,by decide,by decide⟩
+  · rw [Typed.holds]
+    refine Tree.ext ?_ ?_ ?_
+    · rfl
+    · intro i h; rfl
+    · intro i h; exact (Nat.not_lt_zero i h).elim
+  · rw [Query.holds_eq,Term.whole_eval]
+    exact M.cast_add 1 1
+  · rw [Query.holds_lt,Term.whole_eval]
+    change ¬ M.le (M.prod (M.cast 1) (M.cast 1)) (M.cast 0)
+    rw [M.prod_cast,M.mul_one,M.cast_le]; decide
+
+end InvarGenT.Rational.Hidden
