@@ -67,3 +67,4 @@ import JCA.Restricted.Solve
 import JCA.Restricted.Smoke
 import JCA.Restricted.Width
 import JCA.Restricted.FixedSize
+import JCA.Restricted.Image
