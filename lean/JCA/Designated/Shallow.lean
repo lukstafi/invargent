@@ -31,23 +31,31 @@ theorem compress (A : Alphabet rank) {η : Inputs rank n} (γ : Inputs rank n)
       Bounded (limit n W.nodes.length) (project P E) ∧
       Escape U K order mode (embed (project P E)) ∧
       Holds (project P E) P.witness ∧ Holds D P.witness ∧
+      Shallow (project P E ++ D) P.witness (limit n W.nodes.length) ∧
       ∀ t, Holds (project P E) t → Holds D t → Holds C t := by
   have active : Holds (E ++ D) η :=
     fun e m => (List.mem_append.mp m).elim (h e) (d e)
   have imp (θ) (both : Holds (E ++ D) θ) : Holds C θ :=
     rel θ (fun e m => both e (List.mem_append_left _ m))
       (fun e m => both e (List.mem_append_right _ m))
-  obtain ⟨P,extra,bound,length,full,depth,fixed,replay⟩ := marked_plan W A γ small active
+  obtain ⟨P,extra,bound,length,full,depth,nodes,fixed,replay⟩ := marked_plan W A γ small active
   have pre := accepts_written W fixed W.premise
   have post := accepts_written W fixed W.goal
   refine ⟨P,extra,bound,length,⟨?_,?_⟩,project_escape P A h full esc,
-    (project_holds ..).mpr (P.consistency h),(pre _).mp (P.consistency d),?_⟩
+    (project_holds ..).mpr (P.consistency h),(pre _).mp (P.consistency d),?_,?_⟩
   · simpa only [project,List.length_map] using small
   · have eq : sides (project P E) = (sides E).map P.project := by
       simp only [sides,project,List.map_append,List.map_map]
       rfl
     rw [eq,List.forall_mem_map]
     exact fun t m => Decision.within_eval (depth t m)
+  · intro e m
+    rcases List.mem_append.mp m with hit | mem
+    · obtain ⟨f,mf,rfl⟩ := List.mem_map.mp hit
+      exact depth _ (in_sides mf).1
+    · have marked := (W.premise _ mem).1
+      have le := nodes _ marked
+      rwa [fixed _ marked] at le
   · intro θ e f
     have a := (project_holds ..).mp e
     have b := (pre _).mpr f
@@ -57,7 +65,7 @@ theorem shorten_answer (A : Alphabet rank) (closed : PublicClosed U T pub)
     (small : E.length ≤ n) (ok : Single U K order T mode D C pub priv E) :
     ∃ F, Bounded (limit n W.nodes.length) F ∧ Single U K order T mode D C pub priv F := by
   obtain ⟨esc,valid,⟨η,h,d⟩,rel⟩ := single_iff.mp ok
-  obtain ⟨P,_,_,_,size,kept,hit,pre,post⟩ := compress W A η small esc h d rel
+  obtain ⟨P,_,_,_,size,kept,hit,pre,_,post⟩ := compress W A η small esc h d rel
   exact ⟨_,size,single_iff.mpr ⟨kept,(public_iff U T pub priv A closed _).mpr
     (project_wins P A h ((public_iff U T pub priv A closed _).mp valid)),⟨_,hit,pre⟩,post⟩⟩
 

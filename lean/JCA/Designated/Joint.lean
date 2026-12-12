@@ -48,7 +48,7 @@ theorem joint_small (W : Written D C) (A : Alphabet rank)
       Joint U K order T mode D C pub F τ := by
   obtain ⟨γ,e,d⟩ := joint_active h
   let η := fun i => (σ i).eval γ
-  obtain ⟨P,extra,b,l,size,esc,hit,pre,post⟩ :=
+  obtain ⟨P,extra,b,l,size,esc,hit,pre,_,post⟩ :=
     compress W A γ small h.escape e d h.relevance
   let Q := swap P extra
   let τ := fun i => Q.project (σ i)

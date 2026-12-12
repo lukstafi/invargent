@@ -33,6 +33,7 @@ theorem marked_plan (A : Alphabet rank) (γ : Inputs rank n) (small : E.length �
       (∀ v, (P.choices v).length ≤ width n) ∧
       P.marks.length ≤ n+n + (n+n) + W.nodes.length ∧ Supports P E ∧
       (∀ t ∈ sides E, ((P.project t).eval P.witness).depth ≤ limit n W.nodes.length) ∧
+      (∀ t ∈ W.nodes, ((P.project t).eval P.witness).depth ≤ limit n W.nodes.length) ∧
       (∀ t ∈ W.nodes, P.project t = t) ∧
       ((∀ θ, Holds (E ++ D) θ → Holds C θ) →
         ∀ θ, P.accepts θ (E ++ D) → P.accepts θ C) := by
@@ -84,7 +85,7 @@ theorem marked_plan (A : Alphabet rank) (γ : Inputs rank n) (small : E.length �
   have depth (p : Term rank n) (m : p.eval η ∈ P.marks) :
       ((P.project p).eval P.witness).depth ≤ limit n W.nodes.length :=
     Nat.le_trans (P.depth _ bound _ m) (Nat.mul_le_mul_right _ length)
-  refine ⟨P,?_,bound,length,?_,fun t m => depth t (side t m),?_,?_⟩
+  refine ⟨P,?_,bound,length,?_,fun t m => depth t (side t m),fun t m => depth t (written t m),?_,?_⟩
   · exact fun i => List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _
       (List.mem_ofFn.mpr ⟨i,rfl⟩)))
   · exact fun t m i => keep P (fun _ _ h => List.mem_append_right _ h)
