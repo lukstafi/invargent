@@ -51,7 +51,6 @@ def witnessRun (arity : ∀ g, rank g ≤ r) (u : Mask n) (P : Problem rank n m)
     ⟨false,parse.ticks+1,by simp [bitCheck,← parse.correct,e],
       Nat.le_trans (Nat.add_le_add_right lim _) (Nat.le_add_right ..)⟩
 
-
 def guardedCost (q n m d c r K : Nat) :=
   (maxBits q n K r + 1) + 1 + witnessCost q n m d c r K
 

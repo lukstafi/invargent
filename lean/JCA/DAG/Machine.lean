@@ -45,14 +45,6 @@ def machine (rank : Fin q → Nat) (r : Nat) (source witness : Bits) : Bool :=
     fits (maxBits q I.n (I.cap r) r) witness && bitCheck I.u I.P (I.cap r) witness
   | none => false
 
-def meter (arity : ∀ g, rank g ≤ r) (source witness : Bits) : Bool × Nat :=
-  match (instanceCodec rank).exactly source with
-  | some I =>
-    if fits (maxBits q I.n (I.cap r) r) witness then
-      measured arity I.u I.P (I.cap r) witness
-    else (false,0)
-  | none => (false,0)
-
 theorem machine_pack (arity : ∀ g, rank g ≤ r) (I : Instance rank) (w : Bits) :
     machine rank r ((instanceCodec rank).pack I) w ↔ bitCheck I.u I.P (I.cap r) w := by
   rw [machine,((instanceCodec rank).exactly_iff _ I).mpr rfl]
@@ -70,7 +62,6 @@ theorem machine_iff (arity : ∀ g, rank g ≤ r) (s w : Bits) :
         ((Bool.and_eq_true ..).mp ok).2⟩
     · simp
   · rintro ⟨I,rfl,ok⟩; exact (machine_pack arity I w).mpr ok
-
 
 /-- A decoded problem pays for every one of its variables, nodes and
     equations in its own input length, including repeated edges. -/
@@ -90,22 +81,5 @@ theorem machine_size (arity : ∀ g, rank g ≤ r) {s w : Bits}
     (ok : machine rank r s w) : w.length ≤ bitPolynomial (q + r + s.length) := by
   obtain ⟨I,rfl,h⟩ := (machine_iff arity s w).mp ok
   exact Nat.le_trans (bitCheck_size arity h) (budgets arity I).1
-
-/-- The meter measures the graph phase only, after parsing. The bound
-    is uniform over all bitstrings supplied as witnesses. -/
-theorem meter_spec (arity : ∀ g, rank g ≤ r) (s w : Bits) :
-    (meter arity s w).1 = machine rank r s w ∧
-    (meter arity s w).2 ≤ workPolynomial (q + r + s.length) := by
-  unfold meter machine
-  cases e : (instanceCodec rank).exactly s with
-  | none => exact ⟨rfl,Nat.zero_le _⟩
-  | some I =>
-    have width := ((instanceCodec rank).exactly_iff ..).mp e
-    dsimp only
-    cases fits (maxBits q I.n (I.cap r) r) w with
-    | false => exact ⟨rfl,Nat.zero_le _⟩
-    | true =>
-      have h := measured_spec arity I.u I.P (I.cap r) w
-      exact ⟨h.1,Nat.le_trans h.2 (width ▸ (budgets arity I).2)⟩
 
 end JCA.DAG

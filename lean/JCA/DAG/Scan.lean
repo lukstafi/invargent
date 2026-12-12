@@ -48,7 +48,6 @@ def stepRun (old : List I) (le : old.length ≤ u.list.length) :
   Run.filter (p := fun i => decide (i ∈ old) || fire old i)
     (fun i => (Run.member i old le).disj (fireRun old le i)) u.list
 
-
 def loopRun : (fuel : Nat) → (old : List I) → old.length ≤ u.list.length →
     Run (u.loop fire fuel old) (loopCost u.list.length d fuel)
   | 0, old, _ => ((Run.unit old).change (by rw [loop])).weaken (by simp [loopCost])

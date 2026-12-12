@@ -54,7 +54,6 @@ def problem (d : Nat) : Problem rank 1 (d+2) :=
   ⟨tableOf fun i => if i.val = d+1 then .input 0 else gate i,
     [],[(Fin.last (d+1),⟨d,by omega⟩)]⟩
 
-
 theorem represents (d : Nat) : (problem d).Represents [] (target d) := by
   let t : Fin (d+2) → Term rank 1 := fun i => if i.val = d+1 then .hole 0 else tree i.val
   refine ⟨t,?_,rfl,?_⟩

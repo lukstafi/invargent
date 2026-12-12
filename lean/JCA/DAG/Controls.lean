@@ -63,7 +63,6 @@ example : HasPrefixAnswer (universal early) (fun _ : Unit => []) (fun _ => goal)
 def source := sourceOf (fun i => i.val = 0) [] goal
 
 example : machine rank 2 source bits = true := by decide
-example : meter arity source bits = (true,1740) := by decide
 example : machine rank 2 source [] = false := by decide
 example : machine rank 2 (source ++ [false]) bits = false := by decide
 
@@ -79,7 +78,7 @@ example : execute arity badSource bits = (false,3339) := by decide
 
 def identity : Plan rank 1 1 := ⟨#v[.input 0],#v[0]⟩
 
-/-- Each row can be activated, but the two assignments disagree on x. -/
+/-- Each row can be activated. The two assignments disagree on x. -/
 def separate : Family rank 1 3 2 :=
   ⟨conflict,#v[[(0,1)],[(0,2)]],#v[[(0,1)],[(0,2)]]⟩
 
@@ -96,5 +95,14 @@ example : Family.verify #v[true] borrow identity = false := by decide
 
 def localGoal : Family rank 1 3 2 := { borrow with goals := #v[[(0,1)],[]] }
 example : Family.verify #v[true] localGoal identity = true := by decide
+
+/-- Distinct addresses can denote the same variable. -/
+def duplicate : Table rank 1 2 := #v[.input 0,.input 0]
+example : (graph duplicate).verify [] [(0,1)] = true := by decide
+
+/-- Empty domains require neither a dummy gate nor a root pointer. -/
+def emptySource := (instanceCodec rank).pack ⟨0,0,#v[],⟨#v[],[],[]⟩⟩
+example : machine rank 2 emptySource [false] = true := by decide
+example : machine rank 2 emptySource [] = false := by decide
 
 end JCA.DAG.Controls

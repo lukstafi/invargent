@@ -72,7 +72,6 @@ theorem verify_iff (A : Alphabet rank) (u : Mask n) (h : F.Represents D C)
     fun ⟨s,a,each⟩ => ⟨⟨s,a⟩,fun i =>
       (check_iff_of_realizes A u (h.row i) db).mpr ⟨s,each i⟩⟩⟩
 
-
 /-- The common-witness upper bound with an executable graph check on
     one shared strategy. A larger bound also works. -/
 theorem certificate (A : Alphabet rank) (u : Mask n) (h : F.Represents D C)

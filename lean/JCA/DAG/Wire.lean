@@ -79,7 +79,6 @@ abbrev Candidate {q : Nat} (rank : Fin q → Nat) (n K : Nat) :=
 def candidate (n K : Nat) : Codec (Candidate rank n K) :=
   sigma (index (K+1)) (fun k => plan rank n k.val)
 
-
 def cellBits (q n K r : Nat) := n + q + r*K + 1
 
 theorem cell_size (arity : ∀ g, rank g ≤ r) (bound : k ≤ K) (c : Cell rank n k) :

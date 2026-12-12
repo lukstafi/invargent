@@ -18,7 +18,6 @@ theorem checkCost_mono {n m k d c r n' m' k' d' c' r' : Nat}
     | apply Nat.mul_le_mul
     | apply Nat.pow_le_pow_left
 
-
 theorem certificateBound_mono {n m r n' m' r' : Nat} (hn : n ≤ n') (hm : m ≤ m')
     (hr : r ≤ r') : certificateBound n m r ≤ certificateBound n' m' r' := by
   simp only [certificateBound,rebuildBound,inspectionsBound,depthBound]

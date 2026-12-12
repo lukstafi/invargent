@@ -72,7 +72,6 @@ def descendRun (arity : ∀ g, rank g ≤ r) (x y : I) :
 
 end Gate
 
-
 namespace Graph
 variable (G : Graph rank X I) (arity : ∀ g, rank g ≤ r) (D : Edges I)
 

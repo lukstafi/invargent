@@ -59,7 +59,7 @@ namespace Graph
 variable [DecidableEq I] (G : Graph rank X I)
 
 /-- Mark a gate once all its descendants are permitted.
-    Memoize in a list of indices rather than expanding a term. -/
+    A list of indices records the permitted gates. -/
 def permitted (ok : X → Bool) : List I :=
   G.space.close fun seen i => (G.read i).permits ok seen
 

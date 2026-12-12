@@ -52,7 +52,6 @@ def instanceCodec : Codec (Instance rank) :=
     (fun | ⟨n,m,u,⟨nodes,D,C⟩⟩ => ⟨n,m,u,nodes,D,C⟩)
     (fun _ => rfl) (fun _ => rfl)
 
-
 theorem equations_bounds {m : Nat} (E : Edges (Fin m)) :
     E.length + 1 ≤ ((equations m).pack E).length ∧
     ((equations m).pack E).length ≤ E.length + 1 + E.length * (m+m) := by
