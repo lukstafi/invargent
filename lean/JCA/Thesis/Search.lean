@@ -110,41 +110,39 @@ def erase (g : Guess jobs) : Written jobs := ⟨g.1,g.2.1⟩
 def Answer (M : Model L V) (a : Written jobs) :=
   (jobs a.1).policy.Answer M (jobs a.1).branches a.2
 
-variable [DecidableEq S] [DecidableEq K] (p : Probe L) {M : Model L V}
+variable (alg : Engine F L) (p : Probe L) {M : Model L V}
 
 def keep (n : Nat) (g : Guess jobs) : Bool :=
   let c := jobs g.1
-  letI := c.policy.validity.q.types.decEq
-  p.ready c.policy.sorts n (c.policy.compile c.branches g.2.1 g.2.2)
+  p.ready c.policy.sorts n (c.policy.compile c.branches g.2.1 g.2.2 alg)
 
 variable (source : Nat → List (Guess jobs))
 
 def stage (n : Nat) : List (Written jobs) :=
-  (((List.range (n+1)).flatMap source).filter (keep jobs p n)).map (erase jobs)
+  (((List.range (n+1)).flatMap source).filter (keep jobs alg p n)).map (erase jobs)
 
-theorem keep_iff (many : Ty.Diverse F V) (init : ∀ s, V s) (exactProbe : p.Exact M)
+theorem keep_iff (correct : alg.Correct M) (exactProbe : p.Exact M)
     (g : Guess jobs) :
-    (∃ n, keep jobs p n g) ↔
+    (∃ n, keep jobs alg p n g) ↔
       (jobs g.1).policy.Admissible M (jobs g.1).branches g.2.1 g.2.2 := by
   let c := jobs g.1
-  letI := c.policy.validity.q.types.decEq
   exact (p.ready_iff c.policy.sorts c.policy.allSorts exactProbe _).trans
-    (c.policy.compile_iff M c.branches g.2.1 g.2.2 many init)
+    (c.policy.compile_iff M c.branches g.2.1 g.2.2 alg correct)
 
 /-- Theorem 4.5R for the exhaustive stream. Coverage is exact on
     presentations, including the choice of written redundant conjuncts. -/
-theorem exhaustive (many : Ty.Diverse F V) (init : ∀ s, V s) (exactProbe : p.Exact M)
+theorem exhaustive (correct : alg.Correct M) (exactProbe : p.Exact M)
     (covers : ∀ g, ∃ k, g ∈ source k) (a : Written jobs) :
-    (∃ n, a ∈ stage jobs p source n) ↔ Answer jobs M a := by
+    (∃ n, a ∈ stage jobs alg p source n) ↔ Answer jobs M a := by
   constructor
   · rintro ⟨n,mem⟩
     obtain ⟨g,h,rfl⟩ := List.mem_map.mp mem
-    exact ⟨g.2.2,(keep_iff jobs p many init exactProbe g).mp
+    exact ⟨g.2.2,(keep_iff jobs alg p correct exactProbe g).mp
       ⟨n,(List.mem_filter.mp h).2⟩⟩
   · rintro ⟨w,ok⟩
     let g : Guess jobs := ⟨a.1,a.2,w⟩
     obtain ⟨k,mem⟩ := covers g
-    obtain ⟨n,h⟩ := (keep_iff jobs p many init exactProbe g).mpr ok
+    obtain ⟨n,h⟩ := (keep_iff jobs alg p correct exactProbe g).mpr ok
     refine ⟨max k n,List.mem_map.mpr ⟨g,List.mem_filter.mpr ⟨?_,?_⟩,rfl⟩⟩
     · exact List.mem_flatMap.mpr ⟨k,List.mem_range.mpr (by omega),mem⟩
     · exact p.ready_mono _ (Nat.le_max_right k n) _ h

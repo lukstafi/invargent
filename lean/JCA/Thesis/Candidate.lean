@@ -1,4 +1,5 @@
 import JCA.Thesis.Scope
+import JCA.Thesis.Engine
 
 namespace JCA.Thesis
 
@@ -53,40 +54,40 @@ theorem static_iff :
       · exact .inr (strong h)
       · exact .inl h
 
-variable [DecidableEq S] [DecidableEq K] [DecidableEq X]
+variable (alg : Engine F L)
 
 def ordinaryChecks : Checks L :=
-  B.map fun b => P.validity.strict (b.1 ++ A) b.2
+  B.map fun b => alg.strict P.validity (b.1 ++ A) b.2
 
 def escapeChecks : Checks L :=
-  (A.filter fun a => P.weak && !(P.weakOK a)).map fun a => P.closure.positive [a]
+  (A.filter fun a => P.weak && !(P.weakOK a)).map fun a => alg.positive P.closure [a]
 
 /-- Each candidate produces a finite list of finite batches. An empty
     batch over no side sorts is successful. A structural rejection
     produces none and must fail even then. -/
 def compile : Checks L :=
   if P.staticOK B A w then
-    P.validity.positive (A.map w.subst) :: (P.ordinaryChecks B A ++ P.escapeChecks A)
+    alg.positive P.validity (A.map w.subst) :: (P.ordinaryChecks B A alg ++ P.escapeChecks A alg)
   else [none]
 
-theorem ordinary_iff (many : Ty.Diverse F V) :
-    (P.ordinaryChecks B A).Pass M ↔
+theorem ordinary_iff (correct : alg.Correct M) :
+    (P.ordinaryChecks B A alg).Pass M ↔
       ∀ b ∈ B, Live (fun r => b.1.Holds M r ∧ A.Holds M r) (b.2.Holds M) := by
   simp only [ordinaryChecks,Checks.Pass,List.forall_mem_map,
-    P.validity.strict_iff M _ _ many]
+    correct.strict P.validity]
   have eq (D : Formula F L X Y) :
       Formula.Holds M (D ++ A) = (fun r => D.Holds M r ∧ A.Holds M r) :=
     funext (fun _ => propext (Formula.append M))
   simp only [eq]
 
-theorem escape_iff (many : Ty.Diverse F V) (init : ∀ s, V s) :
-    (P.escapeChecks A).Pass M ↔
+theorem escape_iff (correct : alg.Correct M) :
+    (P.escapeChecks A alg).Pass M ↔
       (P.weak → ∀ a ∈ A, ¬ P.closure.q.Wins (fun r => a.Holds M r) → P.Weak a) := by
   have eq (a : Conjunct F L X Y) :
       Formula.Holds M [a] = fun r => a.Holds M r := by
     funext r; simp [Formula.Holds]
   simp only [escapeChecks,Checks.Pass,List.forall_mem_map,List.mem_filter,
-    Bool.and_eq_true,Bool.not_eq_true',P.closure.positive_iff M _ many init,eq]
+    Bool.and_eq_true,Bool.not_eq_true',correct.positive P.closure,eq]
   constructor
   · intro h hw a mem fail
     apply Classical.byContradiction
@@ -99,18 +100,18 @@ theorem escape_iff (many : Ty.Diverse F V) (init : ∀ s, V s) :
 
 /-- Theorem 4.5R, correctness and completeness for a fixed presentation.
     Every obligation is asked of a single sort. -/
-theorem compile_iff (many : Ty.Diverse F V) (init : ∀ s, V s) :
-    (P.compile B A w).Pass M ↔ P.Admissible M B A w := by
+theorem compile_iff (correct : alg.Correct M) :
+    (P.compile B A w alg).Pass M ↔ P.Admissible M B A w := by
   have eq : Formula.Holds M (A.map w.subst) = (fun r => A.Holds M (w.act M r)) :=
     funext (fun r => propext (w.apply_all M r A))
   unfold compile
   split
   · rename_i ok
     obtain ⟨form,l,fresh,strong⟩ := (P.static_iff B A w).mp ok
-    have valid := P.validity.positive_iff M (A.map w.subst) many init
+    have valid := correct.positive P.validity (A.map w.subst)
     rw [eq] at valid
-    have ord := P.ordinary_iff M B A many
-    have esc := P.escape_iff M A many init
+    have ord := P.ordinary_iff M B A alg correct
+    have esc := P.escape_iff M A alg correct
     constructor
     · intro h
       exact ⟨form,l,fresh,ord.mp (fun c m => h c

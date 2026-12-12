@@ -115,7 +115,18 @@ theorem combination [DecidableEq S] [DecidableEq K]
     {M : Model L V} (many : Ty.Diverse F V) (init : ∀ s, V s)
     (components : e.Correct M) (covers : ∀ g, ∃ k, g ∈ source k)
     (a : Search.Written jobs) :
-    (∃ n, a ∈ Search.stage jobs e.probe source n) ↔ Search.Answer jobs M a :=
-  Search.exhaustive jobs e.probe source many init (e.probe_exact init components) covers a
+    (∃ n, a ∈ Search.stage jobs (Engine.general F L) e.probe source n) ↔ Search.Answer jobs M a :=
+  Search.exhaustive jobs _ e.probe source (Engine.general_correct many init)
+    (e.probe_exact init components) covers a
+
+/-- The same enumeration theorem for the product case, including a
+    single constant with no side arguments. -/
+theorem combination_flat [DecidableEq S] (d : Flat F)
+    (jobs : I → Context F L) (e : Stream L) (source : Nat → List (Search.Guess jobs))
+    {M : Model L V} (init : ∀ s, V s) (components : e.Correct M)
+    (covers : ∀ g, ∃ k, g ∈ source k) (a : Search.Written jobs) :
+    (∃ n, a ∈ Search.stage jobs (d.engine L) e.probe source n) ↔ Search.Answer jobs M a :=
+  Search.exhaustive jobs _ e.probe source (d.engine_correct M init)
+    (e.probe_exact init components) covers a
 
 end JCA.Thesis
