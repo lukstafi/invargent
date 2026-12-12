@@ -1213,7 +1213,7 @@ let collect_bag_info vs =
 let captured_obs_entries fvs env =
   List.filter_map (fun x ->
       match List.assoc_opt x env with
-      | None | Some Ov_none -> None
+      | None -> None
       | Some v -> Some (x, obs_val_id v, v)) fvs
 
 let arm_oes arm =
@@ -2034,7 +2034,9 @@ let run_obs_graph ?on_hole_obs recorded root =
         mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
       let next_ref = intern_cns_ref cns_id (step_cns_params params_opt) in
       let res =
-        if next_param_trusted_scalar params_opt && v2 = Ov_unknown then next_ref
+        if v2 = Ov_none
+           || (next_param_trusted_scalar params_opt && v2 = Ov_unknown) then
+          next_ref
         else
           let bag = intern_bag [next_ref; v2] in
           if bag = Ov_none then next_ref else bag in
@@ -2950,7 +2952,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_later_guards = List.rev later_guard_oes;
       oa_body = body_oe;
       oa_is_neg = is_neg;
-      oa_has_prem = refutable_pat p;
+      oa_has_prem = refutable_pat ?family_counts p;
     } in
     ((if VarSet.is_empty exvs then cn else Ex (exvs, cn)),
      (p, checked_guards, e)), oa in

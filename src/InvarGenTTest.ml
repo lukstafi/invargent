@@ -2879,9 +2879,13 @@ let f_guard_in_call = fun u -> positive (match u with x when ? <= 10 -> u | _ ->
 let f_arm_abort = fun u b -> positive (match b with True -> (let _ = ? in runtime_failure "boom") | False -> u)
 let f_caller_dep_let = fun b -> ((fun k -> k) (fun z -> positive z)) (let True = b in ?)
 let f_caller_dep_match = fun u b -> ((fun k -> k) (fun z -> positive z)) (match b with True -> ? | False -> u)
+datatype T_late
+datacons A_late : T_late
+let f_late_ctor = fun b -> (let A_late = b in (fun z -> positive z)) ?
+datacons B_late : T_late
 |hole} in
       let urs = run_reports unavail_src in
-      assert_equal ~printer:string_of_int 9 (List.length urs);
+      assert_equal ~printer:string_of_int 10 (List.length urs);
       List.iteri (fun i r ->
           assert_hole_unavail (Printf.sprintf "soundness control %d" i) "unresolved branch" r)
         urs);
@@ -2894,6 +2898,8 @@ datatype Box : type
 datacons Box : ∀a. a ⟶ Box a
 external let invoke_box : ∀n[n ≤ 10]. Box (Integer n → Bool) → Integer n → Bool = "fun (Box k) x -> k x"
 external let make_box : ∀m, n[0 ≤ m]. Integer m → Box (Integer n → Bool) = "fun _ -> Box (fun x -> x = 0)"
+external let use_str : ∀n[0 ≤ n]. String → Integer n → Bool = "fun _ _ -> true"
+external let needs_bool : ∀n[0 ≤ n]. Bool → Integer n → Bool = "fun _ _ -> true"
 let f_cb_bare = fun u -> let cb = fun k -> k ? in cb positive
 let f_cb_partial = fun u -> let cb = fun k -> k ? in cb (at_least 0)
 let f_let_bare = fun u -> let g = positive in g ?
@@ -2936,9 +2942,11 @@ let f_ignored_bare = fun u -> (fun ignored -> ?) positive
 let f_letrec_direct = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> True in pos ?
 let f_letrec_zero_arg = fun u -> let rec zero = fun x -> 0 in let y = zero 0 in at_least ? y
 let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
+let f_cap_literal = fun u -> let s = "ok" in let k = fun x -> use_str s ? in k 0
+let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 43 (List.length rs);
+      assert_equal ~printer:string_of_int 45 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
@@ -2981,6 +2989,8 @@ let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
           "f_letrec_direct", 40, Some "Integer n", ["0 ≤ n"];
           "f_letrec_zero_arg", 41, Some "Integer n", ["0 ≤ n"];
           "f_sat_clamp_arg", 42, Some "Integer i", ["k ≤ i"];
+          "f_cap_literal", 43, Some "Integer n", ["0 ≤ n"];
+          "f_sat_curried_bool", 44, Some "Integer n", ["0 ≤ n"];
         ]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
