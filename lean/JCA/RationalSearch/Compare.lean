@@ -17,21 +17,24 @@ def testAt (t : Table n) :=
   let ok := P.rows.all fun a => P.rows.all fun b =>
     decide (t a.out = t b.out → a.head = b.head)
   ok && (P.asked.all (fun p => t p.1 == t p.2) ||
-    (let info := cache fun i =>
+    (let a := Vector.ofFn fun i =>
        (P.rows.find? (fun r => decide (t r.out = i))).map fun r =>
          (⟨r.head,t ∘ r.args⟩ : Layer rank n)
+     let info := fun i : Fin n => a[i.val]
      (probes A n).all fun β =>
        let δ : Graph rank n := fun i => (info i).getD ⟨β i,fun _ => i⟩
        let eq := bisim δ
        P.asked.all fun p => decide ((t p.1,t p.2) ∈ eq)))
 
-def check := P.testAt A (cache P.cls)
+def check :=
+  let a := Vector.ofFn P.cls
+  P.testAt A (fun i => a[i.val])
 
 theorem check_iff : P.check A = true ↔ P.Good := by
-  unfold check
+  change P.testAt A (cache P.cls) = true ↔ _
   rw [cache_eq]
   unfold testAt
-  simp only [cache_eq]
+  simp only [Vector.getElem_ofFn]
   change (P.compatible && (P.asked.all (fun p => P.cls p.1 == P.cls p.2) ||
     (probes A n).all fun β => P.asked.all fun p =>
       decide ((P.cls p.1,P.cls p.2) ∈ bisim (P.graph β)))) = true ↔ _

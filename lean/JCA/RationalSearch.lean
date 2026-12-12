@@ -14,3 +14,4 @@ import JCA.RationalSearch.Probe
 import JCA.RationalSearch.Compare
 import JCA.RationalSearch.Flatten
 import JCA.RationalSearch.Fast
+import JCA.RationalSearch.Examples

@@ -60,6 +60,12 @@ theorem keep {z : Fin n → T} {t : Table n} (ok : Respects z t)
       ((congrArg z eq.symm).trans (ok _))))
   · exact ok _
 
+def materialize (t : Table n) : Table n :=
+  fun i => (Vector.ofFn t)[i.val]
+
+theorem materialize_eq (t : Table n) : materialize t = t :=
+  funext fun i => Vector.getElem_ofFn i.isLt
+
 variable (req : Table n → List (Edge n))
 
 def close : Nat → Table n → Table n
@@ -67,7 +73,9 @@ def close : Nat → Table n → Table n
   | k+1, t =>
     match (req t).find? (fun p => decide (t p.1 ≠ t p.2)) with
     | none => t
-    | some p => close k (join t p)
+    | some p =>
+      let next := Vector.ofFn (join t p)
+      close k (fun i => next[i.val])
 
 theorem stable (k : Nat) (t : Table n) (rt : Rooted t) (h : (roots t).length < k) :
     ∀ p ∈ req (close req k t), close req k t p.1 = close req k t p.2 := by
@@ -83,6 +91,9 @@ theorem stable (k : Nat) (t : Table n) (rt : Rooted t) (h : (roots t).length < k
       have test := List.find?_some e
       have ne : t p.1 ≠ t p.2 := of_decide_eq_true test
       have lt := decrease rt ne
+      change ∀ q ∈ req (close req k (materialize (join t p))),
+        close req k (materialize (join t p)) q.1 = close req k (materialize (join t p)) q.2
+      rw [materialize_eq]
       exact ih _ (joined rt ne) (by omega)
 
 theorem preserve {z : Fin n → T} (law : ∀ t, Respects z t → ∀ p ∈ req t, z p.1 = z p.2)
@@ -94,6 +105,8 @@ theorem preserve {z : Fin n → T} (law : ∀ t, Respects z t → ∀ p ∈ req 
     split
     · exact h
     · rename_i p e
+      change Respects z (close req k (materialize (join t p)))
+      rw [materialize_eq]
       exact ih (keep h (law _ h _ (List.mem_of_find?_eq_some e)))
 
 def solve := close req (n+1) id
