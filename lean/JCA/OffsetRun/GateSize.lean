@@ -15,7 +15,7 @@ def extra : Gate A X → Nat
 
 def extras (gs : List (Gate A X)) := (gs.map extra).sum
 
-theorem reverse_total (xs : List X) (f : X → Nat) :
+theorem reverse_labelSum (xs : List X) (f : X → Nat) :
     ((LowerRun.indices xs.length).map fun i => f (xs.get i)).sum = (xs.map f).sum := by
   suffices ∀ k h, ((LowerRun.descend xs.length k h).map fun i => f (xs.get i)).sum =
       ((xs.take k).map f).sum by simpa using this xs.length (Nat.le_refl _)
@@ -30,7 +30,7 @@ theorem reverse_total (xs : List X) (f : X → Nat) :
 
 variable (s : Signature rank)
 
-theorem gate_total (gs : Fin k → Gate A (Fin m)) (is : List (Fin k)) :
+theorem gate_labelSum (gs : Fin k → Gate A (Fin m)) (is : List (Fin k)) :
     mass (is.map fun j => test s j (gs j)) + mass (is.flatMap fun j => link rank j (gs j)) =
       3*is.length + (is.map fun j => extra (gs j)).sum := by
   induction is with
@@ -45,8 +45,8 @@ theorem gate_total (gs : Fin k → Gate A (Fin m)) (is : List (Fin k)) :
 
 theorem gates_exact (ls : List (Gate A (Fin m))) :
     mass (checks s ls.get) + mass (sample s ls.get) = 3*(m+ls.length) + extras ls := by
-  have sum := gate_total s ls.get (LowerRun.indices ls.length)
-  rw [LowerRun.indices_length,reverse_total] at sum
+  have sum := gate_labelSum s ls.get (LowerRun.indices ls.length)
+  rw [LowerRun.indices_length,reverse_labelSum] at sum
   rw [sample,mass_append,map_fee]
   have pins : ((LowerRun.indices m).map fun i =>
       fee (⟨.hole (.h (Fin.castAdd ls.length i)),Pattern.lift s.base⟩ :
@@ -60,11 +60,31 @@ theorem gates_exact (ls : List (Gate A (Fin m))) :
 
 def fixedSize (n : Nat) := 2*width n + 2 + 12*span n + 2*tagSum (span n) + 3*n
 
-theorem build_exact (ls : List (Gate A (Fin m))) (alphabet : List S) :
-    (convert (build s ls)).size alphabet = alphabet.length + fixedSize (m+ls.length) + extras ls := by
+def labelSum (w : Labels k) := (grid w).sum
+
+def footprint (w : Labels k) := 2*width k + 2 + 12*span k + 2*labelSum w + 3*k
+
+theorem build_exactBy (ls : List (Gate A (Fin m))) (w : Labels (m+ls.length)) (alphabet : List S) :
+    (convert (buildBy s ls w)).size alphabet = alphabet.length + footprint w + extras ls := by
+  have u : mass (upBy s w) = 3*span (m+ls.length) + labelSum w := by
+    apply grid_fee
+    intro i j
+    simp only [fee,spell_size,power,List.length_replicate,Colouring.size]
+    omega
+  have d : mass (downBy s w) = 3*span (m+ls.length) + labelSum w := by
+    apply grid_fee
+    intro i j
+    simp only [fee,spell_size,power,List.length_replicate,Colouring.size]
+    omega
   rw [written]
-  simp only [build,convert,pre,post,mass_indexed,mass_append,meet_eq,pins_eq,up_eq,down_eq,fixedSize]
+  simp only [buildBy,convert,preBy,post,mass_indexed,mass_append,meet_eq,pins_eq,u,d,footprint]
   have := gates_exact s ls
   omega
+
+theorem build_exact (ls : List (Gate A (Fin m))) (alphabet : List S) :
+    (convert (build s ls)).size alphabet = alphabet.length + fixedSize (m+ls.length) + extras ls := by
+  have eq := build_exactBy s ls tag alphabet
+  simp only [footprint,labelSum,grid_sum] at eq
+  exact eq
 
 end JCA.OffsetRun
