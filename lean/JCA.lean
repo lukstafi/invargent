@@ -94,3 +94,4 @@ import JCA.Stacks
 import JCA.Turing
 import JCA.Numbered.Rename
 import JCA.Numbered.Question
+import JCA.TwoRigid.Base
