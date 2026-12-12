@@ -412,6 +412,7 @@ let must_decide = [
   "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";
   "liquid_gauss_harder_annotated_inplace";
   "separate_subst_min_int";
+  "disjelim_min_int_rhs";
 ]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
@@ -555,6 +556,9 @@ let skip_non_63_bit_fixture run =
    it needs 63-bit ints. Cases skipped with [~todo_reason] are excluded so no
    target goes uncompared silently. *)
 let golden_targets : (string, bool) Hashtbl.t = Hashtbl.create 300
+
+let fixture_int_size_mismatch name =
+  Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
 
 let register_golden_target ?(needs_63_bit=false) name =
   let prev = Option.value ~default:false (Hashtbl.find_opt golden_targets name) in
@@ -1457,6 +1461,23 @@ let hole_avl_skipped () =
   replace_once ~sub:"    | Empty -> assert false" ~by:"    | Empty -> let y = assert false in ?"
     (avl_before "let rotl")
 
+let skipped_rigid_f =
+  "let f : ∀x[x * x = -1]. Num x → Bool = fun _ -> ?\n"
+
+let goals_after_skip source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let goals = ref [] in
+  match infer_program ~check:false ~on_written_schemes:ignore
+          ~on_holes:(fun rs -> goals := !goals @ rs)
+          (InvarGenT.parse (Lexing.from_string source)) with
+  | _ -> assert_failure "expected the deferred rigid refusal"
+  | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _) ->
+    assert_equal ~printer:Fun.id "Could not witness satisfiability of numeric precondition" msg;
+    List.iter (fun r -> assert_equal ~msg:(Format.asprintf "%a" Holes.pr_text [r])
+                  ~printer:Holes.json_status Holes.Goal r.Holes.status) !goals;
+    !goals
+
 let decode_strict_utf8_json s =
   assert_bool "JSON output must be valid UTF-8" (String.is_valid_utf_8 s);
   let len = String.length s in
@@ -1692,6 +1713,31 @@ let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_
        label first_d last_d (String.concat "," (List.map string_of_int counts)))
     (last_d <= first_d + 20)
 
+let rebind_tuples fresh depth inner =
+  let rec loop n acc =
+    if n <= 0 then acc
+    else loop (n - 1) ("(x, let x = fresh 0 in " ^ acc ^ ")") in
+  Printf.sprintf
+    "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+     let g = fun u -> %s in let x = 0 in %s\n"
+    fresh (loop depth inner)
+
+let check_rebind_goal label d r =
+  let msg = Printf.sprintf "%s (depth %d)" label d in
+  assert_equal ~msg Holes.Goal r.Holes.status;
+  assert_equal ~msg ~printer:Fun.id "Integer n" (Holes.goal_str r);
+  assert_equal ~msg ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires)
+
+let check_rec_branch label body =
+  let src = Printf.sprintf
+      "external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+       external let needs_bool : ∀n[0 ≤ n]. Bool → Integer n → Bool = \"fun _ _ -> true\"\n\
+       let g = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool =\n\
+       fun x -> match True with True -> True | False -> False in %s\n" body in
+  let rs, _ = run_hole_obs_test src in
+  assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
+  assert_hole_unavail label "unresolved branch" (List.hd rs)
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       let expected = {hole|File "<src>", line 2, characters 13-14:
@@ -1703,6 +1749,20 @@ Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole} in
       assert_hole_report hole_bad expected);
+  "#596: a lattice hole uses the published index in local bindings" >:: (fun () ->
+      assert_hole_report {hole|lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e, f[e = f ∧ _]. Cap e → Cap f = fun x ->
+  let rec inner : ∀g[g ≤ e]. Cap g → Cap g = fun y -> y in ?
+|hole} {hole|File "<src>", line 4, characters 65-66:
+Hole in outer : ∀e. Cap e → Cap e
+  goal: Cap e
+  x : Cap e
+  inner : ∀f[f ≤ e]. Cap f → Cap f
+  in scope:
+    outer : ∀e. Cap e → Cap e
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#432: a hole nothing constrains has any type" >:: (fun () ->
       assert_hole_report {hole|let bad = fun a b -> ?
 |hole} {hole|File "<src>", line 1, characters 21-22:
@@ -1814,6 +1874,25 @@ Hole in rotr
   goal: unreached: typing skipped this code
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#588: skipped and committed items keep their own hole statuses" >:: (fun () ->
+      let source = skipped_rigid_f ^ "let f = fun y -> ?\n" ^ hole_avl_skipped () in
+      let run args =
+        let status, out, err, produced = run_hole_cli ~args source in
+        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_equal ~printer:(String.concat ", ") [] produced;
+        let diagnostic = if args = [] then out else err in
+        assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
+        out in
+      let text = run [] in
+      assert_bool text (contains text "Hole in f\n  goal: unsolved");
+      assert_bool text (contains text "Hole in rotr\n  goal: unreached");
+      let doc = decode_strict_utf8_json (run ["-holes_json"]) in
+      match jfield "holes" doc with
+      | `Arr holes ->
+        assert_equal [`Str "f", `Str "unsolved"; `Str "f", `Str "goal";
+                      `Str "rotr", `Str "unreached"]
+          (List.map (fun h -> jfield "item" h, jfield "status" h) holes)
+      | _ -> assert_failure "expected a JSON array of holes");
   "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
       let status, out, err, produced = run_hole_cli ~args:["-holes_json"] hole_bad in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
@@ -2821,6 +2900,70 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
            (run True True (fun z -> u), run True False (fun z -> nonneg u))\n" in
       assert_equal ~printer:string_of_int 1 (List.length two_branch_reports);
       assert_hole_unavail "two branching siblings" "unresolved branch" (List.hd two_branch_reports));
+  "#597: linear tuple replay when fresh returns a hole" >:: (fun () ->
+      let label = "rebinding to a hole" in
+      assert_linear_obs_depths ~expect_one:false
+        ~check_reports:(fun d rs ->
+            assert_equal ~msg:label ~printer:string_of_int 2 (List.length rs);
+            check_rebind_goal label d (List.nth rs 1))
+        label 180 (fun d -> rebind_tuples "let fresh = fun _ -> ?" d "(positive ?)"));
+  "#597: linear tuple replay when fresh is recursive" >:: (fun () ->
+      let label = "rebinding to a local recursive result" in
+      assert_linear_obs_depths
+        ~check_reports:(fun d rs -> check_rebind_goal label d (List.hd rs))
+        label 180 (fun d -> rebind_tuples "let rec fresh = fun _ -> 0" d "(positive ?)"));
+  "#597: rebinding preserves the outer callback cutoff" >:: (fun () ->
+      let label = "rebinding around a bare callback" in
+      assert_linear_obs_depths
+        ~check_reports:(fun _ rs ->
+            assert_hole_unavail label "constrained function passed as a callback" (List.hd rs))
+        label 180 (fun d ->
+          rebind_tuples "let rec fresh = fun _ -> 0" d "(let g = positive in g ?)"));
+  "#597: branch before a callback" >:: (fun () ->
+      check_rec_branch "forward taint" "let run = fun k -> (pos 0, k ?) in run (fun z -> nonneg z)");
+  "#597: branch result used as a scalar" >:: (fun () ->
+      check_rec_branch "branch result" "(0, let y = pos 0 in needs_bool y ?)");
+  "#597: branch after a callback" >:: (fun () ->
+      check_rec_branch "reverse taint" "let run = fun k -> (k ?, pos 0) in run (fun z -> nonneg z)");
+  "#597: discovery shares closures across distinct hole arguments" >:: (fun () ->
+      let buf = Buffer.create 1024 in
+      Buffer.add_string buf
+        "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+         let f = fun u -> let a = ? in let b = ? in\n\
+         let wrap = fun x k z -> let _ = x in k z in\n\
+         let g0 = fun k -> k 0 in\n";
+      for i = 1 to 12 do
+        Printf.bprintf buf "let g%d = fun k -> let _ = g%d (wrap a k) in g%d (wrap b k) in\n"
+          i (i - 1) (i - 1)
+      done;
+      Buffer.add_string buf "let _ = g12 (fun z -> z) in (fun _ -> positive ?) 0\n";
+      let rs, visits = run_hole_obs_test (Buffer.contents buf) in
+      assert_equal ~printer:string_of_int 3 (List.length rs);
+      let r = List.nth rs 2 in
+      assert_equal ~msg:(Format.asprintf "%a" Holes.pr_report r) Holes.Goal r.Holes.status;
+      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires);
+      assert_bool (Printf.sprintf "expected shared calls, got %d visits" visits) (visits < 2000));
+  "#597: a constrained local let rec capturing a known scalar" >:: (fun () ->
+      let rs, _ = run_hole_obs_test
+          "let g = fun u -> let b = True in\n\
+           let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> b in pos ?\n" in
+      assert_equal ~printer:string_of_int 1 (List.length rs);
+      assert_hole_unavail "known scalar capture" "unresolved branch" (List.hd rs));
+  "#597: a scalar call on a hole supplies another scalar argument" >:: (fun () ->
+      let rs, _ = run_hole_obs_test
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           external let needs_bool : ∀n[0 ≤ n]. Bool → Integer n → Bool = \"fun _ _ -> true\"\n\
+           let g = fun u -> let y = positive ? in needs_bool y ?\n" in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      let r = List.nth rs 1 in
+      assert_equal Holes.Goal r.Holes.status;
+      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires));
+  "#597: component of a destructured hole" >:: (fun () ->
+      let rs, _ = run_hole_obs_test
+          "external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = \"fun _ _ -> true\"\n\
+           let g = fun u -> let (a, _) = ? in at_least ? a\n" in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      assert_hole_unavail "hole component" "unresolved branch" (List.nth rs 1));
   "#543: per-arm replay for match arms and refutable lets" >:: (fun () ->
       let run_reports src = fst (run_hole_obs_test src) in
       let assert_goal_reqs label ~goal ~reqs ?given r =
@@ -2948,9 +3091,10 @@ let f_letrec_zero_arg = fun u -> let rec zero = fun x -> 0 in let y = zero 0 in 
 let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
 let f_cap_literal = fun u -> let s = "ok" in let k = fun x -> use_str s ? in k 0
 let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
+let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let x = 0 in (x, let x = sneaky 0 in x ?)
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 45 (List.length rs);
+      assert_equal ~printer:string_of_int 46 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
@@ -2976,6 +3120,7 @@ let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
           "unknown parameter callback (loud)", 33;
           "letrec ignoring lambda callback (loud)", 34;
           "branch-result integer arg to constrained external (loud)", 35;
+          "letrec returning positive in nested tuple", 45;
         ];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
@@ -5196,10 +5341,11 @@ let tests =
         let errors =
           Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_file) (fun () ->
               Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
-                  if not (Filename.check_suffix file ".gadt") ||
-                     ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
-                  then None
-                  else (
+                  match Filename.chop_suffix_opt ~suffix:".gadt" file with
+                  | None -> None
+                  | Some name
+                    when ProgramManifest.is_untranslated name || fixture_int_size_mismatch name -> None
+                  | Some _ ->
                     Terms.reset_state ();
                     let path = Filename.concat dir file in
                     Defs.current_file_name := path;
@@ -5212,7 +5358,7 @@ let tests =
                       let place = match loc with
                         | None -> file
                         | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
-                      Some (place ^ " " ^ msg)))) in
+                      Some (place ^ " " ^ msg))) in
         assert_equal ~printer:(String.concat "\n") [] errors);
       "#477: every .gadti.target parses back and is compared by a golden case" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
@@ -5225,7 +5371,7 @@ let tests =
         let saved_file = !Defs.current_file_name in
         let parse_errors = List.concat_map (fun file ->
             let name = Filename.chop_suffix file suffix in
-            if Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
+            if fixture_int_size_mismatch name
             then []
             else (
               let path = Filename.concat dir file in
@@ -6475,6 +6621,10 @@ test (let rec g : Integer = 1 in g)
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
+      "#593: external type with two type parameters compiles" >:: (fun () ->
+        let _, annot = infer_source
+            "external type Pair : type * type = \"'a * 'b\"" in
+        ignore (compile_exported_ml annot));
       run_example
         ~description:"#260: single-clause assert-false lambda bound by local let compiles and runs"
         "local_let_assert_false";
@@ -9169,8 +9319,8 @@ let rec run : ∀i,j,x[0≤i ∧ i≤%d ∧ 0≤x ∧ x≤1]. (Integer i, Intege
            (match prior with r when 1 <= r && r <= hi -> assert false | _ -> 0)
 test (let p = run (%d,2) (S (S Z)) in observe p)
 |} hi_i lower hi_i lower test_i in
-        (* With 0 <= i <= 1, no implied equalities arise; bounded integer cover
-           in common_result_check admits Exclude_bands with the written domain. *)
+        (* With 0 <= i <= 1, bounded integer cover rules out the guard
+           without implied equalities or a narrower written domain. *)
         let sigs1, annot1 = infer_source (make_source 1 1 6) in
         let actual1 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs1) in
         assert_bool actual1 (contains actual1 "0 ≤ i ∧ i ≤ 1");
@@ -10940,6 +11090,81 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_witness_refusal
           (lat_header ^
            "let g h = match B with B -> True | A -> let _ = (match h with Wrap x -> id_cap x) in True"));
+      "#598: dead-arm witness chains" >::: (
+        let chain = "order P <= Q\n" in
+        let crown = "order P <= R, P <= S, Q <= R, Q <= S\n" in
+        let box order bounds =
+          order ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datacons MkP : Level P\n" ^
+          "datatype Box : order\n" ^
+          "datacons MkBox : ∀o, p" ^ bounds ^ ". Level o * Level p ⟶ Box p\n" in
+        let raise_level =
+          "external let raise_level : ∀p, q[p <= q]. Level p → Level q = \"fun x -> x\"\n" in
+        let use_p =
+          "external let use_p : ∀o[o <= P]. Level o → Bool = \"fun _ -> true\"\n" in
+        let levels = box chain "[o <= p]" ^ raise_level ^ use_p ^
+          "external let use_q : ∀o[o <= Q]. Level o → Bool = \"fun _ -> true\"\n" in
+        let crowns = box crown "[o <= p]" ^ raise_level ^ use_p ^
+          "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" in
+        let caps = "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datacons MkP : Cap P\n" ^
+          "datatype Box : lattice\n" ^
+          "datacons MkBox : ∀e, f[e <= f]. Cap e * Cap f ⟶ Box f\n" ^
+          "external let raise_cap : ∀f, g[f <= g]. Cap f → Cap g = \"fun x -> x\"\n" ^
+          "external let use_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" in
+        let shared bounds = box crown bounds ^
+          "external let use : ∀o, p, q[p <= q && o <= q && q <= R]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" in
+        let lift bounds = box chain bounds ^ use_p ^
+          "external let lift : ∀p, q[p <= q && q <= Q]. Level p → Level q = \"fun x -> x\"\n" in
+        let hidden_lift = lift "[o <= p && o <= Q]" in
+        let program header body =
+          header ^ "let g box = match B with B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> " ^ body ^ ")" in
+        let step first second =
+          "let z = " ^ first ^ " in (match True with True -> " ^ second ^ " z)" in
+        (* A match binder keeps the result index local across both checks.
+           A let binder can pin that index in the type substitution. *)
+        let local_step first second =
+          "match " ^ first ^ " with z -> (match True with True -> " ^ second ^ ")" in
+        let accept name header body =
+          name >:: (fun () ->
+            let source = program header body in
+            assert_cli_dead_arm_hint source;
+            with_nodeadcode false (fun () ->
+                let _, annot = infer_source source in
+                Checker.check_program annot;
+                ignore (compile_exported_ml
+                          ~run_suffix:"let () = assert (g (MkBox (MkP, MkP)))" annot))) in
+        let refuse name header body =
+          name >:: (fun () ->
+            assert_cli_dead_arm_located_refusal
+              ~expect:"cannot specialize opened existential witness" (program header body)) in
+        [
+          accept "visible raise" levels (step "raise_level y" "use_q");
+          refuse "hidden raise" levels (step "raise_level x" "use_q");
+          refuse "hidden raise below P" levels (step "raise_level x" "use_p");
+          accept "visible raise into crown" crowns (step "raise_level y" "crown");
+          refuse "hidden raise into crown" crowns (step "raise_level x" "crown");
+          refuse "hidden crown raise below P" crowns (step "raise_level x" "use_p");
+          accept "visible raise into complement" caps (step "raise_cap y" "need_comp");
+          refuse "hidden raise into complement" caps (step "raise_cap x" "need_comp");
+          refuse "hidden lattice raise below P" caps (step "raise_cap x" "use_p");
+          accept "shared upper bound" (shared "[o <= R]") "use x y";
+          refuse "missing upper bound" (shared "") "use x y";
+          accept "refine visible interval" (lift "[o <= p]") (step "lift y" "use_p");
+          accept "local raise" levels (local_step "raise_level y" "use_q z");
+          refuse "local hidden raise" levels (local_step "raise_level x" "use_p z");
+          accept "local raise into crown" crowns (local_step "raise_level y" "crown z");
+          refuse "local hidden crown raise" crowns (local_step "raise_level x" "use_p z");
+          accept "local raise into complement" caps (local_step "raise_cap y" "need_comp z");
+          refuse "local hidden lattice raise" caps (local_step "raise_cap x" "use_p z");
+          accept "refine local interval" (lift "[o <= p]") (local_step "lift y" "use_p z");
+          accept "hidden interval before refinement" hidden_lift (local_step "lift x" "True");
+          refuse "refine hidden interval" hidden_lift (local_step "lift x" "use_p z");
+        ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]
@@ -12623,6 +12848,9 @@ let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
       run_example
         ~around:skip_non_63_bit_fixture
         "separate_subst_min_int";
+      run_example
+        ~around:skip_non_63_bit_fixture
+        "disjelim_min_int_rhs";
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
            let ms = string_of_int max_int in
@@ -13458,6 +13686,90 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |})));
+      "#594: local lattice scheme keeps the outer input when returning Cap ⊤" >:: (fun () ->
+        let open Terms in
+        let open LatticeDefs in
+        let check name binder ~same =
+          let result = if same then binder else "⊤" in
+          let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_ab True in
+  h x
+|} name binder binder binder result binder binder in
+          let _, annot = infer_source src in
+          check_and_run annot;
+          let check_arrow ((_, phi, ty) as sch) bounds arg res =
+            let leq (a, b) = Terms.A (Lattice_atom (Leq (a, b, Defs.dummy_loc))) in
+            let expected = List.map leq bounds in
+            assert_bool (name ^ ": unexpected scheme " ^ pr_to_str pr_typscheme sch)
+              (Terms.subformula expected phi && Terms.subformula phi expected &&
+               match ty with
+               | Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r])) ->
+                 LatticeLogic.lattice_of a = arg && LatticeLogic.lattice_of r = res
+               | _ -> false) in
+          match List.find_map (function
+              | ILetRecVal (_, x, Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            outer, _, _, _, _) when x = name -> Some (outer, inner)
+              | _ -> None) annot with
+          | Some ((([e], _, _) as outer), (([f], _, _) as inner)) ->
+            let input = LVar e and output = LVar f in
+            let bounds = if same then [Const "A", input; Const "B", input] else [Const "A", input] in
+            check_arrow outer bounds input (if same then input else Top);
+            assert_bool "h must bind its own result" (e <> f);
+            check_arrow inner [input, output; Const "B", output] input output;
+            let unbound, _ = letrec_scope ~in_scope:((=) e) inner in
+            assert_bool "unexpected local witness" (Defs.VarSet.is_empty unbound)
+          | _ -> assert_failure (name ^ ": expected one outer and one local binder") in
+        check "outer_cap_e" "e" ~same:true;
+        check "outer_lat_top" "g" ~same:false;
+        check "outer_lat_top" "e" ~same:false);
+      "#594: a lattice join leaves the local input independent of the outer result" >:: (fun () ->
+        let open Terms in
+        (* This checks scope at export. The checker separately requires
+           a term witness for the free join operand, even with fresh names. *)
+        let _, annot = infer_source ~check:false {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+  h (make_cap_le_a True)
+|} in
+        match List.find_map (function
+            | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                          ([arg], [], _), _, _, _, _) -> Some (arg, inner)
+            | _ -> None) annot with
+        | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
+          let open LatticeDefs in
+          let e = Defs.VNam (Defs.Lattice_sort, "e") in
+          let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+          assert_bool "the join operand is a local witness"
+            (Defs.VarSet.equal free (Defs.VarSet.singleton e));
+          assert_equal (Some e) (var_of_typ input);
+          assert_bool "the guard bounds the same operand"
+            (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard)
+        | _ -> assert_failure "expected a free join operand in h");
+      "#594: a summand stays independent of the published sum" >:: (fun () ->
+        (* With only VNil the checker can infer that every argument has
+           index zero, masking capture of the summand by the sum. *)
+        List.iter (fun guard ->
+            let _, annot = infer_source (Printf.sprintf {|
+datatype Vec : int
+datacons VNil : Vec 0
+datacons VOne : Vec 1
+external let make_vec_le0 : ∀n[n ≤ 0]. Bool → Vec n = "fun _ -> VNil"
+external let make_vec_ge0 : ∀n[0 ≤ n]. Bool → Vec n = "fun _ -> VNil"
+let rec outer_sum : ∀n, n1[%s_]. Vec (n + n1) → Vec 1 = fun _ ->
+  let rec h : ∀k[n ≤ k ∧ 0 ≤ k]. Vec n → Vec k = fun _ -> make_vec_ge0 True in
+  h (make_vec_le0 True)
+|} guard) in
+            check_and_run annot) ["0 ≤ n + n1 ∧ "; ""]);
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
@@ -14566,6 +14878,36 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                         ~on_written_schemes:ignore live_arm_local with
                 | _ -> assert_failure "live-arm uninhabited local rigid helper must refuse"
                 | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()));
+          "#588: a skipped rigid definition leaves dependent items unsolved" >:: (fun () ->
+            let goals = goals_after_skip (skipped_rigid_f ^ {hole|let use = fun x -> f x
+let (a, b) = (use, use)
+let via_a = a ?
+let via_b = b ?
+let rec tested = fun x -> x test f ?
+let g = fun y -> ?
+let local = fun f -> (f, ?)
+let f = f ?
+let rec use = fun x -> x test use ?
+let f = True
+let ok = fun y -> (f, ?)
+external let a : Bool → Bool = "fun x -> x"
+let restored = fun y -> (a, ?)
+|hole}) in
+            assert_equal ~printer:(String.concat ", ") ["g"; "local"; "use"; "ok"; "restored"]
+              (List.map (fun r -> r.Holes.item) goals));
+          "#588: a skipped rigid binding hides an earlier external" >:: (fun () ->
+            let goals = goals_after_skip
+                ("external let f : Bool → Bool = \"fun x -> x\"\n" ^ skipped_rigid_f ^
+                 "let use = f ?\nlet g = fun y -> ?\n") in
+            assert_equal ~printer:(String.concat ", ") ["g"]
+              (List.map (fun r -> r.Holes.item) goals);
+            assert_equal ~msg:"g sees only its local parameter" ~printer:(String.concat ", ")
+              ["y"] (List.map (fun b -> b.Holes.name) (List.hd goals).Holes.bindings));
+          "#588: an independent lookup error still stops inference" >:: (fun () ->
+            match goals_after_skip (skipped_rigid_f ^ "let h = missing\n") with
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_equal ~printer:Fun.id "Undefined variable missing" msg
+            | _ -> assert_failure "expected an independent lookup error");
           "hole observer and diagnostic retry preserve refusal and sigma package entries" >:: (fun () ->
             (* Finding 4: non-raising [on_holes] + [on_written_schemes] must
                never turn a rigid refusal into a successful inference result,
@@ -14660,9 +15002,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                program skips the flexible retry for that item, still reports
                later independent items' hole goals, and still raises the
                original inconclusive-precondition refusal. *)
-            let inconcl_holed_src =
-              "let f : ∀x[x * x = -1]. Num x → Bool = fun _ -> ?\n\
-               let g = fun y -> ?\n" in
+            let inconcl_holed_src = skipped_rigid_f ^ "let g = fun y -> ?\n" in
             let seen_inc = ref [] in
             let verdicts_inc = ref [] in
             Terms.reset_state ();

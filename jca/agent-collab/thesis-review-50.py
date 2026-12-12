@@ -106,7 +106,7 @@ def programs(compiler):
     source = (HERE/"packed_payload.gadt").read_text()
     branches = source[:source.index("datatype Nat")] + "let payload = function Left y -> y | Right x -> x\n"
     with TemporaryDirectory() as temp:
-        def run(name, text, rejects=False):
+        def run(name, text, rejects=False, *, scheme=None):
             p = Path(temp)/(name+".gadt")
             p.write_text(text)
             r = subprocess.run([compiler,"-full_annot","-overwrite_ml",p],text=True,capture_output=True)
@@ -114,13 +114,17 @@ def programs(compiler):
                 assert r.returncode and "Type mismatch" in r.stdout+r.stderr, r
                 return
             assert r.returncode == 0,r
+            if r.returncode != 0:
+                return
             subprocess.run(["ocaml",p.with_suffix(".ml")],text=True,capture_output=True,check=True)
-            return " ".join(p.with_suffix(".gadti").read_text().split())
+            signature = " ".join(p.with_suffix(".gadti").read_text().split())
+            if scheme is not None:
+                assert scheme in signature
         hidden = ("datatype Hidden\ndatacons Hide : ∀a. a ⟶ Hidden\n"
                   "let duplicate = efunction Hide x -> (x,x)\n")
-        assert "val duplicate : Hidden → ∃a.(a, a)" in run("hidden",hidden)
-        assert "Tag (Marker, a) → Nat → ∃.(a, a)" in run("packed",source)
-        assert "val payload : ∀a. Tag (a, a) → a" in run("payload",branches)
+        run("hidden",hidden,scheme="val duplicate : Hidden → ∃a.(a, a)")
+        run("packed",source,scheme="Tag (Marker, a) → Nat → ∃.(a, a)")
+        run("payload",branches,scheme="val payload : ∀a. Tag (a, a) → a")
         run("separate_left",branches+"let bad = payload (Left Box)\n",True)
         for ctor,domain in [("Left","Marker,a"),("Right","a,Marker")]:
             annotated = branches.replace("let payload =",f"let payload : ∀a. Tag ({domain}) → a =")

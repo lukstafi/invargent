@@ -481,8 +481,10 @@ def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infe
     return res["target_match"], error
 
 
-def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=ev.EXAMPLES):
+def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=None):
     """Run the compiler on one fixture and build its CSV row dict."""
+    if examples_dir is None:
+        examples_dir = ev.EXAMPLES
     name = fixture["program"]
     gadt_path = os.path.join(examples_dir, name + ".gadt")
     with open(gadt_path, "rb") as f:
@@ -583,7 +585,9 @@ def format_summary(rows, *, scope="all"):
 
 
 def write_csv(path, rows, header_lines):
-    parent = os.path.dirname(os.path.abspath(path))
+    # Keep `path` unnormalized so `os.makedirs` follows symlinks before `..`
+    # in the same traversal order as `open()` and `evaluate._repo_relpath()`.
+    parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:

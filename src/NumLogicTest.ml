@@ -734,6 +734,24 @@ let tests = "NumLogic" >::: [
           "i ≤ j + 10 ∧ j ≤ n + 10 ∧ i ≤ k ∧ k ≤ n";
         check "k-loose small"
           "i ≤ k + 10 ∧ k ≤ n + 10 ∧ i ≤ j ∧ j ≤ n");
+      "#606: ExactSideTable disjelim keeps a representable bound below a wide offset" >:: (fun () ->
+        let ms1 = string_of_int (max_int - 1) in
+        let l1 = v "l1" and l2 = v "l2" in
+        (* Eliminating k0 gives l2 a coefficient with denominator M*(M-1),
+           so disjelim uses ExactSideTable. The i-to-n offset 2*M hides the
+           weaker path through k unless the fold supplies a representable offset. *)
+        let brs = [
+          [], numeric_formula
+            ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n" ^
+             " ∧ l1 + 1/" ^ ms ^ " l2 ≤ k0 ∧ k0 ≤ 1/" ^ ms1 ^ " l2");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let preserve = vars_of_list [i; j; k; m; n; l1; l2] in
+        let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs in
+        assert_bool "i <= max(n, m) survives the unrepresentable i + 2*M <= n"
+          (implies_cnj (satisfiable_exn ans) (numeric_formula "i ≤ max(n, m)")));
       "transitive_cl keeps tighter direct and transitive inequality edges" >:: (fun () ->
         let check_direct label atoms =
           let out = transitive_cl q atoms in
@@ -3872,14 +3890,16 @@ let tests = "NumLogic" >::: [
     let suboptis k =
       List.init k (fun i ->
           Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
-    let assert_limit ~expected_msg ~check ~limit f =
+    let assert_limit ?expected_loc ?(used=0) ~expected_msg ~check ~limit f =
       let outcome, lines =
         with_search_rows limit (fun () ->
             Trace.capture (fun () ->
                 try Ok (ignore (f ())) with
-                | Terms.NoAnswer (Num_sort, msg, _, _) when msg = expected_msg -> Error ())) in
+                | Terms.NoAnswer (Num_sort, msg, _, loc) when msg = expected_msg ->
+                  Option.iter (fun expected -> assert_equal expected loc) expected_loc;
+                  Error ())) in
       assert_equal ~msg:("expected row-budget refusal at " ^ check) (Error ()) outcome;
-      assert_row_stop ~check ~used:0 ~limit lines in
+      assert_row_stop ~check ~used ~limit lines in
     let assert_no_limit ~check ~limit f =
       let res, lines = with_search_rows limit (fun () -> Trace.capture f) in
       let prefix = Printf.sprintf "TRACE num_limit check=%s " check in
@@ -4028,6 +4048,25 @@ let tests = "NumLogic" >::: [
         assert_limit ~expected_msg:case_split_limit_msg
           ~check:"disjelim.choices" ~limit:!search_max_rows (run_k 13));
 
+      "#29: disjelim bounds the projection of each extremum choice" >:: (fun () ->
+        (* Both choices fit at two. In the x arm, x <= 0 and x <= y
+           each pair with all three lower bounds on x. *)
+        let extremum = numeric_formula "min (x, y) ≤ 0" in
+        let expected_loc = atom_loc (List.hd extremum) in
+        let br = numeric_formula "z1 ≤ x ∧ z2 ≤ x ∧ z3 ≤ x" @ extremum in
+        let target = VarSet.remove (VNam (Num_sort, "x")) (fvs_formula br) in
+        let run prem () =
+          disjelim q ~target_vs:target ~preserve:target ~bvs:target
+            ~param_bvs:VarSet.empty ~guess:false ~initstep:false [prem, br] in
+        let check = "disjelim.region" in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check ~limit:2 (run []);
+        ignore (assert_no_limit ~check ~limit:6 (run []));
+        (* Projecting the premise adds one more row to this choice. *)
+        let prem = numeric_formula "z1 ≤ x ∧ x ≤ z2" in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check
+          ~used:6 ~limit:6 (run prem);
+        ignore (assert_no_limit ~check ~limit:7 (run prem)));
+
       "zero extrema charge nothing even when search_max_rows is zero" >:: (fun () ->
         let vx = mk_var "x" 0 in
         let linear = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
@@ -4035,11 +4074,13 @@ let tests = "NumLogic" >::: [
         let kept = assert_no_limit ~check:"prune_redund.atoms" ~limit:0
             (fun () -> prune_redundant q ~initstep:false linear) in
         assert_equal ~printer:string_of_int 1 (List.length kept);
+        (* With no choice, even a premise that pairs bounds has no split budget. *)
+        let prem = numeric_formula "0 ≤ x ∧ x ≤ 1" in
         let _, _, ans, _ = assert_no_limit ~check:"disjelim.choices" ~limit:0
             (fun () ->
                disjelim q ~target_vs:target ~preserve:target ~bvs:target
                  ~param_bvs:VarSet.empty ~guess:false ~initstep:false
-                 [[], linear]) in
+                 [prem, linear]) in
         assert_bool "linear disjelim succeeds at limit=0"
           (implies_cnj (satisfiable_exn ans) linear));
     ]);

@@ -31,7 +31,9 @@ val solver : Infer.solver
 (** Single composition root for inference: wires {!Cycles} as an outer
     {!Proposer} plugin when {!Cycles.enabled} is set, derives an omitted
     [solver] from [check_excluded []], and checks every candidate inside
-    the driver when [check] is true. *)
+    the driver when [check] is true. With [on_holes], [on_hole_commit]
+    receives the source location of each committed definition with holes,
+    including private diagnostic commits. *)
 val infer :
   ?check_excluded:(Defs.loc list -> Infer.solver) ->
   ?solver:Infer.solver ->
@@ -40,6 +42,7 @@ val infer :
   ?accept:(Terms.annot_item list -> Proposer.verdict) ->
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
+  ?on_hole_commit:(Defs.loc -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
   Infer.program ->
@@ -71,7 +74,8 @@ exception Incomplete_program_failed of int
 (** Infers a program that holds holes, with the checker off, and prints a
     report for each hole: as text, or with [json] as one JSON document
     alone on standard output. Writes no file. A hole that typing skipped
-    gets an entry that says so. *)
+    in a committed definition is unreached. Holes of unfinished definitions,
+    including those skipped because a binding was unavailable, are unsolved. *)
 val report_holes :
   json:bool ->
   source:string ->

@@ -650,19 +650,32 @@ let row_vars_fit_sides (vars, _, _) =
 let row_fits_sides (vars, cst, _ as row) =
   num_fits_int (abs_num cst) && row_vars_fit_sides row
 
-let can_expand_w w = row_fits_int (norm_by_gcd w)
+let can_expand_term w = row_fits_int (norm_by_gcd w)
+
+let row_fits_rhs (vars, cst, loc) =
+  row_fits_int (vars, minus_num cst, loc)
+
+let can_expand_w w =
+  let row = norm_by_gcd w in
+  row_fits_int row || row_fits_rhs row
 
 let orient_expandable_eq w =
-  if can_expand_w w then Some w
+  let row = norm_by_gcd w in
+  if row_fits_int row then Some w
   else
     let neg = mult !/(-1) w in
-    if can_expand_w neg then Some neg else None
+    let neg_row = norm_by_gcd neg in
+    (* Prefer the established orientation of residual equalities. *)
+    if row_fits_int neg_row then Some neg
+    else if row_fits_rhs row then Some w
+    else if row_fits_rhs neg_row then Some neg else None
 
 let expandable_row ~equ w =
   if equ then orient_expandable_eq w
   else if can_expand_w w then Some w else None
 
-let can_expand_pair (w1, w2) = can_expand_w w1 && can_expand_w w2
+(* An extremum arm must fit in a single term. *)
+let can_expand_pair (w1, w2) = can_expand_term w1 && can_expand_term w2
 
 let denom_of_num k =
   let k = ratio_of_num k in
@@ -748,13 +761,12 @@ let expand_cst cst =
 let unexpand_sides ~cmp_v ((lhs, rhs), lc) =
   diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs)
 
-let expand_atom_row equ (_, _, loc as row) =
+let expand_atom_row equ (vars, cst, loc as row) =
   let left, right =
     if row_fits_sides row then expand_sides row
-    else
-      (* min_int is writable on the left even when its magnitude cannot be
-         written on the right. Keep its original sign. *)
-      expand_w row, Cst (0,1) in
+    else if num_fits_int cst then expand_w row, Cst (0,1)
+    (* The magnitude of min_int fits only with a negative sign. *)
+    else expand_w (vars, !/0, loc), expand_cst (minus_num cst) in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
 
 let expand_atom equ w = expand_atom_row equ (norm_by_gcd w)
@@ -1041,36 +1053,38 @@ let pr_transitive_cl (type k t)
     edges [] in
   pr_ineqn ppf ineqn
 
+(* Keep closure offsets exact for lookup. The fold offers rows that can
+   become extremum arms, so weaken offsets that cannot fit in one term. *)
+let fold_side_bound unsplit ~cmp_v f k (cst, lc as entry) acc =
+  let entry =
+    if num_fits_int cst || can_expand_term (unsplit ~cmp_v (k, cst, lc)) then
+      entry
+    else
+      match representable_lower_bound cst with
+      | Some rcst -> rcst, lc
+      | None -> entry in
+  f k entry acc
+
 module TermSideTable : SideTable = struct
   type key = term * term
   type t = (var_name -> var_name -> int) * (key, num * loc) Hashtbl.t
   let build ~cmp_v ws =
     cmp_v, ineq_transitive_cl ~cmp_v (List.map expand_sides_cst ws)
   let find_opt (_, edges) k = Hashtbl.find_opt edges k
-  let fold f (cmp_v, edges) acc =
-    Hashtbl.fold
-      (fun k (cst, lc as entry) acc ->
-         let entry =
-           if num_fits_int cst ||
-              can_expand_w (unexpand_sides_cst ~cmp_v (k, cst, lc)) then
-             entry
-           else
-             match representable_lower_bound cst with
-             | Some rcst -> rcst, lc
-             | None -> entry in
-         f k entry acc)
-      edges acc
   let unsplit = unexpand_sides_cst
+  let fold f (cmp_v, edges) acc =
+    Hashtbl.fold (fold_side_bound unsplit ~cmp_v f) edges acc
 end
 
 module ExactSideTable : SideTable = struct
   type key = (mon * num) list * (mon * num) list
-  type t = (num * loc) CombPairMap.t
-  let build ~cmp_v:_ ws =
-    w_transitive_cl (List.map split_sides_w ws)
-  let find_opt tbl k = CombPairMap.find_opt k tbl
-  let fold = CombPairMap.fold
+  type t = (var_name -> var_name -> int) * (num * loc) CombPairMap.t
+  let build ~cmp_v ws =
+    cmp_v, w_transitive_cl (List.map split_sides_w ws)
+  let find_opt (_, edges) k = CombPairMap.find_opt k edges
   let unsplit = unsplit_sides_w
+  let fold f (cmp_v, edges) acc =
+    CombPairMap.fold (fold_side_bound unsplit ~cmp_v f) edges acc
 end
 
 let choose_side_table all_fit =

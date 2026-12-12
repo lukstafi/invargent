@@ -330,6 +330,20 @@ module Make (T : TERM) = struct
     eqs, leqs
 end
 
+let restricted_vars ~rigid ~is_local ~fvs atoms =
+  let links =
+    List.map (fun atom ->
+        VarSet.filter (fun v -> VarSet.mem v rigid || is_local v) (fvs atom))
+      atoms in
+  let rec expand seen =
+    let next =
+      List.fold_left (fun acc link ->
+          if VarSet.disjoint acc link then acc else VarSet.union acc link)
+        seen links in
+    if VarSet.cardinal next = VarSet.cardinal seen then seen
+    else expand next in
+  expand rigid
+
 let rank_goal_candidates
     ?(normalize = fun t -> t)
     ~bvs ~nonparam_vars ~fvs ~is_ext ~term_size

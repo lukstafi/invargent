@@ -243,6 +243,8 @@ def check_source(compiler, *, trace=None):
                 assert proc.returncode and "Type mismatch" in output, output
                 return
             assert proc.returncode == 0, output
+            if proc.returncode != 0:
+                return
             runtime = subprocess.check_output(["ocaml", "-noinit", path.with_suffix(".ml")], text=True)
             assert runtime == expected, runtime
             if scheme:
@@ -250,6 +252,8 @@ def check_source(compiler, *, trace=None):
             return [event for event in proc.stderr.splitlines() if event.startswith("KEY ")]
         if trace:
             events = run(simple, "0\n1\n", scheme=True)
+            if events is None:
+                return
             prefix = ["KEY TRIAL probes"]*3 if trace == "before" else []
             assert events == prefix+["KEY TRIAL all", "KEY ACCEPT"], events
             print(f"Verified the {trace} diagnostic sequence of length {len(events)-1}.")

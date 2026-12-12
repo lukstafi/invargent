@@ -152,6 +152,9 @@ val implies_projected :
   LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
+(** Does the body step constrain an opened witness beyond the incoming
+    facts and its obligations on visible terms? A prior local linked to a
+    rigid only through a kept visible term can itself be refined. *)
 val specializes_rigid :
   ?find_witness:(LatticeDefs.poset ->
     premise:LatticeDefs.formula ->

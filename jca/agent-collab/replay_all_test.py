@@ -33,12 +33,20 @@ def run_replay(args, stubs, *, path_override=None, cwd=HERE, relative_pythonpath
             target.write_text(source, encoding="utf-8")
         env = dict(os.environ)
         env["PYTHONPATH"] = os.path.relpath(stub_dir, HERE) if relative_pythonpath else str(stub_dir)
+        env["PYTHONWARNINGS"] = "error::ResourceWarning"
         if path_override is not None:
             env["PATH"] = path_override
-        return subprocess.run(
-            [sys.executable, str(REPLAY_ALL), *args],
+        proc = subprocess.run(
+            [sys.executable, "-B", str(REPLAY_ALL), *args],
             cwd=cwd, env=env, text=True, capture_output=True,
         )
+        # A file finalizer can raise without changing the child's exit status.
+        for line in proc.stderr.splitlines():
+            if line.startswith("ResourceWarning: unclosed file "):
+                raise AssertionError(
+                    f"replay-all.py leaked an open file: {line}\n{proc.stderr}"
+                )
+        return proc
 
 
 def missing_stub(module):
@@ -172,6 +180,34 @@ def main():
         pinned.add(re.split(r"[=<>!~; ]", line, maxsplit=1)[0])
     declared = {pkg for _, pkg in replay_all.REQUIRED_MODULES}
     assert pinned == declared, f"requirements.txt {pinned} != REQUIRED_MODULES {declared}"
+
+    # Negative control: a child that leaks an open file exits 0, yet run_replay
+    # fails on the ResourceWarning line emitted by the finalizer.
+    with TemporaryDirectory() as leak_tmp:
+        clean_script = Path(leak_tmp) / "clean.py"
+        clean_script.write_text(
+            "with open(__file__, encoding='utf-8'):\n    pass\n",
+            encoding="utf-8",
+        )
+        leaking_script = Path(leak_tmp) / "leaking.py"
+        leaking_script.write_text(
+            "leaked = open(__file__, encoding='utf-8')\ndel leaked\n",
+            encoding="utf-8",
+        )
+        saved_replay_all = REPLAY_ALL
+        try:
+            globals()["REPLAY_ALL"] = clean_script
+            res = run_replay([], {})
+            assert res.returncode == 0, res
+            globals()["REPLAY_ALL"] = leaking_script
+            try:
+                run_replay([], {})
+            except AssertionError as exc:
+                assert "ResourceWarning: unclosed file " in str(exc), exc
+            else:
+                raise AssertionError("run_replay did not fail on a leaking child")
+        finally:
+            globals()["REPLAY_ALL"] = saved_replay_all
 
     print("Up-front import checks pass on missing, partial, broken, skipped, lean-only and ready environments.")
 

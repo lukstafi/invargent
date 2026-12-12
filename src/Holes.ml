@@ -17,8 +17,8 @@ type status =
     (** Typing skipped the code that holds the hole, such as the
         continuation of a [let] over [assert false]. *)
   | Unsolved
-    (** Inference did not finish the definition that holds the hole: it
-        failed there, or stopped at an earlier definition. *)
+    (** Inference failed in this definition, stopped earlier, or skipped
+        the definition because it depends on an unavailable binding. *)
   | Unavailable of string
     (** Reaching the hole succeeded, but resolving its report failed. *)
 

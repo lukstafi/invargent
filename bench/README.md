@@ -47,6 +47,27 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 `liquid/` ports the eleven InvarGenT examples of those benchmarks to LiquidHaskell, and `liquid/check.py` counts the annotation each port needs and shows that every counted line is needed. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
+## Guard holes
+
+`python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.
+
+An original program qualifies when inference and `Checker.check_program` both accept it under its manifest flags. Each numeric `if`, `eif` or `when` in a definition or test counts once. A conjunction occupies one source range. The parser copies operands to express the complement of a comparison, so the driver visits only the original operands. It skips Boolean conditions.
+
+The driver replaces one guard at a time with `?`. It splices the report's single-comparison edit at the reported byte offsets and checks the whole program again. Acceptance means the edited program typechecks. An unwritten scheme may change, and the edit may change what the program computes.
+
+An index-only report gives a condition without a source edit. A failed `else` check has its own row outcome. An undecided guard, `else` check or edited program counts as undecided, as does a process timeout at a site. The totals list unreached holes, unsolved definitions and unavailable reports separately. A solver startup or communication error stops the run.
+
+At `b354fb21` on `minix-amd-linux`, 236 of 250 originals passed. Inference failed on 13 and one was untranslated. Of the 236, 113 had a numeric guard. The run predates #590.
+
+| Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
+|---|---:|---:|---:|---:|---:|
+| `if` | 170 | 1 | 1 | 0 | 1 |
+| `eif` | 56 | 0 | 0 | 7 | 0 |
+| `when` | 61 | 6 | 6 | 3 | 0 |
+| Total | 287 | 7 | 7 | 10 | 1 |
+
+Of the other 269 sites, 115 had no report available, 38 lay in definitions inference could no longer solve, and 114 yielded no guard. One needed no guard and one failed the `else` check. In `avl_tree_merge3_annotated`, the checker accepted `ht1 <= ht2' + 2` in place of `ht1 <= ht2'+2 && ht2' <= ht1+2`.
+
 ## What the CHC solvers are asked
 
 `invargent -horn` writes the problem InvarGenT solves, as constrained Horn clauses in SMT-LIB 2. It starts from the answer the checker of #16 has accepted.
@@ -79,7 +100,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `rejection_kind`: `value_restriction`, `parse_error` or `search_failure` for `rejects` rows, classified on the full compiler output before `detail` is truncated to 160 characters. The cell is blank for other outcomes.
 - `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters; for `killed`, `signal N`. Blank for other outcomes.
 - `budget_hints`: in `results.csv`, `export_only.csv`, and `ablation.csv`, the `-…` budget parameters a non-checker rejecting run asked to raise, comma-separated in emission order (deduplicated). Blank for other outcomes or when no budget hint was printed.
-- `expected type`: the signature equals the `.gadti.target`, up to layout.
+- `expected type`: the signature matches the reference `.gadti.target` in printed tokens. For `liquid_simplex_step_3` and `non_pointwise_fd_comp_harder`, the reference is the `_annotated` sibling's target. Every other program uses its own target.
 - `signature_sha256`: the SHA-256 of the run's completed `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when there is no completed signature. The digest can be present on a rejected row if OCaml verification fails after signature export.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
@@ -125,7 +146,7 @@ python3 -B bench/parity_tally.py --out /path/to/scratch/parity.csv
 
 `bench/parity_tally.py` runs each fixture through the CLI (`-no_verif -no_ml`) under the fixture's flags and per-run timeout (`--infer-timeout`, default 180 s). It reads the fixture list, per-fixture flags, `expected_rejections`, and `must_decide` directly from `src/InvarGenTTest.ml` and `bench/programs.tsv` through `src/CheckProgramFlags.exe --list`, failing closed on any drift or malformed binding. `--scope` selects the fixture set: `all` (default, the union of `InvarGenTTest.ml` and `programs.tsv`), `suite` (active, non-`todo` fixtures in `InvarGenTTest.ml`), or `manifest` (`programs.tsv`). Positional names narrow the chosen scope. Non-`must_decide` fixtures receive `--check-timeout MS` (default 60000 ms); `must_decide` fixtures always receive `-check_timeout 0`, matching `InvarGenTTest.ml`.
 
-Each fixture is classified by its own outcome (`accepts`, `rejects`, `timeout`, `killed`, `checker_refuted`, `checker_undecided`, or `checker_other`), with `error` reported as `tool_error`. For each accepted signature, the tally records whether it matches `examples/<name>.gadti.target` under `evaluate.signature_tokens`, as `results.csv`'s `expected_type` does. That comparison reads tokens as the lexer does, so layout, plain comments and alias spellings do not count; doc comments and strings do. When the checker refutes a fixture listed in `expected_rejections`, the tally runs the compiler again with `-no_check` and records whether the unchecked signature matches the target. The `new_target_match` cell then reads `yes`, `no`, `no target`, or `no answer: <outcome>` when the unchecked run does not accept. A tool error in the unchecked run makes the row a `tool_error`, so the tally exits non-zero. The summary counts these matches separately from those of accepted signatures.
+Each fixture is classified by its own outcome (`accepts`, `rejects`, `timeout`, `killed`, `checker_refuted`, `checker_undecided`, or `checker_other`), with `error` reported as `tool_error`. For each accepted signature, the tally records whether it matches `examples/<name>.gadti.target` under `evaluate.signature_tokens`. This is the same token comparison used for `results.csv`'s `expected_type`. It reads tokens as the lexer does, so layout, plain comments and alias spellings do not count; doc comments and strings do. When the checker refutes a fixture listed in `expected_rejections`, the tally runs the compiler again with `-no_check` and records whether the unchecked signature matches the target. The `new_target_match` cell then reads `yes`, `no`, `no target`, or `no answer: <outcome>` when the unchecked run does not accept. A tool error in the unchecked run makes the row a `tool_error`, so the tally exits non-zero. The summary counts these matches separately from those of accepted signatures.
 
 The CSV keeps the historical parity schema with `# search: new` and empty `old_*` columns so `bench/compare.py` can pair new tallies against both current runs and the archived `bench/results/parity.csv`. When `compare.py` reads two tables with different recorded search modes (`both`, `old`, `new`), it reports the mode change once and compares fixture inputs, mode-independent columns, and any search both runs performed, skipping `outcome` and unselected search columns.
 

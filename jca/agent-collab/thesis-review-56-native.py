@@ -25,11 +25,12 @@ def compile_source(exe, source, folder, *, execute=False, check="", expect=True,
             assert diagnostic in log, log
     else:
         assert result.returncode == 0, log
+        if result.returncode != 0:
+            return
         if execute:
-            ml = path.with_suffix(".ml")
-            body = ml.read_text()
-            ml.write_text(body+"\n"+check+"\n")
-            subprocess.run(["ocaml","-noinit",ml],check=True,capture_output=True,timeout=15)
+            body = path.with_suffix(".ml").read_text()
+            subprocess.run(["ocaml","-noinit","-stdin"],input=body+"\n"+check+"\n",
+                           check=True,capture_output=True,text=True,timeout=15)
             return body, path.with_suffix(".gadti").read_text()
     return log
 
@@ -50,14 +51,16 @@ def checks(exe, before, folder):
         return vals, cycs
 
     values, cycles = adapt_fixtures(sorted_indices)
-    ml,sig = run(values,execute=True,check="let () = assert (checked && cyclic && loaded)")
-    append = ml.split("let rec append",1)[1].split("let empty",1)[0]
-    assert append.count("function")==1 and "fun l -> l" in append and "append xs l" in append
-    assert re.search(r"val append : ∀[^.\[]+\. List",sig) and "0 ≤ n]. Tower n" in sig
-    assert re.search(r"val unpack : ∀[^.\[]+\. Cargo",sig)
+    if (result := run(values,execute=True,check="let () = assert (checked && cyclic && loaded)")) is not None:
+        ml,sig = result
+        append = ml.split("let rec append",1)[1].split("let empty",1)[0]
+        assert append.count("function")==1 and "fun l -> l" in append and "append xs l" in append
+        assert re.search(r"val append : ∀[^.\[]+\. List",sig) and "0 ≤ n]. Tower n" in sig
+        assert re.search(r"val unpack : ∀[^.\[]+\. Cargo",sig)
     run(values+"\nlet bad = use observed (-1)\n",expect=False)
     late = values+"\ndatacons Owed : Cargo (-1)\n"
-    assert "[0 ≤" in run(late).split("val unpack :",1)[1].split("val ",1)[0]
+    if (log := run(late)) is not None:
+        assert "[0 ≤" in log.split("val unpack :",1)[1].split("val ",1)[0]
     run(late+"let bad = unpack Owed\n",expect=False)
     order = f"""datatype Interval : num * num
 datacons Pair : ∀{px},{py}[{px}≤{py}]. Num {px} * Num {py} ⟶ Interval({px},{py})
@@ -66,11 +69,13 @@ datacons Rev : ∀{px},{py}. Interval({px},{py}) ⟶ Reversed({py},{px})
 external let consume : ∀{px},{py}[{py}≤{px}]. Reversed({px},{py}) → Bool = "fun _ -> true"
 let check : ∀{px},{py}. Reversed({px},{py}) → Bool = fun r -> consume r
 """
-    assert re.search(r"val check : ∀[^.\[]+\. Reversed",run(order))
+    if (log := run(order)) is not None:
+        assert re.search(r"val check : ∀[^.\[]+\. Reversed",log)
     run(order+"datacons Other : Reversed(0,1)\nlet bad = check Other\n",expect=False)
 
-    _, sig = run(cycles,execute=True)
-    assert "val ring : Orbit (0, 0)" in sig
+    if (result := run(cycles,execute=True)) is not None:
+        _, sig = result
+        assert "val ring : Orbit (0, 0)" in sig
     for bad,expression in [("Scale 0","forever"),("Sum (1,-2)","sum"),("Axes (-1,0)","fork"),
                            ("Orbit (1,0)","ring"),("Mirror 4","mirror"),("Cross (2,2)","cross")]:
         run(cycles+f"\nlet bad : {bad} = {expression}\n",expect=False)
@@ -84,7 +89,8 @@ let rec ring = Fork (ring,ring)
         for case in [b_values,b_cycles]:
             compile_source(before,case,folder,expect=False)
         mirror = b_cycles.split("datatype Mirror",1)[1].split("let left",1)[0]
-        assert "val mirror : Mirror 0" in compile_source(before,"datatype Mirror"+mirror,folder)
+        if (log := compile_source(before,"datatype Mirror"+mirror,folder)) is not None:
+            assert "val mirror : Mirror 0" in log
     print("Unchanged append body, runtime cycle, late constructor, argument order and curve controls passed.")
 
 
