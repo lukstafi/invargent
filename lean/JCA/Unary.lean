@@ -17,3 +17,4 @@ import JCA.Unary.Gates
 import JCA.Unary.Circuit
 import JCA.Unary.Readout
 import JCA.Unary.Assignment
+import JCA.Unary.Equivalence
