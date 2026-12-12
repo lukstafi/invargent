@@ -10,3 +10,4 @@ import JCA.Words.Model
 import JCA.Words.Batch
 import JCA.Words.Support
 import JCA.Words.Reduction
+import JCA.Words.ThreeSAT
