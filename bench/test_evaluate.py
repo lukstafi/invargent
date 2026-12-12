@@ -47,6 +47,7 @@ import doctest
 import gc
 import glob
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -251,6 +252,24 @@ class ManifestAnnotationTest(unittest.TestCase):
                 [("planted_dsolve", "dsolve", 1), ("planted_gadt", "gadt", 1),
                  ("planted_local_dsolve", "dsolve", 1)],
             )
+
+    def test_annotated_in_unannotated_tiers_tracks_evaluate_examples(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-annot-examples-", dir=temp_parent()
+        ) as custom_examples:
+            with open(
+                os.path.join(custom_examples, "only_custom_annot.gadt"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write("let f : Int = 0\n")
+            rows = [["only_custom_annot", "dsolve", "", "", ""]]
+            # Patch evaluate.EXAMPLES alone (without passing examples_dir).
+            with mock.patch.object(evaluate, "EXAMPLES", custom_examples):
+                self.assertEqual(
+                    evaluate.annotated_in_unannotated_tiers(rows),
+                    [("only_custom_annot", "dsolve", 1)],
+                )
 
     def test_unknown_tier_and_missing_fixture_fail_closed(self):
         with tempfile.TemporaryDirectory(
@@ -6447,6 +6466,117 @@ class ParityTallyTest(unittest.TestCase):
             )
             self.assertIn("verdict changed: new_outcome ('rejects' -> 'accepts')", mixed_verdict.stdout)
             self.assertIn("Pairs with input warnings or non-timing differences: 1.", mixed_verdict.stdout)
+
+    def test_run_fixture_pair_tracks_evaluate_examples(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-examples-", dir=temp_parent()
+        ) as custom_examples, tempfile.TemporaryDirectory(
+            prefix="invargent-parity-explicit-", dir=temp_parent()
+        ) as explicit_examples:
+            custom_gadt = b"let only_custom = 1\n"
+            custom_target = "val only_custom : Int\n"
+            with open(os.path.join(custom_examples, "only_custom_parity.gadt"), "wb") as f:
+                f.write(custom_gadt)
+            with open(
+                os.path.join(custom_examples, "only_custom_parity.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(custom_target)
+
+            # Also shadow a fixture that exists in live examples/ so reading the
+            # unpatched default returns different bytes and target text.
+            shadow_gadt = b"let broader_guard = 42\n"
+            shadow_target = "val broader_guard : Int\n"
+            with open(os.path.join(custom_examples, "broader_guard.gadt"), "wb") as f:
+                f.write(shadow_gadt)
+            with open(
+                os.path.join(custom_examples, "broader_guard.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(shadow_target)
+
+            explicit_gadt = b"let broader_guard = 99\n"
+            explicit_target = "val broader_guard : Bool\n"
+            with open(os.path.join(explicit_examples, "broader_guard.gadt"), "wb") as f:
+                f.write(explicit_gadt)
+            with open(
+                os.path.join(explicit_examples, "broader_guard.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(explicit_target)
+
+            seen = []
+
+            def fake_run_single(
+                compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
+                extra_flags, target_text,
+            ):
+                seen.append((name, raw_bytes, target_text))
+                return {
+                    "outcome": "accepts",
+                    "checker_verdict": "verified",
+                    "rejection_kind": "",
+                    "target_match": "yes",
+                    "signature_sha256": "0" * 64,
+                    "detail": "",
+                }
+
+            def make_fixture(program):
+                return {
+                    "program": program,
+                    "in_suite": "active",
+                    "in_manifest": "1",
+                    "expected_rejection": "",
+                    "must_decide": "0",
+                    "flags": "",
+                }
+
+            # Patch evaluate.EXAMPLES alone (without passing examples_dir).
+            with mock.patch.object(evaluate, "EXAMPLES", custom_examples), \
+                 mock.patch.object(parity_tally, "run_single", side_effect=fake_run_single):
+                row_custom = parity_tally.run_fixture_pair(
+                    make_fixture("only_custom_parity"),
+                    compiler="/bin/false",
+                    infer_timeout=10,
+                    check_timeout=1000,
+                )
+                row_shadow = parity_tally.run_fixture_pair(
+                    make_fixture("broader_guard"),
+                    compiler="/bin/false",
+                    infer_timeout=10,
+                    check_timeout=1000,
+                )
+                row_explicit = parity_tally.run_fixture_pair(
+                    make_fixture("broader_guard"),
+                    compiler="/bin/false",
+                    infer_timeout=10,
+                    check_timeout=1000,
+                    examples_dir=explicit_examples,
+                )
+
+            self.assertEqual(
+                seen,
+                [
+                    ("only_custom_parity", custom_gadt, custom_target),
+                    ("broader_guard", shadow_gadt, shadow_target),
+                    ("broader_guard", explicit_gadt, explicit_target),
+                ],
+            )
+            self.assertEqual(
+                row_custom["fixture_sha256"],
+                hashlib.sha256(custom_gadt).hexdigest(),
+            )
+            self.assertEqual(
+                row_shadow["fixture_sha256"],
+                hashlib.sha256(shadow_gadt).hexdigest(),
+            )
+            self.assertEqual(
+                row_explicit["fixture_sha256"],
+                hashlib.sha256(explicit_gadt).hexdigest(),
+            )
 
 
 class DoctestTest(unittest.TestCase):
