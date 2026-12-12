@@ -56,3 +56,4 @@ import JCA.OffsetRun.Tally
 import JCA.OffsetRun.CurveHigh
 import JCA.OffsetRun.CurveLower
 import JCA.OffsetRun.CurveControls
+import JCA.OffsetRun.Frequency
