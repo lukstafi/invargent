@@ -51,4 +51,15 @@ def prefixSearch :=
   let q : Unary.Guarded.Node Empty Empty Nat := .suffix [(7,true),(9,false)]
   lookup q [p,q,p]
 
+theorem suffix_scan : (prefixSearch.result,prefixSearch.ticks) = (1,15) := by rfl
+
+def oneClause :=
+  Word.compile () [((1,true),(1,false),(2,true))]
+
+theorem single_count : (oneClause.result.1,oneClause.result.2.length,oneClause.ticks) =
+    (10,4,460) := by rfl
+
+set_option maxRecDepth 4096 in
+theorem measured : ((sat true).1.length,(sat true).2) = (22,4066) := by rfl
+
 end JCA.BitRun.Controls
