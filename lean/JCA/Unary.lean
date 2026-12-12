@@ -21,3 +21,4 @@ import JCA.Unary.Equivalence
 import JCA.Unary.Numbering
 import JCA.Unary.Compile
 import JCA.Unary.Selection
+import JCA.Unary.Selectors
