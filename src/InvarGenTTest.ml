@@ -2723,6 +2723,25 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           Printf.sprintf
             "let f = fun b -> let run = fun k -> %s in run (fun z -> 0)\n"
             (wrap_two_branch_dormant d "(k ?, (let True = b in 0))"));
+      assert_linear_obs_depths ~expect_one:false
+        ~check_reports:(fun d rs ->
+            assert_equal ~msg:"dormant two-branch captured-hole count" ~printer:string_of_int
+              (d + 2) (List.length rs);
+            assert_hole_unavail (Printf.sprintf "nested two-branch dormant + captured hole (depth %d)" d)
+              "unresolved branch" (List.hd rs))
+        "nested two-branch tuples with dormant and captured holes" 400 (fun d ->
+          Printf.sprintf
+            "let f = fun b -> let run = fun k -> %s in run (fun z -> ?)\n"
+            (wrap_two_branch_dormant d "(k ?, (let True = b in 0))"));
+      assert_linear_obs_depths
+        ~check_reports:(fun d rs ->
+            assert_hole_unavail (Printf.sprintf "nested tuples around bare callback (depth %d)" d)
+              "constrained function passed as a callback" (List.hd rs))
+        "nested tuples around bare callback" 160 (fun d ->
+          Printf.sprintf
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             let f = fun u -> %s\n"
+            (wrap_tuples d "((fun k -> k ?) positive)"));
       (* Nested tuples around an available per-arm Goal hole also scale linearly
          because inner tuple attachments reuse the outer collection. *)
       assert_linear_obs_depths ~check_reports:(check_goal "nested tuples around Goal match arm" [])
@@ -2827,32 +2846,40 @@ let f_lam_bare_tuple = fun u -> (0, (fun k -> k ?) positive)
 let f_letrec_cb = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> positive x in let cb = fun k -> k ? in cb pos
 let f_letrec_caller = fun u -> let rec cb = fun k -> k ? in cb positive
 let f_letrec_ap_bare = fun u -> let h = positive in let rec ap = fun f x -> f x in ap h ?
+let f_letrec_cap_cb = fun u -> let cb = fun k -> let rec ap = fun x -> k x in ap ? in cb positive
 let f_tuple_cb = fun u -> let cb = fun (k, _) -> k ? in cb (positive, 0)
 let f_box_cb = fun u -> let Box k = Box positive in k ?
 let f_tuple_id_cb = fun u -> let (id, _) = ((fun x -> x), 0) in let cb = fun k -> k ? in cb (id positive)
 let f_tuple_lam_cb = fun u -> let cb = fun (k, _) -> k ? in cb ((fun z -> positive z), 0)
 let f_tuple_ho_cb = fun u -> let (call, _) = ((fun f -> f positive), 0) in call (fun k -> k ?)
 let f_letrec_ap_lam = fun u -> let rec ap = fun f x -> f x in ap (fun z -> positive z) ?
+let f_letrec_cap_lam = fun u -> let cb = fun k -> let rec ap = fun x -> k x in ap ? in cb (fun z -> positive z)
+let f_letrec_id_lam = fun u -> let rec id = fun x -> x in id (fun z -> positive z) ?
 let f_cb_eta = fun u -> let cb = fun k -> k ? in cb (fun z -> positive z)
 let f_inline_apply = fun u -> (fun f x -> f x) positive ?
 let f_inline_apply_tuple = fun u -> (0, (fun f x -> f x) positive ?)
 let f_param_cb = fun k -> k ?
 let f_ignored_bare = fun u -> (fun ignored -> ?) positive
 let f_letrec_direct = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> True in pos ?
+let f_letrec_keep = fun u -> let rec keep = fun f x -> x in keep (fun z -> z) ?
+let f_letrec_zero_arg = fun u -> let rec zero = fun x -> 0 in let y = zero 0 in at_least ? y
 let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
+let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in at_least ? y
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 22 (List.length rs);
+      assert_equal ~printer:string_of_int 28 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
-        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11];
+        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12];
       List.iter (fun (label, idx) ->
           assert_hole_unavail label "unresolved branch" (List.nth rs idx))
         [
-          "destructured lambda callback", 12;
-          "destructured higher-order callback", 13;
-          "letrec applying lambda callback", 14;
+          "destructured lambda callback", 13;
+          "destructured higher-order callback", 14;
+          "letrec applying lambda callback", 15;
+          "letrec capturing lambda callback", 16;
+          "letrec returning lambda callback", 17;
         ];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
@@ -2863,13 +2890,16 @@ let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
           assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
             (Holes.atoms_str r.Holes.requires))
         [
-          "f_cb_eta", 15, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply", 16, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply_tuple", 17, Some "Integer n", ["0 ≤ n"];
-          "f_param_cb", 18, None, [];
-          "f_ignored_bare", 19, None, [];
-          "f_letrec_direct", 20, Some "Integer n", ["0 ≤ n"];
-          "f_sat_clamp_arg", 21, Some "Integer i", ["k ≤ i"];
+          "f_cb_eta", 18, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply", 19, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply_tuple", 20, Some "Integer n", ["0 ≤ n"];
+          "f_param_cb", 21, None, [];
+          "f_ignored_bare", 22, None, [];
+          "f_letrec_direct", 23, Some "Integer n", ["0 ≤ n"];
+          "f_letrec_keep", 24, None, [];
+          "f_letrec_zero_arg", 25, Some "Integer n", ["0 ≤ n"];
+          "f_sat_clamp_arg", 26, Some "Integer i", ["k ≤ i"];
+          "f_branch_int_arg", 27, Some "Integer n", ["0 ≤ n"];
         ]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
