@@ -150,3 +150,4 @@ import JCA.RationalWire.Minimal
 import JCA.RationalWire.Search
 import JCA.Counter.Minimal
 import JCA.StackLog.Projection
+import JCA.StackLog.Words
