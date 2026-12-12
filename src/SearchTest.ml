@@ -2238,5 +2238,81 @@ let check_half : ∀x. Num x → Bool = fun x ->
       } in
       (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] type_clash with
        | GuardAbd.Failed _ -> ()
-       | _ -> assert_failure "non-numeric type clash must fail"));
+       | _ -> assert_failure "non-numeric type clash must fail");
+      (* 12. Local-review regressions:
+             (a) Extremum [0 = max (m, 0)] survives witness substitution [k := 0]
+                 and requires [m <= 0] rather than returning No_guard_needed. *)
+      let opti_after_sub =
+        make_prob (All (VarSet.singleton m,
+                        Ex (VarSet.singleton k,
+                            A [eq (lin k) (cst 0); opti_max k (lin m) (cst 0)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] opti_after_sub with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Feas_unsat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 1, dummy_loc)]);
+         assert_equal GuardAbd.Feas_sat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 0, dummy_loc)])
+       | _ -> assert_failure "0 = max(m, 0) must abduce m <= 0 after k := 0");
+      (* (b) Sampled points must not conflate witnesses that depend on an outer
+             universal: ∀n:Int. ∃kr:Num. (0<=n<=1 => kr=n) ∧ (0<=n ∧ 2n<=1 => kr<=0)
+             holds over integers (kr = n), so it must not return Fails. *)
+      let kr = VNam (Num_sort, "kr") in
+      let dep_witness =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton kr,
+                            And [
+                              Impl ([leq (cst 0) (lin n); leq (lin n) (cst 1)],
+                                    A [eq (lin kr) (lin n)]);
+                              Impl ([leq (cst 0) (lin n); leq (NumDefs.Lin (2, 1, n)) (cst 1)],
+                                    A [leq (lin kr) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] dep_witness with
+       | GuardAbd.Fails _ ->
+         assert_failure "point-dependent witness formula holds on integers and must not fail"
+       | GuardAbd.Checks | GuardAbd.Undecided _ -> ());
+      (* (c) Entailed rational atom [r >= -1] under [r >= 0] alongside an
+             unproved rational relaxation on an integer universal must not
+             trigger a false rational counterexample. *)
+      let rr = VNam (Num_sort, "rr") in
+      let rat_entailed =
+        make_prob (All (vars_of_list [n; rr],
+                        Impl ([leq (cst 0) (lin rr);
+                               leq (cst 0) (lin n);
+                               leq (lin n) (cst 1);
+                               leq (NumDefs.Lin (2, 1, n)) (cst 1)],
+                              Ex (VarSet.singleton kr,
+                                  A [leq (cst (-1)) (lin rr);
+                                     leq (lin kr) (cst 0);
+                                     eq (lin kr) (lin n)])))) in
+      (match GA.check_branches ~env ~extra_guard:[] rat_entailed with
+       | GuardAbd.Fails _ ->
+         assert_failure "entailed rational atom rr >= -1 must not produce a false counterexample"
+       | GuardAbd.Checks | GuardAbd.Undecided _ -> ());
+      (* (d) Branch premises over guard variables stay in forbidden-cell
+             projection: (1 <= m => m <= -1) ∧ (m <= -1 => 1 <= m) abduces m = 0. *)
+      let prem_forb =
+        make_prob (All (VarSet.singleton m,
+                        And [
+                          Impl ([leq (cst 1) (lin m)], A [leq (lin m) (cst (-1))]);
+                          Impl ([leq (lin m) (cst (-1))], A [leq (cst 1) (lin m)]);
+                        ])) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] prem_forb with
+       | GuardAbd.Abduced [_; _] -> ()
+       | _ -> assert_failure "expected m <= 0 && 0 <= m for guarded contradictory arms");
+      (* (e) When fast projection picks a single comparison whose else fails,
+             continue to Path 2 to find an alternative whose else checks. *)
+      let alt_then =
+        make_prob (All (vars_of_list [n; u],
+                        Impl ([eq (lin u) (lin n); leq (cst 1) (lin u)],
+                              A [leq (cst 2) (lin u)]))) in
+      let alt_else =
+        make_prob (All (VarSet.singleton n, Impl ([], A [leq (cst 1) (lin n)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton n) ~entry_prem:[]
+               ~else_prob:alt_else alt_then with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Checks
+           (GA.check_else_negation ~env ~comparisons:[c] alt_else)
+       | _ -> assert_failure "expected single-comparison guard (n <= 0) whose else checks"));
 ]

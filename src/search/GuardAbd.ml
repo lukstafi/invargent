@@ -91,8 +91,20 @@ let has_counterexample ~max_rows prem_num a =
   if List.exists NumDefs.is_nonlinear_atom (a :: prem_num) then
     Atom_unknown "nonlinear numeric entailment"
   else if not (has_int_var (a :: prem_num)) && not (has_non_lin_or_ext (a :: prem_num)) then
-    (* Pure linear rational arithmetic: Fourier-Motzkin [implies_cnj] is complete. *)
-    Atom_counterexample
+    (* Pure linear rational arithmetic: check entailment directly before
+       concluding a counterexample exists. *)
+    let charge = NumLogic.row_charge (Some max_rows) in
+    (try
+       match NumLogic.satisfiable_charged ~charge prem_num with
+       | Left _ -> Atom_entailed
+       | Right st ->
+         if NumLogic.implies_cnj_charged ~charge st [a] then Atom_entailed
+         else Atom_counterexample
+     with
+     | NumLogic.Projection_limit _ -> Atom_unknown "numeric projection limit"
+     | NumLogic.Nonlinear_elimination -> Atom_unknown "nonlinear elimination limit"
+     | Failure msg when msg = "int_of_big_int" ->
+       Atom_unknown "numeric coefficient overflow")
   else
     let check_branch pairs =
       let is_int (hi, lo, _) =
@@ -337,9 +349,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                          && sort_compatible v t'
                          && VarSet.for_all (fun u ->
                              u = v || prob.q.cmp_v u v <> Right_of) (fvs_typ t')
-                         && List.for_all (fun ((p2, _) as b2) ->
-                             not (branch_mentions v b2) || prem_subset prem p2)
-                           branches then (
+                         && (var_sort v = Type_sort
+                             || List.for_all (fun ((p2, _) as b2) ->
+                                 not (branch_mentions v b2) || prem_subset prem p2)
+                               branches) then (
                         changed := true;
                         VarMap.add v (t', lc) acc)
                       else acc) concl_sep.cnj_typ sb)
@@ -445,22 +458,42 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           go (cl :: clauses) negs non_num_err unk_dead rest in
     go [] [] None None branches
 
+  (* Only drop linear equalities/inequalities proved tautological; never drop
+     extrema such as [0 = max (m, 0)] which still constrain [m <= 0]. *)
+  let is_taut_num_atom = function
+    | NumDefs.Eq (t1, t2, lc) ->
+      if NumDefs.is_nonlinear_diff t1 t2 then false
+      else
+        (match NumLogic.flatten ~cmp_v:compare (NumDefs.Eq (t1, t2, lc)) with
+         | NumLogic.Eq_w w -> NumLogic.taut_w true w
+         | _ -> false)
+    | NumDefs.Leq (t1, t2, lc) ->
+      if NumDefs.is_nonlinear_diff t1 t2 then false
+      else
+        (match NumLogic.flatten ~cmp_v:compare (NumDefs.Leq (t1, t2, lc)) with
+         | NumLogic.Leq_w w -> NumLogic.taut_w false w
+         | _ -> false)
+    | NumDefs.Opti _ | NumDefs.Subopti _ -> false
+
   (* Propagate defining sort-correct equalities for existential numeric
      variables across all clauses one substitution at a time so chained
      equalities cannot drop a link. *)
   let elim_global_defining_existentials q clauses =
     let find_one clauses =
-      let candidates = List.concat_map (fun cl ->
-          let prem_vs = NumDefs.fvs_formula cl.prem_num in
+      let defs = List.map (fun cl ->
           let _, nsb, _ =
             NumSubst.separate_subst q ~keep_uni:false ~apply:false cl.concl_num in
+          cl, nsb) clauses in
+      let candidates = List.concat_map (fun (cl, nsb) ->
+          let prem_vs = NumDefs.fvs_formula cl.prem_num in
           VarMap.fold (fun v t acc ->
               if q.uni_v v then acc
               else
                 let rhs_vs = NumDefs.fvs_term t in
-                (* Only lift [v := t] globally when every variable in [t] and
-                   every universal variable in [cl.prem_num] sits left of [v],
-                   and [cl.prem_num] dominates every clause mentioning [v]. *)
+                (* Lift [v := t] globally when every variable in [t] and every
+                   universal in [cl.prem_num] sits left of [v], and either
+                   [cl.raw_prem] dominates every clause mentioning [v] or every
+                   clause mentioning [v] independently defines [v = t]. *)
                 let rhs_in_scope =
                   not (VarSet.mem v rhs_vs)
                   && VarSet.for_all (fun u ->
@@ -469,19 +502,25 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 let prem_before_v =
                   VarSet.for_all (fun u ->
                       not (q.uni_v u) || q.cmp_v u v = Left_of) prem_vs in
-                let dominates_uses =
-                  List.for_all (fun cl2 ->
+                let dominates_or_agrees =
+                  List.for_all (fun (cl2, nsb2) ->
                       let u2 = VarSet.union (NumDefs.fvs_formula cl2.prem_num)
                           (NumDefs.fvs_formula cl2.concl_num) in
                       not (VarSet.mem v u2)
-                      || List.for_all (fun a -> List.mem a cl2.raw_prem) cl.raw_prem)
-                    clauses in
-                if rhs_in_scope && prem_before_v && dominates_uses then
+                      || List.for_all (fun a -> List.mem a cl2.raw_prem) cl.raw_prem
+                      || (match VarMap.find_opt v nsb2 with
+                          | Some t2 ->
+                            NumDefs.eq_atom
+                              (NumDefs.Eq (t, t2, dummy_loc))
+                              (NumDefs.Eq (t, t, dummy_loc))
+                          | None -> false))
+                    defs in
+                if rhs_in_scope && prem_before_v && dominates_or_agrees then
                   let all_uni = VarSet.for_all q.uni_v rhs_vs in
                   (all_uni, v, t) :: acc
                 else acc)
             nsb [])
-          clauses in
+          defs in
       match List.find_opt (fun (all_uni, _, _) -> all_uni) candidates with
       | Some (_, v, t) -> Some (v, t)
       | None ->
@@ -497,7 +536,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         let clauses' = List.map (fun cl ->
             { cl with
               prem_num = apply_f cl.prem_num;
-              concl_num = List.filter (fun a -> not (NumDefs.taut_atom_or_undir_opti a))
+              concl_num = List.filter (fun a -> not (is_taut_num_atom a))
                   (apply_f cl.concl_num) })
             clauses in
         fixpoint clauses' in
@@ -628,56 +667,62 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               if single_clause_fails then Fails None
               else
                 (* For joint multi-clause witness incompatibility (e.g. k >= 1
-                   and k <= 0), sample valid concrete sorted points for each
-                   clause's universal variables via [constant_witness] (default
-                   nearest-zero plus adjacent shifted points when feasible) and
-                   conjoin their instantiated conclusions. Any unsat conjunction
-                   is a certified counterexample against all shared existentials. *)
-                let instantiate_clause cl =
-                  let uvs = VarSet.elements (VarSet.inter forall_vs
-                      (VarSet.union (NumDefs.fvs_formula cl.prem_num)
-                         (NumDefs.fvs_formula cl.concl_num))) in
-                  let subst_point eqs =
-                    let sb = List.fold_left (fun acc (v, cst) ->
-                        VarMap.add v cst acc) VarMap.empty eqs in
-                    List.map (NumDefs.nsubst_atom sb) cl.concl_num in
-                  let pick_with extra =
-                    let rec pick eqs = function
-                      | [] -> Some (subst_point eqs)
-                      | v :: rest ->
-                        let eq_atoms = List.map (fun (u, c) ->
-                            NumDefs.Eq (NumDefs.Lin (1, 1, u), c, dummy_loc)) eqs in
+                   and k <= 0), only conjoin distinct sampled points for
+                   universals that sit strictly right of every existential in
+                   [exists_vs]; universals left of an existential may have
+                   point-dependent witnesses and must not be conflated. *)
+                let inner_forall =
+                  VarSet.filter (fun v ->
+                      VarSet.for_all (fun e -> prob.q.cmp_v e v = Left_of) exists_vs)
+                    forall_vs in
+                if not (VarSet.equal inner_forall forall_vs) then
+                  Undecided "quantified integer obligation could not be certified"
+                else
+                  let instantiate_clause cl =
+                    let uvs = VarSet.elements (VarSet.inter inner_forall
+                        (VarSet.union (NumDefs.fvs_formula cl.prem_num)
+                           (NumDefs.fvs_formula cl.concl_num))) in
+                    let subst_point eqs =
+                      let sb = List.fold_left (fun acc (v, cst) ->
+                          VarMap.add v cst acc) VarMap.empty eqs in
+                      List.map (NumDefs.nsubst_atom sb) cl.concl_num in
+                    let pick_with extra =
+                      let rec pick eqs = function
+                        | [] -> Some (subst_point eqs)
+                        | v :: rest ->
+                          let eq_atoms = List.map (fun (u, c) ->
+                              NumDefs.Eq (NumDefs.Lin (1, 1, u), c, dummy_loc)) eqs in
+                          match NumQuery.constant_witness ~max_rows
+                                  ~integer:(var_sort v = Int_sort)
+                                  (NumDefs.Lin (1, 1, v))
+                                  (extra @ eq_atoms @ cl.prem_num) dummy_loc with
+                          | Some cst -> pick ((v, cst) :: eqs) rest
+                          | None -> None in
+                      pick [] uvs in
+                    let base = pick_with [] in
+                    let extra_pts = List.concat_map (fun v ->
                         match NumQuery.constant_witness ~max_rows
                                 ~integer:(var_sort v = Int_sort)
-                                (NumDefs.Lin (1, 1, v))
-                                (extra @ eq_atoms @ cl.prem_num) dummy_loc with
-                        | Some cst -> pick ((v, cst) :: eqs) rest
-                        | None -> None in
-                    pick [] uvs in
-                  let base = pick_with [] in
-                  let extra_pts = List.concat_map (fun v ->
-                      match NumQuery.constant_witness ~max_rows
-                              ~integer:(var_sort v = Int_sort)
-                              (NumDefs.Lin (1, 1, v)) cl.prem_num dummy_loc with
-                      | None -> []
-                      | Some c0 ->
-                        let hi = NumDefs.Leq (NumDefs.Add [c0; NumDefs.Cst (1, 1)],
-                                              NumDefs.Lin (1, 1, v), dummy_loc) in
-                        let lo = NumDefs.Leq (NumDefs.Lin (1, 1, v),
-                                              NumDefs.Add [c0; NumDefs.Cst (-1, 1)], dummy_loc) in
-                        List.filter_map Fun.id [pick_with [hi]; pick_with [lo]])
-                      uvs in
-                  match base with
-                  | None -> []
-                  | Some b -> b :: extra_pts in
-                let joint = List.concat (List.concat_map instantiate_clause clauses) in
-                if joint <> [] then
-                  match check_feasible ~max_rows joint with
-                  | Feas_unsat -> Fails (Some "no witness satisfies the branch constraints")
-                  | Feas_sat | Feas_unknown _ ->
+                                (NumDefs.Lin (1, 1, v)) cl.prem_num dummy_loc with
+                        | None -> []
+                        | Some c0 ->
+                          let hi = NumDefs.Leq (NumDefs.Add [c0; NumDefs.Cst (1, 1)],
+                                                NumDefs.Lin (1, 1, v), dummy_loc) in
+                          let lo = NumDefs.Leq (NumDefs.Lin (1, 1, v),
+                                                NumDefs.Add [c0; NumDefs.Cst (-1, 1)], dummy_loc) in
+                          List.filter_map Fun.id [pick_with [hi]; pick_with [lo]])
+                        uvs in
+                    match base with
+                    | None -> []
+                    | Some b -> b :: extra_pts in
+                  let joint = List.concat (List.concat_map instantiate_clause clauses) in
+                  if joint <> [] then
+                    match check_feasible ~max_rows joint with
+                    | Feas_unsat -> Fails (Some "no witness satisfies the branch constraints")
+                    | Feas_sat | Feas_unknown _ ->
+                      Undecided "quantified integer obligation could not be certified"
+                  else
                     Undecided "quantified integer obligation could not be certified"
-                else
-                  Undecided "quantified integer obligation could not be certified"
             else
               Undecided "clause premise feasibility could not be certified"
           else
@@ -931,9 +976,16 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           | NumLogic.Projection_limit _ -> None
                           | NumLogic.Nonlinear_elimination -> None
                           | Failure msg when msg = "int_of_big_int" -> None in
-                    match fast_candidate with
-                    | Some [single] -> Abduced [single]
-                    | _ ->
+                    let fast_else_ok = match fast_candidate, else_prob with
+                      | Some [single], None -> Some single
+                      | Some [single], Some ep ->
+                        if check_else_negation ~env ~comparisons:[single] ep = Checks then
+                          Some single
+                        else None
+                      | _ -> None in
+                    match fast_else_ok with
+                    | Some single -> Abduced [single]
+                    | None ->
                       (* Path 2: Connected hidden-component violation projection
                          onto [int_guard_vars] + complement backtracking /
                          [NumNeg.sparse_separating_guard]. *)
@@ -954,8 +1006,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                               expand hvars' (touched @ picked) untouched in
                           expand init_hidden [] prem_atoms in
                       let project_forbidden ~seeds ~prem_atoms loc =
+                        let public_prem = List.filter (fun a ->
+                            VarSet.subset (NumDefs.fvs_atom a) int_guard_vars)
+                            prem_atoms in
                         let rel = relevant_premise seeds prem_atoms in
-                        let atoms = seeds @ rel in
+                        let atoms = seeds @ public_prem @ rel in
                         if List.exists NumDefs.is_nonlinear_atom atoms then (
                           note_limit "nonlinear numeric constraint";
                           [])
@@ -963,10 +1018,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           let hidden =
                             VarSet.diff (NumDefs.fvs_formula atoms) int_guard_vars in
                           if VarSet.is_empty hidden then
-                            match check_feasible ~max_rows (entry_num @ seeds) with
-                            | Feas_sat -> [seeds, loc]
+                            let cell = seeds @ public_prem in
+                            match check_feasible ~max_rows (entry_num @ cell) with
+                            | Feas_sat -> [cell, loc]
                             | Feas_unsat -> []
-                            | Feas_unknown r -> note_limit r; [seeds, loc]
+                            | Feas_unknown r -> note_limit r; [cell, loc]
                           else
                             try
                               let cells =

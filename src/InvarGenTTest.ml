@@ -4290,7 +4290,29 @@ let f : ∀n. Integer n → Integer 0 = fun a ->
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_bool lr_out (contains lr_out "guard (if): k ≤ i");
       assert_bool lr_out (contains lr_out "else branch: undecided under negation");
-      assert_bool lr_out (not (contains lr_out "suggest:")));
+      assert_bool lr_out (not (contains lr_out "suggest:"));
+      (* 4. Unconstrained if ? checks that both arms share one result type:
+            Integer 0 vs Bool fails else and withholds edit; Integer 0 vs 0 checks and splices. *)
+      let mismatch_if = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let _ = if ? then need_pos x else True in
+  0
+|hole} in
+      let status, mm_out, _, _ = run_hole_cli mismatch_if in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool mm_out (contains mm_out "guard (if): 1 ≤ n");
+      assert_bool mm_out (contains mm_out "else branch: does not check under negation");
+      assert_bool mm_out (not (contains mm_out "suggest:"));
+      let matching_if = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let _ = if ? then need_pos x else 0 in
+  0
+|hole} in
+      let status, ok_if_out, _, _ = run_hole_cli matching_if in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool ok_if_out (contains ok_if_out "guard (if): 1 ≤ n");
+      assert_bool ok_if_out (contains ok_if_out "else branch: checks under negation");
+      assert_bool ok_if_out (contains ok_if_out "suggest: 1 <= x"));
   "#432 guard: syntax, spacing, holed bodies, rigid refusal, UTF-8, CLI, and refusals" >:: (fun () ->
       (* 1. Parenthesized if (?) stays an ordinary Boolean expression hole, not a guard hole. *)
       let paren_src = "let f : Bool = if (?) then True else False\n" in

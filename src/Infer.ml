@@ -821,6 +821,9 @@ type guard_solver = {
     comparisons:NumDefs.formula ->
     guard_branch_input ->
     guard_check_verdict;
+  gs_check_branch :
+    guard_branch_input ->
+    guard_check_verdict;
 }
 
 type guard_hole_info = {
@@ -3608,11 +3611,13 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
                enclosing_vars in
            let ex_enclosing = VarSet.diff enclosing_vars all_enclosing in
            let guard_vars = VarSet.filter (fun v -> var_sort v = Int_sort) locals_fvs in
-           let build_input cn chis =
+           let build_body cn chis =
              let resolved_cn, has_unres = resolve_branch_cn ~typ_sb ~local_chis:chis cn in
              let body_cn =
                if base_requires_raw = [] then resolved_cn
                else cn_and resolved_cn (A base_requires_raw) in
+             body_cn, has_unres in
+           let wrap_body (body_cn, has_unres) =
              let body_cn =
                if VarSet.is_empty ex_enclosing then body_cn
                else Ex (ex_enclosing, body_cn) in
@@ -3621,14 +3626,42 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
                if VarSet.is_empty all_enclosing then inner
                else All (all_enclosing, inner) in
              { gb_cn = wrapped; gb_has_unresolved_local_pred = has_unres } in
-           let then_input = build_input gh.gh_then_cn gh.gh_then_chis in
-           let else_input_opt = match gh.gh_else with
+           let then_body = build_body gh.gh_then_cn gh.gh_then_chis in
+           let then_input = wrap_body then_body in
+           let else_body_opt = match gh.gh_else with
              | None -> None
              | Some (_, _, true) -> None
-             | Some (e_cn, e_chis, false) -> Some (build_input e_cn e_chis) in
+             | Some (e_cn, e_chis, false) -> Some (build_body e_cn e_chis) in
+           let else_input_opt = Option.map wrap_body else_body_opt in
            let else_has_holes = match gh.gh_else with
              | Some (_, _, true) -> true
              | _ -> false in
+           let ex_typ_enclosing =
+             VarSet.filter (fun v -> var_sort v = Type_sort) ex_enclosing in
+           let check_joint_if_result comps_raw =
+             match gh.gh_kind, gh.gh_ex_link, else_body_opt with
+             | Guard_if, false, Some (else_cn, else_unres)
+               when not (VarSet.is_empty ex_typ_enclosing) ->
+               let then_cn, then_unres = then_body in
+               let comps_terms = List.map (fun a -> Terms.A (Num_atom a)) comps_raw in
+               let combine v1 v2 = match v1, v2 with
+                 | Guard_fails _ as f, _ | _, (Guard_fails _ as f) -> f
+                 | Guard_check_undecided _ as u, _ | _, (Guard_check_undecided _ as u) -> u
+                 | Guard_checks, Guard_checks -> Guard_checks in
+               List.fold_left (fun acc c ->
+                   match acc with
+                   | Guard_fails _ -> acc
+                   | _ ->
+                     match NumDefs.int_complement c with
+                     | None -> combine acc (Guard_check_undecided "comparison has no integer complement")
+                     | Some neg_c ->
+                       let joint_body =
+                         cn_and (Impl (comps_terms, then_cn))
+                           (Impl ([Terms.A (Num_atom neg_c)], else_cn)) in
+                       let inp = wrap_body (joint_body, then_unres || else_unres) in
+                       combine acc (gs.gs_check_branch inp))
+                 Guard_checks comps_raw
+             | _ -> Guard_checks in
            match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
                    ?else_input:else_input_opt then_input with
            | Guard_abduce_failed msg ->
@@ -3649,7 +3682,11 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
                | Some _, None when else_has_holes ->
                  Some (Holes.Else_undecided "else branch contains an unresolved hole")
                | Some _, Some ei ->
-                 (match gs.gs_check_else_negation ~comparisons:comps_raw ei with
+                 let v_else = gs.gs_check_else_negation ~comparisons:comps_raw ei in
+                 let v_final = match v_else with
+                   | Guard_checks -> check_joint_if_result comps_raw
+                   | v -> v in
+                 (match v_final with
                   | Guard_checks -> Some Holes.Else_checks
                   | Guard_fails msg -> Some (Holes.Else_fails msg)
                   | Guard_check_undecided msg -> Some (Holes.Else_undecided msg))

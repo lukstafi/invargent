@@ -185,6 +185,9 @@ type guard_solver = {
     comparisons:NumDefs.formula ->
     guard_branch_input ->
     guard_check_verdict;
+  gs_check_branch :
+    guard_branch_input ->
+    guard_check_verdict;
 }
 
 val infer_prog :

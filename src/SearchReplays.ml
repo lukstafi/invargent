@@ -57,7 +57,13 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
       | Ok else_prob ->
         let env = SearchAdapters.num_env () in
         map_check_verdict (Guard_abd_impl.check_else_negation ~env ~comparisons else_prob) in
-    { Infer.gs_abduce; gs_check_else_negation }
+    let gs_check_branch branch_input =
+      match prepare_guard_problem branch_input with
+      | Error msg -> Infer.Guard_fails (Some msg)
+      | Ok prob ->
+        let env = SearchAdapters.num_env () in
+        map_check_verdict (Guard_abd_impl.check_branches ~env ~extra_guard:[] prob) in
+    { Infer.gs_abduce; gs_check_else_negation; gs_check_branch }
 
   let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
     match orig with
