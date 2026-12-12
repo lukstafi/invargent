@@ -176,5 +176,66 @@ Combined with the fixed directed source family of
 argument gives a route to r.e.-hardness for identical parameter sets
 and reflexive weak escape on that enriched signature. The external
 source hardness and the guarded packing transfer are not kernel checked
-here. A transfer to just f/2 and a/0 would additionally need a coding
-that protects the marker probes against arbitrary data.
+here.
+
+## Protecting the probes with just f and a
+
+One can also separate the two probe columns **below the root**.
+[ProbeRoots.lean](ProbeRoots.lean) proves `Tracks.Binary.probe`.
+Assume all left port values have form f(a,t), all right marker values
+have form f(f(x,y),z), and every left value is larger in node count
+than every marker. The right body cannot mention a port since even one
+port would be larger than its entire ordinary value. The left body
+cannot start with f. Its first child would have to produce a in the
+ordinary row and a fork in the other. Only a literal can produce a
+when every argument is compound. Therefore the left body is again a
+bare port. This argument applies to arbitrary binary terms before
+decoding.
+
+Here is a proposed coding for the rest of the transfer. The decoder
+and its substitution argument below are on paper. Number the marker
+constants from zero to m−1. Put h₀=f(a,a) and hᵢ₊₁=f(hᵢ,a). Use the
+following encodings.
+
+* Marker i is f(hᵢ,h₀).
+* A list ends at h₁. Use b=f(h₀,h₂) and encode a list cell by
+  f(f(b,x),tail). The box f(b,x) accepts an arbitrary binary value x.
+* For every nonmarker symbol g, including constants and list constructors
+  of the comparison problem, choose a distinct index j(g) greater than
+  m+4. Encode g applied to its arguments by
+  f(a,f(hⱼ₍g₎,list(arguments))).
+
+Every left endpoint has an ordinary symbol at its root. Its tag alone
+is larger than any marker. Every right endpoint has the prescribed
+compound first child. Encoding is injective on the displayed syntax,
+and the two endpoints of each edge can be distinguished even with raw
+data. In particular a change edge has different colours at its two
+roots. A terminal edge has different list constructors at its ends.
+
+A bottom-up decoder can distinguish an atom, a tag index, the boxing
+flag b, a box, a nonempty list, a pending application and an object.
+Only objects return a decoded term when read as an argument. Every
+other state reads as junk. The combination rules follow the displayed
+patterns. A tag followed by an atom gives the next tag. Tag indices
+can overflow to a default state once larger than all useful indices.
+A tag with second child h₀ gives a marker only at a marker index.
+The combination of h₀ and h₂ gives the boxing flag. A box stores the
+reading of its second child. A box combined with h₁ or a list prepends
+its stored reading. An ordinary tag followed by h₁ or a list of the
+correct arity gives a pending application. An atom followed by that
+pending application returns an object with the indicated constructor
+and decoded children. All unmatched combinations give a default
+state. Thus a complete code returns the intended object even when data
+arguments are raw binary trees.
+
+At a port leaf both replacements are objects. The administrative
+decisions above depend only on states, including tag indices and list
+lengths. They never inspect object contents. Induction on a binary body
+therefore supplies one abstract body for both readings. At a port use
+the corresponding formal. At a box record the reading of the boxed
+subexpression. At a completed ordinary application assemble the abstract
+constructor with the recorded bodies. An unused or malformed result
+reads as a literal junk term. The same decoder applies to ordinary data
+throughout all tests. Together with the binary probe lemma this provides
+a candidate route to the smallest branching signature. Formalizing the
+decoder and plugging the tests into the prefix game remain further work.
