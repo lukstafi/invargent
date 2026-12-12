@@ -995,6 +995,9 @@ with TemporaryDirectory() as tmp:
         if harness.poll() is None:
             os.killpg(harness.pid, signal.SIGKILL)
             harness.wait(timeout=5.0)
+        for stream in (harness.stdout, harness.stderr):
+            if stream is not None:
+                stream.close()
     _wait_for_lock_release(outer_drv_lock)
     _wait_for_lock_release(outer_cmp_lock)
 
@@ -1492,6 +1495,9 @@ print("delayed driver finished")
         if shim_proc.poll() is None:
             shim_proc.kill()
             shim_proc.wait(timeout=5.0)
+        for stream in (shim_proc.stdout, shim_proc.stderr):
+            if stream is not None:
+                stream.close()
     assert shim_rc == 128 + signal.SIGTERM, shim_rc
     _wait_for_lock_release(term_lock)
 

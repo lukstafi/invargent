@@ -4425,6 +4425,41 @@ class FloorDivisionControlsTest(unittest.TestCase):
             "generated universal fixture must not match hand-edited NAME.FORM.*.gadt",
         )
 
+    def test_baseline_source_path_tracks_evaluate_examples(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-floor-examples-", dir=temp_parent()
+        ) as custom_examples, tempfile.TemporaryDirectory(
+            prefix="invargent-floor-explicit-", dir=temp_parent()
+        ) as explicit_examples:
+            exact_file = os.path.join(custom_examples, "only_custom_exact.gadt")
+            with open(exact_file, "w", encoding="utf-8") as f:
+                f.write("let x = 1\n")
+            plain_file = os.path.join(custom_examples, "liquid_bsearch.gadt")
+            with open(plain_file, "w", encoding="utf-8") as f:
+                f.write("let y = 2\n")
+            explicit_exact = os.path.join(explicit_examples, "liquid_bsearch_exact.gadt")
+            with open(explicit_exact, "w", encoding="utf-8") as f:
+                f.write("let z = 3\n")
+
+            # Patch evaluate.EXAMPLES alone (without patching baseline_source_path).
+            with mock.patch.object(evaluate, "EXAMPLES", custom_examples):
+                self.assertEqual(
+                    floor_division.baseline_source_path("only_custom"),
+                    exact_file,
+                )
+                # Live examples/ has liquid_bsearch_exact.gadt, whereas the patched
+                # directory has only liquid_bsearch.gadt.
+                self.assertEqual(
+                    floor_division.baseline_source_path("liquid_bsearch"),
+                    plain_file,
+                )
+                self.assertEqual(
+                    floor_division.baseline_source_path(
+                        "liquid_bsearch", examples_dir=explicit_examples
+                    ),
+                    explicit_exact,
+                )
+
     def test_no_non_control_fixture_declares_exact_division(self):
         # Broader than floor_division.EXACT, which stays anchored to column-one
         # single-line declarations for the rewriter; this guard also catches
@@ -7634,6 +7669,79 @@ class InvargentRevScopeTest(unittest.TestCase):
                             self.assertEqual(read_text(target_path), expected_content)
                         finally:
                             os.remove(link_path)
+
+    def test_parity_tally_write_csv_follows_symlink_parent_traversal(self):
+        initial = {
+            "src/Main.ml": "let () = ()\n",
+            "bench/evaluate.py": "# harness\n",
+            "examples/demo.gadt": "let x = 1\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-parity-symlink-") as (
+            repo, head, _git, _write_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-parity-outside-", dir=temp_parent()
+        ) as outside:
+            sub = os.path.join(repo, "bench", "sub")
+            os.makedirs(sub)
+            link = os.path.join(outside, "link")
+            os.symlink(sub, link)
+
+            fake_pair = {col: "" for col in parity_tally.CSV_COLUMNS}
+            fake_pair.update({
+                "program": "demo",
+                "in_suite": "active",
+                "in_manifest": "1",
+                "outcome": "accepts",
+                "new_outcome": "accepts",
+                "fixture_sha256": "0" * 64,
+            })
+
+            # Direct write_csv through symlink/.. creates the real target parent,
+            # not a sibling directory beside the symlink.
+            direct_out = os.path.join(link, "..", "run-a", "nested", "parity.csv")
+            parity_tally.write_csv(direct_out, [fake_pair], ["scope: all"])
+            real_direct = os.path.join(repo, "bench", "run-a", "nested", "parity.csv")
+            self.assertTrue(os.path.isfile(real_direct))
+            self.assertFalse(os.path.exists(os.path.join(outside, "run-a")))
+            _, _, rows = evaluate.read_csv_with_header(real_direct)
+            self.assertEqual([r["program"] for r in rows], ["demo"])
+            shutil.rmtree(os.path.join(repo, "bench", "run-a"))
+
+            # End-to-end parity_tally.main through symlink/.. writes to the real
+            # checkout path and keeps invargent_rev clean via _repo_relpath().
+            fake_exe = os.path.join(repo, "_build", "invargent")
+            os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
+            with open(fake_exe, "wb") as f:
+                f.write(b"#!/bin/sh\nexit 0\n")
+            os.chmod(fake_exe, 0o755)
+            fake_fixture = {
+                "program": "demo",
+                "scope": "bench",
+                "tier": "sprint",
+                "flags": "",
+                "target": "examples/demo.gadti.target",
+            }
+            main_out = os.path.join(link, "..", "run-b", "parity.csv")
+            with mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
+                 mock.patch.object(evaluate, "EXE", fake_exe), \
+                 mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                 mock.patch.object(parity_tally, "run_fixture_pair", return_value=fake_pair), \
+                 contextlib.redirect_stdout(io.StringIO()), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                rc = parity_tally.main(["--no-build", "--out", main_out, "demo"])
+                self.assertEqual(rc, 0)
+                real_main = os.path.join(repo, "bench", "run-b", "parity.csv")
+                self.assertTrue(os.path.isfile(real_main))
+                self.assertFalse(os.path.exists(os.path.join(outside, "run-b")))
+                header, _, _ = evaluate.read_csv_with_header(real_main)
+                self.assertEqual(evaluate.parse_header_meta(header)["invargent"], head)
+
+                # Run a second time while bench/run-b/parity.csv already exists so
+                # invargent_rev() exercises _repo_relpath() exclusion through the symlink.
+                rc2 = parity_tally.main(["--no-build", "--out", main_out, "demo"])
+                self.assertEqual(rc2, 0)
+                header2, _, _ = evaluate.read_csv_with_header(real_main)
+                self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
 
 
 class TestSetupSh(unittest.TestCase):
