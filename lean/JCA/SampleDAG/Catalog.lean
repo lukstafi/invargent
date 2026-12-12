@@ -23,6 +23,16 @@ theorem pieces_length (p : Pattern rank X) : (pieces p).length = Colouring.size 
   | node g args ih =>
     simp only [pieces,List.length_cons,List.length_flatten,mapFn,ih,Colouring.size]
 
+def blank : Pattern rank X → Option X
+  | .hole x => some x
+  | .node .. => none
+
+theorem blank_pieces (p : Pattern rank X) : (pieces p).filterMap blank = p.vars := by
+  induction p with
+  | hole => rfl
+  | node g args ih =>
+    simp only [pieces,List.filterMap_cons,blank,List.filterMap_flatten,mapFn,ih,vars]
+
 theorem pieces_root (p : Pattern rank X) : p ∈ pieces p := by
   cases p <;> simp [pieces]
 

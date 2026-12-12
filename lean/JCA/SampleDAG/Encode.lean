@@ -19,6 +19,32 @@ def encode (e : Fin n → Pattern rank X) : Sample rank n :=
     DAG.tableOf (fun i => encodeGate ts (catalog_closed e) (ts.get i) (ts.get_mem i)),
     Vector.ofFn (fun i => DAG.number ts (e i) (catalog_root e i))⟩
 
+def ownName {k : Nat} (i : Fin k) : DAG.Gate rank (Fin k) (Fin k) → Bool
+  | .input j => decide (j = i)
+  | .node .. => true
+
+private theorem ownName_gate (ts : List (Pattern rank X)) (cl : Closed ts)
+    (p : Pattern rank X) (h : p ∈ ts) (i : Fin ts.length) :
+    ownName i (encodeGate ts cl p h) ↔
+      ∀ x (mem : hole x ∈ ts), p = hole x → DAG.number ts (.hole x) mem = i := by
+  cases p with
+  | hole x =>
+    rw [encodeGate,ownName,decide_eq_true_eq]
+    constructor
+    · rintro eq _ _ e
+      cases e
+      exact eq
+    · exact fun test => test x h rfl
+  | node => simp [encodeGate,ownName]
+
+/-- Every occurrence gets its own cell. A blank points to the first
+    cell carrying the same name. -/
+theorem ownName_encode (e : Fin n → Pattern rank X) (i : Fin (catalog e).length) :
+    ownName i ((DAG.graph (encode e).data.nodes).read i) ↔
+      ∀ x (mem : hole x ∈ catalog e), (catalog e).get i = hole x →
+        DAG.number (catalog e) (.hole x) mem = i := by
+  simp only [encode,DAG.read_tableOf,ownName_gate]
+
 theorem encode_size (e : Fin n → Pattern rank X) :
     (encode e).size = weight (names n) e := catalog_length e
 
