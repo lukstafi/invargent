@@ -77,14 +77,10 @@ theorem closures {P : Coverage} (ok : P.total j.program) (idx : Entry → Nat)
     · simp at extra
   · contradiction
 
-theorem table_progress (trust : Trusted solve) (ok : accepts j solve n)
-    {idx} (num : Numbering (names j) idx) :
+theorem tables (source : clean j.signature j.program) {idx}
+    (num : Numbering (names j) idx) :
     let t := table (names j) idx
-    t.Closed ∧ (∀ k, t.scope.ctor k ↔ declared j.signature k) ∧
-      ∀ δ, Models (Has (j.inv solve n) noExternals t.heap) δ (global j.globals) →
-        Answers j solve n (t.machine noCalls) noExternals δ := by
-  simp only [accepts,Bool.and_eq_true] at ok
-  have source := registers_ok ok.1.1 ok.1.2
+    t.Closed ∧ t.scope.admits j.program ∧ (∀ k, t.scope.ctor k ↔ declared j.signature k) := by
   let t := table (names j) idx
   have known : t.scope.admits j.program :=
     admit source.1 fun x h => num.supports x (List.mem_append_left _ h)
@@ -101,6 +97,18 @@ theorem table_progress (trust : Trusted solve) (ok : accepts j solve n)
         exact ⟨d,hd,Entry.block.inj eq⟩
     · rintro ⟨d,hd,rfl⟩
       exact num.supports (.block d.ctor) (List.mem_append_right _ (List.mem_map.mpr ⟨d,hd,rfl⟩))
+  exact ⟨cl,known,dom⟩
+
+theorem table_progress (trust : Trusted solve) (ok : accepts j solve n)
+    {idx} (num : Numbering (names j) idx) :
+    let t := table (names j) idx
+    t.Closed ∧ (∀ k, t.scope.ctor k ↔ declared j.signature k) ∧
+      ∀ δ, Models (Has (j.inv solve n) noExternals t.heap) δ (global j.globals) →
+        Answers j solve n (t.machine noCalls) noExternals δ := by
+  simp only [accepts,Bool.and_eq_true] at ok
+  have source := registers_ok ok.1.1 ok.1.2
+  let t := table (names j) idx
+  obtain ⟨cl,known,dom⟩ := tables source num
   refine ⟨cl,dom,fun δ start => runs trust ok.1.1 ok.2 (Table.storage t cl noCalls) known
     (fun _ k _ h => (dom k).mp (cl.covered _ _ _ h))
     (fun _ _ _ => closures (screen_ok ok.2) idx) ?_ ?_ start⟩
