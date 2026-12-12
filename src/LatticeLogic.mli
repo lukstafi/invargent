@@ -127,7 +127,8 @@ val default_witness_search_steps : int
 
 (** Find a lattice term (built from variables in [scope], declared constants,
     [⊥], [⊤], [⊔], and [⊓]) for each variable in [hidden] such that [premise]
-    propositional-entails [req] after substituting the witnesses. Calls
+    propositionally entails [req] after substituting the witnesses.
+    With [hidden = []], returns [Some []] without checking implication. Calls
     [on_pool_size 0] at entry and [on_pool_size n] as closure expands. *)
 val find_witness :
   ?pool_limit:int ->
@@ -152,6 +153,9 @@ val implies_projected :
   LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
+(** Does the body step constrain an opened witness beyond the incoming
+    facts and its obligations on visible terms? A prior local linked to a
+    rigid only through a kept visible term can itself be refined. *)
 val specializes_rigid :
   ?find_witness:(LatticeDefs.poset ->
     premise:LatticeDefs.formula ->

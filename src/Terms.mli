@@ -425,8 +425,8 @@ val num_unbox : t2:typ -> Defs.loc -> typ -> NumDefs.term
 val num_v_unbox : Defs.var_name -> Defs.loc -> typ -> NumDefs.term
 val order_unbox : t2:typ -> Defs.loc -> typ -> OrderDefs.term
 val lattice_unbox : t2:typ -> Defs.loc -> typ -> LatticeDefs.term
-val subst_atom : subst -> atom -> atom
-val subst_formula : subst -> formula -> formula
+val subst_atom : ?scale_num:(int -> int -> NumDefs.term -> NumDefs.term) -> subst -> atom -> atom
+val subst_formula : ?scale_num:(int -> int -> NumDefs.term -> NumDefs.term) -> subst -> formula -> formula
 val hvsubst_formula : hvsubst -> formula -> formula
 val subst_fo_atom : subst -> atom -> atom
 val subst_fo_formula : subst -> formula -> formula
@@ -476,7 +476,7 @@ exception Suspect of formula * lc
     other exceptions. *)
 val convert : exn -> exn
 
-val subst_typ : subst -> typ -> typ
+val subst_typ : ?scale_num:(int -> int -> NumDefs.term -> NumDefs.term) -> subst -> typ -> typ
 val hvsubst_typ : hvsubst -> typ -> typ
 val subst_sb : sb:subst -> subst -> subst
 val hvsubst_sb : hvsubst -> subst -> subst

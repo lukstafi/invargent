@@ -145,6 +145,16 @@
  (deps ../bench/programs.tsv (source_tree ../examples))
  (action (run %{test} ../bench/programs.tsv ../examples)))
 
+(executable
+ (name GuardProbe)
+ (modules GuardProbe)
+ (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest))
+
+(rule
+ (alias runtest)
+ (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py)
+ (action (run python3 -B ../bench/test_guard_holes.py %{exe:GuardProbe.exe})))
+
 (test
  (name CheckNativeLink)
  (modules CheckNativeLink)
@@ -165,3 +175,9 @@
   NumLinear.ml
   NumQuery.ml)
  (action (run %{test} %{deps})))
+
+(rule
+ (alias runtest)
+ (package invargent)
+ (deps check_parser_conflicts.py Parser.mly)
+ (action (run python3 -B %{dep:check_parser_conflicts.py} %{bin:ocamlyacc} %{dep:Parser.mly})))

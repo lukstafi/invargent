@@ -79,6 +79,9 @@ LIQUID_CHECK_PY = os.path.join(BENCH_DIR, "liquid", "check.py")
 PARITY_TALLY_PY = os.path.join(BENCH_DIR, "parity_tally.py")
 SETUP_SH = os.path.join(BENCH_DIR, "setup.sh")
 sys.path.insert(0, BENCH_DIR)
+sys.path.insert(0, os.path.dirname(GEN_NUMBERS_PY))
+
+from gen_numbers_test_support import run_gen_numbers_on_raw  # noqa: E402
 
 import evaluate  # noqa: E402
 import floor_division  # noqa: E402
@@ -113,6 +116,13 @@ SYNTHETIC_GADTI = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
 def temp_parent():
     parent = os.environ.get("RUNNER_TEMP")
     return parent if parent and os.path.isdir(parent) else None
+
+
+def _locale_env(locale):
+    env = {key: value for key, value in os.environ.items()
+           if key != "LANG" and not key.startswith("LC_")}
+    env.update(LC_ALL=locale, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    return env
 
 
 read_text = evaluate.read_text
@@ -159,25 +169,10 @@ def _parse_tex_macros(tex_text):
 
 
 def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out", env=None):
-    fake_root = os.path.join(tmp, "root")
-    results_dir = os.path.join(fake_root, "bench", "results")
-    if not os.path.isdir(results_dir):
-        os.makedirs(results_dir)
-        for rel in (
-            os.path.join("bench", "dsolve.tsv"),
-            os.path.join("bench", "liquidhaskell.tsv"),
-            os.path.join("bench", "results", "toolchain.txt"),
-        ):
-            shutil.copy(os.path.join(ROOT, rel), os.path.join(fake_root, rel))
-    csv_path = os.path.join(results_dir, "results.csv")
-    with open(csv_path, "wb") as f:
-        f.write(raw_csv)
-    out_dir = os.path.join(tmp, out_name)
-    os.makedirs(out_dir, exist_ok=True)
-    proc = run_bench(
-        GEN_NUMBERS_PY, ["--root", fake_root, "--out", out_dir], env, timeout=60
+    proc, out_dir = run_gen_numbers_on_raw(
+        tmp, raw_csv, out_name=out_name, env=env, script=GEN_NUMBERS_PY, cwd=ROOT
     )
-    return proc, out_dir
+    return proc, os.fspath(out_dir)
 
 
 def _gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
@@ -868,23 +863,23 @@ class CompareTest(unittest.TestCase):
                 self.assertNotIn("Only timings changed.", proc_timing.stdout)
                 self.assertNotIn("No row differences.", proc_timing.stdout)
 
-        # Missing # ablation_mode: on one side reports once and suppresses summary lines.
-        with self.subTest(case="missing_one_side"):
-            proc_legacy = self.compare(body, reached)
-            self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
-            self.assertEqual(
-                proc_legacy.stdout.count("Ablation mode changed: None -> 'reached'"), 1
-            )
-            self.assertNotIn("No row differences.", proc_legacy.stdout)
-            self.assertNotIn("Only timings changed.", proc_legacy.stdout)
+            # Missing # ablation_mode: on one side reports once and suppresses summary lines.
+            with self.subTest(case="missing_one_side", extra_args=extra_args):
+                proc_legacy = self.compare(body, reached, *extra_args)
+                self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
+                self.assertEqual(
+                    proc_legacy.stdout.count("Ablation mode changed: None -> 'reached'"), 1
+                )
+                self.assertNotIn("No row differences.", proc_legacy.stdout)
+                self.assertNotIn("Only timings changed.", proc_legacy.stdout)
 
-        # Duplicate # ablation_mode: header fails closed.
-        with self.subTest(case="duplicate_header"):
-            dup = "# ablation_mode: reached\n# ablation_mode: full\n" + body
-            proc_dup = self.compare(reached, dup)
-            self.assertNotEqual(proc_dup.returncode, 0)
-            self.assertIn("duplicate provenance header key 'ablation_mode'", proc_dup.stderr)
-            self.assertEqual(proc_dup.stdout, "")
+            # Duplicate # ablation_mode: header fails closed.
+            with self.subTest(case="duplicate_header", extra_args=extra_args):
+                dup = "# ablation_mode: reached\n# ablation_mode: full\n" + body
+                proc_dup = self.compare(reached, dup, *extra_args)
+                self.assertNotEqual(proc_dup.returncode, 0)
+                self.assertIn("duplicate provenance header key 'ablation_mode'", proc_dup.stderr)
+                self.assertEqual(proc_dup.stdout, "")
 
 
 class ResultsMarkdownTest(unittest.TestCase):
@@ -3372,8 +3367,8 @@ class EntryAnyControlsTest(unittest.TestCase):
         consistent binder renaming (with shadowing, parallel let, unused
         binders, and _v0 collisions) and changes when a binder's role changes."""
         rng = random.Random(20261211)
-        # Keep quoted and unquoted names pairwise distinct as SMT-LIB symbols;
-        # canonical-name collisions (`_v0` and `|_v0|`) are tested separately below.
+        # Quoting leaves these simple symbols unchanged. Exercise different
+        # spellings for a binder and for each of its references.
         free_pool = ["g0", "g1", "|LC_A|"]
         name_pool = ["a", "b", "c", "x", "y", "z", "|x_1|", "|y_2|"]
         sorts = ["Int", "Real", "Bool"]
@@ -3411,13 +3406,18 @@ class EntryAnyControlsTest(unittest.TestCase):
             while True:
                 idx = fresh_counter[0]
                 fresh_counter[0] += 1
-                cand = f"|r_{idx}|" if idx % 2 else f"r{idx}"
+                cand = f"r{idx}"
                 if cand not in used_free:
                     return cand
 
+        spelling_rng = random.Random(20261212)
+
+        def maybe_quote(symbol):
+            return f"|{symbol}|" if spelling_rng.getrandbits(1) else symbol
+
         def alpha_rename(expr, subst, used_free):
             if isinstance(expr, str):
-                return subst.get(expr, expr)
+                return maybe_quote(subst[expr]) if expr in subst else expr
             head = expr[0]
             if head in ("forall", "exists"):
                 _, binders, body = expr
@@ -3426,7 +3426,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                 for name, sort in binders:
                     new_name = pick_fresh(used_free)
                     new_subst[name] = new_name
-                    new_binders.append([new_name, sort])
+                    new_binders.append([maybe_quote(new_name), sort])
                 # Quantifier binder order is normalized by first occurrence / sort.
                 rng.shuffle(new_binders)
                 return [head, new_binders, alpha_rename(body, new_subst, used_free)]
@@ -3438,7 +3438,7 @@ class EntryAnyControlsTest(unittest.TestCase):
                     new_rhs = alpha_rename(rhs, subst, used_free)
                     new_name = pick_fresh(used_free)
                     new_subst[name] = new_name
-                    new_bindings.append([new_name, new_rhs])
+                    new_bindings.append([maybe_quote(new_name), new_rhs])
                 return ["let", new_bindings, alpha_rename(body, new_subst, used_free)]
             return [alpha_rename(sub, subst, used_free) for sub in expr]
 
@@ -5747,6 +5747,31 @@ class BudgetHintsTest(unittest.TestCase):
 
 
 class ParityTallyTest(unittest.TestCase):
+    def test_load_fixtures_reads_default_paths_at_call_time(self):
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
+            flags, suite, manifest = (
+                Path(scratch) / name for name in ("check-flags", "suite.ml", "programs.tsv")
+            )
+            suite.touch()
+            manifest.touch()
+            flags.write_text(
+                f"#!{sys.executable}\n"
+                "import sys\n"
+                f"if sys.argv[1:] != {['--list', str(suite), str(manifest)]!r}:\n"
+                "    sys.exit('unexpected fixture paths')\n"
+                "print('program\tin_suite\tin_manifest\tflags\texpected_rejection\tmust_decide')\n"
+                "print('default_paths\tactive\t1\t\t\t0')\n",
+                encoding="utf-8",
+            )
+            flags.chmod(0o755)
+            with mock.patch.multiple(
+                parity_tally, CHECK_FLAGS_EXE=str(flags),
+                SUITE_SOURCE=str(suite), MANIFEST_PATH=str(manifest),
+            ):
+                rows = parity_tally.load_fixtures()
+            self.assertEqual(len(rows), 1, "expected the patched fixture listing")
+            self.assertEqual(rows[0]["program"], "default_paths")
+
     def test_classify_suite_refuses_incomplete_evidence(self):
         with tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
             old, new, annotations, out = (
@@ -6890,14 +6915,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
         tested_c = False
         for loc, expected_codec in (("C", "ascii"), ("en_US.ISO8859-1", "iso8859-1")):
             with self.subTest(locale=loc):
-                env = dict(os.environ)
-                env.pop("LANG", None)
-                for key in list(env):
-                    if key.startswith("LC_"):
-                        env.pop(key)
-                env["LC_ALL"] = loc
-                env["PYTHONUTF8"] = "0"
-                env["PYTHONCOERCECLOCALE"] = "0"
+                env = _locale_env(loc)
                 proc = subprocess.run(
                     [sys.executable, "-B", "-c", probe, BENCH_DIR, loc],
                     cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
@@ -7040,14 +7058,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
             print(json.dumps({"rows": rows, "err_msg": err_msg}))
             """
         )
-        env = dict(os.environ)
-        env.pop("LANG", None)
-        for key in list(env):
-            if key.startswith("LC_"):
-                env.pop(key)
-        env["LC_ALL"] = "C"
-        env["PYTHONUTF8"] = "0"
-        env["PYTHONCOERCECLOCALE"] = "0"
+        env = _locale_env("C")
         proc = subprocess.run(
             [sys.executable, "-B", "-c", probe, BENCH_DIR],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
@@ -7117,14 +7128,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
             }))
             """
         )
-        env = dict(os.environ)
-        env.pop("LANG", None)
-        for key in list(env):
-            if key.startswith("LC_"):
-                env.pop(key)
-        env["LC_ALL"] = "C"
-        env["PYTHONUTF8"] = "0"
-        env["PYTHONCOERCECLOCALE"] = "0"
+        env = _locale_env("C")
         env["PYTHONWARNINGS"] = "error::ResourceWarning"
         proc = subprocess.run(
             [sys.executable, "-B", "-c", probe, LIQUID_CHECK_PY],
@@ -7152,14 +7156,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 print(json.dumps({"text": evaluate.read_text(p)}))
             """
         )
-        env = dict(os.environ)
-        env.pop("LANG", None)
-        for key in list(env):
-            if key.startswith("LC_"):
-                env.pop(key)
-        env["LC_ALL"] = "C"
-        env["PYTHONUTF8"] = "0"
-        env["PYTHONCOERCECLOCALE"] = "0"
+        env = _locale_env("C")
         proc = subprocess.run(
             [sys.executable, "-B", "-c", probe, BENCH_DIR],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
@@ -8177,59 +8174,53 @@ class TestSetupSh(unittest.TestCase):
             self.assertIn("cabal update", calls_liquid)
             self.assertIn("cabal build", calls_liquid)
 
+    _solver_curl_stub = (
+        "#!/usr/bin/env bash\n"
+        'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
+        'out=""\n'
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
+        'done\n'
+        'cp "$STUB_ARCHIVE" "$out"\n'
+    )
+    _solver_sha_stub = (
+        "#!/usr/bin/env bash\n"
+        'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
+    )
+    _solver_cases = (
+        (
+            "--eldarica",
+            "eldarica",
+            "eld",
+            "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
+            "Eldarica v2.3",
+            "Eldarica v2.2",
+            "gz",
+        ),
+        (
+            "--golem",
+            "golem",
+            "golem",
+            "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
+            "Golem 0.9.0",
+            "Golem 0.8.0",
+            "tar.bz2",
+        ),
+    )
+
     def test_post_install_verification_for_single_solvers(self):
         # Exercise the real unpack + install -m 755 + destination probe path
         # with local archive fixtures (no network access).
-        curl_copy_stub = (
-            "#!/usr/bin/env bash\n"
-            'out=""\n'
-            'while [ "$#" -gt 0 ]; do\n'
-            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
-            'done\n'
-            'cp "$STUB_ARCHIVE" "$out"\n'
-        )
-        sha_stub = (
-            "#!/usr/bin/env bash\n"
-            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
-        )
-        cases = (
-            (
-                "--eldarica",
-                "eld",
-                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
-                "Eldarica v2.3",
-                "gz",
-            ),
-            (
-                "--golem",
-                "golem",
-                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
-                "Golem 0.9.0",
-                "tar.bz2",
-            ),
-        )
-
-        def write_archive(path, fmt, member_name, payload_bytes):
-            if fmt == "gz":
-                with open(path, "wb") as f:
-                    f.write(gzip.compress(payload_bytes))
-            else:
-                with tarfile.open(path, "w:bz2") as tf:
-                    info = tarfile.TarInfo(name=member_name)
-                    info.size = len(payload_bytes)
-                    info.mode = 0o755
-                    tf.addfile(info, io.BytesIO(payload_bytes))
-
-        for flag, binary, expected_sha, banner, fmt in cases:
+        for flag, _, binary, expected_sha, banner, _, fmt in self._solver_cases:
             # 1. Working installed binary passes the destination probe.
             with self.subTest(flag=flag, outcome="ok"):
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
                     archive = os.path.join(td, f"payload.{fmt}")
-                    write_archive(
+                    self._write_solver_archive(
                         archive, fmt, binary,
                         f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
                     )
-                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    stubs = {"curl": self._solver_curl_stub, "sha256sum": self._solver_sha_stub}
                     script, env, prefix, _ = self._make_env(
                         td, uname_pair=("Darwin", "arm64"), stubs=stubs,
                     )
@@ -8245,11 +8236,11 @@ class TestSetupSh(unittest.TestCase):
             with self.subTest(flag=flag, outcome="unrunnable"):
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
                     archive = os.path.join(td, f"payload.{fmt}")
-                    write_archive(
+                    self._write_solver_archive(
                         archive, fmt, binary,
                         b"#!/nonexistent/interpreter\n",
                     )
-                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    stubs = {"curl": self._solver_curl_stub, "sha256sum": self._solver_sha_stub}
                     script, env, prefix, _ = self._make_env(
                         td, uname_pair=("Darwin", "arm64"), stubs=stubs,
                     )
@@ -8265,11 +8256,11 @@ class TestSetupSh(unittest.TestCase):
             with self.subTest(flag=flag, outcome="destination_is_dir"):
                 with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
                     archive = os.path.join(td, f"payload.{fmt}")
-                    write_archive(
+                    self._write_solver_archive(
                         archive, fmt, binary,
                         f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
                     )
-                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    stubs = {"curl": self._solver_curl_stub, "sha256sum": self._solver_sha_stub}
                     script, env, prefix, _ = self._make_env(
                         td, uname_pair=("Darwin", "arm64"), stubs=stubs,
                     )
@@ -8431,41 +8422,7 @@ class TestSetupSh(unittest.TestCase):
                 tf.addfile(info, io.BytesIO(payload_bytes))
 
     def test_prefix_reused_without_redownload(self):
-        curl_copy_stub = (
-            "#!/usr/bin/env bash\n"
-            'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
-            'out=""\n'
-            'while [ "$#" -gt 0 ]; do\n'
-            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
-            'done\n'
-            'cp "$STUB_ARCHIVE" "$out"\n'
-        )
-        sha_stub = (
-            "#!/usr/bin/env bash\n"
-            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
-        )
-        cases = (
-            (
-                "--eldarica",
-                "eldarica",
-                "eld",
-                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
-                "Eldarica v2.3",
-                "Eldarica v2.2",
-                "gz",
-            ),
-            (
-                "--golem",
-                "golem",
-                "golem",
-                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
-                "Golem 0.9.0",
-                "Golem 0.8.0",
-                "tar.bz2",
-            ),
-        )
-
-        for flag, label, binary, expected_sha, banner, old_banner, fmt in cases:
+        for flag, label, binary, expected_sha, banner, old_banner, fmt in self._solver_cases:
             # 1. Second run before $PREFIX is on PATH reuses $PREFIX/<bin> and
             # does not invoke curl again.
             with self.subTest(flag=flag, case="second_run_no_redownload"):
@@ -8475,7 +8432,7 @@ class TestSetupSh(unittest.TestCase):
                         archive, fmt, binary,
                         f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
                     )
-                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    stubs = {"curl": self._solver_curl_stub, "sha256sum": self._solver_sha_stub}
                     script, env, prefix, call_log = self._make_env(
                         td, uname_pair=("Darwin", "arm64"), stubs=stubs,
                     )
@@ -8530,41 +8487,7 @@ class TestSetupSh(unittest.TestCase):
                     self.assertTrue(os.path.exists(call_log))
 
     def test_path_shadowing_notice(self):
-        curl_copy_stub = (
-            "#!/usr/bin/env bash\n"
-            'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
-            'out=""\n'
-            'while [ "$#" -gt 0 ]; do\n'
-            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
-            'done\n'
-            'cp "$STUB_ARCHIVE" "$out"\n'
-        )
-        sha_stub = (
-            "#!/usr/bin/env bash\n"
-            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
-        )
-        cases = (
-            (
-                "--eldarica",
-                "eldarica",
-                "eld",
-                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
-                "Eldarica v2.3",
-                "Eldarica v2.2",
-                "gz",
-            ),
-            (
-                "--golem",
-                "golem",
-                "golem",
-                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
-                "Golem 0.9.0",
-                "Golem 0.8.0",
-                "tar.bz2",
-            ),
-        )
-
-        for flag, label, binary, expected_sha, banner, old_banner, fmt in cases:
+        for flag, label, binary, expected_sha, banner, old_banner, fmt in self._solver_cases:
             # 1. Older binary on PATH shadows a working $PREFIX/<bin>, both when
             # $PREFIX is absent from PATH and when $PREFIX trails on PATH.
             for path_mode in ("prefix_absent", "prefix_after"):
@@ -8607,8 +8530,8 @@ class TestSetupSh(unittest.TestCase):
                         )
                         stubs = {
                             binary: f"#!/usr/bin/env bash\nprintf '{old_banner}\\n'\n",
-                            "curl": curl_copy_stub,
-                            "sha256sum": sha_stub,
+                            "curl": self._solver_curl_stub,
+                            "sha256sum": self._solver_sha_stub,
                         }
                         script, env, prefix, _ = self._make_env(
                             td, uname_pair=("Darwin", "arm64"),

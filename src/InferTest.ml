@@ -50,6 +50,44 @@ let tests = "Infer" >::: [
       assert_bool "published type preserves Pair shape"
         (match published_ty with TCons (CNam "Pair", [_; _]) -> true | _ -> false));
 
+  "#594: recursive_answer keeps the written input when the result reuses its name" >::
+    (fun () ->
+      let open Defs in
+      let open Terms in
+      let open LatticeDefs in
+      let lat = match extend_poset empty_poset [["A"]] with
+        | Ok p -> p | Error msg -> assert_failure msg in
+      with_lattice lat (fun () ->
+        let e = VNam (Lattice_sort, "e") in
+        let arg = VId (Lattice_sort, 1) and res = VId (Lattice_sort, 2) in
+        let cap v = TCons (CNam "Cap", [TVar v]) in
+        let leq a v = Terms.A (Lattice_atom (Leq (a, LVar v, dummy_loc))) in
+        let written = [leq (Const "A") e] in
+        let residual = [Terms.A (Lattice_atom (Eq (LVar e, LVar arg, dummy_loc)))] in
+        (* Naming the result first gives it the written input's name. *)
+        let answer = [res; arg],
+          [Eqty (TVar delta, Fun (cap arg, cap res), dummy_loc);
+           leq Top res; leq (Const "A") arg] in
+        let q = { empty_q with uni_v = (fun v -> v = arg || v = res) } in
+        let nice, residual_sb, sb, (_, _, ty) =
+          recursive_answer ~written [e] dummy_loc 0 (q, residual, [0, answer]) in
+        assert_equal ~msg:"result renamed to e" e (VarMap.find res nice);
+        assert_equal ~msg:"residual maps e to the argument" (TVar arg) (subst_typ residual_sb (TVar e));
+        let input = subst_typ sb (TVar e) in
+        assert_equal ~msg:"result elimination overwrote the input" (TVar arg) input;
+        assert_equal (Fun (TCons (CNam "Cap", [hvsubst_typ nice input]),
+                           TCons (CNam "Cap", [Alien (Lattice_term Top)]))) ty;
+        (* A compound input can leave e free in the image of another
+           variable. Neither a published nor an eliminated name may capture it. *)
+        let alias = VId (Lattice_sort, 3) in
+        let residual = [Terms.A (Lattice_atom (Eq (LVar alias, LVar e, dummy_loc)))] in
+        let nice, residual_sb, sb, _ =
+          recursive_answer [e] dummy_loc 0 (q, residual, [0, answer]) in
+        assert_equal (TVar e) (subst_typ residual_sb (TVar alias));
+        assert_equal ~msg:"result elimination rewrote the residual image"
+          (TVar e) (subst_typ sb (TVar alias));
+        assert_bool "surviving e is reserved" (not (List.mem e (varmap_codom nice)))));
+
   "#539: recursive_answer keeps held nonlinear v = t equations on the interface" >::
     (fun () ->
       let open Defs in

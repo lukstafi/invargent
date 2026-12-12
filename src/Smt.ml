@@ -267,7 +267,9 @@ let conditional_key_atom v a b yes no loc =
 (** The Horn export replaces an inferred constraint by an uninterpreted
     predicate applied to the index variables it constrains. The atom is
     [PredVarU (id, TCons (tuple, args), loc)] with [id >= 0]; the arguments
-    are a tuple so that substitution reaches them. *)
+    are a tuple so that substitution reaches them. Predicate names must
+    avoid [T_], [Ex], [OC_], and [LC_], which identify datatype symbols
+    and lattice constants in the SMT text. *)
 let predicates : (int, string * sort list) Hashtbl.t = Hashtbl.create 16
 
 let pred_name id =

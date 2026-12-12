@@ -117,10 +117,12 @@ val replace_loc_atom : Defs.loc -> atom -> atom
 val replace_loc : Defs.loc -> formula -> formula
 val eq_atom : atom -> atom -> bool
 val subst_term :
+  ?scale:(int -> int -> term -> term) ->
   (Defs.var_name -> Defs.loc -> 'a -> term) ->
   ('a * Defs.loc) Defs.VarMap.t ->
   term -> term
 val subst_atom :
+  ?scale:(int -> int -> term -> term) ->
   (Defs.var_name -> Defs.loc -> 'a -> term) ->
   ('a * Defs.loc) Defs.VarMap.t ->
   atom -> atom

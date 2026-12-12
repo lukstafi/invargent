@@ -81,6 +81,9 @@ val project_exists :
   OrderDefs.poset ->
   vars:Defs.VarSet.t -> OrderDefs.formula -> OrderDefs.formula
 
+(** Find an order term for each variable in [hidden] so that [premise]
+    implies the requirement after substitution. With [hidden = []],
+    returns [Some []] without checking implication. *)
 val find_witness :
   OrderDefs.poset ->
   premise:OrderDefs.formula ->
@@ -96,6 +99,9 @@ val implies_projected :
   ?poset:OrderDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
+(** Does the body step constrain an opened witness beyond the incoming
+    facts and its obligations on visible terms? A prior local linked to a
+    rigid only through a kept visible term can itself be refined. *)
 val specializes_rigid :
   ?poset:OrderDefs.poset ->
   is_rigid:(Defs.var_name -> bool) ->

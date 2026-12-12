@@ -40,6 +40,9 @@ type linear_addend =
      [InvarGenT.parse_signature], slicing each item's exact source span from
      its parser location and verifying its optional doc-comment and header
      tokens before reprinting its [typ_scheme] with [Terms.pr_typscheme].
+   - Reads the arguments of parsed [datacons] items between the optional
+     constructor intro and the constructor arrow. Reprints the argument
+     list with [Terms.pr_ty] and compares the tokens.
    - Canonicalizes only three benign parser/printer normalizations on both
      target and reprinted token streams:
      1. Order of comma-separated binders in [∃v1, ..., vk] headers.
@@ -48,8 +51,8 @@ type linear_addend =
         ([v ≤ max (a1, a2)], [min (a1, a2) ≤ v], [v = min/max (a1, a2)]).
    - Deliberately does not normalize parentheses, arrows, tuples, type
      constructors, [∀] binders, nonlinear [*] products, [Eqty]/order/lattice
-     atoms, or [datacons] declarations (whose result indices [extract_datatyp]
-     desugars). *)
+     atoms, or [datacons] results. Their indices can be desugared by
+     [extract_datatyp]. *)
 let lident_of_token = function
   | Parser.LIDENT_ABCRST s
   | Parser.LIDENT_NUMERIC s
@@ -269,12 +272,13 @@ let canonicalize_scheme_tokens tokens =
   canonicalize_tokens None tokens
 
 let check_signature_roundtrip ?filename label content =
+  let strip_docu docu tokens =
+    match docu, tokens with
+    | Some doc, Parser.DOCUCOMMENT d :: rest when d = doc -> Some rest
+    | None, tokens -> Some tokens
+    | Some _, _ -> None in
   let strip_val_header docu kind item_name tokens =
-    let tokens = match docu, tokens with
-      | Some doc, Parser.DOCUCOMMENT d :: rest when d = doc -> Some rest
-      | None, tokens -> Some tokens
-      | Some _, _ -> None in
-    match tokens with
+    match strip_docu docu tokens with
     | None -> None
     | Some tokens ->
       (match kind, tokens with
@@ -286,6 +290,50 @@ let check_signature_roundtrip ?filename label content =
        | Aux.Right _, Parser.LIDENT_RESERVED "val" :: name_tok :: Parser.COLON :: rest
          when lident_of_token name_tok = Some item_name -> Some rest
        | _ -> None) in
+  (* The parser has already validated the header. A dot inside a precondition
+     can belong to an existential type, so only a top-level dot ends the intro. *)
+  let rec after_intro depth = function
+    | Parser.LBRACKET :: rest -> after_intro (depth + 1) rest
+    | Parser.RBRACKET :: rest when depth > 0 -> after_intro (depth - 1) rest
+    | Parser.DOT :: rest when depth = 0 -> Some rest
+    | _ :: rest -> after_intro depth rest
+    | [] -> None in
+  let constructor_arguments docu name args tokens =
+    let rec before_arrow acc = function
+      | Parser.LONGARROW :: _ when args <> [] && acc <> [] -> Some (List.rev acc)
+      | Parser.LONGARROW :: _ -> None
+      | [] -> if args = [] then Some [] else None
+      | t :: rest -> before_arrow (t :: acc) rest in
+    match strip_docu docu tokens with
+    | Some (Parser.DATACONS :: Parser.UIDENT n :: Parser.COLON :: rest)
+      when n = name ->
+      let body = match rest with
+        | Parser.ALL :: intro -> after_intro 0 intro
+        | _ -> Some rest in
+      Option.bind body (before_arrow [])
+    | _ -> None in
+  let compare_item item_name loc strip reprint what =
+    let start = loc.Defs.beg_pos.Lexing.pos_cnum in
+    let stop = loc.Defs.end_pos.Lexing.pos_cnum in
+    if start < 0 || stop < start || stop > String.length content then
+      Some (Printf.sprintf "%s (%s): invalid source span %d..%d"
+              label item_name start stop)
+    else
+      let raw = String.sub content start (stop - start) in
+      match strip (signature_tokens raw) with
+      | None ->
+        Some (Printf.sprintf "%s (%s): unexpected item header in %S"
+                label item_name raw)
+      | Some target_tokens ->
+        let reprinted = reprint () in
+        let target_canon = canonicalize_scheme_tokens target_tokens in
+        let reprinted_canon =
+          canonicalize_scheme_tokens (signature_tokens reprinted) in
+        if target_canon = reprinted_canon then None
+        else
+          Some (Printf.sprintf
+                  "%s (%s): reprinted %s differs\n  target:    %s\n  reprinted: %s"
+                  label item_name what (String.trim raw) reprinted) in
   Terms.reset_state ();
   Fun.protect ~finally:Terms.reset_state (fun () ->
       let lexbuf = Lexing.from_string content in
@@ -294,27 +342,12 @@ let check_signature_roundtrip ?filename label content =
       | items ->
         List.filter_map (function
             | Terms.PrimVal (docu, item_name, sch, kind, loc) ->
-              let start = loc.Defs.beg_pos.Lexing.pos_cnum in
-              let stop = loc.Defs.end_pos.Lexing.pos_cnum in
-              if start < 0 || stop < start || stop > String.length content then
-                Some (Printf.sprintf "%s (%s): invalid source span %d..%d"
-                        label item_name start stop)
-              else
-                let raw = String.sub content start (stop - start) in
-                (match strip_val_header docu kind item_name (signature_tokens raw) with
-                 | None ->
-                   Some (Printf.sprintf "%s (%s): unexpected item header in %S"
-                           label item_name raw)
-                 | Some target_tokens ->
-                   let reprinted = Terms.pr_to_str Terms.pr_typscheme sch in
-                   let target_canon = canonicalize_scheme_tokens target_tokens in
-                   let reprinted_canon =
-                     canonicalize_scheme_tokens (signature_tokens reprinted) in
-                   if target_canon = reprinted_canon then None
-                   else
-                     Some (Printf.sprintf
-                             "%s (%s): reprinted scheme differs\n  target:    %s\n  reprinted: %s"
-                             label item_name (String.trim raw) reprinted))
+              compare_item item_name loc (strip_val_header docu kind item_name)
+                (fun () -> Terms.pr_to_str Terms.pr_typscheme sch) "scheme"
+            | Terms.ValConstr (docu, Terms.CNam name, _, _, args, _, _, loc) ->
+              compare_item name loc (constructor_arguments docu name args)
+                (fun () -> Terms.pr_to_str (Aux.pr_sep_list " *" Terms.pr_ty) args)
+                "constructor arguments"
             | Terms.OrderDecl _ | Terms.LatticeDecl _ | Terms.TypConstr _
             | Terms.PrimTyp _ | Terms.ValConstr _ -> None
             | Terms.LetVal _ | Terms.LetRecVal _ ->
@@ -1403,6 +1436,12 @@ let assert_hole_report ?(args = []) source expected =
   assert_equal ~printer:Fun.id "" err;
   assert_equal ~printer:Fun.id expected out
 
+let assert_guard_cli ?args ?(msg = "") ?(stderr = "") source =
+  let status, out, err, produced = run_hole_cli ?args source in
+  assert_equal ~msg ~printer:pr_process_status (Unix.WEXITED 1) status;
+  assert_equal ~msg ~printer:Fun.id stderr err;
+  out, produced
+
 let apply_guard source =
   Terms.reset_state ();
   Infer.reset_state ();
@@ -1749,6 +1788,20 @@ Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole} in
       assert_hole_report hole_bad expected);
+  "#596: a lattice hole uses the published index in local bindings" >:: (fun () ->
+      assert_hole_report {hole|lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e, f[e = f ∧ _]. Cap e → Cap f = fun x ->
+  let rec inner : ∀g[g ≤ e]. Cap g → Cap g = fun y -> y in ?
+|hole} {hole|File "<src>", line 4, characters 65-66:
+Hole in outer : ∀e. Cap e → Cap e
+  goal: Cap e
+  x : Cap e
+  inner : ∀f[f ≤ e]. Cap f → Cap f
+  in scope:
+    outer : ∀e. Cap e → Cap e
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#432: a hole nothing constrains has any type" >:: (fun () ->
       assert_hole_report {hole|let bad = fun a b -> ?
 |hole} {hole|File "<src>", line 1, characters 21-22:
@@ -4495,10 +4548,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
          "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n") in
       assert_hole_report src expected_text;
-      let status, json_out, err, produced = run_hole_cli ~args:["-holes_json"] src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      let json_out, produced = assert_guard_cli ~stderr:(incomplete_note 1) ~args:["-holes_json"] src in
       assert_equal ~printer:(String.concat ", ") [] produced;
-      assert_equal ~printer:Fun.id (incomplete_note 1) err;
       assert_equal ~printer:Fun.id expected_json json_out;
       (* Splice the returned byte range, check under the written scheme, and run
          the generated OCaml on tie and both strict orderings. *)
@@ -4522,10 +4573,8 @@ let _ = print_int (bad 2 5)
   eif ? then Node (l, x, r, height r + 1)
   else Node (l, x, r, height l + 1)
 |hole} in
-      let status, out, err, produced = run_hole_cli create_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      let out, produced = assert_guard_cli create_src in
       assert_equal ~printer:(String.concat ", ") [] produced;
-      assert_equal ~printer:Fun.id "" err;
       let expected_eif_guard, expected_eif_carriers =
         "guard (eif): k ≤ n",
         "carried by: k in l : Avl (a, k); n in r : Avl (a, n)" in
@@ -4589,9 +4638,7 @@ let _ = print_int (bad 2 5)
           let r' = create lrr x r in
           create l' lrx r'
 |hole} in
-      let status, rotr_out, err, _ = run_hole_cli rotr_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let rotr_out, _ = assert_guard_cli rotr_src in
       assert_bool rotr_out (contains rotr_out "guard (eif): j ≤ i + 1");
       assert_bool rotr_out (contains rotr_out "carried by: j in lr : Avl (a, j); i in ll : Avl (a, i)");
       assert_bool rotr_out (contains rotr_out "else branch: checks under negation");
@@ -4602,9 +4649,7 @@ let _ = print_int (bad 2 5)
         replace_once ~sub:"| i, j when i+1<=j -> HCons (t, ts)"
           ~by:"| i, j when ? -> HCons (t, ts)"
           (input_file (example_path "binomial_heap" ^ ".gadt")) in
-      let status, bh_out, err, _ = run_hole_cli bh_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let bh_out, _ = assert_guard_cli bh_src in
       assert_bool bh_out (contains bh_out "guard (when):");
       assert_bool bh_out (contains bh_out "else branch: none (when clause)");
       assert_bool bh_out (contains bh_out "suggest: i + 1 <= j");
@@ -4616,9 +4661,7 @@ let _ = print_int (bad 2 5)
         replace_once ~sub:"| ht1, ht2' when ht1 <= ht2'+2 && ht2' <= ht1+2 -> create t1 x t2'"
           ~by:"| ht1, ht2' when ? -> create t1 x t2'"
           (input_file (example_path "avl_tree_merge3_annotated" ^ ".gadt")) in
-      let status, m3_out, err, _ = run_hole_cli m3_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let m3_out, _ = assert_guard_cli m3_src in
       let expected_m3_guard = "guard (when): n ≤ n1 + 2" in
       assert_bool m3_out (contains m3_out expected_m3_guard);
       assert_bool m3_out (contains m3_out "else branch: none (when clause)");
@@ -4687,9 +4730,7 @@ let f : ∀n. Integer n → Integer n = function
       let bad_else = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if ? then a else a
 |hole} in
-      let status, out, err, _ = run_hole_cli bad_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let out, _ = assert_guard_cli bad_else in
       let expected_bad_else_guard = "guard (if): n ≤ m" in
       assert_bool out (contains out expected_bad_else_guard);
       assert_bool out (contains out "else branch: does not check under negation");
@@ -4756,9 +4797,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
 let f : ∀n. Integer n → Integer 0 = fun x ->
   if ? then need_pos x else need_pos 0
 |hole} in
-      let status, ce_out, err, _ = run_hole_cli contra_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let ce_out, _ = assert_guard_cli contra_else in
       assert_bool ce_out (contains ce_out "guard (if): 1 ≤ n");
       assert_bool ce_out (contains ce_out "else branch: does not check under negation");
       assert_bool ce_out (not (contains ce_out "suggest:"));
@@ -4767,9 +4806,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
 let f : ∀n. Integer n → Integer 0 = fun x ->
   if ? then need_pos 0 else 0
 |hole} in
-      let status, ct_out, err, _ = run_hole_cli contra_then in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let ct_out, _ = assert_guard_cli contra_then in
       assert_bool ct_out (contains ct_out "guard (if): no guard found");
       assert_bool ct_out (not (contains ct_out "unavailable:"));
       (* 6. Unreachable inner real-code arm in else fails under default flags
@@ -4834,9 +4871,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
     let v = MkL in
     if 0 <= 0 then use_p v else use_q v
 |hole} in
-      let status, do_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_ord_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let do_out, _ = assert_guard_cli ~args:["-allow_dead_code"] dead_ord_else in
       assert_bool do_out (contains do_out "else branch: checks under negation");
       assert_bool do_out (contains do_out "suggest: 1 <= x");
       let dead_lat_else = {hole|lattice A
@@ -4851,9 +4886,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
     let v = MkC in
     if 0 <= 0 then use_bot v else use_top v
 |hole} in
-      let status, dl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_lat_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let dl_out, _ = assert_guard_cli ~args:["-allow_dead_code"] dead_lat_else in
       assert_bool dl_out (contains dl_out "else branch: checks under negation");
       assert_bool dl_out (contains dl_out "suggest: 1 <= x");
       (* (b) Dead inner arm with contradictory need_pos 0 under -allow_dead_code
@@ -4864,9 +4897,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
 let f : ∀n. Integer n → Integer 0 = fun x ->
   if ? then need_pos x else (if 0 <= 0 then 0 else need_pos 0)
 |hole} in
-      let status, dc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_contra_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let dc_out, _ = assert_guard_cli ~args:["-allow_dead_code"] dead_contra_else in
       assert_bool dc_out (contains dc_out "else branch: checks under negation");
       assert_bool dc_out (contains dc_out "suggest: 1 <= x");
       let dc_spliced =
@@ -4879,9 +4910,7 @@ external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -
 let f : ∀n. Integer n → Integer 0 = fun x ->
   if ? then need_pos x else (if 0 <= clamp x then 0 else need_pos 0)
 |hole} in
-      let status, dcl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_clamp_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let dcl_out, _ = assert_guard_cli ~args:["-allow_dead_code"] dead_clamp_else in
       assert_bool dcl_out (contains dcl_out "else branch: checks under negation");
       assert_bool dcl_out (contains dcl_out "suggest: 1 <= x");
       let live_clamp_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
@@ -4889,9 +4918,7 @@ external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -
 let f : ∀n. Integer n → Integer 0 = fun x ->
   if ? then need_pos x else (if 0 <= clamp x then need_pos 0 else 0)
 |hole} in
-      let status, lcl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_clamp_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let lcl_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_clamp_else in
       assert_bool lcl_out (contains lcl_out "else branch: does not check under negation");
       assert_bool lcl_out (not (contains lcl_out "suggest:"));
       let cond_op_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
@@ -4900,9 +4927,7 @@ let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
   if ? then need_pos x
   else if 0 <= (if y <= 0 then clamp y else clamp y) then 0 else need_pos 0
 |hole} in
-      let status, cop_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] cond_op_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let cop_out, _ = assert_guard_cli ~args:["-allow_dead_code"] cond_op_else in
       let expected_cop_guard = "guard (if): 1 ≤ n" in
       assert_bool cop_out (contains cop_out expected_cop_guard);
       assert_bool cop_out (contains cop_out "else branch: undecided under negation");
@@ -4915,9 +4940,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
     let rec zero = fun z -> 0 in
     if 0 <= zero x then 0 else need_pos 0
 |hole} in
-      let status, lro_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] local_rec_op_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let lro_out, _ = assert_guard_cli ~args:["-allow_dead_code"] local_rec_op_else in
       assert_bool lro_out (contains lro_out "guard (if): 1 ≤ n");
       assert_bool lro_out (contains lro_out "else branch: undecided under negation");
       assert_bool lro_out (not (contains lro_out "does not check under negation"));
@@ -4931,9 +4954,7 @@ let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
   if ? then need_pos x
   else if 0 <= (if y <= 0 then clamp y else clamp y) then 0 else 0
 |hole} in
-      let status, coz_out, err, _ = run_hole_cli cond_op_zero_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let coz_out, _ = assert_guard_cli cond_op_zero_else in
       assert_bool coz_out (contains coz_out expected_cop_guard);
       assert_bool coz_out (contains coz_out "else branch: undecided under negation");
       assert_bool coz_out (not (contains coz_out "checks under negation"));
@@ -4945,9 +4966,7 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
     let rec zero = fun z -> 0 in
     if 0 <= zero x then 0 else 0
 |hole} in
-      let status, lrz_out, err, _ = run_hole_cli local_rec_zero_else in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let lrz_out, _ = assert_guard_cli local_rec_zero_else in
       assert_bool lrz_out (contains lrz_out "guard (if): 1 ≤ n");
       assert_bool lrz_out (contains lrz_out "else branch: undecided under negation");
       assert_bool lrz_out (not (contains lrz_out "checks under negation"));
@@ -4959,9 +4978,7 @@ external let use_q : Level Q → Integer 0 = "fun _ -> 0"
 let f : ∀n. Integer n → Level P → Integer 0 = fun x v ->
   if ? then need_pos x else (if 0 <= 0 then 0 else use_q v)
 |hole} in
-      let status, doc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_ord_contra in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let doc_out, _ = assert_guard_cli ~args:["-allow_dead_code"] dead_ord_contra in
       assert_bool doc_out (contains doc_out "else branch: checks under negation");
       assert_bool doc_out (contains doc_out "suggest: 1 <= x");
       let live_ord_contra = {hole|order P <= Q
@@ -4971,9 +4988,7 @@ external let use_q : Level Q → Integer 0 = "fun _ -> 0"
 let f : ∀n. Integer n → Level P → Integer 0 = fun x v ->
   if ? then need_pos x else (if 0 <= 0 then use_q v else 0)
 |hole} in
-      let status, loc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_ord_contra in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let loc_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_ord_contra in
       assert_bool loc_out (contains loc_out "else branch: does not check under negation");
       assert_bool loc_out (not (contains loc_out "suggest:"));
       let dead_lat_contra = {hole|lattice A
@@ -4983,9 +4998,7 @@ external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
 let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
   if ? then need_pos x else (if 0 <= 0 then 0 else use_top v)
 |hole} in
-      let status, dlc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_lat_contra in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let dlc_out, _ = assert_guard_cli ~args:["-allow_dead_code"] dead_lat_contra in
       assert_bool dlc_out (contains dlc_out "else branch: checks under negation");
       assert_bool dlc_out (contains dlc_out "suggest: 1 <= x");
       let live_lat_contra = {hole|lattice A
@@ -4995,9 +5008,7 @@ external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
 let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
   if ? then need_pos x else (if 0 <= 0 then use_top v else 0)
 |hole} in
-      let status, llc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_lat_contra in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let llc_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_lat_contra in
       assert_bool llc_out (contains llc_out "else branch: does not check under negation");
       assert_bool llc_out (not (contains llc_out "suggest:"));
       (* (c) Conjunction negation checks inner-arm reachability across the whole
@@ -5007,9 +5018,7 @@ let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
 let f : ∀n. Integer n → Integer 0 = fun a ->
   if ? then need_band a else (if a <= 0 then 0 else 0)
 |hole} in
-      let status, ti_out, err, _ = run_hole_cli two_inner_if in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let ti_out, _ = assert_guard_cli two_inner_if in
       assert_bool ti_out (contains ti_out "guard (if): 0 ≤ n ∧ n ≤ 5");
       assert_bool ti_out (contains ti_out "else branch: checks under negation");
       assert_bool ti_out (contains ti_out "edit withheld: conjunction of 2 comparisons");
@@ -5018,9 +5027,7 @@ let f : ∀n. Integer n → Integer 0 = fun a ->
   let _ = if ? then need_band a else (if a <= 0 then 0 else 0) in
   0
 |hole} in
-      let status, tiw_out, err, _ = run_hole_cli two_inner_wild_ok in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let tiw_out, _ = assert_guard_cli two_inner_wild_ok in
       assert_bool tiw_out (contains tiw_out "guard (if): 0 ≤ n ∧ n ≤ 5");
       assert_bool tiw_out (contains tiw_out "else branch: checks under negation");
       assert_bool tiw_out (contains tiw_out "edit withheld: conjunction of 2 comparisons");
@@ -5029,9 +5036,7 @@ let f : ∀n. Integer n → Integer 0 = fun a ->
   let _ = if ? then need_band a else (if a <= 0 then True else True) in
   0
 |hole} in
-      let status, tiwb_out, err, _ = run_hole_cli two_inner_wild_bad in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let tiwb_out, _ = assert_guard_cli two_inner_wild_bad in
       assert_bool tiwb_out (contains tiwb_out "guard (if): 0 ≤ n ∧ n ≤ 5");
       assert_bool tiwb_out (contains tiwb_out "else branch: does not check under negation");
       (* (d) Empty guard_vars preserves Undecided_abd when check_branches is
@@ -5042,9 +5047,7 @@ external let need_half : ∀n, k[n ≤ 2 k ∧ 2 k ≤ n + 1]. Integer n → Int
 let f : Hidden → Integer 0 = fun h ->
   if ? then (match h with | Wrap x -> need_half x) else 0
 |hole} in
-      let status, hu_out, err, _ = run_hole_cli hidden_undec in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id "" err;
+      let hu_out, _ = assert_guard_cli hidden_undec in
       assert_bool hu_out (contains hu_out "guard (if): undecided (existential integer witness could not be discharged)");
       assert_bool hu_out (not (contains hu_out "no integer index variables")));
   "#432 guard: syntax, spacing, holed bodies, rigid refusal, UTF-8, CLI, and refusals" >:: (fun () ->
@@ -5125,11 +5128,9 @@ let f : Hidden → Integer 0 = fun h ->
   fun a b -> if ? then a else b
 |hole} in
       List.iter (fun args ->
-          let status, out, err, produced = run_hole_cli ~args guard_src in
           let label = String.concat " " args in
-          assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
+          let out, produced = assert_guard_cli ~msg:label ~args guard_src in
           assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
-          assert_equal ~msg:label ~printer:Fun.id "" err;
           assert_bool (label ^ ": " ^ out) (contains out "suggest: b <= a"))
         [[]; ["-no_check"]; ["-overwrite_ml"]];
       let sentinel = Filename.temp_file "invargent_guard_sentinel_" ".ml" in
@@ -5145,9 +5146,7 @@ let f2 : Bool → Bool = fun b -> match b with ?
 let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if ? then a else b
 |hole} in
-      let status, mix_json, err, _ = run_hole_cli ~args:["-holes_json"] mixed_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:Fun.id (incomplete_note 3) err;
+      let mix_json, _ = assert_guard_cli ~stderr:(incomplete_note 3) ~args:["-holes_json"] mixed_src in
       assert_bool mix_json (contains mix_json "\"item\": \"f1\"");
       assert_bool mix_json (contains mix_json "\"split\":");
       assert_bool mix_json (contains mix_json "\"guard\":");
@@ -5333,7 +5332,7 @@ let tests =
         let assert_roundtrip_ok label sig_text =
           assert_equal ~msg:label ~printer:(String.concat "\n")
             [] (check_signature_roundtrip label sig_text) in
-        let assert_silent_misparse label expected_item sig_text =
+        let assert_silent_misparse ?(what = "scheme") label expected_item sig_text =
           (* Confirm the broken signature parses silently first, then verify
              the reprint comparison catches the regrouped scheme. *)
           Terms.reset_state ();
@@ -5347,7 +5346,15 @@ let tests =
             assert_bool
               (Printf.sprintf "%s: expected mismatch for %s, got:\n%s"
                  label expected_item combined)
-              (contains combined ("(" ^ expected_item ^ "): reprinted scheme differs")) in
+              (contains combined ("(" ^ expected_item ^ "): reprinted " ^ what ^ " differs")) in
+        let datacons args =
+          "datatype T : int\n" ^
+          "datacons C : ∀n[0 ≤ n]. " ^ args ^ " ⟶ T (n + 1)\n" in
+        assert_roundtrip_ok "datacons argument list"
+          (datacons "Integer n * Bool");
+        assert_silent_misparse ~what:"constructor arguments"
+          "redundant constructor argument parentheses" "C"
+          (datacons "(Integer n) * Bool");
         (* Real motivating fixture (#519 / #546): removing the parens around
            rowMax's function element inside the returned pair still parses as a
            five-argument function returning a pair, and must fail the sweep.
@@ -9261,8 +9268,8 @@ let rec run : ∀i,j,x[0≤i ∧ i≤%d ∧ 0≤x ∧ x≤1]. (Integer i, Intege
            (match prior with r when 1 <= r && r <= hi -> assert false | _ -> 0)
 test (let p = run (%d,2) (S (S Z)) in observe p)
 |} hi_i lower hi_i lower test_i in
-        (* With 0 <= i <= 1, no implied equalities arise; bounded integer cover
-           in common_result_check admits Exclude_bands with the written domain. *)
+        (* With 0 <= i <= 1, bounded integer cover rules out the guard
+           without implied equalities or a narrower written domain. *)
         let sigs1, annot1 = infer_source (make_source 1 1 6) in
         let actual1 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs1) in
         assert_bool actual1 (contains actual1 "0 ≤ i ∧ i ≤ 1");
@@ -11032,6 +11039,81 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_witness_refusal
           (lat_header ^
            "let g h = match B with B -> True | A -> let _ = (match h with Wrap x -> id_cap x) in True"));
+      "#598: dead-arm witness chains" >::: (
+        let chain = "order P <= Q\n" in
+        let crown = "order P <= R, P <= S, Q <= R, Q <= S\n" in
+        let box order bounds =
+          order ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datacons MkP : Level P\n" ^
+          "datatype Box : order\n" ^
+          "datacons MkBox : ∀o, p" ^ bounds ^ ". Level o * Level p ⟶ Box p\n" in
+        let raise_level =
+          "external let raise_level : ∀p, q[p <= q]. Level p → Level q = \"fun x -> x\"\n" in
+        let use_p =
+          "external let use_p : ∀o[o <= P]. Level o → Bool = \"fun _ -> true\"\n" in
+        let levels = box chain "[o <= p]" ^ raise_level ^ use_p ^
+          "external let use_q : ∀o[o <= Q]. Level o → Bool = \"fun _ -> true\"\n" in
+        let crowns = box crown "[o <= p]" ^ raise_level ^ use_p ^
+          "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" in
+        let caps = "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datacons MkP : Cap P\n" ^
+          "datatype Box : lattice\n" ^
+          "datacons MkBox : ∀e, f[e <= f]. Cap e * Cap f ⟶ Box f\n" ^
+          "external let raise_cap : ∀f, g[f <= g]. Cap f → Cap g = \"fun x -> x\"\n" ^
+          "external let use_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" in
+        let shared bounds = box crown bounds ^
+          "external let use : ∀o, p, q[p <= q && o <= q && q <= R]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" in
+        let lift bounds = box chain bounds ^ use_p ^
+          "external let lift : ∀p, q[p <= q && q <= Q]. Level p → Level q = \"fun x -> x\"\n" in
+        let hidden_lift = lift "[o <= p && o <= Q]" in
+        let program header body =
+          header ^ "let g box = match B with B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> " ^ body ^ ")" in
+        let step first second =
+          "let z = " ^ first ^ " in (match True with True -> " ^ second ^ " z)" in
+        (* A match binder keeps the result index local across both checks.
+           A let binder can pin that index in the type substitution. *)
+        let local_step first second =
+          "match " ^ first ^ " with z -> (match True with True -> " ^ second ^ ")" in
+        let accept name header body =
+          name >:: (fun () ->
+            let source = program header body in
+            assert_cli_dead_arm_hint source;
+            with_nodeadcode false (fun () ->
+                let _, annot = infer_source source in
+                Checker.check_program annot;
+                ignore (compile_exported_ml
+                          ~run_suffix:"let () = assert (g (MkBox (MkP, MkP)))" annot))) in
+        let refuse name header body =
+          name >:: (fun () ->
+            assert_cli_dead_arm_located_refusal
+              ~expect:"cannot specialize opened existential witness" (program header body)) in
+        [
+          accept "visible raise" levels (step "raise_level y" "use_q");
+          refuse "hidden raise" levels (step "raise_level x" "use_q");
+          refuse "hidden raise below P" levels (step "raise_level x" "use_p");
+          accept "visible raise into crown" crowns (step "raise_level y" "crown");
+          refuse "hidden raise into crown" crowns (step "raise_level x" "crown");
+          refuse "hidden crown raise below P" crowns (step "raise_level x" "use_p");
+          accept "visible raise into complement" caps (step "raise_cap y" "need_comp");
+          refuse "hidden raise into complement" caps (step "raise_cap x" "need_comp");
+          refuse "hidden lattice raise below P" caps (step "raise_cap x" "use_p");
+          accept "shared upper bound" (shared "[o <= R]") "use x y";
+          refuse "missing upper bound" (shared "") "use x y";
+          accept "refine visible interval" (lift "[o <= p]") (step "lift y" "use_p");
+          accept "local raise" levels (local_step "raise_level y" "use_q z");
+          refuse "local hidden raise" levels (local_step "raise_level x" "use_p z");
+          accept "local raise into crown" crowns (local_step "raise_level y" "crown z");
+          refuse "local hidden crown raise" crowns (local_step "raise_level x" "use_p z");
+          accept "local raise into complement" caps (local_step "raise_cap y" "need_comp z");
+          refuse "local hidden lattice raise" caps (local_step "raise_cap x" "use_p z");
+          accept "refine local interval" (lift "[o <= p]") (local_step "lift y" "use_p z");
+          accept "hidden interval before refinement" hidden_lift (local_step "lift x" "True");
+          refuse "refine hidden interval" hidden_lift (local_step "lift x" "use_p z");
+        ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]
@@ -13553,6 +13635,90 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |})));
+      "#594: local lattice scheme keeps the outer input when returning Cap ⊤" >:: (fun () ->
+        let open Terms in
+        let open LatticeDefs in
+        let check name binder ~same =
+          let result = if same then binder else "⊤" in
+          let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_ab True in
+  h x
+|} name binder binder binder result binder binder in
+          let _, annot = infer_source src in
+          check_and_run annot;
+          let check_arrow ((_, phi, ty) as sch) bounds arg res =
+            let leq (a, b) = Terms.A (Lattice_atom (Leq (a, b, Defs.dummy_loc))) in
+            let expected = List.map leq bounds in
+            assert_bool (name ^ ": unexpected scheme " ^ pr_to_str pr_typscheme sch)
+              (Terms.subformula expected phi && Terms.subformula phi expected &&
+               match ty with
+               | Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r])) ->
+                 LatticeLogic.lattice_of a = arg && LatticeLogic.lattice_of r = res
+               | _ -> false) in
+          match List.find_map (function
+              | ILetRecVal (_, x, Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            outer, _, _, _, _) when x = name -> Some (outer, inner)
+              | _ -> None) annot with
+          | Some ((([e], _, _) as outer), (([f], _, _) as inner)) ->
+            let input = LVar e and output = LVar f in
+            let bounds = if same then [Const "A", input; Const "B", input] else [Const "A", input] in
+            check_arrow outer bounds input (if same then input else Top);
+            assert_bool "h must bind its own result" (e <> f);
+            check_arrow inner [input, output; Const "B", output] input output;
+            let unbound, _ = letrec_scope ~in_scope:((=) e) inner in
+            assert_bool "unexpected local witness" (Defs.VarSet.is_empty unbound)
+          | _ -> assert_failure (name ^ ": expected one outer and one local binder") in
+        check "outer_cap_e" "e" ~same:true;
+        check "outer_lat_top" "g" ~same:false;
+        check "outer_lat_top" "e" ~same:false);
+      "#594: a lattice join leaves the local input independent of the outer result" >:: (fun () ->
+        let open Terms in
+        (* This checks scope at export. The checker separately requires
+           a term witness for the free join operand, even with fresh names. *)
+        let _, annot = infer_source ~check:false {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+  h (make_cap_le_a True)
+|} in
+        match List.find_map (function
+            | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                          ([arg], [], _), _, _, _, _) -> Some (arg, inner)
+            | _ -> None) annot with
+        | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
+          let open LatticeDefs in
+          let e = Defs.VNam (Defs.Lattice_sort, "e") in
+          let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+          assert_bool "the join operand is a local witness"
+            (Defs.VarSet.equal free (Defs.VarSet.singleton e));
+          assert_equal (Some e) (var_of_typ input);
+          assert_bool "the guard bounds the same operand"
+            (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard)
+        | _ -> assert_failure "expected a free join operand in h");
+      "#594: a summand stays independent of the published sum" >:: (fun () ->
+        (* With only VNil the checker can infer that every argument has
+           index zero, masking capture of the summand by the sum. *)
+        List.iter (fun guard ->
+            let _, annot = infer_source (Printf.sprintf {|
+datatype Vec : int
+datacons VNil : Vec 0
+datacons VOne : Vec 1
+external let make_vec_le0 : ∀n[n ≤ 0]. Bool → Vec n = "fun _ -> VNil"
+external let make_vec_ge0 : ∀n[0 ≤ n]. Bool → Vec n = "fun _ -> VNil"
+let rec outer_sum : ∀n, n1[%s_]. Vec (n + n1) → Vec 1 = fun _ ->
+  let rec h : ∀k[n ≤ k ∧ 0 ≤ k]. Vec n → Vec k = fun _ -> make_vec_ge0 True in
+  h (make_vec_le0 True)
+|} guard) in
+            check_and_run annot) ["0 ≤ n + n1 ∧ "; ""]);
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
