@@ -72,3 +72,4 @@ import JCA.Repeated.Turing
 import JCA.Repeated.Veanes
 import JCA.Repeated.Undecidable
 import JCA.Repeated.Bare
+import JCA.Repeated.Samples
