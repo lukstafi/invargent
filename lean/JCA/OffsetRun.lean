@@ -22,3 +22,4 @@ import JCA.OffsetRun.PrefixLower
 import JCA.OffsetRun.Families
 import JCA.OffsetRun.Pascal
 import JCA.OffsetRun.Lcm
+import JCA.OffsetRun.Halving
