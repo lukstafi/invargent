@@ -59,3 +59,4 @@ import InvarGenT.Lattice.Substitute
 import InvarGenT.Lattice.Samples
 import InvarGenT.Lattice.Monotone
 import InvarGenT.Lattice.Least
+import InvarGenT.Lattice.Conflicts
