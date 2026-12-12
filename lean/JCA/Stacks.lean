@@ -11,3 +11,4 @@ import JCA.Stacks.Trace
 import JCA.Stacks.Advance
 import JCA.Stacks.Reduction
 import JCA.Stacks.Path
+import JCA.Stacks.Size
