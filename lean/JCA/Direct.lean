@@ -14,3 +14,6 @@ import JCA.Direct.Polynomial
 import JCA.Direct.Answer
 import JCA.Direct.Short
 import JCA.Direct.Doubling
+import JCA.Direct.Fast
+import JCA.Direct.Replay
+import JCA.Direct.Example

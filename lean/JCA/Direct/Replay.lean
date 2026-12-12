@@ -3,25 +3,31 @@ import JCA.Direct.Fast
 namespace JCA.Direct.Fast
 open Words Monadic
 
-def readBits (bs : List Bool) :=
-  let bits := bs.toArray
-  fun i : Nat => bits[i]?.getD false
+def readArray (bits : Array Bool) (i : Nat) := bits[i]?.getD false
 
-theorem readBits_eq (bs : List Bool) : readBits bs = Unary.CNF.lookup bs := by
+theorem readBits_eq (bs : List Bool) : readArray bs.toArray = Unary.CNF.lookup bs := by
   funext i
-  simp [readBits,Unary.CNF.lookup]
+  simp [readArray,Unary.CNF.lookup]
 
 def verify (cs : ThreeSAT.Formula Nat) (bs : List Bool) :=
-  (bs.length == 3 * cs.length) && Unary.CNF.accepts (readBits bs) cs
+  (bs.length == 3 * cs.length) && Unary.CNF.accepts (readArray bs.toArray) cs
 
 theorem verify_eq (cs : ThreeSAT.Formula Nat) (bs : List Bool) :
-    verify cs bs = Unary.CNF.check cs bs := by rw [verify,readBits_eq]; rfl
+    verify cs bs = Unary.CNF.check cs bs := by
+  rw [verify,readBits_eq]
+  rfl
+
+/-- Pass the completed table to the closure. Delaying construction until
+    the last argument would rebuild the table for every access. -/
+def readTable {V : Type} [DecidableEq V] [Hashable V]
+    (table : Std.HashMap V Nat) (fallback : Nat) (v : Nat → Bool) (x : V) :=
+  v (table.getD x fallback)
 
 def restore {V : Type} [DecidableEq V] [Hashable V] (cs : ThreeSAT.Formula V) (v : Nat → Bool) :=
   let xs := Unary.CNF.names cs
   let table := (Unary.CNF.fill 0 xs).1
   let fallback := xs.length
-  fun x => v (table.getD x fallback)
+  readTable table fallback v
 
 theorem restore_eq {V : Type} [DecidableEq V] [Hashable V] (cs : ThreeSAT.Formula V)
     (v : Nat → Bool) : restore cs v = Unary.CNF.restore cs v := by
@@ -35,11 +41,13 @@ variable {A X B : Type} [Subsingleton A] [DecidableEq X] [DecidableEq B]
     (cs : CNF B) (gs : List (Guard A X B)) (es : System A X)
 
 @[nospecialize, noinline] def extract (v : Nat → Bool) : (X → List A) × (B → Bool) :=
-  let u := restore (Unary.Links.build cs gs es) v
+  let xs := Unary.CNF.names (Unary.Links.build cs gs es)
+  let u := readTable (Unary.CNF.fill 0 xs).1 xs.length v
   (Unary.Links.solution gs es u,Unary.Guarded.flags u)
 
 theorem extract_eq (v : Nat → Bool) : extract cs gs es v = Unary.Links.extract cs gs es v := by
-  rw [extract,restore_eq]
+  unfold Unary.Links.extract
+  rw [← restore_eq]
   rfl
 end
 
@@ -51,7 +59,7 @@ variable {S I : Type} {rank : S → Nat} {n : Nat} [DecidableEq S] [DecidableEq 
 def fromBits (bs : List Bool) :=
   let ts := leaves rank alphabet n
   let output := extract (clauses U mono ts is D C) (guards ts is)
-    (plain U mono is D C) (readBits bs)
+    (plain U mono is D C) (readArray bs.toArray)
   result U ts output.1 output.2
 
 theorem fromBits_eq (bs : List Bool) :

@@ -56,6 +56,4 @@ import JCA.Monadic
 import JCA.Direct
 import JCA.Front
 import JCA.GuardRun
-import JCA.Direct.Fast
 import JCA.LowerRun
-import JCA.Direct.Replay
