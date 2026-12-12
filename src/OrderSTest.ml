@@ -612,6 +612,27 @@ let tests = "OrderS" >::: [
          st_le_vis cnj_shared_bad st_shared_bad);
     assert_bool "crown obligation on rigid witness under o_rig <= o1 stays rejected"
       (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
-         st_le_vis cnj_crown st_le_vis_bad));
+         st_le_vis cnj_crown st_le_vis_bad);
+    (* Prior st1 local alias: a copy of visible o1 stays visible across steps
+       while a copy of rigid o_rig stays rejected. *)
+    let o_copy = v "o_copy" in
+    let can_elim_copy _ w =
+      w = o_copy || w = o_app || w = o_app2 || w = p_app in
+    let st_copy_vis = satisfiable_exn
+        [leq (OVar o_rig) (OVar o1); eq (OVar o_copy) (OVar o1)] in
+    let st_copy_rig = satisfiable_exn
+        [leq (OVar o_rig) (OVar o1); eq (OVar o_copy) (OVar o_rig)] in
+    let cnj_crown_copy =
+      [eq (OVar o_copy) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S")] in
+    let st_copy_vis_ext = satisfiable_exn ~state:st_copy_vis cnj_crown_copy in
+    let st_copy_rig_ext = satisfiable_exn ~state:st_copy_rig cnj_crown_copy in
+    assert_bool "prior local copy of visible index keeps visibility across steps"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+              st_copy_vis cnj_crown_copy st_copy_vis_ext));
+    assert_bool "prior local copy of rigid witness stays rejected across steps"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+         st_copy_rig cnj_crown_copy st_copy_rig_ext));
 
 ]

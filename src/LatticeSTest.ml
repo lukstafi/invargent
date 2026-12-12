@@ -675,5 +675,32 @@ let tests = "LatticeS" >::: [
       (not (specializes_rigid ~is_rigid ~can_elim:can_elim_ext
               st_le_vis_ok cnj_reuse st_reuse));
     assert_bool "complement on rigid witness under e_rig <= e1 stays rejected"
-      (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_need_comp st_le_vis_bad));
+      (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_need_comp st_le_vis_bad);
+    (* Prior st1 local alias: a copy of visible e1 (or visible join e1 \/ e2)
+       keeps visibility across steps while a copy of rigid e_rig stays rejected. *)
+    let e_copy = v "e_copy" in
+    let can_elim_copy _ w =
+      w = e_copy || w = e_app || w = f_app || w = e_app2 || w = f_app2 in
+    let st_copy_vis = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); eq (LVar e_copy) (LVar e1)] in
+    let st_copy_join = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); eq (LVar e_copy) (join (LVar e1) (LVar e2))] in
+    let st_copy_rig = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); eq (LVar e_copy) (LVar e_rig)] in
+    let cnj_comp_copy =
+      [eq (LVar e_copy) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top] in
+    let st_copy_vis_ext = satisfiable_exn ~state:st_copy_vis cnj_comp_copy in
+    let st_copy_join_ext = satisfiable_exn ~state:st_copy_join cnj_comp_copy in
+    let st_copy_rig_ext = satisfiable_exn ~state:st_copy_rig cnj_comp_copy in
+    assert_bool "prior local copy of visible index keeps visibility across steps"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+              st_copy_vis cnj_comp_copy st_copy_vis_ext));
+    assert_bool "prior local copy of visible join keeps visibility across steps"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+              st_copy_join cnj_comp_copy st_copy_join_ext));
+    assert_bool "prior local copy of rigid witness stays rejected across steps"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+         st_copy_rig cnj_comp_copy st_copy_rig_ext));
 ]
