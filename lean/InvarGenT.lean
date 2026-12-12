@@ -111,3 +111,4 @@ import InvarGenT.Shared.Staged
 import InvarGenT.Shared.Original
 import InvarGenT.Shared.Heap
 import InvarGenT.Shared.Evaluate
+import InvarGenT.Shared.Circular
