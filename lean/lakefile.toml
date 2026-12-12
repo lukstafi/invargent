@@ -15,7 +15,7 @@ roots = ["JCA", "Prefix"]
 [[lean_lib]]
 name = "BinaryNotes"
 srcDir = "../jca/agent-collab"
-roots = ["«round-17-proof»", "«round-25-marker»"]
+roots = ["«round-17-proof»", "«round-25-marker»", "«round-46-probes»"]
 
 [[lean_lib]]
 name = "Audit"
