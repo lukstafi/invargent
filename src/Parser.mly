@@ -95,17 +95,15 @@ let existential evs exphi ty loc =
   ety
 
 let unary_typs = parser_unary_typs
-let unary_vals = parser_unary_vals
+let unary_val name =
+  match Hashtbl.find_opt parser_val_constrs name with
+  | Some (_, 1) -> true
+  | _ -> false
 let last_typ = parser_last_typ
 let last_num = parser_last_num
 
-(* Refuse the built-in tuple constructor name and keep [unary_vals] in sync
-   with the arity of the latest declaration of [name]. *)
 let declare_val_constr name arity id_pos =
-  if name = tuple then
-    raise (Report_toplevel (reserved_tuple_cns_msg, Some (rhs_loc id_pos)));
-  if arity = 1 then Hashtbl.replace unary_vals name ()
-  else Hashtbl.remove unary_vals name
+  declare_constructor parser_val_constrs name (rhs_loc id_pos) arity
 
 let extract_datatyp allvs loc = function
   | TCons (CNam m as n, args) (*[*as ty*]*) ->
@@ -781,7 +779,7 @@ expr:
 	      (match f, a with
 		| Cons (x, [], _), Cons (n, args, _)
 		    (* syntax... *)
-		    when n = tuple && not (Hashtbl.mem unary_vals x) ->
+		    when n = tuple && not (unary_val x) ->
 		    Cons (x, args, loc)
 		| Cons (x, [], _), _ -> Cons (x, [ a ], loc)
 		| _ -> App(f, a, loc))
@@ -862,7 +860,7 @@ pattern:
       { match $2 with
 	| PCons (CNam "Tuple", args, _)
 	    (* syntax... *)
-	    when not (Hashtbl.mem unary_vals (CNam $1)) ->
+	    when not (unary_val (CNam $1)) ->
 	    PCons (CNam $1, args, get_loc ())
 	| _ -> PCons (CNam $1, [ $2 ], get_loc ()) }
   | pattern AS pattern
@@ -1245,9 +1243,14 @@ structure_item_list:
   | structure_item_list structure_item { $2 :: $1 }
 ;
 
+(* A previous parse may have failed partway through its declarations. *)
+start_declarations:
+  | /* empty */ { Hashtbl.clear parser_val_constrs; more_items := [] }
+;
+
 program:
-  | EOF              { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
-  | structure_item_list EOF { finalize_program (List.concat (List.rev $1)) }
+  | start_declarations EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
+  | start_declarations structure_item_list EOF { finalize_program (List.concat (List.rev $2)) }
 ;
 
 sig_item_raw:
@@ -1283,8 +1286,8 @@ sig_item_list:
 ;
 
 signature:
-  | EOF              { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
-  | sig_item_list EOF { finalize_program (List.concat (List.rev $1)) }
+  | start_declarations EOF { OrderDefs.reset_order (); LatticeDefs.reset_lattice (); [] }
+  | start_declarations sig_item_list EOF { finalize_program (List.concat (List.rev $2)) }
 ;
 
 lident:

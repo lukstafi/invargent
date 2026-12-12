@@ -726,26 +726,23 @@ let rec spiral = Step spiral
             assert_equal saved_reward !SearchConfig.reward_constrn;
             assert_equal saved_prefer !SearchConfig.prefer_bound_to_local));
 
-    "#540: Cycles.program_has_direct_cycle scopes shadowed constructors locally" >:: (fun () ->
+    "#540: Cycles.program_has_direct_cycle scopes constructors locally" >:: (fun () ->
         let check expected src =
           Terms.reset_state ();
           Infer.reset_state ();
           let prog = Infer.normalize_program
               (Parser.program Lexer.token (Lexing.from_string src)) in
           assert_equal ~printer:string_of_bool expected (Cycles.program_has_direct_cycle prog) in
-        check true {|
-datatype Scale : num
+        let scale = {|datatype Scale : num
 datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
-let rec forever = Grow forever
-datatype Other
+|} and other = {|datatype Other
 datacons Grow : Bool ⟶ Other
-|};
-        check false {|
-datatype Other
-datacons Grow : Bool ⟶ Other
-let rec bad = Grow bad
-datatype Scale : num
-datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
-|};
+|} in
+        let cycle = scale ^ "let rec forever = Grow forever\n" in
+        let bad = other ^ "let rec bad = Grow bad\n" in
+        TestFixtures.assert_constructor_refused ~first:2 ~line:5 "Grow" (cycle ^ other);
+        TestFixtures.assert_constructor_refused ~first:2 ~line:5 "Grow" (bad ^ scale);
+        check true cycle;
+        check false bad;
         assert_equal None (Hashtbl.find_opt Terms.sigma (Terms.CNam "Grow")));
   ]

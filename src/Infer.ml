@@ -3633,6 +3633,7 @@ let shadowed_builtin_scalars (prog : program) =
 
 let infer_prog_mockup (prog : program) =
   reset_user_constructors ();
+  let declared = Hashtbl.create 32 in
   let family_counts = family_constructor_counts prog in
   let assertion_goals = No_assertion_goals in
   let _, rev_cns = List.fold_left (fun (gamma, acc) item ->
@@ -3642,7 +3643,7 @@ let infer_prog_mockup (prog : program) =
     | _, TypConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimTyp _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, ValConstr (_, name, vs, phi, args, c_n, c_args, lc) ->
-      if name = tuple then raise (Report_toplevel (reserved_tuple_cns_msg, Some lc));
+      declare_constructor declared name lc ();
       Hashtbl.replace sigma name (vs, phi, args, c_n, c_args);
       gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimVal (_docu, x, tsch, _ext_def, _loc) ->
@@ -4030,39 +4031,19 @@ let val_constrs_of items =
       | _ -> None) items
 
 let constructors_of ~committed ~all_decls d =
-  let committed_cns = builtin_bool_decls @ val_constrs_of committed in
-  let all_cns = builtin_bool_decls @ val_constrs_of all_decls in
-  let latest_idx = Hashtbl.create 32 in
-  List.iteri (fun idx c -> Hashtbl.replace latest_idx c.c_name idx) committed_cns;
-  let indexed_committed = List.mapi (fun idx c -> idx, c) committed_cns in
+  let family items = List.filter (fun c -> c.c_parent = d) (val_constrs_of items) in
   match d with
   | Extype _ ->
     Unsplittable "cannot split on an existential type; open it with let first"
   | CNam name ->
-    let check_family ~kind avail all =
-      if List.length avail < List.length all then
-        Unsplittable (kind ^ " " ^ name ^ " declares additional constructors later in the file")
-      else if avail = [] then
-        Unsplittable (kind ^ " " ^ name ^ " has no constructors")
-      else
-        match List.find_opt (fun (idx, c) ->
-            Hashtbl.find latest_idx c.c_name <> idx) avail with
-        | Some (_, c) ->
-          Unsplittable ("constructor " ^ cns_str c.c_name ^ " of " ^ name ^ " is shadowed")
-        | None ->
-          Constructors (List.map snd avail) in
     if d = tuple then
-      if List.exists (fun c -> c.c_parent = tuple) all_cns then
+      if family all_decls <> [] then
         Unsplittable "built-in type Tuple has custom constructors"
       else Tuple_family
     else if d = booltype then
-      let all_bool = List.filter (fun c -> c.c_parent = booltype) all_cns in
-      if List.length all_bool > 2
-         || List.exists (fun c -> c.c_name <> CNam "True" && c.c_name <> CNam "False") all_bool then
+      if family all_decls <> [] then
         Unsplittable "built-in type Bool has custom constructors"
-      else
-        let avail = List.filter (fun (_, c) -> c.c_parent = booltype) indexed_committed in
-        check_family ~kind:"built-in type" avail all_bool
+      else Constructors builtin_bool_decls
     else if CNames.mem d init_types then
       Unsplittable ("primitive type " ^ name ^ " cannot be split")
     else
@@ -4072,9 +4053,12 @@ let constructors_of ~committed ~all_decls d =
       if is_prim committed || is_prim all_decls then
         Unsplittable ("primitive type " ^ name ^ " cannot be split")
       else
-        let avail = List.filter (fun (_, c) -> c.c_parent = d) indexed_committed in
-        let all = List.filter (fun c -> c.c_parent = d) all_cns in
-        check_family ~kind:"datatype" avail all
+        let avail = family committed in
+        if List.length avail < List.length (family all_decls) then
+          Unsplittable ("datatype " ^ name ^ " declares additional constructors later in the file")
+        else if avail = [] then
+          Unsplittable ("datatype " ^ name ^ " has no constructors")
+        else Constructors avail
 
 let pat_premises_of_cns c pat_names scrut_var loc =
   let all_vs =
@@ -7793,6 +7777,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   let has_index_sorts = program_has_index_sorts prog in
   let run_with accept on_commit =
     reset_user_constructors ();
+    let declared = Hashtbl.create 32 in
     let family_counts = family_constructor_counts prog in
     let shadowed_scalars = shadowed_builtin_scalars prog in
     let typ_sorts = Hashtbl.create 32 in
@@ -8036,7 +8021,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           } in
         Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
       | _, ValConstr (docu, name, vs, phi, args, c_n, c_args, lc) ->
-        if name = tuple then raise (Report_toplevel (reserved_tuple_cns_msg, Some lc));
+        declare_constructor declared name lc ();
         let val_item = convert_val_constr docu name vs phi args c_n c_args lc in
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{

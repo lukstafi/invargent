@@ -150,7 +150,7 @@ let instantiate (vs, phi, ty) =
 
 (** {2 The plain typing rules} *)
 
-type constructor = var_name list * formula * typ list * cns_name * typ list
+type constructor = loc * (var_name list * formula * typ list * cns_name * typ list)
 
 (** {2 Datatype invariants}
 
@@ -355,7 +355,7 @@ let instance_witnesses st x loc (vs, _, ty) sb =
 (* A fresh instance of a constructor. *)
 let constructor_with_sb st k loc =
   try
-    let vs, phi, args, c_n, c_args = Hashtbl.find st.constructors k in
+    let _, (vs, phi, args, c_n, c_args) = Hashtbl.find st.constructors k in
     let orig_vs = closed_vars vs phi (args @ c_args) in
     let ws, sb = renaming orig_vs in
     let orig_ty = TCons (tuple, TCons (c_n, c_args) :: args) in
@@ -588,7 +588,7 @@ let rec gen st env e t : f =
            check ty
          | WIfLt (a, b, yes, no) ->
            let sort = match Hashtbl.find_opt st.constructors tag with
-             | Some (_, _, _, _, [t]) when typ_is_numeric t -> typ_sort t
+             | Some (_, (_, _, _, _, [t])) when typ_is_numeric t -> typ_sort t
              | _ -> malformed what loc in
            let rec valid = function
              | NumDefs.Cst (_, d) -> d <> 0
@@ -646,8 +646,8 @@ and gen_clause ?(arm=true) ?(receives=false) ?opening st env t1 t2 (p, guards, e
 
 let builtin_constructors () =
   let tbl = Hashtbl.create 64 in
-  Hashtbl.add tbl (CNam "True") ([], [], [], booltype, []);
-  Hashtbl.add tbl (CNam "False") ([], [], [], booltype, []);
+  Hashtbl.add tbl (CNam "True") (dummy_loc, ([], [], [], booltype, []));
+  Hashtbl.add tbl (CNam "False") (dummy_loc, ([], [], [], booltype, []));
   tbl
 
 (* The body of a definition under its scheme, with its tests. *)
@@ -710,12 +710,13 @@ let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed
   match item with
   | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
-    if name = tuple then reject reserved_tuple_cns_msg loc;
+    (try check_constructor_name constructors name loc
+     with Report_toplevel (msg, _) -> reject msg loc);
     check_sch loc (vs, phi, TCons (tuple, TCons (c_n, c_args) :: args));
     let ps, eqs = constructor_parameters lookup fresh c_n c_args loc in
     let params = List.map (fun v -> TVar v) ps in
     let vs = closed_vars vs phi (args @ c_args @ params) in
-    Hashtbl.replace constructors name (vs, eqs @ phi, args, c_n, params);
+    Hashtbl.replace constructors name (loc, (vs, eqs @ phi, args, c_n, params));
     env, []
   | IPrimVal (_, x, sch, _, loc) ->
     check_sch loc sch;
@@ -2075,7 +2076,7 @@ type check_state = {
   has_order_decl : bool;
   lattice : LatticeDefs.poset;
   sort_decls : (cns_name * sort list) list;
-  constructors : (cns_name, var_name list * formula * typ list * cns_name * typ list) Hashtbl.t;
+  constructors : (cns_name, constructor) Hashtbl.t;
   env : (string * typ_scheme) list;
 }
 

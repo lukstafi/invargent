@@ -69,3 +69,41 @@ let oversized_invariant_pair lc2 =
                 [Alien (Num_term inv_p1); Alien (Num_term inv_p2)],
                 Written, lc2);
   ]
+
+let constructor_loc line =
+  let pos col = {Lexing.dummy_pos with pos_lnum = line; pos_bol = 0; pos_cnum = col} in
+  Defs.make_loc (pos 9) (pos 10)
+
+let duplicate_k =
+  "Cannot declare constructor K: K is already declared at line 2, characters 9-10"
+
+let duplicate_program =
+  let open Terms in
+  let k line = ValConstr (None, CNam "K", [], [], [], CNam "T", [], constructor_loc line) in
+  [TypConstr (None, CNam "T", [], Defs.dummy_loc); k 2; k 4]
+
+let assert_duplicate_program run =
+  match run () with
+  | _ -> OUnit.assert_failure "accepted the second declaration of K"
+  | exception Defs.Report_toplevel (msg, Some loc) ->
+    OUnit.assert_equal ~printer:Fun.id duplicate_k msg;
+    OUnit.assert_equal (constructor_loc 4) loc
+
+let assert_constructor_refused ?(parse=Parser.program) ?(column=9) ?(first_column=9)
+    ?first ~line name source =
+  Terms.reset_state ();
+  let detail = match first with
+    | None -> "is a constructor of the built-in Bool"
+    | Some n ->
+      Printf.sprintf "is already declared at line %d, characters %d-%d"
+        n first_column (first_column + String.length name) in
+  let expected = Printf.sprintf "Cannot declare constructor %s: %s %s" name name detail in
+  match parse Lexer.token (Lexing.from_string source) with
+  | _ -> OUnit.assert_failure ("accepted declaration of " ^ name ^ " in " ^ source)
+  | exception Defs.Report_toplevel (msg, Some loc) ->
+    OUnit.assert_equal ~msg:source ~printer:Fun.id expected msg;
+    let check p col =
+      OUnit.assert_equal ~msg:source ~printer:string_of_int line p.Lexing.pos_lnum;
+      OUnit.assert_equal ~msg:source ~printer:string_of_int col (p.pos_cnum - p.pos_bol) in
+    check loc.beg_pos column;
+    check loc.end_pos (column + String.length name)

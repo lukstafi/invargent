@@ -16,7 +16,8 @@ type cns_name =
 | CNam of string
 | Extype of int
 val tuple : cns_name
-val reserved_tuple_cns_msg : string
+val check_constructor_name : (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> unit
+val declare_constructor : (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> 'a -> unit
 val numtype : cns_name
 val integertype : cns_name
 val booltype : cns_name
@@ -636,7 +637,7 @@ val pr_to_str : (Format.formatter -> 'a -> unit) -> 'a -> string
 
 val parser_more_items : struct_item list ref
 val parser_unary_typs : (string, unit) Hashtbl.t
-val parser_unary_vals : (cns_name, unit) Hashtbl.t
+val parser_val_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_last_typ : int ref
 val parser_last_num : int ref
 

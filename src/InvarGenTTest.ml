@@ -3919,30 +3919,7 @@ let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b 
          assert_equal ~msg:"plain hole drops implied requirement even under 0-row split budget"
            [] r.Holes.requires
        | _ -> assert_failure "expected one plain hole report"));
-  "#432 split: declaration-point constructor schemes, shadowing, built-ins, and singleton Tuple" >:: (fun () ->
-      let round_trip_edit ~fill_sub ~fill_by src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let reports = ref [] in
-        ignore (infer_program ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (InvarGenT.parse (Lexing.from_string src)));
-        let split_r = match List.filter (fun r -> r.Holes.split <> None) !reports with
-          | [r] -> r
-          | _ -> assert_failure "expected one split report" in
-        let rep = match Holes.split_replacement ~source:src split_r with
-          | Some rep -> rep
-          | None -> assert_failure "expected available split replacement" in
-        let beg = rep.Holes.rep_start.Lexing.pos_cnum in
-        let end_ = rep.Holes.rep_end.Lexing.pos_cnum in
-        let spliced =
-          String.sub src 0 beg ^ rep.Holes.rep_text ^
-          String.sub src end_ (String.length src - end_) in
-        let filled = replace_once ~sub:fill_sub ~by:fill_by spliced in
-        Terms.reset_state ();
-        Infer.reset_state ();
-        ignore (infer_program ~check:true
-                  (InvarGenT.parse (Lexing.from_string filled))) in
+  "#432 split: built-ins and singleton Tuple" >:: (fun () ->
       (* User constructor named Tuple is refused at parse time (#540). *)
       let user_tuple_src = {hole|datatype T
 datacons Tuple : T
@@ -3962,51 +3939,30 @@ let f : T → Bool = fun t -> match t with ?
            (loc.Defs.end_pos.Lexing.pos_cnum - loc.Defs.end_pos.Lexing.pos_bol)
        | exception Defs.Report_toplevel (msg, None) ->
          assert_failure ("expected located Tuple refusal, got: " ^ msg));
-      (* Rebinding edits that DO remain valid must apply, infer, and check. *)
-      round_trip_edit ~fill_sub:"| K x1 -> ?" ~fill_by:"| K x1 -> x1" {hole|datatype A
+      let refuse = TestFixtures.assert_constructor_refused in
+      refuse ~first:2 ~line:4 "K" {hole|datatype A
 datacons K : Bool * Bool ⟶ A
 datatype B
 datacons K : Bool ⟶ B
 let f : B → Bool = fun b -> match b with ?
 |hole};
-      round_trip_edit ~fill_sub:"| True -> ?" ~fill_by:"| True -> False" {hole|datatype T
+      refuse ~line:2 "True" {hole|datatype T
 datacons True : T
 let f : T → Bool = fun t -> match t with ?
 |hole};
-      (* True : Shade declared BEFORE f shadows Bool's True. *)
-      assert_hole_report {hole|datatype Shade
+      refuse ~line:2 "True" {hole|datatype Shade
 datacons True : Shade
 let f : Bool → Bool = fun b -> match b with ?
-|hole} {hole|File "<src>", line 3, characters 46-47:
-Hole in f : Bool → Bool
-  goal: Bool
-  b : Bool
-  split on Bool: constructor True of Bool is shadowed
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole};
-      (* Same-name constructor redeclared AFTER split on T. *)
-      assert_hole_report {hole|datatype T
+      refuse ~first:2 ~line:4 "K" {hole|datatype T
 datacons K : T
 let f : T → Bool = fun x -> match x with ?
 datacons K : Bool ⟶ T
-|hole} {hole|File "<src>", line 3, characters 43-44:
-Hole in f : T → Bool
-  goal: Bool
-  x : T
-  split on T: datatype T declares additional constructors later in the file
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole};
-      (* Duplicate constructor name BEFORE split shadows the earlier one. *)
-      assert_hole_report {hole|datatype T
+      refuse ~first:2 ~line:3 "K" {hole|datatype T
 datacons K : T
 datacons K : Bool ⟶ T
 let f : T → Bool = fun x -> match x with ?
-|hole} {hole|File "<src>", line 4, characters 43-44:
-Hole in f : T → Bool
-  goal: Bool
-  x : T
-  split on T: constructor K of T is shadowed
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole};
       (* Custom constructors on Bool or Tuple, and singleton Tuple Bool. *)
       let custom_and_single = {hole|datacons Maybe : Bool
@@ -4044,12 +4000,14 @@ Hole in h : (Bool) → Bool
   split on (Bool): singleton tuple type Tuple cannot be split
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
-  "#540: split on Bool with later True : Shade offers edit and round-trips" >:: (fun () ->
+  "#540: split on Bool with a later datatype" >:: (fun () ->
       let later_true_src = {hole|let f : Bool → Bool = fun b -> match b with ?
 datatype Shade
 datacons True : Shade
 let g : Shade → Shade = fun s -> match s with | True -> True
 |hole} in
+      TestFixtures.assert_constructor_refused ~line:3 "True" later_true_src;
+      let later_true_src = TestFixtures.replace_all later_true_src ~sub:"True" ~by:"Light" in
       assert_hole_report later_true_src {hole|File "<src>", line 1, characters 46-47:
 Hole in f : Bool → Bool
   goal: Bool
@@ -4066,13 +4024,15 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_available_split_cli ~expected_patterns:["True"; "False"]
         ~fills:["| True -> ?", "| True -> False"; "| False -> ?", "| False -> True"]
         later_true_src);
-  "#540: split on binary K after earlier unary K offers edit and round-trips" >:: (fun () ->
+  "#540: split on binary K after a unary constructor" >:: (fun () ->
       let earlier_unary_src = {hole|datatype A
 datacons K : Bool ⟶ A
 datatype B
 datacons K : Bool * Bool ⟶ B
 let f : B → Bool = fun b -> match b with ?
 |hole} in
+      TestFixtures.assert_constructor_refused ~first:2 ~line:4 "K" earlier_unary_src;
+      let earlier_unary_src = replace_once ~sub:"K" ~by:"Single" earlier_unary_src in
       assert_hole_report earlier_unary_src {hole|File "<src>", line 5, characters 43-44:
 Hole in f : B → Bool
   goal: Bool
@@ -4107,45 +4067,29 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
        | _ -> assert_failure "expected infer_prog_mockup to refuse pre-declaration Late"
        | exception Defs.Report_toplevel (msg, _) ->
          assert_equal ~printer:Fun.id "Undefined constructor Late" msg));
-  "#540: declaration-scoped constructors replay, order witnesses, and OCaml export" >:: (fun () ->
-      (* 1. Replay of the same normalized shadowing program twice without reset_state
-         (respecting the selected search), mockup traversal, and OCaml export
-         preserving Bool vs Shade True. *)
-      Terms.reset_state ();
-      Infer.reset_state ();
-      let shadow_src = {|
-let f : Bool → Bool = fun b -> match b with | True -> False | False -> True
+  "#592: CLI shows both constructor declarations before writing files" >:: (fun () ->
+      let status, out, _, files = run_hole_cli
+          "datatype T\ndatacons K : T\n\ndatacons K : T\n" in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_equal ~printer:(String.concat ", ") [] files;
+      assert_bool out (contains out "File \"<src>\", line 4, characters 9-10:");
+      assert_bool out (contains out TestFixtures.duplicate_k));
+  "#592: redeclarations in order, arity, forward and embedded OCaml examples" >:: (fun () ->
+      let refuse = TestFixtures.assert_constructor_refused in
+      refuse ~line:3 "True" {|let f : Bool → Bool = fun b -> match b with | True -> False | False -> True
 datatype Shade
 datacons True : Shade
 let g : Shade → Shade = fun s -> match s with | True -> True
-|} in
-      let shadow_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string shadow_src)) in
-      let check_excluded check_only = selected_solve check_only in
-      let solver = check_excluded [] in
-      let _, shadow_annot = InvarGenT.infer ~check:true ~check_excluded ~solver shadow_prog in
-      ignore (InvarGenT.infer ~check:true ~check_excluded ~solver shadow_prog);
-      ignore (Infer.infer_prog_mockup shadow_prog);
-      let shadow_ml =
-        compile_exported_ml
-          ~run_suffix:"let () = assert (f true = false); assert (f false = true); assert (g True = True)"
-          shadow_annot in
-      assert_bool ("shadowed True must not be erased to assert false:\n" ^ shadow_ml)
-        (not (contains shadow_ml "assert false"));
-      (* 2. Order-indexed constructor shadowing: solved_index_witnesses must resolve
-         K in f from D's declaration (emitting witness p = A), not E's later K. *)
-      ignore (infer_source ~check:true {|
-order A <= B
+|};
+      refuse ~first:3 ~line:6 "K" {|order A <= B
 datatype D : order
 datacons K : ∀o, p[p <= A && o <= p]. D o
 let f : D A = K
 datatype E : order
 datacons K : ∀o[B <= o]. E o
 let g : E B = K
-|});
-      (* 3. Unary K followed by binary K and neighbouring tuple usage all infer,
-         check, and export executable OCaml for both sides of the shadow. *)
-      let _, arity_annot = infer_source ~check:true {|
-datatype A
+|};
+      refuse ~first:2 ~line:6 "K" {|datatype A
 datacons K : Bool ⟶ A
 let mk_a : A = K True
 let get_a : A → Bool = fun a -> match a with | K x -> x
@@ -4154,21 +4098,8 @@ datacons K : Bool * Bool ⟶ B
 let mk_b : B = K (True, False)
 let get_b : B → Bool = fun b -> match b with | K (x1, x2) -> x1
 let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
-|} in
-      let arity_ml =
-        compile_exported_ml
-          ~ocamlc_flags:"-w +8-25 -warn-error +8"
-          ~run_suffix:"let () = assert (get_a mk_a = true); assert (get_b mk_b = true); assert (pair_fst (true, false) = true)"
-          arity_annot in
-      assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
-        (not (contains arity_ml "assert false"));
-      (* 4. Different multi-parameter datatypes declared upfront before
-         conflicting datacons K: both datatypes stay public closed variants,
-         local re-exports scope K per declaration for both ordinary code and
-         external let, and a client module compiled with warning 8 fatal can
-         select A's K by type, construct Unique, and exhaustively match B. *)
-      let _, upfront_annot = infer_source ~check:true {|
-datatype A : type * type
+|};
+      refuse ~first:4 ~line:8 "K" {|datatype A : type * type
 datatype B : type * type
 datacons Unique : ∀a, b. a * b ⟶ A (a, b)
 datacons K : ∀a. a ⟶ A (a, Bool)
@@ -4178,6 +4109,164 @@ let get_u : A (Bool, Bool) → Bool = fun a -> match a with | Unique (x, _) -> x
 datacons K : ∀a, b. a * b ⟶ B (a, b)
 external let ext_b : B (Bool, Bool) = "K (true, false)"
 let mk_b : B (Bool, Bool) = K (True, False)
+|};
+      refuse ~first:2 ~line:5 "K" {|datatype T
+datacons K : T
+external let early : T = "K"
+let t0 : T = K
+datacons K : Bool ⟶ T
+let t1 : T = K True
+external let t2 : T = "K false"
+let f : T → Bool = fun t -> match t with | K x -> x | _ -> False
+|};
+      refuse ~first:2 ~line:5 "K" {|datatype U
+datacons K : U
+external let u_early : U = "K"
+let u0 : U = K
+datacons K : U
+let u1 : U = K
+external let u_late : U = "K"
+|};
+      refuse ~line:2 "True" {|datatype Bool
+datacons True : Bool
+datacons False : Bool
+let x : Bool = True
+let flip : Bool → Bool = fun b -> match b with | True -> False | False -> True
+|};
+      refuse ~first:1 ~line:6 "K" {|datacons K : A
+external let early_a : A = "K"
+datatype A
+datatype B
+external let still_a : A = "K"
+datacons K : B
+external let now_b : B = "K"
+let match_b : B → Bool = fun b -> match b with | K -> True
+|};
+      refuse ~first:1 ~line:3 "K" {|datacons K : Helper ⟶ T
+datatype T
+datacons K : T
+datatype Helper
+datacons H : Helper
+let t0 : T = K
+external let ext_t : T = "K"
+|};
+      refuse ~first:1 ~line:3 "K" {|datacons K : Bool
+datatype Bool
+datacons K : Bool
+let b0 : Bool = K
+external let ext_b : Bool = "K"
+|};
+      refuse ~first:3 ~line:5 "K" {|datatype A
+datatype B
+datacons K : A
+datacons L : A
+datacons K : B
+let mid : (B, A) = (K, L)
+datacons L : B
+|};
+      refuse ~first:3 ~line:5 "K" {|datatype A
+datatype B
+datacons K : A
+datacons L : A
+datacons K : B
+datacons L : B
+|};
+      refuse ~first:4 ~line:6 "Some" {|datatype A
+datatype B
+external let ok : Bool = "let _ = Some true in true"
+datacons Some : A
+external let ext_a : A = "Some"
+datacons Some : B
+external let ext_b : B = "Some"
+|};
+      refuse ~first:3 ~line:6 "Some" {|datatype A
+external type B = "Some of bool"
+datacons Some : Bool ⟶ B
+datacons K : A
+external let b : B = "let v = Some true in v"
+datacons Some : A
+external let a_some : A = "Some"
+|};
+      refuse ~first:2 ~line:6 "K" {|datatype A
+datacons K : A
+external type B = "K of bool"
+external let b : B = "K true"
+datatype C
+datacons K : C
+external let c0 : C = "K"
+|};
+      refuse ~first:2 ~line:6 "K" {|datatype A
+datacons K : B ⟶ A
+external type B = "X"
+datacons X : B
+datatype C
+datacons K : C
+let b : B = X
+|};
+      refuse ~first:2 ~line:6 "K" {|datatype A
+datacons K : B ⟶ A
+datacons X : A
+external type B = "X of bool"
+datatype C
+datacons K : C
+external let b : B = "let v = X true in v"
+|});
+  "#540: replay, order witnesses, arities and closed variants" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let source = {|
+let f : Bool → Bool = fun b -> match b with | True -> False | False -> True
+datatype Shade
+datacons Light : Shade
+let g : Shade → Shade = fun s -> match s with | Light -> Light
+|} in
+      let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+      let check_excluded check_only = selected_solve check_only in
+      let solver = check_excluded [] in
+      let _, annot = InvarGenT.infer ~check:true ~check_excluded ~solver prog in
+      ignore (InvarGenT.infer ~check:true ~check_excluded ~solver prog);
+      ignore (Infer.infer_prog_mockup prog);
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (not (f true)); assert (f false); assert (g Light = Light)"
+                annot);
+      ignore (infer_source ~check:true {|
+order A <= B
+datatype D : order
+datacons K : ∀o, p[p <= A && o <= p]. D o
+let f : D A = K
+datatype E : order
+datacons L : ∀o[B <= o]. E o
+let g : E B = L
+|});
+      let _, arity_annot = infer_source ~check:true {|
+datatype A
+datacons K : Bool ⟶ A
+let mk_a : A = K True
+let get_a : A → Bool = fun a -> match a with | K x -> x
+datatype B
+datacons Pair : Bool * Bool ⟶ B
+let mk_b : B = Pair (True, False)
+let get_b : B → Bool = fun b -> match b with | Pair (x1, x2) -> x1
+let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
+|} in
+      let arity_ml =
+        compile_exported_ml
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (get_a mk_a = true); assert (get_b mk_b = true); assert (pair_fst (true, false) = true)"
+          arity_annot in
+      assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
+        (not (contains arity_ml "assert false"));
+      let _, upfront_annot = infer_source ~check:true {|
+datatype A : type * type
+datatype B : type * type
+datacons Unique : ∀a, b. a * b ⟶ A (a, b)
+datacons K : ∀a. a ⟶ A (a, Bool)
+external let ok_ext : Bool = "let _ = K true in true"
+let ok : Bool = let _ = K True in True
+let get_u : A (Bool, Bool) → Bool = fun a -> match a with | Unique (x, _) -> x | K x -> x
+datacons Pair : ∀a, b. a * b ⟶ B (a, b)
+external let ext_b : B (Bool, Bool) = "Pair (true, false)"
+let mk_b : B (Bool, Bool) = Pair (True, False)
 |} in
       let upfront_ml =
         compile_exported_ml
@@ -4202,10 +4291,10 @@ let mk_b : B (Bool, Bool) = K (True, False)
              \  assert (Lib.get_u u = true);\n\
              \  let early : (bool, bool) Lib.a = Lib.K true in\n\
              \  assert (Lib.get_u early = true);\n\
-             \  let k = Lib.K (true, false) in\n\
+             \  let k = Lib.Pair (true, false) in\n\
              \  assert (k = Lib.mk_b);\n\
              \  let first (b : (bool, bool) Lib.b) =\n\
-             \    match b with Lib.K (x, _) -> x in\n\
+             \    match b with Lib.Pair (x, _) -> x in\n\
              \  assert (first k = true)\n";
           let lib_ml = Filename.quote (Filename.concat client_dir "lib.ml") in
           let client_ml = Filename.quote (Filename.concat client_dir "client.ml") in
@@ -4214,219 +4303,75 @@ let mk_b : B (Bool, Bool) = K (True, False)
             (Sys.command (Printf.sprintf "ocamlc -I %s -w +8-25 -warn-error +8 -o %s %s %s"
                             (Filename.quote client_dir) exe lib_ml client_ml));
           assert_equal ~msg:"cross-module client failed" ~printer:string_of_int 0
-            (Sys.command exe));
-      (* 5. Same-datatype constructor shadowing (both differing arity and equal
-         arity) gives external let between declarations and ordinary code the
-         exact runtime constructor tag at each declaration point. *)
-      let _, same_dt_annot = infer_source ~check:true {|
-datatype T
-datacons K : T
-external let early : T = "K"
-let t0 : T = K
-datacons K : Bool ⟶ T
-let t1 : T = K True
-external let t2 : T = "K false"
-let f : T → Bool = fun t -> match t with | K x -> x | _ -> False
-datatype U
-datacons K : U
-external let u_early : U = "K"
-let u0 : U = K
-datacons K : U
-let u1 : U = K
-external let u_late : U = "K"
-|} in
-      ignore (compile_exported_ml
-                ~run_suffix:
-                  "let () = assert (early = t0); assert (f early = false); \
-                   assert (f t0 = false); assert (f t1 = true); assert (f t2 = false); \
-                   assert (u_early = u0); assert (u_early <> u1); assert (u_late = u1)"
-                same_dt_annot);
-      (* 6. User-redeclared datatype Bool with True/False must not lower to OCaml
-         built-in true/false or if-then-else. *)
-      let _, user_bool_annot = infer_source ~check:true {|
-datatype Bool
-datacons True : Bool
-datacons False : Bool
-let x : Bool = True
-let flip : Bool → Bool = fun b -> match b with | True -> False | False -> True
-|} in
-      let user_bool_ml =
-        compile_exported_ml
-          ~run_suffix:"let () = assert (x = True); assert (flip True = False); assert (flip False = True)"
-          user_bool_annot in
-      assert_bool ("user Bool match must not lower to built-in if:\n" ^ user_bool_ml)
-        (not (contains user_bool_ml "if b then"));
-      (* 7. Constructor declarations preceding their datatype declarations
-         (both cross-datatype closed variants and same-datatype extensible
-         variants with a forward-referenced argument datatype) emit the
-         required type headers first while preserving declaration-point scope. *)
-      let _, cns_first_closed = infer_source ~check:true {|
-datacons K : A
+            (Sys.command exe)));
+  "#592: forward constructors and opaque OCaml constructors" >:: (fun () ->
+      let run source run_suffix =
+        let _, annot = infer_source ~check:true source in
+        ignore (compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8" ~run_suffix annot) in
+      run {|datacons K : A
 external let early_a : A = "K"
 datatype A
-datatype B
 external let still_a : A = "K"
-datacons K : B
-external let now_b : B = "K"
-let match_b : B → Bool = fun b -> match b with | K -> True
-|} in
-      ignore (compile_exported_ml
-                ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                ~run_suffix:"let () = assert (early_a = still_a); assert (match_b now_b = true)"
-                cns_first_closed);
-      let _, cns_first_ext = infer_source ~check:true {|
-datacons K : Helper ⟶ T
-datatype T
-datacons K : T
-datatype Helper
-datacons H : Helper
-let t0 : T = K
-external let ext_t : T = "K"
-|} in
-      ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (t0 = ext_t)"
-                cns_first_ext);
-      (* 8. Forward constructors targeting a user-redeclared built-in type name
-         (Bool) and an external type whose expansion references an earlier
-         datatype both emit preceding type headers in source order. *)
-      let _, cns_first_bool = infer_source ~check:true {|
-datacons K : Bool
-datatype Bool
-datacons K : Bool
-let b0 : Bool = K
-external let ext_b : Bool = "K"
-|} in
-      ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (b0 = ext_b)"
-                cns_first_bool);
-      let _, cns_first_prim = infer_source ~check:true {|
-datacons K : A ⟶ T
+let a : A = K
+|} "let () = assert (early_a = still_a && a = K)";
+      run {|datacons K : A ⟶ T
 datatype A
 datacons H : A
 external type T = "K of a"
 let t0 : T = K H
 external let ext_t : T = "K H"
-|} in
-      ignore (compile_exported_ml
-                ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                ~run_suffix:"let () = assert (t0 = ext_t)"
-                cns_first_prim);
-      (* 9. Two distinct datatypes sharing two constructors (K, L) both stay
-         public closed variants even when a value definition observes the
-         interleaved state; clients retain typed access to A's K and exhaustive
-         matching on B under warning 8 fatal. *)
-      let _, two_shared_annot = infer_source ~check:true {|
-datatype A
-datatype B
-datacons K : A
-datacons L : A
-datacons K : B
-let mid : (B, A) = (K, L)
-datacons L : B
-|} in
-      let two_shared_ml =
-        compile_exported_ml
-          ~ocamlc_flags:"-w +8-25 -warn-error +8"
-          two_shared_annot in
-      let two_dir = Filename.temp_dir "invargent_two_shared_" "" in
-      Fun.protect ~finally:(fun () ->
-          List.iter (fun f ->
-              let p = Filename.concat two_dir f in
-              if Sys.file_exists p then Sys.remove p)
-            ["lib.ml"; "lib.cmi"; "lib.cmo"; "client.ml"; "client.cmi"; "client.cmo"; "client.byte"];
-          Sys.rmdir two_dir) (fun () ->
-          let write_file name content =
-            let ch = open_out (Filename.concat two_dir name) in
-            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
-                output_string ch content) in
-          write_file "lib.ml" two_shared_ml;
-          write_file "client.ml"
-            "let () =\n\
-             \  let a : Lib.a = Lib.K in\n\
-             \  let f (b : Lib.b) = match b with Lib.K -> 1 | Lib.L -> 2 in\n\
-             \  let (bk, al) = Lib.mid in\n\
-             \  assert (f bk = 1);\n\
-             \  assert (al = (Lib.L : Lib.a));\n\
-             \  assert (a <> al)\n";
-          let lib_ml = Filename.quote (Filename.concat two_dir "lib.ml") in
-          let client_ml = Filename.quote (Filename.concat two_dir "client.ml") in
-          let exe = Filename.quote (Filename.concat two_dir "client.byte") in
-          assert_equal ~msg:("two-shared ocamlc failed:\n" ^ two_shared_ml) ~printer:string_of_int 0
-            (Sys.command (Printf.sprintf "ocamlc -I %s -w +8-25 -warn-error +8 -o %s %s %s"
-                            (Filename.quote two_dir) exe lib_ml client_ml));
-          assert_equal ~msg:"two-shared client failed" ~printer:string_of_int 0
-            (Sys.command exe));
-      (* 10. Embedded OCaml before the first datacons Some keeps Stdlib.Some
-         unshadowed, while later external lets see A's then B's Some. *)
-      let _, before_first_annot = infer_source ~check:true {|
-datatype A
-datatype B
-external let ok : Bool = "let _ = Some true in true"
-datacons Some : A
-external let ext_a : A = "Some"
-datacons Some : B
-external let ext_b : B = "Some"
-|} in
-      ignore (compile_exported_ml
-                ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                ~run_suffix:"let () = assert (ok = true); let _ : a = ext_a in let _ : b = ext_b in ()"
-                before_first_annot);
-      (* 11. Opening a datatype for an earlier constructor must not clobber an
-         active external-type constructor before its shadowing datacons. *)
-      let _, ext_owner_annot = infer_source ~check:true {|
-datatype A
+|} "let () = assert (t0 = ext_t)";
+      run {|datatype A
 external type B = "Some of bool"
 datacons Some : Bool ⟶ B
 datacons K : A
 external let b : B = "let v = Some true in v"
-datacons Some : A
-external let a_some : A = "Some"
-|} in
-      ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (b = (Some true : b)); let _ : a = a_some in ()"
-                ext_owner_annot);
-      (* 12. Same preservation when the external type's constructor has no
-         InvarGenT datacons declaration at all (opaque external constructor X). *)
-      let _, opaque_ext_annot = infer_source ~check:true {|
-datatype A
+|} "let () = assert (b = (Some true : b))";
+      run {|datatype A
 external type B = "X of bool"
 datacons K : A
 external let b : B = "let v = X true in v"
 datacons X : A
 external let a_x : A = "X"
-|} in
-      ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (b = (X true : b)); let _ : a = a_x in ()"
-                opaque_ext_annot);
-      (* 13. An external type declared after datacons K : A shadows A's K for
-         subsequent external lets without later scope sync overwriting B's K. *)
-      let _, later_prim_annot = infer_source ~check:true {|
-datatype A
+|} "let () = assert (b = (X true : b)); assert (a_x = (X : a))";
+      run {|datatype A
 datacons K : A
 external type B = "K of bool"
 external let b : B = "K true"
-datatype C
-datacons K : C
-external let c0 : C = "K"
-|} in
-      ignore (compile_exported_ml
-                ~ocamlc_flags:"-w +8-25 -warn-error +8"
-                ~run_suffix:"let () = assert (b = (K true : b)); let _ : c = c0 in ()"
-                later_prim_annot);
-      (* 14. A colliding datatype referencing a later external type keeps the
-         external type's constructors visible at top level. *)
-      let _, mutual_prim_annot = infer_source ~check:true {|
-datatype A
+|} "let () = assert (b = (K true : b))";
+      run {|datatype A
 datacons K : B ⟶ A
 external type B = "X"
 datacons X : B
-datatype C
-datacons K : C
 let b : B = X
-|} in
-      ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (b = X)"
-                mutual_prim_annot));
+|} "let () = assert (b = X)";
+      run {|datatype A
+datacons K : B ⟶ A
+datacons X : A
+external type B = "X of bool"
+datatype C
+external let b : B = "let v : b = X true in v"
+|} "let () = assert (b = (X true : b))");
+  "#592: OCaml rejects unqualified constructors hidden in embedded code" >:: (fun () ->
+      let refused name source =
+        let status, out, err, files = run_hole_cli source in
+        assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_bool err (contains err ("constructor " ^ name ^ " expects 0 argument"));
+        assert_bool out (contains out "did not compile");
+        assert_equal ~printer:(String.concat ", ") [".gadti"; ".ml.failed"] files in
+      refused "Some" {|datatype A
+datatype B
+external let ok : Bool = "let _ = Some true in true"
+datacons Some : A
+external let ext_a : A = "Some"
+|};
+      refused "X" {|datatype A
+datacons K : B ⟶ A
+datacons X : A
+external type B = "X of bool"
+datatype C
+external let b : B = "let v = X true in v"
+|});
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
@@ -4448,6 +4393,17 @@ let b : B = X
         (not (box_has_arm_check ""));
       assert_bool "later Other : Box keeps let Wrap x = b refutable with ArmCheck"
         (box_has_arm_check "datacons Other : Box\n"));
+  "#592: unchecked inference refuses duplicate ValConstr items" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let prog = List.map (fun item -> [], item) TestFixtures.duplicate_program in
+      TestFixtures.assert_duplicate_program (fun () ->
+          InvarGenT.infer ~check:false ~check_excluded:(fun xs -> selected_solve xs) prog));
+  "#592: mockup refuses duplicate ValConstr items" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let prog = List.map (fun item -> [], item) TestFixtures.duplicate_program in
+      TestFixtures.assert_duplicate_program (fun () -> Infer.infer_prog_mockup prog));
   "#540: programmatic Tuple constructor refused in unchecked inference and mockup" >:: (fun () ->
       let tuple_prog = [
         [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);

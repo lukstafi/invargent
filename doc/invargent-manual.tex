@@ -177,9 +177,6 @@ datacons Nil : ∀a. List a
 datacons TInt : Ty Int
 datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
 datacons TList : ∀a. Ty a ⟶ Ty (List a)
-datatype Boolean
-datacons True : Boolean
-datacons False : Boolean
 external eq_int : Int → Int → Bool
 external b_and : Bool → Bool → Bool
 external b_not : Bool → Bool
@@ -351,9 +348,6 @@ types in return positions.
 
 A more practical existential type example:
 \begin{code}
-datatype Bool
-datacons True : Bool
-datacons False : Bool
 datatype List : type * int
 datacons LNil : ∀a. List(a, 0)
 datacons LCons : ∀n,a[0≤n]. a * List(a, n) ⟶ List(a, n+1)
@@ -773,6 +767,11 @@ We add the standard syntactic sugar for function definitions:
 For simplicity of theory and implementation, mutual non-nested recursion and
 or-patterns are not provided. For mutual recursion, nest one recursive
 definition inside another.
+
+Each constructor name may be declared only once per program or signature,
+across all datatypes and both declaration forms (\tmverbatim{datacons} and
+\tmverbatim{type T +=}). The built-ins already declare \tmverbatim{True},
+\tmverbatim{False} and \tmverbatim{Tuple}.
 
 Like in OCaml, types of arguments in declarations of constructors are
 separated by asterisks. However, the type constructor for tuples is

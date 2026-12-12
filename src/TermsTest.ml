@@ -1421,7 +1421,42 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       assert_equal None (Hashtbl.find_opt sigma (CNam "K"));
       reset_state ());
 
-  "#540: parser_unary_vals tracks redeclared arity across Cons and PCons" >::
+  "#592: parser refuses constructor redeclarations at the identifier" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_constructor_refused in
+      refuse ~first:2 ~line:3 "K" "datatype T\ndatacons K : T\ndatacons K : T\n";
+      refuse ~first:2 ~line:4 ~column:10 "K"
+        "datatype T\ndatacons K : T\ndatatype U\ntype U += K : Bool ⟶ U\n";
+      refuse ~first:2 ~first_column:10 ~line:3 "K"
+        "datatype T\ntype T += K : T\ndatacons K : Bool ⟶ T\n";
+      refuse ~first:2 ~first_column:10 ~line:3 ~column:10 "K"
+        "datatype T\ntype T += K : T\ntype T += K : T\n";
+      refuse ~line:2 ~column:10 "False" "datatype T\ntype T += False : T\n";
+      refuse ~line:2 "True" "datatype T\ndatacons True : T\n");
+  "#592: signature refuses duplicate and built-in constructors" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_constructor_refused ~parse:Parser.signature in
+      refuse ~first:2 ~line:4 "K" "datatype T\ndatacons K : T\ndatatype U\ndatacons K : U\n";
+      refuse ~line:1 "False" "datacons False : Bool\n");
+  "#592: constructor names are local to a parse, even after a failure" >::
+    (fun () ->
+      let source = "datatype T\ndatacons K : T\n" in
+      List.iter (fun parse ->
+          TestFixtures.assert_constructor_refused ~parse ~first:2 ~line:3 "K"
+            (source ^ "datacons K : (∃n. Integer n) ⟶ T\n");
+          let check () =
+            match parse Lexer.token (Lexing.from_string source) with
+            | [TypConstr (_, CNam "T", _, _); ValConstr (_, CNam "K", _, _, _, _, _, _)] -> ()
+            | _ -> assert_failure "a previous parse left pending declarations" in
+          check ();
+          check ())
+        [Parser.program; Parser.signature]);
+  "#592: check_source_sorts refuses duplicate ValConstr items" >::
+    (fun () ->
+      TestFixtures.assert_duplicate_program (fun () ->
+          check_source_sorts TestFixtures.duplicate_program));
+
+  "#540: constructor arity across Cons and PCons" >::
     (fun () ->
       reset_state ();
       let src = {|
@@ -1440,6 +1475,21 @@ datatype D
 type D += K : D
 let f4 = fun (K ()) -> K ()
 |} in
+      TestFixtures.assert_constructor_refused ~first:3 ~line:6 "K" src;
+      let src = {|
+datatype A
+datacons K : (Bool, Bool) ⟶ A
+let f1 = fun (K (x1, x2)) -> K (x1, x2)
+datatype B
+datacons Pair : Bool * Bool ⟶ B
+let f2 = fun (Pair (x1, x2)) -> Pair (x1, x2)
+datatype C
+type C += Single : (Bool, Bool) ⟶ C
+let f3 = fun (Single (x1, x2)) -> Single (x1, x2)
+datatype D
+type D += Empty : D
+let f4 = fun (Empty ()) -> Empty ()
+|} in
       let prog = Parser.program Lexer.token (Lexing.from_string src) in
       let find_let name =
         match List.find_opt (function
@@ -1452,16 +1502,16 @@ let f4 = fun (K ()) -> K ()
          Cons (CNam "K", [Cons (CNam "Tuple", [Var ("x1", _); Var ("x2", _)], _)], _) -> ()
        | _ -> assert_failure "f1: expected unary K taking one tuple argument");
       (match find_let "f2" with
-       | PCons (CNam "K", [PVar ("x1", _); PVar ("x2", _)], _),
-         Cons (CNam "K", [Var ("x1", _); Var ("x2", _)], _) -> ()
-       | _ -> assert_failure "f2: expected binary K taking two arguments after repeated unary K");
+       | PCons (CNam "Pair", [PVar ("x1", _); PVar ("x2", _)], _),
+         Cons (CNam "Pair", [Var ("x1", _); Var ("x2", _)], _) -> ()
+       | _ -> assert_failure "f2: expected binary Pair taking two arguments");
       (match find_let "f3" with
-       | PCons (CNam "K", [PCons (CNam "Tuple", [PVar ("x1", _); PVar ("x2", _)], _)], _),
-         Cons (CNam "K", [Cons (CNam "Tuple", [Var ("x1", _); Var ("x2", _)], _)], _) -> ()
-       | _ -> assert_failure "f3: expected unary K via type += taking one tuple argument");
+       | PCons (CNam "Single", [PCons (CNam "Tuple", [PVar ("x1", _); PVar ("x2", _)], _)], _),
+         Cons (CNam "Single", [Cons (CNam "Tuple", [Var ("x1", _); Var ("x2", _)], _)], _) -> ()
+       | _ -> assert_failure "f3: expected unary Single via type += taking one tuple argument");
       (match find_let "f4" with
-       | PCons (CNam "K", [], _), Cons (CNam "K", [], _) -> ()
-       | _ -> assert_failure "f4: expected nullary K via type += clearing unary_vals");
+       | PCons (CNam "Empty", [], _), Cons (CNam "Empty", [], _) -> ()
+       | _ -> assert_failure "f4: expected nullary Empty via type +=");
       reset_state ());
 
   "#540: parser and check_source_sorts refuse Tuple value constructors" >::

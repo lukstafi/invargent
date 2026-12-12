@@ -1732,8 +1732,8 @@ let rec search = efunction
 "datatype Boolean : type
 datatype A
 datatype B
-datacons True : Boolean A
-datacons False : Boolean B
+datacons Closer : Boolean A
+datacons Farther : Boolean B
 datatype Room
 datatype Yard
 datatype Village
@@ -1756,8 +1756,8 @@ let rec search = efunction
     let y = wander x in
     let b = closer y in
     ematch b with
-    | True -> search y
-    | False -> search x"
+    | Closer -> search y
+    | Farther -> search x"
         [2,"∃a. δ = (Placement a → ∃a.Castle a)"];
     );
 
