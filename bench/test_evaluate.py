@@ -6012,14 +6012,16 @@ class ParityTallyTest(unittest.TestCase):
         self.assertEqual(solver_lookalike["outcome"], "checker_refuted")
 
     @staticmethod
-    def write_fake_compiler(scratch):
+    def write_fake_compiler(scratch, *, fixed_signature=None):
         """Write a fake `invargent` whose behaviour `mode.txt` selects.
 
         It logs each argv to `calls.jsonl`. It rejects retired search flags
         (`-old_search`, `-new_search`) with exit 2 as the real binary does.
         It refutes `liquid_bsearch_simpler_exact` unless `-no_check` is given,
         and then writes the target signature, or in mode `no_answer` rejects,
-        or in mode `rerun_missing_gadti` exits 0 without writing it.
+        or in mode `rerun_missing_gadti` exits 0 without writing it. When
+        `fixed_signature` is set, accepting runs write that string instead of
+        reading `<examples>/<name>.gadti.target`.
         """
         calls_log = os.path.join(scratch, "calls.jsonl")
         mode_file = os.path.join(scratch, "mode.txt")
@@ -6078,9 +6080,13 @@ class ParityTallyTest(unittest.TestCase):
                     if name == "broader_guard" and mode == "before":
                         print("No answer in num: numerical abduction failed")
                         sys.exit(2)
-                    target_path = os.path.join({evaluate.EXAMPLES!r}, name + ".gadti.target")
-                    with open(target_path, encoding="utf-8") as f:
-                        sig = f.read()
+                    fixed_signature = {fixed_signature!r}
+                    if fixed_signature is not None:
+                        sig = fixed_signature
+                    else:
+                        target_path = os.path.join({evaluate.EXAMPLES!r}, name + ".gadti.target")
+                        with open(target_path, encoding="utf-8") as f:
+                            sig = f.read()
                     with open(name + ".gadti", "w", encoding="utf-8") as out:
                         out.write(sig)
                     sys.exit(0)
@@ -6469,12 +6475,21 @@ class ParityTallyTest(unittest.TestCase):
 
     def test_run_fixture_pair_tracks_evaluate_examples(self):
         with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-compiler-", dir=temp_parent()
+        ) as scratch, tempfile.TemporaryDirectory(
             prefix="invargent-parity-examples-", dir=temp_parent()
         ) as custom_examples, tempfile.TemporaryDirectory(
             prefix="invargent-parity-explicit-", dir=temp_parent()
         ) as explicit_examples:
+            emitted_sig = "val demo : Int\n"
+            different_sig = "val demo : Bool\n"
+            compiler, _calls_log, mode_file = self.write_fake_compiler(
+                scratch, fixed_signature=emitted_sig
+            )
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("after")
+
             custom_gadt = b"let only_custom = 1\n"
-            custom_target = "val only_custom : Int\n"
             with open(os.path.join(custom_examples, "only_custom_parity.gadt"), "wb") as f:
                 f.write(custom_gadt)
             with open(
@@ -6482,12 +6497,21 @@ class ParityTallyTest(unittest.TestCase):
                 "w",
                 encoding="utf-8",
             ) as f:
-                f.write(custom_target)
+                f.write(emitted_sig)
+
+            mismatch_gadt = b"let only_custom_mismatch = 2\n"
+            with open(os.path.join(custom_examples, "only_custom_mismatch.gadt"), "wb") as f:
+                f.write(mismatch_gadt)
+            with open(
+                os.path.join(custom_examples, "only_custom_mismatch.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(different_sig)
 
             # Also shadow a fixture that exists in live examples/ so reading the
-            # unpatched default returns different bytes and target text.
+            # unpatched default returns different bytes and a non-matching target.
             shadow_gadt = b"let broader_guard = 42\n"
-            shadow_target = "val broader_guard : Int\n"
             with open(os.path.join(custom_examples, "broader_guard.gadt"), "wb") as f:
                 f.write(shadow_gadt)
             with open(
@@ -6495,10 +6519,9 @@ class ParityTallyTest(unittest.TestCase):
                 "w",
                 encoding="utf-8",
             ) as f:
-                f.write(shadow_target)
+                f.write(emitted_sig)
 
             explicit_gadt = b"let broader_guard = 99\n"
-            explicit_target = "val broader_guard : Bool\n"
             with open(os.path.join(explicit_examples, "broader_guard.gadt"), "wb") as f:
                 f.write(explicit_gadt)
             with open(
@@ -6506,23 +6529,7 @@ class ParityTallyTest(unittest.TestCase):
                 "w",
                 encoding="utf-8",
             ) as f:
-                f.write(explicit_target)
-
-            seen = []
-
-            def fake_run_single(
-                compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
-                extra_flags, target_text,
-            ):
-                seen.append((name, raw_bytes, target_text))
-                return {
-                    "outcome": "accepts",
-                    "checker_verdict": "verified",
-                    "rejection_kind": "",
-                    "target_match": "yes",
-                    "signature_sha256": "0" * 64,
-                    "detail": "",
-                }
+                f.write(different_sig)
 
             def make_fixture(program):
                 return {
@@ -6534,49 +6541,48 @@ class ParityTallyTest(unittest.TestCase):
                     "flags": "",
                 }
 
-            # Patch evaluate.EXAMPLES alone (without passing examples_dir).
-            with mock.patch.object(evaluate, "EXAMPLES", custom_examples), \
-                 mock.patch.object(parity_tally, "run_single", side_effect=fake_run_single):
+            # Patch evaluate.EXAMPLES alone (without mocking run_single or passing examples_dir).
+            with mock.patch.object(evaluate, "EXAMPLES", custom_examples):
                 row_custom = parity_tally.run_fixture_pair(
                     make_fixture("only_custom_parity"),
-                    compiler="/bin/false",
+                    compiler=compiler,
+                    infer_timeout=10,
+                    check_timeout=1000,
+                )
+                row_mismatch = parity_tally.run_fixture_pair(
+                    make_fixture("only_custom_mismatch"),
+                    compiler=compiler,
                     infer_timeout=10,
                     check_timeout=1000,
                 )
                 row_shadow = parity_tally.run_fixture_pair(
                     make_fixture("broader_guard"),
-                    compiler="/bin/false",
+                    compiler=compiler,
                     infer_timeout=10,
                     check_timeout=1000,
                 )
                 row_explicit = parity_tally.run_fixture_pair(
                     make_fixture("broader_guard"),
-                    compiler="/bin/false",
+                    compiler=compiler,
                     infer_timeout=10,
                     check_timeout=1000,
                     examples_dir=explicit_examples,
                 )
 
-            self.assertEqual(
-                seen,
-                [
-                    ("only_custom_parity", custom_gadt, custom_target),
-                    ("broader_guard", shadow_gadt, shadow_target),
-                    ("broader_guard", explicit_gadt, explicit_target),
-                ],
-            )
-            self.assertEqual(
-                row_custom["fixture_sha256"],
-                hashlib.sha256(custom_gadt).hexdigest(),
-            )
-            self.assertEqual(
-                row_shadow["fixture_sha256"],
-                hashlib.sha256(shadow_gadt).hexdigest(),
-            )
-            self.assertEqual(
-                row_explicit["fixture_sha256"],
-                hashlib.sha256(explicit_gadt).hexdigest(),
-            )
+            for row, expected_bytes, expected_match in (
+                (row_custom, custom_gadt, "yes"),
+                (row_mismatch, mismatch_gadt, "no"),
+                (row_shadow, shadow_gadt, "yes"),
+                (row_explicit, explicit_gadt, "no"),
+            ):
+                self.assertEqual(row["outcome"], "accepts", row)
+                self.assertEqual(row["new_outcome"], "accepts", row)
+                self.assertEqual(
+                    row["fixture_sha256"],
+                    hashlib.sha256(expected_bytes).hexdigest(),
+                    row,
+                )
+                self.assertEqual(row["new_target_match"], expected_match, row)
 
 
 class DoctestTest(unittest.TestCase):
