@@ -9,3 +9,4 @@ import JCA.BinaryTrees
 import JCA.Rows
 import JCA.Replay
 import JCA.Moves
+import JCA.Construction
