@@ -9,3 +9,6 @@ import JCA.Programs.Forward
 import JCA.Programs.Extract
 import JCA.Programs.Translation
 import JCA.Programs.Chains
+import JCA.Programs.Codec
+import JCA.Programs.Core
+import JCA.Programs.Typing
