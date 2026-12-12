@@ -392,18 +392,45 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
         List.filter (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false)
           extra_concl in
       if concl_extrema <> [] then (
-        (* Substitute every solved existential [Int_sort] equation — including
-           existential-dependent equations such as [k = 2*j + n] — before
-           checking [unit_int_arm], so coupled witness coefficients cannot hide
-           behind a unit-coefficient alias in the extremum. *)
-        let ex_int_eqs =
+        (* Substitute every solved existential equation (both [Num_sort] and
+           [Int_sort], e.g. [x = 2*j + n] or [k = 2*j + n]) into conclusion
+           extrema before checking [unit_int_arm]. Also compute connected
+           components of existential variables across [lin_concl @ concl_extrema]
+           and fail closed whenever a conclusion extremum lies in a component
+           containing both an existential [Num_sort] and an existential
+           [Int_sort] variable. *)
+        let ex_eqs =
           NumDefs.MonMap.filter (fun m _ ->
               match NumDefs.Mon.as_var m with
-              | Some k -> not (is_uni k) && var_sort k = Int_sort
+              | Some v -> not (is_uni v)
               | None -> false)
             eqs in
         let ex_int_in_vs vs =
           VarSet.exists (fun v -> not (is_uni v) && var_sort v = Int_sort) vs in
+        let ex_num_in_vs vs =
+          VarSet.exists (fun v -> not (is_uni v) && var_sort v = Num_sort) vs in
+        let uni_pinned =
+          NumDefs.MonMap.fold (fun m (mons, _, _) acc ->
+              match NumDefs.Mon.as_var m with
+              | Some v when not (is_uni v)
+                         && List.for_all (function ([u], _) -> is_uni u | _ -> false) mons ->
+                VarSet.add v acc
+              | _ -> acc)
+            eqs VarSet.empty in
+        let ex_vars_of_atom a =
+          VarSet.filter (fun v -> not (is_uni v) && not (VarSet.mem v uni_pinned))
+            (NumDefs.fvs_atom a) in
+        let all_concl_ex_atoms =
+          List.map ex_vars_of_atom (lin_concl @ concl_extrema) in
+        let expand_ex_comp seed =
+          let rec go vs =
+            let vs' =
+              List.fold_left (fun acc avs ->
+                  if VarSet.is_empty (VarSet.inter acc avs) then acc
+                  else VarSet.union acc avs)
+                vs all_concl_ex_atoms in
+            if VarSet.cardinal vs' = VarSet.cardinal vs then vs else go vs' in
+          go seed in
         (* Check whether an allowed extremum witness [k] participates in any
            inequality in [ineqs] coupled to another existential variable with a
            non-unit coefficient, fractional constant, non-Int sort, or multiple
@@ -445,16 +472,19 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                (List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons) <= 1 in
         List.iter (fun a ->
             let lc = Terms.formula_loc (NumLogic.formula_of_sort [a]) in
+            let comp = expand_ex_comp (ex_vars_of_atom a) in
+            if ex_num_in_vs comp && ex_int_in_vs comp then
+              fail_unsupported lc;
             if NumDefs.is_nonlinear_atom a then (
               if ex_int_in_vs
-                   (VarSet.filter (fun v -> not (NumDefs.MonMap.mem [v] ex_int_eqs))
+                   (VarSet.filter (fun v -> not (NumDefs.MonMap.mem [v] ex_eqs))
                       (NumDefs.fvs_atom a))
               then fail_unsupported lc)
             else
               match NumLogic.flatten ~cmp_v:num_cmp_v a with
               | NumLogic.Opti_w (w1, w2) | NumLogic.Subopti_w (w1, w2) ->
-                let w1' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_int_eqs w1 in
-                let w2' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_int_eqs w2 in
+                let w1' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_eqs w1 in
+                let w2' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_eqs w2 in
                 if (ex_int_in_vs (NumLogic.fvs_w w1') || ex_int_in_vs (NumLogic.fvs_w w2'))
                    && not (unit_int_arm w1' && unit_int_arm w2')
                 then fail_unsupported lc

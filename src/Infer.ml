@@ -8592,8 +8592,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       match !hole_diag_driver with
       | Some d -> d
       | None ->
+        (* [Hashtbl.fold] visits duplicate-key bindings newest-to-oldest, so
+           prepending into a list yields oldest-to-newest order; replaying with
+           [Hashtbl.add] restores every key's complete binding stack verbatim. *)
+        let saved_sigma = Hashtbl.fold (fun k v acc -> (k, v) :: acc) sigma [] in
         hole_saved_state :=
-          Some (Proposer.save (), Hashtbl.copy sigma,
+          Some (Proposer.save (), saved_sigma,
                 LatticeDefs.current_lattice (), Defs.save_solver_flags (),
                 !Defs.deadcode_flag, !uses_pos_assertions);
         let d = Proposer.create
@@ -8616,24 +8620,29 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
             ~on_written_schemes ~on_holes source rest
         with (NoAnswer _ | Contradiction _) as exn
-          when not (is_unreachable_arm exn) && not (skip_diag_resolve exn) ->
+          when not (is_unreachable_arm exn) ->
           if prog_has_holes then (
             (* Report-only hole mode continues past a failing rigid item so
                later items' holes are still reported before the deferred
                rigid refusal fires (#432, #468). Keep diagnostic commits on a
-               private driver and restore [Proposer.save ()] on exit so
-               diagnostic package schemes never leak into [Terms.sigma]. *)
+               private driver and restore full [sigma]/[Proposer] state on exit.
+               When [skip_diag_resolve exn] holds (e.g. an uninhabited or
+               inconclusive precondition), skip the flexible retry for this
+               item and still continue to later independent items. *)
             if !pending_rigid_failure = None then
               pending_rigid_failure := Some exn;
             let diag_driver = ensure_hole_diag_driver () in
-            let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
-            try
-              infer_one ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
-                ~rigid_without_chi:false
-                ~on_written_schemes ~on_holes source rest
-            with NoAnswer _ | Contradiction _ | Report_toplevel _
-               | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
-              raise exn)
+            if not (skip_diag_resolve exn) then (
+              let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
+              try
+                infer_one ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
+                  ~rigid_without_chi:false
+                  ~on_written_schemes ~on_holes source rest
+              with NoAnswer _ | Contradiction _ | Report_toplevel _
+                 | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
+                raise exn))
+          else if skip_diag_resolve exn then
+            raise exn
           else (
             (* Diagnostic-only flexible re-solve on native rigid failure: names
                missing atoms via [Contract.check_item] without committing,
@@ -8690,7 +8699,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | Some (pkgs, saved_sigma, saved_lat, flags, dc, up) ->
             Proposer.restore pkgs;
             Hashtbl.clear sigma;
-            Hashtbl.iter (Hashtbl.replace sigma) saved_sigma;
+            List.iter (fun (k, v) -> Hashtbl.add sigma k v) saved_sigma;
             LatticeDefs.set_lattice saved_lat;
             Defs.restore_solver_flags flags;
             Defs.deadcode_flag := dc;

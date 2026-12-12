@@ -14809,6 +14809,12 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_ineq_coupled_extremum =
               "external let need_iext : ∀n, k, j[0 = min(k, 3 - k) ∧ 3 * j ≤ k + n ∧ k + n ≤ 3 * j + 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_iext v\n" in
+            let bad_real_eq_extremum =
+              "external let need_rext : ∀n, x, j[x = 2 * j + n ∧ 0 = min(x, 2 - x)]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun v -> need_rext v\n" in
+            let bad_real_ineq_extremum =
+              "external let need_riext : ∀n, x, j[0 = min(x, 3 - x) ∧ 3 * j ≤ x + n ∧ x + n ≤ 3 * j + 1]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun v -> need_riext v\n" in
             let loud_concl_extremum =
               "external let need_ext : ∀n, k[n = min(2 * k, 4 * k)]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n, m[0 ≤ m ∧ n = 2 * m]. Integer n → Bool = fun v -> need_ext v\n" in
@@ -14864,6 +14870,8 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_two_witness_extremum", bad_two_witness_extremum;
                 "bad_coupled_unit_extremum", bad_coupled_unit_extremum;
                 "bad_ineq_coupled_extremum", bad_ineq_coupled_extremum;
+                "bad_real_eq_extremum", bad_real_eq_extremum;
+                "bad_real_ineq_extremum", bad_real_ineq_extremum;
                 (* Loud out-of-boundary cases pinned as fail-closed refusals;
                    deferred to a follow-up issue. *)
                 "loud_nonparallel", loud_nonparallel;
@@ -15021,27 +15029,31 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
             assert_equal ~msg:"diagnostic retry must not mutate pre-existing sigma Extype entries"
               before after;
             (* Confirm Finding 5: hole-report continuation past a failing rigid
-               item must restore both pre-existing [Extype] entries and any
-               constructor [CNam] bindings installed during the continuation,
-               while still reporting the later item's hole goal. *)
+               item must restore complete stacked [Extype] bindings (preserving
+               duplicate-key stack order) and any constructor [CNam] bindings
+               installed during the continuation, while still reporting the
+               later item's hole goal. *)
             let efun_bad_holed_src =
               efun_bad_src
               ^ "datatype Marker\n\
                  datacons Mark : Marker\n\
-                 let g = fun y -> ?\n" in
+                 let g = fun y -> ?\n\
+                 let probe = if (let pack = efunction y -> y in 0) <= 0 then True else False\n" in
             Terms.reset_state ();
             Infer.reset_state ();
             let prog_h =
               Infer.normalize_program
                 (InvarGenT.parse (Lexing.from_string efun_bad_holed_src)) in
             let ex_ids_h = List.concat_map fst prog_h in
-            assert_bool "expected efunction package from holed normalize_program"
+            assert_bool "expected efunction packages from holed normalize_program"
               (ex_ids_h <> []);
-            let snap_sigma_h () =
-              List.map (fun (id, _) -> id, Hashtbl.find_opt Terms.sigma (Terms.Extype id))
+            let snap_sigma_all () =
+              List.map (fun (id, _) -> id, Hashtbl.find_all Terms.sigma (Terms.Extype id))
                 ex_ids_h in
-            let before_h = snap_sigma_h () in
-            let before_mark = Hashtbl.find_opt Terms.sigma (Terms.CNam "Mark") in
+            let before_h = snap_sigma_all () in
+            assert_bool "expected stacked duplicate Extype bindings from expanded if-guard"
+              (List.exists (fun (_, bs) -> List.length bs >= 2) before_h);
+            let before_mark = Hashtbl.find_all Terms.sigma (Terms.CNam "Mark") in
             let seen_h = ref [] in
             (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
                      ~on_holes:(fun rs ->
@@ -15051,12 +15063,39 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
              | exception (Terms.NoAnswer _ | Terms.Contradiction _) ->
                assert_bool "g's hole must still be reported in isolated continuation"
                  (List.mem "g" !seen_h));
-            let after_h = snap_sigma_h () in
-            let after_mark = Hashtbl.find_opt Terms.sigma (Terms.CNam "Mark") in
-            assert_equal ~msg:"hole-report continuation must not mutate pre-existing sigma Extype entries"
+            let after_h = snap_sigma_all () in
+            let after_mark = Hashtbl.find_all Terms.sigma (Terms.CNam "Mark") in
+            assert_equal ~msg:"hole-report continuation must restore full stacked Extype bindings in order"
               before_h after_h;
             assert_equal ~msg:"hole-report continuation must restore constructor CNam bindings in sigma"
-              before_mark after_mark);
+              before_mark after_mark;
+            (* Confirm Finding 7: an inconclusive rigid precondition in a holed
+               program skips the flexible retry for that item, still reports
+               later independent items' hole goals, and still raises the
+               original inconclusive-precondition refusal. *)
+            let inconcl_holed_src =
+              "let f : ∀x[x * x = -1]. Num x → Bool = fun _ -> ?\n\
+               let g = fun y -> ?\n" in
+            let seen_inc = ref [] in
+            let verdicts_inc = ref [] in
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let prog_inc =
+              Infer.normalize_program
+                (InvarGenT.parse (Lexing.from_string inconcl_holed_src)) in
+            (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+                     ~on_holes:(fun rs ->
+                         seen_inc := List.map (fun r -> r.Holes.item) rs @ !seen_inc)
+                     ~on_written_schemes:(fun vs -> verdicts_inc := vs @ !verdicts_inc)
+                     prog_inc with
+             | _ -> assert_failure "expected inconclusive-precondition refusal on inconcl_holed_src"
+             | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _) ->
+               assert_bool ("expected inconclusive-precondition message, got: " ^ msg)
+                 (contains msg "Could not witness satisfiability");
+               assert_equal ~msg:"inconclusive rigid item must not emit Satisfied verdicts"
+                 ~printer:string_of_int 0 (List.length !verdicts_inc);
+               assert_bool "independent g's hole must still be reported after inconclusive f"
+                 (List.mem "g" !seen_inc)));
           "rigid outer definition enclosing unannotated local let rec with mixed guard and ExLam" >:: (fun () ->
             let mixed_guard_src =
               "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x ->\n\
