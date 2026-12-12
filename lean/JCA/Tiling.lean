@@ -7,3 +7,5 @@ import JCA.Tiling.Arrays
 import JCA.Tiling.Torus
 import JCA.Tiling.Instance
 import JCA.Tiling.Equivalence
+import JCA.Tiling.Syntax
+import JCA.Tiling.Prefix
