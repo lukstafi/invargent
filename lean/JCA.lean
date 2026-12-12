@@ -90,3 +90,6 @@ import JCA.Front.Terms
 import JCA.Front.Family
 import JCA.Front.Prepare
 import JCA.Front.Degree
+import JCA.Words
+import JCA.Constants
+import JCA.Unary
