@@ -85,6 +85,15 @@ jobs:
           opam exec -- python3 -B bench/test_evaluate.py
           opam exec -- python3 -B tools/test_diff_check_logs.py
 
+      # Omit PYTHONWARNINGS=error::ResourceWarning: replay_support_test.py's
+      # stand-in compiler uses an unclosed open() whose ResourceWarning
+      # overwrites the stderr tail the --noisy check expects.
+      - name: Run JCA replay self-tests
+        if: matrix.slice == 1
+        run: |
+          python3 -B jca/agent-collab/replay_support_test.py
+          python3 -B jca/agent-collab/replay_all_test.py
+
       - name: Check that the tests leave no untracked files
         run: |
           untracked=$(git status --porcelain --untracked-files=all)
