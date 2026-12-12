@@ -4079,9 +4079,12 @@ let fresh_pat_names used arity =
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     ~top_elim ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observations =
   (* A provisional name can disappear when the published scheme solves its
-     equalities. Apply those substitutions in the named variable space. *)
-  let name_typ t = subst_typ top_elim (hvsubst_typ nice_sb t) in
-  let name_formula phi = subst_formula top_elim (hvsubst_formula nice_sb phi) in
+     equalities. Keep a product factored when a displayed coefficient
+     cannot fit in an OCaml int. *)
+  let scale_num n d = NumDefs.mul (NumDefs.Cst (n, d)) in
+  let name_typ t = subst_typ ~scale_num top_elim (hvsubst_typ nice_sb t) in
+  let name_formula phi =
+    subst_formula ~scale_num top_elim (hvsubst_formula nice_sb phi) in
   (* Derive a local [let rec] scheme from its predicate solution in the raw
      inference-variable space, mirroring [annotate_expr_with_scopes] without
      naming it early, so free variables stay in the hole's scope (#470). *)
@@ -4350,8 +4353,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
       let phi = hvsubst_formula naming phi and ty = hvsubst_typ naming ty in
       let phi =
         if VarMap.is_empty elim then phi
-        else unique_atoms (drop_reflexive (subst_formula elim phi)) in
-      {b with Holes.scheme = vs, phi, subst_typ elim ty} in
+        else unique_atoms (drop_reflexive (subst_formula ~scale_num elim phi)) in
+      {b with Holes.scheme = vs, phi, subst_typ ~scale_num elim ty} in
     let locals = List.map nice_binding locals in
     let given = name_formula given and requires = name_formula requires in
     let given, requires =
@@ -4773,7 +4776,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
              let display_index v = hvsubst_typ rename (name_typ (TVar v)) in
              let comps_shown = List.map (fun comp ->
                  let comp = NumDefs.hvsubst_atom nice_sb comp in
-                 let comp = NumDefs.subst_atom num_v_unbox top_elim comp in
+                 let comp = NumDefs.subst_atom ~scale:scale_num num_v_unbox top_elim comp in
                  NumDefs.hvsubst_atom rename comp) comps_raw in
              let shown_locals = List.filter (fun b -> b.Holes.local) outer_report.Holes.bindings in
              let ordered_vars =
