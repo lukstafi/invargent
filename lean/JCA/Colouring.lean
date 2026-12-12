@@ -27,3 +27,4 @@ import JCA.Colouring.SingleData
 import JCA.Colouring.SingleStrategy
 import JCA.Colouring.SingleDecode
 import JCA.Colouring.Single
+import JCA.Colouring.SingleExamples

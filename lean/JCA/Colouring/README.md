@@ -92,3 +92,42 @@ padding and repeated subtrees. Each namespace proves `size_exact`.
 The sizes are linear in the graph for a fixed signature. The Lean theorems
 prove the equivalences and these counts. They leave the NP-hardness of
 graph three-colouring, bit encodings and running-time analysis external.
+
+## What changes with one visible input?
+
+[Single.solve_iff](Single.lean) gives an executable test for one implication
+with an input-only premise when every output sees at most the same one
+input. This covers ∃* ∀ ∃* ∀* on every signature with an `Alphabet` and
+decidable equality of symbols. [Single.sound](Single.lean) verifies that
+the returned terms form a scoped strategy with a witness and relevance.
+
+1. Unify the premise. The visible input now denotes a term `G` in the
+   residual names. Keep those names rigid in the conclusion. Each output
+   value must be generated from `G` using constructors. Earlier data must
+   also be ground. [SingleStrategy](SingleStrategy.lean) derives these
+   obligations from the equation-answer semantics.
+2. Unify the conclusion, then [restore](SingleSolve.lean) rigid names
+   that the ordinary unifier aliases to flexible variables. This gives a
+   template for each output. Its flexible variables must themselves take
+   generated values.
+3. [SingleCuts](SingleCuts.lean) determines where the template must
+   copy `G`. Count the longest path ending at an explicit rigid name,
+   including that leaf. Ignore flexible variables. If a constructor
+   template has positive count at most that of `G`, it must match `G`
+   whole. Otherwise a child containing a rigid name would have to generate
+   a value at smaller count than `G`. The key [depth lemma](SingleDepth.lean)
+   says that an inserted generated term strictly inside a copy of `G`
+   must be ground.
+4. [Match](SingleMatch.lean) each cut against `G`. For each flexible
+   variable choose the first proposed subtree or use the ground default.
+   Whenever a solution exists, all proposals agree and this replacement
+   preserves both generation and [ground data](SingleData.lean).
+   [Decode](SingleDecode.lean) the resulting terms and check the original
+   conclusion by syntactic identity after premise unification.
+
+The solver uses two calls to the [ordinary tree unifier](../Decision/Solve.lean)
+and tests one candidate. Lean proves completeness without a search over
+strategies. It supplies no running-time bound for the tree implementation.
+[SingleExamples](SingleExamples.lean) computes acceptance when a cut forces
+a nondefault datum. It checks rejection for a conflicting datum, an
+inaccessible projection and a datum that would need to see the input.
