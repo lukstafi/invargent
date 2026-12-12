@@ -102,3 +102,4 @@ import InvarGenT.Shared.Decision
 import InvarGenT.Linear
 import InvarGenT.Shared.Examples
 import InvarGenT.Rational
+import InvarGenT.Shared.Family

@@ -18,4 +18,9 @@ srcDir = "../jca/agent-collab"
 roots = ["«round-17-proof»", "«round-25-marker»", "«round-46-probes»"]
 
 [[lean_lib]]
+name = "OpeningNotes"
+srcDir = "../jca/agent-collab"
+roots = ["«thesis-review-33»", "«thesis-review-35»", "«thesis-review-39»"]
+
+[[lean_lib]]
 name = "Audit"
