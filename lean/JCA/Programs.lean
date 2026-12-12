@@ -18,3 +18,5 @@ import JCA.Programs.Payload
 import JCA.Programs.PayloadCore
 import JCA.Programs.Monadic
 import JCA.Programs.Extension
+import JCA.Programs.Correspondence
+import JCA.Programs.VariableResult

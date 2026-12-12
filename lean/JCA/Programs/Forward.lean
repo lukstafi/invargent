@@ -33,47 +33,60 @@ namespace Compiles
 
 variable (A : Compiles P D C) (Q : X → P.Term H)
 
-theorem pair_iff (t u : P.Ty) :
-    P.Pair (A.install Q) t u ↔ (∃ g, inst Q g ∧ t = P.T g) ∧ u = P.R := by
+theorem pair_iff (t : P.Term H) (s u : P.Ty) :
+    P.Pair (A.install Q t) s u ↔
+      ∃ θ, s = P.T (fun x => (Q x).eval θ) ∧ u = t.eval θ := by
   constructor
   · rintro ⟨v,h,arg,ret⟩
-    obtain ⟨g,z,instQ,rfl⟩ := (A.projects_iff Q v).mp h
+    obtain ⟨θ,z,rfl⟩ := (A.projects_iff Q t v).mp h
     simp only [A.play_pos,action] at arg ret
-    exact ⟨⟨g,instQ,arg.symm⟩,ret.symm⟩
-  · rintro ⟨⟨g,q,rfl⟩,rfl⟩
+    exact ⟨θ,arg.symm,ret.symm⟩
+  · rintro ⟨θ,rfl,rfl⟩
     let z := fun _ : P.Id => P.R
-    exact ⟨A.play g z,(A.projects_iff Q _).mpr ⟨g,z,q,rfl⟩,
-      A.play_pos _ _ _,A.play_pos _ _ _⟩
+    exact ⟨_,(A.projects_iff Q t _).mpr ⟨θ,z,rfl⟩,
+      A.play_pos _ _ _ _,A.play_pos _ _ _ _⟩
 
-theorem accepted (ok : Answers (P.embed D) (P.embed C) (inst Q)) :
-    P.Solution (A.install Q) := by
+theorem fixed_pair (s u : P.Ty) :
+    P.Pair (A.install Q P.result) s u ↔ (∃ g, inst Q g ∧ s = P.T g) ∧ u = P.R := by
+  rw [A.pair_iff]
+  constructor
+  · rintro ⟨θ,rfl,rfl⟩
+    exact ⟨⟨_,⟨θ,fun _ => rfl⟩,rfl⟩,by simp⟩
+  · rintro ⟨⟨g,⟨θ,eq⟩,rfl⟩,rfl⟩
+    exact ⟨θ,congrArg _ (funext eq),by simp⟩
+
+theorem accepted_with (t : P.Term H) (ok : Answers (P.embed D) (P.embed C) (inst Q))
+    (ret : ∀ θ i, Holds (P.embed D i) (fun x => (Q x).eval θ) → t.eval θ = P.R) :
+    P.Solution (A.install Q t) := by
   apply (P.solution_iff _).mpr
-  refine ⟨A.valid Q,?_⟩
+  refine ⟨A.valid Q t,?_⟩
   rintro (i|i)
   · constructor
-    · let g := fun x => (Q x).eval (fun _ => P.R)
-      have q : inst Q g := ⟨_,fun _ => rfl⟩
-      exact ⟨A.play g (fun _ => P.R),(A.projects_iff Q _).mpr ⟨_,_,q,rfl⟩,P.fit_true _ _⟩
+    · exact ⟨_,(A.projects_iff Q t _).mpr ⟨fun _ => P.R,fun _ => P.R,rfl⟩,P.fit_true _ _⟩
     · intro v h _
-      obtain ⟨g,z,_,rfl⟩ := (A.projects_iff _ _).mp h
+      obtain ⟨θ,z,rfl⟩ := (A.projects_iff _ _ _).mp h
       simp [Fits,action]
   · constructor
-    · obtain ⟨g,instQ,pre⟩ := (ok i).1
+    · obtain ⟨g,⟨θ,instQ⟩,pre⟩ := (ok i).1
       obtain ⟨b,eq⟩ := (A.guard i g).mp pre
-      let u := P.tape i g b
-      refine ⟨A.play g u,(A.projects_iff _ _).mpr ⟨g,u,instQ,rfl⟩,?_⟩
-      simp [Opens,action,u,eq]
+      refine ⟨_,(A.projects_iff Q t _).mpr ⟨θ,P.tape i g b,rfl⟩,?_⟩
+      simp [Opens,action,eq,funext instQ]
     · intro v h hv
-      obtain ⟨g,z,q,rfl⟩ := (A.projects_iff _ _).mp h
+      obtain ⟨θ,z,rfl⟩ := (A.projects_iff _ _ _).mp h
       rw [opens_iff] at hv
       simp only [Opens,play_pos,action,T_inj] at hv
       let b := fun y => z (P.pos (.beta i y))
-      have eq : P.introIndices i b = g := hv.2.symm.trans hv.1
-      have good : Holds (P.embed C i) g := (ok i).2 g q ((A.guard i _).mpr ⟨b,eq⟩)
+      have eq : P.introIndices i b = fun x => (Q x).eval θ := hv.2.symm.trans hv.1
+      have pre := (A.guard i _).mpr ⟨b,eq⟩
+      have good := (ok i).2 _ ⟨θ,fun _ => rfl⟩ pre
       rw [← eq] at good
       rw [applies_iff]
       simp only [Applies,play_pos,action]
-      exact ⟨A.instantiate _ b good,trivial⟩
+      exact ⟨A.instantiate _ b good,ret θ i pre⟩
+
+theorem accepted (ok : Answers (P.embed D) (P.embed C) (inst Q)) :
+    P.Solution (A.install Q P.result) :=
+  A.accepted_with Q P.result ok (fun _ _ _ => by simp)
 
 end Compiles
 end JCA.Programs
