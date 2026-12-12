@@ -38,3 +38,4 @@ import JCA.Repeated.CM2Reduction
 import JCA.Repeated.Equations
 import JCA.Repeated.Rigid
 import JCA.Repeated.SREU
+import JCA.Repeated.Ordinary
