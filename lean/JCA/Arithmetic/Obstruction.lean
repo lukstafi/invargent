@@ -1,4 +1,4 @@
-import JCA.Arithmetic.Affine
+import JCA.Arithmetic.Drop
 import JCA.Arithmetic.Separation
 
 namespace JCA.Arithmetic
@@ -74,9 +74,9 @@ def Uniform.system (h : Uniform rs step) (safe : ∀ v, 0 < v .den → Holds v r
 theorem Uniform.lower (h : Uniform rs step)
     (safe : ∀ v, 0 < v .den → Holds v rs → 0 ≤ v .x)
     (cover : ∃ w, Holds (value 1 N ((N : Int)*N) w) rs) :
-    N < (rs.length+1)*(rs.length+1) := by
+    N < rs.length*rs.length := by
   obtain ⟨w,admit⟩ := cover
-  apply Affine.lower (L := h.system safe) (v := value 1 N ((N : Int)*N) w)
+  apply Affine.strict_lower (L := h.system safe) (v := value 1 N ((N : Int)*N) w)
   refine ⟨(good_iff ..).mpr ⟨show (0 : Int) < 1 by decide,admit⟩,?_,?_⟩
   · exact (Int.mul_one _).symm
   · exact (Int.mul_one _).symm
@@ -89,7 +89,7 @@ theorem rows_guard (m : Nat) (v : Vec (Var m)) (pos : 0 < v .den)
   have h := (rows_project m (v .den) (v .z) (v .x)).mp ⟨w,by rw [eq]; exact inRows⟩
   exact (capped_typing _).guard pos h
 
-private theorem growth (m : Nat) (large : 9 ≤ m) : (2*m+4)*(2*m+4) ≤ 2^m := by
+private theorem growth (m : Nat) (large : 9 ≤ m) : (2*m+3)*(2*m+3) ≤ 2^m := by
   induction large with
   | refl => decide
   | @step n le ih =>
