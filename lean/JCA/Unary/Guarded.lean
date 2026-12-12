@@ -1,4 +1,5 @@
 import JCA.Unary.GuardCounts
+import JCA.Unary.Compile
 import JCA.Words.Counts
 
 namespace JCA.Unary.Guarded
@@ -10,6 +11,18 @@ variable {U : Type} (a : U)
 variable (cs : Words.CNF B) (gs : GuardList A X B) (es : System A X)
 
 def compile : Words.ThreeSAT.Formula Nat := CNF.numbered (build cs gs es)
+
+local instance hashed : Hashable (Node A X B) where
+  hash
+    | .arith w => CNF.hashWire w
+    | .flag _ => 7
+    | .suffix c => mixHash 8 (hash c.length)
+
+def compileFast : Words.ThreeSAT.Formula Nat := CNF.fastNumbered (build cs gs es)
+
+@[csimp] theorem compile_eq : @compile = @compileFast := by
+  funext A X B _ _ _ cs gs es
+  exact (CNF.fast_eq (build cs gs es)).symm
 
 theorem compile_iff : Words.ThreeSAT.Sat (compile cs gs es) ↔
     ∃ σ v, Words.Guarded σ v cs gs es :=
