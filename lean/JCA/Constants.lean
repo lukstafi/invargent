@@ -26,3 +26,4 @@ import JCA.Constants.Shortest
 import JCA.Constants.Principal
 import JCA.Constants.Controls
 import JCA.Constants.Promote
+import JCA.Constants.Certificate
