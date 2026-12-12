@@ -77,15 +77,14 @@ theorem closures {P : Coverage} (ok : P.total j.program) (idx : Entry → Nat)
     · simp at extra
   · contradiction
 
-/-- A single table works for every well-typed input. It includes all
-    constructors in the signature, including those absent from the client. -/
-theorem progress (trust : Trusted solve) (ok : accepts j solve n) :
-    ∃ t : Table, t.Closed ∧ (∀ k, t.scope.ctor k ↔ declared j.signature k) ∧
+theorem table_progress (trust : Trusted solve) (ok : accepts j solve n)
+    {idx} (num : Numbering (names j) idx) :
+    let t := table (names j) idx
+    t.Closed ∧ (∀ k, t.scope.ctor k ↔ declared j.signature k) ∧
       ∀ δ, Models (Has (j.inv solve n) noExternals t.heap) δ (global j.globals) →
         Answers j solve n (t.machine noCalls) noExternals δ := by
   simp only [accepts,Bool.and_eq_true] at ok
   have source := registers_ok ok.1.1 ok.1.2
-  obtain ⟨idx,num⟩ := numbering (names j)
   let t := table (names j) idx
   have known : t.scope.admits j.program :=
     admit source.1 fun x h => num.supports x (List.mem_append_left _ h)
@@ -102,11 +101,20 @@ theorem progress (trust : Trusted solve) (ok : accepts j solve n) :
         exact ⟨d,hd,Entry.block.inj eq⟩
     · rintro ⟨d,hd,rfl⟩
       exact num.supports (.block d.ctor) (List.mem_append_right _ (List.mem_map.mpr ⟨d,hd,rfl⟩))
-  refine ⟨t,cl,dom,fun δ start => runs trust ok.1.1 ok.2 (Table.storage t cl noCalls) known
+  refine ⟨cl,dom,fun δ start => runs trust ok.1.1 ok.2 (Table.storage t cl noCalls) known
     (fun _ k _ h => (dom k).mp (cl.covered _ _ _ h))
     (fun _ _ _ => closures (screen_ok ok.2) idx) ?_ ?_ start⟩
   · exact fun _ _ _ _ _ bad => bad.elim
   · exact fun _ _ _ _ bad => bad.elim
+
+/-- A single table works for every well-typed input. It includes all
+    constructors in the signature, including those absent from the client. -/
+theorem progress (trust : Trusted solve) (ok : accepts j solve n) :
+    ∃ t : Table, t.Closed ∧ (∀ k, t.scope.ctor k ↔ declared j.signature k) ∧
+      ∀ δ, Models (Has (j.inv solve n) noExternals t.heap) δ (global j.globals) →
+        Answers j solve n (t.machine noCalls) noExternals δ := by
+  obtain ⟨idx,num⟩ := numbering (names j)
+  exact ⟨_,table_progress trust ok num⟩
 
 theorem closed (trust : Trusted solve) (ok : accepts j solve n) (localOnly : j.globals = []) :
     ∃ t : Table, t.Closed ∧ Answers j solve n (t.machine noCalls) noExternals blank := by
