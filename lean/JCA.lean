@@ -157,3 +157,4 @@ import JCA.StackLog.Sound
 import JCA.StackLog.Write
 import JCA.StackLog.Table
 import JCA.StackLog.Rigid
+import JCA.StackLog.Uniform
