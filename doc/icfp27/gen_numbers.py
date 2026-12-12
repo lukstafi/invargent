@@ -25,7 +25,9 @@ duplicated, missing a cell, blank or unknown on a ``rejects`` row, or non-blank
 on a non-``rejects`` row.
 
 Reference counts read only the ``expected_type`` cells of accepted rows.
-``no`` counts a mismatch and ``no target`` counts a missing reference.
+The closed allowlist is ``yes`` (match), ``no`` (mismatch) and ``no target``
+(missing reference). A missing or unknown verdict on an accepted row fails
+before either TeX output is written.
 """
 import argparse
 import csv
@@ -52,6 +54,7 @@ TABLE_VERDICTS = {
     "timeout": "timeout",
 }
 REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
+REFERENCE_VERDICTS = frozenset({"yes", "no", "no target"})
 
 
 def rejection_kind(row):
@@ -172,6 +175,12 @@ def main():
                        ", ".join(sorted(TABLE_VERDICTS)))
                 )
             rejection_kind(r)
+            if outcome == "accepts" and r.get("expected_type") not in REFERENCE_VERDICTS:
+                raise ValueError(
+                    "%s: invalid expected_type %r for accepted row (expected one of %s)"
+                    % (r.get("program", "?"), r.get("expected_type"),
+                       ", ".join(sorted(REFERENCE_VERDICTS)))
+                )
     except ValueError as e:
         sys.exit("gen_numbers.py: %s" % e)
     solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])

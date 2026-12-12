@@ -10,6 +10,7 @@
 # eldarica: Eldarica v2.3
 # golem: Golem 0.9.0
 # limits: InvarGenT 180 s per program, checker -check_timeout 60000 (60 s), Horn answer and model checks 900 s per run, each CHC solver 60 s
+# reference_comparison: Reclassified liquid_simplex_step_3 and non_pointwise_fd_comp_harder against their annotated targets after the run. Both inferred signature digests match a fresh build at a189be2f.
 program,tier,invargent,infer_time,expected_type,signature_sha256,annotations,predicates,rules,queries,existential,quantified,answer_solves,answer_solves_time,answer_solves_int,answer_solves_int_time,dsolve_annotation_lines,liquidhaskell_annotation_lines,spacer,spacer_time,spacer_model,spacer_int,spacer_int_time,spacer_int_model,eldarica,eldarica_time,eldarica_model,golem,golem_time,golem_model,flags,fixture_sha256,note,detail,budget_hints,checker_verdict,rejection_kind,source_lines,existential_markers,assertion_hints,definitions,existential_signature
 affine_cyclic_values,sprint,accepts,0.07,yes,4f703b41cf9812530cf3cfea2201953f206f04bd6aa05b35cf07963d59606e8a,8,6,14,6,1,0,passes,0.06,passes,0.07,,,not CHC,,,not CHC,,,not CHC,,,not CHC,,,-full_annot,89f96b9749603fbab23e17db6b1a830bca325e17c9ee10dbcb0b101600bc69de,,,,accepted,,26,0,0,14,0
 affine_quarters,sprint,accepts,0.07,yes,f43d12f43ffd9a192e0d3caa58b1c999acbe3c15c43f21ae2142c7c216b710c3,0,2,7,0,0,2,passes,0.08,passes,0.08,,,not CHC,,,not CHC,,,not CHC,,,not CHC,,,,10fbbf74441cae2fc816c53c500da86dc50652c44a3a1e600344be92e45a1444,Checked affine recovery at an exact call (#381),,,accepted,,11,1,0,1,1
