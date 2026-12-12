@@ -26,19 +26,26 @@ theorem label_limit {p n : Nat} (le : n ≤ p) :
     Nat.one_mul,Nat.mul_one] at a ⊢
   omega
 
+/-- Keep the scans generic so the compiler does not specialize the
+    whole numbering routine for each choice of equality instance. -/
+@[nospecialize, noinline] private def generic [DecidableEq A] [DecidableEq X] [DecidableEq B]
+    (cs : Words.CNF B) (gs : GuardList A X B) (es : System A X) :
+    DAG.Run (numbered (Links.build cs gs es)) (budget (size cs gs es)) :=
+  let run := (Emit.build cs gs es).bind (n := labelCost (size cs gs es) (Links.cost cs gs es))
+    numbered fun fs eq => (number fs).weaken (by
+      rw [eq,Links.build_size]
+      exact labelCost_mono (build_payload cs gs es))
+  run.weaken (label_limit (clauses_le ..))
+
 variable [Subsingleton A] [DecidableEq X] [DecidableEq B]
 attribute [local instance] Guarded.letters
 
 /-- Compute the same clause list as Links.compile. The operational
     implementation emits directly onto tails and scans for the first
     name occurrence, including structural comparisons of all suffixes. -/
-def compile (cs : Words.CNF B) (gs : GuardList A X B) (es : System A X) :
-    DAG.Run (Links.compile cs gs es) (budget (size cs gs es)) :=
-  let run := (Emit.build cs gs es).bind (n := labelCost (size cs gs es) (Links.cost cs gs es))
-    numbered fun fs eq => (number fs).weaken (by
-      rw [eq,Links.build_size]
-      exact labelCost_mono (build_payload cs gs es))
-  run.weaken (label_limit (clauses_le ..))
+@[nospecialize, noinline] def compile
+    (cs : Words.CNF B) (gs : GuardList A X B) (es : System A X) :
+    DAG.Run (Links.compile cs gs es) (budget (size cs gs es)) := generic cs gs es
 
 theorem compiled (cs : Words.CNF B) (gs : GuardList A X B) (es : System A X)
     (simple : Links.Simple gs) :
