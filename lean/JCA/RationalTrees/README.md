@@ -123,3 +123,16 @@ The network theorems use a larger finite signature and apply to rational
 replays. They do not assert that every infinite-tree solution of the
 edge tests has finite data. The passage from the tests to ordinary
 equational answers uses the guarded replay and the compiled equations.
+
+## A control that removes the tick
+
+[Idle.lean](Idle.lean) gives both implications the same demand
+`x = f(x,x)`. Keep every monitor equation except for the forward clock
+ports, where `S(zeroⱼ)` becomes `zeroⱼ`. One-cell cycles now satisfy
+all edge tests. No list ever stops. The bridge observations can take
+the same infinite value as x.
+
+`Idle.accepts` builds an equational answer for this altered system.
+`Idle.rejects` proves that the unmodified compiler rejects the same
+demand. The single change matters even with all the colour and tag
+checks still in place.
