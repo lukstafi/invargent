@@ -9,7 +9,8 @@ a rule backwards.
 [TwoCalls.lean](TwoCalls.lean) proves a new result about the resulting
 **two-call problem**. A fixed family of simultaneous tests can force
 directed reachability even though each test is symmetric. The theorem
-is `JCA.Designated.Tracks.two_calls`. The last section describes how to
+is `JCA.Designated.Tracks.two_calls`. [TrackControls.lean](TrackControls.lean) accepts the forward query for
+a single one-way rule and rejects its reverse. The last section describes how to
 use it in a guarded implication. That section is a mathematical argument.
 The Lean theorem ends at the two-call interface.
 
@@ -103,10 +104,12 @@ those same data. [Directed.lean](Directed.lean) gives the equivalence.
 
 [Catalogue.lean](Catalogue.lean) bounds all enabled marker indices.
 The auxiliary syntax `Raw` allows more marker names and a junk
-constant. No extra marker is needed in the positive direction. The
-witness lists are painted trees on typed stops. Each proof of a
-comparison uses only its own edge markers. A physical implementation
-can use just one new nullary symbol for each enabled marker, one
+constant. [FiniteTracks.lean](FiniteTracks.lean) proves
+`Tracks.finite_reduction`. All raw data, lists and proof expressions
+may be restricted to the fixed finite catalogue. The proof replaces
+each foreign marker by junk and checks that the replacement commutes
+with both evaluations. A physical implementation can use one new
+nullary symbol for each marker in the catalogue, one
 nullary symbol for each colour and each stop, one constructor of arity
 1+arity(g) for each source symbol g and one ternary cell constructor per
 test. These are fixed when R, the source signature and variables are
@@ -143,11 +146,16 @@ and the prefix of Round 40. They are outside `Tracks.two_calls`.
    the other residuals fixed. The premise stays true. The guard, data
    and ports stay fixed, H varies as f(r,r), and both observations
    have the prescribed packed forms. In particular H,E,K cannot be
-   unbound names. Specialize the data representatives to X₀ in both
+   unbound names. H has the open form f(u,u) for the tag representative
+   u. Its root cannot be a free parameter, and each child must vary
+   with u and admit every root. This also determines H in validity.
+   Specialize the data representatives to X₀ in both
    the ordinary and the generic winning evaluations. If G is unbound,
    its value at tag a properly contains both observations, so it cannot
    occur in either. The remaining residuals besides the tag can only
-   be port names. An unbound public name denotes its own residual.
+   be port names. Use an idempotent MGU that leaves its residuals
+   unbound. Each such name denotes its own residual. In particular
+   an unbound port has exactly its prescribed Lᵢ as ordinary value.
 5. Leave the tag as a rigid letter in the ordinary variation. Every
    strict ancestor of a payload carries that letter. The fixed residuals
    cannot supply one of these ancestors, and the bare tag cannot supply
