@@ -39,13 +39,7 @@ theorem used (P : Program r X) [DecidableEq X]
     {xs} (h : pick P table = some xs) (x : X) :
     (fetch P xs x).2 ∈ vocabulary table := by
   obtain ⟨_,m,f⟩ := picked P h
-  have pos : 0 < count xs Prod.fst (profile P x) := by
-    apply Nat.pos_of_ne_zero
-    intro z
-    have e := ((fits_iff ..).mp f _).2 z
-    exact (missing ..).mp e (List.mem_map.mpr ⟨x,P.xs.complete x,rfl⟩)
-  have mem : fetch P xs x ∈ fiber xs Prod.fst (profile P x) := reuse_in _ _ pos
-  exact List.mem_map.mpr ⟨_,List.mem_flatten.mpr ⟨_,m,(member.mp mem).1⟩,rfl⟩
+  exact List.mem_map.mpr ⟨_,List.mem_flatten.mpr ⟨_,m,(Packet.taken P f x).1⟩,rfl⟩
 
 theorem dictionary (B : Basis r d table) : Dictionary r d (vocabulary table) := by
   classical

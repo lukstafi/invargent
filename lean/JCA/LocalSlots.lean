@@ -24,3 +24,7 @@ import JCA.LocalSlots.Samples
 import JCA.LocalSlots.Reader
 import JCA.LocalSlots.Words
 import JCA.LocalSlots.States
+import JCA.LocalSlots.Portable
+import JCA.LocalSlots.Validation
+import JCA.LocalSlots.Forward
+import JCA.LocalSlots.Bridge

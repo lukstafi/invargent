@@ -39,32 +39,42 @@ def fetch (xs : Packet r) (y : Y) : Entry r :=
 
 def assemble (xs : Packet r) (y : Y) := (load M).term (fetch M xs y).2
 
+namespace Packet
+variable {xs : Packet r}
+
+theorem all_used (h : applicable M xs = true) (x : Entry r) (mem : x ∈ xs) :
+    ∃ y, fetch M xs y = x ∧ x.1 = profile M y := by
+  have m : x ∈ fiber xs Prod.fst x.1 := member.mpr ⟨mem,rfl⟩
+  obtain ⟨j,lt,e⟩ := List.mem_iff_getElem.mp m
+  have rel := (fits_iff ..).mp h
+  obtain ⟨y,_,eq,get⟩ := recovers M.xs.unique (profile M) (Nat.lt_of_lt_of_le lt (rel x.1).1)
+  refine ⟨y,?_,eq.symm⟩
+  unfold fetch
+  dsimp only
+  rw [get,eq]
+  exact reuse_at j _ (List.getElem?_eq_some_iff.mpr ⟨lt,e⟩)
+
+theorem taken (h : applicable M xs = true) (y : Y) :
+    fetch M xs y ∈ xs ∧ (fetch M xs y).1 = profile M y := by
+  have pos : 0 < count xs Prod.fst (profile M y) := by
+    apply Nat.pos_of_ne_zero
+    intro z
+    exact (missing ..).mp (((fits_iff ..).mp h _).2 z)
+      (List.mem_map.mpr ⟨y,M.xs.complete _,rfl⟩)
+  exact member.mp (show fetch M xs y ∈ fiber xs Prod.fst (profile M y) from reuse_in _ _ pos)
+
+end Packet
+
 theorem copies (q : X → P.Term Nat) (h : applicable M (packet P q) = true) :
     Copies P M (fun x => (load M).term ((save P).term (q x)))
       (assemble M (packet P q)) := by
-  have rel := (fits_iff _ _ _ _).mp h
   constructor
   · intro x
-    let xs := fiber (packet P q) Prod.fst (profile P x)
-    have m : entry P q x ∈ xs :=
-      member.mpr ⟨List.mem_map.mpr ⟨x,P.xs.complete x,rfl⟩,rfl⟩
-    obtain ⟨j,lt,e⟩ := List.mem_iff_getElem.mp m
-    obtain ⟨y,_,eq,get⟩ := recovers M.xs.unique (profile M)
-      (Nat.lt_of_lt_of_le lt (rel (profile P x)).1)
-    have picked : fetch M (packet P q) y = entry P q x := by
-      unfold fetch
-      dsimp only
-      rw [get,eq]
-      exact reuse_at j _ (List.getElem?_eq_some_iff.mpr ⟨lt,e⟩)
-    exact ⟨y,eq.symm,by rw [assemble,picked]; rfl⟩
+    obtain ⟨y,get,eq⟩ := Packet.all_used M h (entry P q x)
+      (List.mem_map.mpr ⟨x,P.xs.complete x,rfl⟩)
+    exact ⟨y,eq,by rw [assemble,get]; rfl⟩
   · intro y
-    have pos : 0 < count (packet P q) Prod.fst (profile M y) := by
-      apply Nat.pos_of_ne_zero
-      intro z
-      exact (missing _ _ _).mp ((rel _).2 z) (List.mem_map.mpr ⟨y,M.xs.complete _,rfl⟩)
-    have m : fetch M (packet P q) y ∈ fiber (packet P q) Prod.fst (profile M y) :=
-      reuse_in _ _ pos
-    obtain ⟨mem,eq⟩ := member.mp m
+    obtain ⟨mem,eq⟩ := Packet.taken M h y
     obtain ⟨x,_,same⟩ := List.mem_map.mp mem
     rw [← same] at eq
     exact ⟨x,eq,by rw [assemble,← same]; rfl⟩
