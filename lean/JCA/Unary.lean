@@ -25,3 +25,4 @@ import JCA.Unary.Selectors
 import JCA.Unary.GuardTest
 import JCA.Unary.GuardCircuit
 import JCA.Unary.GuardCounts
+import JCA.Unary.Guarded
