@@ -1590,6 +1590,400 @@ print("delayed driver finished")
     )
 
 
+def test_stall_timeout(work, compiler, fixed_driver):
+    # 1. Absent by default; an inherited JCA_COMPILER_TIMEOUT_S does not leak into runs.
+    leaked_env = dict(os.environ, JCA_COMPILER_TIMEOUT_S="0.2")
+    res_default = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        str(fixed_driver),
+    ], env=leaked_env)
+    assert res_default.returncode == 0, res_default.stdout + res_default.stderr
+    assert "stall_timeout=" not in res_default.stdout, res_default.stdout
+    assert "no answer within 1 s" in res_default.stdout, res_default.stdout
+
+    res_default_json = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--program", "alpha",
+        "--option", "-overwrite_ml",
+        "--json",
+        str(fixed_driver),
+    ], env=leaked_env)
+    assert res_default_json.returncode == 0, res_default_json.stdout + res_default_json.stderr
+    assert json.loads(res_default_json.stdout)["stall_timeout"] is None
+
+    # 2. Stand-in driver with a 180 s compiler timeout (and a direct compiler_timeout() call
+    # like thesis-review-61.py) times out in 0.5 s under --stall-timeout 0.5 even with
+    # --check-timeout 60000, and names the value in both text and JSON outputs.
+    long_driver = work / "long_timeout_driver.py"
+    long_driver.write_text('''"""Stand-in driver with 180 s timeout and direct compiler_timeout call."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    out = Path(tmp)
+    for name, cap in (("alpha", 180), ("beta", replay_support.compiler_timeout(60, default_ms=10000))):
+        src = out / f"{name}.gadt"
+        src.write_text("ok", encoding="utf-8")
+        res = subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True, timeout=cap)
+        if res.returncode:
+            raise RuntimeError(f"{name} failed (rc={res.returncode})")
+        else:
+            subprocess.run(["ocaml", str(src.with_suffix(".ml"))], text=True, capture_output=True, check=True, timeout=15)
+print("long timeout driver finished")
+''', encoding="utf-8")
+
+    res_text = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--check-timeout", "60000",
+        "--program", "alpha",
+        str(long_driver),
+    ])
+    assert res_text.returncode == 0, res_text.stdout + res_text.stderr
+    assert "mode=stall, stall_timeout=0.5 s," in res_text.stdout, res_text.stdout
+    assert "no answer within 0.5 s" in res_text.stdout, res_text.stdout
+
+    res_json = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--check-timeout", "60000",
+        "--program", "beta",
+        "--json",
+        str(long_driver),
+    ])
+    assert res_json.returncode == 0, res_json.stdout + res_json.stderr
+    data = json.loads(res_json.stdout)
+    assert data["stall_timeout"] == 0.5, data
+    assert len(data["injected"]) == 1 and data["injected"][0]["stalled"] is True, data["injected"]
+    assert len(data["ocaml_runs"]) == 1, data["ocaml_runs"]
+    differing = [p for p in data["report"]["programs"] if p["status"] == "differs"]
+    assert len(differing) == 1 and "beta" in differing[0]["label"], differing
+    assert any("no answer within 0.5 s" in d for d in differing[0]["differences"]), differing
+
+    # Integer value formats without a trailing .0 in text output.
+    res_int = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "1",
+        "--program", "alpha",
+        str(long_driver),
+    ])
+    assert res_int.returncode == 0, res_int.stdout + res_int.stderr
+    assert "mode=stall, stall_timeout=1 s," in res_int.stdout, res_int.stdout
+    assert "no answer within 1 s" in res_int.stdout, res_int.stdout
+
+    # 3. Strict mode also honors --stall-timeout through replay_support.guard().
+    res_strict = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--strict",
+        "--program", "alpha",
+        "--show-output",
+        "--json",
+        str(long_driver),
+    ])
+    assert res_strict.returncode == 0, res_strict.stdout + res_strict.stderr
+    strict_data = json.loads(res_strict.stdout)
+    assert strict_data["stall_timeout"] == 0.5, strict_data
+    assert strict_data["revision"] is None and strict_data["returncode"] == 1, strict_data
+    assert strict_data["injected"][0]["stalled"] is True, strict_data["injected"]
+    assert "TimeoutExpired" in strict_data["stderr"] and "0.5" in strict_data["stderr"], strict_data["stderr"]
+
+    # 3b. Drivers that omit timeout= on subprocess.run (such as thesis-review-54.py) still
+    # time out at --stall-timeout in both report mode and strict mode.
+    no_timeout_driver = work / "no_timeout_driver.py"
+    no_timeout_driver.write_text('''"""Stand-in driver compiling without a subprocess timeout."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "alpha.gadt"
+    src.write_text("ok", encoding="utf-8")
+    res = subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True)
+    if res.returncode:
+        raise RuntimeError(f"alpha failed (rc={res.returncode})")
+    else:
+        subprocess.run(["ocaml", str(src.with_suffix(".ml"))], text=True, capture_output=True, check=True, timeout=15)
+print("no timeout driver finished")
+''', encoding="utf-8")
+
+    res_notimeout = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--program", "alpha",
+        "--json",
+        str(no_timeout_driver),
+    ])
+    assert res_notimeout.returncode == 0, res_notimeout.stdout + res_notimeout.stderr
+    notimeout_data = json.loads(res_notimeout.stdout)
+    assert notimeout_data["stall_timeout"] == 0.5, notimeout_data
+    assert notimeout_data["injected"][0]["stalled"] is True, notimeout_data["injected"]
+    assert notimeout_data["ocaml_runs"] == [], notimeout_data["ocaml_runs"]
+    assert any(
+        "no answer within 0.5 s" in d
+        for p in notimeout_data["report"]["programs"] if p["status"] == "differs"
+        for d in p["differences"]
+    ), notimeout_data["report"]
+
+    res_notimeout_strict = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--strict",
+        "--program", "alpha",
+        "--show-output",
+        "--json",
+        str(no_timeout_driver),
+    ])
+    assert res_notimeout_strict.returncode == 0, res_notimeout_strict.stdout + res_notimeout_strict.stderr
+    notimeout_strict = json.loads(res_notimeout_strict.stdout)
+    assert notimeout_strict["returncode"] == 1 and "TimeoutExpired" in notimeout_strict["stderr"], notimeout_strict
+
+    # 4. Invalid CLI and Python API arguments fail closed.
+    for bad_args in (
+        ["--mode", "none", "--stall-timeout", "1"],
+        ["--mode", "reject", "--program", "alpha", "--stall-timeout", "1"],
+        ["--mode", "stall", "--program", "alpha", "--stall-timeout", "0"],
+        ["--mode", "stall", "--program", "alpha", "--stall-timeout", "-2"],
+        ["--mode", "stall", "--program", "alpha", "--stall-timeout", "nan"],
+        ["--mode", "stall", "--program", "alpha", "--stall-timeout", "inf"],
+        ["--mode", "stall", "--program", "alpha", "--stall-timeout", "abc"],
+    ):
+        bad_res = run_cli(["--compiler", str(compiler), *bad_args, str(long_driver)])
+        assert bad_res.returncode == 2, (bad_args, bad_res.returncode, bad_res.stderr)
+
+    for bad_kw in (
+        dict(mode="reject", stall_timeout=1),
+        dict(mode="stall", stall_timeout=True),
+        dict(mode="stall", stall_timeout=0),
+        dict(mode="stall", stall_timeout=-1),
+        dict(mode="stall", stall_timeout=float("nan")),
+    ):
+        try:
+            replay_controls.run_control(
+                long_driver, compiler, target=replay_controls.Target(program="alpha"), **bad_kw
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for {bad_kw!r}")
+
+    # 5. Runtime cap acknowledgment catches missing or partial support and follows Python's
+    # real import resolution (with a short outer --timeout so any regression returns promptly).
+    support_src = REPLAY_SUPPORT.read_text(encoding="utf-8")
+    old_support = support_src.replace(
+        "def _env_compiler_timeout_s():",
+        "def _env_compiler_timeout_s():\n    return None\n\ndef _unused_env_compiler_timeout_s():",
+        1,
+    )
+    assert old_support != support_src
+    # Partial support: honors JCA_COMPILER_TIMEOUT_S when timeout= is passed, but leaves
+    # calls omitting timeout= uncapped (and unacknowledged).
+    partial_support = support_src.replace(
+        "def _apply_compiler_timeout(args, kwargs):",
+        "def _apply_compiler_timeout(args, kwargs):\n"
+        "    if kwargs.get('timeout') is not None:\n"
+        "        kwargs['timeout'] = compiler_timeout(kwargs['timeout'], args[1:])\n"
+        "    return\n\n"
+        "def _unused_apply_compiler_timeout(args, kwargs):",
+        1,
+    )
+    assert partial_support != support_src
+
+    repo = work / "stall_repo"
+    collab = repo / "jca" / "agent-collab"
+    collab.mkdir(parents=True)
+    shutil.copyfile(REPLAY_CONTROLS, collab / "replay_controls.py")
+    (collab / "long_timeout_driver.py").write_text(long_driver.read_text(encoding="utf-8"), encoding="utf-8")
+    (collab / "no_timeout_driver.py").write_text(no_timeout_driver.read_text(encoding="utf-8"), encoding="utf-8")
+
+    git_env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="Test",
+        GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test",
+        GIT_COMMITTER_EMAIL="test@example.com",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_SYSTEM="/dev/null",
+    )
+
+    def _git_commit_support(content, msg):
+        (collab / "replay_support.py").write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg],
+                       cwd=repo, env=git_env, check=True)
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, env=git_env, text=True, capture_output=True, check=True
+        ).stdout.strip()
+
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    old_rev = _git_commit_support(old_support, "old support")
+    partial_rev = _git_commit_support(partial_support, "partial support")
+    _git_commit_support(support_src, "full support")
+
+    # 5a. --compare-base against old support (no cap) and partial support (skips timeout=None)
+    # refuses before sleeping instead of hanging until --timeout 5.
+    for rev, drv in ((old_rev, "jca/agent-collab/long_timeout_driver.py"),
+                     (partial_rev, "jca/agent-collab/no_timeout_driver.py")):
+        res_bad_base = subprocess.run(
+            [
+                sys.executable, str(collab / "replay_controls.py"),
+                "--compiler", str(compiler),
+                "--mode", "stall",
+                "--stall-timeout", "0.5",
+                "--timeout", "5",
+                "--program", "alpha",
+                "--compare-base", rev,
+                "--json",
+                drv,
+            ],
+            cwd=repo,
+            text=True,
+            capture_output=True,
+        )
+        assert res_bad_base.returncode == 2, (rev, res_bad_base.returncode, res_bad_base.stdout, res_bad_base.stderr)
+        bad_base, good_wt = json.loads(res_bad_base.stdout)
+        assert bad_base["timed_out"] is False, bad_base
+        assert bad_base["injected"][0]["injected_ok"] is False, bad_base["injected"]
+        assert bad_base["injected"][0].get("stalled") is not True, bad_base["injected"]
+        assert any("was not applied by replay_support.compiler_timeout" in e for e in bad_base["errors"]), bad_base
+        assert good_wt["errors"] == [] and good_wt["injected"][0]["stalled"] is True, good_wt
+
+    # 5b. --compare-base against full support succeeds on both legs under --check-timeout 60000.
+    res_new_base = subprocess.run(
+        [
+            sys.executable, str(collab / "replay_controls.py"),
+            "--compiler", str(compiler),
+            "--mode", "stall",
+            "--stall-timeout", "0.5",
+            "--check-timeout", "60000",
+            "--timeout", "5",
+            "--program", "alpha",
+            "--compare-base", "HEAD",
+            "--json",
+            "jca/agent-collab/long_timeout_driver.py",
+        ],
+        cwd=repo,
+        text=True,
+        capture_output=True,
+    )
+    assert res_new_base.returncode == 0, res_new_base.stdout + res_new_base.stderr
+    base_res, wt_res = json.loads(res_new_base.stdout)
+    for item in (base_res, wt_res):
+        assert item["stall_timeout"] == 0.5, item
+        assert item["injected"][0]["stalled"] is True, item
+        assert any(
+            "no answer within 0.5 s" in d
+            for p in item["report"]["programs"] if p["status"] == "differs"
+            for d in p["differences"]
+        ), item["report"]
+
+    # 5c. A nested driver (like refined-datatypes/replay.py) that prepends its own older
+    # checkout's agent-collab directory to sys.path fails closed before sleeping, even when
+    # JCA_COMPILER_TIMEOUT_APPLIED_S is leaked in the caller's environment.
+    nested_root = work / "old_nested_checkout"
+    nested_sub = nested_root / "refined-datatypes"
+    nested_sub.mkdir(parents=True)
+    (nested_root / "replay_support.py").write_text(old_support, encoding="utf-8")
+    nested_driver = nested_sub / "replay.py"
+    nested_driver.write_text('''"""Stand-in nested driver prepending its own parent checkout before importing replay_support."""
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import subprocess
+from tempfile import TemporaryDirectory
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "unique.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True)
+''', encoding="utf-8")
+    spoof_env = dict(os.environ, JCA_COMPILER_TIMEOUT_APPLIED_S="0.1")
+    res_nested = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--timeout", "5",
+        "--program", "unique",
+        "--json",
+        str(nested_driver),
+    ], env=spoof_env)
+    assert res_nested.returncode == 2, (res_nested.returncode, res_nested.stdout, res_nested.stderr)
+    nested_data = json.loads(res_nested.stdout)
+    assert nested_data["timed_out"] is False, nested_data
+    assert nested_data["injected"][0]["injected_ok"] is False, nested_data["injected"]
+    assert any("was not applied by replay_support.compiler_timeout" in e for e in nested_data["errors"]), nested_data
+
+    # 5d. An external driver beside an older sibling replay_support.py fails closed normally,
+    # and succeeds under PYTHONSAFEPATH=1 where Python skips the script directory and imports
+    # head's replay_support.py from PYTHONPATH.
+    shadow_dir = work / "shadow_old_checkout"
+    shadow_dir.mkdir()
+    (shadow_dir / "replay_support.py").write_text(old_support, encoding="utf-8")
+    shadow_driver = shadow_dir / "no_timeout_driver.py"
+    shadow_driver.write_text(no_timeout_driver.read_text(encoding="utf-8"), encoding="utf-8")
+
+    normal_env = dict(os.environ)
+    normal_env.pop("PYTHONSAFEPATH", None)
+    res_shadow = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--timeout", "5",
+        "--program", "alpha",
+        "--json",
+        str(shadow_driver),
+    ], env=normal_env)
+    assert res_shadow.returncode == 2, (res_shadow.returncode, res_shadow.stdout, res_shadow.stderr)
+    shadow_data = json.loads(res_shadow.stdout)
+    assert shadow_data["timed_out"] is False, shadow_data
+    assert any("was not applied by replay_support.compiler_timeout" in e for e in shadow_data["errors"]), shadow_data
+
+    if sys.version_info >= (3, 11):
+        safepath_env = dict(normal_env, PYTHONSAFEPATH="1")
+        res_safepath = run_cli([
+            "--compiler", str(compiler),
+            "--mode", "stall",
+            "--stall-timeout", "0.5",
+            "--timeout", "5",
+            "--program", "alpha",
+            "--json",
+            str(shadow_driver),
+        ], env=safepath_env)
+        assert res_safepath.returncode == 0, (
+            res_safepath.returncode, res_safepath.stdout, res_safepath.stderr
+        )
+        safepath_data = json.loads(res_safepath.stdout)
+        assert safepath_data["stall_timeout"] == 0.5, safepath_data
+        assert safepath_data["injected"][0]["stalled"] is True, safepath_data["injected"]
+        assert any(
+            "no answer within 0.5 s" in d
+            for p in safepath_data["report"]["programs"] if p["status"] == "differs"
+            for d in p["differences"]
+        ), safepath_data["report"]
+
+
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)
     mod = importlib.util.module_from_spec(spec)
@@ -1618,6 +2012,7 @@ def main():
         test_git_base_and_compare_base(work, compiler)
         test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
         test_signed_status_and_launch_errors(work, compiler)
+        test_stall_timeout(work, compiler, fixed_driver)
         test_replay_all_registration()
 
     print(
