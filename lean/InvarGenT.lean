@@ -49,3 +49,4 @@ import InvarGenT.Lattice.Point
 import InvarGenT.Lattice.Product
 import InvarGenT.Lattice.Pairs
 import InvarGenT.Lattice.Propositional
+import InvarGenT.Lattice.PairDecision
