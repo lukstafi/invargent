@@ -31,7 +31,7 @@ def decideRun (xs : Roster A) (ss : Roster S) (vs : Space (Column S m)) (D C : L
     (scan_mono size (Nat.le_refl _))
   let domains := endSize vs.list.length + xs.items.length * midSize vs.list.length
   ⟨final.result,D.length+dl.ticks+hl.ticks+domains+rows.ticks+final.ticks,
-    by rw [final.correct,rows.correct]; rfl,
+    by rw [final.correct,rows.correct],
     by
       have partition := Nat.add_le_add (Nat.add_le_add
         (Nat.le_add_right D.length C.length) dl.bound) hl.bound
