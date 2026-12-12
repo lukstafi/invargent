@@ -100,3 +100,4 @@ import JCA.PurePin.Lift
 import JCA.PurePin.Edges
 import JCA.PurePin.Necessary
 import JCA.PurePin.Translate
+import JCA.PurePin.Criterion
