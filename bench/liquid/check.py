@@ -19,6 +19,12 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
+BENCH_DIR = os.path.dirname(HERE)
+sys.dont_write_bytecode = True
+if BENCH_DIR not in sys.path:
+    sys.path.insert(0, BENCH_DIR)
+
+import evaluate  # noqa: E402
 
 # Port module -> (DSolve program, InvarGenT example).
 PORTS = {
@@ -45,8 +51,12 @@ ANNOTATION = re.compile(r"^\{-@.*@-\}\s*$")
 
 def verdict(module):
     """Build the package; the LiquidHaskell verdict on [module]."""
-    out = subprocess.run(["cabal", "build"], cwd=HERE, capture_output=True, text=True)
-    text = re.sub(r"\x1b\[[0-9;]*m", "", out.stdout + out.stderr)
+    out = subprocess.run(["cabal", "build"], cwd=HERE, capture_output=True)
+    combined = evaluate.join_output(
+        evaluate.decode_output(out.stdout),
+        evaluate.decode_output(out.stderr),
+    )
+    text = re.sub(r"\x1b\[[0-9;]*m", "", combined)
     # The verdict line follows the module's "Compiling" line.
     m = re.search(r"Compiling %s\b.*?\n.*?LIQUID: (SAFE|UNSAFE)" % module, text, re.S)
     if m:
@@ -57,19 +67,23 @@ def verdict(module):
 
 
 def with_text(path, text, module):
-    original = open(path).read()
+    with open(path, encoding="utf-8") as f:
+        original = f.read()
     try:
-        open(path, "w").write(text)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
         return verdict(module)
     finally:
-        open(path, "w").write(original)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(original)
 
 
 def main():
     rows = []
     for module, (program, example) in PORTS.items():
         path = os.path.join(SRC, module + ".hs")
-        source = open(path).read()
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
         lines = source.splitlines(keepends=True)
         annots = [i for i, l in enumerate(lines) if ANNOTATION.match(l)]
         # As written. A trailing blank line forces a recheck.
@@ -108,7 +122,7 @@ def main():
             print("check.py: " + f, file=sys.stderr)
         print("check.py: not writing ../liquidhaskell.tsv", file=sys.stderr)
         sys.exit(1)
-    with open(os.path.join(HERE, "..", "liquidhaskell.tsv"), "w") as f:
+    with open(os.path.join(HERE, "..", "liquidhaskell.tsv"), "w", encoding="utf-8") as f:
         f.write("# LiquidHaskell ports (bench/liquid), written by bench/liquid/check.py\n")
         f.write("# after every check passed: SAFE as written, each annotation line needed,\n")
         f.write("# each mutation caught.\n")

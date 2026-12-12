@@ -344,13 +344,14 @@ def load_fixtures(
         [check_flags_exe, "--list", suite_path, manifest_path],
         cwd=ev.ROOT,
         capture_output=True,
-        text=True,
         timeout=30,
     )
+    stdout = ev.decode_output(proc.stdout)
+    stderr = ev.decode_output(proc.stderr)
     if proc.returncode != 0:
-        msg = (proc.stderr or proc.stdout).strip()
+        msg = (stderr or stdout).strip()
         raise RuntimeError(f"CheckProgramFlags --list failed (exit {proc.returncode}): {msg}")
-    return parse_fixture_listing(proc.stdout)
+    return parse_fixture_listing(stdout)
 
 
 def select_fixtures(fixtures, *, scope="all", programs=None):

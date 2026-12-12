@@ -18,7 +18,9 @@ import sys
 if "--noisy" in sys.argv:
     print("stdout start " + "junk " * 100 + "stdout end")
     print("stderr end", file=sys.stderr)
-sys.exit(0 if "good" in open(sys.argv[-1]).read() else 2)
+with open(sys.argv[-1], encoding="utf-8") as f:
+    text = f.read()
+sys.exit(0 if "good" in text else 2)
 """
 
 DRIVER_PREAMBLE = '''"""Stand-in driver."""
@@ -105,8 +107,14 @@ def replay(work, revision, before="", variable="0123456", compiler="compiler", t
     env.pop("JCA_SAVE_PROGRAMS", None)
     if variable:
         env["JCA_COMPILER_REVISION"] = variable
-    return subprocess.run([sys.executable, driver, work / compiler, work], env=env,
-                          text=True, capture_output=True)
+    res = subprocess.run([sys.executable, driver, work / compiler, work], env=env,
+                         text=True, capture_output=True)
+    # A file finalizer can raise without changing the child's exit status.
+    assert not any(
+        line.startswith("ResourceWarning: unclosed file ")
+        for line in res.stderr.splitlines()
+    ), res.stderr
+    return res
 
 
 def main():

@@ -26,16 +26,20 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 diffing, target matching under the lexer's aliases (checked against
 src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
 locale independence, invalid UTF-8 on normal and timeout paths, binary Git
-reads, and an AST guard over `evaluate.py`), and CLI selection validation for
+reads, `parity_tally.load_fixtures`, `bench/liquid/check.py`, `read_text`,
+and an AST guard over `evaluate.py`, `parity_tally.py`, `liquid/check.py`,
+and `doc/icfp27/gen_numbers.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, `floor_division.py`, and
 `setup.sh` (one-solver modes, unsupported-platform exit rules, and argument
 refusal, run against stub tools on PATH).
 With CI's warning setting, the smoke wrappers read only lines beginning
-with `ResourceWarning: unclosed file ` in these two drivers' stderr.
+with `ResourceWarning: unclosed file ` in `evaluate.py`, `floor_division.py`,
+and `gen_numbers.py`'s stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
 import ast
+import codecs
 import collections
 import contextlib
 import csv
@@ -68,6 +72,7 @@ COMPARE_PY = os.path.join(BENCH_DIR, "compare.py")
 EVALUATE_PY = os.path.join(BENCH_DIR, "evaluate.py")
 FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 GEN_NUMBERS_PY = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
+LIQUID_CHECK_PY = os.path.join(BENCH_DIR, "liquid", "check.py")
 PARITY_TALLY_PY = os.path.join(BENCH_DIR, "parity_tally.py")
 SETUP_SH = os.path.join(BENCH_DIR, "setup.sh")
 sys.path.insert(0, BENCH_DIR)
@@ -107,9 +112,7 @@ def temp_parent():
     return parent if parent and os.path.isdir(parent) else None
 
 
-def read_text(path):
-    with open(path) as f:
-        return f.read()
+read_text = evaluate.read_text
 
 
 def read_csv_rows(path):
@@ -124,14 +127,14 @@ def run_compare(baseline, rerun, *extra_args):
     )
 
 
-def run_bench(script, cli_args, env):
+def run_bench(script, cli_args, env, *, timeout=180):
     proc = subprocess.run(
         [sys.executable, "-B", script] + cli_args,
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=timeout,
     )
     # A file finalizer can raise without changing the child's exit status.
     if any(line.startswith("ResourceWarning: unclosed file ")
@@ -152,7 +155,7 @@ def _parse_tex_macros(tex_text):
     return dict(re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text))
 
 
-def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
+def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out", env=None):
     fake_root = os.path.join(tmp, "root")
     results_dir = os.path.join(fake_root, "bench", "results")
     if not os.path.isdir(results_dir):
@@ -168,9 +171,8 @@ def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
         f.write(raw_csv)
     out_dir = os.path.join(tmp, out_name)
     os.makedirs(out_dir, exist_ok=True)
-    proc = subprocess.run(
-        [sys.executable, "-B", GEN_NUMBERS_PY, "--root", fake_root, "--out", out_dir],
-        capture_output=True, text=True, timeout=60,
+    proc = run_bench(
+        GEN_NUMBERS_PY, ["--root", fake_root, "--out", out_dir], env, timeout=60
     )
     return proc, out_dir
 
@@ -6492,6 +6494,24 @@ class ResourceWarningWrapperTest(unittest.TestCase):
                             run_bench(script, [], env)
                     self.assertEqual(procs[0].returncode, 0, procs[0].stderr)
 
+    def test_gen_numbers_wrapper_raises_on_unclosed_file_warning(self):
+        env = dict(os.environ, PYTHONWARNINGS="error::ResourceWarning")
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-leak-", dir=temp_parent()
+        ) as scratch:
+            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src:
+                raw_csv = src.read()
+            proc, _ = _gen_numbers_on_raw(scratch, raw_csv, env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            leaking = os.path.join(scratch, "leaking_gen_numbers.py")
+            with open(leaking, "w", encoding="utf-8") as f:
+                f.write("leaked = open(__file__, encoding='utf-8')\ndel leaked\n")
+            with mock.patch.object(sys.modules[__name__], "GEN_NUMBERS_PY", leaking):
+                with self.assertRaises(AssertionError) as caught:
+                    _gen_numbers_on_raw(scratch, raw_csv, out_name="out-leak", env=env)
+            self.assertIn("ResourceWarning: unclosed file ", str(caught.exception))
+
 
 class ToolOutputDecodingTest(unittest.TestCase):
     def test_run_split_decodes_invalid_utf8_on_normal_exit(self):
@@ -6709,17 +6729,13 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 self.assertTrue(payload["csv_has_utf8_arrow"])
         self.assertTrue(tested_c)
 
-    def test_evaluate_has_no_locale_default_text_io_ast(self):
-        """Static guard over bench/evaluate.py only.
+    def _text_io_ast_violations(self, path):
+        tree = ast.parse(evaluate.read_text(path), filename=path)
+        parents = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
 
-        Checks every `open(...)` call whose mode is not a string literal
-        containing 'b' (requiring a non-None `encoding` keyword) and every
-        `subprocess.{run,Popen,check_output,check_call,call}` call (forbidding
-        `text`, `universal_newlines`, `encoding`, and `errors` keywords so all
-        captured output decodes through `decode_output`). Does not inspect
-        other modules under bench/ or dynamic wrappers around open/subprocess.
-        """
-        tree = ast.parse(evaluate.read_text(EVALUATE_PY), filename=EVALUATE_PY)
         violations = []
         subproc_fns = {"run", "Popen", "check_output", "check_call", "call"}
         forbidden_subproc_kw = {"text", "universal_newlines", "encoding", "errors"}
@@ -6728,6 +6744,9 @@ class ToolOutputDecodingTest(unittest.TestCase):
             if not isinstance(node, ast.Call):
                 continue
             if isinstance(node.func, ast.Name) and node.func.id == "open":
+                parent = parents.get(node)
+                if not (isinstance(parent, ast.withitem) and parent.context_expr is node):
+                    violations.append(f"L{node.lineno}: open() outside with statement")
                 mode_node = node.args[1] if len(node.args) >= 2 else None
                 for kw in node.keywords:
                     if kw.arg == "mode":
@@ -6739,10 +6758,14 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 )
                 if not is_binary:
                     enc_kw = next((kw for kw in node.keywords if kw.arg == "encoding"), None)
-                    if enc_kw is None or (
-                        isinstance(enc_kw.value, ast.Constant) and enc_kw.value.value is None
-                    ):
+                    if enc_kw is None:
                         violations.append(f"L{node.lineno}: open() without encoding=")
+                    elif isinstance(enc_kw.value, ast.Constant):
+                        val = enc_kw.value.value
+                        if not isinstance(val, str) or codecs.lookup(val).name != "utf-8":
+                            violations.append(
+                                f"L{node.lineno}: open() with non-UTF-8 encoding={val!r}"
+                            )
             elif (
                 isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name)
@@ -6756,8 +6779,202 @@ class ToolOutputDecodingTest(unittest.TestCase):
                     violations.append(
                         f"L{node.lineno}: subprocess.{node.func.attr}() with {', '.join(bad)}"
                     )
+        return violations
 
-        self.assertEqual(violations, [], "\n".join(violations))
+    def test_evaluate_has_no_locale_default_text_io_ast(self):
+        """Static guard over the closed four-script allowlist.
+
+        Inspects only `bench/evaluate.py`, `bench/parity_tally.py`,
+        `bench/liquid/check.py`, and `doc/icfp27/gen_numbers.py`. For every
+        direct `open(...)` call, requires it to be the context expression of a
+        `with` item and, unless its mode is a string literal containing 'b',
+        requires an `encoding` keyword whose literal value (when constant) is
+        UTF-8. For every `subprocess.{run,Popen,check_output,check_call,call}`
+        call, forbids `text`, `universal_newlines`, `encoding`, and `errors`
+        keywords so captured tool output decodes through `decode_output`.
+        Deliberately does not inspect other modules, `pathlib.Path` I/O,
+        dynamic wrappers around `open`/`subprocess`, or non-literal encoding
+        expressions.
+        """
+        allowlist = (
+            EVALUATE_PY,
+            PARITY_TALLY_PY,
+            LIQUID_CHECK_PY,
+            GEN_NUMBERS_PY,
+        )
+        for path in allowlist:
+            with self.subTest(path=os.path.relpath(path, ROOT)):
+                violations = self._text_io_ast_violations(path)
+                self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_parity_tally_load_fixtures_decodes_utf8_and_invalid_bytes(self):
+        probe = textwrap.dedent(
+            r"""
+            import json, os, sys, tempfile
+            sys.path.insert(0, sys.argv[1])
+            import parity_tally
+
+            with tempfile.TemporaryDirectory() as scratch:
+                ok_exe = os.path.join(scratch, "ok_flags")
+                with open(ok_exe, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"#!{sys.executable}\n"
+                        "import sys\n"
+                        "sys.stdout.buffer.write("
+                        "b'program\\tin_suite\\tin_manifest\\tflags\\texpected_rejection\\tmust_decide\\r\\n'"
+                        "b'demo\\tactive\\t1\\t\\tnote \\xe2\\x86\\x92 \\xff\\t0\\r\\n')\n"
+                    )
+                os.chmod(ok_exe, 0o755)
+                rows = parity_tally.load_fixtures(
+                    check_flags_exe=ok_exe, suite_path="s", manifest_path="m"
+                )
+
+                bad_exe = os.path.join(scratch, "bad_flags")
+                with open(bad_exe, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"#!{sys.executable}\n"
+                        "import sys\n"
+                        "sys.stderr.buffer.write(b'boom \\xe2\\x86\\x92 \\xff\\n')\n"
+                        "sys.exit(2)\n"
+                    )
+                os.chmod(bad_exe, 0o755)
+                err_msg = None
+                try:
+                    parity_tally.load_fixtures(
+                        check_flags_exe=bad_exe, suite_path="s", manifest_path="m"
+                    )
+                except RuntimeError as exc:
+                    err_msg = str(exc)
+
+            print(json.dumps({"rows": rows, "err_msg": err_msg}))
+            """
+        )
+        env = dict(os.environ)
+        env.pop("LANG", None)
+        for key in list(env):
+            if key.startswith("LC_"):
+                env.pop(key)
+        env["LC_ALL"] = "C"
+        env["PYTHONUTF8"] = "0"
+        env["PYTHONCOERCECLOCALE"] = "0"
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, BENCH_DIR],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(len(payload["rows"]), 1)
+        self.assertEqual(payload["rows"][0]["expected_rejection"], "note → \\xff")
+        self.assertIn("boom → \\xff", payload["err_msg"])
+
+    def test_liquid_check_closes_files_and_uses_utf8(self):
+        probe = textwrap.dedent(
+            r"""
+            import contextlib, gc, importlib.util, io, json, os, sys, tempfile
+            check_path = sys.argv[1]
+            spec = importlib.util.spec_from_file_location("liquid_check", check_path)
+            check = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(check)
+
+            with tempfile.TemporaryDirectory() as scratch:
+                here = os.path.join(scratch, "liquid")
+                src = os.path.join(here, "src")
+                os.makedirs(src)
+                hs_path = os.path.join(src, "Demo.hs")
+                original = "-- \u2200x \u2192 x\n{-@ f :: Int -> Int @-}\nf x = x\n"
+                with open(hs_path, "w", encoding="utf-8") as f:
+                    f.write(original)
+
+                fake_bin = os.path.join(scratch, "bin")
+                os.makedirs(fake_bin)
+                fake_cabal = os.path.join(fake_bin, "cabal")
+                with open(fake_cabal, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"#!{sys.executable}\n"
+                        "import os, sys\n"
+                        "with open(os.path.join(os.getcwd(), 'src', 'Demo.hs'), encoding='utf-8') as src:\n"
+                        "    body = src.read()\n"
+                        "sys.stdout.buffer.write(b'\\x1b[32mCompiling Demo \\xe2\\x86\\x92 \\xff\\x1b[0m\\n')\n"
+                        "verdict = b'LIQUID: SAFE\\n' if '{-@' in body else b'LIQUID: UNSAFE\\n'\n"
+                        "sys.stderr.buffer.write(verdict)\n"
+                        "sys.exit(0 if '{-@' in body else 1)\n"
+                    )
+                os.chmod(fake_cabal, 0o755)
+                os.environ["PATH"] = fake_bin + os.pathsep + os.environ.get("PATH", "")
+
+                check.HERE = here
+                check.SRC = src
+                check.PORTS = {"Demo": ("demo", "liquid_demo_\u2192")}
+                check.MUTATIONS = {}
+
+                v_mut = check.with_text(hs_path, "-- \u2200x \u2192 x\nf x = x\n", "Demo")
+                with open(hs_path, "rb") as f:
+                    restored = f.read()
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    check.main()
+                tsv_path = os.path.join(scratch, "liquidhaskell.tsv")
+                with open(tsv_path, "rb") as f:
+                    tsv_bytes = f.read()
+                gc.collect()
+
+            print(json.dumps({
+                "v_mut": v_mut,
+                "restored_ok": restored == original.encode("utf-8"),
+                "tsv": tsv_bytes.decode("utf-8"),
+            }))
+            """
+        )
+        env = dict(os.environ)
+        env.pop("LANG", None)
+        for key in list(env):
+            if key.startswith("LC_"):
+                env.pop(key)
+        env["LC_ALL"] = "C"
+        env["PYTHONUTF8"] = "0"
+        env["PYTHONCOERCECLOCALE"] = "0"
+        env["PYTHONWARNINGS"] = "error::ResourceWarning"
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, LIQUID_CHECK_PY],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("ResourceWarning", proc.stderr)
+        self.assertIn("Demo      SAFE, 1 annotation lines, 1 needed", proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["v_mut"], "UNSAFE")
+        self.assertTrue(payload["restored_ok"])
+        self.assertIn("liquid_demo_→\tDemo\tSAFE\t1\tyes\n", payload["tsv"])
+
+    def test_read_text_reads_utf8_under_c_locale(self):
+        self.assertIs(read_text, evaluate.read_text)
+        probe = textwrap.dedent(
+            r"""
+            import json, os, sys, tempfile
+            sys.path.insert(0, sys.argv[1])
+            import evaluate
+            with tempfile.TemporaryDirectory() as scratch:
+                p = os.path.join(scratch, "sample.txt")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("\u2200n. n \u2192 n\n")
+                print(json.dumps({"text": evaluate.read_text(p)}))
+            """
+        )
+        env = dict(os.environ)
+        env.pop("LANG", None)
+        for key in list(env):
+            if key.startswith("LC_"):
+                env.pop(key)
+        env["LC_ALL"] = "C"
+        env["PYTHONUTF8"] = "0"
+        env["PYTHONCOERCECLOCALE"] = "0"
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, BENCH_DIR],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["text"], "∀n. n → n\n")
 
 
 class TestSetupSh(unittest.TestCase):
