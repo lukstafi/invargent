@@ -14755,16 +14755,53 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let ok_even =
               "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer (2 * n) → Bool = fun x -> need_even x\n" in
-            let _, annot_ok = infer_source ~search:InvarGenT.New_search ~check:false keep_ground in
-            InvarGenT.check_annotated annot_ok;
-            let _, annot_comp = infer_source ~search:InvarGenT.New_search ~check:false ok_comp in
-            InvarGenT.check_annotated annot_comp;
-            let _, annot_crown = infer_source ~search:InvarGenT.New_search ~check:false ok_crown in
-            InvarGenT.check_annotated annot_crown;
-            let _, annot_even = infer_source ~search:InvarGenT.New_search ~check:false ok_even in
-            InvarGenT.check_annotated annot_even;
-            let _, annot_nonpar = infer_source ~search:InvarGenT.New_search ~check:false ok_nonparallel in
-            InvarGenT.check_annotated annot_nonpar;
+            let bad_num_eq =
+              "external let need_int : ∀x, k[k = x]. Num x → Bool = \"fun _ -> true\"\n\
+               let bad : ∀x[1/5 ≤ x ∧ x ≤ 2/5]. Num x → Bool = fun v -> need_int v\n" in
+            let bad_num_band =
+              "external let need_band : ∀x, k[x ≤ k ∧ k ≤ 2 * x]. Num x → Bool = \"fun _ -> true\"\n\
+               let bad : ∀x[1/1000 ≤ x ∧ x ≤ 2/1000]. Num x → Bool = fun v -> need_band v\n" in
+            let bad_num_shift =
+              "external let need_shift : ∀x, k[x ≤ k ∧ k ≤ x + 1/2]. Num x → Bool = \"fun _ -> true\"\n\
+               let bad : ∀x[0 ≤ x ∧ x ≤ 1]. Num x → Bool = fun v -> need_shift v\n" in
+            let ok_num_pinned =
+              "external let need_int : ∀x, k[k = x]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x, n[x = n]. Num x → Bool = fun v -> need_int v\n" in
+            let ok_num_pinned_ineq =
+              "external let need_int : ∀x, k[k = x]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x, n[n ≤ x ∧ x ≤ n]. Num x → Bool = fun v -> need_int v\n" in
+            let ok_num_int_bound =
+              "external let need_band : ∀x, k[0 ≤ k ∧ k ≤ x]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x[0 ≤ x ∧ x ≤ 1/2]. Num x → Bool = fun v -> need_band v\n" in
+            let ok_num_unit_band =
+              "external let need_band : ∀x, k[x ≤ k ∧ k ≤ x + 1]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x[0 ≤ x]. Num x → Bool = fun v -> need_band v\n" in
+            let ok_num_bounded_unit =
+              "external let need_band : ∀x, k[x ≤ k ∧ k ≤ x + 1]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x[0 ≤ x ∧ x ≤ 1]. Num x → Bool = fun v -> need_band v\n" in
+            let ok_num_straddle =
+              "external let need_band : ∀x, k[-1 * x ≤ k ∧ k ≤ x]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x[0 ≤ x ∧ x ≤ 1/2]. Num x → Bool = fun v -> need_band v\n" in
+            let ok_num_ex_absorb =
+              "external let need_absorb : ∀x, k, y[k = y + x]. Num x → Bool = \"fun _ -> true\"\n\
+               let ok : ∀x[0 ≤ x ∧ x ≤ 1/2]. Num x → Bool = fun v -> need_absorb v\n" in
+            ignore (infer_source ~search:InvarGenT.New_search ~check:false ok_num_unit_band);
+            List.iter (fun (_, src) ->
+                let _, annot = infer_source ~search:InvarGenT.New_search ~check:false src in
+                InvarGenT.check_annotated annot)
+              [
+                "keep_ground", keep_ground;
+                "ok_comp", ok_comp;
+                "ok_crown", ok_crown;
+                "ok_even", ok_even;
+                "ok_nonparallel", ok_nonparallel;
+                "ok_num_pinned", ok_num_pinned;
+                "ok_num_pinned_ineq", ok_num_pinned_ineq;
+                "ok_num_int_bound", ok_num_int_bound;
+                "ok_num_bounded_unit", ok_num_bounded_unit;
+                "ok_num_straddle", ok_num_straddle;
+                "ok_num_ex_absorb", ok_num_ex_absorb;
+              ];
             List.iter (fun (label, src) ->
                 match infer_source ~search:InvarGenT.New_search ~check:false
                         ~on_written_schemes:ignore src with
@@ -14778,6 +14815,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_even_eq", bad_even_eq;
                 "bad_even_ineq", bad_even_ineq;
                 "bad_nonparallel", bad_nonparallel;
+                "bad_num_eq", bad_num_eq;
+                "bad_num_band", bad_num_band;
+                "bad_num_shift", bad_num_shift;
               ]);
           "scoped inhabitation refuses uninhabited cycles, aliases, nonlinear guards, and live-arm locals while allowing dead-arm locals" >:: (fun () ->
             let assert_refused_without_satisfied label src =
