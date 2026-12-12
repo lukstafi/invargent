@@ -61,6 +61,8 @@ theorem next_ok {n : Nat} (h : 0 < n) :
   have t := scan_ok (63*n) (n+1) (by omega) ⟨p,a,by omega,c⟩
   simpa only [next,show n+1+63*n = 64*n+1 by omega] using t
 
+private theorem trial_bound {k t : Nat} (h : t ≤ 5*k + 1) : t+5 ≤ 5*(k+1)+1 := by omega
+
 def trialRun (p : Nat) : (k : Nat) → DAG.Run (trial p k) (5*k+1)
   | 0 => DAG.Run.unit true
   | k+1 =>
@@ -68,7 +70,8 @@ def trialRun (p : Nat) : (k : Nat) → DAG.Run (trial p k) (5*k+1)
       ⟨false,5,by rw [trial,if_pos h],by omega⟩
     else
       let r := trialRun p k
-      ⟨r.result,r.ticks+5,by rw [trial,if_neg h,r.correct],by have := r.bound; omega⟩
+      ⟨r.result,r.ticks+5,by rw [trial,if_neg h,r.correct],trial_bound r.bound⟩
+termination_by structural k => k
 
 private theorem scan_bound {a k b t : Nat}
     (limit : b + 5 ≤ 5*(a+(k+1))+6) (rest : t ≤ k*(5*(a+1+k)+6)+1) :
