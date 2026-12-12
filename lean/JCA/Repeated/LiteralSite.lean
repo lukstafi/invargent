@@ -42,11 +42,14 @@ theorem single :
 /-- The prefix version has one fixed equation per side and a
     single input position in the conclusion, for every Turing domain. -/
 theorem site {L : List Bool → Prop} (t : Turing.Diagonal.Program) (h : t.Language L) :
-    ∃ F : Single (List Bool) P, F.Correct List.length L := by
-  obtain ⟨G,_,inj,⟨b,k,bounds⟩,count,others,ok⟩ := single P t.machine t.statesCover t.alphabet
+    ∃ F : Single (List Bool) P, F.word = block P t.machine t.statesCover t.alphabet ∘ t.word ∧
+      F.Correct List.length L := by
+  obtain ⟨G,code,inj,⟨b,k,bounds⟩,count,others,ok⟩ := single P t.machine t.statesCover t.alphabet
   let F : Single (List Bool) P :=
     ⟨G.p,G.premise,G.inputs,G.site,fun w => G.word (t.word w)⟩
-  refine ⟨F,fun v w e => word_inj t v w (inj _ _ e),⟨b,k,?_⟩,count,others,?_⟩
+  have word : F.word = block P t.machine t.statesCover t.alphabet ∘ t.word :=
+    congrArg (fun f => f ∘ t.word) code
+  refine ⟨F,word,fun v w e => word_inj t v w (inj _ _ e),⟨b,k,?_⟩,count,others,?_⟩
   · intro w
     have size := bounds (t.word w)
     rw [show (t.word w).length = w.length from List.length_map _] at size

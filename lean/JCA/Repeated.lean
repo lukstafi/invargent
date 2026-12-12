@@ -1,4 +1,4 @@
-import JCA.Repeated.Stream
+import JCA.Repeated.Online
 import JCA.Repeated.Pinned
 import JCA.Repeated.Samples
 import JCA.Repeated.Checks
@@ -10,6 +10,8 @@ import JCA.Repeated.Parity
   and sample for all two-counter programs and configurations.
 * `JCA.Repeated.TapeMachine.language` gives an injective, linear-size
   conclusion for each language recognized by a Turing machine.
+* `JCA.Repeated.TapeMachine.online` locates one changing ground position
+  and builds its content in a single pass over the input bits.
 * `JCA.Repeated.TapeMachine.undecidable` rules out Turing deciders
   on binary program descriptions under the reduction.
 * `JCA.Repeated.Universal.solvers` compares unbounded search with
