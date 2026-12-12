@@ -47,6 +47,16 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 `liquid/` ports the eleven InvarGenT examples of those benchmarks to LiquidHaskell, and `liquid/check.py` counts the annotation each port needs and shows that every counted line is needed. It writes `liquidhaskell.tsv`, the source of the LiquidHaskell column. `liquid/README.md` gives the counting rules and the places where a port departs from its example.
 
+## Guard holes
+
+`python3 -B bench/guard_holes.py` prints a tab-separated row for each original program and each eligible guard, then the totals. Pass fixture names to select programs. The driver uses two workers by default (`--jobs`). Each compiler process has a 600 s limit. Each checker query gets the evaluation limit of 60 s.
+
+An original program qualifies when inference and `Checker.check_program` both accept it under its manifest flags. Each numeric `if`, `eif` or `when` in a definition or test counts once. A conjunction occupies one source range. The parser copies operands to express the complement of a comparison, so the driver visits only the original operands. It skips Boolean conditions.
+
+The driver replaces one guard at a time with `?`. It splices the report's single-comparison edit at the reported byte offsets and checks the whole program again. Acceptance means the edited program typechecks. An unwritten scheme may change, and the edit may change what the program computes.
+
+An index-only report gives a condition without a source edit. A failed `else` check has its own row outcome. An undecided guard, `else` check or edited program counts as undecided, as does a process timeout at a site. The totals keep holes that inference never reached, solved or reported separately.
+
 ## What the CHC solvers are asked
 
 `invargent -horn` writes the problem InvarGenT solves, as constrained Horn clauses in SMT-LIB 2. It starts from the answer the checker of #16 has accepted.
