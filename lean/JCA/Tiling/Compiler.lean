@@ -16,7 +16,7 @@ def outputBound (n m : Nat) := (shapes n m + links n) * 2
 theorem depth_le (i : Id (net n D)) : (net n D).depth i ≤ n+n := by
   cases i with
   | source s => cases s <;> simp [Net.depth,net]
-  | target t => cases t <;> simp [Net.depth,net]
+  | target t => cases t <;> simp [Net.depth,net] <;> omega
   | privateCopy e => cases e <;> simp [Net.depth,net]
 
 def regList :

@@ -40,6 +40,9 @@ inductive Target (n m : Nat) where
   | half (j : Fin n) (bit : Bool)
   | cut (q : Request n m) (i : q.Level)
   | sibling (q : Request n m) (i : q.Index)
+  /-- Spare arrays at the final stage for compact initial-row descriptions.
+      Their contents are unconstrained in the ordinary word problem. -/
+  | block (b : Bool × Bool) (d : Fin (n+1))
 
 def child (q : Request n m) (i : q.Index) (b : Bool) : Target n m :=
   if b = q.path[i.val] then .cut q i.succ else .sibling q i
@@ -70,6 +73,7 @@ def net (n : Nat) (D : Domino B m) : Network n m B where
     | .board j => j
     | .half j _ => j.succ
     | .cut q _ | .sibling q _ => q.board
+    | .block _ _ => Fin.last n
   sourceDepth
     | .rotation _ => n+n-1
     | .adjacent _ c => n+n-(c.path false).length
@@ -78,6 +82,7 @@ def net (n : Nat) (D : Domino B m) : Network n m B where
     | .half _ _ => n+n-1
     | .cut _ i => n+n-i.val
     | .sibling _ i => n+n-(i.val+1)
+    | .block _ d => d.val
   allowed
     | .rotation _, _ => True
     | .adjacent v _, a => D.legal v a.1 a.2

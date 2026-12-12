@@ -94,6 +94,7 @@ def contents (m : Nat) (W : Boards n B) : Contents n m B
   | .half j b => fun p => W j.succ (b::p)
   | .cut q i => fun p => W q.board (q.path.take i.val ++ p)
   | .sibling q i => fun p => W q.board (q.path.take i.val ++ ((!q.path[i.val])::p))
+  | .block _ _ => fun _ => W 0 []
 
 theorem contents_final (W : Boards n B) (q : Request n m) (p : Bits) :
     contents m W (final q) p = W q.board (q.path ++ p) := by

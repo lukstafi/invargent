@@ -86,7 +86,8 @@ def carries : (n : Nat) → Bounded (Carry n) (n+1)
 
 def queries (n m : Nat) := 2*(n+1)*2 + m
 def sources (n : Nat) := n + 2*(n+1)
-def targets (n m : Nat) := n+1 + n*2 + queries n m * (n+n+1) + queries n m * (n+n)
+def targets (n m : Nat) :=
+  n+1 + n*2 + queries n m * (n+n+1) + queries n m * (n+n) + 2*2*(n+1)
 def links (n : Nat) := n + n*2 + 2*(n+1)*2
 def shapes (n m : Nat) := sources n + targets n m + links n
 def pigments (n k : Nat) := sources n*(k*k) + (n+1)*k + links n*(k*k)
@@ -119,17 +120,20 @@ def sourceList : Bounded (Source n) (sources n) :=
     · exact ⟨.inr (v,c),rfl⟩)
 
 def targetList : Bounded (Target n m) (targets n m) :=
-  ((((fin (n+1)).sum ((fin n).prod bits)).sum (cuts n m)).sum (siblings n m)).map
+  let paths := (((fin (n+1)).sum ((fin n).prod bits)).sum (cuts n m)).sum (siblings n m)
+  (paths.sum ((bits.prod bits).prod (fin (n+1)))).map
     (fun x => match x with
-      | .inl (.inl (.inl j)) => .board j
-      | .inl (.inl (.inr (j,b))) => .half j b
-      | .inl (.inr ⟨q,i⟩) => .cut q i
-      | .inr ⟨q,i⟩ => .sibling q i) (by
-    rintro (j|⟨j,b⟩|⟨q,i⟩|⟨q,i⟩)
-    · exact ⟨.inl (.inl (.inl j)),rfl⟩
-    · exact ⟨.inl (.inl (.inr (j,b))),rfl⟩
+      | .inl (.inl (.inl (.inl j))) => .board j
+      | .inl (.inl (.inl (.inr (j,b)))) => .half j b
+      | .inl (.inl (.inr ⟨q,i⟩)) => .cut q i
+      | .inl (.inr ⟨q,i⟩) => .sibling q i
+      | .inr (b,d) => .block b d) (by
+    rintro (j|⟨j,b⟩|⟨q,i⟩|⟨q,i⟩|⟨b,d⟩)
+    · exact ⟨.inl (.inl (.inl (.inl j))),rfl⟩
+    · exact ⟨.inl (.inl (.inl (.inr (j,b)))),rfl⟩
+    · exact ⟨.inl (.inl (.inr ⟨q,i⟩)),rfl⟩
     · exact ⟨.inl (.inr ⟨q,i⟩),rfl⟩
-    · exact ⟨.inr ⟨q,i⟩,rfl⟩)
+    · exact ⟨.inr (b,d),rfl⟩)
 
 def linkList : Bounded (Link n) (links n) :=
   (((fin n).sum ((fin n).prod bits)).sum ((bits.prod (carries n)).prod bits)).map

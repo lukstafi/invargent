@@ -15,3 +15,4 @@ import JCA.Tiling.Shallow
 import JCA.Tiling.Pointwise
 import JCA.Tiling.Promise
 import JCA.Tiling.Examples
+import JCA.Tiling.Diagonal.Grid
