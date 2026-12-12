@@ -22,8 +22,16 @@ theorem present {cs : Formula V} {c} (h : c ∈ cs) :
   have inside (v : V) (m : v ∈ keys c) : v ∈ names cs := List.mem_flatMap.mpr ⟨_,h,m⟩
   exact ⟨inside _ (.head _),inside _ (.tail _ (.head _)),inside _ (.tail _ (.tail _ (.head _)))⟩
 
-def rename (f : V → Nat) (c : Clause V) : Clause Nat :=
+def rename {W : Type} (f : V → W) (c : Clause V) : Clause W :=
   ((f c.1.1,c.1.2),(f c.2.1.1,c.2.1.2),(f c.2.2.1,c.2.2.2))
+
+theorem renamed {W : Type} (f : V → W) (v : W → Bool) (cs : Formula V) :
+    Models v (cs.map (rename f)) ↔ Models (fun x => v (f x)) cs := by
+  constructor
+  · exact fun h _ m => h _ (List.mem_map_of_mem m)
+  · intro h c m
+    obtain ⟨d,k,rfl⟩ := List.mem_map.mp m
+    exact h d k
 
 variable [DecidableEq V]
 
@@ -34,7 +42,7 @@ def restore (cs : Formula V) (v : Nat → Bool) := fun x => v ((names cs).idxOf 
 
 theorem restore_model {cs : Formula V} {v : Nat → Bool}
     (h : Models v (numbered cs)) : Models (restore cs v) cs :=
-  fun _ m => h _ (List.mem_map_of_mem m)
+  (renamed _ _ _).mp h
 
 def numberModel (cs : Formula V) (v : V → Bool) : Nat → Bool :=
   fun i => ((names cs)[i]?.map v).getD false
