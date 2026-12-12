@@ -1,4 +1,5 @@
 import InvarGenT.Progress.Depth
+import InvarGenT.Progress.Reads
 import InvarGenT.Progress.Program
 
 namespace InvarGenT.Progress
@@ -15,7 +16,8 @@ variable (P : Coverage)
     direct negative body may be checked even when its pattern does not
     fit, so it cannot constrain the input to that pattern's datatype. -/
 def clauses (A : Matrix) (e : Fin A.rows → Expr) :=
-  ∀ t, (∀ i, e i = .reject ∨ (A.p i).Fits t) → ∃ d, A.covers P.declared P.possible d t
+  ∀ t, (∀ i, e i = .reject ∨ (A.p i).Fits t) →
+    (A.requiresInt → ∃ n, t = .int n) → ∃ d, A.covers P.declared P.possible d t
 
 def binding (p : Pat) (body : Expr) :=
   ∀ t, (body = .reject ∨ p.Fits t) → ∃ d, (Matrix.opening p).covers P.declared P.possible d t

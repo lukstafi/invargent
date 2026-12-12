@@ -39,6 +39,7 @@ theorem no_gap (valid : P.Valid (HasAt mode inv ext heap) heap)
         cases abs with
         | abs arms =>
           obtain ⟨_,cover⟩ := (valid.closures _ _ _ eq).1 _ (fun i => branch_fit (arms i))
+            (Matrix.integer ⟨p,m,l,r⟩ (e := e) arms acc argTy)
           exact cover.enabled valid.registered valid.inhabited argTy saved blocked
 
 theorem exhaustive (valid : P.Valid (HasAt mode inv ext heap) heap)

@@ -153,7 +153,7 @@ theorem covered (P : Coverage) : P.program program := by
   simp only [program,List.mem_cons,List.not_mem_nil,or_false] at m
   rcases m with rfl|rfl
   · refine ⟨⟨?_,?_⟩,by simp⟩
-    · intro _ _
+    · intro _ _ _
       exact ⟨0,fun _ _ => ⟨(0 : Fin 2),_,.wild,fun j => Fin.elim0 j⟩⟩
     · intro i
       refine ⟨fun j => Fin.elim0 j,fun j => Fin.elim0 j,?_⟩
