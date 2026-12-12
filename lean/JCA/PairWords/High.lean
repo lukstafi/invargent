@@ -69,21 +69,24 @@ theorem high_injective (i : Group m k) (t l : Nat)
   · rw [beyond _ _ _ _ _ _ hl c,beyond _ _ _ _ _ _ ht a] at eq
     exact (fixed_inj s b ne eq).2
 
-theorem high (f : A → Nat) {v} (ok : Holds (sample s b f gs) v) : High s v := by
-  have test := (sample_iff ..).mp ok
+theorem high_markers {v : Wire (extent m k) → Tree rank}
+    (marks : ∀ i j, v (h i j) = targets s b gs u i j.val) : High s v := by
   constructor
   · intro i t
-    rw [test.atH]
+    rw [marks]
     rcases cases_group i with ⟨x,rfl⟩|⟨j,r,rfl⟩
     · rw [basic]; exact ⟨_,rfl⟩
     by_cases h : t.val = 0
     · rw [h]
-      obtain ⟨a,e⟩ := targetHead s b gs (v ∘ rest) j r
+      obtain ⟨a,e⟩ := targetHead s b gs u j r
       exact ⟨_,e⟩
-    · obtain ⟨a,e⟩ := targetBody s b gs (v ∘ rest) j r h
+    · obtain ⟨a,e⟩ := targetBody s b gs u j r h
       exact ⟨_,e⟩
   · intro i t l eq
-    rw [test.atH,test.atH] at eq
+    rw [marks,marks] at eq
     exact Fin.ext (high_injective s b gs _ ne _ _ _ eq)
+
+theorem high (f : A → Nat) {v} (ok : Holds (sample s b f gs) v) : High s v :=
+  high_markers s b gs _ ne ((sample_iff ..).mp ok).atH
 
 end JCA.PairWords

@@ -30,7 +30,7 @@ theorem gates (ls : List (Gate A (Fin m))) :
     obtain ⟨v,w,ok,read⟩ := decode s b ne mono (sample := sample s b f ls.get)
       (fun _ => high s b ls.get ne f) a
     refine ⟨fun i => Code.decode s b f (w (base ls.length i)),?_⟩
-    have all := solutions ((sample_iff ..).mp ok) read ne inj
+    have all := solutions (Check.protocol s b ((sample_iff ..).mp ok)) read ne inj
     intro g h
     obtain ⟨i,rfl⟩ := List.mem_iff_get.mp h
     exact all i

@@ -6,7 +6,8 @@ open Words Wire
 variable {S A : Type} {rank : S → Nat} {m k : Nat}
     {s : Signature rank} {b : Letter rank}
     {f : A → Nat} {gs : Fin k → Gate A (Fin m)} {v : Wire (extent m k) → Tree rank}
-    {w : Group m k → Word rank} (c : Check s b f gs v) (read : Read s b v w)
+    {w : Group m k → Word rank} {u : Group m k → Tree rank}
+    (c : Protocol s b f gs v u) (read : Read s b v w)
     (ne : s.g ≠ b)
 include c read ne
 

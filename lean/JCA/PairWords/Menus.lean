@@ -29,7 +29,23 @@ theorem related {gs : Fin k → Gate A (Fin m)} {j : Fin k} {r : Fin 4}
 
 variable (s : Signature rank) (b : Letter rank)
     {f : A → Nat} {gs : Fin k → Gate A (Fin m)} {v : Wire (extent m k) → Tree rank}
-    {w : Group m k → Word rank} (c : Check s b f gs v) (read : Read s b v w)
+
+/-- A product can use the comparison between its left and result
+    groups in place of a separate test against the twin. -/
+structure Protocol (f : A → Nat) (gs : Fin k → Gate A (Fin m))
+    (v : Wire (extent m k) → Tree rank) (u : Group m k → Tree rank) : Prop where
+  atH : ∀ i j, v (h i j) = targets s b gs u i j.val
+  copy : ∀ j r, r ≠ 3 → Equal v (link gs j r)
+  either : ∀ j, v (y (cell m j 1) 0) = v (y (cell m j 3) 0) ∨
+    v (y (cell m j 0) 0) = v (y (cell m j 2) 0)
+  useY : ∀ j, v (h (cell m j 0) 0) = v (y (cell m j 1) 0)
+  test : ∀ j, Equal v (compare s b f j (gs j))
+
+theorem Check.protocol (c : Check s b f gs v) : Protocol s b f gs v (v ∘ rest) :=
+  ⟨c.atH,c.copy,fun j => .inl (c.twin j),c.useY,c.test⟩
+
+variable {w : Group m k → Word rank} {u : Group m k → Tree rank}
+    (c : Protocol s b f gs v u) (read : Read s b v w)
 
 def leading (v : Wire (extent m k) → Tree rank) (j : Fin k) (r : Fin 4) :=
   v (h (cell m j r) 0)

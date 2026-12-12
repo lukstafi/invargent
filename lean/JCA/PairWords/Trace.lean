@@ -6,7 +6,8 @@ open Groups (Port)
 variable {S A : Type} {rank : S → Nat} {m k : Nat}
     {s : Signature rank} {b : Letter rank}
     {f : A → Nat} {gs : Fin k → Gate A (Fin m)} {v : Wire (extent m k) → Tree rank}
-    {w : Group m k → Word rank} (c : Check s b f gs v) (read : Read s b v w)
+    {w : Group m k → Word rank} {u : Group m k → Tree rank}
+    (c : Protocol s b f gs v u) (read : Read s b v w)
 
 def out (v : Wire (extent m k) → Tree rank) (j : Fin k) (r : Fin 4) := v (y (cell m j r) 0)
 
@@ -29,13 +30,10 @@ include read
 variable (ne : s.g ≠ b)
 include ne
 
-/-- The right input and its twin share just the gate ending.
-    The left input takes this entire value as its suffix. -/
-theorem rightValue (j : Fin k) :
+theorem twinValue (j : Fin k) (eq : v (y (cell m j 1) 0) = v (y (cell m j 3) 0)) :
     out (m := m) v j 1 = applyWord (w (cell m j 1)) (special s b j.val) := by
   obtain ⟨a,ha,t⟩ := menu s b c read j 1 0
   obtain ⟨d,hd,u⟩ := menu s b c read j 3 0
-  have eq := c.twin j
   rw [t,u] at eq
   obtain ⟨x,hx⟩ := tailEq (s := s) (b := b) (v := v) ha ⟨[],lead c j (by decide)⟩
   obtain ⟨z,hz⟩ := tailEq (s := s) (b := b) (v := v) hd ⟨[],lead c j (by decide)⟩
@@ -44,6 +42,37 @@ theorem rightValue (j : Fin k) :
   subst d
   rw [shared (by decide) ha hd] at t
   rw [out,t,selected,lead c _ (by decide)]
+
+/-- Only the first marker of the left group can produce an ending
+    allowed by the result group. Its value is the entire right output. -/
+theorem fromProduct (j : Fin k) (eq : v (y (cell m j 0) 0) = v (y (cell m j 2) 0)) :
+    out (m := m) v j 1 = applyWord (w (cell m j 1)) (special s b j.val) := by
+  obtain ⟨a,ha,t⟩ := menu s b c read j 0 0
+  obtain ⟨d,hd,r⟩ := menu s b c read j 2 0
+  rw [t,r] at eq
+  obtain ⟨z,hz⟩ := tailEq (s := s) (b := b) (v := v) hd ⟨[],lead c j (by decide)⟩
+  rw [hz,← apply_append] at eq
+  have force : a = .gate j.val := by
+    apply Classical.byContradiction
+    intro miss
+    have same : selected s b (v := v) j 0 a = value s b a := by
+      rcases ha with (rfl|⟨_,rfl⟩)|rfl|rfl <;> first | rfl | contradiction
+    rw [same] at eq
+    have ed := unique s b ne eq
+    subst d
+    exact miss (shared (by decide) ha hd)
+  obtain ⟨e,he,yVal⟩ := menu s b c read j 1 0
+  obtain ⟨u',hu⟩ := tailEq (s := s) (b := b) (v := v) he ⟨[],lead c j (by decide)⟩
+  have src : leading (m := m) v j 0 = v (y (cell m j 1) 0) := c.useY j
+  rw [force,selected,src,yVal,hu,← apply_append,← apply_append] at eq
+  have ed := unique s b ne eq
+  subst d
+  rw [shared (by decide) he hd] at yVal
+  rw [out,yVal,selected,lead c _ (by decide)]
+
+theorem rightValue (j : Fin k) :
+    out (m := m) v j 1 = applyWord (w (cell m j 1)) (special s b j.val) :=
+  (c.either j).elim (twinValue c read ne j) (fromProduct c read ne j)
 
 theorem gateEnd (j : Fin k) (r) :
     ∃ u, leading (m := m) v j r = applyWord u (special s b j.val) := by
