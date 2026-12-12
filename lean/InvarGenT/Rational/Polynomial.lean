@@ -57,8 +57,30 @@ abbrev Sum := List Monomial
 
 namespace Monomial
 
+/-- Structural insertion keeps concrete test cases reducible in the kernel. -/
+def place (x : Ref) : List Ref → List Ref
+  | [] => [x]
+  | y :: ys => if x.code ≤ y.code then x :: y :: ys else y :: place x ys
+
+theorem place_perm (x : Ref) (ys : List Ref) : (place x ys).Perm (x :: ys) := by
+  induction ys with
+  | nil => exact .refl _
+  | cons y ys ih =>
+    rw [place]
+    split
+    · exact .refl _
+    · exact (List.Perm.cons y ih).trans (List.Perm.swap x y _)
+
+def order (xs : List Ref) := xs.foldr place []
+
+theorem ordered_perm (xs : List Ref) : (order xs).Perm xs := by
+  induction xs with
+  | nil => exact .refl _
+  | cons x xs ih => exact (place_perm x _).trans (.cons _ ih)
+
+
 def multiply (x y : Monomial) : Monomial :=
-  ⟨(x.factors ++ y.factors).mergeSort (fun a b => a.code ≤ b.code),x.coeff*y.coeff⟩
+  ⟨order (x.factors ++ y.factors),x.coeff*y.coeff⟩
 
 def scale (k : Int) (m : Monomial) : Monomial := ⟨m.factors,k*m.coeff⟩
 
@@ -88,7 +110,7 @@ theorem perm {l r : List Ref} (p : l.Perm r) :
 
 theorem multiply_eval (x y : Monomial) :
     (x.multiply y).eval A ρ ι = A.prod (x.eval A ρ ι) (y.eval A ρ ι) := by
-  simp only [multiply,eval,perm A ρ ι (List.mergeSort_perm _ _),append,A.prod_scaled]
+  simp only [multiply,eval,perm A ρ ι (ordered_perm _),append,A.prod_scaled]
 
 theorem scale_eval (k : Int) (m : Monomial) :
     (m.scale k).eval A ρ ι = A.mul k (m.eval A ρ ι) := by simp [eval,scale,A.mul_mul]
