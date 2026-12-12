@@ -6,3 +6,5 @@ import JCA.RationalTrees.Clock
 import JCA.RationalTrees.Tag
 import JCA.RationalTrees.Propagation
 import JCA.RationalTrees.Sound
+import JCA.RationalTrees.Shapes
+import JCA.RationalTrees.Images
