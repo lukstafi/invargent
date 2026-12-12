@@ -8,7 +8,7 @@ variable {S : Type} {rank : S → Nat} {n : Nat} {η : Inputs rank n}
 
 def width (n : Nat) := n + (n+n)*n
 
-def limit (n m : Nat) := (n + (n+n) + m) * (width n + 1)
+def limit (n m : Nat) := (n+n + (n+n) + m) * (width n + 1)
 
 def pairs (ts : List (Term rank n)) := ts.flatMap fun t => (names n).map fun i => (t,i)
 
@@ -27,16 +27,18 @@ theorem pairs_length (ts : List (Term rank n)) : (pairs ts).length = ts.length *
 
 /-- A plan simultaneously records ordinary pivots and one path per
     required public leaf. Only written constructors of D and C are fixed. -/
-theorem plan (A : Alphabet rank) (small : E.length ≤ n)
+theorem marked_plan (A : Alphabet rank) (γ : Inputs rank n) (small : E.length ≤ n)
     (active : Holds (E ++ D) η) :
-    ∃ P : Plan η, Supports P E ∧
+    ∃ P : Plan η, (∀ i, γ i ∈ P.marks) ∧
+      (∀ v, (P.choices v).length ≤ width n) ∧
+      P.marks.length ≤ n+n + (n+n) + W.nodes.length ∧ Supports P E ∧
       (∀ t ∈ sides E, ((P.project t).eval P.witness).depth ≤ limit n W.nodes.length) ∧
       (∀ t ∈ W.nodes, P.project t = t) ∧
       ((∀ θ, Holds (E ++ D) θ → Holds C θ) →
         ∀ θ, P.accepts θ (E ++ D) → P.accepts θ C) := by
-  let marks := List.ofFn η ++ (sides E).map (eval η) ++ W.nodes.map (eval η)
+  let marks := (List.ofFn η ++ List.ofFn γ) ++ (sides E).map (eval η) ++ W.nodes.map (eval η)
   have input (i) : η i ∈ marks :=
-    List.mem_append_left _ (List.mem_append_left _ (List.mem_ofFn.mpr ⟨i,rfl⟩))
+    List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _ (List.mem_ofFn.mpr ⟨i,rfl⟩)))
   have side (t) (m : t ∈ sides E) : t.eval η ∈ marks :=
     List.mem_append_left _ (List.mem_append_right _ (List.mem_map.mpr ⟨_,m,rfl⟩))
   have written (t) (m : t ∈ W.nodes) : t.eval η ∈ marks :=
@@ -75,16 +77,18 @@ theorem plan (A : Alphabet rank) (small : E.length ≤ n)
     apply Nat.mul_le_mul_right
     simp only [sides,List.length_append,List.length_map]
     exact Nat.add_le_add small small
-  refine ⟨P,?_,?_,?_,?_⟩
-  · exact fun t m i => keep P (fun _ _ h => List.mem_append_right _ h)
-      (t,i) (pairs_iff.mpr m)
-  · intro t m
-    have h := P.depth _ bound _ (side t m)
-    apply Nat.le_trans h
-    apply Nat.mul_le_mul_right
+  have length : P.marks.length ≤ n+n + (n+n) + W.nodes.length := by
     change marks.length ≤ _
     simp only [marks,sides,List.length_append,List.length_ofFn,List.length_map]
     omega
+  have depth (p : Term rank n) (m : p.eval η ∈ P.marks) :
+      ((P.project p).eval P.witness).depth ≤ limit n W.nodes.length :=
+    Nat.le_trans (P.depth _ bound _ m) (Nat.mul_le_mul_right _ length)
+  refine ⟨P,?_,bound,length,?_,fun t m => depth t (side t m),?_,?_⟩
+  · exact fun i => List.mem_append_left _ (List.mem_append_left _ (List.mem_append_right _
+      (List.mem_ofFn.mpr ⟨i,rfl⟩)))
+  · exact fun t m i => keep P (fun _ _ h => List.mem_append_right _ h)
+      (t,i) (pairs_iff.mpr m)
   · intro t
     induction t with
     | hole => exact fun _ => P.hole _
