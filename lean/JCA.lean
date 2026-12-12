@@ -106,3 +106,4 @@ import JCA.FixedAlias.Read
 import JCA.FixedAlias.Invariant
 import JCA.FixedAlias.Reduction
 import JCA.FixedAlias.Small
+import JCA.FixedAlias.Stream
