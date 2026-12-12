@@ -14800,6 +14800,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_concl_extremum =
               "external let need_ext : ∀n, k[n = min(2 * k, 4 * k)]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n[0 ≤ n]. Integer n → Bool = fun v -> need_ext v\n" in
+            let bad_two_witness_extremum =
+              "external let need_pair : ∀n, k, j[0 = min(k + j, k - j) ∧ n = max(k + j, k - j)]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n[0 ≤ n]. Integer n → Bool = fun v -> need_pair v\n" in
             let loud_concl_extremum =
               "external let need_ext : ∀n, k[n = min(2 * k, 4 * k)]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n, m[0 ≤ m ∧ n = 2 * m]. Integer n → Bool = fun v -> need_ext v\n" in
@@ -14852,6 +14855,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_opti_prem_odd", bad_opti_prem_odd;
                 "bad_coupled_bounded", bad_coupled_bounded;
                 "bad_concl_extremum", bad_concl_extremum;
+                "bad_two_witness_extremum", bad_two_witness_extremum;
                 (* Loud out-of-boundary cases pinned as fail-closed refusals;
                    deferred to a follow-up issue. *)
                 "loud_nonparallel", loud_nonparallel;
@@ -14881,10 +14885,19 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                let a : ∀i[2 * i = 1]. Integer 0 = source\n" in
             let bad_nonlinear =
               "let f : ∀i[i * i = 2]. Integer i → Bool = fun _ -> True\n" in
+            let bad_real_nonlinear =
+              "let f : ∀x[x * x = -1]. Num x → Bool = fun _ -> True\n" in
+            let bad_cover_exhaust =
+              "let f : ∀i, j[0 ≤ i ∧ 0 ≤ j ∧ 101 * i + 103 * j = 10199]. Integer i → Bool = fun _ -> True\n" in
+            let bad_unbounded_cover =
+              "let f : ∀i, j, k[0 ≤ i - k ∧ 0 ≤ j - k ∧ 101 * (i - k) + 103 * (j - k) = 10199]. Integer i → Bool = fun _ -> True\n" in
             assert_refused_without_satisfied "int_empty" int_empty;
             assert_refused_without_satisfied "written_cycle" bad_cycle;
             assert_refused_without_satisfied "written_alias" bad_alias;
             assert_refused_without_satisfied "nonlinear_guard" bad_nonlinear;
+            assert_refused_without_satisfied "real_nonlinear_guard" bad_real_nonlinear;
+            assert_refused_without_satisfied "integer_cover_exhaustion" bad_cover_exhaust;
+            assert_refused_without_satisfied "unbounded_integer_cover" bad_unbounded_cover;
             let lat_t2 = {|
 lattice A, B
 datatype Cap : lattice
@@ -14995,7 +15008,35 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
              | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
             let after = snap_sigma () in
             assert_equal ~msg:"diagnostic retry must not mutate pre-existing sigma Extype entries"
-              before after);
+              before after;
+            (* Confirm Finding 5: hole-report continuation past a failing rigid
+               item must also restore pre-existing [sigma] entries while still
+               reporting the later item's hole goal. *)
+            let efun_bad_holed_src = efun_bad_src ^ "let g = fun y -> ?\n" in
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let prog_h =
+              Infer.normalize_program
+                (InvarGenT.parse (Lexing.from_string efun_bad_holed_src)) in
+            let ex_ids_h = List.concat_map fst prog_h in
+            assert_bool "expected efunction package from holed normalize_program"
+              (ex_ids_h <> []);
+            let snap_sigma_h () =
+              List.map (fun (id, _) -> id, Hashtbl.find_opt Terms.sigma (Terms.Extype id))
+                ex_ids_h in
+            let before_h = snap_sigma_h () in
+            let seen_h = ref [] in
+            (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+                     ~on_holes:(fun rs ->
+                         seen_h := List.map (fun r -> r.Holes.item) rs @ !seen_h)
+                     ~on_written_schemes:ignore prog_h with
+             | _ -> assert_failure "expected refusal for holed rigid id with efunction"
+             | exception (Terms.NoAnswer _ | Terms.Contradiction _) ->
+               assert_bool "g's hole must still be reported in isolated continuation"
+                 (List.mem "g" !seen_h));
+            let after_h = snap_sigma_h () in
+            assert_equal ~msg:"hole-report continuation must not mutate pre-existing sigma Extype entries"
+              before_h after_h);
           "rigid outer definition enclosing unannotated local let rec with mixed guard and ExLam" >:: (fun () ->
             let mixed_guard_src =
               "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x ->\n\

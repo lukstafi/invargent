@@ -2254,11 +2254,61 @@ let fvs_linear_state eqs bounds =
 
 (* Decide whether a solved linear system over integer coordinates can still
    admit an integer tuple, using [integer_equalities_possible] and a bounded
-   cover over the tightest directly bounded coordinate. Fails closed to [true]
-   on unbounded coordinates or point-budget exhaustion; lets [Projection_limit]
-   propagate so callers can distinguish row-budget exhaustion from an exact
-   witness. *)
-let bounded_integer_cell_possible ~charge ~budget eqs bounds =
+   cover over the tightest directly bounded coordinate. When [on_limit = true]
+   (the default for reachability callers), unbounded coordinates or point-budget
+   exhaustion return [true] conservatively; when [on_limit = false] (used by
+   inhabitation checks), those paths succeed only when a concrete integer tuple
+   is directly constructed and verified against every equation and bound. *)
+let try_triangular_int_witness eqs bounds all_vars =
+  let ordered =
+    List.sort (fun v1 v2 -> state_cmp_v v2 v1) (VarSet.elements all_vars) in
+  let eval_w values (vars, c, _) =
+    List.fold_left (fun acc (m, k) ->
+        let prod =
+          List.fold_left (fun p u -> p */ VarMap.find u values) !/1 m in
+        acc +/ k */ prod) c vars in
+  let rec assign values = function
+    | [] -> Some values
+    | v :: rest ->
+      match MonMap.find_opt [v] eqs with
+      | Some w ->
+        let n = eval_w values w in
+        if is_integer_num n then assign (VarMap.add v n values) rest
+        else None
+      | None ->
+        let lo, hi =
+          match MonMap.find_opt [v] bounds with
+          | None -> None, None
+          | Some (wl, wr) ->
+            let endpoint combine sides =
+              match affine_map_to_list (eval_w values) sides with
+              | [] -> None
+              | x :: xs -> Some (List.fold_left combine x xs) in
+            Option.map ceiling_num (endpoint max_num wl),
+            Option.map floor_num (endpoint min_num wr) in
+        match lo, hi with
+        | Some l, Some h when l >/ h -> None
+        | _ ->
+          let x = match lo with None -> !/0 | Some k -> max_num k !/0 in
+          let n = match hi with None -> x | Some k -> min_num k x in
+          if is_integer_num n then assign (VarMap.add v n values) rest
+          else None in
+  match assign VarMap.empty ordered with
+  | None -> false
+  | Some values ->
+    MonMap.for_all (fun m w ->
+        match Mon.as_var m with
+        | Some v -> VarMap.find v values =/ eval_w values w
+        | None -> false) eqs
+    && MonMap.for_all (fun m (wl, wr) ->
+        match Mon.as_var m with
+        | Some v ->
+          let xv = VarMap.find v values in
+          CombMap.for_all (fun ms (c, lc) -> eval_w values (ms, c, lc) <=/ xv) wl
+          && CombMap.for_all (fun ms (c, lc) -> xv <=/ eval_w values (ms, c, lc)) wr
+        | None -> false) bounds
+
+let bounded_integer_cell_possible ?(on_limit=true) ~charge ~budget eqs bounds =
   let rec search eqs bounds =
     if state_has_nonlinear (eqs, bounds, [], []) then raise Nonlinear_elimination;
     if not (integer_equalities_possible eqs) then false
@@ -2269,7 +2319,7 @@ let bounded_integer_cell_possible ~charge ~budget eqs bounds =
             | Some v -> VarSet.add v acc | None -> acc)
           eqs VarSet.empty in
       let all_vars = fvs_linear_state eqs bounds in
-      if VarSet.exists (fun v -> var_sort v <> Int_sort) all_vars then true
+      if VarSet.exists (fun v -> var_sort v <> Int_sort) all_vars then on_limit
       else
         let unpinned = VarSet.elements (VarSet.diff all_vars pinned) in
         let const_bounds v =
@@ -2286,6 +2336,9 @@ let bounded_integer_cell_possible ~charge ~budget eqs bounds =
           | [] -> true
           | [_] when MonMap.for_all (fun _ w -> integer_w w) eqs -> true
           | _ ->
+            let inconclusive () =
+              if on_limit then true
+              else try_triangular_int_witness eqs bounds all_vars in
             let best =
               List.fold_left (fun acc -> function
                   | v, (Some l, Some h) ->
@@ -2296,13 +2349,13 @@ let bounded_integer_cell_possible ~charge ~budget eqs bounds =
                   | _ -> acc)
                 None intervals in
             match best with
-            | None -> true
+            | None -> inconclusive ()
             | Some (v, l, h, span) ->
-              if span +/ !/1 >/ !/(!budget) then true
+              if span +/ !/1 >/ !/(!budget) then inconclusive ()
               else
                 let rec try_points n =
                   if n >/ h then false
-                  else if !budget <= 0 then true
+                  else if !budget <= 0 then inconclusive ()
                   else (
                     decr budget;
                     let eqn = [([[v], !/1], minus_num n, dummy_loc)] in
@@ -2324,13 +2377,13 @@ let satisfiable_sorted_charged ~charge ?(on_limit=true) ?(max_points = bounded_i
       let int_vars, num_vars = VarSet.partition (fun v -> var_sort v = Int_sort) vars in
       if VarSet.is_empty int_vars then true
       else if VarSet.is_empty num_vars then
-        bounded_integer_cell_possible ~charge ~budget eqs bounds
+        bounded_integer_cell_possible ~on_limit ~charge ~budget eqs bounds
       else
         let facts = formula_of_state (eqs, bounds, [], []) in
         List.exists (fun cell ->
             try
               ignore (satisfiable_case_charged ~charge ~round_int:true
-                        (bounded_integer_cell_possible ~charge ~budget) cell);
+                        (bounded_integer_cell_possible ~on_limit ~charge ~budget) cell);
               true
             with Terms.Contradiction _ -> false)
           (project_exists_charged ~charge ~round_int:true

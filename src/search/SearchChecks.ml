@@ -379,10 +379,11 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
         ineqs;
       (* For conclusion extrema mentioning an existential [Int_sort] witness
          (after substituting exact universal integer equations), allow only
-         pure-[Int_sort] integer-constant arms where every existential
-         integer has unit coefficient [+/-1]; fail closed on every other
-         conclusion extremum (such as [n = min(2*k, 4*k)]). Nonlinear
-         [Eq]/[Leq] conclusions stay outside this check as in round 1. *)
+         pure-[Int_sort] integer-constant arms with at most one existential
+         integer variable and unit coefficient [+/-1]; fail closed on every
+         other conclusion extremum (such as [n = min(2*k, 4*k)] or
+         [0 = min(k + j, k - j)]). Nonlinear [Eq]/[Leq] conclusions stay
+         outside this check as in round 1. *)
       let concl_extrema =
         List.filter (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false)
           extra_concl in
@@ -401,7 +402,9 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
           && List.for_all (function
               | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
                 is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
-              | _ -> false) mons in
+              | _ -> false) mons
+          && List.length
+               (List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons) <= 1 in
         List.iter (fun a ->
             let lc = Terms.formula_loc (NumLogic.formula_of_sort [a]) in
             if NumDefs.is_nonlinear_atom a then (
@@ -491,8 +494,15 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                                  None, LatticeLogic.formula_loc sep_concl.cnj_lat)));
             if sep_concl.cnj_num <> [] then
               let lin_prem = List.filter is_linear_num sep_prem.cnj_num in
-              let lin_concl, extra_concl =
-                List.partition is_linear_num sep_concl.cnj_num in
+              let lin_concl = List.filter is_linear_num sep_concl.cnj_num in
+              (* Inspect conclusion extrema from the branch's own obligation
+                 [concl0] rather than solver-synthesized residual disjunctions
+                 pulled from unrelated calls. *)
+              let sep_direct =
+                Terms.unify ~use_quants:false empty_q
+                  (subst_formula sep_prem.cnj_typ concl0) in
+              let extra_concl =
+                List.filter (fun a -> not (is_linear_num a)) sep_direct.cnj_num in
               check_int_divisibility ~lin_prem ~lin_concl ~extra_concl))
       brs
 

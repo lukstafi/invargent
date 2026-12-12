@@ -752,7 +752,7 @@ val fvs_linear_state :
   ((NumDefs.Mon.t * 'a) list * 'b * 'c) NumDefs.MonMap.t ->
   ('d CombMap.t * 'e CombMap.t) NumDefs.MonMap.t -> Defs.VarSet.t
 val bounded_integer_cell_possible :
-  charge:(int -> unit) -> budget:int ref -> w_subst -> ineqs -> bool
+  ?on_limit:bool -> charge:(int -> unit) -> budget:int ref -> w_subst -> ineqs -> bool
 val satisfiable_sorted_charged :
   charge:(int -> unit) ->
   ?on_limit:bool -> ?max_points:int -> NumDefs.atom list -> bool

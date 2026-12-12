@@ -8586,27 +8586,49 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       on_holes <> None
       && List.exists (fun (_, item) -> struct_item_holes item <> []) prog in
     let pending_rigid_failure = ref None in
+    let hole_diag_driver = ref None in
+    let hole_saved_state = ref None in
+    let ensure_hole_diag_driver () =
+      match !hole_diag_driver with
+      | Some d -> d
+      | None ->
+        hole_saved_state :=
+          Some (Proposer.save (), Defs.save_solver_flags (),
+                !Defs.deadcode_flag, !uses_pos_assertions);
+        let d = Proposer.create
+            ~initial_gamma:(Proposer.gamma driver)
+            ~enabled:(Proposer.peek_enabled driver)
+            ~accept:(fun _ -> Proposer.Accepted)
+            ~on_commit:ignore
+            ~report:(fun _ _ -> ())
+            () in
+        hole_diag_driver := Some d;
+        d in
     let run_item source rest =
-      let reusable_cycle_schemes = Proposer.reusable_cycle_schemes driver in
+      let active_driver = Option.value !hole_diag_driver ~default:driver in
+      let reusable_cycle_schemes = Proposer.reusable_cycle_schemes active_driver in
       if not rigid_without_chi || not (item_has_rigid_written source) then
-        infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi
+        infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi
           ~on_written_schemes ~on_holes source rest
       else
         try
-          infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi:true
+          infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
             ~on_written_schemes ~on_holes source rest
         with (NoAnswer _ | Contradiction _) as exn
           when not (is_unreachable_arm exn) && not (skip_diag_resolve exn) ->
           if prog_has_holes then (
             (* Report-only hole mode continues past a failing rigid item so
                later items' holes are still reported before the deferred
-               rigid refusal fires (#432, #468). Retain the native failure so
-               inference still refuses even when [on_written_schemes] does not
-               raise. *)
+               rigid refusal fires (#432, #468). Keep diagnostic commits on a
+               private driver and restore [Proposer.save ()] on exit so
+               diagnostic package schemes never leak into [Terms.sigma]. *)
             if !pending_rigid_failure = None then
               pending_rigid_failure := Some exn;
+            let diag_driver = ensure_hole_diag_driver () in
+            let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
             try
-              infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi:false
+              infer_one ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
+                ~rigid_without_chi:false
                 ~on_written_schemes ~on_holes source rest
             with NoAnswer _ | Contradiction _ | Report_toplevel _
                | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
@@ -8660,8 +8682,18 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            let backtrace = Printexc.get_raw_backtrace () in
            raise (Internal_inference_error (name, loc, backtrace)));
         infer_items rest in
-    infer_items prog;
-    Option.iter raise !pending_rigid_failure;
+    Fun.protect
+      ~finally:(fun () ->
+          match !hole_saved_state with
+          | None -> ()
+          | Some (pkgs, flags, dc, up) ->
+            Proposer.restore pkgs;
+            Defs.restore_solver_flags flags;
+            Defs.deadcode_flag := dc;
+            uses_pos_assertions := up)
+      (fun () ->
+         infer_items prog;
+         Option.iter raise !pending_rigid_failure);
     if !time_toplevel then
       Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);
     Proposer.results driver in
