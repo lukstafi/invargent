@@ -3703,13 +3703,38 @@ let tests =
               (contains combined ("(" ^ expected_item ^ "): reprinted scheme differs")) in
         (* Real motivating fixture (#519 / #546): removing the parens around
            rowMax's function element inside the returned pair still parses as a
-           five-argument function returning a pair, and must fail the sweep. *)
+           five-argument function returning a pair, and must fail the sweep.
+           Locate the parens by token position so formatting changes cannot
+           break the mutation. *)
         let rowmax_ok = input_file (example_path "liquid_gauss_rowMax_2" ^ ".gadti.target") in
         assert_roundtrip_ok "liquid_gauss_rowMax_2 intact" rowmax_ok;
         let rowmax_broken =
-          replace_all rowmax_ok
-            ~sub:"((Integer k → Float → Integer n → ∃k[0 ≤ k ∧\n         k≤max (n, j + -1)].Integer k),\n       Float)"
-            ~by:"(Integer k → Float → Integer n → ∃k[0 ≤ k ∧\n         k≤max (n, j + -1)].Integer k,\n       Float)" in
+          let buf = Lexing.from_string rowmax_ok in
+          let rec lex acc = match Lexer.token buf with
+            | Parser.EOF -> List.rev acc
+            | tok -> lex ((Lexing.lexeme_start buf, tok) :: acc) in
+          let rec find_rowmax = function
+            | (_, Parser.LIDENT_RESERVED "val")
+              :: (_, Parser.LIDENT_ABCRST "rowMax")
+              :: (_, Parser.COLON) :: rest -> rest
+            | _ :: rest -> find_rowmax rest
+            | [] -> assert_failure "val rowMax not found in liquid_gauss_rowMax_2.gadti.target" in
+          let rec find_inner_open = function
+            | (_, Parser.LPAREN) :: (open_pos, Parser.LPAREN) :: rest ->
+              let rec find_close depth = function
+                | (close_pos, Parser.RPAREN) :: (_, Parser.COMMA) :: _ when depth = 0 ->
+                  open_pos, close_pos
+                | (_, Parser.LPAREN) :: rest -> find_close (depth + 1) rest
+                | (_, Parser.RPAREN) :: rest when depth > 0 -> find_close (depth - 1) rest
+                | _ :: rest -> find_close depth rest
+                | [] -> assert_failure "matching inner ')' not found in rowMax" in
+              find_close 0 rest
+            | _ :: rest -> find_inner_open rest
+            | [] -> assert_failure "parenthesized pair element '((' not found in rowMax" in
+          let open_pos, close_pos = find_inner_open (find_rowmax (lex [])) in
+          String.sub rowmax_ok 0 open_pos
+          ^ String.sub rowmax_ok (open_pos + 1) (close_pos - open_pos - 1)
+          ^ String.sub rowmax_ok (close_pos + 1) (String.length rowmax_ok - close_pos - 1) in
         assert_silent_misparse "liquid_gauss_rowMax_2 unparenthesized arrow in pair"
           "rowMax" rowmax_broken;
         (* Unparenthesized arrow in a unary constructor wrapping a tuple. *)
@@ -3733,11 +3758,16 @@ let tests =
         (* Redundant parens around a linear sum stay caught. *)
         assert_silent_misparse "redundant parens around linear sum" "f"
           "val f : ∀n. Integer ((n + 1))";
-        (* Guard formulas: Eqty regrouping and nonlinear * over parens stay caught. *)
+        (* Guard formulas: Eqty regrouping, expanded constant products, and
+           redundant parens in a retained nonlinear product stay caught. *)
         assert_silent_misparse "Eqty with unparenthesized arrow in tuple" "f"
           "val f : ∀a, b, c[a = (b → c, b)]. a → b";
-        assert_silent_misparse "nonlinear product over parenthesized sum" "f"
+        assert_silent_misparse "constant product over parenthesized sum" "f"
           "val f : ∀i, k, n[2 * (i + k) = n]. Integer i → Integer k → Integer n";
+        assert_roundtrip_ok "retained nonlinear product"
+          "val f : ∀i, k, n[i*(k + n) = n]. Integer i → Integer k → Integer n";
+        assert_silent_misparse "redundant parens in retained nonlinear product" "f"
+          "val f : ∀i, k, n[i * ((k + n)) = n]. Integer i → Integer k → Integer n";
         (* Allowed benign normalizations and all val/external header forms pass. *)
         assert_roundtrip_ok "headers, doc comments, and allowed normalizations"
           "(** doc *)\n\
