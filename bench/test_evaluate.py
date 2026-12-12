@@ -8048,6 +8048,260 @@ class TestSetupSh(unittest.TestCase):
                     self.assertNotIn("installed ", proc.stdout)
                     self.assertFalse(os.path.exists(os.path.join(target, binary)))
 
+    @staticmethod
+    def _write_solver_archive(path, fmt, member_name, payload_bytes):
+        if fmt == "gz":
+            with open(path, "wb") as f:
+                f.write(gzip.compress(payload_bytes))
+        else:
+            with tarfile.open(path, "w:bz2") as tf:
+                info = tarfile.TarInfo(name=member_name)
+                info.size = len(payload_bytes)
+                info.mode = 0o755
+                tf.addfile(info, io.BytesIO(payload_bytes))
+
+    def test_prefix_reused_without_redownload(self):
+        curl_copy_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'cp "$STUB_ARCHIVE" "$out"\n'
+        )
+        sha_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
+        )
+        cases = (
+            (
+                "--eldarica",
+                "eldarica",
+                "eld",
+                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
+                "Eldarica v2.3",
+                "Eldarica v2.2",
+                "gz",
+            ),
+            (
+                "--golem",
+                "golem",
+                "golem",
+                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
+                "Golem 0.9.0",
+                "Golem 0.8.0",
+                "tar.bz2",
+            ),
+        )
+
+        for flag, label, binary, expected_sha, banner, old_banner, fmt in cases:
+            # 1. Second run before $PREFIX is on PATH reuses $PREFIX/<bin> and
+            # does not invoke curl again.
+            with self.subTest(flag=flag, case="second_run_no_redownload"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    archive = os.path.join(td, f"payload.{fmt}")
+                    self._write_solver_archive(
+                        archive, fmt, binary,
+                        f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
+                    )
+                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+                    )
+                    env["STUB_ARCHIVE"] = archive
+                    env["STUB_SHA256"] = expected_sha
+                    target = os.path.join(prefix, binary)
+
+                    first = self._run_setup(script, env, flag)
+                    self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                    self.assertIn(f"{label}: installed {banner} as {target}", first.stdout)
+                    self.assertEqual(len(read_text(call_log).splitlines()), 1)
+
+                    os.unlink(call_log)
+                    second = self._run_setup(script, env, flag)
+                    self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+                    self.assertIn(f"{label}: {banner} at {target}", second.stdout)
+                    self.assertNotIn("installed ", second.stdout)
+                    self.assertNotIn("comes first on PATH", second.stdout)
+                    self.assertIn(f"Add {prefix} to PATH for the solvers.", second.stdout)
+                    self.assertFalse(os.path.exists(call_log))
+
+            # 2. Working binary in $PREFIX off PATH is also accepted on an
+            # unsupported platform without failing or downloading.
+            with self.subTest(flag=flag, case="unsupported_platform_uses_prefix"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Linux", "arm64"),
+                    )
+                    self._write_stub(
+                        prefix, binary,
+                        f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n",
+                    )
+                    target = os.path.join(prefix, binary)
+                    proc = self._run_setup(script, env, flag)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f"{label}: {banner} at {target}", proc.stdout)
+                    self.assertNotIn("comes first on PATH", proc.stdout)
+                    self.assertFalse(os.path.exists(call_log))
+
+            # 3. Wrong-version binary in $PREFIX off PATH is not reused.
+            with self.subTest(flag=flag, case="wrong_version_in_prefix_redownloads"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"),
+                    )
+                    self._write_stub(
+                        prefix, binary,
+                        f"#!/usr/bin/env bash\nprintf '{old_banner}\\n'\n",
+                    )
+                    proc = self._run_setup(script, env, flag)
+                    self.assertEqual(proc.returncode, 99, proc.stdout + proc.stderr)
+                    self.assertTrue(os.path.exists(call_log))
+
+    def test_path_shadowing_notice(self):
+        curl_copy_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'cp "$STUB_ARCHIVE" "$out"\n'
+        )
+        sha_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
+        )
+        cases = (
+            (
+                "--eldarica",
+                "eldarica",
+                "eld",
+                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
+                "Eldarica v2.3",
+                "Eldarica v2.2",
+                "gz",
+            ),
+            (
+                "--golem",
+                "golem",
+                "golem",
+                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
+                "Golem 0.9.0",
+                "Golem 0.8.0",
+                "tar.bz2",
+            ),
+        )
+
+        for flag, label, binary, expected_sha, banner, old_banner, fmt in cases:
+            # 1. Older binary on PATH shadows a working $PREFIX/<bin>, both when
+            # $PREFIX is absent from PATH and when $PREFIX trails on PATH.
+            for path_mode in ("prefix_absent", "prefix_after"):
+                with self.subTest(flag=flag, case=path_mode):
+                    with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                        old_stub = f"#!/usr/bin/env bash\nprintf '{old_banner}\\n'\n"
+                        script, env, prefix, call_log = self._make_env(
+                            td, uname_pair=("Darwin", "arm64"), stubs={binary: old_stub},
+                        )
+                        bin_dir = os.path.join(td, "bin")
+                        if path_mode == "prefix_after":
+                            env["PATH"] = f"{bin_dir}:{prefix}"
+                        self._write_stub(
+                            prefix, binary,
+                            f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n",
+                        )
+                        proc = self._run_setup(script, env, flag)
+                        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertIn(f"{label}: {banner} at {os.path.join(prefix, binary)}", proc.stdout)
+                        self.assertIn(
+                            f"{label}: {os.path.join(bin_dir, binary)} comes first on PATH; "
+                            f"put {prefix} ahead of it.",
+                            proc.stdout,
+                        )
+                        if path_mode == "prefix_absent":
+                            self.assertIn(f"Add {prefix} to PATH for the solvers.", proc.stdout)
+                        else:
+                            self.assertNotIn("Add ", proc.stdout)
+                        self.assertFalse(os.path.exists(call_log))
+
+            # 2. Fresh install into $PREFIX warns when an older PATH binary still
+            # precedes $PREFIX, and stays quiet when $PREFIX already comes first.
+            for prefix_first in (False, True):
+                with self.subTest(flag=flag, case=f"fresh_install_prefix_first_{prefix_first}"):
+                    with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                        archive = os.path.join(td, f"payload.{fmt}")
+                        self._write_solver_archive(
+                            archive, fmt, binary,
+                            f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
+                        )
+                        stubs = {
+                            binary: f"#!/usr/bin/env bash\nprintf '{old_banner}\\n'\n",
+                            "curl": curl_copy_stub,
+                            "sha256sum": sha_stub,
+                        }
+                        script, env, prefix, _ = self._make_env(
+                            td, uname_pair=("Darwin", "arm64"),
+                            prefix_on_path=prefix_first, stubs=stubs,
+                        )
+                        bin_dir = os.path.join(td, "bin")
+                        env["STUB_ARCHIVE"] = archive
+                        env["STUB_SHA256"] = expected_sha
+                        proc = self._run_setup(script, env, flag)
+                        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertIn(
+                            f"{label}: installed {banner} as {os.path.join(prefix, binary)}",
+                            proc.stdout,
+                        )
+                        notice = (
+                            f"{label}: {os.path.join(bin_dir, binary)} comes first on PATH; "
+                            f"put {prefix} ahead of it."
+                        )
+                        if prefix_first:
+                            self.assertNotIn("comes first on PATH", proc.stdout)
+                        else:
+                            self.assertIn(notice, proc.stdout)
+
+            # 3. Working binary on PATH does not warn even when $PREFIX also has one.
+            with self.subTest(flag=flag, case="working_path_no_warning"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    ok_stub = f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n"
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"), stubs={binary: ok_stub},
+                    )
+                    self._write_stub(prefix, binary, ok_stub)
+                    bin_dir = os.path.join(td, "bin")
+                    proc = self._run_setup(script, env, flag)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f"{label}: {banner} at {os.path.join(bin_dir, binary)}", proc.stdout)
+                    self.assertNotIn("comes first on PATH", proc.stdout)
+                    self.assertFalse(os.path.exists(call_log))
+
+        # 4. --solvers emits the same shadowing notice across z3, Eldarica, and Golem.
+        with self.subTest(case="solvers_all_three_shadowed"):
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                stubs = {
+                    "z3": "#!/usr/bin/env bash\nprintf 'Z3 version 4.13.0 - 64 bit\\n'\n",
+                    "eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.2\\n'\n",
+                    "golem": "#!/usr/bin/env bash\nprintf 'Golem 0.8.0\\n'\n",
+                }
+                script, env, prefix, call_log = self._make_env(
+                    td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+                )
+                bin_dir = os.path.join(td, "bin")
+                self._write_stub(prefix, "z3", "#!/usr/bin/env bash\nprintf 'Z3 version 5.4.1 - 64 bit\\n'\n")
+                self._write_stub(prefix, "eld", "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n")
+                self._write_stub(prefix, "golem", "#!/usr/bin/env bash\nprintf 'Golem 0.9.0\\n'\n")
+                proc = self._run_setup(script, env, "--solvers")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                for label, binary in (("z3", "z3"), ("eldarica", "eld"), ("golem", "golem")):
+                    self.assertIn(
+                        f"{label}: {os.path.join(bin_dir, binary)} comes first on PATH; "
+                        f"put {prefix} ahead of it.",
+                        proc.stdout,
+                    )
+                self.assertFalse(os.path.exists(call_log))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
