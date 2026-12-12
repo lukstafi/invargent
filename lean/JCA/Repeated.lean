@@ -58,3 +58,7 @@ import JCA.Repeated.UniversalPlain
 import JCA.Repeated.Numbering
 import JCA.Repeated.Diagonal
 import JCA.Repeated.Controls
+import JCA.Repeated.Source
+import JCA.Repeated.Mass
+import JCA.Repeated.Measure
+import JCA.Repeated.Linear
