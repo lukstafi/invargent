@@ -9,3 +9,6 @@ import JCA.Restricted.Linear
 import JCA.Restricted.Overlay
 import JCA.Restricted.Cuts
 import JCA.Restricted.Synthesis
+import JCA.Restricted.Bound
+import JCA.Restricted.Dispatch
+import JCA.Restricted.Controls
