@@ -33,8 +33,8 @@ val cn_and : cnstrnt -> cnstrnt -> cnstrnt
     Returns [Ok (sep, witness_sort)] when satisfiable (treating numeric row
     limits, nonlinearity stops, and coefficient overflow conservatively as
     satisfiable), or [Error ()] when a contradiction is proved. When
-    [bound_base] is false, the initial [NumS.satisfiable] pass runs without
-    [!NumS.search_max_rows], matching ordinary assertion checking. *)
+    [bound_base] is false, the initial [NumLogic.satisfiable] pass runs without
+    [!GuardBudget.search_max_rows], matching ordinary assertion checking. *)
 val check_conjunction_sat :
   ?check_cfalse:bool -> ?bound_base:bool -> Defs.quant_ops -> Terms.formula ->
   (Terms.sep_formula * Defs.sort, unit) result
@@ -130,7 +130,7 @@ val export_defs :
   resolve:(Defs.var_name -> Terms.wref) ->
   skip:(Defs.var_name -> bool) ->
   name:(Defs.var_name -> Defs.var_name) ->
-  (Defs.var_name * NumS.opening_def) list ->
+  (Defs.var_name * NumLinear.opening_def) list ->
   (Terms.witness list * (Defs.var_name * Terms.wref) list) option
 val opening_witnesses :
   premise:Terms.formula ->

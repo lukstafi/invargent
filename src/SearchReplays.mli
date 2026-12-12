@@ -24,8 +24,8 @@ module Make (S : sig val sorts : Invargent_search.Sort.packed list end) : sig
     Defs.quant_ops * Terms.formula * (int * Terms.answer) list
 end
 
-(** Default instantiation on {!SearchAdapters.Sort_list}. When [settings] is
-    omitted, snapshots current globals via {!SearchAdapters.settings_of_globals}.
+(** Default instantiation on {!SearchWiring.Native_sorts}. When [settings] is
+    omitted, snapshots current globals via {!SearchWiring.settings_of_globals}.
     Wraps the full replay sequence in {!SearchConfig.with_assertion_settings},
     invokes the selected settings' begin/end observers once, commits
     existential packages to {!Terms.val-sigma} on success, and syncs

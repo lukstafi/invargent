@@ -31,35 +31,58 @@
   Horn)
  (libraries num unix))
 
-; Old search and the modules currently coupled to NumS and its sort solvers.
-; Kept separate from invargent_search (src/search/) so the compiler rejects
-; any reference from the new search to these modules.
+; Permanent inference, strategy, runtime state, contracts, and cycles.
+; Independent of invargent_old_search (#349).
 (library
- (name invargent_old_search)
+ (name invargent_infer)
  (wrapped false)
  (modules
   Strategy
   SearchConfig
   GuardBudget
+  Proposer
+  Contract
+  Infer
+  Cycles)
+ (libraries invargent_shared num))
+
+; Permanent native wiring, replay driver, and CLI built solely on
+; invargent_search (#349). Links without invargent_old_search.
+(library
+ (name invargent_native)
+ (wrapped false)
+ (modules SearchWiring SearchReplays Driver)
+ (libraries invargent_shared invargent_infer invargent_search unix))
+
+; Legacy 2013-2015 search kept selectable behind -old_search and for
+; differential testing until #350 deletes it. Nothing in invargent_shared,
+; invargent_infer, invargent_search, or invargent_native depends on it.
+(library
+ (name invargent_old_search)
+ (wrapped false)
+ (modules
   Joint
   OrderS
   LatticeS
   NumS
-  Contract
-  Proposer
-  Infer
   DisjElim
   Abduction
-  Invariants
-  Cycles)
- (libraries invargent_shared num))
+  Invariants)
+ (libraries invargent_shared invargent_infer num))
 
-; Driver above both searches: CLI, composition root, and search selection.
+; Temporary dual-search composition root and shadow/oracle adapters above
+; both searches.
 (library
  (name invargent_driver)
  (wrapped false)
- (modules SearchAdapters SearchReplays InvarGenT)
- (libraries invargent_shared invargent_old_search invargent_search unix))
+ (modules SearchAdapters InvarGenT)
+ (libraries
+  invargent_shared
+  invargent_infer
+  invargent_search
+  invargent_native
+  invargent_old_search
+  unix))
 
 (executable
  (name Main)
@@ -115,8 +138,10 @@
   TraceTest)
  (libraries
   invargent_shared
+  invargent_infer
   invargent_old_search
   invargent_search
+  invargent_native
   invargent_driver
   invargent_test_manifest
   num
@@ -146,9 +171,18 @@
  (name CheckCyclicTags)
  (modules CheckCyclicTags)
  (package invargent)
- (libraries invargent_shared invargent_old_search invargent_driver invargent_test_manifest)
+ (libraries invargent_shared invargent_infer invargent_native invargent_test_manifest)
+ (forbidden_libraries invargent_old_search invargent_driver)
  (deps ../bench/programs.tsv (source_tree ../examples))
  (action (run %{test} ../bench/programs.tsv ../examples)))
+
+(test
+ (name CheckNativeLink)
+ (modules CheckNativeLink)
+ (package invargent)
+ (libraries invargent_shared invargent_infer invargent_search invargent_native)
+ (forbidden_libraries invargent_old_search invargent_driver)
+ (deps (env_var INVARGENT_CHECK_TIMEOUT_MS)))
 
 (test
  (name CheckSearchPurity)
