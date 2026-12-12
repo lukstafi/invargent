@@ -18,7 +18,7 @@ def check (c : List (B × Bool)) : Feed (requireClause (A := A) (X := X) c) (97*
 
 def clauses : (cs : Words.CNF B) →
     Feed (cs.flatMap (requireClause (A := A) (X := X))) (97*cs.flatten.length + 49*cs.length + 1)
-  | [] => Front.Stream.nil
+  | [] => nil
   | c :: cs => weaken (visit (append (check c) (clauses cs)))
       (by rw [List.flatten_cons,List.length_append,List.length_cons]; omega)
 
@@ -32,7 +32,7 @@ def link (W : Nat) (g : Words.Guard A X B) :
 
 def links (W : Nat) : (gs : GuardList A X B) →
     Feed (gs.flatMap (Links.test W)) ((49*W+2)*gs.length + 1)
-  | [] => Front.Stream.nil
+  | [] => nil
   | g :: gs => weaken (visit (append (link W g) (links W gs)))
       (by rw [List.length_cons,Nat.mul_succ]; omega)
 

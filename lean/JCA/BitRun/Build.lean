@@ -54,7 +54,7 @@ def build (cs : Words.CNF B) (gs : GuardList A X B) (es : System A X) :
     (n := buildCost (width (Words.Normalize.symbols es)) cs.flatten.length cs.length
       gs.length (Words.Normalize.symbols es) es.length)
     (fun W => assemble W cs gs es) fun W eq =>
-      (Front.Stream.finish (feed W cs gs es)).weaken (by rw [eq]; exact Nat.le_refl _)
+      (finish (feed W cs gs es)).weaken (by rw [eq]; exact Nat.le_refl _)
   (run.change (assembled ..)).weaken (linear ..)
 
 end JCA.BitRun.Emit

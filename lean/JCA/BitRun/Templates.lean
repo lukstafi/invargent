@@ -5,32 +5,53 @@ namespace JCA.BitRun.Emit
 open DAG Unary Unary.CNF Unary.Guarded Words.ThreeSAT
 variable {A X B : Type}
 
-abbrev Feed {V : Type} (xs : List V) (n : Nat) := Front.Stream xs n
+/-- Delay both indices. Passing a list expression as an implicit
+    argument of a partially applied emitter can evaluate that list
+    under strict evaluation, even if it is used only in a proof. -/
+structure Delayed {V : Type} (xs : Unit → List V) (n : Unit → Nat) where
+  run : ∀ t, DAG.Run (xs () ++ t) (n ())
 
-variable {V : Type} {m n : Nat} {xs ys : List V}
+abbrev Feed {V : Type} (xs : List V) (n : Nat) :=
+  Delayed (fun _ => xs) (fun _ => n)
 
-def castFeed (s : Feed xs n) (eq : xs = ys) : Feed ys n :=
-  fun t => (s t).change (congrArg (· ++ t) eq)
+variable {V : Type} {n : Nat}
 
-def append (s : Feed xs m) (t : Feed ys n) := Front.Stream.append s t
-def visit (s : Feed xs m) := Front.Stream.visit s
-def weaken (s : Feed xs m) (le : m ≤ n) := Front.Stream.weaken s le
+section
+variable {m k : Unit → Nat} {xs ys : Unit → List V}
+
+@[noinline] def castFeed (s : Delayed xs k) (eq : xs () = ys ()) : Delayed ys k :=
+  ⟨fun t => (s.run t).change (congrArg (· ++ t) eq)⟩
+
+@[noinline] def append (s : Delayed xs m) (t : Delayed ys k) : Feed (xs () ++ ys ()) (k () + m ()) :=
+  ⟨fun tail =>
+    let r := t.run tail
+    let l := s.run r.result
+    ⟨l.result,r.ticks+l.ticks,by rw [l.correct,r.correct,List.append_assoc],
+      Nat.add_le_add r.bound l.bound⟩⟩
+
+@[noinline] def visit (s : Delayed xs m) : Feed (xs ()) (m () + 1) := ⟨fun tail => (s.run tail).visit⟩
+@[noinline] def weaken (s : Delayed xs m) (le : m () ≤ k ()) : Delayed xs k := ⟨fun tail => (s.run tail).weaken le⟩
+@[inline] def finish (s : Delayed xs m) : DAG.Run (xs ()) (m ()) := (s.run []).change (List.append_nil _)
+
+end
+
+def nil : Feed ([] : List V) 1 := ⟨fun t => Run.unit t⟩
 
 /-- A countdown emits bits directly. The output is in ascending order
     since the highest-index block goes on the tail first. -/
 def bits (f : Nat → Formula V) (step : ∀ i, Feed (f i) n) :
     (W : Nat) → Feed (perBit W f) (scanCost W n)
-  | 0 => weaken Front.Stream.nil (by simp [scanCost])
+  | 0 => weaken nil (by simp [scanCost])
   | W+1 =>
-    weaken (visit (castFeed (append (bits f step W) (step W)) (by
+    weaken (visit (castFeed (ys := fun _ => perBit (W+1) f) (append (bits f step W) (step W)) (by
       simp [perBit,List.range_succ]))) (by rw [scan_succ]; omega)
 
 /-- A clause cell costs 24 ticks. This covers three wire references
     with tags, index tests and Boolean operations, three signed pairs,
     two pairing constructors and a list cell. Suffixes are references.
     The only operations used by the truth tables are specified below. -/
-private def clause (c : Clause V) : Feed [c] 24 := fun t =>
-  ⟨c :: t,24,rfl,Nat.le_refl _⟩
+private def clause (c : Clause V) : Feed [c] 24 :=
+  ⟨fun t => ⟨c :: t,24,rfl,Nat.le_refl _⟩⟩
 
 inductive Op
   | xor | and | or | select (b : Bool)

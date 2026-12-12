@@ -38,7 +38,7 @@ variable {S I : Type} {rank : S → Nat} {n : Nat} [DecidableEq S] [DecidableEq 
 
 def finish (p : Front.Prepared rank I n) := Unary.Links.compile p.logic p.links p.words
 
-def backend (p : Front.Prepared rank I n) {l : Nat} (h : size p.logic p.links p.words ≤ l) :
+@[inline] def backend (p : Front.Prepared rank I n) {l : Nat} (h : size p.logic p.links p.words ≤ l) :
     DAG.Run (finish p) (budget l) :=
   (compile p.logic p.links p.words).weaken (budget_mono h)
 
