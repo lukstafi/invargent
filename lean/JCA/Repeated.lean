@@ -1,4 +1,4 @@
-import JCA.Repeated.Online
+import JCA.Repeated.Outcome
 import JCA.Repeated.Pinned
 import JCA.Repeated.Samples
 import JCA.Repeated.Checks
