@@ -20,7 +20,7 @@ def price (m k : Nat) := buildPrice plan m k + GroupRun.Loop.budget (m+k) 41
 
 def buildRun (gs : List (Gate A (Fin m))) :
     DAG.Run (convert (build s gs)) (price m gs.length) :=
-  let t := inline <| LowerRun.Meter.array gs
+  let t := LowerRun.Meter.array gs
   let p := renderExtra s plan t.result (glueRun t.result)
   ⟨p.result,t.ticks+p.ticks,by rw [p.correct,t.correct]; rfl,
     by

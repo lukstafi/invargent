@@ -74,7 +74,7 @@ abbrev buildCost (m k : Nat) := buildFee .original m k
 
 def buildPlan (mode : Plan) (gs : List (Gate A (Fin m))) :
     DAG.Run (convert (buildBy s gs (mode.key (m+gs.length)).value)) (buildPrice mode m gs.length) :=
-  let t := inline <| LowerRun.Meter.array gs
+  let t := LowerRun.Meter.array gs
   let p := renderPlan s mode t.result
   ⟨p.result,t.ticks+p.ticks,by rw [p.correct,t.correct]; rfl,
     Nat.add_le_add t.bound (Nat.le_trans p.bound
