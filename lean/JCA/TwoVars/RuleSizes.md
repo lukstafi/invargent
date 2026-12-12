@@ -1,6 +1,6 @@
 # Written sizes of the rigid reductions
 
-Run `lake build JCA.TinyRigid.RuleBound` from
+Run `lake build JCA.FixedAlias.RuleBound JCA.TinyRigid.RuleControls` from
 the `lean` directory. [System.writtenSize](../Chains/Input.lean) counts
 one unit per goal, constant, variable and hypothesis in the enumerations.
 It also counts every node in the four open terms and on both sides of
@@ -91,6 +91,30 @@ is at most `2k+3` on a source with `k` constants.
 dependence on the marker index. For a word of length `n` with `h` true
 bits the specialized target costs exactly `1986n + 2h` units above the
 empty-word instance. Lean checks both rates by kernel reduction.
+
+## One fixed ground hypothesis
+
+[FixedAlias](../FixedAlias/Reduction.lean) uses `f(f(a,a),a) = a` as
+the entire first hypothesis list. Its six nodes and one list entry
+are independent of the machine. The other list contains `3c + s²`
+equations, with `c,s` from the three-colour parser. The control bits
+of the three ports fit within the [ordinary marker size bound](../FixedAlias/RuleSize.lean)
+because a port needs only the index of its token.
+
+[FixedAlias.target_exact](../FixedAlias/RuleInput.lean) gives the exact
+increment over the empty word. A symbol with output index `j` adds
+`8 + 2j` nodes. The header costs two more nodes than in TinyRigid.
+The input tree costs `6 + 2n` more nodes than in TinyRigid and
+`8 + 4n` fewer than in the general compiler.
+
+[FixedAlias.measure](../FixedAlias/RuleMeasure.lean) computes the full
+written size from the two machine covers, transitions, views and word.
+It avoids building the unary trees. The transition sum visits every
+state pair and looks up indices in lists, so even a small machine can
+take time in the Lean interpreter. For repeated words, compute
+`emptyCost` once and add the sum of the letter costs.
+[FixedAlias.target_bound](../FixedAlias/RuleBound.lean) proves the same
+polynomial upper bound `RigidCode.bound q a n`.
 
 These results concern written representation size. They do not bound
 execution time, the size of a solving substitution or the length of
