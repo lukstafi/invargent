@@ -4388,7 +4388,9 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_bool dl_out (contains dl_out "else branch: checks under negation");
       assert_bool dl_out (contains dl_out "suggest: 1 <= x");
       (* (b) Dead inner arm with contradictory need_pos 0 under -allow_dead_code
-             propagates operand definitions before checking contradictions. *)
+             propagates operand definitions (including extremum relations like
+             clamp) and drops unreachable order/lattice contradictions before
+             reporting failure; reachable contradictions remain rejected. *)
       let dead_contra_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
 let f : ∀n. Integer n → Integer 0 = fun x ->
   if ? then need_pos x else (if 0 <= 0 then 0 else need_pos 0)
@@ -4403,8 +4405,77 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let status_dc, out_dc =
         run_invargent_cli_on_source ["-allow_dead_code"] dc_spliced in
       assert_equal ~msg:out_dc ~printer:pr_process_status (Unix.WEXITED 0) status_dc;
+      let dead_clamp_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 0 <= clamp x then 0 else need_pos 0)
+|hole} in
+      let status, dcl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_clamp_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dcl_out (contains dcl_out "else branch: checks under negation");
+      assert_bool dcl_out (contains dcl_out "suggest: 1 <= x");
+      let live_clamp_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 0 <= clamp x then need_pos 0 else 0)
+|hole} in
+      let status, lcl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_clamp_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool lcl_out (contains lcl_out "else branch: does not check under negation");
+      assert_bool lcl_out (not (contains lcl_out "suggest:"));
+      let dead_ord_contra = {hole|order P <= Q
+datatype Level : order
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Level P → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then 0 else use_q v)
+|hole} in
+      let status, doc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_ord_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool doc_out (contains doc_out "else branch: checks under negation");
+      assert_bool doc_out (contains doc_out "suggest: 1 <= x");
+      let live_ord_contra = {hole|order P <= Q
+datatype Level : order
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Level P → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then use_q v else 0)
+|hole} in
+      let status, loc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_ord_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool loc_out (contains loc_out "else branch: does not check under negation");
+      assert_bool loc_out (not (contains loc_out "suggest:"));
+      let dead_lat_contra = {hole|lattice A
+datatype Cap : lattice
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then 0 else use_top v)
+|hole} in
+      let status, dlc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_lat_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dlc_out (contains dlc_out "else branch: checks under negation");
+      assert_bool dlc_out (contains dlc_out "suggest: 1 <= x");
+      let live_lat_contra = {hole|lattice A
+datatype Cap : lattice
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then use_top v else 0)
+|hole} in
+      let status, llc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_lat_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool llc_out (contains llc_out "else branch: does not check under negation");
+      assert_bool llc_out (not (contains llc_out "suggest:"));
       (* (c) Conjunction negation checks inner-arm reachability across the whole
-             negation (a <= -1 \/ 6 <= a), so if a <= 0 then 0 else 0 checks. *)
+             negation (a <= -1 \/ 6 <= a), both directly and inside an
+             unconstrained wildcard binding (check_joint_if_result). *)
       let two_inner_if = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
 let f : ∀n. Integer n → Integer 0 = fun a ->
   if ? then need_band a else (if a <= 0 then 0 else 0)
@@ -4415,6 +4486,27 @@ let f : ∀n. Integer n → Integer 0 = fun a ->
       assert_bool ti_out (contains ti_out "guard (if): 0 ≤ n ∧ n ≤ 5");
       assert_bool ti_out (contains ti_out "else branch: checks under negation");
       assert_bool ti_out (contains ti_out "edit withheld: conjunction of 2 comparisons");
+      let two_inner_wild_ok = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  let _ = if ? then need_band a else (if a <= 0 then 0 else 0) in
+  0
+|hole} in
+      let status, tiw_out, err, _ = run_hole_cli two_inner_wild_ok in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool tiw_out (contains tiw_out "guard (if): 0 ≤ n ∧ n ≤ 5");
+      assert_bool tiw_out (contains tiw_out "else branch: checks under negation");
+      assert_bool tiw_out (contains tiw_out "edit withheld: conjunction of 2 comparisons");
+      let two_inner_wild_bad = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  let _ = if ? then need_band a else (if a <= 0 then True else True) in
+  0
+|hole} in
+      let status, tiwb_out, err, _ = run_hole_cli two_inner_wild_bad in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool tiwb_out (contains tiwb_out "guard (if): 0 ≤ n ∧ n ≤ 5");
+      assert_bool tiwb_out (contains tiwb_out "else branch: does not check under negation");
       (* (d) Empty guard_vars preserves Undecided_abd when check_branches is
              undecided on an existential integer witness. *)
       let hidden_undec = {hole|datatype Hidden

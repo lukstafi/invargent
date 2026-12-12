@@ -55,8 +55,11 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     scoped_problem ->
     check_verdict
 
-  (** Check whether [else_prob] holds under the negation of [comparisons]
-      (checked separately under each feasible integer complement disjunct). *)
+  (** Check whether [else_prob] holds under the negation of [comparisons].
+      All negated conjuncts are combined under [else_prob.prefix] so existential
+      witnesses shared across complements are checked jointly; under
+      [nodeadcode], each source arm must be reachable in at least one
+      complement. *)
   val check_else_negation :
     env:NumEnv.t ->
     comparisons:NumDefs.formula ->

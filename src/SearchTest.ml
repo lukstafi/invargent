@@ -2448,5 +2448,37 @@ let check_half : ∀x. Num x → Bool = fun x ->
                                     A [CFalse dummy_loc]);
                             ]))) in
       assert_equal GuardAbd.Checks
-        (GA.check_else_negation ~env ~comparisons:band_comps neg_op_def));
+        (GA.check_else_negation ~env ~comparisons:band_comps neg_op_def);
+      (* (d) When a strictly dominating operand constraint has unknown
+             reachability (e.g. nonlinear atom), a contradiction in the inner
+             arm must report Undecided rather than Fails. *)
+      let nonlin_eq =
+        Terms.A (Num_atom (NumDefs.Eq (lin xop, NumDefs.Mul [lin n; lin n], dummy_loc))) in
+      let unk_reach_num =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [nonlin_eq]);
+                              Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] unk_reach_num with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "unestablished reachability with numeric contradiction must return Undecided"
+       | GuardAbd.Checks ->
+         assert_failure "unestablished reachability with numeric contradiction must not return Checks");
+      let unk_reach_ord =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [nonlin_eq]);
+                              Impl ([leq (lin xop) (cst (-1))],
+                                    A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.Bot, OrderDefs.Top, dummy_loc)))]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] unk_reach_ord with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "unestablished reachability with order contradiction must return Undecided"
+       | GuardAbd.Checks ->
+         assert_failure "unestablished reachability with order contradiction must not return Checks"));
 ]

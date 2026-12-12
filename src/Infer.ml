@@ -3658,29 +3658,53 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
              | _ -> false in
            let ex_typ_enclosing =
              VarSet.filter (fun v -> var_sort v = Type_sort) ex_enclosing in
+           let rec strip_arm_checks = function
+             | ArmCheck _ -> And []
+             | A _ as c -> c
+             | And cs -> And (List.map strip_arm_checks cs)
+             | Impl (f, c) -> Impl (f, strip_arm_checks c)
+             | Or (v, brs, c) ->
+               Or (v, List.map (fun (vs, c1, f, cb) ->
+                   vs, strip_arm_checks c1, f, cb) brs,
+                   strip_arm_checks c)
+             | All (vs, c) -> All (vs, strip_arm_checks c)
+             | Ex (vs, c) -> Ex (vs, strip_arm_checks c) in
            let check_joint_if_result comps_raw =
              match gh.gh_kind, gh.gh_ex_link, else_body_opt with
              | Guard_if, None, Some (else_cn, else_unres)
                when not (VarSet.is_empty ex_typ_enclosing) ->
                let then_cn, then_unres = then_body in
                let comps_terms = List.map (fun a -> Terms.A (Num_atom a)) comps_raw in
-               let combine v1 v2 = match v1, v2 with
-                 | Guard_fails _ as f, _ | _, (Guard_fails _ as f) -> f
-                 | Guard_check_undecided _ as u, _ | _, (Guard_check_undecided _ as u) -> u
-                 | Guard_checks, Guard_checks -> Guard_checks in
-               List.fold_left (fun acc c ->
-                   match acc with
-                   | Guard_fails _ -> acc
-                   | _ ->
+               let neg_cs, has_missing =
+                 List.fold_left (fun (ns, missing) c ->
                      match NumDefs.int_complement c with
-                     | None -> combine acc (Guard_check_undecided "comparison has no integer complement")
-                     | Some neg_c ->
-                       let joint_body =
-                         cn_and (Impl (comps_terms, then_cn))
-                           (Impl ([Terms.A (Num_atom neg_c)], else_cn)) in
-                       let inp = wrap_body (joint_body, then_unres || else_unres) in
-                       combine acc (gs.gs_check_branch inp))
-                 Guard_checks comps_raw
+                     | Some neg_c -> (neg_c :: ns), missing
+                     | None -> ns, true)
+                   ([], false) comps_raw in
+               let neg_cs = List.rev neg_cs in
+               if neg_cs = [] then
+                 Guard_check_undecided "comparison has no integer complement"
+               else
+                 (* Arm reachability for [then] and disjunctive arm reachability
+                    for [else] have already been verified. Strip [ArmCheck] so
+                    one pass verifies the shared result type across the whole
+                    conditional without demanding single-complement arm
+                    reachability. *)
+                 let then_no_arms = strip_arm_checks then_cn in
+                 let else_no_arms = strip_arm_checks else_cn in
+                 let else_disjuncts =
+                   List.map (fun neg_c ->
+                       Impl ([Terms.A (Num_atom neg_c)], else_no_arms))
+                     neg_cs in
+                 let joint_body =
+                   And (Impl (comps_terms, then_no_arms) :: else_disjuncts) in
+                 let inp = wrap_body (joint_body, then_unres || else_unres) in
+                 let v = gs.gs_check_branch inp in
+                 if has_missing then
+                   (match v with
+                    | Guard_fails _ as f -> f
+                    | _ -> Guard_check_undecided "comparison has no integer complement")
+                 else v
              | _ -> Guard_checks in
            match gs.gs_abduce ~guard_vars ~entry_prem:entry_prem_raw
                    ?else_input:else_input_opt then_input with

@@ -324,6 +324,33 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
        the variable. *)
     let prem_subset p1 p2 =
       List.for_all (fun a -> List.mem a p2) p1 in
+    let strict_dom_concls prem =
+      List.concat_map snd (List.filter (fun (prem2, _) ->
+          prem_subset prem2 prem && not (prem_subset prem prem2)) pos_brs) in
+    let dom_facts prem =
+      List.filter (function
+          | Eqty _ | A _ | RetType _ -> true
+          | CFalse _ | NotEx _ | PredVarU _ | PredVarB _ -> false)
+        (strict_dom_concls prem) in
+    (* Establish reachability of a branch premise using both its own guards and
+       strictly dominating positive clause conclusions (such as operand
+       definitions and extremum relations from enclosing calls like [clamp]). *)
+    let check_reach ~sb prem =
+      let dom = dom_facts prem in
+      if dom = [] then None
+      else
+        let reach_all = extra_terms @ dom @ prem in
+        if List.exists (function CFalse _ -> true | _ -> false) reach_all then
+          Some Feas_unsat
+        else
+          match Terms.solve ~use_quants:false ~sb prob.q reach_all with
+          | exception Contradiction _ -> Some Feas_unsat
+          | reach_sep ->
+            if List.exists (function CFalse _ -> true | _ -> false) reach_sep.cnj_so
+               || Option.is_none (non_num_sat reach_sep) then
+              Some Feas_unsat
+            else
+              Some (check_feasible ~max_rows reach_sep.cnj_num) in
     let branch_mentions v (prem, concl) =
       VarSet.mem v (fvs_formula prem) || VarSet.mem v (fvs_formula concl) in
     let sort_compatible v t =
@@ -339,6 +366,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         let changed = ref false in
         let sb' = List.fold_left (fun sb (prem, concl) ->
             if List.exists (function CFalse _ -> true | _ -> false) concl then sb
+            else if check_reach ~sb prem = Some Feas_unsat then sb
             else
               match Terms.solve ~use_quants:false ~sb prob.q (extra_terms @ prem) with
               | exception Contradiction _ -> sb
@@ -397,6 +425,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           non_num_error = non_num_err;
           unknown_dead_reason = unk_dead }
       | (prem, concl) :: rest ->
+        let is_cfalse =
+          List.exists (function CFalse _ -> true | _ -> false) concl in
+        let reach_feas_opt =
+          if is_cfalse then None
+          else check_reach ~sb:global_ex_sb prem in
+        if reach_feas_opt = Some Feas_unsat then
+          go clauses negs non_num_err unk_dead rest
+        else
         let prem_all = extra_terms @ prem in
         if List.exists (function CFalse _ -> true | _ -> false) prem_all then
           go clauses negs non_num_err unk_dead rest
@@ -410,7 +446,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               match non_num_sat prem_sep with
               | None -> go clauses negs non_num_err unk_dead rest
               | Some prem_states ->
-                let prem_feas = check_feasible ~max_rows prem_sep.cnj_num in
+                let own_feas = check_feasible ~max_rows prem_sep.cnj_num in
+                let prem_feas = match reach_feas_opt, own_feas with
+                  | Some Feas_unsat, _ | _, Feas_unsat -> Feas_unsat
+                  | Some (Feas_unknown r), _ | _, Feas_unknown r -> Feas_unknown r
+                  | (None | Some Feas_sat), Feas_sat -> Feas_sat in
                 match prem_feas with
                 | Feas_unsat -> go clauses negs non_num_err unk_dead rest
                 | Feas_sat | Feas_unknown _ ->
@@ -606,10 +646,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     if not touched then clauses
     else
       List.filter_map (fun cl ->
-          let prem_feas = check_feasible ~max_rows cl.prem_num in
-          match prem_feas with
+          let own_feas = check_feasible ~max_rows cl.prem_num in
+          match own_feas with
           | Feas_unsat -> None
-          | Feas_sat | Feas_unknown _ -> Some { cl with prem_feas })
+          | Feas_sat -> Some cl
+          | Feas_unknown _ ->
+            let prem_feas = match cl.prem_feas with
+              | Feas_unknown _ -> cl.prem_feas
+              | Feas_sat | Feas_unsat -> own_feas in
+            Some { cl with prem_feas })
         clauses
 
   (* Substitute defining sort-correct equalities for clause-private existential
@@ -888,13 +933,71 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             else
               Undecided "clause premise feasibility could not be certified"
           else
-            (* Rational validity holds. If any [Int_sort] existential remains
-               uneliminated, verify whether a single clause refutes it over the
-               integers; otherwise refuse to certify [Checks] on a rational
-               relaxation alone. *)
+            (* Rational validity holds. Certify any remaining [Int_sort]
+               existential whose value is uniquely pinned by an integral
+               unit-coefficient equality or extremum ([k = max (t1, t2)] /
+               [min]) over already-certified integer variables in scope; for
+               any remaining uncertified integer existential, check single-
+               clause refutation over the integers and otherwise refuse to
+               certify [Checks] on a rational relaxation alone. *)
             let int_exists =
               VarSet.filter (fun v -> var_sort v = Int_sort) exists_vs in
-            if VarSet.is_empty int_exists then Checks
+            let uncertified_int_exists =
+              if VarSet.is_empty int_exists then VarSet.empty
+              else
+                let unit_int_row certified k w =
+                  if NumLogic.w_has_nonlinear w then false
+                  else
+                    let (ms, cst, _) =
+                      NumLogic.norm_by_gcd (NumLogic.norm_by_lcd w) in
+                    let k_unit = ref false in
+                    Num.is_integer_num cst
+                    && List.for_all (function
+                        | [v], c when v = k ->
+                          if Num.eq_num (Num.abs_num c) (Num.num_of_int 1) then (
+                            k_unit := true;
+                            true)
+                          else false
+                        | [v], c ->
+                          Num.is_integer_num c
+                          && var_sort v = Int_sort
+                          && VarSet.mem v certified
+                          && (prob.q.cmp_v v k = Left_of
+                              || prob.q.cmp_v v k = Same_quant)
+                        | _ -> false) ms
+                    && !k_unit in
+                let atom_pins certified k = function
+                  | NumDefs.Opti (d1, d2, lc) ->
+                    let w1 = NumLogic.flatten_term ~cmp_v:compare lc d1 in
+                    let w2 = NumLogic.flatten_term ~cmp_v:compare lc d2 in
+                    unit_int_row certified k w1 && unit_int_row certified k w2
+                  | NumDefs.Eq (t1, t2, lc) ->
+                    let w = NumLogic.flatten_term ~cmp_v:compare lc (NumDefs.diff t1 t2) in
+                    unit_int_row certified k w
+                  | NumDefs.Leq _ | NumDefs.Subopti _ -> false in
+                let clause_pins certified k cl =
+                  List.exists (atom_pins certified k) cl.concl_num in
+                let clause_mentions k cl =
+                  VarSet.mem k (NumDefs.fvs_formula cl.prem_num)
+                  || VarSet.mem k (NumDefs.fvs_formula cl.concl_num) in
+                let rec close certified remaining =
+                  let newly = VarSet.filter (fun k ->
+                      let pinning_prems = List.filter_map (fun cl ->
+                          if clause_pins certified k cl then Some cl.raw_prem
+                          else None) clauses in
+                      pinning_prems <> []
+                      && List.for_all (fun cl ->
+                          not (clause_mentions k cl)
+                          || List.exists (fun p1 ->
+                              List.for_all (fun a -> List.mem a cl.raw_prem) p1)
+                            pinning_prems) clauses)
+                    remaining in
+                  if VarSet.is_empty newly then remaining
+                  else close (VarSet.union certified newly) (VarSet.diff remaining newly) in
+                let init_int =
+                  VarSet.filter (fun v -> var_sort v = Int_sort) forall_vs in
+                close init_int int_exists in
+            if VarSet.is_empty uncertified_int_exists then Checks
             else
               let refuted = List.exists (fun cl ->
                   cl.prem_feas = Feas_sat
