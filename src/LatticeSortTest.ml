@@ -475,6 +475,59 @@ let tests = "LatticeSort" >::: [
             [empty_br; solvable_br];
           assert_equal ~msg:"no stop on empty or solvable follow-ups" 0 (List.length !stops)));
 
+  "#595: atomic equality classes are independent of edge order" >:: (fun () ->
+      let p = poset_exn [["A"]; ["B"]] in
+      let collapse ?bvs ?guard f =
+        LatticeLogic.collapse_atoms ?bvs ~canonical_eqs:true p ?guard f in
+      let a = eq (c "A") (lv "e1") and b = eq (c "A") (lv "e2")
+      and link = eq (lv "e1") (lv "e2") in
+      List.iter (fun input ->
+          assert_equal ~printer:pr_formula [a; b] (collapse input))
+        [[a; b]; [b; link]; [link; a];
+         [a; b; link]; [a; link; b]; [b; a; link]; [b; link; a];
+         [link; a; b]; [link; b; a]];
+      let bound = leq (lv "e3") (lv "e2") in
+      let input = [link; b; bound] in
+      let result = collapse ~guard:[a] input in
+      assert_bool (pr_formula result) (LatticeLogic.equiv_formula p ~guard:[a] input result);
+      assert_equal ~msg:"drop the guarded equation and keep the original bound"
+        ~printer:pr_formula (List.sort compare [b; bound]) (List.sort compare result);
+      let bvs = VarSet.singleton (v "e3") in
+      assert_equal ~msg:"the preferred variable represents the whole class"
+        ~printer:pr_formula [eq (lv "e3") (lv "e1"); eq (lv "e3") (lv "e2")]
+        (collapse ~bvs [link; bound; leq (lv "e2") (lv "e3")]));
+
+  "#595: local filtering retains both links through the local variable" >:: (fun () ->
+      let p = poset_exn [["A"]] in
+      let q = make_q ~uni_v:(fun _ -> true) ~cmp_v:strict_cmp () in
+      let localvs = VarSet.singleton (v "e2") in
+      let input = [eq (lv "e2") (c "A"); eq (lv "e2") (lv "e1")] in
+      LatticeDefs.with_lattice p (fun () ->
+          let _, result = N.simplify q ~localvs VarSet.empty input in
+          assert_bool (pr_formula result) (LatticeLogic.equiv_formula p input result)));
+
+  "#595: incremental ownership sees the new link between permitted variables" >:: (fun () ->
+      let q = make_q ~uni_v:(fun _ -> true) ~cmp_v:(fun _ _ -> Same_quant) () in
+      let bvs = VarSet.of_list [v "e2"; v "e3"] in
+      let added = [eq (lv "e2") (lv "e3")] in
+      LatticeDefs.with_lattice empty_poset (fun () ->
+          let state = match N.satisfiable [eq (lv "e1") (lv "e2")] with
+            | Aux.Right st -> st | Aux.Left exn -> raise exn in
+          let _, more = N.abductive_holds q ~bvs state added in
+          assert_equal ~printer:pr_formula added more));
+
+  "#595: simplifying a constant equality class is idempotent" >:: (fun () ->
+      let module MS = Sorts.Make (SearchWiring.Native_sorts) in
+      let q = make_q ~uni_v:(fun _ -> true) ~cmp_v:strict_cmp () in
+      let simplify ans = snd (MS.simplify q ~bvs:VarSet.empty ans) in
+      LatticeDefs.with_lattice (poset_exn [["A"]; ["B"]]) (fun () ->
+          let input = LatticeLogic.formula_of_sort
+              [eq (c "A") (lv "e2"); eq (c "A") (lv "e1")] in
+          let vs, first = simplify ([], input) in
+          let _, second = simplify (VarSet.elements vs, first) in
+          assert_bool "successive preconditions must contain the same atoms"
+            (Terms.subformula first second && Terms.subformula second first)));
+
   "installed finite_equiv tracks the active lattice poset dynamically" >:: (fun () ->
       let module MS = Sorts.Make (SearchWiring.Native_sorts) in
       let e = v "e" in

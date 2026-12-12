@@ -412,7 +412,7 @@ let state_formula = function
   | Empty -> []
   | Closed s -> atoms_of_edges s.edges
 
-let collapse_atoms ?(bvs = VarSet.empty) ?q poset ?guard atoms =
+let collapse_atoms ?(bvs = VarSet.empty) ?q ?(canonical_eqs = false) poset ?guard atoms =
   if atoms = [] then [] else
   let guard_atoms = match guard with None -> [] | Some g -> g in
   let base_st = match satisfiable poset guard_atoms with
@@ -451,6 +451,26 @@ let collapse_atoms ?(bvs = VarSet.empty) ?q poset ?guard atoms =
           let lc' = loc_union lc (Hashtbl.find eq_table (v, u)) in
           Some (Eq (u', v', lc')))
       else Some (Leq (u, v, lc))) edges in
+  (* Greedy pruning can leave a different tree each time simplification
+     reverses the atoms. In a whole precondition we can link every member
+     to the same representative. Scope checks need the original links. *)
+  let canonicalize atoms =
+    let eqs, bounds = List.partition (function Eq _ -> true | Leq _ -> false) atoms in
+    match eqs with
+    | [] | [_] -> atoms
+    | _ ->
+      match Cl.close poset (decompose_formula poset eqs) with
+      | Error _ -> atoms
+      | Ok cl ->
+        let equations = function
+          | [] -> []
+          | t :: ts as members ->
+            let rep = List.fold_left (fun u v -> if prefer_left u v then u else v) t ts in
+            List.filter_map (fun v ->
+                if v = rep then None else
+                let lc = loc_union (Cl.edge_loc cl rep v) (Cl.edge_loc cl v rep) in
+                Some (Eq (rep, v, lc))) members in
+        bounds @ List.concat_map equations (Cl.equiv_classes cl) in
   let deduped = dedup_formula combined in
   let rec prune kept = function
     | [] -> List.rev kept
@@ -462,7 +482,7 @@ let collapse_atoms ?(bvs = VarSet.empty) ?q poset ?guard atoms =
         | Left _ -> false in
       if implied then prune kept rest
       else prune (a :: kept) rest in
-  prune [] deduped
+  prune [] (if canonical_eqs then canonicalize deduped else deduped)
 
 (* {2 Exact projection vs. quantifier-free consequence extraction} *)
 
