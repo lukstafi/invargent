@@ -5,3 +5,5 @@ import JCA.Instance.Symbolic
 import JCA.Instance.Reduction
 import JCA.Instance.Control
 import JCA.Instance.Witness
+import JCA.Instance.Graph
+import JCA.Instance.MacroSize
