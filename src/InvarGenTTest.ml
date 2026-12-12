@@ -1610,6 +1610,51 @@ let assert_withheld_json ~expected_patterns ~reason_substr src =
     assert_equal ~printer:(String.concat ", ") expected_patterns pats
   | _ -> assert_failure "expected arms array"
 
+let run_hole_obs_test src =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let program = Infer.normalize_program
+      (InvarGenT.parse (Lexing.from_string src)) in
+  let reports = ref [] and visits = ref 0 in
+  ignore (Infer.infer_prog ~check:false
+            ~on_holes:(fun rs -> reports := rs @ !reports)
+            ~on_hole_obs:(fun n -> visits := !visits + n)
+            (selected_solve []) program);
+  List.sort Holes.compare_reports !reports, !visits
+
+let assert_hole_unavail label substr r =
+  match r.Holes.status with
+  | Holes.Unavailable msg ->
+    assert_bool (label ^ ": " ^ msg) (contains msg substr)
+  | _ ->
+    assert_failure
+      (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
+         label substr (Format.asprintf "%a" Holes.pr_report r))
+
+let assert_linear_obs_depths ~check_report label max_step_delta mk_src =
+  let depths = [4; 8; 12; 16; 20] in
+  let counts = List.map (fun d ->
+      let reports, visits = run_hole_obs_test (mk_src d) in
+      assert_equal ~msg:label ~printer:string_of_int 1 (List.length reports);
+      check_report d (List.hd reports);
+      assert_bool (Printf.sprintf "%s: positive visits at depth %d" label d) (visits > 0);
+      visits) depths in
+  let rec deltas = function
+    | a :: (b :: _ as rest) -> (b - a) :: deltas rest
+    | _ -> [] in
+  let ds = deltas counts in
+  List.iter (fun delta ->
+      assert_bool
+        (Printf.sprintf "%s: non-linear visit increment %d (counts=%s)"
+           label delta (String.concat "," (List.map string_of_int counts)))
+        (delta > 0 && delta <= max_step_delta))
+    ds;
+  let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
+  assert_bool
+    (Printf.sprintf "%s: growing visit increments first=%d last=%d (counts=%s)"
+       label first_d last_d (String.concat "," (List.map string_of_int counts)))
+    (last_d <= first_d + 20)
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       assert_hole_report hole_bad {hole|File "<src>", line 2, characters 13-14:
@@ -2631,119 +2676,59 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
                Format.asprintf "%a" Holes.pr_report r))
         exh_reports);
   "#543: Oe_seq reverse re-walk skips unchanged env and scales linearly in tuple depth" >:: (fun () ->
-      let run_obs_test src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = Infer.normalize_program
-            (InvarGenT.parse (Lexing.from_string src)) in
-        let reports = ref [] and visits = ref 0 in
-        ignore (Infer.infer_prog ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  ~on_hole_obs:(fun n -> visits := !visits + n)
-                  (selected_solve []) program);
-        List.sort Holes.compare_reports !reports, !visits in
       let wrap_tuples depth inner =
         let rec loop n acc =
           if n <= 0 then acc else loop (n - 1) ("(0, " ^ acc ^ ")") in
         loop depth inner in
-      let assert_linear_depths label max_step_delta mk_src =
-        let depths = [4; 8; 12; 16; 20] in
-        let counts = List.map (fun d ->
-            let reports, visits = run_obs_test (mk_src d) in
-            assert_equal ~msg:label ~printer:string_of_int 1 (List.length reports);
-            (match (List.hd reports).Holes.status with
-             | Holes.Unavailable msg ->
-               assert_bool (label ^ ": " ^ msg) (contains msg "unresolved branch")
-             | _ ->
-               assert_failure
-                 (Printf.sprintf "%s (depth %d): expected Unavailable, got:\n%s"
-                    label d (Format.asprintf "%a" Holes.pr_report (List.hd reports))));
-            assert_bool (Printf.sprintf "%s: positive visits at depth %d" label d) (visits > 0);
-            visits) depths in
-        let rec deltas = function
-          | a :: (b :: _ as rest) -> (b - a) :: deltas rest
-          | _ -> [] in
-        let ds = deltas counts in
-        List.iter (fun delta ->
-            assert_bool
-              (Printf.sprintf "%s: non-linear visit increment %d (counts=%s)"
-                 label delta (String.concat "," (List.map string_of_int counts)))
-              (delta > 0 && delta <= max_step_delta))
-          ds;
-        let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
-        assert_bool
-          (Printf.sprintf "%s: growing visit increments first=%d last=%d (counts=%s)"
-             label first_d last_d (String.concat "," (List.map string_of_int counts)))
-          (last_d <= first_d + 20) in
-      assert_linear_depths "plain nested tuples" 120 (fun d ->
+      let wrap_two_branch depth inner =
+        let rec loop n acc =
+          if n <= 0 then acc else loop (n - 1) ("(" ^ acc ^ ", (let True = b in 0))") in
+        loop depth inner in
+      let check_unavail label d r =
+        assert_hole_unavail (Printf.sprintf "%s (depth %d)" label d) "unresolved branch" r in
+      let check_goal label expected_reqs d r =
+        assert_equal ~msg:(Printf.sprintf "%s (depth %d) status" label d)
+          Holes.Goal r.Holes.status;
+        assert_equal ~msg:(Printf.sprintf "%s (depth %d) requires" label d)
+          ~printer:(String.concat "; ") expected_reqs (Holes.atoms_str r.Holes.requires) in
+      assert_linear_obs_depths ~check_report:(check_unavail "plain nested tuples")
+        "plain nested tuples" 120 (fun d ->
           Printf.sprintf "let f = fun b -> %s\n"
             (wrap_tuples d "(?, (let True = b in 0))"));
-      assert_linear_depths "nested tuples with caller callback" 200 (fun d ->
+      assert_linear_obs_depths ~check_report:(check_unavail "nested tuples with caller callback")
+        "nested tuples with caller callback" 200 (fun d ->
           Printf.sprintf
             "external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
              let f = fun u -> let run = fun b k -> %s in (run True (fun z -> u), run False (fun z -> nonneg u))\n"
             (wrap_tuples d "(k ?, (let True = b in 0))"));
+      assert_linear_obs_depths ~check_report:(check_unavail "nested two-branch tuples")
+        "nested two-branch tuples" 250 (fun d ->
+          Printf.sprintf
+            "let f = fun b -> let run = fun k -> %s in run (fun z -> 0)\n"
+            (wrap_two_branch d "(k ?, (let True = b in 0))"));
       (* Nested tuples around an available per-arm Goal hole also scale linearly
          because inner tuple attachments reuse the outer collection. *)
-      let assert_linear_goal_depths label max_step_delta expected_reqs mk_src =
-        let depths = [4; 8; 12; 16; 20] in
-        let counts = List.map (fun d ->
-            let reports, visits = run_obs_test (mk_src d) in
-            assert_equal ~msg:label ~printer:string_of_int 1 (List.length reports);
-            let r = List.hd reports in
-            assert_equal ~msg:(Printf.sprintf "%s (depth %d) status" label d)
-              Holes.Goal r.Holes.status;
-            assert_equal ~msg:(Printf.sprintf "%s (depth %d) requires" label d)
-              ~printer:(String.concat "; ") expected_reqs (Holes.atoms_str r.Holes.requires);
-            assert_bool (Printf.sprintf "%s: positive visits at depth %d" label d) (visits > 0);
-            visits) depths in
-        let rec deltas = function
-          | a :: (b :: _ as rest) -> (b - a) :: deltas rest
-          | _ -> [] in
-        let ds = deltas counts in
-        List.iter (fun delta ->
-            assert_bool
-              (Printf.sprintf "%s: non-linear visit increment %d (counts=%s)"
-                 label delta (String.concat "," (List.map string_of_int counts)))
-              (delta > 0 && delta <= max_step_delta))
-          ds;
-        let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
-        assert_bool
-          (Printf.sprintf "%s: growing visit increments first=%d last=%d (counts=%s)"
-             label first_d last_d (String.concat "," (List.map string_of_int counts)))
-          (last_d <= first_d + 20) in
-      assert_linear_goal_depths "nested tuples around Goal match arm" 120 [] (fun d ->
+      assert_linear_obs_depths ~check_report:(check_goal "nested tuples around Goal match arm" [])
+        "nested tuples around Goal match arm" 120 (fun d ->
           Printf.sprintf "let f = fun b -> %s\n"
             (wrap_tuples d "(match b with True -> ? | False -> 0)"));
-      assert_linear_goal_depths "nested tuples around constrained match arm" 120 ["0 ≤ n"] (fun d ->
+      assert_linear_obs_depths
+        ~check_report:(check_goal "nested tuples around constrained match arm" ["0 ≤ n"])
+        "nested tuples around constrained match arm" 120 (fun d ->
           Printf.sprintf
             "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
              let f = fun b -> %s\n"
             (wrap_tuples d "(match b with True -> positive ? | False -> True)"));
       (* Two branching siblings: the first branching sibling still re-walks when
          a later sibling also branches. *)
-      let two_branch_reports, _ = run_obs_test
+      let two_branch_reports, _ = run_hole_obs_test
           "external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
            let f = fun u -> let run = fun b c k -> ((let _ = k ? in let True = b in 0), (let True = c in 0)) in\n\
            (run True True (fun z -> u), run True False (fun z -> nonneg u))\n" in
       assert_equal ~printer:string_of_int 1 (List.length two_branch_reports);
-      match (List.hd two_branch_reports).Holes.status with
-      | Holes.Unavailable msg -> assert_bool msg (contains msg "unresolved branch")
-      | _ ->
-        assert_failure
-          ("expected Unavailable with two branching siblings, got:\n" ^
-           Format.asprintf "%a" Holes.pr_report (List.hd two_branch_reports)));
+      assert_hole_unavail "two branching siblings" "unresolved branch" (List.hd two_branch_reports));
   "#543: per-arm replay for match arms and refutable lets" >:: (fun () ->
-      let run_reports src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = Infer.normalize_program
-            (InvarGenT.parse (Lexing.from_string src)) in
-        let reports = ref [] in
-        ignore (Infer.infer_prog ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (selected_solve []) program);
-        List.sort Holes.compare_reports !reports in
+      let run_reports src = fst (run_hole_obs_test src) in
       let assert_goal_reqs label ~goal ~reqs ?given r =
         assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
         assert_equal ~msg:(label ^ " goal") ~printer:Fun.id goal (Holes.goal_str r);
@@ -2753,14 +2738,6 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             assert_equal ~msg:(label ^ " given") ~printer:(String.concat "; ") expected_given
               (Holes.atoms_str r.Holes.given))
           given in
-      let assert_unavail label substr r =
-        match r.Holes.status with
-        | Holes.Unavailable msg ->
-          assert_bool (label ^ ": " ^ msg) (contains msg substr)
-        | _ ->
-          assert_failure
-            (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
-               label substr (Format.asprintf "%a" Holes.pr_report r)) in
       let prelude = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = "fun x -> x"
 external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = "fun _ _ -> true"
@@ -2788,7 +2765,7 @@ let f_lexical_let_cb = fun b -> let k = fun cb x -> cb x in let True = b in k (f
       assert_goal_reqs "f_refut_let" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 3);
       assert_goal_reqs "f_applied_lam_let" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 4);
       assert_goal_reqs "f_nested_match_let" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 5);
-      assert_unavail "f_mixed_arm[before refut let]" "unresolved branch" (List.nth rs 6);
+      assert_hole_unavail "f_mixed_arm[before refut let]" "unresolved branch" (List.nth rs 6);
       assert_goal_reqs "f_mixed_arm[inside refut let]" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 7);
       assert_goal_reqs "f_ctor_match[True]" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 8);
       assert_goal_reqs "f_ctor_match[False]" ~goal:"Integer n" ~reqs:["0 ≤ n"] (List.nth rs 9);
@@ -2816,103 +2793,96 @@ let f_caller_dep_match = fun u b -> ((fun k -> k) (fun z -> positive z)) (match 
       let urs = run_reports unavail_src in
       assert_equal ~printer:string_of_int 9 (List.length urs);
       List.iteri (fun i r ->
-          assert_unavail (Printf.sprintf "soundness control %d" i) "unresolved branch" r)
+          assert_hole_unavail (Printf.sprintf "soundness control %d" i) "unresolved branch" r)
         urs);
   "#543: bare constrained function callbacks report Unavailable" >:: (fun () ->
-      let run_reports src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = Infer.normalize_program
-            (InvarGenT.parse (Lexing.from_string src)) in
-        let reports = ref [] in
-        ignore (Infer.infer_prog ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (selected_solve []) program);
-        List.sort Holes.compare_reports !reports in
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = "fun _ _ -> true"
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
 let f_cb_bare = fun u -> let cb = fun k -> k ? in cb positive
 let f_cb_partial = fun u -> let cb = fun k -> k ? in cb (at_least 0)
 let f_let_bare = fun u -> let g = positive in g ?
+let f_let_bare_tuple = fun u -> (0, (let g = positive in g ?))
+let f_lam_bare = fun u -> (fun k -> k ?) positive
+let f_lam_bare_tuple = fun u -> (0, (fun k -> k ?) positive)
 let f_letrec_cb = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> positive x in let cb = fun k -> k ? in cb pos
+let f_letrec_caller = fun u -> let rec cb = fun k -> k ? in cb positive
+let f_tuple_cb = fun u -> let cb = fun (k, _) -> k ? in cb (positive, 0)
+let f_box_cb = fun u -> let Box k = Box positive in k ?
+let f_tuple_lam_cb = fun u -> let cb = fun (k, _) -> k ? in cb ((fun z -> positive z), 0)
 let f_cb_eta = fun u -> let cb = fun k -> k ? in cb (fun z -> positive z)
 let f_inline_apply = fun u -> (fun f x -> f x) positive ?
+let f_inline_apply_tuple = fun u -> (0, (fun f x -> f x) positive ?)
 let f_param_cb = fun k -> k ?
 let f_ignored_bare = fun u -> (fun ignored -> ?) positive
+let f_letrec_direct = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> True in pos ?
 |hole} in
-      let rs = run_reports src in
-      assert_equal ~printer:string_of_int 8 (List.length rs);
+      let rs, _ = run_hole_obs_test src in
+      assert_equal ~printer:string_of_int 17 (List.length rs);
       List.iter (fun i ->
-          let r = List.nth rs i in
-          match r.Holes.status with
-          | Holes.Unavailable msg ->
-            assert_bool msg (contains msg "constrained function passed as a callback")
-          | _ ->
-            assert_failure
-              (Printf.sprintf "case %d: expected Unavailable, got:\n%s"
-                 i (Format.asprintf "%a" Holes.pr_report r)))
-        [0; 1; 2; 3];
-      let r_eta = List.nth rs 4 in
-      assert_equal Holes.Goal r_eta.Holes.status;
-      assert_equal ~printer:Fun.id "Integer n" (Holes.goal_str r_eta);
-      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r_eta.Holes.requires);
-      let r_inline = List.nth rs 5 in
-      assert_equal Holes.Goal r_inline.Holes.status;
-      assert_equal ~printer:Fun.id "Integer n" (Holes.goal_str r_inline);
-      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r_inline.Holes.requires);
-      let r_param = List.nth rs 6 in
-      assert_equal Holes.Goal r_param.Holes.status;
-      assert_equal ~printer:(String.concat "; ") [] (Holes.atoms_str r_param.Holes.requires);
-      let r_ignored = List.nth rs 7 in
-      assert_equal Holes.Goal r_ignored.Holes.status;
-      assert_equal ~printer:(String.concat "; ") [] (Holes.atoms_str r_ignored.Holes.requires));
+          assert_hole_unavail (Printf.sprintf "bare callback %d" i)
+            "constrained function passed as a callback" (List.nth rs i))
+        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9];
+      assert_hole_unavail "destructured lambda callback" "unresolved branch" (List.nth rs 10);
+      List.iter (fun (label, idx, expected_goal, expected_reqs) ->
+          let r = List.nth rs idx in
+          assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
+          Option.iter (fun g ->
+              assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
+            expected_goal;
+          assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
+            (Holes.atoms_str r.Holes.requires))
+        [
+          "f_cb_eta", 11, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply", 12, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply_tuple", 13, Some "Integer n", ["0 ≤ n"];
+          "f_param_cb", 14, None, [];
+          "f_ignored_bare", 15, None, [];
+          "f_letrec_direct", 16, Some "Integer n", ["0 ≤ n"];
+        ]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
-      let run_reports src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = Infer.normalize_program
-            (InvarGenT.parse (Lexing.from_string src)) in
-        let reports = ref [] in
-        ignore (Infer.infer_prog ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (selected_solve []) program);
-        List.sort Holes.compare_reports !reports in
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 datatype W : int
 datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
 let f_local_let = fun u -> positive (let g = fun x -> ? in g 0)
 let f_outer_local = fun u -> let g = fun x -> ? in positive (g 0)
 let f_cached_local = fun u -> let g = fun x -> ? in let _ = g 0 in positive (g 0)
 let f_cached_chain = fun u -> let h2 = fun x -> ? in let h1 = fun x -> let _ = ? in h2 x in let _ = h1 0 in positive (h1 0)
 let f_passed_local = fun u -> positive ((fun k -> k 0) (fun x -> ?))
 let f_ctor_local = fun u -> Wrap (let g = fun x -> ? in g 0)
+let f_letrec_local = fun u -> let rec g = fun x -> ? in positive (g 0)
+let f_tuple_destruct = fun u -> let g = fun x -> ? in let (h, _) = (g, 0) in positive (h 0)
+let f_box_destruct = fun u -> let g = fun x -> ? in let Box h = Box g in positive (h 0)
 let f_inline_lam = fun u -> positive ((fun x -> ?) 0)
 let f_uninvoked_local = fun u -> positive (let g = fun x -> ? in 0)
+let f_uninvoked_letrec = fun u -> let rec g = fun x -> ? in positive 0
+let f_uninvoked_destruct = fun u -> let g = fun x -> ? in let (h, y) = (g, 0) in positive y
 let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
 |hole} in
-      let rs = run_reports src in
-      assert_equal ~printer:string_of_int 10 (List.length rs);
+      let rs, _ = run_hole_obs_test src in
+      assert_equal ~printer:string_of_int 15 (List.length rs);
       List.iter (fun i ->
-          let r = List.nth rs i in
-          match r.Holes.status with
-          | Holes.Unavailable msg ->
-            assert_bool msg (contains msg "invoked local closure")
-          | _ ->
-            assert_failure
-              (Printf.sprintf "case %d: expected Unavailable, got:\n%s"
-                 i (Format.asprintf "%a" Holes.pr_report r)))
-        [0; 1; 2; 3; 4; 5; 6];
-      let r_inline = List.nth rs 7 in
-      assert_equal Holes.Goal r_inline.Holes.status;
-      assert_equal ~printer:Fun.id "Integer n" (Holes.goal_str r_inline);
-      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r_inline.Holes.requires);
-      let r_uninvoked = List.nth rs 8 in
-      assert_equal Holes.Goal r_uninvoked.Holes.status;
-      assert_equal ~printer:(String.concat "; ") [] (Holes.atoms_str r_uninvoked.Holes.requires);
-      let r_tuple = List.nth rs 9 in
-      assert_equal Holes.Goal r_tuple.Holes.status;
-      assert_equal ~printer:Fun.id "Integer n" (Holes.goal_str r_tuple);
-      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r_tuple.Holes.requires));
+          assert_hole_unavail (Printf.sprintf "invoked local closure %d" i)
+            "invoked local closure" (List.nth rs i))
+        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9];
+      List.iter (fun (label, idx, expected_goal, expected_reqs) ->
+          let r = List.nth rs idx in
+          assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
+          Option.iter (fun g ->
+              assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
+            expected_goal;
+          assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
+            (Holes.atoms_str r.Holes.requires))
+        [
+          "f_inline_lam", 10, Some "Integer n", ["0 ≤ n"];
+          "f_uninvoked_local", 11, None, [];
+          "f_uninvoked_letrec", 12, None, [];
+          "f_uninvoked_destruct", 13, None, [];
+          "f_tuple_local", 14, Some "Integer n", ["0 ≤ n"];
+        ]);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :
    ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
