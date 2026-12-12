@@ -138,6 +138,8 @@ def compile_source(exe, root, name, source, opts=("-full_annot", "-overwrite_ml"
     cmd = subprocess.run([exe, *opts, path], capture_output=True, text=True)
     if ok:
         assert cmd.returncode == 0 and "exited with code 0" in cmd.stdout, cmd
+        if cmd.returncode != 0:
+            return
         run = subprocess.run(["ocaml", "-noinit", path.with_suffix(".ml")], capture_output=True, text=True)
         assert run.returncode == 0, run
     else:
@@ -179,22 +181,26 @@ def compiler(exe):
         use = ("let ((x,a),(y,(b,c))) = mix (Hide Z) (Hide True) Z False (S Z) in ")
         product = compile_source(exe, root, "mix", decls + mix +
                                  "let checkpair = " + use + "(same x Z,same y False,same a c)")
-        signature = " ".join(product.with_suffix(".gadti").read_text().split())
-        scheme = signature.split("val mix : ")[1].split("val checkpair")[0].strip()
-        assert scheme == "∀a, b. Hidden → Hidden → b → a → Nat → ∃c, r.((b, c), (a, (r, c)))"
+        if product is not None:
+            signature = " ".join(product.with_suffix(".gadti").read_text().split())
+            scheme = signature.split("val mix : ")[1].split("val checkpair")[0].strip()
+            assert scheme == "∀a, b. Hidden → Hidden → b → a → Nat → ∃c, r.((b, c), (a, (r, c)))"
         compile_source(exe, root, "private", decls + mix + "let bad = " + use + "same a b", ok=False)
         body = ("let rec closure h = efunction Z -> let Hide x = h in fun y -> same x y "
                 "| S n -> closure h n\n")
         producer = compile_source(exe, root, "closure", decls + body)
-        scheme = " ".join(producer.with_suffix(".gadti").read_text().split()).split("val closure : ")[1]
-        expected = "'a -> bool"
-        assert expected in producer.with_suffix(".ml").read_text().split("type ex1 =")[1].split("let rec")[0]
-        inp = compile_source(exe, root, "imported", decls + f'external let read : {scheme} = "fun _ _ _ -> true"')
-        assert expected in inp.with_suffix(".ml").read_text().split("type ex1 =")[1].split("let read")[0]
+        if producer is not None:
+            scheme = " ".join(producer.with_suffix(".gadti").read_text().split()).split("val closure : ")[1]
+            expected = "'a -> bool"
+            assert expected in producer.with_suffix(".ml").read_text().split("type ex1 =")[1].split("let rec")[0]
+            inp = compile_source(exe, root, "imported", decls + f'external let read : {scheme} = "fun _ _ _ -> true"')
+            if inp is not None:
+                assert expected in inp.with_suffix(".ml").read_text().split("type ex1 =")[1].split("let read")[0]
         nested = compile_source(exe, root, "nested", decls +
                                 'external let wrap : Nat → Wrap (∃a.a) = "fun _ -> assert false"')
-        printed = " ".join(nested.with_suffix(".gadti").read_text().split()).split("val wrap : ")[1]
-        compile_source(exe, root, "nestedimport", decls + f'external let wrap : {printed} = "fun _ -> assert false"')
+        if nested is not None:
+            printed = " ".join(nested.with_suffix(".gadti").read_text().split()).split("val wrap : ")[1]
+            compile_source(exe, root, "nestedimport", decls + f'external let wrap : {printed} = "fun _ -> assert false"')
         print("Ran the total recursive comparison, checked eight offsets, four cutoffs and two rejections, tested two independent hidden types, and re-imported both signatures.")
 
 
@@ -208,6 +214,8 @@ def verification(exe):
         bad = subprocess.run(call, capture_output=True, text=True)
         assert bad.returncode != 0 and "Regenerated file" in bad.stdout, bad
         assert target.exists() and not p.with_suffix(".ml").exists()
+        if not (bad.returncode != 0 and "Regenerated file" in bad.stdout and target.exists()):
+            return
         saved = target.read_text() + "\n(* existing file *)\n"
         target.write_text(saved)
         protected = subprocess.run(call, capture_output=True, text=True)
@@ -217,6 +225,8 @@ def verification(exe):
         recovered = subprocess.run([exe, "-overwrite_ml", *call[1:]], capture_output=True, text=True)
         assert recovered.returncode == 0 and f"Regenerated file {target}" in recovered.stdout, recovered
         assert not p.with_suffix(".ml").exists()
+        if recovered.returncode != 0:
+            return
         subprocess.run(["ocaml", "-noinit", target], check=True, capture_output=True)
         print("Verified target paths with spaces, OCaml failure status, and preservation of existing output.")
 

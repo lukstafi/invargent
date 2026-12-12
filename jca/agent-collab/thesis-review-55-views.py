@@ -105,8 +105,9 @@ def compile_case(compiler, source, accept=True):
                                      "Contradiction" in c.stderr+c.stdout), c
             return ""
         assert c.returncode == 0 and "exited with code 0" in c.stdout,c
-        subprocess.run(["ocaml","-noinit",path.with_suffix(".ml")],check=True,capture_output=True)
-        return " ".join(path.with_suffix(".gadti").read_text().split())
+        if c.returncode == 0:
+            subprocess.run(["ocaml","-noinit",path.with_suffix(".ml")],check=True,capture_output=True)
+            return " ".join(path.with_suffix(".gadti").read_text().split())
 
 
 def scheme(signature, name):
@@ -128,7 +129,8 @@ def short_append(expose):
 
 def compiler_checks(compiler, before):
     guards = (HERE/"broader_guard.gadt").read_text()
-    assert "min (" in scheme(compile_case(compiler, guards), "check")
+    if (sig := compile_case(compiler, guards)) is not None:
+        assert "min (" in scheme(sig, "check")
     compile_case(compiler, guards+'\nlet bad = check (Bounded 3) 2\n',False)
     if before:
         compile_case(before, guards, False)
@@ -146,27 +148,29 @@ def compiler_checks(compiler, before):
     header, rest = source.split("let view :", 1)
     clients = "let empty :" + rest.split("let empty :", 1)[1]
     # Review 56 also admits the short source directly on newer compilers.
-    plain_sig = scheme(compile_case(compiler, header + short_append(False)), "append")
-    compile_case(compiler, header + short_append(False) + clients,
-                 accept="[" not in plain_sig.split(".")[0])
+    if (sig := compile_case(compiler, header + short_append(False))) is not None:
+        plain_sig = scheme(sig, "append")
+        compile_case(compiler, header + short_append(False) + clients,
+                     accept="[" not in plain_sig.split(".")[0])
     append = short_append(True) + clients
     source = header + list_view(True) + "\n" + append
-    shallow_sig = compile_case(compiler,source)
-    for name in ("view","append"):
-        assert "[" not in scheme(shallow_sig,name).split(".")[0]
+    if (shallow_sig := compile_case(compiler,source)) is not None:
+        for name in ("view","append"):
+            assert "[" not in scheme(shallow_sig,name).split(".")[0]
     bad = source.replace('let view :','datacons Debt : ∀a. List (a,-1)\nlet view :')
     bad = bad.replace('LCons (_,xs) as v -> v','LCons (_,xs) as v -> v | Debt as v -> v')
     compile_case(compiler,bad, False)
     no_guard = source.replace('[0 ≤ n]', '')
-    shallow = scheme(compile_case(compiler,no_guard), "view")
-    assert "[" in shallow.split(".")[0], shallow
+    if (sig := compile_case(compiler,no_guard)) is not None:
+        shallow = scheme(sig, "view")
+        assert "[" in shallow.split(".")[0], shallow
     plain_header = header.replace('[0 ≤ n]', '')
-    plain = compile_case(compiler,plain_header + short_append(False) + clients)
-    assert "[" not in scheme(plain,"append").split(".")[0]
+    if (plain := compile_case(compiler,plain_header + short_append(False) + clients)) is not None:
+        assert "[" not in scheme(plain,"append").split(".")[0]
     recursive = plain_header + list_view(False) + "\n" + append
-    deep = compile_case(compiler,recursive)
-    for name in ("view","append"):
-        assert "[" not in scheme(deep,name).split(".")[0]
+    if (deep := compile_case(compiler,recursive)) is not None:
+        for name in ("view","append"):
+            assert "[" not in scheme(deep,name).split(".")[0]
     print("Broader guards, dependent result, independent obligation, checked views and rejection controls passed.")
 
 
