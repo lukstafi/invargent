@@ -1,6 +1,5 @@
-(** Unit and integration tests for the rewritten search library
-    ({!Invargent_search}), adapters ({!SearchAdapters}), and [-new_search]
-    flag (#349).
+(** Unit and integration tests for the search library ({!Invargent_search}),
+    runtime wiring ({!SearchWiring}), and replay driver ({!SearchReplays}).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -130,14 +129,14 @@ let assert_phase_matches_model ~label ~settings ~disj_step events_seq =
   go 0 (Phase.initial settings) (model_initial ~widen_after:disj_step.(5))
     events_seq
 
-let infer_source_with ?search ?settings ?(check = true) src =
+let infer_source_with ?settings ?(check = true) src =
   Terms.reset_state ();
   Infer.reset_state ();
   let prog = InvarGenT.parse (Lexing.from_string src) in
   let check_excluded check_only =
-    InvarGenT.solve_checked_with ?search ?settings check_only in
+    InvarGenT.solve_checked_with ?settings check_only in
   let solver = check_excluded [] in
-  InvarGenT.infer ?search ~check_excluded ~solver ~check (Infer.normalize_program prog)
+  InvarGenT.infer ~check_excluded ~solver ~check (Infer.normalize_program prog)
 
 let input_file path =
   In_channel.with_open_text path In_channel.input_all
@@ -164,13 +163,13 @@ let run_new_search_fixture name () =
       Out_channel.with_open_bin copy (fun ch ->
           output_string ch (input_file (file ^ ".gadt")));
       let verif_res =
-        InvarGenT.process_file ~search:InvarGenT.New_search
+        InvarGenT.process_file
           ~do_sig:true ~do_ml:true ~verif_ml:true (base ^ ".gadt") in
       assert_bool ("OCaml verification failed for " ^ name)
         (verif_res = None || verif_res = Some 0);
       let expected = input_file (file ^ ".gadti.target") in
       let actual = input_file (base ^ ".gadti") in
-      assert_equal ~msg:("signature mismatch under -new_search for " ^ name)
+      assert_equal ~msg:("signature mismatch for " ^ name)
         ~cmp:(fun a b -> signature_tokens a = signature_tokens b)
         ~printer:Fun.id expected actual)
 
@@ -182,13 +181,8 @@ let split_with sorts op ~owner ~params =
   let bvs = Quantifier.bparams ~include_postconds:false q in
   bvs, fun ans -> ignore (MS.split false ~avs:[] ans ~bvs q)
 
-let split_rewritten_invariant =
-  split_with [Sort.Sort (module SearchAdapters.Order_sort);
-              Sort.Sort (module SearchAdapters.Lattice_sort)]
-
-(* The sorts [-new_search] installs, whose order and lattice entries are the
-   native sorts. *)
-let split_installed_invariant = split_with SearchAdapters.sorts
+(* The installed native sorts. *)
+let split_installed_invariant = split_with SearchWiring.native_sorts
 
 (* [expected] gives the refusal's location with the owned variable named
    first, then with the foreign one first, as functions of the two edges'
@@ -265,27 +259,21 @@ let tests = "Search" >::: [
       let var = VNam (Type_sort, "ta") in
       let bvs = VarSet.singleton var in
       let goal = Eqty (TVar var, ty_unit, dummy_loc) in
-      let old () = Abduction.abd empty_q ~bvs ~xbvs:[] ~upward_of:empty_q.upward_of
-          ~nonparam_vars:VarSet.empty ~iter_no:2 ~discard:Invariants.empty_dl
-          [true, [], [], [goal]] [] in
-      let run steps = SearchAdapters.Host.abd
+      let run steps = SearchWiring.Host.abd
           ~settings:{ Settings.default with term_abd_steps = steps }
           ~sort_negatives:true ~call_inputs:[]
-          empty_q (host_call ~bvs ~has_guards:false) ~discard:SearchAdapters.Host.no_discard
+          empty_q (host_call ~bvs ~has_guards:false) ~discard:SearchWiring.Host.no_discard
           [host_branch [] [goal]] [] in
-      let outer = save_solver_flags () and budget = !Abduction.timeout_count in
-      Fun.protect ~finally:(fun () -> restore_solver_flags outer; Abduction.timeout_count := budget)
+      let outer = save_solver_flags () and budget = !SearchConfig.term_abd_timeout in
+      Fun.protect ~finally:(fun () -> restore_solver_flags outer; SearchConfig.term_abd_timeout := budget)
         (fun () ->
-           Abduction.timeout_count := 0;
-           (match old () with
-            | exception NoAnswer (Type_sort, "term abduction failed", _, _) -> ()
-            | _ -> assert_failure "expected old term budget to fail");
-           let answer = match run 700 with
-             | Ok ((_, _, answer), flags) -> assert_bool "fresh budget" (not flags.term_timeout); answer
-             | Error (exn, _) -> raise exn in
-           Abduction.timeout_count := 700;
-           let _, _, expected = old () in
-           assert_equal expected answer;
+           SearchConfig.term_abd_timeout := 0;
+           (match run 700 with
+            | Ok ((_, _, (_, answer)), flags) ->
+              assert_bool "fresh budget" (not flags.term_timeout);
+              assert_equal [goal] answer
+            | Error (exn, _) -> raise exn);
+           SearchConfig.term_abd_timeout := 700;
            match run 0 with
            | Error (NoAnswer (Type_sort, "term abduction failed", _, _), flags) ->
              assert_bool "new term budget" flags.term_timeout
@@ -306,11 +294,11 @@ let tests = "Search" >::: [
       let refused = host_branch [Eqty (TVar tb, TCons (CNam "Int", []), dummy_loc)]
           [Eqty (TVar tb, ty_unit, dummy_loc)] in
       let flags brs =
-        match SearchAdapters.Host.abd
+        match SearchWiring.Host.abd
                 ~settings:{ Settings.default with term_abd_steps = 0; term_abd_fails = 0 }
                 ~sort_negatives:true ~call_inputs:[] empty_q
                 (host_call ~bvs:(VarSet.singleton ta) ~has_guards:false)
-                ~discard:SearchAdapters.Host.no_discard brs [] with
+                ~discard:SearchWiring.Host.no_discard brs [] with
         | Error (NoAnswer (Type_sort, "term abduction failed", _, _), flags) ->
           flags.term_timeout, flags.term_fail
         | Error (exn, _) -> raise exn
@@ -324,10 +312,10 @@ let tests = "Search" >::: [
   "term host checks premise liveness on the correct side of the conclusion" >:: (fun () ->
       let open Defs in
       let open Terms in
-      let run prem concl = SearchAdapters.Host.abd ~settings:Settings.default
+      let run prem concl = SearchWiring.Host.abd ~settings:Settings.default
           ~sort_negatives:true ~call_inputs:[]
           empty_q (host_call ~bvs:VarSet.empty ~has_guards:false)
-          ~discard:SearchAdapters.Host.no_discard [host_branch prem concl] [] in
+          ~discard:SearchWiring.Host.no_discard [host_branch prem concl] [] in
       let num = A (Num_atom (NumDefs.Leq (NumDefs.Cst (1,1), NumDefs.Cst (0,1), dummy_loc))) in
       let ord = A (Order_atom (OrderDefs.Leq (OrderDefs.Top, OrderDefs.Bot, dummy_loc))) in
       let impossible = Eqty (ty_unit, ty_string, dummy_loc) in
@@ -345,7 +333,7 @@ let tests = "Search" >::: [
       let open Defs in
       let open Terms in
       let module Stop = struct
-        include SearchAdapters.Num_sort
+        include SearchWiring.Native_num_sort
         let abd ~settings:_ _ _ ~discard:_ ~negatives:_ _ =
           Error (NoAnswer (Num_sort, "stop", None, dummy_loc),
                  {empty_solver_flags with num_candidates = true})
@@ -375,15 +363,15 @@ let tests = "Search" >::: [
       let ord = OrderDefs.Leq (OrderDefs.Bot, OrderDefs.Top, dummy_loc) in
       let seen_num = ref [] and seen_order = ref [] and mixed_checks = ref 0 in
       let module N = struct
-        include SearchAdapters.Num_sort
+        include SearchWiring.Native_num_sort
         let satisfiable ?charge_label ?state f =
           if f = [positive; excluded] then incr mixed_checks;
-          SearchAdapters.Num_sort.satisfiable ?charge_label ?state f
+          SearchWiring.Native_num_sort.satisfiable ?charge_label ?state f
         let abd ~settings:_ _ _ ~discard:_ ~negatives _ =
           seen_num := negatives; Ok (([], [positive]), empty_solver_flags)
       end in
       let module O = struct
-        include SearchAdapters.Order_sort
+        include SearchWiring.Native_order_sort
         let abd ~settings:_ _ _ ~discard:_ ~negatives _ =
           seen_order := negatives; Ok (([], []), empty_solver_flags)
       end in
@@ -399,24 +387,36 @@ let tests = "Search" >::: [
       assert_equal ~msg:"only the mixed guard has a later consumer" 1 !mixed_checks;
       assert_equal [[ord], dummy_loc] !seen_order);
 
-  "mixed and all-dead disjunctions agree with the old generalization" >:: (fun () ->
+  "mixed and all-dead disjunctions drop dead arms" >:: (fun () ->
       let open Defs in
       let open Terms in
       let payload n =
         Eqty (TVar delta, TCons (integertype, [num (NumDefs.Cst (n,1))]), dummy_loc) in
       let dead = A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.Top, LatticeDefs.Bot, dummy_loc))) in
       let numeric_dead = A (Num_atom (NumDefs.Leq (NumDefs.Cst (1,1), NumDefs.Cst (0,1), dummy_loc))) in
-      let check brs =
-        let old = preserving_fresh_ids (fun () ->
-            DisjElim.disjelim empty_q ~bvs:VarSet.empty ~param_bvs:VarSet.empty
-              ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~initstep:true ~residuum:[] brs) in
-        let actual = preserving_fresh_ids (fun () ->
-            SearchAdapters.Host.disjelim ~settings:Settings.default empty_q ~previous:[]
+      let run brs =
+        preserving_fresh_ids (fun () ->
+            SearchWiring.Host.disjelim ~settings:Settings.default empty_q ~previous:[]
               ~bvs:VarSet.empty ~param_bvs:VarSet.empty ~up_of_anchor:(fun _ -> true)
               ~do_num:true ~guess:true ~initstep:true ~residuum:[] brs) in
-        match actual with Ok answer -> assert_equal old answer | Error (exn, _) -> raise exn in
-      check [[dead], [payload 1]; [], [payload 2]];
-      check [[dead], [payload 1]; [numeric_dead], [payload 2]]);
+      (match run [[dead], [payload 1]; [], [payload 2]] with
+       | Ok (_, _, (_, ans), _) ->
+         assert_bool "mixed disjunction keeps live arm payload 2"
+           (List.exists (function
+                | Eqty (TVar v, TCons (c, [t]), _) when v = delta && c = integertype ->
+                  t = num (NumDefs.Cst (2, 1))
+                | _ -> false) ans)
+       | Error (exn, _) -> raise exn);
+      match run [[dead], [payload 1]; [numeric_dead], [payload 2]] with
+      | Ok (_, _, (_, ans), []) ->
+        assert_bool "all-dead disjunction emits no numeric, order, or lattice atoms"
+          (List.for_all (function Eqty _ -> true | _ -> false) ans);
+        assert_bool "all-dead disjunction keeps anti-unified Integer skeleton"
+          (List.exists (function
+               | Eqty (TVar v, TCons (c, [TVar _]), _) when v = delta && c = integertype -> true
+               | _ -> false) ans)
+      | Ok _ -> assert_failure "expected all-dead disjunction to yield empty regions"
+      | Error (exn, _) -> raise exn);
 
   "repeated split indices keep branch identity" >:: (fun () ->
       let join = TermDisjElim.join_regions 3 in
@@ -435,10 +435,10 @@ let tests = "Search" >::: [
       let bound = NumDefs.Leq (NumDefs.Cst (0,1), NumDefs.Lin (1,1,k), dummy_loc) in
       let previous = [num_eq; Eqty (ty_unit, ty_unit, dummy_loc); A (Num_atom bound)] in
       assert_equal [bound; NumDefs.Eq (NumDefs.Lin (1,1,n), NumDefs.Lin (1,1,k), dummy_loc)]
-        (SearchAdapters.Num_sort.project (List.rev previous)));
+        (SearchWiring.Native_num_sort.project (List.rev previous)));
 
-  "Phase.facts matches Invariants.disj_step across rounds 0..11 with and without restarts" >:: (fun () ->
-      let default_ds = Array.copy Invariants.disj_step in
+  "Phase.facts matches SearchConfig.disj_step across rounds 0..11 with and without restarts" >:: (fun () ->
+      let default_ds = Array.copy SearchConfig.disj_step in
       let quiet n = List.init n (fun _ -> false, false) in
       (* 1. Quiet run across default budget 0..11. *)
       assert_phase_matches_model ~label:"quiet" ~settings:Settings.default
@@ -508,12 +508,6 @@ let tests = "Search" >::: [
             budget (count 0 (Phase.initial settings)))
         [0; 1; 3; 8; 11; 15]);
 
-  "error message constants match Invariants" >:: (fun () ->
-      assert_equal ~printer:Fun.id
-        Invariants.reachable_assert_msg Problem.reachable_assert_msg;
-      assert_equal ~printer:Fun.id
-        Invariants.unreachable_arm_msg Problem.unreachable_arm_msg);
-
   "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
       let cut_calls = ref 0 in
       let abd_calls = ref 0 in
@@ -571,11 +565,11 @@ let tests = "Search" >::: [
       assert_equal ~msg:"retry ran round 1 and round 2 once more"
         ~printer:string_of_int 5 !abd_calls);
 
-  "Host.abd captures solver flags into results and restores global refs" >:: (fun () ->
-      let saved_cand = !NumS.abd_candidates_count
+  "Host.abd captures solver flags into results and leaves global refs untouched" >:: (fun () ->
+      let saved_cand = !SearchConfig.num_abd_candidates_count
       and saved_flags = Defs.save_solver_flags () in
       Fun.protect ~finally:(fun () ->
-          NumS.abd_candidates_count := saved_cand;
+          SearchConfig.num_abd_candidates_count := saved_cand;
           Defs.restore_solver_flags saved_flags) (fun () ->
           Terms.reset_state ();
           Defs.clear_solver_flags ();
@@ -595,40 +589,25 @@ let tests = "Search" >::: [
             upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
             allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
             recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = false } in
-          NumS.abd_candidates_count := 0;
-          (* Adapter call: captures num_candidates in failure.flags and restores
-             global NumS.abd_candidates_flag back to false. *)
+          SearchConfig.num_abd_candidates_count := 0;
           (match
-             SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
+             SearchWiring.Host.abd ~settings:Settings.default ~sort_negatives:true
                ~call_inputs:[] q call
-               ~discard:SearchAdapters.Host.no_discard brs []
+               ~discard:SearchWiring.Host.no_discard brs []
            with
            | Error (_, flags) ->
-             assert_bool "adapter failure must record num_candidates flag"
+             assert_bool "host failure must record num_candidates flag"
                flags.num_candidates;
-             assert_bool "adapter must restore global abd_candidates_flag"
-               (not !NumS.abd_candidates_flag)
+             assert_bool "host must leave global num_abd_candidates_flag clear"
+               (not !Defs.num_abd_candidates_flag)
            | Ok _ ->
              assert_failure "expected candidate-limit failure with abd_candidates_count=0");
-          (* Negative control: calling Abduction.abd directly leaks the global flag. *)
-          let raw_brs = List.map (fun (br : Problem.abd_branch) ->
-              br.is_nonrec, [], br.prem, br.concl) brs in
-          (try
-             ignore (Abduction.abd q ~bvs ~xbvs:[1, bvs] ~upward_of:(fun _ _ -> false)
-                       ~nonparam_vars:Defs.VarSet.empty ~iter_no:2
-                       ~discard:Invariants.empty_dl raw_brs []);
-             assert_failure "expected raw Abduction.abd to fail at abd_candidates_count=0"
-           with Terms.NoAnswer _ ->
-             assert_bool "negative control: raw Abduction.abd leaves global flag set"
-               !NumS.abd_candidates_flag);
-          (* Restore budget and verify a subsequent passing adapter call returns
-             clean flags. *)
           Defs.clear_solver_flags ();
-          NumS.abd_candidates_count := saved_cand;
+          SearchConfig.num_abd_candidates_count := saved_cand;
           match
-            SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
+            SearchWiring.Host.abd ~settings:Settings.default ~sort_negatives:true
               ~call_inputs:[] q call
-              ~discard:SearchAdapters.Host.no_discard brs []
+              ~discard:SearchWiring.Host.no_discard brs []
           with
           | Ok (_, flags) ->
             assert_bool "clean call must not set num_candidates" (not flags.num_candidates);
@@ -653,64 +632,48 @@ let rec rot = fun b c1 c2 c3 c4 ->
       let settings_on =
         { Settings.default with budget = 2; pure_lattice_bypass = true } in
       let _, annot =
-        infer_source_with ~search:InvarGenT.New_search ~settings:settings_on src in
+        infer_source_with ~settings:settings_on src in
       InvarGenT.check_annotated annot;
       assert_bool "expected pure-lattice fixpoint to run past budget=2"
-        (!Invariants.last_solve_pass > 2);
+        (!SearchConfig.last_solve_pass > 2);
       (* Negative control: disabling pure_lattice_bypass hits budget=2. *)
       let settings_off =
         { Settings.default with budget = 2; pure_lattice_bypass = false } in
-      match infer_source_with ~search:InvarGenT.New_search ~settings:settings_off src with
+      match infer_source_with ~settings:settings_off src with
       | _ -> assert_failure "expected non-convergence with pure_lattice_bypass=false"
       | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
 
-  "routing controls: default, Old_search, and New_search obey their own budgets" >:: (fun () ->
+  "#350: budget control respects Settings.budget and InvarGenT.infer derives omitted solver from check_excluded" >:: (fun () ->
       let src = {|
 datatype Nat : int
 datacons Z : Nat 0
 datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)
 let rec id = function Z -> Z | S x -> S (id x)
 |} in
-      let saved_timeout = !Invariants.timeout_count in
-      Fun.protect ~finally:(fun () -> Invariants.timeout_count := saved_timeout) (fun () ->
-          (* Control 1: Old_search fails when Invariants.timeout_count=0,
-             while omitted ?search (default) and explicit New_search with
-             Settings.default pass. *)
-          Invariants.timeout_count := 0;
-          (match infer_source_with ~search:InvarGenT.Old_search src with
-           | _ -> assert_failure "expected Old_search to fail at timeout_count=0"
-           | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
-          ignore (infer_source_with ~settings:Settings.default src);
-          ignore (infer_source_with ~search:InvarGenT.New_search
-                    ~settings:Settings.default src);
-          (* Control 2: omitted ?search (default) and explicit New_search fail
-             when Settings.budget=0, while Old_search with default timeout_count passes. *)
-          Invariants.timeout_count := saved_timeout;
-          ignore (infer_source_with ~search:InvarGenT.Old_search src);
-          (match infer_source_with
-                   ~settings:{ Settings.default with budget = 0 } src with
-           | _ -> assert_failure "expected default search to fail at budget=0"
-           | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
-          match infer_source_with ~search:InvarGenT.New_search
-                  ~settings:{ Settings.default with budget = 0 } src with
-          | _ -> assert_failure "expected New_search to fail at budget=0"
-          | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
-      (* INVARGENT_SEARCH parsing: absent, empty, and "new" select New_search,
-         "old" selects Old_search, and anything else fails closed. *)
-      let pr_search = function
-        | InvarGenT.Old_search -> "Old_search"
-        | InvarGenT.New_search -> "New_search" in
-      assert_equal ~printer:pr_search InvarGenT.New_search InvarGenT.default_search;
-      assert_equal ~printer:pr_search InvarGenT.New_search (InvarGenTTest.search_of_env None);
-      assert_equal ~printer:pr_search InvarGenT.New_search (InvarGenTTest.search_of_env (Some ""));
-      assert_equal ~printer:pr_search InvarGenT.New_search (InvarGenTTest.search_of_env (Some "new"));
-      assert_equal ~printer:pr_search InvarGenT.Old_search (InvarGenTTest.search_of_env (Some "old"));
-      assert_raises
-        (Failure "Unknown INVARGENT_SEARCH=\"bogus\" (expected \"old\" or \"new\")")
-        (fun () -> ignore (InvarGenTTest.search_of_env (Some "bogus"))));
+      ignore (infer_source_with ~settings:Settings.default src);
+      (match infer_source_with ~settings:{ Settings.default with budget = 0 } src with
+       | _ -> assert_failure "expected search to fail at budget=0"
+       | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
+      (* Driver callback contract: omitting ~solver when supplying ~check_excluded
+         derives the default solver from check_excluded []. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
+      let called_with = ref [] in
+      let check_excluded check_only =
+        called_with := check_only :: !called_with;
+        InvarGenT.solve_checked_with check_only in
+      ignore (InvarGenT.infer ~check_excluded ~check:false prog);
+      assert_bool "InvarGenT.infer must call check_excluded [] when ~solver is omitted"
+        (List.exists (fun xs -> xs = []) !called_with));
 
-  "CLI -new_search flag runs end-to-end" >:: (fun () ->
-      let tmp = Filename.temp_file "invargent_cli_new_search_" ".gadt" in
+  "#350: CLI runs flagless end-to-end and rejects retired -old_search and -new_search flags" >:: (fun () ->
+      let cli_options, _ = InvarGenT.cli_options () in
+      let has_flag name =
+        List.exists (fun ((flag, _, _), _) -> flag = name) cli_options in
+      assert_bool "cli_options must not register -new_search" (not (has_flag "-new_search"));
+      assert_bool "cli_options must not register -old_search" (not (has_flag "-old_search"));
+      let tmp = Filename.temp_file "invargent_cli_flagless_" ".gadt" in
       let base = Filename.chop_suffix tmp ".gadt" in
       let gadti = base ^ ".gadti" in
       let cleanup () =
@@ -722,83 +685,27 @@ let rec id = function Z -> Z | S x -> S (id x)
              datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
              let rec add = function Z -> (fun y -> y) | S x -> (fun y -> S (add x y))\n";
           let status, out =
-            InvarGenTTest.run_invargent_cli ["-new_search"; "-no_ml"; "-no_verif"; tmp] in
+            InvarGenTTest.run_invargent_cli ["-no_ml"; "-no_verif"; tmp] in
           assert_equal
             ~printer:InvarGenTTest.pr_process_status
-            ~msg:("CLI -new_search exit code:\n" ^ out)
+            ~msg:("flagless CLI exit code:\n" ^ out)
             (Unix.WEXITED 0) status;
-          assert_bool "CLI -new_search must write .gadti" (Sys.file_exists gadti);
+          assert_bool "flagless CLI must write .gadti" (Sys.file_exists gadti);
           let sig_text = input_file gadti in
           assert_bool ("unexpected signature: " ^ sig_text)
-            (String.length sig_text > 0)));
-
-  "CLI defaults to new search and -old_search selects legacy search" >:: (fun () ->
-      let cli_options, _ = InvarGenT.cli_options () in
-      let has_flag name =
-        List.exists (fun ((flag, _, _), _) -> flag = name) cli_options in
-      assert_bool "cli_options must register -new_search" (has_flag "-new_search");
-      assert_bool "cli_options must register -old_search" (has_flag "-old_search");
-      let run_with_shadow flags src_file shadow_log =
-        let overrides = [
-          "INVARGENT_NUM_SHADOW", Some "1";
-          "INVARGENT_NUM_SHADOW_LOG", Some shadow_log;
-          "INVARGENT_SEARCH", None;
-        ] in
-        let base_env =
-          Array.to_list (Unix.environment ())
-          |> List.filter (fun entry ->
-              not (List.exists (fun (k, _) ->
-                  String.starts_with ~prefix:(k ^ "=") entry) overrides)) in
-        let extra_env =
-          List.filter_map (fun (k, v) -> Option.map (fun s -> k ^ "=" ^ s) v) overrides in
-        let env = Array.of_list (base_env @ extra_env) in
-        let status, out, _ =
-          InvarGenTTest.run_cli_raw ~env ~streams:InvarGenTTest.Merged
-            (flags @ ["-no_ml"; "-no_verif"; src_file]) in
-        status, out in
-      let tmp = Filename.temp_file "invargent_cli_default_" ".gadt" in
-      let base = Filename.chop_suffix tmp ".gadt" in
-      let gadti = base ^ ".gadti" in
-      let shadow_log = base ^ ".shadow.log" in
-      let cleanup () =
-        List.iter InvarGenTTest.remove_if_exists [tmp; gadti; shadow_log] in
-      Fun.protect ~finally:cleanup (fun () ->
-          InvarGenTTest.write_text_file tmp
-            "datatype Nat : int\n\
-             datacons Z : Nat 0\n\
-             datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
-             let rec add = function Z -> (fun y -> y) | S x -> (fun y -> S (add x y))\n";
-          let check_case label flags expect_new =
-            InvarGenTTest.remove_if_exists gadti;
-            InvarGenTTest.remove_if_exists shadow_log;
-            let status, out = run_with_shadow flags tmp shadow_log in
-            assert_equal
-              ~printer:InvarGenTTest.pr_process_status
-              ~msg:(label ^ " exit code:\n" ^ out)
-              (Unix.WEXITED 0) status;
-            assert_bool (label ^ " must write .gadti") (Sys.file_exists gadti);
-            let sig_text = input_file gadti in
-            assert_bool (label ^ " unexpected signature: " ^ sig_text)
-              (String.length sig_text > 0);
-            if expect_new then (
-              assert_bool (label ^ " must trigger Shadow_num_sort log")
-                (Sys.file_exists shadow_log);
-              let log_text = input_file shadow_log in
-              assert_bool (label ^ " shadow log missing compared: entry: " ^ log_text)
-                (Aux.contains log_text "compared:"))
-            else
-              assert_bool (label ^ " must not trigger Shadow_num_sort log")
-                (not (Sys.file_exists shadow_log));
-            sig_text in
-          let sig_new = check_case "explicit -new_search" ["-new_search"] true in
-          let sig_def = check_case "flagless default" [] true in
-          let sig_old = check_case "explicit -old_search" ["-old_search"] false in
-          ignore (check_case "-old_search then -new_search" ["-old_search"; "-new_search"] true);
-          ignore (check_case "-new_search then -old_search" ["-new_search"; "-old_search"] false);
-          assert_equal ~printer:Fun.id ~msg:"default and -new_search signatures must match"
-            sig_new sig_def;
-          assert_equal ~printer:Fun.id ~msg:"-old_search and -new_search signatures must match"
-            sig_new sig_old));
+            (String.length sig_text > 0);
+          List.iter (fun flag ->
+              InvarGenTTest.remove_if_exists gadti;
+              let st, err =
+                InvarGenTTest.run_invargent_cli [flag; "-no_ml"; "-no_verif"; tmp] in
+              assert_equal
+                ~printer:InvarGenTTest.pr_process_status
+                ~msg:(flag ^ " must exit 2 with unknown option:\n" ^ err)
+                (Unix.WEXITED 2) st;
+              assert_bool (flag ^ " output must mention unknown option: " ^ err)
+                (Aux.contains err ("unknown option '" ^ flag ^ "'"));
+              assert_bool (flag ^ " must not create .gadti") (not (Sys.file_exists gadti)))
+            ["-old_search"; "-new_search"]));
 
   "New_search fixture: without postconditions (eval)" >::
     run_new_search_fixture "eval";
@@ -833,11 +740,11 @@ let f b n =
   if at_most_three_halves n then loop 0 else False
 |} in
       let fl_sigs, fl_annot =
-        infer_source_with ~search:InvarGenT.New_search ~check:true frac_loop_src in
+        infer_source_with ~check:true frac_loop_src in
       let fl_actual =
         Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" fl_sigs) in
       assert_bool
-        ("New_search fractional-premise loop should tighten past n <= 3/2, got: " ^ fl_actual)
+        ("fractional-premise loop should tighten past n <= 3/2, got: " ^ fl_actual)
         (signature_tokens fl_actual =
          signature_tokens "∀n[n ≤ 0]. Bool → Integer n → Bool");
       Checker.check_program fl_annot;
@@ -848,7 +755,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
   let n = mk_half x in nonpos n
 |} in
       let wf_sigs, wf_annot =
-        infer_source_with ~search:InvarGenT.New_search ~check:true written_frac_src in
+        infer_source_with ~check:true written_frac_src in
       let wf_actual =
         Terms.pr_to_str Terms.pr_typscheme (List.assoc "check_half" wf_sigs) in
       assert_bool
@@ -990,10 +897,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "over-budget retried Nonrecursive_branches (entries=4) must stop"
         (Option.is_none (Phase.next s3 q1_after_retry prolog_ev)));
 
-  split_tie_tests "default Split" Invariants.For_tests.split_invariant;
-  split_tie_tests "rewritten Split" split_rewritten_invariant;
   (* The native order and lattice sorts check every tied maximal universal,
-     so the refusal no longer depends on which name comes first. *)
+     so the refusal does not depend on which name comes first. *)
   split_tie_tests "installed Split" split_installed_invariant
     ~order_expected:(fun lower _ -> lower, lower)
     ~lattice_expected:(fun lower _ -> lower, lower);
@@ -1012,8 +917,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           (not (MS.has_new_finite_discard ~sort:Defs.Lattice_sort ~prev:[[a1]] ~next:[[a1]]));
         assert_bool (label ^ ": non-finite sort never triggers finite retry bypass")
           (not (MS.has_new_finite_discard ~sort:Defs.Num_sort ~prev:[] ~next:[[a1]])) in
-      check_sorts "adapter" [Sort.Sort (module SearchAdapters.Lattice_sort)];
-      check_sorts "installed" SearchAdapters.sorts;
+      check_sorts "installed" SearchWiring.native_sorts;
       let s0 = { Settings.default with budget = 0 } in
       let p0 = Phase.initial s0 in
       assert_bool "retry at rounds_left=0 refused without allow_finite_retry"
@@ -1021,7 +925,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "retry at rounds_left=0 allowed with allow_finite_retry"
         (Option.is_some (Phase.retry ~allow_finite_retry:true p0 ~after_failure:p0)));
 
-  "#339: liquid_simplex_step_4 stops at budget across pass 8 retry under New_search" >:: (fun () ->
+  "#339: liquid_simplex_step_4 stops at budget across pass 8 retry" >:: (fun () ->
       let src = input_file (TestFixtures.example_path "liquid_simplex_step_4" ^ ".gadt") in
       let saved_flags = Defs.save_solver_flags () in
       let starts_with prefix s =
@@ -1030,26 +934,25 @@ let check_half : ∀x. Num x → Bool = fun x ->
       Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
           Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
               let check ~limit ~expect_retry ~expect_timeout_pass =
-                let saved_to = !Invariants.timeout_count in
+                let saved_to = !SearchConfig.iterations_timeout in
                 let flag, trace =
                   Fun.protect
-                    ~finally:(fun () -> Invariants.timeout_count := saved_to)
+                    ~finally:(fun () -> SearchConfig.iterations_timeout := saved_to)
                     (fun () ->
-                       Invariants.timeout_count := limit;
+                       SearchConfig.iterations_timeout := limit;
                        Trace.capture (fun () ->
                            let got_timeout =
                              try
-                               ignore (infer_source_with ~search:InvarGenT.New_search
-                                         ~check:false src);
+                               ignore (infer_source_with ~check:false src);
                                false
                              with Terms.NoAnswer (_, "Answers do not converge", _, _) ->
                                true in
                            assert_bool
                              (Printf.sprintf
-                                "New_search liquid_simplex_step_4 must stop with \
+                                "liquid_simplex_step_4 must stop with \
                                  Answers do not converge at limit=%d" limit)
                              got_timeout;
-                           !Invariants.timeout_flag)) in
+                           !Defs.iter_timeout_flag)) in
                 let passes = List.filter (starts_with "TRACE pass ") trace in
                 assert_bool "iteration timeout flag must be set" flag;
                 assert_equal ~msg:"retry presence" ~printer:string_of_bool
@@ -1086,7 +989,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           fallback_postcond = false;
           supplier_pass = None;
         } in
-        fst (model_step_facts ~disj_step:Invariants.disj_step
+        fst (model_step_facts ~disj_step:SearchConfig.disj_step
                ~sort_negatives_after:settings.sort_negatives_after m) in
       let p0 = Phase.initial settings in
       let p1 = Option.get (Phase.next settings p0 quiet) in
@@ -1386,48 +1289,33 @@ let check_half : ∀x. Num x → Bool = fun x ->
         [(0, "main", 1); (1, "main", 0); (0, "main", 1); (1, "main", 0); (2, "main", 0)]
         trace);
 
-  "TermHost.abd ~call_inputs agrees with Abduction.abd ~call_inputs on sample rejection" >:: (fun () ->
+  "TermHost.abd ~call_inputs rejects conflicting sample" >:: (fun () ->
       let open Defs in
       let open Terms in
-      let run_both ~with_sample =
-        let make_inputs () =
-          Terms.reset_state ();
-          let ta = VNam (Type_sort, "ta") in
-          let bvs = VarSet.singleton ta in
-          let br = host_branch [] [Eqty (TVar ta, TCons (CNam "Int", []), dummy_loc)] in
-          let sample =
-            sep_formulas [Eqty (TVar ta, TCons (booltype, []), dummy_loc)] in
-          let call_inputs = if with_sample then [sample] else [] in
-          bvs, br, call_inputs in
-        let bvs_old, br_old, ci_old = make_inputs () in
-        let old_res =
-          try
-            let _, _, ans =
-              Abduction.abd empty_q ~bvs:bvs_old ~xbvs:[] ~upward_of:empty_q.upward_of
-                ~nonparam_vars:VarSet.empty ~iter_no:2 ~call_inputs:ci_old
-                ~discard:Invariants.empty_dl
-                [br_old.is_nonrec, [], br_old.prem, br_old.concl] [] in
-            Ok ans
-          with (NoAnswer _ | Contradiction _) as exn -> Error exn in
-        let bvs_new, br_new, ci_new = make_inputs () in
-        let new_res =
-          match
-            SearchAdapters.Host.abd ~settings:Settings.default ~sort_negatives:true
-              ~call_inputs:ci_new empty_q (host_call ~bvs:bvs_new ~has_guards:false)
-              ~discard:SearchAdapters.Host.no_discard [br_new] []
-          with
-          | Ok ((_, _, ans), _) -> Ok ans
-          | Error (exn, _) -> Error exn in
-        old_res, new_res in
-      let old_plain, new_plain = run_both ~with_sample:false in
-      (match old_plain, new_plain with
-       | Ok a1, Ok a2 -> assert_equal ~msg:"without sample both accept same answer" a1 a2
-       | _ -> assert_failure "expected both searches to accept without conflicting sample");
-      let old_sampled, new_sampled = run_both ~with_sample:true in
-      match old_sampled, new_sampled with
-      | Error (NoAnswer (Type_sort, _, _, _)), Error (NoAnswer (Type_sort, _, _, _)) -> ()
+      let run ~with_sample =
+        Terms.reset_state ();
+        let ta = VNam (Type_sort, "ta") in
+        let bvs = VarSet.singleton ta in
+        let br = host_branch [] [Eqty (TVar ta, TCons (CNam "Int", []), dummy_loc)] in
+        let sample =
+          sep_formulas [Eqty (TVar ta, TCons (booltype, []), dummy_loc)] in
+        let call_inputs = if with_sample then [sample] else [] in
+        match
+          SearchWiring.Host.abd ~settings:Settings.default ~sort_negatives:true
+            ~call_inputs empty_q (host_call ~bvs ~has_guards:false)
+            ~discard:SearchWiring.Host.no_discard [br] []
+        with
+        | Ok ((_, _, ans), _) -> Ok ans
+        | Error (exn, _) -> Error exn in
+      (match run ~with_sample:false with
+       | Ok _ -> ()
+       | Error exn ->
+         assert_failure ("expected host to accept without conflicting sample, got: " ^
+                         Printexc.to_string exn));
+      match run ~with_sample:true with
+      | Error (NoAnswer (Type_sort, _, _, _)) -> ()
       | _ ->
-        assert_failure "expected conflicting call_inputs sample to reject candidate in both hosts");
+        assert_failure "expected conflicting call_inputs sample to reject candidate");
 
   "SearchReplays combinators and Backtrack vs Abort routing" >:: (fun () ->
       let open Defs in
@@ -1556,13 +1444,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | Search_impl.Abort (f, _) -> assert_bool "limit after reachable assert surfaces" f.limit
        | _ -> assert_failure "expected limit to surface through keeping"));
 
-  "replay budget exhaustion and settings observers under New_search" >:: (fun () ->
+  "replay budget exhaustion and settings observers" >:: (fun () ->
       (* export_precondition must not run when initial convergence uses the full
          budget (budget = 2 -> converges at pass 2 with rounds_left = 0). *)
       let min_src = input_file (TestFixtures.example_path "exported_min_precondition" ^ ".gadt") in
       let begins = ref 0 and ends = ref 0 in
       let make_settings budget = {
-        (SearchAdapters.settings_of_globals ()) with
+        (SearchWiring.settings_of_globals ()) with
         budget;
         on_solve_begin = (fun () -> incr begins);
         on_solve_end = (fun _ _ -> incr ends);
@@ -1572,11 +1460,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
           let rejected_hidden, reached_hidden =
             TestFixtures.reached_during (fun () ->
                 try
-                  ignore (infer_source_with ~search:InvarGenT.New_search
+                  ignore (infer_source_with
                             ~settings:(make_settings 2) ~check:false min_src);
                   false
                 with Terms.Contradiction (Defs.Num_sort, msg, _, _) ->
-                  msg = Invariants.hidden_extremum_msg) in
+                  msg = NumDefs.hidden_extremum_msg) in
           assert_bool "budget=2 leaves rounds_left=0 so export_precondition cannot run"
             rejected_hidden;
           assert_bool "export_precondition stays unreached when budget is exhausted"
@@ -1584,7 +1472,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           (* With default budget, export_precondition succeeds and calls the
              custom settings' begin/end observers once per definition solve. *)
           begins := 0; ends := 0;
-          ignore (infer_source_with ~search:InvarGenT.New_search
+          ignore (infer_source_with
                     ~settings:(make_settings 11) ~check:true min_src);
           assert_bool "on_solve_begin must be called at least once" (!begins >= 1);
           assert_equal ~msg:"every solve begin pairs with exactly one solve end"
@@ -1594,14 +1482,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
           let obs_src = input_file (TestFixtures.example_path "observed_tag" ^ ".gadt") in
           let timed_out =
             try
-              ignore (infer_source_with ~search:InvarGenT.New_search
+              ignore (infer_source_with
                         ~settings:(make_settings 2) ~check:false obs_src);
               false
             with Terms.NoAnswer (_, "Answers do not converge", _, _) -> true in
           assert_bool "call_inputs must stop with Answers do not converge when producers spend budget"
             timed_out;
           assert_bool "iter_timeout flag must be set on producer budget exhaustion"
-            !Invariants.timeout_flag));
+            !Defs.iter_timeout_flag));
 
   "settlement failures: raising check adapter and raising arm callback" >:: (fun () ->
       let open Defs in
@@ -1654,13 +1542,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
             must clear stale global flags (e.g. iter_timeout from a prior solve),
             update last_solve_pass, and emit failed-after-convergence. *)
       let saved_flags = Defs.save_solver_flags () in
-      let saved_pass = !Invariants.last_solve_pass in
+      let saved_pass = !SearchConfig.last_solve_pass in
       Fun.protect ~finally:(fun () ->
           Defs.restore_solver_flags saved_flags;
-          Invariants.last_solve_pass := saved_pass) (fun () ->
+          SearchConfig.last_solve_pass := saved_pass) (fun () ->
           end_events := [];
           Defs.restore_solver_flags { empty_solver_flags with iter_timeout = true };
-          Invariants.last_solve_pass := 99;
+          SearchConfig.last_solve_pass := 99;
           let raised_arm =
             try
               ignore (SearchReplays.solve ~settings ~check_only:[]
@@ -1674,13 +1562,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_equal ~msg:"SearchReplays.solve must clear stale iter_timeout on finish Contradiction"
             empty_solver_flags (Defs.save_solver_flags ());
           assert_equal ~msg:"SearchReplays.solve must update last_solve_pass"
-            ~printer:string_of_int 2 !Invariants.last_solve_pass;
+            ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
           assert_equal ~msg:"SearchReplays.solve must emit failed-after-convergence once"
             [("failed-after-convergence", 2)] !end_events;
           (* 4. Unexpected exception from on_unreachable_arm in SearchReplays.solve
                 must update last_solve_pass and emit failed-after-convergence once. *)
           end_events := [];
-          Invariants.last_solve_pass := 99;
+          SearchConfig.last_solve_pass := 99;
           let raised_unexpected =
             try
               ignore (SearchReplays.solve ~settings ~check_only:[]
@@ -1692,7 +1580,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             with Failure msg when msg = "arm unexpected" -> true in
           assert_bool "unexpected exception from finish must propagate" raised_unexpected;
           assert_equal ~msg:"unexpected finish exception must update last_solve_pass"
-            ~printer:string_of_int 2 !Invariants.last_solve_pass;
+            ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
           assert_equal ~msg:"unexpected finish exception must emit failed-after-convergence once"
             [("failed-after-convergence", 2)] !end_events;
           (* 5. Reachable assert false at a check_only location produces a typed
@@ -1704,12 +1592,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
             Settings.default with
             on_solve_end = (fun status r ->
                 observed_in_end :=
-                  (status, r, Defs.save_solver_flags (), !Invariants.last_solve_pass)
+                  (status, r, Defs.save_solver_flags (), !SearchConfig.last_solve_pass)
                   :: !observed_in_end;
                 failwith "observer boom");
           } in
           Defs.restore_solver_flags { empty_solver_flags with iter_timeout = true };
-          Invariants.last_solve_pass := 99;
+          SearchConfig.last_solve_pass := 99;
           let observer_raised =
             try
               ignore (SearchReplays.solve ~settings:raising_settings
@@ -1724,12 +1612,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_equal ~msg:"stale iter_timeout must remain cleared after raising observer"
             empty_solver_flags (Defs.save_solver_flags ());
           assert_equal ~msg:"last_solve_pass must remain updated after raising observer"
-            ~printer:string_of_int 2 !Invariants.last_solve_pass;
+            ~printer:string_of_int 2 !SearchConfig.last_solve_pass;
           (* 6. A raising success observer on a converged solve must run once
                 and leave round 2 and cleared flags visible after it raises. *)
           observed_in_end := [];
           Defs.restore_solver_flags { empty_solver_flags with iter_timeout = true };
-          Invariants.last_solve_pass := 99;
+          SearchConfig.last_solve_pass := 99;
           let success_observer_raised =
             try
               ignore (SearchReplays.solve ~settings:raising_settings
@@ -1744,7 +1632,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_equal ~msg:"stale iter_timeout must remain cleared after raising success observer"
             empty_solver_flags (Defs.save_solver_flags ());
           assert_equal ~msg:"last_solve_pass must remain round 2 after raising success observer"
-            ~printer:string_of_int 2 !Invariants.last_solve_pass));
+            ~printer:string_of_int 2 !SearchConfig.last_solve_pass));
 
     "#349 PR2: SearchChecks.is_solver_limit and allow_fractional" >:: (fun () ->
       let open Defs in
@@ -1837,7 +1725,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
     "#349 PR2: SearchChecks.check_hidden_extrema_clauses (#180 decoupling, alternation, row_budget)" >:: (fun () ->
       let open Defs in
       let open Terms in
-      let module Checks = SearchChecks.Make (SearchAdapters.Sort_list) in
+      let module Checks = SearchChecks.Make (SearchWiring.Native_sorts) in
       let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
       let b = VNam (Type_sort, "b") in
       let n1 = VNam (Int_sort, "n1") and n2 = VNam (Int_sort, "n2") in
@@ -1857,23 +1745,23 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let residual = parse "n1<=max(k, 3) ∧ k<=5" in
       let p1 = Problem.Pred.make ~kind:Problem.Pred.Invariant 1 in
       let sol_map = Problem.Pred.Map.singleton p1 ([], []) in
-      (* 1. #180 decoupled arms match Invariants.check_hidden_extrema_clauses. *)
+      (* 1. #180 decoupled arms yield the same replacement as omitting unrelated_arm. *)
       let brs_ok = [outer_row; first_arm "n1<=5"; unrelated_arm] in
       let native_res =
         Checks.check_hidden_extrema_clauses q_decouple
           ~owners:[1, b, []] ~brs:brs_ok sol_map residual in
-      let legacy_res =
-        Invariants.check_hidden_extrema_clauses q_decouple
-          ~owners:[1, b, []] ~brs:brs_ok [1, ([], [])] residual in
-      (match native_res, legacy_res with
-       | Some nr, Some lr ->
+      let expected_res =
+        Checks.check_hidden_extrema_clauses q_decouple
+          ~owners:[1, b, []] ~brs:[outer_row; first_arm "n1<=5"] sol_map residual in
+      (match native_res, expected_res with
+       | Some nr, Some er ->
          let st_n = NumLogic.satisfiable_exn nr
-         and st_l = NumLogic.satisfiable_exn lr in
-         assert_bool "native replacement implies legacy replacement"
-           (NumLogic.implies_cnj st_n lr);
-         assert_bool "legacy replacement implies native replacement"
-           (NumLogic.implies_cnj st_l nr)
-       | _ -> assert_failure "expected matching replacement from native and legacy checks");
+         and st_e = NumLogic.satisfiable_exn er in
+         assert_bool "decoupled replacement implies base replacement"
+           (NumLogic.implies_cnj st_n er);
+         assert_bool "base replacement implies decoupled replacement"
+           (NumLogic.implies_cnj st_e nr)
+       | _ -> assert_failure "expected matching replacement with and without unrelated arm");
       (* 2. Widening first arm to n1 <= 6 refuses with hidden_extremum_msg. *)
       let refused_wide =
         try
@@ -1920,7 +1808,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let program =
           Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
         let solver =
-          InvarGenT.solve_checked_with ~search:InvarGenT.New_search
+          InvarGenT.solve_checked_with
             ~settings:explicit_settings [] in
         InvarGenT.infer ~check:false ~solver program in
       (* Enabled with explicit Settings.default: exports n <= 0 and marks reached. *)
@@ -1943,7 +1831,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
           assert_bool "disabled export_precondition must stay unreached"
             (not (List.memq Strategy.export_precondition (Strategy.reached ())))));
 
-    "#349 PR2: ReplayHelpers differential parity against Invariants" >:: (fun () ->
+    "#349 PR2: ReplayHelpers behavior" >:: (fun () ->
       let open Defs in
       let open Terms in
       let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
@@ -1953,24 +1841,20 @@ let check_half : ∀x. Num x → Bool = fun x ->
                                    TVar (VNam (Type_sort, "b")), dummy_loc)] in
       let prem_inner = PredVarU (1, TVar (VNam (Type_sort, "x")), dummy_loc) :: prem_caller in
       let prem_plain = parse "0 <= n" in
-      List.iter (fun prem ->
-          assert_equal
-            (Invariants.opens_result_at_caller ~is_rec_exchi prem)
-            (ReplayHelpers.opens_result_at_caller ~is_rec_exchi prem))
-        [prem_caller; prem_inner; prem_plain];
       assert_equal true (ReplayHelpers.opens_result_at_caller ~is_rec_exchi prem_caller);
       assert_equal false (ReplayHelpers.opens_result_at_caller ~is_rec_exchi prem_inner);
+      assert_equal false (ReplayHelpers.opens_result_at_caller ~is_rec_exchi prem_plain);
       (* 2. forced_call_guard *)
       let n = VNam (Int_sort, "n") in
       let q_fcg = { empty_q with uni_v = (fun v -> v = n) } in
       let fcg_brs = [[], parse "0 <= n"; parse "1 <= n", parse "m = n"] in
-      let native_fcg = ReplayHelpers.forced_call_guard q_fcg fcg_brs
-      and legacy_fcg = Invariants.forced_call_guard q_fcg fcg_brs in
-      List.iter (fun g ->
-          assert_equal ~printer:string_of_bool (legacy_fcg g) (native_fcg g))
-        [[]; parse "0 <= n"; parse "1 <= n"; parse "1 <= n ∧ m <= 0"; parse "n <= -1"];
-      (* 3. call_input_samples: run each side in its own Terms.preserving_fresh_ids
-            scope and compare both ordered samples and the next fresh ID. *)
+      let native_fcg = ReplayHelpers.forced_call_guard q_fcg fcg_brs in
+      assert_equal ~printer:string_of_bool true (native_fcg []);
+      assert_equal ~printer:string_of_bool true (native_fcg (parse "0 <= n"));
+      assert_equal ~printer:string_of_bool true (native_fcg (parse "1 <= n"));
+      assert_equal ~printer:string_of_bool false (native_fcg (parse "1 <= n ∧ m <= 0"));
+      assert_equal ~printer:string_of_bool true (native_fcg (parse "n <= -1"));
+      (* 3. call_input_samples *)
       let f_var = VNam (Type_sort, "f")
       and g_var = VNam (Type_sort, "g")
       and h_var = VNam (Type_sort, "h") in
@@ -1999,27 +1883,15 @@ let check_half : ∀x. Num x → Bool = fun x ->
         ];
       } in
       let raw_brs = [def_br; site_br1; site_br2] in
-      let tuple_brs = List.map (fun (br : Problem.raw_branch) ->
-          br.is_nonrec, br.prem, br.concl) raw_brs in
-      let native_samples, native_next_id =
+      let native_samples =
         Terms.preserving_fresh_ids (fun () ->
             let q, _ = Quantifier.create empty_q in
-            let s = ReplayHelpers.call_input_samples q raw_brs [site_br1; site_br2] in
-            s, Terms.fresh_typ_var ()) in
-      let legacy_samples, legacy_next_id =
-        Terms.preserving_fresh_ids (fun () ->
-            let s = Invariants.For_tests.call_input_samples empty_q ~chiKs:[]
-                tuple_brs [List.nth tuple_brs 1; List.nth tuple_brs 2] in
-            s, Terms.fresh_typ_var ()) in
+            ReplayHelpers.call_input_samples q raw_brs [site_br1; site_br2]) in
       assert_equal ~msg:"expected two distinct call_input_samples"
         ~printer:string_of_int 2 (List.length native_samples);
       assert_bool "ordered samples are order-sensitive (reversing changes list)"
         (native_samples <> List.rev native_samples);
-      assert_equal ~msg:"call_input_samples must match Invariants exactly"
-        legacy_samples native_samples;
-      assert_equal ~msg:"call_input_samples must advance fresh variable IDs identically"
-        legacy_next_id native_next_id;
-      (* 4. strengthen_guarded_callers preserves is_nonrec and matches Invariants *)
+      (* 4. strengthen_guarded_callers preserves is_nonrec and strips numeric guards *)
       let guarded_caller : Problem.raw_branch = {
         is_nonrec = false;
         prem = parse "0 <= n";
@@ -2029,26 +1901,18 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_equal None
         (ReplayHelpers.strengthen_guarded_callers ~is_chiK:(fun _ -> false) unguarded_brs);
       let mixed_brs = [def_br; guarded_caller] in
-      let native_str =
-        ReplayHelpers.strengthen_guarded_callers ~is_chiK:(fun _ -> false) mixed_brs
-      and legacy_str =
-        Invariants.strengthen_guarded_callers ~is_chiK:(fun _ -> false)
-          (List.map (fun (br : Problem.raw_branch) -> br.is_nonrec, br.prem, br.concl) mixed_brs) in
-      (match native_str, legacy_str with
-       | Some ns, Some ls ->
-         let ns_tuples = List.map (fun (br : Problem.raw_branch) ->
-             br.is_nonrec, br.prem, br.concl) ns in
-         assert_equal ls ns_tuples;
-         assert_equal false (List.nth ns 1).is_nonrec;
-         assert_equal [] (List.nth ns 1).prem
-       | _ -> assert_failure "expected Some strengthened branches from both implementations"));
+      match ReplayHelpers.strengthen_guarded_callers ~is_chiK:(fun _ -> false) mixed_brs with
+      | Some ns ->
+        assert_equal false (List.nth ns 1).is_nonrec;
+        assert_equal [] (List.nth ns 1).prem
+      | None -> assert_failure "expected Some strengthened branches");
 
   "#432 guard: GuardAbd proof boundaries, shared witnesses, and integer soundness" >:: (fun () ->
       let open Defs in
       let open Terms in
       let open Infer in
-      let module GA = GuardAbd.Make (SearchAdapters.Sort_list) in
-      let env = SearchAdapters.num_env () in
+      let module GA = GuardAbd.Make (SearchWiring.Native_sorts) in
+      let env = SearchWiring.num_env () in
       let lin v = NumDefs.Lin (1, 1, v) in
       let cst n = NumDefs.Cst (n, 1) in
       let leq t1 t2 = Terms.A (Num_atom (NumDefs.Leq (t1, t2, dummy_loc))) in

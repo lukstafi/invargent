@@ -8,7 +8,65 @@ open OUnit
 open Aux
 open Defs
 open OrderDefs
-open OrderS
+open Invargent_search
+
+module N = SearchWiring.Native_order_sort
+
+let empty_state = OrderLogic.empty_state
+let satisfiable ?(poset = current_order ()) ?search ?state f =
+  OrderLogic.satisfiable poset ?search ?state f
+let satisfiable_exn ?(poset = current_order ()) ?search ?state f =
+  OrderLogic.satisfiable_exn poset ?search ?state f
+let implies_cnj ?(poset = current_order ()) st f =
+  OrderLogic.implies_cnj poset st f
+let has_finite_model = OrderLogic.has_finite_model
+let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
+  OrderLogic.separate_subst (current_order ()) q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f
+let n_sat_exn f =
+  match N.satisfiable f with Right st -> st | Left exn -> raise exn
+
+let holds q avs st f = N.holds q avs st f
+let abductive_holds q ~bvs st f = N.abductive_holds q ~bvs st f
+let negation_elim q ~bvs ~upward_of ~verif_cns negs =
+  N.negation_elim q ~bvs ~upward_of ~verif_cns negs
+let disjelim q ~target_vs ~preserve ~initstep brs =
+  match N.disjelim q ~target_vs ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+          ~guess:false ~initstep brs with
+  | Ok r -> r
+  | Error (exn, _) -> raise exn
+let converge q ~initstep c1 c2 = N.converge q ~initstep c1 c2
+let find_witness ?(poset = current_order ()) ~premise ~scope ~hidden req =
+  OrderLogic.find_witness poset ~premise ~scope ~hidden req
+let implies_projected = OrderLogic.implies_projected
+let specializes_rigid = OrderLogic.specializes_rigid
+
+let run_abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
+  let settings = Option.value settings ~default:(SearchWiring.settings_of_globals ()) in
+  let call : Sort.abd_call = {
+    bvs;
+    rigid_params = VarSet.empty;
+    xbvs = List.map (fun (id, vs) -> Problem.Pred.make ~kind:Invariant id, vs) xbvs;
+    orig_ren = Hashtbl.create 4;
+    b_of_v = Fun.id;
+    upward_of;
+    nonparam_vars;
+    allow_fractional = (fun _ -> false);
+    round = 0;
+    trace_site = "main";
+    recover_caller = false;
+    dissociate = false;
+    any_negatives = false;
+    neg_before_abd = false;
+  } in
+  let brs = List.map (fun (is_nonrec, chi_pos, prem, concl) ->
+      is_nonrec, List.map (fun (id, ren) -> Problem.Pred.make ~kind:Invariant id, ren) chi_pos,
+      prem, concl) brs in
+  N.abd ~settings q call ~discard ~negatives:[] brs
+
+let abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
+  match run_abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs with
+  | Ok (ans, _) -> ans
+  | Error (exn, _) -> raise exn
 
 let loc = dummy_loc
 let v name = VNam (Order_sort, name)
@@ -55,7 +113,7 @@ let brute_force_sat poset cnj =
       try_id 0 in
   assign vars
 
-let tests = "OrderS" >::: [
+let tests = "OrderLogic" >::: [
 
   "poset construction, validation, and lattice detection" >:: (fun () ->
     let diamond = poset_exn [["Lo"; "A"; "Hi"]; ["Lo"; "B"; "Hi"]] in
@@ -221,58 +279,44 @@ let tests = "OrderS" >::: [
             else Same_quant)
         ~uni_v:(fun x -> x = o) () in
     (* Quantifier violation: o1 = o and Mid <= o1 constrains universal o not in avs. *)
-    let st = holds q_ord VarSet.empty empty_state [eq (OVar o1) (OVar o)] in
+    let st = holds q_ord VarSet.empty N.empty_state [eq (OVar o1) (OVar o)] in
     (try
        ignore (holds q_ord VarSet.empty st [leq (c "Mid") (OVar o1)]);
        assert_failure "expected quantifier violation"
      with Terms.Contradiction (Order_sort, _, _, _) -> ());
     (* abductive_holds extracts Mid <= o when o is in bvs. *)
-    let st_a, more1 = abductive_holds q_ord ~bvs:(VarSet.singleton o) empty_state
+    let st_a, more1 = abductive_holds q_ord ~bvs:(VarSet.singleton o) N.empty_state
         [eq (OVar o1) (OVar o)] in
     assert_equal [] more1;
     let _, more2 = abductive_holds q_ord ~bvs:(VarSet.singleton o) st_a
         [leq (c "Mid") (OVar o1)] in
     assert_bool "extracted Mid <= o" (List.exists (eq_atom (leq (c "Mid") (OVar o))) more2));
 
-  "abduction clears stale flags when no branch has a goal" >:: (fun () ->
-    let saved_timeout = !abd_timeout_flag and saved_fail = !abd_fail_flag in
-    Fun.protect
-      ~finally:(fun () ->
-        abd_timeout_flag := saved_timeout;
-        abd_fail_flag := saved_fail)
-      (fun () ->
-        abd_timeout_flag := true;
-        abd_fail_flag := true;
-        let ans = abd q ~bvs:VarSet.empty ~xbvs:[] ~upward_of:q.upward_of
-            ~nonparam_vars:VarSet.empty ~discard:[] [(true, [], [], [])] in
-        assert_equal ([], []) ans;
-        assert_equal ~msg:"abduction timeout and failure flags"
-          ~printer:(fun (timeout, fail) -> Printf.sprintf "(%b, %b)" timeout fail)
-          (false, false) (!abd_timeout_flag, !abd_fail_flag)));
+  "abduction reports clear flags when no branch has a goal" >:: (fun () ->
+    match run_abd q ~bvs:VarSet.empty ~xbvs:[] ~upward_of:q.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[] [(true, [], [], [])] with
+    | Ok (ans, flags) ->
+      assert_equal ([], []) ans;
+      assert_equal ~msg:"abduction timeout and failure flags"
+        ~printer:(fun (timeout, fail) -> Printf.sprintf "(%b, %b)" timeout fail)
+        (false, false) (flags.order_timeout, flags.order_fail)
+    | Error (exn, _) -> assert_failure ("unexpected error: " ^ Printexc.to_string exn));
 
-  "abduction keeps the timeout flag that its own call set" >:: (fun () ->
-    let saved_count = !abd_timeout_count in
-    let saved_timeout = !abd_timeout_flag and saved_fail = !abd_fail_flag in
-    Fun.protect
-      ~finally:(fun () ->
-        abd_timeout_count := saved_count;
-        abd_timeout_flag := saved_timeout;
-        abd_fail_flag := saved_fail)
-      (fun () ->
-        with_order (poset_exn [["Low"; "Mid"; "High"]]) @@ fun () ->
-        let o = v "o" in
-        let q_ord = make_q ~uni_v:(fun x -> x = o) () in
-        (* With no candidate step allowed, the first candidate for [o ≤ Mid]
-           exceeds the budget. *)
-        abd_timeout_count := 0;
-        abd_timeout_flag := false;
-        (try
-           ignore (abd q_ord ~bvs:(VarSet.singleton o) ~xbvs:[] ~upward_of:q_ord.upward_of
-                     ~nonparam_vars:VarSet.empty ~discard:[]
-                     [(true, [], [], [leq (OVar o) (c "Mid")])]);
-           assert_failure "expected Suspect when the candidate-step budget is zero"
-         with Terms.Suspect _ -> ());
-        assert_bool "abduction timeout flag after the refusal" !abd_timeout_flag));
+  "abduction reports the timeout flag that its own call set" >:: (fun () ->
+    with_order (poset_exn [["Low"; "Mid"; "High"]]) @@ fun () ->
+    let o = v "o" in
+    let q_ord = make_q ~uni_v:(fun x -> x = o) () in
+    (* With no candidate step allowed, the first candidate for [o ≤ Mid]
+       exceeds the budget. *)
+    let settings = { (SearchWiring.settings_of_globals ()) with Settings.order_abd_steps = 0 } in
+    match run_abd ~settings q_ord ~bvs:(VarSet.singleton o) ~xbvs:[] ~upward_of:q_ord.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[]
+            [(true, [], [], [leq (OVar o) (c "Mid")])] with
+    | Ok _ -> assert_failure "expected refusal when the candidate-step budget is zero"
+    | Error (Terms.NoAnswer (Order_sort, _, _, _), flags) ->
+      assert_bool "abduction timeout flag after the refusal" flags.order_timeout
+    | Error (exn, _) ->
+      assert_failure ("unexpected refusal: " ^ Printexc.to_string exn));
 
   "abduction, negation_elim, disjelim, converge, and find_witness" >:: (fun () ->
     let p = poset_exn [
@@ -291,8 +335,8 @@ let tests = "OrderS" >::: [
     assert_bool "abduced o <= p" (List.exists (eq_atom (leq (OVar o) (OVar p_var))) ans);
 
     (* Negation elimination excluding Secret and Audit yields o <= Internal. *)
-    let verif = [satisfiable_exn [eq (OVar o) (c "Public")];
-                 satisfiable_exn [eq (OVar o) (c "Internal")]] in
+    let verif = [n_sat_exn [eq (OVar o) (c "Public")];
+                 n_sat_exn [eq (OVar o) (c "Internal")]] in
     let neg_ans = negation_elim q_ord ~bvs:(VarSet.singleton o)
         ~upward_of:(fun _ _ -> true) ~verif_cns:verif
         [([eq (OVar o) (c "Secret")], loc); ([eq (OVar o) (c "Audit")], loc)] in
@@ -345,7 +389,7 @@ let tests = "OrderS" >::: [
            assert_bool "each witness satisfies High <= t" (poset_leq_term chain (c "High") t)) defs
      | None -> assert_failure "expected witness for 16-variable High <= pi constraint"));
 
-  "OrderClosure.rank_goal_candidates and OrderS.abd prefer equality-preserving bounds over strict jumps" >:: (fun () ->
+  "OrderClosure.rank_goal_candidates and OrderSort.abd prefer equality-preserving bounds over strict jumps" >:: (fun () ->
     let p = poset_exn [["A"]; ["B"]] in
     let o1 = v "o1" and o2 = v "o2" and o2_loc = v "o2_loc" in
     let bvs = VarSet.of_list [o1; o2] in
@@ -425,7 +469,7 @@ let tests = "OrderS" >::: [
          (OVar o1, OVar oy) (u, w)
      | [] -> assert_failure "expected non-empty ranked candidates"));
 
-  "#318: OrderS.abd rejects quantifier-violating candidates on foreign universals" >:: (fun () ->
+  "#318: OrderSort.abd rejects quantifier-violating candidates on foreign universals" >:: (fun () ->
     let p = poset_exn [["Low"; "Mid"; "High"]] in
     with_order p @@ fun () ->
     let o_param = v "o0" and o_pkg = v "o1" and o_call = v "o2" in
@@ -448,9 +492,9 @@ let tests = "OrderS" >::: [
     let _, ans = abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
         ~nonparam_vars:VarSet.empty ~discard:[]
         [(true, [], prem, [eq (OVar o_pkg) (OVar o_call)])] in
-    let st = holds q_pkg VarSet.empty empty_state ans in
+    let st = holds q_pkg VarSet.empty N.empty_state ans in
     assert_bool "abduced answer entails o_pkg = o_call"
-      (implies_cnj st [eq (OVar o_pkg) (OVar o_call)]);
+      (N.implies_cnj st [eq (OVar o_pkg) (OVar o_call)]);
 
     (* Two-branch backtracking: branch 1 could pick High <= o_call, forcing
        branch 2 to backtrack across branches when o_call <= o_pkg would
@@ -459,18 +503,18 @@ let tests = "OrderS" >::: [
         ~nonparam_vars:VarSet.empty ~discard:[]
         [(true, [], prem, [leq (OVar o_pkg) (OVar o_call)]);
          (true, [], prem, [leq (OVar o_call) (OVar o_pkg)])] in
-    let st_two = holds q_pkg VarSet.empty empty_state ans_two in
+    let st_two = holds q_pkg VarSet.empty N.empty_state ans_two in
     assert_bool "two-branch answer entails o_pkg = o_call"
-      (implies_cnj st_two [eq (OVar o_pkg) (OVar o_call)]);
+      (N.implies_cnj st_two [eq (OVar o_pkg) (OVar o_call)]);
 
     (* Negative control: requiring High <= o_call alongside o_pkg = o_call
        cannot be solved without constraining foreign universal o_pkg. *)
-    (try
-       ignore (abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
-                 ~nonparam_vars:VarSet.empty ~discard:[]
-                 [(true, [], prem, [eq (OVar o_pkg) (OVar o_call); leq (c "High") (OVar o_call)])]);
-       assert_failure "expected Suspect when only quantifier-violating answers exist"
-     with Terms.Suspect _ -> ());
+    (match run_abd q_pkg ~bvs:VarSet.empty ~xbvs:[] ~upward_of:(fun _ _ -> true)
+             ~nonparam_vars:VarSet.empty ~discard:[]
+             [(true, [], prem, [eq (OVar o_pkg) (OVar o_call); leq (c "High") (OVar o_call)])] with
+     | Error (Terms.NoAnswer (Order_sort, _, _, _), _) -> ()
+     | Ok _ -> assert_failure "expected refusal when only quantifier-violating answers exist"
+     | Error (exn, _) -> assert_failure ("unexpected refusal: " ^ Printexc.to_string exn));
 
     (* Interaction with bvs: o_param in bvs sits left of foreign universal
        o_pkg, so o_param <= o_pkg is rejected while o_param <= Low is allowed. *)
@@ -479,11 +523,11 @@ let tests = "OrderS" >::: [
     let _, ans_param = abd q_param ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)
         ~nonparam_vars:VarSet.empty ~discard:[]
         [(true, [], prem, [eq (OVar o_pkg) (OVar o_call); leq (OVar o_param) (OVar o_call)])] in
-    let st_param = holds q_param bvs empty_state ans_param in
+    let st_param = holds q_param bvs N.empty_state ans_param in
     assert_bool "abduced o_param <= Low"
-      (implies_cnj st_param [leq (OVar o_param) (c "Low")]);
+      (N.implies_cnj st_param [leq (OVar o_param) (c "Low")]);
     assert_bool "does not constrain o_pkg without premise"
-      (not (implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)])));
+      (not (N.implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)])));
 
   "implies_projected and specializes_rigid handle fresh vars and non-lattice crowns" >:: (fun () ->
     let p = poset_exn [["Low"; "Mid"; "High"]] in

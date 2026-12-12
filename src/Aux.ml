@@ -54,6 +54,19 @@ let is_unique l =
     | [] -> true in
   idemp (List.sort Stdlib.compare l)
 
+(** Collapse runs of ASCII whitespace into single spaces and trim edges. *)
+let one_line s =
+  let buf = Buffer.create (String.length s) in
+  let in_space = ref false in
+  String.iter (fun c ->
+      match c with
+      | ' ' | '\t' | '\n' | '\r' ->
+        if Buffer.length buf > 0 then in_space := true
+      | c ->
+        if !in_space then (Buffer.add_char buf ' '; in_space := false);
+        Buffer.add_char buf c) s;
+  Buffer.contents buf
+
 let fold_map f acc l =
   let rec aux acc res =
     function

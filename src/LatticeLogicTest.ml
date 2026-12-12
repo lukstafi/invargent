@@ -8,7 +8,74 @@ open OUnit
 open Aux
 open Defs
 open LatticeDefs
-open LatticeS
+open Invargent_search
+
+module N = SearchWiring.Native_lattice_sort
+
+let empty_state = LatticeLogic.empty_state
+let satisfiable ?(poset = current_lattice ()) ?state f =
+  LatticeLogic.satisfiable poset ?state f
+let satisfiable_exn ?(poset = current_lattice ()) ?state f =
+  LatticeLogic.satisfiable_exn poset ?state f
+let implies_atom ?(poset = current_lattice ()) st a =
+  LatticeLogic.implies_atom poset st a
+let implies_cnj ?(poset = current_lattice ()) st f =
+  LatticeLogic.implies_cnj poset st f
+let equiv_formula ?(poset = current_lattice ()) ?guard f1 f2 =
+  LatticeLogic.equiv_formula poset ?guard f1 f2
+let project_exists ?(poset = current_lattice ()) ~vars f =
+  LatticeLogic.project_exists poset ~vars f
+let project_consequences ?(poset = current_lattice ()) ~vars f =
+  LatticeLogic.project_consequences poset ~vars f
+let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
+  LatticeLogic.separate_subst (current_lattice ()) q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f
+let n_sat_exn f =
+  match N.satisfiable f with Right st -> st | Left exn -> raise exn
+
+let holds q avs st f = N.holds q avs st f
+let negation_elim q ~bvs ~upward_of ~verif_cns negs =
+  N.negation_elim q ~bvs ~upward_of ~verif_cns negs
+let disjelim q ~target_vs ~preserve ~initstep brs =
+  match N.disjelim q ~target_vs ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+          ~guess:false ~initstep brs with
+  | Ok r -> r
+  | Error (exn, _) -> raise exn
+let converge q ~initstep c1 c2 = N.converge q ~initstep c1 c2
+let find_witness = SearchConfig.find_lattice_witness
+let witness_pool_limit = SearchConfig.witness_pool_limit
+let last_witness_pool_size = SearchConfig.last_witness_pool_size
+let implies_projected ?(poset = current_lattice ()) ~keep_vars st1 st2 =
+  LatticeLogic.implies_projected poset ~keep_vars st1 st2
+let specializes_rigid ?(poset = current_lattice ()) ~is_rigid ~can_elim st1 cnj st2 =
+  LatticeLogic.specializes_rigid poset ~is_rigid ~can_elim st1 cnj st2
+
+let run_abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
+  let settings = Option.value settings ~default:(SearchWiring.settings_of_globals ()) in
+  let call : Sort.abd_call = {
+    bvs;
+    rigid_params = VarSet.empty;
+    xbvs = List.map (fun (id, vs) -> Problem.Pred.make ~kind:Invariant id, vs) xbvs;
+    orig_ren = Hashtbl.create 4;
+    b_of_v = Fun.id;
+    upward_of;
+    nonparam_vars;
+    allow_fractional = (fun _ -> false);
+    round = 0;
+    trace_site = "main";
+    recover_caller = false;
+    dissociate = false;
+    any_negatives = false;
+    neg_before_abd = false;
+  } in
+  let brs = List.map (fun (is_nonrec, chi_pos, prem, concl) ->
+      is_nonrec, List.map (fun (id, ren) -> Problem.Pred.make ~kind:Invariant id, ren) chi_pos,
+      prem, concl) brs in
+  N.abd ~settings q call ~discard ~negatives:[] brs
+
+let abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs =
+  match run_abd ?settings q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs with
+  | Ok (ans, _) -> ans
+  | Error (exn, _) -> raise exn
 
 let loc = dummy_loc
 let v name = VNam (Lattice_sort, name)
@@ -128,7 +195,7 @@ let brute_force_implies poset prem goal =
             assign rest) in
       assign vars) worlds
 
-let tests = "LatticeS" >::: [
+let tests = "LatticeLogic" >::: [
 
   "incremental poset validation and monotonicity" >:: (fun () ->
     let p0 = poset_exn [["A"]; ["B"]] in
@@ -320,15 +387,14 @@ let tests = "LatticeS" >::: [
     assert_bool "strictly stronger than Bot <= e"
       (not (implies_cnj ~poset:p empty_state res_lower)));
 
-  "abduction clears stale flags when no branch has a goal" >:: (fun () ->
-    let saved_fail = !abd_fail_flag in
-    Fun.protect ~finally:(fun () -> abd_fail_flag := saved_fail) (fun () ->
-        abd_fail_flag := true;
-        let q = make_q () in
-        let ans = abd q ~bvs:VarSet.empty ~xbvs:[] ~upward_of:q.upward_of
-            ~nonparam_vars:VarSet.empty ~discard:[] [(true, [], [], [])] in
-        assert_equal ([], []) ans;
-        assert_bool "abduction failure flag is clear" (not !abd_fail_flag)));
+  "abduction reports clear flags when no branch has a goal" >:: (fun () ->
+    let q = make_q () in
+    match run_abd q ~bvs:VarSet.empty ~xbvs:[] ~upward_of:q.upward_of
+            ~nonparam_vars:VarSet.empty ~discard:[] [(true, [], [], [])] with
+    | Ok (ans, flags) ->
+      assert_equal ([], []) ans;
+      assert_bool "abduction failure flag is clear" (not flags.order_fail)
+    | Error (exn, _) -> assert_failure ("unexpected error: " ^ Printexc.to_string exn));
 
   "negation_elim, abduction semantic dedup, separate_subst, holds, and converge" >:: (fun () ->
     let p = poset_exn [["IO"]; ["Exn"]; ["Net"]] in
@@ -337,7 +403,7 @@ let tests = "LatticeS" >::: [
     let q = make_q ~uni_v:(fun x -> x = e || x = f) () in
     (* negation_elim: negating Net <= e yields maximal exclusion e <= IO join Exn. *)
     let neg_res = negation_elim q ~bvs:(VarSet.singleton e)
-        ~upward_of:(fun _ _ -> true) ~verif_cns:[empty_state]
+        ~upward_of:(fun _ _ -> true) ~verif_cns:[N.empty_state]
         [([leq (c "Net") (LVar e)], loc)] in
     assert_bool "negation_elim produces non-empty guard" (neg_res <> []);
     let st_neg = satisfiable_exn ~poset:p neg_res in
@@ -356,7 +422,6 @@ let tests = "LatticeS" >::: [
             leq (LVar e) (LVar f);
           ])] in
     assert_bool "abduction returns non-empty answer" (ans <> []);
-    assert_bool "semantic state counter recorded" (!last_abd_semantic_states >= 1);
     let st_best = satisfiable_exn ~poset:p ans in
     assert_bool "abduced answer entails IO join Exn <= e"
       (implies_atom ~poset:p st_best (leq (join (c "IO") (c "Exn")) (LVar e)));
@@ -378,7 +443,7 @@ let tests = "LatticeS" >::: [
     assert_bool "IO <= e in residual" (List.exists (eq_atom (leq (c "IO") (LVar e))) res);
 
     (* Quantifier violation in holds. *)
-    let st = holds q_ord VarSet.empty empty_state [eq (LVar e1) (LVar e)] in
+    let st = holds q_ord VarSet.empty N.empty_state [eq (LVar e1) (LVar e)] in
     (try
        ignore (holds q_ord VarSet.empty st [leq (c "IO") (LVar e1)]);
        assert_failure "expected quantifier violation"
@@ -496,9 +561,10 @@ let tests = "LatticeS" >::: [
     let q = make_q () in
     let bvs = VarSet.of_list [e; f] in
     let verif_st = satisfiable_exn ~poset:p [eq (LVar e) (c "A"); eq (LVar f) (c "A")] in
+    let verif_n = n_sat_exn [eq (LVar e) (c "A"); eq (LVar f) (c "A")] in
     let guard = [eq (meet (LVar e) (LVar f)) Bot] in
     let excl = negation_elim q ~bvs ~upward_of:(fun _ _ -> true)
-        ~verif_cns:[verif_st] [(guard, dummy_loc)] in
+        ~verif_cns:[verif_n] [(guard, dummy_loc)] in
     assert_bool "expected non-empty joint exclusion" (excl <> []);
     assert_bool "exclusion must contradict e meet f = Bot"
       (not (Aux.is_right (satisfiable ~poset:p (excl @ guard))));
@@ -742,12 +808,10 @@ let tests = "LatticeS" >::: [
              ~scope:(VarSet.singleton e) ~hidden:[h]
              [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
         assert_equal ~printer:string_of_int 16 !SearchConfig.last_witness_pool_size;
-        assert_equal ~printer:string_of_int 16 !LatticeS.last_witness_pool_size;
         (* Early unsat resets last_witness_pool_size from 16 back to 0. *)
         assert_equal None
           (SearchConfig.find_lattice_witness ~poset:p6 ~premise:[]
              ~scope:VarSet.empty ~hidden:[h]
              [leq (c "A") (LVar h); leq (LVar h) (c "B")]);
-        assert_equal ~printer:string_of_int 0 !SearchConfig.last_witness_pool_size;
-        assert_equal ~printer:string_of_int 0 !LatticeS.last_witness_pool_size));
+        assert_equal ~printer:string_of_int 0 !SearchConfig.last_witness_pool_size));
 ]

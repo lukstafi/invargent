@@ -2,9 +2,9 @@ open OUnit
 
 let subsuites =
   [TermsTest.tests; InferTest.tests;
-   OrderSTest.tests; OrderSortTest.tests; LatticeSTest.tests; LatticeSortTest.tests; NumSTest.tests; NumSortTest.tests;
-   AbductionTest.tests; DisjElimTest.tests;
-   InvariantsTest.tests; SearchTest.tests; InvarGenTTest.tests;
+   OrderLogicTest.tests; OrderSortTest.tests; LatticeLogicTest.tests; LatticeSortTest.tests; NumLogicTest.tests; NumSortTest.tests;
+   TermAbdTest.tests; TermDisjElimTest.tests;
+   SearchSolveTest.tests; SearchTest.tests; InvarGenTTest.tests;
    CheckerTest.tests; HornTest.tests;
    StrategyTest.tests; ProposerTest.tests; TraceTest.tests]
 

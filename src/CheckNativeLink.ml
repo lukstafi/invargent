@@ -1,11 +1,10 @@
-(* Native-only link and smoke test (#349).
+(* Standalone driver link and smoke test (#349, #350).
 
-   Links only the permanent libraries ([invargent_shared], [invargent_infer],
-   [invargent_search], [invargent_native]) with no dependency on
-   [invargent_old_search] or [invargent_driver]. Parses, infers, checks with
-   z3, and renders interface and OCaml output in memory for a program that
-   exercises numeric, order, lattice, rigid written-scheme contracts, and
-   cyclic-value inference together. *)
+   Links only the production libraries ([invargent_shared], [invargent_infer],
+   [invargent_search], [invargent_driver]) without [ounit2]. Parses, infers,
+   checks with z3, and renders interface and OCaml output in memory for a
+   program that exercises numeric, order, lattice, rigid written-scheme
+   contracts, and cyclic-value inference together. *)
 
 let program_src = {|
 order Public ≤ Internal ≤ Secret
@@ -63,23 +62,23 @@ let () =
       | Some ms -> Checker.timeout_ms := ms
       | None -> ())
    | None -> ());
-  let cli, _ = Driver.cli_options () in
+  let cli, _ = InvarGenT.cli_options () in
   let has_flag f = List.exists (fun ((k, _, _), _) -> k = f) cli in
   if not (has_flag "-num_search_rows" && has_flag "-guard_abduction_work") then (
-    prerr_endline "CheckNativeLink: missing permanent budget flags in Driver.cli_options";
+    prerr_endline "CheckNativeLink: missing permanent budget flags in InvarGenT.cli_options";
     exit 1);
   if has_flag "-old_search" || has_flag "-new_search" then (
-    prerr_endline "CheckNativeLink: Driver.cli_options must not declare temporary search-selection flags";
+    prerr_endline "CheckNativeLink: InvarGenT.cli_options must not declare retired search-selection flags";
     exit 1);
   Terms.reset_state ();
   Infer.reset_state ();
   Defs.current_file_name := "<native-link>";
-  let parsed = Driver.parse (Lexing.from_string program_src) in
+  let parsed = InvarGenT.parse (Lexing.from_string program_src) in
   let normalized = Infer.normalize_program parsed in
   if not (Cycles.program_has_direct_cycle normalized) then (
     prerr_endline "CheckNativeLink: expected direct cycle detection on Loop/loop";
     exit 1);
-  let _, annot = Driver.infer ~check:true normalized in
+  let _, annot = InvarGenT.infer ~check:true normalized in
   let sig_text = Format.asprintf "%a" Terms.pr_signature annot in
   let ml_text =
     Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot in
@@ -123,8 +122,8 @@ let () =
   Terms.reset_state ();
   Infer.reset_state ();
   Defs.current_file_name := "<native-link-bad>";
-  let bad_parsed = Driver.parse (Lexing.from_string bad_contract_src) in
-  match Driver.infer ~check:true (Infer.normalize_program bad_parsed) with
+  let bad_parsed = InvarGenT.parse (Lexing.from_string bad_contract_src) in
+  match InvarGenT.infer ~check:true (Infer.normalize_program bad_parsed) with
   | _ ->
     prerr_endline "CheckNativeLink: expected rigid contract refusal on bad_contract_src";
     exit 1

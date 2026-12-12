@@ -33,8 +33,9 @@
        * [mutable] fields in record type declarations;
        * does not perform interprocedural effect analysis on arbitrary helper
          functions;
-       * does not resolve names: a module that reaches [Trace] under another
-         name, which only a dune dependency could supply, passes. *)
+       * does not resolve names: [Trace] now also lives in [invargent_infer]
+         outside [invargent_shared], so Dune enforces its absence from
+         [invargent_search] at compile time as well. *)
 open Asttypes
 open Longident
 open Parsetree

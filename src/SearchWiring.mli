@@ -1,8 +1,7 @@
-(** Permanent native runtime wiring for {!Invargent_search} (#349).
+(** Native runtime wiring for {!Invargent_search} (#349).
 
-    Lives in [invargent_native], below the temporary dual-search composition
-    root, so the default search path builds and links without
-    [invargent_old_search].
+    Lives in [invargent_driver] above [invargent_search], connecting runtime
+    configuration, guard budgets, and trace observers to the pure search.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

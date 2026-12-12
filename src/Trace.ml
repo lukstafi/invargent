@@ -6,11 +6,11 @@
     answers; both flush at once so a run stopped mid-pass still shows
     where it was.
 
-    The sink is global state for the same reason as [Strategy]: the
-    sites lie in [Infer], [Invariants], and [NumS], with many callers
-    in between. The rewritten search ([Invargent_search]) reaches
-    [Trace] only through the [Settings.t] observers that
-    [SearchAdapters.settings_of_globals] connects. Tests use {!capture}
+    The sink is global state for the same reason as [Strategy]: tracing is
+    invoked from [Infer], [GuardBudget], [SearchReplays], and [SearchWiring].
+    [Trace] lives in [invargent_infer], outside [invargent_shared], so
+    [Invargent_search] reaches [Trace] only through the [Settings.t] and
+    [NumEnv.t] observers that [SearchWiring] connects. Tests use {!capture}
     to collect lines without touching stderr.
 
     Released under the GNU General Public Licence (version 2 or
@@ -178,29 +178,17 @@ let guard_work ~used ~limit ~separator ~separator_limits ~validate ~candidates ~
             "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%.3fs"
             used limit separator separator_limits validate candidates prep other stops (elapsed ()))
 
-let one_line s =
-  let buf = Buffer.create (String.length s) in
-  let in_space = ref false in
-  String.iter (fun c ->
-      match c with
-      | ' ' | '\t' | '\n' | '\r' ->
-        if Buffer.length buf > 0 then in_space := true
-      | c ->
-        if !in_space then (Buffer.add_char buf ' '; in_space := false);
-        Buffer.add_char buf c) s;
-  Buffer.contents buf
-
 let neg_num ~iter_no ~site ~stage ~live ~dead ~kept ~dropped =
   if enabled () then
     let site_str = match site with None -> "" | Some s -> " site=" ^ s in
     emit (Printf.sprintf "TRACE neg_num pass=%d%s stage=%s live=%d dead=%d kept=[%s] dropped=[%s] t=%.3fs"
-            iter_no site_str stage live dead (one_line kept) (one_line dropped) (elapsed ()))
+            iter_no site_str stage live dead (Aux.one_line kept) (Aux.one_line dropped) (elapsed ()))
 
 let num_proved ~iter_no ~site ~goals =
   if enabled () then
     let site_str = match site with None -> "" | Some s -> " site=" ^ s in
     emit (Printf.sprintf "TRACE num_proved pass=%d%s goals=[%s] t=%.3fs"
-            iter_no site_str (one_line goals) (elapsed ()))
+            iter_no site_str (Aux.one_line goals) (elapsed ()))
 
 type answer_kind = Pre | Post
 
@@ -210,6 +198,6 @@ let answer_kind_str = function
 
 let answer ~iter_no ~kind pred_id text =
   if answers_enabled () then
-    let body = match one_line text with "" -> "true" | s -> s in
+    let body = match Aux.one_line text with "" -> "true" | s -> s in
     emit (Printf.sprintf "TRACE answer pass=%d%s kind=%s X%d = %s t=%.3fs"
             iter_no !current_pass_tags (answer_kind_str kind) pred_id body (elapsed ()))

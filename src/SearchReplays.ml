@@ -8,13 +8,10 @@ open Defs
 open Terms
 open Invargent_search
 
-module Make (S : sig val sorts : Sort.packed list end) = struct
-  module Host = TermHost.Make (S) (SearchWiring.Phantom_family)
-  module Search_impl = Search.Make (S) (Host)
+module Search_impl = Search.Make (SearchWiring.Native_sorts) (SearchWiring.Host)
+module Guard_abd_impl = GuardAbd.Make (SearchWiring.Native_sorts)
 
-  module Guard_abd_impl = GuardAbd.Make (S)
-
-  let prepare_guard_problem (inp : Infer.guard_branch_input) =
+let prepare_guard_problem (inp : Infer.guard_branch_input) =
     try
       let q, prefix, cn = Infer.prenexize_with_prefix inp.gb_cn in
       let branches, arms = Infer.normalize_guard_cnstrnt q cn in
@@ -331,6 +328,3 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
     let keeping = keeping
     let route_call_inputs = route_call_inputs
   end
-end
-
-include Make (SearchWiring.Native_sorts)

@@ -1,4 +1,4 @@
-(** Abduction tests for InvarGenT.
+(** Multi-sort term abduction tests for InvarGenT.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013
@@ -8,7 +8,10 @@
 open OUnit
 open Defs
 open Terms
-open Abduction
+open Invargent_search
+
+module Term = TermAbd.Make (SearchWiring.Native_sorts)
+module MS = Sorts.Make (SearchWiring.Native_sorts)
 
 let debug = ref (* true *)false
 
@@ -27,30 +30,68 @@ let br_simple lhs rhs =
   let {cnj_typ=rhs; _} = unify ~use_quants:false q rhs in
   lhs, rhs
 
+(* Enumerate candidate [skip] by feeding earlier answers into [discard]. *)
+let abd_typ_nth ?(validation=[]) ?(dissociate=false) ?(discard=[]) skip lhs rhs =
+  let settings = SearchWiring.settings_of_globals () in
+  let rec loop n disc =
+    let flags = ref empty_solver_flags in
+    match
+      Term.abd_typ settings q ~bvs:VarSet.empty ~dissociate
+        ~validation ~neg_validate:(fun _ -> 0) ~discard:disc ~flags
+        [lhs, rhs]
+    with
+    | _, _, vs, ans_typ, _ ->
+      if n = 0 then Some ans_typ
+      else loop (n - 1) ((vs, ans_typ) :: disc)
+    | exception (NoAnswer _ | Contradiction _ | Suspect _) -> None in
+  loop skip discard
+
 let test_simple lhs_m rhs_m ?(validation=[]) skip res =
   let lhs = p_formula lhs_m and rhs = p_formula rhs_m in
   let lhs, rhs = br_simple lhs rhs in
-  let neg_validate _ = 0 in
   let ans =
-    match abd_simple q ~without_quant:()
-      ~obvs:VarSet.empty ~bvs:VarSet.empty ~dissociate:false
-      ~validation ~neg_validate ~discard:[] skip
-      ([], VarMap.empty) (lhs, rhs) with
+    match abd_typ_nth ~validation skip lhs rhs with
     | None -> "none"
-    | Some ((bvs, (vs, ans_typ)), _) ->
-      pr_to_str pr_formula
-        (to_formula ans_typ) in
+    | Some ans_typ -> pr_to_str pr_formula (to_formula ans_typ) in
   let msg = "["^string_of_int skip^"] "^lhs_m^" ⟹ "^rhs_m in
   assert_equal ~printer:(fun x -> x) ~msg res ans
 
-let prepare_brs (brs : Infer.branch list) = List.map
-  (fun (prem, concl) ->
-    List.for_all                        (* is_nonrec *)
-      (function PredVarU _ -> false | _ -> true) concl,
-    prem, concl) brs
-    
 let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi
-let empty_discard = {at_typ=[]; at_num=[]; at_ord=[]; at_lat=[]; at_so=()}
+
+let run_host_abd ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
+    q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
+  let settings = SearchWiring.settings_of_globals () in
+  let call : Sort.abd_call = {
+    bvs;
+    rigid_params = VarSet.empty;
+    xbvs = List.map (fun (id, vs) -> Problem.Pred.make ~kind:Invariant id, vs) xbvs;
+    orig_ren = Hashtbl.create 4;
+    b_of_v = Fun.id;
+    upward_of;
+    nonparam_vars;
+    allow_fractional = (fun _ -> false);
+    round = iter_no;
+    trace_site = "main";
+    recover_caller = false;
+    dissociate = false;
+    any_negatives = negs <> [];
+    neg_before_abd = settings.neg_before_abd;
+  } in
+  let inputs = List.map (fun (is_nonrec, chi_pos, prem, concl) ->
+      Problem.{
+        is_nonrec;
+        chi_pos = List.map (fun (id, ren) -> Problem.Pred.make ~kind:Invariant id, ren) chi_pos;
+        prem;
+        concl;
+      }) brs in
+  SearchWiring.Host.abd
+    ~settings
+    ~sort_negatives:true ~call_inputs:[] q call ~discard inputs negs
+
+let host_abd_exn ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
+  match run_host_abd ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs with
+  | Ok (res, flags) -> res, flags
+  | Error (exn, _) -> raise exn
 
 let owner_scope i m n =
   let q_nested =
@@ -62,7 +103,7 @@ let owner_scope i m n =
      upward_of = (fun _ _ -> true)} in
   q_nested, VarSet.of_list [i; m; n], VarSet.singleton i
 
-let tests = "Abduction" >::: [
+let tests = "TermAbd" >::: [
 
   "discard the same index shape in both term representations" >:: (fun () ->
     let index = VNam (Num_sort, "i") and order = VNam (Order_sort, "o") in
@@ -71,10 +112,8 @@ let tests = "Abduction" >::: [
     let offered = TVar index and numeric = num (NumDefs.Lin (1,1,index)) in
     let ordered = Alien (Order_term (OrderDefs.OVar order)) in
     let rejected proposal cut =
-      abd_simple q ~without_quant:() ~obvs:VarSet.empty ~bvs:VarSet.empty
-        ~dissociate:true ~validation:[] ~neg_validate:(fun _ -> 0)
-        ~discard:[[], binding cut] 0 ([], VarMap.empty)
-        (sep_formulas [], binding proposal) = None in
+      abd_typ_nth ~dissociate:true ~discard:[[], binding cut] 0
+        (sep_formulas []) (binding proposal) = None in
     assert_bool "numeric variable versus arithmetic term" (rejected offered numeric);
     assert_bool "order variable versus order term" (rejected (TVar order) ordered);
     assert_bool "different index sorts" (not (rejected offered ordered)));
@@ -83,7 +122,7 @@ let tests = "Abduction" >::: [
     Terms.reset_state ();
     Infer.reset_state ();
     let sb = (unify ~use_quants:false q (p_formula "ta = (Box tb)")).cnj_typ in
-    let validation = [fvs_sb sb, (sb, NumS.empty_state, OrderS.empty_state, LatticeS.empty_state)] in
+    let validation = [fvs_sb sb, { MS.empty_state with Sort.typ = sb }] in
     test_simple "ta = ta" "tb = (Wrap ta)" ~validation 0 "none");
 
   "an impossible interval yields no local restriction" >:: (fun () ->
@@ -92,16 +131,16 @@ let tests = "Abduction" >::: [
     (* In state_dependent_interval, the child key equals m at both states.
        Its interval [m,m+2] meets [2,4] exactly when 0 <= m <= 4.
        Isolate the negative proposal from the positive search. *)
-    let old_no_num_abduction = !no_num_abduction in
-    no_num_abduction := true;
-    Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
+    let old_no_num_abduction = !SearchConfig.no_num_abduction in
+    SearchConfig.no_num_abduction := true;
+    Fun.protect ~finally:(fun () -> SearchConfig.no_num_abduction := old_no_num_abduction) @@ fun () ->
     let keys = p_formula
         ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
          "m = max(-1, 24 i + -19)") in
     let guard = p_formula "0 ≤ m ∧ m ≤ 4" in
-    let _, _, (_, answer) =
-      abd q ~bvs:(VarSet.singleton (VNam (Int_sort, "i"))) ~xbvs:[]
-        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+    let (_, _, (_, answer)), _ =
+      host_abd_exn q ~bvs:(VarSet.singleton (VNam (Int_sort, "i"))) ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
         [true, [], [], keys] [keys @ guard, dummy_loc] in
     assert_equal ~printer:(pr_to_str pr_formula) [] answer);
 
@@ -112,9 +151,9 @@ let tests = "Abduction" >::: [
     let check bvs_names =
       Terms.reset_state ();
       Infer.reset_state ();
-      let old_no_num_abduction = !no_num_abduction in
-      no_num_abduction := true;
-      Fun.protect ~finally:(fun () -> no_num_abduction := old_no_num_abduction) @@ fun () ->
+      let old_no_num_abduction = !SearchConfig.no_num_abduction in
+      SearchConfig.no_num_abduction := true;
+      Fun.protect ~finally:(fun () -> SearchConfig.no_num_abduction := old_no_num_abduction) @@ fun () ->
       let keys = p_formula
           ("0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ " ^
            "m = max(-1, 24 i + -19) ∧ 0 ≤ n ∧ n ≤ 3") in
@@ -122,18 +161,18 @@ let tests = "Abduction" >::: [
       let live = p_formula "2 ≤ n" in
       let bvs = List.fold_left (fun s name -> VarSet.add (VNam (Int_sort, name)) s)
           VarSet.empty bvs_names in
-      let _, _, (_, answer) =
-        abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+      let (_, _, (_, answer)), _ =
+        host_abd_exn q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
           [true, [], [], keys] [keys @ impossible, dummy_loc; keys @ live, dummy_loc] in
       let ans_num = num_of answer in
       let m_var = VNam (Int_sort, "m") in
       assert_bool ("answer should not mention m: " ^ pr_to_str pr_formula answer)
         (not (VarSet.mem m_var (NumDefs.fvs_formula ans_num)));
       assert_bool "answer must exclude the live guard"
-        (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of (keys @ live)))));
+        (not (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (keys @ live)))));
       List.iter (fun state ->
           assert_bool ("answer must admit " ^ state)
-            (Aux.is_right (NumS.satisfiable (ans_num @ num_of (keys @ p_formula state)))))
+            (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (keys @ p_formula state)))))
         ["i = 0 ∧ n = 0"; "i = 1 ∧ n = 0"] in
     check ["i"];
     check ["i"; "n"]);
@@ -148,15 +187,15 @@ let tests = "Abduction" >::: [
     let check xbvs brs =
       Terms.reset_state ();
       Infer.reset_state ();
-      let _, _, (_, answer) =
-        abd q ~bvs:(VarSet.singleton i_var) ~xbvs
-          ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+      let (_, _, (_, answer)), _ =
+        host_abd_exn q ~bvs:(VarSet.singleton i_var) ~xbvs
+          ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
           brs [domain @ impossible, dummy_loc] in
       let ans_num = num_of answer in
-      let ans_state = NumS.satisfiable_exn ans_num in
+      let ans_state = NumLogic.satisfiable_exn ans_num in
       List.iter (fun point ->
           assert_bool ("answer must still admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
-            (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of (p_formula point)))))
+            (Aux.is_right (NumLogic.satisfiable ~state:ans_state (num_of (p_formula point)))))
         ["i = 0"; "i = 1"] in
     let owned_i = [1, VarSet.singleton i_var] in
     (* Premise already supplies the domain, so no restriction on i is needed,
@@ -175,17 +214,11 @@ let tests = "Abduction" >::: [
     and m_var = VNam (Int_sort, "m")
     and n_var = VNam (Int_sort, "n") in
     let q_nested, bvs, scope_i = owner_scope i_var m_var n_var in
-    (* Negating [1 <= i] has larger formula size than negating [0 <= n], so
-       [negation_elim] proposes [i <= 0] for the live guard [1 <= i ∧ 0 <= n],
-       swallowing [i <= 1] inside [{i}] even though [n <= -1] from the positive
-       obligation already excludes the guard. Dropping [i <= 0] without checking
-       [{i}] would leave [{i}] empty even though [i <= m ∧ m <= 1] implies
-       [i <= 1] globally. Revalidation must run and keep [i <= 1] inside [{i}]. *)
     let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
-    let (_, _, (_, answer)), lines =
+    let ((_, _, (_, answer)), _), lines =
       Trace.capture (fun () ->
-          abd q_nested ~bvs ~xbvs:[1, scope_i]
-            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+          host_abd_exn q_nested ~bvs ~xbvs:[1, scope_i]
+            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty
             [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1 ∧ n ≤ -1";
              true, [], p_formula "i = -2 ∧ m = -2 ∧ n = -1", p_formula "i ≤ m"]
             [live_guard, dummy_loc]) in
@@ -197,31 +230,26 @@ let tests = "Abduction" >::: [
     let ans_num = num_of answer in
     let owned_atoms = List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope_i) ans_num in
     assert_bool ("owner scope for i must still imply i <= 1; got " ^ pr_to_str pr_formula answer)
-      (NumS.implies_cnj (NumS.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
+      (NumLogic.implies_cnj (NumLogic.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
     assert_bool ("answer must exclude the live guard; got " ^ pr_to_str pr_formula answer)
-      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of live_guard))));
+      (not (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of live_guard))));
     assert_bool ("answer must admit i = 1, m = 1, n = -1; got " ^ pr_to_str pr_formula answer)
-      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
+      (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
 
   "unrelated owner scopes do not exhaust revalidation budget" >:: (fun () ->
     let extra_scopes =
       List.init 200 (fun k ->
           k + 2, VarSet.singleton (VNam (Int_sort, "k" ^ string_of_int k))) in
-    (* At the default Reval_budget (1000), eager scope_checks spends 6 checks
-       per scope on the 200 unrelated scopes before [pass] tests any atom and
-       falls back to the untrimmed answer. The live guard [1 <= i ∧ 0 <= n]
-       proposes [i <= 0], merging with [0 <= i] into [i = 0] until revalidation
-       relaxes it back because [n <= -1] already excludes the guard. *)
     let i_var = VNam (Int_sort, "i") and n_var = VNam (Int_sort, "n") in
     let scope_i = VarSet.singleton i_var in
     let bvs = VarSet.add n_var scope_i in
     let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
     Terms.reset_state ();
     Infer.reset_state ();
-    let (_, _, (_, answer)), lines =
+    let ((_, _, (_, answer)), _), lines =
       Trace.capture (fun () ->
-          abd q ~bvs ~xbvs:((1, scope_i) :: extra_scopes)
-            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+          host_abd_exn q ~bvs ~xbvs:((1, scope_i) :: extra_scopes)
+            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
             [true, [], [], p_formula "0 ≤ i ∧ -1 ≤ i ∧ -2 ≤ i ∧ -3 ≤ i ∧ n ≤ -1"]
             [live_guard, dummy_loc]) in
     assert_bool ("answer-stage revalidation must run; trace was:\n" ^ String.concat "\n" lines)
@@ -230,12 +258,12 @@ let tests = "Abduction" >::: [
            contains l "stage=answer " &&
            contains l "live=1 dead=0 ") lines);
     let ans_num = num_of answer in
-    let ans_state = NumS.satisfiable_exn ans_num in
+    let ans_state = NumLogic.satisfiable_exn ans_num in
     assert_bool ("answer must exclude the live guard; got " ^ pr_to_str pr_formula answer)
-      (not (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of live_guard))));
+      (not (Aux.is_right (NumLogic.satisfiable ~state:ans_state (num_of live_guard))));
     List.iter (fun point ->
         assert_bool ("answer must still admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
-          (Aux.is_right (NumS.satisfiable ~state:ans_state (num_of (p_formula point)))))
+          (Aux.is_right (NumLogic.satisfiable ~state:ans_state (num_of (p_formula point)))))
       ["i = 0 ∧ n = -1"; "i = 1 ∧ n = -1"]);
 
   "owner-scope preservation still runs alongside many unrelated scopes" >:: (fun () ->
@@ -249,11 +277,11 @@ let tests = "Abduction" >::: [
     and n_var = VNam (Int_sort, "n") in
     let q_nested, bvs, scope_i = owner_scope i_var m_var n_var in
     let live_guard = p_formula "1 ≤ i ∧ 0 ≤ n" in
-    let (_, _, (_, answer)), lines =
+    let ((_, _, (_, answer)), _), lines =
       Trace.capture (fun () ->
-          abd q_nested ~bvs
+          host_abd_exn q_nested ~bvs
             ~xbvs:((1, scope_i) :: extra_scopes)
-            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+            ~upward_of:q_nested.upward_of ~nonparam_vars:VarSet.empty
             [true, [], [], p_formula "i ≤ m ∧ m ≤ 1 ∧ i ≤ 1 ∧ n ≤ -1";
              true, [], p_formula "i = -2 ∧ m = -2 ∧ n = -1", p_formula "i ≤ m"]
             [live_guard, dummy_loc]) in
@@ -266,11 +294,11 @@ let tests = "Abduction" >::: [
     let owned_atoms =
       List.filter (fun a -> VarSet.subset (NumDefs.fvs_atom a) scope_i) ans_num in
     assert_bool ("owner scope for i must still imply i <= 1; got " ^ pr_to_str pr_formula answer)
-      (NumS.implies_cnj (NumS.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
+      (NumLogic.implies_cnj (NumLogic.satisfiable_exn owned_atoms) (num_of (p_formula "i ≤ 1")));
     assert_bool ("answer must exclude the live guard; got " ^ pr_to_str pr_formula answer)
-      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of live_guard))));
+      (not (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of live_guard))));
     assert_bool ("answer must admit i = 1, m = 1, n = -1; got " ^ pr_to_str pr_formula answer)
-      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
+      (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (p_formula "i = 1 ∧ m = 1 ∧ n = -1")))));
 
   "mixed impossible parameter hint and live guard keep only the live bound" >:: (fun () ->
     Terms.reset_state ();
@@ -279,16 +307,16 @@ let tests = "Abduction" >::: [
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0 ∧ 0 ≤ n" in
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
     let live = p_formula "1 ≤ n" in
-    let _, _, (_, answer) =
-      abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+    let (_, _, (_, answer)), _ =
+      host_abd_exn q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
         [true, [], domain, p_formula "0 ≤ i ∧ 0 ≤ n"]
         [domain @ impossible, dummy_loc; domain @ live, dummy_loc] in
     let ans_num = num_of answer in
     assert_bool "answer must exclude the live guard"
-      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of (domain @ live)))));
+      (not (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (domain @ live)))));
     List.iter (fun point ->
         assert_bool ("answer must admit " ^ point ^ "; got " ^ pr_to_str pr_formula answer)
-          (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula point)))))
+          (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (p_formula point)))))
       ["i = 0 ∧ n = 0"; "i = 1 ∧ n = 0"]);
 
   "a live negative atom made redundant by a positive obligation is trimmed" >:: (fun () ->
@@ -296,44 +324,38 @@ let tests = "Abduction" >::: [
     Infer.reset_state ();
     let n_var = VNam (Int_sort, "n") in
     let pos = p_formula "2 ≤ n ∧ 0 ≤ m ∧ m ≤ 6 ∧ l = 0" in
-    (* Negating m + l <= 4 has a larger formula size than negating n <= 0, so
-       negation_elim proposes m + l >= 5 even though 2 <= n from the positive
-       obligation already excludes the guard. *)
     let guard = p_formula "n ≤ 0 ∧ m + l ≤ 4" in
-    let _, _, (_, answer) =
-      abd q ~bvs:(VarSet.singleton n_var) ~xbvs:[]
-        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+    let (_, _, (_, answer)), _ =
+      host_abd_exn q ~bvs:(VarSet.singleton n_var) ~xbvs:[]
+        ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
         [true, [], [], pos] [guard, dummy_loc] in
     let ans_num = num_of answer in
     assert_bool "answer must exclude the guard"
-      (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of guard))));
+      (not (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of guard))));
     assert_bool ("answer must admit n = 2, m = 0, l = 0; got " ^ pr_to_str pr_formula answer)
-      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 2 ∧ m = 0 ∧ l = 0")))));
+      (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (p_formula "n = 2 ∧ m = 0 ∧ l = 0")))));
 
   "a conflicting dead-guard hint does not block a solvable live guard" >:: (fun () ->
     Terms.reset_state ();
     Infer.reset_state ();
     let i_var = VNam (Int_sort, "i") in
     let domain = p_formula "0 ≤ i ∧ i ≤ 1 ∧ min(i, 1 + -i) ≤ 0" in
-    (* The impossible guard can propose 1 <= i while the live guard requires
-       i <= 0 (or vice versa); their conjunction is inconsistent, yet the live
-       guard alone is solvable. *)
     let impossible = p_formula "1 ≤ 3 i ∧ 3 i ≤ 2" in
     let live_high = p_formula "1 ≤ i" in
     let live_low = p_formula "i ≤ 0" in
     List.iter (fun (live, kept_point) ->
         Terms.reset_state ();
         Infer.reset_state ();
-        let _, _, (_, answer) =
-          abd q ~bvs:(VarSet.singleton i_var) ~xbvs:[]
-            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+        let (_, _, (_, answer)), _ =
+          host_abd_exn q ~bvs:(VarSet.singleton i_var) ~xbvs:[]
+            ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
             [true, [], domain, p_formula "0 ≤ i"]
             [domain @ impossible, dummy_loc; domain @ live, dummy_loc] in
         let ans_num = num_of answer in
         assert_bool "answer must exclude the live guard"
-          (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of (domain @ live)))));
+          (not (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (domain @ live)))));
         assert_bool ("answer must admit " ^ kept_point)
-          (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula kept_point)))))
+          (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (p_formula kept_point)))))
       [live_high, "i = 0"; live_low, "i = 1"]);
 
   "a conflicting live negative proposal falls back to positive obligations unless discarded" >:: (fun () ->
@@ -341,80 +363,76 @@ let tests = "Abduction" >::: [
     let bvs = VarSet.singleton n_var in
     Terms.reset_state ();
     Infer.reset_state ();
-    let saved_num_flags = Defs.save_solver_flags () in
-    NumS.clear_abd_flags ();
+    let saved_flags = Defs.save_solver_flags () in
+    Defs.clear_solver_flags ();
     Fun.protect
-      ~finally:(fun () -> NumS.restore_abd_flags saved_num_flags)
+      ~finally:(fun () -> Defs.restore_solver_flags saved_flags)
       (fun () ->
          (* Positive branch forces n = 1 while the negative branch also carries n = 1,
             so neg_num proposes n <= 0. Falling back to the positive branch keeps n = 1
             and leaves solver budget flags clear. *)
-         let _, _, (_, answer) =
-           abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
-             ~discard:empty_discard
+         let (_, _, (_, answer)), flags =
+           host_abd_exn q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
              [true, [], [], p_formula "n = 1"]
              [p_formula "n = 1", dummy_loc] in
          let ans_num = num_of answer in
          assert_bool ("expected n = 1; got " ^ pr_to_str pr_formula answer)
-           (NumS.implies_cnj (NumS.satisfiable_exn ans_num) (num_of (p_formula "n = 1")));
-         assert_bool "num timeout flag should stay clear" (not !NumS.abd_timeout_flag);
-         assert_bool "num candidates flag should stay clear" (not !NumS.abd_candidates_flag);
-         assert_bool "num fail flag should stay clear" (not !NumS.abd_fail_flag);
-         (* When the valid negative guard itself is in discard.at_num, do not drop
+           (NumLogic.implies_cnj (NumLogic.satisfiable_exn ans_num) (num_of (p_formula "n = 1")));
+         assert_bool "num timeout flag should stay clear" (not flags.num_timeout);
+         assert_bool "num candidates flag should stay clear" (not flags.num_candidates);
+         assert_bool "num fail flag should stay clear" (not flags.num_fail);
+         (* When the valid negative guard itself is in discard, do not drop
             search_neg to manufacture an unguarded answer. *)
-         let disc_guard = {empty_discard with at_num = [num_of (p_formula "1 ≤ n")]} in
+         let disc_guard =
+           match SearchWiring.Host.cut Num_sort (p_formula "1 ≤ n") SearchWiring.Host.no_discard with
+           | Some (_, d) -> d
+           | None -> assert_failure "expected cut to add 1 <= n" in
          let rejected =
-           try
-             ignore (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
-                       ~discard:disc_guard
-                       [true, [], [], []]
-                       [p_formula "n ≤ 0", dummy_loc]);
-             false
-           with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
+           match run_host_abd ~discard:disc_guard q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                   ~nonparam_vars:VarSet.empty
+                   [true, [], [], []]
+                   [p_formula "n ≤ 0", dummy_loc] with
+           | Error (NoAnswer (Num_sort, "numerical abduction failed", _, _), _) -> true
+           | _ -> false in
          assert_bool "discarded negative guard must fail rather than drop search_neg" rejected;
-         (* Stale budget flags from an earlier recovered pass must not mark a fresh
-            ordinary numerical abduction failure as budget exhaustion. *)
+         (* Stale global budget flags must not leak into the returned flags of a
+            fresh ordinary numerical abduction failure. *)
          let k_var = VNam (Int_sort, "k") in
          let q_k = {q with uni_v = (fun v -> v = k_var)} in
-         NumS.abd_timeout_flag := true;
-         let stale_rejected =
-           try
-             ignore (abd q_k ~bvs ~xbvs:[] ~upward_of:q_k.upward_of ~nonparam_vars:VarSet.empty
-                       ~discard:empty_discard
-                       [true, [], p_formula "k = 0", p_formula "n = 1";
-                        true, [], p_formula "k = 1", p_formula "n = 2"]
-                       [p_formula "n = 1", dummy_loc]);
-             false
-           with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
+         Defs.num_abd_timeout_flag := true;
+         let stale_rejected, stale_flags =
+           match run_host_abd q_k ~bvs ~xbvs:[] ~upward_of:q_k.upward_of
+                   ~nonparam_vars:VarSet.empty
+                   [true, [], p_formula "k = 0", p_formula "n = 1";
+                    true, [], p_formula "k = 1", p_formula "n = 2"]
+                   [p_formula "n = 1", dummy_loc] with
+           | Error (NoAnswer (Num_sort, "numerical abduction failed", _, _), fl) -> true, fl
+           | _ -> false, empty_solver_flags in
          assert_bool "conflicting positive branches must still fail" stale_rejected;
          assert_bool "stale timeout flag must not leak onto current failure"
-           (not !NumS.abd_timeout_flag);
-         (* A clean later abduction also clears stale budget flags on success. *)
-         NumS.abd_timeout_flag := true;
-         let _, _, (_, ok_answer) =
-           abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
-             ~discard:empty_discard
+           (not stale_flags.num_timeout);
+         (* A clean later abduction also reports clear flags on success. *)
+         let (_, _, (_, ok_answer)), ok_flags =
+           host_abd_exn q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
              [true, [], [], p_formula "n = 1"] [] in
          assert_bool ("expected n = 1; got " ^ pr_to_str pr_formula ok_answer)
-           (NumS.implies_cnj (NumS.satisfiable_exn (num_of ok_answer)) (num_of (p_formula "n = 1")));
-         assert_bool "clean abduction must clear stale timeout flag on success"
-           (not !NumS.abd_timeout_flag);
+           (NumLogic.implies_cnj (NumLogic.satisfiable_exn (num_of ok_answer)) (num_of (p_formula "n = 1")));
+         assert_bool "clean abduction must report clear timeout flag on success"
+           (not ok_flags.num_timeout);
          (* A rounded retry that stops at its budget (pool exhaustion or local cap)
             must block the positive-only fallback even when the rational failure
             left its flags clear. *)
-         let saved_to = !NumS.abd_timeout_count in
-         NumS.abd_timeout_count := 1;
+         let saved_to = !GuardBudget.abd_timeout_count in
+         GuardBudget.abd_timeout_count := 1;
          Fun.protect
-           ~finally:(fun () -> NumS.abd_timeout_count := saved_to)
+           ~finally:(fun () -> GuardBudget.abd_timeout_count := saved_to)
            (fun () ->
               let retry_blocked =
-                try
-                  ignore (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
-                            ~discard:empty_discard
-                            [true, [], [], p_formula "n = 1"]
-                            [p_formula "n = 1", dummy_loc]);
-                  false
-                with NoAnswer (Num_sort, "numerical abduction failed", _, _) -> true in
+                match run_host_abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
+                        [true, [], [], p_formula "n = 1"]
+                        [p_formula "n = 1", dummy_loc] with
+                | Error (NoAnswer (Num_sort, "numerical abduction failed", _, _), _) -> true
+                | _ -> false in
               assert_bool "budget-stopped rounded retry must block positive-only fallback"
                 retry_blocked)));
 
@@ -428,14 +446,14 @@ let tests = "Abduction" >::: [
          "min(l, 11 + -5 i + -5 l) ≤ 0 ∧ min(l, 5 i + 5 l + -19) ≤ 0 ∧ " ^
          "min(l, -4 + -5 i + 5 l) ≤ 0 ∧ min(l, 5 i + -5 l + -4) ≤ 0") in
     let guard = p_formula "1 ≤ l ∧ l ≤ j" in
-    let (_, _, (_, answer)), lines =
+    let ((_, _, (_, answer)), _), lines =
       Trace.capture (fun () ->
-          abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty ~discard:empty_discard
+          host_abd_exn q ~bvs ~xbvs:[] ~upward_of:q.upward_of ~nonparam_vars:VarSet.empty
             [true, [], domain, p_formula "0 ≤ i ∧ i ≤ 2 ∧ 0 ≤ j"]
             [domain @ guard, dummy_loc]) in
     let ans_num = num_of answer in
     assert_bool ("answer must admit i = 2 and j = 2; got " ^ pr_to_str pr_formula answer)
-      (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "i = 2 ∧ j = 2"))));
+      (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (p_formula "i = 2 ∧ j = 2"))));
     assert_bool
       ("dead integer-impossible guard must emit kept=[] dropped=[]; trace was:\n" ^
        String.concat "\n" lines)
@@ -454,17 +472,17 @@ let tests = "Abduction" >::: [
         let check label q_case brs neg =
           Terms.reset_state ();
           Infer.reset_state ();
-          let _, _, (_, answer) =
-            abd q_case ~bvs ~xbvs:[] ~upward_of:q_case.upward_of ~nonparam_vars:VarSet.empty
-              ~discard:empty_discard brs [neg, dummy_loc] in
+          let (_, _, (_, answer)), _ =
+            host_abd_exn q_case ~bvs ~xbvs:[] ~upward_of:q_case.upward_of ~nonparam_vars:VarSet.empty
+              brs [neg, dummy_loc] in
           let ans_num = num_of answer in
           let msg = label ^ ": got " ^ pr_to_str pr_formula answer in
           assert_bool (msg ^ " must exclude the negative guard")
-            (not (Aux.is_right (NumS.satisfiable (ans_num @ num_of neg))));
+            (not (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of neg))));
           assert_bool (msg ^ " must imply n ≤ 0")
-            (NumS.implies_cnj (NumS.satisfiable_exn ans_num) (num_of (p_formula "n ≤ 0")));
+            (NumLogic.implies_cnj (NumLogic.satisfiable_exn ans_num) (num_of (p_formula "n ≤ 0")));
           assert_bool (msg ^ " must admit n = 0 ∧ m = 1")
-            (Aux.is_right (NumS.satisfiable (ans_num @ num_of (p_formula "n = 0 ∧ m = 1")))) in
+            (Aux.is_right (NumLogic.satisfiable (ans_num @ num_of (p_formula "n = 0 ∧ m = 1")))) in
         (* Direct branch premises. *)
         check "direct premises" q
           [true, [], p_formula "1 ≤ n", p_formula "m = n";
@@ -491,13 +509,13 @@ let tests = "Abduction" >::: [
       Terms.reset_state ();
       Infer.reset_state ();
       try
+        (* [discard]-filtered enumeration skips candidates implied by earlier
+           answers (such as [td = Int ∧ tb = Int], implied by [tb = td]). *)
         test_simple lhs1 rhs1 0 "tb = td";
-        test_simple lhs1 rhs1 1 "td = Int ∧
-tb = Int"; 
-        test_simple lhs1 rhs1 2 "td = tb";
-        test_simple lhs1 rhs1 3 "tb = Int";
-        test_simple lhs1 rhs1 4 "ta = (Term tb)";
-        test_simple lhs1 rhs1 5 "none";
+        test_simple lhs1 rhs1 1 "td = tb";
+        test_simple lhs1 rhs1 2 "tb = Int";
+        test_simple lhs1 rhs1 3 "ta = (Term tb)";
+        test_simple lhs1 rhs1 4 "none";
       with (Defs.Report_toplevel _ | Terms.Contradiction _) as exn ->
         ignore (Format.flush_str_formatter ());
         Terms.pr_exception Format.str_formatter exn;
@@ -512,10 +530,8 @@ tb = Int";
       Infer.reset_state ();
       try
         test_simple lhs1 rhs1 0 "tb = (G ta)";
-        test_simple lhs1 rhs1 1 "tb = (G A) ∧
-ta = A"; 
-        test_simple lhs1 rhs1 2 "tb = (G A)"; 
-        test_simple lhs1 rhs1 3 "none";
+        test_simple lhs1 rhs1 1 "tb = (G A)";
+        test_simple lhs1 rhs1 2 "none";
       with (Defs.Report_toplevel _ | Terms.Contradiction _) as exn ->
         ignore (Format.flush_str_formatter ());
         Terms.pr_exception Format.str_formatter exn;
@@ -537,13 +553,14 @@ ta = A";
         let vA = VNam (Type_sort, "tA") in
         let bvs = VarSet.singleton vA in
         let ans =
-          try let cand_bvs, alien_eqs, vs, ans_typ, _ =
-                abd_typ q ~bvs
+          let flags = ref empty_solver_flags in
+          try let _, _, _, ans_typ, _ =
+                Term.abd_typ (SearchWiring.settings_of_globals ()) q ~bvs ~dissociate:false
                   ~validation:[]
-                  ~neg_validate:(fun _ -> 0) ~discard:[]
-                [lhs0, rhs0; lhs1, rhs1] in
+                  ~neg_validate:(fun _ -> 0) ~discard:[] ~flags
+                  [lhs0, rhs0; lhs1, rhs1] in
               pr_to_str pr_formula (to_formula ans_typ)
-          with Suspect _ -> "none" in
+          with NoAnswer _ | Suspect _ -> "none" in
         assert_equal ~printer:(fun x -> x)
           "tD = ((Ty Int, Ty Int) → Bool) ∧
 tA = ((Ty tB, Ty tC) → Bool)" ans
@@ -579,32 +596,32 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
       Eqty (TVar o1, TVar o, lc);
       Eqty (TVar p1, TVar p, lc);
     ] in
-    let _, _, (_, ans) =
-      abd q_ord ~bvs:(VarSet.of_list [o; p]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
+    let (_, _, (_, ans)), _ =
+      host_abd_exn q_ord ~bvs:(VarSet.of_list [o; p]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~iter_no:2
         [(true, [], [], br_concl)] [] in
     let sep = sep_formulas ans in
     assert_bool "abduced o <= p"
       (List.exists (OrderDefs.eq_atom (OrderDefs.Leq (OrderDefs.OVar o, OrderDefs.OVar p, lc)))
          sep.cnj_ord);
     (* Negative guard exclusion on incomparable Secret and Audit. *)
-    let _, _, (_, neg_ans) =
-      abd q_ord ~bvs:(VarSet.singleton o) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
+    let (_, _, (_, neg_ans)), _ =
+      host_abd_exn q_ord ~bvs:(VarSet.singleton o) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~iter_no:2
         [(true, [], [Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Public")), lc)], []);
          (true, [], [Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Internal")), lc)], [])]
         [([Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Secret")), lc)], lc);
          ([Eqty (TVar o, Alien (Order_term (OrderDefs.Const "Audit")), lc)], lc)] in
     let sep_neg = sep_formulas neg_ans in
-    let st = OrderS.satisfiable_exn sep_neg.cnj_ord in
+    let st = OrderLogic.satisfiable_exn poset sep_neg.cnj_ord in
     assert_bool "excludes Secret"
-      (not (Aux.is_right (OrderS.satisfiable ~state:st
+      (not (Aux.is_right (OrderLogic.satisfiable poset ~state:st
                         [OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.Const "Secret", lc)])));
     assert_bool "excludes Audit"
-      (not (Aux.is_right (OrderS.satisfiable ~state:st
+      (not (Aux.is_right (OrderLogic.satisfiable poset ~state:st
                         [OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.Const "Audit", lc)])));
     assert_bool "admits Internal"
-      (Aux.is_right (OrderS.satisfiable ~state:st
+      (Aux.is_right (OrderLogic.satisfiable poset ~state:st
                    [OrderDefs.Eq (OrderDefs.OVar o, OrderDefs.Const "Internal", lc)])));
 
   "lattice abduction across local equalities and negative join exclusion" >:: (fun () ->
@@ -632,29 +649,29 @@ tA = ((Ty tB, Ty tC) → Bool)" ans
       Eqty (TVar e1, TVar e, lc);
       Eqty (TVar f1, TVar f, lc);
     ] in
-    let _, _, (_, ans) =
-      abd q_lat ~bvs:(VarSet.of_list [e; f]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
+    let (_, _, (_, ans)), _ =
+      host_abd_exn q_lat ~bvs:(VarSet.of_list [e; f]) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~iter_no:2
         [(true, [], [], br_concl)] [] in
     let sep = sep_formulas ans in
     assert_bool "abduced e <= f"
-      (LatticeS.implies_atom (LatticeS.satisfiable_exn sep.cnj_lat)
+      (LatticeLogic.implies_atom poset (LatticeLogic.satisfiable_exn poset sep.cnj_lat)
          (LatticeDefs.Leq (LatticeDefs.LVar e, LatticeDefs.LVar f, lc)));
 
     (* Negative guard exclusion on Net yields e <= IO join Exn. *)
-    let _, _, (_, neg_ans) =
-      abd q_lat ~bvs:(VarSet.singleton e) ~xbvs:[] ~upward_of:(fun _ _ -> true)
-        ~nonparam_vars:VarSet.empty ~discard:empty_discard ~iter_no:2
+    let (_, _, (_, neg_ans)), _ =
+      host_abd_exn q_lat ~bvs:(VarSet.singleton e) ~xbvs:[] ~upward_of:(fun _ _ -> true)
+        ~nonparam_vars:VarSet.empty ~iter_no:2
         [(true, [], [Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "IO")), lc)], []);
          (true, [], [Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "Exn")), lc)], [])]
         [([Eqty (TVar e, Alien (Lattice_term (LatticeDefs.Const "Net")), lc)], lc)] in
     let sep_neg = sep_formulas neg_ans in
-    let st = LatticeS.satisfiable_exn sep_neg.cnj_lat in
+    let st = LatticeLogic.satisfiable_exn poset sep_neg.cnj_lat in
     assert_bool "excludes Net"
-      (not (Aux.is_right (LatticeS.satisfiable ~state:st
+      (not (Aux.is_right (LatticeLogic.satisfiable poset ~state:st
                         [LatticeDefs.Eq (LatticeDefs.LVar e, LatticeDefs.Const "Net", lc)])));
     assert_bool "admits IO join Exn"
-      (Aux.is_right (LatticeS.satisfiable ~state:st
+      (Aux.is_right (LatticeLogic.satisfiable poset ~state:st
                    [LatticeDefs.Eq (LatticeDefs.LVar e,
                       LatticeDefs.Join (LatticeDefs.Const "IO", LatticeDefs.Const "Exn"), lc)])));
 
@@ -666,5 +683,5 @@ let () =
   let chop f =
     try Filename.chop_extension f with Invalid_argument _ -> f in
   let executable = chop (chop executable) in
-  if executable = "AbductionTest"
+  if executable = "TermAbdTest"
   then ignore (OUnit.run_test_tt ~verbose:true tests)

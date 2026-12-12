@@ -1,9 +1,5 @@
-(** Permanent runtime owners for CLI search tuning parameters, solve-pass
-    diagnostics, assertion-mode overrides, and lattice witness controls (#349).
-
-    Legacy modules ([NumS], [OrderS], [LatticeS], [Abduction], [DisjElim],
-    [Invariants]) alias these exact reference cells during coexistence so both
-    searches, shadow comparison, and existing tests observe one shared state.
+(** Runtime owners for CLI search tuning parameters, solve-pass diagnostics,
+    assertion-mode overrides, and lattice witness controls (#349).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013–2026

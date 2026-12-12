@@ -940,7 +940,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       (* [atom_sort] reports the sort class, so [Int_sort] falls under [Num_sort]. *)
       assert_equal ~printer:sort_str Num_sort (atom_sort atom);
       assert_equal ~printer:(pr_to_str NumDefs.pr_formula)
-        [Eq (Lin (1, 1, n), Lin (1, 1, m), dummy_loc)] (NumS.sort_formula [atom]));
+        [Eq (Lin (1, 1, n), Lin (1, 1, m), dummy_loc)] (NumLogic.sort_formula [atom]));
 
   "#468: flexible precondition marker _ parses on definitions and fails on body-less declarations" >:::
     (let parse source =

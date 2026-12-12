@@ -2,7 +2,7 @@
     verification for [if ?], [eif ?], and [when ?] (#432).
 
     Lives in [invargent_search] and takes an explicit {!NumEnv.t} budget,
-    never touching global solver flags, [Trace], or [invargent_old_search].
+    never touching global solver flags or [Trace].
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

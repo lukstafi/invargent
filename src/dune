@@ -2,15 +2,14 @@
 
 (ocamlyacc Parser)
 
-; Shared front end, syntax, sort definitions, checker, and exporters.
-; Both the old search and the rewritten search (#349) build on this library.
+; Shared front end, syntax, sort definitions, stateless sort kernels,
+; checker, and exporters.
 (library
  (name invargent_shared)
  (wrapped false)
  (modules
   Aux
   Defs
-  Trace
   OrderClosure
   NumDefs
   NumLogic
@@ -31,12 +30,14 @@
   Horn)
  (libraries num unix))
 
-; Permanent inference, strategy, runtime state, contracts, and cycles.
-; Independent of invargent_old_search (#349).
+; Inference, tracing, strategy, runtime state, contracts, and cycles.
+; [invargent_search] does not depend on this library, enforcing at compile
+; time that the pure search cannot reach [Trace] or global settings.
 (library
  (name invargent_infer)
  (wrapped false)
  (modules
+  Trace
   Strategy
   SearchConfig
   GuardBudget
@@ -46,42 +47,15 @@
   Cycles)
  (libraries invargent_shared num))
 
-; Permanent native wiring, replay driver, and CLI built solely on
-; invargent_search (#349). Links without invargent_old_search.
-(library
- (name invargent_native)
- (wrapped false)
- (modules SearchWiring SearchReplays Driver)
- (libraries invargent_shared invargent_infer invargent_search unix))
-
-; Legacy 2013-2015 search kept selectable behind -old_search and for
-; differential testing until #350 deletes it. Nothing in invargent_shared,
-; invargent_infer, invargent_search, or invargent_native depends on it.
-(library
- (name invargent_old_search)
- (wrapped false)
- (modules
-  Joint
-  OrderS
-  LatticeS
-  NumS
-  DisjElim
-  Abduction
-  Invariants)
- (libraries invargent_shared invargent_infer num))
-
-; Temporary dual-search composition root and shadow/oracle adapters above
-; both searches.
+; Search wiring, replay driver, and CLI built on [invargent_search].
 (library
  (name invargent_driver)
  (wrapped false)
- (modules SearchAdapters InvarGenT)
+ (modules SearchWiring SearchReplays InvarGenT)
  (libraries
   invargent_shared
   invargent_infer
   invargent_search
-  invargent_native
-  invargent_old_search
   unix))
 
 (executable
@@ -120,12 +94,12 @@
   TestFixtures
   TermsTest
   InferTest
-  OrderSTest
-  LatticeSTest
-  NumSTest
-  AbductionTest
-  DisjElimTest
-  InvariantsTest
+  OrderLogicTest
+  LatticeLogicTest
+  NumLogicTest
+  TermAbdTest
+  TermDisjElimTest
+  SearchSolveTest
   SearchTest
   OrderSortTest
   LatticeSortTest
@@ -139,9 +113,7 @@
  (libraries
   invargent_shared
   invargent_infer
-  invargent_old_search
   invargent_search
-  invargent_native
   invargent_driver
   invargent_test_manifest
   num
@@ -155,8 +127,6 @@
   ../bench/programs.tsv
   ../bench/evaluate.py
   (env_var INVARGENT_TEST_SLICE)
-  (env_var INVARGENT_SEARCH)
-  (env_var INVARGENT_NUM_SHADOW)
   (env_var INVARGENT_PASS_COUNTS)))
 
 (test
@@ -171,8 +141,7 @@
  (name CheckCyclicTags)
  (modules CheckCyclicTags)
  (package invargent)
- (libraries invargent_shared invargent_infer invargent_native invargent_test_manifest)
- (forbidden_libraries invargent_old_search invargent_driver)
+ (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest)
  (deps ../bench/programs.tsv (source_tree ../examples))
  (action (run %{test} ../bench/programs.tsv ../examples)))
 
@@ -180,8 +149,7 @@
  (name CheckNativeLink)
  (modules CheckNativeLink)
  (package invargent)
- (libraries invargent_shared invargent_infer invargent_search invargent_native)
- (forbidden_libraries invargent_old_search invargent_driver)
+ (libraries invargent_shared invargent_infer invargent_search invargent_driver)
  (deps (env_var INVARGENT_CHECK_TIMEOUT_MS)))
 
 (test
