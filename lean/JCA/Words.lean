@@ -13,3 +13,5 @@ import JCA.Words.Reduction
 import JCA.Words.ThreeSAT
 import JCA.Words.Counts
 import JCA.Words.Written
+import JCA.Words.Anchor
+import JCA.Words.Single
