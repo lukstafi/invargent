@@ -6,3 +6,4 @@ import JCA.OffsetRun.Grid
 import JCA.OffsetRun.Gates
 import JCA.OffsetRun.Render
 import JCA.OffsetRun.Work
+import JCA.OffsetRun.Polynomial
