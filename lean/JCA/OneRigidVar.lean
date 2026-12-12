@@ -1,1 +1,1 @@
-import JCA.OneRigidVar.Separation
+import JCA.OneRigidVar.Witness
