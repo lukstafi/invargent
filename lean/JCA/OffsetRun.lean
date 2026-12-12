@@ -43,3 +43,4 @@ import JCA.OffsetRun.ShortControls
 import JCA.OffsetRun.Certificates
 import JCA.OffsetRun.CurveCancel
 import JCA.OffsetRun.Curves
+import JCA.OffsetRun.CurveCover
