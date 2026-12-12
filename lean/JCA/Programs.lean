@@ -31,3 +31,6 @@ import JCA.Programs.Linear
 import JCA.Programs.Fold
 import JCA.Programs.Pair
 import JCA.Programs.Select
+import JCA.Programs.Shift
+import JCA.Programs.Fresh
+import JCA.Programs.Premise
