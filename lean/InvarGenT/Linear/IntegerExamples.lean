@@ -60,4 +60,9 @@ theorem alias_control :
 theorem pinned_valid (ρ : Val) : Indexed.valid ρ pinned :=
   verify_sound alias_control.2.2.2.2 ρ
 
+/-- Unused binders leave the predicate intact. A purely modular
+    occurrence still requires projection. -/
+example : QF.someValues (List.range 18) (.ge (.var 18)) = .ge (.var 18) := by rfl
+example : (QF.dvd 1 (.var 0)).unused 0 = false := by decide
+
 end InvarGenT.Linear.Presburger.Examples

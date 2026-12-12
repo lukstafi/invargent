@@ -49,6 +49,7 @@ theorem allValues_iff (xs : List Name) (p : QF) (ρ : Val) :
 /-- Read a solution out of the first successful branch. The result
     only matters if this existential has a witness. -/
 def choose (x : Name) (p : QF) (ρ : Val) : Int :=
+  if p.unused x then ρ x else
   match (p.candidates x).find? (fun c => (c.branch x p).eval ρ) with
   | some c => c.numerator.eval ρ / c.denominator
   | none => 0
@@ -56,16 +57,23 @@ def choose (x : Name) (p : QF) (ρ : Val) : Int :=
 theorem choose_spec {x : Name} {p : QF} {ρ : Val} (h : (p.project x).eval ρ) :
     p.eval (assign ρ x (p.choose x ρ)) := by
   unfold choose
+  rw [project] at h
   split
-  · rename_i c e
-    have yes := List.find?_some e
-    obtain ⟨z,hz,ok⟩ := (c.branch_iff x ρ p).mp yes
-    unfold Candidate.Exact at hz
-    rw [hz,Int.mul_ediv_cancel_left _ (by have := c.positive; omega)]
-    exact ok
-  · rename_i e
-    obtain ⟨c,m,ok⟩ := (eval_any ..).mp h
-    exact False.elim ((List.find?_eq_none.mp e) c m ok)
+  · rename_i u
+    rw [unused_eval u]
+    simpa [u] using h
+  · rename_i u
+    rw [if_neg u] at h
+    split
+    · rename_i c e
+      have yes := List.find?_some e
+      obtain ⟨z,hz,ok⟩ := (c.branch_iff x ρ p).mp yes
+      unfold Candidate.Exact at hz
+      rw [hz,Int.mul_ediv_cancel_left _ (by have := c.positive; omega)]
+      exact ok
+    · rename_i e
+      obtain ⟨c,m,ok⟩ := (eval_any ..).mp h
+      exact False.elim ((List.find?_eq_none.mp e) c m ok)
 
 /-- After projection, replay the choices from left to right. -/
 def realize : List Name → QF → Val → Val

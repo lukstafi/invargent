@@ -60,14 +60,43 @@ theorem covers (p : QF) {ρ : Val} {x : Name} {z : Int} (h : p.Near ρ x z) :
   rw [dif_pos s]
   exact List.mem_map.mpr ⟨_,mem_interval b,rfl⟩
 
+/-- Include divisibility predicates even though they contribute no
+    inequality boundaries to `tests`. -/
+def unused (x : Name) : QF → Bool
+  | .bool _ => true
+  | .ge r | .dvd _ r => slope x r == 0
+  | .and p q | .or p q => unused x p && unused x q
+  | .not p => unused x p
+
+theorem unused_eval {x : Name} {p : QF} (h : p.unused x) (ρ : Val) (z : Int) :
+    p.eval (assign ρ x z) = p.eval ρ := by
+  have same : assign ρ x (ρ x) = ρ := by
+    funext y
+    by_cases e : y = x <;> simp [assign,e]
+  induction p with
+  | bool => rfl
+  | ge r | dvd _ r =>
+    have e := diff ρ x z (ρ x) r
+    rw [same,show slope x r = 0 from eq_of_beq h,Int.zero_mul] at e
+    simp [eval,Int.sub_eq_zero.mp e]
+  | and p q ih jh | or p q ih jh =>
+    obtain ⟨l,r⟩ := (Bool.and_eq_true ..).mp h
+    simp [eval,ih l,jh r]
+  | not p ih => rw [eval,eval,ih h]
+
 /-- Eliminate x by a finite disjunction. The remaining variables
     stay symbolic throughout the calculation. -/
 def project (x : Name) (p : QF) : QF :=
-  any (fun c => c.branch x p) (p.candidates x)
+  if p.unused x then p else any (fun c => c.branch x p) (p.candidates x)
 
 theorem project_iff (x : Name) (p : QF) (ρ : Val) :
     (p.project x).eval ρ ↔ ∃ z, p.eval (assign ρ x z) := by
-  rw [project,eval_any]
+  rw [project]
+  split
+  · rename_i h
+    exact ⟨fun ok => ⟨0,by rw [unused_eval h]; exact ok⟩,
+      fun ⟨z,hz⟩ => by rw [unused_eval h] at hz; exact hz⟩
+  rw [eval_any]
   constructor
   · rintro ⟨c,_,ok⟩
     obtain ⟨z,_,hz⟩ := (c.branch_iff x ρ p).mp ok
