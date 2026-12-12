@@ -1,4 +1,4 @@
-import JCA.DAG.Budget
+import JCA.DAG.Language
 
 namespace JCA.DAG.Controls
 
@@ -58,5 +58,18 @@ theorem copy_rep : copy.Represents [] goal := by
 
 example : HasPrefixAnswer (universal early) (fun _ : Unit => []) (fun _ => goal) :=
   bitCheck_sound alphabet copy_rep (K := 1) (s := bits) (by decide)
+
+def source := sourceOf (fun i => i.val = 0) [] goal
+
+example : machine rank 2 source bits = true := by decide
+example : meter arity source bits = (true,1740) := by decide
+example : machine rank 2 source [] = false := by decide
+example : machine rank 2 (source ++ [false]) bits = false := by decide
+
+def cyclic : Problem rank 2 3 :=
+  ⟨#v[.input 0,.input 1,.node 1 #v[2,2]],[],[(0,1)]⟩
+def badSource := (instanceCodec rank).pack ⟨2,3,early,cyclic⟩
+
+example : machine rank 2 badSource bits = false := by decide
 
 end JCA.DAG.Controls
