@@ -48,3 +48,4 @@ import JCA.OffsetRun.CurvePlan
 import JCA.OffsetRun.CurvePad
 import JCA.OffsetRun.CurveDecode
 import JCA.OffsetRun.CurveMeter
+import JCA.OffsetRun.CurveSize
