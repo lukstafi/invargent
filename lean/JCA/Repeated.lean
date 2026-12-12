@@ -62,3 +62,4 @@ import JCA.Repeated.Source
 import JCA.Repeated.Mass
 import JCA.Repeated.Measure
 import JCA.Repeated.Linear
+import JCA.Repeated.Boundary
