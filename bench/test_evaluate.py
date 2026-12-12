@@ -5975,6 +5975,18 @@ class ParityTallyTest(unittest.TestCase):
             f.write(textwrap.dedent(f"""\
                     import json, os, sys
                     argv = sys.argv[1:]
+                    with open({mode_file!r}, encoding="utf-8") as f:
+                        mode = f.read().strip()
+                    if argv == ["-help"]:
+                        if mode == "dual_search_help":
+                            print("Usage: fake_invargent [OPTIONS] source.gadt")
+                            print("  -old_search  Use the legacy search loop")
+                            sys.exit(0)
+                        if mode == "help_fail":
+                            print("broken binary", file=sys.stderr)
+                            sys.exit(2)
+                        print("Usage: fake_invargent [OPTIONS] source.gadt")
+                        sys.exit(0)
                     with open({calls_log!r}, "a", encoding="utf-8") as log:
                         log.write(json.dumps(argv) + "\\n")
                     for retired in ("-old_search", "-new_search"):
@@ -5983,8 +5995,6 @@ class ParityTallyTest(unittest.TestCase):
                             sys.exit(2)
                     gadt = argv[-1]
                     name = gadt[:-5]
-                    with open({mode_file!r}, encoding="utf-8") as f:
-                        mode = f.read().strip()
                     if mode == "missing_gadti":
                         sys.exit(0)
                     if mode in ("unknown_option", "warned_unknown_option"):
@@ -6203,6 +6213,30 @@ class ParityTallyTest(unittest.TestCase):
             )
             self.assertEqual(lookalike.returncode, 0, lookalike.stderr)
             self.assertIn("  rejects: 1", lookalike.stdout)
+
+            # Negative control: an external --compiler whose -help advertises
+            # -old_search (dual-search binary) or fails -help is refused before
+            # running any fixture.
+            for mode, expected_err in (
+                ("dual_search_help", "exposes -old_search"),
+                ("help_fail", "failed -help"),
+            ):
+                with self.subTest(external_help_mode=mode):
+                    with open(mode_file, "w", encoding="utf-8") as f:
+                        f.write(mode)
+                    if os.path.exists(calls_log):
+                        os.remove(calls_log)
+                    bad_ext = subprocess.run(
+                        [
+                            sys.executable, "-B", PARITY_TALLY_PY,
+                            "--no-build", "--compiler", compiler, "--jobs", "1",
+                            "broader_guard",
+                        ],
+                        cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertNotEqual(bad_ext.returncode, 0)
+                    self.assertIn(expected_err, bad_ext.stderr)
+                    self.assertFalse(os.path.exists(calls_log))
 
             # Negative control: missing SMT solver is a tool error.
             with open(mode_file, "w", encoding="utf-8") as f:

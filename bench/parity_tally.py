@@ -63,7 +63,12 @@ records written before the case and budget were recorded.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors, checker solver
-infrastructure failures, or exit 0 without `.gadti`).
+infrastructure failures, or exit 0 without `.gadti`). When `--compiler` is
+given, probes `[compiler, "-help"]` before running fixtures and fails closed
+on non-zero exit, timeout, or an advertised `-old_search` option so a
+dual-search binary (whose default may be the legacy backend) cannot be labeled
+as `# search: new`; pre-dual-search binaries that predate `-old_search` are
+indistinguishable by `-help` alone and lie outside this check.
 """
 import argparse
 import collections
@@ -98,6 +103,7 @@ CLI_OPTION_ERROR = re.compile(
     r"^.+: (?:unknown option '[^']+'|option '[^']+' needs an argument|"
     r"wrong argument '[^']+'; option '[^']+' expects .+)\.$"
 )
+OLD_SEARCH_HELP_FLAG = re.compile(r"(?:^|\s)-old_search(?:\s|$)")
 SUITE_PASS_RECORD = re.compile(
     r"(old|new)\t((?:bench/floor/)?[A-Za-z0-9_.-]+)\t([^\t\r\n]+)\t([0-9]+)\t([0-9]+)\n"
 )
@@ -596,6 +602,24 @@ def limits_header(infer_timeout, check_timeout):
     )
 
 
+def check_external_compiler(compiler):
+    """Fail closed when an external `--compiler` advertises `-old_search` or fails `-help`."""
+    status, out, err, _ = ev.run_split([compiler, "-help"], 10)
+    if status is None:
+        raise RuntimeError(f"external --compiler timed out on -help: {compiler}")
+    if status != 0:
+        detail = ev.join_output(out, err).strip()
+        suffix = f": {detail[:160]}" if detail else ""
+        raise RuntimeError(
+            f"external --compiler failed -help (exit {status}): {compiler}{suffix}"
+        )
+    if OLD_SEARCH_HELP_FLAG.search(ev.join_output(out, err)):
+        raise RuntimeError(
+            f"external --compiler exposes -old_search (dual-search binary): {compiler}; "
+            f"use a post-#350 single-search compiler"
+        )
+
+
 def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
                              *, examples_dir=None):
     """Return the tally input or protected tree aliased by `out_path`, or None."""
@@ -738,6 +762,13 @@ def main(argv=None):
                 f"error: --out {args.out} aliases tally input {collision}",
                 file=sys.stderr,
             )
+            return 1
+
+    if args.compiler:
+        try:
+            check_external_compiler(compiler)
+        except (OSError, RuntimeError) as e:
+            print(f"error: {e}", file=sys.stderr)
             return 1
 
     revision = "unknown (external --compiler)" if args.compiler else None
