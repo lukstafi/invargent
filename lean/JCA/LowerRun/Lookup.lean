@@ -43,11 +43,9 @@ def collect : (gs : List (Gate A X)) →
     DAG.Run (Gate.support gs,(Gate.support gs).length) (24*gs.length + 3)
   | [] => ⟨([],0),3,rfl,Nat.le_refl _⟩
   | g :: gs =>
-    let t := collect gs
     let ns := g.names
-    ⟨(ns ++ t.result.1,ns.length + t.result.2),t.ticks+24,
-      by rw [t.correct]; simp [Gate.support,ns],
-      by have := t.bound; rw [List.length_cons]; omega⟩
+    let p := step (collect gs) (fun t => (ns ++ t.1,ns.length + t.2)) 24
+    (p.change (by simp [Gate.support,ns])).weaken (by rw [List.length_cons]; omega)
 
 /-- Each nonterminal step tests for a cons, compares two names,
     branches, and increments an index if it continues. -/
@@ -57,9 +55,8 @@ def seek (x : X) : (xs : List X) → DAG.Run (xs.idxOf x) (4*xs.length+1)
     if h : a = x then
       ⟨0,3,by subst a; simp,by rw [List.length_cons]; omega⟩
     else
-      let t := seek x xs
-      ⟨t.result+1,t.ticks+4,by rw [t.correct]; simp [List.idxOf_cons,beq_false_of_ne h],
-        by have := t.bound; rw [List.length_cons]; omega⟩
+      (step (seek x xs) (· + 1) 4).change (by simp [List.idxOf_cons,beq_false_of_ne h])
+        |>.weaken (by rw [List.length_cons]; omega)
 
 def find (xs : List X) (k : Nat) (le : xs.length ≤ k) (x : X) :
     DAG.Run (locate xs k x) (4*k+3) :=

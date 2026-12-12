@@ -19,13 +19,11 @@ def suffixes (rest : List (Gate A (X ⊕ Nat))) : (i : Nat) → (e : Expr A X) �
     DAG.Run (suffix i e ++ rest) (9 * e.length + 4)
   | i, [] => ⟨.unit (.inr i) :: rest,4,rfl,Nat.le_refl _⟩
   | i, .inl a :: e =>
-    let r := suffixes rest (i+1) e
-    ⟨.letter a (.inr (i+1)) (.inr i) :: r.result,r.ticks + 9,
-      by rw [r.correct]; rfl,by have := r.bound; rw [List.length_cons]; omega⟩
+    (step (suffixes rest (i+1) e) (Gate.letter (X := X ⊕ Nat) a (.inr (i+1)) (.inr i) :: ·) 9).weaken
+      (by rw [List.length_cons]; omega)
   | i, .inr x :: e =>
-    let r := suffixes rest (i+1) e
-    ⟨.product (.inl x) (.inr (i+1)) (.inr i) :: r.result,r.ticks + 9,
-      by rw [r.correct]; rfl,by have := r.bound; rw [List.length_cons]; omega⟩
+    (step (suffixes rest (i+1) e) (Gate.product (X := X ⊕ Nat) (.inl x) (.inr (i+1)) (.inr i) :: ·) 9).weaken
+      (by rw [List.length_cons]; omega)
 
 def cost (l : Nat) := 24*l + 1
 

@@ -12,9 +12,9 @@ def controlRows (tail : List (Row A X)) :
     (xs : List X) → DAG.Run (xs.flatMap controls ++ tail) (11 * xs.length + 1)
   | [] => DAG.Run.unit tail
   | x :: xs =>
-    let t := controlRows tail xs
-    ⟨.grow x false :: .pin x false :: .grow x true :: .pin x true :: .sync x :: t.result,
-      t.ticks + 11,by rw [t.correct]; rfl,by have := t.bound; rw [List.length_cons]; omega⟩
+    (step (controlRows tail xs) (fun t =>
+      Row.grow x false :: Row.pin x false :: Row.grow x true :: Row.pin x true :: Row.sync x :: t)
+      11).weaken (by rw [List.length_cons]; omega)
 
 def code (xs : List X) (gs : List (Gate A X)) :
     DAG.Run (rows xs gs) (11 * xs.length + 3 * gs.length + 6) :=
