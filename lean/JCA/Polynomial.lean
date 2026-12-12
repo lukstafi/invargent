@@ -31,3 +31,37 @@ def square (a : Growth f) : Growth (fun l => f l ^ 2) :=
   ⟨a.degree + a.degree,fun l => by simpa only [Nat.pow_two] using (times a a).le l⟩
 
 end JCA.Polynomial
+
+
+namespace JCA.Polynomial
+
+/-- A constructive choice of parameter defeating any proposed
+    coefficient and degree, even with the shifted argument n+1. -/
+theorem outrun (c d : Nat) : ∃ n : Nat, c * (n+1)^d < 2^n := by
+  let m := c + d + d + 2
+  have left : c + (m+m+1)*d ≤ m*m := by
+    have h : c + (m+m+1)*d = m*(d+d) + c + d := by
+      rw [Nat.add_mul,Nat.add_mul,Nat.mul_add]; omega
+    rw [h]
+    conv => rhs; rhs; rw [show m = c + d + d + 2 from rfl]
+    simp only [Nat.mul_add,Nat.mul_two]
+    unfold m
+    omega
+  have growth : m*m < 2^(m+m) := by
+    rw [Nat.pow_add]
+    exact Nat.mul_lt_mul_of_lt_of_lt Nat.lt_two_pow_self Nat.lt_two_pow_self
+  refine ⟨2^(m+m),?_⟩
+  have step : 2^(m+m)+1 ≤ 2^(m+m+1) := by
+    rw [Nat.pow_succ]; have := Nat.two_pow_pos (m+m); omega
+  have le := Nat.mul_le_mul (Nat.le_of_lt (Nat.lt_two_pow_self (n := c)))
+    (Nat.pow_le_pow_left step d)
+  rw [← Nat.pow_mul,← Nat.pow_add] at le
+  apply Nat.lt_of_le_of_lt le
+  have one (a b : Nat) (lt : a < b) : 2^a < 2^b := by
+    apply Nat.lt_of_lt_of_le _ (Nat.pow_le_pow_right Nat.zero_lt_two lt)
+    rw [Nat.pow_succ]
+    have := Nat.two_pow_pos a
+    omega
+  exact one _ _ (Nat.lt_of_le_of_lt left growth)
+
+end JCA.Polynomial
