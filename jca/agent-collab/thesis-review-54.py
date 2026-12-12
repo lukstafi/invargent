@@ -105,6 +105,8 @@ def check(compiler, before):
         inferred = " ".join(sig.split("val check :")[1].split())
         run(compiler, single + clients, accept="min (" in inferred)
         print("Single-payload example, inferred scheme:", inferred)
+    else:
+        replay_support.skip(("single-payload clients",), "require the inferred check signature")
     print("Arithmetic abduction examples and rejection controls passed.")
 
 

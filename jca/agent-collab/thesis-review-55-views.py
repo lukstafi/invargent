@@ -152,6 +152,8 @@ def compiler_checks(compiler, before):
         plain_sig = scheme(sig, "append")
         compile_case(compiler, header + short_append(False) + clients,
                      accept="[" not in plain_sig.split(".")[0])
+    else:
+        replay_support.skip(("short append clients",), "require the inferred append signature")
     append = short_append(True) + clients
     source = header + list_view(True) + "\n" + append
     if (shallow_sig := compile_case(compiler,source)) is not None:

@@ -196,12 +196,15 @@ def compiler(exe):
             inp = compile_source(exe, root, "imported", decls + f'external let read : {scheme} = "fun _ _ _ -> true"')
             if inp is not None:
                 assert expected in inp.with_suffix(".ml").read_text().split("type ex1 =")[1].split("let read")[0]
+        else:
+            replay_support.skip(("imported",), "requires the closure signature")
         nested = compile_source(exe, root, "nested", decls +
                                 'external let wrap : Nat → Wrap (∃a.a) = "fun _ -> assert false"')
         if nested is not None:
             printed = " ".join(nested.with_suffix(".gadti").read_text().split()).split("val wrap : ")[1]
             compile_source(exe, root, "nestedimport", decls + f'external let wrap : {printed} = "fun _ -> assert false"')
-        print("Ran the total recursive comparison, checked eight offsets, four cutoffs and two rejections, tested two independent hidden types, and re-imported both signatures.")
+        else:
+            replay_support.skip(("nestedimport",), "requires the nested signature")
 
 
 def verification(exe):
@@ -214,9 +217,8 @@ def verification(exe):
         bad = subprocess.run(call, capture_output=True, text=True)
         assert bad.returncode != 0 and "Regenerated file" in bad.stdout, bad
         assert target.exists() and not p.with_suffix(".ml").exists()
-        if not (bad.returncode != 0 and "Regenerated file" in bad.stdout and target.exists()):
-            return
-        saved = target.read_text() + "\n(* existing file *)\n"
+        # The later cases need an existing target even if verification moved the failed export.
+        saved = (target.read_text() if target.exists() else "") + "\n(* existing file *)\n"
         target.write_text(saved)
         protected = subprocess.run(call, capture_output=True, text=True)
         assert protected.returncode != 0 and "Regenerated file" not in protected.stdout
