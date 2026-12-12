@@ -2809,6 +2809,28 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
              let g = fun u -> let rec f = fun x -> x in %s\n"
             (wrap_letrec_tuples d "(positive ?)"));
+      let wrap_rebind_x depth inner =
+        let rec loop n acc =
+          if n <= 0 then acc
+          else loop (n - 1) ("(x, let x = fresh 0 in " ^ acc ^ ")") in
+        loop depth inner in
+      assert_linear_obs_depths ~expect_one:false
+        ~check_reports:(fun d rs ->
+            assert_equal ~msg:"hole-returning fresh report count" ~printer:string_of_int
+              2 (List.length rs);
+            check_goal "nested tuples rebinding x to hole-returning lambda" ["0 ≤ n"] d [List.nth rs 1])
+        "nested tuples rebinding x to hole-returning lambda" 180 (fun d ->
+          Printf.sprintf
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             let g = fun u -> let fresh = fun _ -> ? in let x = 0 in %s\n"
+            (wrap_rebind_x d "(positive ?)"));
+      assert_linear_obs_depths
+        ~check_reports:(check_goal "nested tuples rebinding x to local let rec" ["0 ≤ n"])
+        "nested tuples rebinding x to local let rec" 180 (fun d ->
+          Printf.sprintf
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             let g = fun u -> let rec fresh = fun _ -> 0 in let x = 0 in %s\n"
+            (wrap_rebind_x d "(positive ?)"));
       (* Two branching siblings: the first branching sibling still re-walks when
          a later sibling also branches. *)
       let two_branch_reports, _ = run_hole_obs_test
@@ -2925,6 +2947,7 @@ let f_letrec_ap_lam = fun u -> let rec ap = fun f x -> f x in ap (fun z -> posit
 let f_letrec_cap_lam = fun u -> let cb = fun k -> let rec ap = fun x -> k x in ap ? in cb (fun z -> positive z)
 let f_letrec_unbound_cap = fun k -> let rec ap = fun x -> k x in ap ?
 let f_letrec_id_lam = fun u -> let rec id = fun x -> x in id (fun z -> positive z) ?
+let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let x = 0 in (x, let x = sneaky 0 in x ?)
 let f_opaque_box_param = fun k -> invoke_box (Box k) ?
 let f_opaque_box_closure = fun u -> invoke_box (Box (fun x -> ?)) 0
 let f_opaque_box_make = fun make -> let k = make 0 in invoke_box (Box k) ?
@@ -2946,7 +2969,7 @@ let f_cap_literal = fun u -> let s = "ok" in let k = fun x -> use_str s ? in k 0
 let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 45 (List.length rs);
+      assert_equal ~printer:string_of_int 46 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
@@ -2961,17 +2984,18 @@ let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
           "letrec capturing lambda callback", 22;
           "letrec capturing unbound callback", 23;
           "letrec returning lambda callback", 24;
-          "boxed unknown callback parameter", 25;
-          "boxed hole-bearing closure passed to external", 26;
-          "boxed result of unknown call", 27;
-          "saturated constrained external returning box", 28;
-          "boxed callback hole (callback position)", 29;
-          "boxed callback hole (integer position)", 30;
-          "cyclic let rec alias terminates", 31;
-          "two-binding cyclic let rec alias terminates", 32;
-          "unknown parameter callback (loud)", 33;
-          "letrec ignoring lambda callback (loud)", 34;
-          "branch-result integer arg to constrained external (loud)", 35;
+          "letrec returning positive in nested tuple", 25;
+          "boxed unknown callback parameter", 26;
+          "boxed hole-bearing closure passed to external", 27;
+          "boxed result of unknown call", 28;
+          "saturated constrained external returning box", 29;
+          "boxed callback hole (callback position)", 30;
+          "boxed callback hole (integer position)", 31;
+          "cyclic let rec alias terminates", 32;
+          "two-binding cyclic let rec alias terminates", 33;
+          "unknown parameter callback (loud)", 34;
+          "letrec ignoring lambda callback (loud)", 35;
+          "branch-result integer arg to constrained external (loud)", 36;
         ];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
@@ -2982,15 +3006,15 @@ let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
           assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
             (Holes.atoms_str r.Holes.requires))
         [
-          "f_cb_eta", 36, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply", 37, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply_tuple", 38, Some "Integer n", ["0 ≤ n"];
-          "f_ignored_bare", 39, None, [];
-          "f_letrec_direct", 40, Some "Integer n", ["0 ≤ n"];
-          "f_letrec_zero_arg", 41, Some "Integer n", ["0 ≤ n"];
-          "f_sat_clamp_arg", 42, Some "Integer i", ["k ≤ i"];
-          "f_cap_literal", 43, Some "Integer n", ["0 ≤ n"];
-          "f_sat_curried_bool", 44, Some "Integer n", ["0 ≤ n"];
+          "f_cb_eta", 37, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply", 38, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply_tuple", 39, Some "Integer n", ["0 ≤ n"];
+          "f_ignored_bare", 40, None, [];
+          "f_letrec_direct", 41, Some "Integer n", ["0 ≤ n"];
+          "f_letrec_zero_arg", 42, Some "Integer n", ["0 ≤ n"];
+          "f_sat_clamp_arg", 43, Some "Integer i", ["k ≤ i"];
+          "f_cap_literal", 44, Some "Integer n", ["0 ≤ n"];
+          "f_sat_curried_bool", 45, Some "Integer n", ["0 ≤ n"];
         ]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"

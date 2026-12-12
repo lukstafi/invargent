@@ -1029,29 +1029,34 @@ let rec shallow_atoms acc = function
    holes are present (#470, #543).
    - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
      tail-position unconditional first guards, lexical (non-caller-dependent)
-     closures, per-arm replay into non-shadowed match arm bodies and refutable
-     [let] bodies for lexical holes inside those bodies (one arm at a time,
-     keyed by structural branch path), and direct calls to constrained
-     functions whose arguments and (for local [let rec]) captures carry no
-     callback, closure, or branch evidence. Uninvoked closures contribute
-     nothing.
-   - Fail-closed [Unavailable]: any application of [Ov_none] (unknown parameter
-     or unconstrained external), any callback/closure/opaque value passed to an
-     external or opaque callee or inside a constructor, any local [let rec]
-     whose RHS captures or receives a callback/closure/opaque value (collection
-     does not replay local [let rec] bodies), caller-dependent closures
-     crossing a branch choice, refutable [let], or branching/aborting sibling,
-     outer holes captured into, applied to, or returned from a branch, holes in
-     refutable/later guards or shadowed arms under an enclosing call or
-     constructor, non-enclosing [Oe_abort], refutable [let], or non-tail choice
-     [Lam] during collection, bare constrained functions ([Ov_cns_ref]) invoked
-     outside the attachment that emitted their constraints, holes reached
-     through invoked local closures inside [App] or non-tuple [Cons] arguments
-     ([Oe_arg_scope]), and step-budget exhaustion.
+     closures (including captured known scalars), per-arm replay into
+     non-shadowed match arm bodies and refutable [let] bodies for lexical holes
+     inside those bodies (one arm at a time, keyed by structural branch path),
+     and direct calls to constrained functions whose arguments are known
+     first-order scalars ([Ov_none]) or bare [Ov_unknown] parameters passed to
+     unshadowed built-in [Integer]/[Bool] parameters, whose saturated return
+     type is unshadowed built-in [Integer]/[Bool], and whose local [let rec]
+     RHS captures no outer variable. Uninvoked closures contribute nothing.
+   - Fail-closed [Unavailable]: any application of [Ov_none] or [Ov_unknown]
+     (unknown parameters, unconstrained externals, or non-scalar saturated
+     calls), any callback/closure/opaque value passed to an external or opaque
+     callee or inside a constructor, any local [let rec] whose RHS captures any
+     outer variable, forms an alias cycle, or receives a non-first-order
+     argument (collection does not replay local [let rec] bodies),
+     caller-dependent closures crossing a branch choice, refutable [let], or
+     branching/aborting sibling, outer holes captured into, applied to, or
+     returned from a branch, holes in refutable/later guards or shadowed arms
+     under an enclosing call or constructor, non-enclosing [Oe_abort],
+     refutable [let], or non-tail choice [Lam] during collection, bare
+     constrained functions ([Ov_cns_ref]) invoked outside the attachment that
+     emitted their constraints, holes reached through invoked local closures
+     inside [App] or non-tuple [Cons] arguments ([Oe_arg_scope]), and
+     step-budget exhaustion.
    Closures, recursive definitions, and ambiguous sets are hash-consed, emitted
    constraints deduplicate by [oe_id], calls memoize, already-unavailable holes
-   skip re-collection, and unchanged reverse-sibling re-walks in
-   [Oe_seq]/[Oe_bag]/[Oe_app] are skipped. *)
+   and enclosing-attachment-covered inner attachments skip re-collection, and
+   unchanged reverse-sibling re-walks in [Oe_seq]/[Oe_bag]/[Oe_app] are
+   skipped. *)
 type obs_step =
   | Step_arm of int * int
   | Step_refut_let of int
@@ -1253,7 +1258,7 @@ let run_obs_graph ?on_hole_obs recorded root =
   let next_val_id = ref 0 in
   let next_summary_id = ref 0 in
   let attached_done = Hashtbl.create 32 in
-  let covered_attach = Hashtbl.create 32 in
+  let scoped_covered : (int * int, unit) Hashtbl.t = Hashtbl.create 32 in
   let tainted_walk_cache = Hashtbl.create 32 in
   let has_holes (lo, hi) oe = oe.oe_lo <= oe.oe_hi && oe.oe_lo <= hi && lo <= oe.oe_hi in
   let intersect (lo1, hi1) (lo2, hi2) = (max lo1 lo2, min hi1 hi2) in
@@ -1618,7 +1623,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       | Oe_hole h -> Ov_hole h.hole_id, false
       | Oe_abort ->
         set_unavail obs_ambiguous_msg;
-        Ov_none, true
+        Ov_unknown, true
       | Oe_seq (es, ret) ->
         let env', branched =
           List.fold_left (fun (env_cur, br) e ->
@@ -1683,7 +1688,7 @@ let run_obs_graph ?on_hole_obs recorded root =
               eval ~tail env inner) in
         if not !used_outer then
           visited_attaches :=
-            (oe.oe_id, inner.oe_lo, inner.oe_hi, env_key_for inner.oe_fvs env)
+            (oe.oe_id, inner.oe_lo, inner.oe_hi)
             :: !visited_attaches;
         res
       | Oe_arg_scope (_, inner) ->
@@ -1862,7 +1867,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Oe_hole h ->
       let lo, hi = allowed in
       if lo <= h.hole_id && h.hole_id <= hi then record_reached_hole h;
-      Ov_unknown, false
+      Ov_hole h.hole_id, false
     | Oe_abort -> Ov_unknown, true
     | Oe_seq (es, ret) ->
       with_tainted_cache allowed env oe (fun allowed ->
@@ -1964,37 +1969,41 @@ let run_obs_graph ?on_hole_obs recorded root =
           let is_avail h = is_live h && !(h.hole_obs_unavailable) = None in
           let live_crossed = List.filter is_live crossed in
           List.iter (set_hole_unavailable obs_ambiguous_msg) live_crossed;
+          let added_covered = ref [] in
           let run_attach path env_for_attach targets =
+            let targets =
+              List.filter (fun h ->
+                  not (Hashtbl.mem scoped_covered (oe.oe_id, h.hole_id)))
+                targets in
             if targets <> [] then begin
               let env_key = env_key_for inner.oe_fvs env_for_attach in
-              let targets =
-                List.filter (fun h ->
-                    not (Hashtbl.mem covered_attach (oe.oe_id, env_key, h.hole_id)))
-                  targets in
-              if targets <> [] then begin
-                let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
-                let akey = (oe.oe_id, path, single_target, env_key) in
-                let atoms, unavail, visited_attaches =
-                  match Hashtbl.find_opt attached_done akey with
-                  | Some res -> res
-                  | None ->
-                    let res = collect_for_hole ~path ~single_target env_for_attach inner in
-                    Hashtbl.add attached_done akey res;
-                    res in
-                if unavail = None then
-                  List.iter (fun (inner_id, inner_lo, inner_hi, inner_env_key) ->
-                      if inner_id <> oe.oe_id then
-                        List.iter (fun h ->
-                            if inner_lo <= h.hole_id && h.hole_id <= inner_hi then
-                              Hashtbl.replace covered_attach (inner_id, inner_env_key, h.hole_id) ())
-                          targets)
-                    visited_attaches;
-                List.iter (fun h ->
-                    match unavail with
-                    | Some msg -> set_hole_unavailable msg h
-                    | None -> h.hole_requires := atoms @ !(h.hole_requires))
-                  targets
-              end
+              let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
+              let akey = (oe.oe_id, path, single_target, env_key) in
+              let atoms, unavail, visited_attaches =
+                match Hashtbl.find_opt attached_done akey with
+                | Some res -> res
+                | None ->
+                  let res = collect_for_hole ~path ~single_target env_for_attach inner in
+                  Hashtbl.add attached_done akey res;
+                  res in
+              if unavail = None then
+                List.iter (fun (inner_id, inner_lo, inner_hi) ->
+                    if inner_id <> oe.oe_id then
+                      List.iter (fun h ->
+                          if inner_lo <= h.hole_id && h.hole_id <= inner_hi then begin
+                            let key = (inner_id, h.hole_id) in
+                            if not (Hashtbl.mem scoped_covered key) then begin
+                              Hashtbl.add scoped_covered key ();
+                              added_covered := key :: !added_covered
+                            end
+                          end)
+                        targets)
+                  visited_attaches;
+              List.iter (fun h ->
+                  match unavail with
+                  | Some msg -> set_hole_unavailable msg h
+                  | None -> h.hole_requires := atoms @ !(h.hole_requires))
+                targets
             end in
           run_attach [] env (List.filter is_avail direct);
           let tainted_env = lazy (taint_caller_dep env) in
@@ -2003,7 +2012,9 @@ let run_obs_graph ?on_hole_obs recorded root =
               if targets <> [] then
                 run_attach path (Lazy.force tainted_env) targets)
             per_arm;
-          walk allowed env inner)
+          Fun.protect
+            ~finally:(fun () -> List.iter (Hashtbl.remove scoped_covered) !added_covered)
+            (fun () -> walk allowed env inner))
     | Oe_arg_scope (known_ids, inner) ->
       let saved = !active_arg_frames in
       active_arg_frames := (known_ids, Hashtbl.create 8) :: saved;
@@ -2035,7 +2046,8 @@ let run_obs_graph ?on_hole_obs recorded root =
       let next_ref = intern_cns_ref cns_id (step_cns_params params_opt) in
       let res =
         if v2 = Ov_none
-           || (next_param_trusted_scalar params_opt && v2 = Ov_unknown) then
+           || (next_param_trusted_scalar params_opt
+               && match v2 with Ov_unknown | Ov_hole _ -> true | _ -> false) then
           next_ref
         else
           let bag = intern_bag [next_ref; v2] in
