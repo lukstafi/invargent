@@ -52,3 +52,4 @@ import InvarGenT.Lattice.Propositional
 import InvarGenT.Lattice.PairDecision
 import InvarGenT.Lattice.Cover
 import InvarGenT.Lattice.Boundary
+import InvarGenT.Symbolic.Strengthen
