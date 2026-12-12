@@ -25,10 +25,12 @@ private def relabel (f : α → β) : (xs : List α) → Run (xs.map f) (3*xs.le
   | x::xs => ((Run.unit (f x)).both (relabel f xs) List.cons).visit.weaken
     (by rw [List.length_cons]; omega)
 
-private def two {m n : Nat} {x y : Unit → α} (u : Work x m) (v : Work y n) :=
+-- Inlining erases the cost indices. Otherwise `part` computes the
+-- length of its lifted word again when packaging the three equations.
+@[inline] private def two {m n : Nat} {x y : Unit → α} (u : Work x m) (v : Work y n) :=
   u.both (v.both (Run.unit []) List.cons) List.cons
 
-private def three {m n k : Nat} {x y z : Unit → α}
+@[inline] private def three {m n k : Nat} {x y z : Unit → α}
     (u : Work x m) (v : Work y n) (w : Work z k) :=
   u.both (two v w) List.cons
 
