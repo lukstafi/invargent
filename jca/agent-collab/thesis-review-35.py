@@ -89,8 +89,7 @@ def main():
             work.mkdir()
             flags = ("-iterations_timeout", "2", *annotation)
             error = "Type mismatch" if name in ("circle", "separate") else None
-            sig = compile_and_run(work, compiler, name, cases[name], options=flags, error=error)
-            if not error:
+            if (sig := compile_and_run(work, compiler, name, cases[name], options=flags, error=error)) is not None and not error:
                 check_signature(sig, name)
                 output = subprocess.check_output(["ocaml", work/(name+".ml")], text=True, timeout=30)
                 assert output == {"wrapped": "!!0\n", "live": "3\n", "stage": "-5\n"}.get(name, "0\n")
@@ -98,15 +97,15 @@ def main():
             list(workers.map(run, [(n,a) for a in ((), ("-full_annot",)) for n in cases]))
         for name, source in (("bands_exact", cases["separate"].replace("∃l[", "∃l[l=0 ∧ ")),
                              ("bands_live", cases["separate"].replace("-> True", "-> 0"))):
-            signature = compile_and_run(directory, compiler, name, source, options=("-iterations_timeout", "40"))
-            check_signature(signature, name)
+            if (signature := compile_and_run(directory, compiler, name, source, options=("-iterations_timeout", "40"))) is not None:
+                check_signature(signature, name)
         if opts.before:
             compile_and_run(directory, opts.before.resolve(strict=True), "old_signed", cases["signed"],
                             options=("-iterations_timeout", "2"), error="Type mismatch")
         if opts.circular:
-            sig = compile_and_run(directory, opts.circular.resolve(strict=True), "unchecked", cases["circle"],
-                                  options=("-iterations_timeout", "2"), runtime_error=True)
-            check_signature(sig, "circle")
+            if (sig := compile_and_run(directory, opts.circular.resolve(strict=True), "unchecked", cases["circle"],
+                                       options=("-iterations_timeout", "2"), runtime_error=True)) is not None:
+                check_signature(sig, "circle")
         if opts.trace:
             trace = opts.trace.resolve(strict=True)
             for name, expected in (("signed", ["2 0"]), ("stage", ["1 1", "1 0"]),

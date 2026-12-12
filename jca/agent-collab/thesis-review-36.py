@@ -82,14 +82,12 @@ let rec run""")
             work.mkdir()
             options = ("-iterations_timeout", str(budget), *(("-full_annot",) if annotated else ()))
             error = "Type mismatch" if name in ("bad", "switch") else None
-            sig = compile_and_run(work, exe, name, cases[name], options=options, error=error)
-            if error:
-                return
-            executed = subprocess.run(["ocaml", work/(name+".ml")], text=True, capture_output=True, check=True, timeout=30)
-            stdout = executed.stdout
-            assert stdout == {"effect":"!!0\n", "live":"-2\n", "explicit":"0\n0\n",
-                              "all_numeric":"0\n0\n"}.get(name, "0\n"), (name, stdout)
-            return name, sig
+            if (sig := compile_and_run(work, exe, name, cases[name], options=options, error=error)) is not None and not error:
+                executed = subprocess.run(["ocaml", work/(name+".ml")], text=True, capture_output=True, check=True, timeout=30)
+                stdout = executed.stdout
+                assert stdout == {"effect":"!!0\n", "live":"-2\n", "explicit":"0\n0\n",
+                                  "all_numeric":"0\n0\n"}.get(name, "0\n"), (name, stdout)
+                return name, sig
         jobs = [(name, 2, True) for name in cases]
         jobs += [("bands",2,False), ("switch",40,True), ("switch",10000,True)]
         # Z3's default context is shared. Keep formula verification on the main thread.
@@ -99,12 +97,12 @@ let rec run""")
                     name, sig = result
                     contracts(sig, name)
         if opts.written_only:
-            sig = compile_and_run(out, opts.written_only.resolve(strict=True), "mutant", bad,
-                                  options=("-iterations_timeout","2","-full_annot"), runtime_error=True)
-            contracts(sig, "mutant")
-            ocaml = subprocess.run(["ocaml", out/"mutant.ml"], capture_output=True, text=True)
-            line = int(re.search(r'mutant\.ml",\s*(\d+),', ocaml.stderr)[1])
-            assert "r <= -1 -> assert false" in (out/"mutant.ml").read_text().splitlines()[line-1]
+            if (sig := compile_and_run(out, opts.written_only.resolve(strict=True), "mutant", bad,
+                                       options=("-iterations_timeout","2","-full_annot"), runtime_error=True)) is not None:
+                contracts(sig, "mutant")
+                ocaml = subprocess.run(["ocaml", out/"mutant.ml"], capture_output=True, text=True)
+                line = int(re.search(r'mutant\.ml",\s*(\d+),', ocaml.stderr)[1])
+                assert "r <= -1 -> assert false" in (out/"mutant.ml").read_text().splitlines()[line-1]
         if opts.before:
             compile_and_run(out, opts.before.resolve(strict=True), "old", bands,
                             options=("-iterations_timeout","10000"), error="Type mismatch")

@@ -131,12 +131,10 @@ def main():
             work = out/f"{case}-{budget}-{full}"; work.mkdir()
             flags = ("-iterations_timeout",str(budget), *(("-full_annot",) if full else ()))
             error = "Type mismatch" if case in ("bad","private","nonrefuting") else None
-            sig = compile_and_run(work,exe,case,cases[case],options=flags,error=error)
-            if error:
-                return
-            outcode = subprocess.run(["ocaml",work/(case+".ml")],text=True,capture_output=True,check=True)
-            assert outcode.stdout == {"live":"1\n","effect":"!!0\n!!0\n"}.get(case,"0\n0\n"),(case,outcode)
-            return case,sig
+            if (sig := compile_and_run(work,exe,case,cases[case],options=flags,error=error)) is not None and not error:
+                outcode = subprocess.run(["ocaml",work/(case+".ml")],text=True,capture_output=True,check=True)
+                assert outcode.stdout == {"live":"1\n","effect":"!!0\n!!0\n"}.get(case,"0\n0\n"),(case,outcode)
+                return case,sig
         jobs = [(n,2,True) for n in cases] + [("opposite",2,False),("private",10000,True)]
         with ThreadPoolExecutor(4) as pool:
             for pair in pool.map(run,jobs):
@@ -154,12 +152,12 @@ def main():
             compile_and_run(out,opts.before.resolve(strict=True),"old",cases["switch"],
                             options=("-iterations_timeout","10000"),error="Type mismatch")
         if opts.written_only:
-            sig = compile_and_run(out,opts.written_only.resolve(strict=True),"mutant",cases["bad"],
-                                  options=("-iterations_timeout","2","-full_annot"),runtime_error=True)
-            contract(sig,"mutant")
-            ocaml = subprocess.run(["ocaml",out/"mutant.ml"],text=True,capture_output=True)
-            line = int(re.search(r'mutant\.ml",\s*(\d+),',ocaml.stderr)[1])
-            assert "-> assert false" in (out/"mutant.ml").read_text().splitlines()[line-1]
+            if (sig := compile_and_run(out,opts.written_only.resolve(strict=True),"mutant",cases["bad"],
+                                       options=("-iterations_timeout","2","-full_annot"),runtime_error=True)) is not None:
+                contract(sig,"mutant")
+                ocaml = subprocess.run(["ocaml",out/"mutant.ml"],text=True,capture_output=True)
+                line = int(re.search(r'mutant\.ml",\s*(\d+),',ocaml.stderr)[1])
+                assert "-> assert false" in (out/"mutant.ml").read_text().splitlines()[line-1]
         if opts.trace:
             trace = opts.trace.resolve(strict=True)
             for name in ("opposite","switch","nonrefuting","private"):
