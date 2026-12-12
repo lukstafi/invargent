@@ -117,3 +117,4 @@ import JCA.Flow.Shared
 import JCA.Flow.Tape
 import JCA.Flow.Trace
 import JCA.Flow.One
+import JCA.Flow.CM
