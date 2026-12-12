@@ -95,12 +95,12 @@ let assert_phase_matches_model ~label ~settings ~disj_step events_seq =
   go 0 (Phase.initial settings) (model_initial ~widen_after:disj_step.(5))
     events_seq
 
-let infer_source_with ?(search = InvarGenT.Old_search) ?settings ?(check = true) src =
+let infer_source_with ?search ?settings ?(check = true) src =
   Terms.reset_state ();
   Infer.reset_state ();
   let prog = InvarGenT.parse (Lexing.from_string src) in
   let check_excluded check_only =
-    InvarGenT.solve_checked_with ~search ?settings check_only in
+    InvarGenT.solve_checked_with ?search ?settings check_only in
   let solver = check_excluded [] in
   InvarGenT.infer ~check_excluded ~solver ~check (Infer.normalize_program prog)
 
@@ -643,7 +643,7 @@ let rec rot = fun b c1 c2 c3 c4 ->
       | _ -> assert_failure "expected non-convergence with pure_lattice_bypass=false"
       | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
 
-  "routing controls: Old_search and New_search obey their own budgets" >:: (fun () ->
+  "routing controls: default, Old_search, and New_search obey their own budgets" >:: (fun () ->
       let src = {|
 datatype Nat : int
 datacons Z : Nat 0
@@ -653,21 +653,40 @@ let rec id = function Z -> Z | S x -> S (id x)
       let saved_timeout = !Invariants.timeout_count in
       Fun.protect ~finally:(fun () -> Invariants.timeout_count := saved_timeout) (fun () ->
           (* Control 1: Old_search fails when Invariants.timeout_count=0,
-             while New_search with explicit default Settings passes. *)
+             while omitted ?search (default) and explicit New_search with
+             Settings.default pass. *)
           Invariants.timeout_count := 0;
           (match infer_source_with ~search:InvarGenT.Old_search src with
            | _ -> assert_failure "expected Old_search to fail at timeout_count=0"
            | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
+          ignore (infer_source_with ~settings:Settings.default src);
           ignore (infer_source_with ~search:InvarGenT.New_search
                     ~settings:Settings.default src);
-          (* Control 2: New_search fails when Settings.budget=0,
-             while Old_search with default timeout_count passes. *)
+          (* Control 2: omitted ?search (default) and explicit New_search fail
+             when Settings.budget=0, while Old_search with default timeout_count passes. *)
           Invariants.timeout_count := saved_timeout;
           ignore (infer_source_with ~search:InvarGenT.Old_search src);
+          (match infer_source_with
+                   ~settings:{ Settings.default with budget = 0 } src with
+           | _ -> assert_failure "expected default search to fail at budget=0"
+           | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
           match infer_source_with ~search:InvarGenT.New_search
                   ~settings:{ Settings.default with budget = 0 } src with
           | _ -> assert_failure "expected New_search to fail at budget=0"
-          | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ()));
+          | exception Terms.NoAnswer (Defs.Type_sort, "Answers do not converge", _, _) -> ());
+      (* INVARGENT_SEARCH parsing: absent, empty, and "new" select New_search,
+         "old" selects Old_search, and anything else fails closed. *)
+      let pr_search = function
+        | InvarGenT.Old_search -> "Old_search"
+        | InvarGenT.New_search -> "New_search" in
+      assert_equal ~printer:pr_search InvarGenT.New_search InvarGenT.default_search;
+      assert_equal ~printer:pr_search InvarGenT.New_search (InvarGenTTest.search_of_env None);
+      assert_equal ~printer:pr_search InvarGenT.New_search (InvarGenTTest.search_of_env (Some ""));
+      assert_equal ~printer:pr_search InvarGenT.New_search (InvarGenTTest.search_of_env (Some "new"));
+      assert_equal ~printer:pr_search InvarGenT.Old_search (InvarGenTTest.search_of_env (Some "old"));
+      assert_raises
+        (Failure "Unknown INVARGENT_SEARCH=\"bogus\" (expected \"old\" or \"new\")")
+        (fun () -> ignore (InvarGenTTest.search_of_env (Some "bogus"))));
 
   "CLI -new_search flag runs end-to-end" >:: (fun () ->
       let tmp = Filename.temp_file "invargent_cli_new_search_" ".gadt" in
@@ -691,6 +710,84 @@ let rec id = function Z -> Z | S x -> S (id x)
           let sig_text = input_file gadti in
           assert_bool ("unexpected signature: " ^ sig_text)
             (String.length sig_text > 0)));
+
+  "CLI defaults to new search and -old_search selects legacy search" >:: (fun () ->
+      let cli_options, _ = InvarGenT.cli_options () in
+      let has_flag name =
+        List.exists (fun ((flag, _, _), _) -> flag = name) cli_options in
+      assert_bool "cli_options must register -new_search" (has_flag "-new_search");
+      assert_bool "cli_options must register -old_search" (has_flag "-old_search");
+      let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
+      assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
+      let run_with_shadow flags src_file shadow_log =
+        let out_file = Filename.temp_file "invargent_cli_shadow_out_" ".txt" in
+        let rec wait pid =
+          try Unix.waitpid [] pid
+          with Unix.Unix_error (Unix.EINTR, _, _) -> wait pid in
+        let overrides = [
+          "INVARGENT_NUM_SHADOW", Some "1";
+          "INVARGENT_NUM_SHADOW_LOG", Some shadow_log;
+          "INVARGENT_SEARCH", None;
+        ] in
+        let base_env =
+          Array.to_list (Unix.environment ())
+          |> List.filter (fun entry ->
+              not (List.exists (fun (k, _) ->
+                  String.starts_with ~prefix:(k ^ "=") entry) overrides)) in
+        let extra_env =
+          List.filter_map (fun (k, v) -> Option.map (fun s -> k ^ "=" ^ s) v) overrides in
+        let env = Array.of_list (base_env @ extra_env) in
+        Fun.protect ~finally:(fun () -> InvarGenTTest.remove_if_exists out_file) (fun () ->
+            let fd = Unix.openfile out_file [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC] 0o600 in
+            let argv = Array.of_list (exe :: (flags @ ["-no_ml"; "-no_verif"; src_file])) in
+            let pid =
+              Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+                  Unix.create_process_env exe argv env Unix.stdin fd fd) in
+            let _, status = wait pid in
+            status, input_file out_file) in
+      let tmp = Filename.temp_file "invargent_cli_default_" ".gadt" in
+      let base = Filename.chop_suffix tmp ".gadt" in
+      let gadti = base ^ ".gadti" in
+      let shadow_log = base ^ ".shadow.log" in
+      let cleanup () =
+        List.iter InvarGenTTest.remove_if_exists [tmp; gadti; shadow_log] in
+      Fun.protect ~finally:cleanup (fun () ->
+          InvarGenTTest.write_text_file tmp
+            "datatype Nat : int\n\
+             datacons Z : Nat 0\n\
+             datacons S : ∀n[0 ≤ n]. Nat n ⟶ Nat (n + 1)\n\
+             let rec add = function Z -> (fun y -> y) | S x -> (fun y -> S (add x y))\n";
+          let check_case label flags expect_new =
+            InvarGenTTest.remove_if_exists gadti;
+            InvarGenTTest.remove_if_exists shadow_log;
+            let status, out = run_with_shadow flags tmp shadow_log in
+            assert_equal
+              ~printer:InvarGenTTest.pr_process_status
+              ~msg:(label ^ " exit code:\n" ^ out)
+              (Unix.WEXITED 0) status;
+            assert_bool (label ^ " must write .gadti") (Sys.file_exists gadti);
+            let sig_text = input_file gadti in
+            assert_bool (label ^ " unexpected signature: " ^ sig_text)
+              (String.length sig_text > 0);
+            if expect_new then (
+              assert_bool (label ^ " must trigger Shadow_num_sort log")
+                (Sys.file_exists shadow_log);
+              let log_text = input_file shadow_log in
+              assert_bool (label ^ " shadow log missing compared: entry: " ^ log_text)
+                (Aux.contains log_text "compared:"))
+            else
+              assert_bool (label ^ " must not trigger Shadow_num_sort log")
+                (not (Sys.file_exists shadow_log));
+            sig_text in
+          let sig_new = check_case "explicit -new_search" ["-new_search"] true in
+          let sig_def = check_case "flagless default" [] true in
+          let sig_old = check_case "explicit -old_search" ["-old_search"] false in
+          ignore (check_case "-old_search then -new_search" ["-old_search"; "-new_search"] true);
+          ignore (check_case "-new_search then -old_search" ["-new_search"; "-old_search"] false);
+          assert_equal ~printer:Fun.id ~msg:"default and -new_search signatures must match"
+            sig_new sig_def;
+          assert_equal ~printer:Fun.id ~msg:"-old_search and -new_search signatures must match"
+            sig_new sig_old));
 
   "New_search fixture: without postconditions (eval)" >::
     run_new_search_fixture "eval";

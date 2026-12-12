@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tally old-search versus -new_search parity over the fixture corpus.
+"""Tally -old_search versus -new_search parity over the fixture corpus.
 
 Reads the live fixture list, per-fixture compiler flags, `expected_rejections`,
 and `must_decide` from `src/InvarGenTTest.ml` and `bench/programs.tsv` through
@@ -7,7 +7,7 @@ and `must_decide` from `src/InvarGenTTest.ml` and `bench/programs.tsv` through
 tag, or malformed suite definition.
 
 For each selected fixture, runs `invargent -no_verif -no_ml` twice in fresh
-temporary directories — once with the default search and once with `-new_search`
+temporary directories — once with `-old_search` and once with `-new_search`
 — under the same flags, per-run wall-clock timeout (`--infer-timeout`), and
 checker timeout (`--check-timeout`; `must_decide` fixtures always use
 `-check_timeout 0`, matching `InvarGenTTest.ml`).
@@ -63,7 +63,7 @@ were recorded.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors such as an
-unsupported `-new_search`, checker solver infrastructure failures, or exit 0
+unsupported `-old_search` or `-new_search`, checker solver infrastructure failures, or exit 0
 without `.gadti`). A completed tally exits 0 even when the two searches
 disagree.
 """
@@ -128,7 +128,7 @@ BOTH_SAME_CLASS = {
     "killed": "both_killed",
 }
 
-SEARCH_FLAGS = {"old": (), "new": ("-new_search",)}
+SEARCH_FLAGS = {"old": ("-old_search",), "new": ("-new_search",)}
 SEARCH_CHOICES = {"both": ("old", "new"), "old": ("old",), "new": ("new",)}
 RESULT_FIELDS = (
     "outcome", "checker_verdict", "rejection_kind", "target_match", "signature_sha256", "detail",
@@ -690,7 +690,7 @@ def main(argv=None):
         "--search",
         choices=tuple(SEARCH_CHOICES),
         default="both",
-        help="searches to run: both (default), old (the default search alone), "
+        help="searches to run: both (default), old (-old_search alone), "
              "or new (-new_search alone); the other search's columns stay empty",
     )
     ap.add_argument(

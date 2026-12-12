@@ -143,13 +143,16 @@ let run_required_verdict name run =
     let msg = explain_required_verdict name rlimit msg in
     raise (Checker.Rejected { msg; loc; refuted })
 
-let selected_search () =
-  match Sys.getenv_opt "INVARGENT_SEARCH" with
-  | None | Some "" | Some "old" -> InvarGenT.Old_search
+let search_of_env = function
+  | None | Some "" -> InvarGenT.default_search
   | Some "new" -> InvarGenT.New_search
+  | Some "old" -> InvarGenT.Old_search
   | Some other ->
     failwith (Printf.sprintf
         "Unknown INVARGENT_SEARCH=%S (expected \"old\" or \"new\")" other)
+
+let selected_search () =
+  search_of_env (Sys.getenv_opt "INVARGENT_SEARCH")
 
 (* Appends one record [search, fixture, case, budget, count] to [path]. The
    case is the suite case's label and the budget is the iteration budget both
@@ -456,10 +459,12 @@ let run_example ?description ?around ?todo_reason
 let selected_solve ?(search = selected_search ()) ?on_unreachable_arm check_only =
   InvarGenT.solve_checked_with ~search ?on_unreachable_arm check_only
 
-let infer_program ?search ?check ?solver ?on_commit ?on_written_schemes ?extra_layers program =
+let infer_program ?search ?check ?solver ?accept ?on_commit ?on_holes
+    ?on_written_schemes ?extra_layers program =
   let check_excluded check_only = selected_solve ?search check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
-  InvarGenT.infer ?check ?on_commit ?on_written_schemes ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
+  InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
+    ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
    labelled [case]. *)
@@ -590,9 +595,11 @@ type cli_streams =
     stdout (or merged stdout+stderr under [Merged]), and stderr (empty under
     [Merged]). *)
 let run_cli ~streams args =
-  let args = match selected_search () with
-    | New_search when not (List.mem "-new_search" args) -> "-new_search" :: args
-    | _ -> args in
+  let args =
+    if List.mem "-old_search" args || List.mem "-new_search" args then args
+    else match selected_search () with
+      | Old_search -> "-old_search" :: args
+      | New_search -> args in
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
   let open_out_fd path =
@@ -1442,8 +1449,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
   "#432: the OCaml printer refuses a program with a hole" >:: (fun () ->
       Terms.reset_state ();
       Infer.reset_state ();
-      let _, annot = InvarGenT.infer ~check:false ~on_holes:ignore
-          (Infer.normalize_program (InvarGenT.parse (Lexing.from_string hole_bad))) in
+      let _, annot = infer_program ~check:false ~on_holes:ignore
+          (InvarGenT.parse (Lexing.from_string hole_bad)) in
       match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
       | _ -> assert_failure "the OCaml printer accepted a program with a hole"
       | exception Defs.Report_toplevel (msg, Some loc) ->
@@ -1609,8 +1616,8 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       let source = hole_avl_skipped () in
       Terms.reset_state ();
       Infer.reset_state ();
-      let program = Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
-      match InvarGenT.infer ~check:false program with
+      let program = InvarGenT.parse (Lexing.from_string source) in
+      match infer_program ~check:false program with
       | _ -> assert_failure "inference accepted a program with a hole"
       | exception Defs.Report_toplevel (msg, Some loc) ->
         assert_bool msg (contains msg "typed hole");
@@ -2323,6 +2330,7 @@ Hole in rotr : ∀k, n, a[n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k]. Avl (a, n) �
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole} in
       assert_hole_report source expected;
+      assert_hole_report ~args:["-old_search"] source expected;
       assert_hole_report ~args:["-new_search"] source expected);
   "#432 split: unwritten rotr inner ematch lr refutes Empty" >:: (fun () ->
       let source = replace_once
@@ -2779,9 +2787,9 @@ InvarGenT: 5 typed holes; the program is incomplete, so it was not checked and n
         Terms.reset_state ();
         Infer.reset_state ();
         let reports = ref [] in
-        ignore (InvarGenT.infer ~check:false
+        ignore (infer_program ~check:false
                   ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string source))));
+                  (InvarGenT.parse (Lexing.from_string source)));
         let split_r = match List.filter (fun r -> r.Holes.split <> None) !reports with
           | [r] -> r
           | rs -> assert_failure (Printf.sprintf "expected 1 split report, got %d" (List.length rs)) in
@@ -2871,9 +2879,11 @@ let f_cfalse : BadC → Bool = fun x -> match x with ?
       let deadc_filled = replace_once ~sub:"| OkC -> ?" ~by:"| OkC -> True" deadc_spliced in
       let _, deadc_annot = infer_source deadc_filled in
       check_and_run deadc_annot;
-      let status, _, _, _ =
-        run_hole_cli ~args:["-new_search"; "-no_ml"; "-no_sig"] deadc_filled in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status);
+      List.iter (fun flag ->
+          let status, _, _, _ =
+            run_hole_cli ~args:[flag; "-no_ml"; "-no_sig"] deadc_filled in
+          assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status)
+        ["-old_search"; "-new_search"]);
   "#432 split: unannotated top-level call, packaged scrutinee, and ordinary assertion budget" >:: (fun () ->
       assert_hole_report {hole|external let read_bool : () → Bool = "fun () -> true"
 let r = match read_bool () with ?
@@ -2951,9 +2961,9 @@ let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b 
               if List.exists (function Terms.ILetVal _ | Terms.ILetRecVal _ -> true | _ -> false) items then
                 NumS.search_max_rows := report_rows;
               Proposer.Accepted in
-            ignore (InvarGenT.infer ~check:false ~accept
+            ignore (infer_program ~check:false ~accept
                       ~on_holes:(fun rs -> reports := rs @ !reports)
-                      (Infer.normalize_program (InvarGenT.parse (Lexing.from_string src))));
+                      (InvarGenT.parse (Lexing.from_string src)));
             !reports) in
       let run_req_split ~report_rows =
         match run_req_hole ~report_rows req_src with
@@ -3049,9 +3059,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         Terms.reset_state ();
         Infer.reset_state ();
         let reports = ref [] in
-        ignore (InvarGenT.infer ~check:false
+        ignore (infer_program ~check:false
                   ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string src))));
+                  (InvarGenT.parse (Lexing.from_string src)));
         let split_r = match List.filter (fun r -> r.Holes.split <> None) !reports with
           | [r] -> r
           | _ -> assert_failure "expected one split report" in
@@ -3066,8 +3076,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         let filled = replace_once ~sub:fill_sub ~by:fill_by spliced in
         Terms.reset_state ();
         Infer.reset_state ();
-        ignore (InvarGenT.infer ~check:true
-                  (Infer.normalize_program (InvarGenT.parse (Lexing.from_string filled)))) in
+        ignore (infer_program ~check:true
+                  (InvarGenT.parse (Lexing.from_string filled))) in
       round_trip_edit ~fill_sub:"| K x1 -> ?" ~fill_by:"| K x1 -> x1" {hole|datatype A
 datacons K : Bool * Bool ⟶ A
 datatype B
@@ -3224,8 +3234,8 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
           assert_equal ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel));
       Terms.reset_state ();
       Infer.reset_state ();
-      let parsed = Infer.normalize_program (InvarGenT.parse (Lexing.from_string split_src)) in
-      (match InvarGenT.infer ~check:false parsed with
+      let parsed = InvarGenT.parse (Lexing.from_string split_src) in
+      (match infer_program ~check:false parsed with
        | _ -> assert_failure "inference accepted a split without on_holes"
        | exception Defs.Report_toplevel (msg, Some loc) ->
          assert_bool msg (contains msg "typed hole");
@@ -3233,8 +3243,8 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
            (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
       Terms.reset_state ();
       Infer.reset_state ();
-      let _, annot = InvarGenT.infer ~check:false ~on_holes:ignore
-          (Infer.normalize_program (InvarGenT.parse (Lexing.from_string split_src))) in
+      let _, annot = infer_program ~check:false ~on_holes:ignore
+          (InvarGenT.parse (Lexing.from_string split_src)) in
       match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
       | _ -> assert_failure "the OCaml printer accepted a split"
       | exception Defs.Report_toplevel (msg, Some loc) ->

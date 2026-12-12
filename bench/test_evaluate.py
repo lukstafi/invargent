@@ -5747,16 +5747,30 @@ class ParityTallyTest(unittest.TestCase):
                         log.write(json.dumps(argv) + "\\n")
                     gadt = argv[-1]
                     name = gadt[:-5]
-                    is_new = "-new_search" in argv
+                    # Model the post-switch default: flagless runs new search,
+                    # and explicit -old_search / -new_search apply left-to-right.
+                    is_old = False
+                    for flag in argv:
+                        if flag == "-old_search":
+                            is_old = True
+                        elif flag == "-new_search":
+                            is_old = False
+                    is_new = not is_old
                     with open({mode_file!r}, encoding="utf-8") as f:
                         mode = f.read().strip()
                     if mode == "missing_gadti":
                         sys.exit(0)
-                    if mode in ("unknown_option", "warned_unknown_option") and is_new:
-                        if mode == "warned_unknown_option":
-                            print("sys:1: ResourceWarning: unclosed file", file=sys.stderr)
-                        print("fake_invargent: unknown option '-new_search'.", file=sys.stderr)
-                        sys.exit(2)
+                    if mode in ("unknown_option", "warned_unknown_option"):
+                        bad_flag = (
+                            "-old_search" if "-old_search" in argv
+                            else "-new_search" if "-new_search" in argv
+                            else None
+                        )
+                        if bad_flag is not None:
+                            if mode == "warned_unknown_option":
+                                print("sys:1: ResourceWarning: unclosed file", file=sys.stderr)
+                            print(f"fake_invargent: unknown option '{{bad_flag}}'.", file=sys.stderr)
+                            sys.exit(2)
                     if mode == "lookalike" and is_new:
                         print("fake_invargent: unknown option '-new_search'.")
                         print("No answer in num: numerical abduction failed")
@@ -5874,12 +5888,12 @@ class ParityTallyTest(unittest.TestCase):
                 self.assertEqual(argv[idx + 1], expected_ct, argv)
                 variants.append((prog, argv[idx + 2:-1]))
             self.assertEqual(variants, [
-                ("broader_guard", []),
+                ("broader_guard", ["-old_search"]),
                 ("broader_guard", ["-new_search"]),
-                ("moving_interval_guard", []),
+                ("moving_interval_guard", ["-old_search"]),
                 ("moving_interval_guard", ["-new_search"]),
-                ("liquid_bsearch_simpler_exact", []),
-                ("liquid_bsearch_simpler_exact", ["-no_check"]),
+                ("liquid_bsearch_simpler_exact", ["-old_search"]),
+                ("liquid_bsearch_simpler_exact", ["-old_search", "-no_check"]),
                 ("liquid_bsearch_simpler_exact", ["-new_search"]),
                 ("liquid_bsearch_simpler_exact", ["-new_search", "-no_check"]),
             ])
@@ -5927,8 +5941,8 @@ class ParityTallyTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("tool error on fixture(s): broader_guard", bad.stderr)
 
-            # Negative control: compiler rejecting -new_search as an unknown
-            # option is a tool error, not a search regression, also when a
+            # Negative control: compiler rejecting -old_search or -new_search as an
+            # unknown option is a tool error, not a search regression, also when a
             # runtime warning precedes the option error on stderr.
             for mode in ("unknown_option", "warned_unknown_option"):
                 with self.subTest(mode=mode):
@@ -6007,10 +6021,11 @@ class ParityTallyTest(unittest.TestCase):
 
             proc, calls, rows, out_new = tally("new", "before")
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            # Every invocation is the new search's; the default search never runs.
+            # Every invocation is the new search's; the old search never runs.
             self.assertEqual(len(calls), 4)
             for argv in calls:
                 self.assertIn("-new_search", argv)
+                self.assertNotIn("-old_search", argv)
             self.assertEqual(calls[-1][-3:-1], ["-new_search", "-no_check"])
             self.assertIn("# search: new", read_text(out_new))
             self.assertIn("Tally of the new search alone (3 fixtures; ", proc.stdout)
@@ -6064,7 +6079,9 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(len(calls), 4)
             for argv in calls:
+                self.assertIn("-old_search", argv)
                 self.assertNotIn("-new_search", argv)
+            self.assertEqual(calls[-1][-3:-1], ["-old_search", "-no_check"])
             self.assertEqual(rows["broader_guard"]["outcome"], "accepts")
             self.assertEqual(rows["broader_guard"]["old_suite_max_pass_count"], "8")
             for row in rows.values():
@@ -6106,10 +6123,11 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("verdict changed: new_outcome ('rejects' -> 'accepts')", mixed_verdict.stdout)
             self.assertIn("Pairs with input warnings or non-timing differences: 1.", mixed_verdict.stdout)
 
-            # A one-search tool error still fails the tally.
-            proc, calls, rows, out = tally("new", "unknown_option")
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("tool error on fixture(s): broader_guard", proc.stderr)
+            # A one-search tool error still fails the tally on either side.
+            for side in ("new", "old"):
+                proc, calls, rows, out = tally(side, "unknown_option")
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("tool error on fixture(s): broader_guard", proc.stderr)
 
 
 class DoctestTest(unittest.TestCase):
