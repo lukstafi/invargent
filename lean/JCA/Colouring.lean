@@ -23,3 +23,7 @@ import JCA.Colouring.SingleDepth
 import JCA.Colouring.SingleCuts
 import JCA.Colouring.SingleMatch
 import JCA.Colouring.SingleSolve
+import JCA.Colouring.SingleData
+import JCA.Colouring.SingleStrategy
+import JCA.Colouring.SingleDecode
+import JCA.Colouring.Single
