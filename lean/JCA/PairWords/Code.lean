@@ -24,6 +24,28 @@ theorem good (w : List A) : Good s (encode s b f w) := by
   | nil => exact .inl rfl
   | cons a w => exact .inr ⟨List.replicate (f a + 1) b ++ encode s b f w,rfl⟩
 
+theorem letter_length (a : A) : (letter s b f a).length = f a + 3 := by
+  simp [letter]
+
+theorem encode_length (w : List A) :
+    (encode s b f w).length = (w.map f).sum + 3 * w.length := by
+  induction w with
+  | nil => rfl
+  | cons a w ih =>
+    rw [encode_cons,List.length_append,letter_length,ih,List.map_cons,List.sum_cons,
+      List.length_cons]
+    omega
+
+theorem length_bound (w : List A) (k : Nat) (le : ∀ a ∈ w, f a ≤ k) :
+    (encode s b f w).length ≤ (k+3) * w.length := by
+  induction w with
+  | nil => exact Nat.le_refl _
+  | cons a w ih =>
+    have := ih (fun x h => le x (.tail _ h))
+    have := le a (.head _)
+    rw [encode_cons,List.length_append,letter_length,List.length_cons,Nat.mul_succ]
+    omega
+
 open scoped Classical
 
 private noncomputable def count : List (Letter rank) → Nat
@@ -91,5 +113,22 @@ theorem decode_encode (w : List A) : decode s b f (encode s b f w) = w := by
   | nil => rfl
   | cons a w ih =>
     rw [encode_cons,decode_letter s b f ne inj _ _ (good s b f w),ih]
+
+theorem injective {x y : List A} (eq : encode s b f x = encode s b f y) : x = y := by
+  simpa only [decode_encode s b f ne inj] using congrArg (decode s b f) eq
+
+-- Cutting inside a code word can lose the letter. The boundary
+-- condition on the right operand matters.
+example (a : A) :
+    let x := [s.g,s.g]
+    let y := List.replicate (f a + 1) b
+    decode s b f (x ++ y) ≠ decode s b f x ++ decode s b f y := by
+  have left : decode s b f [s.g,s.g] = [] := by simp [decode,count,ne,read]
+  intro x y
+  rw [left,ignore_replicate s b f ne]
+  change decode s b f (letter s b f a) ≠ [] ++ []
+  rw [← List.append_nil (letter s b f a)]
+  rw [decode_letter s b f ne inj a [] (.inl rfl)]
+  simp
 
 end JCA.PairWords.Code
