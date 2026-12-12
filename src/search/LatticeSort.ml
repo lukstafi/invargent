@@ -566,7 +566,45 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
                (LatticeLogic.state_formula st_ans)))
       q ~bvs ?discard ?verif_cns ?validation ans
 
+  (* Whether [(a, b)] is a pure lower or upper bound on a local existential [f]
+     whose pure join or meet witness stays in scope of every variable it
+     depends on (#541). *)
+  let witnessable_local_existential q ~bvs ~upward_of poset prem_st concl a b =
+    let is_local_ex f = not (q.uni_v f) && not (VarSet.mem f bvs) in
+    let dep_in_scope f w =
+      if q.uni_v w then q.cmp_v w f = Left_of && upward_of w f
+      else if VarSet.mem w bvs then q.cmp_v w f = Left_of
+      else q.cmp_v w f <> Right_of in
+    let term_in_scope f t = VarSet.for_all (dep_in_scope f) (fvs_term t) in
+    let all_edges = lazy (
+      LatticeLogic.decompose_formula poset
+        (LatticeLogic.state_formula prem_st @ concl)) in
+    let check_lower f =
+      is_local_ex f && not (has_var_term f a) && term_in_scope f a &&
+      let _, lowers, _ =
+        LatticeLogic.split_edges_on_var poset f (Lazy.force all_edges) in
+      List.for_all (fun (lhs, rhs, _) -> rhs = Bot && term_in_scope f lhs) lowers in
+    let check_upper f =
+      is_local_ex f && not (has_var_term f b) && term_in_scope f b &&
+      let _, _, uppers =
+        LatticeLogic.split_edges_on_var poset f (Lazy.force all_edges) in
+      List.for_all (fun (lhs, rhs, _) -> lhs = Top && term_in_scope f rhs) uppers in
+    (match b with LVar f -> check_lower f | _ -> false)
+    || (match a with LVar f -> check_upper f | _ -> false)
+
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =
+    let a = normalize_term ~poset a and b = normalize_term ~poset b in
+    let is_ext = function Bot | Top -> true | _ -> false in
+    (* Cache [implies_leq] across candidate generation and promotion so
+       reverse-entailment checks are not solved twice on compound premises. *)
+    let implies_cache = Hashtbl.create 32 in
+    let implies_leq x y =
+      match Hashtbl.find_opt implies_cache (x, y) with
+      | Some res -> res
+      | None ->
+        let res = LatticeLogic.implies_leq poset prem_st x y in
+        Hashtbl.add implies_cache (x, y) res;
+        res in
     let k = poset_const_count poset in
     let const_terms =
       Bot :: Top :: List.init k (fun i -> Const (poset_name_of_id poset (i + 1))) in
@@ -577,15 +615,24 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       OrderClosure.rank_goal_candidates
         ~normalize:(normalize_term ~poset)
         ~term_size ~bvs ~nonparam_vars ~fvs:fvs_term
-        ~is_ext:(function Bot | Top -> true | _ -> false)
+        ~is_ext
         ~consts_above:(consts_above_term poset)
         ~consts_below:(consts_below_term poset)
         ~exact_weak_bonus:(k + 2)
-        ~implies_leq:(LatticeLogic.implies_leq poset prem_st)
+        ~implies_leq
         ~scope_ok:(scope_ok_atom q ~bvs ~upward_of)
         ~is_taut:(fun u v -> taut_atom ~poset (Leq (u, v, lc)))
         ~pool:(branch_terms @ bvs_terms @ const_terms)
         (a, b) in
+    let pairs =
+      if witnessable_local_existential q ~bvs ~upward_of poset prem_st concl a b then
+        let is_exact_no_ext (u, v) =
+          (not (is_ext u) || u = a) &&
+          (not (is_ext v) || v = b) &&
+          implies_leq u a && implies_leq b v in
+        let exact_pairs, fallback_pairs = List.partition is_exact_no_ext pairs in
+        exact_pairs @ fallback_pairs
+      else pairs in
     List.map (fun (u, v) -> Leq (u, v, lc)) pairs
 
   let abd_simple q ~bvs ~upward_of ~nonparam_vars ~verif_cns ~discard

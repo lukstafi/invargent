@@ -765,4 +765,176 @@ let tests = "LatticeSort" >::: [
           let _, m_o = O.abductive_holds q_uni ~bvs:VarSet.empty st_lower_o red_lower in
           assert_equal ~msg:"lower redundant bound collects nothing (native)" ~printer:pr_formula [] m_n;
           assert_equal ~msg:"lower redundant bound collects nothing (adapter)" ~printer:pr_formula [] m_o));
+
+  "#541: native abduction preserves pure-bound local existential joins and meets" >:: (fun () ->
+      let p_ab = poset_exn [["A"; "Top"]; ["B"; "Top"]] in
+      let p_abc = poset_exn [["A"; "C"]; ["B"; "C"]] in
+      let e = v "e" and f = v "f" and p = v "e_p" and qv = v "e_q" and u_for = v "e_u" in
+      let q_ef = make_q
+          ~uni_v:(fun x -> x = e)
+          ~upward_of:(fun a b -> a = e && b = f)
+          ~cmp_v:(fun a b ->
+              if a = b then Same_quant
+              else if a = e && b = f then Left_of
+              else if a = f && b = e then Right_of
+              else Same_quant) () in
+      let bvs_e = VarSet.singleton e in
+      let call_e = call ~upward_of:q_ef.upward_of bvs_e in
+      let run_native q c brs =
+        match N.abd ~settings:Settings.default q c ~discard:[] ~negatives:[] brs with
+        | Ok ((_, ans), flags) ->
+          assert_equal ~printer:pr_flags empty_solver_flags flags;
+          ans
+        | Error (exn, _) -> assert_failure ("native abd failed: " ^ describe_exn exn) in
+      let run_old q c brs =
+        match O.abd ~settings:Settings.default q c ~discard:[] ~negatives:[] brs with
+        | Ok ((_, ans), _) -> ans
+        | Error (exn, _) -> assert_failure ("old abd failed: " ^ describe_exn exn) in
+      let check_entails poset prem concl ans =
+        let st = LatticeLogic.satisfiable_exn poset (ans @ prem) in
+        assert_bool
+          (Printf.sprintf "ans (%s) @ prem must entail concl (%s)"
+             (pr_formula ans) (pr_formula concl))
+          (LatticeLogic.implies_cnj poset st concl) in
+      LatticeDefs.with_lattice p_ab (fun () ->
+          let caller_join = [eq (LVar e) (c "A"); eq (LVar f) (join (c "A") (c "B"))] in
+          (* Single-step case: prem = [A <= e; e <= f], concl = [B <= f]. *)
+          let prem1 = [leq (c "A") (LVar e); leq (LVar e) (LVar f)] in
+          let concl1 = [leq (c "B") (LVar f)] in
+          let ans1_n = run_native q_ef call_e [(true, [], prem1, concl1)] in
+          let ans1_o = run_old q_ef call_e [(true, [], prem1, concl1)] in
+          check_entails p_ab prem1 concl1 ans1_n;
+          assert_bool ("native answer must admit e = A, f = A join B; got: " ^ pr_formula ans1_n)
+            (Aux.is_right (N.satisfiable (ans1_n @ caller_join)));
+          assert_bool ("old answer over-strengthens and rejects e = A; got: " ^ pr_formula ans1_o)
+            (not (Aux.is_right (N.satisfiable (ans1_o @ caller_join))));
+          let _, more1 = N.abductive_holds q_ef ~bvs:bvs_e N.empty_state ans1_n in
+          assert_equal ~msg:"no consequence on e from B <= f" ~printer:pr_formula [] more1;
+
+          (* Joint local-join case: prem = [A <= e], concl = [e <= f; B <= f]. *)
+          let prem_j = [leq (c "A") (LVar e)] in
+          let concl_j = [leq (LVar e) (LVar f); leq (c "B") (LVar f)] in
+          let ans_j_n = run_native q_ef call_e [(true, [], prem_j, concl_j)] in
+          let ans_j_o = run_old q_ef call_e [(true, [], prem_j, concl_j)] in
+          check_entails p_ab prem_j concl_j ans_j_n;
+          assert_bool ("joint native answer must admit e = A, f = A join B; got: " ^ pr_formula ans_j_n)
+            (Aux.is_right (N.satisfiable (ans_j_n @ caller_join)));
+          assert_bool ("joint old answer over-strengthens to B <= e; got: " ^ pr_formula ans_j_o)
+            (not (Aux.is_right (N.satisfiable (ans_j_o @ caller_join))));
+          let _, more_j = N.abductive_holds q_ef ~bvs:bvs_e N.empty_state ans_j_n in
+          assert_equal ~msg:"projecting f leaves no constraint on e" ~printer:pr_formula [] more_j;
+
+          (* Reversed goal order: concl = [B <= f; e <= f] must not abduce e <= B. *)
+          let concl_rev = [leq (c "B") (LVar f); leq (LVar e) (LVar f)] in
+          let ans_rev_n = run_native q_ef call_e [(true, [], [], concl_rev)] in
+          let ans_rev_o = run_old q_ef call_e [(true, [], [], concl_rev)] in
+          check_entails p_ab [] concl_rev ans_rev_n;
+          assert_bool ("reversed native answer admits e = A, f = A join B; got: " ^ pr_formula ans_rev_n)
+            (Aux.is_right (N.satisfiable (ans_rev_n @ caller_join)));
+          assert_bool ("reversed old answer over-strengthens to e <= B; got: " ^ pr_formula ans_rev_o)
+            (not (Aux.is_right (N.satisfiable (ans_rev_o @ caller_join))));
+
+          (* Dual meet: prem = [e <= A], concl = [f <= e; f <= B] must admit e = A, f = A meet B. *)
+          let caller_meet = [eq (LVar e) (c "A"); eq (LVar f) (meet (c "A") (c "B"))] in
+          let prem_m = [leq (LVar e) (c "A")] in
+          let concl_m = [leq (LVar f) (LVar e); leq (LVar f) (c "B")] in
+          let ans_m_n = run_native q_ef call_e [(true, [], prem_m, concl_m)] in
+          let ans_m_o = run_old q_ef call_e [(true, [], prem_m, concl_m)] in
+          check_entails p_ab prem_m concl_m ans_m_n;
+          assert_bool ("meet native answer admits e = A, f = A meet B; got: " ^ pr_formula ans_m_n)
+            (Aux.is_right (N.satisfiable (ans_m_n @ caller_meet)));
+          assert_bool ("meet old answer over-strengthens; got: " ^ pr_formula ans_m_o)
+            (not (Aux.is_right (N.satisfiable (ans_m_o @ caller_meet))));
+
+          (* Boundary control 1: bvs-only nonparam_vars goal keeps B <= q over B <= p. *)
+          let q_np = make_q ~uni_v:(fun x -> x = qv || x = p) ~upward_of:(fun _ _ -> true)
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if a = qv && b = p then Left_of
+                  else if a = p && b = qv then Right_of
+                  else Same_quant) () in
+          let call_np = {
+            (call ~upward_of:q_np.upward_of (VarSet.of_list [qv; p])) with
+            nonparam_vars = VarSet.singleton p;
+          } in
+          let br_np = [(true, [], [leq (LVar qv) (LVar p)], [leq (c "B") (LVar p)])] in
+          let ans_np_n = run_native q_np call_np br_np in
+          let ans_np_o = run_old q_np call_np br_np in
+          agree ~msg:"bvs-only nonparam_vars jump stays identical to old search"
+            ~printer:pr_formula ans_np_n ans_np_o;
+          assert_bool ("expected parameter bound B <= q; got: " ^ pr_formula ans_np_n)
+            (List.exists (eq_atom (leq (c "B") (LVar qv))) ans_np_n);
+
+          (* Boundary control 2: mixed/complement bounds in prem leave B <= f
+             unentailed and ineligible for promotion, so N.abd falls back to
+             B <= e just like O.abd. *)
+          let e2 = v "e2" in
+          let q_comp = make_q
+              ~uni_v:(fun x -> x = e || x = e2)
+              ~upward_of:(fun a b -> (a = e || a = e2) && b = f)
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if (a = e || a = e2) && b = f then Left_of
+                  else if a = f && (b = e || b = e2) then Right_of
+                  else Same_quant) () in
+          let call_comp = call ~upward_of:q_comp.upward_of bvs_e in
+          let comp_br = [(
+            true, [],
+            [leq (c "A") (LVar e); leq (LVar e) (LVar f);
+             leq (meet (LVar e2) (LVar f)) Bot; leq Top (join (LVar e2) (LVar f))],
+            [leq (c "B") (LVar f)]
+          )] in
+          let ans_comp_n = run_native q_comp call_comp comp_br in
+          let ans_comp_o = run_old q_comp call_comp comp_br in
+          agree ~msg:"complement mixed bounds fall back identically to old search"
+            ~printer:pr_formula ans_comp_n ans_comp_o;
+          assert_bool ("complement mixed bounds must fall back to B <= e; got: " ^ pr_formula ans_comp_n)
+            (List.exists (eq_atom (leq (c "B") (LVar e))) ans_comp_n);
+
+          (* Boundary control 3: an earlier universal outside lexical scope
+             (upward_of u f = false) disqualifies promotion, falling back to B <= e. *)
+          let q_unscoped = make_q
+              ~uni_v:(fun x -> x = e || x = u_for)
+              ~upward_of:(fun a b -> a = e && b = f)
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if (a = e || a = u_for) && b = f then Left_of
+                  else if a = f && (b = e || b = u_for) then Right_of
+                  else Same_quant) () in
+          let call_unscoped = call ~upward_of:q_unscoped.upward_of bvs_e in
+          let unscoped_br = [(
+            true, [],
+            [leq (c "A") (LVar e); leq (LVar e) (LVar f); leq (LVar u_for) (LVar f)],
+            [leq (c "B") (LVar f)]
+          )] in
+          let ans_unsc_n = run_native q_unscoped call_unscoped unscoped_br in
+          let ans_unsc_o = run_old q_unscoped call_unscoped unscoped_br in
+          agree ~msg:"out-of-scope universal disqualifies promotion"
+            ~printer:pr_formula ans_unsc_n ans_unsc_o;
+          assert_bool ("out-of-scope universal must fall back to B <= e; got: " ^ pr_formula ans_unsc_n)
+            (List.exists (eq_atom (leq (c "B") (LVar e))) ans_unsc_n);
+
+          (* Boundary control 4: foreign universal in premise still jumps to B <= e. *)
+          let q_for = make_q ~uni_v:(fun x -> x = e || x = u_for) ~upward_of:(fun _ _ -> true)
+              ~cmp_v:(fun a b ->
+                  if a = b then Same_quant
+                  else if a = e && b = u_for then Left_of
+                  else if a = u_for && b = e then Right_of
+                  else Same_quant) () in
+          let ans_for = run_native q_for (call ~upward_of:q_for.upward_of bvs_e)
+              [(true, [], [leq (LVar e) (LVar u_for)], [leq (c "B") (LVar u_for)])] in
+          assert_bool ("foreign universal still requires B <= e; got: " ^ pr_formula ans_for)
+            (List.exists (eq_atom (leq (c "B") (LVar e))) ans_for));
+
+      (* Upper-bounded join: e <= f, B <= f, f <= C (with A <= C, B <= C) projects to e <= C. *)
+      LatticeDefs.with_lattice p_abc (fun () ->
+          let prem_c = [leq (c "A") (LVar e)] in
+          let concl_c = [leq (LVar e) (LVar f); leq (c "B") (LVar f); leq (LVar f) (c "C")] in
+          let ans_c = run_native q_ef call_e [(true, [], prem_c, concl_c)] in
+          check_entails p_abc prem_c concl_c ans_c;
+          assert_bool ("upper-bounded join admits e = A, f = A join B; got: " ^ pr_formula ans_c)
+            (Aux.is_right (N.satisfiable (ans_c @ [eq (LVar e) (c "A"); eq (LVar f) (join (c "A") (c "B"))])));
+          let _, more_c = N.abductive_holds q_ef ~bvs:bvs_e N.empty_state ans_c in
+          assert_bool ("projecting f yields e <= C; got: " ^ pr_formula more_c)
+            (LatticeLogic.equiv_formula p_abc more_c [leq (LVar e) (c "C")])));
 ]

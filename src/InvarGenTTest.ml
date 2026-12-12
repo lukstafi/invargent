@@ -794,6 +794,13 @@ let check_and_run ?expect_output annot =
         assert_equal (Unix.WEXITED 0) (Unix.close_process_in ic);
         assert_equal ~printer:Fun.id expected output)
 
+let uses_for name annot =
+  List.concat_map (function
+      | Terms.ILetVal (_, _, _, _, _, ch, _, _)
+      | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
+        List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
+      | _ -> []) annot
+
 let contains = Aux.contains
 
 let assert_fixture_refuted name expected =
@@ -11320,12 +11327,6 @@ external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
 let bad_wrap = function WrapJoin x -> consume x
 |});
       "#317: local let rec call witnesses for order and lattice schemes" >:: (fun () ->
-        let uses_for name annot =
-          List.concat_map (function
-              | Terms.ILetVal (_, _, _, _, _, ch, _, _)
-              | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
-                List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
-              | _ -> []) annot in
         let local_ord_src = {|
 order Low ≤ Mid ≤ High
 datatype Level : order
@@ -11371,6 +11372,11 @@ let rec outer_lat : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
         check_and_run annot_l;
         assert_equal ~msg:"expected 2 local let rec lattice call witnesses for h"
           ~printer:string_of_int 2 (List.length (uses_for "h" annot_l));
+        if selected_search () = InvarGenT.New_search then begin
+          let sig_l = Format.asprintf "%a" Terms.pr_signature annot_l in
+          assert_bool ("expected outer_lat at A ≤ e alone (#541), got:\n" ^ sig_l)
+            (contains sig_l "val outer_lat : ∀e[A ≤ e]. Cap e → Bool")
+        end;
         (* Unsatisfiable local let rec order call still fails closed. *)
         assert_rejects "unsatisfiable local let rec order call rejected" Order_abduction {|
 order Low ≤ High
@@ -11380,6 +11386,132 @@ let bad_local_bot =
   let rec h : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = fun _ -> True in
   h LBot
 |});
+      "#541: native lattice abduction preserves local existential joins and meets" >:: (fun () ->
+        let check_new_sig ~name ~expected src =
+          let sigs, annot = infer_source ~search:InvarGenT.New_search src in
+          check_and_run annot;
+          let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+          assert_bool
+            (Printf.sprintf "#541 %s: expected %s, got %s" name expected actual)
+            (equal_signature_tokens expected actual) in
+        let lat_head = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+external let need_a : ∀e[A ≤ e]. Cap e → Bool = "fun _ -> true"
+external let widen_ab : ∀e, f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = "fun _ -> CTop"
+external let force_top : Cap ⊤ → Bool = "fun _ -> true"
+external let same_cap : ∀e. Cap e → Cap e → Bool = "fun _ _ -> true"
+|} in
+        (* Inhabitation alone (h never called), rigid and flexible. *)
+        check_new_sig ~name:"outer_lat_nocall" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_nocall : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  True
+|});
+        check_new_sig ~name:"outer_lat_nocall" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_nocall : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  True
+|});
+        (* Result forced to Cap ⊤ still leaves outer_lat at A ≤ e alone. *)
+        check_new_sig ~name:"outer_lat_force_top" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_force_top : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  force_top (h x)
+|});
+        check_new_sig ~name:"outer_lat_force_top" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_force_top : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  force_top (h x)
+|});
+        (* Unannotated outer definition and unannotated direct call keep minimal bounds. *)
+        check_new_sig ~name:"outer_lat_unannot" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_unannot = fun x ->
+  let _ = need_a x in
+  let rec h = fun y -> widen_ab y in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"direct_widen_bare" ~expected:"∀e. Cap e → Bool"
+          (lat_head ^ {|
+let rec direct_widen_bare = fun x ->
+  let _ = widen_ab x in True
+|});
+        (* Dual meet: f <= e /\ f <= B witnessed by f = e meet B under e <= A alone. *)
+        let meet_head = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CBot : Cap ⊥
+external let make_cap_below_ab : ∀e[e ≤ A ∧ e ≤ B]. Bool → Cap e = "fun _ -> CBot"
+|} in
+        check_new_sig ~name:"outer_meet" ~expected:"∀e[e ≤ A]. Cap e → Bool"
+          (meet_head ^ {|
+let rec outer_meet : ∀e[e ≤ A]. Cap e → Bool = fun x ->
+  let rec h : ∀f[f ≤ e ∧ f ≤ B]. Cap e → Cap f = fun _ -> make_cap_below_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_meet" ~expected:"∀e[e ≤ A]. Cap e → Bool"
+          (meet_head ^ {|
+let rec outer_meet : ∀e[e ≤ A ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[f ≤ e ∧ f ≤ B]. Cap e → Cap f = fun _ -> make_cap_below_ab True in
+  let _ = h x in True
+|});
+        (* Converse control: consuming h x at Cap e legitimately requires B ≤ e. *)
+        let outer_cap_e_rigid = lat_head ^ {|
+let rec outer_cap_e : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  same_cap x (h x)
+|} in
+        assert_rigid_refuses ~search:InvarGenT.New_search
+          ~expected_name:"outer_cap_e" ~expected_atom:"B ≤ e" outer_cap_e_rigid;
+        check_new_sig ~name:"outer_cap_e" ~expected:"∀e[B ≤ e ∧ A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_cap_e : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  same_cap x (h x)
+|});
+        (* Upper-bounded join: f <= C with A <= C, B <= C requires e <= C, not B <= e. *)
+        let need_c_head = {|
+lattice A ≤ C, B ≤ C
+datatype Cap : lattice
+datacons CC : Cap C
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CC"
+|} in
+        assert_rigid_refuses ~search:InvarGenT.New_search
+          ~expected_name:"outer_need_c" ~expected_atom:"e ≤ C"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        (* Unsatisfiable local scheme still fails closed. *)
+        assert_rejected "unsatisfiable local lattice join rejected" Lattice_abduction (fun () ->
+            ignore (infer_source ~search:InvarGenT.New_search {|
+lattice A, B, C
+datatype Cap : lattice
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> Obj.magic 0"
+let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|})));
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
@@ -11952,10 +12084,6 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |} in
-           assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
-             outer_lat_rigid;
-           (* Certify in-tree that [h]'s precondition has a single-term lattice
-              witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
            let poset =
              match LatticeDefs.build_poset [["A"; "Top"]; ["B"; "Top"]] with
              | Ok p -> p
@@ -11963,6 +12091,39 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
            let loc = Defs.dummy_loc in
            let ve = Defs.VNam (Defs.Lattice_sort, "e") in
            let vf = Defs.VNam (Defs.Lattice_sort, "f") in
+           (match selected_search () with
+            | InvarGenT.Old_search ->
+              assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
+                outer_lat_rigid
+            | InvarGenT.New_search ->
+              (* #541: native lattice abduction keeps local existential bounds
+                 instead of over-strengthening outer_lat with B ≤ e. *)
+              let sigs_ol, annot_ol = infer_source outer_lat_rigid in
+              check_and_run annot_ol;
+              let actual_ol =
+                Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer_lat" sigs_ol) in
+              assert_bool
+                ("expected outer_lat at ∀e[A ≤ e]. Cap e → Bool, got: " ^ actual_ol)
+                (equal_signature_tokens "∀e[A ≤ e]. Cap e → Bool" actual_ol);
+              (match uses_for "h" annot_ol with
+               | [(_, ([{ Terms.wdef = Terms.WEq (Terms.Alien (Terms.Lattice_term wt)); _ }], refs))] ->
+                 let sb =
+                   List.fold_left (fun acc (ph, r) ->
+                       match r with
+                       | Terms.WScope _ -> Defs.VarMap.add ph (LatticeDefs.LVar ve, loc) acc
+                       | Terms.WScheme _ | Terms.WOpened _ -> acc)
+                     Defs.VarMap.empty refs in
+                 let wt = LatticeDefs.lsubst_term sb wt in
+                 let expected_join = LatticeDefs.Join (LatticeDefs.LVar ve, LatticeDefs.Const "B") in
+                 assert_bool
+                   (Format.asprintf "expected h witness equivalent to e ⊔ B, got %a"
+                      LatticeDefs.pr_term wt)
+                   (LatticeLogic.equiv_formula poset
+                      [LatticeDefs.Eq (LatticeDefs.LVar vf, wt, loc)]
+                      [LatticeDefs.Eq (LatticeDefs.LVar vf, expected_join, loc)])
+               | _ -> assert_failure "expected single lattice call witness for h in outer_lat"));
+           (* Certify in-tree that [h]'s precondition has a single-term lattice
+              witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
            let lleq a b = LatticeDefs.Leq (a, b, loc) in
            let prem = [lleq (LatticeDefs.Const "A") (LatticeDefs.LVar ve)] in
            let req = [
