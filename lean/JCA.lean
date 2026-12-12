@@ -70,3 +70,4 @@ import JCA.Monadic.Components
 import JCA.Monadic.Transport
 import JCA.Monadic.Criterion
 import JCA.Direct.Witness
+import JCA.Direct.Edges
