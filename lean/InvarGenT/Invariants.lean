@@ -3,9 +3,9 @@ import InvarGenT.Invariants.Scope
 import InvarGenT.Invariants.Premises
 import InvarGenT.Invariants.Arrows
 import InvarGenT.Invariants.Block
+import InvarGenT.Invariants.GuardSplit
+import InvarGenT.Invariants.Route
 import InvarGenT.Invariants.Controls
 import InvarGenT.Invariants.Guard
-import InvarGenT.Invariants.Route
 import InvarGenT.Invariants.Nested
-import InvarGenT.Invariants.GuardSplit
 import InvarGenT.Invariants.Filtered
