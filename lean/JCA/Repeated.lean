@@ -71,3 +71,4 @@ import JCA.Repeated.Window
 import JCA.Repeated.Turing
 import JCA.Repeated.Veanes
 import JCA.Repeated.Undecidable
+import JCA.Repeated.Bare
