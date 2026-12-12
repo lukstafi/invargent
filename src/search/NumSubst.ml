@@ -102,5 +102,14 @@ let solved_form (env : NumEnv.t) q ~keep ~bvs f =
     not env.knobs.drop_csts || not (VarSet.is_empty vs) || not (VarSet.mem v rest_vs) in
   let sb = VarMap.filter (fun v (t, _) -> keep_binding v (Terms.fvs_typ t)) sb in
   let nsb = VarMap.filter (fun v t -> keep_binding v (NumDefs.fvs_term t)) nsb in
-  let rem = List.map (NumDefs.nsubst_atom nsb) rem in
+  (* Substitution can make either arm zero. Recover the bound from
+     max (0, t) = 0 before discarding undirected extrema. *)
+  let simplify a =
+    match NumDefs.nsubst_atom nsb a with
+    | Opti (l, r, lc) as a ->
+      (match NumDefs.opti_leq_sides l r with
+       | Some (lhs, rhs) -> Leq (lhs, rhs, lc)
+       | None -> a)
+    | a -> a in
+  let rem = List.map simplify rem in
   sb, List.filter (fun a -> not (NumDefs.taut_atom_or_undir_opti a)) rem
