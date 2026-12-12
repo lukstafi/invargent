@@ -73,3 +73,4 @@ import JCA.Direct.Witness
 import JCA.Direct.Edges
 import JCA.Direct.Switches
 import JCA.Direct.Reach
+import JCA.Direct.Choices
