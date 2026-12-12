@@ -65,3 +65,4 @@ import JCA.GroupRun
 import JCA.Offsets
 import JCA.PairWords.Labels
 import JCA.PairWords.Code
+import JCA.PairWords.Rows
