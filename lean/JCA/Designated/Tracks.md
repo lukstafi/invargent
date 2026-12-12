@@ -203,7 +203,7 @@ following encodings.
 * For every nonmarker symbol g, including constants and list constructors
   of the comparison problem, choose a distinct index j(g) greater than
   m+4. Encode g applied to its arguments by
-  f(a,f(hⱼ₍g₎,list(arguments))).
+  `f(a,f(h[j(g)],list(arguments)))`.
 
 Every left endpoint has an ordinary symbol at its root. Its tag alone
 is larger than any marker. Every right endpoint has the prescribed

@@ -173,5 +173,8 @@ private read and maximization over incompatible premises.
   with a shared substitution reduces to paired observations over the
   same ports. Each body may use every port, even on the second side.
   The guide includes a proposed guarded-implication transfer for a
-  larger fixed signature. Lean verifies the two-call reduction.
-  The guard transfer and the external source hardness remain separate.
+  larger fixed signature and a candidate coding with one binary
+  constructor and a constant. Lean verifies the two-call reduction,
+  the finite marker bound and the binary probe lemma. The guarded
+  packing transfer, the decoder and the external source hardness
+  remain separate.
