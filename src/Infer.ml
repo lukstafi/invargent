@@ -2549,10 +2549,10 @@ type witness_scope = {
   enclosing : pat list;
 }
 
-let annotate_expr_with_scopes ?on_letrec q res_sb chi_sb nice_sb top_names (e : iexpr)
+let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi_sb nice_sb top_names (e : iexpr)
   : texpr * (pat * witness_scope) list =
   let scopes = ref [] in
-  let typ_sch ren_names nice_sb chi_id =
+  let typ_sch ren_names nice_sb elim_sb chi_id =
     (* A local [let rec] whose branches were all dead or pruned never entered
        the solver's predicate map; its unconstrained answer is vacuous. *)
     let ans =
@@ -2562,10 +2562,30 @@ let annotate_expr_with_scopes ?on_letrec q res_sb chi_sb nice_sb top_names (e : 
     (*[* Format.printf
       "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
     let nice_sb, (vs_nice, phi) = nice_ans ~fvs:ren_names ~sb:nice_sb ans in
+    let bvs = vars_of_list vs_nice in
+    (* Apply enclosing scheme eliminations to free occurrences before solving
+       local equalities, keeping this scheme's own binders untouched (#542). *)
+    let outer_elim = VarMap.filter (fun v _ -> not (VarSet.mem v bvs)) elim_sb in
+    let phi = subst_formula outer_elim phi in
     (*[* Format.printf
       "annotate_expr-typ_sch: phi=@ %a@\n%!" pr_formula phi; *]*)
+    (* Free variables belong to enclosing scopes: keep them fixed so local
+       equations eliminate local binders in favor of outer variables rather
+       than dropping the outer link. *)
+    let free_outer = VarSet.diff (VarSet.remove delta (fvs_formula phi)) bvs in
+    let q_local = {
+      q with
+      cmp_v = (fun v1 v2 ->
+          if v1 = v2 then Same_params
+          else if v1 = delta then Right_of
+          else if v2 = delta then Left_of
+          else
+            let f1 = VarSet.mem v1 free_outer and f2 = VarSet.mem v2 free_outer in
+            if f1 <> f2 then (if f1 then Left_of else Right_of)
+            else q.cmp_v v1 v2);
+    } in
     let sb, phi =
-      separate_subst ~bvs:(vars_of_list vs_nice) ~apply:true q phi in
+      separate_subst ~avoid:free_outer ~keep:free_outer ~bvs ~apply:true q_local phi in
     (*[* Format.printf
       "annotate_expr-typ_sch: sb=@ %a@\n%!" pr_subst sb; *]*)
     (* A fresh result variable is quantified here, and must not shadow a
@@ -2578,7 +2598,7 @@ let annotate_expr_with_scopes ?on_letrec q res_sb chi_sb nice_sb top_names (e : 
     let vs = VarSet.inter
         (VarSet.union (fvs_formula phi) (fvs_typ res))
         (vars_of_list (fresh @ vs_nice)) in
-    vs_nice, sb, vs, nice_sb, (VarSet.elements vs, phi, res) in
+    vs_nice, outer_elim, sb, vs, nice_sb, (VarSet.elements vs, phi, res) in
   let rec aux ws : iexpr -> (VarSet.t * texpr) = function
     | (Var _ | Num _ | String _) as e -> VarSet.empty, e
     | Cons (n, args, lc) ->
@@ -2606,7 +2626,8 @@ let annotate_expr_with_scopes ?on_letrec q res_sb chi_sb nice_sb top_names (e : 
         then
           (* An unconstrained representative (e.g. the argument of a packed
              identity function) is absent from the solved substitution. *)
-          let ann_type a = hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a)) in
+          let ann_type a =
+            subst_typ ws.elim_sb (hvsubst_typ ws.nice_sb (subst_typ res_sb (TVar a))) in
           Some (ann_type a1, ann_type a2)
         else None in
       evs, Lam (ann, cls, lc)
@@ -2615,23 +2636,25 @@ let annotate_expr_with_scopes ?on_letrec q res_sb chi_sb nice_sb top_names (e : 
       List.fold_left VarSet.union VarSet.empty evs,
       ExLam (k, cls, lc)
     | Letrec (docu, (chi_id, prov), x, e1, e2, lc) ->
-      let vs_nice, local_sb, vs, nice_sb, tysch =
-        typ_sch ws.ren_names ws.nice_sb chi_id in
-      Option.iter (fun f -> f chi_id tysch local_sb nice_sb ws) on_letrec;
+      let vs_nice, outer_elim, local_sb, vs, nice_sb, tysch =
+        typ_sch ws.ren_names ws.nice_sb ws.elim_sb chi_id in
+      Option.iter (fun f -> f chi_id tysch outer_elim local_sb nice_sb ws) on_letrec;
       (* Mirror [Checker.gen] for a local [let rec]: free variables not
          already in scope enter [st.ren] for both [e1] and [e2], while the
          generalized variables [vs] enter [st.ren] only for [e1]. *)
       let outer, _ =
         letrec_scope ~in_scope:(fun v -> VarSet.mem v ws.ren_names) tysch in
+      let ren_e2 = VarSet.union ws.ren_names outer in
       let eliminated =
         VarMap.filter (fun v _ ->
             v <> delta && List.mem v vs_nice && not (VarSet.mem v vs))
           local_sb
-        |> VarMap.map (fun (t, lc) -> subst_typ ws.elim_sb t, lc) in
+        |> VarMap.map (fun (t, lc) -> subst_typ outer_elim t, lc) in
+      let elim_sb_e2 =
+        VarMap.filter (fun v _ -> not (VarSet.mem v outer)) ws.elim_sb in
       let elim_sb_e1 =
         VarMap.union (fun _ a _ -> Some a) eliminated
-          (VarMap.filter (fun v _ -> not (VarSet.mem v vs)) ws.elim_sb) in
-      let ren_e2 = VarSet.union ws.ren_names outer in
+          (VarMap.filter (fun v _ -> not (VarSet.mem v vs)) elim_sb_e2) in
       let ws_e1 = {
         ws with
         nice_sb;
@@ -2643,6 +2666,7 @@ let annotate_expr_with_scopes ?on_letrec q res_sb chi_sb nice_sb top_names (e : 
       let ws_e2 = {
         ws with
         nice_sb;
+        elim_sb = elim_sb_e2;
         free_names = VarSet.union ws.free_names outer;
         ren_names = ren_e2;
       } in
@@ -2686,7 +2710,7 @@ let annotate_expr_with_scopes ?on_letrec q res_sb chi_sb nice_sb top_names (e : 
     evs, (p, guards, e) in
   let ws0 = {
     nice_sb;
-    elim_sb = VarMap.empty;
+    elim_sb = top_elim;
     bound_names = top_names;
     free_names = VarSet.empty;
     ren_names = top_names;
@@ -3523,7 +3547,7 @@ let make_local_solved_collector ~res_sb ~chi_sb local_entries =
   | None -> None, fun () -> []
   | Some entries_ref ->
     let collected = ref [] in
-    let on_letrec chi_id (s_vs, _, _) local_sb nice_sb_local ws =
+    let on_letrec chi_id (s_vs, _, _) outer_elim local_sb nice_sb_local ws =
       match List.find_opt (fun e -> e.lw_chi_id = chi_id) !entries_ref with
       | None -> ()
       | Some entry ->
@@ -3533,12 +3557,13 @@ let make_local_solved_collector ~res_sb ~chi_sb local_entries =
         let valid_pre_var u =
           VarMap.mem u nice_sb_local
           || (not (VarSet.mem u nice_codom)
-              && (VarSet.mem u s_set || VarMap.mem u local_sb)) in
+              && (VarSet.mem u s_set || VarMap.mem u local_sb || VarMap.mem u outer_elim)) in
         let binder_images = List.filter_map (fun (idx, w_fresh) ->
             let t1 = subst_typ res_sb (TVar w_fresh) in
             if not (VarSet.for_all valid_pre_var (fvs_typ t1)) then None
             else
-              let img = subst_typ local_sb (hvsubst_typ nice_sb_local t1) in
+              let img =
+                subst_typ local_sb (subst_typ outer_elim (hvsubst_typ nice_sb_local t1)) in
               if VarSet.subset (fvs_typ img) s_set then Some (idx, img)
               else None) entry.lw_binders in
         let branch_facts =
@@ -6130,7 +6155,10 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   fixed_test_packages ~gamma:p.ctx.gamma ~name:x typ_sch elim_extypes tests in
               let on_letrec, get_locals =
                 make_local_solved_collector ~res_sb:sb ~chi_sb:sb_chi local_written in
-              let e, scopes = annotate_expr_with_scopes ?on_letrec q sb sb_chi nice_sb top_names e in
+              let top_elim =
+                VarMap.filter (fun v _ -> v <> delta && not (VarSet.mem v top_names)) more_sb in
+              let e, scopes =
+                annotate_expr_with_scopes ?on_letrec ~top_elim q sb sb_chi nice_sb top_names e in
               let pkg_ws = package_witnesses !package_openings q sb scopes elim_extypes in
               let pkg_ws = paired_packages @ pkg_ws @ test_packages in
               let tests = List.map (annotate_expr ?on_letrec q sb sb_chi nice_sb) tests in

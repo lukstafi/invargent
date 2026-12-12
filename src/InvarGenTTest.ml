@@ -11270,6 +11270,177 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
                      (lat_preamble ^ "let f : ∀e[_]. Cap e → Bool = fun x -> need_a x\n"));
            ignore (infer_source
                      (lat_preamble ^ "let f : ∀e[A ≤ e]. Cap e → Bool = fun x -> need_a x\n")));
+         "#542: rigid local let rec keeps enclosing lattice binder" >:: (fun () ->
+           let src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in x\n" in
+           let cap_var = function
+             | Terms.TCons (Terms.CNam "Cap", [arg]) -> Terms.var_of_typ arg
+             | _ -> None in
+           List.iter (fun search ->
+               let _, annot = infer_source ~search src in
+               InvarGenT.check_annotated annot;
+               let e_out, g_in = match List.find_map (function
+                   | Terms.ILetRecVal (_, "outer",
+                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, ((i_vs, i_phi, i_ty) as inner_sch, _, _),
+                                                                           "inner", _, _, _))], _),
+                                       ([e_out], _, _), _, _, _, _) ->
+                     Some (e_out, i_vs, i_phi, i_ty, inner_sch)
+                   | _ -> None) annot with
+                 | Some (e_out, [g_in], i_phi, Terms.Fun (a, r), inner_sch)
+                   when g_in <> e_out && cap_var a = Some g_in && cap_var r = Some g_in ->
+                   let has_leq = List.exists (function
+                       | Terms.A (Terms.Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar l, LatticeDefs.LVar r, _))) ->
+                         l = g_in && r = e_out
+                       | _ -> false) i_phi in
+                   assert_bool ("expected inner guard " ^ Defs.var_str g_in ^ " ≤ " ^ Defs.var_str e_out
+                                ^ " in " ^ Terms.pr_to_str Terms.pr_typscheme inner_sch) has_leq;
+                   let unbound, _ = Terms.letrec_scope ~in_scope:(fun v -> v = e_out) inner_sch in
+                   assert_bool "expected zero lr_witnesses for inner" (Defs.VarSet.is_empty unbound);
+                   e_out, g_in
+                 | _ -> assert_failure "unexpected AST shape for outer/inner" in
+               let rendered =
+                 compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot in
+               let expected_guard =
+                 Printf.sprintf "type %s [%s ≤ %s]."
+                   (Defs.var_str g_in) (Defs.var_str g_in) (Defs.var_str e_out) in
+               assert_bool ("missing well-scoped inner guard " ^ expected_guard ^ " in:\n" ^ rendered)
+                 (contains rendered expected_guard))
+             [InvarGenT.Old_search; InvarGenT.New_search]);
+         "#542: flexible local let rec exports well-scoped enclosing lattice binder" >:: (fun () ->
+           let src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e ∧ _]. Cap f → Cap f = fun y -> y in x\n" in
+           let cap_var = function
+             | Terms.TCons (Terms.CNam "Cap", [arg]) -> Terms.var_of_typ arg
+             | _ -> None in
+           List.iter (fun search ->
+               let _, annot = infer_source ~search src in
+               InvarGenT.check_annotated annot;
+               let e_out, g_in = match List.find_map (function
+                   | Terms.ILetRecVal (_, "outer",
+                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, ((i_vs, i_phi, i_ty) as inner_sch, _, _),
+                                                                           "inner", _, _, _))], _),
+                                       ([e_out], _, _), _, _, _, _) ->
+                     Some (e_out, i_vs, i_phi, i_ty, inner_sch)
+                   | _ -> None) annot with
+                 | Some (e_out, [g_in], i_phi, Terms.Fun (a, r), inner_sch)
+                   when g_in <> e_out && cap_var a = Some g_in && cap_var r = Some g_in ->
+                   let has_leq = List.exists (function
+                       | Terms.A (Terms.Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar l, LatticeDefs.LVar r, _))) ->
+                         l = g_in && r = e_out
+                       | _ -> false) i_phi in
+                   assert_bool ("expected inner guard " ^ Defs.var_str g_in ^ " ≤ " ^ Defs.var_str e_out
+                                ^ " in " ^ Terms.pr_to_str Terms.pr_typscheme inner_sch) has_leq;
+                   let unbound, _ = Terms.letrec_scope ~in_scope:(fun v -> v = e_out) inner_sch in
+                   assert_bool "expected zero lr_witnesses for flexible inner" (Defs.VarSet.is_empty unbound);
+                   e_out, g_in
+                 | _ -> assert_failure "unexpected AST shape for flexible outer/inner" in
+               let rendered =
+                 compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot in
+               let expected_guard =
+                 Printf.sprintf "type %s [%s ≤ %s]."
+                   (Defs.var_str g_in) (Defs.var_str g_in) (Defs.var_str e_out) in
+               assert_bool ("missing well-scoped inner guard " ^ expected_guard ^ " in:\n" ^ rendered)
+                 (contains rendered expected_guard);
+               assert_bool ("_ leaked into .ml:\n" ^ rendered) (not (contains rendered "∧ _")))
+             [InvarGenT.Old_search; InvarGenT.New_search]);
+         "#542: local let rec scope across calls, nesting, sorts, and inferred locals" >:: (fun () ->
+           (* Calling inner x checks without unwitnessed lr_witnesses (on base,
+              the checker refuted the unbound f existential). *)
+           let called_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in inner x\n" in
+           List.iter (fun search ->
+               let _, annot = infer_source ~search called_src in
+               check_and_run annot;
+               match List.find_map (function
+                   | Terms.ILetRecVal (_, "outer",
+                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
+                                       ([e_out], _, _), _, _, _, _) ->
+                     Some (e_out, in_sch)
+                   | _ -> None) annot with
+               | Some (e_out, in_sch) ->
+                 let u_in, _ = Terms.letrec_scope ~in_scope:(fun v -> v = e_out) in_sch in
+                 assert_bool "expected zero lr_witnesses for called inner" (Defs.VarSet.is_empty u_in)
+               | None -> assert_failure "unexpected AST shape for called outer/inner")
+             [InvarGenT.Old_search; InvarGenT.New_search];
+           (* Three-level nesting composes local eliminations across mid into inner. *)
+           let nested3_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x ->\n\
+             \    let rec mid : ∀f[f <= e]. Cap f → Cap f =\n\
+             \      fun y ->\n\
+             \        let rec inner : ∀g[g <= f]. Cap g → Cap g = fun z -> z in y in\n\
+             \    x\n" in
+           List.iter (fun search ->
+               let _, annot = infer_source ~search nested3_src in
+               check_and_run annot;
+               match List.find_map (function
+                   | Terms.ILetRecVal (_, "outer",
+                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, (mid_sch, _, _), "mid",
+                                         Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
+                                         _, _))], _),
+                                       ([e_out], _, _), _, _, _, _) ->
+                     Some (e_out, mid_sch, in_sch)
+                   | _ -> None) annot with
+               | Some (e_out, (([g_mid], _, _) as mid_sch), in_sch) ->
+                 let u_mid, _ = Terms.letrec_scope ~in_scope:(fun v -> v = e_out) mid_sch in
+                 let u_in, _ = Terms.letrec_scope ~in_scope:(fun v -> v = e_out || v = g_mid) in_sch in
+                 assert_bool "expected zero lr_witnesses for mid" (Defs.VarSet.is_empty u_mid);
+                 assert_bool "expected zero lr_witnesses for inner" (Defs.VarSet.is_empty u_in)
+               | _ -> assert_failure "unexpected AST shape for 3-level nesting")
+             [InvarGenT.Old_search; InvarGenT.New_search];
+           (* Non-recursive toplevel let, order sort (inequality and constant equality),
+              multi-variable equality with shadowing, and inferred local let rec. *)
+           let nonrec_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in x\n" in
+           check_and_run (snd (infer_source nonrec_src));
+           let ord_src =
+             "order Low <= High\n\
+              datatype Lvl : order\n\
+              let rec outer_o : ∀o[o <= High]. Lvl o → Lvl o =\n\
+             \  fun x -> let rec inner_o : ∀p[p <= o]. Lvl p → Lvl p = fun y -> y in x\n\
+              let rec outer_c : ∀o[o = High]. Lvl o → Lvl o =\n\
+             \  fun x -> let rec inner_c : ∀p[p <= o]. Lvl p → Lvl p = fun y -> y in x\n" in
+           let _, annot_o = infer_source ord_src in
+           check_and_run annot_o;
+           let rendered_o =
+             compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot_o in
+           assert_bool ("expected inner_c guard ≤ High in:\n" ^ rendered_o)
+             (contains rendered_o "≤ High].");
+           let shadow_eq_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e, f[e = f ∧ e <= A]. Cap e → Cap f → Cap e =\n\
+             \  fun x y -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun z -> z in x\n" in
+           check_and_run (snd (infer_source shadow_eq_src));
+           let inferred_local_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner = fun y -> let _ = y in x in inner True\n" in
+           check_and_run (snd (infer_source inferred_local_src));
+           (* Negative neighbour: a genuinely too-weak rigid inner scheme is still refused
+              with its true missing atom A ≤ f (not a spurious f ≤ e). *)
+           let neg_rigid_src =
+             "lattice A ≤ Top, B ≤ Top\n\
+              datatype Cap : lattice\n\
+              external let need_a : ∀e[A <= e]. Cap e → Cap e = \"fun x -> x\"\n\
+              let rec outer : ∀e[e <= Top]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> need_a y in x\n" in
+           assert_rigid_refuses ~line:5 ~expected_name:"inner" ~expected_atom:"A ≤ f" neg_rigid_src);
          "source printer round-trip preserves flexible bit" >:: (fun () ->
            let roundtrip_src =
              "let f : ∀a[_]. a → a = fun x -> x\n\
