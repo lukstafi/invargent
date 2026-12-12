@@ -43,8 +43,10 @@ def evaluate_site(row, source, site):
     # Either delimiter may touch a parenthesised operand in the source.
     masked = source[:start] + b" ? " + source[end:]
     report = probe("report", row, masked)
-    if isinstance(report, str):
+    if report == "timeout":
         return report, None
+    if not isinstance(report, dict):
+        raise ValueError(f"{row[0]}: expected a hole report at {site}, got {report!r}")
     hole, = report["holes"]
     span = (start + 1, start + 2)
 

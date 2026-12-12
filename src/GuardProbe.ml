@@ -103,11 +103,12 @@ let () =
     print_endline "\"untranslated\""
   | Checker.Rejected {refuted; _} ->
     print_endline (if refuted then "\"refuted\"" else "\"undecided\"")
-  (* Solver startup and communication errors carry no source location.
-     They invalidate the run, even if other fixtures have already passed. *)
-  | Report_toplevel (_, None) as exn ->
+  (* report_holes already emits JSON for unfinished definitions. An error
+     escaping that path (including a malformed mask) invalidates the run.
+     Solver errors on complete programs carry no source location. *)
+  | (Report_toplevel (_, loc) as exn) when mode = "report" || loc = None ->
     Format.eprintf "%a@." pr_exception exn;
     exit 2
-  | (Report_toplevel (_, Some _) | Contradiction _ | NoAnswer _) as exn ->
+  | (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn when mode <> "report" ->
     Format.eprintf "%a@." pr_exception exn;
     print_endline "\"inference_failed\""

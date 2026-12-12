@@ -42,10 +42,21 @@ test (match 0 with _ when 0 <= 1 -> True | _ -> True)
         site, = gh.probe("baseline", ROW, MAXIMUM)
         self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("accepted", "b <= a"))
 
-    def test_missing_solver_aborts_the_run(self):
+    def test_only_complete_programs_need_the_solver(self):
         row = ["example", "sprint", "-check_solver missing-guard-solver", "", ""]
-        with self.assertRaisesRegex(RuntimeError, "Checker: .*missing-guard-solver"):
-            gh.probe("baseline", row, MAXIMUM)
+        for mode in ("baseline", "check"):
+            with self.assertRaisesRegex(RuntimeError, "Checker: .*missing-guard-solver"):
+                gh.probe(mode, row, MAXIMUM)
+        masked = MAXIMUM.replace("(b) ≤ (a)".encode(), b" ? ")
+        hole, = gh.probe("report", row, masked)["holes"]
+        self.assertEqual(hole["guard"]["replacement"]["text"], "b <= a")
+
+    def test_bad_mask_aborts_the_run(self):
+        with self.assertRaisesRegex(RuntimeError, "Named holes"):
+            gh.probe("report", ROW, b"let f x = if ?x then x else x")
+        with patch.object(gh, "probe", return_value="inference_failed"):
+            with self.assertRaisesRegex(ValueError, "expected a hole report"):
+                gh.evaluate_site(ROW, MAXIMUM, [0, 1, "if"])
 
     def test_clause_conjunction(self):
         source = """external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
