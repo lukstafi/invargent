@@ -47,15 +47,21 @@ theorem compare_iff (u v : Term C X) (d : X → Data C) :
   M.equates_iff _ _
 
 def test (a : S) (t : Term C X) : Goal C X :=
-  match M.representative a with
-  | some r => M.compare t (literal r)
+  let xs := M.table
+  match (pick xs a).map Prod.snd with
+  | some r => ⟨M.rulesFrom xs,t,literal r⟩
   | none => reject t
+
+theorem test_eq (a : S) (t : Term C X) : M.test a t =
+    match M.representative a with
+    | some r => M.compare t (literal r)
+    | none => reject t := rfl
 
 /-- No extension of the signature or restriction on substitutions is
     needed. The equation recognizes the requested state on every tree. -/
 theorem test_iff (a : S) (t : Term C X) (d : X → Data C) :
     (M.test a t).Holds d ↔ M.eval (value d t) = a := by
-  unfold test
+  rw [test_eq]
   cases h : M.representative a with
   | some r => rw [M.compare_iff,value_literal,M.eval_representative h]
   | none => simp [M.unreachable h]

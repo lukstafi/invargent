@@ -8,15 +8,16 @@ open Chains
 
 variable {C S : Type} (M : Machine C S) [DecidableEq S]
 
-def rules : List (Hyp C) :=
-  let xs := M.table
+def rulesFrom (xs : Table C S) : List (Hyp C) :=
   (M.candidates xs).filterMap fun e =>
     (fun r => (e.2,r)) <$> (pick xs e.1).map Prod.snd
+
+def rules := M.rulesFrom M.table
 
 theorem mem_rules (e : Hyp C) :
     e ∈ M.rules ↔ ∃ p ∈ M.candidates M.table, ∃ r,
       M.representative p.1 = some r ∧ (p.2,r) = e := by
-  unfold rules
+  unfold rules rulesFrom
   simp only [List.mem_filterMap,Option.map_eq_some,representative]
 
 theorem valid_rules (e : Hyp C) (h : e ∈ M.rules) : M.eval e.1 = M.eval e.2 := by
