@@ -87,6 +87,11 @@ is at most `2k+3` on a source with `k` constants.
 [TinyRigid.target_bound](../TinyRigid/RuleBound.lean) proves that
 `RigidCode.bound q a n` also bounds the reduction with fewer rules.
 
+[The first-symbol machine](../TinyRigid/RuleControls.lean) illustrates the
+dependence on the marker index. For a word of length `n` with `h` true
+bits the specialized target costs exactly `1986n + 2h` units above the
+empty-word instance. Lean checks both rates by kernel reduction.
+
 These results concern written representation size. They do not bound
 execution time, the size of a solving substitution or the length of
 a halting run.
