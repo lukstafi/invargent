@@ -2075,10 +2075,10 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let eq t1 t2 = Terms.A (Num_atom (NumDefs.Eq (t1, t2, dummy_loc))) in
       let opti_max v t1 t2 =
         Terms.A (Num_atom (NumDefs.Opti (NumDefs.diff t1 (lin v), NumDefs.diff t2 (lin v), dummy_loc))) in
-      let make_prob cn =
+      let make_prob ?(nodeadcode = true) cn =
         let q, prefix, cn' = Infer.prenexize_with_prefix cn in
-        let branches = Infer.normalize_guard_cnstrnt q cn' in
-        { GuardAbd.q; prefix; branches;
+        let branches, arms = Infer.normalize_guard_cnstrnt q cn' in
+        { GuardAbd.q; prefix; branches; arms; nodeadcode;
           has_unresolved_local_pred = false; notex_violation = None } in
       (* 1. Incompatible shared-witness control (mirrors NumSTest.ml:1542):
             ∃k ∀n1, n2. (0 ≤ n1 ≤ 1 => n1 ≤ k) ∧ (0 ≤ n2 ≤ 0 => k ≤ n2)
@@ -2233,6 +2233,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
         GuardAbd.q = q_m;
         prefix = [NumQuery.Forall (VarSet.singleton m)];
         branches = [[], [Eqty (TCons (booltype, []), TCons (integertype, [TVar m]), dummy_loc)]];
+        arms = [];
+        nodeadcode = true;
         has_unresolved_local_pred = false;
         notex_violation = None;
       } in
@@ -2314,5 +2316,77 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Abduced [c] ->
          assert_equal GuardAbd.Checks
            (GA.check_else_negation ~env ~comparisons:[c] alt_else)
-       | _ -> assert_failure "expected single-comparison guard (n <= 0) whose else checks"));
+       | _ -> assert_failure "expected single-comparison guard (n <= 0) whose else checks");
+      (* 13. Peer review + round 1 regressions:
+             (a) Single-clause private existential left of universal:
+                 ∃k:Int. ∀n:Int. (0 <= n <= 1 => k = n) must fail, not drop k := n. *)
+      let single_scope_cn =
+        Ex (VarSet.singleton k,
+            All (VarSet.singleton n,
+                 Impl ([leq (cst 0) (lin n); leq (lin n) (cst 1)],
+                       A [eq (lin k) (lin n)]))) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob single_scope_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "∃k ∀n. (0<=n<=1 => k=n) must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on ∃k ∀n. k=n, got Undecided: " ^ msg));
+      (* (b) Shared order and lattice witnesses across clauses must not pass
+             independently: ∃o ∀n. (n<=0 => o=⊥) ∧ (1<=n => o=⊤) must fail. *)
+      let ov = VNam (Order_sort, "o") in
+      let ord_shared_cn =
+        Ex (VarSet.singleton ov,
+            All (VarSet.singleton n,
+                 And [
+                   Impl ([leq (lin n) (cst 0)],
+                         A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Bot, dummy_loc)))]);
+                   Impl ([leq (cst 1) (lin n)],
+                         A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Top, dummy_loc)))]);
+                 ])) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob ord_shared_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "shared order witness o=⊥ ∧ o=⊤ must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on shared order witness, got Undecided: " ^ msg));
+      let lv = VNam (Lattice_sort, "e") in
+      let lat_shared_cn =
+        Ex (VarSet.singleton lv,
+            All (VarSet.singleton n,
+                 And [
+                   Impl ([leq (lin n) (cst 0)],
+                         A [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar lv, LatticeDefs.Bot, dummy_loc)))]);
+                   Impl ([leq (cst 1) (lin n)],
+                         A [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar lv, LatticeDefs.Top, dummy_loc)))]);
+                 ])) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob lat_shared_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "shared lattice witness e=⊥ ∧ e=⊤ must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on shared lattice witness, got Undecided: " ^ msg));
+      (* (c) Incomplete search vs proof of no guard: ∀n:Int. ∃k:Int. 2*k = n
+             in abduce must report Undecided_abd (n = 0 suffices with k = 0),
+             never Failed "no satisfiable comparison guard suffices". *)
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton n) ~entry_prem:[] frac_n with
+       | GuardAbd.Undecided_abd _ -> ()
+       | GuardAbd.Failed msg ->
+         assert_failure ("∀n ∃k:Int. 2k=n must return Undecided_abd, got Failed: " ^ msg)
+       | GuardAbd.No_guard_needed ->
+         assert_failure "∀n ∃k:Int. 2k=n must not return No_guard_needed"
+       | GuardAbd.Abduced cs ->
+         (* If a future improvement finds n = 0, verify it genuinely checks. *)
+         assert_equal GuardAbd.Checks
+           (GA.check_branches ~env ~extra_guard:cs frac_n));
+      (* (d) Discriminating candidate-feasibility control: entry premise 0 <= m
+             is feasible and then has CFalse under 0 <= m (skipping fast_candidate),
+             so only candidate feasibility blocks the vacuous complement m <= -1. *)
+      let cand_feas_prob =
+        make_prob (All (VarSet.singleton m,
+                        Impl ([leq (cst 0) (lin m)], A [CFalse dummy_loc]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m)
+               ~entry_prem:[leq (cst 0) (lin m)] cand_feas_prob with
+       | GuardAbd.Failed msg ->
+         assert_bool msg (not (Aux.contains msg "contradictory"))
+       | _ -> assert_failure "unsatisfiable candidate m <= -1 under 0 <= m must fail"));
 ]

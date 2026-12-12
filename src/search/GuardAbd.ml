@@ -28,6 +28,8 @@ type scoped_problem = {
   q : Defs.quant_ops;
   prefix : NumQuery.quant_block list;
   branches : (Terms.formula * Terms.formula) list;
+  arms : (Terms.formula * Terms.formula * Defs.loc) list;
+  nodeadcode : bool;
   has_unresolved_local_pred : bool;
   notex_violation : string option;
 }
@@ -289,11 +291,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     prem_num : NumDefs.formula;
     concl_num : NumDefs.formula;
     prem_feas : feasibility;
+    prem_sep : sep_formula;
+    concl_sep : sep_formula;
   }
 
   type prepared_problem = {
     live_clauses : prepared_clause list;
     negatives : (NumDefs.formula * loc * feasibility) list;
+    dead_arm_error : string option;
     non_num_error : string option;
     unknown_dead_reason : string option;
   }
@@ -360,12 +365,42 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         if !changed then fixpoint sb' else sb' in
       fixpoint VarMap.empty in
     let global_ex_sb = collect_ex_sb () in
+    (* Check reachability of real-code arms under the active dead-code policy. *)
+    let check_arms () =
+      if not prob.nodeadcode || prob.arms = [] then None, None
+      else
+        List.fold_left (fun (dead_err, unk) (arm_prem, arm_guard, _) ->
+            match dead_err with
+            | Some _ -> dead_err, unk
+            | None ->
+              let more = List.concat_map snd (List.filter (fun (prem2, _) ->
+                  List.for_all (fun a -> List.mem a arm_prem) prem2) pos_brs) in
+              let arm_all = extra_terms @ more @ arm_prem @ arm_guard in
+              if List.exists (function CFalse _ -> true | _ -> false) arm_all then
+                Some "unreachable match arm", unk
+              else
+                match Terms.solve ~use_quants:false ~sb:global_ex_sb prob.q arm_all with
+                | exception Contradiction _ -> Some "unreachable match arm", unk
+                | arm_sep ->
+                  if List.exists (function CFalse _ -> true | _ -> false) arm_sep.cnj_so
+                     || Option.is_none (non_num_sat arm_sep) then
+                    Some "unreachable match arm", unk
+                  else
+                    match check_feasible ~max_rows arm_sep.cnj_num with
+                    | Feas_unsat -> Some "unreachable match arm", unk
+                    | Feas_unknown r ->
+                      dead_err, (match unk with Some _ -> unk | None -> Some r)
+                    | Feas_sat -> dead_err, unk)
+          (None, None) prob.arms in
+    let dead_arm_err, dead_arm_unk = check_arms () in
     let rec go clauses negs non_num_err unk_dead = function
       | [] ->
         { live_clauses = List.rev clauses;
           negatives = List.rev negs;
+          dead_arm_error = dead_arm_err;
           non_num_error = non_num_err;
-          unknown_dead_reason = unk_dead }
+          unknown_dead_reason =
+            (match unk_dead with Some _ -> unk_dead | None -> dead_arm_unk) }
       | (prem, concl) :: rest ->
         let prem_all = extra_terms @ prem in
         if List.exists (function CFalse _ -> true | _ -> false) prem_all then
@@ -454,6 +489,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                             prem_num = prem_sep.cnj_num;
                             concl_num = concl_sep.cnj_num;
                             prem_feas;
+                            prem_sep;
+                            concl_sep;
                           } in
                           go (cl :: clauses) negs non_num_err unk_dead rest in
     go [] [] None None branches
@@ -475,62 +512,79 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
          | _ -> false)
     | NumDefs.Opti _ | NumDefs.Subopti _ -> false
 
+  (* Safely extract defining numeric substitutions from [concl], turning an
+     inconsistent conclusion into [Error msg] instead of raising
+     [Contradiction]. *)
+  let safe_separate_subst q ?(keep = VarSet.empty) concl =
+    try
+      let _, nsb, rem =
+        NumSubst.separate_subst q ~keep ~keep_uni:false ~apply:false concl in
+      Ok (nsb, rem)
+    with Contradiction (_, msg, _, _) -> Error msg
+
   (* Propagate defining sort-correct equalities for existential numeric
      variables across all clauses one substitution at a time so chained
-     equalities cannot drop a link. *)
+     equalities cannot drop a link. Returns [Error (msg, cl)] when a clause's
+     conclusion is itself inconsistent. *)
   let elim_global_defining_existentials q clauses =
     let find_one clauses =
-      let defs = List.map (fun cl ->
-          let _, nsb, _ =
-            NumSubst.separate_subst q ~keep_uni:false ~apply:false cl.concl_num in
-          cl, nsb) clauses in
-      let candidates = List.concat_map (fun (cl, nsb) ->
-          let prem_vs = NumDefs.fvs_formula cl.prem_num in
-          VarMap.fold (fun v t acc ->
-              if q.uni_v v then acc
-              else
-                let rhs_vs = NumDefs.fvs_term t in
-                (* Lift [v := t] globally when every variable in [t] and every
-                   universal in [cl.prem_num] sits left of [v], and either
-                   [cl.raw_prem] dominates every clause mentioning [v] or every
-                   clause mentioning [v] independently defines [v = t]. *)
-                let rhs_in_scope =
-                  not (VarSet.mem v rhs_vs)
-                  && VarSet.for_all (fun u ->
-                      q.cmp_v u v = Left_of || q.cmp_v u v = Same_quant)
-                    rhs_vs in
-                let prem_before_v =
-                  VarSet.for_all (fun u ->
-                      not (q.uni_v u) || q.cmp_v u v = Left_of) prem_vs in
-                let dominates_or_agrees =
-                  List.for_all (fun (cl2, nsb2) ->
-                      let u2 = VarSet.union (NumDefs.fvs_formula cl2.prem_num)
-                          (NumDefs.fvs_formula cl2.concl_num) in
-                      not (VarSet.mem v u2)
-                      || List.for_all (fun a -> List.mem a cl2.raw_prem) cl.raw_prem
-                      || (match VarMap.find_opt v nsb2 with
-                          | Some t2 ->
-                            NumDefs.eq_atom
-                              (NumDefs.Eq (t, t2, dummy_loc))
-                              (NumDefs.Eq (t, t, dummy_loc))
-                          | None -> false))
-                    defs in
-                if rhs_in_scope && prem_before_v && dominates_or_agrees then
-                  let all_uni = VarSet.for_all q.uni_v rhs_vs in
-                  (all_uni, v, t) :: acc
-                else acc)
-            nsb [])
-          defs in
-      match List.find_opt (fun (all_uni, _, _) -> all_uni) candidates with
-      | Some (_, v, t) -> Some (v, t)
-      | None ->
-        match candidates with
-        | (_, v, t) :: _ -> Some (v, t)
-        | [] -> None in
+      let rec collect_defs acc = function
+        | [] -> Ok (List.rev acc)
+        | cl :: rest ->
+          match safe_separate_subst q cl.concl_num with
+          | Error msg -> Error (msg, cl)
+          | Ok (nsb, _) -> collect_defs ((cl, nsb) :: acc) rest in
+      match collect_defs [] clauses with
+      | Error _ as e -> e
+      | Ok defs ->
+        let candidates = List.concat_map (fun (cl, nsb) ->
+            let prem_vs = NumDefs.fvs_formula cl.prem_num in
+            VarMap.fold (fun v t acc ->
+                if q.uni_v v then acc
+                else
+                  let rhs_vs = NumDefs.fvs_term t in
+                  (* Lift [v := t] globally when every variable in [t] and every
+                     universal in [cl.prem_num] sits left of [v], and either
+                     [cl.raw_prem] dominates every clause mentioning [v] or every
+                     clause mentioning [v] independently defines [v = t]. *)
+                  let rhs_in_scope =
+                    not (VarSet.mem v rhs_vs)
+                    && VarSet.for_all (fun u ->
+                        q.cmp_v u v = Left_of || q.cmp_v u v = Same_quant)
+                      rhs_vs in
+                  let prem_before_v =
+                    VarSet.for_all (fun u ->
+                        not (q.uni_v u) || q.cmp_v u v = Left_of) prem_vs in
+                  let dominates_or_agrees =
+                    List.for_all (fun (cl2, nsb2) ->
+                        let u2 = VarSet.union (NumDefs.fvs_formula cl2.prem_num)
+                            (NumDefs.fvs_formula cl2.concl_num) in
+                        not (VarSet.mem v u2)
+                        || List.for_all (fun a -> List.mem a cl2.raw_prem) cl.raw_prem
+                        || (match VarMap.find_opt v nsb2 with
+                            | Some t2 ->
+                              NumDefs.eq_atom
+                                (NumDefs.Eq (t, t2, dummy_loc))
+                                (NumDefs.Eq (t, t, dummy_loc))
+                            | None -> false))
+                      defs in
+                  if rhs_in_scope && prem_before_v && dominates_or_agrees then
+                    let all_uni = VarSet.for_all q.uni_v rhs_vs in
+                    (all_uni, v, t) :: acc
+                  else acc)
+              nsb [])
+            defs in
+        match List.find_opt (fun (all_uni, _, _) -> all_uni) candidates with
+        | Some (_, v, t) -> Ok (Some (v, t))
+        | None ->
+          match candidates with
+          | (_, v, t) :: _ -> Ok (Some (v, t))
+          | [] -> Ok None in
     let rec fixpoint clauses =
       match find_one clauses with
-      | None -> clauses
-      | Some (v, t) ->
+      | Error _ as e -> e
+      | Ok None -> Ok clauses
+      | Ok (Some (v, t)) ->
         let nsb = VarMap.singleton v t in
         let apply_f = List.map (NumDefs.nsubst_atom nsb) in
         let clauses' = List.map (fun cl ->
@@ -542,14 +596,110 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         fixpoint clauses' in
     fixpoint clauses
 
-  (* Substitute defining sort-correct equalities for existential variables that
-     occur only in one clause (not shared with any other clause). *)
+  (* Substitute defining sort-correct equalities for clause-private existential
+     variables only when every variable in the defining term sits at or left of
+     the eliminated witness in the quantifier prefix. Equations with
+     out-of-scope dependencies (e.g. [∃k ∀n. k = n]) are retained for the
+     quantified check instead of dropped. *)
   let elim_clause_private_existentials q shared_ex cl =
     let keep = VarSet.union shared_ex (NumDefs.fvs_formula cl.prem_num) in
-    let _, nsb, rem =
-      NumSubst.separate_subst q ~keep ~keep_uni:false ~apply:true cl.concl_num in
-    if VarMap.is_empty nsb then cl
-    else { cl with concl_num = rem }
+    let rec fixpoint concl =
+      match safe_separate_subst q ~keep concl with
+      | Error msg -> Error msg
+      | Ok (nsb, _) ->
+        let chosen =
+          VarMap.fold (fun v t acc ->
+              match acc with
+              | Some _ -> acc
+              | None ->
+                if q.uni_v v || VarSet.mem v keep then None
+                else
+                  let rhs_vs = NumDefs.fvs_term t in
+                  let in_scope =
+                    not (VarSet.mem v rhs_vs)
+                    && VarSet.for_all (fun u ->
+                        q.cmp_v u v = Left_of || q.cmp_v u v = Same_quant)
+                      rhs_vs in
+                  if in_scope && subsort (NumDefs.term_sort t) (var_sort v) then
+                    Some (v, t)
+                  else None)
+            nsb None in
+        match chosen with
+        | None -> Ok { cl with concl_num = concl }
+        | Some (v, t) ->
+          let sb = VarMap.singleton v t in
+          let concl' = List.filter (fun a -> not (is_taut_num_atom a))
+              (List.map (NumDefs.nsubst_atom sb) concl) in
+          fixpoint concl' in
+    fixpoint cl.concl_num
+
+  let combine_verdicts v1 v2 = match v1, v2 with
+    | Fails _ as f, _ | _, (Fails _ as f) -> f
+    | Undecided _ as u, _ | _, (Undecided _ as u) -> u
+    | Checks, Checks -> Checks
+
+  (* Verify that non-numeric (order/lattice) existential witnesses are not
+     inconsistently constrained across clauses or against inner universals. *)
+  let check_non_num_existentials q live_clauses =
+    List.fold_left (fun acc (Sort.Sort (module S)) ->
+        match acc with
+        | Fails _ -> acc
+        | _ ->
+          let with_parts = List.filter_map (fun cl ->
+              let part = S.part cl.concl_sep in
+              if part = [] then None
+              else
+                let vs = fvs_formula (S.formula_of_sort part) in
+                let ex_vs = VarSet.filter (fun v -> not (q.uni_v v)) vs in
+                Some (cl, part, ex_vs)) live_clauses in
+          let ex_counts = Hashtbl.create 8 in
+          List.iter (fun (_, _, ex_vs) ->
+              VarSet.iter (fun v ->
+                  let c = Option.value (Hashtbl.find_opt ex_counts v) ~default:0 in
+                  Hashtbl.replace ex_counts v (c + 1)) ex_vs)
+            with_parts;
+          let needs_joint (cl, _, ex_vs) =
+            let cl_unis = VarSet.filter q.uni_v
+                (VarSet.union (fvs_formula (unsep_formulas cl.prem_sep))
+                   (fvs_formula (unsep_formulas cl.concl_sep))) in
+            VarSet.exists (fun v ->
+                Option.value (Hashtbl.find_opt ex_counts v) ~default:0 > 1
+                || VarSet.exists (fun u -> q.cmp_v v u = Left_of) cl_unis)
+              ex_vs in
+          let affected = List.filter needs_joint with_parts in
+          if affected = [] then acc
+          else
+            (* If every affected clause's non-numeric conclusion is already
+               entailed by its own premise without choosing a witness, no
+               existential choice is needed. *)
+            let all_entailed = List.for_all (fun (cl, part, _) ->
+                match S.satisfiable (S.part cl.prem_sep) with
+                | Left _ -> true
+                | Right st -> S.implies_cnj st part) affected in
+            if all_entailed then acc
+            else
+              let affected_ex = List.fold_left (fun s (_, _, ev) ->
+                  VarSet.union s ev) VarSet.empty affected in
+              let all_prem_sat = List.for_all (fun (cl, _, _) ->
+                  cl.prem_feas = Feas_sat) affected in
+              let all_prem_unis_right_of_ex = List.for_all (fun (cl, _, _) ->
+                  let prem_unis = VarSet.filter q.uni_v
+                      (fvs_formula (unsep_formulas cl.prem_sep)) in
+                  VarSet.for_all (fun u ->
+                      VarSet.for_all (fun e -> q.cmp_v e u = Left_of) affected_ex)
+                    prem_unis) affected in
+              if all_prem_sat && all_prem_unis_right_of_ex then
+                let combined = List.concat_map (fun (_, part, _) -> part) affected in
+                match S.satisfiable combined with
+                | Left _ ->
+                  Fails (Some "no non-numeric witness satisfies the branch constraints")
+                | Right _ ->
+                  combine_verdicts acc
+                    (Undecided "shared non-numeric existential witness could not be certified")
+              else
+                combine_verdicts acc
+                  (Undecided "shared non-numeric existential witness could not be certified"))
+      Checks non_num_sorts
 
   (* Check a single universal-only clause (no existential variables remain in
      [concl_num]). *)
@@ -603,11 +753,6 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
       | Failure msg when msg = "int_of_big_int" ->
         Undecided "numeric coefficient overflow"
-
-  let combine_verdicts v1 v2 = match v1, v2 with
-    | Fails _ as f, _ | _, (Fails _ as f) -> f
-    | Undecided _ as u, _ | _, (Undecided _ as u) -> u
-    | Checks, Checks -> Checks
 
   (* Check clauses with remaining existential witnesses jointly under
      [prob.prefix], requiring sort-correct integer witnesses before returning
@@ -759,9 +904,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         Undecided "branch contains an unresolved local recursive definition"
       else
         let prep = prepare_problem ~max_rows ~extra_guard prob in
-        match prep.non_num_error with
-        | Some msg -> Fails (Some msg)
-        | None ->
+        match prep.non_num_error, prep.dead_arm_error with
+        | Some msg, _ | None, Some msg -> Fails (Some msg)
+        | None, None ->
           let neg_verdict =
             List.fold_left (fun acc (_, _, feas) ->
                 let v = match feas with
@@ -773,43 +918,62 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           let base_verdict = match prep.unknown_dead_reason with
             | Some r -> combine_verdicts neg_verdict (Undecided r)
             | None -> neg_verdict in
+          let base_verdict =
+            combine_verdicts base_verdict
+              (check_non_num_existentials prob.q prep.live_clauses) in
           match base_verdict with
           | Fails _ as f -> f
           | _ ->
-            let live_clauses =
-              elim_global_defining_existentials prob.q prep.live_clauses in
-            (* Find existential variables occurring in more than one clause. *)
-            let ex_counts = Hashtbl.create 16 in
-            List.iter (fun cl ->
-                let vs = VarSet.filter (fun v -> not (prob.q.uni_v v))
+            match elim_global_defining_existentials prob.q prep.live_clauses with
+            | Error (msg, cl) ->
+              (match cl.prem_feas with
+               | Feas_sat -> Fails (Some msg)
+               | Feas_unknown r -> Undecided r
+               | Feas_unsat -> base_verdict)
+            | Ok live_clauses ->
+              (* Find existential variables occurring in more than one clause. *)
+              let ex_counts = Hashtbl.create 16 in
+              List.iter (fun cl ->
+                  let vs = VarSet.filter (fun v -> not (prob.q.uni_v v))
+                      (VarSet.union (NumDefs.fvs_formula cl.prem_num)
+                         (NumDefs.fvs_formula cl.concl_num)) in
+                  VarSet.iter (fun v ->
+                      let c = Option.value (Hashtbl.find_opt ex_counts v) ~default:0 in
+                      Hashtbl.replace ex_counts v (c + 1)) vs)
+                live_clauses;
+              let shared_ex = Hashtbl.fold (fun v c acc ->
+                  if c > 1 then VarSet.add v acc else acc) ex_counts VarSet.empty in
+              let rec elim_all acc = function
+                | [] -> Ok (List.rev acc)
+                | cl :: rest ->
+                  match elim_clause_private_existentials prob.q shared_ex cl with
+                  | Error msg -> Error (msg, cl)
+                  | Ok cl' ->
+                    let acc = if cl'.concl_num = [] then acc else cl' :: acc in
+                    elim_all acc rest in
+              match elim_all [] live_clauses with
+              | Error (msg, cl) ->
+                (match cl.prem_feas with
+                 | Feas_sat -> Fails (Some msg)
+                 | Feas_unknown r -> Undecided r
+                 | Feas_unsat -> base_verdict)
+              | Ok clauses ->
+                let has_ex cl =
+                  VarSet.exists (fun v -> not (prob.q.uni_v v))
                     (VarSet.union (NumDefs.fvs_formula cl.prem_num)
                        (NumDefs.fvs_formula cl.concl_num)) in
-                VarSet.iter (fun v ->
-                    let c = Option.value (Hashtbl.find_opt ex_counts v) ~default:0 in
-                    Hashtbl.replace ex_counts v (c + 1)) vs)
-              live_clauses;
-            let shared_ex = Hashtbl.fold (fun v c acc ->
-                if c > 1 then VarSet.add v acc else acc) ex_counts VarSet.empty in
-            let clauses =
-              List.filter (fun cl -> cl.concl_num <> [])
-                (List.map (elim_clause_private_existentials prob.q shared_ex)
-                   live_clauses) in
-            let has_ex cl =
-              VarSet.exists (fun v -> not (prob.q.uni_v v))
-                (VarSet.union (NumDefs.fvs_formula cl.prem_num)
-                   (NumDefs.fvs_formula cl.concl_num)) in
-            let ex_clauses, uni_clauses = List.partition has_ex clauses in
-            let uni_verdict =
-              List.fold_left (fun acc cl ->
-                  match acc with
-                  | Fails _ -> acc
-                  | _ -> combine_verdicts acc (check_universal_clause ~max_rows cl))
-                base_verdict uni_clauses in
-            match uni_verdict with
-            | Fails _ as f -> f
-            | _ ->
-              let ex_verdict = check_quantified_group ~max_rows prob ex_clauses in
-              combine_verdicts uni_verdict ex_verdict
+                let ex_clauses, uni_clauses = List.partition has_ex clauses in
+                let uni_verdict =
+                  List.fold_left (fun acc cl ->
+                      match acc with
+                      | Fails _ -> acc
+                      | _ -> combine_verdicts acc (check_universal_clause ~max_rows cl))
+                    base_verdict uni_clauses in
+                match uni_verdict with
+                | Fails _ as f -> f
+                | _ ->
+                  let ex_verdict = check_quantified_group ~max_rows prob ex_clauses in
+                  combine_verdicts uni_verdict ex_verdict
 
   let check_else_negation ~(env : NumEnv.t) ~comparisons else_prob =
     let max_rows = env.knobs.search_max_rows in
@@ -883,7 +1047,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 | Checks -> No_guard_needed
                 | Undecided r when prep.negatives = [] && prep.live_clauses = [] ->
                   Undecided_abd r
-                | Fails _ | Undecided _ ->
+                | (Fails _ | Undecided _) as init_verdict ->
                   let int_guard_vars =
                     VarSet.filter (fun v -> var_sort v = Int_sort) guard_vars in
                   if VarSet.is_empty int_guard_vars then
@@ -892,6 +1056,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                     let hit_limit = ref None in
                     let note_limit msg =
                       if !hit_limit = None then hit_limit := Some msg in
+                    (match init_verdict with
+                     | Undecided r -> note_limit r
+                     | _ -> ());
                     let charge = NumLogic.row_charge (Some max_rows) in
                     let prune cand =
                       let rec loop kept = function
@@ -946,11 +1113,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                             let r_cur = rank (check_else_negation ~env ~comparisons:cur ep) in
                             if r_new > r_cur then Some cand else best in
                     (* Path 1: Fast projection via [NumQuery.project_single_cell]
-                       when there are no [CFalse] negatives and few extrema. *)
-                    let live_clauses =
-                      elim_global_defining_existentials then_prob.q prep.live_clauses in
+                       when there are no [CFalse] negatives, no contradictory
+                       clause conclusions, and few extrema. *)
+                    let live_clauses, has_contra_clause =
+                      match elim_global_defining_existentials then_prob.q prep.live_clauses with
+                      | Ok cls -> cls, false
+                      | Error _ -> prep.live_clauses, true in
                     let fast_candidate =
-                      if prep.negatives <> [] || live_clauses = [] then None
+                      if has_contra_clause || prep.negatives <> [] || live_clauses = [] then None
                       else
                         let all_atoms =
                           entry_num
@@ -1049,11 +1219,20 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                               ~prem_atoms:prem_num loc) prep.negatives in
                       let pos_forbidden =
                         List.concat_map (fun cl ->
-                            let cl = elim_clause_private_existentials then_prob.q VarSet.empty cl in
+                            match elim_clause_private_existentials then_prob.q VarSet.empty cl with
+                            | Error _ ->
+                              let public, hidden_atoms = List.partition (fun a ->
+                                  VarSet.subset (NumDefs.fvs_atom a) int_guard_vars) cl.prem_num in
+                              project_forbidden
+                                ~seeds:(if hidden_atoms = [] then public else hidden_atoms)
+                                ~prem_atoms:cl.prem_num dummy_loc
+                            | Ok cl ->
                             let ex_in_concl =
                               VarSet.exists (fun v -> not (then_prob.q.uni_v v))
                                 (NumDefs.fvs_formula cl.concl_num) in
-                            if ex_in_concl then []
+                            if ex_in_concl then (
+                              note_limit "branch has existential numeric constraints outside guard proposal";
+                              [])
                             else
                               let prem_st =
                                 try

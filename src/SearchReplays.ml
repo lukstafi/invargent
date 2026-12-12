@@ -17,11 +17,13 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
   let prepare_guard_problem (inp : Infer.guard_branch_input) =
     try
       let q, prefix, cn = Infer.prenexize_with_prefix inp.gb_cn in
-      let branches = Infer.normalize_guard_cnstrnt q cn in
+      let branches, arms = Infer.normalize_guard_cnstrnt q cn in
       Ok {
         GuardAbd.q;
         prefix;
         branches;
+        arms;
+        nodeadcode = !Defs.nodeadcode || !Defs.force_nodeadcode;
         has_unresolved_local_pred = inp.gb_has_unresolved_local_pred;
         notex_violation = None;
       }

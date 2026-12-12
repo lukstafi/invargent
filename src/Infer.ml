@@ -832,7 +832,7 @@ type guard_hole_info = {
   gh_then_chis : int * int;
   gh_then_holes : bool;
   gh_else : (cnstrnt * (int * int) * bool) option;
-  gh_ex_link : bool;
+  gh_ex_link : (int * int * typ * loc) option;
 }
 
 type hole_observation = {
@@ -1825,7 +1825,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       when Option.is_some (guard_if_arms cls) ->
       let kind, q_loc, e1, e2 = match guard_if_arms cls with
         | Some x -> x | None -> assert false in
-      let ex_link_cn = match fn with
+      let ex_link_info, outer_cn = match fn with
         | ExLam (ety_id, _, _) ->
           let a0 = fresh_typ_var () in
           let t0 = TVar a0 in
@@ -1834,23 +1834,29 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             with Not_found -> assert false in
           let a1 = fresh_typ_var () in
           let t1 = TVar a1 in
-          Some (Ex (vars_of_list [a0; a1],
-                    A [RetType (t, t0, loc);
-                       Eqty (t0, TCons (Extype ety_id, [t1]), loc);
-                       PredVarU (chi_id, t1, loc)]))
-        | _ -> None in
-      let outer_cn = match ex_link_cn with Some cn -> cn | None -> A [] in
+          Some (ety_id, chi_id, t1, loc),
+          Ex (vars_of_list [a0; a1],
+              A [RetType (t, t0, loc);
+                 Eqty (t0, TCons (Extype ety_id, [t1]), loc);
+                 PredVarU (chi_id, t1, loc)])
+        | _ -> None, A [] in
       let oe = match holes with
         | Some recorded when not !detached_mode ->
           let locals, outer = split_gamma gamma in
           let gh_then_cn, gh_then_chis, gh_else_cn, gh_else_chis =
-            match ex_link_cn with
-            | Some _ ->
+            match ex_link_info with
+            | Some (_, chi_id, t1, ex_loc) ->
               let a_t = fresh_typ_var () and a_e = fresh_typ_var () in
               let cn_t, chi_t = gen_detached scope gamma (TVar a_t) e1 in
               let cn_e, chi_e = gen_detached scope gamma (TVar a_e) e2 in
-              Ex (VarSet.singleton a_t, cn_t), chi_t,
-              Ex (VarSet.singleton a_e, cn_e), chi_e
+              (* Connect each detached arm's payload to the solved package's
+                 type and postcondition while keeping branch-local witnesses. *)
+              Ex (VarSet.singleton a_t,
+                  cn_and cn_t (A [PredVarB (chi_id, TVar a_t, t1, ex_loc)])),
+              chi_t,
+              Ex (VarSet.singleton a_e,
+                  cn_and cn_e (A [PredVarB (chi_id, TVar a_e, t1, ex_loc)])),
+              chi_e
             | None ->
               let cn_t, chi_t = gen_detached scope gamma t e1 in
               let cn_e, chi_e = gen_detached scope gamma t e2 in
@@ -1861,7 +1867,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_then_chis;
             gh_then_holes = (expr_holes e1 <> []);
             gh_else = Some (gh_else_cn, gh_else_chis, expr_holes e2 <> []);
-            gh_ex_link = Option.is_some ex_link_cn;
+            gh_ex_link = ex_link_info;
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -2235,7 +2241,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             gh_then_chis;
             gh_then_holes = (expr_holes e <> []);
             gh_else = None;
-            gh_ex_link = false;
+            gh_ex_link = None;
           } in
           incr next_hole_id;
           let hole_id = !next_hole_id in
@@ -3447,7 +3453,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
         | a :: rest -> go vs_acc (a :: atoms_acc) rest in
       go VarSet.empty [] (subst_f atoms) in
     let rec walk = function
-      | ArmCheck _ -> And []
+      | ArmCheck lc -> ArmCheck lc
       | A atoms ->
         let vs, atoms' = expand_atoms atoms in
         if VarSet.is_empty vs then A atoms' else Ex (vs, A atoms')
@@ -3583,8 +3589,19 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
              sch_prem_raw
              @ subst_formula typ_sb (sep_formula base_given_sep @ others base_given @ local_preconds) in
            let base_requires_raw =
-             if gh.gh_ex_link then []
-             else subst_formula typ_sb (sep_formula requires_sep @ others base_requires) in
+             subst_formula typ_sb (sep_formula requires_sep @ others base_requires) in
+           let unwritten_eif_unconstrained =
+             match gh.gh_ex_link with
+             | None -> false
+             | Some (ety_id, chi_id, _, _) ->
+               let pkg_entry =
+                 match List.assoc_opt chi_id solved_packages with
+                 | Some _ as s -> s
+                 | None -> Hashtbl.find_opt sigma (Extype ety_id) in
+               match pkg_entry with
+               | Some (_, [], [TVar v], _, pvs) -> not (List.mem v pvs)
+               | Some _ -> false
+               | None -> true in
            let scheme_fvs_raw (vs, phi, ty) =
              VarSet.diff (VarSet.union (fvs_typ ty) (fvs_formula phi)) (vars_of_list vs) in
            let raw_goal = subst_typ typ_sb (subst_typ sb h.hole_goal) in
@@ -3640,7 +3657,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
              VarSet.filter (fun v -> var_sort v = Type_sort) ex_enclosing in
            let check_joint_if_result comps_raw =
              match gh.gh_kind, gh.gh_ex_link, else_body_opt with
-             | Guard_if, false, Some (else_cn, else_unres)
+             | Guard_if, None, Some (else_cn, else_unres)
                when not (VarSet.is_empty ex_typ_enclosing) ->
                let then_cn, then_unres = then_body in
                let comps_terms = List.map (fun a -> Terms.A (Num_atom a)) comps_raw in
@@ -3671,11 +3688,16 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
              mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
                ~else_status:None ~edit:None ~reason:(Some msg)
            | Guard_no_guard_needed ->
-             let else_status = match gh.gh_else with
-               | None -> None
-               | Some _ -> Some Holes.Else_unreachable in
-             mk_guard Holes.Guard_not_needed ~comparisons:[] ~carriers:[]
-               ~else_status ~edit:None ~reason:None
+             if unwritten_eif_unconstrained then
+               mk_guard Holes.Guard_undecided ~comparisons:[] ~carriers:[]
+                 ~else_status:None ~edit:None
+                 ~reason:(Some "unwritten eif has no written existential result type")
+             else
+               let else_status = match gh.gh_else with
+                 | None -> None
+                 | Some _ -> Some Holes.Else_unreachable in
+               mk_guard Holes.Guard_not_needed ~comparisons:[] ~carriers:[]
+                 ~else_status ~edit:None ~reason:None
            | Guard_abduced comps_raw ->
              let else_status = match gh.gh_else, else_input_opt with
                | None, _ -> None
@@ -3684,6 +3706,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ~item ~scheme ~written ~c
                | Some _, Some ei ->
                  let v_else = gs.gs_check_else_negation ~comparisons:comps_raw ei in
                  let v_final = match v_else with
+                   | Guard_checks when unwritten_eif_unconstrained ->
+                     Guard_check_undecided "unwritten eif has no written existential result type"
                    | Guard_checks -> check_joint_if_result comps_raw
                    | v -> v in
                  (match v_final with
@@ -8268,10 +8292,10 @@ let normalize q cn =
   exty_res_chi, brs
 
 let normalize_guard_cnstrnt q cn =
-  let _, brs, _ =
+  let _, brs, arms =
     normalize_with_arms_inner ~allow_dead:true ~run_triggers:false
       ~keep_notex:true ~dead_hint:(ref false) q cn in
-  brs
+  brs, arms
 
 let vs_hist_alien_term increase = function
   | Num_term t -> NumDefs.iter_term_vars increase t

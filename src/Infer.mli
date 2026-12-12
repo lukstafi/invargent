@@ -217,8 +217,10 @@ val prenexize : cnstrnt -> Defs.quant_ops * cnstrnt
 val prenexize_with_prefix :
   cnstrnt -> Defs.quant_ops * NumQuery.quant_block list * cnstrnt
 (** Normalize a detached guard-hole branch constraint without running opening
-    triggers or dropping [NotEx] atoms (#432). *)
-val normalize_guard_cnstrnt : Defs.quant_ops -> cnstrnt -> branch list
+    triggers or dropping [NotEx] atoms, returning both branches and real-code
+    arm premises (#432). *)
+val normalize_guard_cnstrnt :
+  Defs.quant_ops -> cnstrnt -> branch list * arm_premise list
 (** Returns a map from existential type to the unary predicate variable
     in which it will appear as result type. *)
 val normalize :

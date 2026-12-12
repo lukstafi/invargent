@@ -1423,6 +1423,24 @@ let assert_hole_report ?(args = []) source expected =
   assert_equal ~printer:Fun.id "" err;
   assert_equal ~printer:Fun.id expected out
 
+let apply_guard source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let reports = ref [] in
+  ignore (infer_program ~check:false
+            ~on_holes:(fun rs -> reports := rs @ !reports)
+            (InvarGenT.parse (Lexing.from_string source)));
+  let r = match List.filter (fun r -> r.Holes.guard <> None) !reports with
+    | [r] -> r
+    | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d" (List.length rs)) in
+  match Holes.guard_replacement ~source r with
+  | None -> assert_failure "expected a single-comparison guard replacement"
+  | Some rep ->
+    let beg = rep.Holes.rep_start.Lexing.pos_cnum
+    and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
+    String.sub source 0 beg ^ rep.Holes.rep_text ^
+    String.sub source end_ (String.length source - end_)
+
 let hole_bad = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> ?
 |hole}
@@ -4020,23 +4038,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         json_out;
       (* Splice the returned byte range, check under the written scheme, and run
          the generated OCaml on tie and both strict orderings. *)
-      Terms.reset_state ();
-      Infer.reset_state ();
-      let reports = ref [] in
-      ignore (infer_program ~check:false
-                ~on_holes:(fun rs -> reports := rs @ !reports)
-                (InvarGenT.parse (Lexing.from_string src)));
-      let g_rep = match List.filter (fun r -> r.Holes.guard <> None) !reports with
-        | [r] -> r
-        | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d" (List.length rs)) in
-      let rep = match Holes.guard_replacement ~source:src g_rep with
-        | Some r -> r
-        | None -> assert_failure "expected a single-comparison guard replacement" in
-      let beg = rep.Holes.rep_start.Lexing.pos_cnum
-      and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
-      let spliced =
-        String.sub src 0 beg ^ rep.Holes.rep_text ^
-        String.sub src end_ (String.length src - end_) in
+      let spliced = apply_guard src in
       assert_bool ("unexpected spliced source:\n" ^ spliced)
         (contains spliced "if b <= a then a else b");
       let run_src = spliced ^ {hole|
@@ -4048,23 +4050,6 @@ let _ = print_int (bad 2 5)
       let _, annot = infer_source run_src in
       check_and_run ~expect_output:"3\n5\n5\n" annot);
   "#432 guard: written AVL create and rotr eif ?, hl/hr splice, and Node 4th-arg requires" >:: (fun () ->
-      let apply_guard source =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let reports = ref [] in
-        ignore (infer_program ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (InvarGenT.parse (Lexing.from_string source)));
-        let r = match List.filter (fun r -> r.Holes.guard <> None) !reports with
-          | [r] -> r
-          | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d" (List.length rs)) in
-        match Holes.guard_replacement ~source r with
-        | None -> assert_failure "expected a guard replacement"
-        | Some rep ->
-          let beg = rep.Holes.rep_start.Lexing.pos_cnum
-          and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
-          String.sub source 0 beg ^ rep.Holes.rep_text ^
-          String.sub source end_ (String.length source - end_) in
       (* 1. Written AVL create: index-only report with l/r carriers, checks else, no raw l <= r edit. *)
       let create_src = avl_before "let create" ^ {hole|let create :
    ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
@@ -4145,23 +4130,6 @@ let _ = print_int (bad 2 5)
       assert_bool rotr_out (contains rotr_out "else branch: checks under negation");
       assert_bool rotr_out (contains rotr_out "edit withheld:"));
   "#432 guard: when ? on binomial_heap, avl_tree_merge3, shadowing, wildcard, and operand hole" >:: (fun () ->
-      let apply_guard source =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let reports = ref [] in
-        ignore (infer_program ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  (InvarGenT.parse (Lexing.from_string source)));
-        let r = match List.filter (fun r -> r.Holes.guard <> None) !reports with
-          | [r] -> r
-          | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d" (List.length rs)) in
-        match Holes.guard_replacement ~source r with
-        | None -> assert_failure "expected a guard replacement"
-        | Some rep ->
-          let beg = rep.Holes.rep_start.Lexing.pos_cnum
-          and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
-          String.sub source 0 beg ^ rep.Holes.rep_text ^
-          String.sub source end_ (String.length source - end_) in
       (* 1. binomial_heap ins_tree when ? splices i + 1 <= j and checks. *)
       let bh_src =
         replace_once ~sub:"| i, j when i+1<=j -> HCons (t, ts)"
@@ -4312,7 +4280,75 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_bool ok_if_out (contains ok_if_out "guard (if): 1 ≤ n");
       assert_bool ok_if_out (contains ok_if_out "else branch: checks under negation");
-      assert_bool ok_if_out (contains ok_if_out "suggest: 1 <= x"));
+      assert_bool ok_if_out (contains ok_if_out "suggest: 1 <= x");
+      (* 5. Contradictory else preserves the abduced then condition (not Unavailable),
+            and contradictory then reports guard failure (not Unavailable). *)
+      let contra_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else need_pos 0
+|hole} in
+      let status, ce_out, err, _ = run_hole_cli contra_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool ce_out (contains ce_out "guard (if): 1 ≤ n");
+      assert_bool ce_out (contains ce_out "else branch: does not check under negation");
+      assert_bool ce_out (not (contains ce_out "suggest:"));
+      assert_bool ce_out (not (contains ce_out "unavailable:"));
+      let contra_then = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos 0 else 0
+|hole} in
+      let status, ct_out, err, _ = run_hole_cli contra_then in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool ct_out (contains ct_out "guard (if): no guard found");
+      assert_bool ct_out (not (contains ct_out "unavailable:"));
+      (* 6. Unreachable inner real-code arm in else fails under default flags
+            and succeeds (with spliceable edit) under -allow_dead_code. *)
+      let dead_inner_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 1 <= x then 0 else 0)
+|hole} in
+      let status, dead_out, _, _ = run_hole_cli dead_inner_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool dead_out (contains dead_out "guard (if): 1 ≤ n");
+      assert_bool dead_out (contains dead_out "else branch: does not check under negation (unreachable match arm)");
+      assert_bool dead_out (not (contains dead_out "suggest:"));
+      let status, allow_out, _, _ = run_hole_cli ~args:["-allow_dead_code"] dead_inner_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool allow_out (contains allow_out "else branch: checks under negation");
+      assert_bool allow_out (contains allow_out "suggest: 1 <= x");
+      let dead_spliced =
+        replace_once ~sub:"if ? then" ~by:"if 1 <= x then" dead_inner_else in
+      let status_def, out_def = run_invargent_cli_on_source [] dead_spliced in
+      assert_bool ("default flags must reject spliced dead inner arm:\n" ^ out_def)
+        (status_def <> Unix.WEXITED 0);
+      let status_allow, out_allow =
+        run_invargent_cli_on_source ["-allow_dead_code"] dead_spliced in
+      assert_equal ~msg:out_allow ~printer:pr_process_status
+        (Unix.WEXITED 0) status_allow;
+      (* 7. Unwritten eif ? with downstream consumer must not certify an edit
+            when the solved existential package is unconstrained. *)
+      let unwritten_eif_consumer = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let only_zero : Integer 0 → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let y = eif ? then need_pos x else 1 in
+  only_zero y
+|hole} in
+      let status, eif_out, _, _ = run_hole_cli unwritten_eif_consumer in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool eif_out (contains eif_out "guard (eif): 1 ≤ n");
+      assert_bool eif_out (contains eif_out "else branch: undecided under negation (unwritten eif has no written existential result type)");
+      assert_bool eif_out (not (contains eif_out "suggest:"));
+      let unwritten_eif_triv = {hole|external let only_zero : Integer 0 → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let y = eif ? then 1 else 0 in
+  only_zero y
+|hole} in
+      let status, eif_t_out, _, _ = run_hole_cli unwritten_eif_triv in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool eif_t_out (contains eif_t_out "guard (eif): undecided (unwritten eif has no written existential result type)");
+      assert_bool eif_t_out (not (contains eif_t_out "no guard needed")));
   "#432 guard: syntax, spacing, holed bodies, rigid refusal, UTF-8, CLI, and refusals" >:: (fun () ->
       (* 1. Parenthesized if (?) stays an ordinary Boolean expression hole, not a guard hole. *)
       let paren_src = "let f : Bool = if (?) then True else False\n" in
