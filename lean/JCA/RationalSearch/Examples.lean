@@ -1,4 +1,4 @@
-import JCA.RationalSearch.Fast
+import JCA.RationalSearch.Scan
 
 namespace JCA.RationalSearch.Examples
 
@@ -20,6 +20,8 @@ def seek (P : RationalWire.Plain rank Unit) (k : Nat) :=
 
 #guard (seek loop 0).isSome == false
 #guard (seek loop 1).isSome
+#guard (scan letters names L loop 1).isSome
+#guard (scan letters names L loop 4).isSome
 
 def x : Term (Fin 3) := .hole 0
 def y : Term (Fin 3) := .hole 1
@@ -38,6 +40,8 @@ def cycles : System :=
 
 def impossible : RationalWire.Plain rank Unit :=
   ⟨fun _ => ⟨u,L.atom⟩,fun _ => ⟨u,L.pair u u⟩⟩
+
+#guard !(scan letters names L impossible 1).isSome
 
 theorem rejected : ¬ impossible.Yes := by
   rintro ⟨B,E,h⟩

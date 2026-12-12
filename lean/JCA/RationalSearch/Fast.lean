@@ -1,5 +1,5 @@
 import JCA.RationalSearch.Flatten
-import JCA.RationalSearch.Plain
+import JCA.RationalSearch.Search
 
 namespace JCA.RationalSearch
 variable {S X B : Type} {rank : S → Nat} [DecidableEq S] [DecidableEq X]

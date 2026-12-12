@@ -15,3 +15,5 @@ import JCA.RationalSearch.Compare
 import JCA.RationalSearch.Flatten
 import JCA.RationalSearch.Fast
 import JCA.RationalSearch.Examples
+import JCA.RationalSearch.Visit
+import JCA.RationalSearch.Scan

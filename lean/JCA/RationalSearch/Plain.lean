@@ -1,4 +1,4 @@
-import JCA.RationalSearch.Search
+import JCA.RationalSearch.Visit
 import JCA.RationalWire.Pack
 
 namespace JCA.RationalSearch
@@ -24,23 +24,30 @@ theorem plain_iff (A : Alphabet S) (P : RationalWire.Plain rank X) :
     (∃ n, (plainStage ss xs P n).isSome = true) ↔ P.Yes :=
   search_iff ss xs (fun b => [P.D b]) (fun b => [P.C b]) A
 
-/-- In the packed format each branch has one premise and one
-    conclusion equation. Return a single answer equation too. -/
-def packedStage (L : RationalWire.Alphabet rank) (P : RationalWire.Plain rank X) (n : Nat) :=
-  (plainStage ss xs P n).map L.pack
-
 def alphabet (L : RationalWire.Alphabet rank) : Alphabet S :=
   ⟨L.a,L.f,by intro eq; have h := L.nullary; rw [eq,L.binary] at h; contradiction⟩
+
+/-- In the packed format each branch has one premise and one
+    conclusion equation. Return a single answer equation too. The
+    search stops generating candidates on its first success. -/
+def packedStage (L : RationalWire.Alphabet rank) (P : RationalWire.Plain rank X) (n : Nat) :=
+  (tryStage ss xs (alphabet L) (fun b => [P.D b]) (fun b => [P.C b]) n).map L.pack
+
+theorem packedStage_eq (L : RationalWire.Alphabet rank) (P : RationalWire.Plain rank X) (n : Nat) :
+    packedStage ss xs L P n = (plainStage ss xs P n).map L.pack := by
+  rw [packedStage,tryStage_eq]
+  rfl
 
 theorem packed_sound (L : RationalWire.Alphabet rank) (P : RationalWire.Plain rank X)
     {n : Nat} {e : Eqn rank (X ⊕ (Fin n ⊕ Fin n))}
     (hit : packedStage ss xs L P n = some e) :
     ∀ b, RationalReplay.Satisfies [P.D b] [P.C b] (Rational.projects [e]) := by
+  rw [packedStage_eq] at hit
   obtain ⟨E,h,rfl⟩ := Option.map_eq_some'.mp hit
   exact (accepts_one L _ _ _).mpr (stage_sound ss xs _ _ (alphabet L) h)
 
 theorem packed_iff (L : RationalWire.Alphabet rank) (P : RationalWire.Plain rank X) :
     (∃ n, (packedStage ss xs L P n).isSome = true) ↔ P.Yes := by
-  simpa [packedStage] using plain_iff ss xs (alphabet L) P
+  simpa [packedStage_eq] using plain_iff ss xs (alphabet L) P
 
 end JCA.RationalSearch
