@@ -50,3 +50,4 @@ import JCA.OffsetRun.CurveDecode
 import JCA.OffsetRun.CurveMeter
 import JCA.OffsetRun.CurveSize
 import JCA.OffsetRun.Fourth
+import JCA.OffsetRun.CurveSAT
