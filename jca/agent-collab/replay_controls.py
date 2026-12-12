@@ -1249,6 +1249,12 @@ def run_control(
             process.wait()
             raise
         finally:
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
             if sup_w_fd is not None:
                 try:
                     os.close(sup_w_fd)
