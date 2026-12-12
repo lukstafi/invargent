@@ -10,3 +10,5 @@ import JCA.BinaryCode.Correct
 import JCA.BinaryCode.Wide.Encode
 import JCA.BinaryCode.Wide.Decode
 import JCA.BinaryCode.Apply.Smallest
+import JCA.BinaryCode.Wide.Correct
+import JCA.BinaryCode.Branching
