@@ -1,6 +1,7 @@
 import JCA.LocalSlots.Cost
 import JCA.LocalSlots.Single
 import JCA.LocalSlots.Rates
+import JCA.LocalSlots.Remember
 import JCA.LocalSlots.Uniform
 import JCA.Restricted.Probe
 
@@ -63,6 +64,29 @@ theorem trained : Learn.Ready [examplePins.donor] (training 2) :=
 
 theorem converged (k : Nat) (h : 2 ≤ k) : training k = training 2 :=
   Learn.stable _ _ trained h
+
+namespace Example
+
+def learned := (Cache.empty 4 2 2).remember (PinsP 2) (Colours.alphabet 2)
+  (examplePins.scheme 2 (Nat.le_refl _))
+
+def untrusted := (Cache.empty 4 2 2).remember (PinsP 2) (Colours.alphabet 2) (fun _ => hole 0)
+
+def outcome {k p d : Nat} (c : Cache k p d) (m : Nat) :=
+  match query c (PinsP m) (Colours.alphabet 2) with
+  | .outside => 0
+  | .miss => 1
+  | .found q => if Restricted.check (PinsP m) q then 2 else 3
+
+#guard outcome learned 1 == 1
+#guard outcome learned 2 == 2
+#guard outcome learned 5 == 2
+#guard outcome untrusted 2 == 1
+#guard outcome (Cache.empty 2 2 2) 2 == 0
+#guard outcome (Cache.empty 4 0 2) 2 == 0
+#guard outcome (Cache.empty 4 2 1) 2 == 0
+
+end Example
 
 namespace Universal
 
