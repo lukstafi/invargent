@@ -103,3 +103,4 @@ import JCA.PurePin.Translate
 import JCA.PurePin.Criterion
 import JCA.PurePin.Count
 import JCA.PurePin.Blocks
+import JCA.PurePin.Instance
