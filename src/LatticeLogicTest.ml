@@ -784,6 +784,32 @@ let tests = "LatticeLogic" >::: [
     assert_bool "consequence derived via rigid-equated fresh var stays rejected"
       (specializes_rigid ~is_rigid ~can_elim st_alias cnj_prov_eq st_prov_eq));
 
+  "#598: specializes_rigid across lattice bounds" >::: (
+    let poset = poset_exn [["P"; "Q"]] in
+    let e = lv "e" and f = lv "f" and g = lv "g" in
+    let a = lv "e_app" and b = lv "f_app" in
+    let is_rigid x = x = v "e" in
+    let can_elim _ x = x <> v "f" && not (is_rigid x) in
+    let case name premise req expected =
+      name >:: (fun () ->
+        let st1 = satisfiable_exn ~poset premise in
+        let st2 = satisfiable_exn ~poset ~state:st1 req in
+        assert_equal ~printer:string_of_bool expected
+          (specializes_rigid ~poset ~is_rigid ~can_elim st1 req st2)) in
+    let visible = [leq e f; leq f g] and hidden = [leq e f; leq e g] in
+    let comp = [eq g a; eq (meet a b) Bot; eq (join a b) Top] in
+    let use_p = [eq g a; leq a (c "P")] in
+    [
+      case "complement above a visible bound" visible comp false;
+      case "complement above a hidden bound" hidden comp true;
+      case "visible interval" (leq g (c "Q") :: visible) use_p false;
+      case "hidden interval" (leq e (c "Q") :: leq g (c "Q") :: hidden) use_p true;
+      case "a visible alias of a rigid cannot shield a local"
+        [eq e f; leq f g] use_p true;
+      case "a visible operand does not hide a rigid operand"
+        [leq (meet e f) g] use_p true;
+    ]);
+
   "#349: LatticeLogic.find_witness and SearchConfig.find_lattice_witness controls" >:: (fun () ->
     let p6 = poset_exn [["A"]; ["B"]; ["C"]; ["D"]; ["E"]; ["F"]] in
     let e = v "e" and h = v "h" in
