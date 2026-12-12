@@ -136,3 +136,4 @@ import JCA.RationalWire.Final
 import JCA.Counter.Machine
 import JCA.RationalWire.Fixed
 import JCA.RationalWire.Controls
+import JCA.Counter.Syntax
