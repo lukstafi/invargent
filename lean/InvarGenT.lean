@@ -17,3 +17,4 @@ import InvarGenT.Contexts
 import InvarGenT.Reduction
 import InvarGenT.Packages
 import InvarGenT.Invariants
+import InvarGenT.Closure.Iteration
