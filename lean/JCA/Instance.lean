@@ -7,3 +7,6 @@ import JCA.Instance.Control
 import JCA.Instance.Witness
 import JCA.Instance.Graph
 import JCA.Instance.MacroSize
+import JCA.Instance.SourceSize
+import JCA.Instance.RowSize
+import JCA.Instance.Size
