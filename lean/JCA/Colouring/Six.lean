@@ -109,7 +109,7 @@ theorem active {B : Terms rank n} (scope : Strategy (U n b) B) (t : Tree rank) :
 
 theorem sound (ans : Answer b K G) : G.Colourable := by
   obtain ⟨B,scope,_,relevant⟩ := (one_iff K.alphabet _ _ _).mp ans
-  have access : K.Reads (feed b K n) (B (y n)) := by
+  have access : K.Reads K.raw (feed b K n) (B (y n)) := by
     intro i here
     obtain ⟨univ,lt⟩ := scope.2 _ (y_output b) i here
     obtain ⟨j,rfl⟩ := before_y b i univ lt

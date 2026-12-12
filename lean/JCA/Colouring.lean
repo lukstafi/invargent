@@ -10,3 +10,4 @@ import JCA.Colouring.Names
 import JCA.Colouring.Untagged
 import JCA.Colouring.Earlier
 import JCA.Colouring.Controls
+import JCA.Colouring.Triples

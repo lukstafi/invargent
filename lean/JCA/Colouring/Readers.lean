@@ -1,20 +1,20 @@
 import JCA.Colouring.Palette
 
-/- Reading six inputs of the form f(f(cᵢ,cⱼ),t). An open term evaluated
+/- Reading inputs of the form f(labelⱼ,t). An open term evaluated
    at those inputs cannot project out the final coordinate t. -/
 namespace JCA.Colouring.Kit
 open Pattern
-variable {S X E : Type} {rank : S → Nat} (K : Kit rank)
+variable {S X E J : Type} {rank : S → Nat} (K : Kit rank)
 
 def raw (j : Fin 6) := K.fork (K.colour (arc j).1) (K.colour (arc j).2)
 def input (j : Fin 6) (t : Tree rank) := K.fork (K.raw j) t
 
-def Reads (θ : Tree rank → X → Tree rank) (p : Pattern rank X) :=
-  ∀ i, occurs i p → ∃ j, ∀ t, θ t i = K.input j t
+def Reads (labels : J → Tree rank) (θ : Tree rank → X → Tree rank) (p : Pattern rank X) :=
+  ∀ i, occurs i p → ∃ j, ∀ t, θ t i = K.fork (labels j) t
 
-variable {θ : Tree rank → X → Tree rank} {p : Pattern rank X}
+variable {labels : J → Tree rank} {θ : Tree rank → X → Tree rank} {p : Pattern rank X}
 
-theorem no_projection (ok : K.Reads θ p) : ¬ ∀ t, p.eval (θ t) = t := by
+theorem no_projection (ok : K.Reads labels θ p) : ¬ ∀ t, p.eval (θ t) = t := by
   intro all
   cases p with
   | hole i =>
@@ -25,11 +25,11 @@ theorem no_projection (ok : K.Reads θ p) : ¬ ∀ t, p.eval (θ t) = t := by
     exact ne _ (all t).symm
 
 /-- A root matching a pair uniformly must be an input or expose two
-    subterms, each still restricted to the six inputs. -/
-theorem decompose {a b : Tree rank → Tree rank} (ok : K.Reads θ p)
+    subterms, each still restricted to the same inputs. -/
+theorem decompose {a b : Tree rank → Tree rank} (ok : K.Reads labels θ p)
     (eq : ∀ t, p.eval (θ t) = K.fork (a t) (b t)) :
-    (∃ j, ∀ t, a t = K.raw j ∧ b t = t) ∨
-    (∃ l r, K.Reads θ l ∧ K.Reads θ r ∧ ∀ t, l.eval (θ t) = a t ∧ r.eval (θ t) = b t) := by
+    (∃ j, ∀ t, a t = labels j ∧ b t = t) ∨
+    (∃ l r, K.Reads labels θ l ∧ K.Reads labels θ r ∧ ∀ t, l.eval (θ t) = a t ∧ r.eval (θ t) = b t) := by
   cases p with
   | hole i =>
     obtain ⟨j,value⟩ := ok i rfl
@@ -43,8 +43,8 @@ theorem decompose {a b : Tree rank → Tree rank} (ok : K.Reads θ p)
     have children := eq_of_heq (Tree.node.inj (eq t)).2
     exact ⟨congrFun children K.fst,congrFun children K.snd⟩
 
-theorem whole_input {a : Tree rank → Tree rank} (ok : K.Reads θ p)
-    (eq : ∀ t, p.eval (θ t) = K.fork (a t) t) : ∃ j, ∀ t, a t = K.raw j := by
+theorem whole_input {a : Tree rank → Tree rank} (ok : K.Reads labels θ p)
+    (eq : ∀ t, p.eval (θ t) = K.fork (a t) t) : ∃ j, ∀ t, a t = labels j := by
   rcases K.decompose (a := a) (b := id) ok eq with ⟨j,head⟩ | ⟨_,_,_,tail,both⟩
   · exact ⟨j,fun t => (head t).1⟩
   · exact (K.no_projection tail (fun t => (both t).2)).elim
@@ -60,10 +60,10 @@ theorem no_tail (a : E → Tree rank → Tree rank) (edges : List E) :
   | cons => exact K.fork_ne _ _ (eq K.atom)
 
 /-- Each position in a uniformly correct output chooses one fixed
-    ordered pair, even if the proposed vertex colours depend on t. -/
-theorem rigid {a : E → Tree rank → Tree rank} {edges : List E} (ok : K.Reads θ p)
+    label, even if the proposed entries depend on t. -/
+theorem rigid {a : E → Tree rank → Tree rank} {edges : List E} (ok : K.Reads labels θ p)
     (eq : ∀ t, p.eval (θ t) = K.output a edges t) :
-    ∀ e ∈ edges, ∃ j, ∀ t, a e t = K.raw j := by
+    ∀ e ∈ edges, ∃ j, ∀ t, a e t = labels j := by
   induction edges generalizing p with
   | nil => simp
   | cons e edges ih =>
