@@ -3614,6 +3614,41 @@ let tests = "NumLogic" >::: [
     assert_bool (Printf.sprintf "used %d variable comparisons" !comparisons)
       (!comparisons < 16 * n));
 
+  "#603: a disjoint substitution shares the equation map" >:: (fun () ->
+    let v i = VId (Int_sort, i) in
+    let eqs = MonMap.singleton [v 0] ([[v 1], !/1], !/0, dummy_loc) in
+    let sb = MonMap.singleton [v 2] ([], !/0, dummy_loc) in
+    let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
+    assert_bool "untouched equations were rebuilt" (kept == eqs);
+    assert_equal [] popped);
+
+  "#603: indexed pivots, factors and exact products pop in map order" >:: (fun () ->
+    let v i = VId (Int_sort, i) in
+    let const i = [], !/i, dummy_loc in
+    let product i j = [v i; v j] in
+    let row m = [m, !/1], !/0, dummy_loc in
+    let last = Sys.int_size in
+    let eqs = monmap_of_assoc
+        ((product 300 300, const 9) ::
+         ([v 0], row (product 200 200)) ::
+         ([v 1], row (product 200 201)) ::
+         List.init last (fun i -> [v (i+2)], const (i+2))) in
+    let eq_index = index_eqs eqs in
+    let sb = monmap_of_assoc
+        [[v 200], const 2; product 200 201, const 7; [v 300], const 1;
+         [v (last-1)], const 0; [v last], const 0] in
+    let apply eqs = apply_sb_to_eqs ~eq_index ~cmp_v:compare ~sb eqs in
+    let kept, popped = apply eqs in
+    assert_equal [const 8; const last; const (last-1)] popped;
+    assert_equal (const 4) (MonMap.find [v 0] kept);
+    assert_equal (const 7) (MonMap.find [v 1] kept);
+    assert_equal last (MonMap.cardinal kept);
+    let kept', popped' = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
+    assert_equal popped popped';
+    assert_bool "one-off and indexed rows differ" (MonMap.equal (=) kept kept');
+    let changed = MonMap.singleton [v 5] (row [v 200]) in
+    assert_equal (MonMap.singleton [v 5] (const 2), []) (apply changed));
+
   "#149: polynomial substitution, cancellation, and whole-row re-solving" >:: (fun () ->
     (* Variable substitution distributes through products. *)
     let st = satisfiable_exn (numeric_formula "n = k + 1 ∧ l = n * m") in

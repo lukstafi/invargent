@@ -567,10 +567,53 @@ let displaced ~cmp_m ~check_keys ~is_key m (mons, _, _) =
    | [] -> false) ||
   (check_keys && List.exists (fun (m', _) -> is_key m') mons)
 
+(* A pivot and its RHS depend on their exact monomials and on each
+   factor of a product, just as in [sb_touches_mon]. Branches share
+   the index while they try different substitutions on the same map. *)
+type eq_index = {
+  source : w_subst;
+  users : ((mon * w) array * int list MonMap.t) Lazy.t;
+}
+
+let index_eqs source =
+  let users = lazy (
+    let rows = Array.of_list (MonMap.bindings source) in
+    let deps = ref MonMap.empty in
+    Array.iteri (fun i (key, (mons, _, _)) ->
+        let add m =
+          deps := MonMap.update m (function
+              | None -> Some [i]
+              | Some indices -> Some (i :: indices)) !deps in
+        let record m =
+          add m;
+          if Mon.is_nonlin m then List.iter (fun v -> add [v]) m in
+        record key;
+        List.iter (fun (m, _) -> record m) mons) rows;
+    rows, !deps) in
+  {source; users}
+
+(* Several substitution keys may hit the same row. Numbering rows in
+   [MonMap] order also keeps the old order of popped equations. *)
+let iter_dirty users sb visit =
+  let rows, deps = Lazy.force users in
+  let bits = Sys.int_size in
+  let dirty = Array.make ((Array.length rows + bits - 1) / bits) 0 in
+  let mark i =
+    let word = i / bits in
+    dirty.(word) <- dirty.(word) lor (1 lsl (i mod bits)) in
+  MonMap.iter (fun m _ -> Option.iter (List.iter mark) (MonMap.find_opt m deps)) sb;
+  Array.iteri (fun word mask ->
+      let rec loop mask =
+        if mask <> 0 then (
+          let m, rhs = rows.(word * bits + Int.trailing_zeros mask) in
+          visit m rhs;
+          loop (mask land (mask - 1))) in
+      loop mask) dirty
+
 (* Reconstruct and pop an equation in [eqs] whenever [sb] touches its key [m]
    or displaces its pivot / introduces an active key of [eqs]. Because [cmp_v]
    is transitive, re-pivoting cannot cycle. *)
-let apply_sb_to_eqs ~cmp_v ~sb eqs =
+let apply_sb_to_eqs ?eq_index ~cmp_v ~sb eqs =
   if MonMap.is_empty sb || MonMap.is_empty eqs then eqs, [] else
   let cmp_m = cmp_mon cmp_v in
   (* [solve_aux] and [solve_get_eqn] maintain reduced linear equations:
@@ -580,25 +623,37 @@ let apply_sb_to_eqs ~cmp_v ~sb eqs =
     MonMap.exists (fun _ (mons, _, _) ->
         List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb in
   let popped = ref [] in
-  let kept =
-    MonMap.filter_map (fun m (_, _, rhs_loc as rhs) ->
-        if sb_touches_mon sb m then (
-          let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
-          let sub = subst_w ~cmp_v sb full in
-          if not (zero_p sub) then popped := sub :: !popped;
-          None)
-        else
-          match subst_w_opt ~cmp_v sb rhs with
-          | None -> Some rhs
-          | Some rhs' ->
-            if displaced ~cmp_m ~check_keys:(sb_rhs_hits_eqs || w_has_nonlinear rhs)
-                ~is_key:(sb_touches_mon eqs) m rhs' then (
-              let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
-              if not (zero_p sub) then popped := sub :: !popped;
-              None)
-            else Some rhs')
-      eqs in
-  kept, !popped
+  let kept = ref eqs in
+  let full m loc w = sum_w ~cmp_v ([m, !/(-1)], !/0, loc) w in
+  let pop m sub =
+    kept := MonMap.remove m !kept;
+    if not (zero_p sub) then popped := sub :: !popped in
+  let visit m (_, _, rhs_loc as rhs) =
+    if sb_touches_mon sb m then pop m (subst_w ~cmp_v sb (full m rhs_loc rhs))
+    else match subst_w_opt ~cmp_v sb rhs with
+      | None -> ()
+      | Some rhs' ->
+        if displaced ~cmp_m ~check_keys:(sb_rhs_hits_eqs || w_has_nonlinear rhs)
+            ~is_key:(sb_touches_mon eqs) m rhs' then pop m (full m rhs_loc rhs')
+        else kept := MonMap.add m rhs' !kept in
+  (* An earlier substitution or an implicit equality may have changed
+     the map since the caller prepared its index. *)
+  (match eq_index with
+   | Some {source; users} when source == eqs -> iter_dirty users sb visit
+   | _ ->
+     (* On a one-off map, filter by variable before doing map lookups.
+        A collision only sends an extra row through the exact checks. *)
+     let bit = function
+       | VId (_, i) -> 1 lsl ((i land max_int) mod Sys.int_size)
+       | VNam (_, s) -> 1 lsl (Hashtbl.hash s mod Sys.int_size) in
+     let dirty = MonMap.fold (fun m _ mask ->
+         List.fold_left (fun mask v -> mask lor bit v) mask m) sb 0 in
+     let hit v = bit v land dirty <> 0 in
+     MonMap.iter (fun m (mons, _, _ as rhs) ->
+         if List.exists hit m ||
+            List.exists (fun (m', _) -> List.exists hit m') mons
+         then visit m rhs) eqs);
+  !kept, !popped
 
 let subst_one ~cmp_v (m, w) arg =
   let sb = MonMap.singleton m w in
@@ -1272,7 +1327,7 @@ let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
 type quant_viol_response =
     Store_viol of VarSet.t | Fail_viol of VarSet.t | Ignore_viol
 
-let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
+let solve_aux ?eq_index ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
   let round_int = round_int && not strict in
@@ -1283,7 +1338,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let eqs, eqs'_popped =
     if MonMap.is_empty eqs' then eqs, []
     else
-      let kept, popped = apply_sb_to_eqs ~cmp_v ~sb:eqs' eqs in
+      let kept, popped = apply_sb_to_eqs ?eq_index ~cmp_v ~sb:eqs' eqs in
       monmap_merge kept eqs', popped in
   (* A substitution can round both sides of an old pivot inward. Pair
      the updated sides, including bounds from a rational premise state. *)
@@ -1407,7 +1462,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
     else List.map (subst_w ~cmp_v eqn) ineqn in
   let eqs, eqs_popped =
     if MonMap.is_empty eqn then eqs, []
-    else apply_sb_to_eqs ~cmp_v ~sb:eqn eqs in
+    else apply_sb_to_eqs ?eq_index ~cmp_v ~sb:eqn eqs in
   eqs_implicits := eqs_popped @ !eqs_implicits;
   (* inequalities [left <= m] and [m <= right] *)
   let ineqs, more_ineqn = apply_sb_to_ineqs ~eqs eqn ineqs in
@@ -1524,7 +1579,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
 
 type num_solution = w_subst * ineqs * optis * suboptis
 
-let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
+let solve_get_eqn ?eq_index ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     ?(eqs=MonMap.empty) ?(ineqs=MonMap.empty) ?(eqs'=MonMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
@@ -1555,15 +1610,15 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
   then (monmap_merge eqs eqs', ineqs, [], []), [], [], [], []
   else
     let (eqs,ineqs,optis,suboptis as res) =
-      loop (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
+      loop (solve_aux ?eq_index ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
               ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
     res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj
 
-let solve ?round_int ?strict ?charge
+let solve ?eq_index ?round_int ?strict ?charge
     ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
     ~cmp_v ~cmp_w uni_v =
   let res, _, _, implicits, _ =
-    solve_get_eqn ~use_quants:Ignore_viol ?round_int ?strict ?charge
+    solve_get_eqn ?eq_index ~use_quants:Ignore_viol ?round_int ?strict ?charge
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
   res
