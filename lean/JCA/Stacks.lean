@@ -17,3 +17,4 @@ import JCA.Stacks.Weighted
 import JCA.Stacks.Ledger
 import JCA.Stacks.Capacity
 import JCA.Stacks.Charge
+import JCA.Stacks.Budget
