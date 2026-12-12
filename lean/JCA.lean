@@ -61,3 +61,4 @@ import JCA.Monadic.Encode
 import JCA.Monadic.Bridge
 import JCA.Monadic.Names
 import JCA.Monadic.Leaves
+import JCA.Monadic.Reduction
