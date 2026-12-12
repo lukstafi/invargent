@@ -46,6 +46,14 @@ type stage =
     }
   (** Convergence stage: widens postconditions and enables caller recovery. *)
 
+(** The least count across widening inputs and outputs, then the remaining
+    transitions. [None] precedes the first observation. A restart keeps both
+    components subject to the same charge as any other advance. *)
+type measure = {
+  least_atoms : int option;
+  rounds_left : int;
+}
+
 (** Complete phase control state carried by the loop. *)
 type t = {
   before_sort_negatives : int;
@@ -55,10 +63,7 @@ type t = {
   stage : stage;
   heuristics : heuristics;
   supplier : supplier_state;
-  rounds_left : int;
-  (** Budget remaining before giving up (starts at {!Settings.t.budget} and
-      decrements by 1 on every advance and every backtracking retry, with no
-      refill). *)
+  measure : measure;
   elapsed : int;
   (** Pass index of the current stage (0 for [No_postconditions], incrementing
       on each advance via {!next} and preserved on {!retry}). Used inside
@@ -93,6 +98,10 @@ type facts = {
 
 (** Events observed at the end of a pass that steer the next transition. *)
 type events = {
+  input_atoms : int;
+  output_atoms : int;
+  (** Total postcondition atoms before and after the pass. Only widening
+      observes these counts. *)
   postcond_restarted : bool;
   request_supplier : bool;
   pure_finite_progress : bool;
@@ -103,24 +112,29 @@ val initial : Settings.t -> t
 
 val facts : t -> facts
 
-(** Single transition function for advancing to the next pass. Returns [None]
-    when [rounds_left <= 0], [events.pure_finite_progress] is [false], and the
-    unretried prologue guard ([events.prologue_finished && stage =
-    Nonrecursive_branches && entries <= 2]) does not apply. *)
-val next : Settings.t -> t -> events -> t option
+(** Record a widening input without granting credit. [next] does this for
+    advances. Passes that fail or converge can return before [next]. *)
+val observe_input : t -> int -> t
+
+(** A widening output below the prior minimum and the current input restores
+    the widening allowance ([budget - widen_after], floored at zero) before
+    spending one round. At exhaustion only fresh finite progress or a finished
+    unretried [Nonrecursive_branches] pass can advance without credit.
+    The boolean reports a refill, even when the advance spent its last round. *)
+val next : Settings.t -> t -> events -> (t * bool) option
 
 (** Transition for retrying the current stage after a deeper pass failed with
-    [after_failure]. Spends 1 from [after_failure.rounds_left] and increments
-    [after_failure.entries], preserving the retried stage, heuristics,
-    supplier state, and [elapsed] pass index. Returns [None] when
-    [after_failure.rounds_left <= 0] and [allow_finite_retry] is [false]. *)
+    [after_failure]. Spends one round from [after_failure.measure], keeping
+    its minimum. Increments [after_failure.entries], preserving the retried
+    stage, heuristics, supplier state, and [elapsed] pass index. Returns [None] when
+    [after_failure.measure.rounds_left <= 0] and [allow_finite_retry] is [false]. *)
 val retry : allow_finite_retry:bool -> t -> after_failure:t -> t option
 
 (** Transition for resuming a converged pass from a seed (mirrors re-entering
     [Invariants.solve]'s loop at [pass + 1] with [~jump_at:disj_step.(5)] and
-    no [supplier_pass]). Returns [None] when [rounds_left <= 0]. Otherwise
-    spends 1 round, advances [elapsed], [entries], [before_sort_negatives],
-    and heuristics, resets [supplier] to [Untried], and resets the widening
-    window to [settings.widen_after - (elapsed + 1)]. Raises
-    [Invalid_argument] on prologue or restart stages, which cannot converge. *)
+    no [supplier_pass]). Returns [None] when [measure.rounds_left <= 0]. Otherwise
+    keeps the minimum, spends one round, advances [elapsed], [entries],
+    [before_sort_negatives] and heuristics, resets [supplier] to [Untried],
+    and resets the widening window to [settings.widen_after - (elapsed + 1)].
+    Raises [Invalid_argument] on prologue or restart stages, which cannot converge. *)
 val resume : Settings.t -> t -> t option

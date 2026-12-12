@@ -380,7 +380,9 @@ let cli_options () =
      in (intermediate and final) postconditions (default 5)";
     "-iterations_timeout", Arg.Set_int SearchConfig.iterations_timeout,
     (Printf.sprintf
-       "<iteration> Last main algorithm iteration, counting from zero; retries count toward it (default %d)"
+       "<rounds> Initial search budget including retries (default %d). A new low in \
+        postcondition atoms during widening restores the budget minus -convergence_step \
+        before charging the next round"
        !SearchConfig.iterations_timeout);
     "-stronger_pruning", Arg.Set SearchConfig.strong_int_pruning,
     " Allow weaker answers by pruning integer inequalities whose violations \
