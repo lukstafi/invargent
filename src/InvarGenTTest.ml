@@ -3276,15 +3276,16 @@ let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
 |} in
       let arity_ml =
         compile_exported_ml
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
           ~run_suffix:"let () = assert (get_a mk_a = true); assert (get_b mk_b = true); assert (pair_fst (true, false) = true)"
           arity_annot in
       assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
         (not (contains arity_ml "assert false"));
       (* 4. Different multi-parameter datatypes declared upfront before
-         conflicting datacons K: extensible-variant export uses valid wildcard
-         parameters, gives both ordinary code and external let between
-         declarations the exact declaration-point constructor, and keeps
-         non-colliding and final constructors exported to client modules. *)
+         conflicting datacons K: both datatypes stay public closed variants,
+         local re-exports scope K per declaration for both ordinary code and
+         external let, and a client module compiled with warning 8 fatal can
+         select A's K by type, construct Unique, and exhaustively match B. *)
       let _, upfront_annot = infer_source ~check:true {|
 datatype A : type * type
 datatype B : type * type
@@ -3299,6 +3300,7 @@ let mk_b : B (Bool, Bool) = K (True, False)
 |} in
       let upfront_ml =
         compile_exported_ml
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
           ~run_suffix:"let () = assert (ok_ext = true); assert (ok = true); assert (ext_b = mk_b); assert (get_u (Unique (true, false)) = true)"
           upfront_annot in
       let client_dir = Filename.temp_dir "invargent_ext_client_" "" in
@@ -3317,14 +3319,18 @@ let mk_b : B (Bool, Bool) = K (True, False)
             "let () =\n\
              \  let u = Lib.Unique (true, false) in\n\
              \  assert (Lib.get_u u = true);\n\
+             \  let early : (bool, bool) Lib.a = Lib.K true in\n\
+             \  assert (Lib.get_u early = true);\n\
              \  let k = Lib.K (true, false) in\n\
              \  assert (k = Lib.mk_b);\n\
-             \  (match k with Lib.K (x, y) -> assert (x && not y) | _ -> assert false)\n";
+             \  let first (b : (bool, bool) Lib.b) =\n\
+             \    match b with Lib.K (x, _) -> x in\n\
+             \  assert (first k = true)\n";
           let lib_ml = Filename.quote (Filename.concat client_dir "lib.ml") in
           let client_ml = Filename.quote (Filename.concat client_dir "client.ml") in
           let exe = Filename.quote (Filename.concat client_dir "client.byte") in
           assert_equal ~msg:("cross-module ocamlc failed:\n" ^ upfront_ml) ~printer:string_of_int 0
-            (Sys.command (Printf.sprintf "ocamlc -I %s -w -25 -o %s %s %s"
+            (Sys.command (Printf.sprintf "ocamlc -I %s -w +8-25 -warn-error +8 -o %s %s %s"
                             (Filename.quote client_dir) exe lib_ml client_ml));
           assert_equal ~msg:"cross-module client failed" ~printer:string_of_int 0
             (Sys.command exe));
@@ -3368,7 +3374,37 @@ let flip : Bool → Bool = fun b -> match b with | True -> False | False -> True
           ~run_suffix:"let () = assert (x = True); assert (flip True = False); assert (flip False = True)"
           user_bool_annot in
       assert_bool ("user Bool match must not lower to built-in if:\n" ^ user_bool_ml)
-        (not (contains user_bool_ml "if b then")));
+        (not (contains user_bool_ml "if b then"));
+      (* 7. Constructor declarations preceding their datatype declarations
+         (both cross-datatype closed variants and same-datatype extensible
+         variants with a forward-referenced argument datatype) emit the
+         required type headers first while preserving declaration-point scope. *)
+      let _, cns_first_closed = infer_source ~check:true {|
+datacons K : A
+external let early_a : A = "K"
+datatype A
+datatype B
+external let still_a : A = "K"
+datacons K : B
+external let now_b : B = "K"
+let match_b : B → Bool = fun b -> match b with | K -> True
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (early_a = still_a); assert (match_b now_b = true)"
+                cns_first_closed);
+      let _, cns_first_ext = infer_source ~check:true {|
+datacons K : Helper ⟶ T
+datatype T
+datacons K : T
+datatype Helper
+datacons H : Helper
+let t0 : T = K
+external let ext_t : T = "K"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (t0 = ext_t)"
+                cns_first_ext));
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
