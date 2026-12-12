@@ -2893,6 +2893,7 @@ external let invoke : ∀a, b. (a → b) → a → b = "fun f x -> f x"
 datatype Box : type
 datacons Box : ∀a. a ⟶ Box a
 external let invoke_box : ∀n[n ≤ 10]. Box (Integer n → Bool) → Integer n → Bool = "fun (Box k) x -> k x"
+external let make_box : ∀m, n[0 ≤ m]. Integer m → Box (Integer n → Bool) = "fun _ -> Box (fun x -> x = 0)"
 let f_cb_bare = fun u -> let cb = fun k -> k ? in cb positive
 let f_cb_partial = fun u -> let cb = fun k -> k ? in cb (at_least 0)
 let f_let_bare = fun u -> let g = positive in g ?
@@ -2920,7 +2921,11 @@ let f_letrec_unbound_cap = fun k -> let rec ap = fun x -> k x in ap ?
 let f_letrec_id_lam = fun u -> let rec id = fun x -> x in id (fun z -> positive z) ?
 let f_opaque_box_param = fun k -> invoke_box (Box k) ?
 let f_opaque_box_closure = fun u -> invoke_box (Box (fun x -> ?)) 0
+let f_opaque_box_make = fun make -> let k = make 0 in invoke_box (Box k) ?
+let f_opaque_make_box = fun u -> let b = make_box 0 in invoke_box b ?
+let f_opaque_box_hole = fun u -> invoke_box (Box ?) ?
 let f_letrec_alias_cycle = fun u -> let rec f = (let alias = f in alias) in f ?
+let f_letrec_two_alias_cycle = fun u -> let rec f = (let rec g = f in g) in f ?
 let f_param_cb = fun k -> k ?
 let f_letrec_keep = fun u -> let rec keep = fun f x -> x in keep (fun z -> z) ?
 let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in at_least ? y
@@ -2933,7 +2938,7 @@ let f_letrec_zero_arg = fun u -> let rec zero = fun x -> 0 in let y = zero 0 in 
 let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 38 (List.length rs);
+      assert_equal ~printer:string_of_int 43 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
@@ -2950,10 +2955,15 @@ let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
           "letrec returning lambda callback", 24;
           "boxed unknown callback parameter", 25;
           "boxed hole-bearing closure passed to external", 26;
-          "cyclic let rec alias terminates", 27;
-          "unknown parameter callback (loud)", 28;
-          "letrec ignoring lambda callback (loud)", 29;
-          "branch-result integer arg to constrained external (loud)", 30;
+          "boxed result of unknown call", 27;
+          "saturated constrained external returning box", 28;
+          "boxed callback hole (callback position)", 29;
+          "boxed callback hole (integer position)", 30;
+          "cyclic let rec alias terminates", 31;
+          "two-binding cyclic let rec alias terminates", 32;
+          "unknown parameter callback (loud)", 33;
+          "letrec ignoring lambda callback (loud)", 34;
+          "branch-result integer arg to constrained external (loud)", 35;
         ];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
@@ -2964,13 +2974,13 @@ let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
           assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
             (Holes.atoms_str r.Holes.requires))
         [
-          "f_cb_eta", 31, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply", 32, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply_tuple", 33, Some "Integer n", ["0 ≤ n"];
-          "f_ignored_bare", 34, None, [];
-          "f_letrec_direct", 35, Some "Integer n", ["0 ≤ n"];
-          "f_letrec_zero_arg", 36, Some "Integer n", ["0 ≤ n"];
-          "f_sat_clamp_arg", 37, Some "Integer i", ["k ≤ i"];
+          "f_cb_eta", 36, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply", 37, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply_tuple", 38, Some "Integer n", ["0 ≤ n"];
+          "f_ignored_bare", 39, None, [];
+          "f_letrec_direct", 40, Some "Integer n", ["0 ≤ n"];
+          "f_letrec_zero_arg", 41, Some "Integer n", ["0 ≤ n"];
+          "f_sat_clamp_arg", 42, Some "Integer i", ["k ≤ i"];
         ]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
