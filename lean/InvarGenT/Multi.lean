@@ -23,3 +23,4 @@ import InvarGenT.Multi.Frontier
 import InvarGenT.Multi.Literal
 import InvarGenT.Multi.Normal
 import InvarGenT.Multi.Optimal
+import InvarGenT.Multi.Compact
