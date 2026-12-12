@@ -115,3 +115,4 @@ import InvarGenT.Shared.Circular
 import InvarGenT.Shared.Failure
 import InvarGenT.Shared.Unique
 import InvarGenT.Multi
+import InvarGenT.Progress
