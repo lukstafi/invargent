@@ -485,4 +485,43 @@ let tests = "OrderS" >::: [
     assert_bool "does not constrain o_pkg without premise"
       (not (implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)])));
 
+  "implies_projected and specializes_rigid handle fresh vars and non-lattice crowns" >:: (fun () ->
+    let p = poset_exn [["Low"; "Mid"; "High"]] in
+    with_order p @@ fun () ->
+    let o1 = v "o1" and o2 = v "o2" and o_rig = v "o_rig" and o_app = v "o_app" in
+    let st1 = satisfiable_exn [leq (OVar o1) (c "Mid")] in
+    let st_eq = satisfiable_exn ~state:st1
+        [eq (OVar o1) (OVar o2); leq (OVar o2) (c "Mid")] in
+    let st_str = satisfiable_exn ~state:st1
+        [eq (OVar o1) (OVar o2); leq (OVar o2) (c "Low")] in
+    assert_bool "equivalent projected bound is implied"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st1 st_eq);
+    assert_bool "strictly stronger projected bound is not implied"
+      (not (implies_projected ~keep_vars:(VarSet.singleton o1) st1 st_str));
+    let is_rigid x = x = o_rig in
+    let can_elim r w = r = o_rig && w = o_app in
+    let st_poly = satisfiable_exn [eq (OVar o_rig) (OVar o_app)] in
+    let st_spec = satisfiable_exn [eq (OVar o_rig) (OVar o_app); leq (OVar o_app) (c "Mid")] in
+    assert_bool "eliminating local app var does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim empty_state st_poly));
+    assert_bool "pinned app var stays rejected as witness escape"
+      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false) empty_state st_poly);
+    assert_bool "constraining local app var still specializes rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim empty_state st_spec);
+
+    (* Non-lattice crown poset: equated var projects cleanly while an
+       unequated two-sided hidden var stays conservative. *)
+    let crown = poset_exn [["P"; "R"]; ["P"; "S"]; ["Q"; "R"]; ["Q"; "S"]] in
+    with_order crown @@ fun () ->
+    let st_c1 = satisfiable_exn [leq (OVar o1) (c "R"); leq (OVar o1) (c "S")] in
+    let st_c_eq = satisfiable_exn ~state:st_c1
+        [eq (OVar o1) (OVar o2); leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
+    let st_c_mid = satisfiable_exn ~state:st_c1
+        [leq (OVar o1) (OVar o2); leq (c "Q") (OVar o2);
+         leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
+    assert_bool "equated var projects on non-lattice poset"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_eq);
+    assert_bool "two-sided unequated var stays conservative on crown poset"
+      (not (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_mid)));
+
 ]

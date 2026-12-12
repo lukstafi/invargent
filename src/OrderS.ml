@@ -231,6 +231,118 @@ let implies_atom ?poset st a =
 let implies_cnj ?poset st cnj =
   List.for_all (implies_atom ?poset st) cnj
 
+let state_formula = function
+  | Empty -> []
+  | Closed cl ->
+    List.map (fun (u, v, lc) -> Leq (u, v, lc)) (Cl.edges cl)
+
+let state_vars = function
+  | Empty -> VarSet.empty
+  | Closed cl ->
+    List.fold_left (fun acc -> function
+        | OVar v -> VarSet.add v acc
+        | Bot | Top | Const _ -> acc)
+      VarSet.empty (Cl.nodes cl)
+
+(* On a non-lattice poset, eliminating a variable with both non-Bot lower
+   bounds and non-Top upper bounds that is not equated to any kept term
+   can drop finite-domain crown constraints; stay conservative there. *)
+let order_elim_safe poset cl edges nodes ~is_kept ~relevant =
+  poset_is_lattice poset ||
+  let consts = List.init (poset_size poset) (poset_term_of_id poset) in
+  List.for_all (fun t ->
+      if is_kept t || not (relevant t) then true
+      else
+        let eq_kept =
+          List.exists (fun u -> is_kept u && Cl.implies_eq cl t u) nodes
+          || List.exists (fun c -> Cl.implies_eq cl t c) consts in
+        if eq_kept then true
+        else
+          let has_lb =
+            List.exists (fun (u, v, _) ->
+                v = t && u <> Bot && not (Cl.implies_eq cl u t))
+              edges in
+          let has_ub =
+            List.exists (fun (u, v, _) ->
+                u = t && v <> Top && not (Cl.implies_eq cl t v))
+              edges in
+          not (has_lb && has_ub))
+    nodes
+
+let implies_projected ?poset ~keep_vars st1 st2 =
+  match st2 with
+  | Empty -> true
+  | Closed cl2 ->
+    let poset = match poset with Some p -> p | None -> Cl.poset cl2 in
+    let is_kept = function
+      | OVar v -> VarSet.mem v keep_vars
+      | Bot | Top | Const _ -> true in
+    let cl1 = match st1 with
+      | Empty -> Cl.empty poset
+      | Closed cl -> cl in
+    let edges2 = Cl.edges cl2 in
+    let nodes2 = Cl.nodes cl2 in
+    order_elim_safe poset cl2 edges2 nodes2 ~is_kept ~relevant:(fun _ -> true) &&
+    List.for_all (fun (u, v, _) ->
+        not (is_kept u && is_kept v) || Cl.implies_leq cl1 u v)
+      edges2
+
+let specializes_rigid ?poset ~is_rigid ~can_elim st1 st2 =
+  match st2 with
+  | Empty -> false
+  | Closed cl2 ->
+    let poset = match poset with Some p -> p | None -> Cl.poset cl2 in
+    let all_vars = state_vars st2 in
+    let rigid_vars = VarSet.filter is_rigid all_vars in
+    if VarSet.is_empty rigid_vars then false
+    else
+      let edges2 = Cl.edges cl2 in
+      let nodes2 = Cl.nodes cl2 in
+      let is_rigid_term = function
+        | OVar v -> is_rigid v
+        | Bot | Top | Const _ -> false in
+      let reachable_from r =
+        let rec loop seen =
+          let next =
+            List.fold_left (fun acc (u, v, _) ->
+                match u, v with
+                | OVar _, OVar _ ->
+                  if List.mem u acc && not (List.mem v acc) then v :: acc
+                  else if List.mem v acc && not (List.mem u acc) then u :: acc
+                  else acc
+                | _ -> acc)
+              seen edges2 in
+          if List.length next = List.length seen then seen
+          else loop next in
+        loop [OVar r] in
+      VarSet.exists (fun r ->
+          let is_local_ex = can_elim r in
+          let is_kept = function
+            | OVar v -> not (is_local_ex v)
+            | Bot | Top | Const _ -> true in
+          let reach = reachable_from r in
+          let safe =
+            order_elim_safe poset cl2 edges2 nodes2 ~is_kept
+              ~relevant:(fun t -> List.mem t reach) in
+          if not safe then true
+          else
+            let outer_facts = ref [] in
+            let rigid_facts = ref [] in
+            List.iter (fun (u, v, lc) ->
+                if is_kept u && is_kept v then (
+                  if not (is_rigid_term u) && not (is_rigid_term v) then
+                    outer_facts := Leq (u, v, lc) :: !outer_facts;
+                  if u = OVar r || v = OVar r then
+                    rigid_facts := Leq (u, v, lc) :: !rigid_facts))
+              edges2;
+            if !rigid_facts = [] then false
+            else
+              let base =
+                if !outer_facts = [] then st1
+                else satisfiable_exn ~poset ~state:st1 !outer_facts in
+              not (implies_cnj ~poset base !rigid_facts))
+        rigid_vars
+
 (* {2 Quantifier-scoped checks for [Invariants.split]} *)
 
 (* Predicate ownership can split a prenex block. Any order variable in

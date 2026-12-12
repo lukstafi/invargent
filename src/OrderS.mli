@@ -44,6 +44,26 @@ val satisfiable_exn :
 val implies_atom : ?poset:OrderDefs.poset -> state -> OrderDefs.atom -> bool
 val implies_cnj : ?poset:OrderDefs.poset -> state -> OrderDefs.formula -> bool
 
+(** Underlying closure inequalities and free variables stored in a state. *)
+val state_formula : state -> OrderDefs.formula
+val state_vars : state -> Defs.VarSet.t
+
+(** Whether [st1] implies [st2] projected onto [keep_vars] (and constants).
+    On a non-lattice poset, returns [false] when eliminating a variable with
+    both lower and upper bounds that is not equated to any kept term. *)
+val implies_projected :
+  ?poset:OrderDefs.poset -> keep_vars:Defs.VarSet.t ->
+  state -> state -> bool
+
+(** Whether extending [st1] to [st2] adds a constraint on a variable [r]
+    satisfying [is_rigid] after existentially projecting variables [w]
+    admitted by [can_elim r w]. *)
+val specializes_rigid :
+  ?poset:OrderDefs.poset ->
+  is_rigid:(Defs.var_name -> bool) ->
+  can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
+  state -> state -> bool
+
 (** Direct finite-domain search on a closed state (ignores the lattice fast
     path when [~force_search:true], for unit testing against brute force). *)
 val has_finite_model :

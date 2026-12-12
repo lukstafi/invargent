@@ -76,6 +76,72 @@ let project_exists ?(poset = current_lattice ()) ~vars cnj =
 let project_consequences ?(poset = current_lattice ()) ~vars cnj =
   LatticeLogic.project_consequences poset ~vars cnj
 
+let state_vars st = fvs_formula (state_formula st)
+
+let implies_projected ?poset ~keep_vars st1 st2 =
+  let poset = resolve_poset ?poset st2 in
+  let f2 = state_formula st2 in
+  if f2 = [] then true
+  else
+    let vars2 = fvs_formula f2 in
+    let elim = VarSet.diff vars2 keep_vars in
+    if VarSet.is_empty elim then implies_cnj ~poset st1 f2
+    else
+      let surviving, projected = project_exists ~poset ~vars:elim f2 in
+      surviving = [] && implies_cnj ~poset st1 projected
+
+let specializes_rigid ?poset ~is_rigid ~can_elim st1 st2 =
+  let poset = resolve_poset ?poset st2 in
+  let f2 = state_formula st2 in
+  if f2 = [] then false
+  else
+    let all_vars = fvs_formula f2 in
+    let rigid_vars = VarSet.filter is_rigid all_vars in
+    if VarSet.is_empty rigid_vars then false
+    else
+      VarSet.exists (fun r ->
+          let is_local_ex = can_elim r in
+          let to_elim = VarSet.filter is_local_ex all_vars in
+          let surviving, projected =
+            if VarSet.is_empty to_elim then [], f2
+            else project_exists ~poset ~vars:to_elim f2 in
+          let surv_set = VarSet.of_list surviving in
+          let focus_survives =
+            not (VarSet.is_empty surv_set) &&
+            let rec reach seen =
+              let next =
+                List.fold_left (fun acc a ->
+                    let avs = fvs_atom a in
+                    if not (VarSet.is_empty (VarSet.inter acc avs)) then
+                      VarSet.union acc (VarSet.inter surv_set avs)
+                    else acc)
+                  seen projected in
+              if VarSet.cardinal next = VarSet.cardinal seen then seen
+              else reach next in
+            not (VarSet.is_empty
+                   (VarSet.inter surv_set (reach (VarSet.singleton r)))) in
+          if focus_survives then true
+          else
+            let outer_facts, rigid_facts =
+              List.fold_left (fun (outer, rigid) a ->
+                  let avs = fvs_atom a in
+                  let outer =
+                    if not (VarSet.exists is_rigid avs)
+                       && VarSet.is_empty (VarSet.inter surv_set avs) then
+                      a :: outer
+                    else outer in
+                  let rigid =
+                    if VarSet.mem r avs then a :: rigid else rigid in
+                  outer, rigid)
+                ([], []) projected in
+            if rigid_facts = [] then false
+            else
+              let base =
+                if outer_facts = [] then st1
+                else satisfiable_exn ~poset ~state:st1 outer_facts in
+              not (implies_cnj ~poset base rigid_facts))
+        rigid_vars
+
 (* {2 Quantifier-scoped checks for [Invariants.split]} *)
 
 (* Predicate ownership can split a prenex block. Any lattice variable in

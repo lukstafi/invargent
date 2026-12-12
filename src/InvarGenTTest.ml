@@ -8572,6 +8572,254 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           [] live_return_mismatch;
         assert_cli_rejects_without_hint ~expect:"term abduction failed"
           ["-allow_dead_code"] live_return_mismatch);
+      "#544: dead-arm validation merges equivalent order and lattice compatibility groups" >:: (fun () ->
+        let ctors_9 decl_fn =
+          String.concat "\n" (List.init 9 (fun i -> decl_fn (i + 1))) ^ "\n" in
+        let arms_9 last_rhs =
+          String.concat "\n"
+            (List.init 8 (fun i -> Printf.sprintf "      | C%d -> True" (i + 1))) ^
+          Printf.sprintf "\n      | C9 -> %s" last_rhs in
+        let ord_eq_ok =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : L Low" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_eq_ok;
+        assert_cli_dead_arm_new_search ord_eq_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source ord_eq_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g C1)" annot));
+        let ord_bound_ok =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀o[o <= Mid]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_bound_ok;
+        assert_cli_dead_arm_new_search ord_bound_ok;
+        let ord_nonlat_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀o[o <= R && o <= S]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_nonlat_ok;
+        assert_cli_dead_arm_new_search ord_nonlat_ok;
+        let lat_eq_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : L P" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint lat_eq_ok;
+        assert_cli_dead_arm_new_search lat_eq_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source lat_eq_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g C1)" annot));
+        let lat_bound_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀e[e <= P]. L e" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint lat_bound_ok;
+        assert_cli_dead_arm_new_search lat_bound_ok;
+        (* A mismatch in the 9th equivalent order or lattice arm, or behind a
+           less-specific order constructor, must stay rejected without hint. *)
+        let ord_9th_bad =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : L Low" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "\"bad\"" ^ ")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] ord_9th_bad;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] ord_9th_bad;
+        let lat_9th_bad =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀e[e <= P]. L e" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "\"bad\"" ^ ")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] lat_9th_bad;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] lat_9th_bad;
+        let ord_less_specific_bad =
+          "order Low <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          "datacons AnyL : ∀o. L o\n" ^
+          "datacons LowL : L Low\n" ^
+          "datacons HighL : L High\n" ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with LowL -> True | AnyL -> True | HighL -> \"bad\")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          ord_less_specific_bad;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] ord_less_specific_bad);
+      "#544: dead-arm validation projects fresh order and lattice application variables before witness check" >:: (fun () ->
+        let ord_header =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datacons MkLow : Level Low\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o. Level o ⟶ Hidden\n" ^
+          "external let consume : ∀o. Level o → Bool = \"fun _ -> true\"\n" ^
+          "external let id_level : ∀o. Level o → Level o = \"fun x -> x\"\n" ^
+          "external let same : ∀o. Level o → Level o → Bool = \"fun _ _ -> true\"\n" ^
+          "external let consume_low : Level Low → Bool = \"fun _ -> true\"\n" in
+        let ord_poly_ok =
+          ord_header ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> consume x)" in
+        assert_cli_dead_arm_hint ord_poly_ok;
+        assert_cli_dead_arm_new_search ord_poly_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source ord_poly_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml
+                      ~run_suffix:"let () = assert (g (Wrap MkLow))" annot));
+        let ord_premise_ok =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o[o <= Mid]. Level o ⟶ Hidden\n" ^
+          "external let consume_hi : ∀o[o <= High]. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> consume_hi x)" in
+        assert_cli_dead_arm_hint ord_premise_ok;
+        assert_cli_dead_arm_new_search ord_premise_ok;
+        let ord_unrelated_param_ok =
+          ord_header ^
+          "let g k h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> let _ = consume x in consume_low k)" in
+        assert_cli_dead_arm_hint ord_unrelated_param_ok;
+        assert_cli_dead_arm_new_search ord_unrelated_param_ok;
+        let ord_pkg_ok =
+          "order Low <= High\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datacons MkLow : Level Low\n" ^
+          "datacons MkHigh : Level High\n" ^
+          "let hide = efunction | True -> MkLow | False -> MkHigh\n" ^
+          "external let consume : ∀o. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let x = hide True in consume x" in
+        assert_cli_dead_arm_hint ord_pkg_ok;
+        assert_cli_dead_arm_new_search ord_pkg_ok;
+        let lat_header =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datacons MkP : Cap P\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀e. Cap e ⟶ Hidden\n" ^
+          "external let consume : ∀e. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "external let id_cap : ∀e. Cap e → Cap e = \"fun x -> x\"\n" ^
+          "external let same : ∀e. Cap e → Cap e → Bool = \"fun _ _ -> true\"\n" ^
+          "external let join_cap : ∀e, f, g[g = e \\/ f]. Cap e → Cap f → Cap g = \"fun x _ -> x\"\n" ^
+          "external let consume_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" in
+        let lat_poly_ok =
+          lat_header ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> consume x)" in
+        assert_cli_dead_arm_hint lat_poly_ok;
+        assert_cli_dead_arm_new_search lat_poly_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source lat_poly_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml
+                      ~run_suffix:"let () = assert (g (Wrap MkP))" annot));
+        let lat_join_ok =
+          lat_header ^
+          "let g h1 h2 = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match (h1, h2) with (Wrap x, Wrap y) -> consume (join_cap x y))" in
+        assert_cli_dead_arm_hint lat_join_ok;
+        assert_cli_dead_arm_new_search lat_join_ok;
+        (* Rigid witness specialization, cross-witness equality, outer-scope
+           escape, and uneliminable lattice/non-lattice constraints must stay
+           rejected with a source location and no default hint. *)
+        let assert_witness_refusal =
+          assert_cli_dead_arm_located_refusal
+            ~expect:"cannot specialize opened existential witness" in
+        assert_witness_refusal
+          (ord_header ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_low x)");
+        assert_witness_refusal
+          ("order Low <= Mid <= High\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀o[o <= High]. Level o ⟶ Hidden\n" ^
+           "external let consume_mid : ∀o[o <= Mid]. Level o → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_mid x)");
+        assert_witness_refusal
+          (ord_header ^
+           "let g h1 h2 = match B with B -> True | A -> (match (h1, h2) with (Wrap x, Wrap y) -> same x y)");
+        assert_witness_refusal
+          (ord_header ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = id_level x in (match True with True -> consume_low y))");
+        assert_witness_refusal
+          (ord_header ^
+           "let g k h = match B with B -> True | A -> (match h with Wrap x -> same x k)");
+        assert_witness_refusal
+          (ord_header ^
+           "let g h = match B with B -> True | A -> let _ = (match h with Wrap x -> id_level x) in True");
+        assert_witness_refusal
+          ("order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀o[o <= R && o <= S]. Level o ⟶ Hidden\n" ^
+           "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> crown x)");
+        assert_witness_refusal
+          (lat_header ^
+           "external let consume_mono_p : Cap P → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_mono_p x)");
+        assert_witness_refusal
+          ("lattice P <= Q\n" ^ tag_decls ^
+           "datatype Cap : lattice\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀e[e <= Q]. Cap e ⟶ Hidden\n" ^
+           "external let consume_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_p x)");
+        assert_witness_refusal
+          (lat_header ^
+           "let g h1 h2 = match B with B -> True | A -> (match (h1, h2) with (Wrap x, Wrap y) -> consume_p (join_cap x y))");
+        assert_witness_refusal
+          (lat_header ^
+           "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> need_comp x)");
+        assert_witness_refusal
+          (lat_header ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = id_cap x in (match True with True -> consume_p y))");
+        assert_witness_refusal
+          (lat_header ^
+           "let g k h = match B with B -> True | A -> (match h with Wrap x -> same x k)");
+        assert_witness_refusal
+          (lat_header ^
+           "let g h = match B with B -> True | A -> let _ = (match h with Wrap x -> id_cap x) in True"));
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]

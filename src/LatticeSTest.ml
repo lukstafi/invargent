@@ -553,4 +553,39 @@ let tests = "LatticeS" >::: [
       (List.exists (eq_atom (leq (c "A") (LVar e2))) ans_np);
     assert_bool "avoided nonparam bound A <= f_np"
       (not (List.exists (eq_atom (leq (c "A") (LVar f_np))) ans_np)));
+
+  "implies_projected and specializes_rigid handle fresh vars and complements" >:: (fun () ->
+    let p = poset_exn [["P"; "Q"]] in
+    with_lattice p @@ fun () ->
+    let e1 = v "e1" and e2 = v "e2" and e_rig = v "e_rig"
+    and e_app = v "e_app" and f_app = v "f_app" in
+    let st1 = satisfiable_exn [leq (LVar e1) (c "P")] in
+    let st_eq = satisfiable_exn ~state:st1
+        [eq (LVar e1) (LVar e2); leq (LVar e2) (c "P")] in
+    let st_str = satisfiable_exn ~state:st1
+        [eq (LVar e1) (LVar e2); eq (LVar e2) Bot] in
+    let st_comp = satisfiable_exn ~state:st1
+        [eq (meet (LVar e1) (LVar e2)) Bot; eq (join (LVar e1) (LVar e2)) Top] in
+    assert_bool "equivalent projected bound is implied"
+      (implies_projected ~keep_vars:(VarSet.singleton e1) st1 st_eq);
+    assert_bool "strictly stronger projected bound is not implied"
+      (not (implies_projected ~keep_vars:(VarSet.singleton e1) st1 st_str));
+    assert_bool "uneliminable complement stays conservative"
+      (not (implies_projected ~keep_vars:(VarSet.singleton e1) st1 st_comp));
+    let is_rigid x = x = e_rig in
+    let can_elim r w = r = e_rig && (w = e_app || w = f_app) in
+    let st_poly = satisfiable_exn [eq (LVar e_rig) (LVar e_app)] in
+    let st_spec = satisfiable_exn [eq (LVar e_rig) (LVar e_app); leq (LVar e_app) (c "P")] in
+    let st_need_comp = satisfiable_exn
+        [eq (LVar e_rig) (LVar e_app);
+         eq (meet (LVar e_app) (LVar f_app)) Bot;
+         eq (join (LVar e_app) (LVar f_app)) Top] in
+    assert_bool "eliminating local app var does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim empty_state st_poly));
+    assert_bool "pinned app var stays rejected as witness escape"
+      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false) empty_state st_poly);
+    assert_bool "constraining local app var still specializes rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim empty_state st_spec);
+    assert_bool "uneliminable complement requirement still specializes rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim empty_state st_need_comp));
 ]
