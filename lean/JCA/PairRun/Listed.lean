@@ -23,21 +23,29 @@ theorem unique (all : ∀ a, a ∈ alphabet) {x y : A}
 
 /-- Preserve the source alphabet as a list. Its elements need only
     support equality and may be unrelated to the target signature. -/
-def lookup (name : X → A) (d : Nat) (h : alphabet.length = d) :
-    Lookup (alphabet.idxOf ∘ name) d := fun a =>
-  let r := LowerRun.Meter.seek (name a) alphabet
-  ⟨r.result,r.ticks,r.correct,by rw [← h]; exact r.bound⟩
+def read (name : X → A) (x : X) := LowerRun.Meter.seek (name x) alphabet
 
 variable (name : X → A) (s : Signature rank) (b : Letter rank)
+
+/-- Even the reference function passed down through the nested scans
+    names the metered search. The unmetered index is used only in proofs. -/
+def code (x : X) := (read alphabet name x).result
+
+theorem code_eq : code alphabet name = alphabet.idxOf ∘ name :=
+  funext fun x => (read alphabet name x).correct
+
+def lookup (d : Nat) (h : alphabet.length = d) : Lookup (code alphabet name) d := fun a =>
+  let r := read alphabet name a
+  ⟨r.result,r.ticks,rfl,by rw [← h]; exact r.bound⟩
 
 def run (es : System X (Fin m)) :
     DAG.Run (compile s b (alphabet.idxOf ∘ name) es)
       (budget (Direct.cells es + alphabet.length) + 2*alphabet.length + 1) :=
   let d := LowerRun.Meter.length alphabet
-  let r := PairRun.run s b (alphabet.idxOf ∘ name) d.result
-    (fun a => Nat.le_trans (code_le alphabet (name a)) (Nat.le_of_eq d.correct.symm))
+  let r := PairRun.run s b (code alphabet name) d.result
+    (fun a => by rw [code_eq,d.correct]; exact code_le alphabet (name a))
     (lookup alphabet name d.result d.correct.symm) es
-  ⟨r.result,r.ticks+d.ticks,r.correct,by
+  ⟨r.result,r.ticks+d.ticks,by rw [r.correct,code_eq],by
     have h : r.ticks ≤ budget (Direct.cells es + alphabet.length) := Nat.le_trans r.bound
       (Nat.le_of_eq (congrArg (fun n => budget (Direct.cells es+n)) d.correct))
     have := d.bound
