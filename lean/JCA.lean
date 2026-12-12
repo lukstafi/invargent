@@ -75,3 +75,4 @@ import JCA.Twice.Reduction
 import JCA.Twice.Shapes
 import JCA.Twice.Size
 import JCA.Twice.Forced
+import JCA.Twice.Double
