@@ -68,3 +68,4 @@ import JCA.Offsets.Gates
 import JCA.Offsets.Reduction
 import JCA.BitRun
 import JCA.Offsets.Lower
+import JCA.Offsets.Double
