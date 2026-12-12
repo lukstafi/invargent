@@ -8,3 +8,4 @@ import JCA.OffsetRun.Render
 import JCA.OffsetRun.Work
 import JCA.OffsetRun.Polynomial
 import JCA.OffsetRun.SAT
+import JCA.OffsetRun.Prefix
