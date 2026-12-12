@@ -1,0 +1,1068 @@
+(** Pure, explicitly budgeted guard-hole abduction and scoped branch
+    verification for [if ?], [eif ?], and [when ?] (#432).
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+open Aux
+open Defs
+open Terms
+
+type feasibility =
+  | Feas_sat
+  | Feas_unsat
+  | Feas_unknown of string
+
+type check_verdict =
+  | Checks
+  | Fails of string option
+  | Undecided of string
+
+type abduce_result =
+  | Abduced of NumDefs.atom list
+  | No_guard_needed
+  | Failed of string
+  | Undecided_abd of string
+
+type scoped_problem = {
+  q : Defs.quant_ops;
+  prefix : NumQuery.quant_block list;
+  branches : (Terms.formula * Terms.formula) list;
+  has_unresolved_local_pred : bool;
+  notex_violation : string option;
+}
+
+type atom_verdict =
+  | Atom_entailed
+  | Atom_counterexample
+  | Atom_unknown of string
+
+let has_int_var atoms =
+  VarSet.exists (fun v -> var_sort v = Int_sort) (NumDefs.fvs_formula atoms)
+
+let has_non_lin_or_ext atoms =
+  List.exists (fun a ->
+      NumDefs.is_nonlinear_atom a
+      || match a with NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false)
+    atoms
+
+let has_extremum atoms =
+  List.exists (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false) atoms
+
+let is_linear_int_atom a =
+  NumLogic.is_linear_atom a
+  && VarSet.for_all (fun v -> var_sort v = Int_sort) (NumDefs.fvs_atom a)
+
+(* Certify sorted feasibility via an explicit witness, never accepting a
+   budget-exhausted [true] from [satisfiable_sorted_charged]. *)
+let check_feasible ~max_rows atoms =
+  if atoms = [] then Feas_sat
+  else if List.exists NumDefs.is_nonlinear_atom atoms then
+    Feas_unknown "nonlinear numeric constraint"
+  else
+    let charge = NumLogic.row_charge (Some max_rows) in
+    try
+      match NumLogic.satisfiable_charged ~charge atoms with
+      | Left _ -> Feas_unsat
+      | Right _ ->
+        let hit_limit = ref false in
+        let checked_charge n =
+          try charge n
+          with NumLogic.Projection_limit _ as exn ->
+            hit_limit := true;
+            raise exn in
+        let sat =
+          NumLogic.satisfiable_sorted_charged ~charge:checked_charge
+            ~on_limit:false atoms in
+        if !hit_limit then Feas_unknown "numeric projection limit"
+        else if not sat then Feas_unsat
+        else
+          match NumQuery.constant_witness ~max_rows ~integer:false
+                  (NumDefs.Cst (0, 1)) atoms dummy_loc with
+          | Some _ -> Feas_sat
+          | None -> Feas_unknown "numeric witness search limit"
+    with
+    | NumLogic.Projection_limit _ -> Feas_unknown "numeric projection limit"
+    | NumLogic.Nonlinear_elimination -> Feas_unknown "nonlinear elimination limit"
+    | Failure msg when msg = "int_of_big_int" ->
+      Feas_unknown "numeric coefficient overflow"
+
+let has_counterexample ~max_rows prem_num a =
+  if List.exists NumDefs.is_nonlinear_atom (a :: prem_num) then
+    Atom_unknown "nonlinear numeric entailment"
+  else if not (has_int_var (a :: prem_num)) && not (has_non_lin_or_ext (a :: prem_num)) then
+    (* Pure linear rational arithmetic: Fourier-Motzkin [implies_cnj] is complete. *)
+    Atom_counterexample
+  else
+    let check_branch pairs =
+      let is_int (hi, lo, _) =
+        subsort (NumDefs.term_sort (NumDefs.diff hi lo)) Int_sort in
+      if List.for_all is_int pairs then
+        let neg = List.map (fun (hi, lo, lc) ->
+            NumDefs.Leq (NumDefs.Add [lo; NumDefs.Cst (1, 1)], hi, lc)) pairs in
+        match check_feasible ~max_rows (neg @ prem_num) with
+        | Feas_sat -> Atom_counterexample
+        | Feas_unsat -> Atom_entailed
+        | Feas_unknown r -> Atom_unknown r
+      else
+        let rec try_shifts = function
+          | [] -> Atom_unknown "strict numeric counterexample not found"
+          | k :: rest ->
+            let neg = List.map (fun ((hi, lo, lc) as p) ->
+                let eps = if is_int p then NumDefs.Cst (1, 1) else NumDefs.Cst (1, k) in
+                NumDefs.Leq (NumDefs.Add [lo; eps], hi, lc)) pairs in
+            match check_feasible ~max_rows (neg @ prem_num) with
+            | Feas_sat -> Atom_counterexample
+            | Feas_unsat -> try_shifts rest
+            | Feas_unknown _ when rest <> [] -> try_shifts rest
+            | Feas_unknown r -> Atom_unknown r in
+        try_shifts [1; 1024; 1_000_000] in
+    let rec check_any unknown = function
+      | [] ->
+        (match unknown with
+         | None -> Atom_entailed
+         | Some r -> Atom_unknown r)
+      | branch :: rest ->
+        match check_branch branch with
+        | Atom_counterexample -> Atom_counterexample
+        | Atom_entailed -> check_any unknown rest
+        | Atom_unknown r ->
+          let unknown = match unknown with Some _ -> unknown | None -> Some r in
+          check_any unknown rest in
+    let branches = NumLogic.atom_violations (fun lc hi lo -> hi, lo, lc) a in
+    check_any None branches
+
+(* Normalize a linear integer row [w <= 0] into [Leq (lhs, rhs, lc)] with
+   positive integer coefficients and nonnegative constants. *)
+let normalize_int_leq_w w =
+  if NumLogic.w_has_nonlinear w then None
+  else
+    let vs = NumLogic.fvs_w w in
+    if not (VarSet.for_all (fun v -> var_sort v = Int_sort) vs) then None
+    else
+      try
+        let w = NumLogic.norm_by_gcd (NumLogic.norm_by_lcd w) in
+        let w = NumLogic.round_integer_row ~strict:false w in
+        let w = NumLogic.norm_by_gcd (NumLogic.norm_by_lcd w) in
+        if NumLogic.taut_w false w then Some []
+        else if NumLogic.contr_w false w then None
+        else if not (NumLogic.row_fits_int w) then None
+        else
+          let (_, _, lc) = w in
+          let t = NumLogic.expand_w w in
+          let lhs, rhs = NumDefs.leq_zero_sides t in
+          Some [NumDefs.Leq (lhs, rhs, lc)]
+      with Failure msg when msg = "int_of_big_int" -> None
+
+(* Convert a single numeric atom over [guard_vars] into linear integer [Leq]
+   comparisons. Returns [None] if the atom cannot be expressed as a linear
+   integer guard over [guard_vars]. *)
+let normalize_guard_atom ~guard_vars atom =
+  let vs = NumDefs.fvs_atom atom in
+  if not (VarSet.subset vs guard_vars) then None
+  else if not (VarSet.for_all (fun v -> var_sort v = Int_sort) vs) then None
+  else
+    let cmp_v = compare in
+    match atom with
+    | NumDefs.Leq (t1, t2, lc) ->
+      if not (NumLogic.is_linear_atom atom) then None
+      else
+        (match NumLogic.flatten ~cmp_v (NumDefs.Leq (t1, t2, lc)) with
+         | NumLogic.Leq_w w -> normalize_int_leq_w w
+         | _ -> None)
+    | NumDefs.Eq (t1, t2, lc) ->
+      if not (NumLogic.is_linear_atom atom) then None
+      else
+        (match NumLogic.flatten ~cmp_v (NumDefs.Eq (t1, t2, lc)) with
+         | NumLogic.Eq_w w ->
+           (match normalize_int_leq_w w, normalize_int_leq_w (NumLogic.mult (Num.num_of_int (-1)) w) with
+            | Some l1, Some l2 -> Some (l1 @ l2)
+            | _ -> None)
+         | _ -> None)
+    | NumDefs.Opti (t1, t2, lc) ->
+      (match NumDefs.opti_leq_sides t1 t2 with
+       | Some (lhs, rhs) ->
+         if not (NumLogic.is_linear_atom (NumDefs.Leq (lhs, rhs, lc))) then None
+         else
+           (match NumLogic.flatten ~cmp_v (NumDefs.Leq (lhs, rhs, lc)) with
+            | NumLogic.Leq_w w -> normalize_int_leq_w w
+            | _ -> None)
+       | None -> None)
+    | NumDefs.Subopti _ -> None
+
+let normalize_guard_atoms ~guard_vars atoms =
+  let rec go acc = function
+    | [] -> Some (List.rev acc)
+    | a :: rest ->
+      match normalize_guard_atom ~guard_vars a with
+      | None -> None
+      | Some leqs ->
+        let acc = List.fold_left (fun acc l ->
+            if List.exists (fun b -> NumDefs.eq_atom l b) acc then acc else l :: acc)
+            acc leqs in
+        go acc rest in
+  go [] atoms
+
+let filter_prefix used prefix =
+  let rec go = function
+    | [] -> []
+    | NumQuery.Forall vs :: rest ->
+      let vs' = VarSet.inter vs used in
+      if VarSet.is_empty vs' then go rest
+      else NumQuery.Forall vs' :: go rest
+    | NumQuery.Exists vs :: rest ->
+      let vs' = VarSet.inter vs used in
+      if VarSet.is_empty vs' then go rest
+      else NumQuery.Exists vs' :: go rest in
+  (* Merge adjacent blocks of the same polarity after dropping empty ones. *)
+  let rec merge = function
+    | NumQuery.Forall v1 :: NumQuery.Forall v2 :: rest ->
+      merge (NumQuery.Forall (VarSet.union v1 v2) :: rest)
+    | NumQuery.Exists v1 :: NumQuery.Exists v2 :: rest ->
+      merge (NumQuery.Exists (VarSet.union v1 v2) :: rest)
+    | b :: rest -> b :: merge rest
+    | [] -> [] in
+  merge (go prefix)
+
+let prefix_vars prefix =
+  List.fold_left (fun acc -> function
+      | NumQuery.Forall vs | NumQuery.Exists vs -> VarSet.union acc vs)
+    VarSet.empty prefix
+
+let prefix_forall_vars prefix =
+  List.fold_left (fun acc -> function
+      | NumQuery.Forall vs -> VarSet.union acc vs
+      | NumQuery.Exists _ -> acc)
+    VarSet.empty prefix
+
+let prefix_exists_vars prefix =
+  List.fold_left (fun acc -> function
+      | NumQuery.Exists vs -> VarSet.union acc vs
+      | NumQuery.Forall _ -> acc)
+    VarSet.empty prefix
+
+module Make (L : sig val sorts : Sort.packed list end) = struct
+  let check_feasible = check_feasible
+
+  let non_num_sorts =
+    List.filter (fun (Sort.Sort (module S)) -> not (S.handles_sort Num_sort)) L.sorts
+
+  (* Check satisfiability of non-numeric sorts in [sep]. Returns [false] when
+     contradictory. *)
+  let non_num_sat sep =
+    let rec go acc = function
+      | [] -> Some (List.rev acc)
+      | Sort.Sort (module S) :: rest ->
+        let part = S.part sep in
+        match S.satisfiable part with
+        | Left _ -> None
+        | Right st -> go (Sort.State ((module S), st) :: acc) rest in
+    go [] non_num_sorts
+
+  (* Check that all non-numeric obligations in [concl_sep] are entailed by
+     [prem_states]. *)
+  let non_num_holds q prem_states concl_sep =
+    try
+      List.iter (fun (Sort.State ((module S), s_st)) ->
+          let part = S.part concl_sep in
+          if part <> [] then ignore (S.holds q VarSet.empty s_st part))
+        prem_states;
+      Ok ()
+    with
+    | Contradiction (_, msg, _, _) -> Error msg
+    | NoAnswer (_, msg, _, _) -> Error msg
+
+  type prepared_clause = {
+    raw_prem : formula;
+    prem_num : NumDefs.formula;
+    concl_num : NumDefs.formula;
+    prem_feas : feasibility;
+  }
+
+  type prepared_problem = {
+    live_clauses : prepared_clause list;
+    negatives : (NumDefs.formula * loc * feasibility) list;
+    non_num_error : string option;
+    unknown_dead_reason : string option;
+  }
+
+  let prepare_problem ~max_rows ~extra_guard prob =
+    let extra_terms = List.map (fun a -> Terms.A (Num_atom a)) extra_guard in
+    (* As [Search.prepare] does: a negative branch ([CFalse]) inherits the
+       conclusions of positive sibling branches whose premises are a subset of
+       its own (such as the scrutinee's type equation from the enclosing
+       match). *)
+    let pos_brs = List.filter (fun (_, concl) ->
+        not (List.exists (function CFalse _ -> true | _ -> false) concl))
+        prob.branches in
+    let branches = List.map (fun (prem, concl) ->
+        if List.exists (function CFalse _ -> true | _ -> false) concl then
+          let more = List.concat_map snd (List.filter (fun (prem2, _) ->
+              List.for_all (fun a -> List.mem a prem) prem2) pos_brs) in
+          more @ prem, concl
+        else prem, concl) prob.branches in
+    (* Propagate defining existential bindings (e.g. [Letin]/[pack_value]
+       variables [ta0] and match-scrutinee indices) across branches whenever
+       the defining branch's premise is a subset of every branch mentioning
+       the variable. *)
+    let prem_subset p1 p2 =
+      List.for_all (fun a -> List.mem a p2) p1 in
+    let branch_mentions v (prem, concl) =
+      VarSet.mem v (fvs_formula prem) || VarSet.mem v (fvs_formula concl) in
+    let sort_compatible v t =
+      match var_sort v with
+      | Int_sort ->
+        (match t with
+         | TVar u -> var_sort u = Int_sort
+         | Alien (Num_term nt) -> subsort (NumDefs.term_sort nt) Int_sort
+         | _ -> false)
+      | s -> subsort (typ_sort t) s in
+    let collect_ex_sb () =
+      let rec fixpoint sb =
+        let changed = ref false in
+        let sb' = List.fold_left (fun sb (prem, concl) ->
+            if List.exists (function CFalse _ -> true | _ -> false) concl then sb
+            else
+              match Terms.solve ~use_quants:false ~sb prob.q (extra_terms @ prem) with
+              | exception Contradiction _ -> sb
+              | prem_sep ->
+                match Terms.solve ~use_quants:true ~sb:prem_sep.cnj_typ prob.q concl with
+                | exception Contradiction _ -> sb
+                | concl_sep ->
+                  VarMap.fold (fun v (t, lc) acc ->
+                      let t' = subst_typ acc t in
+                      if not (prob.q.uni_v v)
+                         && not (VarMap.mem v acc)
+                         && not (VarSet.mem v (fvs_typ t'))
+                         && sort_compatible v t'
+                         && VarSet.for_all (fun u ->
+                             u = v || prob.q.cmp_v u v <> Right_of) (fvs_typ t')
+                         && List.for_all (fun ((p2, _) as b2) ->
+                             not (branch_mentions v b2) || prem_subset prem p2)
+                           branches then (
+                        changed := true;
+                        VarMap.add v (t', lc) acc)
+                      else acc) concl_sep.cnj_typ sb)
+            sb branches in
+        if !changed then fixpoint sb' else sb' in
+      fixpoint VarMap.empty in
+    let global_ex_sb = collect_ex_sb () in
+    let rec go clauses negs non_num_err unk_dead = function
+      | [] ->
+        { live_clauses = List.rev clauses;
+          negatives = List.rev negs;
+          non_num_error = non_num_err;
+          unknown_dead_reason = unk_dead }
+      | (prem, concl) :: rest ->
+        let prem_all = extra_terms @ prem in
+        if List.exists (function CFalse _ -> true | _ -> false) prem_all then
+          go clauses negs non_num_err unk_dead rest
+        else
+          match Terms.solve ~use_quants:false ~sb:global_ex_sb prob.q prem_all with
+          | exception Contradiction _ -> go clauses negs non_num_err unk_dead rest
+          | prem_sep ->
+            if List.exists (function CFalse _ -> true | _ -> false) prem_sep.cnj_so then
+              go clauses negs non_num_err unk_dead rest
+            else
+              match non_num_sat prem_sep with
+              | None -> go clauses negs non_num_err unk_dead rest
+              | Some prem_states ->
+                let prem_feas = check_feasible ~max_rows prem_sep.cnj_num in
+                match prem_feas with
+                | Feas_unsat -> go clauses negs non_num_err unk_dead rest
+                | Feas_sat | Feas_unknown _ ->
+                  let cfalse_loc = List.find_map (function
+                      | CFalse lc -> Some lc | _ -> None) concl in
+                  match cfalse_loc with
+                  | Some lc ->
+                    go clauses ((prem_sep.cnj_num, lc, prem_feas) :: negs)
+                      non_num_err unk_dead rest
+                  | None ->
+                    match Terms.solve ~use_quants:true ~sb:prem_sep.cnj_typ prob.q concl with
+                    | exception Contradiction (_, msg, _, _) ->
+                      let non_num_err, unk_dead = match prem_feas with
+                        | Feas_sat ->
+                          (match non_num_err with Some _ -> non_num_err | None -> Some msg), unk_dead
+                        | Feas_unknown r ->
+                          non_num_err, (match unk_dead with Some _ -> unk_dead | None -> Some r)
+                        | Feas_unsat -> non_num_err, unk_dead in
+                      go clauses negs non_num_err unk_dead rest
+                    | concl_sep ->
+                      let has_notex_viol = List.exists (function
+                          | NotEx (t, _) ->
+                            (match subst_typ concl_sep.cnj_typ t with
+                             | TCons (Extype _, _) -> true
+                             | _ -> false)
+                          | _ -> false) concl_sep.cnj_so in
+                      let has_pred = List.exists (function
+                          | PredVarU _ | PredVarB _ -> true | _ -> false)
+                          (prem_sep.cnj_so @ concl_sep.cnj_so) in
+                      if has_notex_viol then
+                        let non_num_err, unk_dead = match prem_feas with
+                          | Feas_sat ->
+                            (match non_num_err with
+                             | Some _ -> non_num_err
+                             | None -> Some "existential package must be opened with let first"),
+                            unk_dead
+                          | Feas_unknown r ->
+                            non_num_err, (match unk_dead with Some _ -> unk_dead | None -> Some r)
+                          | Feas_unsat -> non_num_err, unk_dead in
+                        go clauses negs non_num_err unk_dead rest
+                      else if has_pred then
+                        let unk_dead = match unk_dead with
+                          | Some _ -> unk_dead
+                          | None -> Some "branch contains an unresolved local recursive definition" in
+                        go clauses negs non_num_err unk_dead rest
+                      else
+                        match non_num_holds prob.q prem_states concl_sep with
+                        | Error msg ->
+                          let non_num_err, unk_dead = match prem_feas with
+                            | Feas_sat ->
+                              (match non_num_err with
+                               | Some _ -> non_num_err
+                               | None -> Some ("requires a non-numeric constraint (" ^ msg ^ ")")),
+                              unk_dead
+                            | Feas_unknown r ->
+                              non_num_err, (match unk_dead with Some _ -> unk_dead | None -> Some r)
+                            | Feas_unsat -> non_num_err, unk_dead in
+                          go clauses negs non_num_err unk_dead rest
+                        | Ok () ->
+                          let cl = {
+                            raw_prem = prem;
+                            prem_num = prem_sep.cnj_num;
+                            concl_num = concl_sep.cnj_num;
+                            prem_feas;
+                          } in
+                          go (cl :: clauses) negs non_num_err unk_dead rest in
+    go [] [] None None branches
+
+  (* Propagate defining sort-correct equalities for existential numeric
+     variables across all clauses one substitution at a time so chained
+     equalities cannot drop a link. *)
+  let elim_global_defining_existentials q clauses =
+    let find_one clauses =
+      let candidates = List.concat_map (fun cl ->
+          let prem_vs = NumDefs.fvs_formula cl.prem_num in
+          let _, nsb, _ =
+            NumSubst.separate_subst q ~keep_uni:false ~apply:false cl.concl_num in
+          VarMap.fold (fun v t acc ->
+              if q.uni_v v then acc
+              else
+                let rhs_vs = NumDefs.fvs_term t in
+                (* Only lift [v := t] globally when every variable in [t] and
+                   every universal variable in [cl.prem_num] sits left of [v],
+                   and [cl.prem_num] dominates every clause mentioning [v]. *)
+                let rhs_in_scope =
+                  not (VarSet.mem v rhs_vs)
+                  && VarSet.for_all (fun u ->
+                      q.cmp_v u v = Left_of || q.cmp_v u v = Same_quant)
+                    rhs_vs in
+                let prem_before_v =
+                  VarSet.for_all (fun u ->
+                      not (q.uni_v u) || q.cmp_v u v = Left_of) prem_vs in
+                let dominates_uses =
+                  List.for_all (fun cl2 ->
+                      let u2 = VarSet.union (NumDefs.fvs_formula cl2.prem_num)
+                          (NumDefs.fvs_formula cl2.concl_num) in
+                      not (VarSet.mem v u2)
+                      || List.for_all (fun a -> List.mem a cl2.raw_prem) cl.raw_prem)
+                    clauses in
+                if rhs_in_scope && prem_before_v && dominates_uses then
+                  let all_uni = VarSet.for_all q.uni_v rhs_vs in
+                  (all_uni, v, t) :: acc
+                else acc)
+            nsb [])
+          clauses in
+      match List.find_opt (fun (all_uni, _, _) -> all_uni) candidates with
+      | Some (_, v, t) -> Some (v, t)
+      | None ->
+        match candidates with
+        | (_, v, t) :: _ -> Some (v, t)
+        | [] -> None in
+    let rec fixpoint clauses =
+      match find_one clauses with
+      | None -> clauses
+      | Some (v, t) ->
+        let nsb = VarMap.singleton v t in
+        let apply_f = List.map (NumDefs.nsubst_atom nsb) in
+        let clauses' = List.map (fun cl ->
+            { cl with
+              prem_num = apply_f cl.prem_num;
+              concl_num = List.filter (fun a -> not (NumDefs.taut_atom_or_undir_opti a))
+                  (apply_f cl.concl_num) })
+            clauses in
+        fixpoint clauses' in
+    fixpoint clauses
+
+  (* Substitute defining sort-correct equalities for existential variables that
+     occur only in one clause (not shared with any other clause). *)
+  let elim_clause_private_existentials q shared_ex cl =
+    let keep = VarSet.union shared_ex (NumDefs.fvs_formula cl.prem_num) in
+    let _, nsb, rem =
+      NumSubst.separate_subst q ~keep ~keep_uni:false ~apply:true cl.concl_num in
+    if VarMap.is_empty nsb then cl
+    else { cl with concl_num = rem }
+
+  (* Check a single universal-only clause (no existential variables remain in
+     [concl_num]). *)
+  let check_unentailed_atoms ~max_rows cl prem_st =
+    let charge = NumLogic.row_charge (Some max_rows) in
+    let unentailed = List.filter (fun a ->
+        not (NumLogic.implies_cnj_charged ~charge prem_st [a])) cl.concl_num in
+    let rec go unk = function
+      | [] ->
+        (match unk with
+         | None -> Checks
+         | Some r -> Undecided r)
+      | a :: rest ->
+        match has_counterexample ~max_rows cl.prem_num a with
+        | Atom_entailed -> go unk rest
+        | Atom_counterexample ->
+          (match cl.prem_feas with
+           | Feas_sat -> Fails None
+           | Feas_unknown r ->
+             go (match unk with Some _ -> unk | None -> Some r) rest
+           | Feas_unsat -> Checks)
+        | Atom_unknown r ->
+          go (match unk with Some _ -> unk | None -> Some r) rest in
+    go None unentailed
+
+  let check_universal_clause ~max_rows cl =
+    if cl.concl_num = [] then Checks
+    else
+      let charge = NumLogic.row_charge (Some max_rows) in
+      try
+        match NumLogic.satisfiable_charged ~charge cl.prem_num with
+        | Left _ -> Checks
+        | Right prem_st ->
+          if NumLogic.implies_cnj_charged ~charge prem_st cl.concl_num then Checks
+          else if not (has_extremum cl.prem_num)
+                  && List.for_all is_linear_int_atom cl.concl_num then
+            let int_prem = List.filter NumDefs.is_integral_atom cl.prem_num in
+            let rounded_ok =
+              int_prem <> [] &&
+              match NumLogic.satisfiable_charged ~charge ~round_int:true int_prem with
+              | Left _ -> false
+              | Right int_st ->
+                NumLogic.implies_cnj_charged ~charge ~round_int:true int_st cl.concl_num in
+            if rounded_ok then Checks
+            else
+              check_unentailed_atoms ~max_rows cl prem_st
+          else
+            check_unentailed_atoms ~max_rows cl prem_st
+      with
+      | NumLogic.Projection_limit _ -> Undecided "numeric projection limit"
+      | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
+      | Failure msg when msg = "int_of_big_int" ->
+        Undecided "numeric coefficient overflow"
+
+  let combine_verdicts v1 v2 = match v1, v2 with
+    | Fails _ as f, _ | _, (Fails _ as f) -> f
+    | Undecided _ as u, _ | _, (Undecided _ as u) -> u
+    | Checks, Checks -> Checks
+
+  (* Check clauses with remaining existential witnesses jointly under
+     [prob.prefix], requiring sort-correct integer witnesses before returning
+     [Checks]. *)
+  let check_quantified_group ~max_rows prob clauses =
+    if clauses = [] then Checks
+    else
+      let pairs = List.map (fun cl -> cl.prem_num, cl.concl_num) clauses in
+      let used_vs = List.fold_left (fun acc (p, c) ->
+          VarSet.union acc (VarSet.union (NumDefs.fvs_formula p) (NumDefs.fvs_formula c)))
+          VarSet.empty pairs in
+      let used_prefix = filter_prefix used_vs prob.prefix in
+      let bound_vs = prefix_vars used_prefix in
+      let forall_vs = prefix_forall_vars used_prefix in
+      let exists_vs = prefix_exists_vars used_prefix in
+      let prem_vs = List.fold_left (fun acc (p, _) ->
+          VarSet.union acc (NumDefs.fvs_formula p)) VarSet.empty pairs in
+      if not (VarSet.subset used_vs bound_vs)
+         || not (VarSet.subset prem_vs forall_vs) then
+        Undecided "existential variable occurs outside quantified clause scope"
+      else if List.exists (fun (p, c) ->
+          List.exists NumDefs.is_nonlinear_atom (p @ c)) pairs then
+        Undecided "nonlinear quantified numeric obligation"
+      else
+        try
+          let valid =
+            NumQuery.quantified_clauses_valid ~caller:"GuardAbd.check_branches"
+              ~max_rows ~prefix:used_prefix pairs in
+          if not valid then
+            let any_int_forall =
+              VarSet.exists (fun v -> var_sort v = Int_sort) forall_vs in
+            let all_prem_sat =
+              List.for_all (fun cl -> cl.prem_feas = Feas_sat) clauses in
+            let any_clause_unsat =
+              List.exists (fun cl ->
+                  cl.prem_feas = Feas_sat
+                  && check_feasible ~max_rows (cl.prem_num @ cl.concl_num) = Feas_unsat)
+                clauses in
+            if any_clause_unsat || (not any_int_forall && all_prem_sat) then
+              Fails (Some "no witness satisfies the branch constraints")
+            else if all_prem_sat then
+              (* Check whether sampling concrete sorted values for every Forall
+                 block in a single-witness-group refutation confirms an integer
+                 counterexample. If [forall_vs] has integer bounds that are
+                 unsat together even on integer endpoints, certify failure;
+                 otherwise report [Fails] when all outer universals sit inside
+                 unit-step integer intervals, else [Undecided]. *)
+              let single_clause_fails =
+                match clauses with
+                | [cl] ->
+                  let unentailed = List.filter (fun a ->
+                      VarSet.subset (NumDefs.fvs_atom a) forall_vs) cl.concl_num in
+                  List.exists (fun a ->
+                      has_counterexample ~max_rows cl.prem_num a = Atom_counterexample)
+                    unentailed
+                | _ -> false in
+              if single_clause_fails then Fails None
+              else
+                (* For joint multi-clause witness incompatibility (e.g. k >= 1
+                   and k <= 0), sample concrete integer endpoints for each
+                   clause's universal variables via [constant_witness] and test
+                   joint feasibility of the instantiated conclusions. *)
+                let instantiate_clause cl =
+                  let uvs = VarSet.elements (VarSet.inter forall_vs
+                      (VarSet.union (NumDefs.fvs_formula cl.prem_num)
+                         (NumDefs.fvs_formula cl.concl_num))) in
+                  let rec pick eqs = function
+                    | [] -> Some eqs
+                    | v :: rest ->
+                      match NumQuery.constant_witness ~max_rows
+                              ~integer:(var_sort v = Int_sort)
+                              (NumDefs.Lin (1, 1, v)) (eqs @ cl.prem_num) dummy_loc with
+                      | Some cst ->
+                        let eq = NumDefs.Eq (NumDefs.Lin (1, 1, v), cst, dummy_loc) in
+                        pick (eq :: eqs) rest
+                      | None -> None in
+                  Option.map (fun eqs -> eqs @ cl.concl_num) (pick [] uvs) in
+                let insts = List.map instantiate_clause clauses in
+                if List.for_all Option.is_some insts then
+                  let joint = List.concat (List.filter_map Fun.id insts) in
+                  match check_feasible ~max_rows joint with
+                  | Feas_unsat -> Fails (Some "no witness satisfies the branch constraints")
+                  | Feas_sat | Feas_unknown _ ->
+                    Undecided "quantified integer obligation could not be certified"
+                else
+                  Undecided "quantified integer obligation could not be certified"
+            else
+              Undecided "clause premise feasibility could not be certified"
+          else
+            (* Rational validity holds. If any [Int_sort] existential remains
+               uneliminated, verify whether a single clause refutes it over the
+               integers; otherwise refuse to certify [Checks] on a rational
+               relaxation alone. *)
+            let int_exists =
+              VarSet.filter (fun v -> var_sort v = Int_sort) exists_vs in
+            if VarSet.is_empty int_exists then Checks
+            else
+              let refuted = List.exists (fun cl ->
+                  cl.prem_feas = Feas_sat
+                  && check_feasible ~max_rows (cl.prem_num @ cl.concl_num) = Feas_unsat)
+                  clauses in
+              if refuted then
+                Fails (Some "no integer witness satisfies the branch constraints")
+              else
+                Undecided "existential integer witness could not be discharged"
+        with
+        | NumLogic.Projection_limit _ -> Undecided "numeric projection limit"
+        | NumLogic.Nonlinear_elimination -> Undecided "nonlinear elimination limit"
+        | Failure msg when msg = "int_of_big_int" ->
+          Undecided "numeric coefficient overflow"
+        | Invalid_argument _ ->
+          Undecided "quantified numeric obligation outside supported prefix shape"
+
+  let check_branches ~(env : NumEnv.t) ~extra_guard prob =
+    let max_rows = env.knobs.search_max_rows in
+    match prob.notex_violation with
+    | Some msg -> Fails (Some msg)
+    | None ->
+      if prob.has_unresolved_local_pred then
+        Undecided "branch contains an unresolved local recursive definition"
+      else
+        let prep = prepare_problem ~max_rows ~extra_guard prob in
+        match prep.non_num_error with
+        | Some msg -> Fails (Some msg)
+        | None ->
+          let neg_verdict =
+            List.fold_left (fun acc (_, _, feas) ->
+                let v = match feas with
+                  | Feas_sat -> Fails (Some "reachable assert false")
+                  | Feas_unknown r -> Undecided r
+                  | Feas_unsat -> Checks in
+                combine_verdicts acc v)
+              Checks prep.negatives in
+          let base_verdict = match prep.unknown_dead_reason with
+            | Some r -> combine_verdicts neg_verdict (Undecided r)
+            | None -> neg_verdict in
+          match base_verdict with
+          | Fails _ as f -> f
+          | _ ->
+            let live_clauses =
+              elim_global_defining_existentials prob.q prep.live_clauses in
+            (* Find existential variables occurring in more than one clause. *)
+            let ex_counts = Hashtbl.create 16 in
+            List.iter (fun cl ->
+                let vs = VarSet.filter (fun v -> not (prob.q.uni_v v))
+                    (VarSet.union (NumDefs.fvs_formula cl.prem_num)
+                       (NumDefs.fvs_formula cl.concl_num)) in
+                VarSet.iter (fun v ->
+                    let c = Option.value (Hashtbl.find_opt ex_counts v) ~default:0 in
+                    Hashtbl.replace ex_counts v (c + 1)) vs)
+              live_clauses;
+            let shared_ex = Hashtbl.fold (fun v c acc ->
+                if c > 1 then VarSet.add v acc else acc) ex_counts VarSet.empty in
+            let clauses =
+              List.filter (fun cl -> cl.concl_num <> [])
+                (List.map (elim_clause_private_existentials prob.q shared_ex)
+                   live_clauses) in
+            let has_ex cl =
+              VarSet.exists (fun v -> not (prob.q.uni_v v))
+                (VarSet.union (NumDefs.fvs_formula cl.prem_num)
+                   (NumDefs.fvs_formula cl.concl_num)) in
+            let ex_clauses, uni_clauses = List.partition has_ex clauses in
+            let uni_verdict =
+              List.fold_left (fun acc cl ->
+                  match acc with
+                  | Fails _ -> acc
+                  | _ -> combine_verdicts acc (check_universal_clause ~max_rows cl))
+                base_verdict uni_clauses in
+            match uni_verdict with
+            | Fails _ as f -> f
+            | _ ->
+              let ex_verdict = check_quantified_group ~max_rows prob ex_clauses in
+              combine_verdicts uni_verdict ex_verdict
+
+  let check_else_negation ~(env : NumEnv.t) ~comparisons else_prob =
+    let max_rows = env.knobs.search_max_rows in
+    let rec go acc = function
+      | [] -> acc
+      | c :: rest ->
+        match NumDefs.int_complement c with
+        | None ->
+          combine_verdicts acc (Undecided "comparison has no integer complement")
+        | Some neg_c ->
+          let v = check_branches ~env ~extra_guard:[neg_c] else_prob in
+          let acc = combine_verdicts acc v in
+          match acc with
+          | Fails _ -> acc
+          | _ -> go acc rest in
+    ignore max_rows;
+    go Checks comparisons
+
+  (* Integer complements of one forbidden cell's linear atoms over [guard_vars]. *)
+  let cell_complements ~guard_vars cell =
+    let cmp_v = compare in
+    let neg_w w =
+      (* Forbidden atom [w <= 0] has integer complement [-w + 1 <= 0]. *)
+      let w' = NumLogic.norm_by_gcd (NumLogic.norm_by_lcd w) in
+      let (vs, cst, lc) = NumLogic.mult (Num.num_of_int (-1)) w' in
+      normalize_int_leq_w (vs, Num.add_num cst (Num.num_of_int 1), lc) in
+    let raw = List.concat_map (fun a ->
+        if not (NumLogic.is_linear_atom a) then []
+        else if not (VarSet.subset (NumDefs.fvs_atom a) guard_vars) then []
+        else match NumLogic.flatten ~cmp_v a with
+          | NumLogic.Leq_w w ->
+            (match neg_w w with Some ls -> ls | None -> [])
+          | NumLogic.Eq_w w ->
+            let l1 = match neg_w w with Some ls -> ls | None -> [] in
+            let l2 = match neg_w (NumLogic.mult (Num.num_of_int (-1)) w) with
+              | Some ls -> ls | None -> [] in
+            l1 @ l2
+          | _ -> []) cell in
+    List.fold_left (fun acc a ->
+        if List.exists (fun b -> NumDefs.eq_atom a b) acc then acc else a :: acc)
+      [] raw
+    |> List.rev
+
+  let abduce ~(env : NumEnv.t) ~guard_vars ~entry_prem ?else_prob then_prob =
+    let max_rows = env.knobs.search_max_rows in
+    match then_prob.notex_violation with
+    | Some msg -> Failed msg
+    | None ->
+      if then_prob.has_unresolved_local_pred then
+        Undecided_abd "then branch contains an unresolved local recursive definition"
+      else if List.exists (function CFalse _ -> true | _ -> false) entry_prem then
+        Failed "premises in scope are contradictory"
+      else
+        match Terms.solve ~use_quants:false then_prob.q entry_prem with
+        | exception Contradiction _ -> Failed "premises in scope are contradictory"
+        | entry_sep ->
+          if List.exists (function CFalse _ -> true | _ -> false) entry_sep.cnj_so
+             || Option.is_none (non_num_sat entry_sep) then
+            Failed "premises in scope are contradictory"
+          else
+            let entry_num = entry_sep.cnj_num in
+            match check_feasible ~max_rows entry_num with
+            | Feas_unsat -> Failed "premises in scope are contradictory"
+            | Feas_unknown r -> Undecided_abd r
+            | Feas_sat ->
+              let prep = prepare_problem ~max_rows ~extra_guard:[] then_prob in
+              match prep.non_num_error with
+              | Some msg -> Failed msg
+              | None ->
+                match check_branches ~env ~extra_guard:[] then_prob with
+                | Checks -> No_guard_needed
+                | Undecided r when prep.negatives = [] && prep.live_clauses = [] ->
+                  Undecided_abd r
+                | Fails _ | Undecided _ ->
+                  let int_guard_vars =
+                    VarSet.filter (fun v -> var_sort v = Int_sort) guard_vars in
+                  if VarSet.is_empty int_guard_vars then
+                    Failed "no integer index variables are carried by local bindings in scope"
+                  else
+                    let hit_limit = ref None in
+                    let note_limit msg =
+                      if !hit_limit = None then hit_limit := Some msg in
+                    let charge = NumLogic.row_charge (Some max_rows) in
+                    let prune cand =
+                      let rec loop kept = function
+                        | [] -> List.rev kept
+                        | a :: rest ->
+                          let others = List.rev_append kept rest in
+                          let implied =
+                            try
+                              match NumLogic.satisfiable_charged ~charge (entry_num @ others) with
+                              | Left _ -> false
+                              | Right st ->
+                                NumLogic.implies_cnj_charged ~charge st [a]
+                            with
+                            | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false
+                            | Failure msg when msg = "int_of_big_int" -> false in
+                          if implied
+                             && check_branches ~env ~extra_guard:others then_prob = Checks
+                          then loop kept rest
+                          else loop (a :: kept) rest in
+                      loop [] cand in
+                    let validate_candidate raw_atoms =
+                      match normalize_guard_atoms ~guard_vars:int_guard_vars raw_atoms with
+                      | None -> None
+                      | Some [] -> None
+                      | Some cand ->
+                        match check_feasible ~max_rows (entry_num @ cand) with
+                        | Feas_sat ->
+                          (match check_branches ~env ~extra_guard:cand then_prob with
+                           | Checks ->
+                             let cand = prune cand in
+                             if cand = [] then None else Some cand
+                           | Fails _ -> None
+                           | Undecided r -> note_limit r; None)
+                        | Feas_unsat -> None
+                        | Feas_unknown r -> note_limit r; None in
+                    let prefer_better best cand =
+                      match best with
+                      | None -> Some cand
+                      | Some cur ->
+                        let l_new = List.length cand and l_cur = List.length cur in
+                        if l_new < l_cur then Some cand
+                        else if l_new > l_cur then best
+                        else
+                          match else_prob with
+                          | None -> best
+                          | Some ep ->
+                            let rank = function
+                              | Checks -> 2
+                              | Undecided _ -> 1
+                              | Fails _ -> 0 in
+                            let r_new = rank (check_else_negation ~env ~comparisons:cand ep) in
+                            let r_cur = rank (check_else_negation ~env ~comparisons:cur ep) in
+                            if r_new > r_cur then Some cand else best in
+                    (* Path 1: Fast projection via [NumQuery.project_single_cell]
+                       when there are no [CFalse] negatives and few extrema. *)
+                    let live_clauses =
+                      elim_global_defining_existentials then_prob.q prep.live_clauses in
+                    let fast_candidate =
+                      if prep.negatives <> [] || live_clauses = [] then None
+                      else
+                        let all_atoms =
+                          entry_num
+                          @ List.concat_map (fun cl -> cl.prem_num @ cl.concl_num)
+                              live_clauses in
+                        let ext_count = List.length (List.filter (function
+                            | NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false)
+                            all_atoms) in
+                        if ext_count > 3 || List.exists NumDefs.is_nonlinear_atom all_atoms then None
+                        else
+                          let hidden =
+                            VarSet.diff (NumDefs.fvs_formula all_atoms) int_guard_vars in
+                          let public_entry =
+                            List.filter (fun a ->
+                                VarSet.subset (NumDefs.fvs_atom a) int_guard_vars)
+                              entry_num in
+                          try
+                            match NumQuery.project_single_cell ~max_rows ~vars:hidden
+                                    ~admission:public_entry all_atoms with
+                            | None -> None
+                            | Some cell -> validate_candidate cell
+                          with
+                          | NumLogic.Projection_limit _ -> None
+                          | NumLogic.Nonlinear_elimination -> None
+                          | Failure msg when msg = "int_of_big_int" -> None in
+                    match fast_candidate with
+                    | Some [single] -> Abduced [single]
+                    | _ ->
+                      (* Path 2: Connected hidden-component violation projection
+                         onto [int_guard_vars] + complement backtracking /
+                         [NumNeg.sparse_separating_guard]. *)
+                      let relevant_premise seeds prem_atoms =
+                        let hidden_of f =
+                          VarSet.diff (NumDefs.fvs_formula f) int_guard_vars in
+                        let init_hidden = hidden_of seeds in
+                        if VarSet.is_empty init_hidden then []
+                        else
+                          let rec expand hvars picked rest =
+                            let touched, untouched = List.partition (fun a ->
+                                not (VarSet.is_empty
+                                       (VarSet.inter hvars (NumDefs.fvs_atom a)))) rest in
+                            if touched = [] then picked
+                            else
+                              let hvars' =
+                                VarSet.union hvars (hidden_of touched) in
+                              expand hvars' (touched @ picked) untouched in
+                          expand init_hidden [] prem_atoms in
+                      let project_forbidden ~seeds ~prem_atoms loc =
+                        let rel = relevant_premise seeds prem_atoms in
+                        let atoms = seeds @ rel in
+                        if List.exists NumDefs.is_nonlinear_atom atoms then (
+                          note_limit "nonlinear numeric constraint";
+                          [])
+                        else
+                          let hidden =
+                            VarSet.diff (NumDefs.fvs_formula atoms) int_guard_vars in
+                          if VarSet.is_empty hidden then
+                            match check_feasible ~max_rows (entry_num @ seeds) with
+                            | Feas_sat -> [seeds, loc]
+                            | Feas_unsat -> []
+                            | Feas_unknown r -> note_limit r; [seeds, loc]
+                          else
+                            try
+                              let cells =
+                                NumLogic.project_exists_charged ~charge ~round_int:true
+                                  ~vars:hidden atoms in
+                              List.filter_map (fun cell ->
+                                  match check_feasible ~max_rows (entry_num @ cell) with
+                                  | Feas_sat -> Some (cell, loc)
+                                  | Feas_unsat -> None
+                                  | Feas_unknown r -> note_limit r; Some (cell, loc))
+                                cells
+                            with
+                            | NumLogic.Projection_limit _ ->
+                              note_limit "numeric projection limit"; []
+                            | NumLogic.Nonlinear_elimination ->
+                              note_limit "nonlinear elimination limit"; []
+                            | Failure msg when msg = "int_of_big_int" ->
+                              note_limit "numeric coefficient overflow"; [] in
+                      let neg_forbidden =
+                        List.concat_map (fun (prem_num, loc, _) ->
+                            let public, hidden_atoms = List.partition (fun a ->
+                                VarSet.subset (NumDefs.fvs_atom a) int_guard_vars) prem_num in
+                            project_forbidden ~seeds:(if hidden_atoms = [] then public else hidden_atoms)
+                              ~prem_atoms:prem_num loc) prep.negatives in
+                      let pos_forbidden =
+                        List.concat_map (fun cl ->
+                            let cl = elim_clause_private_existentials then_prob.q VarSet.empty cl in
+                            let ex_in_concl =
+                              VarSet.exists (fun v -> not (then_prob.q.uni_v v))
+                                (NumDefs.fvs_formula cl.concl_num) in
+                            if ex_in_concl then []
+                            else
+                              let prem_st =
+                                try
+                                  match NumLogic.satisfiable_charged ~charge cl.prem_num with
+                                  | Right st -> Some st
+                                  | Left _ -> None
+                                with NumLogic.Projection_limit _ -> None in
+                              List.concat_map (fun a ->
+                                  let entailed = match prem_st with
+                                    | Some st ->
+                                      (try NumLogic.implies_cnj_charged ~charge st [a]
+                                       with NumLogic.Projection_limit _ -> false)
+                                    | None -> false in
+                                  if entailed then []
+                                  else
+                                    let viols = NumLogic.atom_violations (fun lc hi lo -> hi, lo, lc) a in
+                                    List.concat_map (fun pairs ->
+                                        let is_int (hi, lo, _) =
+                                          subsort (NumDefs.term_sort (NumDefs.diff hi lo)) Int_sort in
+                                        if List.for_all is_int pairs then
+                                          let neg = List.map (fun (hi, lo, lc) ->
+                                              NumDefs.Leq (NumDefs.Add [lo; NumDefs.Cst (1, 1)], hi, lc))
+                                              pairs in
+                                          project_forbidden ~seeds:neg ~prem_atoms:cl.prem_num
+                                            (NumDefs.atom_loc a)
+                                        else []) viols)
+                                cl.concl_num)
+                          live_clauses in
+                      let forbidden = neg_forbidden @ pos_forbidden in
+                      let fuel = ref (max 1 env.knobs.abd_timeout_count) in
+                      let best = ref fast_candidate in
+                      (* Step 2a: Direct integer complement backtracking over forbidden cells. *)
+                      let rec choose chosen = function
+                        | [] ->
+                          (match validate_candidate chosen with
+                           | Some cand -> best := prefer_better !best cand
+                           | None -> ())
+                        | (cell, _) :: rest ->
+                          if !fuel <= 0 then
+                            note_limit "guard search fuel exhausted"
+                          else
+                            (* Skip cell if already excluded by [entry_num @ chosen]. *)
+                            let excluded =
+                              chosen <> [] &&
+                              match check_feasible ~max_rows (entry_num @ chosen @ cell) with
+                              | Feas_unsat -> true
+                              | Feas_sat | Feas_unknown _ -> false in
+                            if excluded then choose chosen rest
+                            else
+                              let alts = cell_complements ~guard_vars:int_guard_vars cell in
+                              List.iter (fun alt ->
+                                  if !fuel > 0 then (
+                                    decr fuel;
+                                    match check_feasible ~max_rows (entry_num @ alt :: chosen) with
+                                    | Feas_sat -> choose (alt :: chosen) rest
+                                    | Feas_unsat -> ()
+                                    | Feas_unknown r -> note_limit r))
+                                alts in
+                      if forbidden <> [] then choose [] forbidden;
+                      (* Step 2b: Fallback to [NumNeg.sparse_separating_guard] when
+                         direct complements did not find a valid guard. *)
+                      let sep_candidate =
+                        match !best with
+                        | Some _ -> !best
+                        | None when forbidden <> [] && !fuel > 0 ->
+                          let entry_st_opt =
+                            try
+                              match NumLogic.satisfiable_charged ~charge entry_num with
+                              | Right st -> Some st
+                              | Left _ -> None
+                            with NumLogic.Projection_limit _ -> None in
+                          let forbidden_states =
+                            List.filter_map (fun (cell, _) ->
+                                try
+                                  match NumLogic.satisfiable_charged ~charge cell with
+                                  | Right st -> Some st
+                                  | Left _ -> None
+                                with NumLogic.Projection_limit _ -> None)
+                              forbidden in
+                          (match entry_st_opt, forbidden_states with
+                           | Some entry_st, _ :: _ ->
+                             let loc = match forbidden with
+                               | (_, lc) :: _ -> lc | [] -> dummy_loc in
+                             let accept forms =
+                               let to_strict_int w =
+                                 (* [w > 0] over integers is [1 <= w]. *)
+                                 NumDefs.Leq (NumDefs.Cst (1, 1), w, loc) in
+                               validate_candidate (List.map to_strict_int forms) in
+                             NumNeg.sparse_separating_guard env
+                               ~variables:int_guard_vars ~live:[entry_st]
+                               ~forbidden_states ~fuel ~accept loc
+                           | _ -> None)
+                        | None -> None in
+                      match sep_candidate with
+                      | Some cand -> Abduced cand
+                      | None ->
+                        match !hit_limit with
+                        | Some r -> Undecided_abd r
+                        | None -> Failed "no satisfiable comparison guard suffices"
+end

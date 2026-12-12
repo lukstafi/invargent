@@ -1,0 +1,77 @@
+(** Pure, explicitly budgeted guard-hole abduction and scoped branch
+    verification for [if ?], [eif ?], and [when ?] (#432).
+
+    Lives in [invargent_search] and takes an explicit {!NumEnv.t} budget,
+    never touching global solver flags, [Trace], or [invargent_old_search].
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. *)
+
+(** Certified sorted-feasibility verdict for a numeric conjunction. *)
+type feasibility =
+  | Feas_sat
+  | Feas_unsat
+  | Feas_unknown of string
+
+(** Three-valued verdict for checking a branch under a scoped prefix. *)
+type check_verdict =
+  | Checks
+  | Fails of string option
+  | Undecided of string
+
+(** Outcome of abducing a conjunction of integer comparisons for a guard hole. *)
+type abduce_result =
+  | Abduced of NumDefs.atom list
+  | No_guard_needed
+  | Failed of string
+  | Undecided_abd of string
+
+(** Scoped obligation for one branch ([then], [else], or [when] body) in the
+    raw inference namespace. *)
+type scoped_problem = {
+  q : Defs.quant_ops;
+  prefix : NumQuery.quant_block list;
+  branches : (Terms.formula * Terms.formula) list;
+  has_unresolved_local_pred : bool;
+  notex_violation : string option;
+}
+
+module Make (L : sig val sorts : Sort.packed list end) : sig
+  (** Certify whether [atoms] admits a sorted valuation under [max_rows].
+      Returns {!Feas_sat} only when {!NumQuery.constant_witness} constructs a
+      concrete sorted witness, never treating a budget-exhausted [true] from
+      {!NumLogic.satisfiable_sorted} as proof of feasibility. *)
+  val check_feasible : max_rows:int -> NumDefs.formula -> feasibility
+
+  (** Check whether [prob] holds with [extra_guard] conjoined to every branch
+      premise, checking clauses that share an outer witness jointly via
+      {!NumQuery.quantified_clauses_valid} and requiring sort-correct integer
+      witnesses in scope before returning {!Checks}. *)
+  val check_branches :
+    env:NumEnv.t ->
+    extra_guard:NumDefs.formula ->
+    scoped_problem ->
+    check_verdict
+
+  (** Check whether [else_prob] holds under the negation of [comparisons]
+      (checked separately under each feasible integer complement disjunct). *)
+  val check_else_negation :
+    env:NumEnv.t ->
+    comparisons:NumDefs.formula ->
+    scoped_problem ->
+    check_verdict
+
+  (** Abduce a minimal satisfiable conjunction of linear integer [Leq]
+      comparisons over [guard_vars] under which [then_prob] checks, using
+      {!NumQuery.project_single_cell} where preconditions hold and
+      violation projection plus {!NumNeg.sparse_separating_guard} otherwise.
+      When [else_prob] is given, ties among equal-length valid candidates
+      prefer one whose negation passes [else_prob]. *)
+  val abduce :
+    env:NumEnv.t ->
+    guard_vars:Defs.VarSet.t ->
+    entry_prem:Terms.formula ->
+    ?else_prob:scoped_problem ->
+    scoped_problem ->
+    abduce_result
+end

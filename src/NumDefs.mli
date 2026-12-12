@@ -197,3 +197,11 @@ exception Guard_search_limit of string
 val guard_search_limit_msg : string
 val guard_projection_limit_msg : string
 val hidden_extremum_msg : string
+
+(** Split [t <= 0] into positive-coefficient [lhs, rhs] representing
+    [lhs <= rhs]. *)
+val leq_zero_sides : term -> term * term
+
+(** Extract the two sides of the inequality stated by [Opti (t1, t2)] when one
+    of its terms is zero. *)
+val opti_leq_sides : term -> term -> (term * term) option

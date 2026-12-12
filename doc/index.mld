@@ -73,6 +73,7 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumAbdSimple/index.html}[NumAbdSimple]} — Single-branch numeric abduction search and hidden-witness completion.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumAbdBranches/index.html}[NumAbdBranches]} — Multi-branch numeric abduction, validation, caller-bound recovery, and discarded-case checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/NumSort/index.html}[NumSort]} — Native numeric sort over [Sort.S] and [Sort.NUM].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/GuardAbd/index.html}[GuardAbd]} — Pure, explicitly budgeted guard-hole abduction and scoped branch verification.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermAbd/index.html}[TermAbd]} — Term-equality candidates and branch admission checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermDisjElim/index.html}[TermDisjElim]} — Term anti-unification and index-sort generalization across live branches.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermHost/index.html}[TermHost]} — Term host using constructor families to exclude phantom cases.
