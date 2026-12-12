@@ -63,14 +63,27 @@ theorem locate_store {n : Nat} (p : Fin n → Pat) (m : Fin n → Nat)
   unfold child locate
   simp only [edge,walk]
 
-theorem builds {e} (known : d.scope.admits e) (shape : Structural e) :
+/-- Only identities inspected during allocation matter here.
+    The instructions inside a closure are checked separately. -/
+def noted : Expr → Prop
+  | .ctor k fields => d.scope.ctor k ∧ ∀ i, noted (fields i)
+  | .abs p m l r e => d.scope.fn (.abs p m l r e)
+  | _ => True
+
+theorem note {e} (h : d.scope.admits e) : d.noted e := by
+  induction e with
+  | abs => exact h.1
+  | ctor _ _ ih => exact ⟨h.1,fun i => ih i (h.2 i)⟩
+  | _ => trivial
+
+theorem builds {e} (known : d.noted e) (shape : Structural e) :
     Build d.heap (ρ.push x (d.recursive ρ x root)) e (d.locate ρ x root e) := by
   induction e with
   | var y => rw [locate_var]; exact .var y
   | lit n => exact .lit (by simp [heap,locate,edge,walk])
   | abs p m l r e =>
     apply Build.closure
-    rw [observe_closure known.1 (by simp [locate,edge,walk]),locate_store]
+    rw [observe_closure known (by simp [locate,edge,walk]),locate_store]
   | ctor k fields ih =>
     apply Build.block (ws := fun i => d.locate ρ x root (fields i))
     · rw [observe_block known.1 (by simp [locate,edge,walk])]
@@ -78,7 +91,7 @@ theorem builds {e} (known : d.scope.admits e) (shape : Structural e) :
     · exact fun i => ih i (known.2 i) (shape i)
   | _ => exact False.elim shape
 
-theorem allocated (known : d.scope.admits root) (shape : Structural root)
+theorem allocated (known : d.noted root) (shape : Structural root)
     (safe : root.RecValue (some x)) :
     Build d.heap (ρ.push x (d.recursive ρ x root)) root (d.recursive ρ x root) := by
   have h := d.builds ρ x root known shape
@@ -123,6 +136,6 @@ theorem storage (ok : d.Closed) (call : Name → Address → Option Address) :
   integer := fun _ => rfl
   block := fun _ fields known => block_eq fields known
   closure := fun ρ _ known => closure_eq ρ known
-  recursive := d.allocated
+  recursive := fun ρ x root known => d.allocated ρ x root (d.note known)
 
 end InvarGenT.Progress.Table
