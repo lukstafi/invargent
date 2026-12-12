@@ -70,3 +70,4 @@ import JCA.PairWords.Coverage
 import JCA.PairWords.Spare
 import JCA.PairWords.Ground
 import JCA.PairWords.Extract
+import JCA.PairWords.Supply
