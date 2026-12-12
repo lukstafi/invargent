@@ -19,3 +19,5 @@ import JCA.Colouring.Alignment
 import JCA.Colouring.Two
 import JCA.Colouring.TwoProof
 import JCA.Colouring.TwoSize
+import JCA.Colouring.SingleDepth
+import JCA.Colouring.SingleCuts
