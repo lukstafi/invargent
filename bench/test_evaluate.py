@@ -7508,13 +7508,6 @@ class InvargentRevScopeTest(unittest.TestCase):
                     with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                          mock.patch.object(evaluate, "EXE", fake_exe), \
                          mock.patch.object(floor_division, "FLOOR", floor_dir), \
-                         mock.patch.object(
-                             floor_division, "baseline_source_path",
-                             side_effect=lambda name, examples_dir=None: os.path.join(
-                                 examples_dir or os.path.join(repo, "examples"),
-                                 name + ".gadt",
-                             ),
-                         ), \
                          mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
                          mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
                          mock.patch.object(floor_division, "run_one", return_value=fake_floor_res), \
@@ -7552,13 +7545,6 @@ class InvargentRevScopeTest(unittest.TestCase):
                     with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                          mock.patch.object(evaluate, "EXE", fake_exe), \
                          mock.patch.object(floor_division, "FLOOR", floor_dir), \
-                         mock.patch.object(
-                             floor_division, "baseline_source_path",
-                             side_effect=lambda name, examples_dir=None: os.path.join(
-                                 examples_dir or os.path.join(repo, "examples"),
-                                 name + ".gadt",
-                             ),
-                         ), \
                          mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
                          mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
                          mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
