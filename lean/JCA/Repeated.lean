@@ -50,3 +50,5 @@ import JCA.Repeated.StackWrite
 import JCA.Repeated.StackRead
 import JCA.Repeated.Interpreter
 import JCA.Repeated.Tape
+import JCA.Repeated.Jump
+import JCA.Repeated.Termination
