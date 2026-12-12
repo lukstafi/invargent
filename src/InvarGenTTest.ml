@@ -412,6 +412,7 @@ let must_decide = [
   "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";
   "liquid_gauss_harder_annotated_inplace";
   "separate_subst_min_int";
+  "disjelim_min_int_rhs";
 ]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
@@ -555,6 +556,9 @@ let skip_non_63_bit_fixture run =
    it needs 63-bit ints. Cases skipped with [~todo_reason] are excluded so no
    target goes uncompared silently. *)
 let golden_targets : (string, bool) Hashtbl.t = Hashtbl.create 300
+
+let fixture_int_size_mismatch name =
+  Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
 
 let register_golden_target ?(needs_63_bit=false) name =
   let prev = Option.value ~default:false (Hashtbl.find_opt golden_targets name) in
@@ -5287,10 +5291,11 @@ let tests =
         let errors =
           Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_file) (fun () ->
               Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
-                  if not (Filename.check_suffix file ".gadt") ||
-                     ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
-                  then None
-                  else (
+                  match Filename.chop_suffix_opt ~suffix:".gadt" file with
+                  | None -> None
+                  | Some name
+                    when ProgramManifest.is_untranslated name || fixture_int_size_mismatch name -> None
+                  | Some _ ->
                     Terms.reset_state ();
                     let path = Filename.concat dir file in
                     Defs.current_file_name := path;
@@ -5303,7 +5308,7 @@ let tests =
                       let place = match loc with
                         | None -> file
                         | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
-                      Some (place ^ " " ^ msg)))) in
+                      Some (place ^ " " ^ msg))) in
         assert_equal ~printer:(String.concat "\n") [] errors);
       "#477: every .gadti.target parses back and is compared by a golden case" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
@@ -5316,7 +5321,7 @@ let tests =
         let saved_file = !Defs.current_file_name in
         let parse_errors = List.concat_map (fun file ->
             let name = Filename.chop_suffix file suffix in
-            if Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
+            if fixture_int_size_mismatch name
             then []
             else (
               let path = Filename.concat dir file in
@@ -12718,6 +12723,9 @@ let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
       run_example
         ~around:skip_non_63_bit_fixture
         "separate_subst_min_int";
+      run_example
+        ~around:skip_non_63_bit_fixture
+        "disjelim_min_int_rhs";
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
            let ms = string_of_int max_int in
