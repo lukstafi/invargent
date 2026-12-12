@@ -228,11 +228,19 @@ type rigid_inhab = Terms.formula * Terms.formula * Terms.formula * Defs.loc
 val prenexize : cnstrnt -> Defs.quant_ops * cnstrnt
 val prenexize_with_prefix :
   cnstrnt -> Defs.quant_ops * NumQuery.quant_block list * cnstrnt
+(** Each step pairs a local scope ID with the assumptions it introduces.
+    Concatenate the formulas in list order to recover the premise. A scope
+    encloses another when all its IDs occur there, including steps whose
+    assumptions vanished during simplification. *)
+type guard_premise = (int * Terms.formula) list
+
 (** Normalize a detached guard-hole branch constraint without running opening
     triggers or dropping [NotEx] atoms, returning both branches and real-code
     arm premises (#432). *)
 val normalize_guard_cnstrnt :
-  Defs.quant_ops -> cnstrnt -> branch list * arm_premise list
+  Defs.quant_ops -> cnstrnt ->
+  (guard_premise * Terms.formula) list *
+  (guard_premise * Terms.formula * Defs.loc) list
 (** Returns a map from existential type to the unary predicate variable
     in which it will appear as result type. *)
 val normalize :

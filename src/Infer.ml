@@ -8838,7 +8838,10 @@ let prenexize cn =
   let q, _, cn = prenexize_with_prefix cn in
   q, cn
 
+type guard_premise = (int * formula) list
+
 type 'a guarded_br = {
+  steps : guard_premise;
   guard_cnj : formula;
   prem : formula;
   concl : 'a;
@@ -8849,7 +8852,8 @@ type 'a guarded_br = {
 }
 
 (* FIXME: needs a rewrite or better description. *)
-let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dead_hint q cn =
+let normalize_with_arms_inner ~allow_dead ~run_triggers ~project
+    ?(keep_notex=false) ~dead_hint q cn =
   let unify ?sb cnj = solve ~use_quants:false ?sb q cnj in
   let unifies cnj =
     match unify cnj with
@@ -8887,6 +8891,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
      the same dead arm are validated together. Excluding clashes that unify on
      their own skips non-intrinsic pairs such as "Should not be existential". *)
   let next_arm_id = ref 0 in
+  (* Openings and clause-local clashes must not renumber the implications
+     used to group dead arms. *)
+  let next_extra_id = ref 0 in
+  let fresh_step () = decr next_extra_id; !next_extra_id in
   let make_entry_clash ~own_prem parent_clash entry_guard =
     let id = incr next_arm_id; !next_arm_id in
     id, fun prem ->
@@ -8956,7 +8964,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
   let v_chi = Hashtbl.create 8 in
   (* Raises [Contradiction] *)
   let simplify_brs = List.map
-      (fun {guard_cnj; prem; concl; entry_clash; arm_opens; arm_facts; arm_prems} ->
+      (fun {steps; guard_cnj; prem; concl; entry_clash; arm_opens; arm_facts; arm_prems} ->
          (*[* Format.printf
            "simplify_brs:@\nguard_cnj=%a@\nprem=%a@\nconcl=%a@\n%!"
            pr_formula guard_cnj pr_formula prem pr_formula concl; *]*)
@@ -8965,11 +8973,11 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
             the first place a contradiction surfaces. *)
          if concl=[] ||
             List.exists (function CFalse _ -> true | _ -> false) concl
-         then prem, concl
+         then project steps prem, concl
          else
            (* 1 *)
-           let dead, sb, prem =
-             try false, (unify (guard_cnj @ prem @ concl)).cnj_typ, prem
+           let dead, sb, prem, steps =
+             try false, (unify (guard_cnj @ prem @ concl)).cnj_typ, prem, steps
              with Contradiction _ as e ->
                let clash = entry_clash prem in
                if not allow_dead then (
@@ -8980,15 +8988,15 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
                     drops it while keeping predicate-variable registrations.
                     Record the branch so [check_dead_arms] validates the whole
                     dead arm after all [let] disjuncts have been selected. *)
-                 let prem = match clash with
+                 let prem, steps = match clash with
                    | Some (arm_id, atom, entry_guard) ->
                      dead_arm_brs :=
                        (arm_id, entry_guard, prem, arm_prems, arm_opens,
                         arm_facts, concl)
                        :: !dead_arm_brs;
-                     atom :: prem
-                   | None -> prem in
-                 true, VarMap.empty, prem in
+                     atom :: prem, (fresh_step (), [atom]) :: steps
+                   | None -> prem, steps in
+                 true, VarMap.empty, prem, steps in
            if not dead && (prem <> [] || arm_prems <> []) then (
              let sids = List.map (fun (sid, _, _, _, _, _) -> sid) arm_prems in
              live_arm_brs := (sids, prem, concl) :: !live_arm_brs);
@@ -9080,7 +9088,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
                     (var_str b) i (Hashtbl.find chi_exty i); *]*)
                   record_package b (Hashtbl.find chi_exty i)))
              v_chi;
-           prem,
+           project steps prem,
            (* TODO: keep [sep_formula] *)
            to_formula concl_typ @
              NumLogic.formula_of_sort concl_num @
@@ -9110,18 +9118,18 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
   (* Produces: normal branches, disjunction branches, and unsplit source-arm
      entry checks paired with local rigid inhabitation entries (captured
      before adding each arm's own body [cnj]). *)
-  let rec flat_cn ?(entry_clash = fun _ -> None) ?(arm_opens = [])
+  let rec flat_cn ?(steps = []) ?(entry_clash = fun _ -> None) ?(arm_opens = [])
       ?(arm_facts = []) ?(arm_prems = []) prem entry_guard cn =
     let cnj, impls, dsjs, arm_locs, inhabs = flat_and cn in
-    let arms0 = List.map (fun lc -> prem, entry_guard, lc) arm_locs in
+    let arms0 = List.map (fun lc -> steps, prem, entry_guard, lc) arm_locs in
     let inhabs0 = List.map (fun (phi, lc) -> prem, entry_guard, phi, lc) inhabs in
     let guard_cnj = cnj @ entry_guard in
     let next_arm_facts = cnj @ arm_facts in
     let br0 =
-      {guard_cnj; prem; concl=cnj; entry_clash; arm_opens; arm_facts; arm_prems} in
+      {steps; guard_cnj; prem; concl=cnj; entry_clash; arm_opens; arm_facts; arm_prems} in
     let dsj_brs1 = List.map
         (fun dsjs ->
-           {prem; guard_cnj; concl=dsjs; entry_clash;
+           {steps; prem; guard_cnj; concl=dsjs; entry_clash;
             arm_opens; arm_facts=next_arm_facts; arm_prems},
            cnj, entry_guard, []) dsjs in
     let brs, dsj_brs2, checks_sub = split3
@@ -9167,7 +9175,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
                 (child_id, more_prem, arm_opens, next_arm_facts,
                  step_link, step_ret_vars)
                 :: arm_prems in
-              flat_cn ~entry_clash:child_clash ~arm_opens:[] ~arm_facts:[]
+              (* A redundant premise still introduces a distinct body. *)
+              flat_cn ~steps:((child_id, more_prem) :: steps)
+                ~entry_clash:child_clash ~arm_opens:[] ~arm_facts:[]
                 ~arm_prems:child_prems
                 (more_prem @ prem) guard_cnj concl)
            impls) in
@@ -9178,17 +9188,17 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
      guard formula, arm extra guard, enclosing implication depth, disjuncts,
      body branches, body disjunctions, and body source-arm/inhabitation checks. *)
   let flat_dsj
-      ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash;
+      ({steps; prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash;
         arm_opens; arm_facts; arm_prems},
        let_cnj, outer_guard, arm_extra) =
     let let_depth = List.length arm_prems in
     let e_impls, e_disjs, e_arms =
-      flat_cn ~entry_clash ~arm_opens ~arm_facts ~arm_prems
+      flat_cn ~steps ~entry_clash ~arm_opens ~arm_facts ~arm_prems
         more_prem guard_cnj e_dsj in
     more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, let_depth, List.map
       (fun (bs, cn, prem, trigger) ->
          let c_impls, c_disj, (c_arms, c_inhabs) =
-           flat_cn ~entry_clash ~arm_opens ~arm_facts ~arm_prems
+           flat_cn ~steps ~entry_clash ~arm_opens ~arm_facts ~arm_prems
              more_prem guard_cnj cn in
          assert (c_disj = []);
          assert (c_arms = []);
@@ -9355,13 +9365,13 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
     | (sid, sp, so, sf, sl, sr) :: rest when idx = 0 ->
       (sid, sp, opens @ so, sf, sl, sr) :: rest
     | step :: rest -> step :: prepend_step_opens (idx - 1) opens rest in
-  let add_let_prem ~let_depth more_prem br =
+  let add_let_prem ~let_depth ((_, more_prem) as step) br =
+    let br = {br with prem = more_prem @ br.prem; steps = step :: br.steps} in
     let inner = List.length br.arm_prems - let_depth in
     if inner <= 0 then
-      {br with prem = more_prem @ br.prem; arm_opens = more_prem @ br.arm_opens}
+      {br with arm_opens = more_prem @ br.arm_opens}
     else
-      {br with prem = more_prem @ br.prem;
-               arm_prems = prepend_step_opens (inner - 1) more_prem br.arm_prems} in
+      {br with arm_prems = prepend_step_opens (inner - 1) more_prem br.arm_prems} in
   let concat_brs more_brs =
     List.fold_left
       (fun (brs, dsj_brs, (arms, inhabs))
@@ -9370,11 +9380,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
             the opened package parameters for arms inside the body. *)
          let c_root = match c_impls with {concl; _} :: _ -> concl | [] -> [] in
          let arm_extra = c_root @ arm_extra in
+         let step = fresh_step (), more_prem in
          let more_brs =
-           c_impls @ List.map (add_let_prem ~let_depth more_prem) e_impls in
+           c_impls @ List.map (add_let_prem ~let_depth step) e_impls in
          let more_arms = List.map
-             (fun (arm_prem, arm_guard, arm_loc) ->
-                more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
+             (fun (steps, arm_prem, arm_guard, arm_loc) ->
+                step :: steps, more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
              e_arms in
          let more_inhabs = List.map
              (fun (arm_prem, arm_guard, sig_cn, loc) ->
@@ -9382,7 +9393,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
              e_inhabs in
          more_brs @ brs,
          List.map (fun (br, let_cnj, outer_guard, inner_extra) ->
-             add_let_prem ~let_depth more_prem br,
+             add_let_prem ~let_depth step br,
              let_cnj, outer_guard, arm_extra @ inner_extra)
            e_disjs @ dsj_brs,
          (arms @ more_arms, inhabs @ more_inhabs))
@@ -9809,13 +9820,16 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
   assert (dsj_brs = []);
   if allow_dead && !dead_arm_brs <> [] then check_dead_arms ();
   (*[* Format.printf "normalize: done@\n%!"; *]*)
+  let arms = List.map (fun (steps, prem, guard, lc) ->
+      project steps prem, guard, lc) arms in
   exty_res_chi, brs, arms, inhabs
 
 let normalize_with_arms ?rigid_inhabs q cn =
+  let project _ prem = prem in
   let dead_hint = ref false in
   try
     let exty_res_chi, brs, arms, inhabs =
-      normalize_with_arms_inner ~allow_dead:(not !nodeadcode)
+      normalize_with_arms_inner ~project ~allow_dead:(not !nodeadcode)
         ~run_triggers:true ~dead_hint q cn in
     Option.iter (fun r -> r := inhabs) rigid_inhabs;
     exty_res_chi, brs, arms
@@ -9826,7 +9840,7 @@ let normalize_with_arms ?rigid_inhabs q cn =
     if !nodeadcode && !dead_hint then (
       let ok =
         try
-          ignore (normalize_with_arms_inner ~allow_dead:true
+          ignore (normalize_with_arms_inner ~project ~allow_dead:true
                     ~run_triggers:false ~dead_hint:(ref false) q cn);
           true
         with Contradiction _ | Report_toplevel _ -> false in
@@ -9840,7 +9854,7 @@ let normalize q cn =
 let normalize_guard_cnstrnt q cn =
   let _, brs, arms, _ =
     normalize_with_arms_inner ~allow_dead:true ~run_triggers:false
-      ~keep_notex:true ~dead_hint:(ref false) q cn in
+      ~project:(fun steps _ -> steps) ~keep_notex:true ~dead_hint:(ref false) q cn in
   brs, arms
 
 let vs_hist_alien_term increase = function
