@@ -6,3 +6,4 @@ import JCA.RationalMGU.Closure
 import JCA.RationalMGU.Graph
 import JCA.RationalMGU.Solution
 import JCA.RationalMGU.Projection
+import JCA.RationalMGU.Finite
