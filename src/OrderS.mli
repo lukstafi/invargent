@@ -55,14 +55,16 @@ val implies_projected :
   ?poset:OrderDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
-(** Whether extending [st1] to [st2] adds a constraint on a variable [r]
-    satisfying [is_rigid] after existentially projecting variables [w]
-    admitted by [can_elim r w]. *)
+(** Whether extending [st1] with [cnj] to [st2] adds a constraint on a
+    variable [r] satisfying [is_rigid] after existentially projecting
+    variables [w] admitted by [can_elim r w]. Non-rigid obligations drawn
+    from [cnj] alone may justify derived bounds on [r], but bounds derived
+    from [r] through aliases in [st1] may not. *)
 val specializes_rigid :
   ?poset:OrderDefs.poset ->
   is_rigid:(Defs.var_name -> bool) ->
   can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
-  state -> state -> bool
+  state -> OrderDefs.formula -> state -> bool
 
 (** Direct finite-domain search on a closed state (ignores the lattice fast
     path when [~force_search:true], for unit testing against brute force). *)

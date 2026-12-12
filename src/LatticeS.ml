@@ -90,7 +90,7 @@ let implies_projected ?poset ~keep_vars st1 st2 =
       let surviving, projected = project_exists ~poset ~vars:elim f2 in
       surviving = [] && implies_cnj ~poset st1 projected
 
-let specializes_rigid ?poset ~is_rigid ~can_elim st1 st2 =
+let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
   let poset = resolve_poset ?poset st2 in
   let f2 = state_formula st2 in
   if f2 = [] then false
@@ -122,20 +122,24 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 st2 =
                    (VarSet.inter surv_set (reach (VarSet.singleton r)))) in
           if focus_survives then true
           else
-            let outer_facts, rigid_facts =
-              List.fold_left (fun (outer, rigid) a ->
-                  let avs = fvs_atom a in
-                  let outer =
-                    if not (VarSet.exists is_rigid avs)
-                       && VarSet.is_empty (VarSet.inter surv_set avs) then
-                      a :: outer
-                    else outer in
-                  let rigid =
-                    if VarSet.mem r avs then a :: rigid else rigid in
-                  outer, rigid)
-                ([], []) projected in
+            let rigid_facts =
+              List.filter (fun a -> VarSet.mem r (fvs_atom a)) projected in
             if rigid_facts = [] then false
             else
+              (* Only non-rigid obligations directly entailed by [cnj] itself
+                 may extend [st1]; bounds derived via [r] in [st2] must not
+                 justify specializing [r]. *)
+              let cnj_elim = VarSet.filter is_local_ex (fvs_formula cnj) in
+              let cnj_surv, cnj_proj =
+                if VarSet.is_empty cnj_elim then [], cnj
+                else project_exists ~poset ~vars:cnj_elim cnj in
+              let cnj_surv_set = VarSet.of_list cnj_surv in
+              let outer_facts =
+                List.filter (fun a ->
+                    let avs = fvs_atom a in
+                    not (VarSet.exists is_rigid avs)
+                    && VarSet.is_empty (VarSet.inter cnj_surv_set avs))
+                  cnj_proj in
               let base =
                 if outer_facts = [] then st1
                 else satisfiable_exn ~poset ~state:st1 outer_facts in

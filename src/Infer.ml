@@ -7307,12 +7307,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
             && q.cmp_v w r = Right_of
             && not (VarSet.mem w escaped) in
         if cnj_ord <> []
-           && OrderS.specializes_rigid ~is_rigid ~can_elim ord_st ord_st' then
+           && OrderS.specializes_rigid ~is_rigid ~can_elim ord_st cnj_ord ord_st' then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
                     Some (formula_loc atoms)));
         if cnj_lat <> []
-           && LatticeS.specializes_rigid ~is_rigid ~can_elim lat_st lat_st' then
+           && LatticeS.specializes_rigid ~is_rigid ~can_elim lat_st cnj_lat lat_st' then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
                     Some (formula_loc atoms))));

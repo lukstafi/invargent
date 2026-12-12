@@ -574,18 +574,31 @@ let tests = "LatticeS" >::: [
       (not (implies_projected ~keep_vars:(VarSet.singleton e1) st1 st_comp));
     let is_rigid x = x = e_rig in
     let can_elim r w = r = e_rig && (w = e_app || w = f_app) in
-    let st_poly = satisfiable_exn [eq (LVar e_rig) (LVar e_app)] in
-    let st_spec = satisfiable_exn [eq (LVar e_rig) (LVar e_app); leq (LVar e_app) (c "P")] in
-    let st_need_comp = satisfiable_exn
-        [eq (LVar e_rig) (LVar e_app);
-         eq (meet (LVar e_app) (LVar f_app)) Bot;
-         eq (join (LVar e_app) (LVar f_app)) Top] in
+    let cnj_poly = [eq (LVar e_rig) (LVar e_app)] in
+    let st_poly = satisfiable_exn cnj_poly in
+    let cnj_spec = [eq (LVar e_rig) (LVar e_app); leq (LVar e_app) (c "P")] in
+    let st_spec = satisfiable_exn cnj_spec in
+    let cnj_need_comp =
+      [eq (LVar e_rig) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top] in
+    let st_need_comp = satisfiable_exn cnj_need_comp in
     assert_bool "eliminating local app var does not specialize rigid witness"
-      (not (specializes_rigid ~is_rigid ~can_elim empty_state st_poly));
+      (not (specializes_rigid ~is_rigid ~can_elim empty_state cnj_poly st_poly));
     assert_bool "pinned app var stays rejected as witness escape"
-      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false) empty_state st_poly);
+      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false)
+         empty_state cnj_poly st_poly);
     assert_bool "constraining local app var still specializes rigid witness"
-      (specializes_rigid ~is_rigid ~can_elim empty_state st_spec);
+      (specializes_rigid ~is_rigid ~can_elim empty_state cnj_spec st_spec);
     assert_bool "uneliminable complement requirement still specializes rigid witness"
-      (specializes_rigid ~is_rigid ~can_elim empty_state st_need_comp));
+      (specializes_rigid ~is_rigid ~can_elim empty_state cnj_need_comp st_need_comp);
+    let st_alias = satisfiable_exn [eq (LVar e_rig) (LVar e1)] in
+    let cnj_via_rig = [leq (LVar e_rig) (c "P")] in
+    let st_via_rig = satisfiable_exn ~state:st_alias cnj_via_rig in
+    let cnj_via_vis = [leq (LVar e1) (c "P")] in
+    let st_via_vis = satisfiable_exn ~state:st_alias cnj_via_vis in
+    assert_bool "alias-derived bound cannot justify specializing rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_rig st_via_rig);
+    assert_bool "explicit non-rigid bound justifies derived bound on rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_vis st_via_vis)));
 ]

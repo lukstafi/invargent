@@ -500,28 +500,47 @@ let tests = "OrderS" >::: [
       (not (implies_projected ~keep_vars:(VarSet.singleton o1) st1 st_str));
     let is_rigid x = x = o_rig in
     let can_elim r w = r = o_rig && w = o_app in
-    let st_poly = satisfiable_exn [eq (OVar o_rig) (OVar o_app)] in
-    let st_spec = satisfiable_exn [eq (OVar o_rig) (OVar o_app); leq (OVar o_app) (c "Mid")] in
+    let cnj_poly = [eq (OVar o_rig) (OVar o_app)] in
+    let st_poly = satisfiable_exn cnj_poly in
+    let cnj_spec = [eq (OVar o_rig) (OVar o_app); leq (OVar o_app) (c "Mid")] in
+    let st_spec = satisfiable_exn cnj_spec in
     assert_bool "eliminating local app var does not specialize rigid witness"
-      (not (specializes_rigid ~is_rigid ~can_elim empty_state st_poly));
+      (not (specializes_rigid ~is_rigid ~can_elim empty_state cnj_poly st_poly));
     assert_bool "pinned app var stays rejected as witness escape"
-      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false) empty_state st_poly);
+      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false)
+         empty_state cnj_poly st_poly);
     assert_bool "constraining local app var still specializes rigid witness"
-      (specializes_rigid ~is_rigid ~can_elim empty_state st_spec);
+      (specializes_rigid ~is_rigid ~can_elim empty_state cnj_spec st_spec);
+    (* Derived alias bound on visible o1 must not justify specializing rigid
+       o_rig when only o_rig <= Mid was requested, whereas an explicit o1 <= Mid
+       obligation may justify the derived bound on o_rig. *)
+    let st_alias = satisfiable_exn [eq (OVar o_rig) (OVar o1)] in
+    let cnj_via_rig = [leq (OVar o_rig) (c "Mid")] in
+    let st_via_rig = satisfiable_exn ~state:st_alias cnj_via_rig in
+    let cnj_via_vis = [leq (OVar o1) (c "Mid")] in
+    let st_via_vis = satisfiable_exn ~state:st_alias cnj_via_vis in
+    assert_bool "alias-derived bound cannot justify specializing rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_rig st_via_rig);
+    assert_bool "explicit non-rigid bound justifies derived bound on rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_vis st_via_vis));
 
-    (* Non-lattice crown poset: equated var projects cleanly while an
-       unequated two-sided hidden var stays conservative. *)
+    (* Non-lattice crown poset: equated var and dominating-bound var project
+       cleanly while a genuine two-sided crown stays conservative. *)
     let crown = poset_exn [["P"; "R"]; ["P"; "S"]; ["Q"; "R"]; ["Q"; "S"]] in
     with_order crown @@ fun () ->
     let st_c1 = satisfiable_exn [leq (OVar o1) (c "R"); leq (OVar o1) (c "S")] in
     let st_c_eq = satisfiable_exn ~state:st_c1
         [eq (OVar o1) (OVar o2); leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
+    let st_c_dom = satisfiable_exn ~state:st_c1
+        [leq (OVar o1) (OVar o2); leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
     let st_c_mid = satisfiable_exn ~state:st_c1
         [leq (OVar o1) (OVar o2); leq (c "Q") (OVar o2);
          leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
     assert_bool "equated var projects on non-lattice poset"
       (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_eq);
-    assert_bool "two-sided unequated var stays conservative on crown poset"
+    assert_bool "dominating single lower bound projects on non-lattice poset"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_dom);
+    assert_bool "genuine crown stays conservative on non-lattice poset"
       (not (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_mid)));
 
 ]

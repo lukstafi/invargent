@@ -8612,6 +8612,16 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint ord_nonlat_ok;
         assert_cli_dead_arm_new_search ord_nonlat_ok;
+        let ord_nonlat_dom_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i ->
+              Printf.sprintf "datacons C%d : ∀o, p[o <= p && p <= R && p <= S]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_nonlat_dom_ok;
+        assert_cli_dead_arm_new_search ord_nonlat_dom_ok;
         let lat_eq_ok =
           "lattice P <= Q\n" ^ tag_decls ^
           "datatype L : lattice\n" ^
@@ -8774,6 +8784,13 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            "datacons Wrap : ∀o[o <= High]. Level o ⟶ Hidden\n" ^
            "external let consume_mid : ∀o[o <= Mid]. Level o → Bool = \"fun _ -> true\"\n" ^
            "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_mid x)");
+        assert_witness_refusal
+          ("order Low <= Mid <= High\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Box : order\n" ^
+           "datacons MkBox : ∀o, p[o = p]. Level o ⟶ Box p\n" ^
+           "external let consume_mid : ∀o[o <= Mid]. Level o → Bool = \"fun _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox x -> consume_mid x)");
         assert_witness_refusal
           (ord_header ^
            "let g h1 h2 = match B with B -> True | A -> (match (h1, h2) with (Wrap x, Wrap y) -> same x y)");

@@ -69,14 +69,16 @@ val implies_projected :
   ?poset:LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
-(** Whether extending [st1] to [st2] adds a constraint on a variable [r]
-    satisfying [is_rigid] after exact existential projection of variables [w]
-    admitted by [can_elim r w]. *)
+(** Whether extending [st1] with [cnj] to [st2] adds a constraint on a
+    variable [r] satisfying [is_rigid] after exact existential projection
+    of variables [w] admitted by [can_elim r w]. Non-rigid obligations drawn
+    from [cnj] alone may justify derived bounds on [r], but bounds derived
+    from [r] through aliases in [st1] may not. *)
 val specializes_rigid :
   ?poset:LatticeDefs.poset ->
   is_rigid:(Defs.var_name -> bool) ->
   can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
-  state -> state -> bool
+  state -> LatticeDefs.formula -> state -> bool
 
 (** Semantic equivalence of two lattice formulas under [poset] and optional
     [guard]. *)
