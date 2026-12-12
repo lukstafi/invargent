@@ -6,3 +6,7 @@ import JCA.PureRun.Meter
 import JCA.PureRun.Run
 import JCA.PureRun.Heights
 import JCA.PureRun.Written
+import JCA.PureRun.Vector
+import JCA.PureRun.Table
+import JCA.PureRun.Share
+import JCA.PureRun.Shared
