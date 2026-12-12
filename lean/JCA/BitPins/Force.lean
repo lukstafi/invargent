@@ -36,8 +36,9 @@ theorem bare (x : R.Var) (hx : R.U x) : ∃ p, P x = hole p := by
     exact (h matchPin.symm).elim
   · exact free
 
-theorem unique (x y : R.Var) (hx : R.U x) (hy : R.U y) (eq : P x = P y) : x = y := by
-  apply sep.distinct x y hx hy
+omit sep in
+theorem unique (diff : Distinguishes R V) (x y : R.Var) (hx : R.U x) (hy : R.U y) (eq : P x = P y) : x = y := by
+  apply diff x y hx hy
   intro i
   obtain ⟨θ,e⟩ := probe_witness ok i
   rw [← e x hx,← e y hy,eq]
@@ -52,7 +53,7 @@ theorem fresh : Fresh R.U P := by
   obtain ⟨q,e⟩ := bare ok sep y hy
   rw [e] at hit
   have same : p = q := hit
-  exact (Fin.ne_of_lt lt) (unique ok sep y x hy hx (by rw [eq,e,same]))
+  exact (Fin.ne_of_lt lt) (unique ok sep.distinct y x hy hx (by rw [eq,e,same]))
 
 omit ok in
 theorem sufficient : Forces M R V := fun _ _ h => fresh h sep

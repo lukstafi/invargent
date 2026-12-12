@@ -64,15 +64,22 @@ theorem shape (p : Pattern rank H) (θ : H → Tree rank) (eq : p.eval θ = M.ba
     funext i
     exact Fin.elim0 (Fin.cast M.nullary i)
 
-def embed : Tree binary → Tree rank
-  | .node x _ => M.pin x
+/-- Choose which Boolean value maps to the observed constant. -/
+def embed : Tree binary → Tree binary → Tree rank
+  | .node fixed _, .node x _ => M.pin (fixed != x)
 
-theorem embed_injective {u v} (eq : M.embed u = M.embed v) : u = v := by
+theorem embed_base (a : Tree binary) : M.embed a a = M.base := by
+  cases a with
+  | node b _ => cases b <;> rfl
+
+theorem embed_injective (a : Tree binary) {u v} (eq : M.embed a u = M.embed a v) : u = v := by
+  obtain ⟨b,_⟩ := a
   obtain ⟨x,p⟩ := u
   obtain ⟨y,q⟩ := v
-  obtain rfl := M.injective (show M.pin x = M.pin y from eq)
-  have same : p = q := funext fun i => nomatch i
-  rw [same]
+  have labels : (b != x) = (b != y) := M.injective eq
+  have same : x = y := by cases b <;> cases x <;> cases y <;> first | rfl | contradiction
+  subst y
+  rw [show p = q from funext fun i => nomatch i]
 
 end Markers
 end JCA.BitPins

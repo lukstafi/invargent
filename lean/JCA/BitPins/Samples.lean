@@ -63,9 +63,11 @@ theorem cases_probe (e : Example rank R) (h : e ∈ probes M R V) :
   · obtain ⟨i,_,rfl⟩ := List.mem_map.mp h
     exact .inr ⟨i,rfl⟩
 
+def Distinguishes : Prop := ∀ x y, R.U x → R.U y → (∀ i, V i x = V i y) → x = y
+
 structure Separates : Prop where
   active : ∀ x, R.U x → ∃ i, V i x ≠ M.base
-  distinct : ∀ x y, R.U x → R.U y → (∀ i, V i x = V i y) → x = y
+  distinct : Distinguishes R V
 
 def Forces :=
   ∀ (H : Type) (P : R.Var → Pattern rank H), LinearExamples.Covers (probes M R V) (inst P) →
