@@ -33,3 +33,5 @@ import JCA.Repeated.Size
 import JCA.Repeated.Affine
 import JCA.Repeated.Growth
 import JCA.Repeated.Parity
+import JCA.Repeated.CM2
+import JCA.Repeated.CM2Reduction
