@@ -1692,6 +1692,31 @@ let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_
        label first_d last_d (String.concat "," (List.map string_of_int counts)))
     (last_d <= first_d + 20)
 
+let rebind_tuples fresh depth inner =
+  let rec loop n acc =
+    if n <= 0 then acc
+    else loop (n - 1) ("(x, let x = fresh 0 in " ^ acc ^ ")") in
+  Printf.sprintf
+    "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+     let g = fun u -> %s in let x = 0 in %s\n"
+    fresh (loop depth inner)
+
+let check_rebind_goal label d r =
+  let msg = Printf.sprintf "%s (depth %d)" label d in
+  assert_equal ~msg Holes.Goal r.Holes.status;
+  assert_equal ~msg ~printer:Fun.id "Integer n" (Holes.goal_str r);
+  assert_equal ~msg ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires)
+
+let check_rec_branch label body =
+  let src = Printf.sprintf
+      "external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
+       external let needs_bool : ∀n[0 ≤ n]. Bool → Integer n → Bool = \"fun _ _ -> true\"\n\
+       let g = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool =\n\
+       fun x -> match True with True -> True | False -> False in %s\n" body in
+  let rs, _ = run_hole_obs_test src in
+  assert_equal ~msg:label ~printer:string_of_int 1 (List.length rs);
+  assert_hole_unavail label "unresolved branch" (List.hd rs)
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       let expected = {hole|File "<src>", line 2, characters 13-14:
@@ -2821,6 +2846,70 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
            (run True True (fun z -> u), run True False (fun z -> nonneg u))\n" in
       assert_equal ~printer:string_of_int 1 (List.length two_branch_reports);
       assert_hole_unavail "two branching siblings" "unresolved branch" (List.hd two_branch_reports));
+  "#597: linear tuple replay when fresh returns a hole" >:: (fun () ->
+      let label = "rebinding to a hole" in
+      assert_linear_obs_depths ~expect_one:false
+        ~check_reports:(fun d rs ->
+            assert_equal ~msg:label ~printer:string_of_int 2 (List.length rs);
+            check_rebind_goal label d (List.nth rs 1))
+        label 180 (fun d -> rebind_tuples "let fresh = fun _ -> ?" d "(positive ?)"));
+  "#597: linear tuple replay when fresh is recursive" >:: (fun () ->
+      let label = "rebinding to a local recursive result" in
+      assert_linear_obs_depths
+        ~check_reports:(fun d rs -> check_rebind_goal label d (List.hd rs))
+        label 180 (fun d -> rebind_tuples "let rec fresh = fun _ -> 0" d "(positive ?)"));
+  "#597: rebinding preserves the outer callback cutoff" >:: (fun () ->
+      let label = "rebinding around a bare callback" in
+      assert_linear_obs_depths
+        ~check_reports:(fun _ rs ->
+            assert_hole_unavail label "constrained function passed as a callback" (List.hd rs))
+        label 180 (fun d ->
+          rebind_tuples "let rec fresh = fun _ -> 0" d "(let g = positive in g ?)"));
+  "#597: branch before a callback" >:: (fun () ->
+      check_rec_branch "forward taint" "let run = fun k -> (pos 0, k ?) in run (fun z -> nonneg z)");
+  "#597: branch result used as a scalar" >:: (fun () ->
+      check_rec_branch "branch result" "(0, let y = pos 0 in needs_bool y ?)");
+  "#597: branch after a callback" >:: (fun () ->
+      check_rec_branch "reverse taint" "let run = fun k -> (k ?, pos 0) in run (fun z -> nonneg z)");
+  "#597: discovery shares closures across distinct hole arguments" >:: (fun () ->
+      let buf = Buffer.create 1024 in
+      Buffer.add_string buf
+        "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+         let f = fun u -> let a = ? in let b = ? in\n\
+         let wrap = fun x k z -> let _ = x in k z in\n\
+         let g0 = fun k -> k 0 in\n";
+      for i = 1 to 12 do
+        Printf.bprintf buf "let g%d = fun k -> let _ = g%d (wrap a k) in g%d (wrap b k) in\n"
+          i (i - 1) (i - 1)
+      done;
+      Buffer.add_string buf "let _ = g12 (fun z -> z) in (fun _ -> positive ?) 0\n";
+      let rs, visits = run_hole_obs_test (Buffer.contents buf) in
+      assert_equal ~printer:string_of_int 3 (List.length rs);
+      let r = List.nth rs 2 in
+      assert_equal ~msg:(Format.asprintf "%a" Holes.pr_report r) Holes.Goal r.Holes.status;
+      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires);
+      assert_bool (Printf.sprintf "expected shared calls, got %d visits" visits) (visits < 2000));
+  "#597: a constrained local let rec capturing a known scalar" >:: (fun () ->
+      let rs, _ = run_hole_obs_test
+          "let g = fun u -> let b = True in\n\
+           let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun x -> b in pos ?\n" in
+      assert_equal ~printer:string_of_int 1 (List.length rs);
+      assert_hole_unavail "known scalar capture" "unresolved branch" (List.hd rs));
+  "#597: a scalar call on a hole supplies another scalar argument" >:: (fun () ->
+      let rs, _ = run_hole_obs_test
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           external let needs_bool : ∀n[0 ≤ n]. Bool → Integer n → Bool = \"fun _ _ -> true\"\n\
+           let g = fun u -> let y = positive ? in needs_bool y ?\n" in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      let r = List.nth rs 1 in
+      assert_equal Holes.Goal r.Holes.status;
+      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires));
+  "#597: component of a destructured hole" >:: (fun () ->
+      let rs, _ = run_hole_obs_test
+          "external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = \"fun _ _ -> true\"\n\
+           let g = fun u -> let (a, _) = ? in at_least ? a\n" in
+      assert_equal ~printer:string_of_int 2 (List.length rs);
+      assert_hole_unavail "hole component" "unresolved branch" (List.nth rs 1));
   "#543: per-arm replay for match arms and refutable lets" >:: (fun () ->
       let run_reports src = fst (run_hole_obs_test src) in
       let assert_goal_reqs label ~goal ~reqs ?given r =
@@ -2948,9 +3037,10 @@ let f_letrec_zero_arg = fun u -> let rec zero = fun x -> 0 in let y = zero 0 in 
 let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
 let f_cap_literal = fun u -> let s = "ok" in let k = fun x -> use_str s ? in k 0
 let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
+let f_letrec_tuple_outer_cb = fun u -> let rec sneaky = fun _ -> positive in let x = 0 in (x, let x = sneaky 0 in x ?)
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 45 (List.length rs);
+      assert_equal ~printer:string_of_int 46 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
@@ -2976,6 +3066,7 @@ let f_sat_curried_bool = fun u -> let ok = at_least 0 0 in needs_bool ok ?
           "unknown parameter callback (loud)", 33;
           "letrec ignoring lambda callback (loud)", 34;
           "branch-result integer arg to constrained external (loud)", 35;
+          "letrec returning positive in nested tuple", 45;
         ];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
