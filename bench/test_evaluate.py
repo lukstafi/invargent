@@ -8302,6 +8302,31 @@ class TestSetupSh(unittest.TestCase):
                     )
                 self.assertFalse(os.path.exists(call_log))
 
+        # 5. Invoking setup.sh with `bash +h` (hashing disabled) still succeeds
+        # and emits the shadowing notice without aborting on `hash -r`.
+        with self.subTest(case="bash_plus_h_shadowing"):
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                script, env, prefix, call_log = self._make_env(
+                    td,
+                    uname_pair=("Darwin", "arm64"),
+                    stubs={"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.2\\n'\n"},
+                )
+                bin_dir = os.path.join(td, "bin")
+                self._write_stub(
+                    prefix, "eld", "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n",
+                )
+                proc = subprocess.run(
+                    ["bash", "+h", script, "--eldarica"],
+                    env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(
+                    f"eldarica: {os.path.join(bin_dir, 'eld')} comes first on PATH; "
+                    f"put {prefix} ahead of it.",
+                    proc.stdout,
+                )
+                self.assertFalse(os.path.exists(call_log))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

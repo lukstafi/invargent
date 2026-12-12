@@ -44,7 +44,8 @@ sha256() {
 # Warn when setup chose $PREFIX/$bin but PATH resolves $bin to another file.
 warn_if_shadowed() {
   local label="$1" bin="$2" resolved
-  hash -r
+  # Guard on hashall so `bash +h` does not abort under `set -e`.
+  if [[ $- == *h* ]]; then hash -r; fi
   resolved="$(command -v "$bin" || true)"
   if [ -n "$resolved" ] && ! [ "$resolved" -ef "$PREFIX/$bin" ]; then
     say "$label: $resolved comes first on PATH; put $PREFIX ahead of it."
