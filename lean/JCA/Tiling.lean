@@ -18,3 +18,5 @@ import JCA.Tiling.Examples
 import JCA.Tiling.Diagonal.Grid
 import JCA.Tiling.Diagonal.Blocks
 import JCA.Tiling.Diagonal.Positive
+import JCA.Tiling.Diagonal.Subterms
+import JCA.Tiling.Diagonal.Lower
