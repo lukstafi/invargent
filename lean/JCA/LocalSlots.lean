@@ -10,3 +10,7 @@ import JCA.LocalSlots.Fiber
 import JCA.LocalSlots.Packet
 import JCA.LocalSlots.Basis
 import JCA.LocalSlots.Solve
+import JCA.LocalSlots.Threshold
+import JCA.LocalSlots.Machine
+import JCA.LocalSlots.Vocabulary
+import JCA.LocalSlots.Height
