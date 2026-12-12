@@ -4546,7 +4546,35 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       let src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if ? then a else b
 |hole} in
-      assert_hole_report src {hole|File "<src>", line 2, characters 16-17:
+      let expected_text, expected_json =
+        if selected_search () = InvarGenT.New_search then
+          {hole|File "<src>", line 2, characters 16-17:
+Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
+  goal: Integer k
+  given: k=max (m, n)
+  a : Integer m
+  b : Integer n
+  guard (if): n ≤ m
+    carried by: n in b : Integer n; m in a : Integer m
+    else branch: checks under negation
+    suggest: b <= a
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole},
+          ("{\"file\": \"<src>\", \"holes\": [{\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"item\": \"bad\", " ^
+           "\"scheme\": \"∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k\", " ^
+           "\"status\": \"goal\", \"goal\": \"Integer k\", \"any_type\": false, " ^
+           "\"given\": [\"k=max (m, n)\"], \"requires\": [], " ^
+           "\"variables\": [{\"name\": \"a\", \"type\": \"Integer m\", \"local\": true}, " ^
+           "{\"name\": \"b\", \"type\": \"Integer n\", \"local\": true}], " ^
+           "\"guard\": {\"kind\": \"if\", \"status\": \"ok\", \"condition\": [\"n ≤ m\"], " ^
+           "\"carriers\": [{\"var\": \"n\", \"bindings\": [{\"name\": \"b\", \"type\": \"Integer n\"}]}, " ^
+           "{\"var\": \"m\", \"bindings\": [{\"name\": \"a\", \"type\": \"Integer m\"}]}], " ^
+           "\"else_status\": \"checks\", \"else_checks\": true, \"else_reason\": null, \"reason\": null, " ^
+           "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n")
+        else
+          {hole|File "<src>", line 2, characters 16-17:
 Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
   goal: Integer n
   given: n=max (i, k)
@@ -4557,26 +4585,26 @@ Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
     else branch: checks under negation
     suggest: b <= a
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole};
+|hole},
+          ("{\"file\": \"<src>\", \"holes\": [{\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"item\": \"bad\", " ^
+           "\"scheme\": \"∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n\", " ^
+           "\"status\": \"goal\", \"goal\": \"Integer n\", \"any_type\": false, " ^
+           "\"given\": [\"n=max (i, k)\"], \"requires\": [], " ^
+           "\"variables\": [{\"name\": \"a\", \"type\": \"Integer i\", \"local\": true}, " ^
+           "{\"name\": \"b\", \"type\": \"Integer k\", \"local\": true}], " ^
+           "\"guard\": {\"kind\": \"if\", \"status\": \"ok\", \"condition\": [\"k ≤ i\"], " ^
+           "\"carriers\": [{\"var\": \"k\", \"bindings\": [{\"name\": \"b\", \"type\": \"Integer k\"}]}, " ^
+           "{\"var\": \"i\", \"bindings\": [{\"name\": \"a\", \"type\": \"Integer i\"}]}], " ^
+           "\"else_status\": \"checks\", \"else_checks\": true, \"else_reason\": null, \"reason\": null, " ^
+           "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n") in
+      assert_hole_report src expected_text;
       let status, json_out, err, produced = run_hole_cli ~args:["-holes_json"] src in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id (incomplete_note 1) err;
-      assert_equal ~printer:Fun.id
-        ("{\"file\": \"<src>\", \"holes\": [{\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
-         "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"item\": \"bad\", " ^
-         "\"scheme\": \"∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n\", " ^
-         "\"status\": \"goal\", \"goal\": \"Integer n\", \"any_type\": false, " ^
-         "\"given\": [\"n=max (i, k)\"], \"requires\": [], " ^
-         "\"variables\": [{\"name\": \"a\", \"type\": \"Integer i\", \"local\": true}, " ^
-         "{\"name\": \"b\", \"type\": \"Integer k\", \"local\": true}], " ^
-         "\"guard\": {\"kind\": \"if\", \"status\": \"ok\", \"condition\": [\"k ≤ i\"], " ^
-         "\"carriers\": [{\"var\": \"k\", \"bindings\": [{\"name\": \"b\", \"type\": \"Integer k\"}]}, " ^
-         "{\"var\": \"i\", \"bindings\": [{\"name\": \"a\", \"type\": \"Integer i\"}]}], " ^
-         "\"else_status\": \"checks\", \"else_checks\": true, \"else_reason\": null, \"reason\": null, " ^
-         "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
-         "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n")
-        json_out;
+      assert_equal ~printer:Fun.id expected_json json_out;
       (* Splice the returned byte range, check under the written scheme, and run
          the generated OCaml on tie and both strict orderings. *)
       let spliced = apply_guard src in
@@ -4603,8 +4631,15 @@ let _ = print_int (bad 2 5)
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id "" err;
-      assert_bool out (contains out "guard (eif): n ≤ k");
-      assert_bool out (contains out "carried by: n in l : Avl (a, n); k in r : Avl (a, k)");
+      let expected_eif_guard, expected_eif_carriers =
+        if selected_search () = InvarGenT.New_search then
+          "guard (eif): k ≤ n",
+          "carried by: k in l : Avl (a, k); n in r : Avl (a, n)"
+        else
+          "guard (eif): n ≤ k",
+          "carried by: n in l : Avl (a, n); k in r : Avl (a, k)" in
+      assert_bool out (contains out expected_eif_guard);
+      assert_bool out (contains out expected_eif_carriers);
       assert_bool out (contains out "else branch: checks under negation");
       assert_bool out (contains out "edit withheld:");
       assert_bool ("must not suggest raw l <= r:\n" ^ out) (not (contains out "suggest:"));
@@ -4693,7 +4728,10 @@ let _ = print_int (bad 2 5)
       let status, m3_out, err, _ = run_hole_cli m3_src in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:Fun.id "" err;
-      assert_bool m3_out (contains m3_out "guard (when): k ≤ n1 + 2");
+      let expected_m3_guard =
+        if selected_search () = InvarGenT.New_search then "guard (when): n ≤ n1 + 2"
+        else "guard (when): k ≤ n1 + 2" in
+      assert_bool m3_out (contains m3_out expected_m3_guard);
       assert_bool m3_out (contains m3_out "else branch: none (when clause)");
       assert_bool m3_out (contains m3_out "suggest: ht1 <= ht2' + 2");
       let m3_spliced = apply_guard m3_src in
@@ -4763,7 +4801,10 @@ let f : ∀n. Integer n → Integer n = function
       let status, out, err, _ = run_hole_cli bad_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:Fun.id "" err;
-      assert_bool out (contains out "guard (if): k ≤ i");
+      let expected_bad_else_guard =
+        if selected_search () = InvarGenT.New_search then "guard (if): n ≤ m"
+        else "guard (if): k ≤ i" in
+      assert_bool out (contains out expected_bad_else_guard);
       assert_bool out (contains out "else branch: does not check under negation");
       assert_bool out (contains out "edit withheld: else branch does not check under the negation");
       assert_bool out (not (contains out "suggest:"));
@@ -4797,7 +4838,7 @@ let f : ∀n. Integer n → Integer 0 = fun a ->
 |hole} in
       let status, lr_out, _, _ = run_hole_cli local_rec_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_bool lr_out (contains lr_out "guard (if): k ≤ i");
+      assert_bool lr_out (contains lr_out expected_bad_else_guard);
       assert_bool lr_out (contains lr_out "else branch: undecided under negation");
       assert_bool lr_out (not (contains lr_out "suggest:"));
       (* 4. Unconstrained if ? checks that both arms share one result type:
@@ -4975,7 +5016,10 @@ let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
       let status, cop_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] cond_op_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:Fun.id "" err;
-      assert_bool cop_out (contains cop_out "guard (if): 1 ≤ k");
+      let expected_cop_guard =
+        if selected_search () = InvarGenT.New_search then "guard (if): 1 ≤ n"
+        else "guard (if): 1 ≤ k" in
+      assert_bool cop_out (contains cop_out expected_cop_guard);
       assert_bool cop_out (contains cop_out "else branch: undecided under negation");
       assert_bool cop_out (not (contains cop_out "does not check under negation"));
       assert_bool cop_out (not (contains cop_out "suggest:"));
@@ -5005,7 +5049,7 @@ let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
       let status, coz_out, err, _ = run_hole_cli cond_op_zero_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:Fun.id "" err;
-      assert_bool coz_out (contains coz_out "guard (if): 1 ≤ k");
+      assert_bool coz_out (contains coz_out expected_cop_guard);
       assert_bool coz_out (contains coz_out "else branch: undecided under negation");
       assert_bool coz_out (not (contains coz_out "checks under negation"));
       assert_bool coz_out (not (contains coz_out "suggest:"));
@@ -5159,7 +5203,10 @@ let f : Hidden → Integer 0 = fun h ->
 |hole} in
       let status, he_out, _, _ = run_hole_cli holed_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_bool he_out (contains he_out "guard (if): k ≤ i");
+      let expected_holed_else_guard =
+        if selected_search () = InvarGenT.New_search then "guard (if): n ≤ m"
+        else "guard (if): k ≤ i" in
+      assert_bool he_out (contains he_out expected_holed_else_guard);
       assert_bool he_out (contains he_out "else branch: undecided under negation (else branch contains an unresolved hole)");
       assert_bool he_out (not (contains he_out "suggest:"));
       (* 4. Rigid ∀a, b. a → b stays rejected (no silent specialization). *)
@@ -14699,6 +14746,12 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_even_ineq =
               "external let need_even : ∀n, k[2 * k ≤ n ∧ n ≤ 2 * k]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun x -> need_even x\n" in
+            let bad_nonparallel =
+              "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n[n ≤ 0]. Integer n → Bool = fun x -> need_band x\n" in
+            let ok_nonparallel =
+              "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+               let ok : ∀n[n ≤ -2]. Integer n → Bool = fun x -> need_band x\n" in
             let ok_even =
               "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer (2 * n) → Bool = fun x -> need_even x\n" in
@@ -14710,6 +14763,8 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             InvarGenT.check_annotated annot_crown;
             let _, annot_even = infer_source ~search:InvarGenT.New_search ~check:false ok_even in
             InvarGenT.check_annotated annot_even;
+            let _, annot_nonpar = infer_source ~search:InvarGenT.New_search ~check:false ok_nonparallel in
+            InvarGenT.check_annotated annot_nonpar;
             List.iter (fun (label, src) ->
                 match infer_source ~search:InvarGenT.New_search ~check:false
                         ~on_written_schemes:ignore src with
@@ -14722,6 +14777,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_crown", bad_crown;
                 "bad_even_eq", bad_even_eq;
                 "bad_even_ineq", bad_even_ineq;
+                "bad_nonparallel", bad_nonparallel;
               ]);
           "scoped inhabitation refuses uninhabited cycles, aliases, nonlinear guards, and live-arm locals while allowing dead-arm locals" >:: (fun () ->
             let assert_refused_without_satisfied label src =
