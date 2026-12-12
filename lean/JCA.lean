@@ -141,3 +141,4 @@ import JCA.Counter.Parser
 import JCA.RationalWire.Infinite
 import JCA.Counter.Meaning
 import JCA.Counter.Sound
+import JCA.Counter.Write
