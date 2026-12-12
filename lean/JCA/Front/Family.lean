@@ -33,12 +33,16 @@ def guardCost (l : Nat) := scanCost l (visits l (scanCost l 1))
 def rowCost (l : Nat) := (l + 2*l + 1) + ((l + 2*l + 1) + graphCost l)
 def clauseCost (l : Nat) := scanCost l (rowCost l) + (orderCost l + chooseCost l)
 
+theorem Within.le {es : Constraint rank (Fin n)} (h : Within l es) :
+    3 * Colouring.written es + 6 * es.length + 1 ≤ 3*l + 6*l + 1 :=
+  Nat.succ_le_succ (Nat.add_le_add (Nat.mul_le_mul_left _ h.1) (Nat.mul_le_mul_left _ h.2))
+
 def plainRun (h : Source l is D C) :
     DAG.Run (plain U mono is D C) (wordCost l) :=
   Stream.finish (Stream.loop _ is h.indices fun i m =>
-    have ⟨a,b⟩ := each is D C h m
-    Stream.append (Stream.weaken (equationsRun mono U i (D i)) (by unfold Within at a; omega))
-      (Stream.weaken (equationsRun mono U i (C i)) (by unfold Within at b; omega)))
+    let ⟨a,b⟩ := each is D C h m
+    Stream.append (Stream.weaken (equationsRun mono U i (D i)) a.le)
+      (Stream.weaken (equationsRun mono U i (C i)) b.le))
 
 def guardsRun (hi : is.length ≤ l) :
     DAG.Run (guards ts is) (guardCost l) :=
