@@ -5032,12 +5032,21 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
         not (LatticeLogic.implies_atom lposet LatticeLogic.empty_state a)
       | _ -> false) residual in
   let written = written @ formula_diff (integer_equations @ ground_lattice) written in
-  (* The body used these atoms as premises. Solve them with the inferred
-     constraints so the published type and its callers enforce both.
-     Reserve only names that survive the residual substitution. *)
+  (* A local scheme can still refer to a summand or a join operand even
+     when the written guard no longer mentions it. Keep those names free
+     when naming the answer, including indices that occur only in the
+     image of a residual substitution (#594). *)
+  let surviving_names =
+    add_vars bvs (VarSet.union (fvs_formula residual) (fvs_sb sb_res))
+    |> VarSet.filter (function
+        | VNam _ as v -> not (VarMap.mem v sb_res)
+        | VId _ -> false) in
+  let reserved = VarSet.union surviving_names (fvs_formula written) in
   let nice_sb,(vs,phi) =
-    if written = [] then nice_sb,(vs,phi)
-    else nice_ans ~fvs:(fvs_formula written) answer in
+    if VarSet.is_empty reserved then nice_sb,(vs,phi)
+    else nice_ans ~fvs:reserved answer in
+  (* The body used these atoms as premises. Solve them with the inferred
+     constraints so the published type and its callers enforce both. *)
   let bound = vars_of_list (vs @ bvs) in
   let written = hvsubst_formula nice_sb written in
   let extra = formula_diff written phi in
@@ -5074,9 +5083,8 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
   (* [nice_ans] can reuse a substituted input's name for the result. An
      elimination under that name belongs after renaming and must not
      overwrite the original input's binding in [sb_res] (#594). *)
-  let renamed = vars_of_list (varmap_codom nice_sb) in
-  let before_renaming = VarMap.filter (fun v _ ->
-      not (VarSet.mem v renamed && VarMap.mem v sb_res)) more_sb in
+  let before_renaming =
+    VarMap.fold (fun _ name sb -> VarMap.remove name sb) nice_sb more_sb in
   let sb = update_sb ~more_sb:before_renaming sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
   let free = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in

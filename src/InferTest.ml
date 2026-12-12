@@ -76,7 +76,17 @@ let tests = "Infer" >::: [
         let input = subst_typ sb (TVar e) in
         assert_equal ~msg:"result elimination overwrote the input" (TVar arg) input;
         assert_equal (Fun (TCons (CNam "Cap", [hvsubst_typ nice input]),
-                           TCons (CNam "Cap", [Alien (Lattice_term Top)]))) ty));
+                           TCons (CNam "Cap", [Alien (Lattice_term Top)]))) ty;
+        (* A compound input can leave e free in the image of another
+           variable. Neither a published nor an eliminated name may capture it. *)
+        let alias = VId (Lattice_sort, 3) in
+        let residual = [Terms.A (Lattice_atom (Eq (LVar alias, LVar e, dummy_loc)))] in
+        let nice, residual_sb, sb, _ =
+          recursive_answer [e] dummy_loc 0 (q, residual, [0, answer]) in
+        assert_equal (TVar e) (subst_typ residual_sb (TVar alias));
+        assert_equal ~msg:"result elimination rewrote the residual image"
+          (TVar e) (subst_typ sb (TVar alias));
+        assert_bool "surviving e is reserved" (not (List.mem e (varmap_codom nice)))));
 
   "#539: recursive_answer keeps held nonlinear v = t equations on the interface" >::
     (fun () ->

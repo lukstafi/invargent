@@ -13499,6 +13499,49 @@ let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
         check "outer_cap_e" "e" ~same:true;
         check "outer_lat_top" "g" ~same:false;
         check "outer_lat_top" "e" ~same:false);
+      "#594: a lattice join leaves the local input independent of the outer result" >:: (fun () ->
+        let open Terms in
+        (* This checks scope at export. The checker separately requires
+           a term witness for the free join operand, even with fresh names. *)
+        let _, annot = infer_source ~check:false {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+  h (make_cap_le_a True)
+|} in
+        match List.find_map (function
+            | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                          ([arg], [], _), _, _, _, _) -> Some (arg, inner)
+            | _ -> None) annot with
+        | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
+          let open LatticeDefs in
+          let e = Defs.VNam (Defs.Lattice_sort, "e") in
+          let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+          assert_bool "the join operand is a local witness"
+            (Defs.VarSet.equal free (Defs.VarSet.singleton e));
+          assert_equal (Some e) (var_of_typ input);
+          assert_bool "the guard bounds the same operand"
+            (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard)
+        | _ -> assert_failure "expected a free join operand in h");
+      "#594: a summand stays independent of the published sum" >:: (fun () ->
+        (* With only VNil the checker can infer that every argument has
+           index zero, masking capture of the summand by the sum. *)
+        List.iter (fun guard ->
+            let _, annot = infer_source (Printf.sprintf {|
+datatype Vec : int
+datacons VNil : Vec 0
+datacons VOne : Vec 1
+external let make_vec_le0 : ∀n[n ≤ 0]. Bool → Vec n = "fun _ -> VNil"
+external let make_vec_ge0 : ∀n[0 ≤ n]. Bool → Vec n = "fun _ -> VNil"
+let rec outer_sum : ∀n, n1[%s_]. Vec (n + n1) → Vec 1 = fun _ ->
+  let rec h : ∀k[n ≤ k ∧ 0 ≤ k]. Vec n → Vec k = fun _ -> make_vec_ge0 True in
+  h (make_vec_le0 True)
+|} guard) in
+            check_and_run annot) ["0 ≤ n + n1 ∧ "; ""]);
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
