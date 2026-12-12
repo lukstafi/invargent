@@ -105,7 +105,7 @@ let prepare_guard_problem (inp : Infer.guard_branch_input) =
 
   (* Only a returned [Type_sort] failure enters [call_inputs]; raised failures
      ([Abort]) and non-type failures pass through. Checks [Strategy.is_enabled]
-     here and marks reach with [Strategy.on] only when a proposal actually runs
+     here and marks reach with [Strategy.mark] only when a proposal actually runs
      (#472). *)
   let route_call_inputs outcome ~on_replay ~on_passthrough =
     match outcome with
