@@ -71,3 +71,4 @@ import JCA.Tandem.Probe
 import JCA.Tandem.Three
 import JCA.Tandem.Series
 import JCA.Tandem.Increasing
+import JCA.Tandem.Diagonal
