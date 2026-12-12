@@ -27,3 +27,4 @@ import JCA.OffsetRun.Prime
 import JCA.OffsetRun.Search
 import JCA.OffsetRun.Cancellation
 import JCA.OffsetRun.Modular
+import JCA.OffsetRun.Dial
