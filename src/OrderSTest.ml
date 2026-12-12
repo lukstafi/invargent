@@ -489,17 +489,25 @@ let tests = "OrderS" >::: [
     let chain = poset_exn [["Low"; "Mid"; "High"]] in
     let a = v "a" and h1 = v "h1" and h2 = v "h2" in
     (* Multi-variable witness returns assignments in the supplied [hidden] order
-       even when [h2] has a smaller domain than [h1]. *)
-    let wit = OrderLogic.find_witness chain
-        ~premise:[leq (c "Low") (OVar a)]
-        ~scope:(VarSet.singleton a)
-        ~hidden:[h1; h2]
-        [leq (OVar h1) (OVar h2); eq (OVar h2) (c "Mid")] in
+       even when [h2] has a smaller domain than [h1], and substituting both
+       terms makes the premise entail the requirements. *)
+    let premise = [leq (c "Low") (OVar a)] in
+    let req = [leq (OVar h1) (OVar h2); eq (OVar h2) (c "Mid")] in
+    let scope = VarSet.singleton a in
+    let wit = OrderLogic.find_witness chain ~premise ~scope ~hidden:[h1; h2] req in
     (match wit with
-     | Some [(w1, _); (w2, t2)] ->
+     | Some [(w1, t1); (w2, t2)] ->
        assert_equal h1 w1;
        assert_equal h2 w2;
-       assert_equal (c "Mid") t2
+       assert_equal (c "Mid") t2;
+       assert_bool "h1 witness stays within scope"
+         (VarSet.subset (fvs_term t1) scope);
+       let sb =
+         VarMap.add w1 (t1, dummy_loc) (VarMap.singleton w2 (t2, dummy_loc)) in
+       let inst = List.map (osubst_atom sb) req in
+       let prem_st = OrderLogic.satisfiable_exn chain premise in
+       assert_bool "premise entails substituted witness requirements"
+         (OrderLogic.implies_cnj chain prem_st inst)
      | _ -> assert_failure "expected two-variable witness in supplied hidden order");
     (* Bowtie poset: closure is consistent, but no single element lies between
        {A, B} and {C, D}, so finite-model witness search rejects it. *)
@@ -508,13 +516,18 @@ let tests = "OrderS" >::: [
       (OrderLogic.find_witness bowtie ~premise:[] ~scope:VarSet.empty ~hidden:[h1]
          [leq (c "A") (OVar h1); leq (c "B") (OVar h1);
           leq (OVar h1) (c "C"); leq (OVar h1) (c "D")]);
-    (* Direct project_exists eliminates hidden variable h1 and retains a <= High. *)
+    (* Direct project_exists eliminates hidden variable h1 and is equivalent to
+       a <= High in both directions. *)
+    let expected = [leq (OVar a) (c "High")] in
     let proj = OrderLogic.project_exists chain ~vars:(VarSet.singleton h1)
         [leq (OVar a) (OVar h1); leq (OVar h1) (c "High")] in
-    let st = OrderLogic.satisfiable_exn chain proj in
-    assert_bool "projection entails a <= High"
-      (OrderLogic.implies_atom chain st (leq (OVar a) (c "High")));
     assert_bool "projection drops h1"
-      (not (VarSet.mem h1 (fvs_formula proj))));
+      (not (VarSet.mem h1 (fvs_formula proj)));
+    let st_proj = OrderLogic.satisfiable_exn chain proj in
+    let st_exp = OrderLogic.satisfiable_exn chain expected in
+    assert_bool "projection entails a <= High"
+      (OrderLogic.implies_cnj chain st_proj expected);
+    assert_bool "a <= High entails projection"
+      (OrderLogic.implies_cnj chain st_exp proj));
 
 ]

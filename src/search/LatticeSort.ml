@@ -8,16 +8,7 @@ open LatticeDefs
 open Aux
 
 let lattice_of = LatticeLogic.lattice_of
-
-let rec subterms_of_term acc = function
-  | (Bot | Top | Const _ | LVar _) as t -> t :: acc
-  | (Join (a, b) | Meet (a, b)) as t ->
-    subterms_of_term (subterms_of_term (t :: acc) a) b
-
-let subterms_of_formula phi =
-  let acc = ref [] in
-  List.iter (fun a -> iter_terms (fun t -> acc := subterms_of_term !acc t) a) phi;
-  List.sort_uniq Stdlib.compare !acc
+let subterms_of_formula = LatticeLogic.subterms_of_formula
 
 (* Maximal exclusion upper bound for declared constant [cid]:
    [M(c) = ⊔ {d ∈ C | c ≰_P d}]. By negative fact 2, [c ≰ M(c)] while every

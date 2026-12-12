@@ -119,6 +119,9 @@ val separate_subst :
   LatticeDefs.formula ->
   Terms.subst * LatticeDefs.term Defs.VarMap.t * LatticeDefs.formula
 
+(** Sorted, duplicate-free list of all lattice subterms occurring in [phi]. *)
+val subterms_of_formula : LatticeDefs.formula -> LatticeDefs.term list
+
 val default_witness_pool_limit : int
 val default_witness_search_steps : int
 

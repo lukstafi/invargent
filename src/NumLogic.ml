@@ -2499,8 +2499,8 @@ let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply c
     match expand_atom_opt true row with
     | Some eq -> eq
     | None -> failwith "int_of_big_int" in
-  let expand_binding m lc w =
-    if row_fits_int w then
+  let expand_binding ~fits_int m lc w =
+    if fits_int then
       Eq (expand_mon_term !/1 m, expand_w w, lc)
     else
       expand_residual (diff ~cmp_v w ([m, !/1], !/0, lc)) in
@@ -2513,7 +2513,7 @@ let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply c
     | _ -> Linear_eq in
   let more_single = List.map (fun (v, (_, _, lc as w)) ->
       let fits_w = row_fits_int w in
-      let atom = expand_binding [v] lc w in
+      let atom = expand_binding ~fits_int:fits_w [v] lc w in
       if not classify then Linear_eq, atom
       else
         let kind =
@@ -2528,7 +2528,8 @@ let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply c
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
       if List.for_all (fun v -> not (VarMap.mem v eqs)) m then
         let w' = subst_w ~cmp_v eqs_mon w in
-        let atom = expand_binding m lc w' in
+        let fits_w' = row_fits_int w' in
+        let atom = expand_binding ~fits_int:fits_w' m lc w' in
         if not classify then Some (Linear_eq, atom)
         else
           let vars', _, _ = w' in
@@ -2540,7 +2541,7 @@ let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply c
             if not cancels_m
                || List.exists (fun (m', _) -> m' <> m && Mon.is_nonlin m') vars'
             then Nonlinear_eq
-            else if row_fits_int w' then Linear_eq
+            else if fits_w' then Linear_eq
             else
               linear_atom_kind
                 (fun () -> norm_by_gcd (diff ~cmp_v w' ([m, !/1], !/0, lc)))
@@ -2568,8 +2569,9 @@ let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply c
                   (fun () -> if fits_integral then integral else norm_by_gcd row)
                   atom in
             Some (kind, atom)) comp_eqs in
-  let more_classified = if classify then more_single @ more_comp else [] in
-  let more = List.map snd (more_single @ more_comp) in
+  let more_pairs = more_single @ more_comp in
+  let more_classified = if classify then more_pairs else [] in
+  let more = List.map snd more_pairs in
   if not apply then
     sb, more @ List.filter (function Eq _ -> false | _ -> true) cnj, more_classified
   else

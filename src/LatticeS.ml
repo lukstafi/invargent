@@ -405,15 +405,7 @@ let negation_elim q ~bvs ~upward_of ~verif_cns ?(base_ans = []) neg_guards =
       else trim (a :: kept) rest in
   collapse_atoms ~bvs ~q poset (trim [] raw)
 
-let rec subterms_of_term acc = function
-  | (Bot | Top | Const _ | LVar _) as t -> t :: acc
-  | (Join (a, b) | Meet (a, b)) as t ->
-    subterms_of_term (subterms_of_term (t :: acc) a) b
-
-let subterms_of_formula phi =
-  let acc = ref [] in
-  List.iter (fun a -> iter_terms (fun t -> acc := subterms_of_term !acc t) a) phi;
-  List.sort_uniq Stdlib.compare !acc
+let subterms_of_formula = LatticeLogic.subterms_of_formula
 
 module LatticeAbdParams = struct
   type accu = LatticeDefs.formula

@@ -4289,11 +4289,17 @@ let tests = "NumS" >::: [
     (* Direct pinning of extracted NumQuery procedures. *)
     let vk = VNam (Int_sort, "k") in
     let vx = VNam (Num_sort, "x") and vy = VNam (Num_sort, "y") in
-    assert_bool "NumQuery.project_single_cell matches linear cell"
-      (Option.is_some
-         (NumQuery.project_single_cell ~max_rows:64 ~vars:(VarSet.singleton vk)
-            ~admission:(numeric_formula "0 ≤ n")
-            (numeric_formula "0 ≤ k ∧ k ≤ n")));
+    (match NumQuery.project_single_cell ~max_rows:64 ~vars:(VarSet.singleton vk)
+             ~admission:[] (numeric_formula "0 ≤ k ∧ k ≤ n") with
+     | None -> assert_failure "expected single-cell projection of 0 <= k <= n"
+     | Some cell ->
+       assert_bool "projected cell eliminates hidden variable k"
+         (not (VarSet.mem vk (fvs_formula cell)));
+       let expected = numeric_formula "0 ≤ n" in
+       assert_bool "projected cell implies 0 <= n"
+         (implies_cnj (satisfiable_exn cell) expected);
+       assert_bool "0 <= n implies projected cell"
+         (implies_cnj (satisfiable_exn expected) cell));
     assert_equal true
       (NumQuery.quantified_clauses_valid ~max_rows:64
          ~prefix:[NumQuery.Forall (VarSet.singleton vx); NumQuery.Exists (VarSet.singleton vy)]
