@@ -15,3 +15,5 @@ import InvarGenT.Multi.Size
 import InvarGenT.Multi.Pin
 import InvarGenT.Multi.Graph
 import InvarGenT.Multi.Cover
+import InvarGenT.Multi.Plan
+import InvarGenT.Multi.Optimize
