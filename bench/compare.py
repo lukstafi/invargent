@@ -2,20 +2,20 @@
 """Compare two benchmark CSVs by program and recorded variant or strategy.
 
 Reads CSV cells and the leading invargent, compiler_sha256, archive, limit,
-limits, search, ablation_flags and strategies metadata. Field names must be
-unique and each row must have a unique key.
+limits, search, ablation_flags, ablation_mode and strategies metadata. Field
+names must be unique and each row must have a unique key.
 Only time, infer_time, baseline_time and the known solver and answer-check
 time columns are treated as timings. Other shared fields, including
 signature_sha256, are compared as written, with whitespace normalization
 for flags.
-Run metadata identifies the inputs, compares recorded run limits and search
-mode once, and supplies ablation-wide flags (required when either table has a
-strategy or reached column). When both tables record different known search
-modes (`both`, `old`, `new`), comparison skips the mode-dependent `outcome`
-column and the per-search columns of searches not run by both tables, while
-still comparing fixture inputs, mode-independent columns, and any common
-search's columns. When either side omits `# search:` or records an unknown
-mode, all shared columns stay compared.
+Run metadata identifies the inputs, compares recorded run limits, search
+mode and ablation mode once, and supplies ablation-wide flags (required when
+either table has a strategy or reached column). When both tables record
+different known search modes (`both`, `old`, `new`), comparison skips the
+mode-dependent `outcome` column and the per-search columns of searches not
+run by both tables, while still comparing fixture inputs, mode-independent
+columns, and any common search's columns. When either side omits `# search:`
+or records an unknown mode, all shared columns stay compared.
 It cannot recover unrecorded effective options or fixture hashes, and
 the command reads no live fixtures, logs or rendered reports.
 
@@ -70,7 +70,7 @@ KEYS = {"program", "variant", "strategy"}
 LIMITS = ("limit", "limits")
 METADATA = {
     "invargent", "compiler_sha256", "archive", "ablation_flags",
-    "strategies", "search", *LIMITS,
+    "ablation_mode", "strategies", "search", *LIMITS,
 }
 
 
@@ -212,6 +212,11 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
             print(f"Search mode changed: {old_search!r} -> {new_search!r}{scope_note}")
         else:
             print(f"Search mode changed: {old_search!r} -> {new_search!r}")
+    old_ablation_mode = left_meta.get("ablation_mode")
+    new_ablation_mode = right_meta.get("ablation_mode")
+    ablation_mode_changed = old_ablation_mode != new_ablation_mode
+    if ablation_mode_changed:
+        print(f"Ablation mode changed: {old_ablation_mode!r} -> {new_ablation_mode!r}")
     strategies_changed = False
     if ablation:
         if not old_strategies or not new_strategies:
@@ -308,7 +313,8 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
     print(f"Paired rows: {paired}. Unpaired rows: {unpaired}.")
     print(f"Pairs with input warnings or non-timing differences: {changed}. "
           f"Pairs with timing differences: {timing}.")
-    if (not limits_changed and not search_changed and not strategies_changed
+    if (not limits_changed and not search_changed and not ablation_mode_changed
+            and not strategies_changed
             and changed == unpaired == 0 and left_fields == right_fields):
         print("Only timings changed." if timing else "No row differences.")
 
