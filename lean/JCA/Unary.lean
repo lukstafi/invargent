@@ -19,3 +19,4 @@ import JCA.Unary.Readout
 import JCA.Unary.Assignment
 import JCA.Unary.Equivalence
 import JCA.Unary.Numbering
+import JCA.Unary.Compile
