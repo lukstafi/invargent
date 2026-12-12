@@ -54,3 +54,12 @@ import JCA.Restricted.Disjoint
 import JCA.Restricted.Skolem
 import JCA.Restricted.Play
 import JCA.Restricted.Exact
+import JCA.Restricted.Gates
+import JCA.Restricted.Shallow
+import JCA.Restricted.Readout
+import JCA.Restricted.Band
+import JCA.Restricted.OpenBox
+import JCA.Restricted.Switch
+import JCA.Restricted.Enlarge
+import JCA.Restricted.Recover
+import JCA.Restricted.Tiny
