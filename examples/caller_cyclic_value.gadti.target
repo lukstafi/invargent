@@ -21,7 +21,7 @@ val alias :
 
 val mild : Probe (1, 0, (1/2))
 
-val family : ∀x[(1/16) ≤ x]. Probe (1, 0, x)
+val family : ∀w[(1/16) ≤ w]. Probe (1, 0, w)
 
 val reflected : Probe (-1, 0, (1/16))
 
@@ -42,7 +42,7 @@ val both :
    y + -4 z ≤ 0 ∧ (3/5) x + (-4/5) y + -2 z + -1 ≤ 0 ∧
    (3/5) x + (4/5) y + -2 z + -1 ≤ 0]. Branch (x, y, z)
 
-val starts : ∀x[(1/4) ≤ x]. Branch (1, 0, x)
+val starts : ∀w[(1/4) ≤ w]. Branch (1, 0, w)
 
 datatype Paused : num * num * num
 
@@ -57,4 +57,4 @@ val paused :
    (7/25) x + (24/25) y + -4 z ≤ 0 ∧ (3/5) x + (-4/5) y + -2 z + -1 ≤ 0].
    Paused (x, y, z)
 
-val later : ∀x[(1/4) ≤ x]. Paused (1, 0, x)
+val later : ∀w[(1/4) ≤ w]. Paused (1, 0, w)

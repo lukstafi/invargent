@@ -26,6 +26,8 @@ val abd_simple :
   (Defs.var_name -> Defs.var_name -> int) ->
   (Defs.var_name -> bool) ->
   bvs:Defs.VarSet.t ->
+  ?rigid_params:Defs.VarSet.t ->
+  ?rigid_implied:(NumLogic.w_atom -> bool) ->
   xbvs:(int * Defs.VarSet.t) list ->
   nonparam_vars:Defs.VarSet.t ->
   branch_source_extrema:(int * NumLogic.w list * NumLogic.w_subst * (NumLogic.w * NumLogic.w) list) list ->

@@ -52,14 +52,14 @@ val insert :
      j≤max (0, k) ∧ min (0, n)≤j].Heap (a, j, i)
 
 val merge :
-   ∀i, j, k, n, a.
-   (Heap (a, k, i), Heap (a, n, j)) → ∃i, j[min (k, n)≤i ∧
+   ∀k, l, m, n, a.
+   (Heap (a, n, k), Heap (a, m, l)) → ∃i, j[min (n, m)≤i ∧
      i ≤ j].Heap (a, i, j)
 
 val remove_min_tree :
    ∀k, n, a[n + 1 ≤ k].
-   Heap (a, n, k) → ∃i, j[i + j ≤ n + k ∧ n ≤ j ∧ 2 n + 1 ≤ i + j ∧ 0 ≤ i ∧
-     0 ≤ j ∧ n ≤ i ∧ i + 1 ≤ k].(Tree (a, i), Heap (a, j, k))
+   Heap (a, n, k) → ∃i, j[0 ≤ j ∧ 2 n + 1 ≤ i + j ∧ i + 1 ≤ k ∧ n ≤ i ∧
+     n ≤ j ∧ 0 ≤ i ∧ i + j ≤ n + k].(Tree (a, i), Heap (a, j, k))
 
 val find_min : ∀k, n, a[n + 1 ≤ k]. Heap (a, n, k) → a
 
@@ -69,4 +69,4 @@ val rev_forest :
 val heap_of_forest : ∀n, a. Forest (a, n) → Heap (a, 0, n)
 
 val delete_min :
-   ∀k, n, a[n + 1 ≤ k]. Heap (a, n, k) → ∃n, k[0 ≤ n ∧ n ≤ k].Heap (a, n, k)
+   ∀k, n, a[n + 1 ≤ k]. Heap (a, n, k) → ∃n, k[n ≤ k ∧ 0 ≤ n].Heap (a, n, k)

@@ -12,4 +12,4 @@ datacons CZero : Carry 0
 
 datacons COne : Carry 1
 
-val plus : ∀i, k, n. Carry i → Binary k → Binary n → Binary (n + k + i)
+val plus : ∀i, k, n. Carry i → Binary k → Binary n → Binary (i + n + k)

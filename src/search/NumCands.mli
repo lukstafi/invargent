@@ -45,6 +45,7 @@ val revert_uni :
   cmp_w:(NumLogic.w -> NumLogic.w -> int) ->
   uni_v:(Defs.var_name -> bool) ->
   bvs:Defs.VarSet.t ->
+  ?rigid_params:Defs.VarSet.t ->
   NumLogic.w list -> NumLogic.w_subst
 
 val revert_cst :
@@ -64,6 +65,8 @@ val abd_cands :
   orig_ren:(Defs.var_name, Defs.var_name) Hashtbl.t ->
   upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
   bvs:Defs.VarSet.t ->
+  ?rigid_params:Defs.VarSet.t ->
+  ?rigid_implied:(NumLogic.w_atom -> bool) ->
   nonparam_vars:Defs.VarSet.t ->
   discard_ineqs:NumLogic.WSet.t ->
   eqs_acc0:NumLogic.w_subst ->

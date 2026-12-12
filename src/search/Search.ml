@@ -75,6 +75,7 @@ module Make
     arms : arm_premise list;
     on_unreachable_arm : (Defs.sort -> Defs.loc -> unit) option;
     written : written_contract option;
+    rigid_params : Defs.VarSet.t;
     new_ex_types : (int * Defs.loc) list;
     q : Quantifier.t;
     orig_ren : (Defs.var_name, Defs.var_name) Hashtbl.t;
@@ -168,7 +169,7 @@ module Make
     | Step_abort of failure
 
   let prepare ~(settings : Settings.t) ~check_only ~arms ?on_unreachable_arm
-      ?written q_ops new_ex_types exty_res_chi brs =
+      ?written ?(rigid_params = VarSet.empty) q_ops new_ex_types exty_res_chi brs =
     let q, orig_ren = Quantifier.create q_ops in
     let upward_of = Quantifier.upward_of q in
     let tpar_vs = Hashtbl.create 16 in
@@ -270,6 +271,7 @@ module Make
       arms;
       on_unreachable_arm;
       written;
+      rigid_params;
       new_ex_types;
       q;
       orig_ren;
@@ -411,7 +413,7 @@ module Make
                           let b1 =
                             try q.find_b_of_v v with Not_found -> v in
                           upward_of b1 anchor && not (q.param_renaming v))
-                        bvs in
+                        (VarSet.union bvs s.rigid_params) in
                     let up_of_anchor v = upward_of v anchor in
                     let residuum =
                       if use_solution_in_postcond then st.residual else [] in
@@ -454,7 +456,8 @@ module Make
                 let e_vs = VarSet.elements e_vs in
                 let pvs = VarSet.elements (VarSet.diff pvs localvs) in
                 let pvs, _uvs = List.partition
-                    (fun v -> not (q.uni_v v) || VarSet.mem v bvs) pvs in
+                    (fun v -> not (q.uni_v v) || VarSet.mem v bvs
+                              || VarSet.mem v s.rigid_params) pvs in
                 let targs = List.map (fun v -> TVar v) pvs in
                 let tpar = TCons (tuple, targs) in
                 e_vs, Eqty (tdelta', tpar, dummy_loc) :: g_ans in
@@ -604,7 +607,7 @@ module Make
           let abd_res =
             Host.abd ~settings ~sort_negatives:facts.sort_negatives
               ~call_inputs:st.call_inputs q.op
-              { bvs; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of; nonparam_vars;
+              { bvs; rigid_params = s.rigid_params; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of; nonparam_vars;
                 allow_fractional; round; trace_site = "main"; recover_caller;
                 dissociate = facts.dissociate; neg_before_abd = settings.neg_before_abd; any_negatives = neg_cns1 <> [] }
               ~discard:st.discard abd_brs neg_cns1 in
@@ -619,7 +622,7 @@ module Make
                 if settings.check_negatives && facts.check_negatives then
                   List.iter (MS.check_neg_clause q ans) neg_cns1;
                 let ans_res, more_discard, ans_sol =
-                  MS.split include_postconds ~avs:vs ans ~bvs q in
+                  MS.split ~rigid_params:s.rigid_params include_postconds ~avs:vs ans ~bvs q in
                 Ok (ans_res, more_discard, ans_sol)
               with
               | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
@@ -725,7 +728,7 @@ module Make
                           match
                             Host.abd ~settings ~sort_negatives:facts.sort_negatives
                               ~call_inputs:[] q'.op
-                              { bvs = recbvs; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of;
+                              { bvs = recbvs; rigid_params = s.rigid_params; xbvs; orig_ren; b_of_v = q.find_b_of_v; upward_of;
                                 nonparam_vars; allow_fractional; round; trace_site = "postcond";
                                 recover_caller = false; dissociate = facts.dissociate;
                                 neg_before_abd = settings.neg_before_abd; any_negatives = false } ~discard:st.discard pbrs []
@@ -750,7 +753,7 @@ module Make
                     Pred.Map.empty pc.g_rol_brs in
               let flags = !postcond_flags in
               let residual, _, ans_sol' =
-                MS.split false ~avs:[] !postcond_forcing ~bvs:recbvs q in
+                MS.split ~rigid_params:s.rigid_params false ~avs:[] !postcond_forcing ~bvs:recbvs q in
               let res_state = lazy (MS.satisfiable q MS.empty_state ans_res) in
               let unproved = List.filter (fun a ->
                   not (List.exists (eq_atom a) ans_res) &&
@@ -1082,10 +1085,41 @@ module Make
       let residual_state = MS.satisfiable s.q MS.empty_state ans_res in
       let can_export =
         can_export && s.check_only = [] && conv.phase.rounds_left > 0 in
+      let rigid_precond =
+        if VarSet.is_empty s.rigid_params then []
+        else
+          let rigid_num_atoms phi =
+            List.filter (function
+                | A (Num_atom a) -> VarSet.subset (NumDefs.fvs_atom a) s.rigid_params
+                | _ -> false) phi in
+          let prems =
+            List.filter_map (fun (br : Problem.raw_branch) ->
+                if VarSet.disjoint s.rigid_params
+                     (VarSet.union (fvs_formula br.prem) (fvs_formula br.concl))
+                then None
+                else Some (rigid_num_atoms br.prem))
+              s.branches
+            @ List.filter_map (fun (cnj, _) ->
+                if VarSet.disjoint s.rigid_params (fvs_formula cnj) then None
+                else Some (rigid_num_atoms cnj))
+              s.neg_cns in
+          match prems with
+          | [] -> []
+          | first :: rest ->
+            List.filter (function
+                | A (Num_atom a) ->
+                  List.for_all (fun p ->
+                      List.exists (function
+                          | A (Num_atom b) -> NumDefs.eq_atom a b
+                          | _ -> false) p)
+                    rest
+                | _ -> false)
+              first in
       match
         Checks.check_hidden_extrema s.q
           ~row_budget:s.settings.hidden_extremum_rows ?allow_export
-          ~can_export ~written:s.written
+          ~can_export ~rigid_params:s.rigid_params ~rigid_precond
+          ~written:s.written
           ~brs:s.branches ~rol ~sol ans_res
       with
       | Error proposal -> Error (Proposed proposal)
@@ -1278,10 +1312,10 @@ module Make
       finalize conv
 
   let solve_clauses ~(settings : Settings.t) ?call_inputs
-      ~check_only ~arms ?on_unreachable_arm ?written
+      ~check_only ~arms ?on_unreachable_arm ?written ?rigid_params
       q_ops new_ex_types exty_res_chi brs =
     let s =
-      prepare ~settings ~check_only ~arms ?on_unreachable_arm ?written
+      prepare ~settings ~check_only ~arms ?on_unreachable_arm ?written ?rigid_params
         q_ops new_ex_types exty_res_chi brs in
     solve s ?call_inputs ()
 end

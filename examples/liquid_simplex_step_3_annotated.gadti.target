@@ -43,6 +43,6 @@ external is_neg :
    ∀i, k, n[1 ≤ k ∧ n ≤ i + 1]. Matrix (k, i) → Integer n → Bool
 
 val enter_var :
-   ∀i, j, k, m, n[1 ≤ m ∧ j ≤ n + 1 ∧ 0 ≤ i ∧ 0 ≤ k].
-   Matrix (m, n) → Integer j → Integer k → Float → Integer i → ∃l[0 ≤ l ∧
-     l≤max (n + -1, k)].Integer l
+   ∀i, j, k, m, n[0 ≤ m ∧ 1 ≤ i ∧ k ≤ j + 1 ∧ 0 ≤ n].
+   Matrix (i, j) → Integer k → Integer n → Float → Integer m → ∃l[0 ≤ l ∧
+     l≤max (j + -1, n)].Integer l

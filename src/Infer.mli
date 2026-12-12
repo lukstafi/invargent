@@ -64,8 +64,10 @@ type solution =
   Defs.quant_ops * Terms.formula *
     (int * (Defs.var_name list * Terms.formula)) list
 (** [written] gives an annotated definition's unary predicate, declared
-    type, and precondition. *)
+    type, and precondition. [rigid_params] lists universally quantified
+    variables of enclosing rigid written schemes (#349). *)
 type solver = ?written:(int * Terms.typ * Terms.formula) ->
+  ?rigid_params:Defs.VarSet.t ->
   uses_pos_assertions:bool -> new_ex_types:(int * Defs.loc) list ->
   preserve:Defs.VarSet.t -> cnstrnt -> solution
 (** Like item inference, assumes the written precondition in the definition body. *)
@@ -117,6 +119,9 @@ val problem_peek_enabled : problem -> Strategy.t -> bool
 (** Whether constructor bounds have already been computed for this program. *)
 val problem_value_bounds_computed : problem -> bool
 
+(** Whether rigid written schemes are solved without [χ] predicates (#349). *)
+val problem_rigid_without_chi : problem -> bool
+
 val problem_with_contract : (Terms.formula * Terms.typ) option -> problem -> problem
 
 val direct_answer : ?solved:Contract.item_solved -> Proposer.finished_candidate -> answer
@@ -167,6 +172,7 @@ val infer_prog :
   ?on_holes:(Holes.report list -> unit) ->
   ?on_hole_obs:(int -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
+  ?rigid_without_chi:bool ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
   solver ->
   program ->

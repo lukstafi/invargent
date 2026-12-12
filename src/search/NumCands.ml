@@ -145,14 +145,14 @@ let complete_ineqs ~cmp_v ineqs =
     ineqn;
   res
 
-let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs eqn =
+let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ?(rigid_params = VarSet.empty) eqn =
+  let tier v =
+    if not (uni_v v) || VarSet.mem v bvs then 2
+    else if VarSet.mem v rigid_params then 1
+    else 0 in
   let cmp_v v1 v2 =
-    let c1 = uni_v v1 && not (VarSet.mem v1 bvs)
-    and c2 = uni_v v2 && not (VarSet.mem v2 bvs) in
-    if c1 && c2 then cmp_v v1 v2
-    else if c1 then -1
-    else if c2 then 1
-    else cmp_v v1 v2 in
+    let c = compare (tier v1) (tier v2) in
+    if c <> 0 then c else cmp_v v1 v2 in
   let cmp_w (vars1, _, _) (vars2, _, _) =
     match vars1, vars2 with
     | [], [] -> 0 | _, [] -> -1 | [], _ -> 1
@@ -160,9 +160,10 @@ let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs eqn =
   let eqn = List.map (norm_w ~cmp_v) eqn in
   let rev_sb, _, _, _ = solve ~eqn ~cmp_v ~cmp_w uni_v in
   MonMap.filter (fun m (vars, _, _) ->
-      List.exists (fun v -> uni_v v && not (VarSet.mem v bvs)) m &&
+      let m_tier = List.fold_left (fun acc v -> min acc (tier v)) 2 m in
+      m_tier < 2 &&
       not (List.exists (fun (m', _) ->
-          List.exists (fun v' -> uni_v v' && not (VarSet.mem v' bvs)) m') vars)) rev_sb
+          List.exists (fun v' -> tier v' <= m_tier) m') vars)) rev_sb
 
 let revert_cst ~cmp_v qcmp_v uni_v eqn =
   let c_eqn, eqn = partition_map
@@ -191,10 +192,24 @@ let revert_cst ~cmp_v qcmp_v uni_v eqn =
 
 let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
     ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~upward_of
-    ~bvs ~nonparam_vars ~discard_ineqs
+    ~bvs ?(rigid_params = VarSet.empty) ?(rigid_implied = fun _ -> false)
+    ~nonparam_vars ~discard_ineqs
     ~eqs_acc0 ~ineqs_acc0 ~optis_acc ~suboptis_acc
     ~b_ineqs ~bh_ineqs ~d_ineqn ~d_ineqs
     (vars, cst, lc as w) =
+  let score_bvs = VarSet.union bvs rigid_params in
+  let rigid_only = VarSet.diff rigid_params bvs in
+  let rigid_viol_ok a =
+    if VarSet.is_empty rigid_only then true
+    else
+      match a with
+      | Eq_w ((m, _) :: rest, _, _) | Leq_w ((m, _) :: rest, _, _) ->
+        not (quant_viol uni_v cmp_v ~storeable:false bvs m rest)
+        || rigid_implied a
+      | Eq_w ([], _, _) | Leq_w ([], _, _) -> true
+      | Opti_w _ | Subopti_w _ ->
+        VarSet.disjoint (fvs_w_atom a) rigid_only
+        || rigid_implied a in
   let knobs = env.knobs in
   let cands_vs =
     concat_map
@@ -234,7 +249,9 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
              else Some (Some true, norm_by_gcd (diff ~cmp_v c d))))
         d_ineqn in
   let cands = List.filter
-      (no_scope_viol ~cmp_v:qcmp_v ~upward_of ~bvs % snd)
+      (fun (_, w) ->
+         no_scope_viol ~cmp_v:qcmp_v ~upward_of ~bvs w &&
+         rigid_viol_ok (Leq_w w))
       ((None, w) :: cands_cst @ cands_vs) in
   let less (x_ineqs, (_, x)) (y_ineqs, (_, y)) =
     spend_first ();
@@ -346,13 +363,13 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
     let upper_bound =
       if List.for_all (fun (_, k) -> k >/ !/0) vars
       then ~- discourage_upper_bound else 0 in
-    let complexity = w_complexity1 env bvs vars in
+    let complexity = w_complexity1 env score_bvs vars in
     let constraining =
       List.fold_left
         (fun acc (m, k) ->
            try
              let lhs, rhs = Hashtbl.find bh_ineqs m in
-             if List.exists (fun v -> VarSet.mem v bvs) m &&
+             if List.exists (fun v -> VarSet.mem v score_bvs) m &&
                 (k >/ !/0 && CombMap.is_empty rhs ||
                  k </ !/0 && CombMap.is_empty lhs)
              then acc + knobs.reward_constrn
@@ -370,11 +387,12 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
                (fun d_w -> contr_w false (sum_w ~cmp_v w d_w)) d_ineqn
            then raise Omit_trans;
            let _, new_eqn, new_ineqn, _, new_viol as acc =
-             solve_scoped ~use_quants:(Store_viol bvs)
+             solve_scoped ~use_quants:(Store_viol score_bvs)
                ~charge:(NumEnv.search_row_charge env "abd_simple.score")
                ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
                ~optis:optis_acc ~suboptis:suboptis_acc
                ~ineqn:[w] ~cmp_v ~cmp_w uni_v in
+           if not (List.for_all rigid_viol_ok new_viol) then raise Omit_trans;
            let score_ineqn =
              concat_map
                (function

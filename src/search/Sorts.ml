@@ -171,7 +171,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let avs, ans_l = List.split ans in
     List.concat avs, ans_l, ans_r
 
-  let split do_postcond ~avs ans ~bvs (q : Quantifier.t) =
+  let split ?(rigid_params = VarSet.empty) do_postcond ~avs ans ~bvs (q : Quantifier.t) =
     let cmp_v v1 v2 =
       let a = q.cmp_v v1 v2 in
       if a <> Same_quant then a
@@ -212,9 +212,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                     VarSet.for_all
                       (fun cv ->
                          not (q.uni_v cv) || VarSet.mem cv xbvs ||
-                         (postcond || VarSet.mem cv bvs) &&
+                         (postcond || VarSet.mem cv bvs
+                          || (VarSet.mem cv rigid_params && Quantifier.upward_of q cv b)) &&
                          Some cv <> prim_constr_v &&
-                         (xbvs_prim_constr && VarSet.mem cv bvs ||
+                         (xbvs_prim_constr && (VarSet.mem cv bvs || VarSet.mem cv rigid_params) ||
                           q.cmp_v cv b = Left_of))
                       cvs)
                  ans0 in
@@ -225,8 +226,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       (* Share one per-sort variable order across this pass's [holds] and
          per-atom [abductive_holds] calls; [q.add_b_vs_of] only runs after. *)
       let cmps = make_cmps q.op in
+      let avs_rigid = VarSet.union avs rigid_params in
+      let bvs_rigid = VarSet.union bvs rigid_params in
       let init_state =
-        try holds ~cmps q ~avs empty_state init_res
+        try holds ~cmps q ~avs:avs_rigid empty_state init_res
         with Contradiction _ as e -> raise (convert e) in
       let (context, _, ans_res), ans_ps_and_more =
         fold_map
@@ -236,7 +239,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                  (fun (context, state, ans_res) c ->
                     try
                       let state', old_ans, more_ans =
-                        abductive_holds ~cmps q ~avs ~bvs state [c] in
+                        abductive_holds ~cmps q ~avs:avs_rigid ~bvs:bvs_rigid state [c] in
                       let more_ans =
                         List.filter (fun a -> not (implies q context [a]))
                           more_ans in

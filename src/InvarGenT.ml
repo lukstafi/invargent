@@ -21,7 +21,7 @@ type search =
 let default_search = New_search
 
 let solve_checked_with ?(search = default_search) ?settings ?on_unreachable_arm
-    check_only ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+    check_only ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
   let q_ops, cn = Infer.prenexize cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
   let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q_ops cn in
@@ -29,9 +29,10 @@ let solve_checked_with ?(search = default_search) ?settings ?on_unreachable_arm
   let brs = Infer.simplify preserve q_ops brs in
   match search with
   | Old_search ->
+    let _ = rigid_params in
     Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
   | New_search ->
-    SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+    SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written ?rigid_params ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
 
 let solve_checked ?search check_only =
   solve_checked_with ?search check_only
@@ -43,14 +44,23 @@ let solver = default_check_excluded []
 (** Single composition root for inference: wires {!Cycles} as an outer
     {!Proposer} plugin when {!Cycles.enabled} is set, and checks every
     candidate inside the driver when [check] is true. *)
-let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
+let infer ?(search = default_search) ?check_excluded ?solver
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
     ?accept ?on_commit ?on_holes ?(on_written_schemes = Contract.refuse)
-    ?(extra_layers = []) prog =
+    ?rigid_without_chi ?(extra_layers = []) prog =
+  let check_excluded = match check_excluded with
+    | Some f -> f
+    | None -> solve_checked ~search in
+  let solver = match solver with
+    | Some s -> s
+    | None -> check_excluded [] in
+  let rigid_without_chi = match rigid_without_chi with
+    | Some b -> b
+    | None -> search = New_search in
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes
-    ~on_written_schemes ~extra_layers solver prog
+    ~on_written_schemes ~rigid_without_chi ~extra_layers solver prog
 
 (** Parses a program, reporting a parse error at the token where the
     parser stopped. *)
@@ -121,7 +131,7 @@ let report_holes ~search ~json ~source ?(on_written_schemes = Contract.refuse)
     Fun.protect ~finally:(fun () ->
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
-          ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
+          ignore (infer ~search ~check_excluded ~solver:(check_excluded []) ~check:false
                     ~on_holes:(fun rs -> incr committed; reports := rs @ !reports)
                     ~on_written_schemes:deferred_written
                     (Infer.normalize_program parsed));
@@ -197,7 +207,7 @@ let process_file ?(search = default_search) ?(do_sig=false) ?(do_ml=false)
   let check_excluded check_only = solve_checked ~search check_only in
   let solver = check_excluded [] in
   let _, annot =
-    try infer ~check_excluded ~solver ~check:check_in_driver ~on_written_schemes
+    try infer ~search ~check_excluded ~solver ~check:check_in_driver ~on_written_schemes
           (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();

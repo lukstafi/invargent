@@ -275,7 +275,8 @@ let recover_caller_bound (ctx : NumEnv.ctx) q ~cmp_v ~cmp_w ~bvs ~upward_of
   replace [] suboptis
 
 let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
-    ~round_int ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~xbvs
+    ~round_int ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs
+    ?(rigid_params = VarSet.empty) ?(rigid_implied = fun _ -> false) ~xbvs
     ~orig_ren ~upward_of ~nonparam_vars ~discard ?caller_checks brs =
   let env = ctx.env in
   let knobs = env.knobs in
@@ -285,6 +286,8 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
   let calls = lazy (map_some (fun (_, uses, prem, _) ->
       if uses = [] then None else Some (uses, prem)) brs) in
   NumEnv.clear_abd_flags ctx;
+  let rigid_only = VarSet.diff rigid_params bvs in
+  let reuse_prem_state = not (VarSet.is_empty rigid_only) in
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
   let brs = List.map
@@ -362,10 +365,20 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                          c2_optis @ g_optis, c2_suboptis @ g_suboptis
                        else g_acc)
                      ([], [], [], []) guard_brs in
-                 let eqs, _, _, _ =
-                   solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
-                     ~eqn:(g_eqn @ d_eqn) ~ineqn:(g_ineqn @ d_ineqn)
-                     ~cmp_v ~cmp_w q.uni_v in
+                 let eqs =
+                   if reuse_prem_state && g_eqn = [] && g_ineqn = [] then d_eqs
+                   else if reuse_prem_state then
+                     let eqs, _, _, _ =
+                       solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+                         ~eqs:d_eqs ~ineqs:d_ineqs ~eqn:g_eqn ~ineqn:g_ineqn
+                         ~cmp_v ~cmp_w q.uni_v in
+                     eqs
+                   else
+                     let eqs, _, _, _ =
+                       solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+                         ~eqn:(g_eqn @ d_eqn) ~ineqn:(g_ineqn @ d_ineqn)
+                         ~cmp_v ~cmp_w q.uni_v in
+                     eqs in
                  let sample = match env.fits.affine with
                    | Ordinary | Observe _ -> None
                    | Recover ->
@@ -376,7 +389,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                      with Terms.Contradiction _ -> None in
                  Some ((chi_pos, prem_suboptis, (d_eqn, d_ineqn),
                         (c_eqn, c_ineqn, c_optis, c_suboptis)),
-                       (d_eqs, d_implicit_eqn), sample)
+                       (d_eqs, d_ineqs, d_implicit_eqn), sample)
                with Terms.Contradiction _ as e ->
                  discarded := (chi_pos, d_eqs, d_ineqs,
                                (d_eqn, d_ineqn),
@@ -391,16 +404,18 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
            let brs_n = List.length res in
            let brs_r = ref brs_n in
            let brs_live = ref false in
-           List.map (fun (br, (d_eqs, d_implicit_eqn), sample) ->
+           List.map (fun (br, (d_eqs, d_ineqs, d_implicit_eqn), sample) ->
                let (_, _, (d_eqn, d_ineqn), concl) = br in
                let br_prem_nonlin =
                  List.exists w_has_nonlinear d_eqn ||
                  List.exists w_has_nonlinear d_ineqn in
                let br_components = eq_components ~extra_eqns:d_implicit_eqn d_eqs in
                let br_vs =
-                 close_vs_with_components br_components (fvs_sep_w_formula concl) in
+                 VarSet.diff
+                   (close_vs_with_components br_components (fvs_sep_w_formula concl))
+                   rigid_only in
                br, (br_vs, br_components, fvs_br_prem br,
-                    br_prem_nonlin, brs_r, brs_live, brs_n, br), sample) res)
+                    br_prem_nonlin, brs_r, brs_live, brs_n, (d_eqs, d_ineqs), br), sample) res)
       brs in
   let brs, validate_brs, samples = split3 brs in
   let samples = map_some (fun entry -> entry) samples in
@@ -413,12 +428,14 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       raise (Terms.Contradiction
                (Num_sort, "Incompatible numeric alternatives", None,
                 eqineq_loc_union (eqn, ineqn))) in
-  (* Per-branch premise/conclusion row hashes, computed lazily on the first
+  (* Per-branch premise/conclusion hashes, computed lazily on the first
      cache-enabled lookup so guarded calls do not hash rows they never cache. *)
   let validate_entries =
-    List.map (fun ((_, _, _, _, _, _, _, (_, _, (d_eqn, d_ineqn), (c_eqn, c_ineqn, _, _))) as entry) ->
+    List.map (fun ((_, _, _, _, _, _, _, (d_eqs, d_ineqs),
+                    (_, _, (d_eqn, d_ineqn), (c_eqn, c_ineqn, _, _))) as entry) ->
         entry,
-        lazy (ValidateKey.hash_eqn_ineqn d_eqn d_ineqn),
+        lazy (if reuse_prem_state then ValidateKey.hash_eq_ineqs d_eqs d_ineqs
+              else ValidateKey.hash_eqn_ineqn d_eqn d_ineqn),
         lazy (ValidateKey.hash_eqn_ineqn c_eqn c_ineqn))
       validate_brs in
   (* Per-[abd_branches] adaptive memo of exact [solve] calls inside [validate].
@@ -594,19 +611,27 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
               Some eqs_sub
           with Unreduced -> full_check () in
     let cand_eqs = eqs in
+    let cand_empty =
+      MonMap.is_empty eqs && MonMap.is_empty ineqs && optis = [] && suboptis = [] in
+    let cand_eqn = lazy (unsubst eqs) in
+    let cand_ineqn = lazy (unsolve ineqs) in
+    let cand_eqn_hash =
+      lazy (ValidateKey.hash_eqn_ineqn (Lazy.force cand_eqn) (Lazy.force cand_ineqn)) in
     let cand_components = lazy (eq_components cand_eqs) in
     let cand_added_vs = lazy (
-      close_vs_with_components (Lazy.force cand_components) added_vs) in
+      VarSet.diff
+        (close_vs_with_components (Lazy.force cand_components) added_vs)
+        rigid_only) in
     let reset_brs () =
-      List.iter (fun (_, _, _, _, brs_r, brs_live, brs_n, _) ->
+      List.iter (fun (_, _, _, _, brs_r, brs_live, brs_n, _, _) ->
           brs_r := brs_n; brs_live := false) validate_brs in
     try
       List.iter
         (fun ((br_vs, br_components, br_prem_vs, br_prem_nonlin,
-               brs_r, brs_live, _,
+               brs_r, brs_live, _, (d_eqs, d_ineqs),
                (chi_pos, _, (d_eqn, d_ineqn),
                 (c_eqn, c_ineqn, c_optis, c_suboptis))),
-              prem_hash, concl_hash) ->
+              prem_state_hash, concl_hash) ->
           let touches_concl =
             verif_all_brs ||
             (not (VarSet.is_empty added_vs || VarSet.is_empty br_vs) &&
@@ -627,10 +652,20 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
               try
                 let charge = NumEnv.validate_row_charge venv "abd_branches.validate" in
                 let state, prem_ei_hash =
-                  solve_validated NumEnv.Validate_prem
-                    ~ei_hash:cand_ei_hash ~eqn_hash:prem_hash
-                    ~charge ~eqs ~ineqs ~optis ~suboptis
-                    ~eqn:d_eqn ~ineqn:d_ineqn in
+                  if not reuse_prem_state then
+                    solve_validated NumEnv.Validate_prem
+                      ~ei_hash:cand_ei_hash ~eqn_hash:prem_state_hash
+                      ~charge ~eqs ~ineqs ~optis ~suboptis
+                      ~eqn:d_eqn ~ineqn:d_ineqn
+                  else if MonMap.is_empty d_eqs && MonMap.is_empty d_ineqs then
+                    (eqs, ineqs, optis, suboptis), cand_ei_hash
+                  else if cand_empty then
+                    (d_eqs, d_ineqs, [], []), prem_state_hash
+                  else
+                    solve_validated NumEnv.Validate_prem
+                      ~ei_hash:prem_state_hash ~eqn_hash:cand_eqn_hash
+                      ~charge ~eqs:d_eqs ~ineqs:d_ineqs ~optis ~suboptis
+                      ~eqn:(Lazy.force cand_eqn) ~ineqn:(Lazy.force cand_ineqn) in
                 if check_alternatives then require_case ~charge d_eqn d_ineqn state;
                 Right (state, prem_ei_hash)
               with Terms.Contradiction _ as e -> Left e in
@@ -682,14 +717,27 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
             | None -> brs_live := true
             | Some eqs_sub ->
               (try
-                 let ei_hash =
-                   if eqs_sub == eqs then cand_ei_hash
-                   else lazy (ValidateKey.hash_eqs (Lazy.force cand_ineqs_hash) eqs_sub) in
-                 ignore (solve_validated NumEnv.Validate_live
-                           ~ei_hash ~eqn_hash:prem_hash
-                           ~charge:(NumEnv.validate_row_charge venv "abd_branches.validate")
-                           ~eqs:eqs_sub ~ineqs ~optis ~suboptis
-                           ~eqn:d_eqn ~ineqn:d_ineqn);
+                 if not reuse_prem_state then (
+                   let ei_hash =
+                     if eqs_sub == eqs then cand_ei_hash
+                     else lazy (ValidateKey.hash_eqs (Lazy.force cand_ineqs_hash) eqs_sub) in
+                   ignore (solve_validated NumEnv.Validate_live
+                             ~ei_hash ~eqn_hash:prem_state_hash
+                             ~charge:(NumEnv.validate_row_charge venv "abd_branches.validate")
+                             ~eqs:eqs_sub ~ineqs ~optis ~suboptis
+                             ~eqn:d_eqn ~ineqn:d_ineqn))
+                 else if not (MonMap.is_empty d_eqs && MonMap.is_empty d_ineqs) then (
+                   let sub_eqn =
+                     if eqs_sub == eqs then Lazy.force cand_eqn
+                     else unsubst eqs_sub in
+                   let sub_hash =
+                     if eqs_sub == eqs then cand_eqn_hash
+                     else lazy (ValidateKey.hash_eqn_ineqn sub_eqn (Lazy.force cand_ineqn)) in
+                   ignore (solve_validated NumEnv.Validate_live
+                             ~ei_hash:prem_state_hash ~eqn_hash:sub_hash
+                             ~charge:(NumEnv.validate_row_charge venv "abd_branches.validate")
+                             ~eqs:d_eqs ~ineqs:d_ineqs ~optis ~suboptis
+                             ~eqn:sub_eqn ~ineqn:(Lazy.force cand_ineqn)));
                  brs_live := true
                with Terms.Contradiction _ as e ->
                  decr brs_r;
@@ -728,14 +776,16 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       (List.rev !discarded) in
   let validation =
     map_some
-      (fun (br_vs, _, _, _, brs_r, _, brs_n,
+      (fun (br_vs, _, _, _, brs_r, _, brs_n, (d_eqs, d_ineqs),
             (chi_pos, _,
              (d_eqn, d_ineqn),
              (c_eqn, c_ineqn, c_optis, c_suboptis))) ->
          try
            let (eqs, ineqs, _, _ as prem) =
-             solve ~charge:(NumEnv.search_row_charge env "abd_branches.validation")
-               ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
+             if reuse_prem_state then d_eqs, d_ineqs, [], []
+             else
+               solve ~charge:(NumEnv.search_row_charge env "abd_branches.validation")
+                 ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
            let prem_n_concl =
              solve ~charge:(NumEnv.search_row_charge env "abd_branches.validation")
                ~eqs ~ineqs
@@ -743,6 +793,9 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                ~cmp_v ~cmp_w q.uni_v in
            Some (br_vs, ((brs_r, brs_n), chi_pos, prem, prem_n_concl))
          with Terms.Contradiction _ -> None)
+      validate_brs in
+  let prem_solved_map =
+    List.map (fun (_, _, _, _, _, _, _, solved, (_, _, prem, _)) -> prem, solved)
       validate_brs in
   let shared_br_vars =
     let fvs_of_br (_, _, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis)) =
@@ -788,19 +841,38 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
   let discard = List.map (split_flatten ~cmp_v) discard in
   let brs = List.mapi (fun id br -> id, br) brs in
   let branch_source_extrema =
-    map_some (fun (id, (_, (d_eqn, d_ineqn), (c_eqn, _, c_optis, c_suboptis))) ->
+    map_some (fun (id, (_, (d_eqn, d_ineqn as prem), (c_eqn, _, c_optis, c_suboptis))) ->
         if c_optis = [] && c_suboptis = [] then None
         else
           let live_optis, live_suboptis =
             if d_eqn = [] && d_ineqn = [] then c_optis, c_suboptis
             else
-              match
-                solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
-                  ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v
-              with
-              | exception Terms.Contradiction _ -> [], []
+              let solved =
+                match if reuse_prem_state then List.assq_opt prem prem_solved_map else None with
+                | Some (p_eqs, p_ineqs) -> Some (p_eqs, p_ineqs)
+                | None ->
+                  let run_solve () =
+                    match if reuse_prem_state then Hashtbl.find_opt unsplit_of_id id else None with
+                    | Some (_, orig_prem, (orig_c_eqn, _, _, _)) ->
+                      (match List.assq_opt orig_prem prem_solved_map with
+                       | Some (d_eqs, d_ineqs) ->
+                         solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+                           ~eqs:d_eqs ~ineqs:d_ineqs ~eqn:orig_c_eqn
+                           ~cmp_v ~cmp_w q.uni_v
+                       | None ->
+                         solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+                           ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v)
+                    | None ->
+                      solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+                        ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
+                  match run_solve () with
+                  | p_eqs, p_ineqs, _, _ -> Some (p_eqs, p_ineqs)
+                  | exception Terms.Contradiction _ -> None
+                  | exception Projection_limit _ -> raise (Projection_limit Rows) in
+              match solved with
               | exception Projection_limit _ -> c_optis, c_suboptis
-              | p_eqs, p_ineqs, _, _ ->
+              | None -> [], []
+              | Some (p_eqs, p_ineqs) ->
                 let undischarged is_opti pair =
                   try
                     not (implies_case ~round_int
@@ -814,14 +886,15 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           let pairs = live_optis @ live_suboptis in
           if pairs = [] then None
           else
+            let param_bvs = VarSet.union bvs rigid_params in
             let rev_sb =
               if d_eqn = [] then MonMap.empty
               else
-                try revert_uni ~cmp_v ~cmp_w ~uni_v:q.uni_v ~bvs d_eqn
+                try revert_uni ~cmp_v ~cmp_w ~uni_v:q.uni_v ~bvs ~rigid_params d_eqn
                 with Terms.Contradiction _ -> MonMap.empty in
             let pairs =
               if MonMap.is_empty rev_sb then pairs
-              else List.map (subst_if_qv_2w ~uni_v:q.uni_v ~bvs ~cmp_v rev_sb) pairs in
+              else List.map (subst_if_qv_2w ~uni_v:q.uni_v ~bvs:param_bvs ~cmp_v rev_sb) pairs in
             let eqns = c_eqn @ d_eqn in
             let eqns =
               if MonMap.is_empty rev_sb then eqns
@@ -849,11 +922,11 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       let int_rhs (vs, c, _) =
         is_integer_num c &&
         List.for_all (fun (m, k) -> Mon.degree m <= 1 && is_integer_num k) vs in
-      let check_branch (_, _, j_prem_vs, j_prem_nonlin, _, _, brs_n,
+      let check_branch (_, _, j_prem_vs, j_prem_nonlin, _, _, brs_n, _,
                         (_, _, (jd_eqn, jd_ineqn), _)) =
         if brs_n <> 1 || j_prem_nonlin then false
         else
-          let keep_vs = VarSet.union bvs j_prem_vs in
+          let keep_vs = VarSet.union (VarSet.union bvs rigid_params) j_prem_vs in
           let p_hidden = VarSet.diff p_vs keep_vs
           and hidden = VarSet.diff br_vs keep_vs in
           if not (VarSet.for_all q.uni_v p_hidden) then false
@@ -959,7 +1032,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           NumAbdSimple.abd_simple scratch_ctx
             ~deadcode_unsat:probe_deadcode_unsat
             ~round_int ~samples ~shared_br_vars ~qcmp_v:q.cmp_v ~cmp_w
-            ~orig_ren ~upward_of cmp_v q.uni_v ~bvs ~xbvs ~nonparam_vars
+            ~orig_ren ~upward_of cmp_v q.uni_v ~bvs ~rigid_params ~rigid_implied ~xbvs ~nonparam_vars
             ~branch_source_extrema ~discard ~validation
             ~validate:probe_validate 0 acc b
         with
@@ -1001,7 +1074,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       ~attempt:(fun ~discard ~validation acc br ->
           NumAbdSimple.abd_simple ctx ~deadcode_unsat:main_deadcode_unsat
             ~round_int ~samples ~shared_br_vars ~qcmp_v:q.cmp_v ~cmp_w
-            ~orig_ren ~upward_of cmp_v q.uni_v ~bvs ~xbvs ~nonparam_vars
+            ~orig_ren ~upward_of cmp_v q.uni_v ~bvs ~rigid_params ~rigid_implied ~xbvs ~nonparam_vars
             ~branch_source_extrema ~discard ~validation ~validate 0 acc br)
       ~refuse:(fun culprit ->
           let concl = match culprit with
@@ -1037,7 +1110,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           let inner_split = ref want_split in
           let ans = abd_branches ctx ~on_joint_stop ~discard_dead:false ~round_int
               ~kept_dead ~kept_dead_budget ~split:inner_split fixed_for
-              q ~bvs ~xbvs ~orig_ren ~upward_of ~nonparam_vars
+              q ~bvs ~rigid_params ~rigid_implied ~xbvs ~orig_ren ~upward_of ~nonparam_vars
               ~discard:discard0 ?caller_checks brs0 in
           split := !inner_split;
           kept_dead := true;

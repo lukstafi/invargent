@@ -59,6 +59,8 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     ?row_budget:int ->
     ?allow_export:(unit -> bool) ->
     can_export:bool ->
+    ?rigid_params:Defs.VarSet.t ->
+    ?rigid_precond:Terms.formula ->
     written:Problem.written_contract option ->
     brs:Problem.raw_branch list ->
     rol:Terms.answer Problem.Pred.Map.t ->

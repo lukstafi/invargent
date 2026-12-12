@@ -25,9 +25,9 @@ external val equal : ∀a. a → a → Bool
 external val div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1].Integer k
 
 val look :
-   ∀i, k, n, a[0 ≤ i ∧ k + 1 ≤ n ∧ 0 ≤ n].
-   a → Array (a, n) → Integer i → Integer k → ∃k[k + 1 ≤ n ∧
+   ∀i, l, n, a[0 ≤ l ∧ i + 1 ≤ n ∧ 0 ≤ n].
+   a → Array (a, n) → Integer l → Integer i → ∃k[k + 1 ≤ n ∧
      0 ≤ k + 1].Integer k
 
 val bsearch :
-   ∀n, a[0 ≤ n]. a → Array (a, n) → ∃k[0 ≤ k + 1 ∧ k + 1 ≤ n].Integer k
+   ∀n, a[0 ≤ n]. a → Array (a, n) → ∃k[k + 1 ≤ n ∧ 0 ≤ k + 1].Integer k

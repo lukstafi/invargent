@@ -370,6 +370,7 @@ let wrapper_and_routing_tests =
       let sat_before_abd = !sat_calls and impl_before_abd = !impl_calls in
       let call : Sort.abd_call = {
         bvs = vars_of_list [i];
+        rigid_params = VarSet.empty;
         xbvs = [];
         orig_ren = Hashtbl.create 0;
         b_of_v = Fun.id;
@@ -979,13 +980,14 @@ let c2_disjelim_and_neg_tests =
 (* Compile-time proof that the installed native numeric sort satisfies [Sort.S]. *)
 module _ : Sort.S = SearchAdapters.Native_num_sort
 
-let mk_abd_call ?(bvs = VarSet.empty) ?(xbvs = []) ?(upward_of = fun _ _ -> false)
+let mk_abd_call ?(bvs = VarSet.empty) ?(rigid_params = VarSet.empty) ?(xbvs = []) ?(upward_of = fun _ _ -> false)
     ?(nonparam_vars = VarSet.empty) ?(allow_fractional = fun _ -> false)
     ?(round = 2) ?(trace_site = "test") ?(recover_caller = false)
     ?(dissociate = false) ?(any_negatives = false) ?(neg_before_abd = true) ()
   : Sort.abd_call =
   {
     bvs;
+    rigid_params;
     xbvs;
     orig_ren = Hashtbl.create 0;
     b_of_v = Fun.id;

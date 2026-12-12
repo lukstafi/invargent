@@ -222,7 +222,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     PredVarU (q.find_chi b, TVar b, dummy_loc)
 
   let check_hidden_extrema_num (q : Quantifier.t) ~row_budget ~allow_export
-      ~can_export ~written ~(brs : Problem.raw_branch list) ~rol ~sol residual =
+      ~can_export ~rigid_params ~rigid_precond ~written ~(brs : Problem.raw_branch list) ~rol ~sol residual =
     let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
     let owned b = Hashtbl.find q.b_vs b in
     let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
@@ -297,12 +297,20 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       if List.length (List.filter extremum conn) > hidden_extremum_budget then
         List.filter (fun a -> not (extremum a)) conn
       else conn in
+    let rigid_bounds =
+      if VarSet.is_empty rigid_params || rigid_precond = [] then []
+      else
+        try (solve ~use_quants:false q.op rigid_precond).cnj_num
+        with Contradiction _ | NumLogic.Projection_limit _ -> [] in
     let owner_invariant keys =
       let matching = List.filter
           (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners in
       let base = invariant_of matching in
       let seeds = VarSet.union keys (NumDefs.fvs_formula base) in
-      base @ concat_map (fun b -> relevant_written seeds (written_bounds_of b)) matching in
+      let rigid_written =
+        if rigid_bounds = [] || VarSet.is_empty (VarSet.inter seeds rigid_params) then []
+        else relevant_written seeds rigid_bounds in
+      base @ rigid_written @ concat_map (fun b -> relevant_written seeds (written_bounds_of b)) matching in
     let is_num_live prem_num =
       let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
       Aux.is_right (NumLogic.satisfiable adm) in
@@ -775,10 +783,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     | exception Proposed export -> export
 
   let check_hidden_extrema q ?(row_budget = default_hidden_extremum_rows)
-      ?(allow_export = fun () -> true) ~can_export ~written ~brs ~rol ~sol residual =
+      ?(allow_export = fun () -> true) ~can_export
+      ?(rigid_params = VarSet.empty) ?(rigid_precond = [])
+      ~written ~brs ~rol ~sol residual =
     match
       check_hidden_extrema_num q ~row_budget ~allow_export ~can_export
-        ~written ~brs ~rol ~sol residual
+        ~rigid_params ~rigid_precond ~written ~brs ~rol ~sol residual
     with
     | Covered None -> Ok None
     | Covered (Some num_formula) -> Ok (Some (NumLogic.formula_of_sort num_formula))
@@ -800,7 +810,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         { Problem.is_nonrec = true; prem; concl }) brs in
     match
       check_hidden_extrema_num q ~row_budget ~allow_export:(fun () -> false)
-        ~can_export:false ~written:None ~brs ~rol:Problem.Pred.Map.empty ~sol residual
+        ~can_export:false ~rigid_params:VarSet.empty ~rigid_precond:[]
+        ~written:None ~brs ~rol:Problem.Pred.Map.empty ~sol residual
     with
     | Covered replaced -> replaced
     | Export _ -> assert false

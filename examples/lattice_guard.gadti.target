@@ -9,14 +9,11 @@ external val observe : ∀i. Integer i → Bool
 external val seed :
    ∀i[0 ≤ i ∧ i ≤ 2].
    Integer i → ∃l[0 ≤ l ∧ min (l, -5 l + 11 + -5 i) ≤ 0 ∧
-     min (l, -19 + 5 i + 5 l) ≤ 0 ∧
-     min (l, 5 l + -4 + -5 i) ≤ 0 ∧
+     min (l, -19 + 5 i + 5 l) ≤ 0 ∧ min (l, 5 l + -4 + -5 i) ≤ 0 ∧
      min (l, -4 + 5 i + -5 l) ≤ 0].Integer l
 
 val run :
-   ∀k, n, x[x ≤ 1 ∧ 0 ≤ x ∧ n ≤ 2 ∧ 0 ≤ n].
-   (Integer n, Integer k) → Nat → ∃l[0 ≤ l ∧
-     min (l, -5 l + 11 + -5 n) ≤ 0 ∧
-     min (l, -19 + 5 n + 5 l) ≤ 0 ∧
-     min (l, 5 l + -4 + -5 n) ≤ 0 ∧
-     min (l, -4 + 5 n + -5 l) ≤ 0 ∧ l ≤ x + 3].Integer l
+   ∀i, j, x[0 ≤ i ∧ i ≤ 2 ∧ 0 ≤ x ∧ x ≤ 1].
+   (Integer i, Integer j) → Nat → ∃l[0 ≤ l ∧ min (l, -5 l + 11 + -5 i) ≤ 0 ∧
+     min (l, -19 + 5 i + 5 l) ≤ 0 ∧ min (l, 5 l + -4 + -5 i) ≤ 0 ∧
+     min (l, -4 + 5 i + -5 l) ≤ 0 ∧ l ≤ x + 3].Integer l

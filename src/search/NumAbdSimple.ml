@@ -28,11 +28,25 @@ exception Timeout
 
 let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
     ~shared_br_vars ~qcmp_v ~cmp_w ~orig_ren ~upward_of cmp_v uni_v
-    ~bvs ~xbvs ~nonparam_vars ~branch_source_extrema
+    ~bvs ?(rigid_params = VarSet.empty) ?(rigid_implied = fun _ -> false)
+    ~xbvs ~nonparam_vars ~branch_source_extrema
     ~discard ~validation ~validate skip
     ((eqs_i, ineqs_i, optis_i, suboptis_i), src_optis_i, src_suboptis_i, done_ids)
     ((br_id, (prem_suboptis, (d_eqn, d_ineqn), (c_eqn, c_ineqn, c_optis, c_suboptis))) as br_init)
   : (accu, t_validation) JointAbd.attempt =
+  let param_bvs = VarSet.union bvs rigid_params in
+  let rigid_only = VarSet.diff rigid_params bvs in
+  let rigid_viol_ok a =
+    if VarSet.is_empty rigid_only then true
+    else
+      match a with
+      | Eq_w ((m, _) :: rest, _, _) | Leq_w ((m, _) :: rest, _, _) ->
+        not (quant_viol uni_v cmp_v ~storeable:false bvs m rest)
+        || rigid_implied a
+      | Eq_w ([], _, _) | Leq_w ([], _, _) -> true
+      | Opti_w _ | Subopti_w _ ->
+        VarSet.disjoint (fvs_w_atom a) rigid_only
+        || rigid_implied a in
   let env = ctx.env in
   let knobs = env.knobs in
   let saved_deadcode = ctx.flags.deadcode in
@@ -77,11 +91,11 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
       let d_ineqn' = List.filter (not % taut_w false) d_ineqn' in
       let d_eqn' = d_implicits @ d_eqn' in
       let zero = [], !/0, dummy_loc in
-      let rev_sb = revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs d_eqn' in
-      let c_eqn0 = List.map (subst_if_qv ~uni_v ~bvs ~cmp_v rev_sb) c_eqn'
-      and c_ineqn0 = List.map (subst_if_qv ~uni_v ~bvs ~cmp_v rev_sb) c_ineqn'
-      and c_optis0 = List.map (subst_if_qv_2w ~uni_v ~bvs ~cmp_v rev_sb) c_optis'
-      and c_suboptis0 = List.map (subst_if_qv_2w ~uni_v ~bvs ~cmp_v rev_sb) c_suboptis' in
+      let rev_sb = revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ~rigid_params d_eqn' in
+      let c_eqn0 = List.map (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb) c_eqn'
+      and c_ineqn0 = List.map (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb) c_ineqn'
+      and c_optis0 = List.map (subst_if_qv_2w ~uni_v ~bvs:param_bvs ~cmp_v rev_sb) c_optis'
+      and c_suboptis0 = List.map (subst_if_qv_2w ~uni_v ~bvs:param_bvs ~cmp_v rev_sb) c_suboptis' in
       let b_eqs, b_ineqs, b_optis, b_suboptis =
         solve ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
           ~eqs:eqs_i ~ineqs:ineqs_i
@@ -210,8 +224,13 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                 let raw_vs =
                   if optin = [] && suboptin = [] then all_new_vs
                   else VarSet.union all_new_vs (vars_of_map fvs_2w (optin @ suboptin)) in
+                (* Consequences solely over [rigid_only] are already checked
+                   against the outer rigid precondition, so [rigid_only] cannot
+                   introduce a new contradiction in a branch that shares no
+                   other variable with the candidate. *)
+                let raw_vs = VarSet.diff raw_vs rigid_only in
                 if VarSet.is_empty raw_vs then raw_vs
-                else close_vs_with_components (Lazy.force eqs_acc0_components) raw_vs in
+                else VarSet.diff (close_vs_with_components (Lazy.force eqs_acc0_components) raw_vs) rigid_only in
               ignore (validate validate_vs
                         (eqs_acc, ineqs_acc, optis_acc, suboptis_acc)));
             passes := true;
@@ -229,12 +248,13 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                 then validate_incr ctx ~cmp_v ~cmp_w uni_v ~bvs ~xbvs validation a'
                 else validation in
               let eqn, ineqn, optin, suboptin = split_w_atom a' in
-              let acc =
-                solve_scoped ~use_quants:(Fail_viol bvs)
+              let (_, _, _, _, new_viol as acc) =
+                solve_scoped ~use_quants:(if VarSet.is_empty rigid_only then Fail_viol bvs else Store_viol param_bvs)
                   ~charge:(NumEnv.search_row_charge env "abd_simple.solve")
                   ~eqs:eqs_acc0 ~ineqs:ineqs_acc0
                   ~optis:(optin @ optis_acc) ~suboptis:(suboptin @ suboptis_acc)
                   ~eqn ~ineqn ~cmp_v ~cmp_w uni_v in
+              if not (List.for_all rigid_viol_ok new_viol) then raise Omit_trans;
               let src_optis_in = if source_ext then optin @ src_optis0 else src_optis0
               and src_suboptis_in = if source_ext then suboptin @ src_suboptis0 else src_suboptis0 in
               try_trans validation (acc, optin, suboptin, src_optis_in, src_suboptis_in)
@@ -259,7 +279,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               if taut_w false (diff ~cmp_v common p) then
                 let propose arm =
                   let bound = diff ~cmp_v arm q in
-                  try_trans_a (Leq_w (subst_if_qv ~uni_v ~bvs ~cmp_v rev_sb bound)) in
+                  try_trans_a (Leq_w (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb bound)) in
                 propose other;
                 propose common in
             List.iter (fun source ->
@@ -286,18 +306,19 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                      [] [diff ~cmp_v g other] [] [] then
                   List.iter (fun bound ->
                     try_trans_a (Leq_w
-                      (subst_if_qv ~uni_v ~bvs ~cmp_v rev_sb bound))) bounds in
+                      (subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb bound))) bounds in
               try_arm g1 g2; try_arm g2 g1 in
           (match a0 with
            | Leq_w w ->
-             let w = subst_if_qv ~uni_v ~bvs ~cmp_v rev_sb w in
+             let w = subst_if_qv ~uni_v ~bvs:param_bvs ~cmp_v rev_sb w in
              let cands =
                abd_cands env ~spend_first ~spend_candidate
                  ~cmp_v ~qcmp_v ~cmp_w ~uni_v ~orig_ren ~upward_of
-                 ~bvs ~nonparam_vars
+                 ~bvs ~rigid_params ~rigid_implied ~nonparam_vars
                  ~discard_ineqs ~eqs_acc0 ~ineqs_acc0 ~optis_acc ~suboptis_acc
                  ~b_ineqs ~bh_ineqs ~d_ineqn:d_ineqn' ~d_ineqs w in
-             let universal_nonparam v = uni_v v && not (VarSet.mem v bvs) in
+             let universal_nonparam v =
+               uni_v v && not (VarSet.mem v bvs) && not (VarSet.mem v rigid_params) in
              let w_fvs = fvs_w w in
              (match cands with
               | [_, _, left; _, _, right] when VarSet.exists universal_nonparam w_fvs
@@ -426,7 +447,18 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
             let kept = List.filter (fun w -> not (is_prunable w)) eqns in
             if List.length kept = List.length eqns then eqns
             else prune kept in
-          prune d_eqn' in
+          let eqns =
+            if VarSet.is_empty rigid_only || MonMap.is_empty rev_sb then d_eqn'
+            else
+              (* Equations equating an outer [rigid_only] variable to [bvs]
+                 were already applied to the goals via [rev_sb]; rotating goals
+                 back by them only re-injects outer rigid variables in place of
+                 the predicate's own [bvs] parameters. *)
+              List.filter (fun w ->
+                  VarSet.disjoint (fvs_w w) rigid_only
+                  || not (zero_p (subst_w ~cmp_v rev_sb w)))
+                d_eqn' in
+          prune eqns in
         let has_eq_tr = List.exists (fun (vs, _, _) -> vs <> []) eq_tr_src in
         let max_rot = if has_eq_tr then knobs.abd_rotations else min 1 knobs.abd_rotations in
         for rot = 1 to max_rot do
@@ -470,7 +502,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
     if not (env.strategy_enabled Hidden_witness_bounds) then
       run_premise base_premise
     else
-      let hidden_witness v = uni_v v && not (VarSet.mem v bvs) in
+      let hidden_witness v =
+        uni_v v && not (VarSet.mem v bvs) && not (VarSet.mem v rigid_params) in
       let is_linear_bound (vars, _, _) =
         List.for_all (fun (m, _) -> Mon.degree m = 1) vars in
       let norm_row w = norm_by_gcd (norm_by_lcd (norm_w ~cmp_v w)) in
