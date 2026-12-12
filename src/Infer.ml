@@ -7703,7 +7703,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
   !uses
 
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
-    ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_obs
+    ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
     ?guard_solver
     ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) solver prog =
@@ -7804,11 +7804,20 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           run_budgeted budget
         | _ -> solve () in
       packages, solution in
+    (* The latest definition of each unavailable name was skipped. Even an
+       independent hole must not offer an older binding of that name. *)
+    let unavailable = ref Strings.empty in
+    let rec visible_gamma = function
+      | g when g == builtin_gamma -> g  (* hole_reports recognizes this tail *)
+      | [] -> []
+      | (x, _) :: rest when Strings.mem x !unavailable -> visible_gamma rest
+      | b :: rest -> b :: visible_gamma rest in
     let make_base_problem ~driver ~reusable_cycle_schemes ~rigid_without_chi source remaining expr tests guard_budget =
+      let gamma = Proposer.gamma driver in
       let ctx = {
         source;
         remaining;
-        gamma = Proposer.gamma driver;
+        gamma = if Strings.is_empty !unavailable then gamma else visible_gamma gamma;
         reusable_cycle_schemes;
         enabled = Proposer.is_enabled driver;
         peek_enabled = Proposer.peek_enabled driver;
@@ -8609,16 +8618,28 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             () in
         hole_diag_driver := Some d;
         d in
+    let bound_names = function
+      | LetRecVal (_, x, _, _, _, _) | PrimVal (_, x, _, _, _) -> [x]
+      | LetVal (_, p, _, _, _) -> pat_vars [] p
+      | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ -> [] in
+    let uses_unavailable = function
+      | LetRecVal (_, x, e, _, tests, _) ->
+        Strings.exists (fun y -> x <> y && List.exists (expr_uses_var y) (e :: tests))
+          !unavailable
+      | LetVal (_, _, e, _, _) ->
+        Strings.exists (fun y -> expr_uses_var y e) !unavailable
+      | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
+        false in
     let run_item source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let reusable_cycle_schemes = Proposer.reusable_cycle_schemes active_driver in
-      if not (item_has_rigid_written source) then
+      let infer () =
         infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
-          ~on_written_schemes ~on_holes source rest
+          ~on_written_schemes ~on_holes source rest;
+        true in
+      if not (item_has_rigid_written source) then infer ()
       else
-        try
-          infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
-            ~on_written_schemes ~on_holes source rest
+        try infer ()
         with (NoAnswer _ | Contradiction _) as exn
           when not (is_unreachable_arm exn) ->
           if prog_has_holes then (
@@ -8632,12 +8653,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if !pending_rigid_failure = None then
               pending_rigid_failure := Some exn;
             let diag_driver = ensure_hole_diag_driver () in
-            if not (skip_diag_resolve exn) then (
+            if skip_diag_resolve exn then false else (
               let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
               try
                 infer_one ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
                   ~rigid_without_chi:false
-                  ~on_written_schemes ~on_holes source rest
+                  ~on_written_schemes ~on_holes source rest;
+                true
               with NoAnswer _ | Contradiction _ | Report_toplevel _
                  | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
                 raise exn))
@@ -8684,13 +8706,22 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let rec infer_items = function
       | [] -> ()
       | source :: rest ->
-        let name, loc = struct_item_name_loc (snd source) in
+        let item = snd source in
+        let name, loc = struct_item_name_loc item in
         (* A size limit that escapes the item's search names the item. *)
-        (try
-           NumDefs.locate_size_limit name loc (fun () -> run_item source rest)
-         with Not_found ->
-           let backtrace = Printexc.get_raw_backtrace () in
-           raise (Internal_inference_error (name, loc, backtrace)));
+        let committed =
+          not (uses_unavailable item) &&
+          try NumDefs.locate_size_limit name loc (fun () -> run_item source rest)
+          with Not_found ->
+            let backtrace = Printexc.get_raw_backtrace () in
+            raise (Internal_inference_error (name, loc, backtrace)) in
+        if not committed then unavailable := add_strings (bound_names item) !unavailable
+        else (
+          if not (Strings.is_empty !unavailable) then
+            unavailable := List.fold_right Strings.remove (bound_names item) !unavailable;
+          match on_hole_commit with
+          | Some notify when prog_has_holes && struct_item_holes item <> [] -> notify loc
+          | _ -> ());
         infer_items rest in
     Fun.protect
       ~finally:(fun () ->

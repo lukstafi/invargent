@@ -166,7 +166,9 @@ val build_alias_candidate :
     hole is refused
     unless [on_holes] is given (#432). Then each definition that holds a
     hole passes the reports of its selected candidate, before the commit,
-    and the result is for reporting only: typing may have dropped a hole in
+    even if that list is empty. [on_hole_commit] receives the item's
+    location after commit, including commits on the private diagnostic
+    driver. The result is for reporting only: typing may have dropped a hole in
     code it skips, so the result must not be checked or exported as the
     program. *)
 type guard_check_verdict =
@@ -208,6 +210,7 @@ val infer_prog :
   ?accept:(Terms.annot_item list -> Proposer.verdict) ->
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
+  ?on_hole_commit:(Defs.loc -> unit) ->
   ?on_hole_obs:(int -> unit) ->
   ?guard_solver:guard_solver ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
