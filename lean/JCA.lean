@@ -47,3 +47,4 @@ import JCA.Thesis
 import JCA.Colouring
 import JCA.Programs
 import JCA.Decision
+import JCA.Monadic.Terms
