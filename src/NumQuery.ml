@@ -781,7 +781,7 @@ let try_direct_witness cnj =
     match nonlin with
     | [Eq (a, b, _)]
       when List.for_all (function Eq _ | Leq _ -> true | Opti _ | Subopti _ -> false) lin
-        && VarSet.for_all (fun v -> var_sort v = Num_sort) (fvs_atom (Eq (a, b, dummy_loc))) ->
+        && VarSet.for_all (fun v -> var_sort v = Num_sort) (fvs_formula cnj) ->
       let ivt_pts = [
         guided;
         (fun _ -> Num.Int 0);

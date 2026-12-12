@@ -14803,6 +14803,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_two_witness_extremum =
               "external let need_pair : ∀n, k, j[0 = min(k + j, k - j) ∧ n = max(k + j, k - j)]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n[0 ≤ n]. Integer n → Bool = fun v -> need_pair v\n" in
+            let bad_coupled_unit_extremum =
+              "external let need_cext : ∀n, k, j[k = 2 * j + n ∧ 0 = min(k, 2 - k)]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun v -> need_cext v\n" in
             let loud_concl_extremum =
               "external let need_ext : ∀n, k[n = min(2 * k, 4 * k)]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n, m[0 ≤ m ∧ n = 2 * m]. Integer n → Bool = fun v -> need_ext v\n" in
@@ -14856,6 +14859,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_coupled_bounded", bad_coupled_bounded;
                 "bad_concl_extremum", bad_concl_extremum;
                 "bad_two_witness_extremum", bad_two_witness_extremum;
+                "bad_coupled_unit_extremum", bad_coupled_unit_extremum;
                 (* Loud out-of-boundary cases pinned as fail-closed refusals;
                    deferred to a follow-up issue. *)
                 "loud_nonparallel", loud_nonparallel;
@@ -14887,6 +14891,8 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
               "let f : ∀i[i * i = 2]. Integer i → Bool = fun _ -> True\n" in
             let bad_real_nonlinear =
               "let f : ∀x[x * x = -1]. Num x → Bool = fun _ -> True\n" in
+            let bad_mixed_ivt =
+              "let f : ∀x, i[x * x = 2 ∧ x = i]. Num x → Bool = fun _ -> True\n" in
             let bad_cover_exhaust =
               "let f : ∀i, j[0 ≤ i ∧ 0 ≤ j ∧ 101 * i + 103 * j = 10199]. Integer i → Bool = fun _ -> True\n" in
             let bad_unbounded_cover =
@@ -14896,6 +14902,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             assert_refused_without_satisfied "written_alias" bad_alias;
             assert_refused_without_satisfied "nonlinear_guard" bad_nonlinear;
             assert_refused_without_satisfied "real_nonlinear_guard" bad_real_nonlinear;
+            assert_refused_without_satisfied "mixed_sort_ivt_guard" bad_mixed_ivt;
             assert_refused_without_satisfied "integer_cover_exhaustion" bad_cover_exhaust;
             assert_refused_without_satisfied "unbounded_integer_cover" bad_unbounded_cover;
             let lat_t2 = {|

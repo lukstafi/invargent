@@ -388,12 +388,15 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
         List.filter (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false)
           extra_concl in
       if concl_extrema <> [] then (
-        let exact_uni_eqs =
-          NumDefs.MonMap.filter (fun m (mons, _, _ as w) ->
+        (* Substitute every solved existential [Int_sort] equation — including
+           existential-dependent equations such as [k = 2*j + n] — before
+           checking [unit_int_arm], so coupled witness coefficients cannot hide
+           behind a unit-coefficient alias in the extremum. *)
+        let ex_int_eqs =
+          NumDefs.MonMap.filter (fun m _ ->
               match NumDefs.Mon.as_var m with
-              | Some k when not (is_uni k) && var_sort k = Int_sort ->
-                all_int_uni mons && Num.eq_num (NumLogic.denom_w w) (Num.Int 1)
-              | _ -> false)
+              | Some k -> not (is_uni k) && var_sort k = Int_sort
+              | None -> false)
             eqs in
         let ex_int_in_vs vs =
           VarSet.exists (fun v -> not (is_uni v) && var_sort v = Int_sort) vs in
@@ -409,14 +412,14 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
             let lc = Terms.formula_loc (NumLogic.formula_of_sort [a]) in
             if NumDefs.is_nonlinear_atom a then (
               if ex_int_in_vs
-                   (VarSet.filter (fun v -> not (NumDefs.MonMap.mem [v] exact_uni_eqs))
+                   (VarSet.filter (fun v -> not (NumDefs.MonMap.mem [v] ex_int_eqs))
                       (NumDefs.fvs_atom a))
               then fail_unsupported lc)
             else
               match NumLogic.flatten ~cmp_v:num_cmp_v a with
               | NumLogic.Opti_w (w1, w2) | NumLogic.Subopti_w (w1, w2) ->
-                let w1' = NumLogic.subst_w ~cmp_v:num_cmp_v exact_uni_eqs w1 in
-                let w2' = NumLogic.subst_w ~cmp_v:num_cmp_v exact_uni_eqs w2 in
+                let w1' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_int_eqs w1 in
+                let w2' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_int_eqs w2 in
                 if (ex_int_in_vs (NumLogic.fvs_w w1') || ex_int_in_vs (NumLogic.fvs_w w2'))
                    && not (unit_int_arm w1' && unit_int_arm w2')
                 then fail_unsupported lc
