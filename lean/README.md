@@ -91,11 +91,25 @@ from enclosing definitions too.
 The proof of [acceptance](../doc/icfp27/sec-checker.tex#L110) in this
 model assumes sound solver answers and a fixed signature. Relating the
 OCaml generator, simplifier and SMT translation to the model remains open.
-The ground proof also leaves the symbolic context of
-[Theorem 3.1](../doc/lukstafi-phd-thesis.tm#L2909) and the elaboration of
-the [existential extension](../doc/lukstafi-phd-thesis.tm#L3347) to address.
-The [generation figure](../doc/icfp27/sec-types.tex#L164) flags a question
-about the constructor predicate at package introduction.
+
+### Typing under a constraint
+
+[Contexts.lean](InvarGenT/Contexts.lean) introduces a derivation shared
+by all valuations of a constraint. The Hide rule extends a context with
+fresh coordinates and requires a witness above every old valuation.
+The result type and environment are pulled back along the projection,
+so neither can mention the new coordinates. Pattern bindings and guard
+indices likewise extend the context only inside the arm.
+
+[Reduction.lean](InvarGenT/Reduction.lean) proves `correctness`, the
+[Theorem 3.1](../doc/lukstafi-phd-thesis.tm#L2909) statement for this
+core. The constraint generated for an expression suffices to derive its
+typing. The proof builds one derivation by induction on the expression,
+retaining all witnesses allowed by each subgoal. Conversely, realizing a
+derivation at any valuation gives validity of the generated formula there.
+Types, environments and constraints are interpreted families. This does
+not establish syntactic definability in a chosen first-order language or
+completeness of inference for unknown schemes.
 
 ### Safety of finite runs
 
