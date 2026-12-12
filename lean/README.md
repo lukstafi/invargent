@@ -1,9 +1,11 @@
 # Lean targets for InvarGenT and JCA
 
-I would start with the ICFP checker and the forward direction of Chapter 3.
-They meet at the same question. Given an annotated expression and a proof
-of its generated obligations, how do we build its typing derivation?
-The FSCD paper offers a second, more self-contained project in finite trees.
+The first library connects generated typing obligations to derivations
+and execution in a core of InvarGenT. The second studies the finite-tree
+constraints behind inference. It includes the FSCD reductions, the
+prefix criterion and the polynomial certificate theorem. A separate
+[arithmetic development](JCA/Arithmetic/README.md) counts the inequalities
+needed by public and lifted recursive typings.
 
 The development uses Lean 4.19.0 and Std.
 From the repository root run
@@ -18,7 +20,7 @@ Warnings fail the build. The audit checks the axiom dependencies of
 theorem declarations, including compiler-generated lemmas, and safe
 axioms in the new modules. It allows only `propext`, `Classical.choice`
 and `Quot.sound`. Lake imports the binary parser and marker proofs
-directly from the original notes, without their Mathlib project.
+and the independent tiling probes directly from the original notes.
 
 ## ICFP 2027 and Chapter 3
 
@@ -94,6 +96,15 @@ can choose. The [free-witness regression](../src/CheckerTest.ml#L786)
 illustrates the risk. Choosing −1 makes a Packet premise false and can hide
 a bad function body. The [checker](../src/Checker.ml#L549) tracks witnesses
 from enclosing definitions too.
+
+[Witness scopes](InvarGenT/Invariants/README.md) distinguish the
+argument facts at a fixed universal input from the set of admitted
+inputs. A guard `n = k` can let a solver select an empty domain through
+a witness k, even when the guard belongs to an enclosing definition.
+The Lean proofs include a sufficient test for mixed guards.
+The [OCaml controls](InvarGenT/Invariants/guard-control.ml) use the
+unchanged production checker. None of these examples exhibits a run
+reaching a failed assertion.
 
 The proof of [acceptance](../doc/icfp27/sec-checker.tex#L110) in this
 model assumes sound solver answers and a fixed signature. Relating the
@@ -195,38 +206,64 @@ one input therefore rules out every earlier occurrence. Conversely,
 old relation, so relevance carries over. This works for a common witness.
 Separate witnesses can disagree on the parameters to fix.
 
-The file stops before the syntactic presentation by equations in (1) and
-the unifier test in the [term strategy lemma](../jca/paper/sections/one.tex#L25).
-It also proves both sides of the [Proposition A.11 counterexample](../jca/agent-collab/thesis-review-1.md#L38).
-For the repaired [Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23),
-extend recovery to side expressions at nested addresses. Freeze their values
-at the enclosing type move, then compose with the existing
-[separation of side games](../jca/agent-collab/thesis-review-2.lean#L46).
+[Presentation.lean](JCA/Presentation.lean) completes (1) ↔ (2) ↔ (3)
+by writing a constraint for the pattern. A universal parameter becomes
+a reference to its input coordinate. Every other parameter can take
+an arbitrary value before play begins. The proof checks equality of
+the two projected relations as well as validity of the presentation.
+
+### Answer tests and small certificates
+
+[Terms](JCA/Terms.lean), [Pivot](JCA/Pivot.lean) and
+[Unification](JCA/Unification.lean) derive an idempotent MGU from a
+satisfying assignment by recording a bounded sequence of disagreements.
+The MGU fixes every other unifier on the right. Ground separation then
+turns semantic entailment into syntactic identity after unification.
+[Answers](JCA/Answers.lean) proves the [pattern lemma](../jca/paper/sections/prelim.tex#L65)
+for a nonempty family of implications. [Strategy](JCA/Strategy.lean)
+proves the [one-implication criterion](../jca/paper/sections/one.tex#L25).
+[Controls](JCA/StrategyExamples.lean) show why shifting a quantifier
+can make a projection impossible and why two separate witnesses need
+not permit one specialization.
+
+The [certificate proof](JCA/Certificate/README.md) constructs a new
+scoped strategy with a polynomial number of shared nodes. It derives
+the alignment of selected paths and the binding equations forced by
+the rebuilt premise. See [certificate](JCA/Certificate/Small.lean) for
+the exact statement.
+
+### From rigid equations to two implications
+
+[System.reduction](JCA/Chains/Reduction.lean) starts from any finite
+system with ground hypotheses over constants and one binary symbol.
+Its output has two implications with one equation on each side.
+The [source construction](JCA/Chains/README.md) also bounds a circuit
+storing the eight output terms. The external hardness result for the
+source problem and construction time remain separate questions.
+
+* [Agreement](JCA/Agreement.lean) instantiates the binary parser with the
+  counting algebra in [Appendix B](../jca/paper/sections/appendix.tex#L174).
+  Each available slot agrees with the atom in every mode, including for
+  end uses and arbitrary protected payloads. [Quotient](JCA/Quotient.lean)
+  recovers a common substitution before projecting to each congruence.
+* [Rows](JCA/Rows.lean) forces distinct slot parameters and excludes them
+  from protected coordinates. [Replay](JCA/Replay.lean) freezes the other
+  parameters and constructs new witnesses in stage order. Both original
+  witnesses may disagree on every nuisance parameter.
+* [Moves](JCA/Moves.lean) converts a congruence derivation to two lists.
+  [Construction](JCA/Construction.lean) builds one tuple pattern that
+  satisfies both implications. The [finite construction](JCA/Instance/README.md)
+  numbers the slots and emits packed equations.
+  [BinarySignature](JCA/BinarySignature.lean) transfers the equivalence to
+  answers by equations over exactly one binary symbol and one constant.
+
+### Thesis and arithmetic
+
+[Prefix.lean](Prefix.lean) includes the [Proposition A.11 counterexample](../jca/agent-collab/thesis-review-1.md#L38).
 The original Theorem 4.5 has a [counterexample with two live branches](../jca/agent-collab/thesis-review-2.md#L10).
+The repair targets [Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23).
 
-### Which FSCD proof to tackle next?
-
-The [mechanization table](../jca/paper/sections/appendix.tex#L539) and
-[issue 359](https://github.com/lukstafi/invargent/issues/359) point to
-three different levels of commitment.
-
-| Target | First statement worth checking | What remains |
-| --- | --- | --- |
-| [Agreement in every mode](../jca/paper/sections/appendix.tex#L174) | Define the actual decoder and prove agreement for a patched hypothesis slot in the expected mode and every other mode. | Handle markers and end uses in the counting algebra. Feed the result to [interpret_context](../jca/agent-collab/round-25-marker.lean#L168). |
-| [One-implication NP upper bound](../jca/paper/sections/appendix.tex#L269) | Show that the retained paths force each rebuilt binding, starting from the recorded unification run. | Prove alignment, count shared nodes with an explicit polynomial, and justify the scope of rebuilt placeholders. A depth bound alone allows exponentially many nodes. |
-| [Two compatible premises](../jca/paper/sections/appendix.tex#L517) | Derive the port classification assumed by [twins](../jca/agent-collab/round-46-probes.lean#L66) from an explicit table. | Connect all array maps and rotations to the tiling instance in both directions. |
-
-I would take agreement first for a bounded contribution to the binary
-reduction. I would take the NP upper bound first for a mathematical audit.
-The danger there is assuming that a transformed premise still forces a
-binding merely because the chosen witness still satisfies it.
-
-## A separate arithmetic project
-
-[Review 66](../jca/agent-collab/thesis-review-66.md#L8) gives a compact
-alternative. Prove that every public polyhedral typing covering the caller
-`(N, N²)` needs at least ⌈(N+1)/2⌉ facets. Each of the N+1 orbit contacts
-lies on a facet and no line covers three contacts. Then formalize the
-folded upper bound with fresh child witnesses. This would isolate the
-benefit of private indices without first building the positive-realization
-theory needed for the [caller coverage result](../jca/agent-collab/thesis-review-65.md#L22).
+The [quadratic caller](JCA/Arithmetic/README.md) from
+[review 66](../jca/agent-collab/thesis-review-66.md) has public optimum
+N+2 facets. For N = 1024 a lift with fresh openings uses 23 inequalities.
+Any lift in the single affine update model needs at least 33.
