@@ -4,3 +4,6 @@ import JCA.Turing.Command
 import JCA.Turing.Compiler
 import JCA.Turing.Paths
 import JCA.Turing.Reduction
+import JCA.Turing.Program
+import JCA.Turing.Decision
+import JCA.Turing.Diagonal
