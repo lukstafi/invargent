@@ -1618,7 +1618,7 @@ let facts_for_obligation summary ob goal =
   !acc
 
 let query ?deadline ?(decl_summary = SmtDecls.empty_summary)
-    ?(lattice = LatticeDefs.empty_poset) solver ob goal =
+    ?(lattice = LatticeDefs.empty_poset) ?(catch_size_limit = true) solver ob goal =
   let expired = match deadline with
     | Some d -> Unix.gettimeofday () >= d
     | None -> false in
@@ -1695,7 +1695,7 @@ let query ?deadline ?(decl_summary = SmtDecls.empty_summary)
          Smt.Unknown (Smt.Single "nonlinear rational countermodel")
        | answer -> answer
      end
-   with NumDefs.Projection_limit cause ->
+   with NumDefs.Projection_limit cause when catch_size_limit ->
      Smt.Unknown (Smt.Single (NumDefs.solver_size_limit_msg cause)))
 
 (** {2 Deriving the invariants}
@@ -1725,8 +1725,8 @@ let numeric phi =
 (* The candidate bounds of each family, with that family's constructors. *)
 let invariant_candidates annot =
   let rules d = List.filter_map (function
-      | IValConstr (_, _, _, phi, args, c_n, c_args, _, loc) when c_n = d ->
-        Some (numeric phi, args, c_args, loc)
+      | IValConstr (_, ctor_name, _, phi, args, c_n, c_args, _, loc) when c_n = d ->
+        Some (cns_str ctor_name, numeric phi, args, c_args, loc)
       | _ -> None) annot in
   List.filter_map (function
       (* A literal is a value of [Num] that no constructor builds. *)
@@ -1741,17 +1741,24 @@ let invariant_candidates annot =
 
 (** A query that the solver cannot decide derives no bound, and marks the
     derivation incomplete so a subsequent failure under weaker premises is
-    reported as undecided rather than refuted. *)
-let solve_invariants_status solver families : invariants * bool =
+    reported as undecided rather than refuted. When [locate_limit] is passed,
+    a {!NumDefs.Projection_limit} is reported at the constructor instead of
+    silently weakening the derived bounds. *)
+let solve_invariants_status ?locate_limit solver families : invariants * bool =
   let complete = ref true in
-  let holds previous (guard, fields, c_args, loc) bound =
+  let holds previous (ctor_name, guard, fields, c_args, loc) bound =
     match bound_atom c_args loc bound with
     | None -> false
     | Some atom ->
       let goal = Atoms [{atom; ctx = {item = "an invariant"; arm = None};
                          kind = Other; what = "invariant"}] in
       let prems = guard @ List.concat_map (value_facts previous loc) fields in
-      match query solver {univ = []; prems; goal} goal with
+      let run_query () =
+        query ~catch_size_limit:(locate_limit = None) solver {univ = []; prems; goal} goal in
+      let answer = match locate_limit with
+        | Some locate -> locate ctor_name loc run_query
+        | None -> run_query () in
+      match answer with
       | Smt.Unsat -> true
       | Smt.Sat -> false
       | Smt.Unknown _ -> complete := false; false in
@@ -2202,10 +2209,8 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
           List.map (function
               | `Query (ob, _) | `TermWitness (_, ob, _, _, _) -> ob) raw) first in
       stats.obligations <- stats.obligations + List.length all;
-      (* The session starts again, so that it declares the type
-         constructors of these obligations and any deferred failures, in
-         the same transcript. *)
-      Smt.reset solver;
+      (* Collect constructors before resetting the solver so an expansion limit
+         cannot erase solver declarations while leaving [declared] stale. *)
       let ctors =
         try collect_constructors ~lookup (all @ deferred)
         with NumDefs.Projection_limit cause ->
@@ -2224,6 +2229,7 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
                       | [] -> None) deferred
                 |> Option.value ~default:(dummy_loc, "the program")) in
           reject_size_limit ~where loc cause in
+      Smt.reset solver;
       Option.iter (fun r -> r := Some (order, lattice, ctors)) declared;
       Smt.with_types ctors @@ fun () ->
       Smt.declare solver (Smt.declare_types ~order ~lattice ctors);
@@ -2260,22 +2266,22 @@ let with_solver ?(timeout = !timeout_ms) ?hint k =
 
 (** Derive bounds from the original constructors, together with whether
     every derivation query received a definite verdict. *)
-let derive_invariants_status ?solver annot =
+let derive_invariants_status ?locate_limit ?solver annot =
   match invariant_candidates annot with
   | [] -> [], true
   | families ->
     match solver with
-    | Some solver -> solve_invariants_status solver families
+    | Some solver -> solve_invariants_status ?locate_limit solver families
     | None ->
       (* Export and model validation must derive the same premises. These
          quantifier-free queries use a resource limit independent of load. *)
       with_solver ~timeout:0 ~hint:"Horn clauses need a solver to derive datatype bounds."
-        (fun solver -> solve_invariants_status solver families)
+        (fun solver -> solve_invariants_status ?locate_limit solver families)
 
 (** Derive bounds from the original constructors. The checker can reuse
     its solver when it retries a failed definition. *)
-let derive_invariants ?solver annot =
-  fst (derive_invariants_status ?solver annot)
+let derive_invariants ?locate_limit ?solver annot =
+  fst (derive_invariants_status ?locate_limit ?solver annot)
 
 let merge_ctors current needed =
   let tbl = Hashtbl.create 32 in

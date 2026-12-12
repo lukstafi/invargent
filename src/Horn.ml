@@ -759,7 +759,7 @@ let generate_with_lattice_located annot =
     let saved = !Smt.int_mode in
     Smt.int_mode := false;
     Fun.protect ~finally:(fun () -> Smt.int_mode := saved)
-      (fun () -> Checker.derive_invariants annot) in
+      (fun () -> Checker.derive_invariants ~locate_limit:NumDefs.locate_size_limit annot) in
   let annot', roots = abstract_program annot in
   let saved = !Checker.inhabited_obligations in
   Checker.inhabited_obligations := false;

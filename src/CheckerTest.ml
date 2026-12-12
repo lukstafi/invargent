@@ -3641,20 +3641,30 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
             rat_vars rat_prod rat_prod) in
         assert_undecided "nonlinearity check (check_program)" "large_nl" 2
           (fun () -> Checker.check_program nl_items);
-        (* 4. Smt poly_of_term path: integer-only inequality with a single degree-2
-              product passes gen_item, one_point, and nonlinearity check, then hits
-              Smt.compared -> Smt.multiplier -> NumDefs.poly_of_term inside query. *)
+        (* 4. Smt poly_of_term path: non-closed validity obligation (universally
+              quantified premise with assert false) passes gen_item, one_point, and
+              nonlinearity check, then hits Smt.atom -> Smt.compared -> NumDefs.poly_of_term
+              on the general validity path of query before Smt.push. *)
         let smt_items = annotated (Printf.sprintf
-            "\nlet rec large_smt : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
+            "\nlet rec large_smt : ∀%s[0 ≤ %s]. () → () = fun () -> assert false"
             int_vars int_prod) in
         assert_undecided "Smt.compared (check_program)" "large_smt" 2
           (fun () -> Checker.check_program smt_items);
-        (* A query aborted on expansion limit must not leak a pushed solver frame. *)
+        (* A query aborted on expansion limit must keep push/pop balanced in the
+           solver transcript and leave the session reusable. *)
         let ok_items = annotated "let rec ok : ∀n[0 ≤ n]. Integer n → Integer n = fun v -> v" in
-        Checker.with_session (fun s ->
-            assert_undecided "Smt.compared (session)" "large_smt" 2
-              (fun () -> Checker.check_candidate s smt_items);
-            Checker.check_candidate s ok_items);
+        let (), lines =
+          capture_solver_log (fun () ->
+              Checker.with_session (fun s ->
+                  assert_undecided "Smt.compared (session)" "large_smt" 2
+                    (fun () -> Checker.check_candidate s smt_items);
+                  Checker.check_candidate s ok_items)) in
+        let count_line target =
+          List.length (List.filter (fun l -> String.trim l = target) lines) in
+        let pushes = count_line "(push 1)" and pops = count_line "(pop 1)" in
+        assert_equal ~msg:"balanced push/pop in solver log after expansion limit"
+          ~printer:string_of_int pushes pops;
+        assert_bool "subsequent ok_items candidate ran at least one solver query" (pushes >= 1);
         (* 5. Neighbouring 64x64 product fits the 4,096-monomial cap and still passes. *)
         let ok_int_vars, ok_int_prod = make_prod "n" "m" 64 in
         let ok_64 = annotated (Printf.sprintf
