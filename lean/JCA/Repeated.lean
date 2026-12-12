@@ -67,3 +67,5 @@ import JCA.Repeated.One
 import JCA.Repeated.Parameter
 import JCA.Repeated.Literal
 import JCA.Repeated.Pinned
+import JCA.Repeated.Window
+import JCA.Repeated.Turing
