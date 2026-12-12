@@ -1083,29 +1083,32 @@ let rec shallow_atoms acc = function
    holes are present (#470, #543).
    - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
      tail-position unconditional first guards, lexical (non-caller-dependent)
-     closures, per-arm replay into non-shadowed match arm bodies and refutable
-     [let] bodies for lexical holes inside those bodies (one arm at a time,
-     keyed by structural branch path), and direct calls to constrained
-     functions whose arguments and (for local [let rec]) captures carry no
-     callback, closure, or branch evidence. Uninvoked closures contribute
-     nothing.
-   - Fail-closed [Unavailable]: any application of [Ov_none] (unknown parameter
-     or unconstrained external), any callback/closure/opaque value passed to an
-     external or opaque callee or inside a constructor, any local [let rec]
-     whose RHS captures or receives a callback/closure/opaque value (collection
-     does not replay local [let rec] bodies), caller-dependent closures
-     crossing a branch choice, refutable [let], or branching/aborting sibling,
-     outer holes captured into, applied to, or returned from a branch, holes in
-     refutable/later guards or shadowed arms under an enclosing call or
-     constructor, non-enclosing [Oe_abort], refutable [let], or non-tail choice
-     [Lam] during collection, bare constrained functions ([Ov_cns_ref]) invoked
+     closures (including captured known scalars), per-arm replay into
+     non-shadowed match arm bodies and refutable [let] bodies for lexical holes
+     inside those bodies (one arm at a time, keyed by structural branch path),
+     and direct calls to constrained functions with first-order arguments.
+     An unshadowed built-in [Integer] or [Bool] parameter can receive an
+     [Ov_unknown] or [Ov_hole] argument. Collection also accepts the
+     target hole itself when it has a single target. Uninvoked closures
+     contribute nothing.
+   - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
+     as a function, passing callbacks or closures to opaque callees or
+     constructors, applying an unconstrained local [let rec] or one whose
+     RHS captures any outer variable or forms an alias cycle (collection
+     skips its body), caller-dependent closures crossing a branch choice,
+     refutable [let], or branching/aborting sibling, outer holes captured
+     into, applied to, or returned from a branch, holes in refutable/later
+     guards or shadowed arms under an enclosing call or constructor,
+     non-enclosing [Oe_abort], refutable [let], or non-tail choice [Lam]
+     during collection, bare constrained functions ([Ov_cns_ref]) invoked
      outside the attachment that emitted their constraints, holes reached
      through invoked local closures inside [App] or non-tuple [Cons] arguments
      ([Oe_arg_scope]), and step-budget exhaustion.
-   Closures, recursive definitions, and ambiguous sets are hash-consed, emitted
-   constraints deduplicate by [oe_id], calls memoize, already-unavailable holes
-   skip re-collection, and unchanged reverse-sibling re-walks in
-   [Oe_seq]/[Oe_bag]/[Oe_app] are skipped. *)
+   Closures, recursive definitions, and ambiguous sets are hash-consed.
+   Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
+   skips collection for unavailable holes and reuses independent inner
+   attachments while retracing an enclosing collection. It skips unchanged
+   reverse-sibling walks in [Oe_seq]/[Oe_bag]/[Oe_app]. *)
 type obs_step =
   | Step_arm of int * int
   | Step_refut_let of int
@@ -1307,7 +1310,7 @@ let run_obs_graph ?on_hole_obs recorded root =
   let next_val_id = ref 0 in
   let next_summary_id = ref 0 in
   let attached_done = Hashtbl.create 32 in
-  let covered_attach = Hashtbl.create 32 in
+  let scoped_covered = Hashtbl.create 32 in
   let tainted_walk_cache = Hashtbl.create 32 in
   let has_holes (lo, hi) oe = oe.oe_lo <= oe.oe_hi && oe.oe_lo <= hi && lo <= oe.oe_hi in
   let intersect (lo1, hi1) (lo2, hi2) = (max lo1 lo2, min hi1 hi2) in
@@ -1524,8 +1527,17 @@ let run_obs_graph ?on_hole_obs recorded root =
     match taint_caller_dep_opt env with
     | Some env' -> env'
     | None -> env in
-  let env_key_for fvs env =
-    List.map (fun (x, id, _) -> (x, id)) (captured_obs_entries fvs env) in
+  (* Discovery can see a branch inside a recursive body that collection
+     skips. Keep those environments distinct. A scalar result can stand
+     for a collected reference. Applying that reference inside the attachment
+     would have failed collection or set [used_outer]. Reversing the roles
+     could hide a callback that only discovery sees. *)
+  let covers discovered collected =
+    List.equal (fun (x, id, v) (y, cid, cv) ->
+        x = y && (id = cid || match v, cv with
+          | Ov_none, Ov_cns_ref _ -> true
+          | _ -> false))
+      discovered collected in
   let intern_rec_def letrec_oe_id env x rhs =
     let outer_fvs = List.filter (fun y -> y <> x) rhs.oe_fvs in
     let rhs_outer = captured_obs_entries outer_fvs env in
@@ -1672,7 +1684,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       | Oe_hole h -> Ov_hole h.hole_id, false
       | Oe_abort ->
         set_unavail obs_ambiguous_msg;
-        Ov_none, true
+        Ov_unknown, true
       | Oe_seq (es, ret) ->
         let env', branched =
           List.fold_left (fun (env_cur, br) e ->
@@ -1737,7 +1749,7 @@ let run_obs_graph ?on_hole_obs recorded root =
               eval ~tail env inner) in
         if not !used_outer then
           visited_attaches :=
-            (oe.oe_id, inner.oe_lo, inner.oe_hi, env_key_for inner.oe_fvs env)
+            (oe.oe_id, inner.oe_lo, inner.oe_hi, captured_obs_entries inner.oe_fvs env)
             :: !visited_attaches;
         res
       | Oe_arg_scope (_, inner) ->
@@ -1916,7 +1928,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Oe_hole h ->
       let lo, hi = allowed in
       if lo <= h.hole_id && h.hole_id <= hi then record_reached_hole h;
-      Ov_unknown, false
+      Ov_hole h.hole_id, false
     | Oe_abort -> Ov_unknown, true
     | Oe_seq (es, ret) ->
       with_tainted_cache allowed env oe (fun allowed ->
@@ -2018,14 +2030,18 @@ let run_obs_graph ?on_hole_obs recorded root =
           let is_avail h = is_live h && !(h.hole_obs_unavailable) = None in
           let live_crossed = List.filter is_live crossed in
           List.iter (set_hole_unavailable obs_ambiguous_msg) live_crossed;
+          (* Each removal pops one binding, preserving any enclosing pass. *)
+          let added_covered = ref [] in
           let run_attach path env_for_attach targets =
             if targets <> [] then begin
-              let env_key = env_key_for inner.oe_fvs env_for_attach in
+              let entries = captured_obs_entries inner.oe_fvs env_for_attach in
               let targets =
                 List.filter (fun h ->
-                    not (Hashtbl.mem covered_attach (oe.oe_id, env_key, h.hole_id)))
+                    let passes = Hashtbl.find_all scoped_covered (oe.oe_id, h.hole_id) in
+                    not (List.exists (covers entries) passes))
                   targets in
               if targets <> [] then begin
+                let env_key = List.map (fun (x, id, _) -> x, id) entries in
                 let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
                 let akey = (oe.oe_id, path, single_target, env_key) in
                 let atoms, unavail, visited_attaches =
@@ -2036,11 +2052,14 @@ let run_obs_graph ?on_hole_obs recorded root =
                     Hashtbl.add attached_done akey res;
                     res in
                 if unavail = None then
-                  List.iter (fun (inner_id, inner_lo, inner_hi, inner_env_key) ->
+                  List.iter (fun (inner_id, inner_lo, inner_hi, collected) ->
                       if inner_id <> oe.oe_id then
                         List.iter (fun h ->
-                            if inner_lo <= h.hole_id && h.hole_id <= inner_hi then
-                              Hashtbl.replace covered_attach (inner_id, inner_env_key, h.hole_id) ())
+                            if inner_lo <= h.hole_id && h.hole_id <= inner_hi then begin
+                              let key = (inner_id, h.hole_id) in
+                              Hashtbl.add scoped_covered key collected;
+                              added_covered := key :: !added_covered
+                            end)
                           targets)
                     visited_attaches;
                 List.iter (fun h ->
@@ -2057,7 +2076,9 @@ let run_obs_graph ?on_hole_obs recorded root =
               if targets <> [] then
                 run_attach path (Lazy.force tainted_env) targets)
             per_arm;
-          walk allowed env inner)
+          Fun.protect
+            ~finally:(fun () -> List.iter (Hashtbl.remove scoped_covered) !added_covered)
+            (fun () -> walk allowed env inner))
     | Oe_arg_scope (known_ids, inner) ->
       let saved = !active_arg_frames in
       active_arg_frames := (known_ids, Hashtbl.create 8) :: saved;
@@ -2089,7 +2110,8 @@ let run_obs_graph ?on_hole_obs recorded root =
       let next_ref = intern_cns_ref cns_id (step_cns_params params_opt) in
       let res =
         if v2 = Ov_none
-           || (next_param_trusted_scalar params_opt && v2 = Ov_unknown) then
+           || (next_param_trusted_scalar params_opt
+               && match v2 with Ov_unknown | Ov_hole _ -> true | _ -> false) then
           next_ref
         else
           let bag = intern_bag [next_ref; v2] in
