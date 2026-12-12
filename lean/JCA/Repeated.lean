@@ -28,3 +28,4 @@ import JCA.Repeated.Template
 import JCA.Repeated.Semi
 import JCA.Repeated.Program
 import JCA.Repeated.Compile
+import JCA.Repeated.Halting
