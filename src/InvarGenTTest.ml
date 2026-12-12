@@ -1703,6 +1703,20 @@ Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole} in
       assert_hole_report hole_bad expected);
+  "#596: a lattice hole uses the published index in local bindings" >:: (fun () ->
+      assert_hole_report {hole|lattice A, B
+datatype Cap : lattice
+let rec outer : ∀e, f[e = f ∧ _]. Cap e → Cap f = fun x ->
+  let rec inner : ∀g[g ≤ e]. Cap g → Cap g = fun y -> y in ?
+|hole} {hole|File "<src>", line 4, characters 65-66:
+Hole in outer : ∀e. Cap e → Cap e
+  goal: Cap e
+  x : Cap e
+  inner : ∀f[f ≤ e]. Cap f → Cap f
+  in scope:
+    outer : ∀e. Cap e → Cap e
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole});
   "#432: a hole nothing constrains has any type" >:: (fun () ->
       assert_hole_report {hole|let bad = fun a b -> ?
 |hole} {hole|File "<src>", line 1, characters 21-22:
