@@ -64,3 +64,4 @@ import JCA.OffsetRun.Universal
 import JCA.OffsetRun.Quartic
 import JCA.OffsetRun.CoupledCover
 import JCA.OffsetRun.CoupledGates
+import JCA.OffsetRun.CoupledReduction
