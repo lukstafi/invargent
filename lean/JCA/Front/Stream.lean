@@ -2,39 +2,33 @@ import JCA.DAG.Meter
 
 namespace JCA.Front
 open DAG
-variable {A B X : Type} {n m : Nat}
+variable {A B X : Type} {n m : Nat} {xs ys : List A}
 
 /-- Emit a list directly onto an existing tail. Concatenation only
     composes emitters. The meter charges the visits in each loop. -/
-abbrev Delayed (xs : Unit → List A) (n : Unit → Nat) := ∀ tail, Run (xs () ++ tail) (n ())
-
-/-- Suspend both the reference list and its budget. An emitter may be
-    partially applied, so neither index may require a strict traversal. -/
-abbrev Stream (xs : List A) (n : Nat) := Delayed (fun _ => xs) (fun _ => n)
+abbrev Stream (xs : List A) (n : Nat) := ∀ tail, Run (xs ++ tail) n
 
 namespace Stream
 
-section
-variable {x y : Unit → List A} {d e : Unit → Nat}
-
-@[inline] def weaken (s : Delayed x d) (h : d () ≤ e ()) : Delayed x e :=
+-- Expand the combinators before creating a closure over the tail.
+-- Otherwise a partially applied stream can force its reference list
+-- or budget, even though only its proofs mention them.
+@[macro_inline] def weaken (s : Stream xs n) (h : n ≤ m) : Stream xs m :=
   fun t => (s t).weaken h
 
-@[inline] def finish (s : Delayed x d) : Run (x ()) (d ()) :=
+@[macro_inline] def finish (s : Stream xs n) : Run xs n :=
   (s []).change (List.append_nil _)
 
-@[inline] def append (l : Delayed x d) (r : Delayed y e) : Stream (x () ++ y ()) (e () + d ()) :=
+@[macro_inline] def append (l : Stream xs n) (r : Stream ys m) : Stream (xs ++ ys) (m+n) :=
   fun tail =>
     let right := r tail
     let left := l right.result
     ⟨left.result,right.ticks + left.ticks,by rw [left.correct,right.correct,List.append_assoc],
       Nat.add_le_add right.bound left.bound⟩
 
-@[inline] def visit (s : Delayed x d) : Stream (x ()) (d ()+1) := fun t =>
+@[macro_inline] def visit (s : Stream xs n) : Stream xs (n+1) := fun t =>
   let r := s t
   ⟨r.result,r.ticks+1,r.correct,Nat.succ_le_succ r.bound⟩
-
-end
 
 def nil : Stream ([] : List A) 1 := fun t => Run.unit t
 def one (x : A) : Stream [x] 1 := fun t => Run.unit (x :: t)
@@ -70,19 +64,19 @@ private theorem scan_ok (f : A → List B) {domain : List A}
     · rw [List.length_cons, scan_succ, Nat.add_comm n]
       exact Nat.succ_le_succ (Nat.add_le_add rest.2 left.bound)
 
-@[inline] def collect (f : A → List B) (xs : List A) (w : ∀ x ∈ xs, Stream (f x) n) :
+@[macro_inline] def collect (f : A → List B) (xs : List A) (w : ∀ x ∈ xs, Stream (f x) n) :
     Stream (xs.flatMap f) (scanCost xs.length n) :=
   fun tail =>
     let r := scan (fun x m t => let b := w x m t; (b.result, b.ticks)) xs (List.Subset.refl _) tail
     have ok := scan_ok f w xs (List.Subset.refl _) tail
     ⟨r.1, r.2, ok.1, ok.2⟩
 
-@[inline] def loop (f : A → List B) (s : List A) (le : s.length ≤ m)
+@[macro_inline] def loop (f : A → List B) (s : List A) (le : s.length ≤ m)
     (w : ∀ x ∈ s, Stream (f x) n) : Stream (s.flatMap f) (scanCost m n) :=
   weaken (collect f s w) (scan_mono le (Nat.le_refl _))
 
-@[inline] def use {a : Unit → X} (r : Work a m) (f : X → List A)
-    (g : ∀ b, b = a () → Stream (f b) n) : Stream (f (a ())) (m+n) :=
+@[macro_inline] def use {a : X} (r : Run a m) (f : X → List A)
+    (g : ∀ b, b = a → Stream (f b) n) : Stream (f a) (m+n) :=
   fun tail => r.bind (fun b => f b ++ tail) (fun b h => g b h tail)
 
 def map (f : A → B) : (xs : List A) → Stream (xs.map f) (scanCost xs.length 1)

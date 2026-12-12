@@ -66,13 +66,11 @@ def compatibleRun (f : Vertex C n → Vertex C n → Wire C I n) (a b) :
           have lv : vs.length ≤ l+l := by rw [e,vertexLength]; exact Nat.add_le_add ht hn
           Stream.use ((sizeRun es).weaken (Nat.succ_le_succ le))
             (fun k => table vs R es ++ tests k ++ goals k) fun k h =>
-              let r := Stream.weaken (e := fun _ => tabCost (l+l) (limit l))
-                (countdown vs lv R es k h.symm)
+              let r := Stream.weaken (countdown vs lv R es k h.symm)
                 (Nat.add_le_add_right (scan_mono (show k ≤ limit l by omega) (Nat.le_refl _)) _)
               Stream.append (Stream.append r
                 (Stream.loop _ ts ht fun a _ =>
                   Stream.loop _ ts ht fun b _ => compatibleRun (R k) a b))
-                (Stream.loop (fun p => force (R k p.1 p.2) true) c hc fun _ _ =>
-                  Stream.visit (Stream.one _))
+                (Stream.loop _ c hc fun _ _ => Stream.visit (Stream.one _))
 
 end JCA.Front

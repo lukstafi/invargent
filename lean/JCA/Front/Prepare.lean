@@ -7,7 +7,7 @@ variable {A B S I : Type} {rank : S → Nat} {n : Nat}
 
 /-- One application of a fixed, constant-cost filter to each entry. -/
 def select (f : A → Option B) : (xs : List A) →
-    Stream (xs.filterMap f) (scanCost xs.length 1)
+    (tail : List B) → DAG.Run (xs.filterMap f ++ tail) (scanCost xs.length 1)
   | [], tail => DAG.Run.unit tail
   | x::xs, tail =>
       let t := select f xs tail
@@ -25,7 +25,7 @@ termination_by structural xs _ => xs
     (ha : alphabet.length ≤ l) (hn : n ≤ l) :
     DAG.Run (leaves rank alphabet n) (vertexCost l) :=
   Stream.finish (Stream.append
-    (Stream.weaken (e := fun _ => scanCost l 1) (select _ alphabet) (scan_mono ha (Nat.le_refl _))) (givenNames hn _))
+    (Stream.weaken (select _ alphabet) (scan_mono ha (Nat.le_refl _))) (givenNames hn _))
 
 structure Prepared (rank : S → Nat) (I : Type) (n : Nat) where
   logic : CNF (Direct.Wire (Const rank) I n)
