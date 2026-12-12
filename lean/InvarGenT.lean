@@ -114,3 +114,4 @@ import InvarGenT.Shared.Evaluate
 import InvarGenT.Shared.Circular
 import InvarGenT.Shared.Failure
 import InvarGenT.Shared.Unique
+import InvarGenT.Multi
