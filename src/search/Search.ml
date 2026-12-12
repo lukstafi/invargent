@@ -333,6 +333,9 @@ module Make
     let post_atoms rol =
       Pred.Map.fold (fun _ (_, phi) n -> n + List.length phi) rol 0 in
 
+    let phase_on_exit (st : state) =
+      Phase.observe_input st.phase (post_atoms st.solution.rol) in
+
     let step (st : state) : step_outcome =
       let round = st.phase.elapsed in
       s.last_round <- round;
@@ -820,7 +823,7 @@ module Make
                 if not facts.initial && finished then
                   Step_converged {
                     session = s;
-                    phase = st.phase;
+                    phase = phase_on_exit st;
                     final_round = round;
                     residual = ans_res;
                     solution = { sol = sol2; rol = rol2 };
@@ -839,7 +842,7 @@ module Make
                       }
                     else None in
                   match prologue_advance with
-                  | Some next_phase ->
+                  | Some (next_phase, _) ->
                     let next_discard =
                       if settings.use_prior_discards then st.discard
                       else Host.no_discard in
@@ -894,7 +897,11 @@ module Make
                           (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
                       let loc = if loc = dummy_loc then formula_loc ans_res else loc in
                       Step_abort (Problem.not_converging ~flags loc)
-                    | Some next_phase ->
+                    | Some (next_phase, refilled) ->
+                      (* Snapshots compare finite projections only. A numeric
+                         drop can make an old projection worth visiting again. *)
+                      let next_history =
+                        if refilled then Sorts.empty_finite_history else next_history in
                       let pure_finite_only =
                         MS.is_pure_finite_step
                           ~enabled:settings.pure_lattice_bypass
@@ -939,10 +946,10 @@ module Make
        most B + 1 + n * A entries, plus the unretried prologue exemption
        and finite-domain steps. At zero credit the latter require a fresh
        semantic snapshot on advance or a fresh finite discard on retry.
-       Both range over finite quotients within a run. *)
+       Both range over finite quotients between refills. *)
     let rec run_loop (st : state) : run_outcome =
       let descent_of (st : state) =
-        { d_phase = st.phase; d_seen_finite_states = st.seen_finite_states } in
+        { d_phase = phase_on_exit st; d_seen_finite_states = st.seen_finite_states } in
       match step st with
       | Step_converged c -> Run_ok c
       | Step_backtrack f -> Backtrack (f, descent_of st)

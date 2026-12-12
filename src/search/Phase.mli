@@ -112,11 +112,16 @@ val initial : Settings.t -> t
 
 val facts : t -> facts
 
+(** Record a widening input without granting credit. [next] does this for
+    advances. Passes that fail or converge can return before [next]. *)
+val observe_input : t -> int -> t
+
 (** A widening output below the prior minimum and the current input restores
     the widening allowance ([budget - widen_after], floored at zero) before
     spending one round. At exhaustion only fresh finite progress or a finished
-    unretried [Nonrecursive_branches] pass can advance without credit. *)
-val next : Settings.t -> t -> events -> t option
+    unretried [Nonrecursive_branches] pass can advance without credit.
+    The boolean reports a refill, even when the advance spent its last round. *)
+val next : Settings.t -> t -> events -> (t * bool) option
 
 (** Transition for retrying the current stage after a deeper pass failed with
     [after_failure]. Spends one round from [after_failure.measure], keeping

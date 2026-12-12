@@ -204,20 +204,25 @@ let restart_slack ~elapsed slack =
 
 let spend m = { m with rounds_left = max 0 (m.rounds_left - 1) }
 
-(* Observe the input here so entry through a resume or restart needs no
-   special handling. Caller demands can grow an answer after widening. *)
-let observe (settings : Settings.t) st events =
+let observe_input st input_atoms =
   match st.stage with
   | Widening _ ->
-    let baseline = match st.measure.least_atoms with
-      | None -> events.input_atoms
-      | Some least -> min least events.input_atoms in
-    if events.output_atoms < baseline then
-      (* Both CLI settings accept signed integers. Clamp before subtracting. *)
-      let allowance = max 0 (max 0 settings.budget - max 0 settings.widen_after) in
-      { least_atoms = Some events.output_atoms; rounds_left = allowance }
-    else { st.measure with least_atoms = Some baseline }
-  | _ -> st.measure
+    let least = match st.measure.least_atoms with
+      | None -> input_atoms
+      | Some n -> min n input_atoms in
+    { st with measure = { st.measure with least_atoms = Some least } }
+  | _ -> st
+
+(* Caller demands can grow an answer after widening. Only a new low
+   earns credit, even on a retry or after a restart. *)
+let observe (settings : Settings.t) st events =
+  let m = (observe_input st events.input_atoms).measure in
+  match st.stage, m.least_atoms with
+  | Widening _, Some least when events.output_atoms < least ->
+    (* Both CLI settings accept signed integers. Clamp before subtracting. *)
+    let allowance = max 0 (max 0 settings.budget - max 0 settings.widen_after) in
+    { least_atoms = Some events.output_atoms; rounds_left = allowance }, allowance > 0
+  | _ -> m, false
 
 let tick_counters st =
   st.elapsed + 1,
@@ -225,7 +230,7 @@ let tick_counters st =
   max 0 (st.before_sort_negatives - 1)
 
 let next (settings : Settings.t) st events =
-  let measure = observe settings st events in
+  let measure, refilled = observe settings st events in
   let can_continue =
     measure.rounds_left > 0
     || events.pure_finite_progress
@@ -269,8 +274,8 @@ let next (settings : Settings.t) st events =
           heuristics
         else
           Widening { slack = slack - 1 }, heuristics in
-    Some { before_sort_negatives; stage; heuristics; supplier;
-           measure = spend measure; elapsed; entries }
+    Some ({ before_sort_negatives; stage; heuristics; supplier;
+            measure = spend measure; elapsed; entries }, refilled)
 
 let retry ~allow_finite_retry st ~after_failure =
   if after_failure.measure.rounds_left <= 0 && not allow_finite_retry then None
