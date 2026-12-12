@@ -6458,14 +6458,25 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
       (* A solved RHS can require -min_int even though the equation can
          use min_int after changing its sign. *)
       expand_residual (diff ~cmp_v w ([m, !/1], !/0, lc)) in
-  let row_is_nonlinear (vars, _, _) =
-    List.exists (fun (m, _) -> Mon.is_nonlin m) vars in
+  let linear_atom_kind row_fn = function
+    | Eq (Lin (1, 1, v), _, _) when var_sort v = Int_sort ->
+      let vars_s, cst_s, lc_s = row_fn () in
+      let rhs_vars = List.filter (fun (m', _) -> m' <> [v]) vars_s in
+      if integer_w (rhs_vars, cst_s, lc_s) then Linear_eq
+      else Held_int_eq v
+    | _ -> Linear_eq in
   let more_single = List.map (fun (v, (_, _, lc as w)) ->
+      let fits_w = row_fits_int w in
+      let atom = expand_binding [v] lc w in
       let kind =
-        if row_is_nonlinear w then Nonlinear_eq
-        else if var_sort v = Int_sort && not (integer_w w) then Held_int_eq v
-        else Linear_eq in
-      kind, expand_binding [v] lc w) retained in
+        if w_has_nonlinear w then Nonlinear_eq
+        else
+          linear_atom_kind
+            (fun () ->
+               if fits_w then w
+               else norm_by_gcd (diff ~cmp_v w ([[v], !/1], !/0, lc)))
+            atom in
+      kind, atom) retained in
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
       if List.for_all (fun v -> not (VarMap.mem v eqs)) m then
         let w' = subst_w ~cmp_v eqs_mon w in
@@ -6474,12 +6485,17 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
           match List.assoc_opt m vars' with
           | Some c -> c =/ !/1
           | None -> false in
+        let atom = expand_binding m lc w' in
         let kind =
           if not cancels_m
              || List.exists (fun (m', _) -> m' <> m && Mon.is_nonlin m') vars'
           then Nonlinear_eq
-          else Linear_eq in
-        Some (kind, expand_binding m lc w')
+          else if row_fits_int w' then Linear_eq
+          else
+            linear_atom_kind
+              (fun () -> norm_by_gcd (diff ~cmp_v w' ([m, !/1], !/0, lc)))
+              atom in
+        Some (kind, atom)
       else
         let row = norm_w ~cmp_v (subst_w ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
         if zero_p row then None
@@ -6494,15 +6510,11 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
               Eq (lhs, rhs, lc)
             else expand_residual row in
           let kind =
-            if row_is_nonlinear row then Nonlinear_eq
-            else match atom with
-              | Eq (Lin (1, 1, v), _, _) when var_sort v = Int_sort ->
-                let vars_s, cst_s, lc_s =
-                  if fits_integral then integral else norm_by_gcd row in
-                let rhs_vars = List.filter (fun (m', _) -> m' <> [v]) vars_s in
-                if integer_w (rhs_vars, cst_s, lc_s) then Linear_eq
-                else Held_int_eq v
-              | _ -> Linear_eq in
+            if w_has_nonlinear row then Nonlinear_eq
+            else
+              linear_atom_kind
+                (fun () -> if fits_integral then integral else norm_by_gcd row)
+                atom in
           Some (kind, atom)) comp_eqs in
   let more_classified = more_single @ more_comp in
   let more = List.map snd more_classified in

@@ -144,6 +144,19 @@ let tests = "Infer" >::: [
       assert_bool "linear mixed-sort k = x stays published"
         (mixed_num <> [] &&
          NumS.implies_cnj (NumS.satisfiable_exn mixed_num) [lin_mixed]);
+      (* Coefficient-range fallback emits [k - x + min_int = 0] whose LHS is a
+         sum, so the affine rule omits it just as before. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let lin_min_int = Eq (Add [Lin (1, 1, k); Cst (min_int, 1)], Lin (1, 1, x), loc) in
+      let _, _, _, (_, min_int_phi, _) =
+        recursive_answer [] loc 0
+          (q_mixed,
+           [Eqty (TVar delta, TCons (CNam "Pair", [TVar k; TVar x]), loc);
+            A (Num_atom lin_min_int)],
+           [0, ([delta], [])]) in
+      assert_equal ~msg:"linear mixed-sort k + min_int = x with sum LHS stays omitted"
+        ~printer:(pr_to_str Terms.pr_formula) [] min_int_phi;
       Terms.reset_state ();
       Infer.reset_state ();
       let lin_same = Eq (Lin (1, 1, x), Add [Lin (1, 1, y); Cst (1, 1)], loc) in
