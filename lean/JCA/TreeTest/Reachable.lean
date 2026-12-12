@@ -29,7 +29,7 @@ theorem known_run (k : Nat) (s : S) :
     simp only [ih]
 
 theorem known_table (s : S) : Known M.table s ↔ s ∈ M.space.close M.fire := by
-  rw [table,M.known_run,DAG.Space.close_eq]
+  rw [table_eq,M.known_run,DAG.Space.close_eq]
   rfl
 
 theorem closed (s : S) (h : Known (M.candidates M.table) s) : Known M.table s := by

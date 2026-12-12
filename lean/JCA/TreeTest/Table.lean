@@ -88,7 +88,73 @@ def run : Nat → Table C S
   | 0 => []
   | k+1 => M.round (run k)
 
-def table := M.run M.states.items.length
+private theorem picked {xs : Table C S} {e : S × Data C}
+    (h : e ∈ M.round xs) : pick (xs ++ M.candidates xs) e.1 = some e := by
+  obtain ⟨s,_,hp⟩ := List.mem_filterMap.mp h
+  rw [(pick_mem hp).2]
+  exact hp
+
+theorem unique {k : Nat} {e f : S × Data C}
+    (he : e ∈ M.run k) (hf : f ∈ M.run k) (eq : e.1 = f.1) : e = f := by
+  cases k with
+  | zero => contradiction
+  | succ k =>
+    have h := M.picked he
+    rw [eq,M.picked hf] at h
+    exact Option.some.inj h.symm
+
+theorem retain (k : Nat) {e : S × Data C} (h : e ∈ M.run k) : e ∈ M.run (k+1) := by
+  obtain ⟨t,ht⟩ := (pick_iff (M.run k) e.1).mp ⟨e.2,h⟩
+  have he := M.unique (pick_mem ht).1 h rfl
+  rw [he] at ht
+  apply List.mem_filterMap.mpr
+  refine ⟨e.1,M.states.complete _,?_⟩
+  unfold pick at ht ⊢
+  rw [List.find?_append,ht]
+  rfl
+
+omit [DecidableEq S] in
+private theorem map_injective {xs ys : Table C S}
+    (unique : ∀ e ∈ xs, ∀ f ∈ ys, e.1 = f.1 → e = f)
+    (eq : xs.map Prod.fst = ys.map Prod.fst) : xs = ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp_all
+  | cons e xs ih =>
+    cases ys with
+    | nil => contradiction
+    | cons f ys =>
+      obtain ⟨h,tail⟩ := List.cons.inj eq
+      rw [unique e (.head _) f (.head _) h,ih _ tail]
+      exact fun _ he _ hf => unique _ (.tail _ he) _ (.tail _ hf)
+
+/-- Stop when the list of state tags stabilizes. This compares no trees,
+    even when the witnesses would be large if written out in full. -/
+def loop : Nat → Table C S → Table C S
+  | 0, xs => xs
+  | k+1, xs =>
+    let ys := M.round xs
+    if xs.map Prod.fst = ys.map Prod.fst then xs else loop k ys
+
+theorem loop_run (k l : Nat) : M.loop k (M.run l) = M.run (l+k) := by
+  induction k generalizing l with
+  | zero => rfl
+  | succ k ih =>
+    rw [loop,Nat.add_succ,← Nat.succ_add,← ih]
+    split
+    · rename_i eq
+      have fixed : M.run l = M.run (l+1) :=
+        map_injective (fun _ he _ hf => M.unique (M.retain l he) hf) eq
+      have stop : M.loop k (M.run l) = M.run l := by
+        cases k with
+        | zero => rfl
+        | succ k => rw [loop,if_pos eq]
+      rw [← fixed,stop]
+    · rfl
+
+def table := M.loop M.states.items.length []
+
+theorem table_eq : M.table = M.run M.states.items.length := by
+  simpa only [Nat.zero_add] using M.loop_run M.states.items.length 0
 
 theorem valid_run (k : Nat) : M.Valid (M.run k) := by
   induction k with
@@ -97,13 +163,15 @@ theorem valid_run (k : Nat) : M.Valid (M.run k) := by
     intro e he
     exact (M.mem_round he).elim (ih e) (M.valid_candidates ih e)
 
-theorem valid_table : M.Valid M.table := M.valid_run _
+theorem valid_table : M.Valid M.table := by rw [table_eq]; exact M.valid_run _
 
 theorem length_run (k : Nat) : (M.run k).length ≤ M.states.items.length := by
   cases k with
   | zero => exact Nat.zero_le _
   | succ => exact List.length_filterMap_le _ _
 
-theorem length_table : M.table.length ≤ M.states.items.length := M.length_run _
+theorem length_table : M.table.length ≤ M.states.items.length := by
+  rw [table_eq]
+  exact M.length_run _
 
 end JCA.TreeTest.Machine
