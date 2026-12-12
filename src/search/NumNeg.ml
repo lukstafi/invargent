@@ -425,15 +425,31 @@ let negation_elim_pre_solved
   let nonpositive = [Leq (epsilon, zero, dummy_loc)] in
   let choices = List.map (fun (cnj, loc) ->
       concat_map (fun a -> atom_violations (fun _ -> positive loc) a) cnj) public in
-  let rec specialize live chosen denominator =
-    let subst = VarMap.singleton gap (Cst (1, denominator)) in
-    let formula = List.map (nsubst_atom subst) chosen in
-    if not (cand_scope_ok formula) then None
-    else if validated_num live formula = 0 then
-      (if excludes formula then Some formula else None)
-    else if denominator = max_int then None
-    else specialize live chosen (if denominator > max_int / 2 then max_int else 2 * denominator) in
   let fuel = ref env.knobs.abd_timeout_count in
+  (* On integer inputs the difference between the two sides is a multiple
+     of 1/d, where d clears their denominators. Once the gap is at most
+     1/d for every row, shrinking it cannot admit another integer point. *)
+  let smaller_gap_can_help chosen formula denominator =
+    VarSet.exists (fun v -> var_sort v <> Int_sort) (fvs_formula formula) ||
+    List.exists (function
+        | Leq (a, b, _) ->
+          Big_int.lt_big_int (Big_int.big_int_of_int denominator)
+            (lcm_big_int (denom a) (denom b))
+        | _ -> true) chosen in
+  let specialize ?(accept = fun _ -> true) live chosen =
+    let rec step denominator =
+      let subst = VarMap.singleton gap (Cst (1, denominator)) in
+      let formula = List.map (nsubst_atom subst) chosen in
+      let retry () =
+        if denominator = max_int then None
+        else step (if denominator > max_int / 2 then max_int else 2 * denominator) in
+      if not (cand_scope_ok formula) then None
+      else if validated_num live formula <> 0 then retry ()
+      else if not (excludes formula) then None
+      else if accept formula then Some formula
+      else if !fuel <= 0 || not (smaller_gap_can_help chosen formula denominator) then None
+      else (decr fuel; retry ()) in
+    step 1 in
   let rec choose finish states chosen = function
     | [] -> finish chosen
     | alternatives :: rest ->
@@ -449,12 +465,8 @@ let negation_elim_pre_solved
                 next in
               choose finish (List.map extend states) (List.rev_append side chosen) rest
             with Terms.Contradiction _ | Not_found -> None)) alternatives in
-  let choose_for ?(accept = fun _ -> true) states =
-    let finish chosen =
-      match specialize states chosen 1 with
-      | Some guard when accept guard -> Some guard
-      | _ -> None in
-    choose finish states [] choices in
+  let choose_for ?accept states =
+    choose (specialize ?accept states) states [] choices in
   (* Independent picks may contradict each other. If no separator preserves
      all arms, spend the remaining choice fuel on a live witness. *)
   let fallback () =
@@ -483,7 +495,7 @@ let negation_elim_pre_solved
           let chosen = List.map (fun w -> Leq (epsilon, w, loc)) forms in
           let has_margin state = match satisfiable ~state chosen with
             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
-          if List.for_all has_margin live then specialize live chosen 1 else None in
+          if List.for_all has_margin live then specialize live chosen else None in
         (match sparse_separating_guard env ~variables ~live ~forbidden_states
                  ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc with
          | Some guard -> guard | None -> fallback ())
