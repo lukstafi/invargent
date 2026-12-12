@@ -81,3 +81,4 @@ import JCA.Direct.Guarded
 import JCA.Direct.Reduction
 import JCA.Direct.Span
 import JCA.Direct.Size
+import JCA.Direct.Polynomial
