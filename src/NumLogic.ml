@@ -443,15 +443,22 @@ let rec flatten_term ?(charge=ignore) ~cmp_v loc = function
   | Lin (0, _, _) -> [], !/0, loc
   | Lin (j, k, v) -> [[v], !/j // !/k], !/0, loc
   | Add sum ->
-    (* All summands share [loc]. Sort and combine their monomials once,
-       even when the sum is nested. Products still expand in source order. *)
+    (* Cancel terms as they arrive, then sort the survivors once in
+       solver order. Products still expand in source order under [charge]. *)
+    let add acc (m, k) =
+      MonMap.update m (function
+          | None -> Some k
+          | Some prev ->
+            let k = prev +/ k in
+            if k =/ !/0 then None else Some k) acc in
     let rec collect (mons, cst as acc) = function
       | Add ts -> List.fold_left collect acc ts
       | t ->
         let ms, c, _ = flatten_term ~charge ~cmp_v loc t in
-        List.rev_append ms mons, cst +/ c in
-    let mons, cst = List.fold_left collect ([], !/0) sum in
-    norm_w ~cmp_v (mons, cst, loc)
+        List.fold_left add mons ms, cst +/ c in
+    let mons, cst = List.fold_left collect (MonMap.empty, !/0) sum in
+    List.sort (fun (m, _) (n, _) -> cmp_mon cmp_v m n) (MonMap.bindings mons),
+    cst, loc
   | Mul factors ->
     List.fold_left (fun acc t -> mul_w ~charge ~cmp_v acc (flatten_term ~charge ~cmp_v loc t))
       ([], !/1, loc) factors
@@ -572,6 +579,7 @@ let displaced ~cmp_m ~check_keys ~is_key m (mons, _, _) =
    the index while they try different substitutions on the same map. *)
 type eq_index = {
   source : w_subst;
+  mutable seen : bool;
   users : ((mon * w) array * int list MonMap.t) Lazy.t;
 }
 
@@ -590,11 +598,11 @@ let index_eqs source =
         record key;
         List.iter (fun (m, _) -> record m) mons) rows;
     rows, !deps) in
-  {source; users}
+  {source; seen = false; users}
 
 (* Several substitution keys may hit the same row. Numbering rows in
    [MonMap] order also keeps the old order of popped equations. *)
-let iter_dirty users sb visit =
+let update_indexed eqs users sb visit =
   let rows, deps = Lazy.force users in
   let bits = Sys.int_size in
   let dirty = Array.make ((Array.length rows + bits - 1) / bits) 0 in
@@ -602,13 +610,44 @@ let iter_dirty users sb visit =
     let word = i / bits in
     dirty.(word) <- dirty.(word) lor (1 lsl (i mod bits)) in
   MonMap.iter (fun m _ -> Option.iter (List.iter mark) (MonMap.find_opt m deps)) sb;
-  Array.iteri (fun word mask ->
-      let rec loop mask =
-        if mask <> 0 then (
-          let m, rhs = rows.(word * bits + Int.trailing_zeros mask) in
-          visit m rhs;
-          loop (mask land (mask - 1))) in
-      loop mask) dirty
+  let count = Array.fold_left (fun n mask -> n + Int.popcount mask) 0 dirty in
+  let size = Array.length rows in
+  (* A point update copies one path. Once those paths cost as much as
+     a traversal, rebuild in one pass, still substituting only marked rows. *)
+  if count * (bits - Int.leading_zeros size) >= size then (
+    let next = ref 0 in
+    MonMap.filter_map (fun m rhs ->
+        let i = !next in
+        incr next;
+        if dirty.(i / bits) land (1 lsl (i mod bits)) = 0 then Some rhs
+        else visit m rhs) eqs)
+  else
+    let kept = ref eqs in
+    Array.iteri (fun word mask ->
+        let rec loop mask =
+          if mask <> 0 then (
+            let m, rhs = rows.(word * bits + Int.trailing_zeros mask) in
+            kept := (match visit m rhs with
+                | None -> MonMap.remove m !kept
+                | Some rhs' -> MonMap.add m rhs' !kept);
+            loop (mask land (mask - 1))) in
+        loop mask) dirty;
+    !kept
+
+(* One-off maps need no index. A collision in this variable mask only
+   sends an extra row through the exact monomial checks. *)
+let update_once eqs sb visit =
+  let bit = function
+    | VId (_, i) -> 1 lsl ((i land max_int) mod Sys.int_size)
+    | VNam (_, s) -> 1 lsl (Hashtbl.hash s mod Sys.int_size) in
+  let dirty = MonMap.fold (fun m _ mask ->
+      List.fold_left (fun mask v -> mask lor bit v) mask m) sb 0 in
+  let hit v = bit v land dirty <> 0 in
+  let affected m (mons, _, _) =
+    List.exists hit m || List.exists (fun (m', _) -> List.exists hit m') mons in
+  if not (MonMap.exists affected eqs) then eqs
+  else MonMap.filter_map (fun m rhs ->
+      if affected m rhs then visit m rhs else Some rhs) eqs
 
 (* Reconstruct and pop an equation in [eqs] whenever [sb] touches its key [m]
    or displaces its pivot / introduces an active key of [eqs]. Because [cmp_v]
@@ -623,37 +662,26 @@ let apply_sb_to_eqs ?eq_index ~cmp_v ~sb eqs =
     MonMap.exists (fun _ (mons, _, _) ->
         List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb in
   let popped = ref [] in
-  let kept = ref eqs in
   let full m loc w = sum_w ~cmp_v ([m, !/(-1)], !/0, loc) w in
-  let pop m sub =
-    kept := MonMap.remove m !kept;
-    if not (zero_p sub) then popped := sub :: !popped in
+  let pop sub =
+    if not (zero_p sub) then popped := sub :: !popped;
+    None in
   let visit m (_, _, rhs_loc as rhs) =
-    if sb_touches_mon sb m then pop m (subst_w ~cmp_v sb (full m rhs_loc rhs))
+    if sb_touches_mon sb m then pop (subst_w ~cmp_v sb (full m rhs_loc rhs))
     else match subst_w_opt ~cmp_v sb rhs with
-      | None -> ()
+      | None -> Some rhs
       | Some rhs' ->
         if displaced ~cmp_m ~check_keys:(sb_rhs_hits_eqs || w_has_nonlinear rhs)
-            ~is_key:(sb_touches_mon eqs) m rhs' then pop m (full m rhs_loc rhs')
-        else kept := MonMap.add m rhs' !kept in
-  (* An earlier substitution or an implicit equality may have changed
-     the map since the caller prepared its index. *)
-  (match eq_index with
-   | Some {source; users} when source == eqs -> iter_dirty users sb visit
-   | _ ->
-     (* On a one-off map, filter by variable before doing map lookups.
-        A collision only sends an extra row through the exact checks. *)
-     let bit = function
-       | VId (_, i) -> 1 lsl ((i land max_int) mod Sys.int_size)
-       | VNam (_, s) -> 1 lsl (Hashtbl.hash s mod Sys.int_size) in
-     let dirty = MonMap.fold (fun m _ mask ->
-         List.fold_left (fun mask v -> mask lor bit v) mask m) sb 0 in
-     let hit v = bit v land dirty <> 0 in
-     MonMap.iter (fun m (mons, _, _ as rhs) ->
-         if List.exists hit m ||
-            List.exists (fun (m', _) -> List.exists hit m') mons
-         then visit m rhs) eqs);
-  !kept, !popped
+            ~is_key:(sb_touches_mon eqs) m rhs' then pop (full m rhs_loc rhs')
+        else Some rhs' in
+  (* Only a second solve on the original candidate justifies an index.
+     A previous substitution may already have changed the map. *)
+  let kept = match eq_index with
+    | Some index when index.source == eqs ->
+      if index.seen then update_indexed eqs index.users sb visit
+      else (index.seen <- true; update_once eqs sb visit)
+    | _ -> update_once eqs sb visit in
+  kept, !popped
 
 let subst_one ~cmp_v (m, w) arg =
   let sb = MonMap.singleton m w in

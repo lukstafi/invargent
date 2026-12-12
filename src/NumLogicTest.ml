@@ -3638,16 +3638,34 @@ let tests = "NumLogic" >::: [
         [[v 200], const 2; product 200 201, const 7; [v 300], const 1;
          [v (last-1)], const 0; [v last], const 0] in
     let apply eqs = apply_sb_to_eqs ~eq_index ~cmp_v:compare ~sb eqs in
+    let kept', popped' = apply eqs in
     let kept, popped = apply eqs in
     assert_equal [const 8; const last; const (last-1)] popped;
     assert_equal (const 4) (MonMap.find [v 0] kept);
     assert_equal (const 7) (MonMap.find [v 1] kept);
     assert_equal last (MonMap.cardinal kept);
-    let kept', popped' = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
     assert_equal popped popped';
     assert_bool "one-off and indexed rows differ" (MonMap.equal (=) kept kept');
     let changed = MonMap.singleton [v 5] (row [v 200]) in
     assert_equal (MonMap.singleton [v 5] (const 2), []) (apply changed));
+
+  "#603: a shared RHS updates a dense set of rows" >:: (fun () ->
+    let v i = VId (Num_sort, i) in
+    let n = 2 * Sys.int_size in
+    let eqs = monmap_of_assoc (List.init n (fun i ->
+        [v i], ([[v (n + i mod 2)], !/1], !/0, dummy_loc))) in
+    let eq_index = index_eqs eqs in
+    let apply i =
+      let sb = MonMap.singleton [v (n+i)] ([], !/5, dummy_loc) in
+      apply_sb_to_eqs ~eq_index ~cmp_v:compare ~sb eqs in
+    ignore (apply 0);
+    let kept, popped = apply 1 in
+    assert_equal [] popped;
+    for i = 0 to n-1 do
+      let expected = if i mod 2 = 0 then MonMap.find [v i] eqs
+        else [], !/5, dummy_loc in
+      assert_equal expected (MonMap.find [v i] kept)
+    done);
 
   "#149: polynomial substitution, cancellation, and whole-row re-solving" >:: (fun () ->
     (* Variable substitution distributes through products. *)
