@@ -44,6 +44,13 @@ private theorem recover_index {items : List X} {x : X} (mem : x ∈ items) :
       have different : (a == x) = false := by simpa using same
       simp [List.idxOf_cons, different, ih tail]
 
+def position (x : X) : Fin xs.items.length := ⟨xs.number x,xs.number_lt x⟩
+
+@[simp] theorem get_position (x : X) : xs.items.get (xs.position x) = x := by
+  have h := recover_index (xs.complete x)
+  rw [List.getElem?_eq_getElem (List.idxOf_lt_length (xs.complete x))] at h
+  exact Option.some.inj h
+
 theorem number_inj {x y : X} (eq : xs.number x = xs.number y) : x = y := by
   have hx := recover_index (xs.complete x)
   unfold number at eq
