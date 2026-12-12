@@ -59,6 +59,8 @@ let project_exists ?(poset = current_lattice ()) ~vars cnj =
 let project_consequences ?(poset = current_lattice ()) ~vars cnj =
   LatticeLogic.project_consequences poset ~vars cnj
 
+let state_vars st = fvs_formula (state_formula st)
+
 (* {2 Quantifier-scoped checks for [Invariants.split]} *)
 
 (* Predicate ownership can split a prenex block. Any lattice variable in
@@ -700,3 +702,164 @@ let witness_search_steps = SearchConfig.witness_search_steps
 let last_witness_pool_size = SearchConfig.last_witness_pool_size
 
 let find_witness = SearchConfig.find_lattice_witness
+
+let implies_projected ?poset ~keep_vars st1 st2 =
+  let poset = resolve_poset ?poset st2 in
+  let f2 = state_formula st2 in
+  if f2 = [] then true
+  else
+    let vars2 = fvs_formula f2 in
+    let elim = VarSet.diff vars2 keep_vars in
+    if VarSet.is_empty elim then implies_cnj ~poset st1 f2
+    else
+      let surviving, projected = project_exists ~poset ~vars:elim f2 in
+      if surviving = [] then implies_cnj ~poset st1 projected
+      else
+        let scope =
+          VarSet.diff (VarSet.union keep_vars (state_vars st1))
+            (VarSet.of_list surviving) in
+        Option.is_some
+          (find_witness ~poset ~premise:(state_formula st1) ~scope
+             ~hidden:surviving projected)
+
+let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
+  let poset = resolve_poset ?poset st2 in
+  let cnj = List.filter (fun a -> not (implies_atom ~poset st1 a)) cnj in
+  if cnj = [] then false
+  else
+  let f2 = state_formula st2 in
+  if f2 = [] then false
+  else
+    let all_vars = fvs_formula f2 in
+    let rigid_vars = VarSet.filter is_rigid all_vars in
+    if VarSet.is_empty rigid_vars then false
+    else
+      let st1_atoms = state_formula st1 in
+      let st1_vars = fvs_formula st1_atoms in
+      let consts =
+        Bot :: Top :: List.map (fun s -> Const s) (poset_elements poset) in
+      let rigid_in_st1 =
+        List.map (fun v -> LVar v)
+          (VarSet.elements (VarSet.filter is_rigid st1_vars)) in
+      (* Prior [st1] local variables only need rigid protection when they lie
+         in the connected component of a rigid witness in [st1]. *)
+      let rigid_linked_st1 =
+        let rec expand seen =
+          let next =
+            List.fold_left (fun acc a ->
+                let avs = fvs_atom a in
+                if not (VarSet.is_empty (VarSet.inter acc avs)) then
+                  VarSet.union acc avs
+                else acc)
+              seen st1_atoms in
+          if VarSet.cardinal next = VarSet.cardinal seen then seen
+          else expand next in
+        expand (VarSet.filter is_rigid st1_vars) in
+      let st1_subterms = subterms_of_formula st1_atoms in
+      let witnessed st ~hidden req =
+        if req = [] then true
+        else if hidden = [] then implies_cnj ~poset st req
+        else
+          let hidden_set = VarSet.of_list hidden in
+          let scope =
+            VarSet.diff (VarSet.union (state_vars st) (fvs_formula req))
+              hidden_set in
+          Option.is_some
+            (find_witness ~poset ~premise:(state_formula st) ~scope ~hidden req) in
+      (* Resolve prior [st1] local variables equated to a rigid or visible kept
+         term (preferring rigid so an alias shared with a rigid witness never
+         masquerades as visible). *)
+      let subst_st1_aliases ~is_local_ex atoms =
+        let st1_locals =
+          VarSet.filter is_local_ex
+            (VarSet.inter st1_vars (fvs_formula atoms)) in
+        if VarSet.is_empty st1_locals then atoms
+        else
+          let is_vis_kept v = not (is_rigid v) && not (is_local_ex v) in
+          let vis_terms =
+            List.map (fun v -> LVar v)
+              (VarSet.elements (VarSet.filter is_vis_kept st1_vars))
+            @ consts
+            @ List.filter (fun t ->
+                match t with
+                | Join _ | Meet _ -> VarSet.for_all is_vis_kept (fvs_term t)
+                | _ -> false)
+                st1_subterms in
+          let lsb =
+            VarSet.fold (fun a acc ->
+                let find_eq pool =
+                  List.find_opt
+                    (fun t -> implies_atom ~poset st1 (Eq (LVar a, t, dummy_loc)))
+                    pool in
+                match find_eq rigid_in_st1 with
+                | Some rep -> VarMap.add a (rep, dummy_loc) acc
+                | None ->
+                  match find_eq vis_terms with
+                  | Some rep -> VarMap.add a (rep, dummy_loc) acc
+                  | None -> acc)
+              st1_locals VarMap.empty in
+          if VarMap.is_empty lsb then atoms
+          else
+            List.filter (fun a -> not (implies_atom ~poset st1 a))
+              (List.map (lsubst_atom lsb) atoms) in
+      (* Substitute fresh variables equated in [atoms] to a restricted variable
+         before projection, so obligations on a rigid witness cannot be
+         re-derived as visible-only consequences. *)
+      let subst_fresh_rigid ~is_fresh_ex ~is_restricted atoms =
+        let avs = fvs_formula atoms in
+        let fresh_in_atoms = VarSet.filter is_fresh_ex avs in
+        let rest_in_atoms =
+          List.map (fun v -> LVar v)
+            (VarSet.elements (VarSet.filter is_restricted avs)) in
+        if VarSet.is_empty fresh_in_atoms || rest_in_atoms = [] then atoms
+        else
+          match satisfiable ~poset atoms with
+          | Left _ -> atoms
+          | Right st_cnj ->
+            let lsb =
+              VarSet.fold (fun a acc ->
+                  match List.find_opt (fun t ->
+                      implies_atom ~poset st_cnj (Eq (LVar a, t, dummy_loc)))
+                      rest_in_atoms with
+                  | Some rep -> VarMap.add a (rep, dummy_loc) acc
+                  | None -> acc)
+                fresh_in_atoms VarMap.empty in
+            if VarMap.is_empty lsb then atoms
+            else
+              List.filter (fun a -> not (implies_atom ~poset st1 a))
+                (List.map (lsubst_atom lsb) atoms) in
+      VarSet.exists (fun r ->
+          let is_local_ex = can_elim r in
+          let is_fresh_ex v = is_local_ex v && not (VarSet.mem v st1_vars) in
+          let is_restricted v =
+            is_rigid v || (is_local_ex v && VarSet.mem v rigid_linked_st1) in
+          let cnj_norm = subst_st1_aliases ~is_local_ex cnj in
+          let cnj_rig = subst_fresh_rigid ~is_fresh_ex ~is_restricted cnj_norm in
+          let cnj_elim = VarSet.filter is_fresh_ex (fvs_formula cnj_rig) in
+          let cnj_surv, cnj_proj =
+            if VarSet.is_empty cnj_elim then [], cnj_rig
+            else project_exists ~poset ~vars:cnj_elim cnj_rig in
+          (* Tier 1: [st1] alone already witnesses [cnj_proj]. *)
+          if witnessed st1 ~hidden:cnj_surv cnj_proj then false
+          else
+            (* Tier 2: split [cnj_proj] into atoms free of restricted variables
+               ([vis_atoms]) and remaining atoms ([rem_atoms]). Fresh variables
+               bound in [vis_atoms] depend only on visible kept variables and
+               constants, so [rem_atoms] adds no constraint on rigid witnesses
+               when [st1 ∧ vis_atoms] witnesses it over the remaining fresh
+               variables. *)
+            let vis_atoms, rem_atoms =
+              List.partition (fun a ->
+                  not (VarSet.exists is_restricted (fvs_atom a)))
+                cnj_proj in
+            if vis_atoms = [] then true
+            else
+              let base_vis = satisfiable_exn ~poset ~state:st1 vis_atoms in
+              let vis_vars = fvs_formula vis_atoms in
+              let fresh_rem =
+                List.filter (fun v ->
+                    VarSet.mem v (fvs_formula rem_atoms)
+                    && not (VarSet.mem v vis_vars))
+                  cnj_surv in
+              not (witnessed base_vis ~hidden:fresh_rem rem_atoms))
+        rigid_vars

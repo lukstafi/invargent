@@ -54,6 +54,7 @@ module Make (T : TERM) : sig
   val empty : T.poset -> state
   val poset : state -> T.poset
   val nodes : state -> T.t list
+  val edges : state -> (T.t * T.t * Defs.loc) list
 
   (** Extend [state] (default [empty poset]) with directed [≤] edges and
       close under reflexivity, transitivity, extrema, and the declared

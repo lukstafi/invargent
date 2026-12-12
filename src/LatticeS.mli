@@ -58,6 +58,30 @@ val satisfiable_exn :
 val implies_atom : ?poset:LatticeDefs.poset -> state -> LatticeDefs.atom -> bool
 val implies_cnj : ?poset:LatticeDefs.poset -> state -> LatticeDefs.formula -> bool
 
+(** Underlying inequalities and free variables stored in a state. *)
+val state_formula : state -> LatticeDefs.formula
+val state_vars : state -> Defs.VarSet.t
+
+(** Whether [st1] implies [st2] after exact existential projection onto
+    [keep_vars], falling back to {!find_witness} over [keep_vars] and
+    [state_vars st1] for any surviving hidden variables. *)
+val implies_projected :
+  ?poset:LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
+  state -> state -> bool
+
+(** Whether extending [st1] with [cnj] to [st2] adds a constraint on a
+    variable [r] satisfying [is_rigid] after exact existential projection of
+    variables [w] admitted by [can_elim r w]. Resolves prior [st1] local
+    aliases (preferring rigid representatives over visible ones), checks
+    whether [st1] alone witnesses the new obligations, and otherwise partitions
+    out atoms free of rigid and unaliased prior local variables before
+    verifying the remainder by implication or {!find_witness}. *)
+val specializes_rigid :
+  ?poset:LatticeDefs.poset ->
+  is_rigid:(Defs.var_name -> bool) ->
+  can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
+  state -> LatticeDefs.formula -> state -> bool
+
 (** Semantic equivalence of two lattice formulas under [poset] and optional
     [guard]. *)
 val equiv_formula :
