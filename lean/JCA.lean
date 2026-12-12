@@ -12,3 +12,4 @@ import JCA.Moves
 import JCA.Construction
 import JCA.Terms
 import JCA.Pivot
+import JCA.Unification
