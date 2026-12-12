@@ -81,6 +81,9 @@ val project_exists :
   OrderDefs.poset ->
   vars:Defs.VarSet.t -> OrderDefs.formula -> OrderDefs.formula
 
+(** Find an order term for each variable in [hidden] so that [premise]
+    implies the requirement after substitution. With [hidden = []],
+    returns [Some []] without checking implication. *)
 val find_witness :
   OrderDefs.poset ->
   premise:OrderDefs.formula ->

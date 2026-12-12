@@ -75,7 +75,7 @@ val elim_linear_private :
 val format_strengthened : Defs.var_name list -> Terms.formula -> string
 
 (** Check which index-sort atoms of [goal] are not entailed by [premise].
-    Checks syntactic equality before invoking [NumS], [OrderS], and [LatticeS]. *)
+    Checks syntactic equality before invoking [NumLogic], [OrderLogic], and [LatticeLogic]. *)
 val unimplied_checked :
   ?max_rows:int -> ?round_int:bool ->
   Terms.formula -> Terms.formula -> entailment

@@ -175,3 +175,9 @@
   NumLinear.ml
   NumQuery.ml)
  (action (run %{test} %{deps})))
+
+(rule
+ (alias runtest)
+ (package invargent)
+ (deps check_parser_conflicts.py Parser.mly)
+ (action (run python3 -B %{dep:check_parser_conflicts.py} %{bin:ocamlyacc} %{dep:Parser.mly})))
