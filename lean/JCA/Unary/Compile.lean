@@ -1,5 +1,5 @@
 import JCA.Unary.Equivalence
-import JCA.Unary.Numbering
+import JCA.Unary.Index
 
 namespace JCA.Unary.CNF
 open JCA.Words
@@ -10,6 +10,25 @@ local instance letters : DecidableEq A := fun a b => .isTrue (Subsingleton.elim 
 /-- 3-CNF with natural-number variables. Each identifier is a position
     in the list of literals. -/
 def compile (s : System A X) : ThreeSAT.Formula Nat := numbered (generate s)
+
+/-- Hash the wire kind, position and suffix length. Equality still
+    checks the full names, so unknowns need no hashing instance. -/
+def hashWire {A X : Type} : Wire A X → UInt64
+  | .fixed b => hash b
+  | .input _ i => mixHash 1 (hash i)
+  | .out _ t i => mixHash 2 (hash (t.length,i))
+  | .carry _ t i => mixHash 3 (hash (t.length,i))
+  | .prop _ t i => mixHash 4 (hash (t.length,i))
+  | .gen _ t i => mixHash 5 (hash (t.length,i))
+  | .relay _ t i => mixHash 6 (hash (t.length,i))
+
+local instance hashed : Hashable (Wire A X) := ⟨hashWire⟩
+
+def compileFast (s : System A X) := fastNumbered (generate s)
+
+@[csimp] theorem compile_eq : @compile = @compileFast := by
+  funext A X _ _ s
+  exact (fast_eq (generate s)).symm
 
 theorem compile_iff (s : System A X) : ThreeSAT.Sat (compile s) ↔ Unary.Sat s :=
   (numbered_iff _).trans (generate_iff s)
