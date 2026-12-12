@@ -24,3 +24,4 @@ import InvarGenT.Closure.Example
 import InvarGenT.Symbolic.Language
 import InvarGenT.Symbolic.Groups
 import InvarGenT.Symbolic.Miniscope
+import InvarGenT.Symbolic.Split
