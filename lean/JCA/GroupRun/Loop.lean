@@ -60,4 +60,48 @@ def flatOnto (f : Fin n → List α) (meter : ∀ i t, DAG.Run (f i ++ t) d) (ta
       intro h
       rw [iterate,ih,LowerRun.descend,List.flatMap_cons,List.append_assoc])
 
+/-- Charge a per-index minimum. This count follows the actual
+    accumulator through the loop, even with a changing state. -/
+theorem run_min (f : Fin n → α → α) (seed : α) (meter : ∀ i x, DAG.Run (f i x) d)
+    (cost : Fin n → Nat) (le : ∀ i x, cost i ≤ (meter i x).ticks + 4) :
+    iterate (fun i t => cost i + t) 0 n (Nat.le_refl _) ≤ (run f seed meter).ticks := by
+  suffices ∀ fuel k h v eq t upper,
+      iterate (fun i u => cost i + u) 0 k (by omega) ≤ t →
+      iterate (fun i u => cost i + u) 0 n (Nat.le_refl _) ≤
+        (go f seed meter fuel k h v eq t upper).ticks from this n 0 _ _ _ _ _ (Nat.le_refl _)
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro k h v eq t upper lo
+    rw [go]
+    simp only [Nat.add_zero] at h
+    subst k
+    exact Nat.le_succ_of_le lo
+  | succ fuel ih =>
+    intro k h v eq t upper lo
+    rw [go]
+    apply ih
+    rw [iterate]
+    have := le ⟨k,by omega⟩ v
+    omega
+
+theorem map_min (f : Fin n → α) (meter : ∀ i, DAG.Run (f i) d) (tail : List α) :
+    4*n ≤ (mapOnto f meter tail).ticks := by
+  have eq : ∀ k h, iterate (n := n) (fun _ t => 4 + t) 0 k h = 4*k := by
+    intro k
+    induction k <;> simp [iterate, *,Nat.mul_succ,Nat.add_comm 4 (4*_)]
+  rw [← eq n (Nat.le_refl _)]
+  exact run_min (fun i t => f i :: t) tail
+    (fun i t => LowerRun.Meter.step (meter i) (· :: t) 1) _ (by intros; omega)
+
+theorem flat_min (f : Fin n → List α) (meter : ∀ i t, DAG.Run (f i ++ t) d)
+    (tail : List α) (w : Fin n → Nat) (le : ∀ i t, 4*w i ≤ (meter i t).ticks) :
+    4 * ((LowerRun.indices n).map w).sum ≤ (flatOnto f meter tail).ticks := by
+  have eq : ∀ k h, iterate (fun i t => 4*w i + t) 0 k h =
+      4 * ((LowerRun.descend n k h).map w).sum := by
+    intro k
+    induction k <;> simp [iterate, *,LowerRun.descend,Nat.mul_add]
+  apply Nat.le_trans (Nat.le_of_eq (eq n (Nat.le_refl _)).symm)
+  exact run_min (fun i t => f i ++ t) tail meter _ (fun i t => Nat.le_add_right_of_le (le i t))
+
 end JCA.GroupRun.Loop
