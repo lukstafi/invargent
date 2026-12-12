@@ -9,10 +9,13 @@ malformed row widths):
 1. InvarGenT infers the types, the checker of #16 checks them, and the
    constraint is exported as constrained Horn clauses (-horn). Recorded:
    whether the program is accepted, the time, whether the inferred
-   signature is the expected one (the .gadti.target), how many type
+   signature is the expected one (the reference .gadti.target), how many type
    annotations the source has, and the SHA-256 of the completed .gadti after
    collapsing whitespace. For a failed or timed-out run, only the exact line
    "InvarGenT: Generated file <program>.gadti" confirms export completion.
+   The reference defaults to the program's own target. Only programs in
+   ANNOTATED_REFERENCES use a sibling's target, which must exist for an
+   accepted program. Manifest notes do not select a target.
    Target comparison reads the printed tokens in .gadti and .gadti.target
    through `signature_tokens`, skipping spacing and ordinary comments and
    normalizing lexer aliases per `LEXER_ALIASES` while keeping doc comments
@@ -395,6 +398,10 @@ def normalize_flags(flags):
 KNOWN_TIERS = frozenset({"dsolve", "gadt", "sprint"})
 UNANNOTATED_TIERS = frozenset({"dsolve", "gadt"})
 KNOWN_TAGS = frozenset({"cyclic"})
+ANNOTATED_REFERENCES = {
+    "liquid_simplex_step_3": "liquid_simplex_step_3_annotated",
+    "non_pointwise_fd_comp_harder": "non_pointwise_fd_comp_harder_annotated",
+}
 
 
 def parse_tags(raw, *, program="?"):
@@ -1490,19 +1497,21 @@ def evaluate(row, args, solvers):
         normalized_signature = normalize(signature) if signature is not None else None
         res["signature_sha256"] = signature_sha256(normalized_signature)
         if status == 0:
-            target = os.path.join(EXAMPLES, name + ".gadti.target")
+            reference = ANNOTATED_REFERENCES.get(name)
+            target = os.path.join(EXAMPLES, (reference or name) + ".gadti.target")
             if signature is not None:
                 vals = VALUE_SIGNATURE.findall(without_comments_and_strings(signature))
                 res["definitions"] = len(vals)
                 res["existential_signature"] = int(any("∃" in val for val in vals))
             # The examples #38 turned into rejections have no target, so
             # an acceptance of one is recorded rather than compared.
-            if not os.path.exists(target):
+            if reference is None and not os.path.exists(target):
                 res["expected_type"] = "no target"
             else:
+                expected = read_text(target, newline="")
                 res["expected_type"] = ("yes" if signature is not None and
                                         signature_tokens(signature) ==
-                                        signature_tokens(read_text(target, newline="")) else "no")
+                                        signature_tokens(expected) else "no")
         if res["invargent"] != "accepts" or st is None:
             return res
         res.update({k: st[k] for k in st})

@@ -414,6 +414,28 @@ let c2_disjelim_and_neg_tests =
              Printf.sprintf "%d:%s" idx (formula_str f)) brs))
     | Error (e, _) -> "Error:" ^ Printexc.to_string e in
   [
+    "#601: disjelim keeps the bound from an Opti with a zero arm" >:: (fun () ->
+      let n = iv "n" in
+      let bvs = vars_of_list [k; n] in
+      let zero = Cst (0, 1) and t = diff (vterm k) (vterm n) in
+      let bound = Leq (vterm k, vterm n, at 1) in
+      let remainder f = snd (N.solved_form empty_q ~keep:VarSet.empty ~bvs f) in
+      let join atom =
+        let branches = [[], [atom]; [], [replace_loc_atom (at 2) atom]] in
+        match N.disjelim empty_q ~target_vs:bvs ~preserve:bvs ~bvs
+                ~param_bvs:VarSet.empty ~guess:false ~initstep:false branches with
+        | Error (e, _) -> raise e
+        | Ok (_, _, ans, _) -> remainder ans in
+      let opti = Opti (zero, t, at 1) and sub = Subopti (zero, t, at 1) in
+      assert_equiv "both branches imply k ≤ n" [bound] (join opti);
+      assert_same_formula "min (0, k - n) ≤ 0" [] (join sub);
+      (* The numeric join can already produce a Leq. Exercise the final
+         simplification with the original extrema as well. *)
+      assert_same_formula "max (0, k - n) = 0" [bound] (remainder [opti]);
+      assert_same_formula "right arm vanishes under i = j" [bound]
+        (remainder [Eq (vterm i, vterm j, loc); Opti (t, diff (vterm i) (vterm j), at 1)]);
+      assert_same_formula "Subopti adds no bound" [] (remainder [sub]));
+
     "c2: disjelim affine fit modes (Observe and Recover)" >:: (fun () ->
       let disjelim_ok label = function
         | Ok (_, _, ans, _) -> ans

@@ -43,7 +43,9 @@ The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
 The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{}, Eldarica \NEldaricaVersion{} and Golem \NGolemVersion.
 A second-machine run at the same commit \texttt{2bccc11} on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every non-timing field across all 1,195 paired rows of the four tables.
-That agreement covers every verdict, expected-type check, normalized signature digest, Horn export count, and CHC solver outcome across the 250 manifest programs, every outcome and signature across the 61 floor-division rows, every solver verdict, entry-clause comparison, answer check, and prediction across the 126 unconstrained-entry problems, and all 758 ablation rows (250 default runs and 508 non-default cells).
+That agreement covers every verdict, normalized signature digest, Horn export count, and CHC solver outcome across the 250 manifest programs, every outcome and signature across the 61 floor-division rows, every solver verdict, entry-clause comparison, answer check, and prediction across the 126 unconstrained-entry problems, and all 758 ablation rows (250 default runs and 508 non-default cells).
+The expected-type checks also agree at that revision.
+The two comparisons against annotated siblings reported below were made afterward.
 Manifest runs taking at least 1\,s take a median 1.04 times as long on Linux (0.88--1.12$\times$).
 
 \subsection{Q1: Coverage}
@@ -69,9 +71,13 @@ The value restriction~(\S\ref{sec:types}) refuses \NAllValueRestriction{} progra
 Parsing rejects \NAllParseErrors{} (\NParseErrorList).
 The quicksort file contains untranslated OCaml.
 
-When the type is accepted and is not the expected one, it is still a checked typing.
-There are \NAllUnexpected{} such cases.
-\pending{Classify the \NAllUnexpected{} cases: whether each inferred type is weaker than the expected one, stronger, or incomparable. The checker guarantees only that each is a typing.}
+The inferred signature differs from its reference in \NAllUnexpected{} accepted programs.
+There are \NAllNoTarget{} accepted programs without a reference.
+For \texttt{fd\_comp} in \texttt{non\_pointwise\_fd\_comp\_harder}, inference specializes the reference $\tc{FunDesc}(c,b) \to \tc{FunDesc}(b,a) \to \tc{FunDesc}(c,a)$ to $c=b$, giving a strictly less general type.
+For \texttt{enter\_var} in \texttt{liquid\_simplex\_step\_3}, the inferred type admits negative indices on the third argument and leaves the result index unconstrained.
+The reference requires a nonnegative index on the third argument and bounds the result from below and above.
+Neither type is an instance of the other.
+The references come from the corresponding \texttt{\_annotated} rows in the Sprint tier of Table~\ref{tab:full}, where both programs check at their written types.
 
 \subsection{Q2: The checker}
 

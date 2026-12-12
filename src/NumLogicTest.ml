@@ -734,6 +734,24 @@ let tests = "NumLogic" >::: [
           "i ≤ j + 10 ∧ j ≤ n + 10 ∧ i ≤ k ∧ k ≤ n";
         check "k-loose small"
           "i ≤ k + 10 ∧ k ≤ n + 10 ∧ i ≤ j ∧ j ≤ n");
+      "#606: ExactSideTable disjelim keeps a representable bound below a wide offset" >:: (fun () ->
+        let ms1 = string_of_int (max_int - 1) in
+        let l1 = v "l1" and l2 = v "l2" in
+        (* Eliminating k0 gives l2 a coefficient with denominator M*(M-1),
+           so disjelim uses ExactSideTable. The i-to-n offset 2*M hides the
+           weaker path through k unless the fold supplies a representable offset. *)
+        let brs = [
+          [], numeric_formula
+            ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n ∧ i ≤ k ∧ k ≤ n" ^
+             " ∧ l1 + 1/" ^ ms ^ " l2 ≤ k0 ∧ k0 ≤ 1/" ^ ms1 ^ " l2");
+          [], numeric_formula "i ≤ m";
+        ] in
+        let preserve = vars_of_list [i; j; k; m; n; l1; l2] in
+        let _, _, ans, _ = disjelim q ~target_vs:(VarSet.singleton i)
+            ~preserve ~bvs:VarSet.empty ~param_bvs:VarSet.empty
+            ~guess:false ~initstep:false brs in
+        assert_bool "i <= max(n, m) survives the unrepresentable i + 2*M <= n"
+          (implies_cnj (satisfiable_exn ans) (numeric_formula "i ≤ max(n, m)")));
       "transitive_cl keeps tighter direct and transitive inequality edges" >:: (fun () ->
         let check_direct label atoms =
           let out = transitive_cl q atoms in

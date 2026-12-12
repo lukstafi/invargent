@@ -6480,6 +6480,10 @@ test (let rec g : Integer = 1 in g)
         let _, annot_eq = infer_source equal_src in
         Checker.check_program annot_eq;
         ignore (compile_exported_ml ~drop_assert_false:false annot_eq));
+      "#593: external type with two type parameters compiles" >:: (fun () ->
+        let _, annot = infer_source
+            "external type Pair : type * type = \"'a * 'b\"" in
+        ignore (compile_exported_ml annot));
       run_example
         ~description:"#260: single-clause assert-false lambda bound by local let compiles and runs"
         "local_let_assert_false";

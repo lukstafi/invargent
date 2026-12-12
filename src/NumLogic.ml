@@ -1053,36 +1053,38 @@ let pr_transitive_cl (type k t)
     edges [] in
   pr_ineqn ppf ineqn
 
+(* Keep closure offsets exact for lookup. The fold offers rows that can
+   become extremum arms, so weaken offsets that cannot fit in one term. *)
+let fold_side_bound unsplit ~cmp_v f k (cst, lc as entry) acc =
+  let entry =
+    if num_fits_int cst || can_expand_term (unsplit ~cmp_v (k, cst, lc)) then
+      entry
+    else
+      match representable_lower_bound cst with
+      | Some rcst -> rcst, lc
+      | None -> entry in
+  f k entry acc
+
 module TermSideTable : SideTable = struct
   type key = term * term
   type t = (var_name -> var_name -> int) * (key, num * loc) Hashtbl.t
   let build ~cmp_v ws =
     cmp_v, ineq_transitive_cl ~cmp_v (List.map expand_sides_cst ws)
   let find_opt (_, edges) k = Hashtbl.find_opt edges k
-  let fold f (cmp_v, edges) acc =
-    Hashtbl.fold
-      (fun k (cst, lc as entry) acc ->
-         let entry =
-           if num_fits_int cst ||
-              can_expand_term (unexpand_sides_cst ~cmp_v (k, cst, lc)) then
-             entry
-           else
-             match representable_lower_bound cst with
-             | Some rcst -> rcst, lc
-             | None -> entry in
-         f k entry acc)
-      edges acc
   let unsplit = unexpand_sides_cst
+  let fold f (cmp_v, edges) acc =
+    Hashtbl.fold (fold_side_bound unsplit ~cmp_v f) edges acc
 end
 
 module ExactSideTable : SideTable = struct
   type key = (mon * num) list * (mon * num) list
-  type t = (num * loc) CombPairMap.t
-  let build ~cmp_v:_ ws =
-    w_transitive_cl (List.map split_sides_w ws)
-  let find_opt tbl k = CombPairMap.find_opt k tbl
-  let fold = CombPairMap.fold
+  type t = (var_name -> var_name -> int) * (num * loc) CombPairMap.t
+  let build ~cmp_v ws =
+    cmp_v, w_transitive_cl (List.map split_sides_w ws)
+  let find_opt (_, edges) k = CombPairMap.find_opt k edges
   let unsplit = unsplit_sides_w
+  let fold f (cmp_v, edges) acc =
+    CombPairMap.fold (fold_side_bound unsplit ~cmp_v f) edges acc
 end
 
 let choose_side_table all_fit =
