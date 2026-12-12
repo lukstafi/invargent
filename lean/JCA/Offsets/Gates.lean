@@ -89,10 +89,9 @@ theorem succ_height (t : Tree rank) : height t + 1 = t.nodes := by
   cases t
   simp [height,Tree.nodes]
 
-theorem backward (mono : Monadic.Mono rank)
-    (ok : HasAnswer (pre s (sample s gs)) (post s (checks s gs))) :
-    ∃ l, ∀ j, arithmetic l (gs j) := by
-  obtain ⟨a,b,lo,hi,sum⟩ := decode s mono ok
+theorem arithmetic_of {a b} (lo : Holds (checks s gs) a) (hi : Holds (sample s gs) b)
+    (sum : ∀ i, (b (y i)).nodes + 1 = (a (z i)).nodes + (b (h i)).nodes) :
+    ∀ j, arithmetic (fun i => height (a (z (Fin.castAdd k i)))) (gs j) := by
   obtain ⟨pin,tie⟩ := (sample_iff ..).mp hi
   have fixed (i : Fin m) :
       (b (y (Fin.castAdd k i))).nodes = (a (z (Fin.castAdd k i))).nodes := by
@@ -102,7 +101,8 @@ theorem backward (mono : Monadic.Mono rank)
   let l (i : Fin m) := height (a (z (Fin.castAdd k i)))
   have read (i : Fin m) : (a (z (Fin.castAdd k i))).nodes = l i + 1 :=
     (succ_height _).symm
-  refine ⟨l,fun j => ?_⟩
+  change ∀ j, arithmetic l (gs j)
+  intro j
   have d := congrArg Tree.nodes ((checks_iff ..).mp lo j)
   have c := tie j
   cases eq : gs j with
@@ -116,6 +116,19 @@ theorem backward (mono : Monadic.Mono rank)
     simp only [eq,test,data,eval_lift,eval_step,Pattern.eval,base_size,
       Tandem.Growth.next_nodes,read,arithmetic] at d ⊢
     omega
+
+theorem observed (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire (m+k) ⊕ B)}
+    (answer : Answers (pre s (sample s gs)) (post s (checks s gs)) (projects E))
+    {a} (sat : projects E a) (d : Holds (meet rank (m+k)) a) :
+    ∀ j, arithmetic (fun i => height (a (z (Fin.castAdd k i)))) (gs j) := by
+  obtain ⟨b,lo,hi,sum⟩ := readout s mono answer sat d
+  exact arithmetic_of s gs lo hi sum
+
+theorem backward (mono : Monadic.Mono rank)
+    (ok : HasAnswer (pre s (sample s gs)) (post s (checks s gs))) :
+    ∃ l, ∀ j, arithmetic l (gs j) := by
+  obtain ⟨a,b,lo,hi,sum⟩ := decode s mono ok
+  exact ⟨_,arithmetic_of s gs lo hi sum⟩
 
 theorem length_iff [Subsingleton A] (g : Gate A (Fin m)) (σ : Fin m → List A) :
     g.Holds σ ↔ arithmetic (fun x => (σ x).length) g := by

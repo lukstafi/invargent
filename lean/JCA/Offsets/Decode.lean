@@ -37,11 +37,11 @@ theorem effect (mono : Monadic.Mono rank) (p : Pattern rank H) {x} (hit : occurs
 
 /-- In the second witness the input and output lengths differ by
     exactly the datum length from the first witness, excluding its leaf. -/
-theorem decode (mono : Monadic.Mono rank) (ok : HasAnswer (pre s sample) (post s low)) :
-    ∃ a b, Holds low a ∧ Holds sample b ∧
+theorem readout (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire n ⊕ B)}
+    (answer : Answers (pre s sample) (post s low) (projects E))
+    {a} (sat : projects E a) (d : Holds (meet rank n) a) :
+    ∃ b, Holds low a ∧ Holds sample b ∧
       ∀ i, (b (y i)).nodes + 1 = (a (z i)).nodes + (b (h i)).nodes := by
-  obtain ⟨B,E,answer⟩ := ok
-  obtain ⟨a,sat,d⟩ := (answer false).1
   obtain ⟨b,sat',e⟩ := (answer true).1
   obtain ⟨Q,pres⟩ := presents_of_sat sat
   rw [pres.eq] at sat sat' answer
@@ -52,7 +52,7 @@ theorem decode (mono : Monadic.Mono rank) (ok : HasAnswer (pre s sample) (post s
   obtain ⟨φ,hb⟩ := sat'
   let Z (x) := change (a (z x)) (b (z x))
   let Y (x) := change (a (z x)) (b (y x))
-  refine ⟨a,b,lo,ex,fun i => ?_⟩
+  refine ⟨b,lo,ex,fun i => ?_⟩
   let v := change s.base (b (h i))
   suffices v = Y i by
     simp only [v,Y,change,base_size] at this
@@ -83,5 +83,12 @@ theorem decode (mono : Monadic.Mono rank) (ok : HasAnswer (pre s sample) (post s
     rw [val,effect mono _ hit,← ha,← hb,(meet_iff _).mp d,(down_iff ..).mp shift]
     simp only [Y,change,nodes,power,List.length_replicate]
     omega
+
+theorem decode (mono : Monadic.Mono rank) (ok : HasAnswer (pre s sample) (post s low)) :
+    ∃ a b, Holds low a ∧ Holds sample b ∧
+      ∀ i, (b (y i)).nodes + 1 = (a (z i)).nodes + (b (h i)).nodes := by
+  obtain ⟨B,E,answer⟩ := ok
+  obtain ⟨a,sat,d⟩ := (answer false).1
+  exact ⟨a,readout s mono answer sat d⟩
 
 end JCA.Offsets
