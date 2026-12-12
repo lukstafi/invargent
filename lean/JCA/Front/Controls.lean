@@ -47,4 +47,31 @@ example : ¬Words.Solvable (run b).1.2 := mt (boundary _).mp (by decide)
 set_option maxRecDepth 4096 in
 example : counts a = (24,13,87,1343) := by rfl
 
+/-- Both rows ask for x = x. The second also assumes it, so the two
+    final reachability queries refer to different stages. -/
+private def self : Constraint rank (Fin 1) := [⟨.hole 0,.hole 0⟩]
+
+private def rows (universal : Bool) :=
+  prepareRun (fun _ => universal = true) mono symbols [false,true]
+    (fun i => if i then self else []) (fun _ => self)
+
+def rowCounts (universal : Bool) :=
+  let t := rows universal
+  (t.result.logic.length, t.result.links.length, t.result.words.map (·.1.length), t.ticks)
+
+-- An existential word has a shared part before its local part.
+set_option maxRecDepth 4096 in
+example : rowCounts false = (384,4,[2,2,2],2031) := by rfl
+set_option maxRecDepth 4096 in
+example : rowCounts true = (385,4,[1,1,1],2037) := by rfl
+
+/-- The unconditional clauses for the variable's diagonal record
+    reflexivity at stage zero, then the goal in that row. -/
+def diagonal := (rows true).result.logic.filterMap fun
+  | [(.path i k (.inr _) (.inr _),true)] => some (i,k)
+  | _ => none
+
+set_option maxRecDepth 4096 in
+example : diagonal = [(false,0),(false,2),(true,0),(true,3)] := by rfl
+
 end JCA.Front.Controls
