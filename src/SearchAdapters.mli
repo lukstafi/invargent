@@ -1,8 +1,8 @@
-(** Adapters plugging the existing index sort solvers and legacy numeric
-    checks into {!Invargent_search} (#349).
+(** Temporary differential-testing adapters plugging the legacy sort solvers
+    and {!Shadow_num_sort} comparator into {!Invargent_search} (#349).
 
-    Lives outside [invargent_search] (in [invargent_driver]) so the new search
-    library stays independent of [invargent_old_search] and its global flags.
+    Lives in [invargent_driver] above both searches; permanent native wiring
+    lives in {!SearchWiring} inside [invargent_native].
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

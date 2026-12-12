@@ -112,12 +112,12 @@ let separate_sep_subst_classified ?(avoid=VarSet.empty) ?keep ?bvs
                     (keep_uni || not (q.uni_v v))) sb in
   let sb_ty = filter cnj_typ in
   let sb_num, _, cnj_num, eq_kinds =
-    NumS.separate_subst_classified q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
+    NumLogic.separate_subst_classified q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
   let sb_num = filter sb_num in
   let sb_ord, _, cnj_ord =
-    OrderS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
+    OrderLogic.separate_subst (OrderDefs.current_order ()) q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
   let sb_lat, _, cnj_lat =
-    LatticeS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_lat in
+    LatticeLogic.separate_subst (LatticeDefs.current_lattice ()) q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_lat in
   let more_sb = varmap_merge sb_num (varmap_merge sb_ord sb_lat) in
   let sb = update_sb ~more_sb sb_ty in
   sb, eq_kinds,
@@ -135,9 +135,9 @@ let separate_subst_classified ?avoid ?keep ?bvs ?(keep_uni=false) ~apply q phi =
       (solve ~use_quants:false q phi) in
   assert (VarMap.is_empty cnj_typ);
   sb, eq_kinds,
-  NumS.formula_of_sort cnj_num @
-  OrderS.formula_of_sort cnj_ord @
-  LatticeS.formula_of_sort cnj_lat @ cnj_so
+  NumLogic.formula_of_sort cnj_num @
+  OrderLogic.formula_of_sort cnj_ord @
+  LatticeLogic.formula_of_sort cnj_lat @ cnj_so
 
 let separate_subst ?avoid ?keep ?bvs ?keep_uni ~apply q phi =
   let sb, _, phi =
@@ -153,14 +153,16 @@ let check_sep_sat ?(bound_base = true) sep =
     num_cn = [] ||
     let base_sat =
       if bound_base then
-        try Aux.is_right (NumS.satisfiable ~max_rows:!NumS.search_max_rows num_cn)
-        with NumS.Projection_limit _ -> true
+        try Aux.is_right (NumLogic.satisfiable ~max_rows:!GuardBudget.search_max_rows num_cn)
+        with NumLogic.Projection_limit _ -> true
            | Failure msg when msg = "int_of_big_int" -> true
-      else Aux.is_right (NumS.satisfiable num_cn) in
+      else Aux.is_right (NumLogic.satisfiable num_cn) in
     base_sat &&
-    NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows num_cn in
-  let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
-  let lat_sat = lat_cn = [] || Aux.is_right (LatticeS.satisfiable lat_cn) in
+    NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows num_cn in
+  let ord_sat =
+    ord_cn = [] || Aux.is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) ord_cn) in
+  let lat_sat =
+    lat_cn = [] || Aux.is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) lat_cn) in
   if num_sat && ord_sat && lat_sat then
     let sort =
       if num_cn = [] && ord_cn = [] && lat_cn = [] then Type_sort
@@ -765,7 +767,7 @@ let necessary_contract gamma anchor body =
     if ready <> [] then close (List.fold_left
         (fun acc (_, part) -> collect acc part) (facts, rest) ready) else
     let shared = VarMap.filter (fun v _ -> VarSet.mem v captured) solved.cnj_typ in
-    let arrow = apply anchor and phi = to_formula shared @ NumS.formula_of_sort solved.cnj_num in
+    let arrow = apply anchor and phi = to_formula shared @ NumLogic.formula_of_sort solved.cnj_num in
     let vs = VarSet.diff (VarSet.union (fvs_typ arrow) (fvs_formula phi)) captured in
     Some (VarSet.elements vs, phi, arrow) in
   try close (collect ([], []) body)
@@ -841,7 +843,7 @@ let guard_context contracts observations =
       | _ -> added, opening :: waiting in
     let added, waiting = List.fold_left open_one ([], []) openings in
     if added <> [] then close (List.rev_append added facts, waiting) else
-    match NumS.satisfiable solved.cnj_num with
+    match NumLogic.satisfiable solved.cnj_num with
     | Left _ -> None
     | Right state -> Some (state, !boundaries) in
   try close (List.fold_left observe ([], []) observations)
@@ -849,7 +851,7 @@ let guard_context contracts observations =
      | Failure msg when msg = "int_of_big_int" -> None
 
 let excludes_comparisons state comparisons =
-  try match NumS.satisfiable ~state comparisons with Left _ -> true | Right _ -> false
+  try match NumLogic.satisfiable ~state comparisons with Left _ -> true | Right _ -> false
   with Failure msg when msg = "int_of_big_int" -> false
 
 let integer_complement = function
@@ -886,7 +888,7 @@ let remaining_comparison mode context conditions =
        None
      | _ :: _ :: _, Probe_boundaries _ ->
        let probes = map_some (fun eq ->
-           try match NumS.satisfiable ~state [eq] with
+           try match NumLogic.satisfiable ~state [eq] with
              | Left _ -> None | Right boundary -> Some boundary
            with Failure msg when msg = "int_of_big_int" -> None) boundaries in
        (match List.filter (fun (_, neg) ->
@@ -938,7 +940,7 @@ let outside_bands loc value bands =
       let i,l,left = alias lo and j,h,right = alias hi in
       add_vars [i;j] vs, Subopti (side l r,side r h,loc)::left::right::phi in
   let vars,atoms = List.fold_left outside (VarSet.singleton x,[link]) bands in
-  vars,NumS.formula_of_sort atoms
+  vars,NumLogic.formula_of_sort atoms
 
 (* None denotes zero, Some i the numeric index at parameter position i.
    A bound enters a round only after every constructor justifies it from
@@ -946,7 +948,7 @@ let outside_bands loc value bands =
 let index_bound args loc (left,right) =
   let term = function
     | None -> NumDefs.Cst (0,1)
-    | Some i -> NumS.num_of (List.nth args i) in
+    | Some i -> NumLogic.num_of (List.nth args i) in
   NumDefs.Leq (term left,term right,loc)
 
 (* Extract numeric facts from a constructor guard without requiring solved
@@ -984,14 +986,14 @@ let constructor_value_bounds decls =
     let next = List.map (fun (name,_,rules,pool) ->
         let checks = List.map (fun (guard,fields,args,loc) ->
             match
-              try Some (NumS.satisfiable (guard @ concat_map (child loc) fields))
-              with NumS.Projection_limit _ -> None
+              try Some (NumLogic.satisfiable (guard @ concat_map (child loc) fields))
+              with NumLogic.Projection_limit _ -> None
             with
             | None -> fun _ -> false
             | Some (Left _) -> fun _ -> true
             | Some (Right state) -> fun bound ->
-              try NumS.implies_cnj state [index_bound args loc bound]
-              with NumS.Projection_limit _ -> false) rules in
+              try NumLogic.implies_cnj state [index_bound args loc bound]
+              with NumLogic.Projection_limit _ -> false) rules in
         let prior = List.assoc name previous in
         name, List.filter (fun bound -> List.mem bound prior ||
             List.for_all (fun check -> check bound) checks) pool)
@@ -2026,7 +2028,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                  let witnesses,post,value = open_package k package loc in
                  (match value with
                   | TCons (n,[r]) when n=integertype ->
-                    let vars,phi = outside_bands loc (NumS.num_of r) bands in
+                    let vars,phi = outside_bands loc (NumLogic.num_of r) bands in
                     VarSet.union bs (VarSet.union fresh (VarSet.union witnesses vars)),
                     Eqty (tb0,value,loc) :: premises @ post @ phi
                   | _ -> bs,entered)
@@ -2083,7 +2085,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let args = List.map (fun v -> TVar v) vs in
           vars_of_list vs, args, Eqty (TCons (name,args),scrutinee,pat_loc p) in
         let shape,_,required = instance () and vars,args,matched = instance () in
-        let facts = NumS.formula_of_sort (List.map (index_bound args (pat_loc p)) bounds) in
+        let facts = NumLogic.formula_of_sort (List.map (index_bound args (pat_loc p)) bounds) in
         cn_and pcns (Ex (shape,A [required])), VarSet.union bs vars, matched :: facts @ prem in
     (*[* Format.printf "constr_gen-aux_cl: [%d] t1=%a@ t2=%a@ t3=%a@ bs=%a@ prem=%a@\n%!"
       count pr_ty t1 pr_ty t2 pr_ty t3 pr_vars bs pr_formula prem; *]*)
@@ -2274,7 +2276,7 @@ let observed_bands arrow body bands =
     let child = visit env [] in
     match expr with
     | Var (x,lc) -> (match guard_operand env expr with
-        | Some (TCons (n,[t])) when n=integertype -> Hashtbl.replace bindings (x,lc) (NumS.num_of t)
+        | Some (TCons (n,[t])) when n=integertype -> Hashtbl.replace bindings (x,lc) (NumLogic.num_of t)
         | _ -> ())
     | Lam (_,arms,_) | ExLam (_,arms,_) ->
       let input,tail = match args with a::rest -> a,rest | [] -> None,[] in
@@ -3118,13 +3120,13 @@ let hole_reports ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observ
       if requires = [] then []
       else
         try
-          let state = NumS.satisfiable_exn ?max_rows (numeric given) in
+          let state = NumLogic.satisfiable_exn ?max_rows (numeric given) in
           List.filter (function
-              | Terms.A (Num_atom a) -> not (NumS.implies_cnj ?max_rows state [a])
+              | Terms.A (Num_atom a) -> not (NumLogic.implies_cnj ?max_rows state [a])
               | atom ->
                 let plain = replace_loc_atom dummy_loc in
                 not (List.exists (fun g -> plain g = plain atom) given)) requires
-        with Contradiction _ | NoAnswer _ | NumS.Projection_limit _
+        with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
            | Failure _ -> requires in
     let nice_typ = hvsubst_typ nice_sb and nice = hvsubst_formula nice_sb in
     let goal = nice_typ goal in
@@ -3208,7 +3210,7 @@ let hole_reports ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observ
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let extra_scrut = Option.map fst h.hole_cases in
-    let max_rows = Option.map (fun _ -> !NumS.search_max_rows) h.hole_cases in
+    let max_rows = Option.map (fun _ -> !GuardBudget.search_max_rows) h.hole_cases in
     let outer_report, raw_scrut_opt, scrut_shown_opt =
       report_resolved ?max_rows h ~given:base_given ~given_sep:base_given_sep
         ~requires:base_requires ~extra_scrut in
@@ -3416,16 +3418,17 @@ let recursive_answer_full ?(written=[]) ?(drop_implied_written=false) bvs loc ch
       let vs = fvs_atom atom in
       if not (VarSet.subset vs interface) then None
       else match kind with
-        | NumS.Nonlinear_eq ->
+        | NumLogic.Nonlinear_eq ->
           if not (VarSet.is_empty (VarSet.inter vs shape_fvs)) then Some atom
           else None
-        | NumS.Held_int_eq v ->
+        | NumLogic.Held_int_eq v ->
           if VarSet.mem v shape_fvs then Some atom else None
-        | NumS.Linear_eq -> None) residual_eqs in
+        | NumLogic.Linear_eq -> None) residual_eqs in
+  let lposet = LatticeDefs.current_lattice () in
   let ground_lattice = List.filter (function
       | Terms.A (Lattice_atom a) ->
         VarSet.is_empty (LatticeDefs.fvs_atom a) &&
-        not (LatticeS.implies_atom LatticeS.empty_state a)
+        not (LatticeLogic.implies_atom lposet LatticeLogic.empty_state a)
       | _ -> false) residual in
   let written = written @ formula_diff (integer_equations @ ground_lattice) written in
   (* The body used these atoms as premises. Solve them with the inferred
@@ -3453,11 +3456,11 @@ let recursive_answer_full ?(written=[]) ?(drop_implied_written=false) bvs loc ch
     if written = [] then phi else (
       (* A satisfiable inferred guard can become empty when restricted
          by the written guard. Check their conjunction, including extrema. *)
-      ignore (NumS.satisfiable_exn (numeric phi));
-      ignore (OrderS.satisfiable_exn (ordered phi));
-      ignore (LatticeS.satisfiable_exn (latticed phi));
+      ignore (NumLogic.satisfiable_exn (numeric phi));
+      ignore (OrderLogic.satisfiable_exn (OrderDefs.current_order ()) (ordered phi));
+      ignore (LatticeLogic.satisfiable_exn lposet (latticed phi));
       let non_ground_lat_state =
-        LatticeS.satisfiable_exn
+        LatticeLogic.satisfiable_exn lposet
           (List.filter (fun a -> not (VarSet.is_empty (LatticeDefs.fvs_atom a))) (latticed phi)) in
       List.filter (function
           | CFalse loc -> raise (Contradiction (Type_sort, "The written precondition is false", None, loc))
@@ -3465,7 +3468,7 @@ let recursive_answer_full ?(written=[]) ?(drop_implied_written=false) bvs loc ch
           | Terms.A (Order_atom a) -> not (VarSet.is_empty (OrderDefs.fvs_atom a))
           | Terms.A (Lattice_atom a) ->
             not (VarSet.is_empty (LatticeDefs.fvs_atom a))
-            || not (LatticeS.implies_atom non_ground_lat_state a)
+            || not (LatticeLogic.implies_atom lposet non_ground_lat_state a)
           | _ -> true) phi) in
   let sb = update_sb ~more_sb sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
@@ -3625,8 +3628,8 @@ let export_defs ~resolve ~skip ~name defs =
       if skip v then None else
         let wvar = name v in
         let t, wdef = match d with
-          | NumS.Opening_eq t -> t, WEq (num t)
-          | NumS.Opening_abs t -> t, WAbs t in
+          | NumLinear.Opening_eq t -> t, WEq (num t)
+          | NumLinear.Opening_abs t -> t, WAbs t in
         if not (subsort (NumDefs.term_sort t) (var_sort wvar)) then (
           valid := false; None)
         else (
@@ -3647,9 +3650,9 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
     (try
        let fvs,ren = freshening vs in
        let phi' = hvsubst_formula ren phi and ts' = List.map (hvsubst_typ ren) ts in
-       let eqs = List.map2 (fun t a -> NumDefs.Eq (NumS.num_of t,NumS.num_of a,loc)) ts' args in
+       let eqs = List.map2 (fun t a -> NumDefs.Eq (NumLogic.num_of t,NumLogic.num_of a,loc)) ts' args in
        let original = varmap_of_assoc (List.map2 (fun v w -> w,v) vs fvs) in
-       match NumS.instance_opening ~premise:(numeric_admission premise)
+       match NumLinear.instance_opening ~premise:(numeric_admission premise)
                ~hidden:(vars_of_list fvs) (eqs @ numeric_admission phi') loc with
        | None -> None
        | Some defs ->
@@ -3671,8 +3674,9 @@ let covers_numeric_alias actual written loc =
       List.for_all typ_is_numeric (ts @ us) &&
       not (VarSet.subset (fvs_formula phi) (fvs_typ result)) ->
     (try
-       let eqs = List.map2 (fun t u -> NumDefs.Eq (NumS.num_of t,NumS.num_of u,loc)) ts us in
-       NumS.cycle_alias ~premise:(numeric_admission premise) ~hidden:(vars_of_list vs)
+       let eqs = List.map2 (fun t u -> NumDefs.Eq (NumLogic.num_of t,NumLogic.num_of u,loc)) ts us in
+       NumLinear.cycle_alias ~budget:!GuardBudget.abd_timeout_count
+         ~premise:(numeric_admission premise) ~hidden:(vars_of_list vs)
          (eqs @ numeric_admission phi) loc
      with Not_found -> false)
   | _ -> false
@@ -3709,9 +3713,9 @@ let strictly_broader_guard (vs,old_guard,old_ty) (ws,new_guard,new_ty) =
     hvsubst_typ forward (return_type new_ty) = return_type old_ty &&
     let old = numeric_admission old_guard
     and fresh = numeric_admission (hvsubst_formula forward new_guard) in
-    match NumS.satisfiable old, NumS.satisfiable fresh with
+    match NumLogic.satisfiable old, NumLogic.satisfiable fresh with
     | Right old_state, Right new_state ->
-      NumS.implies_cnj old_state fresh && not (NumS.implies_cnj new_state old)
+      NumLogic.implies_cnj old_state fresh && not (NumLogic.implies_cnj new_state old)
     | _ -> false
   with Not_found | Contradiction _ -> false
 
@@ -3722,8 +3726,8 @@ let project_call_signature bound signature arrow =
   let vars = VarSet.diff (VarSet.inter (vars_of_list bound) (fvs_formula signature))
       (fvs_typ arrow) in
   if VarSet.is_empty vars then signature else
-  try match NumS.project_exists ~exact:false ~vars (numeric_admission signature) with
-    | [phi] -> NumS.formula_of_sort phi
+  try match NumLogic.project_exists ~exact:false ~vars (numeric_admission signature) with
+    | [phi] -> NumLogic.formula_of_sort phi
     | _ -> signature
   with Not_found -> signature
      | Failure msg when msg = "int_of_big_int" -> signature
@@ -3814,14 +3818,14 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
   preserving_fresh_ids @@ fun () ->
   let open NumDefs in
   let num_index = function
-    | TCons (n,[t]) when n=integertype -> NumS.num_of t
+    | TCons (n,[t]) when n=integertype -> NumLogic.num_of t
     | _ -> raise Not_found in
   let bare = function
     | Lin (1,1,v) when is_numeric_sort (var_sort v) -> v
     | _ -> raise Not_found in
   let substitution loc pairs =
     varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) pairs) in
-  let substitute loc pairs = NumS.subst_num_formula (substitution loc pairs) in
+  let substitute loc pairs = NumLogic.subst_num_formula (substitution loc pairs) in
   let vs,admission,arrow = scheme in
   let scope = vars_of_list vs and found = ref [] in
   iter_unconditional_arms arrow body (fun params bound _ -> function
@@ -3832,7 +3836,7 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
            if List.assq p opened <> Some i then raise Not_found;
            let tag = Extype i in
            let key = match return_type arrow with
-             | TCons (t,[k]) when t=tag -> bare (NumS.num_of k)
+             | TCons (t,[k]) when t=tag -> bare (NumLogic.num_of k)
              | _ -> raise Not_found in
            let _,phi,fields,_,formals = freshen_cns_scheme (Hashtbl.find sigma tag) in
            let result,formal = match fields,formals with
@@ -3888,14 +3892,14 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
                if not (VarSet.subset (VarSet.union (fvs_term output) (fvs_formula pre))
                          (vars_of_list formals)) then raise Not_found;
                let sb = substitution loc (List.combine formals (List.map operand args)) in
-               NumS.subst_num_formula sb pre, NumDefs.subst_term (fun _ _ t -> t) sb output
+               NumLogic.subst_num_formula sb pre, NumDefs.subst_term (fun _ _ t -> t) sb output
              | _ -> raise Not_found in
            let required = required @ substitute loc [result,output] post in
            let admission = numeric_admission admission in
            let indices = VarSet.add key (vars_of_map fvs_typ (arg_types arrow)) in
            if not (VarSet.subset (fvs_formula admission) (VarSet.inter scope indices)) then
              raise Not_found;
-           match NumS.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
+           match NumQuery.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
            | None -> ()
            | Some witness ->
              let refs = VarSet.elements scope |> List.map (fun v -> v,WScope v) in
@@ -3920,7 +3924,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
                                        List.mem x values ->
       (match List.assoc_opt f gamma with
        | Some ([i],[],Fun (TCons (n,[t]),TCons (b,[]))) when n=integertype && b=booltype ->
-         (match NumS.num_of t with Lin (1,1,v) -> v=i | _ -> false)
+         (match NumLogic.num_of t with Lin (1,1,v) -> v=i | _ -> false)
        | _ -> false)
     | _ -> false in
   let rec scan i integer key admission values = function
@@ -3929,14 +3933,14 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
       (match unwind_app rhs with
        | Var (f,_),args when f=name && List.length args=List.length (arg_types arrow) ->
          let matches = List.concat (List.map2 (fun ty arg -> match ty,arg with
-             | TCons (n,[t]),Num (k,_) when n=integertype -> [Eq (NumS.num_of t,Cst (k,1),loc)]
+             | TCons (n,[t]),Num (k,_) when n=integertype -> [Eq (NumLogic.num_of t,Cst (k,1),loc)]
              | ty,arg when not (has_num_sort ty) && data_literal arg -> []
              | _ -> raise Not_found) (arg_types arrow) args) in
          let facts = matches @ admission in
-         let sample facts = NumS.constant_witness ~max_rows:2000 ~integer key facts loc in
+         let sample facts = NumQuery.constant_witness ~max_rows:2000 ~integer key facts loc in
          let selected =
            let preferred = try sample (Eq (key,zero,loc) :: facts)
-             with NumS.Projection_limit _ -> None in
+             with NumLogic.Projection_limit _ -> None in
            match preferred with
            | Some c -> c
            | None ->
@@ -3952,10 +3956,10 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
   match return_type arrow with
   | TCons (Extype i,[t]) when typ_is_numeric t ->
     (try
-       let admission = numeric_admission admission and key = NumS.num_of t in
+       let admission = numeric_admission admission and key = NumLogic.num_of t in
        List.concat_map (fun e ->
            try scan i (typ_sort t = Int_sort) key admission [] e
-           with Not_found | NumS.Projection_limit _ -> []) tests
+           with Not_found | NumLogic.Projection_limit _ -> []) tests
      with Not_found | Contradiction _ -> []
         | Failure msg when msg = "int_of_big_int" -> [])
   | _ -> []
@@ -4002,12 +4006,12 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
                            | _ ->
                              match f_ty, const_int arg with
                              | TCons (m, [t]), Some c when m = integertype ->
-                               [eq (NumS.num_of t) (Cst (c, 1))]
+                               [eq (NumLogic.num_of t) (Cst (c, 1))]
                              | _ when not (has_num_sort f_ty) -> []
                              | _ -> raise Not_found)
                            (List.combine f_args args) in
                        let f_num = numeric_admission f_phi in
-                       Some (f_num @ arg_eqs @ same_inputs @ (eq value (NumS.num_of ret_t) :: post))
+                       Some (f_num @ arg_eqs @ same_inputs @ (eq value (NumLogic.num_of ret_t) :: post))
                      with Not_found -> None)
                   | _ -> None)
              | _ -> None) in
@@ -4015,7 +4019,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
         | None -> ()
         | Some facts ->
           let hidden = VarSet.diff (NumDefs.fvs_formula facts) slot_vars in
-          acc := NumS.project_exists ~exact:false ~vars:hidden facts :: !acc);
+          acc := NumLogic.project_exists ~exact:false ~vars:hidden facts :: !acc);
   !acc
 
 (* Collect guards from each recursive opening with unchanged numeric
@@ -4028,7 +4032,7 @@ let unconditional_call_bands ?(direct=false) name written body =
       | Literal n -> Cst (n,1)
       | Bound_value (x,_) when not (List.mem x shadowed) ->
         (match List.find_opt (fun (_, p) -> p = Some x) params with
-         | Some (TCons (n,[t]),_) when n = integertype -> NumS.num_of t
+         | Some (TCons (n,[t]),_) when n = integertype -> NumLogic.num_of t
          | _ -> raise Not_found)
       | Bound_value _ -> raise Not_found in
     try Option.map (map_band endpoint) (guard_band arm) with Not_found -> None in
@@ -4156,7 +4160,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
     | _ when typ_is_numeric left && typ_is_numeric right ->
-      [NumS.num_of left,NumS.num_of right]
+      [NumLogic.num_of left,NumLogic.num_of right]
     | Fun (a,b),Fun (c,d) -> align a c @ align b d
     | TCons (a,xs),TCons (b,ys) when a=b && List.length xs=List.length ys ->
       List.concat (List.map2 align xs ys)
@@ -4179,7 +4183,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
     let keys = vars_of_list output_slots in
     let witnesses = VarSet.diff (vars_of_list vars) keys in
     let value = match fields with
-      | [TCons (n,[t])] when n = integertype -> NumS.num_of t
+      | [TCons (n,[t])] when n = integertype -> NumLogic.num_of t
       | _ -> raise Not_found in
     let post = numeric_admission phi in
     let input_slots = List.map (fun (_,term) -> fresh_var (term_sort term)) inputs in
@@ -4194,7 +4198,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
       let matches = List.fold_left2 (fun phi term slot ->
           let term = hvsubst_term aliases term in
           if term=v slot then phi else eq term (v slot) :: phi) [] terms slots in
-      NumS.project_exists ?max_rows
+      NumLogic.project_exists ?max_rows
         ~vars:(VarSet.diff bound (varmap_domain aliases))
         (matches @ List.map (hvsubst_atom aliases) phi) in
     let inferred_terms,written_terms = List.split positions in
@@ -4212,8 +4216,8 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
     (* The rational premise can have points even when its integer indices
        leave no admitted input. A sampling miss leaves the proof open. *)
     let admitted_input pre =
-      try Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc)
-      with NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false in
+      try Option.is_some (NumQuery.constant_witness ~max_rows ~integer:true zero pre loc)
+      with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false in
     (* Both proofs need a constructor tree with closed, index-free types. *)
     let closed_constructor = function
       | [],[],fields,parent,[] -> Some (fields,parent)
@@ -4279,20 +4283,20 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
           let admitted = concat_map (fun cell ->
               let facts = pre @ cell in
               let hidden = VarSet.diff (fvs_formula facts) keys in
-              NumS.project_exists ~max_rows ~vars:hidden facts) written_cells in
-          let points = NumS.bounded_integer_points ~max_rows ~max_points:32 value
+              NumLogic.project_exists ~max_rows ~vars:hidden facts) written_cells in
+          let points = NumQuery.bounded_integer_points ~max_rows ~max_points:32 value
               (concat_map (fun facts -> List.map (fun alt -> facts @ alt) alternatives) admitted) loc in
           let guarded = concat_map (fun p ->
               let sb = VarMap.singleton result (p,loc) in
-              concat_map (fun alt -> NumS.project_exists ~max_rows ~vars:witnesses
-                  (NumS.subst_num_formula sb alt)) alternatives) points in
+              concat_map (fun alt -> NumLogic.project_exists ~max_rows ~vars:witnesses
+                  (NumLogic.subst_num_formula sb alt)) alternatives) points in
           admitted <> [] && List.for_all (fun facts ->
               let openings = List.filter_map (fun cell ->
-                  match NumS.satisfiable ~max_rows (facts @ cell) with
+                  match NumLogic.satisfiable ~max_rows (facts @ cell) with
                   | Left _ -> None
-                  | Right state -> Some (NumS.formula_of_state state,impossible)) guarded in
-              not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
-        with Not_found | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false in
+                  | Right state -> Some (NumLogic.formula_of_state state,impossible)) guarded in
+              not (NumQuery.conditional_satisfiable ~max_rows facts openings)) admitted
+        with Not_found | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false in
       if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
       then (ignore (enabled Strategy.exclude_bands); Refuted)
       else Unavailable
@@ -4308,13 +4312,13 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
            ∀x. F(x) → ∃k. adm(x,k) ∧ ∀r,w. post(k,r,w) → r ∉ ∪B.
          The result is therefore a witness under the key, never an
          observation fixed before it (#38). *)
-      ignore (NumS.satisfiable_exn original);
+      ignore (NumLogic.satisfiable_exn original);
       let alternatives = List.map (fun band -> inside value band @ post) bands in
       if alternatives = [] then Unavailable else
-      match NumS.common_result_check ~alternatives
+      match NumQuery.common_result_check ~max_rows:!GuardBudget.search_max_rows ~alternatives
           ~keys ~witnesses ~admissions:cells ~post:[] (original @ same_inputs) with
-      | NumS.Covered -> Admitted
-      | NumS.Uncovered _ ->
+      | NumQuery.Covered -> Admitted
+      | NumQuery.Uncovered _ ->
         (* A point pins the payload. Only sort-preserving definitions can
            eliminate further private integer witnesses for a refusal. *)
         let guarded = List.map (function
@@ -4322,7 +4326,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
               let facts = eq value (Cst (lo,1)) :: post in
               let keep = VarSet.diff (fvs_formula facts) witnesses in
               (try
-                 let _,_,residual = NumS.separate_subst empty_q ~keep ~apply:true facts in
+                 let _,_,residual = NumLogic.separate_subst empty_q ~keep ~apply:true facts in
                  let remaining = VarSet.inter witnesses (fvs_formula residual) in
                  if VarSet.exists (fun v -> var_sort v = Int_sort) remaining then raise Not_found;
                  residual
@@ -4343,13 +4347,14 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
                   VarMap.add slot (freshen_var slot) sb) VarMap.empty output_slots in
               let outer_cell = List.map (hvsubst_atom fresh_out) cell in
               let outer_pre = outer_cell @ decl @ same_inputs in
-              match NumS.satisfiable outer_pre with
+              match NumLogic.satisfiable outer_pre with
               | Left _ -> true
               | Right _ ->
                 if not !saw_admitted then saw_admitted := admitted_input outer_pre;
-                match NumS.common_result_check ~alternatives:guarded
+                match NumQuery.common_result_check ~max_rows:!GuardBudget.search_max_rows
+                    ~alternatives:guarded
                     ~keys ~witnesses ~admissions:necessary_cells ~post:[] outer_pre with
-                | NumS.Uncovered { exact = true; none_covered = true } -> true
+                | NumQuery.Uncovered { exact = true; none_covered = true } -> true
                 | _ -> false) necessary_cells in
           !saw_admitted && all_refuted in
         let test_refuted constructors =
@@ -4357,9 +4362,10 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
               witnesses_arm constructors call &&
               let test_pre = test_premises csts in
               admitted_input test_pre &&
-              match NumS.common_result_check ~alternatives:guarded
+              match NumQuery.common_result_check ~max_rows:!GuardBudget.search_max_rows
+                  ~alternatives:guarded
                   ~keys ~witnesses ~admissions:written_cells ~post:[] test_pre with
-              | NumS.Uncovered { exact = true; none_covered = true } -> true
+              | NumQuery.Uncovered { exact = true; none_covered = true } -> true
               | _ -> false) (Lazy.force calls) in
         if List.exists (fun (constructors,found) ->
             List.for_all (fun band -> List.mem band found) bands &&
@@ -4367,7 +4373,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
             (unconditional_call_bands name written body)
         then Refuted
         else Unavailable
-  with Not_found | Terms.Contradiction _ | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> Unavailable
+  with Not_found | Terms.Contradiction _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
@@ -4420,14 +4426,14 @@ type problem = {
   ctx : item_context;
   expr : Terms.uexpr;
   tests : Terms.uexpr list;
-  fits : NumS.fits;
+  fits : NumDefs.fits;
   bounds : guard_bounds;
   assertion_goals : assertion_goals;
   calls : call_policy;
   value_patterns :
     (Terms.pat * (Terms.cns_name * Defs.sort list * (int option * int option) list)) list;
   contract : (Terms.formula * Terms.typ) option;
-  guard_budget : NumS.guard_search_budget Lazy.t option;
+  guard_budget : GuardBudget.guard_search_budget Lazy.t option;
 }
 
 type answer =
@@ -4641,18 +4647,18 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
     make_layer
       ~on_enter:(fun p ->
           match p.fits.affine with
-          | NumS.Ordinary ->
-            { p with fits = { p.fits with affine = NumS.Observe (ref NumS.Unseen) } }
-          | NumS.Observe _ | NumS.Recover -> p)
+          | NumDefs.Ordinary ->
+            { p with fits = { p.fits with affine = NumDefs.Observe (ref NumDefs.Unseen) } }
+          | NumDefs.Observe _ | NumDefs.Recover -> p)
       [
         {
           switch = Some Strategy.affine_retry;
           ask = On_failure (fun p fail ->
               match p.fits.affine with
-              | NumS.Observe seen when !seen <> NumS.Unseen && retryable fail
-                                   && (not fail.refuted || !seen = NumS.Possible) ->
+              | NumDefs.Observe seen when !seen <> NumDefs.Unseen && retryable fail
+                                   && (not fail.refuted || !seen = NumDefs.Possible) ->
                 Some (fun () ->
-                    Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
+                    Problem ({ p with fits = { p.fits with affine = NumDefs.Recover } },
                              function
                              | Ok ans -> Keep ans
                              | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
@@ -4732,9 +4738,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
     make_layer
       ~on_enter:(fun p ->
           match p.fits.joint with
-          | NumS.Ordinary ->
-            { p with fits = { p.fits with joint = NumS.Observe (ref NumS.Unseen) } }
-          | NumS.Observe _ | NumS.Recover -> p)
+          | NumDefs.Ordinary ->
+            { p with fits = { p.fits with joint = NumDefs.Observe (ref NumDefs.Unseen) } }
+          | NumDefs.Observe _ | NumDefs.Recover -> p)
       ~on_escape:(fun p exn ->
           match exn with
           | Key_refuted ->
@@ -4743,8 +4749,8 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
                    flags = Defs.empty_solver_flags;
                    last = p;
                    refuted = false }
-          | NumS.Guard_search_limit _ ->
-            NumS.clear_abd_flags ();
+          | NumDefs.Guard_search_limit _ ->
+            Defs.clear_num_abd_flags ();
             let saved = Defs.save_solver_flags () in
             if Lazy.force refutation then (
               Defs.clear_solver_flags ();
@@ -4761,10 +4767,10 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
           switch = Some Strategy.joint_retry;
           ask = On_failure (fun p fail ->
               match p.fits.joint with
-              | NumS.Observe seen when !seen <> NumS.Unseen && retryable fail ->
+              | NumDefs.Observe seen when !seen <> NumDefs.Unseen && retryable fail ->
                 Some (fun () ->
-                    Problem ({ p with fits = { p.fits with joint = NumS.Recover;
-                                                           affine = NumS.Recover } },
+                    Problem ({ p with fits = { p.fits with joint = NumDefs.Recover;
+                                                           affine = NumDefs.Recover } },
                              function
                              | Ok ans -> Keep ans
                              | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
@@ -4788,7 +4794,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
      [Checker.simplify]), propagating child constraints on outer existentials
      across [Letin]/[Lam] scopes, and solves connected components of surviving
      [Order_sort] and [Lattice_sort] variables jointly via
-     [OrderS.find_witness] and [LatticeS.find_witness].
+     [OrderLogic.find_witness] and [SearchConfig.find_lattice_witness].
    - Emits only references accepted by [Checker.resolve_refs]: [WScope] for
      variables in [st.ren], [WOpened] for enclosing opened package bindings,
      and [WScheme] for unwitnessed parameters of a single-site component.
@@ -4797,7 +4803,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted =
    - Witnessing [Checker]'s private [constructor_parameters] variable for a
      discarded constructor with a compound result index is outside [uses].
    - When no term over legal references and constants satisfies the constraints
-     (or [OrderS.find_witness]/[LatticeS.find_witness] returns [None]), no
+     (or [OrderLogic.find_witness]/[SearchConfig.find_lattice_witness] returns [None]), no
      witness is emitted and [Checker] rejects with
      [Checker.Rejected { refuted = true; _ }]. *)
 let program_has_index_sorts (prog : program) =
@@ -5265,7 +5271,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         if VarSet.is_empty idx_bs then Some (ty_sb, solved.cnj_ord, solved.cnj_lat)
         else
           let idx_atoms =
-            OrderS.formula_of_sort solved.cnj_ord @ LatticeS.formula_of_sort solved.cnj_lat in
+            OrderLogic.formula_of_sort solved.cnj_ord @ LatticeLogic.formula_of_sort solved.cnj_lat in
           let _, idx_sb, rem = one_point ~priority:(fun _ -> 0) idx_bs idx_atoms in
           Some (compose_sb ty_sb idx_sb, order_atoms rem, lattice_atoms rem)
     with Contradiction _ -> None in
@@ -5287,7 +5293,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
            | None -> ()
            | Some (ty_sb, o_p, l_p) ->
              let o_p = o_p @ prem_ord and l_p = l_p @ prem_lat in
-             if is_right (OrderS.satisfiable o_p) && is_right (LatticeS.satisfiable l_p) then
+             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) o_p)
+                && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) l_p) then
                f o_p l_p (subst_wf ty_sb body))
         | WScope_frame (_, body) -> f prem_ord prem_lat body
         | _ -> ()) children in
@@ -5369,7 +5376,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         let projected =
           if VarSet.is_empty elim then !local_ord
           else
-            try OrderS.project_exists ~vars:elim !local_ord
+            try OrderLogic.project_exists (OrderDefs.current_order ()) ~vars:elim !local_ord
             with Contradiction _ -> !local_ord in
         List.filter (fun a -> ok_fvs (OrderDefs.fvs_atom a)) projected in
       let proj_lat =
@@ -5379,7 +5386,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         let projected =
           if VarSet.is_empty elim then !local_lat
           else
-            try LatticeS.project_consequences ~vars:elim !local_lat
+            try LatticeLogic.project_consequences (LatticeDefs.current_lattice ()) ~vars:elim !local_lat
             with Contradiction _ -> !local_lat in
         List.filter (fun a -> ok_fvs (LatticeDefs.fvs_atom a)) projected in
       if proj_ord <> [] then guarded_ord := (branch_o, proj_ord) :: !guarded_ord;
@@ -5390,8 +5397,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
              | None -> ()
              | Some (ty_sb, o_p, l_p) ->
                let branch_o' = o_p @ branch_o and branch_l' = l_p @ branch_l in
-               if is_right (OrderS.satisfiable (branch_o' @ prem_ord))
-                  && is_right (LatticeS.satisfiable (branch_l' @ prem_lat)) then
+               if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (branch_o' @ prem_ord))
+                  && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) (branch_l' @ prem_lat)) then
                  probe branch_o' branch_l' (subst_wf ty_sb body))
           | WScope_frame (_, body) -> probe branch_o branch_l body
           | _ -> ()) (List.map (subst_wf sb) sub) in
@@ -5400,8 +5407,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           (match decompose_prem ~subst_idx:true bs prem with
            | None -> ()
            | Some (ty_sb, o_p, l_p) ->
-             if is_right (OrderS.satisfiable (o_p @ prem_ord))
-                && is_right (LatticeS.satisfiable (l_p @ prem_lat)) then
+             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (o_p @ prem_ord))
+                && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) (l_p @ prem_lat)) then
                probe o_p l_p (subst_wf ty_sb body))
         | WScope_frame (_, body) -> probe [] [] body
         | _ -> ()) children;
@@ -5657,16 +5664,16 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           let comp_prem = extra_prem @ prem_ord in
           let result =
             if comp_branches = [] then
-              OrderS.find_witness ~premise:comp_prem ~scope:search_scope
-                ~hidden:comp_vars comp_req
+              OrderLogic.find_witness (OrderDefs.current_order ()) ~premise:comp_prem
+                ~scope:search_scope ~hidden:comp_vars comp_req
             else
               let poset = OrderDefs.current_order () in
               let scope_terms = List.map (fun v -> OrderDefs.OVar v) (VarSet.elements search_scope) in
               let const_terms = List.init (OrderDefs.poset_size poset) (OrderDefs.poset_term_of_id poset) in
               search_guarded ~step_limit:4096
                 ~subst_atom:OrderDefs.osubst_atom
-                ~sat:(OrderS.satisfiable ~poset)
-                ~implies:(OrderS.implies_cnj ~poset)
+                ~sat:(OrderLogic.satisfiable poset)
+                ~implies:(OrderLogic.implies_cnj poset)
                 ~candidates:(scope_terms @ const_terms)
                 ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
           match result with
@@ -5695,7 +5702,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           let comp_prem = extra_prem @ prem_lat in
           let result =
             if comp_branches = [] then
-              LatticeS.find_witness ~premise:comp_prem ~scope:search_scope
+              SearchConfig.find_lattice_witness ~premise:comp_prem ~scope:search_scope
                 ~hidden:comp_vars comp_req
             else
               let poset = LatticeDefs.current_lattice () in
@@ -5705,14 +5712,14 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                 LatticeDefs.Bot :: LatticeDefs.Top
                 :: List.init k (fun i -> LatticeDefs.Const (LatticeDefs.poset_name_of_id poset (i + 1))) in
               let seed_terms =
-                let from_uncond = match LatticeS.find_witness ~premise:comp_prem ~scope:search_scope
-                                          ~hidden:comp_vars comp_req with
+                let from_uncond = match SearchConfig.find_lattice_witness ~poset ~premise:comp_prem
+                                          ~scope:search_scope ~hidden:comp_vars comp_req with
                   | Some defs -> List.map snd defs
                   | None -> [] in
                 let from_b1 = match comp_branches with
                   | (bp1, br1) :: _ ->
-                    (match LatticeS.find_witness ~premise:(bp1 @ comp_prem) ~scope:search_scope
-                             ~hidden:comp_vars (comp_req @ br1) with
+                    (match SearchConfig.find_lattice_witness ~poset ~premise:(bp1 @ comp_prem)
+                             ~scope:search_scope ~hidden:comp_vars (comp_req @ br1) with
                      | Some defs -> List.map snd defs
                      | None -> [])
                   | [] -> [] in
@@ -5721,8 +5728,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                 List.sort_uniq Stdlib.compare (scope_terms @ seed_terms @ const_terms) in
               search_guarded ~step_limit:4096
                 ~subst_atom:LatticeDefs.lsubst_atom
-                ~sat:(LatticeS.satisfiable ~poset)
-                ~implies:(LatticeS.implies_cnj ~poset)
+                ~sat:(LatticeLogic.satisfiable poset)
+                ~implies:(LatticeLogic.implies_cnj poset)
                 ~candidates
                 ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
           match result with
@@ -5833,8 +5840,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
            | None -> ()
            | Some (ty_sb, o_p, l_p) ->
              let prem_ord' = o_p @ prem_ord and prem_lat' = l_p @ prem_lat in
-             if is_right (OrderS.satisfiable prem_ord')
-                && is_right (LatticeS.satisfiable prem_lat') then
+             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) prem_ord')
+                && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) prem_lat') then
                let opened_envs' = match opened_opt with
                  | Some oe -> oe :: opened_envs
                  | None -> opened_envs in
@@ -5951,9 +5958,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let budget = Lazy.force budget in
         Fun.protect
           ~finally:(fun () ->
-              if NumS.guard_budget_intervened budget then
+              if GuardBudget.guard_budget_intervened budget then
                 ignore (Proposer.is_enabled driver Strategy.guard_erasure))
-          (fun () -> NumS.with_guard_search_budget budget solve) in
+          (fun () -> GuardBudget.with_guard_search_budget budget solve) in
       let solution = match guard_budget, mode with
         | Some budget, Collect_assertion_goals (pending, _) when !pending <> [] ->
           run_budgeted budget
@@ -5976,7 +5983,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         ctx;
         expr;
         tests;
-        fits = NumS.ordinary_fits;
+        fits = NumDefs.ordinary_fits;
         bounds = Observe_comparisons (ref false);
         assertion_goals = No_assertion_goals;
         calls = No_call_policy;
@@ -6091,7 +6098,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | LetVal _ -> []
           | _ -> assert false in
         let guard_budget =
-          if tests = [] then None else Some (lazy (NumS.make_guard_search_budget ())) in
+          if tests = [] then None else Some (lazy (GuardBudget.make_guard_search_budget ())) in
         let defsig_sch = Option.map (fun w -> w.scheme) defsig in
         let bvs, sig_cn, t = match defsig_sch with
           | None ->
@@ -6227,7 +6234,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Solved_letrec {
               packages;
               scheme;
-              used_combined = (p.fits.guard = NumS.Recover);
+              used_combined = (p.fits.guard = NumDefs.Recover);
               finished;
               holes;
             }
@@ -6270,7 +6277,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let safe_scheme ans =
           try answer_scheme ans with
           | NoAnswer _ | Contradiction _ | Report_toplevel _
-          | NumDefs.Projection_limit NumDefs.Expansion | NumS.Guard_search_limit _ -> None
+          | NumDefs.Projection_limit NumDefs.Expansion | NumDefs.Guard_search_limit _ -> None
           | Failure msg when msg = "int_of_big_int" -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)
@@ -6280,7 +6287,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             make_layer
               ~on_enter:(fun p ->
                   if pat_loc <> None && defsig = None then
-                    { p with fits = { p.fits with guard = NumS.Observe (ref NumS.Unseen) } }
+                    { p with fits = { p.fits with guard = NumDefs.Observe (ref NumDefs.Unseen) } }
                   else p)
               [
                 {
@@ -6288,9 +6295,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   ask = On_answer (fun p incumbent ->
                       let ans = found_value incumbent in
                       match p.fits.guard, answer_packages ans, answer_scheme ans with
-                      | NumS.Observe seen, [], Some ((_, _ :: _, _) as old_scheme) when !seen = NumS.Possible ->
+                      | NumDefs.Observe seen, [], Some ((_, _ :: _, _) as old_scheme) when !seen = NumDefs.Possible ->
                         Some (fun () ->
-                            let trial_p = { p with fits = { p.fits with guard = NumS.Recover } } in
+                            let trial_p = { p with fits = { p.fits with guard = NumDefs.Recover } } in
                             Tentative (trial_p, function
                                 | Ok cand ->
                                   let cand_ans = found_value cand in
@@ -6324,7 +6331,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                              | patterns ->
                                Some (fun () ->
                                    let guard_mode =
-                                     if answer_used_combined ans then NumS.Recover else NumS.Ordinary in
+                                     if answer_used_combined ans then NumDefs.Recover else NumDefs.Ordinary in
                                    let trial_p = { p with value_patterns = patterns;
                                                           fits = { p.fits with guard = guard_mode } } in
                                    Tentative (trial_p, function
@@ -6345,7 +6352,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           make_layer
             ~on_escape:(fun p exn ->
                 match exn with
-                | NumS.Guard_search_limit msg ->
+                | NumDefs.Guard_search_limit msg ->
                   Some { exn = NoAnswer (Num_sort, msg, None, expr_loc p.expr);
                          flags = Defs.save_solver_flags ();
                          last = p;
@@ -6399,7 +6406,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         Fun.protect
           ~finally:(fun () ->
               Option.iter (fun b ->
-                  if Lazy.is_val b then NumS.trace_guard_search_budget (Lazy.force b))
+                  if Lazy.is_val b then GuardBudget.trace_guard_search_budget (Lazy.force b))
                 guard_budget)
           (fun () -> item_reporting ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
@@ -6967,9 +6974,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
            prem,
            (* TODO: keep [sep_formula] *)
            to_formula concl_typ @
-             NumS.formula_of_sort concl_num @
-             OrderS.formula_of_sort concl_ord @
-             LatticeS.formula_of_sort concl_lat @ concl_so) in
+             NumLogic.formula_of_sort concl_num @
+             OrderLogic.formula_of_sort concl_ord @
+             LatticeLogic.formula_of_sort concl_lat @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
      disjuncts list list, and real-code arm locations at this entry. *)
   let rec flat_and = function
@@ -7310,10 +7317,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           atoms in
     let bvs = !visible_bvs in
     let is_rigid v = q.uni_v v && not (VarSet.mem v bvs) in
+    let find_lat_witness poset ~premise ~scope ~hidden req =
+      SearchConfig.find_lattice_witness ~poset ~premise ~scope ~hidden req in
     let empty_state =
       VarMap.empty,
-      OrderS.satisfiable_exn [],
-      LatticeS.satisfiable_exn [] in
+      OrderLogic.satisfiable_exn (OrderDefs.current_order ()) [],
+      LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) [] in
     let extend_state_info ?(use_quants = false) ?(reject_num = false) ~check_body
         (sb, ord_st, lat_st) atoms =
       let {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} =
@@ -7342,10 +7351,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           cnj_so;
       let ord_st' =
         if cnj_ord = [] then ord_st
-        else OrderS.satisfiable_exn ~state:ord_st cnj_ord in
+        else OrderLogic.satisfiable_exn (OrderDefs.current_order ()) ~state:ord_st cnj_ord in
       let lat_st' =
         if cnj_lat = [] then lat_st
-        else LatticeS.satisfiable_exn ~state:lat_st cnj_lat in
+        else LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) ~state:lat_st cnj_lat in
       if check_body then (
         let can_elim r =
           let escaped =
@@ -7359,12 +7368,15 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
             && q.cmp_v w r = Right_of
             && not (VarSet.mem w escaped) in
         if cnj_ord <> []
-           && OrderS.specializes_rigid ~is_rigid ~can_elim ord_st cnj_ord ord_st' then
+           && OrderLogic.specializes_rigid
+                ~is_rigid ~can_elim ord_st cnj_ord ord_st' then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
                     Some (formula_loc atoms)));
         if cnj_lat <> []
-           && LatticeS.specializes_rigid ~is_rigid ~can_elim lat_st cnj_lat lat_st' then
+           && LatticeLogic.specializes_rigid (LatticeDefs.current_lattice ())
+                ~find_witness:find_lat_witness
+                ~is_rigid ~can_elim lat_st cnj_lat lat_st' then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
                     Some (formula_loc atoms))));
@@ -7413,11 +7425,11 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
             VarSet.add v (VarSet.union (fvs_typ t) acc))
           sb VarSet.empty in
       VarSet.union sb_vs
-        (VarSet.union (OrderS.state_vars ord_st) (LatticeS.state_vars lat_st)) in
+        (VarSet.union (OrderLogic.state_vars ord_st) (LatticeLogic.state_vars lat_st)) in
     let state_atoms (sb, ord_st, lat_st) =
       to_formula sb
-      @ OrderS.formula_of_sort (OrderS.state_formula ord_st)
-      @ LatticeS.formula_of_sort (LatticeS.state_formula lat_st) in
+      @ OrderLogic.formula_of_sort (OrderLogic.state_formula ord_st)
+      @ LatticeLogic.formula_of_sort (LatticeLogic.state_formula lat_st) in
     let state_entails_extension ~obs_vars st st' =
       let sb, ord_st, lat_st = st in
       let sb', ord_st', lat_st' = st' in
@@ -7428,8 +7440,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
              | Some (t, _) -> t = t'
              | None -> false)
         sb'
-      && OrderS.implies_projected ~keep_vars ord_st ord_st'
-      && LatticeS.implies_projected ~keep_vars lat_st lat_st' in
+      && OrderLogic.implies_projected ~keep_vars ord_st ord_st'
+      && LatticeLogic.implies_projected (LatticeDefs.current_lattice ())
+           ~find_witness:find_lat_witness ~keep_vars lat_st lat_st' in
     let add_compat_group ~obs_vars ~splits groups ~st_live ~flat_prems
         ~opens ~body ~st_body =
       let subsumed = ref false in

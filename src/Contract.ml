@@ -223,29 +223,31 @@ let unimplied_checked ?(max_rows = 4096) ?(round_int = false) premise goal =
     if goal = [] then Unimplied []
     else
     try
-      match NumS.satisfiable ~max_rows (numeric premise) with
+      match NumLogic.satisfiable ~max_rows (numeric premise) with
       | Left _ -> Unsat_premise
       | Right num_state ->
-        match OrderS.satisfiable (ordered premise) with
+        let poset = OrderDefs.current_order () in
+        match OrderLogic.satisfiable poset (ordered premise) with
         | Left _ -> Unsat_premise
         | Right ord_state ->
-          match LatticeS.satisfiable (latticed premise) with
+          let lposet = LatticeDefs.current_lattice () in
+          match LatticeLogic.satisfiable lposet (latticed premise) with
           | Left _ -> Unsat_premise
           | Right lat_state ->
             let implies_atom = function
               | Terms.A (Num_atom a) ->
-                NumS.implies_cnj ~max_rows num_state [a]
+                NumLogic.implies_cnj ~max_rows num_state [a]
                 || (round_int && not (NumDefs.is_nonlinear_atom a)
-                    && NumS.implies_cnj ~max_rows ~round_int:true num_state [a])
+                    && NumLogic.implies_cnj ~max_rows ~round_int:true num_state [a])
               | Terms.A (Order_atom a) ->
-                OrderS.implies_cnj ord_state [a]
+                OrderLogic.implies_cnj poset ord_state [a]
               | Terms.A (Lattice_atom a) ->
-                LatticeS.implies_cnj lat_state [a]
+                LatticeLogic.implies_cnj lposet lat_state [a]
               | _ -> false in
             Unimplied (List.filter (fun a -> not (implies_atom a)) goal)
     with
-    | NumS.Projection_limit _ -> Limit "numeric projection limit"
-    | NumS.Nonlinear_elimination -> Limit "nonlinear elimination limit"
+    | NumLogic.Projection_limit _ -> Limit "numeric projection limit"
+    | NumLogic.Nonlinear_elimination -> Limit "nonlinear elimination limit"
     | Failure msg when msg = "int_of_big_int" -> Limit "numeric coefficient overflow"
 
 (* Certify feasibility / counterexamples before declaring [Strengthened],
@@ -276,15 +278,15 @@ let check_num_feasible ~max_rows atoms =
     Feas_unknown "nonlinear numeric entailment"
   else
     try
-      if not (NumS.satisfiable_sorted ~max_rows atoms) then Feas_unsat
+      if not (NumLogic.satisfiable_sorted ~max_rows atoms) then Feas_unsat
       else
-        match NumS.constant_witness ~max_rows ~integer:false
+        match NumQuery.constant_witness ~max_rows ~integer:false
                 (NumDefs.Cst (0, 1)) atoms dummy_loc with
         | Some _ -> Feas_sat
         | None -> Feas_unknown "numeric counterexample search limit"
     with
-    | NumS.Projection_limit _ -> Feas_unknown "numeric projection limit"
-    | NumS.Nonlinear_elimination -> Feas_unknown "nonlinear elimination limit"
+    | NumLogic.Projection_limit _ -> Feas_unknown "numeric projection limit"
+    | NumLogic.Nonlinear_elimination -> Feas_unknown "nonlinear elimination limit"
     | Failure msg when msg = "int_of_big_int" ->
       Feas_unknown "numeric coefficient overflow"
 
@@ -335,7 +337,7 @@ let num_has_counterexample ~max_rows w_num a =
         | Atom_unknown r ->
           let unknown = match unknown with Some _ -> unknown | None -> Some r in
           check_any unknown rest in
-    let branches = NumS.atom_violations (fun lc hi lo -> hi, lo, lc) a in
+    let branches = NumLogic.atom_violations (fun lc hi lo -> hi, lo, lc) a in
     check_any None branches
 
 let order_has_counterexample w_ord a =
@@ -356,7 +358,7 @@ let order_has_counterexample w_ord a =
                     OrderDefs.Eq (t1, OrderDefs.poset_term_of_id poset e1, dummy_loc);
                     OrderDefs.Eq (t2, OrderDefs.poset_term_of_id poset e2, dummy_loc);
                   ] in
-                  if OrderS.has_finite_model ~force_search:true poset (extra @ w_ord) then
+                  if OrderLogic.has_finite_model ~force_search:true poset (extra @ w_ord) then
                     found := true)
               (vals_of t2))
         (vals_of t1);
@@ -374,12 +376,12 @@ let check_premise_feasible ~max_rows premise =
   let w_ord = ordered premise and w_lat = latticed premise and w_num = numeric premise in
   let ord_ok =
     if w_ord = [] then true
-    else OrderS.has_finite_model ~force_search:true (OrderDefs.current_order ()) w_ord in
+    else OrderLogic.has_finite_model ~force_search:true (OrderDefs.current_order ()) w_ord in
   if not ord_ok then Feas_unsat
   else
     let lat_ok =
       if w_lat = [] then true
-      else Aux.is_right (LatticeS.satisfiable w_lat) in
+      else Aux.is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) w_lat) in
     if not lat_ok then Feas_unsat
     else check_num_feasible ~max_rows w_num
 
@@ -449,11 +451,11 @@ let make_eq_atom ~w_set ~w_order a b =
   else
     let a, b = orient_pair ~w_set ~w_order a b in
     if typ_is_numeric a && typ_is_numeric b then
-      [Terms.A (Num_atom (NumDefs.Eq (NumS.num_of a, NumS.num_of b, dummy_loc)))]
+      [Terms.A (Num_atom (NumDefs.Eq (NumLogic.num_of a, NumLogic.num_of b, dummy_loc)))]
     else if typ_is_order a && typ_is_order b then
-      [Terms.A (Order_atom (OrderDefs.Eq (OrderS.order_of a, OrderS.order_of b, dummy_loc)))]
+      [Terms.A (Order_atom (OrderDefs.Eq (OrderLogic.order_of a, OrderLogic.order_of b, dummy_loc)))]
     else if typ_is_lattice a && typ_is_lattice b then
-      [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeS.lattice_of a, LatticeS.lattice_of b, dummy_loc)))]
+      [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeLogic.lattice_of a, LatticeLogic.lattice_of b, dummy_loc)))]
     else
       [Eqty (a, b, dummy_loc)]
 
@@ -707,7 +709,7 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
             priv_num in
         if all_rat && not has_ext then (
           try
-            match NumS.project_exists ~max_rows:4096 ~vars:rem_num priv_num with
+            match NumLogic.project_exists ~max_rows:4096 ~vars:rem_num priv_num with
             | [projected] ->
               extra_pub := !extra_pub @ List.map (fun a -> `Phi, Terms.A (Num_atom a)) projected
             | [] ->
@@ -717,25 +719,25 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
               set_undetermined ~linked:priv_num_linked
                 "disjunctive rational existential projection"
           with
-          | NumS.Nonlinear_elimination ->
+          | NumLogic.Nonlinear_elimination ->
             set_undetermined ~linked:priv_num_linked "nonlinear elimination limit"
-          | NumS.Projection_limit _ ->
+          | NumLogic.Projection_limit _ ->
             set_undetermined ~linked:priv_num_linked "numeric projection limit"
           | Failure msg when msg = "int_of_big_int" ->
             set_undetermined ~linked:priv_num_linked "numeric coefficient overflow")
         else
           (try
-             match NumS.instance_opening ~premise:w_num ~hidden:rem_num priv_num dummy_loc with
+             match NumLinear.instance_opening ~premise:w_num ~hidden:rem_num priv_num dummy_loc with
              | Some defs ->
                let sb_ok = List.for_all (fun (v, d) ->
                    match d with
-                   | NumS.Opening_eq t -> subsort (NumDefs.term_sort t) (var_sort v)
-                   | NumS.Opening_abs _ -> false) defs in
+                   | NumLinear.Opening_eq t -> subsort (NumDefs.term_sort t) (var_sort v)
+                   | NumLinear.Opening_abs _ -> false) defs in
                if sb_ok then (
                  let sb = List.fold_left (fun acc (v, d) ->
                      match d with
-                     | NumS.Opening_eq t -> VarMap.add v (Alien (Num_term t), dummy_loc) acc
-                     | NumS.Opening_abs _ -> acc) VarMap.empty defs in
+                     | NumLinear.Opening_eq t -> VarMap.add v (Alien (Num_term t), dummy_loc) acc
+                     | NumLinear.Opening_abs _ -> acc) VarMap.empty defs in
                  let inst = List.map (fun a ->
                      norm_num_atom (subst_atom sb (Terms.A (Num_atom a)))) priv_num in
                  if List.exists (fun a ->
@@ -746,9 +748,9 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
                else set_undetermined ~linked:priv_num_linked "unwitnessed integer existential"
              | None -> set_undetermined ~linked:priv_num_linked "unwitnessed integer existential"
            with
-           | NumS.Projection_limit _ ->
+           | NumLogic.Projection_limit _ ->
              set_undetermined ~linked:priv_num_linked "numeric projection limit"
-           | NumS.Nonlinear_elimination ->
+           | NumLogic.Nonlinear_elimination ->
              set_undetermined ~linked:priv_num_linked "nonlinear elimination limit"
            | Failure msg when msg = "int_of_big_int" ->
              set_undetermined ~linked:priv_num_linked "numeric coefficient overflow"));
@@ -759,8 +761,8 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
       let rem_ord = VarSet.inter rem_priv (OrderDefs.fvs_formula priv_ord) in
       if not (VarSet.is_empty rem_ord) then (
         let scope_ord = VarSet.filter (fun v -> var_sort v = Order_sort) w_all_vars in
-        match OrderS.find_witness ~premise:w_ord ~scope:scope_ord
-                ~hidden:(VarSet.elements rem_ord) priv_ord with
+        match OrderLogic.find_witness (OrderDefs.current_order ()) ~premise:w_ord
+                ~scope:scope_ord ~hidden:(VarSet.elements rem_ord) priv_ord with
         | Some _ -> ()
         | None -> set_undetermined ~linked:priv_ord_linked "unwitnessed order existential");
       (* Discharge private lattice existentials. *)
@@ -770,7 +772,7 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
       let rem_lat = VarSet.inter rem_priv (LatticeDefs.fvs_formula priv_lat) in
       if not (VarSet.is_empty rem_lat) then (
         let scope_lat = VarSet.filter (fun v -> var_sort v = Lattice_sort) w_all_vars in
-        match LatticeS.find_witness ~premise:w_lat ~scope:scope_lat
+        match SearchConfig.find_lattice_witness ~premise:w_lat ~scope:scope_lat
                 ~hidden:(VarSet.elements rem_lat) priv_lat with
         | Some _ -> ()
         | None -> set_undetermined ~linked:priv_lat_linked "unwitnessed lattice existential");
@@ -806,7 +808,7 @@ let lacks_raw_inner ?(binder_images = []) ~ambient ~written:(w_vs, w_phi, w_ty)
                 | Terms.A (Num_atom na) -> num_has_counterexample ~max_rows:4096 w_num na
                 | Terms.A (Order_atom oa) -> order_has_counterexample w_ord oa
                 | Terms.A (Lattice_atom _) ->
-                  (* Open-world distributive lattice: [LatticeS.implies_cnj] is
+                  (* Open-world distributive lattice: [LatticeLogic.implies_cnj] is
                      exact; enumerating declared constants misses unnamed joins/meets. *)
                   Atom_counterexample
                 | _ -> Atom_counterexample in

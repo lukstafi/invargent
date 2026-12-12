@@ -1,6 +1,6 @@
 {0 InvarGenT API}
 
-InvarGenT's OCaml modules live in five private Dune libraries, so they are not installed as public libraries by [dune install]. Build the API pages together with this index by running [dune build @doc-private].
+InvarGenT's OCaml modules live in seven private Dune libraries, so they are not installed as public libraries by [dune install]. Build the API pages together with this index by running [dune build @doc-private].
 
 Because package documentation cannot resolve cross-references to private libraries, this index links each module page by relative URL into Dune's hashed private-library directories ([@c32d1b4d57ae]). [doc/check_api_index.py] checks in CI that every link resolves and every private library page is listed.
 
@@ -30,24 +30,29 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/Checker/index.html}[Checker]} — Independent z3-backed checker that regenerates and verifies typing obligations.
 - {{:../invargent_shared@c32d1b4d57ae/Horn/index.html}[Horn]} — Export of typing constraints as constrained Horn clauses and model checking.
 
+{1 Inference and runtime state ([invargent_infer])}
+
+Permanent constraint generation, strategy controls, contracts, and cyclic-value proposers built on [invargent_shared] alone.
+
+- {{:../invargent_infer@c32d1b4d57ae/Strategy/index.html}[Strategy]} — Registry of proposal strategies and internal retries.
+- {{:../invargent_infer@c32d1b4d57ae/SearchConfig/index.html}[SearchConfig]} — Permanent runtime owners for CLI search tuning parameters, solve-pass diagnostics, and lattice witness controls.
+- {{:../invargent_infer@c32d1b4d57ae/GuardBudget/index.html}[GuardBudget]} — Guarded-search work budget, active hooks, and row/fuel limits shared across searches.
+- {{:../invargent_infer@c32d1b4d57ae/Proposer/index.html}[Proposer]} — Proposer interface and single strategy driver.
+- {{:../invargent_infer@c32d1b4d57ae/Contract/index.html}[Contract]} — Rigid written-scheme checking, counterexample-certified entailment, and refusal reports.
+- {{:../invargent_infer@c32d1b4d57ae/Infer/index.html}[Infer]} — Constraint generation, normalization, and per-item inference driver.
+- {{:../invargent_infer@c32d1b4d57ae/Cycles/index.html}[Cycles]} — Cyclic-value invariant strategies and numeric cycle guards.
+
 {1 Legacy search ([invargent_old_search])}
 
-Constraint generation and fixpoint search coupled to [NumS] and the legacy sort solvers.
+Legacy 2013-2015 sort solvers and fixpoint search kept behind [-old_search] until #350 deletes them.
 
-- {{:../invargent_old_search@c32d1b4d57ae/Strategy/index.html}[Strategy]} — Registry of proposal strategies and internal retries.
-- {{:../invargent_old_search@c32d1b4d57ae/SearchConfig/index.html}[SearchConfig]} — Permanent runtime owners for CLI search tuning parameters, solve-pass diagnostics, and lattice witness controls.
-- {{:../invargent_old_search@c32d1b4d57ae/GuardBudget/index.html}[GuardBudget]} — Guarded-search work budget, active hooks, and row/fuel limits shared across searches.
 - {{:../invargent_old_search@c32d1b4d57ae/Joint/index.html}[Joint]} — Joint abduction and algorithms shared across sorts.
 - {{:../invargent_old_search@c32d1b4d57ae/OrderS/index.html}[OrderS]} — Closed-world order sort operations.
 - {{:../invargent_old_search@c32d1b4d57ae/LatticeS/index.html}[LatticeS]} — Open-world distributive lattice sort operations.
 - {{:../invargent_old_search@c32d1b4d57ae/NumS/index.html}[NumS]} — Numeric sort operations (linear solving, projection, abduction, generalization).
-- {{:../invargent_old_search@c32d1b4d57ae/Contract/index.html}[Contract]} — Rigid written-scheme checking, counterexample-certified entailment, and refusal reports.
-- {{:../invargent_old_search@c32d1b4d57ae/Proposer/index.html}[Proposer]} — Proposer interface and single strategy driver.
-- {{:../invargent_old_search@c32d1b4d57ae/Infer/index.html}[Infer]} — Constraint generation, normalization, and per-item inference driver.
 - {{:../invargent_old_search@c32d1b4d57ae/DisjElim/index.html}[DisjElim]} — Multi-sort disjunction elimination and anti-unification.
 - {{:../invargent_old_search@c32d1b4d57ae/Abduction/index.html}[Abduction]} — Multi-sort constraint abduction.
 - {{:../invargent_old_search@c32d1b4d57ae/Invariants/index.html}[Invariants]} — Fixpoint iteration solving second-order predicate variables.
-- {{:../invargent_old_search@c32d1b4d57ae/Cycles/index.html}[Cycles]} — Cyclic-value invariant strategies and numeric cycle guards.
 
 {1 Rewritten search ([invargent_search])}
 
@@ -80,13 +85,20 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/ReplayHelpers/index.html}[ReplayHelpers]} — Pure replay analysis helpers for [call_inputs] and [guardless_callers].
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S], [Sort.NUM], and [Sort.HOST].
 
-{1 Driver ([invargent_driver])}
+{1 Native driver ([invargent_native])}
 
-CLI composition root and search-selection adapters above both searches.
+Permanent native wiring, replay driver, and CLI built solely on [invargent_search] without linking [invargent_old_search].
 
-- {{:../invargent_driver@c32d1b4d57ae/SearchAdapters/index.html}[SearchAdapters]} — Adapters plugging the existing sort solvers and legacy numeric checks into [Invargent_search].
-- {{:../invargent_driver@c32d1b4d57ae/SearchReplays/index.html}[SearchReplays]} — Driver-level replays ([call_inputs], [guardless_callers], [export_precondition]) over the rewritten search loop.
-- {{:../invargent_driver@c32d1b4d57ae/InvarGenT/index.html}[InvarGenT]} — CLI option handling and top-level compilation driver.
+- {{:../invargent_native@c32d1b4d57ae/SearchWiring/index.html}[SearchWiring]} — Native sort instantiations, runtime environment snapshot, and global settings adapter.
+- {{:../invargent_native@c32d1b4d57ae/SearchReplays/index.html}[SearchReplays]} — Driver-level replays ([call_inputs], [guardless_callers], [export_precondition]) over the rewritten search loop.
+- {{:../invargent_native@c32d1b4d57ae/Driver/index.html}[Driver]} — Native CLI option handling, file processing, and top-level compilation driver.
+
+{1 Dual-search driver ([invargent_driver])}
+
+Temporary dual-search composition root and legacy oracle/shadow adapters above both searches.
+
+- {{:../invargent_driver@c32d1b4d57ae/SearchAdapters/index.html}[SearchAdapters]} — Legacy sort oracles and [Shadow_num_sort] comparator for differential testing.
+- {{:../invargent_driver@c32d1b4d57ae/InvarGenT/index.html}[InvarGenT]} — Thin dual-search wrapper exposing [-old_search] and [INVARGENT_NUM_SHADOW=1] over [Driver].
 
 {1 Test manifest ([invargent_test_manifest])}
 

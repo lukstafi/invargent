@@ -88,3 +88,16 @@ val find_witness :
   hidden:Defs.var_name list ->
   OrderDefs.formula ->
   (Defs.var_name * OrderDefs.term) list option
+
+val state_formula : state -> OrderDefs.formula
+val state_vars : state -> Defs.VarSet.t
+
+val implies_projected :
+  ?poset:OrderDefs.poset -> keep_vars:Defs.VarSet.t ->
+  state -> state -> bool
+
+val specializes_rigid :
+  ?poset:OrderDefs.poset ->
+  is_rigid:(Defs.var_name -> bool) ->
+  can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
+  state -> OrderDefs.formula -> state -> bool
