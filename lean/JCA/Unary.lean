@@ -9,3 +9,4 @@ import JCA.Unary.Collision
 import JCA.Unary.Bound
 import JCA.Unary.Bits
 import JCA.Unary.Certificate
+import JCA.Unary.Doubling
