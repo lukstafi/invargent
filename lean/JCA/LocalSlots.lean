@@ -40,3 +40,7 @@ import JCA.LocalSlots.UniformLinear
 import JCA.LocalSlots.Counting
 import JCA.LocalSlots.Growth
 import JCA.LocalSlots.Ceilings
+import JCA.LocalSlots.Subsets
+import JCA.LocalSlots.Dictionary
+import JCA.LocalSlots.Support
+import JCA.LocalSlots.Cost

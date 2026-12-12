@@ -44,24 +44,29 @@ theorem quantity (table : List (Packet r)) :
   intro b
   rw [List.length_map,tuples,List.length_ofFn]
 
-theorem stage_size (syms : Roster S) (ps : List (Profile r)) (n : Nat) :
-    (Machine.states (Learn.stage syms ps (n+1))).length ≤ states ps.length n := by
-  let table := Learn.stage syms ps (n+1)
+theorem table_size (ps : List (Profile r)) (n : Nat) (table : List (Packet r))
+    (allow : ∀ xs ∈ table, Learn.Over ps xs) (small : ∀ xs ∈ table, xs.length ≤ n) :
+    (Machine.states table).length ≤ states ps.length n := by
   have labels : (Machine.book table).length ≤ ps.length := by
     apply Thesis.Tuples.length_bound (Fixed.dedup_unique _)
     intro a m
     obtain ⟨x,k,rfl⟩ := List.mem_map.mp ((Fixed.dedup_mem ..).mp m)
     obtain ⟨xs,mem,e⟩ := List.mem_flatten.mp k
-    exact (Learn.invariant syms ps mem).1.2 x e
+    exact allow xs mem x e
   have len : (table.map List.length).foldr max 0 ≤ n := by
     apply max_le
     intro _ m
     obtain ⟨xs,mem,rfl⟩ := List.mem_map.mp m
-    exact Nat.le_trans (Nat.le_max_left ..)
-      (Nat.le_of_lt_succ (Learn.invariant syms ps mem).2)
+    exact small xs mem
   have maxlen : limit table + 1 ≤ n+2 := by unfold limit; omega
   rw [quantity]
   exact Nat.mul_le_mul_left _ (Nat.le_trans (Nat.pow_le_pow_left maxlen _)
     (Nat.pow_le_pow_right (Nat.succ_pos _) labels))
+
+theorem stage_size (syms : Roster S) (ps : List (Profile r)) (n : Nat) :
+    (Machine.states (Learn.stage syms ps (n+1))).length ≤ states ps.length n :=
+  table_size ps n _ (fun _ mem => (Learn.invariant syms ps mem).1.2)
+    (fun _ mem => Nat.le_trans (Nat.le_max_left ..)
+      (Nat.le_of_lt_succ (Learn.invariant syms ps mem).2))
 
 end JCA.LocalSlots.Size
