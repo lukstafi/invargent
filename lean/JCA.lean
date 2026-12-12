@@ -92,3 +92,4 @@ import JCA.RationalTrees
 import JCA.TreeTest
 import JCA.Stacks
 import JCA.Turing
+import JCA.Numbered.Rename
