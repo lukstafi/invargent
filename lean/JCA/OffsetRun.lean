@@ -46,3 +46,4 @@ import JCA.OffsetRun.Curves
 import JCA.OffsetRun.CurveCover
 import JCA.OffsetRun.CurvePlan
 import JCA.OffsetRun.CurvePad
+import JCA.OffsetRun.CurveDecode
