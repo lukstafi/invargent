@@ -7,8 +7,10 @@ variable {S A : Type} {rank : S → Nat} {m : Nat} (s : Signature rank)
 
 def spent (mode : Mode) (n : Nat) := 12*labelSum (k := n) (mode.key n).value
 
-theorem render_spent (mode : Mode) (gs : Array (Gate A (Fin m))) :
-    spent mode (m+gs.size) ≤ (renderMode s mode gs).ticks := by
+def planTicks (mode : Plan) (n : Nat) := 12*labelSum (k := n) (mode.key n).value
+
+theorem render_plan_min (mode : Plan) (gs : Array (Gate A (Fin m))) :
+    planTicks mode (m+gs.size) ≤ (renderPlan s mode gs).ticks := by
   let n := m+gs.size
   let key := mode.prepare n
   have le : ∀ i j, key.result.value (n := n) i j ≤ mode.limit n := by
@@ -17,18 +19,26 @@ theorem render_spent (mode : Mode) (gs : Array (Gate A (Fin m))) :
   let t := (sampleRun s gs).result
   have d := emit_min s key.result le .down (.inr rfl) t
   have u := emit_min s key.result le .up (.inl rfl) (emitLayer s key.result le .down t).result
-  unfold spent
+  unfold planTicks
   conv => lhs; rw [← key.correct]
-  simp only [renderMode,renderPlan,Mode.plan,key,n,t] at d u ⊢
+  simp only [renderPlan,key,n,t] at d u ⊢
   omega
 
-theorem build_spent (mode : Mode) (ls : List (Gate A (Fin m))) :
-    spent mode (m+ls.length) ≤ (buildMode s mode ls).ticks := by
+theorem build_plan_min (mode : Plan) (ls : List (Gate A (Fin m))) :
+    planTicks mode (m+ls.length) ≤ (buildPlan s mode ls).ticks := by
   let a := LowerRun.Meter.array ls
-  have h := render_spent s mode a.result
+  have h := render_plan_min s mode a.result
   have e : a.result.size = ls.length := (congrArg Array.size a.correct).trans List.size_toArray
   conv => lhs; rw [← e]
   exact Nat.le_trans h (Nat.le_add_left ..)
+
+theorem render_spent (mode : Mode) (gs : Array (Gate A (Fin m))) :
+    spent mode (m+gs.size) ≤ (renderMode s mode gs).ticks :=
+  render_plan_min s mode.plan gs
+
+theorem build_spent (mode : Mode) (ls : List (Gate A (Fin m))) :
+    spent mode (m+ls.length) ≤ (buildMode s mode ls).ticks :=
+  build_plan_min s mode.plan ls
 
 theorem run_spent (mode : Mode) (es : System A (Fin m)) :
     spent mode (extent es) ≤ (runMode s mode es).ticks := by
