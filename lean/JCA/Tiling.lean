@@ -22,3 +22,4 @@ import JCA.Tiling.Diagonal.Subterms
 import JCA.Tiling.Diagonal.Lower
 import JCA.Tiling.Signatures
 import JCA.Tiling.PaddedPromise
+import JCA.Tiling.Public
