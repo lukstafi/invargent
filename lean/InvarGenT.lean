@@ -34,3 +34,4 @@ import InvarGenT.Symbolic.Alias
 import InvarGenT.Symbolic.Terms
 import InvarGenT.Symbolic.Coordinates
 import InvarGenT.Symbolic.Finite
+import InvarGenT.Symbolic.Solver
