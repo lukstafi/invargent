@@ -84,4 +84,21 @@ theorem tiny_iff (simple : Simple gs) :
     obtain ⟨left,right⟩ := Words.Number.covers hp
     exact (Words.Number.write _ _ left).1.trans (ok.trans (Words.Number.write _ _ right).1.symm)
 
+theorem check_sound (simple : Simple gs) {bs : List Bool} (h : CNF.check (compile cs gs es) bs) :
+    let output := extract cs gs es (CNF.lookup bs)
+    Words.Guarded output.1 output.2 cs gs es :=
+  extract_solves cs gs es simple ((CNF.check_iff _ _).mp h).2
+
+def readWords (τ : Fin (Words.pool (reduce a cs gs es)).length → List U) :=
+  extract cs gs es (Words.ThreeSAT.assignment (Words.Number.names _ τ))
+
+theorem readWords_ok (simple : Simple gs) {τ}
+    (h : Words.Satisfies τ (Words.number (reduce a cs gs es))) :
+    Words.Guarded (readWords a cs gs es τ).1 (readWords a cs gs es τ).2 cs gs es := by
+  have restored : Words.Satisfies (Words.Number.names _ τ) (reduce a cs gs es) := by
+    intro e m
+    rw [← Words.Number.read,← Words.Number.read]
+    exact h _ (List.mem_map_of_mem m)
+  exact extract_solves cs gs es simple (Words.ThreeSAT.backward restored)
+
 end JCA.Unary.Links
