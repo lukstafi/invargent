@@ -11,7 +11,8 @@ theorem written_lower (cs : ThreeSAT.Formula Nat) (symbols : List T) :
   rw [forecast_run]
   change (satGroups cs.length)^5 ≤ _
   have := optimal (Mode.modular.fresh (satGroups cs.length))
-  unfold forecast frame footprint
+  rw [forecast_eq]
+  unfold frame footprint
   omega
 
 theorem work_lower {A : Type} (es : System A (Fin n)) :

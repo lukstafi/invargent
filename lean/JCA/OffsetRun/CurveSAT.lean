@@ -1,4 +1,5 @@
 import JCA.OffsetRun.Fourth
+import JCA.OffsetRun.Tally
 
 namespace JCA.OffsetRun.Curve
 open Words (Signature)
@@ -56,14 +57,20 @@ theorem three_sat (mono : Monadic.Mono rank) (cs : Formula Nat) (alphabet : List
 
 /-- Visit the n by (2n+1) grid of scalar tags instead of constructing
     its unary pattern trees. -/
-def forecast (k : Nat) := frame (total k) + 64*k + 6*(satGroups k+1)
+def forecast (k : Nat) := measure (n := total k) (plan.key (total k)).value +
+  64*k + 6*(satGroups k+1)
+
+theorem forecast_eq (k : Nat) : forecast k = frame (total k) + 64*k + 6*(satGroups k+1) := by
+  rw [forecast,measure_eq]
+  rfl
 
 theorem forecast_exact (cs : Formula Nat) (alphabet : List S) :
     (sat s cs).size alphabet = alphabet.length + forecast cs.length := by
   have old := OffsetRun.forecast_exact s cs alphabet
   unfold OffsetRun.sat fromWords OffsetRun.forecast at old
   rw [OffsetRun.exact_size,sat_extent] at old
-  unfold sat words forecast total
+  rw [forecast_eq]
+  unfold sat words total
   rw [exact_size,groups,sat_extent]
   omega
 

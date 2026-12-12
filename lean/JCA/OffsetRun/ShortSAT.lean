@@ -1,4 +1,5 @@
 import JCA.OffsetRun.Fifth
+import JCA.OffsetRun.Tally
 
 namespace JCA.OffsetRun.Short
 open Words (Signature)
@@ -50,14 +51,19 @@ theorem three_sat (mono : Monadic.Mono rank) (cs : Formula Nat) (alphabet : List
 
 /-- Visit the n by (2n+1) grid of scalar tags instead of constructing
     its unary pattern trees. -/
-def forecast (k : Nat) := frame .modular (satGroups k) + 64*k
+def forecast (k : Nat) := measure (n := satGroups k) (Mode.modular.key (satGroups k)).value + 64*k
+
+theorem forecast_eq (k : Nat) : forecast k = frame .modular (satGroups k) + 64*k := by
+  rw [forecast,measure_eq]
+  rfl
 
 theorem forecast_exact (cs : Formula Nat) (alphabet : List S) :
     (sat s cs).size alphabet = alphabet.length + forecast cs.length := by
   have old := OffsetRun.forecast_exact s cs alphabet
   unfold OffsetRun.sat fromWords OffsetRun.forecast at old
   rw [exact_size,sat_extent] at old
-  unfold sat words forecast
+  rw [forecast_eq]
+  unfold sat words
   rw [mode_size,sat_extent]
   omega
 
