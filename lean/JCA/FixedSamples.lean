@@ -8,3 +8,4 @@ import JCA.FixedSamples.Gather
 import JCA.FixedSamples.Blocks
 import JCA.FixedSamples.Assemble
 import JCA.FixedSamples.Pairs
+import JCA.FixedSamples.Closure
