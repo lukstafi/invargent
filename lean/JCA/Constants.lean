@@ -3,3 +3,4 @@ import JCA.Constants.Rows
 import JCA.Constants.Recover
 import JCA.Constants.Palette
 import JCA.Constants.Reduction
+import JCA.Constants.Size
