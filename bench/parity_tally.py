@@ -583,7 +583,9 @@ def format_summary(rows, *, scope="all"):
 
 
 def write_csv(path, rows, header_lines):
-    parent = os.path.dirname(os.path.abspath(path))
+    # Keep `path` unnormalized so `os.makedirs` follows symlinks before `..`
+    # in the same traversal order as `open()` and `evaluate._repo_relpath()`.
+    parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
