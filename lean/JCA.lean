@@ -108,3 +108,4 @@ import JCA.FixedAlias.Reduction
 import JCA.FixedAlias.Small
 import JCA.FixedAlias.Stream
 import JCA.FixedAlias.Marker
+import JCA.FixedAlias.Move
