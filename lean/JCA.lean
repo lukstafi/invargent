@@ -73,3 +73,4 @@ import JCA.PairWords.Extract
 import JCA.PairWords.Supply
 import JCA.PairWords.Blocks
 import JCA.PairWords.Sample
+import JCA.PairWords.High
