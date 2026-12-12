@@ -3602,6 +3602,18 @@ let tests = "NumLogic" >::: [
         assert_failure (Printexc.to_string exn) *)
     );
 
+  "#603: flatten a long sum without merging each prefix" >:: (fun () ->
+    let n = 256 in
+    let v i = VId (Int_sort, i) in
+    let terms = List.init n (fun i -> Lin (1, 1, v i)) in
+    let comparisons = ref 0 in
+    let cmp_v x y = incr comparisons; compare x y in
+    let row = flatten_term ~cmp_v dummy_loc
+        (Add (terms @ [Add [Lin (-1, 1, v 0); Cst (3, 1)]])) in
+    assert_equal (List.init (n-1) (fun i -> [v (i+1)], !/1), !/3, dummy_loc) row;
+    assert_bool (Printf.sprintf "used %d variable comparisons" !comparisons)
+      (!comparisons < 16 * n));
+
   "#149: polynomial substitution, cancellation, and whole-row re-solving" >:: (fun () ->
     (* Variable substitution distributes through products. *)
     let st = satisfiable_exn (numeric_formula "n = k + 1 ∧ l = n * m") in

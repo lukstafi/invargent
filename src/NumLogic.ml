@@ -443,8 +443,15 @@ let rec flatten_term ?(charge=ignore) ~cmp_v loc = function
   | Lin (0, _, _) -> [], !/0, loc
   | Lin (j, k, v) -> [[v], !/j // !/k], !/0, loc
   | Add sum ->
-    List.fold_left (fun acc t -> sum_w ~cmp_v acc (flatten_term ~charge ~cmp_v loc t))
-      ([], !/0, loc) sum
+    (* All summands share [loc]. Sort and combine their monomials once,
+       even when the sum is nested. Products still expand in source order. *)
+    let rec collect (mons, cst as acc) = function
+      | Add ts -> List.fold_left collect acc ts
+      | t ->
+        let ms, c, _ = flatten_term ~charge ~cmp_v loc t in
+        List.rev_append ms mons, cst +/ c in
+    let mons, cst = List.fold_left collect ([], !/0) sum in
+    norm_w ~cmp_v (mons, cst, loc)
   | Mul factors ->
     List.fold_left (fun acc t -> mul_w ~charge ~cmp_v acc (flatten_term ~charge ~cmp_v loc t))
       ([], !/1, loc) factors
