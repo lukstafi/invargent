@@ -33,3 +33,4 @@ import JCA.FixedSamples.TraceRun
 import JCA.FixedSamples.RecoverRun
 import JCA.FixedSamples.SynthesisRun
 import JCA.FixedSamples.Quintic
+import JCA.FixedSamples.Controls
