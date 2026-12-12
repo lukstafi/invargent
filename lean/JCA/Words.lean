@@ -7,3 +7,4 @@ import JCA.Words.Rows
 import JCA.Words.Auxiliary
 import JCA.Words.Recover
 import JCA.Words.Model
+import JCA.Words.Batch
