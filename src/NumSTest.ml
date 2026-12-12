@@ -16,6 +16,147 @@ open NumDefs
 open NumS
 
 let cmp_v v1 v2 = Same_quant
+
+(* Shared #331/#361 conclusion-validation matrix exercised by both NumSTest
+   (legacy NumS.abd) and NumSortTest (native vs oracle parity + cache hits). *)
+type validate_case_361 = {
+  test_name : string;
+  unis_str : string;
+  refusal_cases : (string * (string * string) list) list;
+  ok_label : string;
+  ok_branches : (string * string) list;
+  live_label : string;
+  live_witness : string;
+  implied_check : (string * string) option;
+  check_cache_hits : bool;
+}
+
+let cases_361 : validate_case_361 list =
+  let alias_branches b_var a_var concl = [
+    "", "n1 = n2";
+    "", "1 <= max(" ^ b_var ^ ", m)";
+    "m <= 0", "1 <= " ^ b_var;
+    "0 <= j1 ∧ 0 <= j2", concl a_var;
+  ] in
+  let collapse_branches b_var a_var = [
+    "", "n1 = n2";
+    "", "1 <= max(" ^ b_var ^ " + k, m)";
+    "m <= 0 ∧ k <= 0", "1 <= " ^ b_var;
+    "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", a_var ^ " = 0";
+  ] in
+  [
+    {
+      test_name = "#331: pattern-bound d_eqs triggers Opti_w conclusion validation";
+      unis_str = "0<=n_pat ∧ 0<=j1 ∧ 0<=j2 ∧ 0<=j3";
+      refusal_cases = [
+        "pattern-bound d_eqs Opti_w", [
+          "", "1 <= max(n, m)";
+          "m <= 0 ∧ n_pat = n", "1 <= n_pat";
+          "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
+        ];
+      ];
+      ok_label = "pattern-bound Opti_w neighbour";
+      ok_branches = [
+        "", "1 <= max(n, m)";
+        "m <= 0 ∧ n_pat = n", "1 <= n_pat";
+        "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n + -1, k)";
+      ];
+      live_label = "pattern-bound Opti_w neighbour keeps B live (n=1 /\\ m=0 /\\ k=0)";
+      live_witness = "n = 1 ∧ m = 0 ∧ k = 0";
+      implied_check = Some ("pattern-bound Opti_w neighbour implies both extrema",
+                            "1 <= max(n, m) ∧ 0 = max(n + -1, k)");
+      check_cache_hits = true;
+    };
+    {
+      test_name = "#331: pattern-bound d_eqs triggers Subopti_w conclusion validation";
+      unis_str = "0<=n_pat ∧ 0<=m1 ∧ 0<=m2 ∧ 0<=m3 ∧ 0<=m4";
+      refusal_cases = [
+        "pattern-bound d_eqs Subopti_w", [
+          "", "min(i, k) <= 0 ∧ 0 <= k";
+          "1 <= i ∧ n_pat = k", "n_pat <= 0";
+          "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(1 + -k, i) <= 0";
+        ];
+      ];
+      ok_label = "pattern-bound Subopti_w neighbour";
+      ok_branches = [
+        "", "min(i, k) <= 0 ∧ 0 <= k";
+        "1 <= i ∧ n_pat = k", "n_pat <= 0";
+        "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(-k, i) <= 0";
+      ];
+      live_label = "pattern-bound Subopti_w neighbour keeps B live (i=1 /\\ k=0)";
+      live_witness = "i = 1 ∧ k = 0";
+      implied_check = Some ("pattern-bound Subopti_w neighbour implies both extrema",
+                            "min(i, k) <= 0 ∧ 0 <= k ∧ min(-k, i) <= 0");
+      check_cache_hits = true;
+    };
+    {
+      test_name = "#331: candidate alias in eqs triggers conclusion validation";
+      unis_str = "0<=j1 ∧ 0<=j2";
+      refusal_cases = [
+        "eqs alias (B=n1, A=n2) Opti_w", alias_branches "n1" "n2" (fun a -> "0 = max(" ^ a ^ ", k)");
+        "eqs alias (B=n1, A=n2) linear", alias_branches "n1" "n2" (fun a -> a ^ " <= 0");
+        "eqs alias (B=n2, A=n1) Opti_w", alias_branches "n2" "n1" (fun a -> "0 = max(" ^ a ^ ", k)");
+        "eqs alias (B=n2, A=n1) linear", alias_branches "n2" "n1" (fun a -> a ^ " <= 0");
+      ];
+      ok_label = "eqs alias neighbour";
+      ok_branches = [
+        "", "n1 = n2";
+        "", "1 <= max(n1, m)";
+        "m <= 0", "1 <= n1";
+        "0 <= j1 ∧ 0 <= j2", "0 = max(n2 + -1, k)";
+      ];
+      live_label = "eqs alias neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)";
+      live_witness = "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0";
+      implied_check = None;
+      check_cache_hits = false;
+    };
+    {
+      (* [n1 = n2] sits in [eqs_acc0] as [n2 -> n1]. Adding [n1 = 0] collapses
+         post-update [eqs_acc] to [{n1 -> 0; n2 -> 0}] without popping [n2],
+         while [1 <= max(n1 + k, m)] stays uncollapsed as [1 <= max(k, m)].
+         Only pre-update [eqs_acc0] closure preserves the [n1 <-> n2] link. *)
+      test_name = "#331: constant-collapse alias keeps pre-update eqs_acc0 link in validate";
+      unis_str = "0<=j1 ∧ 0<=j2 ∧ 0<=j3";
+      refusal_cases = [
+        "constant-collapse alias (B=n1, A=n2)", collapse_branches "n1" "n2";
+        "constant-collapse alias (B=n2, A=n1)", collapse_branches "n2" "n1";
+      ];
+      ok_label = "constant-collapse neighbour";
+      ok_branches = [
+        "", "n1 = n2";
+        "", "1 <= max(n2 + k, m)";
+        "m <= 0 ∧ k <= 0", "1 <= n2";
+        "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 = 1";
+      ];
+      live_label = "constant-collapse neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)";
+      live_witness = "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0";
+      implied_check = None;
+      check_cache_hits = false;
+    };
+    {
+      test_name = "#331: alternating eqs and d_eqs chain triggers conclusion validation";
+      unis_str = "0<=j1 ∧ 0<=j2 ∧ 0<=j3";
+      refusal_cases = [
+        "alternating eqs->d_eqs->eqs chain", [
+          "", "n1 = n2 ∧ n3 = n4";
+          "", "1 <= max(n4, m)";
+          "m <= 0 ∧ n2 = n3", "1 <= n4";
+          "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 0";
+        ];
+      ];
+      ok_label = "alternating chain neighbour";
+      ok_branches = [
+        "", "n1 = n2 ∧ n3 = n4";
+        "", "1 <= max(n4, m)";
+        "m <= 0 ∧ n2 = n3", "1 <= n4";
+        "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 1";
+      ];
+      live_label = "alternating chain neighbour keeps B live (n1=n2=n3=n4=1 /\\ m=0)";
+      live_witness = "n1 = 1 ∧ n2 = 1 ∧ n3 = 1 ∧ n4 = 1 ∧ m = 0";
+      implied_check = None;
+      check_cache_hits = false;
+    };
+  ]
 let uni_v v = v=VNam (Type_sort, "tx")
               || v=VNam (Type_sort, "ty")
 let q = {cmp_v; uni_v; same_as = (fun _ _ -> ());
@@ -1263,9 +1404,7 @@ let tests = "NumS" >::: [
       let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
       Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun used _ -> used) in
     let w_probe, probe_reached =
-      Strategy.without [] (fun () ->
-          let w = measure run_probe in
-          w, Strategy.reached ()) in
+      TestFixtures.reached_during (fun () -> measure run_probe) in
     let w_probe_disabled =
       Strategy.without ["fixed_for_retry"] (fun () -> measure run_probe) in
     assert_bool "failed fixed_for_retry probe must charge strictly more guard work than disabled"
@@ -1281,9 +1420,8 @@ let tests = "NumS" >::: [
     guard_abduction_work := combined_limit;
     Fun.protect ~finally:(fun () -> guard_abduction_work := saved_work) (fun () ->
         let b1 = make_guard_search_budget () in
-        let reached1 = Strategy.without [] (fun () ->
-            with_guard_search_budget b1 run_probe;
-            Strategy.reached ()) in
+        let (), reached1 =
+          TestFixtures.reached_during (fun () -> with_guard_search_budget b1 run_probe) in
         assert_bool "probe fits alone under combined_limit" (not (guard_budget_intervened b1));
         assert_bool "probe alone leaves fixed_for_retry unreached"
           (not (List.memq Strategy.fixed_for_retry reached1));
@@ -1293,15 +1431,13 @@ let tests = "NumS" >::: [
           (not (guard_budget_intervened b2));
         let shared = make_guard_search_budget () in
         let hit_limit, reached_shared =
-          Strategy.without [] (fun () ->
-              let hit =
-                try
-                  with_guard_search_budget shared (fun () ->
-                      run_probe ();
-                      run_second ());
-                  false
-                with Guard_search_limit _ -> true in
-              hit, Strategy.reached ()) in
+          TestFixtures.reached_during (fun () ->
+              try
+                with_guard_search_budget shared (fun () ->
+                    run_probe ();
+                    run_second ());
+                false
+              with Guard_search_limit _ -> true) in
         assert_bool "running both on one budget must hit Guard_search_limit (no work refund)"
           hit_limit;
         assert_bool "shared budget must record intervention on work limit"
@@ -1313,13 +1449,11 @@ let tests = "NumS" >::: [
         guard_abduction_work := w_probe_disabled;
         let first_refusal = make_guard_search_budget () in
         let hit_first, reached_first =
-          Strategy.without [] (fun () ->
-              let hit =
-                try
-                  with_guard_search_budget first_refusal run_probe;
-                  false
-                with Guard_search_limit _ -> true in
-              hit, Strategy.reached ()) in
+          TestFixtures.reached_during (fun () ->
+              try
+                with_guard_search_budget first_refusal run_probe;
+                false
+              with Guard_search_limit _ -> true) in
         assert_bool "refusing the probe's first positive charge must raise Guard_search_limit"
           hit_first;
         assert_bool "first-charge refusal must record budget intervention"
@@ -2466,139 +2600,30 @@ let tests = "NumS" >::: [
            numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl]
           opt_bad_concl));
 
-  "#331: pattern-bound d_eqs triggers Opti_w conclusion validation" >:: (fun () ->
-    with_nodeadcode true (fun () ->
-        let pat_opt_unis = fvs_formula (numeric_formula "0<=n_pat ∧ 0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
-        let opt_bad_concl = numeric_formula "0 = max(n, k)" in
-        (match run_brs ~unis:pat_opt_unis
-                 [[], numeric_formula "1 <= max(n, m)";
-                  numeric_formula "m <= 0 ∧ n_pat = n", numeric_formula "1 <= n_pat";
-                  numeric_formula "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", opt_bad_concl] with
-         | _, ans ->
-           assert_failure
-             (Printf.sprintf "pattern-bound d_eqs Opti_w: expected Suspect, got %s"
-                (Format.asprintf "%a" pr_formula ans))
-         | exception Terms.Suspect _ -> ());
-        let _, pat_opt_ok = run_brs ~unis:pat_opt_unis
-            [[], numeric_formula "1 <= max(n, m)";
-             numeric_formula "m <= 0 ∧ n_pat = n", numeric_formula "1 <= n_pat";
-             numeric_formula "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3",
-             numeric_formula "0 = max(n + -1, k)"] in
-        assert_bool "pattern-bound Opti_w neighbour keeps B live (n=1 /\\ m=0 /\\ k=0)"
-          (Aux.is_right (satisfiable (pat_opt_ok @ numeric_formula "n = 1 ∧ m = 0 ∧ k = 0")));
-        assert_bool "pattern-bound Opti_w neighbour implies both extrema"
-          (implies_cnj (satisfiable_exn pat_opt_ok)
-             (numeric_formula "1 <= max(n, m) ∧ 0 = max(n + -1, k)"))));
-
-  "#331: pattern-bound d_eqs triggers Subopti_w conclusion validation" >:: (fun () ->
-    with_nodeadcode true (fun () ->
-        let pat_sub_unis = fvs_formula (numeric_formula "0<=n_pat ∧ 0<=m1 ∧ 0<=m2 ∧ 0<=m3 ∧ 0<=m4") in
-        let sub_bad_concl = numeric_formula "min(1 + -k, i) <= 0" in
-        (match run_brs ~unis:pat_sub_unis
-                 [[], numeric_formula "min(i, k) <= 0 ∧ 0 <= k";
-                  numeric_formula "1 <= i ∧ n_pat = k", numeric_formula "n_pat <= 0";
-                  numeric_formula "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", sub_bad_concl] with
-         | _, ans ->
-           assert_failure
-             (Printf.sprintf "pattern-bound d_eqs Subopti_w: expected Suspect, got %s"
-                (Format.asprintf "%a" pr_formula ans))
-         | exception Terms.Suspect _ -> ());
-        let _, pat_sub_ok = run_brs ~unis:pat_sub_unis
-            [[], numeric_formula "min(i, k) <= 0 ∧ 0 <= k";
-             numeric_formula "1 <= i ∧ n_pat = k", numeric_formula "n_pat <= 0";
-             numeric_formula "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4",
-             numeric_formula "min(-k, i) <= 0"] in
-        assert_bool "pattern-bound Subopti_w neighbour keeps B live (i=1 /\\ k=0)"
-          (Aux.is_right (satisfiable (pat_sub_ok @ numeric_formula "i = 1 ∧ k = 0")));
-        assert_bool "pattern-bound Subopti_w neighbour implies both extrema"
-          (implies_cnj (satisfiable_exn pat_sub_ok)
-             (numeric_formula "min(i, k) <= 0 ∧ 0 <= k ∧ min(-k, i) <= 0"))));
-
-  "#331: candidate alias in eqs triggers conclusion validation" >:: (fun () ->
-    with_nodeadcode true (fun () ->
-        let assert_suspect msg ~unis brs =
-          deadcode_flag := false;
-          match run_brs ~unis brs with
-          | _, ans ->
-            assert_failure
-              (Printf.sprintf "%s: expected Suspect refusal, got %s"
-                 msg (Format.asprintf "%a" pr_formula ans))
-          | exception Terms.Suspect _ -> () in
-        let alias_unis = fvs_formula (numeric_formula "0<=j1 ∧ 0<=j2") in
-        let check_alias_dir label b_var a_var =
-          let a0_ext = numeric_formula ("1 <= max(" ^ b_var ^ ", m)") in
-          let b_concl = numeric_formula ("1 <= " ^ b_var) in
-          assert_suspect (label ^ " Opti_w alias is refused") ~unis:alias_unis
-            [[], numeric_formula "n1 = n2";
-             [], a0_ext;
-             numeric_formula "m <= 0", b_concl;
-             numeric_formula "0 <= j1 ∧ 0 <= j2", numeric_formula ("0 = max(" ^ a_var ^ ", k)")];
-          assert_suspect (label ^ " linear alias is refused") ~unis:alias_unis
-            [[], numeric_formula "n1 = n2";
-             [], a0_ext;
-             numeric_formula "m <= 0", b_concl;
-             numeric_formula "0 <= j1 ∧ 0 <= j2", numeric_formula (a_var ^ " <= 0")] in
-        check_alias_dir "eqs alias (B=n1, A=n2)" "n1" "n2";
-        check_alias_dir "eqs alias (B=n2, A=n1)" "n2" "n1";
-        let _, alias_ok = run_brs ~unis:alias_unis
-            [[], numeric_formula "n1 = n2";
-             [], numeric_formula "1 <= max(n1, m)";
-             numeric_formula "m <= 0", numeric_formula "1 <= n1";
-             numeric_formula "0 <= j1 ∧ 0 <= j2", numeric_formula "0 = max(n2 + -1, k)"] in
-        assert_bool "eqs alias neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)"
-          (Aux.is_right (satisfiable
-                           (alias_ok @ numeric_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")))));
-
-  "#331: constant-collapse alias keeps pre-update eqs_acc0 link in validate" >:: (fun () ->
-    with_nodeadcode true (fun () ->
-        let alias_unis = fvs_formula (numeric_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
-        (* [n1 = n2] sits in [eqs_acc0] as [n2 -> n1]. Adding [n1 = 0] collapses
-           post-update [eqs_acc] to [{n1 -> 0; n2 -> 0}] without popping [n2],
-           while [1 <= max(n1 + k, m)] stays uncollapsed as [1 <= max(k, m)].
-           Only pre-update [eqs_acc0] closure preserves the [n1 <-> n2] link. *)
-        let check_collapse label b_var a_var =
-          match run_brs ~unis:alias_unis
-                  [[], numeric_formula "n1 = n2";
-                   [], numeric_formula ("1 <= max(" ^ b_var ^ " + k, m)");
-                   numeric_formula "m <= 0 ∧ k <= 0", numeric_formula ("1 <= " ^ b_var);
-                   numeric_formula "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", numeric_formula (a_var ^ " = 0")] with
-          | _, ans ->
-            assert_failure
-              (Printf.sprintf "%s: expected Suspect refusal, got %s"
-                 label (Format.asprintf "%a" pr_formula ans))
-          | exception Terms.Suspect _ -> () in
-        check_collapse "constant-collapse alias (B=n1, A=n2)" "n1" "n2";
-        check_collapse "constant-collapse alias (B=n2, A=n1)" "n2" "n1";
-        let _, collapse_ok = run_brs ~unis:alias_unis
-            [[], numeric_formula "n1 = n2";
-             [], numeric_formula "1 <= max(n2 + k, m)";
-             numeric_formula "m <= 0 ∧ k <= 0", numeric_formula "1 <= n2";
-             numeric_formula "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", numeric_formula "n1 = 1"] in
-        assert_bool "constant-collapse neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)"
-          (Aux.is_right (satisfiable
-                           (collapse_ok @ numeric_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")))));
-
-  "#331: alternating eqs and d_eqs chain triggers conclusion validation" >:: (fun () ->
-    with_nodeadcode true (fun () ->
-        let chain_unis = fvs_formula (numeric_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
-        (match run_brs ~unis:chain_unis
-                 [[], numeric_formula "n1 = n2 ∧ n3 = n4";
-                  [], numeric_formula "1 <= max(n4, m)";
-                  numeric_formula "m <= 0 ∧ n2 = n3", numeric_formula "1 <= n4";
-                  numeric_formula "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", numeric_formula "n1 <= 0"] with
-         | _, ans ->
-           assert_failure
-             (Printf.sprintf "alternating eqs->d_eqs->eqs chain: expected Suspect, got %s"
-                (Format.asprintf "%a" pr_formula ans))
-         | exception Terms.Suspect _ -> ());
-        let _, chain_ok = run_brs ~unis:chain_unis
-            [[], numeric_formula "n1 = n2 ∧ n3 = n4";
-             [], numeric_formula "1 <= max(n4, m)";
-             numeric_formula "m <= 0 ∧ n2 = n3", numeric_formula "1 <= n4";
-             numeric_formula "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", numeric_formula "n1 <= 1"] in
-        assert_bool "alternating chain neighbour keeps B live (n1=n2=n3=n4=1 /\\ m=0)"
-          (Aux.is_right (satisfiable
-                           (chain_ok @ numeric_formula "n1 = 1 ∧ n2 = 1 ∧ n3 = 1 ∧ n4 = 1 ∧ m = 0")))));
+  "#331: shared conclusion-validation matrix" >:::
+    List.map (fun (c : validate_case_361) ->
+        c.test_name >:: (fun () ->
+            let parse_opt s = if s = "" then [] else numeric_formula s in
+            let parse_brs = List.map (fun (p, q) -> parse_opt p, numeric_formula q) in
+            with_nodeadcode true (fun () ->
+                let unis = fvs_formula (numeric_formula c.unis_str) in
+                List.iter (fun (msg, brs) ->
+                    deadcode_flag := false;
+                    match run_brs ~unis (parse_brs brs) with
+                    | _, ans ->
+                      assert_failure
+                        (Printf.sprintf "%s: expected Suspect, got %s"
+                           msg (Format.asprintf "%a" pr_formula ans))
+                    | exception Terms.Suspect _ -> ())
+                  c.refusal_cases;
+                let _, ok_ans = run_brs ~unis (parse_brs c.ok_branches) in
+                assert_bool c.live_label
+                  (Aux.is_right (satisfiable (ok_ans @ numeric_formula c.live_witness)));
+                Option.iter (fun (msg, formula) ->
+                    assert_bool msg
+                      (implies_cnj (satisfiable_exn ok_ans) (numeric_formula formula)))
+                  c.implied_check)))
+      cases_361;
 
   "#237: Mon.compare matches Stdlib.compare" >:: (fun () ->
     let vars = [

@@ -105,7 +105,7 @@ An atom $k \eqd \max(m, n)$ in a premise splits the branch in two, and in a conc
 
 Around this loop the implementation has accumulated strategies that propose something the loop then tries.
 Some retry numeric abduction in another mode after a failure.
-Some propose that a guarded arm is unreachable and erase it to $\kw{assert\ false}$.
+Some turn a guarded $\kw{assert\ false}$ arm into an assertion goal and search for facts that certify it unreachable.
 Some propose how a call site instantiates a callee whose precondition depends on its result.
 Some handle recursive values, such as a cyclic list, whose index satisfies a recurrence.
 There are more than twenty, and several were written to make one more example go through.

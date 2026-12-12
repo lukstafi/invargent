@@ -1341,9 +1341,7 @@ let c3_abd_tests =
         let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
         Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun used _ -> used) in
       let w_probe, probe_reached =
-        Strategy.without [] (fun () ->
-            let w = measure run_probe in
-            w, Strategy.reached ()) in
+        TestFixtures.reached_during (fun () -> measure run_probe) in
       let w_probe_disabled =
         Strategy.without ["fixed_for_retry"] (fun () -> measure run_probe) in
       assert_bool "#472: failed fixed_for_retry probe charges strictly more guard work"
@@ -1358,15 +1356,13 @@ let c3_abd_tests =
       Fun.protect ~finally:(fun () -> NumS.guard_abduction_work := saved_work) (fun () ->
           let shared = NumS.make_guard_search_budget () in
           let hit_limit, reached_shared =
-            Strategy.without [] (fun () ->
-                let hit =
-                  try
-                    NumS.with_guard_search_budget shared (fun () ->
-                        run_probe ();
-                        run_second ());
-                    false
-                  with NumS.Guard_search_limit _ -> true in
-                hit, Strategy.reached ()) in
+            TestFixtures.reached_during (fun () ->
+                try
+                  NumS.with_guard_search_budget shared (fun () ->
+                      run_probe ();
+                      run_second ());
+                  false
+                with NumS.Guard_search_limit _ -> true) in
           assert_bool "#472: running both on shared budget hits Guard_search_limit" hit_limit;
           assert_bool "#472: shared budget records intervention"
             (NumS.guard_budget_intervened shared);
@@ -1795,129 +1791,31 @@ let c4_validate_memo_tests =
       let saved_nd = !Defs.nodeadcode in
       Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nd) (fun () ->
           Defs.nodeadcode := true;
-          (* 1. Pattern-bound d_eqs Opti_w refusal + accepted neighbour (#331/#361). *)
-          let pat_opt_unis = fvs_formula (parse_num_formula "0<=n_pat ∧ 0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
-          let ro1, rn1, c1 = run_brs_pair ~settings ~unis:pat_opt_unis [
-              "", "1 <= max(n, m)";
-              "m <= 0 ∧ n_pat = n", "1 <= n_pat";
-              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n, k)";
-            ] in
-          assert_same_abd "#331 pattern-bound Opti_w refusal" ro1 rn1;
-          assert_bool "#331 pattern-bound Opti_w must fail" (Result.is_error rn1);
-          assert_bool "#331 pattern-bound Opti_w hits prem cache" (c1.prem_hits > 0);
-          assert_bool "#331 pattern-bound Opti_w hits concl cache" (c1.concl_hits > 0);
-          let ro1_ok, rn1_ok, _ = run_brs_pair ~settings ~unis:pat_opt_unis [
-              "", "1 <= max(n, m)";
-              "m <= 0 ∧ n_pat = n", "1 <= n_pat";
-              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "0 = max(n + -1, k)";
-            ] in
-          assert_same_abd "#331 pattern-bound Opti_w neighbour" ro1_ok rn1_ok;
-          let pat_opt_ok = ans_of_ok "#331 pattern-bound Opti_w neighbour" rn1_ok in
-          assert_bool "pattern-bound Opti_w neighbour keeps B live (n=1 /\\ m=0 /\\ k=0)"
-            (Aux.is_right (NumLogic.satisfiable (pat_opt_ok @ parse_num_formula "n = 1 ∧ m = 0 ∧ k = 0")));
-          assert_bool "pattern-bound Opti_w neighbour implies both extrema"
-            (NumLogic.implies_cnj (NumLogic.satisfiable_exn pat_opt_ok)
-               (parse_num_formula "1 <= max(n, m) ∧ 0 = max(n + -1, k)"));
-          (* 2. Pattern-bound d_eqs Subopti_w refusal + accepted neighbour (#331/#361). *)
-          let pat_sub_unis = fvs_formula (parse_num_formula "0<=n_pat ∧ 0<=m1 ∧ 0<=m2 ∧ 0<=m3 ∧ 0<=m4") in
-          let ro2, rn2, c2 = run_brs_pair ~settings ~unis:pat_sub_unis [
-              "", "min(i, k) <= 0 ∧ 0 <= k";
-              "1 <= i ∧ n_pat = k", "n_pat <= 0";
-              "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(1 + -k, i) <= 0";
-            ] in
-          assert_same_abd "#331 pattern-bound Subopti_w refusal" ro2 rn2;
-          assert_bool "#331 pattern-bound Subopti_w must fail" (Result.is_error rn2);
-          assert_bool "#331 pattern-bound Subopti_w hits prem/concl cache"
-            (c2.prem_hits > 0 && c2.concl_hits > 0);
-          let ro2_ok, rn2_ok, _ = run_brs_pair ~settings ~unis:pat_sub_unis [
-              "", "min(i, k) <= 0 ∧ 0 <= k";
-              "1 <= i ∧ n_pat = k", "n_pat <= 0";
-              "0 <= m1 ∧ 0 <= m2 ∧ 0 <= m3 ∧ 0 <= m4", "min(-k, i) <= 0";
-            ] in
-          assert_same_abd "#331 pattern-bound Subopti_w neighbour" ro2_ok rn2_ok;
-          let pat_sub_ok = ans_of_ok "#331 pattern-bound Subopti_w neighbour" rn2_ok in
-          assert_bool "pattern-bound Subopti_w neighbour keeps B live (i=1 /\\ k=0)"
-            (Aux.is_right (NumLogic.satisfiable (pat_sub_ok @ parse_num_formula "i = 1 ∧ k = 0")));
-          assert_bool "pattern-bound Subopti_w neighbour implies both extrema"
-            (NumLogic.implies_cnj (NumLogic.satisfiable_exn pat_sub_ok)
-               (parse_num_formula "min(i, k) <= 0 ∧ 0 <= k ∧ min(-k, i) <= 0"));
-          (* 3. Candidate alias in eqs: both directions (B=n1,A=n2 and B=n2,A=n1),
-             both Opti_w and linear conclusions, plus accepted neighbour (#331/#361). *)
-          let alias2_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2") in
-          let check_alias_dir label b_var a_var =
-            let ro_o, rn_o, _ = run_brs_pair ~settings ~unis:alias2_unis [
-                "", "n1 = n2";
-                "", "1 <= max(" ^ b_var ^ ", m)";
-                "m <= 0", "1 <= " ^ b_var;
-                "0 <= j1 ∧ 0 <= j2", "0 = max(" ^ a_var ^ ", k)";
-              ] in
-            assert_same_abd (label ^ " Opti_w") ro_o rn_o;
-            assert_bool (label ^ " Opti_w must fail") (Result.is_error rn_o);
-            let ro_l, rn_l, _ = run_brs_pair ~settings ~unis:alias2_unis [
-                "", "n1 = n2";
-                "", "1 <= max(" ^ b_var ^ ", m)";
-                "m <= 0", "1 <= " ^ b_var;
-                "0 <= j1 ∧ 0 <= j2", a_var ^ " <= 0";
-              ] in
-            assert_same_abd (label ^ " linear") ro_l rn_l;
-            assert_bool (label ^ " linear must fail") (Result.is_error rn_l) in
-          check_alias_dir "#331 eqs alias (B=n1, A=n2)" "n1" "n2";
-          check_alias_dir "#331 eqs alias (B=n2, A=n1)" "n2" "n1";
-          let ro3_ok, rn3_ok, _ = run_brs_pair ~settings ~unis:alias2_unis [
-              "", "n1 = n2";
-              "", "1 <= max(n1, m)";
-              "m <= 0", "1 <= n1";
-              "0 <= j1 ∧ 0 <= j2", "0 = max(n2 + -1, k)";
-            ] in
-          assert_same_abd "#331 eqs alias neighbour" ro3_ok rn3_ok;
-          let alias_ok = ans_of_ok "#331 eqs alias neighbour" rn3_ok in
-          assert_bool "eqs alias neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)"
-            (Aux.is_right (NumLogic.satisfiable
-                             (alias_ok @ parse_num_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")));
-          (* 4. Constant-collapse alias: both directions + accepted neighbour (#331/#361). *)
-          let alias3_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3") in
-          let check_collapse label b_var a_var =
-            let ro_c, rn_c, _ = run_brs_pair ~settings ~unis:alias3_unis [
-                "", "n1 = n2";
-                "", "1 <= max(" ^ b_var ^ " + k, m)";
-                "m <= 0 ∧ k <= 0", "1 <= " ^ b_var;
-                "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", a_var ^ " = 0";
-              ] in
-            assert_same_abd label ro_c rn_c;
-            assert_bool (label ^ " must fail") (Result.is_error rn_c) in
-          check_collapse "#331 constant-collapse alias (B=n1, A=n2)" "n1" "n2";
-          check_collapse "#331 constant-collapse alias (B=n2, A=n1)" "n2" "n1";
-          let ro4_ok, rn4_ok, _ = run_brs_pair ~settings ~unis:alias3_unis [
-              "", "n1 = n2";
-              "", "1 <= max(n2 + k, m)";
-              "m <= 0 ∧ k <= 0", "1 <= n2";
-              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 = 1";
-            ] in
-          assert_same_abd "#331 constant-collapse neighbour" ro4_ok rn4_ok;
-          let collapse_ok = ans_of_ok "#331 constant-collapse neighbour" rn4_ok in
-          assert_bool "constant-collapse neighbour keeps B live (n1=1 /\\ n2=1 /\\ m=0 /\\ k=0)"
-            (Aux.is_right (NumLogic.satisfiable
-                             (collapse_ok @ parse_num_formula "n1 = 1 ∧ n2 = 1 ∧ m = 0 ∧ k = 0")));
-          (* 5. Alternating eqs -> d_eqs -> eqs chain refusal + accepted neighbour (#331/#361). *)
-          let ro5, rn5, _ = run_brs_pair ~settings ~unis:alias3_unis [
-              "", "n1 = n2 ∧ n3 = n4";
-              "", "1 <= max(n4, m)";
-              "m <= 0 ∧ n2 = n3", "1 <= n4";
-              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 0";
-            ] in
-          assert_same_abd "#331 alternating chain refusal" ro5 rn5;
-          assert_bool "#331 alternating chain must fail" (Result.is_error rn5);
-          let ro5_ok, rn5_ok, _ = run_brs_pair ~settings ~unis:alias3_unis [
-              "", "n1 = n2 ∧ n3 = n4";
-              "", "1 <= max(n4, m)";
-              "m <= 0 ∧ n2 = n3", "1 <= n4";
-              "0 <= j1 ∧ 0 <= j2 ∧ 0 <= j3", "n1 <= 1";
-            ] in
-          assert_same_abd "#331 alternating chain neighbour" ro5_ok rn5_ok;
-          let chain_ok = ans_of_ok "#331 alternating chain neighbour" rn5_ok in
-          assert_bool "alternating chain neighbour keeps B live (n1=n2=n3=n4=1 /\\ m=0)"
-            (Aux.is_right (NumLogic.satisfiable
-                             (chain_ok @ parse_num_formula "n1 = 1 ∧ n2 = 1 ∧ n3 = 1 ∧ n4 = 1 ∧ m = 0")));
+          (* 1–5. Shared #331/#361 conclusion-validation matrix (defined once in
+             NumSTest.cases_361): oracle parity, refusal, cache hits, and accepted
+             neighbours. *)
+          List.iter (fun (c : NumSTest.validate_case_361) ->
+              let unis = fvs_formula (parse_num_formula c.unis_str) in
+              List.iter (fun (label, pairs) ->
+                  let ro, rn, counts = run_brs_pair ~settings ~unis pairs in
+                  assert_same_abd ("#331 " ^ label) ro rn;
+                  assert_bool ("#331 " ^ label ^ " must fail") (Result.is_error rn);
+                  if c.check_cache_hits then (
+                    assert_bool ("#331 " ^ label ^ " hits prem cache") (counts.prem_hits > 0);
+                    assert_bool ("#331 " ^ label ^ " hits concl cache") (counts.concl_hits > 0)))
+                c.refusal_cases;
+              let ro_ok, rn_ok, _ = run_brs_pair ~settings ~unis c.ok_branches in
+              assert_same_abd ("#331 " ^ c.ok_label) ro_ok rn_ok;
+              let ok_ans = ans_of_ok ("#331 " ^ c.ok_label) rn_ok in
+              assert_bool c.live_label
+                (Aux.is_right (NumLogic.satisfiable
+                                 (ok_ans @ parse_num_formula c.live_witness)));
+              Option.iter (fun (msg, formula) ->
+                  assert_bool msg
+                    (NumLogic.implies_cnj (NumLogic.satisfiable_exn ok_ans)
+                       (parse_num_formula formula)))
+                c.implied_check)
+            NumSTest.cases_361;
           (* 6. Multi-branch liveness hits Validate_live cache (untouched branch
              whose premise shares variables with repeated candidate states). *)
           let live_unis = fvs_formula (parse_num_formula "0<=j1 ∧ 0<=j2 ∧ 0<=j3 ∧ 0<=j5") in

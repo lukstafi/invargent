@@ -10,7 +10,7 @@ open Invargent_search
 
 module Make (S : sig val sorts : Sort.packed list end) = struct
   module Host = TermHost.Make (S) (SearchWiring.Phantom_family)
-  module Search_impl = Search.Make (S) (NumLogic) (Host)
+  module Search_impl = Search.Make (S) (Host)
 
   let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
     match orig with

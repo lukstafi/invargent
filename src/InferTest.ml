@@ -294,15 +294,15 @@ let tests = "Infer" >::: [
         (not (Contract.covers_written_domain ([n], [leq_5], int_ty) ([n], [geq_0; leq_5], int_ty)));
       (* Coefficient overflow during matching substitution fails closed instead of raising. *)
       let big = 1 lsl 40 in
-      let x = VNam (Int_sort, "x") and y = VNam (Int_sort, "y") in
+      let n1 = VNam (Int_sort, "n1") and n2 = VNam (Int_sort, "n2") in
       let w_ovf =
-        [y],
-        [A (Num_atom (Leq (Lin (1, 1, y), Cst (0, 1), loc)))],
-        TCons (integertype, [Alien (Num_term (Lin (big, 1, y)))]) in
+        [n2],
+        [A (Num_atom (Leq (Lin (1, 1, n2), Cst (0, 1), loc)))],
+        TCons (integertype, [Alien (Num_term (Lin (big, 1, n2)))]) in
       let p_ovf =
-        [x],
-        [A (Num_atom (Leq (Lin (big, 1, x), Cst (0, 1), loc)))],
-        TCons (integertype, [TVar x]) in
+        [n1],
+        [A (Num_atom (Leq (Lin (big, 1, n1), Cst (0, 1), loc)))],
+        TCons (integertype, [TVar n1]) in
       assert_bool "coefficient overflow during substitution must fail closed"
         (not (Contract.covers_written_domain w_ovf p_ovf));
       (match Contract.lacks ~ambient:[] ~written:w_ovf ~published:p_ovf () with

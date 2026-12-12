@@ -1,4 +1,5 @@
-(** Reading and generating OCaml code/interface for InvarGenT.
+(** Generating OCaml source ([.ml]) for InvarGenT. Interface ([.gadti])
+    printing lives in {!Terms.pr_signature}.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013

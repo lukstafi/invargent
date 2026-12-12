@@ -6,8 +6,8 @@ datacons S : Nat ⟶ Nat
 
 datatype StepResult : int * int * int
 
-datacons B : ∀j, k, m, n[j ≤ k ∧ k ≤ n + 1 ∧ k ≤ m + 19].
-   Integer k ⟶ StepResult (j, m, n)
+datacons B : ∀j, k, m, n[j ≤ k ∧ k ≤ n + 1 ∧ k ≤ m + 19].Integer k ⟶
+   StepResult (j, m, n)
 
 datacons Floor : ∀j, m, n. StepResult (j, m, n)
 
@@ -16,8 +16,7 @@ external val step :
    Integer j → Integer m → Integer n → StepResult (j, m, n)
 
 val climb :
-   ∀i, j, k, n[i ≤ 1 ∧ 0 ≤ j ∧ j≤max (0, -n + k + 20) ∧
-   j≤max (0, i)].
+   ∀i, j, k, n[i ≤ 1 ∧ 0 ≤ j ∧ j≤max (0, -n + k + 20) ∧ j≤max (0, i)].
    Integer j → Integer i → Integer n → Integer k → Nat → ∃i[n ≤ i ∧
      i≤max (n, k + 19)].Integer i
 

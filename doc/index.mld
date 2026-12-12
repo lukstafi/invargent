@@ -83,7 +83,7 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermHost/index.html}[TermHost]} — Term host using constructor families to exclude phantom cases.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/SearchChecks/index.html}[SearchChecks]} — Native post-convergence hidden-extremum and recursive-guard numeric checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/ReplayHelpers/index.html}[ReplayHelpers]} — Pure replay analysis helpers for [call_inputs] and [guardless_callers].
-- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S], [Sort.NUM], and [Sort.HOST].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S] and [Sort.HOST].
 
 {1 Native driver ([invargent_native])}
 

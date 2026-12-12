@@ -42,7 +42,7 @@ Prose in the notes and the documentation follows the style guide in [AGENTS.md](
 
 InvarGenT is released under the GNU General Public License, version 2 or (at your option) any later version; the text is in [LICENSE](LICENSE).
 
-Building needs OCaml 5.5 or later (tested on 5.5.1), Dune and the `num` package; the default build and the tests also need `ounit2`. `opam install . --deps-only --with-test` installs all of them (`--with-doc` adds `odoc`).
+Building needs OCaml 5.5 or later (tested on 5.5.1), Dune and the `num` package; the default build and the tests also need `ounit2` (`opam install . --deps-only --with-test` installs the OCaml packages, and `--with-doc` adds `odoc`). `dune test` also needs `python3` for the checks in `doc/dune` and `doc/icfp27/dune`.
 
 ```
 dune build              # build _build/install/default/bin/invargent and the test executables

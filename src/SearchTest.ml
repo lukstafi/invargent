@@ -8,6 +8,41 @@
 open OUnit
 open Invargent_search
 
+(* Shared mock host stubs for Search.Make unit tests so any
+   Sort.HOST interface change edits one place. *)
+module Empty_sorts = struct
+  let sorts = []
+end
+
+module Make_mock_host (D : sig
+    type discard
+    val no_discard : discard
+    val is_empty_discard : discard -> bool
+  end) = struct
+  type discard = D.discard
+  let no_discard = D.no_discard
+  let is_empty_discard = D.is_empty_discard
+  let cut _ _ _ = None
+  let sort_discards _ _ = []
+  let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
+    Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])), Defs.empty_solver_flags)
+  let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+      ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+    Ok (false, [], ([], []), [])
+end
+
+module Default_int_host = Make_mock_host (struct
+    type discard = int
+    let no_discard = 0
+    let is_empty_discard d = d = 0
+  end)
+
+module Default_unit_host = Make_mock_host (struct
+    type discard = unit
+    let no_discard = ()
+    let is_empty_discard () = true
+  end)
+
 (* Reference model of [Invariants.ml:2230-2233, 2323-2325, 2419-2421, 2513-2515,
    2681-2682, 2692, 2902, 3048, 3053, 3088] using pass numbers and [disj_step],
    to verify that [Phase.facts] and [Phase.next] match the old schedule under
@@ -486,18 +521,14 @@ let tests = "Search" >::: [
         cut_calls := 0;
         abd_calls := 0;
         Terms.reset_state ();
-        let module Mock_sorts = struct let sorts = [] end in
         let b = Terms.fresh_typ_var () in
         let dummy_atom =
           Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
-        let module Mock_host : Sort.HOST with type discard = int = struct
-          type discard = int
-          let no_discard = 0
-          let is_empty_discard d = d = 0
+        let module Mock_host = struct
+          include Default_int_host
           let cut sort _ d =
             incr cut_calls;
             if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
-          let sort_discards _ _ = []
 
           let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
@@ -512,11 +543,8 @@ let tests = "Search" >::: [
                   Defs.empty_solver_flags)
             else
               Error (Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
-          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-            Ok (false, [], ([], []), [])
         end in
-        let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+        let module S = Search.Make (Empty_sorts) (Mock_host) in
         let brs = [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -844,16 +872,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
   "clean later abduction pass clears stale per-attempt budget flags" >:: (fun () ->
       (* Test on a failing descent (where post-convergence settlement does not
          run) so clearing is proven by [replace_abd_flags], not settlement. *)
-      let module Mock_sorts = struct let sorts = [] end in
       let b = Terms.fresh_typ_var () in
       let dummy_atom =
         Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
-      let module Mock_host : Sort.HOST with type discard = int = struct
-        type discard = int
-        let no_discard = 0
-        let is_empty_discard d = d = 0
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
+      let module Mock_host = struct
+        include Default_int_host
 
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
           if round = 0 then
@@ -867,11 +890,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
           else
             (* Pass 2 fails cleanly with empty flags; stale num_timeout must stay clear. *)
             Error (Terms.NoAnswer (Defs.Num_sort, "clean fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
       let brs = [
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -892,18 +912,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let abd_calls = ref 0 in
         let cut_calls = ref 0 in
         Terms.reset_state ();
-        let module Mock_sorts = struct let sorts = [] end in
         let b = Terms.fresh_typ_var () in
         let dummy_atom =
           Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
-        let module Mock_host : Sort.HOST with type discard = int = struct
-          type discard = int
-          let no_discard = 0
-          let is_empty_discard d = d = 0
+        let module Mock_host = struct
+          include Default_int_host
           let cut sort _ d =
             incr cut_calls;
             Some (sort, d + 1)
-          let sort_discards _ _ = []
 
           let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
@@ -917,11 +933,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
                   Defs.empty_solver_flags)
             else
               Error (Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
-          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-            Ok (false, [], ([], []), [])
         end in
-        let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+        let module S = Search.Make (Empty_sorts) (Mock_host) in
         let brs = [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -1143,13 +1156,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let seen_pos_vars = ref [] in
       let abd_rounds = ref [] in
       let mode = ref `Producer in
-      let module Mock_sorts = struct let sorts = [] end in
-      let module Mock_host : Sort.HOST with type discard = int = struct
-        type discard = int
-        let no_discard = 0
-        let is_empty_discard d = d = 0
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
+      let module Mock_host = struct
+        include Default_int_host
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call)
             ~discard:_ brs _ =
           abd_rounds := round :: !abd_rounds;
@@ -1201,11 +1209,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               Ok ((VarSet.empty, VarMap.empty,
                    ([fresh], [Eqty (TVar target, TCons (box, [TVar fresh]), dummy_loc)])),
                   empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
       let brs = [
         [PredVarU (1, TVar b_neg, dummy_loc)],
         [PredVarU (1, TVar b_pos, dummy_loc)];
@@ -1347,13 +1352,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let sample = sep_formulas [Eqty (TVar b, ty_unit, dummy_loc)] in
       let recorded = ref [] in
       let pass1_calls = ref 0 in
-      let module Mock_sorts = struct let sorts = [] end in
-      let module Mock_host : Sort.HOST with type discard = int = struct
-        type discard = int
-        let no_discard = 0
-        let is_empty_discard d = d = 0
+      let module Mock_host = struct
+        include Default_int_host
         let cut sort _ d = if d < 1 then Some (sort, d + 1) else None
-        let sort_discards _ _ = []
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs _
             ({round; trace_site; _} : Sort.abd_call) ~discard:_ _ _ =
           recorded := (round, trace_site, List.length call_inputs) :: !recorded;
@@ -1365,11 +1366,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
                    empty_solver_flags))
           else
             Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
       let brs = [
         [PredVarU (1, TVar b, dummy_loc)],
         [PredVarU (1, TVar b, dummy_loc)];
@@ -1447,27 +1445,30 @@ let check_half : ∀x. Num x → Bool = fun x ->
       (* Returned Type_sort failure routes to on_replay when call_inputs is
          enabled without marking reached until a proposal runs (#472), and
          passes through when call_inputs is disabled. *)
-      Strategy.without [] (fun () ->
-          let hit = route_call_inputs type_bt
-              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
-          assert_bool "Backtrack Type_sort must route to call_inputs" hit;
-          assert_bool "route_call_inputs checks is_enabled without marking reached"
-            (not (List.memq Strategy.call_inputs (Strategy.reached ()))));
+      let hit, reached =
+        TestFixtures.reached_during (fun () ->
+            route_call_inputs type_bt
+              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false)) in
+      assert_bool "Backtrack Type_sort must route to call_inputs" hit;
+      assert_bool "route_call_inputs checks is_enabled without marking reached"
+        (not (List.memq Strategy.call_inputs reached));
       Strategy.without ["call_inputs"] (fun () ->
           let hit = route_call_inputs type_bt
               ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
           assert_bool "disabled call_inputs must pass through" (not hit));
       (* Raised (Abort) Type_sort failure and non-Type_sort failures must NOT
          consult Strategy.call_inputs. *)
-      Strategy.without [] (fun () ->
-          let hit_abort = route_call_inputs type_abort
-              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
-          let hit_num = route_call_inputs num_bt
-              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
-          assert_bool "Abort Type_sort must not route to call_inputs" (not hit_abort);
-          assert_bool "Backtrack Num_sort must not route to call_inputs" (not hit_num);
-          assert_bool "call_inputs must stay unreached"
-            (not (List.memq Strategy.call_inputs (Strategy.reached ()))));
+      let (hit_abort, hit_num), reached_other =
+        TestFixtures.reached_during (fun () ->
+            let hit_abort = route_call_inputs type_abort
+                ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+            let hit_num = route_call_inputs num_bt
+                ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+            hit_abort, hit_num) in
+      assert_bool "Abort Type_sort must not route to call_inputs" (not hit_abort);
+      assert_bool "Backtrack Num_sort must not route to call_inputs" (not hit_num);
+      assert_bool "call_inputs must stay unreached"
+        (not (List.memq Strategy.call_inputs reached_other));
       (* preserving_reachable_assert: success merges numeric abduction flags;
          ordinary failure restores round and orig; limit surfaces without restoring. *)
       let reach_flags = { empty_solver_flags with num_candidates = true; deadcode = true } in
@@ -1496,21 +1497,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | _ -> assert_failure "expected Run_ok");
       (* Verify Search.Make.merge_num_abd_flags preserves non-numeric retry flags
          (such as order_timeout) on a genuine converged value. *)
-      let module Flag_sorts = struct let sorts = [] end in
-      let module Flag_host : Sort.HOST with type discard = unit = struct
-        type discard = unit
-        let no_discard = ()
-        let is_empty_discard () = true
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
+      let module Flag_host = struct
+        include Default_unit_host
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
           Ok ((VarSet.empty, VarMap.empty, ([], [])),
               { empty_solver_flags with order_timeout = true })
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module SF = Search.Make (Flag_sorts) (NumLogic) (Flag_host) in
+      let module SF = Search.Make (Empty_sorts) (Flag_host) in
       let b_flag = VNam (Type_sort, "b_flag") in
       let flag_session =
         SF.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
@@ -1576,18 +1569,18 @@ let check_half : ∀x. Num x → Bool = fun x ->
       } in
       let saved_flags = Defs.save_solver_flags () in
       Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
-          Strategy.without [] (fun () ->
-              let rejected_hidden =
+          let rejected_hidden, reached_hidden =
+            TestFixtures.reached_during (fun () ->
                 try
                   ignore (infer_source_with ~search:InvarGenT.New_search
                             ~settings:(make_settings 2) ~check:false min_src);
                   false
                 with Terms.Contradiction (Defs.Num_sort, msg, _, _) ->
-                  msg = Invariants.hidden_extremum_msg in
-              assert_bool "budget=2 leaves rounds_left=0 so export_precondition cannot run"
-                rejected_hidden;
-              assert_bool "export_precondition stays unreached when budget is exhausted"
-                (not (List.memq Strategy.export_precondition (Strategy.reached ()))));
+                  msg = Invariants.hidden_extremum_msg) in
+          assert_bool "budget=2 leaves rounds_left=0 so export_precondition cannot run"
+            rejected_hidden;
+          assert_bool "export_precondition stays unreached when budget is exhausted"
+            (not (List.memq Strategy.export_precondition reached_hidden));
           (* With default budget, export_precondition succeeds and calls the
              custom settings' begin/end observers once per definition solve. *)
           begins := 0; ends := 0;
@@ -1613,20 +1606,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
   "settlement failures: raising check adapter and raising arm callback" >:: (fun () ->
       let open Defs in
       let open Terms in
-      let module Mock_sorts = struct let sorts = [] end in
-      let module Mock_host : Sort.HOST with type discard = unit = struct
-        type discard = unit
-        let no_discard = ()
-        let is_empty_discard () = true
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
-        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
-          Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
-      end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Default_unit_host) in
       let end_events = ref [] in
       let settings = {
         Settings.default with

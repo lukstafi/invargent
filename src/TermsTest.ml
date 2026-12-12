@@ -10,6 +10,10 @@ open Defs
 open NumDefs
 open Terms
 
+let same_poly t1 t2 =
+  let mons, cst = poly_of_term (diff t1 t2) in
+  MonMap.is_empty mons && Num.sign_num cst = 0
+
 (* A product of two sums of 65 rational variables, plus one. Its exact sort
    needs the 4,225-monomial expansion, which exceeds the limit (#439), so
    paths that promise to skip exact classification can be told apart. *)
@@ -150,18 +154,15 @@ let tests = "Terms" >::: [
     let parse s = match Parser.formula Lexer.token (Lexing.from_string s) with
       | [A (Num_atom a)] -> a
       | _ -> assert_failure ("expected one numeric atom: " ^ s) in
-    let same t1 t2 =
-      let mons, cst = NumDefs.poly_of_term (NumDefs.diff t1 t2) in
-      MonMap.is_empty mons && Num.sign_num cst = 0 in
     let zero = Cst (0, 1) in
     (* [max (t1, t2) = 0] with a zero term states that the other term is at
        most zero, so it may read back as a [Leq]. *)
     let equivalent original parsed = match original, parsed with
       | Opti (a1, a2, _), Opti (b1, b2, _)
-      | Subopti (a1, a2, _), Subopti (b1, b2, _) -> same a1 b1 && same a2 b2
+      | Subopti (a1, a2, _), Subopti (b1, b2, _) -> same_poly a1 b1 && same_poly a2 b2
       | Opti (a1, a2, _), Leq (l, r, _) ->
         let t = NumDefs.diff l r in
-        (same a1 zero && same a2 t) || (same a2 zero && same a1 t)
+        (same_poly a1 zero && same_poly a2 t) || (same_poly a2 zero && same_poly a1 t)
       | _ -> false in
     let check source expected =
       let original = parse source in
@@ -829,9 +830,6 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       let n = var Int_sort "n" and m = var Int_sort "m"
       and k = var Int_sort "k" and l = var Int_sort "l"
       and x = var Num_sort "x" in
-      let same_poly t1 t2 =
-        let mons, cst = poly_of_term (diff t1 t2) in
-        MonMap.is_empty mons && Num.sign_num cst = 0 in
       let parse_rhs expr =
         match Parser.formula Lexer.token (Lexing.from_string ("i = " ^ expr)) with
         | [A (Num_atom (Eq (_, rhs, _)))] -> rhs
@@ -983,6 +981,15 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
            assert_rigid_underscore_error parse label source))
        rigid_cases
      @ [
+       "refused on .gadti val" >:: (fun () ->
+         let parse_sig source =
+           reset_state ();
+           Fun.protect ~finally:reset_state (fun () ->
+               Parser.signature Lexer.token (Lexing.from_string source)) in
+         assert_rigid_underscore_error parse_sig ".gadti val"
+           "val f : ∀a[_]. a → a";
+         assert_rigid_underscore_error parse_sig ".gadti external val"
+           "external val f : ∀a[_]. a → a");
        "refused in existential types and Parser.formula" >:: (fun () ->
          let ex_src = "let f : ∀n. Integer n → ∃k[_]. Integer k = fun x -> x" in
          (match InvarGenT.parse (Lexing.from_string ex_src) with
