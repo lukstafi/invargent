@@ -3,31 +3,31 @@ import JCA.FixedSamples.Execute
 namespace JCA.FixedSamples.Meter
 open DAG
 
-private def Degree (l d x c : Nat) := x ≤ c * (l+1)^d
+def Degree (l d x c : Nat) := x ≤ c * (l+1)^d
 
 namespace Degree
 variable {l x y a b d e : Nat}
 
-private theorem fixed (l d x : Nat) : Degree l d x x :=
+theorem fixed (l d x : Nat) : Degree l d x x :=
   Nat.le_mul_of_pos_right x (Nat.pow_pos (Nat.succ_pos _))
 
-private theorem coordinate (h : x ≤ l) : Degree l 1 x 1 := by
+theorem coordinate (h : x ≤ l) : Degree l 1 x 1 := by
   simp [Degree]; omega
 
-private theorem raise (h : Degree l d x a) (le : d ≤ e) : Degree l e x a :=
+theorem raise (h : Degree l d x a) (le : d ≤ e) : Degree l e x a :=
   Nat.le_trans h (Nat.mul_le_mul_left a (Nat.pow_le_pow_right (Nat.succ_pos _) le))
 
-private theorem add (h : Degree l d x a) (i : Degree l d y b) : Degree l d (x+y) (a+b) := by
+theorem add (h : Degree l d x a) (i : Degree l d y b) : Degree l d (x+y) (a+b) := by
   unfold Degree
   rw [Nat.add_mul]
   exact Nat.add_le_add h i
 
-private theorem mul (h : Degree l d x a) (i : Degree l e y b) : Degree l (d+e) (x*y) (a*b) := by
+theorem mul (h : Degree l d x a) (i : Degree l e y b) : Degree l (d+e) (x*y) (a*b) := by
   unfold Degree
   rw [Nat.pow_add,Nat.mul_mul_mul_comm]
   exact Nat.mul_le_mul h i
 
-private theorem scan (h : Degree l d x a) (i : Degree l e y b) :
+theorem scan (h : Degree l d x a) (i : Degree l e y b) :
     Degree l (d+e) (scanCost x y) (scanCost a b) :=
   (h.mul (i.add (fixed ..))).add (fixed ..)
 
@@ -35,26 +35,30 @@ private theorem setup_degree (hn : Degree l 1 x a) : Degree l 2 (setup x) (setup
   let probe := hn.scan (fixed l 0 1)
   hn.scan (probe.add probe)
 
-private theorem fine_degree (p k : Nat) (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
-    Degree l 2 (fineCost x y p k) (fineCost a b p k) :=
+private theorem fine_degree (p : Nat) {k k' : Nat} (hk : Degree l 1 k k')
+    (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
+    Degree l 2 (fineCost x y p k) (fineCost a b p k') :=
   let probe := hy.scan (fixed l 0 1)
   let tests := hx.scan ((probe.add probe).add (fixed ..))
-  tests.add (hx.scan (fixed l 1 _))
+  tests.add (hx.scan (((fixed l 0 p).scan hk).add (fixed ..)))
 
-private theorem middle_degree (p k : Nat) (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
-    Degree l 3 (middleCost x y p k) (middleCost a b p k) :=
-  hx.scan ((fine_degree p k hx hy).add (fixed ..))
+private theorem middle_degree (p : Nat) {k k' : Nat} (hk : Degree l 1 k k')
+    (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
+    Degree l 3 (middleCost x y p k) (middleCost a b p k') :=
+  hx.scan ((fine_degree p hk hx hy).add (fixed ..))
 
-private theorem table_degree (p k : Nat) (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
-    Degree l 4 (tableCost x y p k) (tableCost a b p k) :=
-  hx.scan ((middle_degree p k hx hy).add (fixed ..))
+private theorem table_degree (p : Nat) {k k' : Nat} (hk : Degree l 1 k k')
+    (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
+    Degree l 4 (tableCost x y p k) (tableCost a b p k') :=
+  hx.scan ((middle_degree p hk hx hy).add (fixed ..))
 
-private theorem decision_degree (p k q : Nat) (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
-    Degree l 4 (decisionCost x y p k q) (decisionCost a b p k q) :=
+theorem decision_degree (p q : Nat) {k k' : Nat} (hk : Degree l 1 k k')
+    (hx : Degree l 1 x a) (hy : Degree l 1 y b) :
+    Degree l 4 (decisionCost x y p k q) (decisionCost a b p k' q) :=
   let setup := setup_degree hy
   let part := ((hy.raise (by decide : 1 ≤ 2)).add setup).add setup
   let domains := (fixed l 4 (endSize p)).add (hx.mul (fixed l 3 (midSize p)))
-  let user := table_degree p k hx hy
+  let user := table_degree p hk hx hy
   (((part.raise (by decide)).add domains).add user).add (fixed ..)
 
 end Degree
@@ -69,10 +73,10 @@ theorem quartic (x d c q m : Nat) :
   have pre := Degree.coordinate (show d ≤ l by unfold l; omega)
   have post := Degree.coordinate (show c ≤ l by unfold l; omega)
   have names : Degree l 1 (pointsCost x q) (pointsCost 1 q) :=
-    (((vars.scan (Degree.fixed l 0 1)).add (Degree.fixed ..))).add vars
+    ((vars.scan (Degree.fixed l 0 1)).add (Degree.fixed ..)).add vars
   have start := ((names.add (Degree.fixed l 1 (paletteCost q m))).add
     (pre.scan (Degree.fixed l 0 3))).add (post.scan (Degree.fixed l 0 3))
-  have run := Degree.decision_degree (q^(m+1)) (readCost m) q
+  have run := Degree.decision_degree (q^(m+1)) q (Degree.fixed l 1 (readCost m))
     (vars.add (Degree.fixed l 1 q)) (pre.add post)
   exact (start.raise (by decide : 1 ≤ 4)).add run
 
