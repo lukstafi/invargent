@@ -11,3 +11,5 @@ import JCA.Colouring.Untagged
 import JCA.Colouring.Earlier
 import JCA.Colouring.Controls
 import JCA.Colouring.Triples
+import JCA.Colouring.Three
+import JCA.Colouring.ThreeProof
