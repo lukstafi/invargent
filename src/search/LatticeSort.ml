@@ -7,25 +7,8 @@ open Defs
 open LatticeDefs
 open Aux
 
-let lattice_of = function
-  | Terms.Alien (Terms.Lattice_term t) -> t
-  | Terms.TVar v when var_sort v = Lattice_sort -> LVar v
-  | _ -> assert false
-
-let typ_of_lattice = function
-  | LVar v -> Terms.TVar v
-  | (Bot | Top | Const _ | Join _ | Meet _) as t ->
-    Terms.Alien (Terms.Lattice_term t)
-
-let rec subterms_of_term acc = function
-  | (Bot | Top | Const _ | LVar _) as t -> t :: acc
-  | (Join (a, b) | Meet (a, b)) as t ->
-    subterms_of_term (subterms_of_term (t :: acc) a) b
-
-let subterms_of_formula phi =
-  let acc = ref [] in
-  List.iter (fun a -> iter_terms (fun t -> acc := subterms_of_term !acc t) a) phi;
-  List.sort_uniq Stdlib.compare !acc
+let lattice_of = LatticeLogic.lattice_of
+let subterms_of_formula = LatticeLogic.subterms_of_formula
 
 (* Maximal exclusion upper bound for declared constant [cid]:
    [M(c) = ⊔ {d ∈ C | c ≰_P d}]. By negative fact 2, [c ≰ M(c)] while every
@@ -184,139 +167,8 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
 
   (* {2 Substitution separation, simplification, and pruning} *)
 
-  let separate_subst_full q ?(avoid = VarSet.empty) ?(keep_uni = false)
-      ?(no_csts = false) ?(keep = VarSet.empty) ?(bvs = VarSet.empty) ~apply cnj =
-    if cnj = [] then VarMap.empty, VarMap.empty, [] else
-    let poset = P.poset () in
-    match LatticeLogic.satisfiable poset cnj with
-    | Left _ ->
-      (* Preserve inconsistent constraints for the caller's satisfiability check. *)
-      VarMap.empty, VarMap.empty, cnj
-    | Right st ->
-      let can_elim_var v =
-        not (VarSet.mem v avoid) &&
-        not (VarSet.mem v keep) &&
-        (keep_uni || not (q.uni_v v)) in
-      let can_orient_term v rep =
-        can_elim_var v &&
-        not (has_var_term v rep) &&
-        let rvs = fvs_term rep in
-        (if VarSet.is_empty rvs then not no_csts else true) &&
-        VarSet.for_all (fun w ->
-            v <> w &&
-            q.cmp_v v w <> Left_of &&
-            (not (q.uni_v v) || q.uni_v w)) rvs in
-      let rep_rank v =
-        (if can_elim_var v then 1 else 0),
-        (if q.uni_v v then 0 else 1),
-        (if VarSet.mem v bvs then 0 else 1) in
-      let better_var v1 v2 =
-        let c = compare (rep_rank v1) (rep_rank v2) in
-        if c <> 0 then c < 0
-        else match q.cmp_v v1 v2 with
-          | Left_of -> true
-          | Right_of -> false
-          | Same_params | Same_quant -> compare v1 v2 < 0 in
-      let all_vars = VarSet.elements (fvs_formula cnj) in
-      let const_terms =
-        Bot :: Top :: List.map (fun s -> Const s) (poset_elements poset) in
-      let find_eq_const v =
-        List.find_opt (fun c ->
-            LatticeLogic.implies_atom poset st (Eq (LVar v, c, dummy_loc)))
-          const_terms in
-      let sb = ref VarMap.empty in
-      let lsb = ref VarMap.empty in
-      let kept_eqs = ref [] in
-      let add_binding v rep lc =
-        let lsb_loc = VarMap.map (fun t -> t, dummy_loc) !lsb in
-        let rep = normalize_term ~poset (lsubst_term lsb_loc rep) in
-        if can_orient_term v rep then (
-          let one = VarMap.singleton v (rep, lc) in
-          lsb := VarMap.map (fun t -> normalize_term ~poset (lsubst_term one t)) !lsb;
-          sb := VarMap.map (fun (ty, l) ->
-              typ_of_lattice (normalize_term ~poset (lsubst_term one (lattice_of ty))), l) !sb;
-          lsb := VarMap.add v rep !lsb;
-          sb := VarMap.add v (typ_of_lattice rep, lc) !sb;
-          true)
-        else false in
-      (* Step 1: equivalence classes of variables and atomic constants. *)
-      let rec partition visited acc = function
-        | [] -> List.rev acc
-        | v :: rest ->
-          if VarSet.mem v visited then partition visited acc rest
-          else
-            let peers = v :: List.filter (fun w ->
-                not (VarSet.mem w visited) && v <> w &&
-                LatticeLogic.implies_atom poset st (Eq (LVar v, LVar w, dummy_loc))) rest in
-            let visited = List.fold_left (fun s x -> VarSet.add x s) visited peers in
-            partition visited (peers :: acc) rest in
-      let classes = partition VarSet.empty [] all_vars in
-      let loc_of_eq t1 t2 =
-        match List.find_opt (function
-            | Eq (a, b, _) | Leq (a, b, _) ->
-              (a = t1 && b = t2) || (a = t2 && b = t1)) cnj with
-        | Some a -> atom_loc a
-        | None -> LatticeLogic.formula_loc cnj in
-      List.iter (fun vars ->
-          let eq_const = find_eq_const (List.hd vars) in
-          let best_var =
-            List.fold_left (fun acc v -> if better_var v acc then v else acc)
-              (List.hd vars) (List.tl vars) in
-          let rep = match eq_const with
-            | Some c when not no_csts -> c
-            | _ -> LVar best_var in
-          List.iter (fun v ->
-              let tv = LVar v in
-              if tv <> rep then
-                let lc = loc_of_eq tv rep in
-                if not (add_binding v rep lc) then
-                  kept_eqs := Eq (tv, rep, lc) :: !kept_eqs) vars;
-          (match eq_const with
-           | Some c when no_csts ->
-             let lc = loc_of_eq (LVar best_var) c in
-             kept_eqs := Eq (LVar best_var, c, lc) :: !kept_eqs
-           | _ -> ())) classes;
-      (* Step 2: compound equalities [v = t] where [t] is a join/meet term. *)
-      let compound_defs = List.filter_map (function
-          | Eq (LVar v, ((Join _ | Meet _) as t), lc)
-          | Eq (((Join _ | Meet _) as t), LVar v, lc) -> Some (v, t, lc)
-          | Leq (LVar v, ((Join _ | Meet _) as t), lc)
-            when LatticeLogic.implies_atom poset st (Leq (t, LVar v, lc)) -> Some (v, t, lc)
-          | Leq (((Join _ | Meet _) as t), LVar v, lc)
-            when LatticeLogic.implies_atom poset st (Leq (LVar v, t, lc)) -> Some (v, t, lc)
-          | _ -> None) cnj in
-      List.iter (fun (v, t, lc) ->
-          if not (VarMap.mem v !lsb) then
-            ignore (add_binding v t lc)) compound_defs;
-      let lsb_loc = VarMap.map (fun t -> t, dummy_loc) !lsb in
-      let subst_norm a =
-        match lsubst_atom lsb_loc a with
-        | Eq (s, t, lc) -> Eq (normalize_term ~poset s, normalize_term ~poset t, lc)
-        | Leq (s, t, lc) -> Leq (normalize_term ~poset s, normalize_term ~poset t, lc) in
-      let residual =
-        if apply then
-          let applied = List.map subst_norm cnj in
-          let non_taut = List.filter (fun a -> not (taut_atom ~poset a)) applied in
-          LatticeLogic.dedup_formula (non_taut @ List.rev !kept_eqs)
-        else
-          (* Only drop an equality when the extracted substitution itself makes
-             it tautological; testing against [st] would circularly drop
-             unencoded compound equalities such as [f = g ⊔ h] when [f := e]. *)
-          let is_eliminated_eq = function
-            | Eq _ as a -> taut_atom ~poset (subst_norm a)
-            | Leq _ -> false in
-          let kept = List.filter (fun a ->
-              not (taut_atom ~poset a) && not (is_eliminated_eq a)) cnj in
-          let sb_eqs = VarMap.fold (fun v rep acc ->
-              Eq (LVar v, rep, dummy_loc) :: acc) !lsb [] in
-          let kept_st = match LatticeLogic.satisfiable poset (sb_eqs @ kept) with
-            | Right s -> Some s | Left _ -> None in
-          let extra = List.filter (fun eq ->
-              match kept_st with
-              | Some s -> not (LatticeLogic.implies_atom poset s eq)
-              | None -> true) (List.rev !kept_eqs) in
-          LatticeLogic.dedup_formula (kept @ extra) in
-      !sb, !lsb, residual
+  let separate_subst_full q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply cnj =
+    LatticeLogic.separate_subst (P.poset ()) q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply cnj
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     let sb, _, rem = separate_subst_full q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f in

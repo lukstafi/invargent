@@ -553,4 +553,37 @@ let tests = "LatticeS" >::: [
       (List.exists (eq_atom (leq (c "A") (LVar e2))) ans_np);
     assert_bool "avoided nonparam bound A <= f_np"
       (not (List.exists (eq_atom (leq (c "A") (LVar f_np))) ans_np)));
+
+  "#349: LatticeLogic.find_witness and SearchConfig.find_lattice_witness controls" >:: (fun () ->
+    let p6 = poset_exn [["A"]; ["B"]; ["C"]; ["D"]; ["E"]; ["F"]] in
+    let e = v "e" and h = v "h" in
+    (* Direct LatticeLogic.find_witness respects explicit pool_limit and callback. *)
+    let reported = ref (-1) in
+    assert_equal None
+      (LatticeLogic.find_witness ~pool_limit:12 ~search_steps:64
+         ~on_pool_size:(fun n -> reported := n)
+         p6 ~premise:[] ~scope:(VarSet.singleton e) ~hidden:[h]
+         [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
+    assert_equal ~printer:string_of_int 12 !reported;
+    (* SearchConfig.find_lattice_witness honors witness_pool_limit and resets
+       last_witness_pool_size to 0 on early unsatisfiable return. *)
+    let saved_limit = !SearchConfig.witness_pool_limit
+    and saved_size = !SearchConfig.last_witness_pool_size in
+    Fun.protect ~finally:(fun () ->
+        SearchConfig.witness_pool_limit := saved_limit;
+        SearchConfig.last_witness_pool_size := saved_size) (fun () ->
+        SearchConfig.witness_pool_limit := 16;
+        assert_equal None
+          (SearchConfig.find_lattice_witness ~poset:p6 ~premise:[]
+             ~scope:(VarSet.singleton e) ~hidden:[h]
+             [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
+        assert_equal ~printer:string_of_int 16 !SearchConfig.last_witness_pool_size;
+        assert_equal ~printer:string_of_int 16 !LatticeS.last_witness_pool_size;
+        (* Early unsat resets last_witness_pool_size from 16 back to 0. *)
+        assert_equal None
+          (SearchConfig.find_lattice_witness ~poset:p6 ~premise:[]
+             ~scope:VarSet.empty ~hidden:[h]
+             [leq (c "A") (LVar h); leq (LVar h) (c "B")]);
+        assert_equal ~printer:string_of_int 0 !SearchConfig.last_witness_pool_size;
+        assert_equal ~printer:string_of_int 0 !LatticeS.last_witness_pool_size));
 ]

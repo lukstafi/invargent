@@ -2393,4 +2393,215 @@ let nearest_in_interval (lo,hi) x =
   let x = match lo with None -> x | Some k -> max_num k x in
   match hi with None -> x | Some k -> min_num k x
 
+type subst = (NumDefs.term * Defs.loc) Defs.VarMap.t
+
+let subst_num_formula sb phi =
+  if VarMap.is_empty sb then phi
+  else List.map (subst_atom (fun _ _ x -> x) sb) phi
+
+let subst_formula sb phi =
+  if VarMap.is_empty sb then phi
+  else List.map (subst_atom Terms.num_v_unbox sb) phi
+
+type residual_eq_kind =
+  | Nonlinear_eq
+  | Held_int_eq of var_name
+  | Linear_eq
+
+let separate_subst_aux q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
+  (* Within one quantifier block, eliminate rational variables before
+     integer ones so mixed equations like [2 y = n] stay sort-valid. *)
+  let within v1 v2 =
+    match var_sort v1, var_sort v2 with
+    | Num_sort, Int_sort -> -1
+    | Int_sort, Num_sort -> 1
+    | _ -> compare v2 v1 in
+  let base_cmp = make_cmp ~within q in
+  let cmp_v v1 v2 =
+    let c1 = VarSet.mem v1 keep and c2 = VarSet.mem v2 keep in
+    if c1 <> c2 then (if c1 then 1 else -1)
+    else base_cmp v1 v2 in
+  let cmp_w = order_rows cmp_v in
+  let eqs, _, _, _ = solve ~cnj ~cmp_v ~cmp_w q.uni_v in
+  let single_eqs, comp_eqs =
+    partition_map
+      (function
+        | [v], w -> Left (v, w)
+        | m, w -> Right (m, w))
+      (MonMap.bindings eqs) in
+  let c_eqn, single_eqs =
+    if no_csts then
+      partition_map
+        (function
+          | v, ([], cst, lc) -> Left (cst, (v, lc))
+          | eq -> Right eq)
+        single_eqs
+    else [], single_eqs in
+  let c_eqn = collect ~cmp_k:Num.compare_num c_eqn in
+  let leq (v1, _) (v2, _) =
+    if VarSet.mem v1 keep = VarSet.mem v2 keep then cmp_v v1 v2 >= 0
+    else VarSet.mem v2 keep in
+  let c_eqs =
+    concat_map
+      (fun (cst, vars) ->
+         let ov, olc = maximum ~leq vars in
+         let o = [[ov], !/1] in
+         map_some
+           (fun (cv, lc) ->
+              if cv = ov then None else Some (cv, (o, !/0, lc)))
+           vars
+         @ [ov, ([], cst, olc)])
+      c_eqn in
+  let rows = c_eqs @ single_eqs in
+  let eqs, retained =
+    List.partition (fun (v, _) -> not (VarSet.mem v keep)) rows in
+  let can_subst v =
+    not (VarSet.mem v avoid) && (keep_uni || not (q.uni_v v)) in
+  let eqs = repivot_subst ~cmp_v ~can_subst ~keep ~bvs (varmap_of_assoc eqs) in
+  let eqs_ok, held = VarMap.partition subsort_w eqs in
+  let eqs_ok, excluded_ok = VarMap.partition (fun v _ -> can_subst v) eqs_ok in
+  let held_sorted =
+    List.sort (fun (v1, _) (v2, _) -> cmp_v v2 v1) (varmap_to_assoc held) in
+  let retained_held, recovered, _ =
+    List.fold_left (fun (kept_rows, rec_sb, pivot_sb) (v, w) ->
+        let (vars', cst', loc' as w') = subst_w ~cmp_v pivot_sb w in
+        if integer_w w' && can_subst v then
+          kept_rows, VarMap.add v w' rec_sb, pivot_sb
+        else
+          let pivot_sb =
+            let can_pivot (m, c) =
+              (not (Mon.is_int m) || not (Num.is_integer_num c)) &&
+              (match Mon.as_var m with
+               | Some u ->
+                 not (List.exists (fun (m', _) -> m' <> m && Mon.has_var u m') vars')
+               | None -> true) in
+            match List.find_opt can_pivot vars' with
+            | None -> pivot_sb
+            | Some (m, _) ->
+              let row = ([v], !/(-1)) :: vars', cst', loc' in
+              let _, rhs_m = extract_v_subst m row in
+              let rhs_m = norm_w ~cmp_v rhs_m in
+              MonMap.add m rhs_m
+                (MonMap.map (subst_one ~cmp_v (m, rhs_m)) pivot_sb) in
+          (v, w) :: kept_rows, rec_sb, pivot_sb)
+      ([], VarMap.empty, MonMap.empty) held_sorted in
+  (* Later pivots can shrink oversized coefficients, so check range only when
+     publishing the finished bindings. *)
+  let eqs, oversized = VarMap.partition (fun _ -> row_fits_int)
+      (varmap_merge eqs_ok recovered) in
+  let sb = VarMap.map (fun (_, _, lc as w) -> expand_w w, lc) eqs in
+  let retained =
+    retained @ varmap_to_assoc excluded_ok @ List.rev retained_held
+    @ varmap_to_assoc oversized in
+  let eqs_mon =
+    VarMap.fold (fun v w acc -> MonMap.add [v] w acc) eqs MonMap.empty in
+  let expand_residual row =
+    match expand_atom_opt true row with
+    | Some eq -> eq
+    | None -> failwith "int_of_big_int" in
+  let expand_binding ~fits_int m lc w =
+    if fits_int then
+      Eq (expand_mon_term !/1 m, expand_w w, lc)
+    else
+      expand_residual (diff ~cmp_v w ([m, !/1], !/0, lc)) in
+  let linear_atom_kind row_fn = function
+    | Eq (Lin (1, 1, v), _, _) when var_sort v = Int_sort ->
+      let vars_s, cst_s, lc_s = row_fn () in
+      let rhs_vars = List.filter (fun (m', _) -> m' <> [v]) vars_s in
+      if integer_w (rhs_vars, cst_s, lc_s) then Linear_eq
+      else Held_int_eq v
+    | _ -> Linear_eq in
+  let more_single = List.map (fun (v, (_, _, lc as w)) ->
+      let fits_w = row_fits_int w in
+      let atom = expand_binding ~fits_int:fits_w [v] lc w in
+      if not classify then Linear_eq, atom
+      else
+        let kind =
+          if w_has_nonlinear w then Nonlinear_eq
+          else
+            linear_atom_kind
+              (fun () ->
+                 if fits_w then w
+                 else norm_by_gcd (diff ~cmp_v w ([[v], !/1], !/0, lc)))
+              atom in
+        kind, atom) retained in
+  let more_comp = map_some (fun (m, (_, _, lc as w)) ->
+      if List.for_all (fun v -> not (VarMap.mem v eqs)) m then
+        let w' = subst_w ~cmp_v eqs_mon w in
+        let fits_w' = row_fits_int w' in
+        let atom = expand_binding ~fits_int:fits_w' m lc w' in
+        if not classify then Some (Linear_eq, atom)
+        else
+          let vars', _, _ = w' in
+          let cancels_m =
+            match List.assoc_opt m vars' with
+            | Some c -> c =/ !/1
+            | None -> false in
+          let kind =
+            if not cancels_m
+               || List.exists (fun (m', _) -> m' <> m && Mon.is_nonlin m') vars'
+            then Nonlinear_eq
+            else if fits_w' then Linear_eq
+            else
+              linear_atom_kind
+                (fun () -> norm_by_gcd (diff ~cmp_v w' ([m, !/1], !/0, lc)))
+                atom in
+          Some (kind, atom)
+      else
+        let row =
+          norm_w ~cmp_v
+            (subst_w ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
+        if zero_p row then None
+        else
+          let integral = norm_by_lcd row in
+          let fits_integral = row_fits_sides integral in
+          let atom =
+            if fits_integral then
+              let lhs, rhs = expand_sides integral in
+              Eq (lhs, rhs, lc)
+            else expand_residual row in
+          if not classify then Some (Linear_eq, atom)
+          else
+            let kind =
+              if w_has_nonlinear row then Nonlinear_eq
+              else
+                linear_atom_kind
+                  (fun () -> if fits_integral then integral else norm_by_gcd row)
+                  atom in
+            Some (kind, atom)) comp_eqs in
+  let more_pairs = more_single @ more_comp in
+  let more_classified = if classify then more_pairs else [] in
+  let more = List.map snd more_pairs in
+  if not apply then
+    sb, more @ List.filter (function Eq _ -> false | _ -> true) cnj, more_classified
+  else
+    let _, ineqn, optis, suboptis = split_flatten ~cmp_v cnj in
+    let ineqn = List.map (norm_by_lcd % subst_w ~cmp_v eqs_mon) ineqn in
+    let optis = List.map (subst_2w ~cmp_v eqs_mon) optis in
+    let suboptis = List.map (subst_2w ~cmp_v eqs_mon) suboptis in
+    let ineqn = List.filter
+        (function [], cst, _ when cst <=/ !/0 -> false | _ -> true)
+        ineqn in
+    let phi_num = cnj_to_num_formula ([], ineqn, optis, suboptis) in
+    sb, more @ phi_num, more_classified
+
+let separate_subst_classified q ?(no_csts = false)
+    ?(avoid = VarSet.empty) ?(keep = VarSet.empty) ?(keep_uni = true)
+    ?(bvs = VarSet.empty) ~apply cnj =
+  let sb, phi, eq_kinds =
+    separate_subst_aux q ~classify:true ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj in
+  VarMap.map (fun (t, lc) -> Terms.num t, lc) sb,
+  VarMap.map (fun (t, _) -> t) sb,
+  phi,
+  eq_kinds
+
+let separate_subst q ?(no_csts = false)
+    ?(avoid = VarSet.empty) ?(keep = VarSet.empty) ?(keep_uni = true)
+    ?(bvs = VarSet.empty) ~apply cnj =
+  let sb, phi, _ =
+    separate_subst_aux q ~classify:false ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj in
+  VarMap.map (fun (t, lc) -> Terms.num t, lc) sb,
+  VarMap.map (fun (t, _) -> t) sb,
+  phi
+
 

@@ -14,9 +14,12 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 - {{:../invargent_shared@c32d1b4d57ae/OrderClosure/index.html}[OrderClosure]} — Located transitive-closure kernel shared by the order and lattice sorts.
 - {{:../invargent_shared@c32d1b4d57ae/NumDefs/index.html}[NumDefs]} — Definitions for the numeric sort (monomials, linear terms, numeric atoms).
 - {{:../invargent_shared@c32d1b4d57ae/NumLogic/index.html}[NumLogic]} — Stateless row algebra and Fourier-Motzkin elimination kernel for the numeric sort.
+- {{:../invargent_shared@c32d1b4d57ae/NumLinear/index.html}[NumLinear]} — Stateless linear polytope, cycle-fibre, and hidden-opening helpers over [NumLogic].
+- {{:../invargent_shared@c32d1b4d57ae/NumQuery/index.html}[NumQuery]} — Stateless numeric projection, quantified-clause, witness, and recursive-step checks over [NumLogic].
 - {{:../invargent_shared@c32d1b4d57ae/OrderDefs/index.html}[OrderDefs]} — Definitions for the closed-world finite partial-order sort.
+- {{:../invargent_shared@c32d1b4d57ae/OrderLogic/index.html}[OrderLogic]} — Stateless decision, projection, and witness kernel for the closed-world order sort.
 - {{:../invargent_shared@c32d1b4d57ae/LatticeDefs/index.html}[LatticeDefs]} — Definitions for the open-world distributive lattice sort.
-- {{:../invargent_shared@c32d1b4d57ae/LatticeLogic/index.html}[LatticeLogic]} — Stateless decision kernel and equality-orientation helper for the lattice sort.
+- {{:../invargent_shared@c32d1b4d57ae/LatticeLogic/index.html}[LatticeLogic]} — Stateless decision, equality-orientation, and witness kernel for the lattice sort.
 - {{:../invargent_shared@c32d1b4d57ae/Terms/index.html}[Terms]} — Term language, formulas, types, substitutions, unification, pretty-printing, and [.gadti] interface generation.
 - {{:../invargent_shared@c32d1b4d57ae/Holes/index.html}[Holes]} — Typed-hole ([?]) reports and JSON serialization.
 - {{:../invargent_shared@c32d1b4d57ae/Lexer/index.html}[Lexer]} — Ocamllex tokenizer for [.gadt] programs.
@@ -32,6 +35,8 @@ Shared syntax, sort definitions, independent z3 checker, and OCaml/Horn exporter
 Constraint generation and fixpoint search coupled to [NumS] and the legacy sort solvers.
 
 - {{:../invargent_old_search@c32d1b4d57ae/Strategy/index.html}[Strategy]} — Registry of proposal strategies and internal retries.
+- {{:../invargent_old_search@c32d1b4d57ae/SearchConfig/index.html}[SearchConfig]} — Permanent runtime owners for CLI search tuning parameters, solve-pass diagnostics, and lattice witness controls.
+- {{:../invargent_old_search@c32d1b4d57ae/GuardBudget/index.html}[GuardBudget]} — Guarded-search work budget, active hooks, and row/fuel limits shared across searches.
 - {{:../invargent_old_search@c32d1b4d57ae/Joint/index.html}[Joint]} — Joint abduction and algorithms shared across sorts.
 - {{:../invargent_old_search@c32d1b4d57ae/OrderS/index.html}[OrderS]} — Closed-world order sort operations.
 - {{:../invargent_old_search@c32d1b4d57ae/LatticeS/index.html}[LatticeS]} — Open-world distributive lattice sort operations.

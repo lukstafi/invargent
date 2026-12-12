@@ -4241,6 +4241,102 @@ let tests = "NumS" >::: [
               assert_bool "a solvable failing branch keeps abd_fail_flag set"
                 !abd_fail_flag)));
 
+  "#349: probe_joint suspends an active GuardBudget and NumQuery entry points match NumS" >:: (fun () ->
+    let saved_flags = Defs.save_solver_flags ()
+    and saved_fail_timeout = !abd_fail_timeout_count
+    and saved_work = !GuardBudget.guard_abduction_work in
+    Fun.protect ~finally:(fun () ->
+        GuardBudget.guard_abduction_work := saved_work;
+        abd_fail_timeout_count := saved_fail_timeout;
+        Defs.restore_solver_flags saved_flags) (fun () ->
+        with_nodeadcode true (fun () ->
+            abd_fail_timeout_count := 0;
+            (* Measure work spent by the #383 case when probe_joint suspends the
+               active budget, then re-run capped at that exact work count so any
+               un-suspended probe debit would raise Guard_search_limit. *)
+            let branch prem concl =
+              (if prem = "" then [] else numeric_formula prem), numeric_formula concl in
+            let branches = [
+              branch "" "x = k";
+              branch "min(k, 5 + -i) ≤ 0" "i ≤ 0";
+              branch "i ≤ 9" "1 ≤ x";
+              branch "j ≤ 0" "j ≤ i";
+            ] in
+            let run_with_cap cap =
+              GuardBudget.guard_abduction_work := cap;
+              let budget = GuardBudget.make_guard_search_budget () in
+              GuardBudget.with_guard_search_budget budget (fun () ->
+                  (match run_brs ~unis:VarSet.empty branches with
+                   | _ -> assert_failure "expected Suspect on zero fail budget"
+                   | exception Terms.Suspect _ -> ());
+                  assert_bool "active guard hooks remain installed after probe_joint"
+                    (Option.is_some (GuardBudget.active_guard_hooks ()));
+                  assert_bool "outer budget not intervened during suspended probe"
+                    (not (GuardBudget.guard_budget_intervened budget)));
+              let _, lines =
+                Trace.capture ~search:true ~answers:false (fun () ->
+                    GuardBudget.trace_guard_search_budget budget) in
+              match lines with
+              | [line] -> Scanf.sscanf line "TRACE guard_work used=%d " Fun.id
+              | _ -> assert_failure "expected single TRACE guard_work line" in
+            let used = run_with_cap 100_000 in
+            (* Main search with fail_timeout=0 spends 27 units before probe_joint;
+               any probe debit against the outer budget raises Guard_search_limit
+               at cap=27 and increases [used] above 27. *)
+            assert_equal ~printer:string_of_int 27 used;
+            let used_tight = run_with_cap 27 in
+            assert_equal ~printer:string_of_int 27 used_tight));
+    (* Direct pinning of extracted NumQuery procedures. *)
+    let vk = VNam (Int_sort, "k") in
+    let vx = VNam (Num_sort, "x") and vy = VNam (Num_sort, "y") in
+    (match NumQuery.project_single_cell ~max_rows:64 ~vars:(VarSet.singleton vk)
+             ~admission:[] (numeric_formula "0 ≤ k ∧ k ≤ n") with
+     | None -> assert_failure "expected single-cell projection of 0 <= k <= n"
+     | Some cell ->
+       assert_bool "projected cell eliminates hidden variable k"
+         (not (VarSet.mem vk (fvs_formula cell)));
+       let expected = numeric_formula "0 ≤ n" in
+       assert_bool "projected cell implies 0 <= n"
+         (implies_cnj (satisfiable_exn cell) expected);
+       assert_bool "0 <= n implies projected cell"
+         (implies_cnj (satisfiable_exn expected) cell));
+    assert_equal true
+      (NumQuery.quantified_clauses_valid ~max_rows:64
+         ~prefix:[NumQuery.Forall (VarSet.singleton vx); NumQuery.Exists (VarSet.singleton vy)]
+         [numeric_formula "0 ≤ x", numeric_formula "x ≤ y"]);
+    (try
+       ignore (NumQuery.quantified_clauses_valid ~caller:"Custom.check"
+                 ~prefix:[NumQuery.Forall (VarSet.singleton vx);
+                          NumQuery.Exists (VarSet.singleton vx)] []);
+       assert_failure "expected Invalid_argument for overlapping blocks"
+     with Invalid_argument msg ->
+       assert_bool "custom caller prefix preserved"
+         (String.starts_with ~prefix:"Custom.check:" msg));
+    assert_equal (NumQuery.Uncovered { exact = true; none_covered = true })
+      (NumQuery.common_result_check ~max_rows:64
+         ~keys:(VarSet.singleton vk) ~witnesses:VarSet.empty
+         ~admissions:[numeric_formula "0 ≤ k ∧ k ≤ n"]
+         ~post:(numeric_formula "0 ≤ k")
+         (numeric_formula "0 ≤ n"));
+    assert_equal NumQuery.Covered
+      (NumQuery.common_result_check ~max_rows:64
+         ~keys:(VarSet.singleton vk) ~witnesses:VarSet.empty
+         ~admissions:[numeric_formula "0 ≤ k ∧ k ≤ n"]
+         ~post:(numeric_formula "1 ≤ k")
+         (numeric_formula "0 ≤ n"));
+    assert_equal true
+      (NumQuery.common_result_possible
+         ~keys:(VarSet.singleton vk) ~witnesses:VarSet.empty
+         ~admissions:[numeric_formula "0 ≤ k ∧ k ≤ n"]
+         ~post:(numeric_formula "0 ≤ k")
+         (numeric_formula "0 ≤ n"));
+    assert_equal false
+      (NumQuery.common_result_possible
+         ~keys:(VarSet.singleton vk) ~witnesses:VarSet.empty
+         ~admissions:[numeric_formula "0 ≤ k ∧ k ≤ n"]
+         ~post:(numeric_formula "1 ≤ k")
+         (numeric_formula "0 ≤ n")));
+
 ]
 
 
