@@ -14,6 +14,7 @@ import InvarGenT.Multi.Envelope
 import InvarGenT.Multi.Best
 import InvarGenT.Multi.ForcedJoin
 import InvarGenT.Multi.JoinDepth
+import InvarGenT.Multi.Prefixes
 
 /-!
 # Simultaneous scoped witnesses for lattice indices
