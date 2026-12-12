@@ -100,7 +100,7 @@ let pr_rbrs5 ppf brs =
       pr_formula prem pr_formula concl) ppf brs
 
 
-let separate_sep_subst ?(avoid=VarSet.empty) ?keep ?bvs
+let separate_sep_subst_classified ?(avoid=VarSet.empty) ?keep ?bvs
     ?(keep_uni=false) ~apply
     q {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} =
   let filter sb =
@@ -111,8 +111,8 @@ let separate_sep_subst ?(avoid=VarSet.empty) ?keep ?bvs
         (fun v _ -> not (VarSet.mem v avoid) &&
                     (keep_uni || not (q.uni_v v))) sb in
   let sb_ty = filter cnj_typ in
-  let sb_num, _, cnj_num =
-    NumS.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
+  let sb_num, _, cnj_num, eq_kinds =
+    NumS.separate_subst_classified q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
   let sb_num = filter sb_num in
   let sb_ord, _, cnj_ord =
     OrderS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
@@ -120,17 +120,29 @@ let separate_sep_subst ?(avoid=VarSet.empty) ?keep ?bvs
     LatticeS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_lat in
   let more_sb = varmap_merge sb_num (varmap_merge sb_ord sb_lat) in
   let sb = update_sb ~more_sb sb_ty in
-  sb, {cnj_typ=VarMap.empty; cnj_num; cnj_ord; cnj_lat;
-       cnj_so=subst_formula more_sb cnj_so}
+  sb, eq_kinds,
+  {cnj_typ=VarMap.empty; cnj_num; cnj_ord; cnj_lat;
+   cnj_so=subst_formula more_sb cnj_so}
 
-let separate_subst ?avoid ?keep ?bvs ?(keep_uni=false) ~apply q phi =
-  let sb, {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} =
-    separate_sep_subst ?avoid ?keep ?bvs ~keep_uni ~apply q
+let separate_sep_subst ?avoid ?keep ?bvs ?keep_uni ~apply q sep =
+  let sb, _, sep =
+    separate_sep_subst_classified ?avoid ?keep ?bvs ?keep_uni ~apply q sep in
+  sb, sep
+
+let separate_subst_classified ?avoid ?keep ?bvs ?(keep_uni=false) ~apply q phi =
+  let sb, eq_kinds, {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} =
+    separate_sep_subst_classified ?avoid ?keep ?bvs ~keep_uni ~apply q
       (solve ~use_quants:false q phi) in
   assert (VarMap.is_empty cnj_typ);
-  sb, NumS.formula_of_sort cnj_num @
-        OrderS.formula_of_sort cnj_ord @
-        LatticeS.formula_of_sort cnj_lat @ cnj_so
+  sb, eq_kinds,
+  NumS.formula_of_sort cnj_num @
+  OrderS.formula_of_sort cnj_ord @
+  LatticeS.formula_of_sort cnj_lat @ cnj_so
+
+let separate_subst ?avoid ?keep ?bvs ?keep_uni ~apply q phi =
+  let sb, _, phi =
+    separate_subst_classified ?avoid ?keep ?bvs ?keep_uni ~apply q phi in
+  sb, phi
 
 (* Bounded multi-sort satisfiability of an already-unified conjunction.
    A numeric row limit, nonlinearity stop, or coefficient overflow is
@@ -3369,29 +3381,28 @@ let recursive_answer_full ?(written=[]) ?(drop_implied_written=false) bvs loc ch
   let answer = List.assoc chi_id predicates in
   let nice_sb,(vs,phi) = nice_ans answer in
   let bound = vars_of_list (vs @ bvs) in
-  let sb_res, residual = separate_subst ~bvs:bound ~apply:true q residual in
+  let sb_res, residual_eqs, residual =
+    separate_subst_classified ~bvs:bound ~apply:true q residual in
   let written = subst_formula sb_res written in
   let shape, _ = result_type bound sb_res in
   let shape_fvs = fvs_typ shape in
   let interface = VarSet.union shape_fvs (fvs_formula written) in
   (* An affine equation that could not substitute for an integer index, or a
      held nonlinear equation, still constrains the published interface when
-     its variables stay in that interface. Check interface membership first so
-     branch-local equations are discarded before polynomial classification,
-     and test nonlinearity before the affine [v = t] arm so held nonlinear
-     residuals like [x = y * z] or [k = n * m] are not shadowed. *)
-  let integer_equations = List.filter (function
-      | (Terms.A (Num_atom (NumDefs.Eq _ as na)) as atom) ->
-        let vs = fvs_atom atom in
-        VarSet.subset vs interface &&
-        not (VarSet.is_empty (VarSet.inter vs shape_fvs)) &&
-        (NumDefs.is_nonlinear_atom na ||
-         match na with
-         | NumDefs.Eq (NumDefs.Lin (1, 1, v), t, _) ->
-           var_sort v = Int_sort && NumDefs.term_sort t = Num_sort &&
-           VarSet.mem v shape_fvs
-         | _ -> false)
-      | _ -> false) residual in
+     its variables stay in that interface. Use the normalized classification
+     from [separate_subst_classified] so residual equations are not
+     re-expanded under [NumDefs.max_poly_monomials]. *)
+  let integer_equations = List.filter_map (fun (kind, na) ->
+      let atom = Terms.A (Num_atom na) in
+      let vs = fvs_atom atom in
+      if not (VarSet.subset vs interface) then None
+      else match kind with
+        | NumS.Nonlinear_eq ->
+          if not (VarSet.is_empty (VarSet.inter vs shape_fvs)) then Some atom
+          else None
+        | NumS.Held_int_eq v ->
+          if VarSet.mem v shape_fvs then Some atom else None
+        | NumS.Linear_eq -> None) residual_eqs in
   let ground_lattice = List.filter (function
       | Terms.A (Lattice_atom a) ->
         VarSet.is_empty (LatticeDefs.fvs_atom a) &&

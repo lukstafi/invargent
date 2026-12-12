@@ -155,25 +155,38 @@ let tests = "Infer" >::: [
            [0, ([delta; x], [])]) in
       assert_equal ~msg:"linear same-sort x = y + 1 is not added by integer_equations"
         ~printer:(pr_to_str Terms.pr_formula) [] same_phi;
-      (* A 4097-monomial branch-local [x = t] is discarded by interface membership
-         before [is_nonlinear_atom] could hit the 4096-monomial cap. *)
-      Terms.reset_state ();
-      Infer.reset_state ();
+      (* A 4097-monomial [x = t] is discarded when branch-local and retained
+         when all variables stay on the interface, without hitting the
+         4096-monomial polynomial expansion cap. *)
       let xs = List.init 64 (fun i -> VNam (Num_sort, Printf.sprintf "u%d" i))
       and ys = List.init 64 (fun j -> VNam (Num_sort, Printf.sprintf "v%d" j)) in
       let sum4097 =
         Mul [Lin (1, 1, y); Lin (1, 1, z)]
         :: List.concat_map (fun xi ->
             List.map (fun yj -> Mul [Lin (1, 1, xi); Lin (1, 1, yj)]) ys) xs in
+      let eq4097 = Eq (Lin (1, 1, x), Add sum4097, loc) in
       let q_big = right_of [x] (y :: z :: xs @ ys) in
+      Terms.reset_state ();
+      Infer.reset_state ();
       let _, _, _, (_, big_phi, _) =
         recursive_answer [] loc 0
           (q_big,
            [Eqty (TVar delta, TCons (numtype, [TVar x]), loc);
-            A (Num_atom (Eq (Lin (1, 1, x), Add sum4097, loc)))],
+            A (Num_atom eq4097)],
            [0, ([delta; x], [])]) in
       assert_equal ~msg:"4097-monomial branch-local x = t is discarded without expansion"
-        ~printer:(pr_to_str Terms.pr_formula) [] big_phi);
+        ~printer:(pr_to_str Terms.pr_formula) [] big_phi;
+      let all_shape =
+        TCons (CNam "All", List.map (fun v -> TVar v) (x :: y :: z :: xs @ ys)) in
+      check_held_v_eq
+        ~label:"4097-monomial all-interface x = t"
+        ~written:[]
+        ~q:q_big
+        ~pred_vs:[x]
+        ~shape:all_shape
+        ~eq:eq4097
+        ~local_var:None
+        ~extra_residual:[]);
 
   "#439: recursive_answer classifies a 4096-monomial residual equation without exceeding the cap" >::
     (fun () ->
