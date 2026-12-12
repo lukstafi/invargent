@@ -1,0 +1,132 @@
+# Lean targets for InvarGenT and JCA
+
+I would start with the ICFP checker and the forward direction of Chapter 3.
+They meet at the same question. Given an annotated expression and a proof
+of its generated obligations, how do we build its typing derivation?
+The FSCD paper offers a second, more self-contained project in finite trees.
+
+Two small proofs test those choices. Both use only Lean 4.19.0 and Std.
+From the repository root run
+
+```sh
+cd lean
+lean -DwarningAsError=true DatatypeInvariants.lean
+lean -DwarningAsError=true Prefix.lean
+```
+
+## ICFP 2027 and Chapter 3
+
+[DatatypeInvariants.lean](DatatypeInvariants.lean) proves the
+[datatype-invariant lemma](../doc/icfp27/sec-checker.tex#L86).
+A ground constructor instance relates its result index to its field indices.
+Two premises connect the proof to a language and a checker.
+
+* `Unfolds` says that each value at an index admits one such instance with
+  inhabited fields. The same value may inhabit several indices.
+* `Rounds` says that the initial facts hold everywhere and each next round
+  follows from the previous facts on the fields. A solver can miss a bound.
+  The theorem only needs evidence for the bounds it keeps.
+
+`datatype_invariants` proves every round true of every such value.
+`exact_rounds` discharges the second premise for ideal semantic entailment
+over a candidate pool. The [OCaml loop](../src/Checker.ml#L1757) retains
+old bounds and adds new ones on successful solver queries. A proof about
+that loop would also have to relate its queries to the ground instances.
+
+Three examples mirror [checker tests](../src/CheckerTest.ml#L280).
+Round one still permits the index −1 for Cargo. Round two excludes it
+through the Packet field. Adding a constructor Owed at −1 keeps that index
+possible forever. For Tower, a single cyclic value at all integer indices
+satisfies the unfolding premise. No sound round can infer nonnegativity.
+
+### Next result to prove
+
+Take a function with a constructor pattern, a numeric guard and an
+`assert false` arm. Prove that validity of its generated obligations gives
+the [Clause and NegClause derivations](../doc/icfp27/sec-types.tex#L83).
+Use independent definitions of typing and generation. Keep the model of
+atoms abstract. A good test is an arm whose contradiction needs the
+scrutinee type equation. Dropping the equation should leave the obligation
+unprovable.
+
+Then add scheme instantiation and local polymorphic recursion. An explicit
+witness may depend only on variables already in scope. For the invariant
+rule, distinguish the index of an actual argument from an index the solver
+can choose. The [free-witness regression](../src/CheckerTest.ml#L786)
+illustrates the risk. Choosing −1 makes a Packet premise false and can hide
+a bad function body. The [checker](../src/Checker.ml#L549) tracks witnesses
+from enclosing definitions too.
+
+This gives three separate proof obligations for the
+[acceptance theorem](../doc/icfp27/sec-checker.tex#L110).
+
+1. Prove that success on the split and simplified obligations implies the
+   original formula. Witness insertion needs only this direction.
+2. Reconstruct the derivation from that formula. Start with
+   [Theorem 3.1](../doc/lukstafi-phd-thesis.tm#L2909), then the
+   [existential extension](../doc/lukstafi-phd-thesis.tm#L3347).
+   Before encoding package introduction, reconcile the two presentations
+   of the constructor predicate flagged in the [generation figure](../doc/icfp27/sec-types.tex#L164).
+3. Relate the checker on annotated programs to this generator, including
+   top-level patterns and tests. A Lean model by itself leaves the OCaml
+   implementation and SMT translation to be justified.
+
+The converse in Theorem 3.2 concerns completeness of constraint generation.
+It can wait. Runtime safety needs a separate argument from the
+[embedding](../doc/lukstafi-phd-thesis.tm#L3550), including a proof of
+`Unfolds` for actual values, contracts for primitives, arithmetic assumptions
+and a policy for non-exhaustive matches.
+
+## FSCD 2027 and Chapter 4
+
+[Prefix.lean](Prefix.lean) proves (2) ↔ (3) of the
+[prefix criterion](../jca/paper/sections/prelim.tex#L111) in strategy
+semantics. For any finite prefix, a strategy can always produce instances
+of a given tuple pattern exactly when each universal coordinate is a bare
+parameter absent from all earlier coordinates. The theorem assumes a
+ground tree and two distinct ranked symbols.
+
+The key step is `Pattern.recover`. Even a deeply nested occurrence fixes
+a parameter once the enclosing tree is known. Two input tapes agreeing
+up to the universal move must give the same earlier output. Changing that
+one input therefore rules out every earlier occurrence. Conversely,
+`legal_assign` lets us fix all other parameters in advance.
+`specialize` preserves a chosen witness and keeps every play inside the
+old relation, so relevance carries over. This works for a common witness.
+Separate witnesses can disagree on the parameters to fix.
+
+The file stops before the syntactic presentation by equations in (1) and
+the unifier test in the [term strategy lemma](../jca/paper/sections/one.tex#L25).
+It also proves both sides of the [Proposition A.11 counterexample](../jca/agent-collab/thesis-review-1.md#L38).
+For the repaired [Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23),
+extend recovery to side expressions at nested addresses. Freeze their values
+at the enclosing type move, then compose with the existing
+[separation of side games](../jca/agent-collab/thesis-review-2.lean#L46).
+The original Theorem 4.5 has a [counterexample with two live branches](../jca/agent-collab/thesis-review-2.md#L10).
+
+### Which FSCD proof to tackle next?
+
+The [mechanization table](../jca/paper/sections/appendix.tex#L539) and
+[issue 359](https://github.com/lukstafi/invargent/issues/359) point to
+three different levels of commitment.
+
+| Target | First statement worth checking | What remains |
+| --- | --- | --- |
+| [Agreement in every mode](../jca/paper/sections/appendix.tex#L174) | Define the actual decoder and prove agreement for a patched hypothesis slot in the expected mode and every other mode. | Handle markers and end uses in the counting algebra. Feed the result to [interpret_context](../jca/agent-collab/round-25-marker.lean#L168). |
+| [One-implication NP upper bound](../jca/paper/sections/appendix.tex#L269) | Show that the retained paths force each rebuilt binding, starting from the recorded unification run. | Prove alignment, count shared nodes with an explicit polynomial, and justify the scope of rebuilt placeholders. A depth bound alone allows exponentially many nodes. |
+| [Two compatible premises](../jca/paper/sections/appendix.tex#L517) | Derive the port classification assumed by [twins](../jca/agent-collab/round-46-probes.lean#L66) from an explicit table. | Connect all array maps and rotations to the tiling instance in both directions. |
+
+I would take agreement first for a bounded contribution to the binary
+reduction. I would take the NP upper bound first for a mathematical audit.
+The danger there is assuming that a transformed premise still forces a
+binding merely because the chosen witness still satisfies it.
+
+## A separate arithmetic project
+
+[Review 66](../jca/agent-collab/thesis-review-66.md#L8) gives a compact
+alternative. Prove that every public polyhedral typing covering the caller
+`(N, N²)` needs at least ⌈(N+1)/2⌉ facets. Each of the N+1 orbit contacts
+lies on a facet and no line covers three contacts. Then formalize the
+folded upper bound with fresh child witnesses. This would isolate the
+benefit of private indices without first building the positive-realization
+theory needed for the [caller coverage result](../jca/agent-collab/thesis-review-65.md#L22).
