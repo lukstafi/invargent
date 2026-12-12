@@ -44,3 +44,5 @@ import JCA.LocalSlots.Subsets
 import JCA.LocalSlots.Dictionary
 import JCA.LocalSlots.Support
 import JCA.LocalSlots.Cost
+import JCA.LocalSlots.Smoke
+import JCA.LocalSlots.Single
