@@ -3781,7 +3781,7 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
         else
           try
             match NumS.project_exists ~max_rows:!NumS.search_max_rows ~round_int:true
-                    ~exact:false ~vars:elim connected_num with
+                    ~exact:true ~vars:elim connected_num with
             | [] ->
               raise (Contradiction (Num_sort, "Unsatisfiable residual numeric constraint", None, loc))
             | [cnj] -> List.map (fun a -> Terms.A (Num_atom a)) cnj

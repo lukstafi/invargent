@@ -312,17 +312,18 @@ module Make
         else
           let cmp_v = NumLogic.make_cmp q in
           let cmp_w = NumLogic.order_rows cmp_v in
+          let charge = NumEnv.search_row_charge env "abd.rigid_precond" in
           let states =
             try
               let eqn, ineqn, optis, suboptis =
                 NumLogic.split_flatten ~cmp_v common in
               let d_eqs, d_ineqs, d_optis, d_suboptis =
-                NumLogic.solve ~eqn ~ineqn ~optis ~suboptis
+                NumLogic.solve ~charge ~eqn ~ineqn ~optis ~suboptis
                   ~cmp_v ~cmp_w q.uni_v in
               let arms =
                 if d_optis = [] && d_suboptis = [] then [[]]
                 else if List.length d_optis + List.length d_suboptis <= 4 then
-                  NumLogic.choices ~cost:(fun _ -> None) ~charge:ignore
+                  NumLogic.choices ~cost:NumLogic.choice_expansion_cost ~charge
                     ~cmp_v ~intro_cho_ineq:false
                     d_optis d_suboptis
                 else [[]] in
@@ -330,7 +331,7 @@ module Make
                   let o_eqn, o_ineqn, _, _ = NumLogic.split_formula arm in
                   try
                     let eqs, ineqs, _, _ =
-                      NumLogic.solve ~eqs:d_eqs ~ineqs:d_ineqs
+                      NumLogic.solve ~charge ~eqs:d_eqs ~ineqs:d_ineqs
                         ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in
                     Some (eqs, ineqs)
                   with Terms.Contradiction _ -> None)

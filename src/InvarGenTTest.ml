@@ -1655,14 +1655,24 @@ let assert_available_split_cli ~expected_patterns ~fills src =
 
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
-      assert_hole_report hole_bad {hole|File "<src>", line 2, characters 13-14:
+      let expected =
+        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 2, characters 13-14:
 Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
   goal: Integer k
   given: k=max (m, n)
   a : Integer m
   b : Integer n
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole});
+|hole}
+        else {hole|File "<src>", line 2, characters 13-14:
+Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
+  goal: Integer n
+  given: n=max (i, k)
+  a : Integer i
+  b : Integer k
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole} in
+      assert_hole_report hole_bad expected);
   "#432: a hole nothing constrains has any type" >:: (fun () ->
       assert_hole_report {hole|let bad = fun a b -> ?
 |hole} {hole|File "<src>", line 1, characters 21-22:
@@ -1673,7 +1683,8 @@ Hole in bad : ∀a, b, c. a → b → c
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: each arm of a numeric if sees its own comparison" >:: (fun () ->
-      assert_hole_report hole_guarded {hole|File "<src>", line 2, characters 28-29:
+      let expected =
+        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 2, characters 28-29:
 Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
   goal: Integer k
   given: k=max (m, n) ∧ n ≤ m
@@ -1686,9 +1697,25 @@ Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
   a : Integer m
   b : Integer n
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole});
+|hole}
+        else {hole|File "<src>", line 2, characters 28-29:
+Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
+  goal: Integer n
+  given: n=max (i, k) ∧ k ≤ i
+  a : Integer i
+  b : Integer k
+File "<src>", line 2, characters 35-36:
+Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
+  goal: Integer n
+  given: n=max (i, k) ∧ i + 1 ≤ k
+  a : Integer i
+  b : Integer k
+InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole} in
+      assert_hole_report hole_guarded expected);
   "#432: a constructor argument requires the constructor's relation" >:: (fun () ->
-      assert_hole_report (hole_avl_create ()) {hole|File "<src>", line 26, characters 47-48:
+      let expected =
+        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 26, characters 47-48:
 Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
   goal: Integer i
   given: k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n
@@ -1700,7 +1727,21 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
     height : ∀n, a. Avl (a, n) → Integer n
     compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole});
+|hole}
+        else {hole|File "<src>", line 26, characters 47-48:
+Hole in create : ∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Avl (a, n) → a → Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
+  goal: Integer i
+  given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
+  requires: i=max (n + 1, k + 1)
+  l : Avl (a, n)
+  x : a
+  r : Avl (a, k)
+  in scope:
+    height : ∀n, a. Avl (a, n) → Integer n
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole} in
+      assert_hole_report (hole_avl_create ()) expected);
   "#432: an existential goal and the indices of pattern variables" >:: (fun () ->
       assert_hole_report (hole_avl_rotr ()) {hole|File "<src>", line 41, characters 10-11:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃n[n ≤ k + 1 ∧ k ≤ n].Avl (a, n)
@@ -1741,11 +1782,8 @@ Hole in f : ∀a. Integer 0 → a
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: one report per source hole, nearest bindings, a hole as a value" >:: (fun () ->
-      assert_hole_report {hole|let operand : ∀m, n. Integer m → Integer n → Integer n =
-  fun a b -> if ? <= a then b else b
-let shadow = fun a -> (fun a -> ?) True
-let rec rf = ?
-|hole} {hole|File "<src>", line 2, characters 16-17:
+      let expected =
+        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 2, characters 16-17:
 Hole in operand : ∀m, n. Integer m → Integer n → Integer n
   goal: Integer k
   a : Integer m
@@ -1764,7 +1802,32 @@ Hole in rf : ∀a. a
     shadow : ∀a, b. a → b
     operand : ∀m, n. Integer m → Integer n → Integer n
 InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole});
+|hole}
+        else {hole|File "<src>", line 2, characters 16-17:
+Hole in operand : ∀k, n. Integer k → Integer n → Integer n
+  goal: Integer i
+  a : Integer k
+  b : Integer n
+File "<src>", line 3, characters 32-33:
+Hole in shadow : ∀a, b. a → b
+  goal: any type
+  a : Bool
+  in scope:
+    operand : ∀k, n. Integer k → Integer n → Integer n
+File "<src>", line 4, characters 13-14:
+Hole in rf : ∀a. a
+  goal: any type
+  in scope:
+    rf : ∀a. a
+    shadow : ∀a, b. a → b
+    operand : ∀k, n. Integer k → Integer n → Integer n
+InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
+|hole} in
+      assert_hole_report {hole|let operand : ∀m, n. Integer m → Integer n → Integer n =
+  fun a b -> if ? <= a then b else b
+let shadow = fun a -> (fun a -> ?) True
+let rec rf = ?
+|hole} expected);
   "#432: a hole typing skipped is reported as unreached" >:: (fun () ->
       assert_hole_report (hole_avl_skipped ()) {hole|File "<src>", line 30, characters 39-40:
 Hole in rotr
@@ -1776,9 +1839,18 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id (incomplete_note 1) err;
-      assert_equal ~printer:Fun.id {hole|{"file": "<src>", "holes": [{"start": {"line": 2, "col": 13, "offset": 90}, "end": {"line": 2, "col": 14, "offset": 91}, "item": "bad", "scheme": "∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k", "status": "goal", "goal": "Integer k", "any_type": false, "given": ["k=max (m, n)"], "requires": [], "variables": [{"name": "a", "type": "Integer m", "local": true}, {"name": "b", "type": "Integer n", "local": true}]}]}
-|hole} out);
+      let expected =
+        if selected_search () = InvarGenT.New_search then
+          {hole|{"file": "<src>", "holes": [{"start": {"line": 2, "col": 13, "offset": 90}, "end": {"line": 2, "col": 14, "offset": 91}, "item": "bad", "scheme": "∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k", "status": "goal", "goal": "Integer k", "any_type": false, "given": ["k=max (m, n)"], "requires": [], "variables": [{"name": "a", "type": "Integer m", "local": true}, {"name": "b", "type": "Integer n", "local": true}]}]}
+|hole}
+        else
+          {hole|{"file": "<src>", "holes": [{"start": {"line": 2, "col": 13, "offset": 90}, "end": {"line": 2, "col": 14, "offset": 91}, "item": "bad", "scheme": "∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n", "status": "goal", "goal": "Integer n", "any_type": false, "given": ["n=max (i, k)"], "requires": [], "variables": [{"name": "a", "type": "Integer i", "local": true}, {"name": "b", "type": "Integer k", "local": true}]}]}
+|hole} in
+      assert_equal ~printer:Fun.id expected out);
   "#432: a program with a hole writes no file, whatever the options" >:: (fun () ->
+      let expected_goal =
+        if selected_search () = InvarGenT.New_search then "  goal: Integer k\n"
+        else "  goal: Integer n\n" in
       List.iter (fun args ->
           let status, out, _, produced = run_hole_cli ~args hole_bad in
           let label = String.concat " " args in
@@ -1786,7 +1858,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
           assert_bool (label ^ ": a located report")
             (contains out "File \"<src>\", line 2, characters 13-14:\n" &&
-             contains out "  goal: Integer k\n"))
+             contains out expected_goal))
         [[]; ["-no_check"]; ["-overwrite_ml"]];
       let sentinel = Filename.temp_file "invargent_hole_sentinel_" ".ml" in
       Fun.protect ~finally:(fun () -> remove_if_exists sentinel) (fun () ->
@@ -1794,7 +1866,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           let status, out, _, _ =
             run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel] hole_bad in
           assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-          assert_bool "a located report" (contains out "  goal: Integer k\n");
+          assert_bool "a located report" (contains out expected_goal);
           assert_equal ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel)));
   "#432: the OCaml printer refuses a program with a hole" >:: (fun () ->
       Terms.reset_state ();
@@ -2718,7 +2790,9 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
     compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole} in
-      assert_hole_report source expected_new;
+      let expected_default =
+        if selected_search () = InvarGenT.New_search then expected_new else expected_old in
+      assert_hole_report source expected_default;
       assert_hole_report ~args:["-old_search"] source expected_old;
       assert_hole_report ~args:["-new_search"] source expected_new);
   "#432 split: unwritten rotr inner ematch lr refutes Empty" >:: (fun () ->
@@ -2957,7 +3031,7 @@ let create :
     eif height l <= height r then Node (l, x, r, match b with ?)
     else Node (l, x, r, height l + 1)
 |hole} in
-      assert_hole_report source {hole|File "<src>", line 22, characters 44-45:
+      assert_hole_report source ({hole|File "<src>", line 22, characters 44-45:
 Hole in cmp : ∀a, b. b → b → a
   goal: any type
   x : b
@@ -3006,7 +3080,7 @@ Hole in unit_split : () → Bool
     height : ∀n, a. Avl (a, n) → Integer n
     compare : ∀a. a → a → LinOrder
 File "<src>", line 29, characters 62-63:
-Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Bool → Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
+|hole} ^ (if selected_search () = InvarGenT.New_search then {hole|Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Bool → Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
   goal: Integer i
   given: k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n
   requires: i=max (k + 1, n + 1)
@@ -3031,14 +3105,39 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
       l : Avl (a, k)
       x : a
       r : Avl (a, n)
-  in scope:
+|hole} else {hole|Hole in create : ∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Bool → Avl (a, n) → a → Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
+  goal: Integer i
+  given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
+  requires: i=max (n + 1, k + 1)
+  b : Bool
+  l : Avl (a, n)
+  x : a
+  r : Avl (a, k)
+  split on Bool:
+    | True -> ?
+      goal: Integer i
+      given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
+      requires: i=max (n + 1, k + 1)
+      b : Bool
+      l : Avl (a, n)
+      x : a
+      r : Avl (a, k)
+    | False -> ?
+      goal: Integer i
+      given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
+      requires: i=max (n + 1, k + 1)
+      b : Bool
+      l : Avl (a, n)
+      x : a
+      r : Avl (a, k)
+|hole}) ^ {hole|  in scope:
     unit_split : () → Bool
     tup : ∀a, b. (a, b) → a
     cmp : ∀a, b. b → b → a
     height : ∀n, a. Avl (a, n) → Integer n
     compare : ∀a. a → a → LinOrder
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole});
+|hole}));
   "#432 split: unsplittable types, primitive with constructor, later constructor, and empty datatype" >:: (fun () ->
       let source = {hole|datatype Integer : int
 datacons NZero : Integer 0
@@ -13423,14 +13522,35 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                datatype Cap : lattice\n\
                external let need_le : ∀e, f[⊤ ≤ f ∧ f ≤ A]. Cap e → Bool = \"fun _ -> true\"\n\
                let bad : ∀e. Cap e → Bool = fun x -> need_le x\n" in
+            let bad_even_eq =
+              "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun x -> need_even x\n" in
+            let bad_even_ineq =
+              "external let need_even : ∀n, k[2 * k ≤ n ∧ n ≤ 2 * k]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun x -> need_even x\n" in
+            let ok_even =
+              "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
+               let ok : ∀n. Integer (2 * n) → Bool = fun x -> need_even x\n" in
             let _, annot_ok = infer_source ~search:InvarGenT.New_search ~check:false keep_ground in
             InvarGenT.check_annotated annot_ok;
+            let _, annot_even = infer_source ~search:InvarGenT.New_search ~check:true ok_even in
+            InvarGenT.check_annotated annot_even;
             List.iter (fun (label, src) ->
                 match infer_source ~search:InvarGenT.New_search ~check:false
                         ~on_written_schemes:ignore src with
                 | _ -> assert_failure (label ^ ": expected refusal under ~check:false")
                 | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ())
-              ["bad_ground", bad_ground; "bad_chain", bad_chain]);
+              ["bad_ground", bad_ground; "bad_chain", bad_chain];
+            (* Rational search allows fractional witnesses in the flat residual
+               (needed for branch-local GADT witnesses like binary_plus_harder_annotated);
+               the independent z3 checker refutes missing integer witnesses. *)
+            List.iter (fun (label, src) ->
+                match infer_source ~search:InvarGenT.New_search ~check:true src with
+                | _ -> assert_failure (label ^ ": expected z3 checker refutation")
+                | exception Checker.Rejected { refuted = true; _ } -> ()
+                | exception Checker.Rejected { refuted = false; msg; _ } ->
+                  assert_failure (label ^ ": expected definite refutation, got:\n" ^ msg))
+              ["bad_even_eq", bad_even_eq; "bad_even_ineq", bad_even_ineq]);
           "scoped inhabitation refuses integer-empty schemes and respects open-world lattice SatEx with checking disabled" >:: (fun () ->
             let int_empty =
               "let bad : ∀i[2 * i = 1]. Integer i → Bool = fun _ -> True\n" in
