@@ -1,4 +1,5 @@
 import InvarGenT.Progress.Decision
+import InvarGenT.Progress.Two
 
 namespace InvarGenT.Progress.Decision
 open Runtime Indexed Indexed.Sign
@@ -12,24 +13,14 @@ def localEnv (x : Int) :=
 def code := Expr.app (.var 0) (.var 1)
 def given (y : Int) := engine.block packet.ctor (Fin.cases (engine.integer y) Fin.elim0)
 
-/-- The residual call after reading the two arguments of each comparison. -/
-def choose {V : Type} (pack : Int → Outcome V) (left right : Option Unit) : Outcome V :=
-  let tryRow (result : Option Unit) (n) :=
-    Outcome.first (n := 1) (fun _ => Outcome.value result) >>= fun
-      | none => pack n >>= fun v => .value (some v)
-      | some () => .value none
-  Outcome.first (n := 2) (fun i =>
-    if i.val = 0 then tryRow left (-1) else tryRow right 1) >>= fun
-      | none => .unmatched
-      | some v => .value v
-
 theorem branches (x : Int) :
     engine.run 3 (localEnv x) code = .value (given (if x < 0 then -1 else 1)) ∧
     engine.run 2 (localEnv x) code = .cutoff := by
   let l : Option Unit := if x ≤ -1 then none else some ()
   let r : Option Unit := if 0 ≤ x then none else some ()
-  have enough : engine.run 3 (localEnv x) code = choose (fun n => .value (given n)) l r := rfl
-  have short : engine.run 2 (localEnv x) code = choose (fun _ => .cutoff) l r := rfl
+  have enough : engine.run 3 (localEnv x) code =
+      pairChoices (.value (given (-1))) (.value (given 1)) l r := rfl
+  have short : engine.run 2 (localEnv x) code = pairChoices .cutoff .cutoff l r := rfl
   rw [enough,short]
   unfold l r
   by_cases neg : x < 0
