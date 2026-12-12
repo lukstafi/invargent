@@ -64,3 +64,4 @@ import JCA.Offsets.Cover
 import JCA.Offsets.Rows
 import JCA.Offsets.Decode
 import JCA.Offsets.Encode
+import JCA.Offsets.Gates
