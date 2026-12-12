@@ -1,3 +1,4 @@
 import JCA.Stacks.Codec
 import JCA.Stacks.Machine
 import JCA.Stacks.Block
+import JCA.Stacks.Multiply
