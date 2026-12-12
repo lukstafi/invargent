@@ -104,3 +104,4 @@ import InvarGenT.Shared.Examples
 import InvarGenT.Rational
 import InvarGenT.Shared.Family
 import InvarGenT.Shared.Returns
+import InvarGenT.Shared.License
