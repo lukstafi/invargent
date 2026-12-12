@@ -5,15 +5,15 @@ open Form
 variable {L : Language} (d : Finite L)
 
 def valid (p : Form L) :=
-  d.worlds.all fun w => (d.choices p.free).all fun ρ => d.run w ρ p
+  d.worlds.all fun w => (d.assignments p.free).all fun ρ => d.run w ρ p
 
 def model (p : Form L) :=
-  d.worlds.any fun w => (d.choices p.free).any fun ρ => d.run w ρ p
+  d.worlds.any fun w => (d.assignments p.free).any fun ρ => d.run w ρ p
 
 theorem valid_iff (p : Form L) : d.valid p ↔ ∀ w ρ, Holds w ρ p := by
   simp only [valid,List.all_eq_true,d.run_iff,d.cover,true_implies]
   refine ⟨fun h w ρ => ?_,fun h w ρ _ => h w ρ⟩
-  obtain ⟨τ,m,ag⟩ := d.realize p.free ρ
+  obtain ⟨τ,m,ag⟩ := d.covers p.free ρ
   exact (Form.agree w p ag).mpr (h w τ m)
 
 theorem model_iff (p : Form L) : d.model p ↔ ∃ w ρ, Holds w ρ p := by
@@ -21,7 +21,7 @@ theorem model_iff (p : Form L) : d.model p ↔ ∃ w ρ, Holds w ρ p := by
   constructor
   · rintro ⟨w,τ,_,h⟩; exact ⟨w,τ,h⟩
   · rintro ⟨w,ρ,h⟩
-    obtain ⟨τ,m,ag⟩ := d.realize p.free ρ
+    obtain ⟨τ,m,ag⟩ := d.covers p.free ρ
     exact ⟨w,τ,m,(Form.agree w p ag).mp h⟩
 
 def solve : Request L → Result

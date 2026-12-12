@@ -35,6 +35,39 @@ theorem realize (xs : List Name) (ρ : Values L) :
     · rw [set_away _ _ eq]
       exact h y ((List.mem_cons.mp n).resolve_left eq)
 
+/-- Keep the last occurrence of each coordinate before taking the
+    Cartesian product. Repeated uses of a variable need one choice. -/
+def coordinates : List Name → List Name
+  | [] => []
+  | x :: xs => if x ∈ xs then coordinates xs else x :: coordinates xs
+
+theorem mem_coordinates (x : Name) (xs : List Name) : x ∈ coordinates xs ↔ x ∈ xs := by
+  induction xs with
+  | nil => rfl
+  | cons y ys ih =>
+    by_cases m : y ∈ ys
+    · rw [coordinates,if_pos m,ih,List.mem_cons]
+      exact ⟨Or.inr,fun h => h.elim (fun e => e.symm ▸ m) id⟩
+    · simp [coordinates,m,ih]
+
+theorem nodup_coordinates (xs : List Name) : (coordinates xs).Nodup := by
+  induction xs with
+  | nil => exact List.nodup_nil
+  | cons x xs ih =>
+    rw [coordinates]
+    split
+    · exact ih
+    · exact List.nodup_cons.mpr ⟨by rwa [mem_coordinates],ih⟩
+
+def assignments (xs : List Name) := d.choices (coordinates xs)
+
+theorem covers (xs : List Name) (ρ : Values L) :
+    ∃ τ ∈ d.assignments xs, Agree xs ρ τ := by
+  obtain ⟨τ,m,h⟩ := d.realize (coordinates xs) ρ
+  exact ⟨τ,m,fun x hx => h x ((mem_coordinates x xs).mpr hx)⟩
+
+#guard coordinates (List.replicate 32 0) == [0]
+
 theorem write_eq {xs : List Name} {τ σ : Values L} (h : Agree xs τ σ) (ρ : Values L) :
     write xs ρ τ = write xs ρ σ := by
   funext x
@@ -43,17 +76,17 @@ theorem write_eq {xs : List Name} {τ σ : Values L} (h : Agree xs τ σ) (ρ : 
   · simp [m]
 
 theorem universal (xs : List Name) (ρ : Values L) (p : Values L → Prop) :
-    (∀ τ ∈ d.choices xs, p (write xs ρ τ)) ↔ ∀ τ, p (write xs ρ τ) := by
+    (∀ τ ∈ d.assignments xs, p (write xs ρ τ)) ↔ ∀ τ, p (write xs ρ τ) := by
   refine ⟨fun all τ => ?_,fun h τ _ => h τ⟩
-  obtain ⟨σ,m,h⟩ := d.realize xs τ
+  obtain ⟨σ,m,h⟩ := d.covers xs τ
   rw [write_eq h]; exact all σ m
 
 theorem existential (xs : List Name) (ρ : Values L) (p : Values L → Prop) :
-    (∃ τ ∈ d.choices xs, p (write xs ρ τ)) ↔ ∃ τ, p (write xs ρ τ) := by
+    (∃ τ ∈ d.assignments xs, p (write xs ρ τ)) ↔ ∃ τ, p (write xs ρ τ) := by
   constructor
   · rintro ⟨τ,_,h⟩; exact ⟨_,h⟩
   · rintro ⟨τ,h⟩
-    obtain ⟨σ,m,e⟩ := d.realize xs τ
+    obtain ⟨σ,m,e⟩ := d.covers xs τ
     exact ⟨σ,m,write_eq e ρ ▸ h⟩
 
 def run (d : Finite L) (w : L.World) (ρ : Values L) : Form L → Bool
@@ -61,10 +94,10 @@ def run (d : Finite L) (w : L.World) (ρ : Values L) : Form L → Bool
   | .atom a => d.test w ρ a
   | .and p q => d.run w ρ p && d.run w ρ q
   | .imp ps q => !ps.all (d.test w ρ) || d.run w ρ q
-  | .all xs p => (d.choices xs).all fun τ => d.run w (write xs ρ τ) p
-  | .ex xs p => (d.choices xs).any fun τ => d.run w (write xs ρ τ) p
+  | .all xs p => (d.assignments xs).all fun τ => d.run w (write xs ρ τ) p
+  | .ex xs p => (d.assignments xs).any fun τ => d.run w (write xs ρ τ) p
   | .satEx xs p =>
-    d.worlds.any fun v => (d.choices xs).any fun τ => d.run v (write xs ρ τ) p
+    d.worlds.any fun v => (d.assignments xs).any fun τ => d.run v (write xs ρ τ) p
 
 theorem run_iff (w : L.World) (ρ : Values L) (p : Form L) :
     d.run w ρ p ↔ Holds w ρ p := by
