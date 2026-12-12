@@ -13686,6 +13686,90 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |})));
+      "#594: local lattice scheme keeps the outer input when returning Cap ⊤" >:: (fun () ->
+        let open Terms in
+        let open LatticeDefs in
+        let check name binder ~same =
+          let result = if same then binder else "⊤" in
+          let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_ab True in
+  h x
+|} name binder binder binder result binder binder in
+          let _, annot = infer_source src in
+          check_and_run annot;
+          let check_arrow ((_, phi, ty) as sch) bounds arg res =
+            let leq (a, b) = Terms.A (Lattice_atom (Leq (a, b, Defs.dummy_loc))) in
+            let expected = List.map leq bounds in
+            assert_bool (name ^ ": unexpected scheme " ^ pr_to_str pr_typscheme sch)
+              (Terms.subformula expected phi && Terms.subformula phi expected &&
+               match ty with
+               | Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r])) ->
+                 LatticeLogic.lattice_of a = arg && LatticeLogic.lattice_of r = res
+               | _ -> false) in
+          match List.find_map (function
+              | ILetRecVal (_, x, Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            outer, _, _, _, _) when x = name -> Some (outer, inner)
+              | _ -> None) annot with
+          | Some ((([e], _, _) as outer), (([f], _, _) as inner)) ->
+            let input = LVar e and output = LVar f in
+            let bounds = if same then [Const "A", input; Const "B", input] else [Const "A", input] in
+            check_arrow outer bounds input (if same then input else Top);
+            assert_bool "h must bind its own result" (e <> f);
+            check_arrow inner [input, output; Const "B", output] input output;
+            let unbound, _ = letrec_scope ~in_scope:((=) e) inner in
+            assert_bool "unexpected local witness" (Defs.VarSet.is_empty unbound)
+          | _ -> assert_failure (name ^ ": expected one outer and one local binder") in
+        check "outer_cap_e" "e" ~same:true;
+        check "outer_lat_top" "g" ~same:false;
+        check "outer_lat_top" "e" ~same:false);
+      "#594: a lattice join leaves the local input independent of the outer result" >:: (fun () ->
+        let open Terms in
+        (* This checks scope at export. The checker separately requires
+           a term witness for the free join operand, even with fresh names. *)
+        let _, annot = infer_source ~check:false {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+  h (make_cap_le_a True)
+|} in
+        match List.find_map (function
+            | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                          ([arg], [], _), _, _, _, _) -> Some (arg, inner)
+            | _ -> None) annot with
+        | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
+          let open LatticeDefs in
+          let e = Defs.VNam (Defs.Lattice_sort, "e") in
+          let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+          assert_bool "the join operand is a local witness"
+            (Defs.VarSet.equal free (Defs.VarSet.singleton e));
+          assert_equal (Some e) (var_of_typ input);
+          assert_bool "the guard bounds the same operand"
+            (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard)
+        | _ -> assert_failure "expected a free join operand in h");
+      "#594: a summand stays independent of the published sum" >:: (fun () ->
+        (* With only VNil the checker can infer that every argument has
+           index zero, masking capture of the summand by the sum. *)
+        List.iter (fun guard ->
+            let _, annot = infer_source (Printf.sprintf {|
+datatype Vec : int
+datacons VNil : Vec 0
+datacons VOne : Vec 1
+external let make_vec_le0 : ∀n[n ≤ 0]. Bool → Vec n = "fun _ -> VNil"
+external let make_vec_ge0 : ∀n[0 ≤ n]. Bool → Vec n = "fun _ -> VNil"
+let rec outer_sum : ∀n, n1[%s_]. Vec (n + n1) → Vec 1 = fun _ ->
+  let rec h : ∀k[n ≤ k ∧ 0 ≤ k]. Vec n → Vec k = fun _ -> make_vec_ge0 True in
+  h (make_vec_le0 True)
+|} guard) in
+            check_and_run annot) ["0 ≤ n + n1 ∧ "; ""]);
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
