@@ -126,3 +126,35 @@ theorem exact : d.probe.Exact M := by
 
 end FiniteSide
 end JCA.Thesis
+
+namespace JCA.Thesis.FiniteSide
+
+variable {S K X : Type} {F : Signature S K} {L : Language S} {V Y : S → Type}
+    {M : Model L V} (d : FiniteSide M)
+
+theorem batch_zero {sorts : List S} (cover : ∀ s, s ∈ sorts) (b : Option (Batch L)) :
+    d.probe.batch sorts 0 b ↔ Accepted M b := by
+  cases b with
+  | none => simp [Probe.batch,Accepted]
+  | some b =>
+    simp only [Probe.batch,List.all_eq_true,Probe.seen_iff,probe,d.decideQuery_iff]
+    exact ⟨fun h s => (h s (cover s)).choose_spec.2,
+      fun h s _ => ⟨0,Nat.le_refl _,h s⟩⟩
+
+theorem ready_zero {sorts : List S} (cover : ∀ s, s ∈ sorts) (xs : Checks L) :
+    d.probe.ready sorts 0 xs ↔ xs.Pass M := by
+  simp only [Probe.ready,List.all_eq_true,d.batch_zero cover,Checks.Pass]
+
+def verify (alg : Engine F L) (P : Policy F L X Y) (B : Branches F L X Y)
+    (A : Formula F L X Y) (w : Witness F L X Y) :=
+  d.probe.ready P.sorts 0 (P.compile B A w alg)
+
+/-- For finite side models both positive and negative checking results
+    are conclusive for this presentation and this witness tuple. -/
+theorem verify_iff {alg : Engine F L} (ok : alg.Correct M)
+    (P : Policy F L X Y) (B : Branches F L X Y)
+    (A : Formula F L X Y) (w : Witness F L X Y) :
+    d.verify alg P B A w ↔ P.Admissible M B A w :=
+  (d.ready_zero P.allSorts _).trans (P.compile_iff M B A w alg ok)
+
+end JCA.Thesis.FiniteSide

@@ -55,3 +55,35 @@ theorem frozen_verdicts :
   decide +kernel
 
 end JCA.Thesis.Examples
+
+namespace JCA.Thesis.Examples
+
+theorem rejected_without_link : ¬ bitPolicy.Admissible bits branches [] identity :=
+  mt (bitSolver.verify_iff (Engine.general_correct bitMany bitSolver.init)
+    bitPolicy branches [] identity).mpr (Bool.eq_false_iff.mp verdicts.2.1)
+
+def singleton : Signature Unit Unit := ⟨fun _ => 0,fun _ => 0,fun _ i => nomatch i⟩
+
+def product : Flat singleton := ⟨(),fun _ => rfl,rfl⟩
+
+def universal : Scope Unit Y :=
+  { scope false with
+    q := { (scope false).q with
+      types := ⟨fun _ => True,fun _ => 0,fun {_ _} _ => Subsingleton.elim ..⟩ }
+    typeDec := fun _ => .isTrue trivial }
+
+def uniqueType : Formula singleton L Unit Y :=
+  [.types (.hole ()) (.node () (fun i => nomatch i) (fun i => nomatch i))]
+
+/-- In the single-constant case the only constructor covers the whole
+    carrier. Applying the distinct-root test here would be unsound. -/
+theorem singleton_control :
+    (universal.positive uniqueType).isNone = true ∧
+    bitSolver.probe.batch [()] 0 ((product.engine L).positive universal uniqueType) = true := by
+  decide +kernel
+
+theorem singleton_valid : universal.q.Wins (uniqueType.Holds bits) :=
+  ((product.engine_correct bits bitSolver.init).positive universal uniqueType).mp
+    ((bitSolver.batch_zero (sorts := [()]) (by simp) _).mp singleton_control.2)
+
+end JCA.Thesis.Examples
