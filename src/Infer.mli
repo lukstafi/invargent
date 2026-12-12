@@ -158,11 +158,12 @@ val build_alias_candidate :
     negative goals at those locations until its final check. Both solvers
     must establish all negative clauses. Written type schemes without [_]
     are checked as rigid contracts by default via [on_written_schemes]
-    (default {!Contract.refuse}). Under [rigid_without_chi = true], valid rigid
-    definitions deliver lightweight [Satisfied] verdicts and failed rigid items
-    deliver failure-only [Contract.check_item] diagnostics (still refusing even
-    if [on_written_schemes] returns [()]); flexible [_] schemes are omitted on
-    the success path. A program with a hole is refused
+    (default {!Contract.refuse}). Valid rigid definitions are solved without
+    [χ] and deliver lightweight [Satisfied] verdicts; failed rigid items run
+    a diagnostic-only flexible re-solve to deliver [Contract.check_item]
+    diagnostics (still refusing even if [on_written_schemes] returns [()]);
+    flexible [_] schemes are omitted on the success path. A program with a
+    hole is refused
     unless [on_holes] is given (#432). Then each definition that holds a
     hole passes the reports of its selected candidate, before the commit,
     and the result is for reporting only: typing may have dropped a hole in
@@ -210,7 +211,6 @@ val infer_prog :
   ?on_hole_obs:(int -> unit) ->
   ?guard_solver:guard_solver ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
-  ?rigid_without_chi:bool ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
   solver ->
   program ->

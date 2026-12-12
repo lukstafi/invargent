@@ -47,8 +47,8 @@ let emit_num_event = function
       Trace.num_proved ~iter_no ~site ~goals:(pr_to_str NumDefs.pr_formula goals)
   | NumEnv.Witness_order { source; displaced } ->
     if Trace.enabled () then
-      Trace.emit ("TRACE num_abd witness-order source=[" ^ Trace.one_line source ^
-                  "] displaced=[" ^ Trace.one_line displaced ^ "]")
+      Trace.emit ("TRACE num_abd witness-order source=[" ^ Aux.one_line source ^
+                  "] displaced=[" ^ Aux.one_line displaced ^ "]")
 
 let num_env () : NumEnv.t =
   let guard =

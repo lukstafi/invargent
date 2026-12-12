@@ -10,13 +10,13 @@ open Terms
 let contains = Aux.contains
 
 let with_iterations n k =
-  let old = !Invariants.timeout_count in
-  Invariants.timeout_count := n;
-  Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
+  let old = !SearchConfig.iterations_timeout in
+  SearchConfig.iterations_timeout := n;
+  Fun.protect ~finally:(fun () -> SearchConfig.iterations_timeout := old) k
 
 (* The checker's verdict on the annotated program that inference returns,
    inferred as the command line does by default (integer target). *)
-let verdict ?(iterations = !Invariants.timeout_count) source =
+let verdict ?(iterations = !SearchConfig.iterations_timeout) source =
   with_iterations iterations (fun () ->
       Terms.reset_state ();
       Infer.reset_state ();
@@ -28,7 +28,7 @@ let verdict ?(iterations = !Invariants.timeout_count) source =
         Some (refuted, Format.asprintf "%a: %s" Checker.pr_place loc msg))
 
 (* Inference itself refuses [source], for the [expected] reason. *)
-let refused ?(iterations = !Invariants.timeout_count) expected source () =
+let refused ?(iterations = !SearchConfig.iterations_timeout) expected source () =
   with_iterations iterations (fun () ->
       let file = !Defs.current_file_name in
       Defs.current_file_name := "<inline source>";
@@ -474,10 +474,10 @@ let abs_witness = [{wvar = num_v "m"; wdef = WAbs (NumDefs.Lin (1, 1, num_v "u")
 let abs_refs = [num_v "u", WScheme (num_v "n")]
 
 (* Inference as [verdict] runs it, returning the annotated program. *)
-let infer_text ?(num_abduction_timeout = !NumS.abd_timeout_count) ~file source =
-  let saved = !NumS.abd_timeout_count in
-  NumS.abd_timeout_count := num_abduction_timeout;
-  Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved) @@ fun () ->
+let infer_text ?(num_abduction_timeout = !GuardBudget.abd_timeout_count) ~file source =
+  let saved = !GuardBudget.abd_timeout_count in
+  GuardBudget.abd_timeout_count := num_abduction_timeout;
+  Fun.protect ~finally:(fun () -> GuardBudget.abd_timeout_count := saved) @@ fun () ->
   Terms.reset_state ();
   Infer.reset_state ();
   Defs.current_file_name := file;

@@ -184,7 +184,7 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l " exhausted=false " && has_time l) lines);
 
     "keep-dead retry preserves retry usage on TRACE num_abd and TRACE num_retry" >:: (fun () ->
-        let numeric_formula = NumSTest.numeric_formula in
+        let numeric_formula = NumLogicTest.numeric_formula in
         let split_branch =
           true, [], numeric_formula "0=min(i, 1 + -i) ∧ 0<=j", numeric_formula "i<=j" in
         let branches =
@@ -193,12 +193,32 @@ let tests = "Trace" >::: [
            true, [], numeric_formula "0<=i ∧ i<=2", numeric_formula "j<=0"] in
         let public = Defs.vars_of_list
             (List.map (fun v -> Defs.VNam (Defs.Int_sort, v)) ["i"; "j"]) in
-        let q = {NumSTest.q with cmp_v = (fun _ _ -> Defs.Same_params);
-                                uni_v = (fun _ -> false)} in
-        let _, lines =
+        let q = {NumLogicTest.q with cmp_v = (fun _ _ -> Defs.Same_params);
+                                     uni_v = (fun _ -> false)} in
+        let call : Invargent_search.Sort.abd_call = {
+          bvs = public;
+          rigid_params = Defs.VarSet.empty;
+          xbvs = [];
+          orig_ren = Hashtbl.create 4;
+          b_of_v = Fun.id;
+          upward_of = q.upward_of;
+          nonparam_vars = Defs.VarSet.empty;
+          allow_fractional = (fun _ -> false);
+          round = 0;
+          trace_site = "main";
+          recover_caller = false;
+          dissociate = false;
+          any_negatives = false;
+          neg_before_abd = false;
+        } in
+        let res, lines =
           Trace.capture (fun () ->
-              NumS.abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
-                ~nonparam_vars:Defs.VarSet.empty ~discard:[] branches) in
+              SearchWiring.Native_num_sort.abd
+                ~settings:(SearchWiring.settings_of_globals ())
+                q call ~discard:[] ~negatives:[] branches) in
+        (match res with
+         | Ok _ -> ()
+         | Error (exn, _) -> assert_failure ("unexpected abd failure: " ^ Printexc.to_string exn));
         assert_has_line ~msg:"expected +keep-dead num_abd line carrying retry usage"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "+keep-dead " &&
@@ -237,7 +257,7 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
            on both TRACE num_abd and the closing TRACE num_retry line. *)
         let _, pass_lines = Trace.capture (fun () ->
             InvarGenTTest.infer_source passing_source) in
-        let default_limit = min !NumS.abd_timeout_count !NumS.abd_candidates_count in
+        let default_limit = min !GuardBudget.abd_timeout_count !SearchConfig.num_abd_candidates_count in
         assert_has_line ~msg:"expected answering rounded num_abd with retry pool usage"
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "round_int=true " &&
@@ -268,10 +288,10 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
                used > 0 && used < limit && limit = default_limit && has_time l
              | _ -> false) fail_lines;
         (* 3. Exhausted rounded retry reports exhausted=true with used=limit. *)
-        let saved_timeout = !NumS.abd_timeout_count in
+        let saved_timeout = !GuardBudget.abd_timeout_count in
         let exh_outcome, exh_lines =
-          Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved_timeout) (fun () ->
-              NumS.abd_timeout_count := 20;
+          Fun.protect ~finally:(fun () -> GuardBudget.abd_timeout_count := saved_timeout) (fun () ->
+              GuardBudget.abd_timeout_count := 20;
               Trace.capture (fun () ->
                   try ignore (InvarGenTTest.infer_source passing_source); `Ok
                   with Terms.NoAnswer _ | Terms.Suspect _ -> `Rejected)) in
@@ -282,10 +302,10 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
              | _ -> false) exh_lines);
 
     "timeout records the last pass reached before stopping" >:: (fun () ->
-        let saved = !Invariants.timeout_count in
+        let saved = !SearchConfig.iterations_timeout in
         let outcome, lines =
-          Fun.protect ~finally:(fun () -> Invariants.timeout_count := saved) (fun () ->
-              Invariants.timeout_count := 2;
+          Fun.protect ~finally:(fun () -> SearchConfig.iterations_timeout := saved) (fun () ->
+              SearchConfig.iterations_timeout := 2;
               Trace.capture (fun () ->
                   try ignore (infer_fixture "binomial_heap"); `Ok
                   with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg)) in
@@ -371,10 +391,10 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
                     has_time l) lat_lines);
 
     "guarded search trace separates separator rows, candidate validations, and attempts" >:: (fun () ->
-        let saved_timeout = !NumS.abd_timeout_count in
+        let saved_timeout = !GuardBudget.abd_timeout_count in
         let _, lines =
-          Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := saved_timeout) (fun () ->
-              NumS.abd_timeout_count := 40;
+          Fun.protect ~finally:(fun () -> GuardBudget.abd_timeout_count := saved_timeout) (fun () ->
+              GuardBudget.abd_timeout_count := 40;
               Trace.capture (fun () -> infer_fixture "moving_native_menu")) in
         let line, (used, limit, sep, sep_lim, validate, cands, prep, other, stops) =
           parse_guard_work lines in
@@ -386,14 +406,14 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         assert_bool ("expected positive candidate prep: " ^ line) (prep > 0);
         assert_equal ~printer:string_of_int 0 sep_lim;
         assert_equal ~printer:string_of_int 0 stops;
-        let saved_work = !NumS.guard_abduction_work in
+        let saved_work = !GuardBudget.guard_abduction_work in
         let outcome, exh_lines =
-          Fun.protect ~finally:(fun () -> NumS.guard_abduction_work := saved_work) (fun () ->
-              NumS.guard_abduction_work := 0;
+          Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work) (fun () ->
+              GuardBudget.guard_abduction_work := 0;
               Trace.capture (fun () ->
                   try ignore (infer_fixture "joint_native_guard"); `Ok
                   with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg)) in
-        assert_equal (`NoAnswer NumS.guard_search_limit_msg) outcome;
+        assert_equal (`NoAnswer NumDefs.guard_search_limit_msg) outcome;
         assert_has_line ~msg:"expected guarded_abduction.work limit line"
           (fun l -> InvarGenTTest.contains l "TRACE num_limit check=guarded_abduction.work used=0 limit=0 ")
           exh_lines;
@@ -552,10 +572,10 @@ let rec look key vec lo hi =
           "look" bsearch_chain_source;
         (* 3. Combined trace interleaves pass and answer lines; non-converging
               runs still report every pass reached before stopping. *)
-        let saved = !Invariants.timeout_count in
+        let saved = !SearchConfig.iterations_timeout in
         let outcome, both_lines =
-          Fun.protect ~finally:(fun () -> Invariants.timeout_count := saved) (fun () ->
-              Invariants.timeout_count := 2;
+          Fun.protect ~finally:(fun () -> SearchConfig.iterations_timeout := saved) (fun () ->
+              SearchConfig.iterations_timeout := 2;
               Trace.capture ~answers:true (fun () ->
                   try ignore (infer_fixture "binomial_heap"); `Ok
                   with Terms.NoAnswer (_, msg, _, _) -> `NoAnswer msg)) in
@@ -570,7 +590,7 @@ let rec look key vec lo hi =
           (fun l -> starts_with "TRACE solve timeout pass=2 " l && has_time l) both_lines);
 
     "trace_joint_stop prints limit=unbounded for max_int and numeric limit otherwise" >:: (fun () ->
-        let settings = SearchAdapters.settings_of_globals () in
+        let settings = SearchWiring.settings_of_globals () in
         let (), lines = Trace.capture (fun () ->
             settings.Invargent_search.Settings.on_joint_stop
               { Invargent_search.JointAbd.sort = Defs.Lattice_sort;

@@ -33,4 +33,24 @@ module Make
 
   (** Transitive closure over numeric inequalities (used by solved-form tests). *)
   val transitive_cl : Defs.quant_ops -> formula -> formula
+
+  (** Core branch-abduction engine (split, unsplit fallback, constant retry,
+      kept-dead retry) returning the raw answer or [Terms.Suspect] alongside
+      the invocation's diagnostic flags (used by numeric unit tests). *)
+  val abd_core :
+    settings:Settings.t ->
+    Defs.quant_ops ->
+    bvs:Defs.VarSet.t ->
+    ?rigid_params:Defs.VarSet.t ->
+    xbvs:(Problem.Pred.t * Defs.VarSet.t) list ->
+    ?orig_ren:(Defs.var_name, Defs.var_name) Hashtbl.t ->
+    upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
+    nonparam_vars:Defs.VarSet.t ->
+    ?required:bool ->
+    discard:formula list ->
+    ?iter_no:int ->
+    ?site:string ->
+    ?round_int:bool ->
+    (bool * (Problem.Pred.t * Terms.hvsubst) list * formula * formula) list ->
+    ((Defs.var_name list * formula) * Defs.solver_flags, exn * Defs.solver_flags) result
 end

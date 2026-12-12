@@ -439,49 +439,40 @@ let run_required_verdict name run =
     let msg = explain_required_verdict name rlimit msg in
     raise (Checker.Rejected { msg; loc; refuted })
 
-let search_of_env = function
-  | None | Some "" -> InvarGenT.default_search
-  | Some "new" -> InvarGenT.New_search
-  | Some "old" -> InvarGenT.Old_search
-  | Some other ->
-    failwith (Printf.sprintf
-        "Unknown INVARGENT_SEARCH=%S (expected \"old\" or \"new\")" other)
-
-let selected_search () =
-  search_of_env (Sys.getenv_opt "INVARGENT_SEARCH")
-
-(* Appends one record [search, fixture, case, budget, count] to [path]. The
-   case is the suite case's label and the budget is the iteration budget both
-   searches read when they start. Only tests write that budget, so it holds
-   for the whole run; the record refuses a run that changes it. *)
-let record_fixture_pass_count ~path ~search ~case name f =
+(* Appends one record ["new", fixture, case, budget, count] to [path]. The
+   case is the suite case's label and the budget is [Settings.budget] from
+   [SearchWiring.settings_of_globals ()]. Only tests write that budget, so it
+   holds for the whole run; the record refuses a run that changes it. *)
+let record_fixture_pass_count ~path ~case name f =
   if case = "" || String.exists (fun c -> c = '\t' || c = '\n' || c = '\r') case then
     invalid_arg (Printf.sprintf "fixture pass-count case label is empty or has a tab or line break: %S" case);
-  let search = match search with InvarGenT.Old_search -> "old" | New_search -> "new" in
-  let budget = !Invariants.timeout_count in
+  let current_budget () =
+    (SearchWiring.settings_of_globals ()).Invargent_search.Settings.budget in
+  let budget = current_budget () in
   let report count =
-    if !Invariants.timeout_count <> budget then
+    let now = current_budget () in
+    if now <> budget then
       failwith (Printf.sprintf "%s: iteration budget changed from %d to %d during the fixture run"
-                  case budget !Invariants.timeout_count);
+                  case budget now);
     (* Each shard appends a complete record in one write. Dune may
        truncate the test's buffered output. *)
-    let record = Printf.sprintf "%s\t%s\t%s\t%d\t%d\n" search name case budget count in
+    let record = Printf.sprintf "new\t%s\t%s\t%d\t%d\n" name case budget count in
     let fd = Unix.openfile path [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
     Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
         if Unix.single_write_substring fd record 0 (String.length record) <> String.length record then
           failwith ("Incomplete fixture pass-count record in " ^ path)) in
   Trace.with_max_pass_count report f
 
-let with_fixture_pass_count search ~case name f =
+let with_fixture_pass_count ~case name f =
   match Sys.getenv_opt "INVARGENT_PASS_COUNTS" with
   | None | Some "" -> f ()
-  | Some path -> record_fixture_pass_count ~path ~search ~case name f
+  | Some path -> record_fixture_pass_count ~path ~case name f
 
 (* Run a fixture through the production checked driver. For listed expected
    rejections, compare the golden output from an explicitly unchecked run and
    assert rejection separately through the production driver. *)
 let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_decide)
-    ?(quantifier_free=quantifier_free) ~search ~do_ml ~full_annot file out =
+    ?(quantifier_free=quantifier_free) ~do_ml ~full_annot file out =
   let name = Filename.basename file in
   let listed = List.assoc_opt name expected_rejections in
   let decide = List.mem name must_decide in
@@ -490,24 +481,24 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
   let run_checked () =
     if unquantified then (
       let before = Checker.stats.Checker.quantified in
-      let res = InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+      let res = InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot
           (out ^ ".gadt") in
       assert_equal ~printer:string_of_int
         ~msg:("quantified solver queries for " ^ name) 0
         (Checker.stats.Checker.quantified - before);
       res)
     else
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot
         (out ^ ".gadt") in
   match listed with
   | Some issue ->
     let verif_res =
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot
         ~check:ignore (out ^ ".gadt") in
     Terms.reset_state ();
     Infer.reset_state ();
     let check () =
-      InvarGenT.process_file ~search ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") in
+      InvarGenT.process_file ~do_sig:false ~do_ml:false ~verif_ml:false ~full_annot (out ^ ".gadt") in
     (match (if decide then run_required_verdict name check else check ()) with
      | _ ->
        let msg = Printf.sprintf
@@ -531,7 +522,7 @@ let run_fixture ?(expected_rejections=expected_rejections) ?(must_decide=must_de
       Format.printf "@\nUndecided, passing (#39): %s@\n%s@\n%!" name msg;
       Terms.reset_state ();
       Infer.reset_state ();
-      InvarGenT.process_file ~search ~do_sig:true ~do_ml ~full_annot
+      InvarGenT.process_file ~do_sig:true ~do_ml ~full_annot
         ~check:ignore (out ^ ".gadt")
 
 let fixture_case ?description ?(around=(fun run -> run ())) ?todo_reason file run =
@@ -600,73 +591,72 @@ let test_case ?description ?around ?todo_reason
   (match drop_assert_false with
    | None -> ()
    | Some drop_assert_false -> OCaml.drop_assert_false := drop_assert_false);
-  let old_richer_answers = !Abduction.richer_answers in
+  let old_richer_answers = !SearchConfig.richer_answers in
   (match richer_answers with
    | None -> ()
-   | Some richer_answers -> Abduction.richer_answers := richer_answers);
-  let old_more_general_num = !NumS.more_general in
+   | Some richer_answers -> SearchConfig.richer_answers := richer_answers);
+  let old_more_general_num = !SearchConfig.num_more_general in
   (match more_general_num with
    | None -> ()
-   | Some more_general_num -> NumS.more_general := more_general_num);
-  let old_prefer_guess = !Abduction.prefer_guess in
+   | Some more_general_num -> SearchConfig.num_more_general := more_general_num);
+  let old_prefer_guess = !SearchConfig.prefer_guess in
   (match prefer_guess with
    | None -> ()
-   | Some prefer_guess -> Abduction.prefer_guess := prefer_guess);
-  let old_timeout_count = !Abduction.timeout_count in
+   | Some prefer_guess -> SearchConfig.prefer_guess := prefer_guess);
+  let old_timeout_count = !SearchConfig.term_abd_timeout in
   (match ty_abd_timeout with
    | None -> ()
-   | Some timeout_count -> Abduction.timeout_count := timeout_count);
-  let old_prefer_bound_to_local = !NumS.prefer_bound_to_local in
+   | Some timeout_count -> SearchConfig.term_abd_timeout := timeout_count);
+  let old_prefer_bound_to_local = !SearchConfig.prefer_bound_to_local in
   (match prefer_bound_to_local with
    | None -> ()
    | Some prefer_bound_to_local ->
-     NumS.prefer_bound_to_local := prefer_bound_to_local);
-  let old_prefer_bound_to_outer = !NumS.prefer_bound_to_outer in
+     SearchConfig.prefer_bound_to_local := prefer_bound_to_local);
+  let old_prefer_bound_to_outer = !SearchConfig.prefer_bound_to_outer in
   (match prefer_bound_to_outer with
    | None -> ()
    | Some prefer_bound_to_outer ->
-     NumS.prefer_bound_to_outer := prefer_bound_to_outer);
-  let old_only_off_by_1 = !NumS.only_off_by_1 in
+     SearchConfig.prefer_bound_to_outer := prefer_bound_to_outer);
+  let old_only_off_by_1 = !SearchConfig.only_off_by_1 in
   (match only_off_by_1 with
    | None -> ()
    | Some only_off_by_1 ->
-     NumS.only_off_by_1 := only_off_by_1);
-  let old_same_with_assertions = !Invariants.same_with_assertions in
+     SearchConfig.only_off_by_1 := only_off_by_1);
+  let old_same_with_assertions = !SearchConfig.same_with_assertions in
   (match same_with_assertions with
    | None -> ()
    | Some same_with_assertions ->
-     Invariants.same_with_assertions := same_with_assertions);
-  let old_reward_constrn = !NumS.reward_constrn in
+     SearchConfig.same_with_assertions := same_with_assertions);
+  let old_reward_constrn = !SearchConfig.reward_constrn in
   (match reward_constrn with
    | None -> ()
    | Some reward_constrn ->
-     NumS.reward_constrn := reward_constrn);
-  let old_abd_rotations = !NumS.abd_rotations in
+     SearchConfig.reward_constrn := reward_constrn);
+  let old_abd_rotations = !SearchConfig.num_abd_rotations in
   (match abd_rotations with
    | None -> ()
-   | Some abd_rotations -> NumS.abd_rotations := abd_rotations);  
-  let old_num_abd_timeout = !NumS.abd_timeout_count in
+   | Some abd_rotations -> SearchConfig.num_abd_rotations := abd_rotations);
+  let old_num_abd_timeout = !GuardBudget.abd_timeout_count in
   (match num_abd_timeout with
    | None -> ()
-   | Some num_abd_timeout -> NumS.abd_timeout_count := num_abd_timeout);  
-  let old_num_abd_fail_timeout = !NumS.abd_fail_timeout_count in
+   | Some num_abd_timeout -> GuardBudget.abd_timeout_count := num_abd_timeout);
+  let old_num_abd_fail_timeout = !SearchConfig.num_abd_fail_timeout_count in
   (match num_abd_fail_timeout with
    | None -> ()
    | Some num_abd_fail_timeout ->
-     NumS.abd_fail_timeout_count := num_abd_fail_timeout);
+     SearchConfig.num_abd_fail_timeout_count := num_abd_fail_timeout);
   let old_nodeadcode = !Defs.nodeadcode in
   (match nodeadcode with
    | None -> ()
    | Some nodeadcode -> Defs.nodeadcode := nodeadcode);
-  let old_iterations_timeout = !Invariants.timeout_count in
-  Option.iter (fun n -> Invariants.timeout_count := n) iterations_timeout;
+  let old_iterations_timeout = !SearchConfig.iterations_timeout in
+  Option.iter (fun n -> SearchConfig.iterations_timeout := n) iterations_timeout;
   (try
      with_scratch_copy file (fun out ->
        let verif_res =
          (*[* Format.printf "test_case: file=%s@\n%!" file; *]*)
-         let search = selected_search () in
-         with_fixture_pass_count search ~case (Filename.basename file) (fun () ->
-             run_fixture ~search ~do_ml ~full_annot file out) in
+         with_fixture_pass_count ~case (Filename.basename file) (fun () ->
+             run_fixture ~do_ml ~full_annot file out) in
        assert_equal ~cmp:cmp_sig ~printer:(fun x->x)
          (input_file (file^".gadti.target"))
          (input_file (out^".gadti"));
@@ -689,53 +679,53 @@ let test_case ?description ?around ?todo_reason
      Format.printf "@\n%s@\n%!"  msg;
      Printexc.print_backtrace stdout;
      OCaml.drop_assert_false := old_drop_assert_false;
-     Abduction.richer_answers := old_richer_answers;
-     NumS.more_general := old_more_general_num;
-     Abduction.prefer_guess := old_prefer_guess;
-     Abduction.timeout_count := old_timeout_count;
-     NumS.prefer_bound_to_local := old_prefer_bound_to_local;
-     NumS.prefer_bound_to_outer := old_prefer_bound_to_outer;
-     NumS.only_off_by_1 := old_only_off_by_1;
-     Invariants.same_with_assertions := old_same_with_assertions;
-     NumS.reward_constrn := old_reward_constrn;
-     NumS.abd_rotations := old_abd_rotations;
-     NumS.abd_timeout_count := old_num_abd_timeout;
-     NumS.abd_fail_timeout_count := old_num_abd_fail_timeout;
+     SearchConfig.richer_answers := old_richer_answers;
+     SearchConfig.num_more_general := old_more_general_num;
+     SearchConfig.prefer_guess := old_prefer_guess;
+     SearchConfig.term_abd_timeout := old_timeout_count;
+     SearchConfig.prefer_bound_to_local := old_prefer_bound_to_local;
+     SearchConfig.prefer_bound_to_outer := old_prefer_bound_to_outer;
+     SearchConfig.only_off_by_1 := old_only_off_by_1;
+     SearchConfig.same_with_assertions := old_same_with_assertions;
+     SearchConfig.reward_constrn := old_reward_constrn;
+     SearchConfig.num_abd_rotations := old_abd_rotations;
+     GuardBudget.abd_timeout_count := old_num_abd_timeout;
+     SearchConfig.num_abd_fail_timeout_count := old_num_abd_fail_timeout;
      Defs.nodeadcode := old_nodeadcode;
-     Invariants.timeout_count := old_iterations_timeout;
+     SearchConfig.iterations_timeout := old_iterations_timeout;
      assert_failure msg
    | exn ->
      OCaml.drop_assert_false := old_drop_assert_false;
-     Abduction.richer_answers := old_richer_answers;
-     NumS.more_general := old_more_general_num;
-     Abduction.prefer_guess := old_prefer_guess;
-     Abduction.timeout_count := old_timeout_count;
-     NumS.prefer_bound_to_local := old_prefer_bound_to_local;
-     NumS.prefer_bound_to_outer := old_prefer_bound_to_outer;
-     NumS.only_off_by_1 := old_only_off_by_1;
-     Invariants.same_with_assertions := old_same_with_assertions;
-     NumS.reward_constrn := old_reward_constrn;
-     NumS.abd_rotations := old_abd_rotations;
-     NumS.abd_timeout_count := old_num_abd_timeout;
-     NumS.abd_fail_timeout_count := old_num_abd_fail_timeout;
+     SearchConfig.richer_answers := old_richer_answers;
+     SearchConfig.num_more_general := old_more_general_num;
+     SearchConfig.prefer_guess := old_prefer_guess;
+     SearchConfig.term_abd_timeout := old_timeout_count;
+     SearchConfig.prefer_bound_to_local := old_prefer_bound_to_local;
+     SearchConfig.prefer_bound_to_outer := old_prefer_bound_to_outer;
+     SearchConfig.only_off_by_1 := old_only_off_by_1;
+     SearchConfig.same_with_assertions := old_same_with_assertions;
+     SearchConfig.reward_constrn := old_reward_constrn;
+     SearchConfig.num_abd_rotations := old_abd_rotations;
+     GuardBudget.abd_timeout_count := old_num_abd_timeout;
+     SearchConfig.num_abd_fail_timeout_count := old_num_abd_fail_timeout;
      Defs.nodeadcode := old_nodeadcode;
-     Invariants.timeout_count := old_iterations_timeout;
+     SearchConfig.iterations_timeout := old_iterations_timeout;
      raise exn);
   OCaml.drop_assert_false := old_drop_assert_false;
-  Abduction.richer_answers := old_richer_answers;
-  NumS.more_general := old_more_general_num;
-  Abduction.prefer_guess := old_prefer_guess;
-  Abduction.timeout_count := old_timeout_count;
-  NumS.prefer_bound_to_local := old_prefer_bound_to_local;
-  NumS.prefer_bound_to_outer := old_prefer_bound_to_outer;
-  NumS.only_off_by_1 := old_only_off_by_1;
-  Invariants.same_with_assertions := old_same_with_assertions;
-  NumS.reward_constrn := old_reward_constrn;
-  NumS.abd_rotations := old_abd_rotations;
-  NumS.abd_timeout_count := old_num_abd_timeout;
-  NumS.abd_fail_timeout_count := old_num_abd_fail_timeout;
+  SearchConfig.richer_answers := old_richer_answers;
+  SearchConfig.num_more_general := old_more_general_num;
+  SearchConfig.prefer_guess := old_prefer_guess;
+  SearchConfig.term_abd_timeout := old_timeout_count;
+  SearchConfig.prefer_bound_to_local := old_prefer_bound_to_local;
+  SearchConfig.prefer_bound_to_outer := old_prefer_bound_to_outer;
+  SearchConfig.only_off_by_1 := old_only_off_by_1;
+  SearchConfig.same_with_assertions := old_same_with_assertions;
+  SearchConfig.reward_constrn := old_reward_constrn;
+  SearchConfig.num_abd_rotations := old_abd_rotations;
+  GuardBudget.abd_timeout_count := old_num_abd_timeout;
+  SearchConfig.num_abd_fail_timeout_count := old_num_abd_fail_timeout;
   Defs.nodeadcode := old_nodeadcode;
-  Invariants.timeout_count := old_iterations_timeout
+  SearchConfig.iterations_timeout := old_iterations_timeout
 
 let run_example ?description ?around ?todo_reason
     ?test_annot ?cmp_sig ?full_annot ?nodeadcode ?expect_exn name =
@@ -752,29 +742,27 @@ let run_example ?description ?around ?todo_reason
         (Sys.command command))
     name
 
-let selected_solve ?(search = selected_search ()) ?on_unreachable_arm check_only =
-  InvarGenT.solve_checked_with ~search ?on_unreachable_arm check_only
+let selected_solve ?on_unreachable_arm check_only =
+  InvarGenT.solve_checked_with ?on_unreachable_arm check_only
 
-let infer_program ?search ?check ?solver ?accept ?on_commit ?on_holes
+let infer_program ?check ?solver ?accept ?on_commit ?on_holes
     ?on_written_schemes ?extra_layers program =
-  let search = Option.value search ~default:(selected_search ()) in
-  let check_excluded check_only = selected_solve ~search check_only in
+  let check_excluded check_only = selected_solve check_only in
   let solver = match solver with Some solver -> solver | None -> check_excluded [] in
-  InvarGenT.infer ~search ?check ?accept ?on_commit ?on_holes ?on_written_schemes
+  InvarGenT.infer ?check ?accept ?on_commit ?on_holes ?on_written_schemes
     ?extra_layers ~check_excluded ~solver (Infer.normalize_program program)
 
 (* [~fixture:(case, key)] records the pass count of [key] under the suite case
    labelled [case]. *)
-let infer_source ?search ?check ?on_written_schemes ?extra_layers ?fixture source =
-  let search = Option.value search ~default:(selected_search ()) in
+let infer_source ?check ?on_written_schemes ?extra_layers ?fixture source =
   let infer () =
     Terms.reset_state ();
     Infer.reset_state ();
     let program = InvarGenT.parse (Lexing.from_string source) in
-    infer_program ~search ?check ?on_written_schemes ?extra_layers program in
+    infer_program ?check ?on_written_schemes ?extra_layers program in
   match fixture with
   | None -> infer ()
-  | Some (case, name) -> with_fixture_pass_count search ~case name infer
+  | Some (case, name) -> with_fixture_pass_count ~case name infer
 
 let check_and_run ?expect_output annot =
   InvarGenT.check_annotated annot;
@@ -811,8 +799,7 @@ let assert_fixture_refuted name expected =
   Checker.timeout_ms := 0;
   Fun.protect ~finally:(fun () -> Checker.timeout_ms := timeout) (fun () ->
       with_scratch_copy (example_path name) (fun out ->
-          match InvarGenT.process_file ~search:(selected_search ())
-                  (out ^ ".gadt") with
+          match InvarGenT.process_file (out ^ ".gadt") with
           | _ -> assert_failure (name ^ " passed the checker")
           | exception Checker.Rejected {refuted = true; msg; _} ->
             assert_bool msg (contains msg expected)))
@@ -895,10 +882,9 @@ type cli_streams =
   | Merged  (** standard output and standard error share one file *)
   | Split   (** standard output and standard error are captured separately *)
 
-(** Runs the built [invargent] executable with exact [args] (without
-    injecting [INVARGENT_SEARCH] flags) and optional child [env], returning
-    its exit status, stdout (or merged stdout+stderr under [Merged]), and
-    stderr (empty under [Merged]). *)
+(** Runs the built [invargent] executable with exact [args] and optional
+    child [env], returning its exit status, stdout (or merged stdout+stderr
+    under [Merged]), and stderr (empty under [Merged]). *)
 let run_cli_raw ?env ~streams args =
   let exe = Filename.concat (Filename.dirname Sys.executable_name) MainExePath.path in
   assert_bool ("missing CLI executable: " ^ exe) (Sys.file_exists exe);
@@ -931,16 +917,8 @@ let run_cli_raw ?env ~streams args =
         let _, status = wait pid in
         status, input_file out_file, input_file err_file)
 
-(** Runs the built [invargent] executable on [args], validating
-    [INVARGENT_SEARCH] before letting explicit search flags in [args] take
-    precedence. *)
+(** Runs the built [invargent] executable on [args]. *)
 let run_cli ~streams args =
-  let search = selected_search () in
-  let args =
-    if List.mem "-old_search" args || List.mem "-new_search" args then args
-    else match search with
-      | Old_search -> "-old_search" :: args
-      | New_search -> args in
   run_cli_raw ~streams args
 
 let run_invargent_cli args =
@@ -982,11 +960,11 @@ let assert_cli_dead_arm_hint source =
   let status, out = run_invargent_cli_on_source ["-allow_dead_code"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
 
-(** Runs the CLI on [source] under [-allow_dead_code -new_search] and asserts
+(** Runs the CLI on [source] under [-allow_dead_code] and asserts
     admission. *)
 let assert_cli_dead_arm_new_search source =
   let status, out =
-    run_invargent_cli_on_source ["-allow_dead_code"; "-new_search"] source in
+    run_invargent_cli_on_source ["-allow_dead_code"] source in
   assert_equal ~msg:out ~printer:pr_process_status (Unix.WEXITED 0) status
 
 (** Runs the CLI on [source] and asserts default [Type mismatch] with no
@@ -1063,7 +1041,7 @@ let rejection_of = function
   | Defs.Report_toplevel (msg, _) -> Some (Source msg)
   | Terms.Contradiction (Defs.Type_sort, "Type mismatch", _, _) -> Some Type_mismatch
   | Terms.Contradiction (_, msg, _, _) | Terms.NoAnswer (_, msg, _, _)
-    when msg = Invariants.reachable_assert_msg -> Some Reachable_assert
+    when msg = Invargent_search.Problem.reachable_assert_msg -> Some Reachable_assert
   | Terms.NoAnswer (sort, msg, _, _)
     when starts_with "Quantifier violation" msg -> Some (Quantifier_violation sort)
   (* Keep Contradiction quantifier violations distinct from both NoAnswer
@@ -1071,26 +1049,26 @@ let rejection_of = function
   | Terms.Contradiction (_, msg, _, _)
     when starts_with "Quantifier violation" msg -> None
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
-    when msg = Invariants.hidden_extremum_msg -> Some Hidden_extremum
+    when msg = NumDefs.hidden_extremum_msg -> Some Hidden_extremum
   | Terms.Contradiction (Defs.Num_sort, msg, _, _)
     when msg = Infer.unavailable_key_msg -> Some Unavailable_key
   | Terms.Contradiction (_, msg, _, _)
-    when msg = Invariants.unreachable_arm_msg -> Some Unreachable_arm
+    when msg = Invargent_search.Problem.unreachable_arm_msg -> Some Unreachable_arm
   | Terms.Contradiction (Defs.Num_sort, _, _, _) -> Some Num_contradiction
   | Terms.Contradiction (Defs.Order_sort, _, _, _) -> Some Order_contradiction
   | Terms.NoAnswer (Defs.Order_sort, "order abduction failed", _, _) -> Some Order_abduction
   | Terms.Contradiction (Defs.Lattice_sort, _, _, _) -> Some Lattice_contradiction
   | Terms.NoAnswer (Defs.Lattice_sort, "lattice abduction failed", _, _) -> Some Lattice_abduction
   | Terms.NoAnswer (Defs.Num_sort, msg, _, _)
-    when msg = NumS.abd_projection_limit_msg || msg = NumS.case_split_limit_msg ->
+    when msg = NumLogic.abd_projection_limit_msg || msg = NumLogic.case_split_limit_msg ->
     Some Num_budget
-  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_search_limit_msg ->
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumDefs.guard_search_limit_msg ->
     Some Guard_budget
-  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumS.guard_projection_limit_msg ->
+  | Terms.NoAnswer (Defs.Num_sort, msg, _, _) when msg = NumDefs.guard_projection_limit_msg ->
     Some Guard_projection_budget
   | Terms.NoAnswer (Defs.Num_sort, "numerical abduction failed", _, _) ->
     (* The same flags select the command line's hints to raise a limit. *)
-    if !NumS.abd_timeout_flag || !NumS.abd_candidates_flag || !NumS.abd_fail_flag
+    if !Defs.num_abd_timeout_flag || !Defs.num_abd_candidates_flag || !Defs.num_abd_fail_flag
     then Some Num_budget
     else if !Defs.deadcode_flag && !Defs.nodeadcode
     then Some Num_deadcode
@@ -1134,11 +1112,11 @@ let assert_num_reject ?(abd_fail=false) ?flag_label expected msg source =
   let prefix = match flag_label with Some label -> label | None -> msg in
   assert_rejects msg expected source;
   if abd_fail then
-    assert_bool (prefix ^ ": Joint abd_fail_flag fired") !NumS.abd_fail_flag
+    assert_bool (prefix ^ ": Joint abd_fail_flag fired") !Defs.num_abd_fail_flag
   else
-    assert_bool (prefix ^ ": Joint abd_fail_flag did not fire") (not !NumS.abd_fail_flag);
-  assert_bool (prefix ^ ": step budget did not fire") (not !NumS.abd_timeout_flag);
-  assert_bool (prefix ^ ": candidate budget did not fire") (not !NumS.abd_candidates_flag)
+    assert_bool (prefix ^ ": Joint abd_fail_flag did not fire") (not !Defs.num_abd_fail_flag);
+  assert_bool (prefix ^ ": step budget did not fire") (not !Defs.num_abd_timeout_flag);
+  assert_bool (prefix ^ ": candidate budget did not fire") (not !Defs.num_abd_candidates_flag)
 
 
 (** {2 Guarded arms of real code (#6, #12)}
@@ -1212,7 +1190,7 @@ let assert_scheme ?(check=false) expected name source =
 (** Asserts that [source] is refused under [Contract.refuse] at [expected_name]
     with a [Contract.Strengthened] verdict whose missing atoms contain
     [expected_atom], and checks the resulting diagnostic and location (#468). *)
-let assert_rigid_refuses ?line ?check ~expected_atom ~expected_name ?search source =
+let assert_rigid_refuses ?line ?check ~expected_atom ~expected_name source =
   let failing = ref None in
   let check_and_refuse vs =
     (if !failing = None then
@@ -1221,7 +1199,7 @@ let assert_rigid_refuses ?line ?check ~expected_atom ~expected_name ?search sour
        | Some v -> failing := Some v
        | None -> ());
     Contract.refuse vs in
-  match infer_source ?search ?check ~on_written_schemes:check_and_refuse source with
+  match infer_source ?check ~on_written_schemes:check_and_refuse source with
   | _ -> assert_failure ("expected rigid-scheme refusal for " ^ expected_name)
   | exception Defs.Report_toplevel (msg, loc_opt) ->
     (match !failing with
@@ -1348,9 +1326,9 @@ let written_result ~domain ~post ~result =
   "  efunction\n  | Z -> " ^ result ^ "\n  | S d -> " ^ result ^ "\n"
 
 let with_iterations n k =
-  let old = !Invariants.timeout_count in
-  Invariants.timeout_count := n;
-  Fun.protect ~finally:(fun () -> Invariants.timeout_count := old) k
+  let old = !SearchConfig.iterations_timeout in
+  SearchConfig.iterations_timeout := n;
+  Fun.protect ~finally:(fun () -> SearchConfig.iterations_timeout := old) k
 
 let with_nodeadcode flag k =
   let saved_nodeadcode = !Defs.nodeadcode
@@ -1723,21 +1701,12 @@ let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_
 
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
-      let expected =
-        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 2, characters 13-14:
+      let expected = {hole|File "<src>", line 2, characters 13-14:
 Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
   goal: Integer k
   given: k=max (m, n)
   a : Integer m
   b : Integer n
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole}
-        else {hole|File "<src>", line 2, characters 13-14:
-Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
-  goal: Integer n
-  given: n=max (i, k)
-  a : Integer i
-  b : Integer k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole} in
       assert_hole_report hole_bad expected);
@@ -1751,8 +1720,7 @@ Hole in bad : ∀a, b, c. a → b → c
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: each arm of a numeric if sees its own comparison" >:: (fun () ->
-      let expected =
-        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 2, characters 28-29:
+      let expected = {hole|File "<src>", line 2, characters 28-29:
 Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
   goal: Integer k
   given: k=max (m, n) ∧ n ≤ m
@@ -1765,25 +1733,10 @@ Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
   a : Integer m
   b : Integer n
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole}
-        else {hole|File "<src>", line 2, characters 28-29:
-Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
-  goal: Integer n
-  given: n=max (i, k) ∧ k ≤ i
-  a : Integer i
-  b : Integer k
-File "<src>", line 2, characters 35-36:
-Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
-  goal: Integer n
-  given: n=max (i, k) ∧ i + 1 ≤ k
-  a : Integer i
-  b : Integer k
-InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole} in
       assert_hole_report hole_guarded expected);
   "#432: a constructor argument requires the constructor's relation" >:: (fun () ->
-      let expected =
-        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 26, characters 47-48:
+      let expected = {hole|File "<src>", line 26, characters 47-48:
 Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
   goal: Integer i
   given: k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n
@@ -1791,19 +1744,6 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
   l : Avl (a, k)
   x : a
   r : Avl (a, n)
-  in scope:
-    height : ∀n, a. Avl (a, n) → Integer n
-    compare : ∀a. a → a → LinOrder
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole}
-        else {hole|File "<src>", line 26, characters 47-48:
-Hole in create : ∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Avl (a, n) → a → Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
-  goal: Integer i
-  given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
-  requires: i=max (n + 1, k + 1)
-  l : Avl (a, n)
-  x : a
-  r : Avl (a, k)
   in scope:
     height : ∀n, a. Avl (a, n) → Integer n
     compare : ∀a. a → a → LinOrder
@@ -1850,8 +1790,7 @@ Hole in f : ∀a. Integer 0 → a
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
   "#432: one report per source hole, nearest bindings, a hole as a value" >:: (fun () ->
-      let expected =
-        if selected_search () = InvarGenT.New_search then {hole|File "<src>", line 2, characters 16-17:
+      let expected = {hole|File "<src>", line 2, characters 16-17:
 Hole in operand : ∀m, n. Integer m → Integer n → Integer n
   goal: Integer k
   a : Integer m
@@ -1869,26 +1808,6 @@ Hole in rf : ∀a. a
     rf : ∀a. a
     shadow : ∀a, b. a → b
     operand : ∀m, n. Integer m → Integer n → Integer n
-InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
-|hole}
-        else {hole|File "<src>", line 2, characters 16-17:
-Hole in operand : ∀k, n. Integer k → Integer n → Integer n
-  goal: Integer i
-  a : Integer k
-  b : Integer n
-File "<src>", line 3, characters 32-33:
-Hole in shadow : ∀a, b. a → b
-  goal: any type
-  a : Bool
-  in scope:
-    operand : ∀k, n. Integer k → Integer n → Integer n
-File "<src>", line 4, characters 13-14:
-Hole in rf : ∀a. a
-  goal: any type
-  in scope:
-    rf : ∀a. a
-    shadow : ∀a, b. a → b
-    operand : ∀k, n. Integer k → Integer n → Integer n
 InvarGenT: 3 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole} in
       assert_hole_report {hole|let operand : ∀m, n. Integer m → Integer n → Integer n =
@@ -1908,17 +1827,11 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id (incomplete_note 1) err;
       let expected =
-        if selected_search () = InvarGenT.New_search then
-          {hole|{"file": "<src>", "holes": [{"start": {"line": 2, "col": 13, "offset": 90}, "end": {"line": 2, "col": 14, "offset": 91}, "item": "bad", "scheme": "∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k", "status": "goal", "goal": "Integer k", "any_type": false, "given": ["k=max (m, n)"], "requires": [], "variables": [{"name": "a", "type": "Integer m", "local": true}, {"name": "b", "type": "Integer n", "local": true}]}]}
-|hole}
-        else
-          {hole|{"file": "<src>", "holes": [{"start": {"line": 2, "col": 13, "offset": 90}, "end": {"line": 2, "col": 14, "offset": 91}, "item": "bad", "scheme": "∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n", "status": "goal", "goal": "Integer n", "any_type": false, "given": ["n=max (i, k)"], "requires": [], "variables": [{"name": "a", "type": "Integer i", "local": true}, {"name": "b", "type": "Integer k", "local": true}]}]}
+        {hole|{"file": "<src>", "holes": [{"start": {"line": 2, "col": 13, "offset": 90}, "end": {"line": 2, "col": 14, "offset": 91}, "item": "bad", "scheme": "∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k", "status": "goal", "goal": "Integer k", "any_type": false, "given": ["k=max (m, n)"], "requires": [], "variables": [{"name": "a", "type": "Integer m", "local": true}, {"name": "b", "type": "Integer n", "local": true}]}]}
 |hole} in
       assert_equal ~printer:Fun.id expected out);
   "#432: a program with a hole writes no file, whatever the options" >:: (fun () ->
-      let expected_goal =
-        if selected_search () = InvarGenT.New_search then "  goal: Integer k\n"
-        else "  goal: Integer n\n" in
+      let expected_goal = "  goal: Integer k\n" in
       List.iter (fun args ->
           let status, out, _, produced = run_hole_cli ~args hole_bad in
           let label = String.concat " " args in
@@ -1952,9 +1865,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       let sigs, annot = infer_source filled in
       let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "bad" sigs) in
       let expected =
-        if selected_search () = InvarGenT.New_search then
-          "∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k"
-        else "∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n" in
+        "∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k" in
       assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
         (signature_tokens expected = signature_tokens actual);
       check_and_run annot);
@@ -2081,12 +1992,8 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
       let sigs, annot = infer_source filled in
       let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "create" sigs) in
       let expected =
-        if selected_search () = InvarGenT.New_search then
-          "∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → \
-           Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)"
-        else
-          "∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Avl (a, n) → a → \
-           Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)" in
+        "∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → \
+         Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)" in
       assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
         (signature_tokens expected = signature_tokens actual);
       check_and_run annot);
@@ -2244,11 +2151,7 @@ Hole in outer : ∀a. a → a
   g : Int → Int
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole};
-      let g_sig =
-        if selected_search () = InvarGenT.New_search then
-          "g : ∀i[n ≤ i]. Integer i → Integer n"
-        else
-          "g : ∀i[0 ≤ i ∧ n ≤ i]. Integer i → Integer n" in
+      let g_sig = "g : ∀i[n ≤ i]. Integer i → Integer n" in
       assert_hole_report {hole|let outer = fun y ->
   let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x ->
     let rec g : ∀k[n ≤ k]. Integer k → Integer n = fun z -> x in
@@ -3153,33 +3056,7 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
   fun l x r ->
     ematch l with ?
 |hole} in
-      let expected_old = {hole|File "<src>", line 32, characters 18-19:
-Hole in rotr : ∀k, n, a[n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k]. Avl (a, n) → a → Avl (a, k) → ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)
-  goal: ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)
-  given: n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k
-  l : Avl (a, n)
-  x : a
-  r : Avl (a, k)
-  split on Avl (a, n):
-    | Empty -> assert false
-    | Node (x1, x2, x3, x4) -> ?
-      goal: ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)
-      given: i + 1 = n ∧ n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k ∧ i=max (j, m) ∧ j ≤ m + 2 ∧ m ≤ j + 2 ∧ 0 ≤ m ∧ 0 ≤ j
-      l : Avl (a, n)
-      x : a
-      r : Avl (a, k)
-      x1 : Avl (a, j)
-      x2 : a
-      x3 : Avl (a, m)
-      x4 : Integer (i + 1)
-  in scope:
-    singleton : ∀a. a → Avl (a, 1)
-    create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
-    height : ∀n, a. Avl (a, n) → Integer n
-    compare : ∀a. a → a → LinOrder
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole} in
-      let expected_new = {hole|File "<src>", line 32, characters 18-19:
+      let expected = {hole|File "<src>", line 32, characters 18-19:
 Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i)
   goal: ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i)
   given: k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n
@@ -3205,11 +3082,7 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
     compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole} in
-      let expected_default =
-        if selected_search () = InvarGenT.New_search then expected_new else expected_old in
-      assert_hole_report source expected_default;
-      assert_hole_report ~args:["-old_search"] source expected_old;
-      assert_hole_report ~args:["-new_search"] source expected_new);
+      assert_hole_report source expected);
   "#432 split: unwritten rotr inner ematch lr refutes Empty" >:: (fun () ->
       let source = replace_once
           ~sub:{hole|        ematch lr with
@@ -3495,7 +3368,7 @@ Hole in unit_split : () → Bool
     height : ∀n, a. Avl (a, n) → Integer n
     compare : ∀a. a → a → LinOrder
 File "<src>", line 29, characters 62-63:
-|hole} ^ (if selected_search () = InvarGenT.New_search then {hole|Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Bool → Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
+Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Bool → Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
   goal: Integer i
   given: k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n
   requires: i=max (k + 1, n + 1)
@@ -3520,32 +3393,7 @@ File "<src>", line 29, characters 62-63:
       l : Avl (a, k)
       x : a
       r : Avl (a, n)
-|hole} else {hole|Hole in create : ∀k, n, a[n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k]. Bool → Avl (a, n) → a → Avl (a, k) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
-  goal: Integer i
-  given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
-  requires: i=max (n + 1, k + 1)
-  b : Bool
-  l : Avl (a, n)
-  x : a
-  r : Avl (a, k)
-  split on Bool:
-    | True -> ?
-      goal: Integer i
-      given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
-      requires: i=max (n + 1, k + 1)
-      b : Bool
-      l : Avl (a, n)
-      x : a
-      r : Avl (a, k)
-    | False -> ?
-      goal: Integer i
-      given: n ≤ k + 2 ∧ 0 ≤ n ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k
-      requires: i=max (n + 1, k + 1)
-      b : Bool
-      l : Avl (a, n)
-      x : a
-      r : Avl (a, k)
-|hole}) ^ {hole|  in scope:
+  in scope:
     unit_split : () → Bool
     tup : ∀a, b. (a, b) → a
     cmp : ∀a, b. b → b → a
@@ -3744,12 +3592,8 @@ let f x = let y = produce x in match y with ?
       let rotr_sigs, rotr_annot = infer_source rotr_filled in
       let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "rotr" rotr_sigs) in
       let expected =
-        if selected_search () = InvarGenT.New_search then
-          "∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → \
-           Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i)"
-        else
-          "∀k, n, a[n ≤ k + 3 ∧ k + 2 ≤ n ∧ 0 ≤ k]. Avl (a, n) → a → \
-           Avl (a, k) → ∃i[n ≤ i ∧ i ≤ n + 1].Avl (a, i)" in
+        "∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) → a → \
+         Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i)" in
       assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
         (signature_tokens expected = signature_tokens actual);
       check_and_run rotr_annot;
@@ -3777,7 +3621,7 @@ let f : Outer → Bool → Integer 0 = fun a b ->
           (replace_once ~sub:"| True -> ?" ~by:"| True -> 0" nested_spliced) in
       let _, nested_annot = infer_source nested_filled in
       check_and_run nested_annot;
-      (* 4. False-guarded constructor round trip on both searches. *)
+      (* 4. False-guarded constructor round trip through the CLI. *)
       let deadc_src = {hole|datatype BadC
 datacons OkC : BadC
 datacons DeadC : ∀a[false]. a ⟶ BadC
@@ -3787,11 +3631,9 @@ let f_cfalse : BadC → Bool = fun x -> match x with ?
       let deadc_filled = replace_once ~sub:"| OkC -> ?" ~by:"| OkC -> True" deadc_spliced in
       let _, deadc_annot = infer_source deadc_filled in
       check_and_run deadc_annot;
-      List.iter (fun flag ->
-          let status, _, _, _ =
-            run_hole_cli ~args:[flag; "-no_ml"; "-no_sig"] deadc_filled in
-          assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status)
-        ["-old_search"; "-new_search"]);
+      let status, _, _, _ =
+        run_hole_cli ~args:["-no_ml"; "-no_sig"] deadc_filled in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status);
   "#432 split: unannotated top-level call, packaged scrutinee, and ordinary assertion budget" >:: (fun () ->
       assert_hole_report {hole|external let read_bool : () → Bool = "fun () -> true"
 let r = match read_bool () with ?
@@ -3844,15 +3686,15 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Lin (1, 1, n), Defs.dummy_loc)));
         Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Lin (1, 1, n), NumDefs.Cst (0, 1), Defs.dummy_loc)));
       ] in
-      let saved = !NumS.search_max_rows in
-      Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
-          NumS.search_max_rows := 0;
+      let saved = !GuardBudget.search_max_rows in
+      Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved) (fun () ->
+          GuardBudget.search_max_rows := 0;
           assert_equal ~msg:"unbounded base refutes under 0-row limit" (Error ())
             (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:false Defs.empty_q cnj);
           assert_bool "bounded split check is conservative under 0-row limit"
             (Result.is_ok
                (Infer.check_conjunction_sat ~check_cfalse:true ~bound_base:true Defs.empty_q cnj)));
-      (* Open-arm requires filtering also respects [!NumS.search_max_rows]: when
+      (* Open-arm requires filtering also respects [!GuardBudget.search_max_rows]: when
          the row budget drops to 0 right before reporting, it retains [requires]
          instead of running unbounded. *)
       let req_src = {hole|datatype Pos : int
@@ -3860,14 +3702,14 @@ datacons MkPos : ∀k[0 ≤ k]. Integer k ⟶ Pos k
 let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b with ?)
 |hole} in
       let run_req_hole ~report_rows src =
-        let saved = !NumS.search_max_rows in
-        Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
+        let saved = !GuardBudget.search_max_rows in
+        Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved) (fun () ->
             Terms.reset_state ();
             Infer.reset_state ();
             let reports = ref [] in
             let accept items =
               if List.exists (function Terms.ILetVal _ | Terms.ILetRecVal _ -> true | _ -> false) items then
-                NumS.search_max_rows := report_rows;
+                GuardBudget.search_max_rows := report_rows;
               Proposer.Accepted in
             ignore (infer_program ~check:false ~accept
                       ~on_holes:(fun rs -> reports := rs @ !reports)
@@ -4547,8 +4389,7 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
   fun a b -> if ? then a else b
 |hole} in
       let expected_text, expected_json =
-        if selected_search () = InvarGenT.New_search then
-          {hole|File "<src>", line 2, characters 16-17:
+        {hole|File "<src>", line 2, characters 16-17:
 Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
   goal: Integer k
   given: k=max (m, n)
@@ -4560,45 +4401,19 @@ Hole in bad : ∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k
     suggest: b <= a
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole},
-          ("{\"file\": \"<src>\", \"holes\": [{\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
-           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"item\": \"bad\", " ^
-           "\"scheme\": \"∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k\", " ^
-           "\"status\": \"goal\", \"goal\": \"Integer k\", \"any_type\": false, " ^
-           "\"given\": [\"k=max (m, n)\"], \"requires\": [], " ^
-           "\"variables\": [{\"name\": \"a\", \"type\": \"Integer m\", \"local\": true}, " ^
-           "{\"name\": \"b\", \"type\": \"Integer n\", \"local\": true}], " ^
-           "\"guard\": {\"kind\": \"if\", \"status\": \"ok\", \"condition\": [\"n ≤ m\"], " ^
-           "\"carriers\": [{\"var\": \"n\", \"bindings\": [{\"name\": \"b\", \"type\": \"Integer n\"}]}, " ^
-           "{\"var\": \"m\", \"bindings\": [{\"name\": \"a\", \"type\": \"Integer m\"}]}], " ^
-           "\"else_status\": \"checks\", \"else_checks\": true, \"else_reason\": null, \"reason\": null, " ^
-           "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
-           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n")
-        else
-          {hole|File "<src>", line 2, characters 16-17:
-Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
-  goal: Integer n
-  given: n=max (i, k)
-  a : Integer i
-  b : Integer k
-  guard (if): k ≤ i
-    carried by: k in b : Integer k; i in a : Integer i
-    else branch: checks under negation
-    suggest: b <= a
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole},
-          ("{\"file\": \"<src>\", \"holes\": [{\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
-           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"item\": \"bad\", " ^
-           "\"scheme\": \"∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n\", " ^
-           "\"status\": \"goal\", \"goal\": \"Integer n\", \"any_type\": false, " ^
-           "\"given\": [\"n=max (i, k)\"], \"requires\": [], " ^
-           "\"variables\": [{\"name\": \"a\", \"type\": \"Integer i\", \"local\": true}, " ^
-           "{\"name\": \"b\", \"type\": \"Integer k\", \"local\": true}], " ^
-           "\"guard\": {\"kind\": \"if\", \"status\": \"ok\", \"condition\": [\"k ≤ i\"], " ^
-           "\"carriers\": [{\"var\": \"k\", \"bindings\": [{\"name\": \"b\", \"type\": \"Integer k\"}]}, " ^
-           "{\"var\": \"i\", \"bindings\": [{\"name\": \"a\", \"type\": \"Integer i\"}]}], " ^
-           "\"else_status\": \"checks\", \"else_checks\": true, \"else_reason\": null, \"reason\": null, " ^
-           "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
-           "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n") in
+        ("{\"file\": \"<src>\", \"holes\": [{\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+         "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"item\": \"bad\", " ^
+         "\"scheme\": \"∀k, m, n[k=max (m, n)]. Integer m → Integer n → Integer k\", " ^
+         "\"status\": \"goal\", \"goal\": \"Integer k\", \"any_type\": false, " ^
+         "\"given\": [\"k=max (m, n)\"], \"requires\": [], " ^
+         "\"variables\": [{\"name\": \"a\", \"type\": \"Integer m\", \"local\": true}, " ^
+         "{\"name\": \"b\", \"type\": \"Integer n\", \"local\": true}], " ^
+         "\"guard\": {\"kind\": \"if\", \"status\": \"ok\", \"condition\": [\"n ≤ m\"], " ^
+         "\"carriers\": [{\"var\": \"n\", \"bindings\": [{\"name\": \"b\", \"type\": \"Integer n\"}]}, " ^
+         "{\"var\": \"m\", \"bindings\": [{\"name\": \"a\", \"type\": \"Integer m\"}]}], " ^
+         "\"else_status\": \"checks\", \"else_checks\": true, \"else_reason\": null, \"reason\": null, " ^
+         "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+         "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n") in
       assert_hole_report src expected_text;
       let status, json_out, err, produced = run_hole_cli ~args:["-holes_json"] src in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
@@ -4632,12 +4447,8 @@ let _ = print_int (bad 2 5)
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id "" err;
       let expected_eif_guard, expected_eif_carriers =
-        if selected_search () = InvarGenT.New_search then
-          "guard (eif): k ≤ n",
-          "carried by: k in l : Avl (a, k); n in r : Avl (a, n)"
-        else
-          "guard (eif): n ≤ k",
-          "carried by: n in l : Avl (a, n); k in r : Avl (a, k)" in
+        "guard (eif): k ≤ n",
+        "carried by: k in l : Avl (a, k); n in r : Avl (a, n)" in
       assert_bool out (contains out expected_eif_guard);
       assert_bool out (contains out expected_eif_carriers);
       assert_bool out (contains out "else branch: checks under negation");
@@ -4728,9 +4539,7 @@ let _ = print_int (bad 2 5)
       let status, m3_out, err, _ = run_hole_cli m3_src in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:Fun.id "" err;
-      let expected_m3_guard =
-        if selected_search () = InvarGenT.New_search then "guard (when): n ≤ n1 + 2"
-        else "guard (when): k ≤ n1 + 2" in
+      let expected_m3_guard = "guard (when): n ≤ n1 + 2" in
       assert_bool m3_out (contains m3_out expected_m3_guard);
       assert_bool m3_out (contains m3_out "else branch: none (when clause)");
       assert_bool m3_out (contains m3_out "suggest: ht1 <= ht2' + 2");
@@ -4801,9 +4610,7 @@ let f : ∀n. Integer n → Integer n = function
       let status, out, err, _ = run_hole_cli bad_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:Fun.id "" err;
-      let expected_bad_else_guard =
-        if selected_search () = InvarGenT.New_search then "guard (if): n ≤ m"
-        else "guard (if): k ≤ i" in
+      let expected_bad_else_guard = "guard (if): n ≤ m" in
       assert_bool out (contains out expected_bad_else_guard);
       assert_bool out (contains out "else branch: does not check under negation");
       assert_bool out (contains out "edit withheld: else branch does not check under the negation");
@@ -5016,9 +4823,7 @@ let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
       let status, cop_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] cond_op_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:Fun.id "" err;
-      let expected_cop_guard =
-        if selected_search () = InvarGenT.New_search then "guard (if): 1 ≤ n"
-        else "guard (if): 1 ≤ k" in
+      let expected_cop_guard = "guard (if): 1 ≤ n" in
       assert_bool cop_out (contains cop_out expected_cop_guard);
       assert_bool cop_out (contains cop_out "else branch: undecided under negation");
       assert_bool cop_out (not (contains cop_out "does not check under negation"));
@@ -5203,9 +5008,7 @@ let f : Hidden → Integer 0 = fun h ->
 |hole} in
       let status, he_out, _, _ = run_hole_cli holed_else in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      let expected_holed_else_guard =
-        if selected_search () = InvarGenT.New_search then "guard (if): n ≤ m"
-        else "guard (if): k ≤ i" in
+      let expected_holed_else_guard = "guard (if): n ≤ m" in
       assert_bool he_out (contains he_out expected_holed_else_guard);
       assert_bool he_out (contains he_out "else branch: undecided under negation (else branch contains an unresolved hole)");
       assert_bool he_out (not (contains he_out "suggest:"));
@@ -5236,8 +5039,8 @@ let f : Hidden → Integer 0 = fun h ->
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_bool u_json
         (contains u_json (Printf.sprintf "\"offset\": %d" expected_off));
-      (* 7. Both default new search and -old_search run the native guard solver,
-            leave overwrite sentinel untouched, and mix fill/split/guard cleanly. *)
+      (* 7. CLI guard-hole flags leave overwrite sentinel untouched and mix
+            fill/split/guard cleanly. *)
       let guard_src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if ? then a else b
 |hole} in
@@ -5248,7 +5051,7 @@ let f : Hidden → Integer 0 = fun h ->
           assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
           assert_equal ~msg:label ~printer:Fun.id "" err;
           assert_bool (label ^ ": " ^ out) (contains out "suggest: b <= a"))
-        [[]; ["-old_search"]; ["-no_check"]; ["-overwrite_ml"]];
+        [[]; ["-no_check"]; ["-overwrite_ml"]];
       let sentinel = Filename.temp_file "invargent_guard_sentinel_" ".ml" in
       Fun.protect ~finally:(fun () -> remove_if_exists sentinel) (fun () ->
           write_text_file sentinel "let sentinel = ()\n";
@@ -5351,14 +5154,13 @@ let tests =
      fresh scratch copy of [name] after resetting compiler state. *)
   let with_low_limit_fixture name f =
     let file = example_path name in
-    let search = selected_search () in
     let rlimit = !Checker.rlimit and timeout = !Checker.timeout_ms in
     let run ?expected_rejections ?must_decide ?quantifier_free () =
       Terms.reset_state ();
       Infer.reset_state ();
       with_scratch_copy file (fun out ->
           ignore (run_fixture ?expected_rejections ?must_decide ?quantifier_free
-                    ~search ~do_ml:false ~full_annot:false file out)) in
+                    ~do_ml:false ~full_annot:false file out)) in
     Fun.protect ~finally:(fun () ->
         Checker.rlimit := rlimit;
         Checker.timeout_ms := timeout)
@@ -5368,18 +5170,16 @@ let tests =
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
         Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
-            let search = selected_search () in
             let case = "inline: a budget of 7" in
             with_iterations 7 (fun () ->
-                record_fixture_pass_count ~path ~search ~case "inline_pair" (fun () ->
+                record_fixture_pass_count ~path ~case "inline_pair" (fun () ->
                     ignore (infer_source "let f = (1, 2)")));
             let fields = match String.split_on_char '\n' (input_file path) with
               | [record; ""] -> String.split_on_char '\t' record
               | _ -> assert_failure ("expected one record in " ^ path) in
             (match fields with
              | [search_field; "inline_pair"; recorded_case; "7"; count] ->
-               assert_equal ~printer:(fun x -> x)
-                 (if search = InvarGenT.Old_search then "old" else "new") search_field;
+               assert_equal ~printer:(fun x -> x) "new" search_field;
                assert_equal ~printer:(fun x -> x) case recorded_case;
                (match int_of_string_opt count with
                 | Some n -> assert_bool ("pass count within the budget: " ^ count) (1 <= n && n <= 7)
@@ -5388,11 +5188,11 @@ let tests =
             List.iter (fun bad ->
                 assert_raises (Invalid_argument (Printf.sprintf
                     "fixture pass-count case label is empty or has a tab or line break: %S" bad))
-                  (fun () -> record_fixture_pass_count ~path ~search ~case:bad "x" ignore))
+                  (fun () -> record_fixture_pass_count ~path ~case:bad "x" ignore))
               [""; "a\tb"; "a\rb"; "a\nb"];
             (match with_iterations 7 (fun () ->
-                 record_fixture_pass_count ~path ~search ~case "x" (fun () ->
-                     Invariants.timeout_count := 8)) with
+                 record_fixture_pass_count ~path ~case "x" (fun () ->
+                     SearchConfig.iterations_timeout := 8)) with
              | () -> assert_failure "a budget change during the run was recorded"
              | exception Fun.Finally_raised (Failure msg) ->
                assert_equal ~printer:(fun x -> x)
@@ -5588,9 +5388,9 @@ let tests =
            with the fixture's own abduction budget (bench/programs.tsv). *)
         let name = "limit_result_keys" in
         assert_bool (name ^ " is quantifier-free") (List.mem name quantifier_free);
-        let abd = !NumS.abd_timeout_count in
-        Fun.protect ~finally:(fun () -> NumS.abd_timeout_count := abd) (fun () ->
-            NumS.abd_timeout_count := 40;
+        let abd = !GuardBudget.abd_timeout_count in
+        Fun.protect ~finally:(fun () -> GuardBudget.abd_timeout_count := abd) (fun () ->
+            GuardBudget.abd_timeout_count := 40;
             with_low_limit_fixture name (fun ~timeout:_ run ->
                 let run_with quantifier_free = run ~quantifier_free () in
                 run_with [name];
@@ -5659,7 +5459,7 @@ let tests =
         let before = !Infer.annotating_fun, !Infer.annotating_letin in
         Fun.protect ~finally:(fun () -> Sys.remove file) (fun () ->
             assert_rejected "the written type is inconsistent" Type_mismatch (fun () ->
-                ignore (InvarGenT.process_file ~search:(selected_search ()) ~full_annot:true file)));
+                ignore (InvarGenT.process_file ~full_annot:true file)));
         assert_equal before (!Infer.annotating_fun, !Infer.annotating_letin));
       "#9: a definition whose result type is unconstrained (unconstrained_result)" >:: (fun () ->
         (* [let rec y = any True] binds a call (#261). The fixture used to
@@ -5779,9 +5579,7 @@ let tests =
       "large index sums cannot wrap to a different singleton type" >:: (fun () ->
         let c = string_of_int max_int in
         let source = "external let scale : ∀i. Integer i → Integer ("^c^" i + "^c^" i) = \"fun _ -> 0\"\n" in
-        let expected_wrong =
-          if selected_search () = InvarGenT.New_search then Num_abduction else Range in
-        assert_rejects "two maximal coefficients at one do not give minus two" expected_wrong
+        assert_rejects "two maximal coefficients at one do not give minus two" Num_abduction
           (source ^ "let wrong : Integer (-2) = scale 1");
         ignore (infer_source (source ^ "let at_origin : Integer 0 = scale 0")));
       "a constructor can retain an oversized sum in its written guard" >:: (fun () ->
@@ -5898,18 +5696,18 @@ test (let p = run 3 (S (S Z)) in observe p)
         let half_n = NumDefs.Lin (1, 2, n) and twice_n = NumDefs.Lin (2, 1, n) in
         assert_equal None
           (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
-             [k, NumS.Opening_eq half_n]);
+             [k, NumLinear.Opening_eq half_n]);
         assert_equal None
           (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
-             [k, NumS.Opening_abs half_n]);
+             [k, NumLinear.Opening_abs half_n]);
         assert_bool "rational witness accepts half_n"
           (Option.is_some
              (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
-                [y, NumS.Opening_eq half_n]));
+                [y, NumLinear.Opening_eq half_n]));
         assert_bool "integer witness accepts twice_n"
           (Option.is_some
              (Infer.export_defs ~resolve ~skip:(fun _ -> false) ~name:Fun.id
-                [k, NumS.Opening_eq twice_n])));
+                [k, NumLinear.Opening_eq twice_n])));
       "a failing caller's error points at the call and notes the guard" >:: (fun () ->
         let positive = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"" in
         let negative = "external let negative : ∀i[i≤0]. Integer i → Integer i = \"fun x -> x\"" in
@@ -6109,11 +5907,11 @@ test (let p = run 3 (S (S Z)) in observe p)
             assert_bool "deadcode_flag is set on premise-only dead-code rejection"
               !Defs.deadcode_flag;
             assert_bool "premise-only dead code does not trip num timeout"
-              (not !NumS.abd_timeout_flag);
+              (not !Defs.num_abd_timeout_flag);
             assert_bool "premise-only dead code does not trip num candidates"
-              (not !NumS.abd_candidates_flag);
+              (not !Defs.num_abd_candidates_flag);
             assert_bool "premise-only dead code does not trip num fail"
-              (not !NumS.abd_fail_flag);
+              (not !Defs.num_abd_fail_flag);
             let overlap_dead_prog =
               "datatype Positive : int\n\
                datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
@@ -6126,9 +5924,9 @@ test (let p = run 3 (S (S Z)) in observe p)
             assert_rejects "subsumed-premise dead code rejects cleanly under nodeadcode"
               Num_deadcode overlap_dead_prog;
             assert_bool "subsumed-premise dead code does not trip num timeout"
-              (not !NumS.abd_timeout_flag);
+              (not !Defs.num_abd_timeout_flag);
             assert_bool "subsumed-premise dead code does not trip num fail"
-              (not !NumS.abd_fail_flag);
+              (not !Defs.num_abd_fail_flag);
             let live_disjunctive_prog =
               "datatype Positive : int\n\
                datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
@@ -6145,14 +5943,14 @@ test (let p = run 3 (S (S Z)) in observe p)
             assert_rejects "subsumed-premise dead code with shared equation clears timeout via strict_deadcode_unsat"
               Num_deadcode overlap_eq_dead_prog;
             assert_bool "subsumed-premise dead code with shared equation does not trip num timeout"
-              (not !NumS.abd_timeout_flag);
+              (not !Defs.num_abd_timeout_flag);
             (* Low (n <= 0 /\ n = m) does not imply High (0 <= n /\ n = m):
                min(n+1, 1-n) <= 0 keeps both arms live, so a step timeout on
                the shared parameter equation n = m must stay reported. *)
             assert_rejects "strict search timeout stays Num_budget when live-arm answer is not ruled out"
               Num_budget live_disjunctive_prog;
             assert_bool "strict timeout stays set when live-arm answer is not ruled out"
-              !NumS.abd_timeout_flag;
+              !Defs.num_abd_timeout_flag;
             let gamma, annot = infer_source live_prog in
             Checker.check_program annot;
             assert_bool "neighbouring live program infers f and calls both arms"
@@ -6811,7 +6609,7 @@ test (let rec g : Integer = 1 in g)
             write_text_file source "let x = 1";
             write_text_file (base ^ ".ml") "let x : int = \"stale\"";
             Terms.reset_state (); Infer.reset_state ();
-            let status = InvarGenT.process_file ~search:(selected_search ()) ~do_ml:true ~overwrite_ml:false
+            let status = InvarGenT.process_file ~do_ml:true ~overwrite_ml:false
                 ~check:ignore source in
             assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n)
               None status;
@@ -7235,9 +7033,9 @@ test (let rec g : Integer = 1 in g)
         ignore (infer_source (program "(y+1,x+1)"));
         (* At the default of ten backtracking steps the abduction stops on
            its budget before it refutes the client. *)
-        let old_fail = !NumS.abd_fail_timeout_count in
-        NumS.abd_fail_timeout_count := 100;
-        Fun.protect ~finally:(fun () -> NumS.abd_fail_timeout_count := old_fail) (fun () ->
+        let old_fail = !SearchConfig.num_abd_fail_timeout_count in
+        SearchConfig.num_abd_fail_timeout_count := 100;
+        Fun.protect ~finally:(fun () -> SearchConfig.num_abd_fail_timeout_count := old_fail) (fun () ->
             assert_rejects "the second successor returns (1,2)" Num_abduction
               (program "(1,x+1)")));
       "a scaled index can become an independent witness" >:: (fun () ->
@@ -7258,14 +7056,14 @@ test (let rec g : Integer = 1 in g)
         let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
           "let f : ∀i[_]. Integer i → Integer i = fun x -> positive x\nlet ok = f 1" in
         ignore (infer_source code);
-        let saved = !NumS.abd_candidates_count and exhausted = !NumS.abd_candidates_flag in
-        NumS.abd_candidates_count := 0;
+        let saved = !SearchConfig.num_abd_candidates_count and exhausted = !Defs.num_abd_candidates_flag in
+        SearchConfig.num_abd_candidates_count := 0;
         Fun.protect ~finally:(fun () ->
-            NumS.abd_candidates_count := saved;
-            NumS.abd_candidates_flag := exhausted) (fun () ->
+            SearchConfig.num_abd_candidates_count := saved;
+            Defs.num_abd_candidates_flag := exhausted) (fun () ->
             assert_rejects "the stronger guard needs a candidate" Num_budget code;
-            assert_bool "the candidate budget ran out" !NumS.abd_candidates_flag;
-            assert_bool "the step budget is separate" (not !NumS.abd_timeout_flag)));
+            assert_bool "the candidate budget ran out" !Defs.num_abd_candidates_flag;
+            assert_bool "the step budget is separate" (not !Defs.num_abd_timeout_flag)));
       "a negative control fails on a typo and on the wrong reason" >:: (fun () ->
         let code = "external let positive : ∀i[1≤i]. Integer i → Integer i = \"fun x -> x\"\n" ^
           "let f : ∀i[1≤i]. Integer i → Integer i = fun x -> positive x\n" in
@@ -7280,11 +7078,11 @@ test (let rec g : Integer = 1 in g)
         assert_rejects "the typo is a scope error" (Source "Undefined variable")
           (code ^ "let bad = g 0"));
       "a rejection mismatch reports both classes and the exception" >:: (fun () ->
-        let saved = !NumS.abd_timeout_flag in
+        let saved = !Defs.num_abd_timeout_flag in
         let message = "numerical abduction failed" in
         let mismatch = Fun.protect
-            ~finally:(fun () -> NumS.abd_timeout_flag := saved) (fun () ->
-              NumS.abd_timeout_flag := true;
+            ~finally:(fun () -> Defs.num_abd_timeout_flag := saved) (fun () ->
+              Defs.num_abd_timeout_flag := true;
               match assert_rejected "control" Num_abduction (fun () ->
                   raise (Terms.NoAnswer (Defs.Num_sort, message, None, Defs.dummy_loc))) with
               | () -> assert_failure "the control must fail on a budget stop"
@@ -7368,42 +7166,35 @@ let pick = efunction
           Num_abduction (source ^ "\nlet bad = f (Left CA) M 1 0"));
       "recursive uses satisfy the written guard" >:: (fun () ->
         let code = "let rec f : ∀i[1≤i]. Integer i → Integer 0 = fun x -> " in
-        let expected_ref =
-          if selected_search () = InvarGenT.New_search then Num_abduction else Num_contradiction in
         ignore (infer_source (code ^ "f (x+1)"));
         assert_rejects "a recursive call at zero is outside the declared domain" Num_abduction
           (code ^ "f 0");
-        assert_rejects "decrement eventually leaves the declared domain" expected_ref
+        assert_rejects "decrement eventually leaves the declared domain" Num_abduction
           (code ^ "f (x+ -1)"));
       "#78: recursive guard refutation" >:: (fun () ->
         let code = "let rec f : ∀i[1≤i]. Integer i → Integer 0 = fun x -> " in
-        let expected_ref =
-          if selected_search () = InvarGenT.New_search then Num_abduction else Num_contradiction in
         with_iterations 40 (fun () ->
-          assert_rejects "raising the iteration budget still refutes the decrement" expected_ref
+          assert_rejects "raising the iteration budget still refutes the decrement" Num_abduction
             (code ^ "f (x+ -1)"));
-        assert_rejects "decrement by two leaves the declared domain" expected_ref
+        assert_rejects "decrement by two leaves the declared domain" Num_abduction
           (code ^ "f (x+ -2)");
-        assert_rejects "a when guard already implied by the precondition still refutes" expected_ref
+        assert_rejects "a when guard already implied by the precondition still refutes" Num_abduction
           (code ^ "match x with n when 0 <= n -> f (n + -1) | _ -> 0");
         ignore (infer_source
           (code ^ "match x with n when 2 <= n -> f (n + -1) | _ -> 0\nlet ok = f 3"));
-        assert_rejects "increment leaves an upper bound" expected_ref
+        assert_rejects "increment leaves an upper bound" Num_abduction
           "let rec f : ∀i[i≤10]. Integer i → Integer 0 = fun x -> f (x + 1)";
-        assert_rejects "a two-step swap decreases the sum below its lower bound" expected_ref
+        assert_rejects "a two-step swap decreases the sum below its lower bound" Num_abduction
           "let rec f : ∀i,j[1≤i ∧ 1≤j]. Integer i → Integer j → Integer 0 = fun x y -> f y (x + -1)";
         ignore (infer_source
           "let rec f : ∀i,j[1≤i ∧ -1≤j ∧ _]. Integer i → Integer j → Integer 0 = fun x y -> f (x + y) y");
-        assert_rejects "a strictly negative step leaves the lower bound" expected_ref
+        assert_rejects "a strictly negative step leaves the lower bound" Num_abduction
           "let rec f : ∀i,j[1≤i ∧ j≤-1]. Integer i → Integer j → Integer 0 = fun x y -> f (x + y) y";
         ignore (infer_source
           "let rec f : ∀i,k[1≤k ∧ k≤i]. Integer i → Integer 0 = fun x -> f (x + 1)");
-        assert_rejects "guard-only indices still refute the decrement" expected_ref
+        assert_rejects "guard-only indices still refute the decrement" Num_abduction
           "let rec f : ∀i,k[1≤k ∧ k≤i]. Integer i → Integer 0 = fun x -> f (x + -1)";
-        let expected_box_ref =
-          if selected_search () = InvarGenT.New_search then Num_budget
-          else Num_contradiction in
-        assert_rejects "pattern-bound constructor index still refutes the decrement" expected_box_ref
+        assert_rejects "pattern-bound constructor index still refutes the decrement" Num_budget
           ("datatype Box : int\ndatacons Wrap : ∀n. Integer n ⟶ Box n\n" ^
            "let rec f : ∀i[1≤i]. Box i → Integer 0 = function Wrap x -> f (Wrap (x + -1))");
         ignore (infer_source
@@ -7589,7 +7380,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                               Terms.TCons (Terms.CNam "Bool", [])) in
           let chi_id = 1 in
           Strategy.without ["export_precondition"] (fun () ->
-              ignore (Invariants.solve ~written:(chi_id, ty, pre)
+              ignore (SearchReplays.solve ~written:(chi_id, ty, pre)
                         ~uses_pos_assertions:false q_ops new_ex_types exty_res brs)) in
         let loc = Defs.dummy_loc in
         let n = NumDefs.Lin (1, 1, Defs.VNam (Defs.Int_sort, "wn")) in
@@ -7614,11 +7405,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         let disc15 = List.init 15 (fun i -> min_le0 (kv i) (mv i)) in
         run_with_written (leq n c0 :: disc15));
       "#129: preserve indices that occur only in the written guard" >:: (fun () ->
-        let expected =
-          if selected_search () = InvarGenT.New_search then
-            "∀k,n[n ≤ k ∧ k ≤ 0]. Integer n → Bool"
-          else "∀k,n[n ≤ 0 ∧ n ≤ k ∧ k ≤ 0]. Integer n → Bool" in
-        assert_scheme ~check:true expected "f"
+        assert_scheme ~check:true "∀k,n[n ≤ k ∧ k ≤ 0]. Integer n → Bool" "f"
           (need_min ^ "let rec f : ∀n,k[n ≤ k ∧ k ≤ 0]. Integer n → Bool = fun s -> need s\n" ^
            "let at_boundary = f 0"));
       "#129: partial recursive annotations can gain a stronger precondition" >:: (fun () ->
@@ -7773,12 +7560,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                 res) in
           InvarGenT.check_annotated annot;
           (* Rigid solving without χ fails attempt 1 directly and converges once
-             on layer 6's value-pattern retry; legacy χ-based solving converges
-             twice (once narrowed, then once on layer 7). *)
-          let expected_solves =
-            if selected_search () = InvarGenT.New_search then 1 else 2 in
+             on layer 6's value-pattern retry. *)
           assert_equal ~msg:(label ^ ": expected solve count with value_patterns")
-            ~printer:string_of_int expected_solves (count_solves lines);
+            ~printer:string_of_int 1 (count_solves lines);
           assert_equal ~msg:label ~printer:(fun s -> s) "∀n[n ≤ 5]. Packet n → Bool"
             (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
           (* Without [value_patterns], rigid solving without χ refuses directly
@@ -7787,11 +7571,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
              (#349, #468); the flexible twin still observes the narrower guard. *)
           Strategy.without ["value_patterns"] (fun () ->
               assert_rigid_refuses ~expected_name:"f" ~expected_atom:"0 ≤ n" (packet ^ def);
-              if selected_search () = InvarGenT.New_search then
-                assert_rejected (label ^ ": solver refuses directly without value_patterns")
-                  Num_abduction
-                  (fun () ->
-                     ignore (infer_source ~check:false ~on_written_schemes:ignore (packet ^ def))));
+              assert_rejected (label ^ ": solver refuses directly without value_patterns")
+                Num_abduction
+                (fun () ->
+                   ignore (infer_source ~check:false ~on_written_schemes:ignore (packet ^ def))));
           let flex_def = replace_all def ~sub:"n ≤ 5" ~by:"n ≤ 5 ∧ _" in
           let (flex_schemes, flex_annot), flex_lines =
             Strategy.without [] (fun () ->
@@ -7837,12 +7620,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         "on-failure layer stays unreached without applicable constructor bounds" >:: (fun () ->
           let source =
             "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
-          let expected =
-            if selected_search () = InvarGenT.New_search then Reachable_assert
-            else Num_contradiction in
           let reached =
             Strategy.without [] (fun () ->
-                assert_rejected "written signature without constructor bounds" expected
+                assert_rejected "written signature without constructor bounds" Reachable_assert
                   (fun () -> ignore (infer_source ~check:false source));
                 List.memq Strategy.value_patterns (Strategy.reached ())) in
           assert_bool "value_patterns must stay unreached on failure when no pattern applies"
@@ -7862,11 +7642,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           assert_bool "expected ∀n[n + 1 ≤ 0]. Packet n → Bool"
             (equal_signature_tokens "∀n[n + 1 ≤ 0]. Packet n → Bool"
                (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)));
-          let expected_off =
-            if selected_search () = InvarGenT.New_search then Reachable_assert
-            else Num_contradiction in
           Strategy.without ["value_patterns"] (fun () ->
-              assert_rejected "without value_patterns failure recovery rejects" expected_off
+              assert_rejected "without value_patterns failure recovery rejects" Reachable_assert
                 (fun () -> ignore (infer_source ~check:false source))));
         "disabling value_patterns skips constructor-bound analysis in both layers" >:: (fun () ->
           let weird =
@@ -7897,12 +7674,9 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
               InvarGenT.check_annotated annot;
               assert_equal ~printer:(fun s -> s) "∀n[0 ≤ n]. Integer n → Bool"
                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes));
-              let expected_off =
-                if selected_search () = InvarGenT.New_search then Reachable_assert
-                else Num_contradiction in
               observe_bounds (fun observer ->
                   assert_rejected "disabled value_patterns skips constructor bounds on failure"
-                    expected_off
+                    Reachable_assert
                     (fun () ->
                        ignore (infer_source ~check:false ~extra_layers:[observer] on_failure_src)))));
       ];
@@ -7935,13 +7709,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                 (Terms.pr_to_str Terms.pr_typscheme (List.assoc "f" schemes)))
             ["on-answer concrete equality", on_answer_src;
              "overflow fallback keeps raw concrete equality", overflow_src];
-          let expected_fail =
-            if selected_search () = InvarGenT.New_search then Reachable_assert
-            else Num_contradiction in
           let reached =
             Strategy.without [] (fun () ->
                 assert_rejected "on-failure concrete equality rejects without crashing"
-                  expected_fail
+                  Reachable_assert
                   (fun () -> ignore (infer_source ~check:false on_failure_src));
                 List.memq Strategy.value_patterns (Strategy.reached ())) in
           assert_bool "on-failure concrete equality: value_patterns must stay unreached"
@@ -8087,13 +7858,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         "both strategies stay unreached on retryable failure when neither rewrite applies" >:: (fun () ->
           let failing_src =
             "let f : ∀n[n ≤ -1]. Integer n → Bool = fun x -> assert false" in
-          let expected_fail =
-            if selected_search () = InvarGenT.New_search then Reachable_assert
-            else Num_contradiction in
           List.iter (fun (label, disabled) ->
               let reached =
                 Strategy.without disabled (fun () ->
-                    assert_rejected label expected_fail
+                    assert_rejected label Reachable_assert
                       (fun () -> ignore (infer_source ~check:false failing_src));
                     Strategy.reached ()) in
               assert_bool (label ^ ": branch_packages must stay unreached when no rewrite applies")
@@ -8206,13 +7974,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             "datatype Scale : num\n" ^
             "datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z\n" ^
             "let rec bad : ∀z[z≤0]. Scale z = Grow bad\n" in
-          let expected =
-            if selected_search () = InvarGenT.New_search then Num_abduction
-            else Not_converging in
           List.iter (fun (label, disabled) ->
               let reached =
                 Strategy.without disabled (fun () ->
-                    assert_rejected label expected
+                    assert_rejected label Num_abduction
                       (fun () -> ignore (infer_source ~check:false non_inductive_src));
                     Strategy.reached ()) in
               assert_bool (label ^ ": cycle_written must stay unreached when written_cycle fails")
@@ -8305,16 +8070,16 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
                ∧ -1 j+k≤5 ∧ j + -1 k≤5",
             Defs.dummy_loc
           ] in
-          let live3 = [NumS.satisfiable_exn (parse_num "i= -10 ∧ j= -10 ∧ k= -10")] in
-          let live_pos = [NumS.satisfiable_exn (parse_num "i=1")] in
+          let live3 = [NumLogic.satisfiable_exn (parse_num "i= -10 ∧ j= -10 ∧ k= -10")] in
+          let live_pos = [NumLogic.satisfiable_exn (parse_num "i=1")] in
           let simple = [parse_num "i≤0", Defs.dummy_loc] in
           let solver ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
             for _ = 1 to 4 do
-              ignore (NumS.separating_guard ~variables:vars3 ~live:live3
+              ignore (Invargent_search.NumNeg.separating_guard (SearchWiring.num_env ()) ~variables:vars3 ~live:live3
                         ~forbidden:heavy3 ~fuel:(ref 100)
                         ~accept:(fun forms -> Some forms) Defs.dummy_loc)
             done;
-            ignore (NumS.separating_guard ~variables:(Defs.VarSet.singleton i_v)
+            ignore (Invargent_search.NumNeg.separating_guard (SearchWiring.num_env ()) ~variables:(Defs.VarSet.singleton i_v)
                       ~live:live_pos ~forbidden:simple ~fuel:(ref 100)
                       ~accept:(fun forms -> Some forms) Defs.dummy_loc);
             selected_solve [] ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn in
@@ -8401,21 +8166,21 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             (not (List.memq Strategy.supplier_pass reached));
           let enabled_peek, reached_peek =
             Strategy.without [] (fun () ->
-                let settings = SearchAdapters.settings_of_globals () in
+                let settings = SearchWiring.settings_of_globals () in
                 let peeked = settings.Invargent_search.Settings.supplier_pass () in
                 peeked, Strategy.reached ()) in
-          assert_bool "SearchAdapters.settings_of_globals supplier_pass should be true by default"
+          assert_bool "SearchWiring.settings_of_globals supplier_pass should be true by default"
             enabled_peek;
-          assert_bool "SearchAdapters supplier_pass hook must peek without marking reached"
+          assert_bool "SearchWiring supplier_pass hook must peek without marking reached"
             (not (List.memq Strategy.supplier_pass reached_peek));
           let disabled_peek, reached_disabled =
             Strategy.without ["supplier_pass"] (fun () ->
-                let settings = SearchAdapters.settings_of_globals () in
+                let settings = SearchWiring.settings_of_globals () in
                 let peeked = settings.Invargent_search.Settings.supplier_pass () in
                 peeked, Strategy.reached ()) in
-          assert_bool "SearchAdapters supplier_pass hook should reflect -disable supplier_pass"
+          assert_bool "SearchWiring supplier_pass hook should reflect -disable supplier_pass"
             (not disabled_peek);
-          assert_bool "disabled SearchAdapters supplier_pass hook must not mark reached"
+          assert_bool "disabled SearchWiring supplier_pass hook must not mark reached"
             (not (List.memq Strategy.supplier_pass reached_disabled)));
         "recover_caller stays unreached when neither trimming nor caller recovery changes the answer" >:: (fun () ->
           let src = input_file (example_path "max_capped_climb" ^ ".gadt") in
@@ -8493,10 +8258,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k,-k) ≤ -1]. " ^
            "Integer i → Bool = \"fun _ -> true\"\nlet f = fun s -> need s"));
       "#93: an annotated binding exports the surviving cell of its residual" >:: (fun () ->
-        let expected_93 =
-          if selected_search () = InvarGenT.New_search then "∀n[n ≤ (21/4)]. Integer n → Bool"
-          else "∀n[n ≤ 5 ∧ n ≤ (21/4)]. Integer n → Bool" in
-        assert_scheme ~check:true expected_93 "f"
+        assert_scheme ~check:true "∀n[n ≤ (21/4)]. Integer n → Bool" "f"
           ("external let need : ∀i,k[i ≤ k ∧ k ≤ i + 1/2 ∧ min(k + -5,6 + -k) ≤ 0]. " ^
            "Integer i → Bool = \"fun _ -> true\"\n" ^
            "let f : ∀n[n ≤ 21/4]. Integer n → Bool = fun s -> need s\nlet good = f 5"));
@@ -8691,17 +8453,10 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         accepts (hidden_wrap ^ phantom_max5 ^
                  "let f = function Wrap x -> let t = mk 0 in\n" ^
                  "  match x with m when m <= 5 -> use m t | _ -> False");
-        let box_sig =
-          if selected_search () = InvarGenT.New_search then "∀m[m ≤ 5]. Box m → Bool"
-          else "∀n[n ≤ 5]. Box n → Bool" in
-        let sibling_sig =
-          if selected_search () = InvarGenT.New_search then
-            "∀m, a, c[m ≤ 5]. Box (m, a) → a → Flag c → Bool"
-          else "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → Bool" in
-        assert_scheme box_sig "f"
+        assert_scheme "∀m[m ≤ 5]. Box m → Bool" "f"
           ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
            phantom_max5 ^ "let f : ∀m[m ≤ 5]. Box m → Bool = function BWrap x -> use x (mk 0)");
-        assert_scheme ~check:true sibling_sig "f"
+        assert_scheme ~check:true "∀m, a, c[m ≤ 5]. Box (m, a) → a → Flag c → Bool" "f"
           (two_sibling_box "m ≤ 5");
         assert_scheme "∀n. Box n → Bool" "f"
           ("datatype Box : int\ndatacons BWrap : ∀m[m ≤ 5]. Integer m ⟶ Box m\n" ^
@@ -8806,14 +8561,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           "let f : ∀m, a, c[" ^ bound ^ "]. Box (m, a) → a → Flag c → Bool = fun b y fl -> match b with\n" ^
           "  | BWrap -> let t = mk 0 in (match fl with Left -> use y t | Right -> use y t)\n" ^
           "  | BBool -> id_bool y" in
-        let box_bool_sig =
-          if selected_search () = InvarGenT.New_search then
-            "∀m, a, c[m ≤ 5]. Box (m, a) → a → Flag c → Bool"
-          else "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → Bool" in
-        let box_ret_sig =
-          if selected_search () = InvarGenT.New_search then
-            "∀m, a, c[m ≤ 5]. Box (m, a) → a → Flag c → a"
-          else "∀n, a, b[n ≤ 5]. Box (n, b) → b → Flag a → b" in
+        let box_bool_sig = "∀m, a, c[m ≤ 5]. Box (m, a) → a → Flag c → Bool" in
+        let box_ret_sig = "∀m, a, c[m ≤ 5]. Box (m, a) → a → Flag c → a" in
         assert_scheme ~check:true box_bool_sig "f"
           (hetero_sibling_box "m ≤ 5");
         assert_rejects "heterogeneous Box with m <= 6 still refuses at m = n = 6" Hidden_extremum
@@ -8884,10 +8633,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           (hidden_wrap ^ phantom_max5 ^
            "let f = fun h -> let t = mk 0 in match h with Wrap x -> let y = x + 1 in\n" ^
            "  match y with m when m <= 5 -> use m t | _ -> False");
-        let box_sig =
-          if selected_search () = InvarGenT.New_search then "∀m[m ≤ 5]. Box m → Bool"
-          else "∀n[n ≤ 5]. Box n → Bool" in
-        assert_scheme ~check:true box_sig "f"
+        assert_scheme ~check:true "∀m[m ≤ 5]. Box m → Bool" "f"
           ("datatype Box : int\ndatacons BWrap : ∀m, n[n ≤ m]. Integer n ⟶ Box m\n" ^
            phantom_max5 ^
            "let f : ∀m[m ≤ 5]. Box m → Bool = fun b -> let t = mk 0 in match b with BWrap x -> use x t");
@@ -8926,12 +8672,12 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
            "external let use2 : ∀i, k[k ≤ max (i, 4)]. Integer i → Phantom k → Bool = \"fun _ _ -> true\"\n" ^
            "let f = fun c -> let t = mk 0 in match c with A x -> use1 x t | B x -> use2 x t"));
       "#76: a branch-admitted extremum does not leak into sibling assert false" >:: (fun () ->
-        let old_check = !Invariants.neg_constrns
-        and old_since = !Abduction.num_neg_since in
-        let restore () = Invariants.neg_constrns := old_check;
-          Abduction.num_neg_since := old_since in
-        Invariants.neg_constrns := false;
-        Abduction.num_neg_since := max_int / 2;
+        let old_check = !SearchConfig.neg_constrns
+        and old_since = !SearchConfig.num_neg_since in
+        let restore () = SearchConfig.neg_constrns := old_check;
+          SearchConfig.num_neg_since := old_since in
+        SearchConfig.neg_constrns := false;
+        SearchConfig.num_neg_since := max_int / 2;
         (try
            assert_rejects "Other x with 6 <= x is reachable despite BWrap's m <= 5"
              Reachable_assert
@@ -8942,12 +8688,12 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
          with e -> restore (); raise e);
         restore ());
       "the final answer independently rules out assert false" >:: (fun () ->
-        let old_check = !Invariants.neg_constrns
-        and old_since = !Abduction.num_neg_since in
-        let restore () = Invariants.neg_constrns := old_check;
-          Abduction.num_neg_since := old_since in
-        Invariants.neg_constrns := false;
-        Abduction.num_neg_since := max_int / 2;
+        let old_check = !SearchConfig.neg_constrns
+        and old_since = !SearchConfig.num_neg_since in
+        let restore () = SearchConfig.neg_constrns := old_check;
+          SearchConfig.num_neg_since := old_since in
+        SearchConfig.neg_constrns := false;
+        SearchConfig.num_neg_since := max_int / 2;
         (try
            ignore (infer_source "let f = if 1 <= 0 then assert false else 1");
            assert_rejects "the final guard admits zero" Reachable_assert
@@ -9106,15 +8852,11 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
       run_example
         ~description:"four states choose a recursive interval across two forbidden bands"
         "four_state_interval";
-      "#69: a two-input child key checks on rigid search and hits budget on flexible search (two_input_interval)" >::
+      "#69: a two-input child key checks on rigid search (two_input_interval)" >::
         (fun () ->
           let src = input_file (example_path "two_input_interval" ^ ".gadt") in
-          if selected_search () = InvarGenT.New_search then (
-            let _, annot = infer_source src in
-            check_and_run annot)
-          else
-            assert_rejects "the guarded search exhausts required projections"
-              Guard_projection_budget src);
+          let _, annot = infer_source src in
+          check_and_run annot);
       run_example
         ~description:"a child interval chooses opposite endpoints at unbounded widths"
         "variable_width_interval";
@@ -9160,11 +8902,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           |> replace_all ~sub:"datacons S : Nat ⟶ Nat" ~by:"datacons S : Mark 0 * Nat ⟶ Nat"
           |> replace_all ~sub:"| S d ->" ~by:"| S (mark,d) ->"
           |> replace_all ~sub:"run 3 (S (S Z))" ~by:"run 3 Z" in
-        let expected_rdk =
-          if selected_search () = InvarGenT.New_search then Num_budget
-          else Reachable_assert in
         assert_rejects "only S would reach the guard, and Mark 0 is empty"
-          expected_rdk source);
+          Num_budget source);
       "a refuting key cannot depend on the result (reflected_result_key)" >:: (fun () ->
         assert_rejects
           "at size three every key admits a result between 1 and 3" Unavailable_key
@@ -9282,11 +9021,11 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           source {|external let off : Num 0 = "0.0"
 external let on : Num 1 = "1.0"
 |} "Num" "y" "off" "on" in
-        let limit = !NumS.abd_timeout_count and timeout = !Checker.timeout_ms in
-        NumS.abd_timeout_count := 40;
+        let limit = !GuardBudget.abd_timeout_count and timeout = !Checker.timeout_ms in
+        GuardBudget.abd_timeout_count := 40;
         Checker.timeout_ms := 0;
         Fun.protect ~finally:(fun () ->
-            NumS.abd_timeout_count := limit;
+            GuardBudget.abd_timeout_count := limit;
             Checker.timeout_ms := timeout) @@ fun () ->
         let _, annot = infer_source integer in
         check_and_run annot;
@@ -9349,11 +9088,8 @@ let rec odd : ∀j. Integer j → Bool =
 test (if odd 3 then odd (-2) else False)
 |}) in
         let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "odd" sigs) in
-        let expected_odd =
-          if selected_search () = InvarGenT.New_search then "∀j. Integer j → Bool"
-          else "∀n. Integer n → Bool" in
         assert_bool actual
-          (signature_tokens actual = signature_tokens expected_odd);
+          (signature_tokens actual = signature_tokens "∀j. Integer j → Bool");
         check_and_run annot);
       "rounded integer retry uses the shared retry candidate budget" >:: (fun () ->
         let source = {|
@@ -9366,20 +9102,20 @@ let rec agree2 : ∀n. Integer n → Bool =
     else if n <= 5 then (let k = div2 n in let j = div2 n in same k j)
     else (let k = div2 n in let j = div2 n in same k j)
 |} in
-        let saved_timeout = !NumS.abd_timeout_count
-        and saved_cands = !NumS.abd_candidates_count
-        and saved_tflag = !NumS.abd_timeout_flag
-        and saved_cflag = !NumS.abd_candidates_flag in
+        let saved_timeout = !GuardBudget.abd_timeout_count
+        and saved_cands = !SearchConfig.num_abd_candidates_count
+        and saved_tflag = !Defs.num_abd_timeout_flag
+        and saved_cflag = !Defs.num_abd_candidates_flag in
         let restore () =
-          NumS.abd_timeout_count := saved_timeout;
-          NumS.abd_candidates_count := saved_cands;
-          NumS.abd_timeout_flag := saved_tflag;
-          NumS.abd_candidates_flag := saved_cflag in
+          GuardBudget.abd_timeout_count := saved_timeout;
+          SearchConfig.num_abd_candidates_count := saved_cands;
+          Defs.num_abd_timeout_flag := saved_tflag;
+          Defs.num_abd_candidates_flag := saved_cflag in
         (* With a retry pool of twenty candidates, the three branches exhaust
            the rounded retry instead of running unboundedly, and the original
            rational failure stands. *)
         Fun.protect ~finally:restore (fun () ->
-            NumS.abd_timeout_count := 20;
+            GuardBudget.abd_timeout_count := 20;
             let (), lines = Trace.capture (fun () ->
                 assert_rejects "rounded retry stops at the retry pool" Num_budget source) in
             assert_bool "rounded retry records its budget stop"
@@ -9389,11 +9125,11 @@ let rec agree2 : ∀n. Integer n → Bool =
         (* Exhausting the candidate budget also caps the rounded retry at zero
            without setting the step-timeout flag. *)
         Fun.protect ~finally:restore (fun () ->
-            NumS.abd_candidates_count := 0;
+            SearchConfig.num_abd_candidates_count := 0;
             let (), lines = Trace.capture (fun () ->
                 assert_rejects "zero candidate budget stops the rounded retry" Num_budget source) in
-            assert_bool "the candidate budget ran out" !NumS.abd_candidates_flag;
-            assert_bool "the step budget stays separate" (not !NumS.abd_timeout_flag);
+            assert_bool "the candidate budget ran out" !Defs.num_abd_candidates_flag;
+            assert_bool "the step budget stays separate" (not !Defs.num_abd_timeout_flag);
             assert_bool "rounded retry respects the candidate cap"
               (List.exists (fun l ->
                    contains l "TRACE num_limit check=abd.rounded_retry used=0 limit=0")
@@ -9406,9 +9142,9 @@ let rec agree2 : ∀n. Integer n → Bool =
       "a guarded search reports exhaustion before exporting a typing" >::
         (fun () ->
           let source = input_file (example_path "joint_native_guard" ^ ".gadt") in
-          let saved = !NumS.guard_abduction_work in
-          NumS.guard_abduction_work := 0;
-          Fun.protect ~finally:(fun () -> NumS.guard_abduction_work := saved) (fun () ->
+          let saved = !GuardBudget.guard_abduction_work in
+          GuardBudget.guard_abduction_work := 0;
+          Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved) (fun () ->
               assert_rejects "no candidate or projection work is allowed"
                 Guard_budget source));
       run_example
@@ -9444,21 +9180,14 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            in common_result_check admits Exclude_bands with the written domain. *)
         let sigs1, annot1 = infer_source (make_source 1 1 6) in
         let actual1 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs1) in
-        if selected_search () = InvarGenT.New_search then (
-          assert_bool actual1 (contains actual1 "0 ≤ i ∧ i ≤ 1");
-          assert_bool actual1 (contains actual1 "0 ≤ x ∧ x ≤ 1"))
-        else (
-          assert_bool actual1 (contains actual1 "n ≤ 1 ∧ 0 ≤ n");
-          assert_bool actual1 (contains actual1 "x ≤ 1 ∧ 0 ≤ x"));
+        assert_bool actual1 (contains actual1 "0 ≤ i ∧ i ≤ 1");
+        assert_bool actual1 (contains actual1 "0 ≤ x ∧ x ≤ 1");
         check_and_run annot1;
         (* With 0 <= i <= 2 and test (run (2,2)), bounded integer feasibility in
-           Abduction.sorted_live prevents narrowing the written domain to 8/5 <= n. *)
+           [TermAbd.sorted_live] prevents narrowing the written domain to 8/5 <= n. *)
         let sigs2, annot2 = infer_source (make_source 2 2 6) in
         let actual2 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs2) in
-        if selected_search () = InvarGenT.New_search then
-          assert_bool actual2 (contains actual2 "0 ≤ i ∧ i ≤ 2")
-        else
-          assert_bool actual2 (contains actual2 "n ≤ 2 ∧ 0 ≤ n");
+        assert_bool actual2 (contains actual2 "0 ≤ i ∧ i ≤ 2");
         assert_bool ("domain narrowed unexpectedly: " ^ actual2) (not (contains actual2 "8/5"));
         check_and_run annot2;
         (* Lowering the bound from 6 to 4 admits integer (0, 1), reaching assert false. *)
@@ -9474,10 +9203,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           |> replace_all ~sub:"0≤x ∧ x≤1" ~by:"1≤x ∧ x≤2"
           |> replace_all ~sub:"i+x + -1,2 + -i + -x" ~by:"i+x + -2,3 + -i + -x"
           |> replace_all ~sub:"x+l + -1,1 + -x" ~by:"x+l + -2,2 + -x" in
-        let timeout = !NumS.abd_timeout_count in
+        let timeout = !GuardBudget.abd_timeout_count in
         let _, annot = Fun.protect
-            ~finally:(fun () -> NumS.abd_timeout_count := timeout) (fun () ->
-                NumS.abd_timeout_count := 40;
+            ~finally:(fun () -> GuardBudget.abd_timeout_count := timeout) (fun () ->
+                GuardBudget.abd_timeout_count := 40;
                 infer_source source) in
         let fixed = List.concat_map (function
             | Terms.ILetRecVal (_, "run", _, _, _, choices, _, _) ->
@@ -9505,10 +9234,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         "guarded_client_key";
       "conditional admission must respect the exported key domain (narrowed_guard_key)" >:: (fun () ->
         let source = input_file (example_path "narrowed_guard_key" ^ ".gadt") in
-        let expected_ngk =
-          if selected_search () = InvarGenT.New_search then Num_abduction
-          else Num_budget in
-        assert_rejects "the base returns one and the upper key is unavailable" expected_ngk
+        assert_rejects "the base returns one and the upper key is unavailable" Num_abduction
           source);
       "two result keys cannot license each other in a cycle (circular_result_keys)" >:: (fun () ->
         let source = input_file (example_path "circular_result_keys" ^ ".gadt") in
@@ -9560,7 +9286,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               match infer_source ?check source with
               | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
               | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-                assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+                assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
                 assert_bool (label ^ ": deadcode_flag should be set") !Defs.deadcode_flag;
                 assert_equal ~printer:string_of_int 3 loc.Defs.beg_pos.Lexing.pos_lnum;
                 assert_equal ~printer:string_of_int 17
@@ -9650,10 +9376,10 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           Unreachable_arm source;
         (* Stay above the 8 arm picks abd_branches.choices needs for the two
            extrema while remaining below the rows check_arm needs. *)
-        let saved = !NumS.search_max_rows in
-        NumS.search_max_rows := 10;
+        let saved = !GuardBudget.search_max_rows in
+        GuardBudget.search_max_rows := 10;
         let (), lines =
-          Fun.protect ~finally:(fun () -> NumS.search_max_rows := saved) (fun () ->
+          Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved) (fun () ->
               Trace.capture (fun () -> ignore (infer_source ~check:false source))) in
         assert_bool
           ("expected check_arm.satisfiable limit trace in:\n" ^ String.concat "\n" lines)
@@ -9698,7 +9424,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               match infer_source ?check dead with
               | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
               | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-                assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+                assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
                 assert_bool (label ^ ": deadcode_flag should be set") !Defs.deadcode_flag;
                 assert_equal ~printer:string_of_int 5 loc.Defs.beg_pos.Lexing.pos_lnum;
                 assert_equal ~printer:string_of_int 6
@@ -9804,7 +9530,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
               match infer_source ?check dead with
               | _ -> assert_failure (label ^ ": expected unreachable arm rejection")
               | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-                assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+                assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
                 let flags = Defs.save_solver_flags () in
                 assert_equal ~msg:(label ^ ": only deadcode_flag should be set")
                   { Defs.empty_solver_flags with deadcode = true } flags;
@@ -9895,7 +9621,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         (match infer_source order_dead with
          | _ -> assert_failure "order toplevel let: expected unreachable arm rejection"
          | exception Terms.Contradiction (Defs.Order_sort, msg, None, _) ->
-           assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg
+           assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg
          | exception exn ->
            assert_failure ("order toplevel let: unexpected " ^ Terms.pr_to_str Terms.pr_exception exn));
         ignore (check_lifted order_dead);
@@ -11308,7 +11034,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             match infer_source orig_annotated with
             | _ -> assert_failure "original tested_annotated: expected unreachable arm rejection"
             | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-              assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+              assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
               assert_bool "deadcode_flag should be set" !Defs.deadcode_flag;
               assert_equal ~printer:string_of_int 39 loc.Defs.beg_pos.Lexing.pos_lnum
             | exception exn ->
@@ -11348,7 +11074,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             match infer_source orig_tested with
             | _ -> assert_failure "original tested: expected unreachable arm rejection"
             | exception Terms.Contradiction (Defs.Num_sort, msg, None, loc) ->
-              assert_equal ~printer:(fun s -> s) Invariants.unreachable_arm_msg msg;
+              assert_equal ~printer:(fun s -> s) Invargent_search.Problem.unreachable_arm_msg msg;
               assert_bool "deadcode_flag should be set" !Defs.deadcode_flag;
               assert_equal ~printer:string_of_int 38 loc.Defs.beg_pos.Lexing.pos_lnum
             | exception exn ->
@@ -11560,13 +11286,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "#329: bench/floor universal annotated bsearch converges on rigid search"
         (fun read_floor ->
         let fixture = read_floor "liquid_bsearch.universal.annotated" in
-        if selected_search () = InvarGenT.New_search then (
-          let _, annot = infer_floor fixture in
-          Checker.check_program annot;
-          ignore (compile_exported_ml annot))
-        else
-          assert_rejected "liquid_bsearch.universal.annotated" Not_converging
-            (fun () -> ignore (infer_floor fixture)));
+        let _, annot = infer_floor fixture in
+        Checker.check_program annot;
+        ignore (compile_exported_ml annot));
       floor_test ["liquid_heapsort.existential.letbound"]
         "#329: bench/floor existential letbound heapsort checks and runs"
         (fun read_floor ->
@@ -11605,10 +11327,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n";
       floor_fft_accepts "liquid_fft.existential.annotated"
         "#329: bench/floor existential annotated fft checks"
-        (if selected_search () = InvarGenT.New_search then
-           "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n"
-         else
-           "∀k, n[0 ≤ n ∧ n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n");
+        "∀k, n[n + 1 ≤ k ∧ 1 ≤ n]. Array (Float, n + 1) → Array (Float, k) → Integer n";
       floor_test ["liquid_fft.existential.hoisted"]
         "#329: bench/floor existential hoisted fft rejects with numeric quantifier violation"
         (fun read_floor ->
@@ -11620,31 +11339,31 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
           and saved_deadcode = !Defs.deadcode_flag
-          and saved_term_to = !Abduction.abd_timeout_flag
-          and saved_term_fail = !Abduction.abd_fail_flag in
+          and saved_term_to = !Defs.term_abd_timeout_flag
+          and saved_term_fail = !Defs.term_abd_fail_flag in
           Defs.current_file_name := "<inline source>";
           Defs.deadcode_flag := false;
-          Abduction.abd_timeout_flag := false;
-          Abduction.abd_fail_flag := false;
+          Defs.term_abd_timeout_flag := false;
+          Defs.term_abd_fail_flag := false;
           Fun.protect
             ~finally:(fun () ->
                 Defs.current_file_name := saved_file;
                 Defs.deadcode_flag := saved_deadcode;
-                Abduction.abd_timeout_flag := saved_term_to;
-                Abduction.abd_fail_flag := saved_term_fail)
+                Defs.term_abd_timeout_flag := saved_term_to;
+                Defs.term_abd_fail_flag := saved_term_fail)
             (fun () ->
                match infer_source ?check source with
                | _ -> assert_failure (label ^ ": expected reachable assert false rejection")
                | exception (Terms.NoAnswer (sort, msg, None, _) as exn) ->
                  assert_equal ~msg:label ~printer:Defs.sort_str expected_sort sort;
                  assert_equal ~msg:label ~printer:(fun s -> s)
-                   Invariants.reachable_assert_msg msg;
+                   Invargent_search.Problem.reachable_assert_msg msg;
                  assert_equal ~msg:label ~printer:(fun s -> s) expected_text
                    (Terms.pr_to_str Terms.pr_exception exn);
                  assert_bool (label ^ ": term timeout flag should stay clear")
-                   (not !Abduction.abd_timeout_flag);
+                   (not !Defs.term_abd_timeout_flag);
                  assert_bool (label ^ ": term fail flag should stay clear")
-                   (not !Abduction.abd_fail_flag);
+                   (not !Defs.term_abd_fail_flag);
                  assert_bool (label ^ ": deadcode flag should stay clear")
                    (not !Defs.deadcode_flag)
                | exception exn ->
@@ -11692,19 +11411,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
             datatype Box\n\
             datacons Box : ∀o[Low ≤ o]. Level o ⟶ Box\n\
             let f = function Box _ -> assert false");
-        let saved_neg = !Invariants.neg_constrns
+        let saved_neg = !SearchConfig.neg_constrns
         and saved_file = !Defs.current_file_name in
-        Invariants.neg_constrns := false;
+        SearchConfig.neg_constrns := false;
         Defs.current_file_name := "<inline source>";
         Fun.protect
           ~finally:(fun () ->
-              Invariants.neg_constrns := saved_neg;
+              SearchConfig.neg_constrns := saved_neg;
               Defs.current_file_name := saved_file)
           (fun () ->
              match infer_source unguarded with
              | _ -> assert_failure "final check should reject reachable assert false"
              | exception (Terms.Contradiction (Defs.Type_sort, msg, None, _) as exn) ->
-               assert_equal ~printer:(fun s -> s) Invariants.reachable_assert_msg msg;
+               assert_equal ~printer:(fun s -> s) Invargent_search.Problem.reachable_assert_msg msg;
                assert_equal ~printer:(fun s -> s)
                  "File \"<inline source>\", line 1, characters 20-32:\n\
                   Contradiction in type: assert false is reachable\n"
@@ -11739,40 +11458,40 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let check_message ?check label expected_sort expected_text source =
           let saved_file = !Defs.current_file_name
           and saved_deadcode = !Defs.deadcode_flag
-          and saved_term_to = !Abduction.abd_timeout_flag
-          and saved_term_fail = !Abduction.abd_fail_flag
+          and saved_term_to = !Defs.term_abd_timeout_flag
+          and saved_term_fail = !Defs.term_abd_fail_flag
           and saved_num_flags = Defs.save_solver_flags () in
           Defs.current_file_name := "<inline source>";
           Defs.deadcode_flag := false;
-          Abduction.abd_timeout_flag := false;
-          Abduction.abd_fail_flag := false;
-          NumS.clear_abd_flags ();
+          Defs.term_abd_timeout_flag := false;
+          Defs.term_abd_fail_flag := false;
+          Defs.clear_num_abd_flags ();
           Fun.protect
             ~finally:(fun () ->
                 Defs.current_file_name := saved_file;
                 Defs.deadcode_flag := saved_deadcode;
-                Abduction.abd_timeout_flag := saved_term_to;
-                Abduction.abd_fail_flag := saved_term_fail;
-                NumS.restore_abd_flags saved_num_flags)
+                Defs.term_abd_timeout_flag := saved_term_to;
+                Defs.term_abd_fail_flag := saved_term_fail;
+                Defs.restore_solver_flags saved_num_flags)
             (fun () ->
                match infer_source ?check source with
                | _ -> assert_failure (label ^ ": expected reachable assert false rejection")
                | exception (Terms.NoAnswer (sort, msg, None, _) as exn) ->
                  assert_equal ~msg:label ~printer:Defs.sort_str expected_sort sort;
                  assert_equal ~msg:label ~printer:(fun s -> s)
-                   Invariants.reachable_assert_msg msg;
+                   Invargent_search.Problem.reachable_assert_msg msg;
                  assert_equal ~msg:label ~printer:(fun s -> s) expected_text
                    (Terms.pr_to_str Terms.pr_exception exn);
                  assert_bool (label ^ ": term timeout flag should stay clear")
-                   (not !Abduction.abd_timeout_flag);
+                   (not !Defs.term_abd_timeout_flag);
                  assert_bool (label ^ ": term fail flag should stay clear")
-                   (not !Abduction.abd_fail_flag);
+                   (not !Defs.term_abd_fail_flag);
                  assert_bool (label ^ ": num timeout flag should stay clear")
-                   (not !NumS.abd_timeout_flag);
+                   (not !Defs.num_abd_timeout_flag);
                  assert_bool (label ^ ": num candidates flag should stay clear")
-                   (not !NumS.abd_candidates_flag);
+                   (not !Defs.num_abd_candidates_flag);
                  assert_bool (label ^ ": num fail flag should stay clear")
-                   (not !NumS.abd_fail_flag);
+                   (not !Defs.num_abd_fail_flag);
                  assert_bool (label ^ ": deadcode flag should stay clear")
                    (not !Defs.deadcode_flag)
                | exception exn ->
@@ -11817,17 +11536,17 @@ let check_half : ∀x. Num x → Bool = fun x ->
             datacons C : A\n\
             let f = function A -> assert false | B -> 1 | C -> 2");
         (* A numeric abduction budget stop is not converted into a false reachable assert false. *)
-        let saved_to = !NumS.abd_timeout_count
-        and saved_cands = !NumS.abd_candidates_count
+        let saved_to = !GuardBudget.abd_timeout_count
+        and saved_cands = !SearchConfig.num_abd_candidates_count
         and saved_num_flags = Defs.save_solver_flags () in
-        NumS.abd_timeout_count := 1;
-        NumS.abd_candidates_count := 1;
-        NumS.clear_abd_flags ();
+        GuardBudget.abd_timeout_count := 1;
+        SearchConfig.num_abd_candidates_count := 1;
+        Defs.clear_num_abd_flags ();
         Fun.protect
           ~finally:(fun () ->
-              NumS.abd_timeout_count := saved_to;
-              NumS.abd_candidates_count := saved_cands;
-              NumS.restore_abd_flags saved_num_flags)
+              GuardBudget.abd_timeout_count := saved_to;
+              SearchConfig.num_abd_candidates_count := saved_cands;
+              Defs.restore_solver_flags saved_num_flags)
           (fun () ->
              assert_rejects "budget stop on valid guarded function" Num_budget
                "let f = fun n -> match True with True when n <= 0 -> assert false | _ -> 1");
@@ -11867,14 +11586,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  (match s with\n\
                   | L -> (fun x -> x)\n\
                   | R -> (match t with TBool -> True | TInt -> 0))\n" in
-          let saved_iters = !Invariants.timeout_count
+          let saved_iters = !SearchConfig.iterations_timeout
           and saved_flags = Defs.save_solver_flags () in
           Fun.protect
             ~finally:(fun () ->
-                Invariants.timeout_count := saved_iters;
+                SearchConfig.iterations_timeout := saved_iters;
                 Defs.restore_solver_flags saved_flags)
             (fun () ->
-               Invariants.timeout_count := 0;
+               SearchConfig.iterations_timeout := 0;
                let has_timeout lines =
                  List.exists (starts_with "TRACE solve timeout") lines in
                let (default_flags, reached), default_trace =
@@ -11917,14 +11636,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
              external let need_neg : ∀n[n ≤ -1]. Packet n → Bool = \"fun _ -> true\"\n\
              let rec loop : ∀n,k[_]. Packet n → Integer k → Bool =\n\
                fun p x -> if x <= 0 then need_neg p else loop p (x - 1)\n" in
-          let saved_iters = !Invariants.timeout_count
+          let saved_iters = !SearchConfig.iterations_timeout
           and saved_flags = Defs.save_solver_flags () in
           Fun.protect
             ~finally:(fun () ->
-                Invariants.timeout_count := saved_iters;
+                SearchConfig.iterations_timeout := saved_iters;
                 Defs.restore_solver_flags saved_flags)
             (fun () ->
-               Invariants.timeout_count := 1;
+               SearchConfig.iterations_timeout := 1;
                let has_failed lines =
                  List.exists (starts_with "TRACE solve failed") lines in
                let (default_flags, reached), default_trace =
@@ -12008,110 +11727,88 @@ let check_half : ∀x. Num x → Bool = fun x ->
                assert_equal ~msg:"disabling value_patterns keeps the same numeric flags"
                  off_flags default_flags));
       ];
-      "#244: ordinary refusals keep budget flags clear and Invariants restores flags" >::: [
-        "Joint.abd sets abd_fail_flag only when failing branches are individually solvable" >:: (fun () ->
+      "#244: ordinary refusals keep budget flags clear and search restores flags" >::: [
+        "JointAbd.run sets Failed only when failing branches are individually solvable" >:: (fun () ->
+          let open Invargent_search in
           let fail_timeout = ref 1 in
-          let fail_flag = ref false in
-          let module MockParams = struct
-            type accu = int list
-            type args = unit
-            type answer = int list
-            type discarded = int list
-            (* Each branch specifies its answers on init_acc and on non-empty acc,
-               plus whether abd_simple simulates a step timeout. *)
-            type branch = {
-              id : int;
-              on_empty : int list;
-              on_nonempty : int list;
-              timeout_on_empty : bool;
-              timeout_on_nonempty : bool;
-              raise_on_probe : bool;
-              seen_nonempty : bool ref;
-            }
-            type br_state = unit
-            type validation = (Defs.VarSet.t * br_state) list
-            let abd_fail_timeout = fail_timeout
-            let abd_fail_flag = fail_flag
-            let abd_simple () ~discard ~validation ~validate:_ ~neg_validate:_ acc br =
-              if acc <> [] then br.seen_nonempty := true;
-              if acc = [] && discard = [] && br.raise_on_probe && !(br.seen_nonempty) then
-                failwith "probe failure"
-              else if acc = [] && br.timeout_on_empty then (
-                Defs.num_abd_timeout_flag := true;
-                None)
-              else if acc <> [] && br.timeout_on_nonempty then (
-                Defs.num_abd_timeout_flag := true;
-                None)
-              else
-                let cands = if acc = [] then br.on_empty else br.on_nonempty in
-                match List.find_opt (fun a ->
-                    not (List.exists (fun d -> List.mem a d) discard)) cands with
-                | None -> None
-                | Some a -> Some (a :: acc, validation)
-            let extract_ans acc = acc
-            let discard_ans acc = acc
-            let concl_of_br _ = []
-            let is_taut ans = ans = []
-            let pr_branch ppf br = Format.fprintf ppf "br%d" br.id
-            let pr_ans ppf ans =
-              Format.fprintf ppf "[%s]" (String.concat ";" (List.map string_of_int ans))
-          end in
-          let module J = Joint.JointAbduction (MockParams) in
-          let run brs =
-            Defs.clear_solver_flags ();
-            fail_flag := false;
-            try
-              ignore (J.abd () ~discard:[] [] ~validate:(fun _ _ -> ())
-                        ~neg_validate:(fun _ -> 0) [] brs);
-              assert_failure "expected Joint.abd to raise Suspect"
-            with Terms.Suspect _ -> !fail_flag, !Defs.num_abd_timeout_flag in
+          (* Each branch specifies its answers on init_acc and on non-empty acc,
+             plus whether attempt simulates a step timeout. *)
           let mk ?(timeout_on_empty=false) ?(timeout_on_nonempty=false)
               ?(raise_on_probe=false) id on_empty on_nonempty =
-            MockParams.{ id; on_empty; on_nonempty; timeout_on_empty;
-                         timeout_on_nonempty; raise_on_probe;
-                         seen_nonempty = ref false } in
-          let saved = Defs.save_solver_flags () in
-          Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
-              (* Branch 1 has many answers, branch 2 is individually unsolvable:
-                 Joint.abd must not set abd_fail_flag. *)
-              let f_unsolv, t_unsolv =
-                run [mk 1 [1; 2; 3; 4] []; mk 2 [] []] in
-              assert_bool "individually unsolvable branch leaves abd_fail_flag clear"
-                (not f_unsolv);
-              assert_bool "individually unsolvable probe leaves timeout clear"
-                (not t_unsolv);
-              (* Both branches individually solvable past fail_timeout set abd_fail_flag. *)
-              let f_taut, _ =
-                run [mk 1 [1] []; mk 2 [2] []] in
-              assert_bool "both branches individually solvable past fail_timeout set abd_fail_flag"
-                f_taut;
-              fail_timeout := 0;
-              let f_taut_only, _ =
-                run [mk 1 [] []] in
-              assert_bool "is_taut stop at fail_timeout=0 leaves abd_fail_flag clear"
-                (not f_taut_only);
-              (* Timeout on a non-empty accumulator followed by a clean empty-accumulator
-                 stop after discard must clear the stale timeout flag. *)
-              fail_timeout := 10;
-              let f_disc, t_disc =
-                run [mk 1 [1] []; mk ~timeout_on_nonempty:true 2 [] []] in
-              assert_bool "clean empty-acc stop after discard leaves abd_fail_flag clear"
-                (not f_disc);
-              assert_bool "clean empty-acc stop after discard clears stale timeout"
-                (not t_disc);
-              (* If the probe itself hits an abd_simple timeout, abd_fail_flag is
-                 still set because the branch was not proven unsolvable. *)
-              fail_timeout := 1;
-              let f_to, t_to =
-                run [mk 1 [1; 2; 3; 4] []; mk ~timeout_on_empty:true 2 [] []] in
-              assert_bool "timed-out probe keeps abd_fail_flag set" f_to;
-              assert_bool "timed-out probe preserves saved timeout state" t_to;
-              (* An exception raised during the probe stays inconclusive:
-                 abd_fail_flag stays set and fail_stop still raises Suspect. *)
-              let f_exn, _ =
-                run [mk 1 [1; 2; 3; 4] []; mk ~raise_on_probe:true 2 [] []] in
-              assert_bool "exception inside default probe stays inconclusive and raises Suspect"
-                f_exn));
+            (id, on_empty, on_nonempty, timeout_on_empty, timeout_on_nonempty,
+             raise_on_probe, ref false) in
+          let run brs =
+            let fail_flag = ref false and timeout_flag = ref false in
+            let attempt ~discard ~validation acc
+                (_id, on_empty, on_nonempty, timeout_on_empty, timeout_on_nonempty,
+                 raise_on_probe, seen_nonempty) =
+              if acc <> [] then seen_nonempty := true;
+              if acc = [] && discard = [] && raise_on_probe && !seen_nonempty then
+                failwith "probe failure"
+              else if acc = [] && timeout_on_empty then
+                JointAbd.Out_of_budget
+              else if acc <> [] && timeout_on_nonempty then
+                JointAbd.Out_of_budget
+              else
+                let cands = if acc = [] then on_empty else on_nonempty in
+                match List.find_opt (fun a ->
+                    not (List.exists (fun d -> List.mem a d) discard)) cands with
+                | None -> JointAbd.Unsolved
+                | Some a -> JointAbd.Solved (a :: acc, validation) in
+            try
+              ignore (JointAbd.run ~sort:Defs.Num_sort ~limit:!fail_timeout
+                        ~observe:ignore
+                        ~note:(function
+                            | JointAbd.Timeout -> timeout_flag := true
+                            | JointAbd.Timeout_cleared -> timeout_flag := false
+                            | JointAbd.Failed -> fail_flag := true)
+                        ~taut:(fun ans -> ans = [])
+                        ~cut:(fun ans -> ans)
+                        ~attempt
+                        ~refuse:(fun _ -> Terms.Suspect ([], Defs.dummy_loc))
+                        ~discard:[] ~validation:() [] brs);
+              assert_failure "expected JointAbd.run to raise Suspect"
+            with Terms.Suspect _ -> !fail_flag, !timeout_flag in
+          (* Branch 1 has many answers, branch 2 is individually unsolvable:
+             JointAbd.run must not signal Failed. *)
+          let f_unsolv, t_unsolv =
+            run [mk 1 [1; 2; 3; 4] []; mk 2 [] []] in
+          assert_bool "individually unsolvable branch leaves Failed clear"
+            (not f_unsolv);
+          assert_bool "individually unsolvable probe leaves Timeout clear"
+            (not t_unsolv);
+          (* Both branches individually solvable past fail_timeout signal Failed. *)
+          let f_taut, _ =
+            run [mk 1 [1] []; mk 2 [2] []] in
+          assert_bool "both branches individually solvable past fail_timeout signal Failed"
+            f_taut;
+          fail_timeout := 0;
+          let f_taut_only, _ =
+            run [mk 1 [] []] in
+          assert_bool "taut stop at fail_timeout=0 leaves Failed clear"
+            (not f_taut_only);
+          (* Timeout on a non-empty accumulator followed by a clean empty-accumulator
+             stop after discard must clear the stale Timeout flag. *)
+          fail_timeout := 10;
+          let f_disc, t_disc =
+            run [mk 1 [1] []; mk ~timeout_on_nonempty:true 2 [] []] in
+          assert_bool "clean empty-acc stop after discard leaves Failed clear"
+            (not f_disc);
+          assert_bool "clean empty-acc stop after discard clears stale Timeout"
+            (not t_disc);
+          (* If the probe itself hits Out_of_budget, Failed is still signaled
+             because the branch was not proven unsolvable. *)
+          fail_timeout := 1;
+          let f_to, t_to =
+            run [mk 1 [1; 2; 3; 4] []; mk ~timeout_on_empty:true 2 [] []] in
+          assert_bool "timed-out probe keeps Failed set" f_to;
+          assert_bool "timed-out probe leaves outer Timeout clear" (not t_to);
+          (* An exception raised during the probe stays inconclusive:
+             Failed stays set and refuse still raises Suspect. *)
+          let f_exn, _ =
+            run [mk 1 [1; 2; 3; 4] []; mk ~raise_on_probe:true 2 [] []] in
+          assert_bool "exception inside default probe stays inconclusive and raises Suspect"
+            f_exn);
         "non-split individually unsolvable numeric branch keeps num_fail clear" >:: (fun () ->
           let source =
             "datatype Hidden\n\
@@ -12133,9 +11830,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
               Strategy.without ["unsplit_retry"] (fun () ->
                   assert_rejects "non-split unbounded Wrap is plain Num_abduction"
                     Num_abduction source;
-                  assert_bool "num_fail stays clear" (not !NumS.abd_fail_flag);
-                  assert_bool "num_timeout stays clear" (not !NumS.abd_timeout_flag);
-                  assert_bool "num_candidates stays clear" (not !NumS.abd_candidates_flag))));
+                  assert_bool "num_fail stays clear" (not !Defs.num_abd_fail_flag);
+                  assert_bool "num_timeout stays clear" (not !Defs.num_abd_timeout_flag);
+                  assert_bool "num_candidates stays clear" (not !Defs.num_abd_candidates_flag))));
         "term-abduction discard retries preserve Type_mismatch and clean flags" >:: (fun () ->
           let rec_timeout =
             "let rec f = fun x -> match x with True -> f 0 | False -> True" in
@@ -12152,15 +11849,15 @@ let check_half : ∀x. Num x → Bool = fun x ->
               assert_rejects "recursive call with 0 reports Type_mismatch, not term timeout"
                 Type_mismatch rec_timeout;
               assert_bool "rec_timeout leaves term_timeout clear"
-                (not !Abduction.abd_timeout_flag);
+                (not !Defs.term_abd_timeout_flag);
               assert_bool "rec_timeout leaves term_fail clear"
-                (not !Abduction.abd_fail_flag);
+                (not !Defs.term_abd_fail_flag);
               assert_rejects "boxed recursive call with 0 reports Type_mismatch, not term fail"
                 Type_mismatch rec_fail;
               assert_bool "rec_fail leaves term_timeout clear"
-                (not !Abduction.abd_timeout_flag);
+                (not !Defs.term_abd_timeout_flag);
               assert_bool "rec_fail leaves term_fail clear"
-                (not !Abduction.abd_fail_flag);
+                (not !Defs.term_abd_fail_flag);
               let _, annot = infer_source rec_ok in
               check_and_run annot));
         "Invariants call_inputs fallback restores original flags when producers fail" >:: (fun () ->
@@ -12232,19 +11929,19 @@ let check_half : ∀x. Num x → Bool = fun x ->
                      | High x -> let _ = Pos (x + -1) in 0) in\n\
                    let (x,y) = f (Third Box) (S Z) in same x Box\n\
                | _ -> True)\n" in
-          let saved_timeout = !NumS.abd_timeout_count
-          and saved_term_timeout = !Abduction.timeout_count
+          let saved_timeout = !GuardBudget.abd_timeout_count
+          and saved_term_timeout = !SearchConfig.term_abd_timeout
           and saved_flags = Defs.save_solver_flags () in
           with_nodeadcode true (fun () ->
              Fun.protect
                ~finally:(fun () ->
-                   NumS.abd_timeout_count := saved_timeout;
-                   Abduction.timeout_count := saved_term_timeout;
+                   GuardBudget.abd_timeout_count := saved_timeout;
+                   SearchConfig.term_abd_timeout := saved_term_timeout;
                    Defs.restore_solver_flags saved_flags) @@ fun () ->
                (* The four constructors are enough to make the original call
                   fail on types before the guardless retry runs out of budget. *)
-               NumS.abd_timeout_count := 100;
-               Abduction.timeout_count := 150;
+               GuardBudget.abd_timeout_count := 100;
+               SearchConfig.term_abd_timeout := 150;
                let (flags, reached), trace =
                  Trace.capture (fun () ->
                      Strategy.without ["branch_packages"; "value_patterns"] (fun () ->
@@ -12307,14 +12004,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  TBool\n\
                | x -> let _ = f ch (x - 1) in TInt\n\
              test (let p = f ch0 1 in match p with True -> True | False -> False)\n" in
-          let saved_cands = !NumS.abd_candidates_count
+          let saved_cands = !SearchConfig.num_abd_candidates_count
           and saved_flags = Defs.save_solver_flags () in
           Fun.protect
             ~finally:(fun () ->
-                NumS.abd_candidates_count := saved_cands;
+                SearchConfig.num_abd_candidates_count := saved_cands;
                 Defs.restore_solver_flags saved_flags)
             (fun () ->
-               NumS.abd_candidates_count := 14;
+               SearchConfig.num_abd_candidates_count := 14;
                let flags, trace =
                  Trace.capture (fun () ->
                      assert_rejected "pass 4 fails in term abduction" Type_abduction
@@ -12520,11 +12217,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
           (replace_all (input_file (example_path "four_state_interval" ^ ".gadt"))
              ~sub:"10 <= r" ~by:"9 <= r"));
       "#69: a second assertion at state A is rejected" >:: (fun () ->
-        let expected =
-          if selected_search () = InvarGenT.New_search then Reachable_assert
-          else Guard_budget in
         assert_rejects "the guarded search rejects the reachable assertion at state A"
-          expected
+          Reachable_assert
           (replace_all (input_file (example_path "state_dependent_interval" ^ ".gadt"))
              ~sub:"| Z -> base s"
              ~by:"| Z -> (match s with A -> assert false | B -> base s)"));
@@ -12591,9 +12285,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                     (* [NumDefs.add] prepends [+ i] to [n + k], so preserving
                        the written type prints [i + n + k] where the unannotated
                        target prints [n + k + i]. *)
-                    if selected_search () = InvarGenT.New_search then
-                      replace_all s ~sub:"Binary (i + n + k)" ~by:"Binary (n + k + i)"
-                    else s)
+                    replace_all s ~sub:"Binary (i + n + k)" ~by:"Binary (n + k + i)")
                   "binary_plus_harder")
         "binary_plus_harder_annotated";
       test_case ~around:skip_debug_fixture "flatten_pairs";
@@ -12837,7 +12529,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                                     limit)
                                  Not_converging
                                  (fun () -> ignore (infer_source ~check:false src));
-                               !Invariants.timeout_flag)) in
+                               !Defs.iter_timeout_flag)) in
                      let passes = List.filter (starts_with "TRACE pass ") trace in
                      assert_bool "iteration timeout flag must be set" flag;
                      assert_equal ~msg:"retry presence" ~printer:string_of_bool
@@ -13258,16 +12950,16 @@ let rec rot = fun b c1 c2 c3 c4 ->
   let _ = touch c1 c2 c3 c4 in
   if b then need_a c1 else rot True c2 c3 c4 c1
 |} in
-        let old_timeout = !Invariants.timeout_count in
-        let old_bypass = !Invariants.pure_lattice_budget_bypass in
-        Invariants.timeout_count := 2;
+        let old_timeout = !SearchConfig.iterations_timeout in
+        let old_bypass = !SearchConfig.pure_lattice_budget_bypass in
+        SearchConfig.iterations_timeout := 2;
         Fun.protect ~finally:(fun () ->
-            Invariants.timeout_count := old_timeout;
-            Invariants.pure_lattice_budget_bypass := old_bypass) (fun () ->
+            SearchConfig.iterations_timeout := old_timeout;
+            SearchConfig.pure_lattice_budget_bypass := old_bypass) (fun () ->
             (* Positive run: budget bypass lets pure-lattice fixpoint run past pass 2. *)
-            Invariants.pure_lattice_budget_bypass := true;
+            SearchConfig.pure_lattice_budget_bypass := true;
             let _, annot = infer_source src in
-            let pass_reached = !Invariants.last_solve_pass in
+            let pass_reached = !SearchConfig.last_solve_pass in
             InvarGenT.check_annotated annot;
             assert_bool
               (Printf.sprintf "expected rot to require > 2 passes, got %d" pass_reached)
@@ -13297,9 +12989,9 @@ let rec rot = fun b c1 c2 c3 c4 ->
                  (Format.asprintf
                     "expected rot guard equivalent to A ≤ e on all 4 parameters (vs=%a), got:\n%a"
                     Defs.pr_vars (Defs.vars_of_list vs) Terms.pr_signature annot)
-                 (LatticeS.equiv_formula lat_atoms expected));
+                 (LatticeLogic.equiv_formula (LatticeDefs.current_lattice ()) lat_atoms expected));
             (* Negative control: disabling pure_lattice_budget_bypass hits timeout_count=2. *)
-            Invariants.pure_lattice_budget_bypass := false;
+            SearchConfig.pure_lattice_budget_bypass := false;
             match infer_source src with
             | _ ->
               assert_failure "expected NoAnswer when pure_lattice_budget_bypass is disabled at timeout_count=2"
@@ -13384,13 +13076,14 @@ let ok_rot = rot False CA CTop CA CTop
            let expected = List.map (fun v ->
                OrderDefs.Leq (OrderDefs.Const "A", OrderDefs.OVar v, Defs.dummy_loc))
                params in
-           let st_got = OrderS.satisfiable_exn ord_atoms in
-           let st_exp = OrderS.satisfiable_exn expected in
+           let ord = OrderDefs.current_order () in
+           let st_got = OrderLogic.satisfiable_exn ord ord_atoms in
+           let st_exp = OrderLogic.satisfiable_exn ord expected in
            assert_bool
              (Format.asprintf
                 "expected rot guard equivalent to A ≤ o on all 4 parameters (vs=%a), got:\n%a"
                 Defs.pr_vars (Defs.vars_of_list vs) Terms.pr_signature annot)
-             (OrderS.implies_cnj st_got expected && OrderS.implies_cnj st_exp ord_atoms));
+             (OrderLogic.implies_cnj ord st_got expected && OrderLogic.implies_cnj ord st_exp ord_atoms));
         ignore (compile_exported_ml ~run_suffix:"let () = assert ok_rot" annot);
         let bad_src = src ^ "\nlet bad_rot = rot False CA CB CA CA\n" in
         assert_rejects "order violation rejected on rotated parameter" Order_abduction bad_src);
@@ -13455,10 +13148,7 @@ let rec match_tag : ∀o[Low ≤ o]. Tag o → Bool = fun tag ->
            "val if_coupled : Bool → Bool";
            "val tuple_let : Bool";
            "val gadt_let : Bool";
-           (if selected_search () = InvarGenT.New_search then
-              "val pair_wscheme : ∀o, p[o ≤ p]. Level o → Level p → Bool"
-            else
-              "val pair_wscheme : ∀o, p[p ≤ o]. Level p → Level o → Bool");
+           "val pair_wscheme : ∀o, p[o ≤ p]. Level o → Level p → Bool";
            "val multi_h : Bool";
            "val match_tag : ∀o[Low ≤ o]. Tag o → Bool"]);
       "#219: solved-type lattice witnesses across Join/Meet, let, coupling, and opened packages" >:: (fun () ->
@@ -13687,11 +13377,9 @@ let rec outer_lat : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
         check_and_run annot_l;
         assert_equal ~msg:"expected 2 local let rec lattice call witnesses for h"
           ~printer:string_of_int 2 (List.length (uses_for "h" annot_l));
-        if selected_search () = InvarGenT.New_search then begin
-          let sig_l = Format.asprintf "%a" Terms.pr_signature annot_l in
-          assert_bool ("expected outer_lat at A ≤ e alone (#541), got:\n" ^ sig_l)
-            (contains sig_l "val outer_lat : ∀e[A ≤ e]. Cap e → Bool")
-        end;
+        let sig_l = Format.asprintf "%a" Terms.pr_signature annot_l in
+        assert_bool ("expected outer_lat at A ≤ e alone (#541), got:\n" ^ sig_l)
+          (contains sig_l "val outer_lat : ∀e[A ≤ e]. Cap e → Bool");
         (* Unsatisfiable local let rec order call still fails closed. *)
         assert_rejects "unsatisfiable local let rec order call rejected" Order_abduction {|
 order Low ≤ High
@@ -13703,7 +13391,7 @@ let bad_local_bot =
 |});
       "#541: native lattice abduction preserves local existential joins and meets" >:: (fun () ->
         let check_new_sig ~name ~expected src =
-          let sigs, annot = infer_source ~search:InvarGenT.New_search src in
+          let sigs, annot = infer_source src in
           check_and_run annot;
           let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
           assert_bool
@@ -13783,7 +13471,7 @@ let rec outer_cap_e : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
   same_cap x (h x)
 |} in
-        assert_rigid_refuses ~search:InvarGenT.New_search
+        assert_rigid_refuses
           ~expected_name:"outer_cap_e" ~expected_atom:"B ≤ e" outer_cap_e_rigid;
         check_new_sig ~name:"outer_cap_e" ~expected:"∀e[A ≤ e ∧ B ≤ e]. Cap e → Bool"
           (lat_head ^ {|
@@ -13798,7 +13486,7 @@ datatype Cap : lattice
 datacons CC : Cap C
 external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CC"
 |} in
-        assert_rigid_refuses ~search:InvarGenT.New_search
+        assert_rigid_refuses
           ~expected_name:"outer_need_c" ~expected_atom:"e ≤ C"
           (need_c_head ^ {|
 let rec outer_need_c : ∀e[A ≤ e]. Cap e → Bool = fun x ->
@@ -13819,7 +13507,7 @@ let rec outer_need_c : ∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool = fun x ->
 |});
         (* Unsatisfiable local scheme still fails closed. *)
         assert_rejected "unsatisfiable local lattice join rejected" Lattice_contradiction (fun () ->
-            ignore (infer_source ~search:InvarGenT.New_search {|
+            ignore (infer_source {|
 lattice A, B, C
 datatype Cap : lattice
 external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> Obj.magic 0"
@@ -13909,50 +13597,43 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
               let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
              \  fun x -> let rec inner : ∀f[f <= e%s]. Cap f → Cap f = fun y -> y in x\n"
              guard_suffix in
-         List.iter (fun search ->
-             let _, annot = infer_source ~search src in
-             InvarGenT.check_annotated annot;
-             let e_out, g_in = match List.find_map (function
-                 | Terms.ILetRecVal (_, "outer",
-                                     Terms.Lam (_, [(_, _, Terms.Letrec (_, (inner_sch, _, _),
-                                                                         "inner", _, _, _))], _),
-                                     ([e_out], _, _), _, _, _, _) ->
-                   Some (e_out, inner_sch)
-                 | _ -> None) annot with
-               | Some (e_out, inner_sch) ->
-                 let g_in = check_cap_leq_scheme ~label:"inner" ~enclosing:e_out
-                     ~in_scope:(fun v -> v = e_out) inner_sch in
-                 e_out, g_in
-               | None -> assert_failure "unexpected AST shape for outer/inner" in
-             let rendered =
-               compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot in
-             let expected_guard =
-               Printf.sprintf "type %s [%s ≤ %s]."
-                 (Defs.var_str g_in) (Defs.var_str g_in) (Defs.var_str e_out) in
-             assert_bool ("missing well-scoped inner guard " ^ expected_guard ^ " in:\n" ^ rendered)
-               (contains rendered expected_guard);
-             assert_bool ("_ leaked into .ml:\n" ^ rendered) (not (contains rendered "∧ _")))
-           [InvarGenT.Old_search; InvarGenT.New_search] in
+         let _, annot = infer_source src in
+         InvarGenT.check_annotated annot;
+         let e_out, g_in = match List.find_map (function
+             | Terms.ILetRecVal (_, "outer",
+                                 Terms.Lam (_, [(_, _, Terms.Letrec (_, (inner_sch, _, _),
+                                                                     "inner", _, _, _))], _),
+                                 ([e_out], _, _), _, _, _, _) ->
+               Some (e_out, inner_sch)
+             | _ -> None) annot with
+           | Some (e_out, inner_sch) ->
+             let g_in = check_cap_leq_scheme ~label:"inner" ~enclosing:e_out
+                 ~in_scope:(fun v -> v = e_out) inner_sch in
+             e_out, g_in
+           | None -> assert_failure "unexpected AST shape for outer/inner" in
+         let rendered =
+           compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot in
+         let expected_guard =
+           Printf.sprintf "type %s [%s ≤ %s]."
+             (Defs.var_str g_in) (Defs.var_str g_in) (Defs.var_str e_out) in
+         assert_bool ("missing well-scoped inner guard " ^ expected_guard ^ " in:\n" ^ rendered)
+           (contains rendered expected_guard);
+         assert_bool ("_ leaked into .ml:\n" ^ rendered) (not (contains rendered "∧ _")) in
        [
-         "on_written_schemes:ignore keeps published types on old search and refuses natively on new search" >:: (fun () ->
-           List.iter (fun (name, expected, src) ->
-               let sigs, _ =
-                 infer_source ~search:InvarGenT.Old_search ~on_written_schemes:ignore src in
-               let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
-               assert_bool (Printf.sprintf "old ignore %s: expected %s, got %s" name expected actual)
-                 (equal_signature_tokens expected actual);
-               match infer_source ~search:InvarGenT.New_search ~check:false
+         "on_written_schemes:ignore still refuses invalid rigid schemes" >:: (fun () ->
+           List.iter (fun (name, src) ->
+               match infer_source ~check:false
                        ~on_written_schemes:ignore src with
                | _ ->
-                 assert_failure ("expected New_search to refuse " ^ name ^
+                 assert_failure ("expected rigid refusal for " ^ name ^
                                  " even with ~on_written_schemes:ignore and ~check:false")
                | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ())
              [
-               "id", "Bool → Bool", id_src;
-               "unbox", "∀a. Box a → a", unbox_src;
-               "zero", "Integer 0 → Integer 0", zero_src;
-               "bad", "∀k, n[k ≤ n]. Integer n → Integer k → Integer n", bad_src;
-               "g", "∀n[n ≤ 5]. Integer n → Bool", g_src;
+               "id", id_src;
+               "unbox", unbox_src;
+               "zero", zero_src;
+               "bad", bad_src;
+               "g", g_src;
              ]);
          "rigid by default on InvarGenT.infer, Infer.infer_prog, and process_file" >:: (fun () ->
            let check_default_refuses label fn =
@@ -14004,11 +13685,9 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
            let seen = ref [] in
            (match infer_source
                     ~on_written_schemes:(fun vs -> seen := !seen @ vs) src with
-            | _ when selected_search () = InvarGenT.New_search ->
-              assert_failure "expected New_search to refuse f even when callback returns unit"
-            | _ -> ()
-            | exception (Terms.NoAnswer _ | Terms.Contradiction _)
-              when selected_search () = InvarGenT.New_search -> ());
+            | _ ->
+              assert_failure "expected rigid refusal for f even when callback returns unit"
+            | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
            (match !seen with
             | [{ Contract.name = "f"; outcome = Contract.Strengthened ([w], atoms); _ }] ->
               let formatted = Contract.format_strengthened [w] atoms in
@@ -14052,11 +13731,9 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
            let recorded = ref [] in
            (match infer_source
                     ~on_written_schemes:(fun vs -> recorded := !recorded @ vs) g_src with
-            | _ when selected_search () = InvarGenT.New_search ->
-              assert_failure "expected New_search to refuse g even when callback returns unit"
-            | _ -> ()
-            | exception (Terms.NoAnswer _ | Terms.Contradiction _)
-              when selected_search () = InvarGenT.New_search -> ());
+            | _ ->
+              assert_failure "expected rigid refusal for g even when callback returns unit"
+            | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
            match !recorded with
            | [v_loop; v_g] ->
              assert_equal ~printer:Fun.id "loop" v_loop.Contract.name;
@@ -14065,13 +13742,10 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
              assert_bool "g should be toplevel" (not v_g.Contract.local)
            | vs ->
              assert_failure (Printf.sprintf "expected 2 verdicts for g, got %d" (List.length vs)));
-         "positive neighbours, both searches, and output invariance" >:: (fun () ->
-           List.iter (fun search ->
-               assert_rigid_refuses ~search ~expected_name:"bad" ~expected_atom:"n ≤ m" bad_src;
-               let _, annot_ok =
-                 infer_source ~search bad_guarded in
-               check_and_run annot_ok)
-             [InvarGenT.Old_search; InvarGenT.New_search];
+         "positive neighbours and output invariance" >:: (fun () ->
+           assert_rigid_refuses ~expected_name:"bad" ~expected_atom:"n ≤ m" bad_src;
+           let _, annot_ok = infer_source bad_guarded in
+           check_and_run annot_ok;
            let eq_neighbours = {|
 let eq_zero : ∀n[n = 0]. Integer n → Integer n = fun x -> 0
 let eq_ty : ∀a, b[a = b]. a → b = fun x -> x
@@ -14198,20 +13872,18 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
               datatype Cap : lattice\n\
               let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
              \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in inner x\n" in
-           List.iter (fun search ->
-               let _, annot = infer_source ~search called_src in
-               check_and_run annot;
-               match List.find_map (function
-                   | Terms.ILetRecVal (_, "outer",
-                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
-                                       ([e_out], _, _), _, _, _, _) ->
-                     Some (e_out, in_sch)
-                   | _ -> None) annot with
-               | Some (e_out, in_sch) ->
-                 ignore (check_cap_leq_scheme ~label:"called inner" ~enclosing:e_out
-                           ~in_scope:(fun v -> v = e_out) in_sch)
-               | None -> assert_failure "unexpected AST shape for called outer/inner")
-             [InvarGenT.Old_search; InvarGenT.New_search]);
+           let _, annot = infer_source called_src in
+           check_and_run annot;
+           match List.find_map (function
+               | Terms.ILetRecVal (_, "outer",
+                                   Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
+                                   ([e_out], _, _), _, _, _, _) ->
+                 Some (e_out, in_sch)
+               | _ -> None) annot with
+           | Some (e_out, in_sch) ->
+             ignore (check_cap_leq_scheme ~label:"called inner" ~enclosing:e_out
+                       ~in_scope:(fun v -> v = e_out) in_sch)
+           | None -> assert_failure "unexpected AST shape for called outer/inner");
          "#542: three-level nested local let rec links mid to outer and inner to mid" >:: (fun () ->
            let nested3_src =
              "lattice A, B\n\
@@ -14222,25 +13894,23 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
              \      fun y ->\n\
              \        let rec inner : ∀g[g <= f]. Cap g → Cap g = fun z -> z in y in\n\
              \    x\n" in
-           List.iter (fun search ->
-               let _, annot = infer_source ~search nested3_src in
-               check_and_run annot;
-               match List.find_map (function
-                   | Terms.ILetRecVal (_, "outer",
-                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, (mid_sch, _, _), "mid",
-                                         Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
-                                         _, _))], _),
-                                       ([e_out], _, _), _, _, _, _) ->
-                     Some (e_out, mid_sch, in_sch)
-                   | _ -> None) annot with
-               | Some (e_out, mid_sch, in_sch) ->
-                 let g_mid = check_cap_leq_scheme ~label:"mid" ~enclosing:e_out
-                     ~in_scope:(fun v -> v = e_out) mid_sch in
-                 let h_in = check_cap_leq_scheme ~label:"inner" ~enclosing:g_mid
-                     ~in_scope:(fun v -> v = e_out || v = g_mid) in_sch in
-                 assert_bool "inner binder must differ from outer binder" (h_in <> e_out)
-               | None -> assert_failure "unexpected AST shape for 3-level nesting")
-             [InvarGenT.Old_search; InvarGenT.New_search]);
+           let _, annot = infer_source nested3_src in
+           check_and_run annot;
+           match List.find_map (function
+               | Terms.ILetRecVal (_, "outer",
+                                   Terms.Lam (_, [(_, _, Terms.Letrec (_, (mid_sch, _, _), "mid",
+                                     Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
+                                     _, _))], _),
+                                   ([e_out], _, _), _, _, _, _) ->
+                 Some (e_out, mid_sch, in_sch)
+               | _ -> None) annot with
+           | Some (e_out, mid_sch, in_sch) ->
+             let g_mid = check_cap_leq_scheme ~label:"mid" ~enclosing:e_out
+                 ~in_scope:(fun v -> v = e_out) mid_sch in
+             let h_in = check_cap_leq_scheme ~label:"inner" ~enclosing:g_mid
+                 ~in_scope:(fun v -> v = e_out || v = g_mid) in_sch in
+             assert_bool "inner binder must differ from outer binder" (h_in <> e_out)
+           | None -> assert_failure "unexpected AST shape for 3-level nesting");
          "#542: non-recursive toplevel let keeps enclosing lattice binder" >:: (fun () ->
            let nonrec_src =
              "lattice A, B\n\
@@ -14330,11 +14000,8 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
            let seen = ref [] in
            (match infer_source ~on_written_schemes:(fun vs -> seen := !seen @ vs) neg_rigid_src with
             | _ ->
-              if selected_search () = InvarGenT.New_search then
-                assert_failure "expected New_search to refuse invalid local rigid scheme even when observer returns ()"
-            | exception (Terms.NoAnswer _ | Terms.Contradiction _) ->
-              if selected_search () = InvarGenT.Old_search then
-                assert_failure "expected Old_search with non-raising observer to collect verdicts without raising");
+              assert_failure "expected refusal for invalid local rigid scheme even when observer returns ()"
+            | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
            match List.find_opt (fun v -> v.Contract.name = "inner") !seen with
            | Some { Contract.outcome = Contract.Strengthened (_, [Terms.A (Terms.Lattice_atom
                (LatticeDefs.Leq (LatticeDefs.Const "A", LatticeDefs.LVar v, _)))]); _ }
@@ -14377,7 +14044,7 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
                write_text_file tmp_gadt gauss_src;
                Terms.reset_state ();
                Infer.reset_state ();
-               ignore (InvarGenT.process_file ~search:(selected_search ())
+               ignore (InvarGenT.process_file
                          ~do_sig:true ~do_ml:false ~verif_ml:false tmp_gadt);
                assert_equal ~printer:Fun.id gauss_target (input_file (tmp_base ^ ".gadti"))));
          "symbolic_floor_hint refused without _ and matches .gadti.target with _" >:: (fun () ->
@@ -14397,29 +14064,19 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
                write_text_file tmp_gadt climb_src;
                Terms.reset_state ();
                Infer.reset_state ();
-               ignore (InvarGenT.process_file ~search:(selected_search ())
+               ignore (InvarGenT.process_file
                          ~do_sig:true ~do_ml:false ~verif_ml:false tmp_gadt);
                let flex_sig = input_file (tmp_base ^ ".gadti") in
                assert_equal ~cmp:equal_signature_tokens ~printer:Fun.id climb_target flex_sig;
                write_text_file tmp_gadt climb_rigid;
                Terms.reset_state ();
                Infer.reset_state ();
-               ignore (InvarGenT.process_file ~search:InvarGenT.Old_search
-                         ~do_sig:true ~do_ml:false ~verif_ml:false
-                         ~on_written_schemes:ignore tmp_gadt);
-               assert_equal ~printer:Fun.id (input_file (tmp_base ^ ".gadti")) flex_sig;
-               Terms.reset_state ();
-               Infer.reset_state ();
-               match InvarGenT.process_file ~search:InvarGenT.New_search
+               match InvarGenT.process_file
                        ~do_sig:false ~do_ml:false ~verif_ml:false
                        ~on_written_schemes:ignore tmp_gadt with
-               | _ -> assert_failure "expected New_search to refuse rigid climb even with ignore"
+               | _ -> assert_failure "expected refusal for rigid climb even with ignore"
                | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()));
-         "rigid solving without χ flips outer_lat and global_const_rigid and pins ablation refusals (#349)" >:: (fun () ->
-           (* Under rigid solving without χ (#349), the two default-strategy
-              controls (outer_lat, global_const_rigid) are accepted and pass the
-              checker; the ablated caller_cyclic_value run is refused directly by
-              the solver while still naming the missing atom under Contract.refuse. *)
+         "rigid solving without χ accepts outer_lat and global_const_rigid and pins ablation refusals (#349)" >:: (fun () ->
            let outer_lat_rigid = {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
@@ -14436,37 +14093,32 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
            let loc = Defs.dummy_loc in
            let ve = Defs.VNam (Defs.Lattice_sort, "e") in
            let vf = Defs.VNam (Defs.Lattice_sort, "f") in
-           (match selected_search () with
-            | InvarGenT.Old_search ->
-              assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
-                outer_lat_rigid
-            | InvarGenT.New_search ->
-              (* #541: native lattice abduction keeps local existential bounds
-                 instead of over-strengthening outer_lat with B ≤ e. *)
-              let sigs_ol, annot_ol = infer_source outer_lat_rigid in
-              check_and_run annot_ol;
-              let actual_ol =
-                Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer_lat" sigs_ol) in
+           (* #541: native lattice abduction keeps local existential bounds
+              instead of over-strengthening outer_lat with B ≤ e. *)
+           let sigs_ol, annot_ol = infer_source outer_lat_rigid in
+           check_and_run annot_ol;
+           let actual_ol =
+             Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer_lat" sigs_ol) in
+           assert_bool
+             ("expected outer_lat at ∀e[A ≤ e]. Cap e → Bool, got: " ^ actual_ol)
+             (equal_signature_tokens "∀e[A ≤ e]. Cap e → Bool" actual_ol);
+           (match uses_for "h" annot_ol with
+            | [(_, ([{ Terms.wdef = Terms.WEq (Terms.Alien (Terms.Lattice_term wt)); _ }], refs))] ->
+              let sb =
+                List.fold_left (fun acc (ph, r) ->
+                    match r with
+                    | Terms.WScope _ -> Defs.VarMap.add ph (LatticeDefs.LVar ve, loc) acc
+                    | Terms.WScheme _ | Terms.WOpened _ -> acc)
+                  Defs.VarMap.empty refs in
+              let wt = LatticeDefs.lsubst_term sb wt in
+              let expected_join = LatticeDefs.Join (LatticeDefs.LVar ve, LatticeDefs.Const "B") in
               assert_bool
-                ("expected outer_lat at ∀e[A ≤ e]. Cap e → Bool, got: " ^ actual_ol)
-                (equal_signature_tokens "∀e[A ≤ e]. Cap e → Bool" actual_ol);
-              (match uses_for "h" annot_ol with
-               | [(_, ([{ Terms.wdef = Terms.WEq (Terms.Alien (Terms.Lattice_term wt)); _ }], refs))] ->
-                 let sb =
-                   List.fold_left (fun acc (ph, r) ->
-                       match r with
-                       | Terms.WScope _ -> Defs.VarMap.add ph (LatticeDefs.LVar ve, loc) acc
-                       | Terms.WScheme _ | Terms.WOpened _ -> acc)
-                     Defs.VarMap.empty refs in
-                 let wt = LatticeDefs.lsubst_term sb wt in
-                 let expected_join = LatticeDefs.Join (LatticeDefs.LVar ve, LatticeDefs.Const "B") in
-                 assert_bool
-                   (Format.asprintf "expected h witness equivalent to e ⊔ B, got %a"
-                      LatticeDefs.pr_term wt)
-                   (LatticeLogic.equiv_formula poset
-                      [LatticeDefs.Eq (LatticeDefs.LVar vf, wt, loc)]
-                      [LatticeDefs.Eq (LatticeDefs.LVar vf, expected_join, loc)])
-               | _ -> assert_failure "expected single lattice call witness for h in outer_lat"));
+                (Format.asprintf "expected h witness equivalent to e ⊔ B, got %a"
+                   LatticeDefs.pr_term wt)
+                (LatticeLogic.equiv_formula poset
+                   [LatticeDefs.Eq (LatticeDefs.LVar vf, wt, loc)]
+                   [LatticeDefs.Eq (LatticeDefs.LVar vf, expected_join, loc)])
+            | _ -> assert_failure "expected single lattice call witness for h in outer_lat");
            (* Certify in-tree that [h]'s precondition has a single-term lattice
               witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
            let lleq a b = LatticeDefs.Leq (a, b, loc) in
@@ -14475,17 +14127,17 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
              lleq (LatticeDefs.LVar ve) (LatticeDefs.LVar vf);
              lleq (LatticeDefs.Const "B") (LatticeDefs.LVar vf);
            ] in
-           (match LatticeS.find_witness ~poset ~premise:prem
+           (match SearchConfig.find_lattice_witness ~poset ~premise:prem
                     ~scope:(Defs.VarSet.singleton ve) ~hidden:[vf] req with
             | Some [(_, w)] ->
               let sb = Defs.VarMap.singleton vf (w, loc) in
               let inst = List.map (LatticeDefs.lsubst_atom sb) req in
               let st =
-                match LatticeS.satisfiable ~poset prem with
+                match LatticeLogic.satisfiable poset prem with
                 | Aux.Right st -> st
                 | Aux.Left _ -> assert_failure "expected satisfiable premise A ≤ e" in
               assert_bool "lattice witness for f must satisfy e ≤ f ∧ B ≤ f under A ≤ e"
-                (LatticeS.implies_cnj ~poset st inst)
+                (LatticeLogic.implies_cnj poset st inst)
             | _ -> assert_failure "expected single lattice witness for f under A ≤ e");
            let global_const_rigid =
              "datatype Nat\n\
@@ -14499,10 +14151,8 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 | S d -> 0\n\
               test (let q = run 0 4 (S (S Z)) in let ok = observe q in\n\
                     let p = run 1 4 (S (S Z)) in observe p)\n" in
-           assert_rigid_refuses ~search:InvarGenT.Old_search
-             ~expected_name:"run" ~expected_atom:"k = 0" global_const_rigid;
            let sigs_gc, annot_gc =
-             infer_source ~search:InvarGenT.New_search global_const_rigid in
+             infer_source global_const_rigid in
            let gc_shown = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs_gc) in
            assert_bool ("global_const_rigid must not add k = 0:\n" ^ gc_shown)
              (not (contains gc_shown "k = 0") && not (contains gc_shown "0 = k"));
@@ -14512,7 +14162,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
            Strategy.without ["cycle_caller"] (fun () ->
                assert_rigid_refuses ~check:false ~expected_name:"starts"
                  ~expected_atom:"(4/5) ≤ w" ccv_src;
-               match infer_source ~search:InvarGenT.New_search ~check:false
+               match infer_source ~check:false
                        ~on_written_schemes:ignore ccv_src with
                | _ -> assert_failure "expected solver refusal on starts without cycle_caller"
                | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()));
@@ -14609,7 +14259,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                  (not (contains (input_file (cli_base ^ ".gadti")) "_"))));
        ]);
       "#349: rigid definitions solved without χ (constraint structure, residual discharge, scoped inhabitation, mixed scopes)" >::: [
-          "captured constraint structure separates rigid without χ from flexible and old search" >:: (fun () ->
+          "captured constraint structure separates rigid without χ from flexible and mixed scopes" >:: (fun () ->
             let rec collect_pred_ids acc = function
               | Infer.A phi ->
                 List.fold_left (fun acc -> function
@@ -14658,17 +14308,16 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                  | None -> List.find_map (fun (_, c, _, _) -> find_written_all c) arms)
               | Infer.All (_, c) | Infer.Ex (_, c) | Infer.Impl (_, c) -> find_written_all c
               | Infer.A _ | Infer.ArmCheck _ | Infer.RigidInhab _ -> None in
-            let capture ~rigid_without_chi src =
+            let capture src =
               Terms.reset_state ();
               Infer.reset_state ();
               let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
               let captured = ref [] in
               let solver ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
                 captured := cn :: !captured;
-                let search = if rigid_without_chi then InvarGenT.New_search else InvarGenT.Old_search in
-                InvarGenT.solve_checked ~search [] ?written ?rigid_params
+                InvarGenT.solve_checked [] ?written ?rigid_params
                   ~uses_pos_assertions ~new_ex_types ~preserve cn in
-              ignore (Infer.infer_prog ~rigid_without_chi solver prog);
+              ignore (Infer.infer_prog solver prog);
               List.rev !captured in
             let rigid_src = "let rec f : ∀n[0 ≤ n]. Integer n → Integer n = fun x -> x\n" in
             let flex_src = "let rec f : ∀n[0 ≤ n ∧ _]. Integer n → Integer n = fun x -> x\n" in
@@ -14676,24 +14325,19 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
               "let f : ∀n[0 ≤ n]. Integer n → Integer n = fun x ->\n\
                \  let rec helper = fun y -> if y <= 0 then x else helper (y - 1) in\n\
                \  helper x\n" in
-            (match capture ~rigid_without_chi:true rigid_src with
+            (match capture rigid_src with
              | [cn] ->
-               assert_equal ~msg:"native rigid must emit zero PredVarU occurrences"
+               assert_equal ~msg:"rigid must emit zero PredVarU occurrences"
                  ~printer:string_of_int 0 (count_preds cn);
-               assert_bool "native rigid must quantify written Int binder n under 0 ≤ n"
+               assert_bool "rigid must quantify written Int binder n under 0 ≤ n"
                  (Option.is_some (find_written_all cn))
              | _ -> assert_failure "expected single constraint for rigid_src");
-            (match capture ~rigid_without_chi:false rigid_src with
+            (match capture flex_src with
              | [cn] ->
-               assert_bool "old rigid must still allocate owner PredVarU"
-                 (count_preds cn > 0)
-             | _ -> assert_failure "expected single constraint for old rigid_src");
-            (match capture ~rigid_without_chi:true flex_src with
-             | [cn] ->
-               assert_bool "native flexible _ must still allocate owner PredVarU"
+               assert_bool "flexible _ must still allocate owner PredVarU"
                  (count_preds cn > 0)
              | _ -> assert_failure "expected single constraint for flex_src");
-            (match capture ~rigid_without_chi:true mixed_src with
+            (match capture mixed_src with
              | [cn] ->
                let total_ids = collect_pred_ids [] cn in
                assert_equal ~msg:"mixed nested case must allocate exactly one predicate (for helper only)"
@@ -14831,7 +14475,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
               "external let need_absorb : ∀x, k, y[k = y + x]. Num x → Bool = \"fun _ -> true\"\n\
                let ok : ∀x[0 ≤ x ∧ x ≤ 1/2]. Num x → Bool = fun v -> need_absorb v\n" in
             List.iter (fun (_, src) ->
-                let _, annot = infer_source ~search:InvarGenT.New_search ~check:false src in
+                let _, annot = infer_source ~check:false src in
                 InvarGenT.check_annotated annot)
               [
                 "keep_ground", keep_ground;
@@ -14844,7 +14488,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "ok_num_ex_absorb", ok_num_ex_absorb;
               ];
             List.iter (fun (label, src) ->
-                match infer_source ~search:InvarGenT.New_search ~check:false
+                match infer_source ~check:false
                         ~on_written_schemes:ignore src with
                 | _ -> assert_failure (label ^ ": expected refusal under ~check:false ~on_written_schemes:ignore")
                 | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ())
@@ -14884,7 +14528,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
           "scoped inhabitation refuses uninhabited cycles, aliases, nonlinear guards, and live-arm locals while allowing dead-arm locals" >:: (fun () ->
             let assert_refused_without_satisfied label src =
               let seen = ref [] in
-              match infer_source ~search:InvarGenT.New_search ~check:false
+              match infer_source ~check:false
                       ~on_written_schemes:(fun vs -> seen := vs @ !seen) src with
               | _ -> assert_failure (label ^ ": expected refusal under ~check:false")
               | exception (Terms.NoAnswer _ | Terms.Contradiction _) ->
@@ -14940,7 +14584,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
   x
 |} in
             List.iter (fun (label, src) ->
-                let _, annot = infer_source ~search:InvarGenT.New_search ~check:false src in
+                let _, annot = infer_source ~check:false src in
                 InvarGenT.check_annotated annot;
                 ignore label)
               ["T2 open-world local SatEx", lat_t2; "T2b open-world local SatEx with outer e", lat_t2b];
@@ -14973,9 +14617,9 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
             Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
                 Defs.nodeadcode := false;
                 let _, annot_dead =
-                  infer_source ~search:InvarGenT.New_search ~check:false dead_arm_local in
+                  infer_source ~check:false dead_arm_local in
                 InvarGenT.check_annotated annot_dead;
-                match infer_source ~search:InvarGenT.New_search ~check:false
+                match infer_source ~check:false
                         ~on_written_schemes:ignore live_arm_local with
                 | _ -> assert_failure "live-arm uninhabited local rigid helper must refuse"
                 | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()));
@@ -14988,7 +14632,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
               Infer.reset_state ();
               let prog =
                 Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
-              InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+              InvarGenT.infer ~check:false
                 ~on_holes ~on_written_schemes:ignore prog in
             let id_src = "let id : ∀a. a → a = fun x -> True\n" in
             (match run_with_holes ~on_holes:ignore id_src with
@@ -15021,7 +14665,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
             let snap_sigma () =
               List.map (fun (id, _) -> id, Hashtbl.find_opt Terms.sigma (Terms.Extype id)) ex_ids in
             let before = snap_sigma () in
-            (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+            (match InvarGenT.infer ~check:false
                      ~on_written_schemes:ignore prog with
              | _ -> assert_failure "expected refusal for rigid id with efunction"
              | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
@@ -15055,7 +14699,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
               (List.exists (fun (_, bs) -> List.length bs >= 2) before_h);
             let before_mark = Hashtbl.find_all Terms.sigma (Terms.CNam "Mark") in
             let seen_h = ref [] in
-            (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+            (match InvarGenT.infer ~check:false
                      ~on_holes:(fun rs ->
                          seen_h := List.map (fun r -> r.Holes.item) rs @ !seen_h)
                      ~on_written_schemes:ignore prog_h with
@@ -15083,7 +14727,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
             let prog_inc =
               Infer.normalize_program
                 (InvarGenT.parse (Lexing.from_string inconcl_holed_src)) in
-            (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+            (match InvarGenT.infer ~check:false
                      ~on_holes:(fun rs ->
                          seen_inc := List.map (fun r -> r.Holes.item) rs @ !seen_inc)
                      ~on_written_schemes:(fun vs -> verdicts_inc := vs @ !verdicts_inc)
@@ -15104,7 +14748,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                \    else loop (k - 1) in\n\
                \  loop x\n\
                let ok = f 3\n" in
-            let _, annot_mg = infer_source ~search:InvarGenT.New_search mixed_guard_src in
+            let _, annot_mg = infer_source mixed_guard_src in
             check_and_run annot_mg;
             let exlam_src =
               "datatype Box\n\
@@ -15113,7 +14757,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                \  let pack = efunction y -> y in\n\
                \  let _ = pack x in Mk x\n\
                let ok = f 2\n" in
-            let _, annot_ex = infer_source ~search:InvarGenT.New_search exlam_src in
+            let _, annot_ex = infer_source exlam_src in
             check_and_run annot_ex);
         ];
     ]

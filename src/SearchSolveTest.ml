@@ -52,31 +52,31 @@ let test_common ?more_general ?more_existential ?no_num_abduction
          pr_ty ty pr_formula phi)
     !all_ex_types;
   *]*)
-  let old_more_general = !Abduction.more_general in
+  let old_more_general = !SearchConfig.term_more_general in
   (match more_general with
    | None -> ()
-   | Some more_general -> Abduction.more_general := more_general);
-  let old_no_num_abduction = !Abduction.no_num_abduction in
+   | Some more_general -> SearchConfig.term_more_general := more_general);
+  let old_no_num_abduction = !SearchConfig.no_num_abduction in
   (match no_num_abduction with
    | None -> ()
-   | Some no_num_abduction -> Abduction.no_num_abduction := no_num_abduction);
-  let old_more_existential = !DisjElim.more_existential in
+   | Some no_num_abduction -> SearchConfig.no_num_abduction := no_num_abduction);
+  let old_more_existential = !SearchConfig.more_existential in
   (match more_existential with
    | None -> ()
-   | Some more_existential -> DisjElim.more_existential := more_existential);
-  let old_prefer_guess = !Abduction.prefer_guess in
+   | Some more_existential -> SearchConfig.more_existential := more_existential);
+  let old_prefer_guess = !SearchConfig.prefer_guess in
   (match prefer_guess with
-   | None -> () | Some prefer_guess -> Abduction.prefer_guess := prefer_guess);
+   | None -> () | Some prefer_guess -> SearchConfig.prefer_guess := prefer_guess);
   let _, res, sol =
-    Invariants.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
+    SearchReplays.solve ~arms ~uses_pos_assertions:!Infer.uses_pos_assertions
       q_ops new_ex_types exty_res_of_chi brs in
   Defs.nodeadcode := old_nodeadcode;
   Defs.guess_from_postcond := old_guess_from_postcond;
   Defs.force_nodeadcode := old_force_nodeadcode;
-  Abduction.more_general := old_more_general;
-  Abduction.no_num_abduction := old_no_num_abduction;
-  Abduction.prefer_guess := old_prefer_guess;
-  DisjElim.more_existential := old_more_existential;
+  SearchConfig.term_more_general := old_more_general;
+  SearchConfig.no_num_abduction := old_no_num_abduction;
+  SearchConfig.prefer_guess := old_prefer_guess;
+  SearchConfig.more_existential := old_more_existential;
   (*[* Format.printf
     "Test: res=@\n%a@\n%!" pr_formula res;
   List.iter
@@ -97,10 +97,10 @@ let test_case ?more_general ?more_existential
   let old_nodeadcode = !Defs.nodeadcode in
   let old_guess_from_postcond = !Defs.guess_from_postcond in
   let old_force_nodeadcode = !Defs.force_nodeadcode in
-  let old_more_general = !Abduction.more_general in
-  let old_no_num_abduction = !Abduction.no_num_abduction in
-  let old_prefer_guess = !Abduction.prefer_guess in
-  let old_more_existential = !DisjElim.more_existential in
+  let old_more_general = !SearchConfig.term_more_general in
+  let old_no_num_abduction = !SearchConfig.no_num_abduction in
+  let old_prefer_guess = !SearchConfig.prefer_guess in
+  let old_more_existential = !SearchConfig.more_existential in
   if !debug then Printexc.record_backtrace true;
   try
     let q, res, sol =
@@ -122,10 +122,10 @@ let test_case ?more_general ?more_existential
     Defs.nodeadcode := old_nodeadcode;
     Defs.guess_from_postcond := old_guess_from_postcond;
     Defs.force_nodeadcode := old_force_nodeadcode;
-    Abduction.more_general := old_more_general;
-    Abduction.no_num_abduction := old_no_num_abduction;
-    Abduction.prefer_guess := old_prefer_guess;
-    DisjElim.more_existential := old_more_existential;
+    SearchConfig.term_more_general := old_more_general;
+    SearchConfig.no_num_abduction := old_no_num_abduction;
+    SearchConfig.prefer_guess := old_prefer_guess;
+    SearchConfig.more_existential := old_more_existential;
     assert_failure (Format.flush_str_formatter ())
 
 let test_nonrec_case ?more_general ?more_existential
@@ -134,10 +134,10 @@ let test_nonrec_case ?more_general ?more_existential
   let old_nodeadcode = !Defs.nodeadcode in
   let old_guess_from_postcond = !Defs.guess_from_postcond in
   let old_force_nodeadcode = !Defs.force_nodeadcode in
-  let old_more_general = !Abduction.more_general in
-  let old_no_num_abduction = !Abduction.no_num_abduction in
-  let old_prefer_guess = !Abduction.prefer_guess in
-  let old_more_existential = !DisjElim.more_existential in
+  let old_more_general = !SearchConfig.term_more_general in
+  let old_no_num_abduction = !SearchConfig.no_num_abduction in
+  let old_prefer_guess = !SearchConfig.prefer_guess in
+  let old_more_existential = !SearchConfig.more_existential in
   if !debug then Printexc.record_backtrace true;
   try
     let q, res, sol =
@@ -159,10 +159,10 @@ let test_nonrec_case ?more_general ?more_existential
     Defs.nodeadcode := old_nodeadcode;
     Defs.guess_from_postcond := old_guess_from_postcond;
     Defs.force_nodeadcode := old_force_nodeadcode;
-    Abduction.more_general := old_more_general;
-    Abduction.no_num_abduction := old_no_num_abduction;
-    Abduction.prefer_guess := old_prefer_guess;
-    DisjElim.more_existential := old_more_existential;
+    SearchConfig.term_more_general := old_more_general;
+    SearchConfig.no_num_abduction := old_no_num_abduction;
+    SearchConfig.prefer_guess := old_prefer_guess;
+    SearchConfig.more_existential := old_more_existential;
     assert_failure (Format.flush_str_formatter ())
 
 let test_case_fail ?more_general ?more_existential ?no_num_abduction
@@ -171,10 +171,10 @@ let test_case_fail ?more_general ?more_existential ?no_num_abduction
   let old_nodeadcode = !Defs.nodeadcode in
   let old_guess_from_postcond = !Defs.guess_from_postcond in
   let old_force_nodeadcode = !Defs.force_nodeadcode in
-  let old_more_general = !Abduction.more_general in
-  let old_no_num_abduction = !Abduction.no_num_abduction in
-  let old_prefer_guess = !Abduction.prefer_guess in
-  let old_more_existential = !DisjElim.more_existential in
+  let old_more_general = !SearchConfig.term_more_general in
+  let old_no_num_abduction = !SearchConfig.no_num_abduction in
+  let old_prefer_guess = !SearchConfig.prefer_guess in
+  let old_more_existential = !SearchConfig.more_existential in
   if !debug then Printexc.record_backtrace true;
   try
     let q, res, sol =
@@ -193,24 +193,35 @@ let test_case_fail ?more_general ?more_existential ?no_num_abduction
     Defs.nodeadcode := old_nodeadcode;
     Defs.guess_from_postcond := old_guess_from_postcond;
     Defs.force_nodeadcode := old_force_nodeadcode;
-    Abduction.more_general := old_more_general;
-    Abduction.no_num_abduction := old_no_num_abduction;
-    Abduction.prefer_guess := old_prefer_guess;
-    DisjElim.more_existential := old_more_existential;
+    SearchConfig.term_more_general := old_more_general;
+    SearchConfig.no_num_abduction := old_no_num_abduction;
+    SearchConfig.prefer_guess := old_prefer_guess;
+    SearchConfig.more_existential := old_more_existential;
     assert_equal ~cmp:Aux.equal_modulo_layout ~printer:(fun x->x) answer (Format.flush_str_formatter ())
 
-let tests = "Invariants" >::: [
+module Search_checks = Invargent_search.SearchChecks.Make (SearchWiring.Native_sorts)
+
+let check_hidden_extrema_clauses q ~owners ~brs sol residual =
+  let sol_map =
+    List.fold_left
+      (fun acc (id, ans) ->
+         Invargent_search.Problem.Pred.Map.add
+           (Invargent_search.Problem.Pred.make ~kind:Invariant id) ans acc)
+      Invargent_search.Problem.Pred.Map.empty sol in
+  Search_checks.check_hidden_extrema_clauses q ~owners ~brs sol_map residual
+
+let tests = "SearchSolve" >::: [
     "failed assertion search restores numeric preferences" >:: (fun () ->
-      let reward = !NumS.reward_constrn and prefer = !NumS.prefer_bound_to_local in
+      let reward = !SearchConfig.reward_constrn and prefer = !SearchConfig.prefer_bound_to_local in
       let rejected =
         try
-          ignore (Invariants.solve ~uses_pos_assertions:true empty_q []
+          ignore (SearchReplays.solve ~uses_pos_assertions:true empty_q []
                     (Hashtbl.create 1) [[], [CFalse dummy_loc]]);
           false
         with Contradiction _ | NoAnswer _ -> true in
-      let result = !NumS.reward_constrn, !NumS.prefer_bound_to_local in
-      NumS.reward_constrn := reward;
-      NumS.prefer_bound_to_local := prefer;
+      let result = !SearchConfig.reward_constrn, !SearchConfig.prefer_bound_to_local in
+      SearchConfig.reward_constrn := reward;
+      SearchConfig.prefer_bound_to_local := prefer;
       assert_bool "the unconditional negative clause fails" rejected;
       assert_equal (reward, prefer) result);
 
@@ -222,7 +233,7 @@ let tests = "Invariants" >::: [
       {empty_q with uni_v = (fun v -> (v=x) = first_universal);
        cmp_v = (fun v w -> if v=w then Same_params else if v=x then Left_of else Right_of)} in
     let check first facts guard expected =
-      let required = Invariants.forced_call_guard (q first)
+      let required = Invargent_search.ReplayHelpers.forced_call_guard (q first)
           (List.map (fun (p,c) -> parse p, parse c) facts) in
       assert_equal ~msg:guard expected (required (parse guard)) in
     (* An adaptive existential reply can always avoid equality. An
@@ -242,7 +253,7 @@ let tests = "Invariants" >::: [
         if v=w then Same_params else if pos v = pos w then Same_quant
         else if pos v < pos w then Left_of else Right_of in
       let q = {empty_q with cmp_v; uni_v=(fun v -> v <> i)} in
-      let required = Invariants.forced_call_guard q [] in
+      let required = Invargent_search.ReplayHelpers.forced_call_guard q [] in
       assert_equal expected (required (parse "a=Integer n2 ∧ n2=n1")) in
     check [a,0; i,1; j,2] false;
     check [i,0; a,1; j,1] true);
@@ -258,26 +269,26 @@ let tests = "Invariants" >::: [
       [], parse "0<=n1";
     ] in
     let run inv =
-      Invariants.check_hidden_extrema_clauses empty_q
+      check_hidden_extrema_clauses empty_q
         ~owners:[1, b, [a; k]] ~brs [1, ([a; k], inv)] residual in
     (* Without [a = Marker] in the invariant, the type-guarded conclusion
        [n1 = 0] must stay out of [facts], leaving [1 <= n1] satisfiable. *)
     (match run (parse "0<=k ∧ k<=1") with
      | None -> assert_failure "expected fallback replacement"
      | Some replaced ->
-       let st = NumS.satisfiable_exn replaced in
+       let st = NumLogic.satisfiable_exn replaced in
        assert_bool "unconditional conclusion should enter facts"
-         (NumS.implies_cnj st (NumS.sort_formula (parse "0<=n1")));
+         (NumLogic.implies_cnj st (NumLogic.sort_formula (parse "0<=n1")));
        assert_bool "type-guarded conclusion must not enter facts"
-         (not (NumS.implies_cnj st (NumS.sort_formula (parse "n1=0")))));
+         (not (NumLogic.implies_cnj st (NumLogic.sort_formula (parse "n1=0")))));
     (* Positive control: when the invariant establishes [a = Marker],
        the branch is unconditional and [n1 = 0] enters [facts]. *)
     match run (marker :: parse "0<=k ∧ k<=1") with
     | None -> assert_failure "expected fallback replacement under refined invariant"
     | Some replaced ->
-      let st = NumS.satisfiable_exn replaced in
+      let st = NumLogic.satisfiable_exn replaced in
       assert_bool "implied type guard should allow n1 = 0 into facts"
-        (NumS.implies_cnj st (NumS.sort_formula (parse "n1=0"))));
+        (NumLogic.implies_cnj st (NumLogic.sort_formula (parse "n1=0"))));
   "#80: hidden extremum recheck rejects a linear restriction left after replacement" >:: (fun () ->
     let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
     let b = VNam (Type_sort, "b") in
@@ -288,20 +299,20 @@ let tests = "Invariants" >::: [
     let residual = parse "n1=min(k,1) ∧ 1<=n1 ∧ k<=n2" in
     let brs = [[], parse "n1=n2 ∧ n1<=0"] in
     let run inv =
-      Invariants.check_hidden_extrema_clauses empty_q
+      check_hidden_extrema_clauses empty_q
         ~owners:[1, b, [k]] ~brs [1, ([k], inv)] residual in
     (match run (parse "0<=k ∧ k<=1") with
      | _ -> assert_failure "expected recheck to reject the linear restriction"
      | exception Contradiction (Num_sort, msg, _, _) ->
-       assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg msg);
+       assert_equal ~printer:Fun.id NumDefs.hidden_extremum_msg msg);
     (* Positive control: when the invariant admits only [k <= 0],
        [n1 = n2 = 0] witnesses every admitted key. *)
     match run (parse "k<=0") with
     | None -> assert_failure "expected fallback replacement when k <= 0"
     | Some replaced ->
-      let st = NumS.satisfiable_exn replaced in
+      let st = NumLogic.satisfiable_exn replaced in
       assert_bool "replacement should keep the linear restriction"
-        (NumS.implies_cnj st (NumS.sort_formula (parse "k<=n2 ∧ n1<=0"))));
+        (NumLogic.implies_cnj st (NumLogic.sort_formula (parse "k<=n2 ∧ n1<=0"))));
   "#142: common-premise check unifies conclusions with ty_res and common_prem" >:: (fun () ->
     let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
     let b = VNam (Type_sort, "b") in
@@ -321,7 +332,7 @@ let tests = "Invariants" >::: [
       ] in
       let residual =
         (if in_ty_res then eq_a_n2 else []) @ parse "n1<=max(k, 3) ∧ k<=5" in
-      Invariants.check_hidden_extrema_clauses q
+      check_hidden_extrema_clauses q
         ~owners:[1, b, [m]] ~brs [1, ([m], parse "m<=5")] residual in
     (* Without [a = Integer n2] carried into the common-premise conclusion solve,
        [n3] stays an unconstrained hidden variable and the unbounded [n2]
@@ -330,7 +341,7 @@ let tests = "Invariants" >::: [
         (match run ~in_ty_res ~bound_n2:false with
          | _ -> assert_failure "expected unbounded n2 to be rejected via a = Integer n2"
          | exception Contradiction (Num_sort, msg, _, _) ->
-           assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg msg);
+           assert_equal ~printer:Fun.id NumDefs.hidden_extremum_msg msg);
         match run ~in_ty_res ~bound_n2:true with
         | Some _ -> ()
         | None -> assert_failure "expected common-premise replacement when n2 <= m")
@@ -341,7 +352,7 @@ let tests = "Invariants" >::: [
       match f () with
       | _ -> assert_failure msg
       | exception Contradiction (Num_sort, err, _, _) ->
-        assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg err in
+        assert_equal ~printer:Fun.id NumDefs.hidden_extremum_msg err in
     let b = VNam (Type_sort, "b") in
     let m = VNam (Int_sort, "m") in
     let k = VNam (Int_sort, "k") in
@@ -364,7 +375,7 @@ let tests = "Invariants" >::: [
         parse n_guard, parse "min(j, k + -m + -n)<=0 ∧ 1<=j";
       ] in
       let residual = parse (lower ^ " ∧ min(j, k + -m + -n)<=0 ∧ 1<=j") in
-      Invariants.check_hidden_extrema_clauses q
+      check_hidden_extrema_clauses q
         ~owners:[1, b, [m]] ~brs [1, ([m], [])] residual in
     let q_m_k_n = order_q [m, 0; k, 1; n, 2; j, 3] [m; n] in
     (match run_shape1 q_m_k_n ~lower:"m<=k" ~n_guard:"0<=n ∧ n<=2" with
@@ -396,7 +407,7 @@ let tests = "Invariants" >::: [
         parse bound2, parse "n2<=max(k, 3)";
       ] in
       let residual = parse "n1<=max(k, 3) ∧ k<=5" in
-      Invariants.check_hidden_extrema_clauses q_k_n12
+      check_hidden_extrema_clauses q_k_n12
         ~owners:[1, b, []] ~brs [1, ([], [])] residual in
     (match run_shape2 "n2<=5" with
      | Some _ -> ()
@@ -407,17 +418,17 @@ let tests = "Invariants" >::: [
     let arm_le = parse "0<=n2 ∧ n2<=0", parse "min(j2, k + -n2)<=0 ∧ 1<=j2" in
     let res_ge = parse "min(j1, n1 + -k)<=0 ∧ 1<=j1" in
     let res_le = parse "min(j2, k + -n2)<=0 ∧ 1<=j2" in
-    (match Invariants.check_hidden_extrema_clauses q_k_n12
+    (match check_hidden_extrema_clauses q_k_n12
              ~owners:[1, b, []] ~brs:[arm_ge] [1, ([], [])] res_ge with
      | Some _ -> ()
      | None -> assert_failure "ge arm alone should pass");
-    (match Invariants.check_hidden_extrema_clauses q_k_n12
+    (match check_hidden_extrema_clauses q_k_n12
              ~owners:[1, b, []] ~brs:[arm_le] [1, ([], [])] res_le with
      | Some _ -> ()
      | None -> assert_failure "le arm alone should pass");
     assert_refused "incompatible sibling arms sharing outer k must fail"
       (fun () ->
-        Invariants.check_hidden_extrema_clauses q_k_n12
+        check_hidden_extrema_clauses q_k_n12
           ~owners:[1, b, []] ~brs:[arm_ge; arm_le] [1, ([], [])] res_ge);
     (* Indirect sibling bound: Arm 1 links residual witness k to l, Arm 2 constrains l alone. *)
     let l = VNam (Int_sort, "l") in
@@ -429,7 +440,7 @@ let tests = "Invariants" >::: [
     ] in
     assert_refused "indirect sibling bound l <= 0 via k = l must be retained and refuse"
       (fun () ->
-        Invariants.check_hidden_extrema_clauses q_kl_n12
+        check_hidden_extrema_clauses q_kl_n12
           ~owners:[1, b, []] ~brs:brs_indirect [1, ([], [])]
           (parse "n1<=max(k, 3) ∧ k<=5"));
     (* Split-conclusion type equality: a = Integer k1 in Arm 1 and a = Integer k2 in Arm 2
@@ -445,7 +456,7 @@ let tests = "Invariants" >::: [
         parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
         parse ("a = Integer k2 ∧ " ^ arm2_concl);
       ] in
-      Invariants.check_hidden_extrema_clauses q_split
+      check_hidden_extrema_clauses q_split
         ~owners:[1, b, []] ~brs [1, ([], [])]
         (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
     assert_refused "split-conclusion a = Integer k1 / a = Integer k2 couples k1 = k2"
@@ -460,7 +471,7 @@ let tests = "Invariants" >::: [
       parse "n1<=5", parse "n1<=max(k, 3)";
       parse "a = Integer n2", [];
     ] in
-    (match Invariants.check_hidden_extrema_clauses q_k_n12
+    (match check_hidden_extrema_clauses q_k_n12
              ~owners:[1, b, []] ~brs:brs_prem_only [1, ([], [])]
              (parse "a = Integer k ∧ n1<=max(k, 3) ∧ k<=5") with
      | Some _ -> ()
@@ -473,7 +484,7 @@ let tests = "Invariants" >::: [
         parse "m<=5", parse "m<=max(k, 3) ∧ k<=5";
         parse ("m<=5 ∧ n=" ^ n_val), parse "a = Integer n";
       ] in
-      Invariants.check_hidden_extrema_clauses q_mn_k
+      check_hidden_extrema_clauses q_mn_k
         ~owners:[1, b, [m]] ~brs [1, ([m], [])]
         (parse "a = Integer k ∧ m<=max(k, 3) ∧ k<=5") in
     (match run_nested_ty "5" with
@@ -484,7 +495,7 @@ let tests = "Invariants" >::: [
     (* Cross-arm admission/witness overlap must stay conservatively refused. *)
     assert_refused "witness k mentioned in sibling premise must be refused"
       (fun () ->
-        Invariants.check_hidden_extrema_clauses q_k_n12
+        check_hidden_extrema_clauses q_k_n12
           ~owners:[1, b, []]
           ~brs:[
             parse "n1<=5", parse "n1<=max(k, 3)";
@@ -497,7 +508,7 @@ let tests = "Invariants" >::: [
       match f () with
       | _ -> assert_failure msg
       | exception Contradiction (Num_sort, err, _, _) ->
-        assert_equal ~printer:Fun.id Invariants.hidden_extremum_msg err in
+        assert_equal ~printer:Fun.id NumDefs.hidden_extremum_msg err in
     let b = VNam (Type_sort, "b") in
     let a = VNam (Type_sort, "a") in
     let c = VNam (Type_sort, "c") in
@@ -529,7 +540,7 @@ let tests = "Invariants" >::: [
       parse "a = Integer n2 ∧ l=n2", parse "a = Integer l ∧ l=n2" in
     let residual = parse "n1<=max(k, 3) ∧ k<=5" in
     let run_decouple brs =
-      Invariants.check_hidden_extrema_clauses q_decouple
+      check_hidden_extrema_clauses q_decouple
         ~owners:[1, b, []] ~brs [1, ([], [])] residual in
     let q_split = order_q [a, 0; c, 0; r, 0; s, 0; k1, 0; k2, 0; n1, 1; n2, 1; n3, 1;
                            j1, 2; j2, 2; i1, 2; i2, 2; l, 2] [n1; n2; n3] in
@@ -543,10 +554,10 @@ let tests = "Invariants" >::: [
             match run_decouple brs with
             | None -> assert_failure (label ^ ": expected fallback replacement")
             | Some replaced ->
-              let st = NumS.satisfiable_exn replaced in
-              let exp = NumS.satisfiable_exn expected_replaced in
+              let st = NumLogic.satisfiable_exn replaced in
+              let exp = NumLogic.satisfiable_exn expected_replaced in
               assert_bool (label ^ ": replacement should match deleting unrelated arm")
-                (NumS.implies_cnj st expected_replaced && NumS.implies_cnj exp replaced))
+                (NumLogic.implies_cnj st expected_replaced && NumLogic.implies_cnj exp replaced))
           ["normal order", [outer_row; first_arm "n1<=5"; unrelated_arm];
            "reversed order", [unrelated_arm; first_arm "n1<=5"; outer_row]];
         assert_refused "widening first arm to n1 <= 6 must still refuse"
@@ -559,7 +570,7 @@ let tests = "Invariants" >::: [
               parse (p2 ^ " ∧ l=n2"), parse "a = Integer l ∧ l=n2";
             ] in
             let res = parse (res_alias ^ " ∧ n1<=max(k, 3) ∧ k<=5") in
-            (match Invariants.check_hidden_extrema_clauses q_decouple
+            (match check_hidden_extrema_clauses q_decouple
                      ~owners:[1, b, []] ~brs:brs_ok [1, ([], [])] res with
              | Some _ -> ()
              | None -> assert_failure ("alias orientation should accept: " ^ res_alias ^ " / " ^ p1));
@@ -570,7 +581,7 @@ let tests = "Invariants" >::: [
             ] in
             assert_refused ("alias orientation with n1 <= 6 must refuse: " ^ res_alias)
               (fun () ->
-                 Invariants.check_hidden_extrema_clauses q_decouple
+                 check_hidden_extrema_clauses q_decouple
                    ~owners:[1, b, []] ~brs:brs_bad [1, ([], [])] res))
           ["a = r", "r = Integer n1", "r = Integer n2";
            "r = a", "r = Integer n1", "r = Integer n2";
@@ -596,7 +607,7 @@ let tests = "Invariants" >::: [
           parse "a = Integer n1 ∧ n1<=5", parse "r = a ∧ a = Integer j ∧ j<=max(k, 3)";
           parse "a = Bool", parse "r = a ∧ a = Bool";
         ] in
-        (match Invariants.check_hidden_extrema_clauses q_decouple
+        (match check_hidden_extrema_clauses q_decouple
                  ~owners:[1, b, []] ~brs:brs_alias [1, ([], [])]
                  (parse "r = a ∧ n1<=max(k, 3) ∧ k<=5") with
          | Some _ -> ()
@@ -613,7 +624,7 @@ let tests = "Invariants" >::: [
             parse "a = Integer n3 ∧ l=n3",
             parse "a = Integer l ∧ l=n3";
           ] in
-          Invariants.check_hidden_extrema_clauses q_split
+          check_hidden_extrema_clauses q_split
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "unrelated arm refining a must not hide incompatible unrefined arms"
@@ -631,7 +642,7 @@ let tests = "Invariants" >::: [
             parse "a = Integer n3 ∧ l=n3",
             parse "a = Integer l ∧ l=n3";
           ] in
-          Invariants.check_hidden_extrema_clauses q_split
+          check_hidden_extrema_clauses q_split
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "compound Pair (a, r) must still couple unrefined r"
@@ -647,7 +658,7 @@ let tests = "Invariants" >::: [
             parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
             parse "a = Integer n2";
           ] in
-          Invariants.check_hidden_extrema_clauses q_split
+          check_hidden_extrema_clauses q_split
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "unrefined a = Integer n2 in Arm 2 must couple k1 = n2 = 0 and fail at n1 = 1"
@@ -662,7 +673,7 @@ let tests = "Invariants" >::: [
             parse "a = Integer n2", parse "k<=5 ∧ n1<=max(k, 3)";
             parse "a = Integer n2", parse "a = Integer n3 ∧ n3<=max(k, 3)";
           ] in
-          Invariants.check_hidden_extrema_clauses q_l2
+          check_hidden_extrema_clauses q_l2
             ~owners:[1, b, [n1; n2]] ~brs [1, ([n1; n2], inv)]
             (parse "n1<=max(k, 3) ∧ k<=4") in
         assert_refused "Layer 2 must not drop n3 = n2 from premise a = Integer n2"
@@ -677,7 +688,7 @@ let tests = "Invariants" >::: [
             [], parse "a = Integer k ∧ k<=5";
             parse guard, parse "k=min(n1, 5) ∧ n1<=k";
           ] in
-          Invariants.check_hidden_extrema_clauses q_outer_ty
+          check_hidden_extrema_clauses q_outer_ty
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "k=min(n1, 5) ∧ n1<=k ∧ k<=5") in
         assert_refused "inherited outer a = Integer k must not let k vary with n1"
@@ -690,7 +701,7 @@ let tests = "Invariants" >::: [
           let brs = [
             parse guard, parse "a = Integer k ∧ k<=5 ∧ k=min(n1, 5) ∧ n1<=k";
           ] in
-          Invariants.check_hidden_extrema_clauses q_outer_ty
+          check_hidden_extrema_clauses q_outer_ty
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "k=min(n1, 5) ∧ n1<=k ∧ k<=5") in
         assert_refused "single-row outer a = Integer k must not let k vary with n1"
@@ -709,7 +720,7 @@ let tests = "Invariants" >::: [
             parse "a = Bool ∧ 0<=n2 ∧ n2<=0",
             parse ("c = Integer k2 ∧ " ^ arm2_concl);
           ] in
-          Invariants.check_hidden_extrema_clauses q_split
+          check_hidden_extrema_clauses q_split
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "s = List (Integer k1) with s = List c must couple c = Integer k1 to k2"
@@ -727,7 +738,7 @@ let tests = "Invariants" >::: [
             parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
             parse ("a = Integer k2 ∧ " ^ arm2_concl);
           ] in
-          Invariants.check_hidden_extrema_clauses q_split
+          check_hidden_extrema_clauses q_split
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "a = s under premise s = Integer k1 must couple a to k2"
@@ -746,7 +757,7 @@ let tests = "Invariants" >::: [
             parse "c = Bool ∧ 0<=n2 ∧ n2<=0",
             parse ("a = Integer k2 ∧ " ^ arm2_concl);
           ] in
-          Invariants.check_hidden_extrema_clauses q_trans
+          check_hidden_extrema_clauses q_trans
             ~owners:[1, b, []] ~brs [1, ([], [])]
             (parse "min(j1, n1 + -k1)<=0 ∧ 1<=j1") in
         assert_refused "transitive a = r ∧ r = Integer k1 must couple k1 = k2"
@@ -762,7 +773,7 @@ let tests = "Invariants" >::: [
               parse "n1<=5", parse "n1<=max(l, 3)";
               parse prem_s, parse "a = Integer l";
             ] in
-            match Invariants.check_hidden_extrema_clauses q_prem_eq
+            match check_hidden_extrema_clauses q_prem_eq
                     ~owners:[1, b, []] ~brs:brs_redundant_prem [1, ([], [])]
                     (parse "n1<=max(l, 3) ∧ l<=5") with
             | Some _ -> ()
@@ -4154,5 +4165,5 @@ let () =
   let chop f =
     try Filename.chop_extension f with Invalid_argument _ -> f in
   let executable = chop (chop executable) in
-  if executable = "InvariantsTest"
+  if executable = "SearchSolveTest"
   then ignore (OUnit.run_test_tt ~verbose:true tests)

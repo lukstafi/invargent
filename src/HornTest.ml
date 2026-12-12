@@ -293,7 +293,7 @@ let tests = "Horn" >::: [
             Out_channel.with_open_text file (fun ch -> output_string ch (bsearch ()));
             with_temp_file ".smt2" (fun out ->
                 with_settings ~output:out (fun () ->
-                    ignore (InvarGenT.process_file ~search:(InvarGenTTest.selected_search ()) ~check:(fun _ -> ()) file));
+                    ignore (InvarGenT.process_file ~check:(fun _ -> ()) file));
                 let text = InvarGenTTest.input_file out in
                 assert_bool ("indices are integers:\n" ^ text) (contains text "(Int Int Int) Bool"))));
 

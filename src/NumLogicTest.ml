@@ -13,12 +13,87 @@ open Aux
 open Defs
 open NumDefs
 (* open Terms *)
-open NumS
+open NumLogic
+open NumLinear
+open NumQuery
+open GuardBudget
+
+let abd_timeout_count = GuardBudget.abd_timeout_count
+let search_max_rows = GuardBudget.search_max_rows
+let abd_candidates_count = SearchConfig.num_abd_candidates_count
+let abd_fail_timeout_count = SearchConfig.num_abd_fail_timeout_count
+let disjelim_rotations = SearchConfig.disjelim_rotations
+let max_subopti_postcond = SearchConfig.max_subopti_postcond
+let more_general = SearchConfig.num_more_general
+let strong_int_pruning = SearchConfig.strong_int_pruning
+let guard_choice = Proposer.guard_choice
+
+let cycle_alias ?(budget = !GuardBudget.abd_timeout_count) ~premise ~hidden opening loc =
+  NumLinear.cycle_alias ~budget ~premise ~hidden opening loc
+
+let common_result_check ?alternatives ~keys ~witnesses ~admissions ~post pre =
+  NumQuery.common_result_check ~max_rows:!GuardBudget.search_max_rows
+    ?alternatives ~keys ~witnesses ~admissions ~post pre
+
+let separating_guard ~variables ~live ~forbidden ~fuel ~accept loc =
+  Invargent_search.NumNeg.separating_guard (SearchWiring.num_env ())
+    ~variables ~live ~forbidden ~fuel ~accept loc
+
+let negation_elim ?upward_of ?rigid_params q ~bvs ~verif_cns bad =
+  Invargent_search.NumNeg.negation_elim ?upward_of ?rigid_params
+    (SearchWiring.num_env ()) q ~bvs ~verif_cns bad
+
+let negation_elim_pre_solved ?upward_of ?rigid_params q ~bvs ~verif_cns bad =
+  Invargent_search.NumNeg.negation_elim_pre_solved ?upward_of ?rigid_params
+    (SearchWiring.num_env ()) q ~bvs ~verif_cns bad
+
+let holds = SearchWiring.Native_num_sort.holds
+let abductive_holds = SearchWiring.Native_num_sort.abductive_holds
+let simplify = SearchWiring.Native_num_sort.simplify
+let prune_redundant q ?allow_weakening ?localvs ?guard ~initstep f =
+  Invargent_search.NumPrune.prune_redundant (SearchWiring.num_env ()) q
+    ?allow_weakening ?localvs ?guard ~initstep f
+let converge = SearchWiring.Native_num_sort.converge
+let transitive_cl = SearchWiring.Native_num_sort.transitive_cl
+
+let disjelim q ?previous ~target_vs ~preserve ~bvs ?(param_bvs = bvs)
+    ?(guess = false) ?(initstep = false) brs =
+  match
+    SearchWiring.Native_num_sort.disjelim q ?previous ~target_vs ~preserve
+      ~bvs ~param_bvs ~guess ~initstep brs
+  with
+  | Ok (sb, exvs, ans, dsj) -> sb, exvs, ans, List.map snd dsj
+  | Error (exn, _) -> raise exn
+
+let abd_result q ~bvs ~xbvs ~upward_of ?(allow_fractional = fun _ -> false)
+    ~nonparam_vars ~discard brs =
+  ignore allow_fractional;
+  let xbvs =
+    List.map (fun (id, vs) ->
+        Invargent_search.Problem.Pred.make ~kind:Invariant id, vs) xbvs in
+  let brs =
+    List.map (fun (is_pos, calls, prem, concl) ->
+        is_pos,
+        List.map (fun (id, sb) ->
+            Invargent_search.Problem.Pred.make ~kind:Invariant id, sb) calls,
+        prem, concl)
+      brs in
+  SearchWiring.Native_num_sort.abd_core
+    ~settings:(SearchWiring.settings_of_globals ())
+    q ~bvs ~xbvs ~upward_of ~nonparam_vars ~discard brs
+
+let abd q ~bvs ~xbvs ~upward_of ?allow_fractional ~nonparam_vars ~discard brs =
+  match
+    abd_result q ~bvs ~xbvs ~upward_of ?allow_fractional
+      ~nonparam_vars ~discard brs
+  with
+  | Ok (ans, flags) -> Defs.restore_solver_flags flags; ans
+  | Error (exn, flags) -> Defs.restore_solver_flags flags; raise exn
 
 let cmp_v v1 v2 = Same_quant
 
-(* Shared #331/#361 conclusion-validation matrix exercised by both NumSTest
-   (legacy NumS.abd) and NumSortTest (native vs oracle parity + cache hits). *)
+(* Shared #331/#361 conclusion-validation matrix exercised by both NumLogicTest
+   and NumSortTest (cache hits). *)
 type validate_case_361 = {
   test_name : string;
   unis_str : string;
@@ -190,7 +265,7 @@ let run_abd q ~bvs branches =
   snd (abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
          ~nonparam_vars:VarSet.empty ~discard:[] branches)
 
-let run_brs ~unis brs =
+let run_brs_result ~unis brs =
   let qc = {q with cmp_v = (fun _ _ -> Same_params);
                    uni_v = (fun v -> VarSet.mem v unis)} in
   let bvs =
@@ -198,8 +273,13 @@ let run_brs ~unis brs =
         VarSet.union acc (VarSet.diff (fvs_formula c) unis))
       VarSet.empty brs in
   let brs = List.map (fun (p, c) -> true, [], p, c) brs in
-  abd qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
+  abd_result qc ~bvs ~xbvs:[] ~upward_of:qc.upward_of ~nonparam_vars:VarSet.empty
     ~discard:[] brs
+
+let run_brs ~unis brs =
+  match run_brs_result ~unis brs with
+  | Ok (ans, _) -> ans
+  | Error (exn, _) -> raise exn
 
 let sorted_result_possible ?alternatives ~keys ~witnesses ~admissions ~post pre =
   match common_result_check ?alternatives ~keys ~witnesses ~admissions ~post pre with
@@ -271,7 +351,7 @@ let quadratic_cycle () =
       | [Eq (_, term, _)] -> term | _ -> assert false) terms in
   [v "i"; v "j"], numeric_formula "0≤j", [field ["i + -1"; "j + -2 i + 1"]]
 
-let tests = "NumS" >::: [
+let tests = "NumLogic" >::: [
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
     let v = VNam (Int_sort, "i") and m = max_int in
     assert_equal (Lin (1,1,v)) (scale_term m 2 (Lin (2,m,v)));
@@ -1507,7 +1587,7 @@ let tests = "NumS" >::: [
           let used =
             let line = List.find (String.starts_with ~prefix:"TRACE guard_work ") lines in
             Scanf.sscanf line "TRACE guard_work used=%d limit=%d" (fun u _ -> u) in
-          outcome, !abd_timeout_flag, !deadcode_flag, guard_budget_intervened budget, used in
+          outcome, !Defs.num_abd_timeout_flag, !deadcode_flag, guard_budget_intervened budget, used in
         (* With ample budget, strict_deadcode_unsat proves deadcode_unsat and
            clears abd_timeout_flag without budget intervention. *)
         let outcome_full, timeout_full, dead_full, intervened_full, used_full = run_case 10000 in
@@ -1708,13 +1788,13 @@ let tests = "NumS" >::: [
         ignore (quantified_clauses_valid ~max_rows:6
                   ~prefix:[Forall (vs ["n1"; "n2"]); Exists (vs ["k1"; "k2"; "k3"; "k4"])]
                   [nf "", nf many_arms]));
-    assert_raises (Invalid_argument "NumS.quantified_clauses_valid: admission variable not bound by Forall")
+    assert_raises (Invalid_argument "NumQuery.quantified_clauses_valid: admission variable not bound by Forall")
       (fun () ->
         ignore (quantified_clauses_valid ~prefix:[Exists (vs ["k"])] [nf "k≤5", nf "k≤5"]));
-    assert_raises (Invalid_argument "NumS.quantified_clauses_valid: post variable not bound in prefix")
+    assert_raises (Invalid_argument "NumQuery.quantified_clauses_valid: post variable not bound in prefix")
       (fun () ->
         ignore (quantified_clauses_valid ~prefix:[Forall (vs ["m"])] [nf "0≤m", nf "k≤m"]));
-    assert_raises (Invalid_argument "NumS.quantified_clauses_valid: overlapping quantifier blocks")
+    assert_raises (Invalid_argument "NumQuery.quantified_clauses_valid: overlapping quantifier blocks")
       (fun () ->
         ignore (quantified_clauses_valid ~prefix:[Forall (vs ["m"]); Exists (vs ["m"])] [])));
   "an extremum arm can settle the last private witness" >:: (fun () ->
@@ -4170,12 +4250,12 @@ let tests = "NumS" >::: [
       r := v;
       Fun.protect ~finally:(fun () -> r := saved) f in
     let ans_cand0 =
-      with_ref NumS.abd_candidates_count 0 (fun () ->
+      with_ref abd_candidates_count 0 (fun () ->
           run_with_discard q_tight ~bvs:(VarSet.singleton vn)
             "2 m ≤ n + 1 ∧ n ≤ 0" "2 m ≤ n + 1") in
     assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans_cand0;
     let ans_rows1 =
-      with_ref NumS.search_max_rows 1 (fun () ->
+      with_ref search_max_rows 1 (fun () ->
           run_with_discard q_tight ~bvs:(VarSet.singleton vn)
             "2 m ≤ n + 1 ∧ n ≤ 0" "2 m ≤ n + 1") in
     assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans_rows1;
@@ -4188,85 +4268,91 @@ let tests = "NumS" >::: [
     assert_bool "unit-coefficient witness keeps relational n <= l + 2 instead of n <= 3"
       (equiv "n ≤ l + 2" ans_unit));
 
-  "numeric flag snapshots preserve the later nonnumeric flags" >:: (fun () ->
+  "numeric flag snapshots preserve nonnumeric and deadcode flags" >:: (fun () ->
     let saved = Defs.save_solver_flags () in
     Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved) (fun () ->
         let early = {Defs.empty_solver_flags with term_fail = true; num_fail = true} in
-        let late = {Defs.empty_solver_flags with iter_timeout = true; num_timeout = true} in
         Defs.restore_solver_flags early;
         let snapshot = Defs.save_solver_flags () in
         assert_equal ~msg:"save all solver flags" early snapshot;
-        let merged = merge_abd_flags snapshot late in
-        assert_equal ~msg:"keep the later nonnumeric flags" {late with num_fail = true} merged;
-        restore_abd_flags merged;
-        assert_equal ~msg:"only restore numeric flags"
-          {early with num_timeout = true} (Defs.save_solver_flags ())));
+        Defs.clear_num_abd_flags ();
+        assert_equal ~msg:"clear_num_abd_flags preserves nonnumeric flags"
+          {early with num_fail = false} (Defs.save_solver_flags ());
+        let ctx = Invargent_search.NumEnv.new_ctx ~nodeadcode:true (SearchWiring.num_env ()) in
+        ctx.flags.deadcode <- false;
+        ctx.flags.num_fail <- true;
+        let num_snap = Invargent_search.NumEnv.save_flags ctx in
+        ctx.flags.deadcode <- true;
+        ctx.flags.num_fail <- false;
+        ctx.flags.num_timeout <- true;
+        Invargent_search.NumEnv.restore_abd_flags ctx num_snap;
+        assert_equal ~msg:"restore_abd_flags preserves deadcode while restoring numeric flags"
+          (true, true, false)
+          (ctx.flags.deadcode, ctx.flags.num_fail, ctx.flags.num_timeout)));
 
-  "#315: NumS.abd clears stale abd_fail_flag even on early refusal" >:: (fun () ->
-    let saved_flags = Defs.save_solver_flags () in
-    Fun.protect ~finally:(fun () -> restore_abd_flags saved_flags) (fun () ->
-        with_nodeadcode true (fun () ->
-            let vn = VNam (Int_sort, "n") in
-            let q = make_q ~unis:[vn] [vn] in
-            let bvs = VarSet.singleton vn in
-            (* 1. Contradictory premise raises Contradiction before Joint.abd runs. *)
-            abd_fail_flag := true;
-            (match abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
-                     ~nonparam_vars:VarSet.empty ~discard:[]
-                     [true, [], numeric_formula "n = 0 ∧ n = 1", numeric_formula "0 ≤ n"] with
-             | _ -> assert_failure "expected Contradiction on unsatisfiable premise"
-             | exception Terms.Contradiction _ ->
-               assert_bool "early Contradiction must clear stale abd_fail_flag"
-                 (not !abd_fail_flag));
-            (* 2. Empty branch list succeeds without calling Joint.abd. *)
-            abd_fail_flag := true;
-            let _, ans = abd q ~bvs ~xbvs:[] ~upward_of:q.upward_of
-                ~nonparam_vars:VarSet.empty ~discard:[] [] in
-            assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
-            assert_bool "empty branch list must clear stale abd_fail_flag"
-              (not !abd_fail_flag);
-            (* 3. Local-universal rotation stays available when discard mentions a
-               downstream existential that the rotation can bind (k = 0 => m = 0). *)
-            let vk = VNam (Int_sort, "k") and vm = VNam (Int_sort, "m") in
-            let q_rot = make_q ~unis:[vk] [vk; vm] in
-            let _, ans_rot = abd q_rot ~bvs:VarSet.empty ~xbvs:[]
-                ~upward_of:q_rot.upward_of ~nonparam_vars:VarSet.empty
-                ~discard:[numeric_formula "m = 0"]
-                [true, [], numeric_formula "k = 0", numeric_formula "m = 0"] in
-            assert_bool "rotation proves k = 0 => m = 0 without implying discarded m = 0"
-              (implies_cnj (satisfiable_exn (numeric_formula "k = 0" @ ans_rot))
-                 (numeric_formula "m = 0") &&
-               not (implies_cnj (satisfiable_exn ans_rot) (numeric_formula "m = 0"))))));
+  "#315: Native_num_sort.abd reports clean num_fail even on early refusal" >:: (fun () ->
+    with_nodeadcode true (fun () ->
+        let vn = VNam (Int_sort, "n") in
+        let q = make_q ~unis:[vn] [vn] in
+        let bvs = VarSet.singleton vn in
+        (* 1. Contradictory premise raises Contradiction before branch search runs. *)
+        (match abd_result q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                 ~nonparam_vars:VarSet.empty ~discard:[]
+                 [true, [], numeric_formula "n = 0 ∧ n = 1", numeric_formula "0 ≤ n"] with
+         | Ok _ -> assert_failure "expected Contradiction on unsatisfiable premise"
+         | Error (Terms.Contradiction _, flags) ->
+           assert_bool "early Contradiction must report clean num_fail"
+             (not flags.num_fail)
+         | Error (exn, _) -> raise exn);
+        (* 2. Empty branch list succeeds with clean num_fail. *)
+        (match abd_result q ~bvs ~xbvs:[] ~upward_of:q.upward_of
+                 ~nonparam_vars:VarSet.empty ~discard:[] [] with
+         | Error (exn, _) -> raise exn
+         | Ok ((_, ans), flags) ->
+           assert_equal ~printer:(Terms.pr_to_str pr_formula) [] ans;
+           assert_bool "empty branch list must report clean num_fail"
+             (not flags.num_fail));
+        (* 3. Local-universal rotation stays available when discard mentions a
+           downstream existential that the rotation can bind (k = 0 => m = 0). *)
+        let vk = VNam (Int_sort, "k") and vm = VNam (Int_sort, "m") in
+        let q_rot = make_q ~unis:[vk] [vk; vm] in
+        let _, ans_rot = abd q_rot ~bvs:VarSet.empty ~xbvs:[]
+            ~upward_of:q_rot.upward_of ~nonparam_vars:VarSet.empty
+            ~discard:[numeric_formula "m = 0"]
+            [true, [], numeric_formula "k = 0", numeric_formula "m = 0"] in
+        assert_bool "rotation proves k = 0 => m = 0 without implying discarded m = 0"
+          (implies_cnj (satisfiable_exn (numeric_formula "k = 0" @ ans_rot))
+             (numeric_formula "m = 0") &&
+           not (implies_cnj (satisfiable_exn ans_rot) (numeric_formula "m = 0")))));
 
   "#383: the seeded failure probe counts a dead extremum case and keeps its sibling" >:: (fun () ->
-    (* The empty-premise branch forces x = k and seeds Joint.abd's failure
-       probe. The premise min(k, 5 - i) ≤ 0 splits into one case per arm:
+    (* The empty-premise branch forces x = k and seeds the failure probe.
+       The premise min(k, 5 - i) ≤ 0 splits into one case per arm:
        k ≤ 0 and 5 ≤ i. The probe's candidate i ≤ 0 kills the 5 ≤ i case
        and leaves the k ≤ 0 case live, so the case counter accepts it.
        A zero fail budget stops the main search. Since the probe finds the
-       failing branch solvable, abd_fail_flag reports a budget stop.
+       failing branch solvable, num_fail reports a budget stop.
        Rejecting the candidate at its first dead case would make the probe
        call the branch unsolvable and clear the flag. *)
-    let saved_flags = Defs.save_solver_flags ()
-    and saved_fail_timeout = !abd_fail_timeout_count in
+    let saved_fail_timeout = !abd_fail_timeout_count in
     Fun.protect ~finally:(fun () ->
-        abd_fail_timeout_count := saved_fail_timeout;
-        Defs.restore_solver_flags saved_flags) (fun () ->
+        abd_fail_timeout_count := saved_fail_timeout) (fun () ->
         with_nodeadcode true (fun () ->
             abd_fail_timeout_count := 0;
             let branch prem concl =
               (if prem = "" then [] else numeric_formula prem), numeric_formula concl in
-            match run_brs ~unis:VarSet.empty
+            match run_brs_result ~unis:VarSet.empty
                     [branch "" "x = k";
                      branch "min(k, 5 + -i) ≤ 0" "i ≤ 0";
                      branch "i ≤ 9" "1 ≤ x";
                      branch "j ≤ 0" "j ≤ i"] with
-            | _ -> assert_failure "expected the zero fail budget to stop abduction"
-            | exception Terms.Suspect _ ->
-              assert_bool "a solvable failing branch keeps abd_fail_flag set"
-                !abd_fail_flag)));
+            | Ok _ -> assert_failure "expected the zero fail budget to stop abduction"
+            | Error (Terms.Suspect _, flags) ->
+              assert_bool "a solvable failing branch keeps num_fail set"
+                flags.num_fail
+            | Error (exn, _) -> raise exn)));
 
-  "#349: probe_joint suspends an active GuardBudget and NumQuery entry points match NumS" >:: (fun () ->
+  "#349: probe_joint suspends an active GuardBudget and NumQuery entry points" >:: (fun () ->
     let saved_flags = Defs.save_solver_flags ()
     and saved_fail_timeout = !abd_fail_timeout_count
     and saved_work = !GuardBudget.guard_abduction_work in
@@ -4370,5 +4456,5 @@ let () =
   let chop f =
     try Filename.chop_extension f with Invalid_argument _ -> f in
   let executable = chop (chop executable) in
-  if executable = "NumSTest"
+  if executable = "NumLogicTest"
   then ignore (OUnit.run_test_tt ~verbose:true tests)

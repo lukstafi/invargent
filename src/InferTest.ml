@@ -43,7 +43,7 @@ let tests = "Infer" >::: [
         List.filter_map (function A (Num_atom a) -> Some a | _ -> None) published_phi in
       assert_bool "published scheme retains interface nonlinear equation n * m = 1"
         (num_phi <> [] &&
-         NumS.implies_cnj (NumS.satisfiable_exn num_phi)
+         NumLogic.implies_cnj (NumLogic.satisfiable_exn num_phi)
            [Eq (Mul [Lin (1, 1, n); Lin (1, 1, m)], Cst (1, 1), loc)]);
       assert_bool "branch-local nonlinear equation stays out of published scheme"
         (not (VarSet.mem local_k (Terms.fvs_formula published_phi)));
@@ -79,7 +79,7 @@ let tests = "Infer" >::: [
           List.filter_map (function A (Num_atom a) -> Some a | _ -> None) published_phi in
         assert_bool (label ^ ": published scheme retains held nonlinear v = t equation")
           (num_phi <> [] &&
-           NumS.implies_cnj (NumS.satisfiable_exn num_phi) [eq]);
+           NumLogic.implies_cnj (NumLogic.satisfiable_exn num_phi) [eq]);
         Option.iter (fun lv ->
             assert_bool (label ^ ": branch-local nonlinear v = t stays out of published scheme")
               (not (VarSet.mem lv (Terms.fvs_formula published_phi))))
@@ -143,7 +143,7 @@ let tests = "Infer" >::: [
         List.filter_map (function A (Num_atom a) -> Some a | _ -> None) mixed_phi in
       assert_bool "linear mixed-sort k = x stays published"
         (mixed_num <> [] &&
-         NumS.implies_cnj (NumS.satisfiable_exn mixed_num) [lin_mixed]);
+         NumLogic.implies_cnj (NumLogic.satisfiable_exn mixed_num) [lin_mixed]);
       (* Coefficient-range fallback emits [k - x + min_int = 0] whose LHS is a
          sum, so the affine rule omits it just as before. *)
       Terms.reset_state ();

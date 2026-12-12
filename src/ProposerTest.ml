@@ -67,26 +67,26 @@ let tests = "Proposer" >::: [
         let driver = Proposer.create () in
         let leaf (tag, fits) =
           Proposer.with_fits fits (fun () ->
-              let mode_tag = match !NumS.guard_choice with
-                | NumS.Ordinary -> "ord"
-                | NumS.Observe r -> r := NumS.Possible; "obs"
-                | NumS.Recover -> "rec" in
+              let mode_tag = match !Proposer.guard_choice with
+                | NumDefs.Ordinary -> "ord"
+                | NumDefs.Observe r -> r := NumDefs.Possible; "obs"
+                | NumDefs.Recover -> "rec" in
               seen_calls := (tag ^ ":" ^ mode_tag) :: !seen_calls;
-              tag ^ ":" ^ mode_tag, fits.guard = NumS.Recover) in
+              tag ^ ":" ^ mode_tag, fits.guard = NumDefs.Recover) in
         let finish (s, _) = Proposer.{ bindings = [s, ([], [], TCons (booltype, []))];
                                        items = []; reusable_schemes = [] } in
         let improve_layer = Proposer.make_layer
             ~on_enter:(fun (tag, fits) ->
                 incr improve_entries;
-                tag, { fits with NumS.guard = NumS.Observe (ref NumS.Unseen) })
+                tag, { fits with NumDefs.guard = NumDefs.Observe (ref NumDefs.Unseen) })
             [
               {
                 switch = Some Strategy.combined_guards;
                 ask = On_answer (fun (tag, fits) incumbent ->
-                    match fits.NumS.guard with
-                    | NumS.Observe seen when !seen = NumS.Possible ->
+                    match fits.NumDefs.guard with
+                    | NumDefs.Observe seen when !seen = NumDefs.Possible ->
                       Some (fun () ->
-                          Tentative ((tag ^ "+cg", { fits with guard = NumS.Recover }), function
+                          Tentative ((tag ^ "+cg", { fits with guard = NumDefs.Recover }), function
                               | Ok cand -> Keep cand
                               | Error _ -> Keep incumbent))
                     | _ -> None);
@@ -96,18 +96,18 @@ let tests = "Proposer" >::: [
                 ask = On_answer (fun (tag, fits) incumbent ->
                     let _, used_combined = Proposer.found_value incumbent in
                     Some (fun () ->
-                        let guard = if used_combined then NumS.Recover else NumS.Ordinary in
+                        let guard = if used_combined then NumDefs.Recover else NumDefs.Ordinary in
                         Tentative ((tag ^ "+vp", { fits with guard }), function
                             | Ok cand -> Keep cand
                             | Error _ -> Keep incumbent)));
               };
             ] in
         Strategy.without [] (fun () ->
-            Proposer.item driver ~finish ~leaf ~layers:[improve_layer] ("base", NumS.ordinary_fits));
+            Proposer.item driver ~finish ~leaf ~layers:[improve_layer] ("base", NumDefs.ordinary_fits));
         assert_equal ~printer:string_of_int 1 !improve_entries;
         assert_equal ~printer:(String.concat "; ")
           ["base:obs"; "base+cg:rec"; "base+vp:rec"] (List.rev !seen_calls);
-        assert_equal NumS.Ordinary !NumS.guard_choice);
+        assert_equal NumDefs.Ordinary !Proposer.guard_choice);
 
     "rewrite returning None still marks switch reached; disabled thunk never runs; inapplicable stays unreached" >:: (fun () ->
         let driver = Proposer.create () in
@@ -222,19 +222,19 @@ let tests = "Proposer" >::: [
         assert_equal None (Hashtbl.find_opt sigma (Extype 3)));
 
     "with_fits restores all three mode references after normal return and exception" >:: (fun () ->
-        let modes = NumS.{ affine = Recover; joint = Observe (ref Unseen); guard = Recover } in
+        let modes = NumDefs.{ affine = Recover; joint = Observe (ref Unseen); guard = Recover } in
         let inside = Proposer.with_fits modes (fun () ->
-            !NumS.affine_search = NumS.Recover && !NumS.guard_choice = NumS.Recover) in
+            !Proposer.affine_search = NumDefs.Recover && !Proposer.guard_choice = NumDefs.Recover) in
         assert_bool "modes active inside with_fits" inside;
-        assert_equal NumS.Ordinary !NumS.affine_search;
-        assert_equal NumS.Ordinary !NumS.joint_search;
-        assert_equal NumS.Ordinary !NumS.guard_choice;
+        assert_equal NumDefs.Ordinary !Proposer.affine_search;
+        assert_equal NumDefs.Ordinary !Proposer.joint_search;
+        assert_equal NumDefs.Ordinary !Proposer.guard_choice;
         (try
            Proposer.with_fits modes (fun () -> raise Exit)
          with Exit -> ());
-        assert_equal NumS.Ordinary !NumS.affine_search;
-        assert_equal NumS.Ordinary !NumS.joint_search;
-        assert_equal NumS.Ordinary !NumS.guard_choice);
+        assert_equal NumDefs.Ordinary !Proposer.affine_search;
+        assert_equal NumDefs.Ordinary !Proposer.joint_search;
+        assert_equal NumDefs.Ordinary !Proposer.guard_choice);
 
     "checker decides in the driver: refuted strategy rolls back to sound strategy (with unchecked negative control)" >:: (fun () ->
         let unsound, sound = sound_and_unsound_candidates () in
@@ -462,16 +462,16 @@ let tests = "Proposer" >::: [
             let driver1 = Proposer.create () in
             let leaf1 step =
               if step = 0 then (
-                Abduction.abd_timeout_flag := true;
-                Abduction.abd_fail_flag := true;
-                Invariants.unfinished_postcond_flag := true;
+                Defs.term_abd_timeout_flag := true;
+                Defs.term_abd_fail_flag := true;
+                Defs.unfinished_postcond_flag := true;
                 raise (NoAnswer (Type_sort, "first", None, dummy_loc)))
               else (
                 (* run_leaf must clear attempt 1's flags before running attempt 2. *)
                 assert_equal Defs.empty_solver_flags (Defs.save_solver_flags ());
-                Invariants.timeout_flag := true;
-                NumS.abd_timeout_flag := true;
-                NumS.abd_fail_flag := true;
+                Defs.iter_timeout_flag := true;
+                Defs.num_abd_timeout_flag := true;
+                Defs.num_abd_fail_flag := true;
                 Defs.deadcode_flag := true;
                 raise (NoAnswer (Num_sort, "retry", None, dummy_loc))) in
             let keep_first_layer = Proposer.make_layer [
@@ -497,8 +497,8 @@ let tests = "Proposer" >::: [
             let driver2 = Proposer.create () in
             let leaf2 step =
               if step = 0 then (
-                Abduction.abd_timeout_flag := true;
-                Invariants.timeout_flag := true;
+                Defs.term_abd_timeout_flag := true;
+                Defs.iter_timeout_flag := true;
                 raise (NoAnswer (Type_sort, "first", None, dummy_loc)))
               else
                 raise (NoAnswer (Num_sort, "clean retry", None, dummy_loc)) in
@@ -519,8 +519,8 @@ let tests = "Proposer" >::: [
             let driver3 = Proposer.create () in
             let leaf3 step =
               if step = 0 then (
-                Abduction.abd_timeout_flag := true;
-                Invariants.timeout_flag := true;
+                Defs.term_abd_timeout_flag := true;
+                Defs.iter_timeout_flag := true;
                 raise (NoAnswer (Type_sort, "first", None, dummy_loc)))
               else "ok" in
             Proposer.item driver3 ~finish ~leaf:leaf3 ~layers:[keep_retry_layer] 0;
@@ -530,10 +530,10 @@ let tests = "Proposer" >::: [
             let driver4 = Proposer.create () in
             let leaf4 step =
               if step = 0 then (
-                NumS.abd_timeout_flag := true;
+                Defs.num_abd_timeout_flag := true;
                 "cand0")
               else (
-                Invariants.timeout_flag := true;
+                Defs.iter_timeout_flag := true;
                 raise (NoAnswer (Type_sort, "competing", None, dummy_loc))) in
             let finish4 _ = raise (NoAnswer (Num_sort, "finish failed", None, dummy_loc)) in
             let deferred_layer = Proposer.make_layer [
@@ -660,69 +660,26 @@ let rec spiral = Step spiral
 |};
         check false "let id x = x\n");
 
-    "#349: SearchConfig, GuardBudget, and Proposer own the aliased runtime ref cells" >:: (fun () ->
-        assert_bool "affine_search" (Proposer.affine_search == NumS.affine_search);
-        assert_bool "joint_search" (Proposer.joint_search == NumS.joint_search);
-        assert_bool "guard_choice" (Proposer.guard_choice == NumS.guard_choice);
-        assert_bool "guard_abduction_work"
-          (GuardBudget.guard_abduction_work == NumS.guard_abduction_work);
-        assert_bool "search_max_rows"
-          (GuardBudget.search_max_rows == NumS.search_max_rows);
-        assert_bool "abd_timeout_count"
-          (GuardBudget.abd_timeout_count == NumS.abd_timeout_count);
-        assert_bool "order_abd_timeout"
-          (SearchConfig.order_abd_timeout == OrderS.abd_timeout_count);
-        assert_bool "order_abd_fail"
-          (SearchConfig.order_abd_fail == OrderS.abd_fail_timeout_count);
-        assert_bool "witness_pool_limit"
-          (SearchConfig.witness_pool_limit == LatticeS.witness_pool_limit);
-        assert_bool "witness_search_steps"
-          (SearchConfig.witness_search_steps == LatticeS.witness_search_steps);
-        assert_bool "last_witness_pool_size"
-          (SearchConfig.last_witness_pool_size == LatticeS.last_witness_pool_size);
-        assert_bool "term_abd_timeout"
-          (SearchConfig.term_abd_timeout == Abduction.timeout_count);
-        assert_bool "more_existential"
-          (SearchConfig.more_existential == DisjElim.more_existential);
-        assert_bool "drop_csts"
-          (SearchConfig.drop_csts == DisjElim.drop_csts);
-        assert_bool "last_solve_pass"
-          (SearchConfig.last_solve_pass == Invariants.last_solve_pass);
-        assert_bool "iterations_timeout"
-          (SearchConfig.iterations_timeout == Invariants.timeout_count);
-        assert_bool "disj_step"
-          (SearchConfig.disj_step == Invariants.disj_step);
-        assert_bool "neg_constrns"
-          (SearchConfig.neg_constrns == Invariants.neg_constrns);
-        assert_bool "reward_constrn"
-          (SearchConfig.reward_constrn == NumS.reward_constrn);
-        assert_bool "prefer_bound_to_local"
-          (SearchConfig.prefer_bound_to_local == NumS.prefer_bound_to_local));
-
     "#349: GuardBudget nested spending, exception restore, and suspension" >:: (fun () ->
         let saved_work = !GuardBudget.guard_abduction_work in
         Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work) (fun () ->
             GuardBudget.guard_abduction_work := 10;
             let outer = GuardBudget.make_guard_search_budget () in
             GuardBudget.with_guard_search_budget outer (fun () ->
-                let spend_via_gb n =
+                let spend_via_gb kind n =
                   match GuardBudget.active_guard_hooks () with
-                  | Some h -> h.spend_work NumDefs.Guard_candidate n
+                  | Some h -> h.spend_work kind n
                   | None -> assert_failure "expected active GuardBudget hooks" in
-                let spend_via_nums n =
-                  match NumS.active_guard_hooks () with
-                  | Some h -> h.spend_work NumDefs.Guard_validate n
-                  | None -> assert_failure "expected active NumS guard hooks" in
-                spend_via_gb 3;
-                spend_via_nums 2;
+                spend_via_gb NumDefs.Guard_candidate 3;
+                spend_via_gb NumDefs.Guard_validate 2;
                 (* Nested inner budget with tighter cap raises and restores outer. *)
                 GuardBudget.guard_abduction_work := 4;
-                let inner = NumS.make_guard_search_budget () in
+                let inner = GuardBudget.make_guard_search_budget () in
                 let raised =
                   try
-                    NumS.with_guard_search_budget inner (fun () ->
-                        spend_via_gb 3;
-                        spend_via_nums 2;
+                    GuardBudget.with_guard_search_budget inner (fun () ->
+                        spend_via_gb NumDefs.Guard_candidate 3;
+                        spend_via_gb NumDefs.Guard_validate 2;
                         false)
                   with NumDefs.Guard_search_limit _ -> true in
                 assert_bool "inner budget exhaustion raises Guard_search_limit" raised;
@@ -735,20 +692,19 @@ let rec spiral = Step spiral
                   try
                     GuardBudget.without_guard_search_budget (fun () ->
                         assert_equal None (GuardBudget.active_guard_hooks ());
-                        assert_equal None (NumS.active_guard_hooks ());
                         raise Not_found)
                   with Not_found -> true in
                 assert_bool "exception propagates through without_guard_search_budget" susp_raised;
                 (* Outer still has exactly 5 of 10 units remaining. *)
-                spend_via_gb 5;
+                spend_via_gb NumDefs.Guard_candidate 5;
                 assert_bool "outer still not intervened at exact limit"
                   (not (GuardBudget.guard_budget_intervened outer));
                 let outer_raised =
-                  try spend_via_nums 1; false
-                  with NumS.Guard_search_limit _ -> true in
+                  try spend_via_gb NumDefs.Guard_validate 1; false
+                  with NumDefs.Guard_search_limit _ -> true in
                 assert_bool "outer budget exhausts on 11th unit" outer_raised;
                 assert_bool "outer budget marked intervened after exhaustion"
-                  (NumS.guard_budget_intervened outer)));
+                  (GuardBudget.guard_budget_intervened outer)));
         assert_equal None (GuardBudget.active_guard_hooks ());
         (* SearchConfig.with_assertion_settings restores cells on exception. *)
         let saved_reward = !SearchConfig.reward_constrn
@@ -762,8 +718,8 @@ let rec spiral = Step spiral
             let raised =
               try
                 SearchConfig.with_assertion_settings ~uses_pos_assertions:true (fun () ->
-                    assert_equal (-1) !NumS.reward_constrn;
-                    assert_equal true !NumS.prefer_bound_to_local;
+                    assert_equal (-1) !SearchConfig.reward_constrn;
+                    assert_equal true !SearchConfig.prefer_bound_to_local;
                     raise Not_found)
               with Not_found -> true in
             assert_bool "with_assertion_settings re-raises exception" raised;

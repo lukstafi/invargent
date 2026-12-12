@@ -956,6 +956,24 @@ module Make
     with (NoAnswer _ | Contradiction _ | Suspect _) as exn ->
       Error (exn, NumEnv.solver_flags_of_ctx ctx)
 
+  let abd_core ~(settings : Settings.t) q ~bvs ?(rigid_params = VarSet.empty)
+      ~xbvs ?(orig_ren = Hashtbl.create 4) ~upward_of ~nonparam_vars
+      ?(required = true) ~discard ?(iter_no = 0) ?site ?(round_int = false) brs =
+    let ctx = NumEnv.new_ctx ~nodeadcode:settings.nodeadcode (E.env ()) in
+    let xbvs = List.map (fun (p, vs) -> Problem.Pred.id p, vs) xbvs in
+    let brs = List.map (fun (is_pos, calls, prem, concl) ->
+        is_pos,
+        List.map (fun (p, sb) -> Problem.Pred.id p, sb) calls,
+        prem, concl) brs in
+    try
+      let res =
+        run_abd_core ctx ~on_joint_stop:settings.on_joint_stop q ~bvs
+          ~rigid_params ~xbvs ~orig_ren ~upward_of ~nonparam_vars ~required
+          ~discard ~iter_no ?site ~round_int brs in
+      Ok (res, NumEnv.solver_flags_of_ctx ctx)
+    with (NoAnswer _ | Contradiction _ | Suspect _) as exn ->
+      Error (exn, NumEnv.solver_flags_of_ctx ctx)
+
   let disjelim q ?previous ~target_vs ~preserve ~bvs ~param_bvs ~guess ~initstep
       brs =
     try

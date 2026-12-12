@@ -22,18 +22,23 @@ let test_case msg test result =
   Terms.reset_state ();
   Infer.reset_state ();
   let target = VNam (Type_sort, "ta") in
+  let to_delta = hvsubst_formula (VarMap.singleton target delta) in
+  let from_delta = hvsubst_formula (VarMap.singleton delta target) in
   try
     Printexc.record_backtrace true;
     let brs = Parser.cn_branches Lexer.token
       (Lexing.from_string test) in
-    (* let preserve = List.fold_left VarSet.union VarSet.empty
-        (List.map (fun (prem,concl) -> fvs_formula (prem@concl)) brs)
-      in *)
-    let _, usb, (vs, ans), _ = DisjElim.disjelim q ~target ~initstep:false
-        ~bvs:VarSet.empty ~param_bvs:VarSet.empty (* ~preserve *)
+    let res = SearchWiring.Host.disjelim
+        ~settings:(SearchWiring.settings_of_globals ())
+        q ~previous:[] ~initstep:false
+        ~bvs:VarSet.empty ~param_bvs:VarSet.empty
         ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true
         ~residuum:[]
-        (List.map (fun (p, c) -> p, p @ c) brs) in
+        (List.map (fun (p, c) -> to_delta p, to_delta (p @ c)) brs) in
+    let _, _, (vs, ans), _ = match res with
+      | Ok r -> r
+      | Error (exn, _) -> raise exn in
+    let ans = from_delta ans in
     ignore (Format.flush_str_formatter ());
     Format.fprintf Format.str_formatter "@[<2>∃%a.@ %a@]"
       (pr_sep_list "," pr_tyvar) vs pr_formula ans;
@@ -44,12 +49,8 @@ let test_case msg test result =
     ignore (Format.flush_str_formatter ());
     Terms.pr_exception Format.str_formatter exn;
     assert_failure (Format.flush_str_formatter ())
-(* with exn -> *)
-(*   Printexc.print_backtrace stdout; *)
-(*   assert_failure (Printexc.to_string exn) *)
 
-
-let tests = "DisjElim" >::: [
+let tests = "TermDisjElim" >::: [
 
   "basic" >::
     (fun () ->
@@ -89,7 +90,7 @@ let tests = "DisjElim" >::: [
            ["Audit"; "HighB"]] with
          | Ok p -> p | Error m -> assert_failure m in
        OrderDefs.with_order poset @@ fun () ->
-       let target = VNam (Type_sort, "ta") in
+       let target = delta in
        let lc = dummy_loc in
        let br1 = [Eqty (TVar target,
                         TCons (CNam "Level", [Alien (Order_term (OrderDefs.Const "Secret"))]),
@@ -97,21 +98,24 @@ let tests = "DisjElim" >::: [
        let br2 = [Eqty (TVar target,
                         TCons (CNam "Level", [Alien (Order_term (OrderDefs.Const "Audit"))]),
                         lc)] in
-       let _, _, (vs, ans), _ = DisjElim.disjelim q ~target ~initstep:true
+       let _, _, (vs, ans), _ = match SearchWiring.Host.disjelim
+           ~settings:(SearchWiring.settings_of_globals ())
+           q ~previous:[] ~initstep:true
            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
            ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
-           [([], br1); ([], br2)] in
+           [([], br1); ([], br2)] with
+         | Ok r -> r | Error (exn, _) -> raise exn in
        let ord_var = match List.find_opt (fun v -> var_sort v = Order_sort) vs with
          | Some v -> v
          | None -> assert_failure ("expected generalized order variable in: " ^ pr_to_str pr_formula ans) in
        let sep = sep_formulas ans in
-       let st = OrderS.satisfiable_exn sep.cnj_ord in
+       let st = OrderLogic.satisfiable_exn (OrderDefs.current_order ()) sep.cnj_ord in
        assert_bool "Internal <= o"
-         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.Const "Internal", OrderDefs.OVar ord_var, lc)]);
+         (OrderLogic.implies_cnj (OrderDefs.current_order ()) st [OrderDefs.Leq (OrderDefs.Const "Internal", OrderDefs.OVar ord_var, lc)]);
        assert_bool "o <= HighA"
-         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighA", lc)]);
+         (OrderLogic.implies_cnj (OrderDefs.current_order ()) st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighA", lc)]);
        assert_bool "o <= HighB"
-         (OrderS.implies_cnj st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighB", lc)]);
+         (OrderLogic.implies_cnj (OrderDefs.current_order ()) st [OrderDefs.Leq (OrderDefs.OVar ord_var, OrderDefs.Const "HighB", lc)]);
 
        (* Mixed order+numeric: an order-unsatisfiable branch does not weaken numeric summary. *)
        let n = VNam (Int_sort, "n") in
@@ -123,10 +127,13 @@ let tests = "DisjElim" >::: [
          Eqty (TVar target, TCons (integertype, [Alien (Num_term (NumDefs.Cst (0, 1)))]), lc);
          A (Order_atom (OrderDefs.Leq (OrderDefs.Const "Public", OrderDefs.Const "HighA", lc)));
        ] in
-       let _, _, (_, mixed_ans), _ = DisjElim.disjelim q ~target ~initstep:true
+       let _, _, (_, mixed_ans), _ = match SearchWiring.Host.disjelim
+           ~settings:(SearchWiring.settings_of_globals ())
+           q ~previous:[] ~initstep:true
            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
            ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
-           [([], dead_br); ([], live_br)] in
+           [([], dead_br); ([], live_br)] with
+         | Ok r -> r | Error (exn, _) -> raise exn in
        let expected_zero =
          Eqty (TVar target, TCons (integertype, [Alien (Num_term (NumDefs.Cst (0, 1)))]), lc) in
        let sep_m = sep_formulas mixed_ans in
@@ -136,7 +143,7 @@ let tests = "DisjElim" >::: [
           || (match VarMap.find_opt target sep_m.cnj_typ with
               | Some (TCons (c, [Alien (Num_term (NumDefs.Cst (0, 1)))]), _) when c = integertype -> true
               | Some (TCons (c, [TVar nv]), _) when c = integertype ->
-                NumS.implies_cnj (NumS.satisfiable_exn sep_m.cnj_num)
+                NumLogic.implies_cnj (NumLogic.satisfiable_exn sep_m.cnj_num)
                   [NumDefs.Eq (NumDefs.Lin (1, 1, nv), NumDefs.Cst (0, 1), lc)]
               | _ -> false)));
 
@@ -147,7 +154,7 @@ let tests = "DisjElim" >::: [
        let poset = match LatticeDefs.build_poset [["Read"]; ["Write"]; ["Admin"]] with
          | Ok p -> p | Error m -> assert_failure m in
        LatticeDefs.with_lattice poset @@ fun () ->
-       let target = VNam (Type_sort, "ta") in
+       let target = delta in
        let lc = dummy_loc in
        let br1 = [Eqty (TVar target,
                         TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Read"))]),
@@ -155,26 +162,29 @@ let tests = "DisjElim" >::: [
        let br2 = [Eqty (TVar target,
                         TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Write"))]),
                         lc)] in
-       let _, _, (vs, ans), _ = DisjElim.disjelim q ~target ~initstep:true
+       let _, _, (vs, ans), _ = match SearchWiring.Host.disjelim
+           ~settings:(SearchWiring.settings_of_globals ())
+           q ~previous:[] ~initstep:true
            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
            ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
-           [([], br1); ([], br2)] in
+           [([], br1); ([], br2)] with
+         | Ok r -> r | Error (exn, _) -> raise exn in
        let lat_var = match List.find_opt (fun v -> var_sort v = Lattice_sort) vs with
          | Some v -> v
          | None -> assert_failure ("expected generalized lattice variable in: " ^ pr_to_str pr_formula ans) in
        let sep = sep_formulas ans in
-       let st = LatticeS.satisfiable_exn sep.cnj_lat in
+       let st = LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) sep.cnj_lat in
        assert_bool "e <= Read join Write"
-         (LatticeS.implies_cnj st [LatticeDefs.Leq (LatticeDefs.LVar lat_var,
+         (LatticeLogic.implies_cnj (LatticeDefs.current_lattice ()) st [LatticeDefs.Leq (LatticeDefs.LVar lat_var,
              LatticeDefs.Join (LatticeDefs.Const "Read", LatticeDefs.Const "Write"), lc)]);
        assert_bool "Read meet Write <= e"
-         (LatticeS.implies_cnj st [LatticeDefs.Leq (
+         (LatticeLogic.implies_cnj (LatticeDefs.current_lattice ()) st [LatticeDefs.Leq (
              LatticeDefs.Meet (LatticeDefs.Const "Read", LatticeDefs.Const "Write"),
              LatticeDefs.LVar lat_var, lc)]);
 
        (* All-dead joint liveness: branch 1 is numerically impossible,
           branch 2 is lattice-impossible -> live_triples is empty, so
-          DisjElim returns empty alien summaries instead of restoring dead branches. *)
+          TermDisjElim returns empty alien summaries instead of restoring dead branches. *)
        let dead_num_br = [
          Eqty (TVar target, TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Read"))]), lc);
          A (Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc)));
@@ -183,10 +193,13 @@ let tests = "DisjElim" >::: [
          Eqty (TVar target, TCons (CNam "Cap", [Alien (Lattice_term (LatticeDefs.Const "Write"))]), lc);
          A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.Const "Admin", LatticeDefs.Const "Read", lc)));
        ] in
-       let _, _, (_, dead_ans), dsj_brs = DisjElim.disjelim q ~target ~initstep:true
+       let _, _, (_, dead_ans), dsj_brs = match SearchWiring.Host.disjelim
+           ~settings:(SearchWiring.settings_of_globals ())
+           q ~previous:[] ~initstep:true
            ~bvs:VarSet.empty ~param_bvs:VarSet.empty
            ~up_of_anchor:(fun _ -> true) ~do_num:true ~guess:true ~residuum:[]
-           [([], dead_num_br); ([], dead_lat_br)] in
+           [([], dead_num_br); ([], dead_lat_br)] with
+         | Ok r -> r | Error (exn, _) -> raise exn in
        let sep_dead = sep_formulas dead_ans in
        assert_equal [] sep_dead.cnj_num;
        assert_equal [] sep_dead.cnj_ord;

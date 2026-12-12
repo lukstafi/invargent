@@ -1,5 +1,5 @@
-; Rewritten search (#349): builds on invargent_shared alone so the compiler
-; rejects any reference to invargent_old_search.
+; Phase-driven search (#349): builds on invargent_shared alone so the
+; compiler rejects any reference to Trace, runtime state, or the driver.
 (library
  (name invargent_search)
  (libraries invargent_shared))

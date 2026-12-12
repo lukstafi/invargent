@@ -7706,7 +7706,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_obs
     ?guard_solver
     ?(on_written_schemes = Contract.refuse)
-    ?(rigid_without_chi = true) ?(extra_layers = []) solver prog =
+    ?(extra_layers = []) solver prog =
   (* The thesis gives [let rec x = e] a meaning only for a value [e], as
      [μx.v]. Refuse any other right-hand side before typing anything: a
      generalized non-value can be used at two instances of its type (#261). *)
@@ -8612,8 +8612,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let run_item source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let reusable_cycle_schemes = Proposer.reusable_cycle_schemes active_driver in
-      if not rigid_without_chi || not (item_has_rigid_written source) then
-        infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi
+      if not (item_has_rigid_written source) then
+        infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
           ~on_written_schemes ~on_holes source rest
       else
         try

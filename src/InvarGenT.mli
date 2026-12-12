@@ -1,8 +1,4 @@
-(** Native CLI, file processing, and inference driver (#349).
-
-    Lives in [invargent_native], below the temporary dual-search composition
-    root [InvarGenT], so callers that only need the default native search can
-    parse, infer, check, and export without linking [invargent_old_search].
+(** CLI, file processing, and inference driver for InvarGenT.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -12,23 +8,7 @@ val version : string
 (** Annotate [let-in] nodes in fallback mode of .ml generation. *)
 val let_in_fallback : bool ref
 
-(** Branch solver invoked after prenexization, normalization, and
-    simplification. *)
-type branch_solver =
-  ?settings:Invargent_search.Settings.t ->
-  ?check_only:Defs.loc list ->
-  ?arms:Infer.arm_premise list ->
-  ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
-  ?written:(int * Terms.typ * Terms.formula) ->
-  ?rigid_params:Defs.VarSet.t ->
-  ?rigid_inhabs:Infer.rigid_inhab list ->
-  uses_pos_assertions:bool ->
-  Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
-  (Terms.formula * Terms.formula) list ->
-  Defs.quant_ops * Terms.formula * (int * Terms.answer) list
-
 val solve_checked_with :
-  ?solve_branches:branch_solver ->
   ?settings:Invargent_search.Settings.t ->
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   Defs.loc list ->
@@ -41,7 +21,6 @@ val solve_checked_with :
   Infer.solution
 
 val solve_checked :
-  ?solve_branches:branch_solver ->
   Defs.loc list ->
   Infer.solver
 
@@ -50,8 +29,9 @@ val default_check_excluded : Defs.loc list -> Infer.solver
 val solver : Infer.solver
 
 (** Single composition root for inference: wires {!Cycles} as an outer
-    {!Proposer} plugin when {!Cycles.enabled} is set, and checks every
-    candidate inside the driver when [check] is true. *)
+    {!Proposer} plugin when {!Cycles.enabled} is set, derives an omitted
+    [solver] from [check_excluded []], and checks every candidate inside
+    the driver when [check] is true. *)
 val infer :
   ?check_excluded:(Defs.loc list -> Infer.solver) ->
   ?solver:Infer.solver ->
@@ -61,7 +41,6 @@ val infer :
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
-  ?rigid_without_chi:bool ->
   ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
   Infer.program ->
   (string * Terms.typ_scheme) list * Terms.annot_item list
@@ -94,8 +73,6 @@ exception Incomplete_program_failed of int
     alone on standard output. Writes no file. A hole that typing skipped
     gets an entry that says so. *)
 val report_holes :
-  ?solve_branches:branch_solver ->
-  ?rigid_without_chi:bool ->
   json:bool ->
   source:string ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
@@ -104,8 +81,6 @@ val report_holes :
   unit
 
 val process_file :
-  ?solve_branches:branch_solver ->
-  ?rigid_without_chi:bool ->
   ?do_sig:bool ->
   ?do_ml:bool ->
   ?overwrite_ml:bool ->
@@ -122,9 +97,6 @@ val set_pow_scaling : float -> unit
 val set_lin_thres_scaling : float -> unit
 
 val cli_options :
-  ?extra_cli:(Arg.key * Arg.spec * Arg.doc) list ->
-  ?solve_branches:(unit -> branch_solver) ->
-  ?rigid_without_chi:(unit -> bool) ->
   unit ->
   ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * (string -> int option)
 
