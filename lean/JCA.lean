@@ -112,3 +112,4 @@ import JCA.FixedAlias.Move
 import JCA.FixedAlias.Fixed
 import JCA.Flow.Run
 import JCA.Flow.Palette
+import JCA.Flow.Parser
