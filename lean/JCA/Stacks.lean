@@ -13,3 +13,4 @@ import JCA.Stacks.Reduction
 import JCA.Stacks.Path
 import JCA.Stacks.Size
 import JCA.Stacks.Clock
+import JCA.Stacks.Weighted
