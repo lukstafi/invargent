@@ -4,3 +4,8 @@ import JCA.Restricted.Search
 import JCA.Restricted.Pinned
 import JCA.Restricted.Ground
 import JCA.Restricted.Greatest
+import JCA.Restricted.Observe
+import JCA.Restricted.Linear
+import JCA.Restricted.Overlay
+import JCA.Restricted.Cuts
+import JCA.Restricted.Synthesis
