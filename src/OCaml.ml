@@ -500,51 +500,66 @@ let extensible_datatypes declared_types dt_constr_names prog =
   let rec fixpoint () =
     let before = !ext in
     let active_owner = Hashtbl.create 32 in
-    let seen_prim_typ = ref false in
+    let cns_epoch = Hashtbl.create 32 in
+    let prim_epoch = ref 0 in
+    let check_sync_point () =
+      (* Generated [let] items use qualified module prefixes; only raw
+         [external let] bodies (and [IPrimTyp] boundaries that flush scope)
+         observe bare OCaml constructor scope. *)
+      let active_closed =
+        Hashtbl.fold (fun _ owner acc ->
+            if CNames.mem owner declared_types && not (CNames.mem owner !ext)
+            then CNames.add owner acc else acc)
+          active_owner CNames.empty in
+      let touched_since_prim d =
+        !prim_epoch > 0 &&
+        Hashtbl.fold (fun m owner acc ->
+            acc || (owner = d && Hashtbl.find_opt cns_epoch m = Some !prim_epoch))
+          active_owner false in
+      CNames.iter (fun d ->
+          if CNames.exists (fun m ->
+                 match Hashtbl.find_opt active_owner m with
+                 | Some e ->
+                   (e <> d && (CNames.mem e !ext || not (CNames.mem e declared_types)))
+                   || (touched_since_prim d
+                       && Option.value ~default:(-1) (Hashtbl.find_opt cns_epoch m) < !prim_epoch)
+                 | None ->
+                   CNames.mem m stdlib_constr_names || touched_since_prim d)
+               (constrs_of_dt d)
+          then ext := CNames.add d !ext)
+        active_closed;
+      let nodes = CNames.diff active_closed !ext in
+      let succs d1 =
+        CNames.fold (fun m acc ->
+            match Hashtbl.find_opt active_owner m with
+            | Some d2 when d2 <> d1 && CNames.mem d2 nodes -> CNames.add d2 acc
+            | _ -> acc)
+          (constrs_of_dt d1) CNames.empty in
+      let state = Hashtbl.create 16 in
+      let rec dfs stack d =
+        match Hashtbl.find_opt state d with
+        | Some 2 -> ()
+        | Some 1 ->
+          let rec mark = function
+            | [] -> ()
+            | x :: xs ->
+              ext := CNames.add x !ext;
+              if x <> d then mark xs in
+          mark stack
+        | _ ->
+          Hashtbl.replace state d 1;
+          CNames.iter (dfs (d :: stack)) (succs d);
+          Hashtbl.replace state d 2 in
+      CNames.iter (fun d -> dfs [] d) nodes in
     List.iter (function
-        | IPrimTyp _ -> seen_prim_typ := true
+        | IPrimTyp _ ->
+          check_sync_point ();
+          incr prim_epoch
         | IValConstr (_, (CNam _ as name), _, _, _, c_n, _, _, _) ->
-          Hashtbl.replace active_owner name c_n
+          Hashtbl.replace active_owner name c_n;
+          Hashtbl.replace cns_epoch name !prim_epoch
         | IPrimVal (_, _, _, Right _, _) ->
-          (* Generated [let] items use qualified module prefixes; only raw
-             [external let] bodies observe bare OCaml constructor scope. *)
-          let active_closed =
-            Hashtbl.fold (fun _ owner acc ->
-                if CNames.mem owner declared_types && not (CNames.mem owner !ext)
-                then CNames.add owner acc else acc)
-              active_owner CNames.empty in
-          CNames.iter (fun d ->
-              if CNames.exists (fun m ->
-                     match Hashtbl.find_opt active_owner m with
-                     | Some e ->
-                       e <> d && (CNames.mem e !ext || not (CNames.mem e declared_types))
-                     | None -> !seen_prim_typ || CNames.mem m stdlib_constr_names)
-                   (constrs_of_dt d)
-              then ext := CNames.add d !ext)
-            active_closed;
-          let nodes = CNames.diff active_closed !ext in
-          let succs d1 =
-            CNames.fold (fun m acc ->
-                match Hashtbl.find_opt active_owner m with
-                | Some d2 when d2 <> d1 && CNames.mem d2 nodes -> CNames.add d2 acc
-                | _ -> acc)
-              (constrs_of_dt d1) CNames.empty in
-          let state = Hashtbl.create 16 in
-          let rec dfs stack d =
-            match Hashtbl.find_opt state d with
-            | Some 2 -> ()
-            | Some 1 ->
-              let rec mark = function
-                | [] -> ()
-                | x :: xs ->
-                  ext := CNames.add x !ext;
-                  if x <> d then mark xs in
-              mark stack
-            | _ ->
-              Hashtbl.replace state d 1;
-              CNames.iter (dfs (d :: stack)) (succs d);
-              Hashtbl.replace state d 2 in
-          CNames.iter (fun d -> dfs [] d) nodes
+          check_sync_point ()
         | _ -> ()) prog;
     if not (CNames.equal before !ext) then fixpoint () in
   fixpoint ();
@@ -1210,6 +1225,11 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
             CNames.mem c_n ctx.qualified_typs
             && not (CNames.mem c_n ctx.extensible_typs)
           | _ -> false) group in
+    (* Flush pending closed-variant opens before an [IPrimTyp] so any opaque
+       constructors introduced by its OCaml expansion shadow earlier source
+       declarations rather than getting overwritten at a later [external let]. *)
+    if List.exists (function IPrimTyp _ -> true | _ -> false) group then
+      sync_closed_scope ctx constrs defined ppf;
     altsyn := true;
     if not use_qualified then
       List.iteri (fun idx item ->

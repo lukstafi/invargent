@@ -3819,7 +3819,22 @@ external let a_x : A = "X"
 |} in
       ignore (compile_exported_ml
                 ~run_suffix:"let () = assert (b = (X true : b)); let _ : a = a_x in ()"
-                opaque_ext_annot));
+                opaque_ext_annot);
+      (* 13. An external type declared after datacons K : A shadows A's K for
+         subsequent external lets without later scope sync overwriting B's K. *)
+      let _, later_prim_annot = infer_source ~check:true {|
+datatype A
+datacons K : A
+external type B = "K of bool"
+external let b : B = "K true"
+datatype C
+datacons K : C
+external let c0 : C = "K"
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (b = (K true : b)); let _ : c = c0 in ()"
+                later_prim_annot));
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
