@@ -12,3 +12,5 @@ import JCA.RationalSearch.Merge
 import JCA.RationalSearch.Program
 import JCA.RationalSearch.Probe
 import JCA.RationalSearch.Compare
+import JCA.RationalSearch.Flatten
+import JCA.RationalSearch.Fast
