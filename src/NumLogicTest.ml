@@ -2703,6 +2703,23 @@ let tests = "NumLogic" >::: [
            numeric_formula "0 <= j1 ∧ 0 <= j2", opt_bad_concl]
           opt_bad_concl));
 
+  "#607: the premise keeps each extremum bound once across passes" >:: (fun () ->
+    let cmp_v = make_cmp q in
+    let cmp_w = order_rows cmp_v in
+    let cnj = numeric_formula
+        "x <= y ∧ y <= x ∧ min(y + -x + 1, z) <= 0 ∧ 0 = max(i, j)" in
+    let (eqs, _, optis, suboptis), _, _, _, _, bounds =
+      solve_get_eqn ~use_quants:Ignore_viol ~cnj ~cmp_v ~cmp_w q.uni_v in
+    let eqn, expected, _, _ =
+      split_flatten ~cmp_v (numeric_formula "x = y ∧ i <= 0 ∧ j <= 0 ∧ z <= 0") in
+    assert_bool "the opposite bounds identify x and y"
+      (List.for_all (fun w -> zero_p (subst_w ~cmp_v eqs w)) eqn);
+    assert_equal 1 (List.length optis);
+    assert_equal [] suboptis;
+    assert_equal ~printer:string_of_int 3 (List.length bounds);
+    assert_bool "z is forced on the second pass while the Opti stays live"
+      (List.for_all (fun w -> List.exists (equal_w ~cmp_v w) bounds) expected));
+
   "#607: a forced Opti equality guards the same branch as an explicit one" >:: (fun () ->
     with_nodeadcode true (fun () ->
         let unis = fvs_formula (numeric_formula "n = m ∧ m = j") in

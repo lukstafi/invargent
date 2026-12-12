@@ -1501,7 +1501,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       (keep_one_nonredund ~index:affine_empty (round_rows (more_ineqn @ ineqn))) in
   
   (solved_eqs, ineqs, optis, suboptis), eqn0, ineqn0, WSet.elements (wset_of_list implicits),
-  !quant_viol_cnj, optis1 @ more_ineqn
+  !quant_viol_cnj, (optis1, more_ineqn)
 
 type num_solution = w_subst * ineqs * optis * suboptis
 
@@ -1513,19 +1513,21 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
   let all_eqn = ref [] in
   let all_ineqn = ref [] in
   let all_quant_viol_cnj = ref [] in
-  let rec loop ((eqs, ineqs, optis, suboptis),
-                eqn0, ineqn0, implicits, quant_viol_cnj, _) =
-    if implicits=[] then (
-      all_eqn := eqn0 @ !all_eqn;
-      all_ineqn := ineqn0 @ !all_ineqn;
-      all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
-      (eqs, ineqs, optis, suboptis))
+  let rec loop bounds ((eqs, ineqs, optis, suboptis as state),
+                       eqn0, ineqn0, implicits, quant_viol_cnj,
+                       (opti_bounds, subopti_bounds)) =
+    (* An Opti supplies both bounds on entry. A Subopti supplies one
+       only on the pass that resolves it, possibly the last pass. *)
+    let bounds = match bounds with
+      | None -> opti_bounds @ subopti_bounds
+      | Some prev -> subopti_bounds @ prev in
+    all_eqn := eqn0 @ !all_eqn;
+    all_ineqn := ineqn0 @ !all_ineqn;
+    all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
+    if implicits = [] then state, bounds
     else (
       all_implicit := implicits @ !all_implicit;
-      all_eqn := eqn0 @ !all_eqn;
-      all_ineqn := ineqn0 @ !all_ineqn;
-      all_quant_viol_cnj := quant_viol_cnj @ !all_quant_viol_cnj;
-      loop
+      loop (Some bounds)
         (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~optis ~suboptis
            ~eqn:implicits
            ~eqs':MonMap.empty
@@ -1533,17 +1535,18 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
   if eqn=[] && (MonMap.is_empty eqs' || (MonMap.is_empty eqs && MonMap.is_empty ineqs)) &&
      ineqn=[] && optis=[] &&
      suboptis=[] && cnj=[] && cnj'=[]
-  then (monmap_merge eqs eqs', ineqs, [], []), [], [], [], []
+  then (monmap_merge eqs eqs', ineqs, [], []), [], [], [], [], []
   else
-    let (eqs,ineqs,optis,suboptis as res) =
-      loop (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
-              ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
-    res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj
+    let res, bounds =
+      loop None
+        (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
+           ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
+    res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj, bounds
 
 let solve ?round_int ?strict ?charge
     ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
     ~cmp_v ~cmp_w uni_v =
-  let res, _, _, implicits, _ =
+  let res, _, _, _, _, _ =
     solve_get_eqn ~use_quants:Ignore_viol ?round_int ?strict ?charge
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
@@ -1581,8 +1584,8 @@ let rec eq_component_root c =
 (* Every equation connects all its variables. Joining each variable to one
    anchor gives that connectivity without building a set for each equation.
    Constant bindings need no entries. *)
-let eq_components ?(extra_eqns=[]) eqs =
-  if MonMap.is_empty eqs && extra_eqns = [] then None
+let eq_components eqs =
+  if MonMap.is_empty eqs then None
   else
     let index = lazy (Hashtbl.create 8) in
     let root index v =
@@ -1615,7 +1618,6 @@ let eq_components ?(extra_eqns=[]) eqs =
         List.iter (fun (m, _) -> link anchor m) terms in
     let add m (terms, _, _) = add_equation m terms in
     MonMap.iter add eqs;
-    List.iter (add []) extra_eqns;
     if Lazy.is_val index then Some (Lazy.force index) else None
 
 let close_vs_with_components components vs =
@@ -1721,7 +1723,7 @@ let implies_case ?(round_int=false) ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn 
    keep the whole disjunction as an obligation at its predicate scope. *)
 let solve_scoped ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
     ~cmp_v ~cmp_w uni_v =
-  let (eqs, ineqs, optis, suboptis as state), eqn, ineqn, implicit, viol =
+  let (eqs, ineqs, optis, suboptis as state), eqn, ineqn, implicit, viol, _ =
     solve_get_eqn ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
       ~cmp_v ~cmp_w uni_v in
   let check is_eq (((vars, _, _), (vars', _, _)) as pair) =

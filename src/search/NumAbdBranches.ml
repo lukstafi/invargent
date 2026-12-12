@@ -299,14 +299,13 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
              let used = fvs_formula prem in
              unsubst (MonMap.filter (fun m _ -> mon_all_in used m) fixed) @ d_eqn in
          try
-           let (d_eqs, d_ineqs, d_optis, d_suboptis), _, _, d_implicit_eqn, _,
+           (* The maps used for guard implication and the rows replayed
+              in validation must include the same forced equations. *)
+           let (d_eqs, d_ineqs, d_optis, d_suboptis), _, _, forced_eqn, _,
                d_extremum_bounds =
-             solve_aux ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
+             solve_get_eqn ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
                ~cmp_v ~cmp_w q.uni_v ~use_quants:Ignore_viol
-               ~eqs:MonMap.empty ~ineqs:MonMap.empty
-               ~eqs':MonMap.empty ~cnj:[] ~cnj':[]
-               ~eqn:d_eqn ~ineqn:d_ineqn
-               ~optis:d_optis ~suboptis:d_suboptis in
+               ~eqn:d_eqn ~ineqn:d_ineqn ~optis:d_optis ~suboptis:d_suboptis in
            let eqn, ineqn, optis, suboptis = split_flatten ~cmp_v concl in
            let concl = List.map (subst_w ~cmp_v d_eqs) eqn, ineqn, optis, suboptis in
            let contr_exc = ref None in
@@ -322,10 +321,10 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                         ~cmp_v ~cmp_w q.uni_v
                         ~eqs:d_eqs ~ineqs:d_ineqs
                         ~eqn:o_eqn ~ineqn:o_ineqn in
-                    let eqn = d_implicit_eqn @ o_eqn @ d_eqn
+                    let eqn = forced_eqn @ o_eqn @ d_eqn
                     and ineqn = d_extremum_bounds @ o_ineqn @ d_ineqn in
                     Some (chi_pos, d_suboptis,
-                          d_eqs, d_implicit_eqn, d_ineqs, (eqn, ineqn), concl)
+                          d_eqs, d_ineqs, (eqn, ineqn), concl)
                   with Terms.Contradiction _ as e ->
                     if ctx.nodeadcode && !contr_exc = None
                     then contr_exc := Some e;
@@ -347,13 +346,13 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
          let contr_exc = ref None in
          let res = map_some
              (fun ((chi_pos, prem_suboptis,
-                    d_eqs, d_implicit_eqn, d_ineqs, (d_eqn, d_ineqn),
+                    d_eqs, d_ineqs, (d_eqn, d_ineqn),
                     (c_eqn, c_ineqn, c_optis, c_suboptis)) as br) ->
                try
                  let (g_eqn, g_ineqn, g_optis, g_suboptis) =
                    List.fold_left
                      (fun (g_eqn, g_ineqn, g_optis, g_suboptis as g_acc)
-                       ((_, _, _, _, _, (d2_eqn, d2_ineqn),
+                       ((_, _, _, _, (d2_eqn, d2_ineqn),
                          (c2_eqn, c2_ineqn, c2_optis, c2_suboptis)) as br2) ->
                        if br == br2 then g_acc
                        else if implies_case
@@ -389,7 +388,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                      with Terms.Contradiction _ -> None in
                  Some ((chi_pos, prem_suboptis, (d_eqn, d_ineqn),
                         (c_eqn, c_ineqn, c_optis, c_suboptis)),
-                       (d_eqs, d_ineqs, d_implicit_eqn), sample)
+                       (d_eqs, d_ineqs), sample)
                with Terms.Contradiction _ as e ->
                  discarded := (chi_pos, d_eqs, d_ineqs,
                                (d_eqn, d_ineqn),
@@ -404,12 +403,12 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
            let brs_n = List.length res in
            let brs_r = ref brs_n in
            let brs_live = ref false in
-           List.map (fun (br, (d_eqs, d_ineqs, d_implicit_eqn), sample) ->
+           List.map (fun (br, (d_eqs, d_ineqs), sample) ->
                let (_, _, (d_eqn, d_ineqn), concl) = br in
                let br_prem_nonlin =
                  List.exists w_has_nonlinear d_eqn ||
                  List.exists w_has_nonlinear d_ineqn in
-               let br_components = eq_components ~extra_eqns:d_implicit_eqn d_eqs in
+               let br_components = eq_components d_eqs in
                let br_vs =
                  VarSet.diff
                    (close_vs_with_components br_components (fvs_sep_w_formula concl))
