@@ -115,3 +115,4 @@ import JCA.RigidCode.Parser
 import JCA.RigidCode.Reduction
 import JCA.RigidCode.Halting
 import JCA.Numbered.Pairs
+import JCA.Numbered.Bits
