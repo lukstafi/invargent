@@ -21,3 +21,4 @@ import JCA.BinarySignature
 import JCA.Certificate.Bounds
 import JCA.Certificate.Paths
 import JCA.Certificate.Trace
+import JCA.Certificate.Pack
