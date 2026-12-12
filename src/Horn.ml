@@ -214,12 +214,14 @@ let new_params args =
 
 (* If two instances have equal parameters, their variables must agree. *)
 let params_determine_vars nums =
-  let vars = fvs_typs nums in
-  let _, copies = Checker.renaming (VarSet.elements vars) in
-  let equal_params = List.map (fun t ->
-      Checker.mk_leaf (Eqty (t, hvsubst_typ copies t, dummy_loc))) nums in
-  let undetermined, _, _ = Checker.one_point vars equal_params in
-  VarSet.is_empty undetermined
+  try
+    let vars = fvs_typs nums in
+    let _, copies = Checker.renaming (VarSet.elements vars) in
+    let equal_params = List.map (fun t ->
+        Checker.mk_leaf (Eqty (t, hvsubst_typ copies t, dummy_loc))) nums in
+    let undetermined, _, _ = Checker.one_point vars equal_params in
+    VarSet.is_empty undetermined
+  with NumDefs.Projection_limit _ -> false
 
 (* Decide which existential types get new parameters: those produced by
    inference, used in exactly one inferred scheme and in no unrewritten
@@ -559,7 +561,10 @@ let abstract_program annot =
     | [] -> List.rev acc, List.rev roots
     | item :: later ->
       let used x = used_later x later in
-      let lattice, item', item_roots = match item with
+      let item_name, item_loc = annot_item_name_loc item in
+      let lattice, item', item_roots =
+        NumDefs.locate_size_limit item_name item_loc @@ fun () ->
+        match item with
         | ILatticeDecl (_, chains, loc) ->
           let lattice = match LatticeDefs.extend_poset lattice chains with
             | Ok p -> p
@@ -725,7 +730,10 @@ let reject_nonlinear_rational annot =
     | Letin (_, _, a, b, _) -> check_expr a; check_expr b
     | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
       check_expr a; check_expr b; check_expr c in
-  List.iter (function
+  List.iter (fun item ->
+      let name, loc = annot_item_name_loc item in
+      NumDefs.locate_size_limit name loc @@ fun () ->
+      match item with
       | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> ()
       | IValConstr (_, _, _, phi, args, _, c_args, _, loc) ->
         List.iter (check_atom loc) phi;
@@ -743,7 +751,7 @@ let reject_nonlinear_rational annot =
         check_choices loc choices;
         check_expr e) annot
 
-let generate_with_lattice annot =
+let generate_with_lattice_located annot =
   reject_nonlinear_rational annot;
   (* Derive the same bounds as the checker before the constructor guards
      become predicates. The integer reading keeps these premises. *)
@@ -751,18 +759,25 @@ let generate_with_lattice annot =
     let saved = !Smt.int_mode in
     Smt.int_mode := false;
     Fun.protect ~finally:(fun () -> Smt.int_mode := saved)
-      (fun () -> Checker.derive_invariants annot) in
+      (fun () -> Checker.derive_invariants ~locate_limit:NumDefs.locate_size_limit annot) in
   let annot', roots = abstract_program annot in
   let saved = !Checker.inhabited_obligations in
   Checker.inhabited_obligations := false;
   let items = Fun.protect
       ~finally:(fun () -> Checker.inhabited_obligations := saved)
-      (fun () -> Checker.generate_with_lattice ~invariants ~values:false annot') in
+      (fun () ->
+         Checker.generate_with_lattice_located
+           ~locate_limit:NumDefs.locate_size_limit ~invariants ~values:false annot') in
+  let items = List.map (fun (x, f, lat, loc) -> x, x, f, lat, loc) items in
   let entries = match !entry with
     | Entry_none -> []
     | Entry_inferred | Entry_any ->
-      List.map (fun r -> "the entry of " ^ r.root, entry_formula r, r.root_lattice) roots in
+      List.map (fun r -> "the entry of " ^ r.root, r.root, entry_formula r, r.root_lattice, r.loc) roots in
   items @ entries, roots, Checker.annotated_sorts annot'
+
+let generate_with_lattice annot =
+  let items, roots, lookup = generate_with_lattice_located annot in
+  List.map (fun (label, _, f, lat, _) -> label, f, lat) items, roots, lookup
 
 let generate annot =
   let items, roots, lookup = generate_with_lattice annot in
@@ -777,7 +792,8 @@ type kind =
   | Quantified_query    (* a quantified constraint in the body *)
 
 type clause = { kind : kind; vars : var_name list; text : string;
-                ob : Checker.obligation; lattice : LatticeDefs.poset }
+                ob : Checker.obligation; lattice : LatticeDefs.poset;
+                item : string; loc : loc }
 
 (* An equation that no substitution satisfies: the premise is false. *)
 let clash = function
@@ -853,7 +869,7 @@ let clause ~lattice kind prems goal_text goal ob =
       if all_bs = [] then text
       else "(forall (" ^ String.concat " " all_bs ^ ") " ^ text ^ ")"
     else Smt.forall vars text in
-  {kind; vars; text; ob; lattice}
+  {kind; vars; text; ob; lattice; item = ""; loc = dummy_loc}
 
 (* Under [∀vs. prem ⟹ f], an equation of [prem] that binds a variable of
    [vs] substitutes it; a premise that no substitution satisfies makes the
@@ -1036,7 +1052,7 @@ let clause_is_nonlinear c =
   List.exists Checker.atom_has_nonlinear c.ob.prems
   || Checker.f_has_nonlinear c.ob.goal
 
-let pr_header ppf ~source ~roots cls =
+let pr_header ppf ?nonlinear ~source ~roots cls =
   let p fmt = Format.fprintf ppf fmt in
   p "; Constrained Horn clauses exported by InvarGenT from %s.@\n" source;
   p "; Type shapes come from InvarGenT's answer; its numeric constraints are@\n";
@@ -1054,7 +1070,10 @@ let pr_header ppf ~source ~roots cls =
        ; the export solved an equation such as 2 n = k for n, these clauses do@\n\
        ; not require the solution to be an integer.@\n"
   else p "; Numbers: Int and Real, according to index sorts.@\n";
-  if List.exists clause_is_nonlinear cls then
+  let is_nonlinear = match nonlinear with
+    | Some b -> b
+    | None -> List.exists clause_is_nonlinear cls in
+  if is_nonlinear then
     p "; Arithmetic: nonlinear.@\n"
 
 (** The clauses of a program, and its roots. Each clause carries the
@@ -1062,16 +1081,22 @@ let pr_header ppf ~source ~roots cls =
 let clauses annot =
   let final_lattice = lattice_of_annot_items annot in
   let k_max = LatticeDefs.poset_const_count final_lattice in
-  let items, roots, lookup = generate_with_lattice annot in
-  let per_item = List.map (fun (x, f, lat) ->
-      lat, Checker.obligations_of [x, f]) items in
-  let all_obligations = List.concat_map snd per_item in
-  let ctors = Checker.collect_constructors ~lookup all_obligations in
+  let items, roots, lookup = generate_with_lattice_located annot in
+  let per_item = List.map (fun (label, loc_name, f, lat, loc) ->
+      loc_name, loc, lat,
+      NumDefs.locate_size_limit loc_name loc (fun () ->
+          Checker.obligations_of [label, f])) items in
+  let ctors =
+    Checker.collect_constructors_grouped ~lookup
+      (List.map (fun (loc_name, loc, _, obs) ->
+           NumDefs.locate_size_limit loc_name loc, obs) per_item) in
   let clauses = Smt.with_types ctors (fun () ->
-      List.concat_map (fun (lat, obs) ->
+      List.concat_map (fun (loc_name, loc, lat, obs) ->
           let k_clause = LatticeDefs.poset_const_count lat in
           Smt.with_horn_lattice_scope ~k_clause ~k_max (fun () ->
-              List.concat_map (clauses_of_obligation ~lattice:lat) obs))
+              NumDefs.locate_size_limit loc_name loc (fun () ->
+                  List.map (fun c -> {c with item = loc_name; loc})
+                    (List.concat_map (clauses_of_obligation ~lattice:lat) obs))))
         per_item) in
   clauses, roots, lookup
 
@@ -1087,18 +1112,27 @@ let export ~source annot =
   let lattice = lattice_of_annot_items annot in
   let k_max = LatticeDefs.poset_const_count lattice in
   let cls, roots, lookup = Smt.with_horn_lattice (fun () -> clauses annot) in
+  let nonlinear =
+    List.exists (fun c ->
+        NumDefs.locate_size_limit c.item c.loc (fun () -> clause_is_nonlinear c))
+      cls in
+  let needs_datatypes = uses_datatypes cls in
+  let export_ctors =
+    if not needs_datatypes then []
+    else
+      Checker.collect_constructors_grouped ~lookup
+        (List.map (fun c -> NumDefs.locate_size_limit c.item c.loc, [c.ob]) cls) in
   let horn_scopes =
     List.filter_map (fun c ->
         let ks = LatticeDefs.poset_const_count c.lattice in
         if ks < k_max then Some ks else None) cls
     |> List.sort_uniq compare in
   Aux.write_file_atomically ~allow_in_place_regular:false !output_file (fun ppf () ->
-      pr_header ppf ~source ~roots cls;
+      pr_header ppf ~nonlinear ~source ~roots cls;
       Format.fprintf ppf "(set-logic HORN)@\n";
-      if uses_datatypes cls then
+      if needs_datatypes then
         Format.fprintf ppf "%s@\n"
-          (Smt.declare_types ~order ~lattice ~horn:true ~horn_scopes
-             (Checker.collect_constructors ~lookup (List.map (fun c -> c.ob) cls)));
+          (Smt.declare_types ~order ~lattice ~horn:true ~horn_scopes export_ctors);
       List.iter (fun pr ->
           Format.fprintf ppf "(declare-fun %s (%s) Bool)@\n" (Smt.pred_sym pr.id)
             (String.concat " " (List.map (fun v -> Smt.smt_sort (var_sort v)) pr.params))) !preds;

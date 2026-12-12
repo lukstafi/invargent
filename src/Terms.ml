@@ -1978,6 +1978,16 @@ let struct_item_name_loc = function
   | PrimTyp (_, tag, _, _, loc)
   | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc
 
+let annot_item_name_loc = function
+  | ILetRecVal (_, x, _, _, _, _, _, loc)
+  | IPrimVal (_, x, _, _, loc) -> x, loc
+  | ILetVal (_, p, _, _, _, _, _, loc) -> item_name_of_pat p, loc
+  | IOrderDecl (_, _, loc) -> "order", loc
+  | ILatticeDecl (_, _, loc) -> "lattice", loc
+  | ITypConstr (_, tag, _, loc)
+  | IPrimTyp (_, tag, _, _, loc)
+  | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
+
 let check_source_sorts items =
   let lookup = index_sorts (List.filter_map (function
       | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->

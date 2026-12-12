@@ -146,7 +146,9 @@ val search_row_charge : t -> string -> int -> unit
 val validate_row_charge : t -> string -> int -> unit
 
 (** Extremum case expansion bounded by [env.knobs.search_max_rows], raising
-    [Terms.NoAnswer] with {!NumLogic.case_split_limit_msg} on exhaustion. *)
+    [Terms.NoAnswer] with {!NumLogic.case_split_limit_msg} on row-limit
+    exhaustion ({!NumDefs.Rows}) and letting other {!NumLogic.Projection_limit}
+    causes propagate unchanged. *)
 val case_split :
   t -> string ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
