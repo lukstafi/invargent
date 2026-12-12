@@ -18,3 +18,4 @@ import JCA.Colouring.Blocks
 import JCA.Colouring.Alignment
 import JCA.Colouring.Two
 import JCA.Colouring.TwoProof
+import JCA.Colouring.TwoSize
