@@ -10,3 +10,4 @@ import JCA.FixedSamples.Assemble
 import JCA.FixedSamples.Pairs
 import JCA.FixedSamples.Closure
 import JCA.FixedSamples.Solve
+import JCA.FixedSamples.Width
