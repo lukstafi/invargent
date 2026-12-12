@@ -143,3 +143,4 @@ import JCA.Counter.Meaning
 import JCA.Counter.Sound
 import JCA.Counter.Write
 import JCA.Counter.Complete
+import JCA.Counter.Hypotheses
