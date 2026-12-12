@@ -14,3 +14,4 @@ import JCA.Constants.Count
 import JCA.Constants.Distinct
 import JCA.Constants.Examples
 import JCA.Constants.Steps
+import JCA.Constants.Minimal
