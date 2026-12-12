@@ -20,7 +20,7 @@ theorem label_inj (i : Fin n) {j k} (eq :
   simp [label] at this
   omega
 
-private theorem split_run {A : Type} {g b : A} (ne : g ≠ b) {i j : Nat} (u v : List A)
+theorem split_run {A : Type} {g b : A} (ne : g ≠ b) {i j : Nat} (u v : List A)
     (eq : List.replicate i g ++ b :: u = List.replicate j g ++ b :: v) : i = j := by
   induction i generalizing j with
   | zero =>

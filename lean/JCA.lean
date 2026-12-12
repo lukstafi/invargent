@@ -63,3 +63,5 @@ import JCA.BitRun
 import JCA.Maximal
 import JCA.GroupRun
 import JCA.Offsets
+import JCA.PairWords.Labels
+import JCA.PairWords.Code
