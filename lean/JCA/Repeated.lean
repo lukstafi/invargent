@@ -1,4 +1,4 @@
-import JCA.Repeated.LiteralSite
+import JCA.Repeated.Stream
 import JCA.Repeated.Pinned
 import JCA.Repeated.Samples
 import JCA.Repeated.Checks
