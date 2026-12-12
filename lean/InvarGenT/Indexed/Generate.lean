@@ -1,4 +1,5 @@
 import InvarGenT.Indexed.Clause
+import InvarGenT.Indexed.Key
 
 namespace InvarGenT.Indexed
 open Symbolic SortModel
@@ -17,6 +18,7 @@ inductive Code where
   | reject
   | letIn (x : Name) (u : TypeExpr) (rhs body : Code)
   | openAt (a : Arm) (u : TypeExpr) (rhs body : Code)
+  | supply (x : Name) (key : Key) (body : Code)
   | hide (xs : List Name) (body : Code)
 
 namespace Code
@@ -34,6 +36,7 @@ def erase : Code → Expr
   | .assertEq _ a b e => .assertEq a.erase b.erase e.erase
   | .letIn x _ rhs body => .letIn (.bind x) rhs.erase body.erase
   | .openAt a _ rhs body => .letIn a.erase rhs.erase body.erase
+  | .supply _ _ e => e.erase
   | .hide _ e => e.erase
 
 def negative : Code → Bool
@@ -65,6 +68,7 @@ def gen (labels : List Nat) (G : Globals) (c : Bool) (Γ : Locals) : Code → Ty
   | .openAt a u rhs body,t =>
     .and (gen labels G false Γ rhs u) (clause labels false G Γ a (k := 0) Fin.elim0
       body.negative u t (fun Γ' => gen labels G c Γ' body t))
+  | .supply x k e,t => k.choose x Γ t (gen labels G c Γ e t)
   | .hide xs e,t =>
     if clear xs Γ t then .ex xs (gen labels G c Γ e t) else impossible
 
@@ -129,6 +133,13 @@ theorem generated (ok : valid ρ (gen labels G c Γ e t)) :
     rw [empty (fun i => ((Fin.elim0 i : Guard).left.erase)),
       empty (fun i => ((Fin.elim0 i : Guard).right.erase))] at test
     exact test
+  | supply x k e ih =>
+    rw [gen] at ok
+    obtain ⟨fresh,h⟩ := k.chooses ok
+    have next := ih (ρ := update [x] ρ (fun _ => k.value ρ)) (Γ := Γ) (t := t) (c := c) h
+    obtain ⟨envEq,tEq⟩ := independent fresh G ρ (fun _ => k.value ρ)
+    rw [envEq,tEq] at next
+    exact next
   | hide xs e ih =>
     rw [gen] at ok
     split at ok
