@@ -87,3 +87,4 @@ import JCA.Front.Choices
 import JCA.Front.Table
 import JCA.Front.Graph
 import JCA.Front.Terms
+import JCA.Front.Family
