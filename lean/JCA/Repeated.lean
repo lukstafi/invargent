@@ -43,3 +43,4 @@ import JCA.Repeated.Slots
 import JCA.Repeated.Change
 import JCA.Repeated.Stable
 import JCA.Repeated.Fixed
+import JCA.Repeated.Plain
