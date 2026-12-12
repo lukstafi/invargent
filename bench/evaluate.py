@@ -128,8 +128,13 @@ Only the Python standard library is needed. Every tool-capturing subprocess
 call reads raw bytes and decodes them as UTF-8 with `backslashreplace` and
 normalized LF newlines through `decode_output`, independent of locale, on
 both normal and timeout paths; `run_split` encodes `str` `stdin` as UTF-8.
-`invargent_rev` inspects `git status --porcelain -- src` as bytes so
-non-UTF-8 filenames do not fail. Every output text file is written as UTF-8,
+`invargent_rev` inspects `git status --porcelain --untracked-files=normal`
+over `dune`, `dune-project`, `src`, `bench`, and `examples` (excluding
+`bench/results`, the default output directory) as raw bytes so non-UTF-8
+filenames do not fail, uncommitted edits in compiler, harness, or corpus
+inputs mark the revision dirty, and a non-zero exit fails closed; edits
+inside `bench/results` or outside those paths (such as `doc/` or `jca/`) do
+not. Every output text file is written as UTF-8,
 while tracked input and artifact readers stay strict UTF-8.
 
 With --export-only, the script runs the manifest's compiler command once
@@ -2160,13 +2165,30 @@ def split_strategies(value):
     return [s.strip() for s in value.split(",") if s.strip()]
 
 
+# Paths whose uncommitted edits change the compiler, harness, or evaluated
+# corpus. `bench/results` holds generated outputs (including `ablation.csv`
+# immediately verified by `--recheck`) and is excluded so writing results does
+# not mark subsequent runs dirty.
+REV_STATUS_PATHSPECS = (
+    "dune",
+    "dune-project",
+    "src",
+    "bench",
+    "examples",
+    ":(exclude)bench/results",
+)
+
+
 def invargent_rev():
     """The commit string written to the header of results.md and ablation.md."""
     git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
-                                    capture_output=True).stdout.strip()
+                                    capture_output=True)
+    head = git("rev-parse", "HEAD")
     # Only whether status printed anything matters, so filenames stay raw bytes.
-    dirty = git("status", "--porcelain", "--", "src")
-    return decode_output(git("rev-parse", "HEAD")) + (
+    status = git("status", "--porcelain", "--untracked-files=normal", "--",
+                 *REV_STATUS_PATHSPECS)
+    dirty = status.returncode != 0 or bool(status.stdout.strip())
+    return decode_output(head.stdout.strip()) + (
         " (uncommitted changes)" if dirty else "")
 
 

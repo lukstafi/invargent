@@ -26,7 +26,7 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 diffing, target matching under the lexer's aliases (checked against
 src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
 locale independence, invalid UTF-8 on normal and timeout paths, binary Git
-reads, and an AST guard over `evaluate.py`), and CLI selection validation for
+reads, `invargent_rev` dirty-tree scope, and an AST guard over `evaluate.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, `floor_division.py`, and
 `setup.sh` (one-solver modes, unsupported-platform exit rules, and argument
 refusal, run against stub tools on PATH).
@@ -6456,6 +6456,136 @@ class ToolOutputDecodingTest(unittest.TestCase):
                     )
 
         self.assertEqual(violations, [], "\n".join(violations))
+
+
+class InvargentRevScopeTest(unittest.TestCase):
+    """Tests for evaluate.invargent_rev() dirty-tree detection."""
+
+    def test_invargent_rev_checks_compiler_harness_and_corpus(self):
+        git_env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith("GIT_")
+        }
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-rev-scope-", dir=temp_parent()
+        ) as repo:
+            def git(*args):
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    env=git_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            def write_file(rel, content):
+                path = os.path.join(repo, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                return path
+
+            git("init")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            write_file(".gitignore", "/examples/*.ml\n")
+            for rel in (
+                "dune",
+                "dune-project",
+                "src/Main.ml",
+                "bench/evaluate.py",
+                "bench/programs.tsv",
+                "bench/results/ablation.csv",
+                "examples/a.gadt",
+                "doc/paper.tex",
+            ):
+                write_file(rel, "v1\n")
+            git("add", ".")
+            git("commit", "-m", "initial")
+            head = git("rev-parse", "HEAD")
+            dirty = f"{head} (uncommitted changes)"
+
+            with mock.patch.dict(os.environ, git_env, clear=True), \
+                 mock.patch.object(evaluate, "ROOT", repo):
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+                for rel in (
+                    "src/Main.ml",
+                    "dune",
+                    "dune-project",
+                    "bench/evaluate.py",
+                    "bench/programs.tsv",
+                    "examples/a.gadt",
+                ):
+                    with self.subTest(modified=rel):
+                        write_file(rel, "v2\n")
+                        try:
+                            self.assertEqual(evaluate.invargent_rev(), dirty)
+                        finally:
+                            git("checkout", "--", rel)
+                        self.assertEqual(evaluate.invargent_rev(), head)
+
+                # Staged edits in bench/ must also mark the revision dirty.
+                with self.subTest(staged="bench/programs.tsv"):
+                    write_file("bench/programs.tsv", "v2\n")
+                    git("add", "bench/programs.tsv")
+                    try:
+                        self.assertEqual(evaluate.invargent_rev(), dirty)
+                    finally:
+                        git("reset", "--hard", "HEAD")
+                    self.assertEqual(evaluate.invargent_rev(), head)
+
+                # Untracked files in evaluated trees still mark dirty even
+                # when user git config hides untracked files by default.
+                git("config", "status.showUntrackedFiles", "no")
+                for rel in (
+                    "examples/a_exact.gadt",
+                    "bench/floor/a.existential.edit.gadt",
+                    "bench/results_extra.py",
+                ):
+                    with self.subTest(untracked=rel):
+                        path = write_file(rel, "extra\n")
+                        try:
+                            self.assertEqual(evaluate.invargent_rev(), dirty)
+                        finally:
+                            os.remove(path)
+                        self.assertEqual(evaluate.invargent_rev(), head)
+
+                # Generated outputs in bench/results/, ignored artifacts under
+                # examples/, and unrelated docs leave the revision clean.
+                write_file("bench/results/ablation.csv", "updated\n")
+                extra_out = write_file("bench/results/export_only.csv", "new\n")
+                ignored_ml = write_file("examples/a.ml", "(* generated *)\n")
+                write_file("doc/paper.tex", "v2\n")
+                try:
+                    self.assertEqual(evaluate.invargent_rev(), head)
+                finally:
+                    os.remove(extra_out)
+                    os.remove(ignored_ml)
+                    git("checkout", "--", "bench/results/ablation.csv", "doc/paper.tex")
+
+    def test_invargent_rev_fails_closed_on_git_status_error(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-git-err-", dir=temp_parent()
+        ) as fake_bin:
+            fake_git = os.path.join(fake_bin, "git")
+            with open(fake_git, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "if sys.argv[1] == 'rev-parse':\n"
+                    "    sys.stdout.buffer.write(b'deadbeef\\n')\n"
+                    "elif sys.argv[1] == 'status':\n"
+                    "    sys.exit(128)\n"
+                )
+            os.chmod(fake_git, 0o755)
+            path_env = fake_bin + os.pathsep + os.environ.get("PATH", "")
+            with mock.patch.dict(os.environ, {"PATH": path_env}):
+                self.assertEqual(
+                    evaluate.invargent_rev(), "deadbeef (uncommitted changes)"
+                )
 
 
 class TestSetupSh(unittest.TestCase):
