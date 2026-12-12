@@ -48,3 +48,5 @@ import JCA.Repeated.Stacks
 import JCA.Repeated.StackCheck
 import JCA.Repeated.StackWrite
 import JCA.Repeated.StackRead
+import JCA.Repeated.Interpreter
+import JCA.Repeated.Tape
