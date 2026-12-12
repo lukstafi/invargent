@@ -14259,6 +14259,47 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
                (LatticeDefs.Leq (LatticeDefs.Const "A", LatticeDefs.LVar v, _)))]); _ }
              when Defs.var_str v = "f" -> ()
            | _ -> assert_failure "expected inner to report only missing atom A ≤ f");
+         "#595: constant equality across a local call" >:::
+         (let lattice outer inner =
+            Printf.sprintf
+              "lattice A, B\n\
+               datatype Cap : lattice\n\
+               external let need_a : ∀e[A ≤ e]. Cap e → Bool = \"fun _ -> true\"\n\
+               let rec outer : ∀e[%s]. Cap e → Cap e = fun x ->\n\
+              \  let rec inner : ∀f[%s]. Cap f → Cap f = fun y -> let _ = need_a y in y in x\n"
+              outer inner in
+          let refuses inner outer src =
+            let missing = ref [] in
+            let on_written_schemes vs =
+              missing := List.filter_map (fun v ->
+                  match v.Contract.outcome with
+                  | Contract.Strengthened (ws, atoms) ->
+                    Some (v.name, Contract.format_strengthened ws atoms)
+                  | _ -> None) vs;
+              Contract.refuse vs in
+            match infer_source ~on_written_schemes src with
+            | _ -> assert_failure "expected rigid contract refusal"
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_equal ~msg ["inner", inner; "outer", outer] !missing;
+              List.iter (fun (_, atom) -> assert_bool msg (contains msg atom)) !missing in
+          let accepts src =
+            let sigs, annot = infer_source src in
+            let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer" sigs) in
+            assert_bool actual (equal_signature_tokens "Cap A → Cap A" actual);
+            check_and_run annot in
+          [
+            "rigid lattice reports both missing equalities" >:: (fun () ->
+              refuses "f = A" "e = A" (lattice "e ≤ A" "f ≤ e"));
+            "rigid order reports both missing equalities" >:: (fun () ->
+              refuses "p = High" "o = High"
+                (ord_preamble ^
+                 "let rec outer : ∀o[o ≤ High]. Lvl o → Lvl o = fun x ->\n\
+                 \  let rec inner : ∀p[p ≤ o]. Lvl p → Lvl p = fun y -> let _ = need_high y in y in x\n"));
+            "flexible lattice specializes" >:: (fun () ->
+              accepts (lattice "e ≤ A ∧ _" "f ≤ e ∧ _"));
+            "exact rigid lattice checks" >:: (fun () ->
+              accepts (lattice "e = A" "f = e"));
+          ]);
          "source printer round-trip preserves flexible bit" >:: (fun () ->
            let roundtrip_src =
              "let f : ∀a[_]. a → a = fun x -> x\n\
