@@ -62,3 +62,4 @@ import JCA.OffsetRun.Sparse
 import JCA.OffsetRun.Heavy
 import JCA.OffsetRun.Universal
 import JCA.OffsetRun.Quartic
+import JCA.OffsetRun.CoupledCover
