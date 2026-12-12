@@ -119,4 +119,4 @@ import JCA.PurePin.Verify
 import JCA.Rational
 import JCA.PurePin.Search
 import JCA.PurePin.Solve
-import JCA.RationalSound.Map
+import JCA.RationalSound
