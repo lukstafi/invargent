@@ -20,3 +20,6 @@ import JCA.Programs.Monadic
 import JCA.Programs.Extension
 import JCA.Programs.Correspondence
 import JCA.Programs.VariableResult
+import JCA.Programs.Relabel
+import JCA.Programs.Slots
+import JCA.Programs.Explicit
