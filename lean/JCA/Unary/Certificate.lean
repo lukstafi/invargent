@@ -40,10 +40,10 @@ def decode (s : System A X) (bs : List Bool) (x : X) :=
 def certificate (s : System A X) (l : X → Nat) :=
   encode (size s) l (support s)
 
-theorem recovered {s : System A X} {l : X → Nat} (fits : ∀ x, l x < 2 ^ size s)
+theorem recovered {s : System A X} {l : X → Nat} (fits : ∀ x ∈ support s, l x < 2 ^ size s)
     {x} (mem : (Sum.inr x : A ⊕ X) ∈ symbols s) :
     decode s (certificate s l) x = l x :=
-  row_at (get_index (mem_collect.mpr mem)) (fits x)
+  row_at (get_index (mem_collect.mpr mem)) (fits x (mem_collect.mpr mem))
 
 /-- Check length equations directly in binary. No word is expanded. -/
 def check (s : System A X) (bs : List Bool) :=
@@ -58,7 +58,7 @@ theorem sound [Subsingleton A] {s : System A X} {bs} (ok : check s bs) :
   instantiate_solves ((check_iff _ _).mp ok).2
 
 theorem accepts {s : System A X} {l : X → Nat} (h : Balanced s l)
-    (fits : ∀ x, l x < 2 ^ size s) : check s (certificate s l) := by
+    (fits : ∀ x ∈ support s, l x < 2 ^ size s) : check s (certificate s l) := by
   apply (check_iff _ _).mpr
   refine ⟨encoded_length ..,?_⟩
   intro p hp
@@ -72,7 +72,7 @@ theorem complete {s : System A X} (yes : Sat s) :
     ∃ bs, bs.length ≤ size s ^ 2 ∧ check s bs := by
   obtain ⟨σ,ok⟩ := yes
   obtain ⟨l,h,fits⟩ := (Small.bounded_iff s).mp ⟨_,balanced ok⟩
-  have verified := accepts h fits
+  have verified := accepts h (fun x _ => fits x)
   exact ⟨_,((check_iff _ _).mp verified).1.symm ▸ quadratic s,verified⟩
 
 theorem exact [Subsingleton A] (s : System A X) :
