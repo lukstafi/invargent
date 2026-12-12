@@ -90,7 +90,9 @@ def expand : Indexed.Num → List Piece
   | .const _ => [⟨[],some (Row.lit 0)⟩]
   | .var x => [⟨[],some (Row.var x)⟩]
   | .app op a b =>
-    limit ((expand a).flatMap fun i => (expand b).flatMap fun j => combine op i j)
+    let left := expand a
+    let right := expand b
+    limit (left.flatMap fun i => right.flatMap fun j => combine op i j)
 
 theorem covers (ρ : Val) (t : Indexed.Num) :
     ∃ c ∈ expand t, Represents ρ (val ρ t) c := by

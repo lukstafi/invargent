@@ -33,7 +33,9 @@ theorem combine_ok {ρ : Val} {m n : Int} {a b : Piece}
   · contradiction
 
 def cross (eq : Bool) (a b : Indexed.Num) :=
-  (Piece.expand a).flatMap fun x => (Piece.expand b).map fun y => combine eq x y
+  let left := Piece.expand a
+  let right := Piece.expand b
+  left.flatMap fun x => right.map fun y => combine eq x y
 
 theorem cross_ok (ρ : Val) (eq : Bool) (a b : Indexed.Num) :
     ∃ c ∈ cross eq a b, holdsAt ρ (if eq then val ρ a = val ρ b else val ρ a ≤ val ρ b) c := by
