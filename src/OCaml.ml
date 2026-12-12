@@ -1049,7 +1049,7 @@ let pr_ty_vars ppf sorts =
   | [s] -> fprintf ppf "'a "
   | sorts ->
     fprintf ppf "(%a) "
-      (pr_sep_list "," (fun ppf v -> fprintf ppf "%c" v))
+      (pr_sep_list "," (fun ppf v -> fprintf ppf "'%c" v))
       (List.mapi (fun i _ -> String.get type_var_names i) sorts)
 
 let pr_numbered_ty_vars ppf sorts =
