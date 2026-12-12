@@ -102,3 +102,75 @@ theorem finite_tests (E : Constraint rank Unit) :
   exact ⟨θ (),eq⟩
 
 end JCA.Infinite.Counter
+
+namespace JCA.Infinite.Counter
+
+def syntaxClock : Nat → Pattern rank Nat
+  | 0 => .node false (fun i => nomatch i)
+  | n+1 => .node true (fun i => if i.val = 0 then .node false (fun j => nomatch j)
+      else syntaxClock n)
+
+def equation (n : Nat) : Eqn rank Nat :=
+  ⟨.hole n, .node true (fun i => if i.val = 0 then syntaxClock n else .hole (n+1))⟩
+
+private theorem syntax_eval (θ : Nat → T) (n : Nat) : eval θ (syntaxClock n) = clock n := by
+  induction n with
+  | zero =>
+    rw [syntaxClock,eval,clock,atom]; congr 1; funext i; exact nomatch i
+  | succ n ih =>
+    rw [syntaxClock,eval,clock,pair]
+    congr 1; funext i
+    split
+    · rw [eval,atom]; congr 1; funext j; exact nomatch j
+    · exact ih
+
+theorem equation_iff (θ : Nat → T) (n : Nat) :
+    eval θ (equation n).lhs = eval θ (equation n).rhs ↔
+      θ n = pair (clock n) (θ (n+1)) := by
+  have value : eval θ (equation n).rhs = pair (clock n) (θ (n+1)) := by
+    unfold equation
+    rw [eval,pair]
+    congr 1
+    funext i
+    split
+    · exact syntax_eval θ n
+    · rfl
+  rw [value]
+  rfl
+
+/-- Finiteness of the equation system matters. The whole sequence
+    has a solution, while no rational valuation solves all equations. -/
+theorem countable_gap :
+    (∃ θ, ∀ n, eval θ (equation n).lhs = eval θ (equation n).rhs) ∧
+    ¬ ∃ η, ∀ n, Rational.eval η (equation n).lhs = Rational.eval η (equation n).rhs := by
+  refine ⟨⟨stream,fun n => (equation_iff _ n).mpr (unroll n)⟩,?_⟩
+  rintro ⟨η,h⟩
+  let θ := fun n => Tree.lift (η n)
+  have run (n : Nat) : θ n = pair (clock n) (θ (n+1)) := by
+    apply (equation_iff θ n).mp
+    unfold θ
+    rw [← lift_eval,← lift_eval,h]
+  have same (n : Nat) : stream n = θ n := by
+    apply Tree.ext
+    intro p
+    induction p generalizing n with
+    | nil => rw [unroll,run]; rfl
+    | cons j p ih =>
+      rw [unroll,run]
+      simp only [pair,Tree.node,Rational.layer]
+      split
+      · split
+        · rfl
+        · exact ih _
+      · rfl
+  exact nonregular ⟨η 0,same 0⟩
+
+theorem finite_subfamily (ns : List Nat) :
+    ∃ η, Rational.Holds (ns.map equation) η := by
+  obtain ⟨η,h⟩ := rational_witness stream (ns.map equation)
+  refine ⟨η,h.holds.mp ?_⟩
+  intro e mem
+  obtain ⟨n,_,rfl⟩ := List.mem_map.mp mem
+  exact (equation_iff _ n).mpr (unroll n)
+
+end JCA.Infinite.Counter
