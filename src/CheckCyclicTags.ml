@@ -5,7 +5,7 @@
    "cyclic". Any other column count, empty program name, duplicate row,
    empty tag segment, duplicate tag, or unknown tag fails closed.
    For each manifest row, parses [<examples-dir>/<name>.gadt] with
-   [InvarGenT.parse], normalizes it with [Infer.normalize_program], and
+   [Driver.parse], normalizes it with [Infer.normalize_program], and
    checks [Cycles.program_has_direct_cycle] against the "cyclic" tag: a
    missing or unparseable fixture, an untagged direct constructor cycle
    (written or inferred), or a "cyclic" tag on a fixture without a direct
@@ -30,7 +30,7 @@ let check_fixture report examples_dir name tags =
       In_channel.with_open_text path (fun ch ->
           let lexbuf = Lexing.from_channel ch in
           Lexing.set_filename lexbuf path;
-          let parsed = InvarGenT.parse lexbuf in
+          let parsed = Driver.parse lexbuf in
           Cycles.program_has_direct_cycle (Infer.normalize_program parsed))
     with
     | true when not tagged_cyclic ->

@@ -44,7 +44,7 @@ val replay_cycle :
 val cycle_fold_opening :
   params:Defs.var_name list -> guard:NumDefs.formula ->
   fields:NumDefs.term list list -> NumDefs.formula -> Defs.loc ->
-  (Defs.var_name * NumS.opening_def) list option
+  (Defs.var_name * NumLinear.opening_def) list option
 
 (** Enlarge a certified cone by exact field preimages until it covers the
     caller domains. *)

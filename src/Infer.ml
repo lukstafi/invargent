@@ -112,12 +112,12 @@ let separate_sep_subst_classified ?(avoid=VarSet.empty) ?keep ?bvs
                     (keep_uni || not (q.uni_v v))) sb in
   let sb_ty = filter cnj_typ in
   let sb_num, _, cnj_num, eq_kinds =
-    NumS.separate_subst_classified q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
+    NumLogic.separate_subst_classified q ~avoid ?keep ~keep_uni ?bvs ~apply cnj_num in
   let sb_num = filter sb_num in
   let sb_ord, _, cnj_ord =
-    OrderS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
+    OrderLogic.separate_subst (OrderDefs.current_order ()) q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_ord in
   let sb_lat, _, cnj_lat =
-    LatticeS.separate_subst q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_lat in
+    LatticeLogic.separate_subst (LatticeDefs.current_lattice ()) q ~avoid ~keep_uni ?keep ?bvs ~apply cnj_lat in
   let more_sb = varmap_merge sb_num (varmap_merge sb_ord sb_lat) in
   let sb = update_sb ~more_sb sb_ty in
   sb, eq_kinds,
@@ -135,9 +135,9 @@ let separate_subst_classified ?avoid ?keep ?bvs ?(keep_uni=false) ~apply q phi =
       (solve ~use_quants:false q phi) in
   assert (VarMap.is_empty cnj_typ);
   sb, eq_kinds,
-  NumS.formula_of_sort cnj_num @
-  OrderS.formula_of_sort cnj_ord @
-  LatticeS.formula_of_sort cnj_lat @ cnj_so
+  NumLogic.formula_of_sort cnj_num @
+  OrderLogic.formula_of_sort cnj_ord @
+  LatticeLogic.formula_of_sort cnj_lat @ cnj_so
 
 let separate_subst ?avoid ?keep ?bvs ?keep_uni ~apply q phi =
   let sb, _, phi =
@@ -153,14 +153,16 @@ let check_sep_sat ?(bound_base = true) sep =
     num_cn = [] ||
     let base_sat =
       if bound_base then
-        try Aux.is_right (NumS.satisfiable ~max_rows:!NumS.search_max_rows num_cn)
-        with NumS.Projection_limit _ -> true
+        try Aux.is_right (NumLogic.satisfiable ~max_rows:!GuardBudget.search_max_rows num_cn)
+        with NumLogic.Projection_limit _ -> true
            | Failure msg when msg = "int_of_big_int" -> true
-      else Aux.is_right (NumS.satisfiable num_cn) in
+      else Aux.is_right (NumLogic.satisfiable num_cn) in
     base_sat &&
-    NumS.satisfiable_sorted ~max_rows:!NumS.search_max_rows num_cn in
-  let ord_sat = ord_cn = [] || Aux.is_right (OrderS.satisfiable ord_cn) in
-  let lat_sat = lat_cn = [] || Aux.is_right (LatticeS.satisfiable lat_cn) in
+    NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows num_cn in
+  let ord_sat =
+    ord_cn = [] || Aux.is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) ord_cn) in
+  let lat_sat =
+    lat_cn = [] || Aux.is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) lat_cn) in
   if num_sat && ord_sat && lat_sat then
     let sort =
       if num_cn = [] && ord_cn = [] && lat_cn = [] then Type_sort
@@ -765,7 +767,7 @@ let necessary_contract gamma anchor body =
     if ready <> [] then close (List.fold_left
         (fun acc (_, part) -> collect acc part) (facts, rest) ready) else
     let shared = VarMap.filter (fun v _ -> VarSet.mem v captured) solved.cnj_typ in
-    let arrow = apply anchor and phi = to_formula shared @ NumS.formula_of_sort solved.cnj_num in
+    let arrow = apply anchor and phi = to_formula shared @ NumLogic.formula_of_sort solved.cnj_num in
     let vs = VarSet.diff (VarSet.union (fvs_typ arrow) (fvs_formula phi)) captured in
     Some (VarSet.elements vs, phi, arrow) in
   try close (collect ([], []) body)
@@ -841,7 +843,7 @@ let guard_context contracts observations =
       | _ -> added, opening :: waiting in
     let added, waiting = List.fold_left open_one ([], []) openings in
     if added <> [] then close (List.rev_append added facts, waiting) else
-    match NumS.satisfiable solved.cnj_num with
+    match NumLogic.satisfiable solved.cnj_num with
     | Left _ -> None
     | Right state -> Some (state, !boundaries) in
   try close (List.fold_left observe ([], []) observations)
@@ -849,7 +851,7 @@ let guard_context contracts observations =
      | Failure msg when msg = "int_of_big_int" -> None
 
 let excludes_comparisons state comparisons =
-  try match NumS.satisfiable ~state comparisons with Left _ -> true | Right _ -> false
+  try match NumLogic.satisfiable ~state comparisons with Left _ -> true | Right _ -> false
   with Failure msg when msg = "int_of_big_int" -> false
 
 let integer_complement = function
@@ -886,7 +888,7 @@ let remaining_comparison mode context conditions =
        None
      | _ :: _ :: _, Probe_boundaries _ ->
        let probes = map_some (fun eq ->
-           try match NumS.satisfiable ~state [eq] with
+           try match NumLogic.satisfiable ~state [eq] with
              | Left _ -> None | Right boundary -> Some boundary
            with Failure msg when msg = "int_of_big_int" -> None) boundaries in
        (match List.filter (fun (_, neg) ->
@@ -938,7 +940,7 @@ let outside_bands loc value bands =
       let i,l,left = alias lo and j,h,right = alias hi in
       add_vars [i;j] vs, Subopti (side l r,side r h,loc)::left::right::phi in
   let vars,atoms = List.fold_left outside (VarSet.singleton x,[link]) bands in
-  vars,NumS.formula_of_sort atoms
+  vars,NumLogic.formula_of_sort atoms
 
 (* None denotes zero, Some i the numeric index at parameter position i.
    A bound enters a round only after every constructor justifies it from
@@ -946,7 +948,7 @@ let outside_bands loc value bands =
 let index_bound args loc (left,right) =
   let term = function
     | None -> NumDefs.Cst (0,1)
-    | Some i -> NumS.num_of (List.nth args i) in
+    | Some i -> NumLogic.num_of (List.nth args i) in
   NumDefs.Leq (term left,term right,loc)
 
 (* Extract numeric facts from a constructor guard without requiring solved
@@ -984,14 +986,14 @@ let constructor_value_bounds decls =
     let next = List.map (fun (name,_,rules,pool) ->
         let checks = List.map (fun (guard,fields,args,loc) ->
             match
-              try Some (NumS.satisfiable (guard @ concat_map (child loc) fields))
-              with NumS.Projection_limit _ -> None
+              try Some (NumLogic.satisfiable (guard @ concat_map (child loc) fields))
+              with NumLogic.Projection_limit _ -> None
             with
             | None -> fun _ -> false
             | Some (Left _) -> fun _ -> true
             | Some (Right state) -> fun bound ->
-              try NumS.implies_cnj state [index_bound args loc bound]
-              with NumS.Projection_limit _ -> false) rules in
+              try NumLogic.implies_cnj state [index_bound args loc bound]
+              with NumLogic.Projection_limit _ -> false) rules in
         let prior = List.assoc name previous in
         name, List.filter (fun bound -> List.mem bound prior ||
             List.for_all (fun check -> check bound) checks) pool)
@@ -1026,15 +1028,36 @@ let rec shallow_atoms acc = function
   | All _ | Or _ | Impl _ | ArmCheck _ -> acc
 
 (* Lightweight evaluation graph built alongside constraint generation when
-   holes are present (#470). Straight-line lambdas and irrefutable [let]s
-   replay with their actual arguments; uninvoked closures contribute nothing.
-   At any branch choice (multi-arm, guarded, or pattern-constrained [match]/
-   [function]/[if] or refutable [let]), replay stops before any alternative
-   can append to an outer hole and marks affected outer holes [Unavailable]
-   while preserving first-guard operand obligations on the scrutinee and
-   lexical holes inside each arm. Closures and ambiguous sets are hash-consed,
-   emitted constraints deduplicate by [oe_id], calls memoize, and step-budget
-   exhaustion also surfaces [Unavailable]. *)
+   holes are present (#470, #543).
+   - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
+     tail-position unconditional first guards, lexical (non-caller-dependent)
+     closures, per-arm replay into non-shadowed match arm bodies and refutable
+     [let] bodies for lexical holes inside those bodies (one arm at a time,
+     keyed by structural branch path), and direct calls to constrained
+     functions whose arguments and (for local [let rec]) captures carry no
+     callback, closure, or branch evidence. Uninvoked closures contribute
+     nothing.
+   - Fail-closed [Unavailable]: any application of [Ov_none] (unknown parameter
+     or unconstrained external), any callback/closure/opaque value passed to an
+     external or opaque callee or inside a constructor, any local [let rec]
+     whose RHS captures or receives a callback/closure/opaque value (collection
+     does not replay local [let rec] bodies), caller-dependent closures
+     crossing a branch choice, refutable [let], or branching/aborting sibling,
+     outer holes captured into, applied to, or returned from a branch, holes in
+     refutable/later guards or shadowed arms under an enclosing call or
+     constructor, non-enclosing [Oe_abort], refutable [let], or non-tail choice
+     [Lam] during collection, bare constrained functions ([Ov_cns_ref]) invoked
+     outside the attachment that emitted their constraints, holes reached
+     through invoked local closures inside [App] or non-tuple [Cons] arguments
+     ([Oe_arg_scope]), and step-budget exhaustion.
+   Closures, recursive definitions, and ambiguous sets are hash-consed, emitted
+   constraints deduplicate by [oe_id], calls memoize, already-unavailable holes
+   skip re-collection, and unchanged reverse-sibling re-walks in
+   [Oe_seq]/[Oe_bag]/[Oe_app] are skipped. *)
+type obs_step =
+  | Step_arm of int * int
+  | Step_refut_let of int
+
 type obs_expr = {
   oe_id : int;
   oe_fvs : string list;
@@ -1058,18 +1081,37 @@ and obs_kind =
   | Oe_hole of hole_observation
   | Oe_abort
   | Oe_seq of obs_expr list * obs_expr option
-  | Oe_var of string
+  | Oe_bag of obs_expr list
+  | Oe_var of string * (int * (bool list * bool) option) option
   | Oe_lam of cnstrnt * obs_arm list * obs_arm list
   | Oe_app of obs_expr * obs_expr
   | Oe_let of string list * string list * obs_expr * obs_expr * bool
   | Oe_letrec of string * obs_expr * obs_expr
-  | Oe_attach of hole_observation list * hole_observation list * obs_expr
+  | Oe_attach of hole_observation list
+      * (obs_step list * hole_observation list) list
+      * hole_observation list * obs_expr
+  | Oe_arg_scope of int list * obs_expr
 
 type obs_val =
   | Ov_none
+  | Ov_unknown
+  | Ov_hole of int
   | Ov_exhausted
+  | Ov_cns_ref of int * int * (bool list * bool) option
+  | Ov_rec_def of rec_def
+  | Ov_cns_rec of int * int * (bool list * bool) option * rec_def * obs_val
+  | Ov_bag of int * int list * obs_val list * bool
   | Ov_ambiguous of int * obs_val list
-  | Ov_lam of int * int * obs_arm list * obs_arm list * (string * obs_val) list * bool
+  | Ov_lam of int * int * obs_arm list * obs_arm list * (string * obs_val) list * bool * bool
+and rec_def = {
+  rd_id : int;
+  rd_cap_vals : obs_val list;
+  rd_has_capture : bool;
+  mutable rd_cyclic : bool;
+  mutable rd_val : obs_val;
+  mutable rd_has_h : bool;
+  mutable rd_caller_dep : bool;
+}
 
 let rec whole_pat_vars = function
   | PVar (x, _) -> [x]
@@ -1079,44 +1121,102 @@ let rec whole_pat_vars = function
 let obs_step_budget = 4096
 let obs_exhausted_msg = "hole requirement replay exceeded step budget"
 let obs_ambiguous_msg = "hole requirement depends on an unresolved branch"
+let obs_external_cb_msg = "hole requirement depends on a constrained function passed as a callback"
+let obs_indirect_target_msg = "hole requirement depends on an invoked local closure"
 
 let obs_val_id = function
   | Ov_none -> 0
   | Ov_exhausted -> -1
-  | Ov_ambiguous (id, _) -> id
-  | Ov_lam (id, _, _, _, _, _) -> id
+  | Ov_unknown -> -2
+  | Ov_hole hid -> -3 - hid
+  | Ov_rec_def rd -> rd.rd_id
+  | Ov_cns_ref (id, _, _)
+  | Ov_cns_rec (id, _, _, _, _)
+  | Ov_bag (id, _, _, _)
+  | Ov_ambiguous (id, _)
+  | Ov_lam (id, _, _, _, _, _, _) -> id
 
-let obs_val_has_holes = function
-  | Ov_none | Ov_exhausted -> false
-  | Ov_ambiguous (_, vs) -> vs <> []
-  | Ov_lam (_, _, _, _, _, has_h) -> has_h
+let rec obs_val_has_holes = function
+  | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> false
+  | Ov_rec_def rd -> rd.rd_has_h
+  | Ov_cns_rec (_, _, _, _, cur) -> obs_val_has_holes cur
+  | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) -> vs <> []
+  | Ov_lam (_, _, _, _, _, has_h, _) -> has_h
 
-let bind_obs_env env whole_names other_names v =
-  let env = List.fold_left (fun acc x -> (x, Ov_none) :: acc) env other_names in
-  List.fold_left (fun acc x -> (x, v) :: acc) env whole_names
+let rec obs_val_caller_dep = function
+  | Ov_lam (_, _, _, _, _, _, caller_dep) -> caller_dep
+  | Ov_rec_def rd -> rd.rd_caller_dep
+  | Ov_cns_rec (_, _, _, _, cur) -> obs_val_caller_dep cur
+  | _ -> false
 
-let bind_obs_none env vars =
-  List.fold_left (fun acc x -> (x, Ov_none) :: acc) env vars
+let bind_obs_unknown env vars =
+  List.fold_left (fun acc x -> (x, Ov_unknown) :: acc) env vars
 
 let collect_hole_vals vs =
-  let add acc v =
+  let seen = ref [] in
+  let rec add acc v =
     match v with
-    | Ov_ambiguous (_, inner) ->
-      List.fold_left (fun a x ->
-          if List.exists (fun y -> obs_val_id y = obs_val_id x) a then a else x :: a)
-        acc inner
+    | Ov_ambiguous (_, inner) | Ov_bag (_, _, inner, _) ->
+      List.fold_left add acc inner
+    | Ov_rec_def rd ->
+      if List.mem rd.rd_id !seen then acc
+      else begin
+        seen := rd.rd_id :: !seen;
+        add acc rd.rd_val
+      end
+    | Ov_cns_rec (_, _, _, _, cur) -> add acc cur
     | _ when obs_val_has_holes v ->
       if List.exists (fun y -> obs_val_id y = obs_val_id v) acc then acc else v :: acc
     | _ -> acc in
   List.sort (fun a b -> compare (obs_val_id a) (obs_val_id b)) (List.fold_left add [] vs)
 
+let collect_bag_info vs =
+  let exhausted = ref false in
+  let has_lam = ref false in
+  let cns_ids = ref [] in
+  let hole_vs = ref [] in
+  let seen_rec = ref [] in
+  let add_cns cid =
+    if not (List.mem cid !cns_ids) then cns_ids := cid :: !cns_ids in
+  let add_hole v =
+    if not (List.exists (fun y -> obs_val_id y = obs_val_id v) !hole_vs) then
+      hole_vs := v :: !hole_vs in
+  let rec scan = function
+    | Ov_none -> ()
+    | Ov_unknown | Ov_hole _ -> has_lam := true
+    | Ov_exhausted -> exhausted := true
+    | Ov_cns_ref (_, cid, _) -> add_cns cid
+    | Ov_rec_def rd ->
+      if not (List.mem rd.rd_id !seen_rec) then begin
+        seen_rec := rd.rd_id :: !seen_rec;
+        List.iter scan rd.rd_cap_vals;
+        scan rd.rd_val
+      end
+    | Ov_cns_rec (_, cid, _, rd, cur) ->
+      add_cns cid;
+      scan (Ov_rec_def rd);
+      scan cur
+    | Ov_bag (_, cids, hvs, hl) ->
+      if hl then has_lam := true;
+      List.iter add_cns cids;
+      List.iter add_hole hvs
+    | Ov_ambiguous (_, hvs) ->
+      has_lam := true;
+      List.iter add_hole hvs
+    | Ov_lam (_, _, _, _, _, has_h, _) as v ->
+      has_lam := true;
+      if has_h then add_hole v in
+  List.iter scan vs;
+  !exhausted,
+  List.sort compare !cns_ids,
+  List.sort (fun a b -> compare (obs_val_id a) (obs_val_id b)) !hole_vs,
+  !has_lam
+
 let captured_obs_entries fvs env =
   List.filter_map (fun x ->
       match List.assoc_opt x env with
-      | Some (Ov_lam (id, _, _, _, _, _) as v) -> Some (x, id, v)
-      | Some Ov_exhausted -> Some (x, -1, Ov_exhausted)
-      | Some (Ov_ambiguous (id, _) as v) -> Some (x, id, v)
-      | _ -> None) fvs
+      | None -> None
+      | Some v -> Some (x, obs_val_id v, v)) fvs
 
 let arm_oes arm =
   let gs = match arm.oa_first_guard with
@@ -1130,37 +1230,134 @@ let is_straight_line_lam arms shadowed_arms =
   | [arm] -> not arm.oa_guarded && not arm.oa_has_prem && not arm.oa_is_neg
   | _ -> false
 
+let rec is_immediate_choice oe =
+  match oe.oe_kind with
+  | Oe_lam (_, arms, shadowed_arms) -> not (is_straight_line_lam arms shadowed_arms)
+  | Oe_seq (_, Some ret) -> is_immediate_choice ret
+  | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) -> is_immediate_choice inner
+  | _ -> false
+
+type reached_summary = {
+  rs_id : int;
+  mutable rs_direct : hole_observation list;
+  mutable rs_children : reached_summary list;
+}
+
 let run_obs_graph ?on_hole_obs recorded root =
   let visits = ref 0 in
   let lam_intern = Hashtbl.create 32 in
+  let rec_def_intern = Hashtbl.create 16 in
+  let caller_dep_intern = Hashtbl.create 32 in
+  let cns_ref_intern = Hashtbl.create 16 in
+  let cns_rec_intern = Hashtbl.create 16 in
+  let bag_intern = Hashtbl.create 16 in
   let amb_intern = Hashtbl.create 16 in
   let next_val_id = ref 0 in
+  let next_summary_id = ref 0 in
   let attached_done = Hashtbl.create 32 in
+  let covered_attach = Hashtbl.create 32 in
+  let tainted_walk_cache = Hashtbl.create 32 in
   let has_holes (lo, hi) oe = oe.oe_lo <= oe.oe_hi && oe.oe_lo <= hi && lo <= oe.oe_hi in
   let intersect (lo1, hi1) (lo2, hi2) = (max lo1 lo2, min hi1 hi2) in
   let set_hole_unavailable msg h =
     if !(h.hole_obs_unavailable) = None then h.hole_obs_unavailable := Some msg in
-  let mark_unavailable_in msg (lo, hi) =
+  let iter_holes_in (lo, hi) f =
     List.iter (fun h ->
-        if lo <= h.hole_id && h.hole_id <= hi then set_hole_unavailable msg h)
+        if lo <= h.hole_id && h.hole_id <= hi then f h)
       recorded in
-  let mark_val_holes_unavailable msg allowed v =
+  let iter_val_holes allowed f v =
     let seen = Hashtbl.create 8 in
-    let rec mark = function
-      | Ov_none | Ov_exhausted -> ()
-      | Ov_ambiguous (_, vs) -> List.iter mark vs
-      | Ov_lam (id, _, arms, _, cap_env, has_h) ->
+    let rec visit = function
+      | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> ()
+      | Ov_rec_def rd ->
+        if not (Hashtbl.mem seen rd.rd_id) then begin
+          Hashtbl.add seen rd.rd_id ();
+          visit rd.rd_val
+        end
+      | Ov_cns_rec (_, _, _, _, cur) -> visit cur
+      | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) -> List.iter visit vs
+      | Ov_lam (id, _, arms, _, cap_env, has_h, _) ->
         if has_h && not (Hashtbl.mem seen id) then begin
           Hashtbl.add seen id ();
           List.iter (fun arm ->
               List.iter (fun oe ->
                   if has_holes allowed oe then
-                    mark_unavailable_in msg (intersect allowed (oe.oe_lo, oe.oe_hi)))
+                    iter_holes_in (intersect allowed (oe.oe_lo, oe.oe_hi)) f)
                 (arm_oes arm))
             arms;
-          List.iter (fun (_, cv) -> mark cv) cap_env
+          List.iter (fun (_, cv) -> visit cv) cap_env
         end in
-    mark v in
+    visit v in
+  let mark_val_holes_unavailable msg allowed v =
+    iter_val_holes allowed (set_hole_unavailable msg) v in
+  let merge_intervals ivs =
+    let sorted = List.sort (fun (a1, b1) (a2, b2) ->
+        let c = compare a1 a2 in if c <> 0 then c else compare b1 b2) ivs in
+    let rec coalesce = function
+      | [] -> []
+      | [x] -> [x]
+      | (a1, b1) :: (a2, b2) :: rest when a2 <= b1 + 1 ->
+        coalesce ((a1, max b1 b2) :: rest)
+      | x :: rest -> x :: coalesce rest in
+    coalesce sorted in
+  let val_intervals_cache = Hashtbl.create 32 in
+  let val_hole_intervals v =
+    let seen = Hashtbl.create 8 in
+    let rec collect acc = function
+      | Ov_none | Ov_unknown | Ov_hole _ | Ov_exhausted | Ov_cns_ref _ -> acc, true
+      | Ov_rec_def rd ->
+        if not rd.rd_has_h then acc, true
+        else if Hashtbl.mem seen rd.rd_id then acc, false
+        else begin
+          Hashtbl.add seen rd.rd_id ();
+          let acc', complete = collect acc rd.rd_val in
+          acc', complete && rd.rd_val <> Ov_none
+        end
+      | Ov_cns_rec (_, _, _, _, cur) -> collect acc cur
+      | Ov_bag (id, _, vs, _) | Ov_ambiguous (id, vs) ->
+        if vs = [] then acc, true
+        else begin
+          match Hashtbl.find_opt val_intervals_cache id with
+          | Some cached -> cached @ acc, true
+          | None ->
+            let raw, complete =
+              List.fold_left (fun (a, c) x ->
+                  let a', c' = collect a x in a', c && c')
+                ([], true) vs in
+            let ivs = merge_intervals raw in
+            if complete then Hashtbl.replace val_intervals_cache id ivs;
+            ivs @ acc, complete
+        end
+      | Ov_lam (id, _, arms, _, cap_env, has_h, _) ->
+        if not has_h then acc, true
+        else begin
+          match Hashtbl.find_opt val_intervals_cache id with
+          | Some cached -> cached @ acc, true
+          | None ->
+            if Hashtbl.mem seen id then acc, false
+            else begin
+              Hashtbl.add seen id ();
+              let own =
+                List.fold_left (fun acc arm ->
+                    List.fold_left (fun acc oe ->
+                        if oe.oe_lo <= oe.oe_hi then (oe.oe_lo, oe.oe_hi) :: acc else acc)
+                      acc (arm_oes arm))
+                  [] arms in
+              let raw, complete =
+                List.fold_left (fun (a, c) (_, cv) ->
+                    let a', c' = collect a cv in a', c && c')
+                  (own, true) cap_env in
+              let ivs = merge_intervals raw in
+              if complete then Hashtbl.replace val_intervals_cache id ivs;
+              ivs @ acc, complete
+            end
+        end in
+    merge_intervals (fst (collect [] v)) in
+  let intersect_intervals allowed ivs =
+    List.filter_map (fun r ->
+        let lo, hi = intersect allowed r in
+        if lo <= hi then Some (lo, hi) else None)
+      ivs in
   let intern_ambiguous vs =
     let hole_vs = collect_hole_vals vs in
     let key = List.map obs_val_id hole_vs in
@@ -1171,6 +1368,70 @@ let run_obs_graph ?on_hole_obs recorded root =
       let v = Ov_ambiguous (!next_val_id, hole_vs) in
       Hashtbl.add amb_intern key v;
       v in
+  let intern_cns_ref cns_id params_opt =
+    match params_opt with
+    | Some ([], true) -> Ov_none
+    | Some ([], false) -> Ov_unknown
+    | _ ->
+      let key = (cns_id, params_opt) in
+      match Hashtbl.find_opt cns_ref_intern key with
+      | Some v -> v
+      | None ->
+        incr next_val_id;
+        let v = Ov_cns_ref (!next_val_id, cns_id, params_opt) in
+        Hashtbl.add cns_ref_intern key v;
+        v in
+  let step_cns_params = function
+    | Some (_ :: rest, ret_sc) -> Some (rest, ret_sc)
+    | Some ([], ret_sc) -> Some ([], ret_sc)
+    | None -> None in
+  let next_param_trusted_scalar = function
+    | Some (s :: _, _) -> s
+    | _ -> false in
+  let intern_cns_rec cns_id params_opt rd cur =
+    let key = (cns_id, params_opt, rd.rd_id, obs_val_id cur) in
+    match Hashtbl.find_opt cns_rec_intern key with
+    | Some v -> v
+    | None ->
+      incr next_val_id;
+      let v = Ov_cns_rec (!next_val_id, cns_id, params_opt, rd, cur) in
+      Hashtbl.add cns_rec_intern key v;
+      v in
+  let intern_bag vs =
+    let exhausted, cns_ids, hole_vs, has_lam = collect_bag_info vs in
+    if exhausted then Ov_exhausted
+    else if cns_ids = [] && hole_vs = [] && not has_lam then Ov_none
+    else
+      let key = (cns_ids, List.map obs_val_id hole_vs, has_lam) in
+      match Hashtbl.find_opt bag_intern key with
+      | Some v -> v
+      | None ->
+        incr next_val_id;
+        let v = Ov_bag (!next_val_id, cns_ids, hole_vs, has_lam) in
+        Hashtbl.add bag_intern key v;
+        v in
+  let bind_obs_env env whole_names other_names v =
+    let env =
+      if other_names = [] then env
+      else
+        let comp = match v with
+          | Ov_none -> Ov_none
+          | Ov_unknown -> Ov_unknown
+          | Ov_exhausted -> Ov_exhausted
+          | Ov_bag _ -> v
+          | _ -> intern_bag [v] in
+        List.fold_left (fun acc x -> (x, comp) :: acc) env other_names in
+    List.fold_left (fun acc x -> (x, v) :: acc) env whole_names in
+  let mark_caller_dep = function
+    | Ov_lam (id, oe_id, arms, shadowed_arms, cap_env, has_h, false) ->
+      (match Hashtbl.find_opt caller_dep_intern id with
+       | Some v -> v
+       | None ->
+         incr next_val_id;
+         let v = Ov_lam (!next_val_id, oe_id, arms, shadowed_arms, cap_env, has_h, true) in
+         Hashtbl.add caller_dep_intern id v;
+         v)
+    | v -> v in
   let intern_lam oe_id fvs arms shadowed_arms env =
     let entries = captured_obs_entries fvs env in
     let key = (oe_id, List.map (fun (x, id, _) -> (x, id)) entries) in
@@ -1183,136 +1444,490 @@ let run_obs_graph ?on_hole_obs recorded root =
         List.exists (fun arm ->
             List.exists (fun oe -> oe.oe_lo <= oe.oe_hi) (arm_oes arm)) arms
         || List.exists (fun (_, v) -> obs_val_has_holes v) cap_env in
-      let v = Ov_lam (!next_val_id, oe_id, arms, shadowed_arms, cap_env, has_h) in
+      let caller_dep = List.exists (fun (_, v) -> obs_val_caller_dep v) cap_env in
+      let v = Ov_lam (!next_val_id, oe_id, arms, shadowed_arms, cap_env, has_h, caller_dep) in
       Hashtbl.add lam_intern key v;
       v in
-  let collect_for_hole env oe =
+  let taint_val_for_branch v =
+    if obs_val_caller_dep v then intern_ambiguous [v] else v in
+  let taint_caller_dep_opt env =
+    if not (List.exists (fun (_, v) -> obs_val_caller_dep v) env)
+    then None
+    else
+      let seen = Hashtbl.create 16 in
+      let changed = ref false in
+      let env' =
+        List.map (fun (x, v) ->
+            if Hashtbl.mem seen x then (x, v)
+            else begin
+              Hashtbl.add seen x ();
+              if obs_val_caller_dep v then begin
+                changed := true;
+                (x, intern_ambiguous [v])
+              end else (x, v)
+            end)
+          env in
+      if !changed then Some env' else None in
+  let taint_caller_dep env =
+    match taint_caller_dep_opt env with
+    | Some env' -> env'
+    | None -> env in
+  let env_key_for fvs env =
+    List.map (fun (x, id, _) -> (x, id)) (captured_obs_entries fvs env) in
+  let intern_rec_def letrec_oe_id env x rhs =
+    let outer_fvs = List.filter (fun y -> y <> x) rhs.oe_fvs in
+    let rhs_outer = captured_obs_entries outer_fvs env in
+    let key = (letrec_oe_id, List.map (fun (y, id, _) -> (y, id)) rhs_outer) in
+    let rd =
+      match Hashtbl.find_opt rec_def_intern key with
+      | Some rd -> rd
+      | None ->
+        incr next_val_id;
+        let rd = {
+          rd_id = !next_val_id;
+          rd_cap_vals = List.map (fun (_, _, v) -> v) rhs_outer;
+          rd_has_capture = outer_fvs <> [];
+          rd_cyclic = false;
+          rd_val = Ov_none;
+          rd_has_h = rhs.oe_lo <= rhs.oe_hi
+                     || List.exists (fun (_, _, v) -> obs_val_has_holes v) rhs_outer;
+          rd_caller_dep = List.exists (fun (_, _, v) -> obs_val_caller_dep v) rhs_outer;
+        } in
+        Hashtbl.add rec_def_intern key rd;
+        rd in
+    rd, (x, Ov_rec_def rd) :: env in
+  let is_rec_cycle rd = function
+    | Ov_rec_def rd' | Ov_cns_rec (_, _, _, rd', _) -> rd'.rd_id = rd.rd_id
+    | _ -> false in
+  let rec_def_is_cyclic rd =
+    let rec follow seen cur =
+      match cur with
+      | Ov_rec_def rd' ->
+        rd'.rd_cyclic || List.mem rd'.rd_id seen || follow (rd'.rd_id :: seen) rd'.rd_val
+      | Ov_cns_rec (_, _, _, rd', inner) ->
+        rd'.rd_cyclic || follow seen inner
+      | _ -> false in
+    rd.rd_cyclic || follow [rd.rd_id] rd.rd_val in
+  let lookup_var env x cns_ref_opt =
+    match List.assoc_opt x env with
+    | Some (Ov_rec_def rd) ->
+      (match cns_ref_opt with
+       | Some (cns_id, params_opt) -> intern_cns_rec cns_id params_opt rd (Ov_rec_def rd)
+       | None -> Ov_rec_def rd)
+    | Some Ov_none ->
+      (match cns_ref_opt with
+       | Some (cns_id, params_opt) -> intern_cns_ref cns_id params_opt
+       | None -> Ov_none)
+    | Some Ov_unknown | None ->
+      (match cns_ref_opt with
+       | Some (cns_id, params_opt) -> intern_cns_ref cns_id params_opt
+       | None -> Ov_unknown)
+    | Some v -> v in
+  let collect_for_hole ~path ~single_target env oe =
     let emitted = Hashtbl.create 32 in
     let atoms = ref [] in
+    let visited_attaches = ref [] in
+    (* Each frame carries its 1-based stack depth and [used_outer] flag.
+       Two stacks in the same collection share their common ancestor as a
+       physical tail, so [mark_outer_scopes] aligns depths in O(diff) steps. *)
+    let open_attaches : (int * bool ref) list ref = ref [] in
+    let applied_cns_stack : int list ref list ref = ref [] in
     let active_cache = Hashtbl.create 32 in
     let steps = ref 0 in
     let unavailable = ref None in
     let set_unavail msg = if !unavailable = None then unavailable := Some msg in
     let emit id cns =
       if not (Hashtbl.mem emitted id) then begin
-        Hashtbl.add emitted id ();
+        Hashtbl.add emitted id !open_attaches;
         atoms := List.fold_left shallow_atoms !atoms cns
       end in
+    let mark_outer_scopes cur emit_scopes =
+      let rec drop_to d = function
+        | (fd, _) :: rest when fd > d -> drop_to d rest
+        | s -> s in
+      let rec mark_above d = function
+        | (fd, used_outer) :: rest when fd > d ->
+          used_outer := true;
+          mark_above d rest
+        | s -> s in
+      let rec sync s1 s2 =
+        if s1 == s2 then ()
+        else match s1, s2 with
+          | (_, used_outer) :: r1, _ :: r2 ->
+            used_outer := true;
+            sync r1 r2
+          | (_, used_outer) :: r1, [] ->
+            used_outer := true;
+            sync r1 []
+          | [], _ -> () in
+      match cur, emit_scopes with
+      | [], _ -> ()
+      | _, [] -> List.iter (fun (_, u) -> u := true) cur
+      | (d1, _) :: _, (d2, _) :: _ ->
+        if d1 > d2 then sync (mark_above d2 cur) emit_scopes
+        else sync cur (drop_to d1 emit_scopes) in
+    let check_cns_ref cns_id =
+      (match !applied_cns_stack with
+       | top :: _ -> if not (List.mem cns_id !top) then top := cns_id :: !top
+       | [] -> ());
+      match Hashtbl.find_opt emitted cns_id with
+      | None -> set_unavail obs_external_cb_msg
+      | Some emit_scopes ->
+        if emit_scopes != !open_attaches then
+          mark_outer_scopes !open_attaches emit_scopes in
+    let check_opaque_arg ~allow_unknown v =
+      let seen = ref [] in
+      let rec scan = function
+        | Ov_none -> ()
+        | Ov_unknown ->
+          if not allow_unknown then set_unavail obs_ambiguous_msg
+        | Ov_hole hid ->
+          if not allow_unknown && single_target <> Some hid then
+            set_unavail obs_ambiguous_msg
+        | Ov_exhausted -> set_unavail obs_exhausted_msg
+        | Ov_cns_ref (_, cns_id, _) ->
+          check_cns_ref cns_id;
+          set_unavail obs_external_cb_msg
+        | Ov_cns_rec (_, cns_id, _, rd, _) ->
+          check_cns_ref cns_id;
+          scan (Ov_rec_def rd)
+        | Ov_rec_def rd ->
+          if not (List.mem rd.rd_id !seen) then begin
+            seen := rd.rd_id :: !seen;
+            List.iter scan rd.rd_cap_vals;
+            set_unavail obs_ambiguous_msg
+          end
+        | Ov_bag (_, cns_ids, _, has_lam) ->
+          List.iter check_cns_ref cns_ids;
+          if cns_ids <> [] then set_unavail obs_external_cb_msg;
+          if has_lam then set_unavail obs_ambiguous_msg
+        | Ov_ambiguous _ | Ov_lam _ ->
+          set_unavail obs_ambiguous_msg in
+      scan v in
+    let step_arm_for lam_oe_id =
+      List.find_map (function
+          | Step_arm (id, idx) when id = lam_oe_id -> Some idx
+          | _ -> None)
+        path in
+    let has_refut_let let_oe_id =
+      List.mem (Step_refut_let let_oe_id) path in
     let rec eval ~tail env oe =
       incr visits;
       match oe.oe_kind with
       | Oe_cns cns ->
         emit oe.oe_id cns;
-        Ov_none
-      | Oe_hole _ -> Ov_none
+        Ov_none, false
+      | Oe_hole h -> Ov_hole h.hole_id, false
       | Oe_abort ->
         set_unavail obs_ambiguous_msg;
-        Ov_none
+        Ov_none, true
       | Oe_seq (es, ret) ->
-        List.iter (fun e -> ignore (eval ~tail:false env e)) es;
-        (match ret with Some e -> eval ~tail env e | None -> Ov_none)
-      | Oe_var x ->
-        (match List.assoc_opt x env with Some v -> v | None -> Ov_none)
+        let env', branched =
+          List.fold_left (fun (env_cur, br) e ->
+              let _, b = eval ~tail:false env_cur e in
+              let env_cur = if b then taint_caller_dep env_cur else env_cur in
+              (env_cur, br || b))
+            (env, false) es in
+        (match ret with
+         | Some e ->
+           let res, b = eval ~tail env' e in
+           res, branched || b
+         | None -> Ov_none, branched)
+      | Oe_bag es ->
+        let env', branched, vals =
+          List.fold_left (fun (env_cur, br, acc) e ->
+              let v, b = eval ~tail:false env_cur e in
+              let env_cur = if b then taint_caller_dep env_cur else env_cur in
+              (env_cur, br || b, v :: acc))
+            (env, false, []) es in
+        ignore env';
+        intern_bag vals, branched
+      | Oe_var (x, cns_ref_opt) ->
+        lookup_var env x cns_ref_opt, false
       | Oe_lam (eq, arms, shadowed_arms) ->
         emit oe.oe_id [eq];
-        intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env
+        intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env, false
       | Oe_let (whole, other, rhs, body, has_prem) ->
-        let v = eval ~tail:false env rhs in
+        let v, rhs_branched = eval ~tail:false env rhs in
         if has_prem then begin
-          set_unavail obs_ambiguous_msg;
-          intern_ambiguous []
-        end else
-          eval ~tail (bind_obs_env env whole other v) body
+          if has_refut_let oe.oe_id then
+            let env' = taint_caller_dep env in
+            let v' = taint_val_for_branch v in
+            let res, _ = eval ~tail (bind_obs_env env' whole other v') body in
+            res, true
+          else begin
+            set_unavail obs_ambiguous_msg;
+            intern_ambiguous [], true
+          end
+        end else begin
+          let env' = bind_obs_env env whole other v in
+          let env' = if rhs_branched then taint_caller_dep env' else env' in
+          let res, body_branched = eval ~tail env' body in
+          res, rhs_branched || body_branched
+        end
       | Oe_letrec (x, rhs, body) ->
-        let env' = (x, Ov_none) :: env in
-        ignore (eval ~tail:false env' rhs);
-        eval ~tail env' body
-      | Oe_attach (_, _, inner) ->
+        let rd, env_rec = intern_rec_def oe.oe_id env x rhs in
+        let v_rhs, rhs_branched = eval ~tail:false env_rec rhs in
+        if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
+        else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
+        rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
+        rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
+        let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
+        let res, body_branched = eval ~tail env_body body in
+        res, rhs_branched || body_branched
+      | Oe_attach (_, _, _, inner) ->
+        let used_outer = ref false in
+        let saved = !open_attaches in
+        let depth = match saved with (d, _) :: _ -> d + 1 | [] -> 1 in
+        open_attaches := (depth, used_outer) :: saved;
+        let res =
+          Fun.protect ~finally:(fun () -> open_attaches := saved) (fun () ->
+              eval ~tail env inner) in
+        if not !used_outer then
+          visited_attaches :=
+            (oe.oe_id, inner.oe_lo, inner.oe_hi, env_key_for inner.oe_fvs env)
+            :: !visited_attaches;
+        res
+      | Oe_arg_scope (_, inner) ->
         eval ~tail env inner
       | Oe_app (e1, e2) ->
-        let v1 = eval ~tail:false env e1 in
-        let v2 = eval ~tail:false env e2 in
-        apply ~tail v1 v2
-    and apply ~tail v1 v2 =
+        let v1, b1 = eval ~tail:false env e1 in
+        let env2 = if b1 then taint_caller_dep env else env in
+        let v2, b2 = eval ~tail:false env2 e2 in
+        let v1 = if b2 then taint_val_for_branch v1 else v1 in
+        let res, b3 = apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
+        res, b1 || b2 || b3
+    and apply ~immediate_choice ~tail v1 v2 =
       match v1 with
-      | Ov_none -> Ov_none
+      | Ov_none | Ov_unknown | Ov_hole _ ->
+        check_opaque_arg ~allow_unknown:false v2;
+        set_unavail obs_ambiguous_msg;
+        Ov_unknown, false
       | Ov_exhausted ->
         set_unavail obs_exhausted_msg;
-        Ov_exhausted
+        Ov_exhausted, false
+      | Ov_cns_ref (_, cns_id, params_opt) ->
+        check_cns_ref cns_id;
+        check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v2;
+        intern_cns_ref cns_id (step_cns_params params_opt), false
+      | Ov_cns_rec (_, cns_id, params_opt, rd, _) ->
+        check_cns_ref cns_id;
+        List.iter (check_opaque_arg ~allow_unknown:false) rd.rd_cap_vals;
+        check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v2;
+        if rd.rd_has_capture || rec_def_is_cyclic rd then set_unavail obs_ambiguous_msg;
+        intern_cns_ref cns_id (step_cns_params params_opt), false
+      | Ov_rec_def rd ->
+        List.iter (check_opaque_arg ~allow_unknown:false) rd.rd_cap_vals;
+        check_opaque_arg ~allow_unknown:false v2;
+        set_unavail obs_ambiguous_msg;
+        Ov_unknown, false
+      | Ov_bag (_, cns_ids, _, has_lam) as v ->
+        List.iter check_cns_ref cns_ids;
+        if cns_ids <> [] then set_unavail obs_external_cb_msg;
+        if has_lam then set_unavail obs_ambiguous_msg;
+        check_opaque_arg ~allow_unknown:false v2;
+        intern_bag [v; v2], false
       | Ov_ambiguous _ as v ->
         set_unavail obs_ambiguous_msg;
-        v
-      | Ov_lam (v1_id, _, arms, shadowed_arms, cap_env, _) ->
+        v, true
+      | Ov_lam (v1_id, lam_oe_id, arms, shadowed_arms, cap_env, _, v1_caller_dep) ->
+        let v2 = if immediate_choice then v2 else mark_caller_dep v2 in
         let key = (v1_id, obs_val_id v2, tail) in
         match Hashtbl.find_opt active_cache key with
-        | Some (res, unavail_opt) ->
+        | Some (res, br, unavail_opt, used_cns) ->
           Option.iter set_unavail unavail_opt;
-          res
+          List.iter check_cns_ref used_cns;
+          res, br
         | None ->
           incr steps;
           if !steps > obs_step_budget then begin
             set_unavail obs_exhausted_msg;
-            Ov_exhausted
+            Ov_exhausted, false
           end else begin
-            Hashtbl.replace active_cache key (Ov_none, None);
+            Hashtbl.replace active_cache key (Ov_unknown, false, None, []);
             let before_unavail = !unavailable in
-            let res =
-              if is_straight_line_lam arms shadowed_arms then
-                let arm = List.hd arms in
-                eval ~tail (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
-              else begin
-                (match arms with
-                 | arm0 :: _ when tail && not arm0.oa_has_prem && arm0.oa_guarded ->
-                   let env' = bind_obs_env cap_env arm0.oa_whole arm0.oa_other v2 in
-                   Option.iter (fun g -> ignore (eval ~tail:false env' g)) arm0.oa_first_guard
-                 | _ ->
-                   set_unavail obs_ambiguous_msg);
-                intern_ambiguous (v2 :: List.map snd cap_env)
-              end in
+            let saved_cns = !applied_cns_stack in
+            let local_cns = ref [] in
+            applied_cns_stack := local_cns :: saved_cns;
+            let res, br =
+              Fun.protect ~finally:(fun () -> applied_cns_stack := saved_cns) (fun () ->
+                  if is_straight_line_lam arms shadowed_arms then
+                    let arm = List.hd arms in
+                    eval ~tail (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
+                  else
+                    match step_arm_for lam_oe_id with
+                    | Some idx ->
+                      let arm = List.nth arms idx in
+                      let cap_env' = taint_caller_dep cap_env in
+                      let v2' = taint_val_for_branch v2 in
+                      let r, _ =
+                        eval ~tail (bind_obs_env cap_env' arm.oa_whole arm.oa_other v2') arm.oa_body in
+                      r, true
+                    | None ->
+                      (match arms with
+                       | arm0 :: _ when tail && not arm0.oa_has_prem && arm0.oa_guarded ->
+                         let env' = bind_obs_env cap_env arm0.oa_whole arm0.oa_other v2 in
+                         Option.iter (fun g -> ignore (eval ~tail:false env' g)) arm0.oa_first_guard
+                       | _ ->
+                         set_unavail obs_ambiguous_msg);
+                      intern_ambiguous (v2 :: List.map snd cap_env), true) in
+            let used_cns = !local_cns in
+            (match !applied_cns_stack with
+             | top :: _ ->
+               List.iter (fun cid ->
+                   if not (List.mem cid !top) then top := cid :: !top)
+                 used_cns
+             | [] -> ());
+            let res = if v1_caller_dep then mark_caller_dep res else res in
             let added_unavail = if before_unavail = None then !unavailable else None in
-            Hashtbl.replace active_cache key (res, added_unavail);
-            res
+            Hashtbl.replace active_cache key (res, br, added_unavail, used_cns);
+            res, br
           end in
     ignore (eval ~tail:true env oe);
-    List.rev !atoms, !unavailable in
-  let taint_closures_for_branch env =
-    List.map (fun (x, v) ->
-        match v with
-        | Ov_lam _ -> (x, intern_ambiguous [v])
-        | _ -> (x, v))
-      env in
+    List.rev !atoms, !unavailable, !visited_attaches in
   let discover_cache = Hashtbl.create 32 in
   let visited_arms = Hashtbl.create 32 in
   let deferred_lams = ref [] in
   let d_steps = ref 0 in
+  let active_arg_frames : (int list * (int, unit) Hashtbl.t) list ref = ref [] in
+  let hole_collectors : reached_summary list ref = ref [] in
+  let check_hole_against_frames h =
+    if List.exists (fun (known, _) -> not (List.mem h.hole_id known)) !active_arg_frames then
+      set_hole_unavailable obs_indirect_target_msg h in
+  let record_reached_hole h =
+    check_hole_against_frames h;
+    match !hole_collectors with
+    | top :: _ -> top.rs_direct <- h :: top.rs_direct
+    | [] -> () in
+  let record_reached_summary summary =
+    (match !hole_collectors with
+     | top :: _ -> top.rs_children <- summary :: top.rs_children
+     | [] -> ());
+    if !active_arg_frames <> [] then
+      List.iter (fun (known, checked) ->
+          let rec visit s =
+            if not (Hashtbl.mem checked s.rs_id) then begin
+              Hashtbl.add checked s.rs_id ();
+              List.iter (fun h ->
+                  if not (List.mem h.hole_id known) then
+                    set_hole_unavailable obs_indirect_target_msg h)
+                s.rs_direct;
+              List.iter visit s.rs_children
+            end in
+          visit summary)
+        !active_arg_frames in
+  let with_tainted_cache allowed env oe f =
+    if taint_caller_dep_opt env <> None then f allowed
+    else
+      let entries = captured_obs_entries oe.oe_fvs env in
+      let own_ivs = if oe.oe_lo <= oe.oe_hi then [(oe.oe_lo, oe.oe_hi)] else [] in
+      let all_ivs =
+        List.fold_left (fun acc (_, _, v) ->
+            if obs_val_has_holes v then val_hole_intervals v @ acc else acc)
+          own_ivs entries in
+      let eff_ivs = intersect_intervals allowed (merge_intervals all_ivs) in
+      let eff_allowed =
+        match eff_ivs with
+        | [] -> (1, 0)
+        | (lo, _) :: _ ->
+          let rec last_hi = function
+            | [(_, hi)] -> hi
+            | _ :: rest -> last_hi rest
+            | [] -> 0 in
+          (lo, last_hi eff_ivs) in
+      let key = (oe.oe_id, eff_ivs, List.map (fun (x, id, _) -> (x, id)) entries) in
+      match Hashtbl.find_opt tainted_walk_cache key with
+      | Some (res, br, summary_opt) ->
+        Option.iter record_reached_summary summary_opt;
+        res, br
+      | None ->
+        let summary_opt =
+          if eff_ivs <> [] then begin
+            incr next_summary_id;
+            Some { rs_id = !next_summary_id; rs_direct = []; rs_children = [] }
+          end else None in
+        Hashtbl.replace tainted_walk_cache key (Ov_unknown, false, summary_opt);
+        let saved_collectors = !hole_collectors in
+        Option.iter (fun s -> hole_collectors := s :: saved_collectors) summary_opt;
+        let res, br =
+          Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
+              f eff_allowed) in
+        Hashtbl.replace tainted_walk_cache key (res, br, summary_opt);
+        (match summary_opt, !hole_collectors with
+         | Some s, top :: _ -> top.rs_children <- s :: top.rs_children
+         | _ -> ());
+        res, br in
   let rec walk allowed env oe =
     incr visits;
     match oe.oe_kind with
-    | Oe_cns _ | Oe_hole _ -> Ov_none, false
-    | Oe_abort -> Ov_none, true
+    | Oe_cns _ -> Ov_none, false
+    | Oe_hole h ->
+      let lo, hi = allowed in
+      if lo <= h.hole_id && h.hole_id <= hi then record_reached_hole h;
+      Ov_unknown, false
+    | Oe_abort -> Ov_unknown, true
     | Oe_seq (es, ret) ->
-      let env', branched, before_branch =
-        List.fold_left (fun (env_cur, br, prev) e ->
-            let _, b = walk allowed env_cur e in
-            let prev = if br then prev else e :: prev in
-            let env_cur = if b then taint_closures_for_branch env_cur else env_cur in
-            (env_cur, br || b, prev))
-          (env, false, []) es in
-      if branched then begin
-        let tainted = taint_closures_for_branch env in
-        List.iter (fun e -> ignore (walk_sub allowed tainted e)) before_branch
-      end;
-      (match ret with
-       | Some e ->
-         let res, b = walk allowed env' e in
-         if b && not branched then begin
-           let tainted = taint_closures_for_branch env in
-           List.iter (fun prev_e -> ignore (walk_sub allowed tainted prev_e)) es
-         end;
-         res, branched || b
-       | None -> Ov_none, branched)
-    | Oe_var x ->
-      (match List.assoc_opt x env with Some v -> v | None -> Ov_none), false
+      with_tainted_cache allowed env oe (fun allowed ->
+          let env', branched, second_branched, before_branch, first_branch =
+            List.fold_left (fun (env_cur, br, br2, prev, first_br) e ->
+                let _, b = walk allowed env_cur e in
+                let prev, first_br, br2 =
+                  if br then (prev, first_br, br2 || b)
+                  else if b then (prev, Some e, false)
+                  else (e :: prev, None, false) in
+                let env_cur = if b then taint_caller_dep env_cur else env_cur in
+                (env_cur, br || b, br2, prev, first_br))
+              (env, false, false, [], None) es in
+          let tainted_opt = lazy (taint_caller_dep_opt env) in
+          let rewalk_earlier elems =
+            if elems <> [] then
+              match Lazy.force tainted_opt with
+              | Some tainted ->
+                List.iter (fun e -> ignore (walk_sub allowed tainted e)) elems
+              | None -> () in
+          if branched then begin
+            let to_rewalk =
+              if second_branched then
+                match first_branch with Some e -> e :: before_branch | None -> before_branch
+              else before_branch in
+            rewalk_earlier to_rewalk
+          end;
+          (match ret with
+           | Some e ->
+             let res, b = walk allowed env' e in
+             if b then begin
+               if not branched then rewalk_earlier es
+               else if not second_branched then
+                 Option.iter (fun e1 -> rewalk_earlier [e1]) first_branch
+             end;
+             res, branched || b
+           | None -> Ov_none, branched))
+    | Oe_bag es ->
+      with_tainted_cache allowed env oe (fun allowed ->
+          let _, branched, second_branched, before_branch, first_branch, vals =
+            List.fold_left (fun (env_cur, br, br2, prev, first_br, acc) e ->
+                let v, b = walk allowed env_cur e in
+                let prev, first_br, br2 =
+                  if br then (prev, first_br, br2 || b)
+                  else if b then (prev, Some e, false)
+                  else (e :: prev, None, false) in
+                let env_cur = if b then taint_caller_dep env_cur else env_cur in
+                (env_cur, br || b, br2, prev, first_br, v :: acc))
+              (env, false, false, [], None, []) es in
+          if branched then begin
+            let to_rewalk =
+              if second_branched then
+                match first_branch with Some e -> e :: before_branch | None -> before_branch
+              else before_branch in
+            if to_rewalk <> [] then
+              match taint_caller_dep_opt env with
+              | Some tainted ->
+                List.iter (fun e -> ignore (walk_sub allowed tainted e)) to_rewalk
+              | None -> ()
+          end;
+          intern_bag vals, branched)
+    | Oe_var (x, cns_ref_opt) ->
+      lookup_var env x cns_ref_opt, false
     | Oe_lam (_, arms, shadowed_arms) ->
       let v = intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env in
       if has_holes allowed oe then
@@ -1322,7 +1937,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       let v, rhs_branched = walk allowed env rhs in
       let env' = bind_obs_env env whole other v in
       if not has_prem then
-        let env' = if rhs_branched then taint_closures_for_branch env' else env' in
+        let env' = if rhs_branched then taint_caller_dep env' else env' in
         let res, body_branched = walk allowed env' body in
         res, rhs_branched || body_branched
       else begin
@@ -1331,50 +1946,136 @@ let run_obs_graph ?on_hole_obs recorded root =
             | Some cv -> mark_val_holes_unavailable obs_ambiguous_msg allowed cv
             | None -> ())
           body.oe_fvs;
-        let body_v = walk_sub allowed (taint_closures_for_branch env') body in
+        let body_v = walk_sub allowed (taint_caller_dep env') body in
         intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs), true
       end
     | Oe_letrec (x, rhs, body) ->
-      let env' = (x, Ov_none) :: env in
-      let _, rhs_branched = walk (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env' rhs in
-      let env' = if rhs_branched then taint_closures_for_branch env' else env' in
-      let res, body_branched = walk allowed env' body in
+      let rd, env_rec = intern_rec_def oe.oe_id env x rhs in
+      let v_rhs, rhs_branched = walk (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env_rec rhs in
+      if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
+      else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
+      rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
+      rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
+      let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
+      let res, body_branched = walk allowed env_body body in
       res, rhs_branched || body_branched
-    | Oe_attach (direct, crossed, inner) ->
-      let lo, hi = allowed in
-      let live_direct = List.filter (fun h -> lo <= h.hole_id && h.hole_id <= hi) direct in
-      let live_crossed = List.filter (fun h -> lo <= h.hole_id && h.hole_id <= hi) crossed in
-      List.iter (set_hole_unavailable obs_ambiguous_msg) live_crossed;
-      if live_direct <> [] then begin
-        let env_key =
-          List.map (fun (x, id, _) -> (x, id)) (captured_obs_entries inner.oe_fvs env) in
-        let akey = (oe.oe_id, env_key) in
-        let atoms, unavail =
-          match Hashtbl.find_opt attached_done akey with
-          | Some res -> res
-          | None ->
-            let res = collect_for_hole env inner in
-            Hashtbl.add attached_done akey res;
-            res in
-        List.iter (fun h ->
-            match unavail with
-            | Some msg -> set_hole_unavailable msg h
-            | None -> h.hole_requires := atoms @ !(h.hole_requires))
-          live_direct
-      end;
-      walk allowed env inner
+    | Oe_attach (direct, per_arm, crossed, inner) ->
+      with_tainted_cache allowed env oe (fun allowed ->
+          let lo, hi = allowed in
+          let is_live h = lo <= h.hole_id && h.hole_id <= hi in
+          let is_avail h = is_live h && !(h.hole_obs_unavailable) = None in
+          let live_crossed = List.filter is_live crossed in
+          List.iter (set_hole_unavailable obs_ambiguous_msg) live_crossed;
+          let run_attach path env_for_attach targets =
+            if targets <> [] then begin
+              let env_key = env_key_for inner.oe_fvs env_for_attach in
+              let targets =
+                List.filter (fun h ->
+                    not (Hashtbl.mem covered_attach (oe.oe_id, env_key, h.hole_id)))
+                  targets in
+              if targets <> [] then begin
+                let single_target = match targets with [h] -> Some h.hole_id | _ -> None in
+                let akey = (oe.oe_id, path, single_target, env_key) in
+                let atoms, unavail, visited_attaches =
+                  match Hashtbl.find_opt attached_done akey with
+                  | Some res -> res
+                  | None ->
+                    let res = collect_for_hole ~path ~single_target env_for_attach inner in
+                    Hashtbl.add attached_done akey res;
+                    res in
+                if unavail = None then
+                  List.iter (fun (inner_id, inner_lo, inner_hi, inner_env_key) ->
+                      if inner_id <> oe.oe_id then
+                        List.iter (fun h ->
+                            if inner_lo <= h.hole_id && h.hole_id <= inner_hi then
+                              Hashtbl.replace covered_attach (inner_id, inner_env_key, h.hole_id) ())
+                          targets)
+                    visited_attaches;
+                List.iter (fun h ->
+                    match unavail with
+                    | Some msg -> set_hole_unavailable msg h
+                    | None -> h.hole_requires := atoms @ !(h.hole_requires))
+                  targets
+              end
+            end in
+          run_attach [] env (List.filter is_avail direct);
+          let tainted_env = lazy (taint_caller_dep env) in
+          List.iter (fun (path, hs) ->
+              let targets = List.filter is_avail hs in
+              if targets <> [] then
+                run_attach path (Lazy.force tainted_env) targets)
+            per_arm;
+          walk allowed env inner)
+    | Oe_arg_scope (known_ids, inner) ->
+      let saved = !active_arg_frames in
+      active_arg_frames := (known_ids, Hashtbl.create 8) :: saved;
+      Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
+          walk allowed env inner)
     | Oe_app (e1, e2) ->
       let v1, b1 = walk allowed env e1 in
-      let env2 = if b1 then taint_closures_for_branch env else env in
+      let env2 = if b1 then taint_caller_dep env else env in
       let v2, b2 = walk allowed env2 e2 in
-      if b2 && not b1 then
-        ignore (walk_sub allowed (taint_closures_for_branch env) e1);
-      let v1 = if b2 then (match v1 with Ov_lam _ -> intern_ambiguous [v1] | _ -> v1) else v1 in
-      let res, b3 = d_apply allowed v1 v2 in
+      if b2 && not b1 then begin
+        match taint_caller_dep_opt env with
+        | Some tainted -> ignore (walk_sub allowed tainted e1)
+        | None -> ()
+      end;
+      let v1 = if b2 then taint_val_for_branch v1 else v1 in
+      let res, b3 = d_apply ~immediate_choice:(is_immediate_choice e1) allowed v1 v2 in
       res, b1 || b2 || b3
-  and d_apply allowed v1 v2 =
+  and d_apply ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
     match v1 with
-    | Ov_none -> Ov_none, false
+    | Ov_none | Ov_unknown | Ov_hole _ ->
+      iter_val_holes allowed record_reached_hole v2;
+      if obs_val_has_holes v2 then
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+      (if v2 = Ov_none then Ov_unknown else intern_bag [Ov_unknown; v2]), false
+    | Ov_cns_ref (_, cns_id, params_opt) ->
+      iter_val_holes allowed record_reached_hole v2;
+      if obs_val_has_holes v2 then
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+      let next_ref = intern_cns_ref cns_id (step_cns_params params_opt) in
+      let res =
+        if v2 = Ov_none
+           || (next_param_trusted_scalar params_opt && v2 = Ov_unknown) then
+          next_ref
+        else
+          let bag = intern_bag [next_ref; v2] in
+          if bag = Ov_none then next_ref else bag in
+      res, false
+    | Ov_rec_def rd ->
+      if rd.rd_cyclic || List.mem rd.rd_id seen_rec then begin
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+        Ov_unknown, true
+      end else
+        d_apply ~seen_rec:(rd.rd_id :: seen_rec) ~immediate_choice allowed rd.rd_val v2
+    | Ov_cns_rec (_, cns_id, params_opt, rd, cur) ->
+      if rd.rd_cyclic then begin
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+        Ov_unknown, true
+      end else
+        let res, br =
+          d_apply ~seen_rec ~immediate_choice allowed cur v2 in
+        let next_params = step_cns_params params_opt in
+        let res' = match res with
+          | Ov_exhausted | Ov_ambiguous _ -> res
+          | Ov_none ->
+            (match next_params with
+             | Some (_ :: _, _) -> intern_cns_ref cns_id next_params
+             | Some ([], false) -> Ov_unknown
+             | Some ([], true) | None -> Ov_none)
+          | _ ->
+            (match next_params with
+             | Some ([], _) -> res
+             | _ -> intern_cns_rec cns_id next_params rd res) in
+        res', br
+    | Ov_bag (_, _, hole_vs, _) as v ->
+      List.iter (iter_val_holes allowed record_reached_hole) hole_vs;
+      iter_val_holes allowed record_reached_hole v2;
+      List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
+      if obs_val_has_holes v2 then
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+      intern_bag [v; v2], false
     | Ov_exhausted ->
       mark_val_holes_unavailable obs_exhausted_msg allowed v2;
       Ov_exhausted, false
@@ -1382,12 +2083,15 @@ let run_obs_graph ?on_hole_obs recorded root =
       List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
       mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
       v, true
-    | Ov_lam (v1_id, lam_oe_id, arms, shadowed_arms, cap_env, v1_has_h) ->
+    | Ov_lam (v1_id, lam_oe_id, arms, shadowed_arms, cap_env, v1_has_h, v1_caller_dep) ->
+      let v2 = if immediate_choice then v2 else mark_caller_dep v2 in
       let any_holes = v1_has_h || obs_val_has_holes v2 in
       let eff_allowed = if any_holes then allowed else (1, 0) in
       let key = (v1_id, obs_val_id v2, eff_allowed) in
       match Hashtbl.find_opt discover_cache key with
-      | Some res -> res
+      | Some (res, br, summary_opt) ->
+        Option.iter record_reached_summary summary_opt;
+        res, br
       | None ->
         incr d_steps;
         if !d_steps > obs_step_budget then begin
@@ -1397,46 +2101,57 @@ let run_obs_graph ?on_hole_obs recorded root =
           end;
           Ov_exhausted, false
         end else begin
-          Hashtbl.replace discover_cache key (Ov_none, false);
-          let res =
-            if is_straight_line_lam arms shadowed_arms then begin
-              Hashtbl.replace visited_arms (lam_oe_id, 0) ();
-              let arm = List.hd arms in
-              walk eff_allowed (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
-            end else begin
-              (* Cutoff at a branch choice: mark any outer hole reachable through
-                 captured or argument closures as [Unavailable], and taint
-                 enclosing closures for every conditional arm or guard so a
-                 caller that cannot enter that alternative cannot attach its
-                 callback requirements to a lexical hole inside it. An
-                 unconditional first guard (arm 0 with no pattern premise) keeps
-                 its untainted environment. *)
-              if any_holes then begin
-                List.iter (fun (_, cv) ->
-                    mark_val_holes_unavailable obs_ambiguous_msg eff_allowed cv)
-                  cap_env;
-                mark_val_holes_unavailable obs_ambiguous_msg eff_allowed v2;
-                let arm_results =
-                  List.mapi (fun idx arm ->
-                      if List.exists (has_holes eff_allowed) (arm_oes arm) then begin
-                        Hashtbl.replace visited_arms (lam_oe_id, idx) ();
-                        let env' = bind_obs_env cap_env arm.oa_whole arm.oa_other v2 in
-                        walk_choice_arm eff_allowed env' idx arm
-                      end else Ov_none)
-                    arms in
-                intern_ambiguous (arm_results @ v2 :: List.map snd cap_env), true
-              end else
-                intern_ambiguous (v2 :: List.map snd cap_env), true
-            end in
-          Hashtbl.replace discover_cache key res;
-          res
+          let summary_opt =
+            if any_holes then begin
+              incr next_summary_id;
+              Some { rs_id = !next_summary_id; rs_direct = []; rs_children = [] }
+            end else None in
+          Hashtbl.replace discover_cache key (Ov_unknown, false, summary_opt);
+          let saved_collectors = !hole_collectors in
+          Option.iter (fun s -> hole_collectors := s :: saved_collectors) summary_opt;
+          let res, br =
+            Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
+                if is_straight_line_lam arms shadowed_arms then begin
+                  Hashtbl.replace visited_arms (lam_oe_id, 0) ();
+                  let arm = List.hd arms in
+                  walk eff_allowed (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
+                end else begin
+                  (* Cutoff for outer holes at a branch choice: mark any outer
+                     hole reachable through captured or argument closures as
+                     [Unavailable], and taint caller-dependent closures inside
+                     conditional arms and guards so a caller that cannot enter
+                     that alternative cannot attach its callback requirements to
+                     a lexical hole inside it. *)
+                  if any_holes then begin
+                    List.iter (fun (_, cv) ->
+                        mark_val_holes_unavailable obs_ambiguous_msg eff_allowed cv)
+                      cap_env;
+                    mark_val_holes_unavailable obs_ambiguous_msg eff_allowed v2;
+                    let arm_results =
+                      List.mapi (fun idx arm ->
+                          if List.exists (has_holes eff_allowed) (arm_oes arm) then begin
+                            Hashtbl.replace visited_arms (lam_oe_id, idx) ();
+                            let env' = bind_obs_env cap_env arm.oa_whole arm.oa_other v2 in
+                            walk_choice_arm eff_allowed env' idx arm
+                          end else Ov_none)
+                        arms in
+                    intern_ambiguous (arm_results @ v2 :: List.map snd cap_env), true
+                  end else
+                    intern_ambiguous (v2 :: List.map snd cap_env), true
+                end) in
+          let res = if v1_caller_dep then mark_caller_dep res else res in
+          Hashtbl.replace discover_cache key (res, br, summary_opt);
+          (match summary_opt, !hole_collectors with
+           | Some s, top :: _ -> top.rs_children <- s :: top.rs_children
+           | _ -> ());
+          res, br
         end
   and walk_sub allowed env sub =
     if has_holes allowed sub then
       fst (walk (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub)
     else Ov_none
   and walk_choice_arm allowed env' idx arm =
-    let tainted = lazy (taint_closures_for_branch env') in
+    let tainted = lazy (taint_caller_dep env') in
     (match arm.oa_first_guard with
      | Some g ->
        let g_env = if idx = 0 && not arm.oa_has_prem then env' else Lazy.force tainted in
@@ -1445,7 +2160,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     List.iter (fun g -> ignore (walk_sub allowed (Lazy.force tainted) g)) arm.oa_later_guards;
     walk_sub allowed (Lazy.force tainted) arm.oa_body in
   let walk_unapplied_arm straight_line allowed env idx arm =
-    let env' = bind_obs_none env arm.oa_vars in
+    let env' = bind_obs_unknown env arm.oa_vars in
     if straight_line then
       List.iter (fun sub -> ignore (walk_sub allowed env' sub)) (arm_oes arm)
     else
@@ -1483,7 +2198,18 @@ let connected_undirected seed phi =
   let reach = loop seed in
   List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (fvs_atom a)))) phi
 
-let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
+let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(rigid_without_chi=false) ?rigid_params ?rigid_preconds ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
+  let is_trusted_scalar = function
+    | TCons (c, [_]) when c = integertype && not (CNames.mem c shadowed_scalars) -> true
+    | TCons (c, []) when c = booltype && not (CNames.mem c shadowed_scalars) -> true
+    | _ -> false in
+  let rec cns_arg_scalars = function
+    | Fun (arg, r) ->
+      (match cns_arg_scalars r with
+       | Some (rest, ret_sc) -> Some (is_trusted_scalar arg :: rest, ret_sc)
+       | None -> None)
+    | TVar _ -> None
+    | ret -> Some ([], is_trusted_scalar ret) in
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -1538,10 +2264,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oe_fvs, (oe_lo, oe_hi) = match oe_kind with
         | Oe_cns _ | Oe_abort -> [], (max_int, 0)
         | Oe_hole h -> [], (h.hole_id, h.hole_id)
-        | Oe_var x -> [x], (max_int, 0)
+        | Oe_var (x, _) -> [x], (max_int, 0)
         | Oe_seq (es, ret) ->
           let all = match ret with Some e -> e :: es | None -> es in
           merge_fvs (List.map (fun e -> e.oe_fvs) all), merge_range all
+        | Oe_bag es ->
+          merge_fvs (List.map (fun e -> e.oe_fvs) es), merge_range es
         | Oe_app (e1, e2) ->
           merge_fvs [e1.oe_fvs; e2.oe_fvs], merge_range [e1; e2]
         | Oe_let (whole, other, rhs, body, _) ->
@@ -1555,7 +2283,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let fvs = merge_fvs (List.map arm_fvs (arms @ shadowed_arms)) in
           let all_oes = List.concat_map arm_oes (arms @ shadowed_arms) in
           fvs, merge_range all_oes
-        | Oe_attach (_, _, inner) ->
+        | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
           inner.oe_fvs, (inner.oe_lo, inner.oe_hi) in
       { oe_id = !next_oe_id; oe_fvs; oe_lo; oe_hi; oe_kind }
     end in
@@ -1567,6 +2295,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       | Oe_seq (es, ret) ->
         let acc = List.fold_left collect_all_holes acc es in
         Option.fold ~none:acc ~some:(collect_all_holes acc) ret
+      | Oe_bag es ->
+        List.fold_left collect_all_holes acc es
       | Oe_app (e1, e2) ->
         collect_all_holes (collect_all_holes acc e1) e2
       | Oe_let (_, _, rhs, body, _) | Oe_letrec (_, rhs, body) ->
@@ -1575,74 +2305,99 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         List.fold_left (fun acc arm ->
             List.fold_left collect_all_holes acc (arm_oes arm))
           acc (arms @ shadowed_arms)
-      | Oe_attach (_, _, inner) ->
+      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
         collect_all_holes acc inner in
   let rec unwrap_lam prefix oe =
     match oe.oe_kind with
-    | Oe_lam (_, arms, shadowed_arms) -> Some (prefix, arms, shadowed_arms)
+    | Oe_lam (_, arms, shadowed_arms) -> Some (prefix, oe.oe_id, arms, shadowed_arms)
     | Oe_seq (es, Some ret) -> unwrap_lam (es @ prefix) ret
-    | Oe_attach (_, _, inner) -> unwrap_lam prefix inner
+    | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) -> unwrap_lam prefix inner
     | _ -> None in
-  let rec split_arg_holes (direct, crossed) oe =
-    if oe.oe_lo > oe.oe_hi then (direct, crossed)
+  let add_per_arm path h per_arm =
+    let rec insert = function
+      | [] -> [(path, [h])]
+      | (p, hs) :: rest when p = path -> (p, h :: hs) :: rest
+      | entry :: rest -> entry :: insert rest in
+    insert per_arm in
+  let rec split_arg_holes path (direct, per_arm, crossed) oe =
+    if oe.oe_lo > oe.oe_hi then (direct, per_arm, crossed)
     else match oe.oe_kind with
-      | Oe_hole h -> (h :: direct, crossed)
-      | Oe_cns _ | Oe_var _ | Oe_abort -> (direct, crossed)
+      | Oe_hole h ->
+        if path = [] then (h :: direct, per_arm, crossed)
+        else (direct, add_per_arm path h per_arm, crossed)
+      | Oe_cns _ | Oe_var _ | Oe_abort -> (direct, per_arm, crossed)
       | Oe_seq (es, ret) ->
-        let acc = List.fold_left split_arg_holes (direct, crossed) es in
-        Option.fold ~none:acc ~some:(split_arg_holes acc) ret
-      | Oe_attach (_, _, inner) ->
-        split_arg_holes (direct, crossed) inner
+        let acc = List.fold_left (split_arg_holes path) (direct, per_arm, crossed) es in
+        Option.fold ~none:acc ~some:(split_arg_holes path acc) ret
+      | Oe_bag es ->
+        List.fold_left (split_arg_holes path) (direct, per_arm, crossed) es
+      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+        split_arg_holes path (direct, per_arm, crossed) inner
       | Oe_let (_, _, rhs, body, has_prem) ->
-        let direct, crossed = split_arg_holes (direct, crossed) rhs in
-        if has_prem then (direct, collect_all_holes crossed body)
-        else split_arg_holes (direct, crossed) body
+        let acc = split_arg_holes path (direct, per_arm, crossed) rhs in
+        let body_path = if has_prem then Step_refut_let oe.oe_id :: path else path in
+        split_arg_holes body_path acc body
       | Oe_letrec (_, rhs, body) ->
-        let acc = split_arg_holes (direct, crossed) rhs in
-        split_arg_holes acc body
+        let acc = split_arg_holes path (direct, per_arm, crossed) rhs in
+        split_arg_holes path acc body
       | Oe_app _ ->
         let rec peel_app args e =
           match e.oe_kind with
           | Oe_app (e1, e2) -> peel_app (e2 :: args) e1
           | _ -> (e, args) in
         let head, args = peel_app [] oe in
-        let acc = List.fold_left split_arg_holes (direct, crossed) args in
+        let acc = List.fold_left (split_arg_holes path) (direct, per_arm, crossed) args in
         let rec apply_head acc e remaining =
           match unwrap_lam [] e, remaining with
-          | Some (prefix, arms, shadowed_arms), _ :: rest ->
-            let direct, crossed = List.fold_left split_arg_holes acc prefix in
+          | Some (prefix, lam_oe_id, arms, shadowed_arms), _ :: rest ->
+            let acc = List.fold_left (split_arg_holes path) acc prefix in
             if is_straight_line_lam arms shadowed_arms then
-              apply_head (direct, crossed) (List.hd arms).oa_body rest
+              apply_head acc (List.hd arms).oa_body rest
             else
-              let direct, crossed =
-                List.fold_left (fun (d, c) (idx, arm) ->
-                    let d, c = match arm.oa_first_guard with
+              let direct, per_arm, crossed =
+                List.fold_left (fun (d, pa, c) (idx, arm) ->
+                    let d, pa, c = match arm.oa_first_guard with
                       | Some g ->
-                        if idx = 0 && not arm.oa_has_prem then split_arg_holes (d, c) g
-                        else (d, collect_all_holes c g)
-                      | None -> (d, c) in
+                        if idx = 0 && not arm.oa_has_prem then
+                          split_arg_holes path (d, pa, c) g
+                        else (d, pa, collect_all_holes c g)
+                      | None -> (d, pa, c) in
                     let c = List.fold_left collect_all_holes c arm.oa_later_guards in
-                    (d, collect_all_holes c arm.oa_body))
-                  (direct, crossed) (List.mapi (fun i a -> (i, a)) arms) in
+                    let arm_path = Step_arm (lam_oe_id, idx) :: path in
+                    split_arg_holes arm_path (d, pa, c) arm.oa_body)
+                  acc (List.mapi (fun i a -> (i, a)) arms) in
               let crossed =
                 List.fold_left (fun c arm ->
                     List.fold_left collect_all_holes c (arm_oes arm))
                   crossed shadowed_arms in
-              (direct, crossed)
-          | _ -> split_arg_holes acc e in
+              (direct, per_arm, crossed)
+          | _ -> split_arg_holes path acc e in
         apply_head acc head args
       | Oe_lam _ ->
         (* An unapplied lambda body is not evaluated at the enclosing call or
            constructor site; its holes are handled when invoked or deferred. *)
-        (direct, crossed) in
+        (direct, per_arm, crossed) in
   let rec spine_args acc oe =
     match oe.oe_kind with
     | Oe_app (e1, e2) -> spine_args (e2 :: acc) e1
     | _ -> acc in
+  let split_arg_list arg_oes =
+    List.fold_left (split_arg_holes []) ([], [], []) arg_oes in
+  let known_target_ids direct per_arm crossed =
+    let add_id acc h = h.hole_id :: acc in
+    let acc = List.fold_left add_id [] direct in
+    let acc = List.fold_left (fun a (_, hs) -> List.fold_left add_id a hs) acc per_arm in
+    List.fold_left add_id acc crossed in
+  let wrap_arg_scope known_ids arg =
+    match arg.oe_kind with
+    | Oe_cns _ | Oe_abort | Oe_hole _ -> arg
+    | _ -> mk_oe (Oe_arg_scope (known_ids, arg)) in
+  let wrap_attach_parts direct per_arm crossed oe =
+    if direct = [] && per_arm = [] && crossed = [] then oe
+    else mk_oe (Oe_attach (direct, per_arm, crossed, oe)) in
   let wrap_attach arg_oes oe =
-    let direct, crossed = List.fold_left split_arg_holes ([], []) arg_oes in
-    if direct = [] && crossed = [] then oe
-    else mk_oe (Oe_attach (direct, crossed, oe)) in
+    let direct, per_arm, crossed = split_arg_list arg_oes in
+    wrap_attach_parts direct per_arm crossed oe in
   let slice_holes ~since recorded =
     let rec take acc = function
       | l when l == since -> acc
@@ -1676,7 +2431,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             replace_loc_atom {origin with call_guards = []} atom
           | _ -> atom) phi in
       let cn = Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)) in
-      let oe = mk_oe (Oe_seq ([mk_oe (Oe_cns [cn])], Some (mk_oe (Oe_var x)))) in
+      let cns_oe = mk_oe (Oe_cns [cn]) in
+      let cns_ref =
+        if phi = [] then None
+        else match cns_arg_scalars res with
+          | Some ([], _) -> None
+          | params_opt -> Some (cns_oe.oe_id, params_opt) in
+      let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe (Oe_var (x, cns_ref))))) in
       (cn, e), oe
     | Num (i, loc) as e ->
       let cn = A [Eqty (TCons (integertype, [num (NumDefs.Cst (i,1))]), t, loc)] in
@@ -1721,7 +2482,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let cns, args = List.split pairs in
       let tupt = TCons (tuple, argtys) in
       let eq = A [Eqty (t, tupt, loc)] in
-      let oe = mk_oe (Oe_seq (mk_oe (Oe_cns [eq]) :: oes, None)) in
+      let oe = mk_oe (Oe_bag (mk_oe (Oe_cns [eq]) :: oes)) in
       let oe = if holes <> None then wrap_attach oes oe else oe in
       (Ex (vars_of_list argvs, And (eq::cns)),
        Cons (CNam "Tuple", args, loc)), oe
@@ -1742,8 +2503,14 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let pairs, oes = List.split (List.map2 (aux gamma) argtys args) in
       let cns, args = List.split pairs in
       let head = A (Eqty (res, t, loc)::phi) in
-      let oe = mk_oe (Oe_seq (mk_oe (Oe_cns [head]) :: oes, None)) in
-      let oe = if holes <> None then wrap_attach oes oe else oe in
+      let oe =
+        if holes <> None then
+          let direct, per_arm, crossed = split_arg_list oes in
+          let known_ids = known_target_ids direct per_arm crossed in
+          let scoped_oes = List.map (wrap_arg_scope known_ids) oes in
+          let oe = mk_oe (Oe_bag (mk_oe (Oe_cns [head]) :: scoped_oes)) in
+          wrap_attach_parts direct per_arm crossed oe
+        else oe_empty in
       let cn = List.fold_left cn_and head cns in
       (*[* Format.printf "constr_gen_expr: Cons=%a@\nphi=%a@\ncn=%a@\n%!"
         pr_uexpr e pr_formula phi pr_cnstrnt cn; *]*)
@@ -1778,7 +2545,15 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oe = mk_oe (Oe_app (oe1, oe2)) in
       let oe =
         if holes <> None && not in_app_spine then
-          wrap_attach (spine_args [] oe) oe
+          let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
+          let known_ids = known_target_ids direct per_arm crossed in
+          let rec wrap_spine_args e =
+            match e.oe_kind with
+            | Oe_app (f, a) ->
+              { e with oe_kind = Oe_app (wrap_spine_args f, wrap_arg_scope known_ids a) }
+            | _ -> e in
+          let oe = wrap_spine_args oe in
+          wrap_attach_parts direct per_arm crossed oe
         else oe in
       let notex =
         (* Let a split request on an existential scrutinee reach [hole_reports]
@@ -1848,7 +2623,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (A [], e), oe
     | RuntimeFailure (e, loc) ->
       let (cn, e), oe1 = aux gamma ty_string e in
-      (cn, RuntimeFailure (e, loc)), mk_oe (Oe_seq ([oe1; mk_oe Oe_abort], None))
+      (cn, RuntimeFailure (e, loc)), mk_oe (Oe_seq ([oe1], Some (mk_oe Oe_abort)))
     | Letin (_, _, AssertFalse _, _, loc) ->
       (A [CFalse loc], AssertFalse loc), mk_oe Oe_abort
     | Letin (_, _, (RuntimeFailure _ as e1), _, _) ->
@@ -2085,7 +2860,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
                  let witnesses,post,value = open_package k package loc in
                  (match value with
                   | TCons (n,[r]) when n=integertype ->
-                    let vars,phi = outside_bands loc (NumS.num_of r) bands in
+                    let vars,phi = outside_bands loc (NumLogic.num_of r) bands in
                     VarSet.union bs (VarSet.union fresh (VarSet.union witnesses vars)),
                     Eqty (tb0,value,loc) :: premises @ post @ phi
                   | _ -> bs,entered)
@@ -2142,7 +2917,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let args = List.map (fun v -> TVar v) vs in
           vars_of_list vs, args, Eqty (TCons (name,args),scrutinee,pat_loc p) in
         let shape,_,required = instance () and vars,args,matched = instance () in
-        let facts = NumS.formula_of_sort (List.map (index_bound args (pat_loc p)) bounds) in
+        let facts = NumLogic.formula_of_sort (List.map (index_bound args (pat_loc p)) bounds) in
         cn_and pcns (Ex (shape,A [required])), VarSet.union bs vars, matched :: facts @ prem in
     (*[* Format.printf "constr_gen-aux_cl: [%d] t1=%a@ t2=%a@ t3=%a@ bs=%a@ prem=%a@\n%!"
       count pr_ty t1 pr_ty t2 pr_ty t3 pr_vars bs pr_formula prem; *]*)
@@ -2238,7 +3013,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       oa_later_guards = List.rev later_guard_oes;
       oa_body = body_oe;
       oa_is_neg = is_neg;
-      oa_has_prem = prem <> [] || not (VarSet.is_empty bs);
+      oa_has_prem = refutable_pat ?family_counts p;
     } in
     ((if VarSet.is_empty exvs then cn else Ex (exvs, cn)),
      (p, checked_guards, e)), oa in
@@ -2275,17 +3050,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
 
 let live_packages packages = List.filter (fun (i, _) -> List.mem_assoc i !all_ex_types) packages
 
-let gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals gamma e t =
-  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals (Hashtbl.create 2) gamma e t
+let gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals gamma e t =
+  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ?written ~assertion_goals (Hashtbl.create 2) gamma e t
 
 let constr_gen_expr gamma e t = gen_expr ~assertion_goals:No_assertion_goals gamma e t
 
-let constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests =
+let constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests =
   let elim_cells = ref [] in
   let cns, tests, preserve = split3
       (List.map
          (fun e ->
-            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?rigid_without_chi ?rigid_params ?rigid_preconds ~in_body:false ~assertion_goals arities gamma e
+            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?rigid_preconds ~in_body:false ~assertion_goals arities gamma e
                 (TCons (booltype, [])) in
             elim_cells := elim_ex :: !elim_cells;
             cn, e, preserve)
@@ -2333,7 +3108,7 @@ let observed_bands arrow body bands =
     let child = visit env [] in
     match expr with
     | Var (x,lc) -> (match guard_operand env expr with
-        | Some (TCons (n,[t])) when n=integertype -> Hashtbl.replace bindings (x,lc) (NumS.num_of t)
+        | Some (TCons (n,[t])) when n=integertype -> Hashtbl.replace bindings (x,lc) (NumLogic.num_of t)
         | _ -> ())
     | Lam (_,arms,_) | ExLam (_,arms,_) ->
       let input,tail = match args with a::rest -> a,rest | [] -> None,[] in
@@ -2422,7 +3197,7 @@ let tighten_int_premise phi =
       | _ -> None) phi in
   if extra = [] then phi else phi @ extra
 
-let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?(rigid_without_chi=false) ?(rigid_top=false) ?(w_vs=[]) ?rigid_params ?rigid_preconds ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?(rigid_without_chi=false) ?(rigid_top=false) ?(w_vs=[]) ?rigid_params ?rigid_preconds ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   if rigid_top then begin
     let written_vs = add_vars w_vs (VarSet.union (fvs_typ tb) (fvs_formula sig_cn)) in
     Option.iter (fun rp -> rp := VarSet.union written_vs !rp) rigid_params;
@@ -2448,7 +3223,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
                          (return_type opened,vars_of_list fresh,same @ admitted)) in
         Some (def_typ,def_typ,other) in
     let (expr_cn, e), elim_cell, preserve =
-      constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts
+      constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
         ~rigid_without_chi ?rigid_params ?rigid_preconds
         ~written:(if assume_precondition then sig_cn else [])
         ~value_patterns ~assertion_goals arities gamma e tb in
@@ -2456,7 +3231,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
       let body = impl (tighten_int_premise sig_cn) expr_cn in
       if VarSet.is_empty written_vs then body else All (written_vs, body) in
     let test_cn, tests, elim_cells, more_preserve =
-      constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts
+      constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
         ~rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests in
     0, def_typ, cn_and def_cn test_cn, e, tests, elim_cell :: elim_cells,
     more_preserve @ preserve
@@ -2501,7 +3276,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
       Some (def_typ,def_typ,other) in
   let written_local = has_written_local e in
   let (expr_cn, e), elim_cell, preserve =
-    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts
+    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
       ~rigid_without_chi ?rigid_params ?rigid_preconds
       ~written:(if assume_precondition then signature_shape @ sig_cn else signature_shape)
       ~value_patterns ~assertion_goals arities gamma e anchor in
@@ -2534,7 +3309,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
         Impl ([chi_b], body) in
     All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
-    constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ~rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests in
+    constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ~rigid_without_chi ?rigid_params ?rigid_preconds ~assertion_goals ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
@@ -2550,11 +3325,11 @@ let rec erase_index_args extra = function
   | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
   | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
 
-let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma p e ta =
+let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma p e ta =
   let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
   let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
-  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma e ta in
+  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?rigid_without_chi ?rigid_params ?written ~assertion_goals gamma e ta in
   (* OCaml retains GADT type indices on toplevel [let] patterns even when
      index-sort contradictions are allowed, so enforce type-level pattern
      equations unconditionally while erasing index arguments. *)
@@ -2624,6 +3399,16 @@ let family_constructor_counts (prog : program) =
         Hashtbl.replace tbl c_n (prev + 1)
       | _ -> ()) prog;
   tbl
+
+let shadowed_builtin_scalars (prog : program) =
+  List.fold_left (fun acc (_, item) ->
+      match item with
+      | TypConstr (_, n, _, _) | PrimTyp (_, n, _, _, _)
+        when n = integertype || n = booltype -> CNames.add n acc
+      | ValConstr (_, _, _, _, _, c_n, _, _)
+        when c_n = integertype || c_n = booltype -> CNames.add c_n acc
+      | _ -> acc)
+    CNames.empty prog
 
 let infer_prog_mockup (prog : program) =
   reset_user_constructors ();
@@ -2732,17 +3517,18 @@ let check_rigid_inhabited loc phi =
    | _ -> ());
   let sep = unify ~use_quants:false empty_q phi in
   if sep.cnj_num <> [] then (
-    ignore (NumS.satisfiable_exn sep.cnj_num);
-    if not (NumLogic.satisfiable_sorted ~max_rows:!NumS.search_max_rows sep.cnj_num) then
+    ignore (NumLogic.satisfiable_exn sep.cnj_num);
+    if not (NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows sep.cnj_num) then
       raise (Contradiction (Num_sort, "Unsatisfiable integer precondition", None, loc)));
-  if sep.cnj_ord <> [] then ignore (OrderS.satisfiable_exn sep.cnj_ord);
-  if sep.cnj_lat <> [] then ignore (LatticeS.satisfiable_exn sep.cnj_lat);
+  if sep.cnj_ord <> [] then ignore (OrderLogic.satisfiable_exn (OrderDefs.current_order ()) sep.cnj_ord);
+  if sep.cnj_lat <> [] then ignore (LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) sep.cnj_lat);
   sep
 
 let filter_ground_atoms phi =
+  let poset = LatticeDefs.current_lattice () in
   let latticed = map_some (function Terms.A (Lattice_atom a) -> Some a | _ -> None) phi in
   let non_ground_lat_state =
-    LatticeS.satisfiable_exn
+    LatticeLogic.satisfiable_exn poset
       (List.filter (fun a -> not (VarSet.is_empty (LatticeDefs.fvs_atom a))) latticed) in
   List.filter (function
       | CFalse loc ->
@@ -2751,7 +3537,7 @@ let filter_ground_atoms phi =
       | Terms.A (Order_atom a) -> not (VarSet.is_empty (OrderDefs.fvs_atom a))
       | Terms.A (Lattice_atom a) ->
         not (VarSet.is_empty (LatticeDefs.fvs_atom a))
-        || not (LatticeS.implies_atom non_ground_lat_state a)
+        || not (LatticeLogic.implies_atom poset non_ground_lat_state a)
       | _ -> true) phi
 
 let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi_sb nice_sb top_names (e : iexpr)
@@ -3341,13 +4127,13 @@ let hole_reports ?(recursive = false) ~item ~scheme ~written ~constructors q sb 
       if requires = [] then []
       else
         try
-          let state = NumS.satisfiable_exn ?max_rows (numeric given) in
+          let state = NumLogic.satisfiable_exn ?max_rows (numeric given) in
           List.filter (function
-              | Terms.A (Num_atom a) -> not (NumS.implies_cnj ?max_rows state [a])
+              | Terms.A (Num_atom a) -> not (NumLogic.implies_cnj ?max_rows state [a])
               | atom ->
                 let plain = replace_loc_atom dummy_loc in
                 not (List.exists (fun g -> plain g = plain atom) given)) requires
-        with Contradiction _ | NoAnswer _ | NumS.Projection_limit _
+        with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
            | Failure _ -> requires in
     let nice_typ = hvsubst_typ nice_sb and nice = hvsubst_formula nice_sb in
     let goal = nice_typ goal in
@@ -3431,7 +4217,7 @@ let hole_reports ?(recursive = false) ~item ~scheme ~written ~constructors q sb 
     let base_requires = resolve !(h.hole_requires) in
     let base_given_sep = unify ~use_quants:false empty_q base_given in
     let extra_scrut = Option.map fst h.hole_cases in
-    let max_rows = Option.map (fun _ -> !NumS.search_max_rows) h.hole_cases in
+    let max_rows = Option.map (fun _ -> !GuardBudget.search_max_rows) h.hole_cases in
     let outer_report, raw_scrut_opt, scrut_shown_opt =
       report_resolved ?max_rows h ~given:base_given ~given_sep:base_given_sep
         ~requires:base_requires ~extra_scrut in
@@ -3653,16 +4439,17 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
       let vs = fvs_atom atom in
       if not (VarSet.subset vs interface) then None
       else match kind with
-        | NumS.Nonlinear_eq ->
+        | NumLogic.Nonlinear_eq ->
           if not (VarSet.is_empty (VarSet.inter vs shape_fvs)) then Some atom
           else None
-        | NumS.Held_int_eq v ->
+        | NumLogic.Held_int_eq v ->
           if VarSet.mem v shape_fvs then Some atom else None
-        | NumS.Linear_eq -> None) residual_eqs in
+        | NumLogic.Linear_eq -> None) residual_eqs in
+  let lposet = LatticeDefs.current_lattice () in
   let ground_lattice = List.filter (function
       | Terms.A (Lattice_atom a) ->
         VarSet.is_empty (LatticeDefs.fvs_atom a) &&
-        not (LatticeS.implies_atom LatticeS.empty_state a)
+        not (LatticeLogic.implies_atom lposet LatticeLogic.empty_state a)
       | _ -> false) residual in
   let written = written @ formula_diff (integer_equations @ ground_lattice) written in
   (* The body used these atoms as premises. Solve them with the inferred
@@ -3690,11 +4477,11 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
     if written = [] then phi else (
       (* A satisfiable inferred guard can become empty when restricted
          by the written guard. Check their conjunction, including extrema. *)
-      ignore (NumS.satisfiable_exn (numeric phi));
-      ignore (OrderS.satisfiable_exn (ordered phi));
-      ignore (LatticeS.satisfiable_exn (latticed phi));
+      ignore (NumLogic.satisfiable_exn (numeric phi));
+      ignore (OrderLogic.satisfiable_exn (OrderDefs.current_order ()) (ordered phi));
+      ignore (LatticeLogic.satisfiable_exn lposet (latticed phi));
       let non_ground_lat_state =
-        LatticeS.satisfiable_exn
+        LatticeLogic.satisfiable_exn lposet
           (List.filter (fun a -> not (VarSet.is_empty (LatticeDefs.fvs_atom a))) (latticed phi)) in
       List.filter (function
           | CFalse loc -> raise (Contradiction (Type_sort, "The written precondition is false", None, loc))
@@ -3702,7 +4489,7 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
           | Terms.A (Order_atom a) -> not (VarSet.is_empty (OrderDefs.fvs_atom a))
           | Terms.A (Lattice_atom a) ->
             not (VarSet.is_empty (LatticeDefs.fvs_atom a))
-            || not (LatticeS.implies_atom non_ground_lat_state a)
+            || not (LatticeLogic.implies_atom lposet non_ground_lat_state a)
           | _ -> true) phi) in
   let sb = update_sb ~more_sb sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
@@ -3759,7 +4546,7 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
       if VarSet.is_empty elim then []
       else
         List.map (fun a -> Terms.A (Order_atom a))
-          (OrderS.project_exists ~vars:elim !ex_ord) in
+          (OrderLogic.project_exists (OrderDefs.current_order ()) ~vars:elim !ex_ord) in
   let proj_num =
     if !ex_num = [] then []
     else
@@ -3772,7 +4559,7 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
       let disconnected_num =
         List.filter (fun a -> not (List.memq a connected_num)) !ex_num in
       if disconnected_num <> [] &&
-         not (NumLogic.satisfiable_sorted ~max_rows:!NumS.search_max_rows disconnected_num) then
+         not (NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows disconnected_num) then
         raise (Contradiction (Num_sort, "Unsatisfiable residual numeric constraint", None, loc));
       if connected_num = [] then []
       else
@@ -3780,7 +4567,7 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
         if VarSet.is_empty elim then connected_terms
         else
           try
-            match NumS.project_exists ~max_rows:!NumS.search_max_rows ~round_int:true
+            match NumLogic.project_exists ~max_rows:!GuardBudget.search_max_rows ~round_int:true
                     ~exact:true ~vars:elim connected_num with
             | [] ->
               raise (Contradiction (Num_sort, "Unsatisfiable residual numeric constraint", None, loc))
@@ -3797,7 +4584,7 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
                         && NumDefs.int_complement (NumDefs.Leq (b, a, lc)) <> None
                       | _ -> false)) disjs in
                 if all_int_neg then
-                  let max_rows = !NumS.search_max_rows in
+                  let max_rows = !GuardBudget.search_max_rows in
                   let budget = ref max_rows in
                   let negs = function
                     | NumDefs.Leq _ as a -> Option.to_list (NumDefs.int_complement a)
@@ -3814,18 +4601,18 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
                               if !budget < 0 then
                                 raise (NumDefs.Projection_limit NumDefs.Expansion);
                               let next = neg :: acc in
-                              match NumS.satisfiable ~max_rows next with
+                              match NumLogic.satisfiable ~max_rows next with
                               | Left _ -> false
                               | Right _ -> has_ce next rest)
                             (negs atom)) d in
                   not (has_ce prem_num disjs)
                 else
                   let impossible = [NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), loc)] in
-                  not (NumS.conditional_satisfiable ~max_rows:!NumS.search_max_rows
+                  not (NumQuery.conditional_satisfiable ~max_rows:!GuardBudget.search_max_rows
                          prem_num (List.map (fun d -> d, impossible) disjs)) in
               let entailed =
                 List.exists (fun d ->
-                    match Contract.unimplied_checked ~max_rows:!NumS.search_max_rows
+                    match Contract.unimplied_checked ~max_rows:!GuardBudget.search_max_rows
                             ~round_int:true sig_cn (List.map (fun a -> Terms.A (Num_atom a)) d) with
                     | Contract.Unimplied [] -> true
                     | _ -> false) disjs
@@ -3840,7 +4627,7 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
                              None, loc)) in
   let to_check = !written_atoms @ proj_lat @ proj_ord @ proj_num in
   if to_check <> [] then (
-    match Contract.unimplied_checked ~max_rows:!NumS.search_max_rows ~round_int:true
+    match Contract.unimplied_checked ~max_rows:!GuardBudget.search_max_rows ~round_int:true
             sig_cn to_check with
     | Contract.Unimplied [] -> ()
     | Contract.Unimplied (a :: _) ->
@@ -4085,8 +4872,8 @@ let export_defs ~resolve ~skip ~name defs =
       if skip v then None else
         let wvar = name v in
         let t, wdef = match d with
-          | NumS.Opening_eq t -> t, WEq (num t)
-          | NumS.Opening_abs t -> t, WAbs t in
+          | NumLinear.Opening_eq t -> t, WEq (num t)
+          | NumLinear.Opening_abs t -> t, WAbs t in
         if not (subsort (NumDefs.term_sort t) (var_sort wvar)) then (
           valid := false; None)
         else (
@@ -4107,9 +4894,9 @@ let opening_witnesses ~premise ~outer (vs,phi,ty) args loc =
     (try
        let fvs,ren = freshening vs in
        let phi' = hvsubst_formula ren phi and ts' = List.map (hvsubst_typ ren) ts in
-       let eqs = List.map2 (fun t a -> NumDefs.Eq (NumS.num_of t,NumS.num_of a,loc)) ts' args in
+       let eqs = List.map2 (fun t a -> NumDefs.Eq (NumLogic.num_of t,NumLogic.num_of a,loc)) ts' args in
        let original = varmap_of_assoc (List.map2 (fun v w -> w,v) vs fvs) in
-       match NumS.instance_opening ~premise:(numeric_admission premise)
+       match NumLinear.instance_opening ~premise:(numeric_admission premise)
                ~hidden:(vars_of_list fvs) (eqs @ numeric_admission phi') loc with
        | None -> None
        | Some defs ->
@@ -4131,8 +4918,9 @@ let covers_numeric_alias actual written loc =
       List.for_all typ_is_numeric (ts @ us) &&
       not (VarSet.subset (fvs_formula phi) (fvs_typ result)) ->
     (try
-       let eqs = List.map2 (fun t u -> NumDefs.Eq (NumS.num_of t,NumS.num_of u,loc)) ts us in
-       NumS.cycle_alias ~premise:(numeric_admission premise) ~hidden:(vars_of_list vs)
+       let eqs = List.map2 (fun t u -> NumDefs.Eq (NumLogic.num_of t,NumLogic.num_of u,loc)) ts us in
+       NumLinear.cycle_alias ~budget:!GuardBudget.abd_timeout_count
+         ~premise:(numeric_admission premise) ~hidden:(vars_of_list vs)
          (eqs @ numeric_admission phi) loc
      with Not_found -> false)
   | _ -> false
@@ -4169,9 +4957,9 @@ let strictly_broader_guard (vs,old_guard,old_ty) (ws,new_guard,new_ty) =
     hvsubst_typ forward (return_type new_ty) = return_type old_ty &&
     let old = numeric_admission old_guard
     and fresh = numeric_admission (hvsubst_formula forward new_guard) in
-    match NumS.satisfiable old, NumS.satisfiable fresh with
+    match NumLogic.satisfiable old, NumLogic.satisfiable fresh with
     | Right old_state, Right new_state ->
-      NumS.implies_cnj old_state fresh && not (NumS.implies_cnj new_state old)
+      NumLogic.implies_cnj old_state fresh && not (NumLogic.implies_cnj new_state old)
     | _ -> false
   with Not_found | Contradiction _ -> false
 
@@ -4182,8 +4970,8 @@ let project_call_signature bound signature arrow =
   let vars = VarSet.diff (VarSet.inter (vars_of_list bound) (fvs_formula signature))
       (fvs_typ arrow) in
   if VarSet.is_empty vars then signature else
-  try match NumS.project_exists ~exact:false ~vars (numeric_admission signature) with
-    | [phi] -> NumS.formula_of_sort phi
+  try match NumLogic.project_exists ~exact:false ~vars (numeric_admission signature) with
+    | [phi] -> NumLogic.formula_of_sort phi
     | _ -> signature
   with Not_found -> signature
      | Failure msg when msg = "int_of_big_int" -> signature
@@ -4274,14 +5062,14 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
   preserving_fresh_ids @@ fun () ->
   let open NumDefs in
   let num_index = function
-    | TCons (n,[t]) when n=integertype -> NumS.num_of t
+    | TCons (n,[t]) when n=integertype -> NumLogic.num_of t
     | _ -> raise Not_found in
   let bare = function
     | Lin (1,1,v) when is_numeric_sort (var_sort v) -> v
     | _ -> raise Not_found in
   let substitution loc pairs =
     varmap_of_assoc (List.map (fun (v,t) -> v,(t,loc)) pairs) in
-  let substitute loc pairs = NumS.subst_num_formula (substitution loc pairs) in
+  let substitute loc pairs = NumLogic.subst_num_formula (substitution loc pairs) in
   let vs,admission,arrow = scheme in
   let scope = vars_of_list vs and found = ref [] in
   iter_unconditional_arms arrow body (fun params bound _ -> function
@@ -4292,7 +5080,7 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
            if List.assq p opened <> Some i then raise Not_found;
            let tag = Extype i in
            let key = match return_type arrow with
-             | TCons (t,[k]) when t=tag -> bare (NumS.num_of k)
+             | TCons (t,[k]) when t=tag -> bare (NumLogic.num_of k)
              | _ -> raise Not_found in
            let _,phi,fields,_,formals = freshen_cns_scheme (Hashtbl.find sigma tag) in
            let result,formal = match fields,formals with
@@ -4348,14 +5136,14 @@ let conditional_package_witness ~gamma ~name ~scheme ~body ~opened paired =
                if not (VarSet.subset (VarSet.union (fvs_term output) (fvs_formula pre))
                          (vars_of_list formals)) then raise Not_found;
                let sb = substitution loc (List.combine formals (List.map operand args)) in
-               NumS.subst_num_formula sb pre, NumDefs.subst_term (fun _ _ t -> t) sb output
+               NumLogic.subst_num_formula sb pre, NumDefs.subst_term (fun _ _ t -> t) sb output
              | _ -> raise Not_found in
            let required = required @ substitute loc [result,output] post in
            let admission = numeric_admission admission in
            let indices = VarSet.add key (vars_of_map fvs_typ (arg_types arrow)) in
            if not (VarSet.subset (fvs_formula admission) (VarSet.inter scope indices)) then
              raise Not_found;
-           match NumS.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
+           match NumQuery.conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc with
            | None -> ()
            | Some witness ->
              let refs = VarSet.elements scope |> List.map (fun v -> v,WScope v) in
@@ -4380,7 +5168,7 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
                                        List.mem x values ->
       (match List.assoc_opt f gamma with
        | Some ([i],[],Fun (TCons (n,[t]),TCons (b,[]))) when n=integertype && b=booltype ->
-         (match NumS.num_of t with Lin (1,1,v) -> v=i | _ -> false)
+         (match NumLogic.num_of t with Lin (1,1,v) -> v=i | _ -> false)
        | _ -> false)
     | _ -> false in
   let rec scan i integer key admission values = function
@@ -4389,14 +5177,14 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
       (match unwind_app rhs with
        | Var (f,_),args when f=name && List.length args=List.length (arg_types arrow) ->
          let matches = List.concat (List.map2 (fun ty arg -> match ty,arg with
-             | TCons (n,[t]),Num (k,_) when n=integertype -> [Eq (NumS.num_of t,Cst (k,1),loc)]
+             | TCons (n,[t]),Num (k,_) when n=integertype -> [Eq (NumLogic.num_of t,Cst (k,1),loc)]
              | ty,arg when not (has_num_sort ty) && data_literal arg -> []
              | _ -> raise Not_found) (arg_types arrow) args) in
          let facts = matches @ admission in
-         let sample facts = NumS.constant_witness ~max_rows:2000 ~integer key facts loc in
+         let sample facts = NumQuery.constant_witness ~max_rows:2000 ~integer key facts loc in
          let selected =
            let preferred = try sample (Eq (key,zero,loc) :: facts)
-             with NumS.Projection_limit _ -> None in
+             with NumLogic.Projection_limit _ -> None in
            match preferred with
            | Some c -> c
            | None ->
@@ -4412,10 +5200,10 @@ let fixed_test_packages ~gamma ~name (_,admission,arrow) opened tests =
   match return_type arrow with
   | TCons (Extype i,[t]) when typ_is_numeric t ->
     (try
-       let admission = numeric_admission admission and key = NumS.num_of t in
+       let admission = numeric_admission admission and key = NumLogic.num_of t in
        List.concat_map (fun e ->
            try scan i (typ_sort t = Int_sort) key admission [] e
-           with Not_found | NumS.Projection_limit _ -> []) tests
+           with Not_found | NumLogic.Projection_limit _ -> []) tests
      with Not_found | Contradiction _ -> []
         | Failure msg when msg = "int_of_big_int" -> [])
   | _ -> []
@@ -4462,12 +5250,12 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
                            | _ ->
                              match f_ty, const_int arg with
                              | TCons (m, [t]), Some c when m = integertype ->
-                               [eq (NumS.num_of t) (Cst (c, 1))]
+                               [eq (NumLogic.num_of t) (Cst (c, 1))]
                              | _ when not (has_num_sort f_ty) -> []
                              | _ -> raise Not_found)
                            (List.combine f_args args) in
                        let f_num = numeric_admission f_phi in
-                       Some (f_num @ arg_eqs @ same_inputs @ (eq value (NumS.num_of ret_t) :: post))
+                       Some (f_num @ arg_eqs @ same_inputs @ (eq value (NumLogic.num_of ret_t) :: post))
                      with Not_found -> None)
                   | _ -> None)
              | _ -> None) in
@@ -4475,7 +5263,7 @@ let base_return_cells ~gamma ~name ~written ~body ~tag ~align ~eq ~same_inputs
         | None -> ()
         | Some facts ->
           let hidden = VarSet.diff (NumDefs.fvs_formula facts) slot_vars in
-          acc := NumS.project_exists ~exact:false ~vars:hidden facts :: !acc);
+          acc := NumLogic.project_exists ~exact:false ~vars:hidden facts :: !acc);
   !acc
 
 (* Collect guards from each recursive opening with unchanged numeric
@@ -4488,7 +5276,7 @@ let unconditional_call_bands ?(direct=false) name written body =
       | Literal n -> Cst (n,1)
       | Bound_value (x,_) when not (List.mem x shadowed) ->
         (match List.find_opt (fun (_, p) -> p = Some x) params with
-         | Some (TCons (n,[t]),_) when n = integertype -> NumS.num_of t
+         | Some (TCons (n,[t]),_) when n = integertype -> NumLogic.num_of t
          | _ -> raise Not_found)
       | Bound_value _ -> raise Not_found in
     try Option.map (map_band endpoint) (guard_band arm) with Not_found -> None in
@@ -4616,7 +5404,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
   let eq a b = Eq (a,b,loc) and v x = Lin (1,1,x) in
   let rec align left right = match left,right with
     | _ when typ_is_numeric left && typ_is_numeric right ->
-      [NumS.num_of left,NumS.num_of right]
+      [NumLogic.num_of left,NumLogic.num_of right]
     | Fun (a,b),Fun (c,d) -> align a c @ align b d
     | TCons (a,xs),TCons (b,ys) when a=b && List.length xs=List.length ys ->
       List.concat (List.map2 align xs ys)
@@ -4639,7 +5427,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
     let keys = vars_of_list output_slots in
     let witnesses = VarSet.diff (vars_of_list vars) keys in
     let value = match fields with
-      | [TCons (n,[t])] when n = integertype -> NumS.num_of t
+      | [TCons (n,[t])] when n = integertype -> NumLogic.num_of t
       | _ -> raise Not_found in
     let post = numeric_admission phi in
     let input_slots = List.map (fun (_,term) -> fresh_var (term_sort term)) inputs in
@@ -4654,7 +5442,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
       let matches = List.fold_left2 (fun phi term slot ->
           let term = hvsubst_term aliases term in
           if term=v slot then phi else eq term (v slot) :: phi) [] terms slots in
-      NumS.project_exists ?max_rows
+      NumLogic.project_exists ?max_rows
         ~vars:(VarSet.diff bound (varmap_domain aliases))
         (matches @ List.map (hvsubst_atom aliases) phi) in
     let inferred_terms,written_terms = List.split positions in
@@ -4672,8 +5460,8 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
     (* The rational premise can have points even when its integer indices
        leave no admitted input. A sampling miss leaves the proof open. *)
     let admitted_input pre =
-      try Option.is_some (NumS.constant_witness ~max_rows ~integer:true zero pre loc)
-      with NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false in
+      try Option.is_some (NumQuery.constant_witness ~max_rows ~integer:true zero pre loc)
+      with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false in
     (* Both proofs need a constructor tree with closed, index-free types. *)
     let closed_constructor = function
       | [],[],fields,parent,[] -> Some (fields,parent)
@@ -4739,20 +5527,20 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
           let admitted = concat_map (fun cell ->
               let facts = pre @ cell in
               let hidden = VarSet.diff (fvs_formula facts) keys in
-              NumS.project_exists ~max_rows ~vars:hidden facts) written_cells in
-          let points = NumS.bounded_integer_points ~max_rows ~max_points:32 value
+              NumLogic.project_exists ~max_rows ~vars:hidden facts) written_cells in
+          let points = NumQuery.bounded_integer_points ~max_rows ~max_points:32 value
               (concat_map (fun facts -> List.map (fun alt -> facts @ alt) alternatives) admitted) loc in
           let guarded = concat_map (fun p ->
               let sb = VarMap.singleton result (p,loc) in
-              concat_map (fun alt -> NumS.project_exists ~max_rows ~vars:witnesses
-                  (NumS.subst_num_formula sb alt)) alternatives) points in
+              concat_map (fun alt -> NumLogic.project_exists ~max_rows ~vars:witnesses
+                  (NumLogic.subst_num_formula sb alt)) alternatives) points in
           admitted <> [] && List.for_all (fun facts ->
               let openings = List.filter_map (fun cell ->
-                  match NumS.satisfiable ~max_rows (facts @ cell) with
+                  match NumLogic.satisfiable ~max_rows (facts @ cell) with
                   | Left _ -> None
-                  | Right state -> Some (NumS.formula_of_state state,impossible)) guarded in
-              not (NumS.conditional_satisfiable ~max_rows facts openings)) admitted
-        with Not_found | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> false in
+                  | Right state -> Some (NumLogic.formula_of_state state,impossible)) guarded in
+              not (NumQuery.conditional_satisfiable ~max_rows facts openings)) admitted
+        with Not_found | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> false in
       if List.exists (fun bands -> List.exists (refutes bands) calls) band_sets
       then (ignore (enabled Strategy.exclude_bands); Refuted)
       else Unavailable
@@ -4768,13 +5556,13 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
            ∀x. F(x) → ∃k. adm(x,k) ∧ ∀r,w. post(k,r,w) → r ∉ ∪B.
          The result is therefore a witness under the key, never an
          observation fixed before it (#38). *)
-      ignore (NumS.satisfiable_exn original);
+      ignore (NumLogic.satisfiable_exn original);
       let alternatives = List.map (fun band -> inside value band @ post) bands in
       if alternatives = [] then Unavailable else
-      match NumS.common_result_check ~alternatives
+      match NumQuery.common_result_check ~max_rows:!GuardBudget.search_max_rows ~alternatives
           ~keys ~witnesses ~admissions:cells ~post:[] (original @ same_inputs) with
-      | NumS.Covered -> Admitted
-      | NumS.Uncovered _ ->
+      | NumQuery.Covered -> Admitted
+      | NumQuery.Uncovered _ ->
         (* A point pins the payload. Only sort-preserving definitions can
            eliminate further private integer witnesses for a refusal. *)
         let guarded = List.map (function
@@ -4782,7 +5570,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
               let facts = eq value (Cst (lo,1)) :: post in
               let keep = VarSet.diff (fvs_formula facts) witnesses in
               (try
-                 let _,_,residual = NumS.separate_subst empty_q ~keep ~apply:true facts in
+                 let _,_,residual = NumLogic.separate_subst empty_q ~keep ~apply:true facts in
                  let remaining = VarSet.inter witnesses (fvs_formula residual) in
                  if VarSet.exists (fun v -> var_sort v = Int_sort) remaining then raise Not_found;
                  residual
@@ -4803,13 +5591,14 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
                   VarMap.add slot (freshen_var slot) sb) VarMap.empty output_slots in
               let outer_cell = List.map (hvsubst_atom fresh_out) cell in
               let outer_pre = outer_cell @ decl @ same_inputs in
-              match NumS.satisfiable outer_pre with
+              match NumLogic.satisfiable outer_pre with
               | Left _ -> true
               | Right _ ->
                 if not !saw_admitted then saw_admitted := admitted_input outer_pre;
-                match NumS.common_result_check ~alternatives:guarded
+                match NumQuery.common_result_check ~max_rows:!GuardBudget.search_max_rows
+                    ~alternatives:guarded
                     ~keys ~witnesses ~admissions:necessary_cells ~post:[] outer_pre with
-                | NumS.Uncovered { exact = true; none_covered = true } -> true
+                | NumQuery.Uncovered { exact = true; none_covered = true } -> true
                 | _ -> false) necessary_cells in
           !saw_admitted && all_refuted in
         let test_refuted constructors =
@@ -4817,9 +5606,10 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
               witnesses_arm constructors call &&
               let test_pre = test_premises csts in
               admitted_input test_pre &&
-              match NumS.common_result_check ~alternatives:guarded
+              match NumQuery.common_result_check ~max_rows:!GuardBudget.search_max_rows
+                  ~alternatives:guarded
                   ~keys ~witnesses ~admissions:written_cells ~post:[] test_pre with
-              | NumS.Uncovered { exact = true; none_covered = true } -> true
+              | NumQuery.Uncovered { exact = true; none_covered = true } -> true
               | _ -> false) (Lazy.force calls) in
         if List.exists (fun (constructors,found) ->
             List.for_all (fun band -> List.mem band found) bands &&
@@ -4827,7 +5617,7 @@ let check_key_admission ~enabled ~peek_enabled ~gamma ~name ~body ~tests bound s
             (unconditional_call_bands name written body)
         then Refuted
         else Unavailable
-  with Not_found | Terms.Contradiction _ | NumS.Projection_limit _ | NumS.Nonlinear_elimination -> Unavailable
+  with Not_found | Terms.Contradiction _ | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> Unavailable
      | Failure msg when msg = "int_of_big_int" -> Unavailable
 
 let convert_val_constr docu name vs phi args c_n c_args lc =
@@ -4881,14 +5671,14 @@ type problem = {
   ctx : item_context;
   expr : Terms.uexpr;
   tests : Terms.uexpr list;
-  fits : NumS.fits;
+  fits : NumDefs.fits;
   bounds : guard_bounds;
   assertion_goals : assertion_goals;
   calls : call_policy;
   value_patterns :
     (Terms.pat * (Terms.cns_name * Defs.sort list * (int option * int option) list)) list;
   contract : (Terms.formula * Terms.typ) option;
-  guard_budget : NumS.guard_search_budget Lazy.t option;
+  guard_budget : GuardBudget.guard_search_budget Lazy.t option;
 }
 
 type answer =
@@ -5103,18 +5893,18 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
     make_layer
       ~on_enter:(fun p ->
           match p.fits.affine with
-          | NumS.Ordinary ->
-            { p with fits = { p.fits with affine = NumS.Observe (ref NumS.Unseen) } }
-          | NumS.Observe _ | NumS.Recover -> p)
+          | NumDefs.Ordinary ->
+            { p with fits = { p.fits with affine = NumDefs.Observe (ref NumDefs.Unseen) } }
+          | NumDefs.Observe _ | NumDefs.Recover -> p)
       [
         {
           switch = Some Strategy.affine_retry;
           ask = On_failure (fun p fail ->
               match p.fits.affine with
-              | NumS.Observe seen when !seen <> NumS.Unseen && retryable fail
-                                   && (not fail.refuted || !seen = NumS.Possible) ->
+              | NumDefs.Observe seen when !seen <> NumDefs.Unseen && retryable fail
+                                   && (not fail.refuted || !seen = NumDefs.Possible) ->
                 Some (fun () ->
-                    Problem ({ p with fits = { p.fits with affine = NumS.Recover } },
+                    Problem ({ p with fits = { p.fits with affine = NumDefs.Recover } },
                              function
                              | Ok ans -> Keep ans
                              | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
@@ -5196,9 +5986,9 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
     make_layer
       ~on_enter:(fun p ->
           match p.fits.joint with
-          | NumS.Ordinary ->
-            { p with fits = { p.fits with joint = NumS.Observe (ref NumS.Unseen) } }
-          | NumS.Observe _ | NumS.Recover -> p)
+          | NumDefs.Ordinary ->
+            { p with fits = { p.fits with joint = NumDefs.Observe (ref NumDefs.Unseen) } }
+          | NumDefs.Observe _ | NumDefs.Recover -> p)
       ~on_escape:(fun p exn ->
           match exn with
           | Key_refuted ->
@@ -5207,8 +5997,8 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
                    flags = Defs.empty_solver_flags;
                    last = p;
                    refuted = false }
-          | NumS.Guard_search_limit _ ->
-            NumS.clear_abd_flags ();
+          | NumDefs.Guard_search_limit _ ->
+            Defs.clear_num_abd_flags ();
             let saved = Defs.save_solver_flags () in
             if Lazy.force refutation then (
               Defs.clear_solver_flags ();
@@ -5225,10 +6015,10 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
           switch = Some Strategy.joint_retry;
           ask = On_failure (fun p fail ->
               match p.fits.joint with
-              | NumS.Observe seen when !seen <> NumS.Unseen && retryable fail ->
+              | NumDefs.Observe seen when !seen <> NumDefs.Unseen && retryable fail ->
                 Some (fun () ->
-                    Problem ({ p with fits = { p.fits with joint = NumS.Recover;
-                                                           affine = NumS.Recover } },
+                    Problem ({ p with fits = { p.fits with joint = NumDefs.Recover;
+                                                           affine = NumDefs.Recover } },
                              function
                              | Ok ans -> Keep ans
                              | Error retry_fail -> Fail (prefer_unreachable ~fail retry_fail)))
@@ -5252,7 +6042,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
      [Checker.simplify]), propagating child constraints on outer existentials
      across [Letin]/[Lam] scopes, and solves connected components of surviving
      [Order_sort] and [Lattice_sort] variables jointly via
-     [OrderS.find_witness] and [LatticeS.find_witness].
+     [OrderLogic.find_witness] and [SearchConfig.find_lattice_witness].
    - Emits only references accepted by [Checker.resolve_refs]: [WScope] for
      variables in [st.ren], [WOpened] for enclosing opened package bindings,
      and [WScheme] for unwitnessed parameters of a single-site component.
@@ -5261,7 +6051,7 @@ let solve_item_layers ~propose_call ~refutation ~admitted ?(refute_call = fun _ 
    - Witnessing [Checker]'s private [constructor_parameters] variable for a
      discarded constructor with a compound result index is outside [uses].
    - When no term over legal references and constants satisfies the constraints
-     (or [OrderS.find_witness]/[LatticeS.find_witness] returns [None]), no
+     (or [OrderLogic.find_witness]/[SearchConfig.find_lattice_witness] returns [None]), no
      witness is emitted and [Checker] rejects with
      [Checker.Rejected { refuted = true; _ }]. *)
 let program_has_index_sorts (prog : program) =
@@ -5729,7 +6519,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         if VarSet.is_empty idx_bs then Some (ty_sb, solved.cnj_ord, solved.cnj_lat)
         else
           let idx_atoms =
-            OrderS.formula_of_sort solved.cnj_ord @ LatticeS.formula_of_sort solved.cnj_lat in
+            OrderLogic.formula_of_sort solved.cnj_ord @ LatticeLogic.formula_of_sort solved.cnj_lat in
           let _, idx_sb, rem = one_point ~priority:(fun _ -> 0) idx_bs idx_atoms in
           Some (compose_sb ty_sb idx_sb, order_atoms rem, lattice_atoms rem)
     with Contradiction _ -> None in
@@ -5751,7 +6541,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
            | None -> ()
            | Some (ty_sb, o_p, l_p) ->
              let o_p = o_p @ prem_ord and l_p = l_p @ prem_lat in
-             if is_right (OrderS.satisfiable o_p) && is_right (LatticeS.satisfiable l_p) then
+             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) o_p)
+                && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) l_p) then
                f o_p l_p (subst_wf ty_sb body))
         | WScope_frame (_, body) -> f prem_ord prem_lat body
         | _ -> ()) children in
@@ -5833,7 +6624,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         let projected =
           if VarSet.is_empty elim then !local_ord
           else
-            try OrderS.project_exists ~vars:elim !local_ord
+            try OrderLogic.project_exists (OrderDefs.current_order ()) ~vars:elim !local_ord
             with Contradiction _ -> !local_ord in
         List.filter (fun a -> ok_fvs (OrderDefs.fvs_atom a)) projected in
       let proj_lat =
@@ -5843,7 +6634,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         let projected =
           if VarSet.is_empty elim then !local_lat
           else
-            try LatticeS.project_consequences ~vars:elim !local_lat
+            try LatticeLogic.project_consequences (LatticeDefs.current_lattice ()) ~vars:elim !local_lat
             with Contradiction _ -> !local_lat in
         List.filter (fun a -> ok_fvs (LatticeDefs.fvs_atom a)) projected in
       if proj_ord <> [] then guarded_ord := (branch_o, proj_ord) :: !guarded_ord;
@@ -5854,8 +6645,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
              | None -> ()
              | Some (ty_sb, o_p, l_p) ->
                let branch_o' = o_p @ branch_o and branch_l' = l_p @ branch_l in
-               if is_right (OrderS.satisfiable (branch_o' @ prem_ord))
-                  && is_right (LatticeS.satisfiable (branch_l' @ prem_lat)) then
+               if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (branch_o' @ prem_ord))
+                  && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) (branch_l' @ prem_lat)) then
                  probe branch_o' branch_l' (subst_wf ty_sb body))
           | WScope_frame (_, body) -> probe branch_o branch_l body
           | _ -> ()) (List.map (subst_wf sb) sub) in
@@ -5864,8 +6655,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           (match decompose_prem ~subst_idx:true bs prem with
            | None -> ()
            | Some (ty_sb, o_p, l_p) ->
-             if is_right (OrderS.satisfiable (o_p @ prem_ord))
-                && is_right (LatticeS.satisfiable (l_p @ prem_lat)) then
+             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) (o_p @ prem_ord))
+                && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) (l_p @ prem_lat)) then
                probe o_p l_p (subst_wf ty_sb body))
         | WScope_frame (_, body) -> probe [] [] body
         | _ -> ()) children;
@@ -6121,16 +6912,16 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           let comp_prem = extra_prem @ prem_ord in
           let result =
             if comp_branches = [] then
-              OrderS.find_witness ~premise:comp_prem ~scope:search_scope
-                ~hidden:comp_vars comp_req
+              OrderLogic.find_witness (OrderDefs.current_order ()) ~premise:comp_prem
+                ~scope:search_scope ~hidden:comp_vars comp_req
             else
               let poset = OrderDefs.current_order () in
               let scope_terms = List.map (fun v -> OrderDefs.OVar v) (VarSet.elements search_scope) in
               let const_terms = List.init (OrderDefs.poset_size poset) (OrderDefs.poset_term_of_id poset) in
               search_guarded ~step_limit:4096
                 ~subst_atom:OrderDefs.osubst_atom
-                ~sat:(OrderS.satisfiable ~poset)
-                ~implies:(OrderS.implies_cnj ~poset)
+                ~sat:(OrderLogic.satisfiable poset)
+                ~implies:(OrderLogic.implies_cnj poset)
                 ~candidates:(scope_terms @ const_terms)
                 ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
           match result with
@@ -6159,7 +6950,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           let comp_prem = extra_prem @ prem_lat in
           let result =
             if comp_branches = [] then
-              LatticeS.find_witness ~premise:comp_prem ~scope:search_scope
+              SearchConfig.find_lattice_witness ~premise:comp_prem ~scope:search_scope
                 ~hidden:comp_vars comp_req
             else
               let poset = LatticeDefs.current_lattice () in
@@ -6169,14 +6960,14 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                 LatticeDefs.Bot :: LatticeDefs.Top
                 :: List.init k (fun i -> LatticeDefs.Const (LatticeDefs.poset_name_of_id poset (i + 1))) in
               let seed_terms =
-                let from_uncond = match LatticeS.find_witness ~premise:comp_prem ~scope:search_scope
-                                          ~hidden:comp_vars comp_req with
+                let from_uncond = match SearchConfig.find_lattice_witness ~poset ~premise:comp_prem
+                                          ~scope:search_scope ~hidden:comp_vars comp_req with
                   | Some defs -> List.map snd defs
                   | None -> [] in
                 let from_b1 = match comp_branches with
                   | (bp1, br1) :: _ ->
-                    (match LatticeS.find_witness ~premise:(bp1 @ comp_prem) ~scope:search_scope
-                             ~hidden:comp_vars (comp_req @ br1) with
+                    (match SearchConfig.find_lattice_witness ~poset ~premise:(bp1 @ comp_prem)
+                             ~scope:search_scope ~hidden:comp_vars (comp_req @ br1) with
                      | Some defs -> List.map snd defs
                      | None -> [])
                   | [] -> [] in
@@ -6185,8 +6976,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                 List.sort_uniq Stdlib.compare (scope_terms @ seed_terms @ const_terms) in
               search_guarded ~step_limit:4096
                 ~subst_atom:LatticeDefs.lsubst_atom
-                ~sat:(LatticeS.satisfiable ~poset)
-                ~implies:(LatticeS.implies_cnj ~poset)
+                ~sat:(LatticeLogic.satisfiable poset)
+                ~implies:(LatticeLogic.implies_cnj poset)
                 ~candidates
                 ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
           match result with
@@ -6297,8 +7088,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
            | None -> ()
            | Some (ty_sb, o_p, l_p) ->
              let prem_ord' = o_p @ prem_ord and prem_lat' = l_p @ prem_lat in
-             if is_right (OrderS.satisfiable prem_ord')
-                && is_right (LatticeS.satisfiable prem_lat') then
+             if is_right (OrderLogic.satisfiable (OrderDefs.current_order ()) prem_ord')
+                && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) prem_lat') then
                let opened_envs' = match opened_opt with
                  | Some oe -> oe :: opened_envs
                  | None -> opened_envs in
@@ -6358,6 +7149,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   let run_with accept on_commit =
     reset_user_constructors ();
     let family_counts = family_constructor_counts prog in
+    let shadowed_scalars = shadowed_builtin_scalars prog in
     let typ_sorts = Hashtbl.create 32 in
     Hashtbl.replace typ_sorts booltype [];
     Hashtbl.replace typ_sorts integertype [Int_sort];
@@ -6415,9 +7207,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let budget = Lazy.force budget in
         Fun.protect
           ~finally:(fun () ->
-              if NumS.guard_budget_intervened budget then
+              if GuardBudget.guard_budget_intervened budget then
                 ignore (Proposer.is_enabled driver Strategy.guard_erasure))
-          (fun () -> NumS.with_guard_search_budget budget solve) in
+          (fun () -> GuardBudget.with_guard_search_budget budget solve) in
       let solution = match guard_budget, mode with
         | Some budget, Collect_assertion_goals (pending, _) when !pending <> [] ->
           run_budgeted budget
@@ -6441,7 +7233,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         ctx;
         expr;
         tests;
-        fits = NumS.ordinary_fits;
+        fits = NumDefs.ordinary_fits;
         bounds = Observe_comparisons (ref false);
         assertion_goals = No_assertion_goals;
         calls = No_call_policy;
@@ -6588,7 +7380,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           | LetVal _ -> []
           | _ -> assert false in
         let guard_budget =
-          if tests = [] then None else Some (lazy (NumS.make_guard_search_budget ())) in
+          if tests = [] then None else Some (lazy (GuardBudget.make_guard_search_budget ())) in
         let defsig_sch = Option.map (fun w -> w.scheme) defsig in
         let bvs, sig_cn, t = match defsig_sch with
           | None ->
@@ -6666,7 +7458,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let rigid_preconds =
               if rigid_without_chi then Some (ref []) else None in
             let chi_id, _, cn, e, tests, elim_cells, preserve =
-              constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts
+              constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars
                 ~rigid_without_chi ~rigid_top:is_rigid_top ~w_vs:bvs ?rigid_params ?rigid_preconds
                 ?call_signature ~assume_precondition
                 ~value_patterns:p.value_patterns ~call_constraints:p.calls
@@ -6759,7 +7551,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Solved_letrec {
               packages;
               scheme;
-              used_combined = (p.fits.guard = NumS.Recover);
+              used_combined = (p.fits.guard = NumDefs.Recover);
               finished;
               holes;
             }
@@ -6802,7 +7594,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         let safe_scheme ans =
           try answer_scheme ans with
           | NoAnswer _ | Contradiction _ | Report_toplevel _
-          | NumDefs.Projection_limit NumDefs.Expansion | NumS.Guard_search_limit _ -> None
+          | NumDefs.Projection_limit NumDefs.Expansion | NumDefs.Guard_search_limit _ -> None
           | Failure msg when msg = "int_of_big_int" -> None in
         (* Layer 7: combined_guards and value_patterns on answer in one layer
            over layers 1..6, so value_patterns never re-enters improvement. *)
@@ -6812,7 +7604,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             make_layer
               ~on_enter:(fun p ->
                   if pat_loc <> None && defsig = None then
-                    { p with fits = { p.fits with guard = NumS.Observe (ref NumS.Unseen) } }
+                    { p with fits = { p.fits with guard = NumDefs.Observe (ref NumDefs.Unseen) } }
                   else p)
               [
                 {
@@ -6820,9 +7612,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                   ask = On_answer (fun p incumbent ->
                       let ans = found_value incumbent in
                       match p.fits.guard, answer_packages ans, answer_scheme ans with
-                      | NumS.Observe seen, [], Some ((_, _ :: _, _) as old_scheme) when !seen = NumS.Possible ->
+                      | NumDefs.Observe seen, [], Some ((_, _ :: _, _) as old_scheme) when !seen = NumDefs.Possible ->
                         Some (fun () ->
-                            let trial_p = { p with fits = { p.fits with guard = NumS.Recover } } in
+                            let trial_p = { p with fits = { p.fits with guard = NumDefs.Recover } } in
                             Tentative (trial_p, function
                                 | Ok cand ->
                                   let cand_ans = found_value cand in
@@ -6856,7 +7648,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                              | patterns ->
                                Some (fun () ->
                                    let guard_mode =
-                                     if answer_used_combined ans then NumS.Recover else NumS.Ordinary in
+                                     if answer_used_combined ans then NumDefs.Recover else NumDefs.Ordinary in
                                    let trial_p = { p with value_patterns = patterns;
                                                           fits = { p.fits with guard = guard_mode } } in
                                    Tentative (trial_p, function
@@ -6877,7 +7669,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           make_layer
             ~on_escape:(fun p exn ->
                 match exn with
-                | NumS.Guard_search_limit msg ->
+                | NumDefs.Guard_search_limit msg ->
                   Some { exn = NoAnswer (Num_sort, msg, None, expr_loc p.expr);
                          flags = Defs.save_solver_flags ();
                          last = p;
@@ -6933,7 +7725,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         Fun.protect
           ~finally:(fun () ->
               Option.iter (fun b ->
-                  if Lazy.is_val b then NumS.trace_guard_search_budget (Lazy.force b))
+                  if Lazy.is_val b then GuardBudget.trace_guard_search_budget (Lazy.force b))
                 guard_budget)
           (fun () -> item_reporting ~leaf ~layers base_p)
       | new_ex_types, LetVal (docu, p_pat, e, defsig, loc) ->
@@ -6963,7 +7755,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let rigid_params =
               if rigid_without_chi then Some (ref written_vs) else None in
             let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
-              constr_gen_let ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts
+              constr_gen_let ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars
                 ~rigid_without_chi ?rigid_params ~written:sig_cn
                 ~assertion_goals:p.assertion_goals p.ctx.gamma p_pat p.expr t in
             let preserve = add_vars preserve
@@ -7157,7 +7949,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | Contradiction (_, ("The written precondition is false"
                           | "Unsatisfiable integer precondition"), _, _) -> true
       | Contradiction (_, msg, _, _) when msg = unavailable_key_msg -> true
-      | NoAnswer (_, msg, _, _) when msg = NumS.guard_search_limit_msg -> true
+      | NoAnswer (_, msg, _, _) when msg = NumDefs.guard_search_limit_msg -> true
       | _ -> false in
     let run_item source rest =
       let reusable_cycle_schemes = Proposer.reusable_cycle_schemes driver in
@@ -7178,7 +7970,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi:false
                 ~on_written_schemes ~on_holes source rest
             with NoAnswer _ | Contradiction _ | Report_toplevel _
-               | NumDefs.Projection_limit _ | NumS.Guard_search_limit _ ->
+               | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
               raise exn)
           else (
             (* Diagnostic-only flexible re-solve on native rigid failure: names
@@ -7217,7 +8009,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                            ~on_holes:None source rest;
                          true
                        with NoAnswer _ | Contradiction _ | Report_toplevel _
-                          | NumDefs.Projection_limit _ | NumS.Guard_search_limit _ ->
+                          | NumDefs.Projection_limit _ | NumDefs.Guard_search_limit _ ->
                          false))) in
             if diag_ok && !diag_verdicts <> [] then
               on_written_schemes !diag_verdicts;
@@ -7599,9 +8391,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
            prem,
            (* TODO: keep [sep_formula] *)
            to_formula concl_typ @
-             NumS.formula_of_sort concl_num @
-             OrderS.formula_of_sort concl_ord @
-             LatticeS.formula_of_sort concl_lat @ concl_so) in
+             NumLogic.formula_of_sort concl_num @
+             OrderLogic.formula_of_sort concl_ord @
+             LatticeLogic.formula_of_sort concl_lat @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
      disjuncts list list, and real-code arm locations at this entry. *)
   let rec flat_and = function
@@ -7942,10 +8734,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           atoms in
     let bvs = !visible_bvs in
     let is_rigid v = q.uni_v v && not (VarSet.mem v bvs) in
+    let find_lat_witness poset ~premise ~scope ~hidden req =
+      SearchConfig.find_lattice_witness ~poset ~premise ~scope ~hidden req in
     let empty_state =
       VarMap.empty,
-      OrderS.satisfiable_exn [],
-      LatticeS.satisfiable_exn [] in
+      OrderLogic.satisfiable_exn (OrderDefs.current_order ()) [],
+      LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) [] in
     let extend_state_info ?(use_quants = false) ?(reject_num = false) ~check_body
         (sb, ord_st, lat_st) atoms =
       let {cnj_typ; cnj_num; cnj_ord; cnj_lat; cnj_so} =
@@ -7974,10 +8768,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           cnj_so;
       let ord_st' =
         if cnj_ord = [] then ord_st
-        else OrderS.satisfiable_exn ~state:ord_st cnj_ord in
+        else OrderLogic.satisfiable_exn (OrderDefs.current_order ()) ~state:ord_st cnj_ord in
       let lat_st' =
         if cnj_lat = [] then lat_st
-        else LatticeS.satisfiable_exn ~state:lat_st cnj_lat in
+        else LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) ~state:lat_st cnj_lat in
       if check_body then (
         let can_elim r =
           let escaped =
@@ -7991,12 +8785,15 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
             && q.cmp_v w r = Right_of
             && not (VarSet.mem w escaped) in
         if cnj_ord <> []
-           && OrderS.specializes_rigid ~is_rigid ~can_elim ord_st cnj_ord ord_st' then
+           && OrderLogic.specializes_rigid
+                ~is_rigid ~can_elim ord_st cnj_ord ord_st' then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
                     Some (formula_loc atoms)));
         if cnj_lat <> []
-           && LatticeS.specializes_rigid ~is_rigid ~can_elim lat_st cnj_lat lat_st' then
+           && LatticeLogic.specializes_rigid (LatticeDefs.current_lattice ())
+                ~find_witness:find_lat_witness
+                ~is_rigid ~can_elim lat_st cnj_lat lat_st' then
           raise (Report_toplevel
                    ("Dead-arm validation cannot specialize opened existential witness",
                     Some (formula_loc atoms))));
@@ -8045,11 +8842,11 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
             VarSet.add v (VarSet.union (fvs_typ t) acc))
           sb VarSet.empty in
       VarSet.union sb_vs
-        (VarSet.union (OrderS.state_vars ord_st) (LatticeS.state_vars lat_st)) in
+        (VarSet.union (OrderLogic.state_vars ord_st) (LatticeLogic.state_vars lat_st)) in
     let state_atoms (sb, ord_st, lat_st) =
       to_formula sb
-      @ OrderS.formula_of_sort (OrderS.state_formula ord_st)
-      @ LatticeS.formula_of_sort (LatticeS.state_formula lat_st) in
+      @ OrderLogic.formula_of_sort (OrderLogic.state_formula ord_st)
+      @ LatticeLogic.formula_of_sort (LatticeLogic.state_formula lat_st) in
     let state_entails_extension ~obs_vars st st' =
       let sb, ord_st, lat_st = st in
       let sb', ord_st', lat_st' = st' in
@@ -8060,8 +8857,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
              | Some (t, _) -> t = t'
              | None -> false)
         sb'
-      && OrderS.implies_projected ~keep_vars ord_st ord_st'
-      && LatticeS.implies_projected ~keep_vars lat_st lat_st' in
+      && OrderLogic.implies_projected ~keep_vars ord_st ord_st'
+      && LatticeLogic.implies_projected (LatticeDefs.current_lattice ())
+           ~find_witness:find_lat_witness ~keep_vars lat_st lat_st' in
     let add_compat_group ~obs_vars ~splits groups ~st_live ~flat_prems
         ~opens ~body ~st_body =
       let subsumed = ref false in

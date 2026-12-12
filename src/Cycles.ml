@@ -7,8 +7,8 @@ open Defs
 open NumDefs
 open Num
 open Aux
-open NumS
-open NumS.Linear
+open NumLogic
+open NumLinear.Linear
 
 let (!/) i = num_of_int i
 
@@ -253,7 +253,7 @@ let quadratic_cycle_limit sb g =
    it back through every required field. Once the queue is empty, the
    retained rows form an inductive domain containing every possible typing. *)
 let word_cycle_guard ~params ~guard ~fields loc =
-  let cmp_v = state_cmp_v and fuel = ref !abd_timeout_count in
+  let cmp_v = state_cmp_v and fuel = ref !GuardBudget.abd_timeout_count in
   let spend () = decr fuel; if !fuel < 0 then raise Not_found in
   try
     let maps = cycle_maps params fields loc and initial = cycle_rows guard in
@@ -274,7 +274,7 @@ let word_cycle_guard ~params ~guard ~fields loc =
         if next<>[] && cycle_point ~pivot:spend rows=None then Empty_cycle
         else close rows (List.rev next) in
     (try close initial initial with Not_found ->
-       fuel := !abd_timeout_count;
+       fuel := !GuardBudget.abd_timeout_count;
        let add rows row = List.fold_left (fun rows sb ->
            spend ();
            match quadratic_cycle_limit sb row with
@@ -366,7 +366,7 @@ let replay_cycle ~params ~guard ~fields domain loc =
       let feasible = map_some (fun cell -> match satisfiable cell with
           | Left _ -> None | Right state -> Some state) cells in
       let entails state goal =
-        implies_cnj_charged ~charge:(search_row_charge "replay_cycle.implies") state goal in
+        implies_cnj_charged ~charge:(GuardBudget.search_row_charge "replay_cycle.implies") state goal in
       feasible<>[] && List.for_all (fun state ->
           entails state guard && List.for_all (List.exists (entails state)) children)
         feasible
@@ -377,7 +377,7 @@ let replay_cycle ~params ~guard ~fields domain loc =
      own row budget, matching [check]. *)
   let linear_check cell_rows =
     linear_cycle_check
-      ~make_charge:(fun () -> search_row_charge "replay_cycle.implies")
+      ~make_charge:(fun () -> GuardBudget.search_row_charge "replay_cycle.implies")
       ~guard maps cell_rows loc in
   let validate cells =
     try linear_check (List.map cycle_rows cells)
@@ -405,7 +405,7 @@ let cycle_det (a,b,c) (d,e,f) (g,h,i) =
    polytope. lambda=0 includes recession directions. A convex norm fits an
    affine cap on the whole section iff it fits at all its vertices. *)
 let cycle_radial_vertices ~params ~express ~weight demands loc =
-  let public = vars_of_list params and fuel = ref !abd_timeout_count in
+  let public = vars_of_list params and fuel = ref !GuardBudget.abd_timeout_count in
   let vertices demand =
     let hidden = VarSet.diff (fvs_formula demand) public in
     let constraints = project_cycle_domain hidden demand loc in
@@ -578,7 +578,9 @@ let planar_cycle_guard ~exact_only ~params ~guard ~fields ~demands loc =
           if folded_cycle ~params ~guard maps candidate loc then (
             let hidden = VarSet.diff (fvs_formula candidate) (vars_of_list params) in
             let eq,leq,_,_ = split_flatten ~cmp_v candidate in
-            if List.for_all (fun caller -> cycle_fibres caller hidden eq leq loc) callers
+            if List.for_all (fun caller ->
+                cycle_fibres ~budget:!GuardBudget.abd_timeout_count
+                  caller hidden eq leq loc) callers
             then candidate else fold bounds (a // !/2) i j atoms)
           else fold bounds (a // !/2) i j atoms in
         let certificate growth prefix =
@@ -597,7 +599,7 @@ let planar_cycle_guard ~exact_only ~params ~guard ~fields ~demands loc =
           else None in
         match first,vertices with Some _,_ | None,None -> first
         | None,Some points ->
-          let fuel = ref !abd_timeout_count in
+          let fuel = ref !GuardBudget.abd_timeout_count in
           let extend growth w queue =
             fuel := !fuel - List.length maps; if !fuel<0 then raise Not_found;
             advance growth w queue in
@@ -651,7 +653,7 @@ let exact_planar_cycle_guard ~params ~guard ~fields loc =
   planar_cycle_guard ~exact_only:true ~params ~guard ~fields ~demands:[] loc
 
 let quadratic_caller_guard ~params ~guard ~fields ~demands loc =
-  let fuel = ref !abd_timeout_count in
+  let fuel = ref !GuardBudget.abd_timeout_count in
   let spend () = decr fuel; if !fuel<0 then raise Not_found in
   let atom w = Leq (expand_w w,Cst (0,1),loc) in
   try
@@ -758,7 +760,7 @@ let caller_cycle_guard ~params ~guard ~fields ~demands loc =
        Keep exact guards at each prefix. At equal depths try all seeds before
        growing the next level, and charge each generated pullback to the
        existing numerical search budget. *)
-    let fuel = ref !abd_timeout_count in
+    let fuel = ref !GuardBudget.abd_timeout_count in
     let advance rows =
       List.iter (fun _ -> fuel := !fuel - List.length rows;
           if !fuel<0 then raise Not_found) maps;
@@ -968,7 +970,7 @@ let direct_cycle ?(lookup = fun tag -> Hashtbl.find_opt Terms.sigma tag) self =
                 | TCons (child, ts) when child = name && List.length ts = List.length params &&
                     List.for_all (fun t -> typ_is_numeric t &&
                                            VarSet.subset (fvs_typ t) interface) ts ->
-                  List.map NumS.num_of ts
+                  List.map NumLogic.num_of ts
                 | _ -> raise Not_found) fields in
             if VarSet.subset (NumDefs.fvs_formula guard) interface
             then Some (name, params, guard, fields) else None
@@ -1009,7 +1011,7 @@ let cycle_callers self name params remaining =
     | TCons (head, ts) when head = name && List.length ts = List.length params &&
         List.for_all typ_is_numeric ts ->
       (try Some (List.map2 (fun v t ->
-           NumDefs.Eq (NumDefs.Lin (1, 1, v), NumS.num_of t, lc)) params ts @
+           NumDefs.Eq (NumDefs.Lin (1, 1, v), NumLogic.num_of t, lc)) params ts @
                  Infer.numeric_admission phi)
        with Not_found -> None)
     | _ -> None in
@@ -1052,7 +1054,7 @@ let fold_witnesses (vs, phi, ty) ~params ~guard ~fields loc =
        let ren = varmap_of_assoc (List.combine params sparams) in
        let guard = Infer.numeric_admission (hvsubst_formula ren guard) in
        let fields = List.map (function
-           | TCons (_, us) -> List.map (fun u -> NumS.num_of (hvsubst_typ ren u)) us
+           | TCons (_, us) -> List.map (fun u -> NumLogic.num_of (hvsubst_typ ren u)) us
            | _ -> raise Not_found) fields in
        match cycle_fold_opening ~params:sparams ~guard ~fields
                (Infer.numeric_admission phi) loc with
@@ -1085,9 +1087,11 @@ let covers_cycle_callers name params demands scheme loc =
       List.for_all typ_is_numeric ts ->
     (try
        let eqs = List.map2 (fun v t ->
-           NumDefs.Eq (NumDefs.Lin (1, 1, v), NumS.num_of t, loc)) params ts in
+           NumDefs.Eq (NumDefs.Lin (1, 1, v), NumLogic.num_of t, loc)) params ts in
        let opening = eqs @ Infer.numeric_admission phi and hidden = vars_of_list vs in
-       List.for_all (fun premise -> NumS.cycle_alias ~premise ~hidden opening loc) demands
+       List.for_all (fun premise ->
+           NumLinear.cycle_alias ~budget:!GuardBudget.abd_timeout_count
+             ~premise ~hidden opening loc) demands
      with Not_found -> false)
   | _ -> false
 
@@ -1102,11 +1106,11 @@ let covers_cycle (guard, ty) inferred loc =
       List.for_all typ_is_numeric terms ->
     (try
        let equalities = List.map2 (fun p t ->
-           NumDefs.Eq (NumS.num_of p, NumS.num_of t, loc)) params terms in
-       NumS.common_result_possible ~keys:(fvs_typ ty) ~witnesses:(vars_of_list vs)
+           NumDefs.Eq (NumLogic.num_of p, NumLogic.num_of t, loc)) params terms in
+       NumQuery.common_result_possible ~keys:(fvs_typ ty) ~witnesses:(vars_of_list vs)
          ~admissions:[Infer.numeric_admission guard]
          ~post:(equalities @ Infer.numeric_admission actual) []
-     with Not_found | NumS.Nonlinear_elimination | Contradiction _ -> false
+     with Not_found | NumLogic.Nonlinear_elimination | Contradiction _ -> false
         | Failure msg when msg = "int_of_big_int" -> false)
   | _ -> false
 
@@ -1120,13 +1124,13 @@ let join_cycle_scheme ~name ~params ~fields ~guard ~bounds ~future earlier loc =
       List.for_all typ_is_numeric args ->
     (try
        let opened = List.map2 (fun p t ->
-           NumDefs.Eq (NumDefs.Lin (1, 1, p), NumS.num_of t, loc)) params args in
-       match NumS.project_exists ~vars:(vars_of_list vs)
+           NumDefs.Eq (NumDefs.Lin (1, 1, p), NumLogic.num_of t, loc)) params args in
+       match NumLogic.project_exists ~vars:(vars_of_list vs)
                (opened @ Infer.numeric_admission phi) with
-       | [old] when NumS.implies_cnj (NumS.satisfiable_exn old) guard ->
+       | [old] when NumLogic.implies_cnj (NumLogic.satisfiable_exn old) guard ->
          join_cycle_guards ~params ~fields ~old ~guard ~bounds ~future loc
        | _ -> None
-     with Not_found | NumS.Nonlinear_elimination | Contradiction _ -> None
+     with Not_found | NumLogic.Nonlinear_elimination | Contradiction _ -> None
         | Failure msg when msg = "int_of_big_int" -> None)
   | _ -> None
 
@@ -1160,7 +1164,7 @@ let build_cycle_candidate ~reusable docu x tag args lc written loc scheme =
 
 let nice_cycle_scheme ty domain =
   let open Terms in
-  let phi = NumS.formula_of_sort domain in
+  let phi = NumLogic.formula_of_sort domain in
   let vs = VarSet.elements (VarSet.union (fvs_typ ty) (fvs_formula phi)) in
   let sb, (vs, phi) = nice_ans ~fvs:(fvs_typ ty) (vs, phi) in
   vs, phi, hvsubst_typ sb ty
@@ -1276,7 +1280,7 @@ let layers () =
                 match try_domain Strategy.cycle_affine affine_cycle_guard with
                 | Empty_cycle -> empty ()
                 | Cycle_guard domain ->
-                  let contract = NumS.formula_of_sort domain, ty in
+                  let contract = NumLogic.formula_of_sort domain, ty in
                   Tentative (Infer.problem_with_contract (Some contract) p, function
                       | Ok cand ->
                         let ans = found_value cand in
