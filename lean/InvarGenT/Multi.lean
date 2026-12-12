@@ -47,3 +47,5 @@ import InvarGenT.Multi.Independent
 import InvarGenT.Multi.Solve
 import InvarGenT.Multi.Single
 import InvarGenT.Multi.Replay
+import InvarGenT.Multi.Stages
+import InvarGenT.Multi.StageExamples

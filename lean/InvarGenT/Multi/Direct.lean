@@ -67,22 +67,27 @@ def rounds (d : Direction) : Nat → Terms p
 
 def direct (d : Direction) := D.rounds d D.hidden.length
 
-theorem subst_scope {t : Terms p} (sc : D.Scoped t) (x : Name)
-    (s : Tree p) (fits : D.Fits x s) : (D.subst t s).InScope (D.available x) := by
+theorem subst_scope_on {t : Terms p} (x : Name) (s : Tree p)
+    (sc : ∀ y ∈ s.reads, y ∈ D.hidden → (t y).InScope (D.available y))
+    (fits : D.Fits x s) : (D.subst t s).InScope (D.available x) := by
   induction s with
   | name y =>
     have ok := fits y (.head _)
     by_cases m : y ∈ D.hidden
     · rw [subst,if_pos m]
       rw [if_pos m] at ok
-      exact fun z mz => ok _ (sc _ m _ mz)
+      exact fun z mz => ok _ (sc _ (.head _) m _ mz)
     · rw [if_neg m] at ok
       simp [subst,m,Tree.InScope,Tree.reads,ok]
   | join l r ih jh | meet l r ih jh =>
-    simp only [Fits,Tree.reads,List.forall_mem_append] at fits
+    simp only [Fits,Tree.reads,List.forall_mem_append] at fits sc
     rw [subst,Tree.InScope,Tree.reads,List.forall_mem_append]
-    exact ⟨ih fits.1,jh fits.2⟩
+    exact ⟨ih sc.1 fits.1,jh sc.2 fits.2⟩
   | _ => simp [subst,Tree.InScope,Tree.reads]
+
+theorem subst_scope {t : Terms p} (sc : D.Scoped t) (x : Name)
+    (s : Tree p) (fits : D.Fits x s) : (D.subst t s).InScope (D.available x) :=
+  D.subst_scope_on x s (fun y _ m => sc y m) fits
 
 theorem advance_scope {d : Direction} {t : Terms p}
     (h : D.Pure d) (sc : D.Scoped t) : D.Scoped (D.advance d t) := by
