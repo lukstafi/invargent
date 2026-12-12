@@ -38,3 +38,4 @@ import JCA.Constants.Produce
 import JCA.Constants.Index
 import JCA.Constants.ReductionBits
 import JCA.Constants.Three
+import JCA.Constants.WireControls
