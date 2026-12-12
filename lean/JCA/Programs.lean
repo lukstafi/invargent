@@ -23,3 +23,7 @@ import JCA.Programs.VariableResult
 import JCA.Programs.Relabel
 import JCA.Programs.Slots
 import JCA.Programs.Explicit
+import JCA.Programs.Pin
+import JCA.Programs.Word
+import JCA.Programs.Context
+import JCA.Programs.Blank
