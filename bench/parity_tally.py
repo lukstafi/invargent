@@ -670,6 +670,33 @@ def limits_header(infer_timeout, check_timeout):
     )
 
 
+def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
+                             *, examples_dir=None):
+    """Return the tally input or protected tree aliased by `out_path`, or None."""
+    if examples_dir is None:
+        examples_dir = ev.EXAMPLES
+    inputs = list(suite_pass_counts)
+    for fixture in selected:
+        name = fixture["program"]
+        inputs.append(os.path.join(examples_dir, name + ".gadt"))
+        inputs.append(os.path.join(examples_dir, name + ".gadti.target"))
+    inputs.extend([
+        os.path.join(ev.ROOT, "src", "InvarGenTTest.ml"),
+        os.path.join(ev.ROOT, "bench", "programs.tsv"),
+        os.path.join(ev.ROOT, "dune"),
+        os.path.join(ev.ROOT, "dune-project"),
+        CHECK_FLAGS_EXE,
+        compiler,
+        os.path.abspath(__file__),
+        os.path.abspath(ev.__file__),
+    ])
+    return ev.find_output_collision(
+        out_path,
+        inputs=inputs,
+        protected_dirs=(examples_dir, os.path.join(ev.ROOT, "src")),
+    )
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["classify-suite"]:
@@ -783,8 +810,21 @@ def main(argv=None):
         )
         return 1
 
+    if args.out:
+        collision = find_out_input_collision(
+            args.out, selected, args.suite_pass_counts, compiler,
+        )
+        if collision is not None:
+            print(
+                f"error: --out {args.out} aliases tally input {collision}",
+                file=sys.stderr,
+            )
+            return 1
+
     revision = "unknown (external --compiler)" if args.compiler else None
-    tc = ev.toolchain(None, compiler=compiler, revision=revision)
+    exclude_paths = (args.out,) if args.out else ()
+    tc = ev.toolchain(None, compiler=compiler, revision=revision,
+                      exclude_paths=exclude_paths)
     searches = SEARCH_CHOICES[args.search]
     header_lines = tc + [
         f"scope: {args.scope}",
