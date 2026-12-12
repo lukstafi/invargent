@@ -1090,11 +1090,11 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
          NumEnv.with_guard_probe env Recover_caller (fun () ->
              try recover_caller_bound ctx q ~cmp_v ~cmp_w ~bvs ~upward_of ~validate ~calls checks ans
              with Projection_limit _ as exn ->
-               ignore (NumEnv.strategy_on env Recover_caller);
+               NumEnv.strategy_mark env Recover_caller;
                raise exn)
        with
        | Some candidate ->
-         ignore (NumEnv.strategy_on env Recover_caller);
+         NumEnv.strategy_mark env Recover_caller;
          candidate
        | None -> ans)
     | _ -> ans in

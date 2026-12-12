@@ -58,7 +58,7 @@ let make_guard_search_budget () =
       !active_probes in
   let mark_probes target =
     intervened := true;
-    List.iter (fun s -> ignore (Strategy.on s)) !target in
+    List.iter Strategy.mark !target in
   let trace_summary () =
     Trace.guard_work ~used:!used ~limit ~separator:!separator
       ~separator_limits:!separator_limits ~validate:!validate

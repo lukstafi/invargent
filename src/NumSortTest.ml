@@ -314,7 +314,7 @@ let wrapper_and_routing_tests =
           let sb_drop, _ = N.solved_form empty_q ~keep:VarSet.empty ~bvs:(VarSet.singleton i) f_cst in
           assert_bool "drop_csts=true drops constant binding i := 0" (not (VarMap.mem i sb_drop))));
 
-    "converge marks supplier_pass reached and consults selection once" >:: (fun () ->
+    "converge marks supplier_pass reached and does not consult the selection" >:: (fun () ->
       let k = iv "k" in
       let arm1 = Add [Lin (1, 1, k); Cst (-1, 1)] in
       let c1 = [Subopti (arm1, Add [Lin (1, 1, i); Cst (1, 1)], dummy_loc)] in
@@ -327,7 +327,7 @@ let wrapper_and_routing_tests =
           (fun () ->
               Strategy.preserving_reached (fun () ->
                   N.converge empty_q ~recover_caps:true ~suppliers ~initstep:false c1 c2)) in
-      assert_equal ~printer:string_of_int 1 !calls;
+      assert_equal ~printer:string_of_int 0 !calls;
       assert_bool "native marks supplier_pass reached despite disabled selection"
         (List.exists (fun (s : Strategy.t) -> s.name = Strategy.supplier_pass.name) reached_n));
 

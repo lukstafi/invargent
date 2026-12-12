@@ -27,13 +27,13 @@ let is_enabled s =
   | Some enabled -> enabled s
   | None -> default_enabled s
 
+let mark s = s.reached <- true
+
 let consult ~enabled s =
-  s.reached <- true;
+  mark s;
   enabled s
 
-let on s =
-  s.reached <- true;
-  is_enabled s
+let on s = consult ~enabled:is_enabled s
 
 let with_selection enabled f =
   let saved = !active_enabled in
