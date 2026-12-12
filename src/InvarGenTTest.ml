@@ -4348,7 +4348,86 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       let status, eif_t_out, _, _ = run_hole_cli unwritten_eif_triv in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_bool eif_t_out (contains eif_t_out "guard (eif): undecided (unwritten eif has no written existential result type)");
-      assert_bool eif_t_out (not (contains eif_t_out "no guard needed")));
+      assert_bool eif_t_out (not (contains eif_t_out "no guard needed"));
+      (* 8. Confirm regressions:
+            (a) Dead inner arm under -allow_dead_code with phantom order/lattice
+                witness (if 0 <= 0 then use_bot v else use_top v) drops the dead
+                arm after operand propagation and checks. *)
+      let dead_ord_else = {hole|order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let v = MkL in
+    if 0 <= 0 then use_p v else use_q v
+|hole} in
+      let status, do_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_ord_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool do_out (contains do_out "else branch: checks under negation");
+      assert_bool do_out (contains do_out "suggest: 1 <= x");
+      let dead_lat_else = {hole|lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_bot : Cap ⊥ → Integer 0 = "fun _ -> 0"
+external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let v = MkC in
+    if 0 <= 0 then use_bot v else use_top v
+|hole} in
+      let status, dl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_lat_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dl_out (contains dl_out "else branch: checks under negation");
+      assert_bool dl_out (contains dl_out "suggest: 1 <= x");
+      (* (b) Dead inner arm with contradictory need_pos 0 under -allow_dead_code
+             propagates operand definitions before checking contradictions. *)
+      let dead_contra_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 0 <= 0 then 0 else need_pos 0)
+|hole} in
+      let status, dc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_contra_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dc_out (contains dc_out "else branch: checks under negation");
+      assert_bool dc_out (contains dc_out "suggest: 1 <= x");
+      let dc_spliced =
+        replace_once ~sub:"if ? then" ~by:"if 1 <= x then" dead_contra_else in
+      let status_dc, out_dc =
+        run_invargent_cli_on_source ["-allow_dead_code"] dc_spliced in
+      assert_equal ~msg:out_dc ~printer:pr_process_status (Unix.WEXITED 0) status_dc;
+      (* (c) Conjunction negation checks inner-arm reachability across the whole
+             negation (a <= -1 \/ 6 <= a), so if a <= 0 then 0 else 0 checks. *)
+      let two_inner_if = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  if ? then need_band a else (if a <= 0 then 0 else 0)
+|hole} in
+      let status, ti_out, err, _ = run_hole_cli two_inner_if in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool ti_out (contains ti_out "guard (if): 0 ≤ n ∧ n ≤ 5");
+      assert_bool ti_out (contains ti_out "else branch: checks under negation");
+      assert_bool ti_out (contains ti_out "edit withheld: conjunction of 2 comparisons");
+      (* (d) Empty guard_vars preserves Undecided_abd when check_branches is
+             undecided on an existential integer witness. *)
+      let hidden_undec = {hole|datatype Hidden
+datacons Wrap : ∀n. Integer n ⟶ Hidden
+external let need_half : ∀n, k[n ≤ 2 k ∧ 2 k ≤ n + 1]. Integer n → Integer 0 = "fun _ -> 0"
+let f : Hidden → Integer 0 = fun h ->
+  if ? then (match h with | Wrap x -> need_half x) else 0
+|hole} in
+      let status, hu_out, err, _ = run_hole_cli hidden_undec in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool hu_out (contains hu_out "guard (if): undecided (existential integer witness could not be discharged)");
+      assert_bool hu_out (not (contains hu_out "no integer index variables")));
   "#432 guard: syntax, spacing, holed bodies, rigid refusal, UTF-8, CLI, and refusals" >:: (fun () ->
       (* 1. Parenthesized if (?) stays an ordinary Boolean expression hole, not a guard hole. *)
       let paren_src = "let f : Bool = if (?) then True else False\n" in
