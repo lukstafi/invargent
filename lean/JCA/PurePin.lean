@@ -19,3 +19,4 @@ import JCA.PurePin.Finite
 import JCA.PurePin.Verify
 import JCA.PurePin.Search
 import JCA.PurePin.Solve
+import JCA.PurePin.Controls
