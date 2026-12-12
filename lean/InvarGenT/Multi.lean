@@ -6,3 +6,5 @@ import InvarGenT.Multi.Representation
 import InvarGenT.Multi.Circuit
 import InvarGenT.Multi.Search
 import InvarGenT.Multi.Propagation
+import InvarGenT.Multi.Compile
+import InvarGenT.Multi.Synthesize
