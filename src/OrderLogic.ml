@@ -530,20 +530,21 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
             else
               List.filter (fun a -> not (taut_atom ~poset a))
                 (List.map (osubst_atom osb) atoms) in
+      let kept_edges ~is_fresh_ex cl =
+        let is_kept_term = function
+          | OVar v -> not (is_fresh_ex v)
+          | Bot | Top | Const _ -> true in
+        List.filter_map (fun (u, v, lc) ->
+            if is_kept_term u && is_kept_term v then
+              let a = Leq (u, v, lc) in
+              if taut_atom ~poset a then None else Some a
+            else None)
+          (Cl.edges cl) in
       let project_fresh ~is_fresh_ex atoms =
         match Cl.close poset (edges_of_formula atoms) with
         | Error _ -> atoms
         | Ok cl ->
-          if poset_is_lattice poset then
-            let is_kept_term = function
-              | OVar v -> not (is_fresh_ex v)
-              | Bot | Top | Const _ -> true in
-            List.filter_map (fun (u, v, lc) ->
-                if is_kept_term u && is_kept_term v then
-                  let a = Leq (u, v, lc) in
-                  if taut_atom ~poset a then None else Some a
-                else None)
-              (Cl.edges cl)
+          if poset_is_lattice poset then kept_edges ~is_fresh_ex cl
           else
             let cl_nodes = Cl.nodes cl in
             let non_fresh_terms =
@@ -614,5 +615,19 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
                 List.filter (fun v ->
                     is_fresh_ex v && not (VarSet.mem v vis_vars))
                   (VarSet.elements (fvs_formula rem_atoms)) in
-              not (witnessed base_vis ~hidden:fresh_rem rem_atoms))
+              if witnessed base_vis ~hidden:fresh_rem rem_atoms then false
+              else if not (VarSet.exists is_fresh_ex vis_vars) then true
+              else
+                (* Fixing a shared w at an arbitrary p ≤ w ≤ R may fail
+                   o ≤ w even when w = R works. Assume only the visible
+                   consequences and witness the whole call again. On a
+                   crown, closure alone cannot certify the witnesses. *)
+                match Cl.close poset (edges_of_formula vis_atoms) with
+                | Error _ -> true
+                | Ok cl ->
+                  let kept = kept_edges ~is_fresh_ex cl in
+                  if kept = [] then true
+                  else
+                    let base = satisfiable_exn poset ~search:false ~state:st1 kept in
+                    not (witnessed base ~hidden:fresh_in_sub cnj_sub))
         rigid_vars
