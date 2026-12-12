@@ -485,9 +485,9 @@ let stdlib_constr_names =
    whenever possible. Only datatypes that duplicate a constructor name within
    themselves — or that participate in an unexpressible bare-scope conflict at
    an embedded [external let] body — fall back to OCaml extensible variants. *)
-let extensible_datatypes declared_types dt_constr_names prog =
+let extensible_datatypes ?(seed=CNames.empty) declared_types dt_constr_names prog =
   let seen_per_dt = Hashtbl.create 32 in
-  let ext = ref CNames.empty in
+  let ext = ref seed in
   List.iter (function
       | IValConstr (_, (CNam _ as name), _, _, _, c_n, _, _, _)
         when CNames.mem c_n declared_types ->
@@ -596,6 +596,122 @@ let qualified_datatypes declared_types extensible_typs prog =
         if shared || masks_earlier_ext then CNames.add c_n acc else acc
       | _ -> acc) CNames.empty prog
 
+(* Extract every [ITypConstr] and [IPrimTyp] in [prog] up to and including the
+   declaration of [c_n], preserving their source order so an [IPrimTyp] whose
+   opaque OCaml expansion mentions an earlier type keeps that type ahead of it. *)
+let extract_typ_decls_up_to c_n prog =
+  let rec aux typs others = function
+    | [] -> None
+    | ((ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)) as item) :: rest
+      when n = c_n ->
+      Some (List.rev (item :: typs), List.rev_append others rest)
+    | ((ITypConstr _ | IPrimTyp _) as item) :: rest ->
+      aux (item :: typs) others rest
+    | item :: rest ->
+      aux typs (item :: others) rest in
+  aux [] [] prog
+
+let cns_typ =
+  typ_fold {(typ_make_fold CNames.union CNames.empty)
+            with fold_tcons =
+                   (fun n cns -> List.fold_left
+                       CNames.union (CNames.singleton (CNam n)) cns)}
+
+let collect_type_group constrs defined first_item rest =
+  let rec step acc defined defining prog =
+    match prog with
+    | [] ->
+      if not (CNames.is_empty defining) then
+        raise (Report_toplevel ("Undefined type constructor(s) " ^
+                                String.concat ","
+                                  (List.map cns_str (CNames.elements defining)),
+                                None));
+      List.rev acc, defined, []
+    | (ITypConstr (_, c_n, _, loc) as item) :: prog ->
+      if not (CNames.is_empty defining || CNames.mem c_n defining) then
+        raise (Report_toplevel ("Undefined type constructor(s) " ^
+                                String.concat ","
+                                  (List.map cns_str (CNames.elements defining)) ^
+                                " near type constructor " ^ cns_str c_n,
+                                Some loc));
+      let cns = try List.assoc c_n constrs with Not_found -> [] in
+      let more_defs = List.fold_left
+          (fun cns ty -> CNames.union cns (cns_typ ty)) CNames.empty
+          (concat_map
+             (fun (_, _, _, _, args, c_args) ->
+                let res = TCons (c_n, c_args) in res :: args) cns) in
+      let defined' = CNames.add c_n defined in
+      let defining' =
+        CNames.diff
+          (CNames.union (CNames.diff more_defs defined) defining)
+          defined' in
+      if CNames.is_empty defining' then
+        List.rev (item :: acc), defined', prog
+      else
+        let mutual, prog' = List.partition
+            (function
+              | (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _))
+                when CNames.mem n defining' -> true
+              | _ -> false)
+            prog in
+        step (item :: acc) defined' defining' (mutual @ prog')
+    | (IPrimTyp (_, c_n, _, _, loc) as item) :: prog ->
+      if not (CNames.is_empty defining || CNames.mem c_n defining) then
+        raise (Report_toplevel ("Undefined type constructor(s) " ^
+                                String.concat ","
+                                  (List.map cns_str (CNames.elements defining)) ^
+                                " near type constructor " ^ cns_str c_n,
+                                Some loc));
+      let defined' = CNames.add c_n defined in
+      let defining' = CNames.diff (CNames.remove c_n defining) defined' in
+      if CNames.is_empty defining' then
+        List.rev (item :: acc), defined', prog
+      else
+        let mutual, prog' = List.partition
+            (function
+              | (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _))
+                when CNames.mem n defining' -> true
+              | _ -> false)
+            prog in
+        step (item :: acc) defined' defining' (mutual @ prog')
+    | item :: _ ->
+      let loc = match item with
+        | IOrderDecl (_, _, l) | ILatticeDecl (_, _, l)
+        | ITypConstr (_, _, _, l) | IPrimTyp (_, _, _, _, l)
+        | IValConstr (_, _, _, _, _, _, _, _, l) | IPrimVal (_, _, _, _, l)
+        | ILetRecVal (_, _, _, _, _, _, _, l) | ILetVal (_, _, _, _, _, _, _, l) -> l in
+      raise (Report_toplevel ("Undefined type constructor(s) " ^
+                              String.concat ","
+                                (List.map cns_str (CNames.elements defining)),
+                              Some loc)) in
+  step [] defined CNames.empty (first_item :: rest)
+
+(* Any qualified datatype grouped mutually with an [IPrimTyp] would hide the
+   external type's opaque constructors inside [Inv_t_k__]; promote such
+   qualified members to extensible variants so the whole group emits at top
+   level and preserves external constructor visibility. *)
+let qualified_in_prim_groups constrs init_defined qualified_typs prog =
+  let rec walk defined acc = function
+    | [] -> acc
+    | ((ITypConstr _ | IPrimTyp _) as first) :: rest ->
+      let group, defined', rest' = collect_type_group constrs defined first rest in
+      let has_prim = List.exists (function IPrimTyp _ -> true | _ -> false) group in
+      let acc' =
+        if not has_prim then acc
+        else
+          List.fold_left (fun s -> function
+              | ITypConstr (_, c_n, _, _) when CNames.mem c_n qualified_typs ->
+                CNames.add c_n s
+              | _ -> s) acc group in
+      walk defined' acc' rest'
+    | (IValConstr (_, _, _, _, _, c_n, _, _, _) as item) :: rest
+      when not (CNames.mem c_n defined) ->
+      (match extract_typ_decls_up_to c_n rest with
+       | Some (typ_items, rest') -> walk defined acc (typ_items @ item :: rest')
+       | None -> walk defined acc rest)
+    | _ :: rest -> walk defined acc rest in
+  walk init_defined CNames.empty prog
+
 let build_ocaml_ctx constrs prog =
   let prim_typs =
     List.fold_left (fun acc -> function
@@ -620,8 +736,15 @@ let build_ocaml_ctx constrs prog =
           CNames.empty cns in
       Hashtbl.replace dt_constr_names c_n names)
     constrs;
-  let extensible_typs = extensible_datatypes declared_typs dt_constr_names prog in
-  let qualified_typs = qualified_datatypes declared_typs extensible_typs prog in
+  let init_defined =
+    CNames.diff init_types (CNames.union declared_typs prim_typs) in
+  let rec resolve_typs seed =
+    let ext = extensible_datatypes ~seed declared_typs dt_constr_names prog in
+    let qual = qualified_datatypes declared_typs ext prog in
+    let promoted = qualified_in_prim_groups constrs init_defined qual prog in
+    if CNames.is_empty promoted then ext, qual
+    else resolve_typs (CNames.union ext promoted) in
+  let extensible_typs, qualified_typs = resolve_typs CNames.empty in
   let ctx = {
     constrs = Hashtbl.create 64;
     type_sorts;
@@ -1030,27 +1153,6 @@ let sync_closed_scope ctx constrs defined ppf =
     CNames.iter visit need;
     List.iter (open_qualified_cns ctx constrs ppf) !order)
 
-(* Extract every [ITypConstr] and [IPrimTyp] in [prog] up to and including the
-   declaration of [c_n], preserving their source order so an [IPrimTyp] whose
-   opaque OCaml expansion mentions an earlier type keeps that type ahead of it. *)
-let extract_typ_decls_up_to c_n prog =
-  let rec aux typs others = function
-    | [] -> None
-    | ((ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _)) as item) :: rest
-      when n = c_n ->
-      Some (List.rev (item :: typs), List.rev_append others rest)
-    | ((ITypConstr _ | IPrimTyp _) as item) :: rest ->
-      aux (item :: typs) others rest
-    | item :: rest ->
-      aux typs (item :: others) rest in
-  aux [] [] prog
-
-let cns_typ =
-  typ_fold {(typ_make_fold CNames.union CNames.empty)
-            with fold_tcons =
-                   (fun n cns -> List.fold_left
-                       CNames.union (CNames.singleton (CNam n)) cns)}
-
 let builtin_type = function
   | CNam "Array" -> true
   | CNam "Ref" -> true
@@ -1090,75 +1192,6 @@ let pr_typ_item ~kw ~record_oc ctx constrs ppf = function
     fprintf ppf "@[<2>%s %a%a@ =@ %s@]@\n"
       kw pr_ty_vars sorts pr_tycns c_n expansion
   | _ -> assert false
-
-let collect_type_group constrs defined first_item rest =
-  let rec step acc defined defining prog =
-    match prog with
-    | [] ->
-      if not (CNames.is_empty defining) then
-        raise (Report_toplevel ("Undefined type constructor(s) " ^
-                                String.concat ","
-                                  (List.map cns_str (CNames.elements defining)),
-                                None));
-      List.rev acc, defined, []
-    | (ITypConstr (_, c_n, _, loc) as item) :: prog ->
-      if not (CNames.is_empty defining || CNames.mem c_n defining) then
-        raise (Report_toplevel ("Undefined type constructor(s) " ^
-                                String.concat ","
-                                  (List.map cns_str (CNames.elements defining)) ^
-                                " near type constructor " ^ cns_str c_n,
-                                Some loc));
-      let cns = try List.assoc c_n constrs with Not_found -> [] in
-      let more_defs = List.fold_left
-          (fun cns ty -> CNames.union cns (cns_typ ty)) CNames.empty
-          (concat_map
-             (fun (_, _, _, _, args, c_args) ->
-                let res = TCons (c_n, c_args) in res :: args) cns) in
-      let defined' = CNames.add c_n defined in
-      let defining' =
-        CNames.diff
-          (CNames.union (CNames.diff more_defs defined) defining)
-          defined' in
-      if CNames.is_empty defining' then
-        List.rev (item :: acc), defined', prog
-      else
-        let mutual, prog' = List.partition
-            (function
-              | (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _))
-                when CNames.mem n defining' -> true
-              | _ -> false)
-            prog in
-        step (item :: acc) defined' defining' (mutual @ prog')
-    | (IPrimTyp (_, c_n, _, _, loc) as item) :: prog ->
-      if not (CNames.is_empty defining || CNames.mem c_n defining) then
-        raise (Report_toplevel ("Undefined type constructor(s) " ^
-                                String.concat ","
-                                  (List.map cns_str (CNames.elements defining)) ^
-                                " near type constructor " ^ cns_str c_n,
-                                Some loc));
-      let defined' = CNames.add c_n defined in
-      let defining' = CNames.diff (CNames.remove c_n defining) defined' in
-      if CNames.is_empty defining' then
-        List.rev (item :: acc), defined', prog
-      else
-        let mutual, prog' = List.partition
-            (function
-              | (ITypConstr (_, n, _, _) | IPrimTyp (_, n, _, _, _))
-                when CNames.mem n defining' -> true
-              | _ -> false)
-            prog in
-        step (item :: acc) defined' defining' (mutual @ prog')
-    | item :: _ ->
-      let loc = match item with
-        | IOrderDecl (_, _, l) | ILatticeDecl (_, _, l)
-        | ITypConstr (_, _, _, l) | IPrimTyp (_, _, _, _, l)
-        | IValConstr (_, _, _, _, _, _, _, _, l) | IPrimVal (_, _, _, _, l)
-        | ILetRecVal (_, _, _, _, _, _, _, l) | ILetVal (_, _, _, _, _, _, _, l) -> l in
-      raise (Report_toplevel ("Undefined type constructor(s) " ^
-                              String.concat ","
-                                (List.map cns_str (CNames.elements defining)),
-                              Some loc)) in
-  step [] defined CNames.empty (first_item :: rest)
 
 let emit_public_reexport ctx constrs ppf (mod_name, group) =
   let exportable =

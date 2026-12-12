@@ -3834,7 +3834,21 @@ external let c0 : C = "K"
       ignore (compile_exported_ml
                 ~ocamlc_flags:"-w +8-25 -warn-error +8"
                 ~run_suffix:"let () = assert (b = (K true : b)); let _ : c = c0 in ()"
-                later_prim_annot));
+                later_prim_annot);
+      (* 14. A colliding datatype referencing a later external type keeps the
+         external type's constructors visible at top level. *)
+      let _, mutual_prim_annot = infer_source ~check:true {|
+datatype A
+datacons K : B ⟶ A
+external type B = "X"
+datacons X : B
+datatype C
+datacons K : C
+let b : B = X
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b = X)"
+                mutual_prim_annot));
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
