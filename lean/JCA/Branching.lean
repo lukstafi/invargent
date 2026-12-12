@@ -9,3 +9,4 @@ import JCA.Branching.Chains
 import JCA.Branching.Pack
 import JCA.Branching.Freeze
 import JCA.Branching.Example
+import JCA.Branching.Boundary
