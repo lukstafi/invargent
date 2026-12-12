@@ -12,3 +12,4 @@ import JCA.Branching.Example
 import JCA.Branching.Boundary
 import JCA.Branching.Match
 import JCA.Branching.Directed
+import JCA.Branching.Circuit
