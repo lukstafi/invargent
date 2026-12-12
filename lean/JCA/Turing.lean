@@ -9,3 +9,5 @@ import JCA.Turing.Decision
 import JCA.Turing.Diagonal
 import JCA.Turing.Decode
 import JCA.Turing.Language
+import JCA.Turing.Time
+import JCA.Turing.Sharp
