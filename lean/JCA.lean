@@ -74,3 +74,4 @@ import JCA.PairWords.Supply
 import JCA.PairWords.Blocks
 import JCA.PairWords.Sample
 import JCA.PairWords.High
+import JCA.PairWords.Menus
