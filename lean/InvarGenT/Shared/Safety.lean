@@ -70,3 +70,53 @@ theorem safe (accurate : Accurate inv ext heap) (prims : Contract inv ext heap c
   | openAll | recursive => intro bad; cases bad
 
 end InvarGenT.Runtime.Shared
+
+namespace InvarGenT.Runtime.Shared
+
+/-- Providing additional facts at a function argument never invalidates
+    an existing proof. The expression still has to be checked at the
+    same type under every opening. -/
+theorem promote {inv mode c Γ e t} (h : Judgment inv mode c Γ e t) :
+    ∀ d, (c = true → d = true) → Judgment inv mode d Γ e t := by
+  induction h using Judgment.rec
+    (motive_2 := fun m a b Γ p _ l r e s t _ => ∀ x y, (a = true → x = true) →
+      (b = true → y = true) → Branch inv m x y Γ p l r e s t)
+    (motive_3 := fun m c Γ _ l r e t _ => ∀ d,
+      (c = true → d = true) → GuardChecks inv m d Γ l r e t) with
+  | var h => exact fun _ _ => .var h
+  | lit n => exact fun _ _ => .lit n
+  | add i j => exact fun _ _ => .add i j
+  | scale k i => exact fun _ _ => .scale k i
+  | ctor a b guard i => exact fun _ _ => .ctor a b guard i
+  | app i j => exact fun _ _ => .app i j
+  | abs _ ih => exact fun d proof => .abs fun i => ih i d d proof proof
+  | assertLe i j le k => exact fun _ _ => .assertLe i j le k
+  | assertEq i j k => exact fun _ _ => .assertEq i j k
+  | letIn i _ _ j => exact fun d proof => .letIn i (j false d id proof)
+  | shared first types checks fit numeric _ _ ih =>
+    exact fun d proof => .shared first types checks fit numeric (fun Δ h => ih Δ h d proof)
+  | letRec safe body sat _ _ ih =>
+    exact fun d proof => .letRec safe body sat (ih d proof)
+  | arm fit _ ih _ _ a b =>
+    exact .arm fit fun Δ binds facts =>
+      ih Δ binds (fun eq => facts (a eq)) _ b
+  | guards a b l r _ _ _ ih d proof =>
+    exact .guards a b l r (fun g => ih g d proof)
+
+/-- Proofs for sequences of bindings also work under function bodies
+    in the general system. -/
+theorem Derives.judgment {inv Γ e t} (d : Derives inv Γ e t) :
+    ∃ c, Judgment inv .shared c Γ e t := by
+  induction d with
+  | base h => exact ⟨_,Typed.shared h⟩
+  | openAll v _ ih =>
+    refine ⟨true, .shared v.first v.type (fun i => Typed.shared (v.derivation i))
+      v.fits v.numeric ?_⟩
+    intro Δ common
+    obtain ⟨c,body⟩ := ih Δ common
+    exact promote body true (fun _ => rfl)
+  | recursive safe typed sat _ ih =>
+    obtain ⟨c,body⟩ := ih
+    exact ⟨c,.letRec safe (fun u h => Typed.shared (typed u h)) sat body⟩
+
+end InvarGenT.Runtime.Shared
