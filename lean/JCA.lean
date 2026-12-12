@@ -97,3 +97,4 @@ import JCA.GroundPin.Reduction
 import JCA.OffsetRun
 import JCA.PurePin.Bump
 import JCA.PurePin.Lift
+import JCA.PurePin.Edges
