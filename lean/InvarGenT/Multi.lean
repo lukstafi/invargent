@@ -29,3 +29,5 @@ import InvarGenT.Multi.SAT
 import InvarGenT.Multi.Chain
 import InvarGenT.Multi.Blocker
 import InvarGenT.Multi.Sharp
+import InvarGenT.Multi.PinnedBlocker
+import InvarGenT.Multi.Freeze

@@ -98,7 +98,7 @@ private theorem origin {d : Direction} {q : Rule (Cell p)} (mem : q ∈ (D.orien
     obtain ⟨v,ok,good⟩ := D.source m
     exact ⟨v,ok,fun t sc h => (Rule.dual_iff ..).mpr (by simpa [bitsOf] using good t sc h)⟩
 
-private theorem collect {d : Direction} {rs : List (Rule (Cell p))}
+theorem collect_sources {d : Direction} {rs : List (Rule (Cell p))}
     (inc : ∀ q ∈ rs, q ∈ (D.oriented d).rules) :
     ∃ vs : List (Point p), vs.length = rs.length ∧ (∀ v ∈ vs, v.satisfies D.pre) ∧
       ∀ t, D.Scoped t → (∀ v ∈ vs, D.passes t v) → ∀ q ∈ rs, q.holds (D.bitsOf t d) := by
@@ -112,28 +112,31 @@ private theorem collect {d : Direction} {rs : List (Rule (Cell p))}
     obtain ⟨first,last⟩ := List.forall_mem_cons.mp h
     exact List.forall_mem_cons.mpr ⟨good _ sc first,tail _ sc last⟩
 
-/-- A failed Horn task has a small obstruction. The bound counts
-    observable cells, independent of how many rows share each one. -/
-theorem small_blocker {r : Reading} {d : Direction}
-    (h : D.horn d) (bad : ¬ D.Solvable r) :
-    ∃ vs : List (Point p), vs.length ≤ D.cells.length + 1 ∧ D.Blocker vs := by
-  have cover : (D.oriented d).Covered D.cells := by
+theorem oriented_cover (d : Direction) : (D.oriented d).Covered D.cells := by
     cases d
     · exact D.cover
     · exact D.dual_cover
-  have det : (D.oriented d).Deterministic := by
-    cases d
-    · exact System.deterministic (D.horn_low h)
-    · exact System.deterministic (D.horn_high h)
-  have no : ¬∃ b, (D.oriented d).Models b := by
+
+theorem no_model {r : Reading} (bad : ¬ D.Solvable r) (d : Direction) :
+    ¬∃ b, (D.oriented d).Models b := by
     rintro ⟨b,m⟩
     apply bad
     apply (D.table_iff r).mpr
     cases d with
     | low => exact .inr ⟨b,(D.system_iff _).mp m⟩
     | high => exact .inr ⟨_,(D.system_iff _).mp ((D.system.dual_iff _).mp m)⟩
-  obtain ⟨rs,le,inc,fail⟩ := System.small_core cover det no
-  obtain ⟨vs,size,ok,all⟩ := D.collect (d:=d) inc
+
+/-- A failed Horn task has a small obstruction. The bound counts
+    observable cells, independent of how many rows share each one. -/
+theorem small_blocker {r : Reading} {d : Direction}
+    (h : D.horn d) (bad : ¬ D.Solvable r) :
+    ∃ vs : List (Point p), vs.length ≤ D.cells.length + 1 ∧ D.Blocker vs := by
+  have det : (D.oriented d).Deterministic := by
+    cases d
+    · exact System.deterministic (D.horn_low h)
+    · exact System.deterministic (D.horn_high h)
+  obtain ⟨rs,le,inc,fail⟩ := System.small_core (D.oriented_cover d) det (D.no_model bad d)
+  obtain ⟨vs,size,ok,all⟩ := D.collect_sources (d:=d) inc
   refine ⟨vs,size ▸ le,ok,?_⟩
   rintro ⟨t,sc,pass⟩
   exact fail ⟨_,all _ sc pass⟩
