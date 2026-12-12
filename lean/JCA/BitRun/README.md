@@ -96,8 +96,12 @@ the generated C exposed calls to `Unary.CNF.emitWord` alongside metered
 emission and a redundant `Direct.size` traversal. [`Delayed`](Templates.lean)
 now suspends both indices of a tail builder, and the final wrappers inline.
 Spot checks of the generated entry points after this change found the
-reference calls confined to unused specification functions. A definition
-in the C file alone does not mean that an entry point invokes it.
+reference calls confined to suspended specification functions. Inlining
+the mismatched-tag branch also keeps the suffix-length bounds out of
+comparisons. [check_ir.py](check_ir.py) tests selected direct calls and
+the verifier array conversion. It does not follow indirect calls through
+closures. A suspended specification may itself mention the larger
+computation.
 The proofs concern the stated operation model. They give no bound on
 generated instructions, allocation, stack use, bit complexity or elapsed
 time.
@@ -108,6 +112,7 @@ From `lean/`, run
 
 ```sh
 lake build JCA.BitRun
+python3 -B JCA/BitRun/check_ir.py
 lake env lean --stdin <<'LEAN'
 import JCA.BitRun
 open JCA.BitRun JCA.BitRun.Controls
