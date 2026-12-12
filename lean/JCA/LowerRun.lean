@@ -5,3 +5,5 @@ import JCA.LowerRun.Semantic
 import JCA.LowerRun.Render
 import JCA.LowerRun.Normalize
 import JCA.LowerRun.Compact
+import JCA.LowerRun.Lookup
+import JCA.LowerRun.Work
