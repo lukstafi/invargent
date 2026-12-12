@@ -6,3 +6,5 @@ import JCA.Programs.Prefix
 import JCA.Programs.Match
 import JCA.Programs.Install
 import JCA.Programs.Forward
+import JCA.Programs.Extract
+import JCA.Programs.Translation
