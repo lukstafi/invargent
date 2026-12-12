@@ -7,13 +7,13 @@ import JCA.RationalSearch.Check
 import JCA.RationalSearch.Answers
 import JCA.RationalSearch.Number
 import JCA.RationalSearch.Search
-import JCA.RationalSearch.Plain
 import JCA.RationalSearch.Merge
 import JCA.RationalSearch.Program
 import JCA.RationalSearch.Probe
 import JCA.RationalSearch.Compare
 import JCA.RationalSearch.Flatten
 import JCA.RationalSearch.Fast
-import JCA.RationalSearch.Examples
 import JCA.RationalSearch.Visit
+import JCA.RationalSearch.Plain
 import JCA.RationalSearch.Scan
+import JCA.RationalSearch.Examples
