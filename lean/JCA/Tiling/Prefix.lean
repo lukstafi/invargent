@@ -5,7 +5,7 @@ open TwoObservations Binary.Signature
 
 variable {X S T' E C' A B : Type} {N : Net S T' E C' A B} {F : N.Facts} (J : N.Index F)
 
-noncomputable def tape (v : N.Input → Ground) : J.V → T :=
+def tape (v : N.Input → Ground) : J.V → T :=
   Fin.addCases (motive := fun _ => T)
     (fun i => encode (v (J.inputs.items.get i))) (fun _ => atom)
 
@@ -13,7 +13,7 @@ noncomputable def tape (v : N.Input → Ground) : J.V → T :=
     J.tape v (J.input h) = encode (v h) := by
   rw [tape,input,Fin.addCases_left,get_ix]
 
-theorem input_U (h : N.Input) : J.U (J.input h) := (ix J.inputs h).isLt
+theorem input_U (h : N.Input) : J.U (J.input h) := (ix J.inputs J.inputEq h).isLt
 
 theorem common_input (R : N.Ranks) :
     ∃ g, ∀ row, JCA.Holds (J.D row) g := by
@@ -23,7 +23,7 @@ theorem common_input (R : N.Ranks) :
   rw [holds_D,eq]
   exact R.compatible row
 
-noncomputable def unroll (P : J.V → Pattern arity X) : N.Tuple X where
+def unroll (P : J.V → Pattern arity X) : N.Tuple X where
   inputs h := parse (P (J.input h))
   outputs := {
     check k j := parse (P (J.check k j))
@@ -68,7 +68,7 @@ def body (o : N.Output N.Input) : N.Out → Tiling.Term N.Input
 
 /-- Input coordinates are a single initial block. Repeated names in
     enumeration lists can leave unused coordinates in either block. -/
-noncomputable def roll (o : N.Output N.Input) : J.V → Pattern arity J.V :=
+def roll (o : N.Output N.Input) : J.V → Pattern arity J.V :=
   Fin.addCases (motive := fun _ => Pattern arity J.V)
     (fun i => .hole (Fin.castAdd _ i))
     (fun i => write J.input (body o (J.outputs.items.get i)))

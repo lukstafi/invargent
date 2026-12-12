@@ -74,6 +74,8 @@ noncomputable def family : (NetworkAt n).Index (Extra n) where
   inputs := (inputList (n+1) domino tiles.toCover).toCover
   outputs := (outputList (n+1) domino).toCover
   facts := (listing n).toCover
+  inputEq := Classical.typeDecidableEq _
+  outputEq := Classical.typeDecidableEq _
 
 theorem positive_answer :
     HasPrefixAnswer (family n).U (family n).D (family n).C :=

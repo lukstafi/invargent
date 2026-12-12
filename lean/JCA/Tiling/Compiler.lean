@@ -28,10 +28,14 @@ def outputList :
     Bounded (Net.Out (net n D)) (outputBound n m) :=
   ((shapeList n m).sum (linkList n)).prod bits
 
-/-- Only the tests for permitted colors and the transfers for permitted
-    pairs are present. The bound charges for all candidate combinations. -/
-noncomputable def inputList : Bounded (net n D).Input (inputBound n m tiles.items.length) := by
-  classical
+private def enumerateInputs
+    (canProbe : ∀ (k : Id (net n D)) (c : Ink (net n D)), Decidable ((net n D).permits k c))
+    (canMap : ∀ (e : Link n) (a : B×B), Decidable ((net n D).allowed ((net n D).source e) a)) :
+    Bounded (net n D).Input (inputBound n m tiles.items.length) := by
+  letI decideProbe : DecidablePred (fun p : (Id (net n D) × Bool) × Ink (net n D) =>
+      (net n D).permits p.1.1 p.2) := fun p => canProbe p.1.1 p.2
+  letI decideMap : DecidablePred (fun p : (Link n × (B×B)) × Bool =>
+      (net n D).allowed ((net n D).source p.1.1) p.1.2) := fun p => canMap p.1.1 p.1.2
   let t := ofCover tiles
   let probes := (((shapeList n m).prod bits).prod (inkList n tiles)).restrict
     (fun p => (net n D).permits p.1.1 p.2)
@@ -50,10 +54,18 @@ noncomputable def inputList : Bounded (net n D).Input (inputBound n m tiles.item
     | check i j c h => exact ⟨.inl (.inr ⟨((i,j),c),h⟩),rfl⟩
     | transfer e a h b => exact ⟨.inr ⟨((e,a),b),h⟩,rfl⟩)
 
+/-- Only the tests for permitted colors and the transfers for permitted
+    pairs are present. The bound charges for all candidate combinations. -/
+noncomputable def inputList : Bounded (net n D).Input (inputBound n m tiles.items.length) := by
+  classical
+  exact enumerateInputs n D tiles (fun _ _ => inferInstance) (fun _ _ => inferInstance)
+
 noncomputable def compile : (net n D).Index (Fact n D) where
   inputs := (inputList n D tiles).toCover
   outputs := (outputList n D).toCover
   facts := (factList n D).toCover
+  inputEq := Classical.typeDecidableEq _
+  outputEq := Classical.typeDecidableEq _
 
 /-- Count the quantified variables and all written equations. The three
     parameters are the bit width, the word length and the tile count. -/
@@ -88,3 +100,71 @@ theorem compatible :
   (compile n D tiles).common_input (ranks n D)
 
 end JCA.Tiling.Torus
+
+namespace JCA.Tiling
+
+deriving instance DecidableEq for ArrayId, Color, Net.Input
+
+namespace Torus
+
+deriving instance DecidableEq for Carry, Request, Source, Target, Link
+
+variable {m : Nat} {B : Type} (n : Nat) (D : Domino B m) (tiles : Binary.Cover B)
+  [DecidableRel D.horizontal] [DecidableRel D.vertical]
+
+def decideAllowed (s : Source n) (a : B × B) : Decidable ((net n D).allowed s a) := by
+  cases s with
+  | rotation => exact isTrue trivial
+  | adjacent v => cases v <;> simp only [net,Domino.legal,Bool.false_eq_true,if_false,if_true] <;>
+      infer_instance
+
+def decidePermit (k : Id (net n D)) (c : Ink (net n D)) : Decidable ((net n D).permits k c) := by
+  cases k <;> cases c <;> simp only [Net.permits] <;> try exact isFalse id
+  · rename_i s _ a
+    letI := decideAllowed n D s a
+    infer_instance
+  · infer_instance
+  · rename_i e _ a
+    letI := decideAllowed n D ((net n D).source e) a
+    infer_instance
+
+variable [DecidableEq B]
+
+/-- Executable compiler when given decidable tiles and adjacency.
+    Numbering searches the finite lists in prefix order. -/
+def run : (net n D).Index (Fact n D) where
+  inputs := (enumerateInputs n D tiles (decidePermit n D)
+    (fun e => decideAllowed n D ((net n D).source e))).toCover
+  outputs := (outputList n D).toCover
+  facts := (factList n D).toCover
+  inputEq := inferInstance
+  outputEq := inferInstance
+
+omit [DecidableRel D.horizontal] [DecidableRel D.vertical] [DecidableEq B] in
+private theorem uniqueIndex
+    (probe probe' : ∀ k c, Decidable ((net n D).permits k c))
+    (move move' : ∀ e a, Decidable ((net n D).allowed ((net n D).source e) a))
+    (i i' : DecidableEq (net n D).Input) (o o' : DecidableEq (net n D).Out) :
+    Net.Index.mk (N := net n D) (F := Fact n D)
+      (enumerateInputs n D tiles probe move).toCover (outputList n D).toCover
+      (factList n D).toCover i o =
+    Net.Index.mk (N := net n D) (F := Fact n D)
+      (enumerateInputs n D tiles probe' move').toCover (outputList n D).toCover
+      (factList n D).toCover i' o' := by
+  cases Subsingleton.elim probe probe'
+  cases Subsingleton.elim move move'
+  cases Subsingleton.elim i i'
+  cases Subsingleton.elim o o'
+  rfl
+
+theorem run_eq : run n D tiles = compile n D tiles := by
+  unfold run compile inputList
+  exact uniqueIndex n D tiles _ _ _ _ _ _ _ _
+
+theorem run_iff :
+    let J := run n D tiles
+    HasPrefixAnswer J.U J.D J.C ↔ ∃ G, D.Tiled n G :=
+  prefix_iff (run n D tiles)
+
+end Torus
+end JCA.Tiling

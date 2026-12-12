@@ -73,10 +73,23 @@ theorem parsed (p : Pattern arity X) (g : X → T) :
 
 open Binary (Cover)
 
-noncomputable def ix (a : Cover X) (x : X) := (List.mem_iff_get.mp (a.complete x)).choose
+/-- Use the first occurrence in a cover, even if a supplied list
+    repeats a name. The proof field is erased at execution. -/
+def locate (eq : DecidableEq X) (x : X) (xs : List X) (mem : x ∈ xs) :
+    {i : Fin xs.length // xs.get i = x} :=
+  match xs with
+  | [] => nomatch mem
+  | y::ys =>
+    if h : y = x then ⟨⟨0,Nat.zero_lt_succ _⟩,h⟩
+    else
+      let r := locate eq x ys ((List.mem_cons.mp mem).resolve_left (Ne.symm h))
+      ⟨r.val.succ,r.property⟩
 
-@[simp] theorem get_ix (a : Cover X) (x : X) : a.items.get (ix a x) = x :=
-  (List.mem_iff_get.mp (a.complete x)).choose_spec
+def ix (a : Cover X) (eq : DecidableEq X) (x : X) :=
+  (locate eq x a.items (a.complete x)).val
+
+@[simp] theorem get_ix (a : Cover X) (eq : DecidableEq X) (x : X) :
+    a.items.get (ix a eq x) = x := (locate eq x _ _).property
 
 namespace Net
 
@@ -89,6 +102,8 @@ structure Index (F : N.Facts) where
   inputs : Cover N.Input
   outputs : Cover N.Out
   facts : Cover (N.FactId F)
+  inputEq : DecidableEq N.Input
+  outputEq : DecidableEq N.Out
 
 variable {N} {F : N.Facts}
 
@@ -100,36 +115,36 @@ abbrev V := Fin J.size
 
 def U (i : J.V) := i.val < J.inputs.items.length
 
-noncomputable def input (h : N.Input) : J.V := Fin.castAdd _ (ix J.inputs h)
-noncomputable def output (k : N.Out) : J.V := Fin.natAdd _ (ix J.outputs k)
-noncomputable def check (k : Id N) (j : Bool) : J.V := J.output (.inl k,j)
-noncomputable def transfer (e : E) (b : Bool) : J.V := J.output (.inr e,b)
+def input (h : N.Input) : J.V := Fin.castAdd _ (ix J.inputs J.inputEq h)
+def output (k : N.Out) : J.V := Fin.natAdd _ (ix J.outputs J.outputEq k)
+def check (k : Id N) (j : Bool) : J.V := J.output (.inl k,j)
+def transfer (e : E) (b : Bool) : J.V := J.output (.inr e,b)
 
-noncomputable def field : T' ⊕ C' × B → J.V
+def field : T' ⊕ C' × B → J.V
   | .inl t => J.check (.target t) false
   | .inr (c,b) => J.input (.raw (.target c b))
 
-noncomputable def premiseEq (row : Bool) (x : N.Input) : Eqn arity J.V :=
+def premiseEq (row : Bool) (x : N.Input) : Eqn arity J.V :=
   ⟨.hole (J.input x),write J.input (N.rule row x)⟩
 
-noncomputable def conclusionEq (row : Bool) : N.Out → Eqn arity J.V
+def conclusionEq (row : Bool) : N.Out → Eqn arity J.V
   | (.inl k,j) => ⟨.hole (J.check k j),
       .hole (if row = k.side then J.check k false else J.input (N.finalReg k j))⟩
   | (.inr e,b) => ⟨.hole (J.transfer e b),
       .hole (if row then J.check (N.dest e b) false else J.check (.privateCopy e) false)⟩
 
-noncomputable def factEq (p : N.FactId F) : Eqn arity J.V :=
+def factEq (p : N.FactId F) : Eqn arity J.V :=
   ⟨write J.field p.val.1,write J.field p.val.2⟩
 
-noncomputable def D (row : Bool) : Constraint arity J.V :=
+def D (row : Bool) : Constraint arity J.V :=
   J.inputs.items.map (J.premiseEq row)
 
-noncomputable def C (row : Bool) : Constraint arity J.V :=
+def C (row : Bool) : Constraint arity J.V :=
   J.outputs.items.map (J.conclusionEq row) ++ if row then J.facts.items.map J.factEq else []
 
-noncomputable def values (g : J.V → T) (x : N.Input) : Ground := decode (g (J.input x))
+def values (g : J.V → T) (x : N.Input) : Ground := decode (g (J.input x))
 
-noncomputable def result (g : J.V → T) : N.Output Empty where
+def result (g : J.V → T) : N.Output Empty where
   check k j := decode (g (J.check k j))
   transfer e b := decode (g (J.transfer e b))
 
