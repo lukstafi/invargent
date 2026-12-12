@@ -6,3 +6,5 @@ import JCA.Repeated.Prefix
 import JCA.Repeated.Rules
 import JCA.Repeated.Reach
 import JCA.Repeated.Forward
+import JCA.Repeated.Monotone
+import JCA.Repeated.Counter
