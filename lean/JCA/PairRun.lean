@@ -4,3 +4,6 @@ import JCA.PairRun.Head
 import JCA.PairRun.Markers
 import JCA.PairRun.Bridge
 import JCA.PairRun.First
+import JCA.PairRun.Gates
+import JCA.PairRun.Render
+import JCA.PairRun.Work
