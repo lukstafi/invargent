@@ -43,3 +43,5 @@ import JCA.Restricted.Align
 import JCA.Restricted.Decorate
 import JCA.Restricted.FlatSolver
 import JCA.Restricted.Diagonal
+import JCA.Restricted.Residual
+import JCA.Restricted.Raw
