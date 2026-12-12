@@ -113,3 +113,4 @@ import JCA.PurePin.Reduction
 import JCA.SampleDAG
 import JCA.BitPins
 import JCA.PurePin.Size
+import JCA.PurePin.Interval
