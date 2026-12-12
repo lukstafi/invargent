@@ -9959,26 +9959,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             assert_equal ~printer:(fun s -> s) "Bool"
               (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
             ignore (compile_exported_ml ~run_suffix:"let () = assert g" annot)));
-      "#475: dead arm opening an existential package admits type-only packages and withholds hint on numeric packages" >:: (fun () ->
+      "#475: dead arm opening an existential package admits type-only and numeric packages" >:: (fun () ->
         let header =
           input_file (example_path "filter" ^ ".gadt") ^
           tag_pair_decls ^
           "external let as_bool : Tag Bool → Bool = \"fun _ -> true\"\n" in
-        let assert_numeric_refusal =
-          assert_cli_dead_arm_located_refusal ~expect:"numeric constraints" in
-        (* Shape 1 (#475 fallback, recorded on #349): opening [filter] generates
-           numeric constraints, so default flags withhold the hint and
-           [-allow_dead_code] refuses with a source location. *)
         let shape1 =
           header ^
           "let g = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> let ys = filter (fun _ -> True) LNil in True" in
-        assert_numeric_refusal shape1;
-        (* Even under a self-contradictory pattern [Both (A, B)], opening a
-           numeric [filter] package is refused on the numeric boundary, while
-           a type-only package stays admitted. *)
-        assert_numeric_refusal
+        assert_cli_dead_arm_hint shape1;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source shape1 in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert g" annot));
+        assert_cli_dead_arm_hint
           (header ^
            "let g = match Both (A, A) with\n" ^
            "  | Both (A, B) -> let ys = filter (fun _ -> True) LNil in True\n" ^
@@ -9989,14 +9987,14 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
            "\nlet g = match Both (A, A) with\n" ^
            "  | Both (A, B) -> let h = hide R in True\n" ^
            "  | _ -> True");
-        assert_numeric_refusal
+        assert_cli_dead_arm_hint
           (header ^
            "let g = function\n" ^
            "  | Both (B, x) -> (match x with\n" ^
            "      | B -> True\n" ^
            "      | A -> let ys = filter (fun _ -> True) LNil in True)\n" ^
            "  | _ -> True");
-        assert_numeric_refusal
+        assert_cli_dead_arm_hint
           (header ^
            "let g = match B with\n" ^
            "  | B -> True\n" ^
@@ -10274,15 +10272,16 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  match B with B -> True | A -> as_string y" in
         assert_located_refusal ~expect:"multiple enclosing branches"
           chained_enclosing_mismatch;
-        (* Any numeric obligation inside a type-dead arm must produce a located
-           refusal under [-allow_dead_code] and no hint by default. *)
+        let assert_numeric_contradiction =
+          assert_located_refusal ~expect:"Contradiction in num" in
+        let assert_witness_refusal =
+          assert_located_refusal ~expect:"cannot specialize opened existential witness" in
         let numeric_dead_body_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g = match B with B -> True | A -> let y = 0 in check y" in
-        assert_located_refusal ~expect:"numeric constraints"
-          numeric_dead_body_bad;
-        let numeric_dead_inner_arm_refused =
+        assert_numeric_contradiction numeric_dead_body_bad;
+        let numeric_dead_inner_arm_ok =
           tag_decls ^
           "datatype N : int\n" ^
           "datacons Z : N 0\n" ^
@@ -10290,22 +10289,19 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let g = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> (match Z with Z -> True | O -> \"dead\")" in
-        assert_located_refusal ~expect:"numeric constraints"
-          numeric_dead_inner_arm_refused;
+        assert_cli_dead_arm_hint numeric_dead_inner_arm_ok;
         let numeric_captured_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g = let y = 0 in match B with B -> True | A -> check y" in
-        assert_located_refusal ~expect:"numeric constraints"
-          numeric_captured_bad;
+        assert_numeric_contradiction numeric_captured_bad;
         let numeric_captured_match_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g =\n" ^
           "  let y = (match True with True -> 0) in\n" ^
           "  match B with B -> True | A -> check y" in
-        assert_located_refusal ~expect:"numeric constraints"
-          numeric_captured_match_bad;
+        assert_numeric_contradiction numeric_captured_match_bad;
         let numeric_witness_bad =
           tag_decls ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
@@ -10314,8 +10310,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "let g = match B with\n" ^
           "  | B -> True\n" ^
           "  | A -> let (_, y) = pack \"s\" in check y" in
-        assert_located_refusal ~expect:"numeric constraints"
-          numeric_witness_bad;
+        assert_witness_refusal numeric_witness_bad;
         let type_witness_bad =
           tag_decls ^
           input_file (example_path "packed_closure" ^ ".gadt") ^
@@ -10325,7 +10320,7 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           type_witness_bad;
         (* An opened witness must not escape into a captured function type,
            and constructor-pattern hidden witnesses must reject specialization
-           or numeric obligations with a location and no default hint. *)
+           or escape with a location and no default hint. *)
         let witness_escape_fn_bad =
           tag_decls ^
           input_file (example_path "packed_closure" ^ ".gadt") ^
@@ -10344,39 +10339,31 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           tag_decls ^ hidden_wrap ^
           "external let check : Integer 1 → Bool = \"fun _ -> true\"\n" ^
           "let g h = match B with B -> True | A -> (match h with Wrap n -> check n)" in
-        assert_located_refusal ~expect:"numeric constraints"
-          hidden_ctor_num_bad;
-        (* Dead-arm calls to [div2] — hidden index, odd argument, and even
-           argument alike — generate numeric constraints and must get a
-           located refusal with no default hint. *)
+        assert_witness_refusal hidden_ctor_num_bad;
+        (* An integer half must exist for every possible input. *)
         let div2_decl =
           "external let div2 : ∀k. Integer (2 k) → Integer k = \"fun i -> i / 2\"\n" in
         let hidden_ctor_div2_bad =
           tag_decls ^ hidden_wrap ^ div2_decl ^
           "let g h = match B with B -> True | A -> (match h with Wrap x -> let _ = div2 x in True)" in
-        assert_located_refusal ~expect:"numeric constraints"
-          hidden_ctor_div2_bad;
+        assert_witness_refusal hidden_ctor_div2_bad;
         let hidden_ctor_div2_chained_bad =
           tag_decls ^ hidden_wrap ^ div2_decl ^
           "external let add_zero : ∀m, n [n = m]. Integer m → Integer n = \"fun x -> x\"\n" ^
           "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = add_zero x in let _ = div2 y in True)" in
-        assert_located_refusal ~expect:"numeric constraints"
-          hidden_ctor_div2_chained_bad;
+        assert_witness_refusal hidden_ctor_div2_chained_bad;
         let closed_div2_odd_bad =
           tag_decls ^ div2_decl ^
           "let g = match B with B -> True | A -> let _ = div2 1 in True" in
-        assert_located_refusal ~expect:"numeric constraints"
-          closed_div2_odd_bad;
+        assert_numeric_contradiction closed_div2_odd_bad;
         let closed_div2_even_dead =
           tag_decls ^ div2_decl ^
           "let g = match B with B -> True | A -> let _ = div2 2 in True" in
-        assert_located_refusal ~expect:"numeric constraints"
-          closed_div2_even_dead;
+        assert_cli_dead_arm_hint closed_div2_even_dead;
         let captured_div2_odd_bad =
           tag_decls ^ div2_decl ^
           "let g = let y = 1 in match B with B -> True | A -> let _ = div2 y in True" in
-        assert_located_refusal ~expect:"numeric constraints"
-          captured_div2_odd_bad;
+        assert_numeric_contradiction captured_div2_odd_bad;
         (* Unresolved local recursive calls inside a dead arm must produce a
            located refusal at the call site and no default hint. *)
         let local_rec_call_bad =
