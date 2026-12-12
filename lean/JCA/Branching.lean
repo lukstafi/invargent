@@ -4,3 +4,4 @@ import JCA.Branching.Lift
 import JCA.Branching.Bundle
 import JCA.Branching.Slots
 import JCA.Branching.Reduction
+import JCA.Branching.Counterexample
