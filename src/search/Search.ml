@@ -1,4 +1,4 @@
-(** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, {!Sort.HOST}, and
+(** Main fixpoint search loop over {!Sort.S}, {!Sort.HOST}, and
     {!Sort.LEGACY} (#349).
 
     Released under the GNU General Public Licence (version 2 or

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for doc/icfp27/gen_numbers.py and Ubuntu TeX package list sync.
+r"""Regression tests for doc/icfp27/gen_numbers.py and Ubuntu TeX package list sync.
 
 Boundary for the Ubuntu TeX package list parsers (`_parse_readme_apt_tex_packages`
 and `_parse_workflow_apt_tex_packages`):
@@ -10,7 +10,9 @@ and `_parse_workflow_apt_tex_packages`):
     `Install TeX packages from README.md` whose literal `run: |` block contains
     one backslash-continued command
     `sudo DEBIAN_FRONTEND=noninteractive apt-get install -y <pkg>...`.
-  - Package tokens must match `^[a-z0-9][a-z0-9+.-]*$` with no duplicates.
+  - Package tokens are split only on ASCII spaces and tabs and must match
+    `^[a-z0-9][a-z0-9+.-]*$` with no duplicates; `\<newline>` pairs are deleted
+    verbatim after removing a YAML literal block's common indentation.
 - Deliberately not read: prose outside fenced blocks, `tlmgr install` blocks,
   other workflow steps, YAML anchors/folded blocks, or arbitrary shell syntax.
   Missing, duplicated, unclosed, or malformed blocks fail closed with ValueError.
@@ -124,26 +126,51 @@ def _run_gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
 _APT_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 
 
+def _dedent_yaml_literal_block(lines):
+    """Strip common leading ASCII space indentation of a YAML `|` block."""
+    raw_lines = [raw.rstrip("\r\n") for raw in lines]
+    indents = []
+    for line in raw_lines:
+        if line.strip(" \t"):
+            lead_spaces = len(line) - len(line.lstrip(" "))
+            if lead_spaces < len(line) and line[lead_spaces] == "\t":
+                raise ValueError("paper.yml: tab indentation in YAML literal block")
+            indents.append(lead_spaces)
+    if not indents:
+        return []
+    common = min(indents)
+    return [line[common:] if len(line) >= common else "" for line in raw_lines]
+
+
 def _join_backslash_lines(lines):
+    """Remove POSIX `\\<newline>` line continuations verbatim, preserving spaces."""
     joined = []
     cur = []
     for raw in lines:
         line = raw.rstrip("\r\n")
-        if not line.strip():
+        if not line.strip(" \t"):
             if cur:
                 raise ValueError("blank line inside backslash-continued command")
             continue
         if re.search(r"\\[ \t]+$", line):
             raise ValueError("whitespace after trailing backslash in command")
         if line.endswith("\\"):
-            cur.append(line[:-1].strip())
+            cur.append(line[:-1])
         else:
-            cur.append(line.strip())
-            joined.append(" ".join(part for part in cur if part))
+            cur.append(line)
+            joined.append("".join(cur))
             cur = []
     if cur:
         raise ValueError("dangling trailing backslash in command")
     return joined
+
+
+def _shell_split_ascii(text):
+    """Split on ASCII spaces and tabs only (nonbreaking spaces stay in tokens)."""
+    trimmed = text.strip(" \t")
+    if not trimmed:
+        return []
+    return re.split(r"[ \t]+", trimmed)
 
 
 def _validate_packages(tokens, *, source):
@@ -177,17 +204,20 @@ def _parse_readme_apt_tex_packages(text):
                 i += 1
             if not closed:
                 raise ValueError("README.md: unclosed fenced code block")
-            if any(line.lstrip().startswith("sudo apt-get install ") for line in block):
+            if any(line.lstrip(" \t").startswith("sudo apt-get install ") for line in block):
                 cmds = _join_backslash_lines(block)
                 if len(cmds) != 1:
                     raise ValueError(
                         f"README.md: expected 1 apt-get command in block, got {len(cmds)}"
                     )
+                cmd = cmds[0].lstrip(" \t")
                 prefix = "sudo apt-get install "
-                if not cmds[0].startswith(prefix):
-                    raise ValueError(f"README.md: unexpected command prefix: {cmds[0]!r}")
+                if not cmd.startswith(prefix):
+                    raise ValueError(f"README.md: unexpected command prefix: {cmd!r}")
                 matches.append(
-                    _validate_packages(cmds[0][len(prefix):].split(), source="README.md")
+                    _validate_packages(
+                        _shell_split_ascii(cmd[len(prefix):]), source="README.md"
+                    )
                 )
         i += 1
     if len(matches) != 1:
@@ -229,16 +259,19 @@ def _parse_workflow_apt_tex_packages(text):
                     break
                 block.append(line)
                 i += 1
-            cmds = _join_backslash_lines(block)
+            cmds = _join_backslash_lines(_dedent_yaml_literal_block(block))
             if len(cmds) != 1:
                 raise ValueError(
                     f"paper.yml: expected 1 apt-get command in step, got {len(cmds)}"
                 )
+            cmd = cmds[0].lstrip(" \t")
             prefix = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "
-            if not cmds[0].startswith(prefix):
-                raise ValueError(f"paper.yml: unexpected command prefix: {cmds[0]!r}")
+            if not cmd.startswith(prefix):
+                raise ValueError(f"paper.yml: unexpected command prefix: {cmd!r}")
             matches.append(
-                _validate_packages(cmds[0][len(prefix):].split(), source="paper.yml")
+                _validate_packages(
+                    _shell_split_ascii(cmd[len(prefix):]), source="paper.yml"
+                )
             )
             continue
         i += 1
@@ -444,6 +477,50 @@ class TexPackageListSyncTest(unittest.TestCase):
             _parse_readme_apt_tex_packages(sample_readme),
             _parse_workflow_apt_tex_packages(sample_workflow),
         )
+        # Positive control: ordinary indented continuation where indentation
+        # (without trailing space before `\`) still separates the arguments.
+        indented_readme = (
+            "```\n"
+            "sudo apt-get install latexmk\\\n"
+            "  texlive-latex-base texlive-publishers\n"
+            "```\n"
+        )
+        self.assertEqual(
+            _parse_readme_apt_tex_packages(indented_readme),
+            ["latexmk", "texlive-latex-base", "texlive-publishers"],
+        )
+        # Negative control: `latexmk\` followed by column-1 `texlive-latex-base`
+        # concatenates into one shell argument and fails comparison with workflow.
+        joined_token_readme = (
+            "```\n"
+            "sudo apt-get install latexmk\\\n"
+            "texlive-latex-base texlive-publishers\n"
+            "```\n"
+        )
+        self.assertEqual(
+            _parse_readme_apt_tex_packages(joined_token_readme),
+            ["latexmktexlive-latex-base", "texlive-publishers"],
+        )
+        self.assertNotEqual(
+            _parse_readme_apt_tex_packages(joined_token_readme),
+            _parse_workflow_apt_tex_packages(sample_workflow),
+        )
+        # Negative control: same concatenation at the YAML literal block's own
+        # left margin (common indentation stripped before deleting `\<newline>`).
+        joined_token_workflow = (
+            "      - name: Install TeX packages from README.md\n"
+            "        run: |\n"
+            "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk\\\n"
+            "          texlive-latex-base texlive-publishers\n"
+        )
+        self.assertEqual(
+            _parse_workflow_apt_tex_packages(joined_token_workflow),
+            ["latexmktexlive-latex-base", "texlive-publishers"],
+        )
+        self.assertNotEqual(
+            _parse_readme_apt_tex_packages(sample_readme),
+            _parse_workflow_apt_tex_packages(joined_token_workflow),
+        )
         self.assertNotEqual(
             _parse_readme_apt_tex_packages(
                 sample_readme.replace("  texlive-publishers\n", "  texlive-science\n")
@@ -459,14 +536,15 @@ class TexPackageListSyncTest(unittest.TestCase):
             ),
         )
 
-        # Negative controls: malformed, missing, or whitespace-after-backslash
-        # continuations fail closed.
+        # Negative controls: malformed, missing, nonbreaking-space, or
+        # whitespace-after-backslash continuations fail closed.
         for label, bad_readme in (
             ("missing_block", "no apt command here\n"),
             ("unclosed_fence", "```\nsudo apt-get install latexmk\n"),
             ("duplicate_pkg", "```\nsudo apt-get install latexmk latexmk\n```\n"),
             ("shell_meta", "```\nsudo apt-get install latexmk; true\n```\n"),
             ("extra_line", "```\nsudo apt-get install latexmk\necho ok\n```\n"),
+            ("nbsp_separator", "```\nsudo apt-get install latexmk\u00a0texlive-latex-base\n```\n"),
             (
                 "space_after_backslash",
                 "```\nsudo apt-get install latexmk \\ \n  texlive-latex-base\n```\n",
@@ -498,6 +576,12 @@ class TexPackageListSyncTest(unittest.TestCase):
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
                 "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk latexmk\n",
+            ),
+            (
+                "nbsp_separator",
+                "      - name: Install TeX packages from README.md\n"
+                "        run: |\n"
+                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk\u00a0texlive-latex-base\n",
             ),
             (
                 "space_after_backslash",

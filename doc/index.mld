@@ -76,7 +76,7 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermAbd/index.html}[TermAbd]} — Term-equality candidates and branch admission checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermDisjElim/index.html}[TermDisjElim]} — Term anti-unification and index-sort generalization across live branches.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermHost/index.html}[TermHost]} — Term host using constructor families to exclude phantom cases.
-- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S], [Sort.NUM], [Sort.HOST], and [Sort.LEGACY].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S], [Sort.HOST], and [Sort.LEGACY].
 
 {1 Driver ([invargent_driver])}
 

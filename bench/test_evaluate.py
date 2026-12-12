@@ -8097,6 +8097,41 @@ class TestSetupSh(unittest.TestCase):
                 self.assertNotIn("z3: installed ", proc.stdout)
                 self.assertFalse(os.path.exists(os.path.join(target, "z3")))
 
+        with self.subTest(flag="--solvers", binary="z3", outcome="installed_fails_probe"):
+            # Passes the pre-install probe in the unpack directory, then reports
+            # a wrong version once installed at $PREFIX/z3 so setup.sh's
+            # post-install destination z3_ok check is exercised directly.
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                archive = os.path.join(td, f"{z3_dir}.zip")
+                write_z3_zip(
+                    archive,
+                    (
+                        "#!/usr/bin/env bash\n"
+                        'if [ "$0" = "$FAIL_AT_PATH" ]; then\n'
+                        "  printf 'Z3 version 4.12.0 - 64 bit\\n'\n"
+                        "else\n"
+                        f"  printf '{z3_banner}\\n'\n"
+                        "fi\n"
+                    ).encode("utf-8"),
+                )
+                stubs = {
+                    "curl": curl_copy_stub,
+                    "sha256sum": sha_stub,
+                    "eld": eld_ok_stub,
+                    "golem": golem_ok_stub,
+                }
+                script, env, prefix, _ = self._make_env(
+                    td, uname_pair=("Linux", "x86_64"), stubs=stubs,
+                )
+                target = os.path.join(prefix, "z3")
+                env["STUB_ARCHIVE"] = archive
+                env["STUB_SHA256"] = z3_sha
+                env["FAIL_AT_PATH"] = target
+                proc = self._run_setup(script, env, "--solvers")
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(f"z3: installed {target} does not run", proc.stderr)
+                self.assertNotIn("z3: installed ", proc.stdout)
+
     @staticmethod
     def _write_solver_archive(path, fmt, member_name, payload_bytes):
         if fmt == "gz":
