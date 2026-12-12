@@ -849,7 +849,8 @@ let clause ~lattice kind prems goal_text goal ob =
   let needs_cex =
     !Smt.horn_lattice_mode
     && LatticeDefs.poset_const_count lattice > 0
-    && (Smt.contains body "|LC_fn_" || Smt.contains goal_text "|LC_fn_") in
+    && (Smt.mentions_lattice_constant body
+        || Smt.mentions_lattice_constant goal_text) in
   let body =
     if not needs_cex then body else
     match Smt.lattice_cex_axioms lattice with
