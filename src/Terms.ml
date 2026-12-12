@@ -1207,8 +1207,8 @@ let pattern_printers name =
 let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_str
 
 let export_cns bools = function
-  | CNam "True" -> (try List.assoc true bools with Not_found -> "true")
-  | CNam "False" -> (try List.assoc false bools with Not_found -> "false")
+  | CNam "True" -> (try List.assoc true bools with Not_found -> "True")
+  | CNam "False" -> (try List.assoc false bools with Not_found -> "False")
   | k -> cns_str k
 
 let pr_export_pat bools =
@@ -1245,6 +1245,9 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
   let pr_pat, pr_more_pat, pr_one_pat = match export_bool with
     | None -> pr_pat, pr_more_pat, pr_one_pat
     | Some bools -> pattern_printers (export_cns bools) in
+  let bools_active = match export_bool with
+    | None -> true
+    | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
   let rec aux ppf = function
     | Var (s, _) -> fprintf ppf "%s" s
     | String (s, _) -> fprintf ppf "\"%s\"" s
@@ -1275,7 +1278,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         kwd_beg aux e1 kwd_mid aux e2 kwd_end
     | App (Lam (_, [PCons (CNam "True", [], _), [], e1;
                     PCons (CNam "False", [], _), [], e2], _),
-           cond, _) when export_if <> None ->
+           cond, _) when export_if <> None && bools_active ->
       let kwd_if, kwd_then, kwd_else =
         try unsome export_if
         with Not_found -> "if", "then", "else" in
@@ -1283,7 +1286,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         kwd_then aux e1 kwd_else aux e2
     | App (Lam (_, [PCons (CNam "False", [], _), [], e1;
                     PCons (CNam "True", [], _), [], e2], _),
-           cond, _) when export_if <> None ->
+           cond, _) when export_if <> None && bools_active ->
       let kwd_if, kwd_then, kwd_else =
         try unsome export_if
         with Not_found -> "if", "then", "else" in

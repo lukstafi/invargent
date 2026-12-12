@@ -950,7 +950,8 @@ let direct_cycle ?(lookup = fun tag -> Hashtbl.find_opt Terms.sigma tag) self =
   let open Terms in
   function
   | Cons (tag, (_ :: _ as args), _loc)
-    when List.for_all (function Var (x, _) -> x = self | _ -> false) args ->
+    when tag <> tuple &&
+         List.for_all (function Var (x, _) -> x = self | _ -> false) args ->
     (match lookup tag with
      | None -> None
      | Some sch ->

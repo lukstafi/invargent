@@ -304,8 +304,6 @@ let rec check_pat ~anchored ctx eqs pat scrut_ty =
         let eqs, b = check_pat ~anchored ctx eqs p ty in
         eqs, b @ acc)
       (eqs, []) pats arg_tys
-  | PCons ((CNam "True" | CNam "False"), [], _) ->
-    unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty (OCons (booltype, [])), []
   | PCons (k, pats, _) ->
     (match Hashtbl.find_opt ctx.constrs k with
      | None -> eqs, []
@@ -388,7 +386,6 @@ let rec infer_oty ctx env eqs scope_tvars = function
      | None -> None)
   | Num _ | NumAdd _ | NumCoef _ -> Some (OCons (CNam "Int", []), true)
   | String _ -> Some (OCons (stringtype, []), true)
-  | Cons ((CNam "True" | CNam "False"), [], _) -> Some (OCons (booltype, []), true)
   | Cons (CNam "Tuple", args, _) ->
     let arg_tys, anchored =
       List.fold_right (fun a (tys, anch) ->
@@ -445,6 +442,17 @@ let rec infer_oty ctx env eqs scope_tvars = function
     infer_oty ctx env' eqs' scope_tvars e2
   | Lam _ | ExLam _ | AssertFalse _ | RuntimeFailure _ | Hole _ -> None
 
+let make_constr_info ctx c_n vs args c_args =
+  let vs_ids, scope_tvars, _ =
+    bind_scheme_vars ctx VarMap.empty IntMap.empty vs in
+  let local_tvars = Hashtbl.create 4 in
+  let c_args_oty = List.map (typ_to_oty ctx scope_tvars local_tvars) args in
+  let c_res_oty =
+    typ_to_oty ctx scope_tvars local_tvars (TCons (c_n, c_args)) in
+  let c_vs =
+    Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
+  { c_vs; c_args = c_args_oty; c_res = c_res_oty }
+
 let build_ocaml_ctx constrs prog =
   let prim_typs =
     List.fold_left (fun acc -> function
@@ -457,24 +465,29 @@ let build_ocaml_ctx constrs prog =
     prim_typs;
     next_var = ref 0;
   } in
+  let bool_ci = { c_vs = []; c_args = []; c_res = OCons (booltype, []) } in
+  Hashtbl.replace ctx.constrs (CNam "True") bool_ci;
+  Hashtbl.replace ctx.constrs (CNam "False") bool_ci;
+  (* Whole-family entries in [datatype_constrs] drive [is_uninhabited];
+     [ctx.constrs] installs each [IValConstr] in program order during export
+     so redeclared constructors keep declaration-point scope. *)
   List.iter (fun (c_n, cns) ->
       let cis =
-        List.map (fun (_, name, vs, _, args, c_args) ->
-            let vs_ids, scope_tvars, _ =
-              bind_scheme_vars ctx VarMap.empty IntMap.empty vs in
-            let local_tvars = Hashtbl.create 4 in
-            let c_args_oty = List.map (typ_to_oty ctx scope_tvars local_tvars) args in
-            let c_res_oty =
-              typ_to_oty ctx scope_tvars local_tvars (TCons (c_n, c_args)) in
-            let c_vs =
-              Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
-            let ci = { c_vs; c_args = c_args_oty; c_res = c_res_oty } in
-            Hashtbl.replace ctx.constrs name ci;
-            ci)
+        List.map (fun (_, _, vs, _, args, c_args) ->
+            make_constr_info ctx c_n vs args c_args)
           cns in
       Hashtbl.replace ctx.datatype_constrs c_n cis)
     constrs;
   ctx
+
+let is_builtin_bool ctx k =
+  match Hashtbl.find_opt ctx.constrs k with
+  | Some { c_vs = []; c_args = []; c_res = OCons (c, []) } -> c = booltype
+  | _ -> false
+
+let active_bools ctx =
+  (if is_builtin_bool ctx (CNam "True") then [true, "true"] else [])
+  @ (if is_builtin_bool ctx (CNam "False") then [false, "false"] else [])
 
 let ann_to_otys ctx scope_tvars = function
   | None -> None
@@ -661,9 +674,7 @@ let pr_annot_full lettys ppf = function
   | LetInOpen (None, _) | LetInNode (None, _) -> ()
 
 
-let ocaml_bools = [true, "true"; false, "false"]
-
-let pr_expr funtys lettys ppf =
+let pr_expr ~bools funtys lettys ppf =
   let export_if = "if", "then", "else" in
   let export_progseq = "", ";", "" in
   let export_runtime_failure = "failwith" in
@@ -682,7 +693,7 @@ let pr_expr funtys lettys ppf =
     | _, Some (Some ty) ->
       Some (fun ppf -> fprintf ppf "(_ : %a)" pr_ty ty) in
   pr_expr ~branch_result_type ~export_refutation ~export_if
-    ~export_bool:ocaml_bools ~export_progseq ~export_runtime_failure pr_ann ppf
+    ~export_bool:bools ~export_progseq ~export_runtime_failure pr_ann ppf
 
 let pr_rhs_docu ppf = function
   | None -> ()
@@ -719,8 +730,8 @@ let pr_constr c_n ppf = function
       pr_formula phi
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
 
-let pr_test_line funtys lettys ppf e =
-  fprintf ppf "assert@ (%a);" (pr_expr funtys lettys) e
+let pr_test_line ~bools funtys lettys ppf e =
+  fprintf ppf "assert@ (%a);" (pr_expr ~bools funtys lettys) e
 
 let pr_ty_wildcards ppf sorts =
   match List.filter ((=) Type_sort) sorts with
@@ -888,6 +899,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
   | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _, _)::prog ->
+    let bools = active_bools ctx in
     let _, vs_ids, scope_tvars, id_names, oty =
       scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let env = (name, ((vs_ids, oty), true)) :: env in
@@ -898,10 +910,11 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n"
-      name pr_typscheme (tysch, false) (pr_expr funtys lettys) expr;
+      name pr_typscheme (tysch, false) (pr_expr ~bools funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
   | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
+    let bools = active_bools ctx in
     let vdef = match p with
       | One _ | PVar _ -> true
       | Zero | PAnd _ | PCons _ -> false in
@@ -914,9 +927,9 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %a@]@\n"
-      (pr_export_pat ocaml_bools) p (if vdef then "" else "(*")
+      (pr_export_pat bools) p (if vdef then "" else "(*")
       pr_typscheme (tysch, false) (if vdef then "" else "*)")
-      (pr_expr funtys lettys) e;
+      (pr_expr ~bools funtys lettys) e;
     assert (CNames.is_empty defining);
     let bound_env =
       List.map (fun (x, s) -> x, (scheme_to_oscheme ctx s, vdef)) bound_schs in
@@ -932,6 +945,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
           | exception Ocaml_type_clash _ -> env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
   | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _, _)::prog ->
+    let bools = active_bools ctx in
     let _, vs_ids, scope_tvars, id_names, oty =
       scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let env = (name, ((vs_ids, oty), true)) :: env in
@@ -947,11 +961,13 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n@[<2>let () =@ %a@ ()@]@\n"
-      name pr_typscheme (tysch, false) (pr_expr funtys lettys) expr
-      (pr_line_list "" (pr_test_line funtys lettys)) tests;
+      name pr_typscheme (tysch, false) (pr_expr ~bools funtys lettys) expr
+      (pr_line_list "" (pr_test_line ~bools funtys lettys)) tests;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | IValConstr _::_ -> assert false
+  | IValConstr (_, name, vs, _, args, c_n, c_args, _, _)::prog ->
+    Hashtbl.replace ctx.constrs name (make_constr_info ctx c_n vs args c_args);
+    pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining prog
   | [] -> ()
 
 let pr_ml ~funtys ~lettys ppf prog =
@@ -967,11 +983,11 @@ let pr_ml ~funtys ~lettys ppf prog =
       | _ -> types) init_types prog in
   concrete_names := CNames.fold (fun name -> Strings.add (type_name name))
       types (Strings.singleton "unit");
-  let constrs, prog = partition_map
+  let constrs = List.filter_map
       (function
         | IValConstr (docu, name, vs, phi, args, c_n, c_args, _, _) ->
-          Left (c_n, (docu, name, vs, phi, args, c_args))
-        | i -> Right i)
+          Some (c_n, (docu, name, vs, phi, args, c_args))
+        | _ -> None)
       prog in
   let constrs = collect constrs in
   let ctx = build_ocaml_ctx constrs prog in

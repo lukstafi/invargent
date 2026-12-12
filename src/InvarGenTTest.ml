@@ -3215,7 +3215,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
        | exception Defs.Report_toplevel (msg, _) ->
          assert_equal ~printer:Fun.id "Undefined constructor Late" msg);
       (* 2. Replay of the same normalized shadowing program twice without reset_state,
-         plus infer_prog_mockup traversal. *)
+         infer_prog_mockup traversal, and OCaml export preserving Bool vs Shade True. *)
       Terms.reset_state ();
       Infer.reset_state ();
       let shadow_src = {|
@@ -3225,9 +3225,15 @@ datacons True : Shade
 let g : Shade → Shade = fun s -> match s with | True -> True
 |} in
       let shadow_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string shadow_src)) in
-      ignore (InvarGenT.infer ~check:true shadow_prog);
+      let _, shadow_annot = InvarGenT.infer ~check:true shadow_prog in
       ignore (InvarGenT.infer ~check:true shadow_prog);
       ignore (Infer.infer_prog_mockup shadow_prog);
+      let shadow_ml =
+        compile_exported_ml
+          ~run_suffix:"let () = assert (f true = false); assert (f false = true); assert (g True = True)"
+          shadow_annot in
+      assert_bool ("shadowed True must not be erased to assert false:\n" ^ shadow_ml)
+        (not (contains shadow_ml "assert false"));
       (* 3. Order-indexed constructor shadowing: solved_index_witnesses must resolve
          K in f from D's declaration (emitting witness p = A), not E's later K. *)
       Terms.reset_state ();
@@ -3243,7 +3249,8 @@ let g : E B = K
 |} in
       let order_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string order_shadow_src)) in
       ignore (InvarGenT.infer ~check:true order_prog);
-      (* 4. Unary K followed by binary K and neighbouring tuple usage all infer and check. *)
+      (* 4. Unary K followed by binary K and neighbouring tuple usage all infer,
+         check, and export executable OCaml for both sides of the shadow. *)
       Terms.reset_state ();
       Infer.reset_state ();
       let arity_src = {|
@@ -3258,7 +3265,55 @@ let get_b : B → Bool = fun b -> match b with | K (x1, x2) -> x1
 let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
 |} in
       let arity_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string arity_src)) in
-      ignore (InvarGenT.infer ~check:true arity_prog));
+      let _, arity_annot = InvarGenT.infer ~check:true arity_prog in
+      let arity_ml =
+        compile_exported_ml
+          ~run_suffix:"let () = assert (get_a mk_a = true); assert (get_b mk_b = true); assert (pair_fst (true, false) = true)"
+          arity_annot in
+      assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
+        (not (contains arity_ml "assert false"));
+      (* 5. Whole-family irrefutability: a later second constructor of Box keeps
+         let Wrap x = b refutable (emitting ArmCheck), unlike a single-constructor Box. *)
+      let rec has_arm_check = function
+        | Infer.ArmCheck _ -> true
+        | Infer.A _ -> false
+        | Infer.And cs -> List.exists has_arm_check cs
+        | Infer.Impl (_, c) | Infer.Ex (_, c) | Infer.All (_, c) -> has_arm_check c
+        | Infer.Or (_, ds, c) ->
+          has_arm_check c || List.exists (fun (_, d, _, _) -> has_arm_check d) ds in
+      let box_has_arm_check extra =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let src =
+          "datatype Box\ndatacons Wrap : Bool ⟶ Box\n\
+           let f : Box → Bool = fun b -> let Wrap x = b in x\n" ^ extra in
+        let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
+        let _, _, cn = Infer.infer_prog_mockup prog in
+        has_arm_check cn in
+      assert_bool "single unrefined constructor Box skips ArmCheck"
+        (not (box_has_arm_check ""));
+      assert_bool "later Other : Box keeps let Wrap x = b refutable with ArmCheck"
+        (box_has_arm_check "datacons Other : Box\n");
+      (* 6. Programmatic ValConstr named Tuple is refused even in unchecked inference
+         and infer_prog_mockup. *)
+      let tuple_prog = [
+        [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);
+        [], Terms.ValConstr (None, Terms.CNam "Tuple", [], [], [], Terms.CNam "T", [], Defs.dummy_loc);
+      ] in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      (match InvarGenT.infer ~check:false tuple_prog with
+       | _ -> assert_failure "expected unchecked infer to refuse programmatic Tuple constructor"
+       | exception Defs.Report_toplevel (msg, _) ->
+         assert_equal ~printer:Fun.id
+           "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg);
+      Terms.reset_state ();
+      Infer.reset_state ();
+      (match Infer.infer_prog_mockup tuple_prog with
+       | _ -> assert_failure "expected infer_prog_mockup to refuse programmatic Tuple constructor"
+       | exception Defs.Report_toplevel (msg, _) ->
+         assert_equal ~printer:Fun.id
+           "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg));
   "#432 split: local let rec inferred precondition refutes arm inside its body only" >:: (fun () ->
       assert_hole_report {hole|datatype T : int
 datacons Z : T 0
