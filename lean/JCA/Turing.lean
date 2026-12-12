@@ -13,3 +13,4 @@ import JCA.Turing.Time
 import JCA.Turing.Sharp
 import JCA.Turing.Size
 import JCA.Turing.Simulation
+import JCA.Turing.Controls
