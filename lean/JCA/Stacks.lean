@@ -19,3 +19,4 @@ import JCA.Stacks.Capacity
 import JCA.Stacks.Charge
 import JCA.Stacks.Budget
 import JCA.Stacks.CostBound
+import JCA.Stacks.Registers
