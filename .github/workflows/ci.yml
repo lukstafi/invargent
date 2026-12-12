@@ -65,7 +65,7 @@ jobs:
         if: matrix.slice == 1
         env:
           PYTHONWARNINGS: "error::ResourceWarning"
-        run: opam exec -- python3 -B doc/check_api_index.py _build/default/_doc/_html
+        run: opam exec -- python3 -B doc/check_api_index.py --fail-on-stale _build/default/_doc/_html
 
       # Give the checker time to decide on slower runners so the tests can
       # catch verdict changes. Most fixtures tolerate undecided verdicts.
