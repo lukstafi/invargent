@@ -152,3 +152,4 @@ import JCA.Counter.Minimal
 import JCA.StackLog.Projection
 import JCA.StackLog.Words
 import JCA.StackLog.Parse
+import JCA.StackLog.Meaning
