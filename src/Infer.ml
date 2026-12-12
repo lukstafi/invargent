@@ -3372,19 +3372,25 @@ let recursive_answer_full ?(written=[]) ?(drop_implied_written=false) bvs loc ch
   let sb_res, residual = separate_subst ~bvs:bound ~apply:true q residual in
   let written = subst_formula sb_res written in
   let shape, _ = result_type bound sb_res in
-  let interface = VarSet.union (fvs_typ shape) (fvs_formula written) in
+  let shape_fvs = fvs_typ shape in
+  let interface = VarSet.union shape_fvs (fvs_formula written) in
   (* An affine equation that could not substitute for an integer index, or a
      held nonlinear equation, still constrains the published interface when
-     its variables stay in that interface. *)
+     its variables stay in that interface. Check interface membership first so
+     branch-local equations are discarded before polynomial classification,
+     and test nonlinearity before the affine [v = t] arm so held nonlinear
+     residuals like [x = y * z] or [k = n * m] are not shadowed. *)
   let integer_equations = List.filter (function
-      | (Terms.A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, v), t, _))) as atom) ->
-        var_sort v = Int_sort && NumDefs.term_sort t = Num_sort &&
-        VarSet.mem v (fvs_typ shape) && VarSet.subset (fvs_atom atom) interface
-      | (Terms.A (Num_atom (NumDefs.Eq _ as na)) as atom)
-        when NumDefs.is_nonlinear_atom na ->
+      | (Terms.A (Num_atom (NumDefs.Eq _ as na)) as atom) ->
         let vs = fvs_atom atom in
-        not (VarSet.is_empty (VarSet.inter vs (fvs_typ shape))) &&
-        VarSet.subset vs interface
+        VarSet.subset vs interface &&
+        not (VarSet.is_empty (VarSet.inter vs shape_fvs)) &&
+        (NumDefs.is_nonlinear_atom na ||
+         match na with
+         | NumDefs.Eq (NumDefs.Lin (1, 1, v), t, _) ->
+           var_sort v = Int_sort && NumDefs.term_sort t = Num_sort &&
+           VarSet.mem v shape_fvs
+         | _ -> false)
       | _ -> false) residual in
   let ground_lattice = List.filter (function
       | Terms.A (Lattice_atom a) ->
