@@ -14,3 +14,5 @@ import JCA.RigidBits.Variables
 import JCA.RigidBits.Input
 import JCA.RigidBits.Shape
 import JCA.RigidBits.Tiny
+import JCA.RigidBits.Layout
+import JCA.RigidBits.TinyCost
