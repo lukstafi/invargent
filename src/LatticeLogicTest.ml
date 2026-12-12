@@ -804,6 +804,8 @@ let tests = "LatticeLogic" >::: [
       case "complement above a hidden bound" hidden comp true;
       case "visible interval" (leq g (c "Q") :: visible) use_p false;
       case "hidden interval" (leq e (c "Q") :: leq g (c "Q") :: hidden) use_p true;
+      case "a visible alias of a rigid cannot shield a local"
+        [eq e f; leq f g] use_p true;
       case "a visible operand does not hide a rigid operand"
         [leq (join e f) g] use_p true;
     ]);

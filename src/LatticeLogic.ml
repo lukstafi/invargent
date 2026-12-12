@@ -1097,6 +1097,14 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
       let rigid_in_st1 =
         List.map (fun v -> LVar v)
           (VarSet.elements (VarSet.filter is_rigid st1_vars)) in
+      (* A visible alias f of rigid e must carry the dependency to g
+         in e = f, f ≤ g. A direct obligation on f itself stays visible. *)
+      let rigid_sources = lazy (
+        VarSet.filter (fun v ->
+            is_rigid v || List.exists (fun r ->
+                implies_atom poset st1 (Eq (LVar v, r, dummy_loc)))
+              rigid_in_st1)
+          st1_vars) in
       let st1_subterms = subterms_of_formula st1_atoms in
       let witnessed st ~hidden req =
         if req = [] then true
@@ -1170,12 +1178,13 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
           let cnj_norm = subst_st1_aliases ~is_local_ex cnj in
           let restricted =
             if not (VarSet.exists (fun v -> is_local_ex v && VarSet.mem v st1_vars)
-                      (fvs_formula cnj_norm)) then rigid_vars
+                      (fvs_formula cnj_norm)) then VarSet.empty
             else
               (* The lattice state retains the decomposed input edges. *)
-              OrderClosure.restricted_vars ~rigid:rigid_vars ~is_local:is_local_ex
-                ~fvs:fvs_atom st1_atoms in
-          let is_restricted v = VarSet.mem v restricted in
+              OrderClosure.restricted_vars ~rigid:(Lazy.force rigid_sources)
+                ~is_local:is_local_ex ~fvs:fvs_atom st1_atoms in
+          let is_restricted v =
+            is_rigid v || (is_local_ex v && VarSet.mem v restricted) in
           let cnj_rig = subst_fresh_rigid ~is_fresh_ex ~is_restricted cnj_norm in
           let cnj_elim = VarSet.filter is_fresh_ex (fvs_formula cnj_rig) in
           let cnj_surv, cnj_proj =

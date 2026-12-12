@@ -572,20 +572,25 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
             if not (VarSet.exists (fun v -> is_local_ex v && VarSet.mem v st1_vars)
                       (fvs_formula cnj_norm)) then rigid_vars
             else
-              (* The closure of o ≤ p ≤ q also contains o ≤ q. Reduce it
-                 before tracing paths so a visible p can separate o from q.
-                 A class containing a rigid must retain its rigid origin. *)
-              let choose_rep cls =
-                match List.find_opt (function OVar v -> is_rigid v | _ -> false) cls with
-                | Some r -> r
-                | None ->
-                  match List.find_opt (function OVar v -> not (is_local_ex v) | _ -> true) cls with
-                  | Some kept -> kept
-                  | None -> List.hd cls in
-              let cl = match st1 with Empty -> Cl.empty poset | Closed cl -> cl in
-              let eqs, leqs = Cl.project ~keep:(fun _ -> true) ~choose_rep cl in
+              (* The closure of o ≤ p ≤ q also contains o ≤ q. Ignore
+                 shortcuts through a kept p unless p aliases a rigid.
+                 Tests on variable pairs use the existing closure. *)
+              let visible =
+                VarSet.filter (fun v ->
+                    not (is_local_ex v || is_rigid v) &&
+                    not (List.exists (fun r ->
+                        implies_atom poset st1 (Eq (OVar v, r, dummy_loc)))
+                      rigid_in_st1))
+                  st1_vars in
+              let direct = function
+                | Leq ((OVar _ as u), (OVar _ as v), _) ->
+                  not (VarSet.exists (fun p ->
+                      implies_atom poset st1 (Leq (u, OVar p, dummy_loc)) &&
+                      implies_atom poset st1 (Leq (OVar p, v, dummy_loc)))
+                    visible)
+                | _ -> false in
               OrderClosure.restricted_vars ~rigid:rigid_vars ~is_local:is_local_ex
-                ~fvs:fvs_atom (atoms_of_eqs_leqs eqs leqs) in
+                ~fvs:fvs_atom (List.filter direct st1_atoms) in
           let is_restricted v = VarSet.mem v restricted in
           let cnj_rig = subst_fresh_rigid ~is_fresh_ex ~is_restricted cnj_norm in
           let cnj_sub = project_fresh ~is_fresh_ex cnj_rig in
