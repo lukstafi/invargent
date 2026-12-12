@@ -44,3 +44,4 @@ import InvarGenT.Lattice.Binary
 import InvarGenT.Lattice.Principal
 import InvarGenT.Lattice.Projection
 import InvarGenT.Lattice.Syntax
+import InvarGenT.Lattice.Decision
