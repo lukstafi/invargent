@@ -5,3 +5,5 @@ import JCA.Tiling.Reduction
 import JCA.Tiling.Compatible
 import JCA.Tiling.Arrays
 import JCA.Tiling.Torus
+import JCA.Tiling.Instance
+import JCA.Tiling.Equivalence
