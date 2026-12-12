@@ -378,6 +378,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                     go clauses ((prem_sep.cnj_num, lc, prem_feas) :: negs)
                       non_num_err unk_dead rest
                   | None ->
+                    let has_raw_pred = List.exists (function
+                        | PredVarU _ | PredVarB _ -> true | _ -> false)
+                        (prem_sep.cnj_so @ concl) in
+                    if has_raw_pred then
+                      let unk_dead = match unk_dead with
+                        | Some _ -> unk_dead
+                        | None -> Some "branch contains an unresolved local recursive definition" in
+                      go clauses negs non_num_err unk_dead rest
+                    else
                     match Terms.solve ~use_quants:true ~sb:prem_sep.cnj_typ prob.q concl with
                     | exception Contradiction (_, msg, _, _) ->
                       let non_num_err, unk_dead = match prem_feas with
@@ -619,27 +628,50 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               if single_clause_fails then Fails None
               else
                 (* For joint multi-clause witness incompatibility (e.g. k >= 1
-                   and k <= 0), sample concrete integer endpoints for each
-                   clause's universal variables via [constant_witness] and test
-                   joint feasibility of the instantiated conclusions. *)
+                   and k <= 0), sample valid concrete sorted points for each
+                   clause's universal variables via [constant_witness] (default
+                   nearest-zero plus adjacent shifted points when feasible) and
+                   conjoin their instantiated conclusions. Any unsat conjunction
+                   is a certified counterexample against all shared existentials. *)
                 let instantiate_clause cl =
                   let uvs = VarSet.elements (VarSet.inter forall_vs
                       (VarSet.union (NumDefs.fvs_formula cl.prem_num)
                          (NumDefs.fvs_formula cl.concl_num))) in
-                  let rec pick eqs = function
-                    | [] -> Some eqs
-                    | v :: rest ->
+                  let subst_point eqs =
+                    let sb = List.fold_left (fun acc (v, cst) ->
+                        VarMap.add v cst acc) VarMap.empty eqs in
+                    List.map (NumDefs.nsubst_atom sb) cl.concl_num in
+                  let pick_with extra =
+                    let rec pick eqs = function
+                      | [] -> Some (subst_point eqs)
+                      | v :: rest ->
+                        let eq_atoms = List.map (fun (u, c) ->
+                            NumDefs.Eq (NumDefs.Lin (1, 1, u), c, dummy_loc)) eqs in
+                        match NumQuery.constant_witness ~max_rows
+                                ~integer:(var_sort v = Int_sort)
+                                (NumDefs.Lin (1, 1, v))
+                                (extra @ eq_atoms @ cl.prem_num) dummy_loc with
+                        | Some cst -> pick ((v, cst) :: eqs) rest
+                        | None -> None in
+                    pick [] uvs in
+                  let base = pick_with [] in
+                  let extra_pts = List.concat_map (fun v ->
                       match NumQuery.constant_witness ~max_rows
                               ~integer:(var_sort v = Int_sort)
-                              (NumDefs.Lin (1, 1, v)) (eqs @ cl.prem_num) dummy_loc with
-                      | Some cst ->
-                        let eq = NumDefs.Eq (NumDefs.Lin (1, 1, v), cst, dummy_loc) in
-                        pick (eq :: eqs) rest
-                      | None -> None in
-                  Option.map (fun eqs -> eqs @ cl.concl_num) (pick [] uvs) in
-                let insts = List.map instantiate_clause clauses in
-                if List.for_all Option.is_some insts then
-                  let joint = List.concat (List.filter_map Fun.id insts) in
+                              (NumDefs.Lin (1, 1, v)) cl.prem_num dummy_loc with
+                      | None -> []
+                      | Some c0 ->
+                        let hi = NumDefs.Leq (NumDefs.Add [c0; NumDefs.Cst (1, 1)],
+                                              NumDefs.Lin (1, 1, v), dummy_loc) in
+                        let lo = NumDefs.Leq (NumDefs.Lin (1, 1, v),
+                                              NumDefs.Add [c0; NumDefs.Cst (-1, 1)], dummy_loc) in
+                        List.filter_map Fun.id [pick_with [hi]; pick_with [lo]])
+                      uvs in
+                  match base with
+                  | None -> []
+                  | Some b -> b :: extra_pts in
+                let joint = List.concat (List.concat_map instantiate_clause clauses) in
+                if joint <> [] then
                   match check_feasible ~max_rows joint with
                   | Feas_unsat -> Fails (Some "no witness satisfies the branch constraints")
                   | Feas_sat | Feas_unknown _ ->

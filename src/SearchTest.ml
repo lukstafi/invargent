@@ -2062,4 +2062,181 @@ let check_half : ∀x. Num x → Bool = fun x ->
          assert_equal false (List.nth ns 1).is_nonrec;
          assert_equal [] (List.nth ns 1).prem
        | _ -> assert_failure "expected Some strengthened branches from both implementations"));
+
+  "#432 guard: GuardAbd proof boundaries, shared witnesses, and integer soundness" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let open Infer in
+      let module GA = GuardAbd.Make (SearchAdapters.Sort_list) in
+      let env = SearchAdapters.num_env () in
+      let lin v = NumDefs.Lin (1, 1, v) in
+      let cst n = NumDefs.Cst (n, 1) in
+      let leq t1 t2 = Terms.A (Num_atom (NumDefs.Leq (t1, t2, dummy_loc))) in
+      let eq t1 t2 = Terms.A (Num_atom (NumDefs.Eq (t1, t2, dummy_loc))) in
+      let opti_max v t1 t2 =
+        Terms.A (Num_atom (NumDefs.Opti (NumDefs.diff t1 (lin v), NumDefs.diff t2 (lin v), dummy_loc))) in
+      let make_prob cn =
+        let q, prefix, cn' = Infer.prenexize_with_prefix cn in
+        let branches = Infer.normalize_guard_cnstrnt q cn' in
+        { GuardAbd.q; prefix; branches;
+          has_unresolved_local_pred = false; notex_violation = None } in
+      (* 1. Incompatible shared-witness control (mirrors NumSTest.ml:1542):
+            ∃k ∀n1, n2. (0 ≤ n1 ≤ 1 => n1 ≤ k) ∧ (0 ≤ n2 ≤ 0 => k ≤ n2)
+            Each clause alone has a witness, yet no single k satisfies both. *)
+      let k = VNam (Int_sort, "k") in
+      let n1 = VNam (Int_sort, "n1") and n2 = VNam (Int_sort, "n2") in
+      let shared_cn =
+        Ex (VarSet.singleton k,
+            And [
+              All (VarSet.singleton n1,
+                   Impl ([leq (cst 0) (lin n1); leq (lin n1) (cst 1)],
+                         A [leq (lin n1) (lin k)]));
+              All (VarSet.singleton n2,
+                   Impl ([leq (cst 0) (lin n2); leq (lin n2) (cst 0)],
+                         A [leq (lin k) (lin n2)]));
+            ]) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob shared_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "shared-witness counterexample must not check"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on shared-witness counterexample, got Undecided: " ^ msg));
+      (* 2. Already-sufficient premise returns No_guard_needed. *)
+      let m = VNam (Int_sort, "m") and n = VNam (Int_sort, "n") in
+      let gvs = vars_of_list [m; n] in
+      let triv_prem = [leq (lin n) (lin m)] in
+      let triv_prob =
+        make_prob (All (gvs, Impl (triv_prem, A [leq (lin n) (lin m)]))) in
+      assert_equal GuardAbd.No_guard_needed
+        (GA.abduce ~env ~guard_vars:gvs ~entry_prem:triv_prem triv_prob);
+      (* 3. Opti in premise: k = max (m, n) => m = k abduces n <= m,
+            and else branch (n = k) checks under negation m + 1 <= n. *)
+      let r = VNam (Int_sort, "r") in
+      let max_prem = [opti_max r (lin m) (lin n)] in
+      let max_all = vars_of_list [m; n; r] in
+      let then_max = make_prob (All (max_all, Impl (max_prem, A [eq (lin m) (lin r)]))) in
+      let else_max = make_prob (All (max_all, Impl (max_prem, A [eq (lin n) (lin r)]))) in
+      (match GA.abduce ~env ~guard_vars:gvs ~entry_prem:max_prem ~else_prob:else_max then_max with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Checks
+           (GA.check_else_negation ~env ~comparisons:[c] else_max)
+       | _ -> assert_failure "expected single abduced comparison for max");
+      (* 4. Eq splits into two inequalities, and already-entailed half is pruned. *)
+      let eq_prob = make_prob (All (gvs, Impl ([], A [eq (lin m) (lin n)]))) in
+      (match GA.abduce ~env ~guard_vars:gvs ~entry_prem:[] eq_prob with
+       | GuardAbd.Abduced cs ->
+         assert_equal ~printer:string_of_int 2 (List.length cs)
+       | _ -> assert_failure "expected two inequalities for m = n");
+      let half_prem = [leq (lin m) (lin n)] in
+      let half_prob = make_prob (All (gvs, Impl (half_prem, A [eq (lin m) (lin n)]))) in
+      (match GA.abduce ~env ~guard_vars:gvs ~entry_prem:half_prem half_prob with
+       | GuardAbd.Abduced [_] -> ()
+       | _ -> assert_failure "expected pruning to leave one comparison when m <= n is given");
+      (* 5. Multi-comparison conjunction: else fails when just one negated disjunct fails. *)
+      let two_prob =
+        make_prob (All (VarSet.singleton m,
+                        Impl ([], A [leq (cst 0) (lin m); leq (lin m) (cst 5)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] two_prob with
+       | GuardAbd.Abduced ([_; _] as cs) ->
+         (* Else requires m <= -1: passes under !(0 <= m) [m <= -1], fails under !(m <= 5) [6 <= m]. *)
+         let bad_else =
+           make_prob (All (VarSet.singleton m, Impl ([], A [leq (lin m) (cst (-1))]))) in
+         (match GA.check_else_negation ~env ~comparisons:cs bad_else with
+          | GuardAbd.Fails _ -> ()
+          | _ -> assert_failure "conjunction negation must fail when one disjunct fails")
+       | _ -> assert_failure "expected 2-comparison conjunction for 0 <= m <= 5");
+      (* 6. CFalse negative exclusion: m <= 0 => CFalse abduces 1 <= m. *)
+      let neg_prob =
+        make_prob (All (VarSet.singleton m,
+                        Impl ([leq (lin m) (cst 0)], A [CFalse dummy_loc]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] neg_prob with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Checks
+           (GA.check_branches ~env ~extra_guard:[c] neg_prob)
+       | _ -> assert_failure "expected 1 <= m to exclude m <= 0 => CFalse");
+      (* 7. Contradictory entry fails separately from feasible entry + impossible candidate. *)
+      let contra_prem = [leq (lin m) (cst 0); leq (cst 1) (lin m)] in
+      let contra_prob =
+        make_prob (All (VarSet.singleton m, Impl (contra_prem, A [leq (cst 0) (lin m)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:contra_prem contra_prob with
+       | GuardAbd.Failed msg ->
+         assert_bool msg (Aux.contains msg "contradictory")
+       | _ -> assert_failure "contradictory entry must return Failed");
+      let feas_prem = [leq (cst 0) (lin m)] in
+      let imposs_prob =
+        make_prob (All (VarSet.singleton m, Impl (feas_prem, A [leq (lin m) (cst (-1))]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:feas_prem imposs_prob with
+       | GuardAbd.Failed msg ->
+         assert_bool msg (not (Aux.contains msg "contradictory"))
+       | _ -> assert_failure "feasible entry with impossible goal must fail without vacuous guard");
+      (* 8. Hidden universal with favorable existential projection:
+            ∀m, u. m <= u <= m + 1 => u <= 5 must abduce m <= 4 (not m <= 5);
+            ∀m, u. 0 <= u => u <= m has no sufficient guard over m alone. *)
+      let u = VNam (Int_sort, "u") in
+      let hid_prem = [leq (lin m) (lin u); leq (lin u) (NumDefs.Add [lin m; cst 1])] in
+      let hid_prob =
+        make_prob (All (vars_of_list [m; u], Impl (hid_prem, A [leq (lin u) (cst 5)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] hid_prob with
+       | GuardAbd.Abduced [c] ->
+         (* Verify m = 5 does not satisfy c, while m = 4 does. *)
+         assert_equal GuardAbd.Feas_unsat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 5, dummy_loc)]);
+         assert_equal GuardAbd.Feas_sat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 4, dummy_loc)])
+       | _ -> assert_failure "expected m <= 4 for hidden universal u in [m, m + 1]");
+      let unb_prob =
+        make_prob (All (vars_of_list [m; u],
+                        Impl ([leq (cst 0) (lin u)], A [leq (lin u) (lin m)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] unb_prob with
+       | GuardAbd.Failed _ -> ()
+       | _ -> assert_failure "unbounded hidden universal must fail, not certify existential projection");
+      (* 9. Fractional integer witness: ∃k:Int. 2k = 1 is refuted;
+            ∀n:Int ∃k:Int. 2k = n is Undecided (never Checks). *)
+      let frac1 =
+        make_prob (Ex (VarSet.singleton k, A [eq (NumDefs.Lin (2, 1, k)) (cst 1)])) in
+      (match GA.check_branches ~env ~extra_guard:[] frac1 with
+       | GuardAbd.Fails _ -> ()
+       | _ -> assert_failure "2*k = 1 over Int must fail");
+      let frac_n =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton k, A [eq (NumDefs.Lin (2, 1, k)) (lin n)]))) in
+      (match GA.check_branches ~env ~extra_guard:[] frac_n with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Checks -> assert_failure "∀n ∃k:Int. 2k = n must never return Checks"
+       | GuardAbd.Fails _ -> ());
+      (* 10. Row-limit exhaustion returns Undecided_abd (never vacuous success). *)
+      let tight_env = { env with knobs = { env.knobs with search_max_rows = 1 } } in
+      let a = VNam (Int_sort, "a") and b = VNam (Int_sort, "b")
+      and c = VNam (Int_sort, "c") and d = VNam (Int_sort, "d")
+      and x = VNam (Int_sort, "x") and y = VNam (Int_sort, "y") in
+      let heavy_prem = [
+        opti_max x (lin a) (lin b);
+        opti_max y (lin c) (lin d);
+        leq (cst 0) (lin a); leq (cst 0) (lin b);
+        leq (cst 0) (lin c); leq (cst 0) (lin d);
+      ] in
+      let heavy_prob =
+        make_prob (All (vars_of_list [a; b; c; d; x; y],
+                        Impl (heavy_prem, A [leq (lin x) (lin y)]))) in
+      (match GA.abduce ~env:tight_env ~guard_vars:(vars_of_list [a; b; c; d])
+               ~entry_prem:heavy_prem heavy_prob with
+       | GuardAbd.Undecided_abd _ -> ()
+       | GuardAbd.No_guard_needed | GuardAbd.Abduced _ ->
+         assert_failure "row-limit exhaustion must not certify a vacuous guard"
+       | GuardAbd.Failed _ ->
+         assert_failure "row-limit exhaustion should report Undecided_abd");
+      (* 11. Non-numeric (type clash) fails immediately in GuardAbd.abduce. *)
+      let q_m = { empty_q with uni_v = (fun v -> v = m) } in
+      let type_clash = {
+        GuardAbd.q = q_m;
+        prefix = [NumQuery.Forall (VarSet.singleton m)];
+        branches = [[], [Eqty (TCons (booltype, []), TCons (integertype, [TVar m]), dummy_loc)]];
+        has_unresolved_local_pred = false;
+        notex_violation = None;
+      } in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] type_clash with
+       | GuardAbd.Failed _ -> ()
+       | _ -> assert_failure "non-numeric type clash must fail"));
 ]

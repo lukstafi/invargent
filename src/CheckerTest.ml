@@ -455,13 +455,13 @@ let refuted_by_witness what items =
 
 (* The checker refuses a hole as incomplete, at the hole (#432). The
    [filled] twin of each program is accepted, so only the hole is refused. *)
-let refuses_hole ~filled source () =
-  Checker.check_program (annotated filled);
+let refuses_hole ?(normalize = false) ~filled source () =
+  Checker.check_program (annotated ~normalize filled);
   let index = String.index source '?' in
   let line = 1 + List.length (List.filter (( = ) '\n')
                                 (List.init index (String.get source))) in
   let col = index - (try String.rindex_from source index '\n' + 1 with Not_found -> 0) in
-  match Checker.check_program (annotated source) with
+  match Checker.check_program (annotated ~normalize source) with
   | () -> assert_failure "the checker accepted a program with a hole"
   | exception Checker.Rejected {msg; loc; refuted} ->
     assert_bool ("the refusal names the hole:\n" ^ msg) (contains msg Checker.hole_msg);
@@ -526,6 +526,73 @@ let rec f : T 0 → Bool → Integer 0 = fun t b ->
   | A -> 0
   | B _ -> let y = assert false in 0
 |} split_skipped;
+    "#432 guard: Checker.gen refuses if ?, eif ?, and when ? it reaches" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+let rec f : ∀m, n, k[k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if b <= a then a else b
+|}
+          {|
+let rec f : ∀m, n, k[k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if ? then a else b
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+let rec f : ∀m, n. Integer m → Integer n → ∃k[k=max (m, n)]. Integer k =
+  fun a b -> eif b <= a then a else b
+|}
+          {|
+let rec f : ∀m, n. Integer m → Integer n → ∃k[k=max (m, n)]. Integer k =
+  fun a b -> eif ? then a else b
+|} ();
+        refuses_hole
+          ~filled:{|
+let rec f : ∀n. Integer n → Integer 0 = function
+  | x when 0 <= x -> 0
+  | _ -> 0
+|}
+          {|
+let rec f : ∀n. Integer n → Integer 0 = function
+  | x when ? -> 0
+  | _ -> 0
+|} ());
+    "#432 guard: if ?, eif ?, and when ? in a skipped continuation are refused" >:: (fun () ->
+        let filled = {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Integer 0 → Integer 0 = fun t x ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in 0
+|} in
+        refuses_hole ~filled {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Integer 0 → Integer 0 = fun t x ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in if ? then x else 0
+|} ();
+        refuses_hole ~filled {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Integer 0 → Integer 0 = fun t x ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in eif ? then x else 0
+|} ();
+        refuses_hole ~filled {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Integer 0 → Integer 0 = fun t x ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in (match x with | z when ? -> z | _ -> 0)
+|} ());
     "a native index outside a guard still ranges over integers" >:: (fun () ->
         let source name = Printf.sprintf {|
 datatype Box : num
