@@ -6,15 +6,18 @@ namespace JCA.BitRun.Word
 open Words Normalize ThreeSAT DAG
 variable {A : Type}
 
+private def prepend (a : A) (c : Clause Nat) {cs : Formula Nat}
+    (t : DAG.Run (encode a cs) (96 * cs.length + 1)) :
+    DAG.Run (encode a (c :: cs)) (96 * (c :: cs).length + 1) :=
+  ⟨sign a c.1.1 :: sign a c.2.1.1 :: sign a c.2.2.1 :: slack a c :: t.result,
+    t.ticks+96,by rw [t.correct]; rfl,by have := t.bound; rw [List.length_cons]; omega⟩
+
 /-- A block is three sign rows and a slack row. The fixed charge
     includes fourteen token cells and their tags, four pairs, four
     equation cells, empty tails, polarities and one input visit. -/
 def emit (a : A) : (cs : Formula Nat) → DAG.Run (encode a cs) (96 * cs.length + 1)
   | [] => Run.unit []
-  | c :: cs =>
-    let t := emit a cs
-    ⟨sign a c.1.1 :: sign a c.2.1.1 :: sign a c.2.2.1 :: slack a c :: t.result,
-      t.ticks+96,by rw [t.correct]; rfl,by have := t.bound; rw [List.length_cons]; omega⟩
+  | c :: cs => prepend a c (emit a cs)
 
 def numbered (es : System A Name) : GuardRun.Output A := ⟨_,Words.number es⟩
 

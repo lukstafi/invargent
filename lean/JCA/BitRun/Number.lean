@@ -28,28 +28,28 @@ theorem payload_length (cs : Gates A X B) : 3 * cs.length ≤ payload cs := by
   rw [← name_count]
   exact len _
 
+private def put (c : Clause (Node A X B)) {cs : Gates A X B}
+    (t : DAG.Run (names cs) (5*cs.length+1)) :
+    DAG.Run (names (c :: cs)) (5*(c :: cs).length + 1) :=
+  ⟨c.1.1 :: c.2.1.1 :: c.2.2.1 :: t.result,t.ticks + 5,
+    by rw [t.correct]; rfl,by have := t.bound; rw [List.length_cons]; omega⟩
+
 /-- Collect the three names of each clause in literal order. -/
 def collect : (cs : Gates A X B) → DAG.Run (names cs) (5 * cs.length + 1)
   | [] => Run.unit []
-  | c :: cs =>
-    let t := collect cs
-    ⟨c.1.1 :: c.2.1.1 :: c.2.2.1 :: t.result,t.ticks + 5,
-      by rw [t.correct]; rfl,by have := t.bound; rw [List.length_cons]; omega⟩
+  | c :: cs => put c (collect cs)
 
 variable [DecidableEq A] [DecidableEq X] [DecidableEq B]
 
-/-- Stop at the first equal wire. The comparison budget uses the pool
-    entry, including its payload, exactly once per visited position. -/
-def lookup (x : Node A X B) : (xs : List (Node A X B)) →
-    DAG.Run (xs.idxOf x) (18 * mass xs + 1)
-  | [] => Run.unit 0
-  | y :: ys =>
+private def advance (x y : Node A X B) (ys : List (Node A X B))
+    (next : Unit → DAG.Run (ys.idxOf x) (18 * mass ys + 1)) :
+    DAG.Run ((y::ys).idxOf x) (18 * mass (y::ys) + 1) :=
     let eq := nodeEq y x
     if h : eq.result then
       ⟨0,eq.ticks+1,by rw [List.idxOf_cons,← eq.correct,h]; rfl,
         by have := eq.bound; rw [mass_cons]; omega⟩
     else
-      let t := lookup x ys
+      let t := next ()
       ⟨t.result+1,eq.ticks+t.ticks+2,by
         rw [List.idxOf_cons,← eq.correct,Bool.eq_false_iff.mpr h,t.correct]; rfl,by
         have := eq.bound
@@ -57,6 +57,13 @@ def lookup (x : Node A X B) : (xs : List (Node A X B)) →
         have := positive y
         rw [mass_cons]
         omega⟩
+
+/-- Stop at the first equal wire. The comparison budget uses the pool
+    entry, including its payload, exactly once per visited position. -/
+def lookup (x : Node A X B) : (xs : List (Node A X B)) →
+    DAG.Run (xs.idxOf x) (18 * mass xs + 1)
+  | [] => Run.unit 0
+  | y :: ys => advance x y ys fun _ => lookup x ys
 
 def nameLit (xs : List (Node A X B)) (l : Literal (Node A X B)) :
     DAG.Run (xs.idxOf l.1,l.2) (18 * mass xs + 3) :=

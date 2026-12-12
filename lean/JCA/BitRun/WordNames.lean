@@ -38,19 +38,23 @@ def nameEq (x y : Name) : DAG.Run (x == y) 12 := by
     | inr b =>
       exact (clauseEq a b).visit.change (by apply Bool.eq_iff_iff.mpr; simp)
 
-def find (x : Name) : (xs : List Name) → DAG.Run (xs.finIdxOf? x) (16*xs.length + 1)
-  | [] => Run.unit none
-  | y :: ys =>
+private def advance (x y : Name) (ys : List Name)
+    (next : Unit → DAG.Run (ys.finIdxOf? x) (16*ys.length + 1)) :
+    DAG.Run ((y::ys).finIdxOf? x) (16*(y::ys).length + 1) :=
     let eq := nameEq y x
     if h : eq.result then
       ⟨some ⟨0,Nat.succ_pos _⟩,eq.ticks + 3,
         by rw [List.finIdxOf?_cons,← eq.correct,if_pos h],
         by have := eq.bound; rw [List.length_cons]; omega⟩
     else
-      let t := find x ys
+      let t := next ()
       ⟨t.result.map Fin.succ,eq.ticks + t.ticks + 4,
         by rw [List.finIdxOf?_cons,← eq.correct,if_neg h,t.correct],
         by have := eq.bound; have := t.bound; rw [List.length_cons]; omega⟩
+
+def find (x : Name) : (xs : List Name) → DAG.Run (xs.finIdxOf? x) (16*xs.length + 1)
+  | [] => Run.unit none
+  | y :: ys => advance x y ys fun _ => find x ys
 
 def word (xs : List Name) : (e : Expr A Name) →
     DAG.Run (Number.expr xs e) ((16*xs.length+5)*e.length + 1)
