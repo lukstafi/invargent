@@ -67,3 +67,4 @@ import JCA.PairWords
 import JCA.Twice.System
 import JCA.Twice.Pattern
 import JCA.Twice.Partners
+import JCA.Twice.Inspect
