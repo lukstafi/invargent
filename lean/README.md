@@ -17,8 +17,8 @@ lake build
 
 The default target [Audit.lean](Audit.lean) imports both libraries.
 Warnings fail the build. The audit checks the axiom dependencies of
-theorem declarations, including compiler-generated lemmas, and safe
-axioms in the new modules. It allows only `propext`, `Classical.choice`
+every safe declaration in the new modules, including definitions,
+private helpers and compiler-generated lemmas. It allows only `propext`, `Classical.choice`
 and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
 
