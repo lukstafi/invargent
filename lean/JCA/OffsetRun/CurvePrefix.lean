@@ -15,6 +15,23 @@ theorem compose {k l : Nat} (h : k ≤ Direct.satBound 1 * (l+1)^5) (c : Nat) :
   rw [Nat.mul_assoc,show 20 = 5*4 from rfl,Nat.pow_mul,← Nat.mul_pow]
   exact Nat.mul_le_mul_left _ (Nat.pow_le_pow_left e _)
 
+/-- Meter the SAT compiler after the finite prefix front end.
+    The budget proof uses its output clause count. -/
+@[inline] def routeWith {l : Nat} {cs : ThreeSAT.Formula Nat}
+    {X : Type} {f : ThreeSAT.Formula Nat → X} {cost : Nat → Nat} {rate : Nat}
+    (run : ∀ clauses, DAG.Run (f clauses) (cost clauses.length))
+    (work : ∀ k, cost k ≤ rate * (k+1)^4)
+    (r : DAG.Run cs (BitRun.total l)) (size : cs.length ≤ Direct.satBound 1 * (l+1)^5) :
+    DAG.Run (f cs) ((BitRun.total 1 + rate * (Direct.satBound 1 + 1)^4) * (l+1)^20) :=
+  let q := run r.result
+  ⟨q.result,r.ticks+q.ticks,by rw [q.correct,r.correct],
+    by
+      have le := Nat.le_trans r.bound (Nat.le_trans (BitRun.total_degree l)
+        (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (Nat.succ_pos l) (by decide : 10 ≤ 20))))
+      rw [Nat.add_mul]
+      exact Nat.add_le_add le (Nat.le_trans q.bound (Nat.le_trans (work _)
+        (compose (by rw [r.correct]; exact size) _)))⟩
+
 variable {S T I : Type} {rank : S → Nat} {target : T → Nat} {n : Nat}
     [DecidableEq S] [DecidableEq I] [Subsingleton (Letter rank)]
     (s : Signature target) (U : Fin n → Prop) [DecidablePred U] (mono : Mono rank)
@@ -24,14 +41,7 @@ variable {S T I : Type} {rank : S → Nat} {target : T → Nat} {n : Nat}
 @[inline] def route {l : Nat} {cs : ThreeSAT.Formula Nat}
     (r : DAG.Run cs (BitRun.total l)) (size : cs.length ≤ Direct.satBound 1 * (l+1)^5) :
     DAG.Run (sat s cs) (prefixWork * (l+1)^20) :=
-  let q := satRun s r.result
-  ⟨q.result,r.ticks+q.ticks,by rw [q.correct,r.correct],
-    by
-      have le := Nat.le_trans r.bound (Nat.le_trans (BitRun.total_degree l)
-        (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (Nat.succ_pos l) (by decide : 10 ≤ 20))))
-      rw [prefixWork,Nat.add_mul]
-      exact Nat.add_le_add le (Nat.le_trans q.bound (Nat.le_trans (sat_work _)
-        (compose (by rw [r.correct]; exact size) _)))⟩
+  routeWith (satRun s) sat_work r size
 
 def prefixRun := route s (BitRun.run U mono alphabet is D C) (Direct.sat_size ..)
 
