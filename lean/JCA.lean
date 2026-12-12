@@ -139,3 +139,4 @@ import JCA.RationalWire.Controls
 import JCA.Counter.Syntax
 import JCA.Counter.Parser
 import JCA.RationalWire.Infinite
+import JCA.Counter.Meaning
