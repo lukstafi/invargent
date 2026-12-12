@@ -16,3 +16,7 @@ import JCA.Restricted.Pack
 import JCA.Restricted.Unary
 import JCA.Restricted.Extract
 import JCA.Restricted.Reduction
+import JCA.Restricted.Spare
+import JCA.Restricted.Flexible
+import JCA.Restricted.Recheck
+import JCA.Restricted.SetData
