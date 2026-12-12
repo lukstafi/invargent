@@ -155,10 +155,8 @@ type constr_info = {
 
 type ocaml_ctx = {
   constrs : (cns_name, constr_info) Hashtbl.t;
-  cns_export_names : (cns_name, string) Hashtbl.t;
-  cns_owner : (cns_name, cns_name) Hashtbl.t;
-  ocaml_latest_owner : (string, cns_name) Hashtbl.t;
   type_sorts : (cns_name, sort list) Hashtbl.t;
+  extensible_typs : CNames.t;
   mutable builtin_true : bool;
   mutable builtin_false : bool;
   datatype_constrs : (cns_name, constr_info list) Hashtbl.t;
@@ -330,7 +328,9 @@ let rec is_uninhabited ctx ~depth ~visited eqs ty =
     | OCons (CNam "Tuple", (_ :: _ as args)) ->
       List.exists (is_uninhabited ctx ~depth:(depth - 1) ~visited eqs) args
     | OCons (c_n, _) as t
-      when not (CNames.mem c_n ctx.prim_typs) && not (CNames.mem c_n visited) ->
+      when not (CNames.mem c_n ctx.prim_typs)
+           && not (CNames.mem c_n ctx.extensible_typs)
+           && not (CNames.mem c_n visited) ->
       (match Hashtbl.find_opt ctx.datatype_constrs c_n with
        (* Empty datatypes export as [<Name>_phantom], which is inhabited. *)
        | None | Some [] -> false
@@ -459,6 +459,27 @@ let make_constr_info ctx c_n vs args c_args =
     Hashtbl.fold (fun _ id acc -> id :: acc) local_tvars vs_ids in
   { c_vs; c_args = c_args_oty; c_res = c_res_oty }
 
+(* Datatypes that share a constructor name with another declaration (within
+   the same datatype or across datatypes) emit as OCaml extensible variants
+   ([type t = ..]) with each constructor added at its declaration point via
+   [open struct type t += | K : ... end], giving ordinary code and embedded
+   [external let] bodies exact declaration-point constructor scope. *)
+let colliding_datatypes prog =
+  let counts = Hashtbl.create 32 in
+  let declared_types = ref CNames.empty in
+  List.iter (function
+      | ITypConstr (_, c_n, _, _) -> declared_types := CNames.add c_n !declared_types
+      | IValConstr (_, (CNam _ as name), _, _, _, _, _, _, _) ->
+        let n = Option.value ~default:0 (Hashtbl.find_opt counts name) in
+        Hashtbl.replace counts name (n + 1)
+      | _ -> ()) prog;
+  List.fold_left (fun acc -> function
+      | IValConstr (_, (CNam _ as name), _, _, _, c_n, _, _, _)
+        when Option.value ~default:0 (Hashtbl.find_opt counts name) > 1
+             && CNames.mem c_n !declared_types ->
+        CNames.add c_n acc
+      | _ -> acc) CNames.empty prog
+
 let build_ocaml_ctx constrs prog =
   let prim_typs =
     List.fold_left (fun acc -> function
@@ -470,12 +491,11 @@ let build_ocaml_ctx constrs prog =
       | ITypConstr (_, c_n, sorts, _) | IPrimTyp (_, c_n, sorts, _, _) ->
         Hashtbl.replace type_sorts c_n sorts
       | _ -> ()) prog;
+  let extensible_typs = colliding_datatypes prog in
   let ctx = {
     constrs = Hashtbl.create 64;
-    cns_export_names = Hashtbl.create 64;
-    cns_owner = Hashtbl.create 64;
-    ocaml_latest_owner = Hashtbl.create 64;
     type_sorts;
+    extensible_typs;
     builtin_true = true;
     builtin_false = true;
     datatype_constrs = Hashtbl.create 32;
@@ -486,11 +506,8 @@ let build_ocaml_ctx constrs prog =
   Hashtbl.replace ctx.constrs (CNam "True") bool_ci;
   Hashtbl.replace ctx.constrs (CNam "False") bool_ci;
   (* Whole-family entries in [datatype_constrs] drive [is_uninhabited];
-     [ctx.constrs], [ctx.cns_export_names], [ctx.cns_owner], and the built-in
-     Boolean flags update at each [IValConstr] in program order, while
-     [ctx.ocaml_latest_owner] tracks which datatype owns each emitted OCaml
-     constructor name so shadowed cross-datatype uses get a type constraint
-     without renaming constructors visible to embedded OCaml definitions. *)
+     [ctx.constrs] and the built-in Boolean flags update at each [IValConstr]
+     in program order. *)
   List.iter (fun (c_n, cns) ->
       let cis =
         List.map (fun (_, _, vs, _, args, c_args) ->
@@ -503,14 +520,6 @@ let build_ocaml_ctx constrs prog =
 let active_bools ctx =
   (if ctx.builtin_true then [true, "true"] else [])
   @ (if ctx.builtin_false then [false, "false"] else [])
-
-let export_cns_name ctx = function
-  | CNam "True" when ctx.builtin_true -> "true"
-  | CNam "False" when ctx.builtin_false -> "false"
-  | k ->
-    (match Hashtbl.find_opt ctx.cns_export_names k with
-     | Some s -> s
-     | None -> cns_str k)
 
 let ann_to_otys ctx scope_tvars = function
   | None -> None
@@ -697,7 +706,7 @@ let pr_annot_full lettys ppf = function
   | LetInOpen (None, _) | LetInNode (None, _) -> ()
 
 
-let pr_expr ~bools ~cns_name ~cns_ty funtys lettys ppf =
+let pr_expr ~bools funtys lettys ppf =
   let export_if = "if", "then", "else" in
   let export_progseq = "", ";", "" in
   let export_runtime_failure = "failwith" in
@@ -716,8 +725,7 @@ let pr_expr ~bools ~cns_name ~cns_ty funtys lettys ppf =
     | _, Some (Some ty) ->
       Some (fun ppf -> fprintf ppf "(_ : %a)" pr_ty ty) in
   pr_expr ~branch_result_type ~export_refutation ~export_if
-    ~export_bool:bools ~export_cns:cns_name ~export_cns_ty:cns_ty
-    ~export_progseq ~export_runtime_failure pr_ann ppf
+    ~export_bool:bools ~export_progseq ~export_runtime_failure pr_ann ppf
 
 let pr_rhs_docu ppf = function
   | None -> ()
@@ -726,36 +734,36 @@ let pr_rhs_docu ppf = function
 let pr_constr c_n ppf = function
   | (docu, name, [], [], [], c_args) ->
     let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ %a%a@]" name
+    fprintf ppf "@[<2>| %s@ :@ %a%a@]" (cns_str name)
       pr_ty res pr_rhs_docu docu
   | (docu, name, [], [], args, c_args) ->
     let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ %a@ ->@ %a%a@]" name
+    fprintf ppf "@[<2>| %s@ :@ %a@ ->@ %a%a@]" (cns_str name)
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
   | (docu, name, vs, [], [], c_args) ->
     let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)@ %a%a@]" name
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)@ %a%a@]" (cns_str name)
       (pr_sep_list "," pr_tyvar) vs
       pr_ty res pr_rhs_docu docu
   | (docu, name, vs, phi, [], c_args) ->
     let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)@ %a%a@]" name
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)@ %a%a@]" (cns_str name)
       (pr_sep_list "," pr_tyvar) vs
       pr_formula phi pr_ty res pr_rhs_docu docu
   | (docu, name, vs, [], args, c_args) ->
     let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)%a@ ->@ %a%a@]" name
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a.*)%a@ ->@ %a%a@]" (cns_str name)
       (pr_sep_list "," pr_tyvar) vs
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
   | (docu, name, vs, phi, args, c_args) ->
     let res = TCons (c_n, c_args) in
-    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)%a@ ->@ %a%a@]" name
+    fprintf ppf "@[<2>| %s@ :@ (*∀%a[%a].*)%a@ ->@ %a%a@]" (cns_str name)
       (pr_sep_list "," pr_tyvar) vs
       pr_formula phi
       (pr_sep_list " *" pr_ty) args pr_ty res pr_rhs_docu docu
 
-let pr_test_line ~bools ~cns_name ~cns_ty funtys lettys ppf e =
-  fprintf ppf "assert@ (%a);" (pr_expr ~bools ~cns_name ~cns_ty funtys lettys) e
+let pr_test_line ~bools funtys lettys ppf e =
+  fprintf ppf "assert@ (%a);" (pr_expr ~bools funtys lettys) e
 
 let pr_ty_wildcards ppf sorts =
   match List.filter ((=) Type_sort) sorts with
@@ -764,20 +772,6 @@ let pr_ty_wildcards ppf sorts =
   | sorts ->
     fprintf ppf "(%a) "
       (pr_sep_list "," (fun ppf _ -> fprintf ppf "_")) sorts
-
-let export_cns_ty ctx k =
-  if (k = CNam "True" && ctx.builtin_true)
-     || (k = CNam "False" && ctx.builtin_false) then None
-  else
-    match Hashtbl.find_opt ctx.cns_owner k with
-    | None -> None
-    | Some owner ->
-      let ocaml_name = export_cns_name ctx k in
-      match Hashtbl.find_opt ctx.ocaml_latest_owner ocaml_name with
-      | Some latest when latest <> owner ->
-        let sorts = Option.value ~default:[] (Hashtbl.find_opt ctx.type_sorts owner) in
-        Some (Format.asprintf "%a%a" pr_ty_wildcards sorts pr_tycns owner)
-      | _ -> None
 
 let type_var_names = "abcdefghijklmnopqrstuvwxyz"
 
@@ -809,19 +803,19 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
       (String.concat "," (List.map cns_str (CNames.elements defining)));
   *]*)
   match prog with
-  | (IOrderDecl (docu, chains, _), _)::prog ->
+  | IOrderDecl (docu, chains, _)::prog ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>(* order@ %a *)@]@\n" OrderDefs.pr_chains chains;
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining prog
-  | (ILatticeDecl (docu, chains, _), _)::prog ->
+  | ILatticeDecl (docu, chains, _)::prog ->
     (match docu with
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>(* lattice@ %a *)@]@\n" LatticeDefs.pr_chains chains;
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining prog
-  | (ITypConstr (docu, c_n, sorts, loc), _)::prog ->
+  | ITypConstr (docu, c_n, sorts, loc)::prog ->
     if not (CNames.is_empty defining || CNames.mem c_n defining)
     then raise (Report_toplevel ("Undefined type constructor(s) "^
                                    String.concat ","
@@ -834,7 +828,12 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     let cns = try List.assoc c_n constrs with Not_found -> [] in
-    if cns=[] && builtin_type c_n
+    if CNames.mem c_n ctx.extensible_typs
+    then
+      fprintf ppf "@[<2>%s %a%a =@ ..@]@\n"
+        (if CNames.is_empty defining then "type" else "and")
+        pr_ty_vars sorts pr_tycns c_n
+    else if cns=[] && builtin_type c_n
     then
       fprintf ppf "@[<2>(** %s %a%a = built-in *)@]@\n"
         (if CNames.is_empty defining then "type" else "and")
@@ -850,8 +849,6 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
         (if CNames.is_empty defining then "type" else "and")
         pr_ty_wildcards sorts pr_tycns c_n
         (pr_line_list "" (pr_constr c_n)) cns;
-    List.iter (fun (_, ocaml_name, _, _, _, _) ->
-        Hashtbl.replace ctx.ocaml_latest_owner ocaml_name c_n) cns;
     let more_defs = List.fold_left
         (fun cns ty -> CNames.union cns (cns_typ ty)) CNames.empty
         (concat_map
@@ -867,15 +864,15 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     *]*)
     let mutual, prog = List.partition
         (function
-          | ((ITypConstr (_, c_n, _, _)
-             | IPrimTyp (_, c_n, _, _, _)), _) when CNames.mem c_n defining -> true
+          | (ITypConstr (_, c_n, _, _)
+            | IPrimTyp (_, c_n, _, _, _)) when CNames.mem c_n defining -> true
           | _ -> false)
         prog in
     altsyn := false;
     pr_struct_items ~funtys ~lettys ctx constrs env ppf
       (CNames.add c_n defined) defining
       (mutual @ prog)
-  | (IPrimTyp (docu, c_n, sorts, expansion, loc), _)::prog ->
+  | IPrimTyp (docu, c_n, sorts, expansion, loc)::prog ->
     if not (CNames.is_empty defining || CNames.mem c_n defining)
     then raise (Report_toplevel ("Undefined type constructor(s) "^
                                    String.concat ","
@@ -897,15 +894,15 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     *]*)
     let mutual, prog = List.partition
         (function
-          | ((ITypConstr (_, c_n, _, _)
-             | IPrimTyp (_, c_n, _, _, _)), _) when CNames.mem c_n defining -> true
+          | (ITypConstr (_, c_n, _, _)
+            | IPrimTyp (_, c_n, _, _, _)) when CNames.mem c_n defining -> true
           | _ -> false)
         prog in
     altsyn := false;
     pr_struct_items ~funtys ~lettys ctx constrs env ppf
       (CNames.add c_n defined) defining
       (mutual @ prog)
-  | (IPrimVal (docu, name, tysch, Left ext_def, _), _)::prog ->
+  | IPrimVal (docu, name, tysch, Left ext_def, _)::prog ->
     altsyn := true;
     (match docu with
      | None -> ()
@@ -916,7 +913,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     altsyn := false;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | (IPrimVal (docu, name, (_,_,ty as tysch), Right ext_def, _), _)::prog ->
+  | IPrimVal (docu, name, (_,_,ty as tysch), Right ext_def, _)::prog ->
     altsyn := true;
     (match docu with
      | None -> ()
@@ -938,10 +935,8 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     altsyn := false;
     let env = (name, (scheme_to_oscheme ctx tysch, true)) :: env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | (ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _, _), _)::prog ->
-    let bools = active_bools ctx
-    and cns_name = export_cns_name ctx
-    and cns_ty = export_cns_ty ctx in
+  | ILetRecVal (docu, name, expr, tysch, [], elim_extypes, _, _)::prog ->
+    let bools = active_bools ctx in
     let _, vs_ids, scope_tvars, id_names, oty =
       scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let env = (name, ((vs_ids, oty), true)) :: env in
@@ -952,13 +947,11 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n"
-      name pr_typscheme (tysch, false) (pr_expr ~bools ~cns_name ~cns_ty funtys lettys) expr;
+      name pr_typscheme (tysch, false) (pr_expr ~bools funtys lettys) expr;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | (ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _), _)::prog ->
-    let bools = active_bools ctx
-    and cns_name = export_cns_name ctx
-    and cns_ty = export_cns_ty ctx in
+  | ILetVal (docu, p, e, tysch, bound_schs, elim_extypes, _, _)::prog ->
+    let bools = active_bools ctx in
     let vdef = match p with
       | One _ | PVar _ -> true
       | Zero | PAnd _ | PCons _ -> false in
@@ -971,9 +964,9 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let@ %a@ %s: %a%s =@ %a@]@\n"
-      (pr_pat_with ~cns_ty cns_name) p (if vdef then "" else "(*")
+      (pr_export_pat bools) p (if vdef then "" else "(*")
       pr_typscheme (tysch, false) (if vdef then "" else "*)")
-      (pr_expr ~bools ~cns_name ~cns_ty funtys lettys) e;
+      (pr_expr ~bools funtys lettys) e;
     assert (CNames.is_empty defining);
     let bound_env =
       List.map (fun (x, s) -> x, (scheme_to_oscheme ctx s, vdef)) bound_schs in
@@ -988,10 +981,8 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
           | _, bindings -> bindings @ env
           | exception Ocaml_type_clash _ -> env in
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | (ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _, _), _)::prog ->
-    let bools = active_bools ctx
-    and cns_name = export_cns_name ctx
-    and cns_ty = export_cns_ty ctx in
+  | ILetRecVal (docu, name, expr, tysch, tests, elim_extypes, _, _)::prog ->
+    let bools = active_bools ctx in
     let _, vs_ids, scope_tvars, id_names, oty =
       scheme_with_scope ctx VarMap.empty IntMap.empty tysch in
     let env = (name, ((vs_ids, oty), true)) :: env in
@@ -1007,56 +998,24 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
      | None -> ()
      | Some doc -> fprintf ppf "(**%s*)@\n" doc);
     fprintf ppf "@[<2>let rec@ %s :@ %a =@ %a@]@\n@[<2>let () =@ %a@ ()@]@\n"
-      name pr_typscheme (tysch, false) (pr_expr ~bools ~cns_name ~cns_ty funtys lettys) expr
-      (pr_line_list "" (pr_test_line ~bools ~cns_name ~cns_ty funtys lettys)) tests;
+      name pr_typscheme (tysch, false) (pr_expr ~bools funtys lettys) expr
+      (pr_line_list "" (pr_test_line ~bools funtys lettys)) tests;
     assert (CNames.is_empty defining);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined CNames.empty prog
-  | (IValConstr (_, name, vs, _, args, c_n, c_args, _, _), export_name)::prog ->
+  | IValConstr (docu, name, vs, phi, args, c_n, c_args, _, _)::prog ->
     Hashtbl.replace ctx.constrs name (make_constr_info ctx c_n vs args c_args);
-    Hashtbl.replace ctx.cns_owner name c_n;
-    Option.iter (fun s -> Hashtbl.replace ctx.cns_export_names name s) export_name;
     if name = CNam "True" then ctx.builtin_true <- false;
     if name = CNam "False" then ctx.builtin_false <- false;
+    if CNames.mem c_n ctx.extensible_typs then (
+      assert (CNames.is_empty defining);
+      let sorts = Option.value ~default:[] (Hashtbl.find_opt ctx.type_sorts c_n) in
+      altsyn := true;
+      fprintf ppf "@[<2>open struct type %a%a +=@ %a end@]@\n"
+        pr_ty_wildcards sorts pr_tycns c_n
+        (pr_constr c_n) (docu, name, vs, phi, args, c_args);
+      altsyn := false);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining prog
   | [] -> ()
-
-(* Disambiguate only duplicate constructor names within the SAME datatype
-   (which OCaml forbids inside one variant), keeping the latest declaration
-   under its original name so embedded OCaml definitions still see it.
-   Constructors shared across distinct datatypes keep their source names and
-   disambiguate shadowed uses with a type constraint via [export_cns_ty]. *)
-let assign_constr_export_names prog =
-  let counts = Hashtbl.create 32 in
-  let used = ref (Strings.of_list ["True"; "False"; "Tuple"]) in
-  List.iter (function
-      | IValConstr (_, (CNam s as name), _, _, _, c_n, _, _, _) ->
-        let key = c_n, name in
-        let n = Option.value ~default:0 (Hashtbl.find_opt counts key) in
-        Hashtbl.replace counts key (n + 1);
-        used := Strings.add s !used
-      | _ -> ()) prog;
-  let seen = Hashtbl.create 16 in
-  let fresh_name base start =
-    let rec go k =
-      let cand = base ^ "__" ^ string_of_int k in
-      if Strings.mem cand !used then go (k + 1)
-      else (used := Strings.add cand !used; cand) in
-    go start in
-  List.map (fun item ->
-      match item with
-      | IValConstr (_, (CNam s as name), _, _, _, c_n, _, _, _) ->
-        let key = c_n, name in
-        let total = Option.value ~default:0 (Hashtbl.find_opt counts key) in
-        let ocaml_name =
-          if total <= 1 then s
-          else
-            let k = 1 + Option.value ~default:0 (Hashtbl.find_opt seen key) in
-            Hashtbl.replace seen key k;
-            if k = total then s else fresh_name s k in
-        item, Some ocaml_name
-      | IValConstr (_, name, _, _, _, _, _, _, _) ->
-        item, Some (cns_str name)
-      | _ -> item, None) prog
 
 let pr_ml ~funtys ~lettys ppf prog =
   (* An incomplete program has no OCaml export; refuse before printing
@@ -1071,17 +1030,16 @@ let pr_ml ~funtys ~lettys ppf prog =
       | _ -> types) init_types prog in
   concrete_names := CNames.fold (fun name -> Strings.add (type_name name))
       types (Strings.singleton "unit");
-  let tagged_prog = assign_constr_export_names prog in
   let constrs = List.filter_map
       (function
-        | IValConstr (docu, _, vs, phi, args, c_n, c_args, _, _), Some ocaml_name ->
-          Some (c_n, (docu, ocaml_name, vs, phi, args, c_args))
+        | IValConstr (docu, name, vs, phi, args, c_n, c_args, _, _) ->
+          Some (c_n, (docu, name, vs, phi, args, c_args))
         | _ -> None)
-      tagged_prog in
+      prog in
   let constrs = collect constrs in
   let ctx = build_ocaml_ctx constrs prog in
   (*[* Format.printf "pr_struct: cns key,count=@\n%a@\n%!"
     (pr_sep_list "|" (fun ppf (n,cs) -> fprintf ppf "%s(#=%d) "
                          (cns_str n) (List.length cs))) constrs; *]*)
   fprintf ppf "type num = float@\ntype integer = int@\n";
-  pr_struct_items ~funtys ~lettys ctx constrs [] ppf init_types CNames.empty tagged_prog
+  pr_struct_items ~funtys ~lettys ctx constrs [] ppf init_types CNames.empty prog

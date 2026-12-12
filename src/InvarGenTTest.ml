@@ -1314,6 +1314,41 @@ let assert_withheld_json ~expected_patterns ~reason_substr src =
     assert_equal ~printer:(String.concat ", ") expected_patterns pats
   | _ -> assert_failure "expected arms array"
 
+let assert_available_split_cli ~expected_patterns ~fills src =
+  let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+  assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+  assert_equal ~printer:(String.concat ", ") [] produced;
+  assert_equal ~printer:Fun.id (incomplete_note 1) err;
+  let doc = decode_strict_utf8_json out in
+  let split = match jfield "holes" doc with
+    | `Arr [h] -> jfield "split" h
+    | _ -> assert_failure "expected one hole in JSON" in
+  assert_equal ~msg:"reason must be null" `Null (jfield "reason" split);
+  (match jfield "arms" split with
+   | `Arr arms ->
+     let pats = List.map (fun a ->
+         assert_equal ~msg:"open arm" (`Bool false) (jfield "assert_false" a);
+         match jfield "pattern" a with
+         | `Str p -> p
+         | _ -> assert_failure "expected string pattern") arms in
+     assert_equal ~printer:(String.concat ", ") expected_patterns pats
+   | _ -> assert_failure "expected arms array");
+  let rep = jfield "replacement" split in
+  let joffset pos = match jfield "offset" pos with
+    | `Num n -> int_of_string n
+    | _ -> assert_failure "expected numeric offset" in
+  let beg = joffset (jfield "start" rep) in
+  let end_ = joffset (jfield "end" rep) in
+  let rep_text = match jfield "text" rep with
+    | `Str s -> s
+    | _ -> assert_failure "expected string replacement text" in
+  let spliced =
+    String.sub src 0 beg ^ rep_text ^
+    String.sub src end_ (String.length src - end_) in
+  let filled =
+    List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
+  ignore (infer_source ~check:true filled)
+
 let hole_report_tests = [
   "#432: a hole in the body of a written scheme" >:: (fun () ->
       assert_hole_report hole_bad {hole|File "<src>", line 2, characters 13-14:
@@ -3147,40 +3182,9 @@ Hole in f : Bool → Bool
       b : Bool
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole};
-      let status, out, err, produced = run_hole_cli ~args:["-holes_json"] later_true_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:(String.concat ", ") [] produced;
-      assert_equal ~printer:Fun.id (incomplete_note 1) err;
-      let doc = decode_strict_utf8_json out in
-      let split = match jfield "holes" doc with
-        | `Arr [h] -> jfield "split" h
-        | _ -> assert_failure "expected one hole in JSON" in
-      assert_equal ~msg:"reason must be null" `Null (jfield "reason" split);
-      (match jfield "replacement" split with
-       | `Obj _ -> ()
-       | _ -> assert_failure "expected populated replacement object");
-      Terms.reset_state ();
-      Infer.reset_state ();
-      let reports = ref [] in
-      ignore (infer_program ~check:false
-                ~on_holes:(fun rs -> reports := rs @ !reports)
-                (InvarGenT.parse (Lexing.from_string later_true_src)));
-      let rep = match List.filter (fun r -> r.Holes.split <> None) !reports with
-        | [r] ->
-          (match Holes.split_replacement ~source:later_true_src r with
-           | Some rep -> rep
-           | None -> assert_failure "expected available split replacement")
-        | _ -> assert_failure "expected one split report" in
-      let beg = rep.Holes.rep_start.Lexing.pos_cnum in
-      let end_ = rep.Holes.rep_end.Lexing.pos_cnum in
-      let spliced =
-        String.sub later_true_src 0 beg ^ rep.Holes.rep_text ^
-        String.sub later_true_src end_ (String.length later_true_src - end_) in
-      let filled =
-        spliced
-        |> replace_once ~sub:"| True -> ?" ~by:"| True -> False"
-        |> replace_once ~sub:"| False -> ?" ~by:"| False -> True" in
-      ignore (infer_source ~check:true filled));
+      assert_available_split_cli ~expected_patterns:["True"; "False"]
+        ~fills:["| True -> ?", "| True -> False"; "| False -> ?", "| False -> True"]
+        later_true_src);
   "#540: split on binary K after earlier unary K offers edit and round-trips" >:: (fun () ->
       let earlier_unary_src = {hole|datatype A
 datacons K : Bool ⟶ A
@@ -3200,37 +3204,9 @@ Hole in f : B → Bool
       x2 : Bool
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole};
-      let status, out, err, produced = run_hole_cli ~args:["-holes_json"] earlier_unary_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
-      assert_equal ~printer:(String.concat ", ") [] produced;
-      assert_equal ~printer:Fun.id (incomplete_note 1) err;
-      let doc = decode_strict_utf8_json out in
-      let split = match jfield "holes" doc with
-        | `Arr [h] -> jfield "split" h
-        | _ -> assert_failure "expected one hole in JSON" in
-      assert_equal ~msg:"reason must be null" `Null (jfield "reason" split);
-      (match jfield "replacement" split with
-       | `Obj _ -> ()
-       | _ -> assert_failure "expected populated replacement object");
-      Terms.reset_state ();
-      Infer.reset_state ();
-      let reports = ref [] in
-      ignore (infer_program ~check:false
-                ~on_holes:(fun rs -> reports := rs @ !reports)
-                (InvarGenT.parse (Lexing.from_string earlier_unary_src)));
-      let rep = match List.filter (fun r -> r.Holes.split <> None) !reports with
-        | [r] ->
-          (match Holes.split_replacement ~source:earlier_unary_src r with
-           | Some rep -> rep
-           | None -> assert_failure "expected available split replacement")
-        | _ -> assert_failure "expected one split report" in
-      let beg = rep.Holes.rep_start.Lexing.pos_cnum in
-      let end_ = rep.Holes.rep_end.Lexing.pos_cnum in
-      let spliced =
-        String.sub earlier_unary_src 0 beg ^ rep.Holes.rep_text ^
-        String.sub earlier_unary_src end_ (String.length earlier_unary_src - end_) in
-      let filled = replace_once ~sub:"| K (x1, x2) -> ?" ~by:"| K (x1, x2) -> x1" spliced in
-      ignore (infer_source ~check:true filled));
+      assert_available_split_cli ~expected_patterns:["K (x1, x2)"]
+        ~fills:["| K (x1, x2) -> ?", "| K (x1, x2) -> x1"]
+        earlier_unary_src);
   "#540: pre-declaration constructor use fails in unchecked inference and mockup" >:: (fun () ->
       Terms.reset_state ();
       Infer.reset_state ();
@@ -3305,33 +3281,46 @@ let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
       assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
         (not (contains arity_ml "assert false"));
       (* 4. Different datatypes declared upfront before conflicting datacons K:
-         emitted OCaml disambiguates shadowed uses with type constraints while
-         keeping constructor names intact for external let definitions. *)
+         extensible-variant export gives both ordinary code and external let
+         between declarations the exact declaration-point constructor. *)
       let _, upfront_annot = infer_source ~check:true {|
 datatype A : type
 datatype B
 datacons K : ∀a. a ⟶ A a
+external let ok_ext : Bool = "let _ = K true in true"
 let ok : Bool = let _ = K True in True
 datacons K : Bool * Bool ⟶ B
 external let ext_b : B = "K (true, false)"
 let mk_b : B = K (True, False)
 |} in
       ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (ok = true); ignore ext_b; ignore mk_b"
+                ~run_suffix:"let () = assert (ok_ext = true); assert (ok = true); assert (ext_b = mk_b)"
                 upfront_annot);
-      (* 5. Same-datatype constructor shadowing renames earlier shadowed
-         declarations and keeps the latest K unmangled for external let. *)
+      (* 5. Same-datatype constructor shadowing (both differing arity and equal
+         arity) gives external let between declarations and ordinary code the
+         exact runtime constructor tag at each declaration point. *)
       let _, same_dt_annot = infer_source ~check:true {|
 datatype T
 datacons K : T
+external let early : T = "K"
 let t0 : T = K
 datacons K : Bool ⟶ T
 let t1 : T = K True
 external let t2 : T = "K false"
 let f : T → Bool = fun t -> match t with | K x -> x | _ -> False
+datatype U
+datacons K : U
+external let u_early : U = "K"
+let u0 : U = K
+datacons K : U
+let u1 : U = K
+external let u_late : U = "K"
 |} in
       ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (f t0 = false); assert (f t1 = true); assert (f t2 = false)"
+                ~run_suffix:
+                  "let () = assert (early = t0); assert (f early = false); \
+                   assert (f t0 = false); assert (f t1 = true); assert (f t2 = false); \
+                   assert (u_early = u0); assert (u_early <> u1); assert (u_late = u1)"
                 same_dt_annot);
       (* 6. User-redeclared datatype Bool with True/False must not lower to OCaml
          built-in true/false or if-then-else. *)
