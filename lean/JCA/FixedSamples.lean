@@ -23,3 +23,4 @@ import JCA.FixedSamples.InputRun
 import JCA.FixedSamples.Execute
 import JCA.FixedSamples.Quartic
 import JCA.FixedSamples.Examples
+import JCA.FixedSamples.Guard
