@@ -4,7 +4,7 @@ import JCA.OffsetRun.Necessity
 namespace JCA.OffsetRun.Curve
 variable {n r m p : Nat}
 
-private theorem pigeonhole (more : n+2*r < m)
+theorem pigeonhole (more : n+2*r < m)
     (U : Fin n → Fin m → Prop) (V : Fin r → Fin m → Prop)
     (single : ∀ x a b, U x a → U x b → a = b)
     (two : ∀ x a b c, V x a → V x b → V x c → a ≠ b → a ≠ c → b ≠ c → False)

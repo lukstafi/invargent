@@ -11,15 +11,20 @@ inductive Key
   | original
   | modular (p : Nat)
   | curve (p : Nat)
+  | coupled (p : Nat)
 
 def Curve.group (n i : Nat) := if 2*i < n then i else 0
 
 def Curve.grid (p : Nat) (i : Fin n) (j : Port n) := mark p (group n i.val + 1) j.val
 
+def Curve.arc (p : Nat) (i : Fin n) (j : Port n) :=
+  (j.val+1)*(2*p) + (i.val+1)*((j.val+1)*(j.val+1)) % p
+
 def Key.value : Key → Labels n
   | .original => tag
   | .modular p => Short.label p
   | .curve p => Curve.grid p
+  | .coupled p => Curve.arc p
 
 inductive Mode
   | original

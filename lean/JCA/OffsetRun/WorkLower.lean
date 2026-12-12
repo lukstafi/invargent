@@ -9,20 +9,26 @@ def spent (mode : Mode) (n : Nat) := 12*labelSum (k := n) (mode.key n).value
 
 def planTicks (mode : Plan) (n : Nat) := 12*labelSum (k := n) (mode.key n).value
 
-theorem render_plan_min (mode : Plan) (gs : Array (Gate A (Fin m))) :
-    planTicks mode (m+gs.size) ≤ (renderPlan s mode gs).ticks := by
+theorem render_extra_min (mode : Plan) (gs : Array (Gate A (Fin m)))
+    {extra : Clause rank (m+gs.size)} {cost : Nat}
+    (add : ∀ tail : Row rank (m+gs.size), DAG.Run (indexed extra ++ tail) cost) :
+    planTicks mode (m+gs.size) ≤ (renderExtra s mode gs add).ticks := by
   let n := m+gs.size
   let key := mode.prepare n
   have le : ∀ i j, key.result.value (n := n) i j ≤ mode.limit n := by
     rw [key.correct]
     exact mode.le
-  let t := (sampleRun s gs).result
+  let t := (add (sampleRun s gs).result).result
   have d := emit_min s key.result le .down (.inr rfl) t
   have u := emit_min s key.result le .up (.inl rfl) (emitLayer s key.result le .down t).result
   unfold planTicks
   conv => lhs; rw [← key.correct]
-  simp only [renderPlan,key,n,t] at d u ⊢
+  simp only [renderExtra,key,n,t] at d u ⊢
   omega
+
+theorem render_plan_min (mode : Plan) (gs : Array (Gate A (Fin m))) :
+    planTicks mode (m+gs.size) ≤ (renderPlan s mode gs).ticks :=
+  render_extra_min s mode gs (extra := []) (cost := 0) (fun tail => ⟨tail,0,rfl,Nat.le_refl _⟩)
 
 theorem build_plan_min (mode : Plan) (ls : List (Gate A (Fin m))) :
     planTicks mode (m+ls.length) ≤ (buildPlan s mode ls).ticks := by
