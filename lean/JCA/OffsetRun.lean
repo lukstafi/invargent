@@ -10,3 +10,4 @@ import JCA.OffsetRun.Polynomial
 import JCA.OffsetRun.SAT
 import JCA.OffsetRun.Prefix
 import JCA.OffsetRun.Moments
+import JCA.OffsetRun.Exact
