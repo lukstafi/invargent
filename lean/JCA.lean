@@ -99,3 +99,4 @@ import JCA.TwoRigid.Interface
 import JCA.TwoRigid.Stacks
 import JCA.TwoRigid.Pack
 import JCA.TwoRigid.Assignments
+import JCA.TwoRigid.Reduction
