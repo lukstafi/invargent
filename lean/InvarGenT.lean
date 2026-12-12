@@ -43,3 +43,4 @@ import InvarGenT.Lattice.Models
 import InvarGenT.Lattice.Binary
 import InvarGenT.Lattice.Principal
 import InvarGenT.Lattice.Projection
+import InvarGenT.Lattice.Syntax
