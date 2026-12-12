@@ -1,4 +1,5 @@
 import JCA.BitPins.OneBit
+import JCA.BitPins.SpineSize
 import JCA.Partition.Controls
 
 namespace JCA.BitPins.Controls
@@ -22,6 +23,19 @@ theorem too_few (k : Nat) (i : Bit no) :
     Plain (no.D (arity k)) (no.C (arity k)) [complete (marks k) no,test (marks k) no i] ∧
     ¬target (marks k) no :=
   ⟨one_bit (marks k) first i,(distinction k).2⟩
+
+theorem spine_distinction (k : Nat) (pos : 0 < k) :
+    Plain (yes.D (arity k)) (yes.C (arity k)) (Spine.pair (marks k) yes) ∧
+    ¬ Plain (no.D (arity k)) (no.C (arity k)) (Spine.pair (marks k) no) :=
+  ⟨(Spine.reduction (marks k) yes pos).mpr ⟨_,split_yes⟩,
+    fun h => unsplit ((Spine.reduction (marks k) no pos).mp h)⟩
+
+def spineReport (k : Nat) (R : Instance) :=
+  ((Spine.pair (marks k) R).length,volume (names R.width) (Spine.pair (marks k) R),
+    Spine.size (marks k) R)
+
+example : spineReport 1 yes = (2,664,914) := by decide +kernel
+example : spineReport 2 no = (2,1192,1442) := by decide +kernel
 
 def report (k : Nat) (R : Instance) :=
   (R.inputs.length,R.outputs.length,(R.D (arity k)).length,(R.C (arity k)).length,
