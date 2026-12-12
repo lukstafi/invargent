@@ -61,3 +61,4 @@ import JCA.Tandem
 import JCA.Groups
 import JCA.Offsets.Sidon
 import JCA.Offsets.Cover
+import JCA.Offsets.Rows
