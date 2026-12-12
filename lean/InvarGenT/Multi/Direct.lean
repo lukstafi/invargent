@@ -56,10 +56,11 @@ theorem sources_iff (d : Direction) (x : Name) (t : Tree p) :
     t ∈ D.sources d x ↔ x ∈ D.hidden ∧ ∃ e ∈ D.goals, d.head e = .name x ∧ d.body e = t := by
   by_cases h : x ∈ D.hidden <;> simp [sources,h,and_assoc]
 
-/-- Join the current candidate with all its incoming lower bounds.
-    The high direction takes the meet with incoming upper bounds. -/
+/-- Recompute each bound from its sources. Monotonicity propagates
+    every old contribution. Keeping copies of the previous term can
+    lead to exponential duplication even on paths. -/
 def advance (d : Direction) (t : Terms p) : Terms p :=
-  fun x => Normal.chain (!d.bit) (t x :: (D.sources d x).map (D.subst t))
+  fun x => Normal.chain (!d.bit) ((D.sources d x).map (D.subst t))
 
 def rounds (d : Direction) : Nat → Terms p
   | 0 => extreme p d
@@ -92,8 +93,8 @@ theorem subst_scope {t : Terms p} (sc : D.Scoped t) (x : Name)
 theorem advance_scope {d : Direction} {t : Terms p}
     (h : D.Pure d) (sc : D.Scoped t) : D.Scoped (D.advance d t) := by
   intro x hx
-  rw [advance,Normal.chain_scope,List.forall_mem_cons,List.forall_mem_map]
-  refine ⟨sc _ hx,fun s m => D.subst_scope sc _ _ ?_⟩
+  rw [advance,Normal.chain_scope,List.forall_mem_map]
+  refine fun s m => D.subst_scope sc _ _ ?_
   obtain ⟨_,e,me,eq,rfl⟩ := (D.sources_iff ..).mp m
   rcases h e me with test | ⟨y,_,ey,fit⟩
   · rw [eq] at test
@@ -116,23 +117,19 @@ theorem eval_at (v : Point p) (t : Terms p) (s : Tree p) :
 
 theorem advance_iff (d : Direction) (v : Point p) (t : Terms p) (x : Name) :
     v.val (D.advance d t x) = d.bit ↔
-      v.val (t x) = d.bit ∨ x ∈ D.hidden ∧ ∃ e ∈ D.goals,
+      x ∈ D.hidden ∧ ∃ e ∈ D.goals,
         d.head e = .name x ∧ (D.fill v t).val (d.body e) = d.bit := by
   have diff (z : Bool) : z = d.bit ↔ ¬ z = !d.bit := by cases d <;> cases z <;> decide
-  rw [diff,advance,Normal.chain_iff,List.forall_mem_cons,List.forall_mem_map]
+  rw [diff,advance,Normal.chain_iff,List.forall_mem_map]
   constructor
   · intro no
-    by_cases hit : v.val (t x) = d.bit
-    · exact .inl hit
-    have miss := Classical.not_not.mp (mt (diff _).mpr hit)
-    obtain ⟨s,mem⟩ := Classical.not_forall.mp fun h => no ⟨miss,h⟩
+    obtain ⟨s,mem⟩ := Classical.not_forall.mp no
     obtain ⟨m,bit⟩ := Classical.not_imp.mp mem
     obtain ⟨hx,e,me,eq,rfl⟩ := (D.sources_iff ..).mp m
-    exact .inr ⟨hx,e,me,eq,by rw [← D.eval_at]; exact (diff _).mpr bit⟩
-  · rintro (hit | ⟨hx,e,me,eq,yes⟩) ⟨first,all⟩
-    · exact (diff _).mp hit first
-    · rw [← D.eval_at] at yes
-      exact (diff _).mp yes (all _ ((D.sources_iff ..).mpr ⟨hx,e,me,eq,rfl⟩))
+    exact ⟨hx,e,me,eq,by rw [← D.eval_at]; exact (diff _).mpr bit⟩
+  · rintro ⟨hx,e,me,eq,yes⟩ all
+    rw [← D.eval_at] at yes
+    exact (diff _).mp yes (all _ ((D.sources_iff ..).mpr ⟨hx,e,me,eq,rfl⟩))
 
 end Task
 end InvarGenT.Lattice.Multi

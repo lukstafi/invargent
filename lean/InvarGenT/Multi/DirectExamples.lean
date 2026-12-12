@@ -51,8 +51,7 @@ theorem reaches (v : Point plain) {n : Nat} (steps : Nat) {i : Nat} (hi : i < n)
     change v.val _ = Direction.low.bit ↔ _
     rw [Task.advance_iff]
     constructor
-    · rintro (old | ⟨_,e,m,eq,yes⟩)
-      · exact Nat.lt_succ_of_lt ((ih hi).mp old)
+    · rintro ⟨_,e,m,eq,yes⟩
       obtain ⟨j,_,rfl⟩ := List.mem_map.mp m
       change Tree.name j = Tree.name i at eq
       cases eq
@@ -68,7 +67,7 @@ theorem reaches (v : Point plain) {n : Nat} (steps : Nat) {i : Nat} (hi : i < n)
       omega
     · intro lt
       have mem : i ∈ List.range n := List.mem_range.mpr hi
-      refine .inr ⟨mem,link i,List.mem_map.mpr ⟨i,mem,rfl⟩,rfl,?_⟩
+      refine ⟨mem,link i,List.mem_map.mpr ⟨i,mem,rfl⟩,rfl,?_⟩
       by_cases h : i = 0
       · rw [Direction.body,link]
         simp [h,Point.val,Tree.eval,Point.atBit,boolDL,Direction.bit]

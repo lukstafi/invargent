@@ -2,32 +2,7 @@ import InvarGenT.Multi.Stabilize
 
 namespace InvarGenT.Lattice.Multi.Task
 variable {p : Order} (D : Task p)
-variable {v : Point p} {d : Direction} {t u : Terms p} {r : Reading}
-
-theorem fill_mono (le : (pattern d v t).Below (pattern d v u)) (s : Tree p) :
-    (D.fill v t).val s = d.bit → (D.fill v u).val s = d.bit := by
-  have bit (x : Name) : v.val (t x) = d.bit → v.val (u x) = d.bit := by
-    simpa only [pattern,beq_iff_eq] using le x
-  cases d with
-  | low =>
-    have up : Point.Above s.reads (D.fill v t) (D.fill v u) := by
-      refine ⟨fun _ h => h, fun x _ => ?_⟩
-      by_cases m : x ∈ D.hidden
-      · simpa only [fill,write,if_pos m] using bit x
-      · simp [fill,write,m]
-    exact Point.up up (fun _ h => h)
-  | high =>
-    have up : Point.Above s.reads (D.fill v u) (D.fill v t) := by
-      refine ⟨fun _ h => h,fun x _ => ?_⟩
-      by_cases m : x ∈ D.hidden
-      · simp only [fill,write,if_pos m]
-        intro yes
-        cases eq : v.val (t x) with
-        | true => rfl
-        | false => exact (Bool.eq_false_iff.mp (bit x eq) yes).elim
-      · simp [fill,write,m]
-    exact fun no => Bool.eq_false_iff.mpr fun yes =>
-      Bool.eq_false_iff.mp no (Point.up up (fun _ m => m) yes)
+variable {v : Point p} {d : Direction} {t : Terms p} {r : Reading}
 
 /-- Every round is forced by just the single-name heads. No restriction
     on the remaining comparisons is needed for this invariant. -/
@@ -40,8 +15,7 @@ theorem round_bound (d : Direction) (ok : (D.fill v t).satisfies D.goals) (n : N
       Point.atBit,boolDL] at hit
   | succ n ih =>
     intro x hit
-    rcases (D.advance_pattern ..).mp hit with old | ⟨hx,e,m,eq,on⟩
-    · exact ih _ old
+    obtain ⟨hx,e,m,eq,on⟩ := (D.advance_pattern ..).mp hit
     have yes := (d.edge_iff _ e).mp (ok e m) (D.fill_mono ih _ on)
     rw [eq] at yes
     simpa only [pattern,beq_iff_eq,Point.val,Tree.eval,fill,write,if_pos hx] using yes

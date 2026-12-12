@@ -69,25 +69,36 @@ theorem spine_node (b : Bool) (x : Tree p) (xs : List (Tree p)) {u : Tree p}
 variable (D : Task p)
 
 def outer (d : Direction) (t : Terms p) (x : Name) :=
-  spine (!d.bit) (t x :: (D.sources d x).map (D.subst t))
+  spine (!d.bit) ((D.sources d x).map (D.subst t))
 
 def layer (d : Direction) (t : Terms p) :=
   ((unique D.hidden).flatMap (D.outer d t)) ++
     ((D.goals.flatMap fun e => nodes (d.body e)).map (D.subst t))
 
 theorem advance_covered (d : Direction) {pool : List (Tree p)} {t : Terms p}
-    (h : Contains pool t) : Contains (pool ++ D.layer d t) (D.advance d t) := by
+    (base : extreme p d 0 ∈ pool) (h : Contains pool t) : Contains (pool ++ D.layer d t) (D.advance d t) := by
   intro x u m
+  by_cases no : D.sources d x = []
+  · rw [advance,no,List.map_nil,Normal.chain] at m
+    apply List.mem_append_left
+    cases d <;> cases List.mem_singleton.mp m <;> exact base
+  obtain ⟨y,ys,eq⟩ : ∃ y ys, (D.sources d x).map (D.subst t) = y :: ys := by
+    cases eq : (D.sources d x).map (D.subst t) with
+    | nil => exact (no (List.map_eq_nil_iff.mp eq)).elim
+    | cons => exact ⟨_,_,rfl⟩
+  rw [advance,eq] at m
   rcases spine_node _ _ _ m with new | ⟨w,mw,hit⟩
   · have hx : x ∈ D.hidden := by
-      apply Classical.byContradiction
-      intro no
-      simp [sources,no,spine] at new
+      by_cases m : x ∈ D.hidden
+      · exact m
+      · exact (no (by simp [sources,m])).elim
+    have outerHit : u ∈ D.outer d t x := by
+      rw [outer,eq]
+      exact new
     exact List.mem_append_right _ (List.mem_append_left _
-      (List.mem_flatMap.mpr ⟨x,(mem_unique ..).mpr hx,new⟩))
-  rcases List.mem_cons.mp mw with rfl | inner
-  · exact List.mem_append_left _ (h _ _ hit)
-  obtain ⟨s,src,rfl⟩ := List.mem_map.mp inner
+      (List.mem_flatMap.mpr ⟨x,(mem_unique ..).mpr hx,outerHit⟩))
+  rw [← eq] at mw
+  obtain ⟨s,src,rfl⟩ := List.mem_map.mp mw
   obtain ⟨_,e,me,_,rfl⟩ := (D.sources_iff ..).mp src
   rcases D.subst_node _ _ _ hit with ⟨y,my⟩ | ⟨w,mw,eq⟩
   · exact List.mem_append_left _ (h y _ my)

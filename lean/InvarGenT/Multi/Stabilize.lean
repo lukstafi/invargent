@@ -57,7 +57,7 @@ def pattern (d : Direction) (v : Point p) (t : Terms p) : Bits Name :=
 
 theorem advance_pattern (d : Direction) (v : Point p) (t : Terms p) (x : Name) :
     pattern d v (D.advance d t) x ↔
-      pattern d v t x ∨ x ∈ D.hidden ∧ ∃ e ∈ D.goals,
+      x ∈ D.hidden ∧ ∃ e ∈ D.goals,
         d.head e = .name x ∧ (D.fill v t).val (d.body e) = d.bit := by
   simp only [pattern,beq_iff_eq,advance_iff]
 
@@ -72,17 +72,55 @@ theorem deterministic {d : Direction} {v : Point p} {t u : Terms p}
     have recover : ∀ b x y : Bool, (x == b) = (y == b) → x = y := by decide
     exact recover d.bit _ _ h
   funext x
-  rw [Bool.eq_iff_iff,D.advance_pattern,D.advance_pattern,eq,same]
+  rw [Bool.eq_iff_iff,D.advance_pattern,D.advance_pattern,same]
+
+variable {v : Point p} {d : Direction} {t u : Terms p}
+
+theorem fill_mono (le : (pattern d v t).Below (pattern d v u)) (s : Tree p) :
+    (D.fill v t).val s = d.bit → (D.fill v u).val s = d.bit := by
+  have bit (x : Name) : v.val (t x) = d.bit → v.val (u x) = d.bit := by
+    simpa only [pattern,beq_iff_eq] using le x
+  cases d with
+  | low =>
+    have up : Point.Above s.reads (D.fill v t) (D.fill v u) := by
+      refine ⟨fun _ h => h, fun x _ => ?_⟩
+      by_cases m : x ∈ D.hidden
+      · simpa only [fill,write,if_pos m] using bit x
+      · simp [fill,write,m]
+    exact Point.up up (fun _ h => h)
+  | high =>
+    have up : Point.Above s.reads (D.fill v u) (D.fill v t) := by
+      refine ⟨fun _ h => h,fun x _ => ?_⟩
+      by_cases m : x ∈ D.hidden
+      · simp only [fill,write,if_pos m]
+        intro yes
+        cases eq : v.val (t x) with
+        | true => rfl
+        | false => exact (Bool.eq_false_iff.mp (bit x eq) yes).elim
+      · simp [fill,write,m]
+    exact fun no => Bool.eq_false_iff.mpr fun yes =>
+      Bool.eq_false_iff.mp no (Point.up up (fun _ m => m) yes)
+
+theorem growing (d : Direction) (v : Point p) (i : Nat) :
+    (pattern d v (D.rounds d i)).Below (pattern d v (D.rounds d (i+1))) := by
+  induction i with
+  | zero =>
+    intro x hit
+    cases d <;> simp [pattern,rounds,extreme,Direction.bit,Point.val,Tree.eval,
+      Point.atBit,boolDL] at hit
+  | succ i ih =>
+    intro x hit
+    obtain ⟨hx,e,m,eq,on⟩ := (D.advance_pattern ..).mp hit
+    exact (D.advance_pattern ..).mpr ⟨hx,e,m,eq,D.fill_mono ih _ on⟩
 
 /-- The number of rounds depends on the number of hidden names alone.
     This calculation does not enumerate the input rows. -/
 theorem stable (d : Direction) (v : Point p) :
     pattern d v (D.advance d (D.direct d)) = pattern d v (D.direct d) := by
   apply Bits.stabilizes D.hidden (fun i => pattern d v (D.rounds d i))
-  · intro i x h
-    exact (D.advance_pattern ..).mpr (.inl h)
-  · intro i x yes no
-    exact (((D.advance_pattern ..).mp yes).resolve_left no).1
+  · exact D.growing d v
+  · intro i x yes _
+    exact ((D.advance_pattern ..).mp yes).1
   · intro i eq
     exact D.deterministic eq
 
@@ -90,7 +128,7 @@ theorem direct_bound (d : Direction) (v : Point p) {e : Edge p} (m : e ∈ D.goa
     {x : Name} (hx : x ∈ D.hidden) (eq : d.head e = .name x)
     (bit : (D.fill v (D.direct d)).val (d.body e) = d.bit) :
     (D.fill v (D.direct d)).val (d.head e) = d.bit := by
-  have yes := (D.advance_pattern d v (D.direct d) x).mpr (.inr ⟨hx,e,m,eq,bit⟩)
+  have yes := (D.advance_pattern d v (D.direct d) x).mpr ⟨hx,e,m,eq,bit⟩
   rw [D.stable] at yes
   rw [eq]
   simpa only [fill,write,Point.val,Tree.eval,if_pos hx,pattern,beq_iff_eq] using yes

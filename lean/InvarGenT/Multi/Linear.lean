@@ -33,11 +33,23 @@ def layerCost (d : Direction) := D.goals.length + (D.goals.map fun e => treeNode
 theorem layer_bound (d : Direction) (t : Terms p) :
     (D.layer d t).length ≤ D.layerCost d := by
   have lengths (x : Name) (m : x ∈ unique D.hidden) :
-      (D.outer d t x).length = (D.goals.filter fun e => d.head e == Tree.name x).length := by
-    rw [outer,spine_size,List.length_map,sources,if_pos ((mem_unique ..).mp m),List.length_map]
+      (D.outer d t x).length ≤ (D.goals.filter fun e => d.head e == Tree.name x).length := by
+    have bound (xs : List (Tree p)) : (spine (!d.bit) xs).length ≤ xs.length := by
+      cases xs with
+      | nil => exact Nat.le_refl 0
+      | cons => rw [spine_size,List.length_cons]; omega
+    apply Nat.le_trans (bound _)
+    rw [List.length_map,sources,if_pos ((mem_unique ..).mp m),List.length_map]
+    exact Nat.le_refl _
   simp only [layer,List.length_append,List.length_map,List.length_flatMap,node_count,layerCost]
-  rw [List.map_congr_left lengths]
-  exact Nat.add_le_add (bins _ _ _ (nodup_unique _)) (Nat.le_refl _)
+  apply Nat.add_le_add _ (Nat.le_refl _)
+  apply Nat.le_trans _ (bins d _ D.goals (nodup_unique D.hidden))
+  generalize unique D.hidden = xs at *
+  induction xs with
+  | nil => exact Nat.le_refl _
+  | cons x xs ih =>
+    rw [List.map_cons,List.map_cons,List.sum_cons,List.sum_cons]
+    exact Nat.add_le_add (lengths _ (.head _)) (ih (fun _ m => lengths _ (.tail _ m)))
 
 def pool (d : Direction) : Nat → List (Tree p)
   | 0 => [extreme p d 0]
@@ -52,7 +64,11 @@ theorem shared (d : Direction) (n : Nat) :
     · cases d <;> exact fun _ _ m => m
     · simp [pool]
   | succ n ih =>
-    refine ⟨D.advance_covered d ih.1,?_⟩
+    have base (k : Nat) : extreme p d 0 ∈ D.pool d k := by
+      induction k with
+      | zero => exact .head _
+      | succ _ prev => exact List.mem_append_left _ prev
+    refine ⟨D.advance_covered d (base _) ih.1,?_⟩
     rw [pool,List.length_append,Nat.succ_mul,← Nat.add_assoc]
     exact Nat.add_le_add ih.2 (D.layer_bound d _)
 
