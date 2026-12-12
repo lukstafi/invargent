@@ -68,3 +68,4 @@ import InvarGenT.Symbolic.Simplify
 import InvarGenT.Symbolic.Clean
 import InvarGenT.Symbolic.Pipeline
 import InvarGenT.Lattice.Pipeline
+import InvarGenT.Indexed.Arithmetic
