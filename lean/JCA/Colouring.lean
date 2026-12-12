@@ -7,3 +7,6 @@ import JCA.Colouring.Six
 import JCA.Colouring.SixForward
 import JCA.Colouring.Size
 import JCA.Colouring.Names
+import JCA.Colouring.Untagged
+import JCA.Colouring.Earlier
+import JCA.Colouring.Controls
