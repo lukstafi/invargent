@@ -62,8 +62,43 @@ def loopRun : (fuel : Nat) → (old : List I) → old.length ≤ u.list.length �
     again.change (by rw [loop]) |>.weaken
       (by simp only [loopCost,Nat.succ_mul,roundCost,probeCost]; omega)
 
-def closeRun : Run (u.close fire) (closeCost u.list.length d) :=
-  u.loopRun fire fireRun _ [] (Nat.zero_le _)
+private abbrev Outcome (u : Space I) := {p : List I × Nat // p.1.length ≤ u.list.length}
+
+@[macro_inline] private def measuredStep (old : List I) (le : old.length ≤ u.list.length) :
+    Outcome u :=
+  let s := u.stepRun fire fireRun old le
+  ⟨(s.result,s.ticks),s.correct.symm ▸ u.length_step fire old⟩
+
+/-- The domain itself supplies one token per possible round. A token
+    is consumed only after a change, so there is no initial length pass.
+    The worker receives the metered step without its cost index. -/
+@[nospecialize] private def rounds
+    (advance : ∀ old : List I, old.length ≤ u.list.length → Outcome u) :
+    List I → (old : List I) → old.length ≤ u.list.length → List I × Nat
+  | [], old, _ => (old,1)
+  | _::fuel, old, le =>
+    let s := advance old le
+    let test := Run.same s.val.1 old
+    let tail := if test.result then (old,1) else rounds advance fuel s.val.1 s.property
+    (tail.1,s.val.2 + (test.ticks + 1 + tail.2))
+
+private theorem rounds_eq (fuel old : List I) (le : old.length ≤ u.list.length) :
+    u.rounds (u.measuredStep fire fireRun) fuel old le =
+      let r := u.loopRun fire fireRun fuel.length old le
+      (r.result,r.ticks) := by
+  induction fuel generalizing old with
+  | nil => rfl
+  | cons _ fuel ih =>
+    simp only [List.length_cons,rounds,ih,loopRun,measuredStep,Work.change,
+      Work.weaken,Work.bind,Work.branch,Run.unit]
+    split <;> rfl
+
+@[inline] def closeRun : Run (u.close fire) (closeCost u.list.length d) :=
+  let out := u.rounds (fun old le => u.measuredStep fire fireRun old le) u.list [] (Nat.zero_le _)
+  have eq := u.rounds_eq fire fireRun u.list [] (Nat.zero_le _)
+  let r := u.loopRun fire fireRun _ [] (Nat.zero_le _)
+  ⟨out.1,out.2,(congrArg Prod.fst eq).trans r.correct,
+    Nat.le_trans (Nat.le_of_eq (congrArg Prod.snd eq)) r.bound⟩
 
 end Space
 end JCA.DAG

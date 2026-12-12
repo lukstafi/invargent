@@ -21,7 +21,8 @@ def rows (t : Nat) := (Space.fin t).list
 def pooled : Problem rank n m :=
   ⟨F.nodes,(rows t).flatMap F.assumptions.get,(rows t).flatMap F.goals.get⟩
 
-def activation : Problem rank n m := { F.pooled with goals := [] }
+def activation : Problem rank n m :=
+  ⟨F.nodes,(rows t).flatMap F.assumptions.get,[]⟩
 
 def Represents (D C : Fin t → Constraint rank (Fin n)) :=
   ∃ a, (graph F.nodes).Denotes a ∧

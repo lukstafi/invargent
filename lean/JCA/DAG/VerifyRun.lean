@@ -48,7 +48,7 @@ private theorem atPair_length (arity : ∀ g, rank g ≤ r) (i : I) (p : I × I)
 @[inline] def acyclicRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length ≤ k) :
     Run (acyclic G.space (G.dependencies pairs)) (acyclicCost G.space.list.length r k) :=
   let test := ready (G.dependencies pairs)
-  let closure := G.space.closeRun test (G.readyRun arity pairs len)
+  let closure := G.space.closeRun test (fun seen le i => G.readyRun arity pairs len seen le i)
   closure.bind (fun xs => G.space.list.all fun i => decide (i ∈ xs)) fun xs e =>
     have le : xs.length ≤ G.space.list.length := e ▸ G.space.length_close test
     Run.all (p := fun i => decide (i ∈ xs)) (fun i => Run.member i xs le) G.space.list
