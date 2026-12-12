@@ -14,3 +14,5 @@ import JCA.Repeated.Reduction
 import JCA.Repeated.Branches
 import JCA.Repeated.Split
 import JCA.Repeated.Checks
+import JCA.Repeated.Trees
+import JCA.Repeated.Invariants
