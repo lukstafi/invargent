@@ -89,3 +89,4 @@ import JCA.GroundPin.Labels
 import JCA.GroundPin.Problem
 import JCA.GroundPin.Allocate
 import JCA.GroundPin.Forward
+import JCA.GroundPin.Cover
