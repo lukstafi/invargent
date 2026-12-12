@@ -63,3 +63,4 @@ import JCA.Monadic.Names
 import JCA.Monadic.Leaves
 import JCA.Monadic.Reduction
 import JCA.Monadic.Recover
+import JCA.Monadic.Solve
