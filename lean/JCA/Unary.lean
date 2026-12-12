@@ -28,3 +28,4 @@ import JCA.Unary.GuardCounts
 import JCA.Unary.Guarded
 import JCA.Unary.GuardNumber
 import JCA.Unary.GuardWitness
+import JCA.Unary.CheckCNF
