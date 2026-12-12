@@ -1,19 +1,35 @@
 (** Driver-level replays ([call_inputs], [guardless_callers], and
     [export_precondition]) over the rewritten search loop (#349).
 
-    Lives in [invargent_driver] outside [invargent_search], keeping solver
-    diagnostic flags as data until the final exit write.
+    Lives outside [invargent_search], keeping solver diagnostic flags as data
+    until the final exit write.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
 
-(** Entry point matching {!Invariants.solve}, using the rewritten search loop
-    with the three driver-level replays. When [settings] is omitted, snapshots
-    current globals via {!SearchAdapters.settings_of_globals}. Wraps the full
-    replay sequence in {!Invariants.with_assertion_settings}, invokes the
-    selected settings' begin/end observers once, commits existential packages
-    to {!Terms.val-sigma} on success, and syncs {!Defs.solver_flags} and
-    {!Invariants.last_solve_pass} once on exit. *)
+(** Functor instantiating the replay driver, term host, and fixpoint search
+    over one selected sort list [S] so loop, host, and post-convergence checks
+    always execute the same sort modules (including under
+    [INVARGENT_NUM_SHADOW=1]). *)
+module Make (S : sig val sorts : Invargent_search.Sort.packed list end) : sig
+  val solve :
+    ?settings:Invargent_search.Settings.t ->
+    ?check_only:Defs.loc list ->
+    ?arms:Infer.arm_premise list ->
+    ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+    ?written:(int * Terms.typ * Terms.formula) ->
+    uses_pos_assertions:bool ->
+    Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
+    (Terms.formula * Terms.formula) list ->
+    Defs.quant_ops * Terms.formula * (int * Terms.answer) list
+end
+
+(** Default instantiation on {!SearchAdapters.Sort_list}. When [settings] is
+    omitted, snapshots current globals via {!SearchAdapters.settings_of_globals}.
+    Wraps the full replay sequence in {!SearchConfig.with_assertion_settings},
+    invokes the selected settings' begin/end observers once, commits
+    existential packages to {!Terms.val-sigma} on success, and syncs
+    {!Defs.solver_flags} and {!SearchConfig.last_solve_pass} once on exit. *)
 val solve :
   ?settings:Invargent_search.Settings.t ->
   ?check_only:Defs.loc list ->
@@ -23,7 +39,7 @@ val solve :
   uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
-  Defs.quant_ops * Terms.formula * Invariants.chi_subst
+  Defs.quant_ops * Terms.formula * (int * Terms.answer) list
 
 module For_tests : sig
   module Search_impl : sig

@@ -1455,8 +1455,8 @@ let c3_abd_tests =
         prem = [Terms.A (Terms.Num_atom mixed_atom)];
         concl = [];
       } in
-      let allow = SearchAdapters.Legacy.allow_fractional [raw_br] in
-      assert_bool "Legacy.allow_fractional whitelists written mixed-sort atom"
+      let allow = SearchChecks.allow_fractional [raw_br] in
+      assert_bool "SearchChecks.allow_fractional whitelists written mixed-sort atom"
         (allow mixed_atom));
 
     "c3: R7 per-invocation flag isolation and settings.nodeadcode ownership" >:: (fun () ->

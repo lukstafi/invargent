@@ -54,17 +54,11 @@ end
 
 val sorts : Invargent_search.Sort.packed list
 
+module Phantom_family : sig
+  val phantom_family : Terms.cns_name -> Terms.cns_name list
+end
+
 module Host : Invargent_search.Sort.HOST
-
-module Legacy : Invargent_search.Sort.LEGACY
-  with type proposal = Invariants.export
-
-val live_view : Invargent_search.Quantifier.t -> Invariants.q_view
-val raw_branches :
-  Invargent_search.Problem.raw_branch list ->
-  (bool * Terms.formula * Terms.formula) list
-val chi_subst_of_map :
-  Terms.answer Invargent_search.Problem.Pred.Map.t -> Invariants.chi_subst
 
 (** Snapshot existing CLI and test references into an immutable
     {!Invargent_search.Settings.t} record. *)

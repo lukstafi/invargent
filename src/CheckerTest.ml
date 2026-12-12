@@ -3309,6 +3309,28 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
         let expected_prefix = "(=> (lleq L_Top |LC_A|) (exists ((|LC_cex_A| Bool)" in
         assert_bool ("premise must stay outside SatEx coordinate binder:\n" ^ imp_smt)
           (String.starts_with ~prefix:expected_prefix imp_smt));
+    "#489: Smt.mentions_lattice_constant detects lattice constants in checker and Horn printing only" >:: (fun () ->
+        let lc = dummy_loc in
+        let const_atom =
+          A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.Const "A", LatticeDefs.Top, lc))) in
+        let var_atom =
+          A (Lattice_atom (LatticeDefs.Leq (
+               LatticeDefs.Bot, LatticeDefs.LVar (VNam (Lattice_sort, "LC_A")), lc))) in
+        let ord_atom =
+          A (Order_atom (OrderDefs.Leq (OrderDefs.Const "LC_A", OrderDefs.Top, lc))) in
+        let typ_atom =
+          Eqty (TCons (CNam "LC_A", []), TCons (booltype, []), lc) in
+        assert_bool "checker-mode lattice constant"
+          (Smt.mentions_lattice_constant (Smt.atom const_atom));
+        assert_bool "Horn-mode lattice constant"
+          (Smt.with_horn_lattice (fun () ->
+               Smt.mentions_lattice_constant (Smt.atom const_atom)));
+        assert_bool "lattice variable named LC_A is not a constant"
+          (not (Smt.mentions_lattice_constant (Smt.atom var_atom)));
+        assert_bool "order constant named LC_A is not a lattice constant"
+          (not (Smt.mentions_lattice_constant (Smt.atom ord_atom)));
+        assert_bool "type constructor named LC_A is not a lattice constant"
+          (not (Smt.mentions_lattice_constant (Smt.atom typ_atom))));
     "describe dispatches on leaf.kind rather than leaf.what prose" >:: (fun () ->
         let ctx = { Checker.item = "the definition of f"; arm = None } in
         let af_leaf =

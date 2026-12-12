@@ -1420,7 +1420,7 @@ let rec smt_of ?(lattice = LatticeDefs.empty_poset) ?(premises = Smt.formula) = 
   | Ex (vs, f) -> Smt.exists vs (smt_of ~lattice ~premises f)
   | SatEx (vs, f) ->
     let body = Smt.exists vs (smt_of ~lattice ~premises f) in
-    if LatticeDefs.poset_const_count lattice > 0 && Smt.contains body "|LC_"
+    if LatticeDefs.poset_const_count lattice > 0 && Smt.mentions_lattice_constant body
     then Smt.exists_lattice_cex lattice body
     else body
 
@@ -1654,7 +1654,7 @@ let query ?deadline ?(decl_summary = SmtDecls.empty_summary)
          let body = smt_query ~lattice g in
          (match goal with
           | SatEx _ -> Some (g, body)
-          | _ when not (Smt.contains body "|LC_") -> Some (g, body)
+          | _ when not (Smt.mentions_lattice_constant body) -> Some (g, body)
           | _ -> None)
        | _ -> None in
      match closed_body with

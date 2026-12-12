@@ -77,6 +77,12 @@ type t = {
   (** Whether the supplier-pass strategy is enabled, queried without marking
       it reached; numeric convergence marks reach when tighter supplier caps
       are proposed. *)
+  hidden_extremum_rows : int;
+  (** Row budget passed to written-precondition satisfiability and
+      {!NumQuery.quantified_clauses_valid} during hidden-extremum verification
+      (matches [max 20_000 !GuardBudget.search_max_rows]). The single-clause
+      non-alternating {!NumQuery.common_result_possible} fast path stays
+      unbounded for parity with the legacy checker. *)
 }
 
 (** Default settings matching the old search's defaults, with [supplier_pass]

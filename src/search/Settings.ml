@@ -34,6 +34,7 @@ type t = {
   pure_lattice_bypass : bool;
   nodeadcode : bool;
   supplier_pass : unit -> bool;
+  hidden_extremum_rows : int;
 }
 
 let default = {
@@ -65,4 +66,5 @@ let default = {
   pure_lattice_bypass = true;
   nodeadcode = true;
   supplier_pass = (fun () -> true);
+  hidden_extremum_rows = 20_000;
 }
