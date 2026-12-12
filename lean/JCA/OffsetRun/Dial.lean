@@ -1,4 +1,5 @@
 import JCA.OffsetRun.Modular
+import JCA.OffsetRun.Curves
 import JCA.OffsetRun.Lengths
 
 namespace JCA.OffsetRun
@@ -9,10 +10,16 @@ variable {n p : Nat}
 inductive Key
   | original
   | modular (p : Nat)
+  | curve (p : Nat)
+
+def Curve.group (n i : Nat) := if 2*i < n then i else 0
+
+def Curve.grid (p : Nat) (i : Fin n) (j : Port n) := mark p (group n i.val + 1) j.val
 
 def Key.value : Key → Labels n
   | .original => tag
   | .modular p => Short.label p
+  | .curve p => Curve.grid p
 
 inductive Mode
   | original
@@ -83,4 +90,16 @@ theorem le (mode : Mode) (i : Fin n) (j : Port n) :
   · exact Short.bound i j
 
 end Mode
+
+/-- Rendering needs a bounded label computation, independent of the
+    argument used to read arithmetic values from the emitted rows. -/
+structure Plan where
+  key : Nat → Key
+  limit : Nat → Nat
+  setup : Nat → Nat
+  prepare : ∀ n, DAG.Run (key n) (setup n)
+  le : ∀ {n} i j, (key n).value (n := n) i j ≤ limit n
+
+def Mode.plan (mode : Mode) : Plan := ⟨mode.key,mode.limit,mode.setup,mode.prepare,mode.le⟩
+
 end JCA.OffsetRun

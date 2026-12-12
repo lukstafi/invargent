@@ -6,21 +6,23 @@ open Words (Signature Gate)
 open GroupRun.Loop (budget)
 variable {S A : Type} {rank : S → Nat} {m : Nat} (s : Signature rank)
 
-def renderFee (mode : Mode) (m k : Nat) := 4*layerCost (m+k) (mode.limit (m+k)) +
+def renderPrice (mode : Plan) (m k : Nat) := 4*layerCost (m+k) (mode.limit (m+k)) +
     budget k 49 + budget k 80 + budget m 33 + 6 + mode.setup (m+k)
 
+abbrev renderFee (mode : Mode) := renderPrice mode.plan
 abbrev renderCost (m k : Nat) := renderFee .original m k
 
-def layout (mode : Mode) (gs : Array (Gate A (Fin m))) : Output rank :=
+def layoutPlan (mode : Plan) (gs : Array (Gate A (Fin m))) : Output rank :=
   let g := fun i : Fin gs.size => gs[i]
   convert (Problem.mk (m+gs.size) (preBy s (mode.key (m+gs.size)).value (sample s g)) (post s (checks s g)))
 
+abbrev layout (mode : Mode) (gs : Array (Gate A (Fin m))) := layoutPlan s mode.plan gs
 abbrev table (gs : Array (Gate A (Fin m))) := layout s .original gs
 
 /-- All four layers go directly on their final tails. The two tagged
     layers share a shape but construct their own unary chains. -/
-def renderMode (mode : Mode) (gs : Array (Gate A (Fin m))) :
-    DAG.Run (layout s mode gs) (renderFee mode m gs.size) :=
+def renderPlan (mode : Plan) (gs : Array (Gate A (Fin m))) :
+    DAG.Run (layoutPlan s mode gs) (renderPrice mode m gs.size) :=
   let n := m+gs.size
   let key := mode.prepare n
   have le : ∀ i j, key.result.value (n := n) i j ≤ mode.limit n := by
@@ -36,7 +38,7 @@ def renderMode (mode : Mode) (gs : Array (Gate A (Fin m))) :
     low.ticks+hi.ticks+a.ticks+p.ticks+d.ticks+u.ticks+6+key.ticks,
     by
       rw [a.correct,p.correct,u.correct,d.correct,low.correct,hi.correct,List.append_nil,key.correct]
-      simp only [layout,convert,preBy,post,indexed_append,List.append_assoc]
+      simp only [layoutPlan,convert,preBy,post,indexed_append,List.append_assoc]
       rfl,
     by
       have := low.bound
@@ -50,20 +52,23 @@ def renderMode (mode : Mode) (gs : Array (Gate A (Fin m))) :
         budget m 33 + 6 + mode.setup n
       omega⟩
 
+abbrev renderMode (mode : Mode) (gs : Array (Gate A (Fin m))) := renderPlan s mode.plan gs
 abbrev render (gs : Array (Gate A (Fin m))) := renderMode s .original gs
 
-def buildFee (mode : Mode) (m k : Nat) := 5*k + 2 + renderFee mode m k
+def buildPrice (mode : Plan) (m k : Nat) := 5*k + 2 + renderPrice mode m k
 
+abbrev buildFee (mode : Mode) := buildPrice mode.plan
 abbrev buildCost (m k : Nat) := buildFee .original m k
 
-def buildMode (mode : Mode) (gs : List (Gate A (Fin m))) :
-    DAG.Run (convert (buildBy s gs (mode.key (m+gs.length)).value)) (buildFee mode m gs.length) :=
+def buildPlan (mode : Plan) (gs : List (Gate A (Fin m))) :
+    DAG.Run (convert (buildBy s gs (mode.key (m+gs.length)).value)) (buildPrice mode m gs.length) :=
   let t := LowerRun.Meter.array gs
-  let p := renderMode s mode t.result
+  let p := renderPlan s mode t.result
   ⟨p.result,t.ticks+p.ticks,by rw [p.correct,t.correct]; rfl,
     Nat.add_le_add t.bound (Nat.le_trans p.bound
       (by rw [t.correct,List.size_toArray]; exact Nat.le_refl _))⟩
 
+abbrev buildMode (mode : Mode) (gs : List (Gate A (Fin m))) := buildPlan s mode.plan gs
 abbrev buildRun (gs : List (Gate A (Fin m))) := buildMode s .original gs
 
 end JCA.OffsetRun

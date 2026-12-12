@@ -19,7 +19,7 @@ theorem render_spent (mode : Mode) (gs : Array (Gate A (Fin m))) :
   have u := emit_min s key.result le .up (.inl rfl) (emitLayer s key.result le .down t).result
   unfold spent
   conv => lhs; rw [← key.correct]
-  simp only [renderMode,key,n,t] at d u ⊢
+  simp only [renderMode,renderPlan,Mode.plan,key,n,t] at d u ⊢
   omega
 
 theorem build_spent (mode : Mode) (ls : List (Gate A (Fin m))) :

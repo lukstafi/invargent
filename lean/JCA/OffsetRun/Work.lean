@@ -46,7 +46,7 @@ def runMode (mode : Mode) (es : Words.System A (Fin m)) :
       have l : numbered.result.length = gates.result.length := by rw [numbered.correct,List.length_map]
       have total : m+k.result+1+numbered.result.length = extent es := by unfold extent; omega
       change _ ≤ buildFee mode (m+k.result+1) numbered.result.length at d
-      simp only [buildFee,renderFee,total] at d
+      simp only [buildFee,buildPrice,renderPrice,Mode.plan,total] at d
       simp only [GroupRun.Loop.budget,LowerRun.Meter.cost,LowerRun.size,work] at a d ⊢
       omega⟩
 
