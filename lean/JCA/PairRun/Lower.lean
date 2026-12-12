@@ -1,5 +1,6 @@
 import JCA.PairRun.Counts
 import JCA.PairRun.Flat
+import JCA.PairRun.Listed
 
 namespace JCA.PairRun
 open PairWords
@@ -120,5 +121,11 @@ theorem ticks_lower (es : System A (Fin m)) :
   simp only [Flat.run,Flat.write_ticks]
   rw [← (run s b f d le lookup es).correct] at h
   omega
+
+theorem listed_lower {X : Type} [DecidableEq X] (alphabet : List X) (name : A → X)
+    (es : System A (Fin m)) :
+    (Direct.cells es+1)^3 ≤ (Listed.run alphabet name s b es).ticks := by
+  simp only [Listed.run]
+  exact Nat.le_trans (shared_lower s b _ _ _ _ _) (Nat.le_add_right ..)
 
 end JCA.PairRun
