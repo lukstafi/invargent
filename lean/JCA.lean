@@ -51,3 +51,4 @@ import JCA.Monadic.Terms
 import JCA.Monadic.Align
 import JCA.Monadic.Eliminate
 import JCA.Monadic.Symbolic
+import JCA.Monadic.Emit
