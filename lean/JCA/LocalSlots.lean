@@ -37,3 +37,6 @@ import JCA.LocalSlots.Merge
 import JCA.LocalSlots.Overlay
 import JCA.LocalSlots.Compression
 import JCA.LocalSlots.UniformLinear
+import JCA.LocalSlots.Counting
+import JCA.LocalSlots.Growth
+import JCA.LocalSlots.Ceilings
