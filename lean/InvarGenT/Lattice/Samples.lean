@@ -65,8 +65,28 @@ variable (es gs : List (Edge p)) (x : Name) (scope : List Name)
 
 def forced (u : Point p) := u.check es && !(u.put x false).check gs
 
+/-- Sample each input once. The goal check overwrites x, but the premise
+    and the scope may still need its original value. -/
+def coordinates :=
+  (scope ++ Point.names es ++ (Point.names gs).filter (· != x)).foldr List.insert []
+
+private theorem distinct_inputs (xs : List Name) :
+    (xs.foldr List.insert []).Nodup ∧ ∀ y ∈ xs, y ∈ xs.foldr List.insert [] := by
+  induction xs with
+  | nil => simp
+  | cons z zs ih =>
+    rw [List.foldr_cons,List.insert_eq,List.forall_mem_cons]
+    split
+    · rename_i hit
+      exact ⟨ih.1,hit,ih.2⟩
+    · rename_i fresh
+      exact ⟨List.nodup_cons.mpr ⟨fresh,ih.1⟩,.head _,fun _ m => .tail _ (ih.2 _ m)⟩
+
+theorem coordinates_nodup : (coordinates es gs x scope).Nodup :=
+  (distinct_inputs _).1
+
 def positives :=
-  (Point.samples p (scope ++ (Point.names es ++ Point.names gs))).filter (forced es gs x)
+  (Point.samples p (coordinates es gs x scope)).filter (forced es gs x)
 
 theorem forced_iff (u : Point p) :
     forced es gs x u ↔ u.satisfies es ∧ ¬(u.put x false).satisfies gs := by
@@ -75,13 +95,21 @@ theorem forced_iff (u : Point p) :
 
 theorem representative (v : Point p) (h : forced es gs x v) :
     ∃ u ∈ positives es gs x scope, Point.Above scope u v := by
-  obtain ⟨u,m,eq⟩ := v.sample (scope ++ (Point.names es ++ Point.names gs))
+  obtain ⟨u,m,same⟩ := v.sample (coordinates es gs x scope)
+  have all := (distinct_inputs (scope ++ Point.names es ++
+    (Point.names gs).filter (· != x))).2
+  have eq : Point.Same (scope ++ Point.names es) v u :=
+    same.sub (fun _ h => all _ (List.mem_append_left _ h))
   refine ⟨u,List.mem_filter.mpr ⟨m,?_⟩,(eq.sub (fun _ m => List.mem_append_left _ m)).up⟩
   have left : Point.Same (Point.names es) v u :=
-    eq.sub (fun _ m => List.mem_append_right _ (List.mem_append_left _ m))
-  have right : Point.Same (Point.names gs) v u :=
-    eq.sub (fun _ m => List.mem_append_right _ (List.mem_append_right _ m))
-  rwa [forced,← left.check,← (right.put x false).check]
+    eq.sub (fun _ h => List.mem_append_right _ h)
+  have right : Point.Same (Point.names gs) (v.put x false) (u.put x false) := by
+    refine ⟨same.1,fun y hy => ?_⟩
+    by_cases hit : y = x
+    · simp [Point.put,hit]
+    · have mem := all y (List.mem_append_right _ (List.mem_filter.mpr ⟨hy,by simp [hit]⟩))
+      simp only [Point.put,if_neg hit,same.2 y mem]
+  rwa [forced,← left.check,← right.check]
 
 end Search
 end InvarGenT.Lattice

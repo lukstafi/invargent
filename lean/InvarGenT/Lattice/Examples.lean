@@ -38,6 +38,16 @@ theorem visible : ExistsTerm [] identity 1 [0] := by
   rcases m with rfl | rfl <;> exact a.d.refl (ρ 0)
 theorem late : ¬ExistsTerm [] identity 1 [] := by rw [← fast_iff]; decide
 
+/-- Three copies of v ≤ h and scope [v] need two samples and one
+    positive clause. The original h still matters if the premise reads it. -/
+theorem repeated_input :
+    let e : Edge plain := ⟨.name 0,.name 1⟩
+    let gs := [e,e,e]
+    coordinates [] gs 1 [0] = [0] ∧
+    (positives [] gs 1 [0]).length = 1 ∧
+    candidate [] gs 1 [0] = candidate [] [e] 1 [0] ∧
+    (coordinates [e] gs 1 [0]).length = 2 := by decide
+
 def relay : Order where
   k := 4
   le i j := (i == j) || (i < 2 && j ≥ 2)
