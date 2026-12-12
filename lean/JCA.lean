@@ -75,3 +75,4 @@ import JCA.Direct.Switches
 import JCA.Direct.Reach
 import JCA.Direct.Choices
 import JCA.Direct.Graph
+import JCA.Direct.Ranked
