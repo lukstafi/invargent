@@ -1,6 +1,5 @@
 import JCA.Direct.Size
 import JCA.Polynomial
-import JCA.Unary.GuardWitness
 
 namespace JCA.Direct
 open Words Monadic Normalize Polynomial
@@ -8,7 +7,7 @@ open Words Monadic Normalize Polynomial
 def manyBound (l : Nat) := 36 * formula l + 77 * copies l + 2 * tokens l + l
 
 def satBound (l : Nat) := Unary.Guarded.count (formula l) (formula l)
-  (2 * copies l + tokens l) (copies l + l)
+  (tokens l) (copies l + l)
 
 def singleBound (l : Nat) := 28 * satBound l
 
@@ -33,10 +32,10 @@ set_option maxRecDepth 4096 in
 theorem many_degree (l : Nat) : manyBound l ≤ manyBound 1 * (l+1)^5 := largeGrowth.le l
 
 set_option maxRecDepth 4096 in
-theorem sat_degree (l : Nat) : satBound l ≤ satBound 1 * (l+1)^6 := smallGrowth.le l
+theorem sat_degree (l : Nat) : satBound l ≤ satBound 1 * (l+1)^5 := smallGrowth.le l
 
 set_option maxRecDepth 4096 in
-theorem single_degree (l : Nat) : singleBound l ≤ singleBound 1 * (l+1)^6 :=
+theorem single_degree (l : Nat) : singleBound l ≤ singleBound 1 * (l+1)^5 :=
   (times (constant 28) smallGrowth).le l
 
 variable {A B X : Type} {m : Nat}
@@ -64,19 +63,19 @@ theorem Fits.many [DecidableEq A] [DecidableEq B] [DecidableEq X]
   omega
 
 theorem Fits.cost (bound : Fits l cs gs es) :
-    Unary.Guarded.cost cs gs es ≤ satBound l := by
+    Unary.Links.cost cs gs es ≤ satBound l := by
   obtain ⟨logic,links,space,eqs,sz⟩ := bound
   unfold span at logic
   apply Unary.Guarded.count_mono
   · omega
   · omega
-  · unfold Unary.Guarded.total; omega
+  · exact sz
   · omega
 
 theorem Fits.single [Subsingleton A] [DecidableEq B] [DecidableEq X]
     (bound : Fits l cs gs es) (a : A) :
-    cells (Words.number (Unary.Guarded.reduce a cs gs es)) ≤ singleBound l := by
-  obtain ⟨h,k,t⟩ := Unary.Guarded.numbered_size a cs gs es
+    cells (Words.number (Unary.Links.reduce a cs gs es)) ≤ singleBound l := by
+  obtain ⟨h,k,t⟩ := Unary.Links.numbered_size a cs gs es
   rw [cells,k,t,h,singleBound]
   have := bound.cost
   omega
@@ -115,20 +114,20 @@ variable [Subsingleton (Letter rank)]
 
 theorem single_size (a : Letter rank) :
     cells (single U mono alphabet is D C a) ≤
-      singleBound 1 * (size alphabet is D C + 1)^6 :=
+      singleBound 1 * (size alphabet is D C + 1)^5 :=
   Nat.le_trans ((fits U mono alphabet is D C).single a) (single_degree _)
 
 theorem sat_size :
     (sat U mono alphabet is D C).length ≤
-      satBound 1 * (size alphabet is D C + 1)^6 := by
+      satBound 1 * (size alphabet is D C + 1)^5 := by
   unfold sat
-  rw [Unary.Guarded.compile_size]
+  rw [Unary.Links.compile_size]
   exact Nat.le_trans (fits U mono alphabet is D C).cost (sat_degree _)
 
 theorem tiny (a : Letter rank) (A : Alphabet rank) (all : ∀ s, s ∈ alphabet)
     (cover : ∀ i, i ∈ is) :
     (∃ τ, Satisfies τ (single U mono alphabet is D C a) ∧ ∀ i, (τ i).length ≤ 2) ↔
       HasPrefixAnswer U D C :=
-  (Unary.Guarded.tiny_iff a _ _ _).trans (guarded_iff (listed all) cover A)
+  (Unary.Links.tiny_iff a _ _ _ (simple is _)).trans (guarded_iff (listed all) cover A)
 
 end JCA.Direct

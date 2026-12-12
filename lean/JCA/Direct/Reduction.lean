@@ -1,6 +1,6 @@
 import JCA.Direct.Guarded
 import JCA.Words.Guard
-import JCA.Unary.GuardNumber
+import JCA.Unary.Links
 import JCA.Constants.Base
 
 namespace JCA.Direct
@@ -17,11 +17,20 @@ def many (a b : Letter rank) :=
 
 def single [Subsingleton (Letter rank)] (a : Letter rank) :=
   let ts := leaves rank symbols n
-  Words.number (Unary.Guarded.reduce a (clauses U mono ts is D C) (guards ts is) (plain U mono is D C))
+  Words.number (Unary.Links.reduce a (clauses U mono ts is D C) (guards ts is) (plain U mono is D C))
 
 def sat [Subsingleton (Letter rank)] :=
   let ts := leaves rank symbols n
-  Unary.Guarded.compile (clauses U mono ts is D C) (guards ts is) (plain U mono is D C)
+  Unary.Links.compile (clauses U mono ts is D C) (guards ts is) (plain U mono is D C)
+
+omit [DecidableEq S] [DecidableEq I] in
+theorem simple (ts : List (Tip (Const rank) n)) :
+    Unary.Links.Simple (guards ts is) := by
+  intro g m
+  obtain ⟨i,_,h⟩ := List.mem_flatMap.mp m
+  obtain ⟨x,_,h⟩ := List.mem_flatMap.mp h
+  obtain ⟨t,_,rfl⟩ := List.mem_map.mp h
+  cases t <;> simp [connection,Unary.Links.SimpleSide]
 
 variable (A : Alphabet rank) (all : ∀ s, s ∈ symbols) (cover : ∀ i, i ∈ is)
 include A all cover
@@ -38,7 +47,7 @@ variable [Subsingleton (Letter rank)]
 
 theorem prefix_single (a : Letter rank) :
     Solvable (single U mono symbols is D C a) ↔ HasPrefixAnswer U D C :=
-  (Unary.Guarded.numbered_iff a _ _ _).trans (guarded_iff (listed all) cover A)
+  (Unary.Links.numbered_iff a _ _ _ (simple is _)).trans (guarded_iff (listed all) cover A)
 
 theorem plain_single (a : Letter rank) :
     Solvable (single (fun _ => False) mono symbols is D C a) ↔ HasAnswer D C :=
@@ -46,7 +55,7 @@ theorem plain_single (a : Letter rank) :
 
 theorem prefix_sat :
     ThreeSAT.Sat (sat U mono symbols is D C) ↔ HasPrefixAnswer U D C :=
-  (Unary.Guarded.compile_iff _ _ _).trans (guarded_iff (listed all) cover A)
+  (Unary.Links.compile_iff _ _ _ (simple is _)).trans (guarded_iff (listed all) cover A)
 
 theorem plain_sat :
     ThreeSAT.Sat (sat (fun _ => False) mono symbols is D C) ↔ HasAnswer D C :=
