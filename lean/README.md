@@ -49,18 +49,30 @@ through the Packet field. Adding a constructor Owed at −1 keeps that index
 possible forever. For Tower, a single cyclic value at all integer indices
 satisfies the unfolding premise. No sound round can infer nonnegativity.
 
-### Next result to prove
+### From obligations to expressions
 
-Take a function with a constructor pattern, a numeric guard and an
-`assert false` arm. Prove that validity of its generated obligations gives
-the [Clause and NegClause derivations](../doc/icfp27/sec-types.tex#L83).
-Use independent definitions of typing and generation. Keep the model of
-atoms abstract. A good test is an arm whose contradiction needs the
-scrutinee type equation. Dropping the equation should leave the obligation
-unprovable.
+[Pattern.lean](InvarGenT/Pattern.lean) proves both directions for the
+downward fit test and the upward binding premises. [Typing.lean](InvarGenT/Typing.lean)
+defines inductive judgments for expressions, clauses and guards.
+[Generation.lean](InvarGenT/Generation.lean) defines a separate recursive
+generator. Its `gen_iff` theorem proves equivalence at each ground valuation
+with the scheme choices fixed. `checked_expression` composes the forward
+direction with solver acceptance.
 
-Then add scheme instantiation and local polymorphic recursion. An explicit
-witness may depend only on variables already in scope. For the invariant
+[Controls.lean](InvarGenT/Controls.lean) checks the change from an impossible
+constructor arm to a reachable one when the scrutinee type changes. It
+also locates the exact cut where a numeric guard becomes feasible, rules
+out an empty recursive scheme and instantiates a local identity twice.
+
+The core groups type and integer parameters separately. A scheme denotes
+a set of ground types. Constructor declarations carry their interpretations.
+The expression already contains the selected recursive schemes and the
+constructor patterns for package openings. Only a direct negative body
+skips the fit test here, including with guards as in the paper. The OCaml
+checker's `single_assert_false` also examines certain nested bodies and
+requires an empty guard list before it skips the test.
+
+For the invariant
 rule, distinguish the index of an actual argument from an index the solver
 can choose. The [free-witness regression](../src/CheckerTest.ml#L786)
 illustrates the risk. Choosing −1 makes a Packet premise false and can hide
