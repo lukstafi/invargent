@@ -3,7 +3,7 @@
 Run `lake build InvarGenT.Rational` from the Lean project.
 The starting points are the [ICFP checker](../../../doc/icfp27/sec-checker.tex#L167),
 [Checker.query](../../../src/Checker.ml#L1630) and the
-[regression cases](../../../src/CheckerTest.ml#L1498).
+[regression cases](../../../src/CheckerTest.ml#L1688).
 
 [checked](Bridge.lean) proves soundness for the named arithmetic
 fragment. Feed each request to a solver over a larger number sort.
@@ -62,9 +62,10 @@ goal has a model. If every rational model would give a Real model,
 `unsat` rules out both. [Filter](Filter.lean) discards nonlinear
 `sat` answers. It also discards `unsat` when the direction fails.
 
-[Controls](Controls.lean) proves by integer descent that a square root
-of two in the larger sort cannot be rational. It can fool both a
-witness search and a counterexample search. The same guard also
+[Irrational](Irrational.lean) proves by integer descent that a square
+root of two in the larger sort cannot be rational.
+[Controls](Controls.lean) shows how it can fool both a witness search
+and a counterexample search. The same guard also
 discards a real counterexample to x² ≤ 1 even though x = 2 works over
 the rationals. [NamedControls](NamedControls.lean) checks the two
 solver paths by kernel reduction and validates ∀x ∃i. floor(x) = i.
@@ -107,7 +108,7 @@ an order-preserving linear map from all its labels into the rationals.
 
 [Typed.filter_correct](TypedFilter.lean) guards nonlinear answers.
 [Hidden.type_witness](Hidden.lean) explains why
-[has_real_existential](../../../src/Checker.ml#L1594) counts
+[has_real_existential](../../../src/Checker.ml#L1601) counts
 **type** witnesses. Use the three constructors Unit, Fun and Box(x).
 Ask for t distinct from Unit and all Fun(u,v), with
 ∀x. t = Box(x) → x² = 2. Only the type witness is existential.
@@ -116,12 +117,59 @@ and fails over the rationals. Replacing x² = 2 by 2x = 1 makes the
 formula linear and true in both. These are semantic controls. They
 make no claim about solver performance on quantified datatypes.
 
+## A concrete countermodel
+
+[Q2.separation](Separation.lean) proves the distinction for both
+arithmetic and type witnesses without assuming that a larger model or
+a square root exists. [Q2.model](Algebra.lean) constructs the larger
+sort from fractions (a + b√2)/d with integer a, b and positive d.
+The element (0 + 1√2)/1 squares to two.
+
+[Comparison](Comparison.lean) compares two numerators by repeatedly
+multiplying both by 1 + √2. This sends (a,b) to (a + 2b, a + b).
+Stop when both coordinates agree on the order. Each step that fails
+to settle the order decreases the sum of the absolute differences.
+[Ordered](Ordered.lean) lifts the order to fractions and constructs
+integer ceilings. [Scale](Scale.lean) proves that every positive
+element has a positive integer multiple at least one.
+
+## A proposed extension for strict inequalities
+
+[Query.robust_sat](Cover.lean) and [Typed.robust_sat](TypedCover.lean)
+give a sufficient condition for keeping both answers to a nonlinear
+query. Apply the test to the formula submitted for **satisfiability**.
+For example, the counterexample query for x² ≤ 1 asks for 1 < x².
+
+* Every nonlinear arithmetic comparison must be strict after following
+  the negations around it. Type equations must pass the linear test.
+  Weak inequalities and equalities can remain in the linear part.
+* An existential under an odd number of negations must have a linear
+  body. This applies even to integer quantifiers.
+
+Take a solution in the larger sort. Keep the linear constraints.
+[Continuity](Continuity.lean) finds a positive radius around the
+solution within which each selected strict inequality survives.
+[Mesh](Mesh.lean) replaces that neighborhood by finitely many linear
+bounds c−1 < dx ≤ c. The original point satisfies those bounds.
+Linear transfer now gives a rational point satisfying the original
+constraints, including equalities shared with the nonlinear part.
+The proof assumes products of nonnegative elements are nonnegative.
+It also uses the integer multiple property in [Scale](Scale.lean).
+
+[checked_improved](Improved.lean) applies this test before falling back
+to the old guard. [Sharp](Sharp.lean) checks that the new guard accepts
+a countermodel to x² ≤ 1 and a solution to x + y = 2 ∧ 0 < xy, even
+when a type witness must equal Box(x). A model of x² = 2 still
+leaves the query undecided.
+The example `infinite_intersection` explains the binder restriction.
+Each comparison i(x² − 2) < 1 is strict, yet requiring it for **every**
+integer i forces x² = 2. The two sorts in `Q2.separation` disagree on satisfiability.
+
 ## Scope
 
 All algebraic hypotheses are explicit. The library does not construct
-the complete real field. The example exhibiting a difference assumes
-a square root of two in the larger sort. The nonnegative-square test
-assumes that products of nonnegative values are nonnegative.
+the complete real field. The current checker uses the conservative
+guard. The extension for strict comparisons is a proposal in Lean.
 
 The translation here operates on the Lean syntax. It uses full
 polynomial expansion and the polarity of the resulting formula.
