@@ -105,3 +105,5 @@ import JCA.TwoVars.Base
 import JCA.TwoVars.Phase
 import JCA.TwoVars.Palette
 import JCA.TwoVars.Force
+import JCA.TwoVars.Trace
+import JCA.TwoVars.Complete
