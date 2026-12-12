@@ -55,3 +55,5 @@ import JCA.Repeated.Termination
 import JCA.Repeated.Universal
 import JCA.Repeated.Uniform
 import JCA.Repeated.UniversalPlain
+import JCA.Repeated.Numbering
+import JCA.Repeated.Diagonal
