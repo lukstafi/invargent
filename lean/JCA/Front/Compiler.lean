@@ -49,7 +49,7 @@ def finish (p : Prepared rank I n) := GuardRun.pack a b p.logic p.links p.words
     (a b : A) (cs : CNF B) (gs : List (Guard A X B)) (es : System A X) :=
   GuardRun.packedRun a b cs gs es
 
-def backend (p : Prepared rank I n) {l : Nat}
+@[inline] def backend (p : Prepared rank I n) {l : Nat}
     (h : GuardRun.width p.logic p.links p.words ≤ l) :
     DAG.Run (finish a b p) (GuardRun.budget l) :=
   (generic a b p.logic p.links p.words).weaken (GuardRun.budget_mono h)

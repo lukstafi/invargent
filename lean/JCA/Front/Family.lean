@@ -41,8 +41,8 @@ def plainRun (h : Source l is D C) :
     DAG.Run (plain U mono is D C) (wordCost l) :=
   Stream.finish (Stream.loop _ is h.indices fun i m =>
     let small := each is D C h m
-    Stream.append (Stream.weaken (equationsRun mono U i (D i)) small.1.le)
-      (Stream.weaken (equationsRun mono U i (C i)) small.2.le))
+    Stream.append (Stream.weaken (e := fun _ => 3*l + 6*l + 1) (equationsRun mono U i (D i)) small.1.le)
+      (Stream.weaken (e := fun _ => 3*l + 6*l + 1) (equationsRun mono U i (C i)) small.2.le))
 
 def guardsRun (hi : is.length ≤ l) :
     DAG.Run (guards ts is) (guardCost l) :=

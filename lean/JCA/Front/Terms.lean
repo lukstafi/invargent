@@ -34,10 +34,16 @@ def arcsRun : (es : Constraint rank (Fin n)) →
 def wordRun (i : I) (p : Pattern rank (Fin n)) :
     DAG.Run (word U i (flatten mono p)) (3 * Colouring.size p + 2) :=
   ((visit mono p).bind (word U i) fun q e =>
-    let l := Stream.weaken (Stream.map (Sum.inl (β := Unknown I n)) q.word)
+    let l := Stream.weaken (e := fun _ => scanCost (Colouring.size p) 1)
+      (Stream.map (Sum.inl (β := Unknown I n)) q.word)
       (scan_mono (show q.word.length ≤ Colouring.size p by
         rw [e,← written_length mono]; omega) (Nat.le_refl _))
-    Stream.finish (Stream.append l (fun tail => ⟨_,1,rfl,Nat.le_refl _⟩))).weaken
+    let ending : Stream (match q.leaf with
+      | .inl _ => []
+      | .inr x => if U x then [.inr (.localWord i x)] else
+        [.inr (.shared x),.inr (.localWord i x)] : Expr (Letter rank) (Unknown I n)) 1 :=
+      fun tail => ⟨_,1,rfl,Nat.le_refl _⟩
+    Stream.finish (Stream.append l ending)).weaken
       (by unfold scanCost; omega)
 
 def equationsRun (i : I) : (es : Constraint rank (Fin n)) →

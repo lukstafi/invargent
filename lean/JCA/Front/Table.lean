@@ -34,7 +34,7 @@ def countdown : (es : List (Edge B V)) → (m : Nat) → es.length = m →
     let now := layerRun vs hv R s a b m
     let rest := countdown es m eq
     fun tail => (Stream.visit (Stream.append now rest) tail).change
-      (by rw [table,eq,layer]) |>.weaken (by rw [tabCost,tabCost,scan_succ]; omega)
+      (by rw [table,eq,layer]) |>.weaken (by simp only [tabCost,scan_succ]; omega)
 
 def tableRun (es : List (Edge B V)) (he : es.length ≤ d) :
     Stream (table vs R es) (d+1 + tabCost l d) :=
