@@ -1,5 +1,5 @@
 name = "invargent"
-defaultTargets = ["InvarGenT", "JCA"]
+defaultTargets = ["Audit"]
 
 [leanOptions]
 warningAsError = true
@@ -11,3 +11,11 @@ roots = ["InvarGenT", "DatatypeInvariants"]
 [[lean_lib]]
 name = "JCA"
 roots = ["JCA", "Prefix"]
+
+[[lean_lib]]
+name = "BinaryNotes"
+srcDir = "../jca/agent-collab"
+roots = ["«round-17-proof»", "«round-25-marker»"]
+
+[[lean_lib]]
+name = "Audit"

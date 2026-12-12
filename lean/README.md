@@ -13,6 +13,13 @@ cd lean
 lake build
 ```
 
+The default target [Audit.lean](Audit.lean) imports both libraries.
+Warnings fail the build. The audit checks the axiom dependencies of
+theorem declarations, including compiler-generated lemmas, and safe
+axioms in the new modules. It allows only `propext`, `Classical.choice`
+and `Quot.sound`. Lake imports the binary parser and marker proofs
+directly from the original notes, without their Mathlib project.
+
 ## ICFP 2027 and Chapter 3
 
 [Obligation.lean](InvarGenT/Obligation.lean) proves that splitting preserves
