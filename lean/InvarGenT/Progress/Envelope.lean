@@ -69,7 +69,10 @@ theorem complete (t b : Int) (ann : Indexed.Num) :
     change Screen.verify [] (fun _ : Fin 2 => none) = false
     decide
   have numeric : someArm c.needs = false := rfl
-  have tagged : c.tagged [packet] [] (fun _ => .lit 0) = (fun _ => c.family [packet] [] 8) := rfl
+  have tagged : c.tagged [packet] [] (fun _ => .lit 0) = (fun _ => c.family [packet] [] 8) := by
+    funext i
+    rw [Cases.tagged]
+    exact Bool.true_and _
   unfold Cases.check
   rw [fallback,numeric,tagged]
   simp only [Bool.false_and,Bool.false_or,some_iff]

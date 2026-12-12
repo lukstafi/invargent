@@ -8,11 +8,11 @@ open Indexed Runtime
 
 theorem missing :
     preview (Missing.test Append.signature) Linear.solve 0 3 = some (false,.unmatched) := by
-  decide
+  decide +kernel
 
 theorem covered :
     preview (Decision.test 0 Sign.key) Linear.piecewise 0 7 =
-      some (true,.value (.integer 0)) := by decide
+      some (true,.value (.integer 0)) := by decide +kernel
 
 theorem wrong_key :
     preview (Decision.test 0 Decision.flipped) Linear.piecewise 0 7 = none := by decide
@@ -32,6 +32,6 @@ def bands (t b x : Int) :=
 theorem replay :
     bands (-2) 1 (-3) = .value (.boolean false) ∧
     bands (-2) 2 (-3) = .unmatched ∧
-    bands (-2) 0 (-2) = .value (.boolean true) := by decide
+    bands (-2) 0 (-2) = .value (.boolean true) := by decide +kernel
 
 end InvarGenT.Progress.Automatic
