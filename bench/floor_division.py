@@ -77,8 +77,10 @@ FORMS = {
 EDIT = re.compile(r"\A\(\* floor: (.*?) \*\)\n")
 
 
-def baseline_source_path(name, examples_dir=ev.EXAMPLES):
+def baseline_source_path(name, examples_dir=None):
     """Return the exact-division control when present, otherwise the fixture."""
+    if examples_dir is None:
+        examples_dir = ev.EXAMPLES
     exact = os.path.join(examples_dir, name + "_exact.gadt")
     if os.path.exists(exact):
         return exact

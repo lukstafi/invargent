@@ -4425,6 +4425,41 @@ class FloorDivisionControlsTest(unittest.TestCase):
             "generated universal fixture must not match hand-edited NAME.FORM.*.gadt",
         )
 
+    def test_baseline_source_path_tracks_evaluate_examples(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-floor-examples-", dir=temp_parent()
+        ) as custom_examples, tempfile.TemporaryDirectory(
+            prefix="invargent-floor-explicit-", dir=temp_parent()
+        ) as explicit_examples:
+            exact_file = os.path.join(custom_examples, "only_custom_exact.gadt")
+            with open(exact_file, "w", encoding="utf-8") as f:
+                f.write("let x = 1\n")
+            plain_file = os.path.join(custom_examples, "liquid_bsearch.gadt")
+            with open(plain_file, "w", encoding="utf-8") as f:
+                f.write("let y = 2\n")
+            explicit_exact = os.path.join(explicit_examples, "liquid_bsearch_exact.gadt")
+            with open(explicit_exact, "w", encoding="utf-8") as f:
+                f.write("let z = 3\n")
+
+            # Patch evaluate.EXAMPLES alone (without patching baseline_source_path).
+            with mock.patch.object(evaluate, "EXAMPLES", custom_examples):
+                self.assertEqual(
+                    floor_division.baseline_source_path("only_custom"),
+                    exact_file,
+                )
+                # Live examples/ has liquid_bsearch_exact.gadt, whereas the patched
+                # directory has only liquid_bsearch.gadt.
+                self.assertEqual(
+                    floor_division.baseline_source_path("liquid_bsearch"),
+                    plain_file,
+                )
+                self.assertEqual(
+                    floor_division.baseline_source_path(
+                        "liquid_bsearch", examples_dir=explicit_examples
+                    ),
+                    explicit_exact,
+                )
+
     def test_no_non_control_fixture_declares_exact_division(self):
         # Broader than floor_division.EXACT, which stays anchored to column-one
         # single-line declarations for the rewriter; this guard also catches
