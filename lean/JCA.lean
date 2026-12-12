@@ -49,3 +49,4 @@ import JCA.Programs
 import JCA.Decision
 import JCA.Monadic.Terms
 import JCA.Monadic.Align
+import JCA.Monadic.Eliminate
