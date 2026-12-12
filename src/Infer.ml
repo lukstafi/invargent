@@ -1076,7 +1076,7 @@ and obs_kind =
   | Oe_abort
   | Oe_seq of obs_expr list * obs_expr option
   | Oe_bag of obs_expr list
-  | Oe_var of string * (int * cns_sig) option
+  | Oe_var of string * (int option * cns_sig) option
   | Oe_lam of cnstrnt * obs_arm list * obs_arm list
   | Oe_app of obs_expr * obs_expr
   | Oe_let of string list * string list * obs_expr * obs_expr * bool
@@ -1089,7 +1089,7 @@ and obs_kind =
 type obs_val =
   | Ov_none
   | Ov_exhausted
-  | Ov_cns_ref of int * int * cns_sig
+  | Ov_opaque of int * int option * cns_sig
   | Ov_rec_def of rec_def
   | Ov_cns_lam of int * int * cns_sig * (int * int) * obs_val
   | Ov_bag of int * int list * obs_val list * bool
@@ -1108,10 +1108,17 @@ let rec whole_pat_vars = function
   | PAnd (p1, p2, _) -> whole_pat_vars p1 @ whole_pat_vars p2
   | _ -> []
 
+let rec typ_is_scalar = function
+  | TCons (c, _)
+    when c = integertype || c = booltype || c = stringtype
+         || c = CNam "Int" || c = CNam "Float" || c = CNam "Bytes" || c = CNam "Char" ->
+    true
+  | TCons (c, args) when c = tuple -> List.for_all typ_is_scalar args
+  | _ -> false
+
 let rec cns_type_sig = function
   | Fun (arg, r) ->
-    let may_be_fn = match arg with Fun _ | TVar _ -> true | _ -> false in
-    Cs_arg (may_be_fn, cns_type_sig r)
+    Cs_arg (not (typ_is_scalar arg), cns_type_sig r)
   | TVar _ -> Cs_unknown
   | _ -> Cs_done
 
@@ -1125,14 +1132,14 @@ let obs_val_id = function
   | Ov_none -> 0
   | Ov_exhausted -> -1
   | Ov_rec_def rd -> rd.rd_id
-  | Ov_cns_ref (id, _, _)
+  | Ov_opaque (id, _, _)
   | Ov_cns_lam (id, _, _, _, _)
   | Ov_bag (id, _, _, _)
   | Ov_ambiguous (id, _)
   | Ov_lam (id, _, _, _, _, _, _) -> id
 
 let rec obs_val_has_holes = function
-  | Ov_none | Ov_exhausted | Ov_cns_ref _ -> false
+  | Ov_none | Ov_exhausted | Ov_opaque _ -> false
   | Ov_rec_def rd -> rd.rd_has_h
   | Ov_cns_lam (_, _, _, _, v) -> obs_val_has_holes v
   | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) -> vs <> []
@@ -1180,7 +1187,8 @@ let collect_bag_info vs =
   let rec scan = function
     | Ov_none -> ()
     | Ov_exhausted -> exhausted := true
-    | Ov_cns_ref (_, cid, _) -> add_cns cid
+    | Ov_opaque (_, Some cid, _) -> add_cns cid
+    | Ov_opaque (_, None, _) -> ()
     | Ov_rec_def rd ->
       if not (List.mem rd.rd_id !seen_rec) then begin
         seen_rec := rd.rd_id :: !seen_rec;
@@ -1239,8 +1247,9 @@ type reached_summary = {
 let run_obs_graph ?on_hole_obs recorded root =
   let visits = ref 0 in
   let lam_intern = Hashtbl.create 32 in
+  let rec_def_intern = Hashtbl.create 16 in
   let caller_dep_intern = Hashtbl.create 32 in
-  let cns_ref_intern = Hashtbl.create 16 in
+  let opaque_intern = Hashtbl.create 16 in
   let cns_lam_intern = Hashtbl.create 16 in
   let bag_intern = Hashtbl.create 16 in
   let amb_intern = Hashtbl.create 16 in
@@ -1260,7 +1269,7 @@ let run_obs_graph ?on_hole_obs recorded root =
   let iter_val_holes allowed f v =
     let seen = Hashtbl.create 8 in
     let rec visit = function
-      | Ov_none | Ov_exhausted | Ov_cns_ref _ -> ()
+      | Ov_none | Ov_exhausted | Ov_opaque _ -> ()
       | Ov_rec_def rd ->
         if not (Hashtbl.mem seen rd.rd_id) then begin
           Hashtbl.add seen rd.rd_id ();
@@ -1296,7 +1305,7 @@ let run_obs_graph ?on_hole_obs recorded root =
   let val_hole_intervals v =
     let seen = Hashtbl.create 8 in
     let rec collect acc = function
-      | Ov_none | Ov_exhausted | Ov_cns_ref _ -> acc, true
+      | Ov_none | Ov_exhausted | Ov_opaque _ -> acc, true
       | Ov_rec_def rd ->
         if not rd.rd_has_h then acc, true
         else if Hashtbl.mem seen rd.rd_id then acc, false
@@ -1360,17 +1369,17 @@ let run_obs_graph ?on_hole_obs recorded root =
       let v = Ov_ambiguous (!next_val_id, hole_vs) in
       Hashtbl.add amb_intern key v;
       v in
-  let intern_cns_ref cns_id c_sig =
+  let intern_opaque cns_id_opt c_sig =
     match c_sig with
     | Cs_done -> Ov_none
     | _ ->
-      let key = (cns_id, c_sig) in
-      match Hashtbl.find_opt cns_ref_intern key with
+      let key = (cns_id_opt, c_sig) in
+      match Hashtbl.find_opt opaque_intern key with
       | Some v -> v
       | None ->
         incr next_val_id;
-        let v = Ov_cns_ref (!next_val_id, cns_id, c_sig) in
-        Hashtbl.add cns_ref_intern key v;
+        let v = Ov_opaque (!next_val_id, cns_id_opt, c_sig) in
+        Hashtbl.add opaque_intern key v;
         v in
   let step_cns_sig = function
     | Cs_arg (_, rest) -> rest
@@ -1385,7 +1394,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Ov_exhausted | Ov_ambiguous _ -> v
     | Ov_none ->
       (match c_sig with
-       | Cs_arg _ -> intern_cns_ref cns_id c_sig
+       | Cs_arg _ -> intern_opaque (Some cns_id) c_sig
        | Cs_done | Cs_unknown -> Ov_none)
     | _ ->
       (match c_sig with
@@ -1478,28 +1487,35 @@ let run_obs_graph ?on_hole_obs recorded root =
     | None -> env in
   let env_key_for fvs env =
     List.map (fun (x, id, _) -> (x, id)) (captured_obs_entries fvs env) in
-  let mk_rec_def rhs_range env x rhs =
+  let intern_rec_def letrec_oe_id rhs_range env x rhs =
     let rhs_outer = captured_obs_entries (List.filter (fun y -> y <> x) rhs.oe_fvs) env in
-    incr next_val_id;
-    let rd = {
-      rd_id = !next_val_id;
-      rd_rhs_range = rhs_range;
-      rd_val = Ov_none;
-      rd_has_h = rhs.oe_lo <= rhs.oe_hi
-                 || List.exists (fun (_, _, v) -> obs_val_has_holes v) rhs_outer;
-      rd_caller_dep = List.exists (fun (_, _, v) -> obs_val_caller_dep v) rhs_outer;
-    } in
+    let key = (letrec_oe_id, List.map (fun (y, id, _) -> (y, id)) rhs_outer) in
+    let rd =
+      match Hashtbl.find_opt rec_def_intern key with
+      | Some rd -> rd
+      | None ->
+        incr next_val_id;
+        let rd = {
+          rd_id = !next_val_id;
+          rd_rhs_range = rhs_range;
+          rd_val = Ov_none;
+          rd_has_h = rhs.oe_lo <= rhs.oe_hi
+                     || List.exists (fun (_, _, v) -> obs_val_has_holes v) rhs_outer;
+          rd_caller_dep = List.exists (fun (_, _, v) -> obs_val_caller_dep v) rhs_outer;
+        } in
+        Hashtbl.add rec_def_intern key rd;
+        rd in
     rd, (x, Ov_rec_def rd) :: env in
   let lookup_var env x cns_ref_opt =
     match List.assoc_opt x env with
     | Some (Ov_rec_def rd) ->
       let v_rhs = rd.rd_val in
       (match cns_ref_opt with
-       | Some (cns_id, c_sig) -> intern_cns_lam cns_id c_sig rd.rd_rhs_range v_rhs
-       | None -> v_rhs)
+       | Some (Some cns_id, c_sig) -> intern_cns_lam cns_id c_sig rd.rd_rhs_range v_rhs
+       | Some (None, _) | None -> v_rhs)
     | Some Ov_none | None ->
       (match cns_ref_opt with
-       | Some (cns_id, c_sig) -> intern_cns_ref cns_id c_sig
+       | Some (cns_id_opt, c_sig) -> intern_opaque cns_id_opt c_sig
        | None -> Ov_none)
     | Some v -> v in
   let collect_for_hole ~path env oe =
@@ -1558,9 +1574,9 @@ let run_obs_graph ?on_hole_obs recorded root =
     let check_opaque_arg v =
       let seen = ref [] in
       let rec scan = function
-        | Ov_none -> ()
+        | Ov_none | Ov_opaque (_, None, _) -> ()
         | Ov_exhausted -> set_unavail obs_exhausted_msg
-        | Ov_cns_ref (_, cns_id, _) -> check_cns_ref cns_id
+        | Ov_opaque (_, Some cns_id, _) -> check_cns_ref cns_id
         | Ov_rec_def rd ->
           if not (List.mem rd.rd_id !seen) then begin
             seen := rd.rd_id :: !seen;
@@ -1637,9 +1653,9 @@ let run_obs_graph ?on_hole_obs recorded root =
           res, rhs_branched || body_branched
         end
       | Oe_letrec (x, rhs_range, rhs, body) ->
-        let rd, env_rec = mk_rec_def rhs_range env x rhs in
+        let rd, env_rec = intern_rec_def oe.oe_id rhs_range env x rhs in
         let v_rhs, rhs_branched = eval ~in_letrec ~tail:false env_rec rhs in
-        rd.rd_val <- v_rhs;
+        if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
         rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
         rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
         let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
@@ -1669,14 +1685,23 @@ let run_obs_graph ?on_hole_obs recorded root =
         res, b1 || b2 || b3
     and apply ~in_letrec ~immediate_choice ~tail v1 v2 =
       match v1 with
-      | Ov_none -> Ov_none, false
+      | Ov_none ->
+        check_opaque_arg v2;
+        intern_bag [v2], false
       | Ov_exhausted ->
         set_unavail obs_exhausted_msg;
         Ov_exhausted, false
-      | Ov_cns_ref (_, cns_id, c_sig) ->
-        check_cns_ref cns_id;
-        if cns_next_arg_may_be_fn c_sig then check_opaque_arg v2;
-        intern_cns_ref cns_id (step_cns_sig c_sig), false
+      | Ov_opaque (_, cns_id_opt, c_sig) ->
+        Option.iter check_cns_ref cns_id_opt;
+        let may_invoke = cns_next_arg_may_be_fn c_sig in
+        if may_invoke then check_opaque_arg v2;
+        let next_ref = intern_opaque cns_id_opt (step_cns_sig c_sig) in
+        let res =
+          if may_invoke && v2 <> Ov_none then
+            let bag = intern_bag [next_ref; v2] in
+            if bag = Ov_none then next_ref else bag
+          else next_ref in
+        res, false
       | Ov_cns_lam (_, cns_id, c_sig, rhs_range, inner) ->
         check_cns_ref cns_id;
         let res, br = apply ~in_letrec:(Some rhs_range) ~immediate_choice ~tail inner v2 in
@@ -1916,9 +1941,9 @@ let run_obs_graph ?on_hole_obs recorded root =
         intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs), true
       end
     | Oe_letrec (x, rhs_range, rhs, body) ->
-      let rd, env_rec = mk_rec_def rhs_range env x rhs in
+      let rd, env_rec = intern_rec_def oe.oe_id rhs_range env x rhs in
       let v_rhs, rhs_branched = walk (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env_rec rhs in
-      rd.rd_val <- v_rhs;
+      if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
       rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
       rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
       let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
@@ -1989,9 +2014,19 @@ let run_obs_graph ?on_hole_obs recorded root =
       res, b1 || b2 || b3
   and d_apply ~immediate_choice allowed v1 v2 =
     match v1 with
-    | Ov_none -> Ov_none, false
-    | Ov_cns_ref (_, cns_id, c_sig) ->
-      intern_cns_ref cns_id (step_cns_sig c_sig), false
+    | Ov_none ->
+      iter_val_holes allowed record_reached_hole v2;
+      intern_bag [v2], false
+    | Ov_opaque (_, cns_id_opt, c_sig) ->
+      let may_invoke = cns_next_arg_may_be_fn c_sig in
+      if may_invoke then iter_val_holes allowed record_reached_hole v2;
+      let next_ref = intern_opaque cns_id_opt (step_cns_sig c_sig) in
+      let res =
+        if may_invoke && v2 <> Ov_none then
+          let bag = intern_bag [next_ref; v2] in
+          if bag = Ov_none then next_ref else bag
+        else next_ref in
+      res, false
     | Ov_rec_def rd ->
       d_apply ~immediate_choice allowed rd.rd_val v2
     | Ov_cns_lam (_, cns_id, c_sig, rhs_range, inner) ->
@@ -2341,10 +2376,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let cn = Ex (vars_of_list vs, cn_and (A [Eqty (res, t, loc)]) (A phi)) in
       let cns_oe = mk_oe (Oe_cns [cn]) in
       let cns_ref =
-        if phi = [] then None
-        else match cns_type_sig res with
-          | Cs_done -> None
-          | c_sig -> Some (cns_oe.oe_id, c_sig) in
+        match cns_type_sig res with
+        | Cs_done -> None
+        | c_sig ->
+          let cns_id_opt = if phi = [] then None else Some cns_oe.oe_id in
+          Some (cns_id_opt, c_sig) in
       let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe (Oe_var (x, cns_ref))))) in
       (cn, e), oe
     | Num (i, loc) as e ->

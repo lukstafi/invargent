@@ -2755,6 +2755,18 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
              let f = fun b -> %s\n"
             (wrap_tuples d "(match b with True -> positive ? | False -> True)"));
+      let wrap_letrec_tuples depth inner =
+        let rec loop n acc =
+          if n <= 0 then acc
+          else loop (n - 1) ("(f 0, let rec f = fun x -> x in " ^ acc ^ ")") in
+        loop depth inner in
+      assert_linear_obs_depths
+        ~check_reports:(check_goal "nested tuples with shadowed let rec" ["0 ≤ n"])
+        "nested tuples with shadowed let rec" 160 (fun d ->
+          Printf.sprintf
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             let g = fun u -> let rec f = fun x -> x in %s\n"
+            (wrap_letrec_tuples d "(positive ?)"));
       (* Two branching siblings: the first branching sibling still re-walks when
          a later sibling also branches. *)
       let two_branch_reports, _ = run_hole_obs_test
@@ -2835,8 +2847,10 @@ let f_caller_dep_match = fun u b -> ((fun k -> k) (fun z -> positive z)) (match 
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let at_least : ∀n, m[m ≤ n]. Integer n → Integer m → Bool = "fun _ _ -> true"
 external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+external let invoke : ∀a, b. (a → b) → a → b = "fun f x -> f x"
 datatype Box : type
 datacons Box : ∀a. a ⟶ Box a
+external let invoke_box : ∀n[n ≤ 10]. Box (Integer n → Bool) → Integer n → Bool = "fun (Box k) x -> k x"
 let f_cb_bare = fun u -> let cb = fun k -> k ? in cb positive
 let f_cb_partial = fun u -> let cb = fun k -> k ? in cb (at_least 0)
 let f_let_bare = fun u -> let g = positive in g ?
@@ -2847,6 +2861,8 @@ let f_letrec_cb = fun u -> let rec pos : ∀n[0 ≤ n]. Integer n → Bool = fun
 let f_letrec_caller = fun u -> let rec cb = fun k -> k ? in cb positive
 let f_letrec_ap_bare = fun u -> let h = positive in let rec ap = fun f x -> f x in ap h ?
 let f_letrec_cap_cb = fun u -> let cb = fun k -> let rec ap = fun x -> k x in ap ? in cb positive
+let f_opaque_invoke_bare = fun u -> let h = positive in let rec ap = fun f x -> invoke f x in ap h ?
+let f_opaque_invoke_box = fun u -> let boxed = Box positive in invoke_box boxed ?
 let f_tuple_cb = fun u -> let cb = fun (k, _) -> k ? in cb (positive, 0)
 let f_box_cb = fun u -> let Box k = Box positive in k ?
 let f_tuple_id_cb = fun u -> let (id, _) = ((fun x -> x), 0) in let cb = fun k -> k ? in cb (id positive)
@@ -2867,19 +2883,19 @@ let f_sat_clamp_arg = fun u -> let x = clamp u in at_least ? x
 let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in at_least ? y
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 28 (List.length rs);
+      assert_equal ~printer:string_of_int 30 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "bare callback %d" i)
             "constrained function passed as a callback" (List.nth rs i))
-        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12];
+        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14];
       List.iter (fun (label, idx) ->
           assert_hole_unavail label "unresolved branch" (List.nth rs idx))
         [
-          "destructured lambda callback", 13;
-          "destructured higher-order callback", 14;
-          "letrec applying lambda callback", 15;
-          "letrec capturing lambda callback", 16;
-          "letrec returning lambda callback", 17;
+          "destructured lambda callback", 15;
+          "destructured higher-order callback", 16;
+          "letrec applying lambda callback", 17;
+          "letrec capturing lambda callback", 18;
+          "letrec returning lambda callback", 19;
         ];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
@@ -2890,19 +2906,20 @@ let f_branch_int_arg = fun b -> let y = match b with True -> 0 | False -> 0 in a
           assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
             (Holes.atoms_str r.Holes.requires))
         [
-          "f_cb_eta", 18, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply", 19, Some "Integer n", ["0 ≤ n"];
-          "f_inline_apply_tuple", 20, Some "Integer n", ["0 ≤ n"];
-          "f_param_cb", 21, None, [];
-          "f_ignored_bare", 22, None, [];
-          "f_letrec_direct", 23, Some "Integer n", ["0 ≤ n"];
-          "f_letrec_keep", 24, None, [];
-          "f_letrec_zero_arg", 25, Some "Integer n", ["0 ≤ n"];
-          "f_sat_clamp_arg", 26, Some "Integer i", ["k ≤ i"];
-          "f_branch_int_arg", 27, Some "Integer n", ["0 ≤ n"];
+          "f_cb_eta", 20, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply", 21, Some "Integer n", ["0 ≤ n"];
+          "f_inline_apply_tuple", 22, Some "Integer n", ["0 ≤ n"];
+          "f_param_cb", 23, None, [];
+          "f_ignored_bare", 24, None, [];
+          "f_letrec_direct", 25, Some "Integer n", ["0 ≤ n"];
+          "f_letrec_keep", 26, None, [];
+          "f_letrec_zero_arg", 27, Some "Integer n", ["0 ≤ n"];
+          "f_sat_clamp_arg", 28, Some "Integer i", ["k ≤ i"];
+          "f_branch_int_arg", 29, Some "Integer n", ["0 ≤ n"];
         ]);
   "#543: attachment targets through invoked local closures report Unavailable" >:: (fun () ->
       let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+external let invoke : ∀a, b. (a → b) → a → b = "fun f x -> f x"
 datatype W : int
 datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
 datatype Box : type
@@ -2915,6 +2932,7 @@ let f_passed_local = fun u -> positive ((fun k -> k 0) (fun x -> ?))
 let f_ctor_local = fun u -> Wrap (let g = fun x -> ? in g 0)
 let f_letrec_local = fun u -> let rec g = fun x -> ? in positive (g 0)
 let f_letrec_self = fun u -> let rec g = fun use -> let _ = use (fun x -> g (fun y -> True)) in ? in g (fun again -> positive (again 0))
+let f_opaque_invoke_local = fun u -> let rec ap = fun f -> invoke f 0 in let g = fun x -> ? in positive (ap g)
 let f_tuple_destruct = fun u -> let g = fun x -> ? in let (h, _) = (g, 0) in positive (h 0)
 let f_box_destruct = fun u -> let g = fun x -> ? in let Box h = Box g in positive (h 0)
 let f_tuple_ho_arg = fun u -> let (call, _) = ((fun f -> f 0), 0) in let g = fun x -> ? in positive (call g)
@@ -2925,11 +2943,11 @@ let f_uninvoked_destruct = fun u -> let g = fun x -> ? in let (h, y) = (g, 0) in
 let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 17 (List.length rs);
+      assert_equal ~printer:string_of_int 18 (List.length rs);
       List.iter (fun i ->
           assert_hole_unavail (Printf.sprintf "invoked local closure %d" i)
             "invoked local closure" (List.nth rs i))
-        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11];
+        [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11; 12];
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
           assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
@@ -2939,11 +2957,11 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
           assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
             (Holes.atoms_str r.Holes.requires))
         [
-          "f_inline_lam", 12, Some "Integer n", ["0 ≤ n"];
-          "f_uninvoked_local", 13, None, [];
-          "f_uninvoked_letrec", 14, None, [];
-          "f_uninvoked_destruct", 15, None, [];
-          "f_tuple_local", 16, Some "Integer n", ["0 ≤ n"];
+          "f_inline_lam", 13, Some "Integer n", ["0 ≤ n"];
+          "f_uninvoked_local", 14, None, [];
+          "f_uninvoked_letrec", 15, None, [];
+          "f_uninvoked_destruct", 16, None, [];
+          "f_tuple_local", 17, Some "Integer n", ["0 ≤ n"];
         ]);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :
