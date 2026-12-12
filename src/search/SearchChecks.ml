@@ -254,379 +254,171 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
     let is_linear_num = function
       | (NumDefs.Eq _ | NumDefs.Leq _) as a -> not (NumDefs.is_nonlinear_atom a)
       | NumDefs.Opti _ | NumDefs.Subopti _ -> false in
-    (* Eliminate existential [Num_sort] variables before existential [Int_sort]
-       variables, and both before universals, so constrained real existential
-       witnesses project completely onto the remaining integer witnesses and
-       universal parameters. *)
+    (* Eliminate existentials before universals, and within each quantifier
+       block eliminate [Num_sort] before [Int_sort] (matching [NumLogic.ml])
+       so mixed equations like [2*y = i] resolve [y] into [i] instead of
+       rewriting an integer parameter into a rational one. *)
     let num_cmp_v v1 v2 =
       if v1 = v2 then 0
       else
         let u1 = is_uni v1 and u2 = is_uni v2 in
         if u1 <> u2 then (if u1 then 1 else -1)
-        else if not u1 then
+        else
           let n1 = var_sort v1 = Num_sort and n2 = var_sort v2 = Num_sort in
           if n1 <> n2 then (if n1 then -1 else 1)
-          else compare v1 v2
-        else compare v1 v2 in
+          else compare v1 v2 in
     let num_cmp_w = NumLogic.order_rows num_cmp_v in
     let charge = NumLogic.row_charge (Some max_rows) in
-    let check_int_divisibility ~lin_prem ~lin_concl =
-      if lin_concl = [] then ()
-      else
-        let eqs, ineqs, _, _ =
+    (* Narrow fail-closed integer-witness check on rigid branches:
+       validate exact congruences only when an existential [Int_sort] witness
+       is fixed by one pure-integer equation (with integer-coefficient
+       existential shifts only) or bounded by parallel pure-integer universal
+       bounds (or trivially inhabited by an exact integer endpoint or width >= 1).
+       Any other existential [Int_sort] shape (non-parallel fractional bounds,
+       real universals or real existentials in integer equations, coupled
+       fractional integer equations, or conclusion extrema/nonlinear atoms over
+       existential integers) fails closed rather than accepting on rational
+       reasoning alone. *)
+    let check_int_divisibility ~lin_prem ~lin_concl ~extra_concl =
+      let eqs, ineqs, _, _ =
+        if lin_concl = [] then NumDefs.MonMap.empty, NumDefs.MonMap.empty, [], []
+        else
           try
             NumLogic.solve ~round_int:true ~charge ~cnj:(lin_prem @ lin_concl)
               ~cmp_v:num_cmp_v ~cmp_w:num_cmp_w (fun _ -> false)
           with NumDefs.Projection_limit _ ->
             raise (NoAnswer (Num_sort, "Residual numeric constraint exceeded projection limit",
                              None, Terms.formula_loc (NumLogic.formula_of_sort lin_concl))) in
-        (* Eliminate [Num_sort] variables before [Int_sort] ones when solving
-           [lin_prem] so real parameters pinned to integer expressions (such as
-           [x = n] or [x <= n /\ n <= x]) simplify directly to integer forms. *)
-        let prem_cmp_v v1 v2 =
-          if v1 = v2 then 0
-          else
-            let n1 = var_sort v1 = Num_sort and n2 = var_sort v2 = Num_sort in
-            if n1 <> n2 then (if n1 then -1 else 1)
-            else
-              let u1 = is_uni v1 and u2 = is_uni v2 in
-              if u1 <> u2 then (if u1 then 1 else -1)
-              else compare v1 v2 in
-        let prem_cmp_w = NumLogic.order_rows prem_cmp_v in
-        let prem_eqs, prem_ineqs, _, _ =
+      let all_int_lin mons =
+        List.for_all (function ([v], _) -> var_sort v = Int_sort | _ -> false) mons in
+      let all_int_uni mons =
+        List.for_all (function
+            | ([v], _) -> is_uni v && var_sort v = Int_sort
+            | _ -> false)
+          mons in
+      let is_exact_int_w (mons, _, _ as w) =
+        all_int_lin mons && Num.eq_num (NumLogic.denom_w w) (Num.Int 1) in
+      let fail_unsupported lc =
+        raise (NoAnswer (Num_sort,
+                         "Residual integer witness constraint is outside supported congruence shapes",
+                         None, lc)) in
+      let lcm_big a b =
+        if Big_int.eq_big_int a Big_int.zero_big_int then b
+        else if Big_int.eq_big_int b Big_int.zero_big_int then a
+        else
+          Big_int.mult_big_int
+            (Big_int.div_big_int a (Big_int.gcd_big_int a b)) b in
+      let check_congruence ~d ~max_r ~d_w lc =
+        let ce_exists =
           try
-            NumLogic.solve ~round_int:true ~charge ~cnj:lin_prem
-              ~cmp_v:prem_cmp_v ~cmp_w:prem_cmp_w (fun _ -> false)
-          with NumDefs.Projection_limit _ ->
-            raise (NoAnswer (Num_sort, "Branch numeric premise exceeded projection limit",
-                             None, Terms.formula_loc (NumLogic.formula_of_sort lin_prem))) in
-        let simplify_w w =
-          NumLogic.subst_w ~cmp_v:prem_cmp_v prem_eqs
-            (NumLogic.norm_w ~cmp_v:prem_cmp_v w) in
-        let all_int_w (mons, _, _) =
-          List.for_all (function
-              | ([v], _) -> var_sort v = Int_sort
+            let d_rhs = NumLogic.expand_w d_w in
+            let q_v = fresh_var Int_sort and r_v = fresh_var Int_sort in
+            let d_q = NumLogic.expand_mon_term d [q_v] in
+            let max_r_t = NumLogic.expand_w ([], max_r, lc) in
+            let ce =
+              NumDefs.Eq (d_rhs, NumDefs.add d_q (NumDefs.Lin (1, 1, r_v)), lc)
+              :: NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Lin (1, 1, r_v), lc)
+              :: NumDefs.Leq (NumDefs.Lin (1, 1, r_v), max_r_t, lc)
+              :: lin_prem in
+            NumLogic.satisfiable_sorted_charged ~charge ~on_limit:true ce
+          with Failure _ | NumDefs.Projection_limit _ -> true in
+        if ce_exists then
+          raise (NoAnswer (Num_sort,
+                           "Residual integer divisibility constraint not implied by branch premise",
+                           None, lc)) in
+      let same_mons_list m1 m2 =
+        List.length m1 = List.length m2
+        && List.for_all2 (fun (a, ca) (b, cb) -> a = b && Num.eq_num ca cb) m1 m2 in
+      NumDefs.MonMap.iter (fun m (mons, cst, lc) ->
+          match NumDefs.Mon.as_var m with
+          | Some k when not (is_uni k) && var_sort k = Int_sort ->
+            if not (List.for_all (function ([_], _) -> true | _ -> false) mons) then
+              fail_unsupported lc;
+            let uni_mons, ex_mons =
+              List.partition (function ([v], _) -> is_uni v | _ -> false) mons in
+            if not (all_int_uni uni_mons)
+               || not (List.for_all (function
+                   | ([v], c) -> var_sort v = Int_sort && Num.is_integer_num c
+                   | _ -> false) ex_mons)
+            then
+              fail_unsupported lc;
+            let w_uni = uni_mons, cst, lc in
+            let d = NumLogic.denom_w w_uni in
+            if Num.gt_num d (Num.Int 1) then
+              let d_w = NumLogic.mult d w_uni in
+              let max_r = Num.sub_num d (Num.Int 1) in
+              check_congruence ~d ~max_r ~d_w lc
+          | _ -> ())
+        eqs;
+      NumDefs.MonMap.iter (fun m (wl, wr) ->
+          match NumDefs.Mon.as_var m with
+          | Some k when not (is_uni k) && var_sort k = Int_sort ->
+            NumLogic.CombMap.iter (fun mons_l (cst_l, lc_l) ->
+                NumLogic.CombMap.iter (fun mons_r (cst_r, _lc_r) ->
+                    let w_l = mons_l, cst_l, lc_l in
+                    let w_r = mons_r, cst_r, lc_l in
+                    if is_exact_int_w w_l || is_exact_int_w w_r then ()
+                    else if same_mons_list mons_l mons_r && all_int_uni mons_l then (
+                      let gap = Num.sub_num cst_r cst_l in
+                      if Num.ge_num gap (Num.Int 1) then ()
+                      else if Num.ge_num gap (Num.Int 0) then (
+                        let d_l = Num.big_int_of_num (NumLogic.denom_w w_l) in
+                        let d_r = Num.big_int_of_num (NumLogic.denom_w w_r) in
+                        let d_num = Num.num_of_big_int (lcm_big d_l d_r) in
+                        if Num.gt_num d_num (Num.Int 1) then
+                          let c = Num.mult_num d_num gap in
+                          let max_r = Num.sub_num (Num.sub_num d_num (Num.Int 1)) c in
+                          if Num.ge_num max_r (Num.Int 1) then
+                            let d_w = NumLogic.mult d_num w_l in
+                            check_congruence ~d:d_num ~max_r ~d_w lc_l)
+                      else fail_unsupported lc_l)
+                    else fail_unsupported lc_l)
+                  wr)
+              wl
+          | _ -> ())
+        ineqs;
+      (* For conclusion extrema mentioning an existential [Int_sort] witness
+         (after substituting exact universal integer equations), allow only
+         pure-[Int_sort] integer-constant arms where every existential
+         integer has unit coefficient [+/-1]; fail closed on every other
+         conclusion extremum (such as [n = min(2*k, 4*k)]). Nonlinear
+         [Eq]/[Leq] conclusions stay outside this check as in round 1. *)
+      let concl_extrema =
+        List.filter (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false)
+          extra_concl in
+      if concl_extrema <> [] then (
+        let exact_uni_eqs =
+          NumDefs.MonMap.filter (fun m (mons, _, _ as w) ->
+              match NumDefs.Mon.as_var m with
+              | Some k when not (is_uni k) && var_sort k = Int_sort ->
+                all_int_uni mons && Num.eq_num (NumLogic.denom_w w) (Num.Int 1)
               | _ -> false)
-            mons in
-        let lcm_big a b =
-          if Big_int.eq_big_int a Big_int.zero_big_int then b
-          else if Big_int.eq_big_int b Big_int.zero_big_int then a
-          else
-            Big_int.mult_big_int
-              (Big_int.div_big_int a (Big_int.gcd_big_int a b)) b in
-        (* An interval [[w_l, w_r]] admits no integer at a premise point iff
-           some integer [q] satisfies [q < w_l /\ w_r < q + 1]. When both bounds
-           simplify to pure [Int_sort] forms, clearing denominators by [d] gives
-           the exact closed integer query [d*q + 1 <= d*w_l /\ d*w_r <= d*q + d - 1].
-           When any [Num_sort] variable remains, eliminate all [Num_sort]
-           variables by mixed strict/closed Fourier-Motzkin projection, tighten
-           the resulting pure-integer rows with [round_integer_row], and test
-           integer feasibility. *)
-        let check_interval_gap ~w_l ~w_r lc =
-          let w_l' = simplify_w w_l in
-          let w_r' = simplify_w w_r in
-          if all_int_w w_l' && all_int_w w_r' then (
-            let d_l = Num.big_int_of_num (NumLogic.denom_w w_l') in
-            let d_r = Num.big_int_of_num (NumLogic.denom_w w_r') in
-            let d = Num.num_of_big_int (lcm_big d_l d_r) in
-            if Num.gt_num d (Num.Int 1) then (
-              let ce_exists =
-                try
-                  let d_l_t = NumLogic.expand_w (NumLogic.mult d w_l') in
-                  let d_u_t = NumLogic.expand_w (NumLogic.mult d w_r') in
-                  let q_v = fresh_var Int_sort in
-                  let d_q = NumLogic.expand_mon_term d [q_v] in
-                  let d_m1 = NumLogic.expand_w ([], Num.sub_num d (Num.Int 1), lc) in
-                  let ce =
-                    NumDefs.Leq (NumDefs.add d_q (NumDefs.Cst (1, 1)), d_l_t, lc)
-                    :: NumDefs.Leq (d_u_t, NumDefs.add d_q d_m1, lc)
-                    :: lin_prem in
-                  NumLogic.satisfiable_sorted_charged ~charge ~on_limit:true ce
-                with Failure _ | NumDefs.Projection_limit _ -> true in
-              if ce_exists then
-                raise (NoAnswer (Num_sort,
-                                 "Residual integer divisibility constraint not implied by branch premise",
-                                 None, lc))))
-          else (
-            let ce_exists =
-              try
-                let q_v = fresh_var Int_sort in
-                let q_w = ([[q_v], Num.Int 1], Num.Int 0, lc) in
-                let q_lt_l = NumLogic.diff ~cmp_v:prem_cmp_v q_w w_l' in
-                let r_lt_qp1 =
-                  NumLogic.diff ~cmp_v:prem_cmp_v w_r'
-                    (NumLogic.sum_w ~cmp_v:prem_cmp_v q_w ([], Num.Int 1, lc)) in
-                let init_rows =
-                  (true, q_lt_l) :: (true, r_lt_qp1)
-                  :: List.map (fun w -> (false, NumLogic.norm_w ~cmp_v:prem_cmp_v w))
-                       (NumLogic.unsolve prem_ineqs) in
-                let add_row acc (s, (mons, cst, wlc)) =
-                  if mons = [] then (
-                    if (s && Num.ge_num cst (Num.Int 0))
-                       || (not s && Num.gt_num cst (Num.Int 0))
-                    then raise (Contradiction (Num_sort, "No integer gap counterexample", None, wlc))
-                    else acc)
-                  else
-                    NumLogic.CombMap.update mons (function
-                        | None -> Some (s, cst, wlc)
-                        | Some (s0, cst0, lc0) ->
-                          let cmp = Num.compare_num cst cst0 in
-                          if cmp > 0 || (cmp = 0 && s && not s0) then Some (s, cst, wlc)
-                          else Some (s0, cst0, lc0))
-                      acc in
-                let rows_of_map m =
-                  NumLogic.CombMap.fold (fun mons (s, cst, wlc) acc ->
-                      (s, (mons, cst, wlc)) :: acc)
-                    m [] in
-                let normalize_rows rs =
-                  rows_of_map (List.fold_left add_row NumLogic.CombMap.empty rs) in
-                let elim_num_var rs x =
-                  let pos, neg, zero =
-                    List.fold_left (fun (p, n, z) (s, (mons, _, _ as w)) ->
-                        match List.assoc_opt [x] mons with
-                        | None -> (p, n, (s, w) :: z)
-                        | Some c when Num.gt_num c (Num.Int 0) ->
-                          let w' = NumLogic.mult (Num.div_num (Num.Int 1) c) w in
-                          ((s, w') :: p, n, z)
-                        | Some c ->
-                          let w' = NumLogic.mult (Num.div_num (Num.Int (-1)) c) w in
-                          (p, (s, w') :: n, z))
-                      ([], [], []) rs in
-                  charge (List.length pos * List.length neg);
-                  let acc = List.fold_left add_row NumLogic.CombMap.empty zero in
-                  let acc =
-                    List.fold_left (fun acc (s_n, w_n) ->
-                        List.fold_left (fun acc (s_p, w_p) ->
-                            let w' = NumLogic.sum_w ~cmp_v:prem_cmp_v w_n w_p in
-                            add_row acc (s_n || s_p, w'))
-                          acc pos)
-                      acc neg in
-                  rows_of_map acc in
-                let init_rows = normalize_rows init_rows in
-                let num_vars =
-                  List.fold_left (fun acc (_, w) ->
-                      VarSet.union acc
-                        (VarSet.filter (fun v -> var_sort v = Num_sort) (NumLogic.fvs_w w)))
-                    VarSet.empty init_rows in
-                let int_rows =
-                  VarSet.fold (fun x rs -> elim_num_var rs x) num_vars init_rows in
-                let int_ineqs =
-                  List.map (fun (s, (_, _, wlc as w)) ->
-                      let w_closed = NumLogic.round_integer_row ~strict:s w in
-                      NumDefs.Leq (NumLogic.expand_w w_closed, NumDefs.Cst (0, 1), wlc))
-                    int_rows in
-                let prem_int_eqs =
-                  NumDefs.MonMap.fold (fun m (_, _, elc as ew) acc ->
-                      match NumDefs.Mon.as_var m with
-                      | Some v when var_sort v = Int_sort ->
-                        NumDefs.Eq (NumLogic.expand_mon_term (Num.Int 1) m,
-                                    NumLogic.expand_w ew, elc) :: acc
-                      | _ -> acc)
-                    prem_eqs [] in
-                NumLogic.satisfiable_sorted_charged ~charge ~on_limit:true
-                  (prem_int_eqs @ int_ineqs)
-              with
-              | Contradiction _ -> false
-              | Failure _ | NumDefs.Projection_limit _ -> true in
-            if ce_exists then
-              raise (NoAnswer (Num_sort,
-                               "Residual integer divisibility constraint not implied by branch premise",
-                               None, lc))) in
-        (* Decouple all existential [Int_sort] equations [A * e = w(u)] by
-           unimodular integer row/column elimination (Smith/block-diagonal
-           normal form) so coupled congruences sharing an existential integer
-           (such as [2*k - l = n /\ 2*j - l = n + 1]) reduce to independent
-           divisibility obligations [s_i * e'_i = w'_i(u)]. *)
-        let coupled_rows = ref [] in
-        NumDefs.MonMap.iter (fun m (mons, cst, lc) ->
-            match NumDefs.Mon.as_var m with
-            | Some k when not (is_uni k) && var_sort k = Int_sort ->
-              if List.for_all (function ([_], _) -> true | _ -> false) mons then (
-                let uni_mons, ex_mons =
-                  List.partition (function
-                      | ([v], _) -> is_uni v
-                      | _ -> false)
-                    mons in
-                if List.for_all (function
-                    | ([v], _) -> var_sort v = Int_sort
-                    | _ -> false) ex_mons
-                then (
-                  let w_uni = uni_mons, cst, lc in
-                  if ex_mons = [] then
-                    check_interval_gap ~w_l:w_uni ~w_r:w_uni lc
-                  else (
-                    let d_ex = NumLogic.denom_w (ex_mons, Num.Int 0, lc) in
-                    let coeffs =
-                      (k, Num.big_int_of_num d_ex)
-                      :: List.map (function
-                          | ([v], c) ->
-                            v, Big_int.minus_big_int
-                                 (Num.big_int_of_num (Num.mult_num d_ex c))
-                          | _ -> assert false)
-                        ex_mons in
-                    let rhs_w = simplify_w (NumLogic.mult d_ex w_uni) in
-                    coupled_rows := (coeffs, rhs_w, lc) :: !coupled_rows;
-                    (* If [k = c * l + w_uni] links [k] to a single bounded
-                       existential integer [l] with fractional [c], project
-                       [l]'s universal bounds onto [k]. *)
-                    (match ex_mons with
-                     | [([l], c)] when not (Num.is_integer_num c) ->
-                       (match NumDefs.MonMap.find_opt [l] ineqs with
-                        | None -> ()
-                        | Some (wl_l, wr_l) ->
-                          let all_uni_lin ms =
-                            List.for_all (function ([v], _) -> is_uni v | _ -> false) ms in
-                          let w_uni_p = simplify_w w_uni in
-                          let project_b (ms, c_b, lc_b) =
-                            NumLogic.sum_w ~cmp_v:prem_cmp_v
-                              (NumLogic.mult c (simplify_w (ms, c_b, lc_b))) w_uni_p in
-                          NumLogic.CombMap.iter (fun ms_l (c_l, lc_l) ->
-                              if all_uni_lin ms_l then
-                                NumLogic.CombMap.iter (fun ms_r (c_r, _lc_r) ->
-                                    if all_uni_lin ms_r then
-                                      let b_l = project_b (ms_l, c_l, lc_l) in
-                                      let b_r = project_b (ms_r, c_r, lc_l) in
-                                      if Num.gt_num c (Num.Int 0) then
-                                        check_interval_gap ~w_l:b_l ~w_r:b_r lc
-                                      else
-                                        check_interval_gap ~w_l:b_r ~w_r:b_l lc)
-                                  wr_l)
-                            wl_l)
-                     | _ -> ()))))
-            | _ -> ())
-          eqs;
-        (match List.rev !coupled_rows with
-         | [] -> ()
-         | rows ->
-           let col_tbl = Hashtbl.create 16 in
-           let col_idx v =
-             match Hashtbl.find_opt col_tbl v with
-             | Some i -> i
-             | None ->
-               let i = Hashtbl.length col_tbl in
-               Hashtbl.add col_tbl v i; i in
-           List.iter (fun (cs, _, _) ->
-               List.iter (fun (v, _) -> ignore (col_idx v)) cs)
-             rows;
-           let r = List.length rows and m = Hashtbl.length col_tbl in
-           let mat = Array.make_matrix r m Big_int.zero_big_int in
-           let rhs = Array.make r ([], Num.Int 0, dummy_loc) in
-           let locs = Array.make r dummy_loc in
-           List.iteri (fun i (cs, w, lc) ->
-               List.iter (fun (v, c) -> mat.(i).(col_idx v) <- c) cs;
-               rhs.(i) <- w;
-               locs.(i) <- lc)
-             rows;
-           let is_zero x = Big_int.eq_big_int x Big_int.zero_big_int in
-           let swap_rows i j =
-             if i <> j then (
-               let t = mat.(i) in mat.(i) <- mat.(j); mat.(j) <- t;
-               let tr = rhs.(i) in rhs.(i) <- rhs.(j); rhs.(j) <- tr;
-               let tl = locs.(i) in locs.(i) <- locs.(j); locs.(j) <- tl) in
-           let swap_cols c1 c2 =
-             if c1 <> c2 then
-               for i = 0 to r - 1 do
-                 let t = mat.(i).(c1) in
-                 mat.(i).(c1) <- mat.(i).(c2);
-                 mat.(i).(c2) <- t
-               done in
-           let negate_row i =
-             for j = 0 to m - 1 do
-               mat.(i).(j) <- Big_int.minus_big_int mat.(i).(j)
-             done;
-             rhs.(i) <- NumLogic.mult (Num.Int (-1)) rhs.(i) in
-           let add_row_mult i j q =
-             if not (is_zero q) then (
-               for c = 0 to m - 1 do
-                 mat.(j).(c) <- Big_int.add_big_int mat.(j).(c)
-                                  (Big_int.mult_big_int q mat.(i).(c))
-               done;
-               rhs.(j) <- NumLogic.sum_w ~cmp_v:prem_cmp_v rhs.(j)
-                            (NumLogic.mult (Num.num_of_big_int q) rhs.(i))) in
-           let add_col_mult c1 c2 q =
-             if not (is_zero q) then
-               for i = 0 to r - 1 do
-                 mat.(i).(c2) <- Big_int.add_big_int mat.(i).(c2)
-                                   (Big_int.mult_big_int q mat.(i).(c1))
-               done in
-           let lim = min r m in
-           (try
-              for piv = 0 to lim - 1 do
-                let rec step () =
-                  let best = ref None in
-                  for i = piv to r - 1 do
-                    for j = piv to m - 1 do
-                      let v = mat.(i).(j) in
-                      if not (is_zero v) then (
-                        let av = Big_int.abs_big_int v in
-                        match !best with
-                        | Some (_, _, bv) when Big_int.ge_big_int av bv -> ()
-                        | _ -> best := Some (i, j, av))
-                    done
-                  done;
-                  match !best with
-                  | None -> ()
-                  | Some (bi, bj, _) ->
-                    charge 1;
-                    swap_rows piv bi;
-                    swap_cols piv bj;
-                    if Big_int.lt_big_int mat.(piv).(piv) Big_int.zero_big_int then
-                      negate_row piv;
-                    let p = mat.(piv).(piv) in
-                    let cleared = ref true in
-                    for i = piv + 1 to r - 1 do
-                      if not (is_zero mat.(i).(piv)) then (
-                        let q, rem = Big_int.quomod_big_int mat.(i).(piv) p in
-                        add_row_mult piv i (Big_int.minus_big_int q);
-                        if not (is_zero rem) then cleared := false)
-                    done;
-                    for j = piv + 1 to m - 1 do
-                      if not (is_zero mat.(piv).(j)) then (
-                        let q, rem = Big_int.quomod_big_int mat.(piv).(j) p in
-                        add_col_mult piv j (Big_int.minus_big_int q);
-                        if not (is_zero rem) then cleared := false)
-                    done;
-                    if not !cleared then step () in
-                step ()
-              done
-            with NumDefs.Projection_limit _ ->
-              raise (NoAnswer (Num_sort,
-                               "Coupled integer divisibility check exceeded row budget",
-                               None, locs.(0))));
-           for piv = 0 to lim - 1 do
-             let s = Big_int.abs_big_int mat.(piv).(piv) in
-             if not (is_zero s) then (
-               let w_div =
-                 NumLogic.mult (Num.div_num (Num.Int 1) (Num.num_of_big_int s))
-                   rhs.(piv) in
-               check_interval_gap ~w_l:w_div ~w_r:w_div locs.(piv))
-           done);
-        let same_mons_list m1 m2 =
-          List.length m1 = List.length m2
-          && List.for_all2 (fun (a, ca) (b, cb) -> a = b && Num.eq_num ca cb) m1 m2 in
-        NumDefs.MonMap.iter (fun m (wl, wr) ->
-            match NumDefs.Mon.as_var m with
-            | Some k when not (is_uni k) && var_sort k = Int_sort ->
-              let all_linear mons =
-                List.for_all (function ([_], _) -> true | _ -> false) mons in
-              NumLogic.CombMap.iter (fun mons_l (cst_l, lc_l) ->
-                  if all_linear mons_l then
-                    let uni_l, ex_l =
-                      List.partition (function ([v], _) -> is_uni v | _ -> false) mons_l in
-                    if List.for_all (function ([v], _) -> var_sort v = Int_sort | _ -> false) ex_l then
-                      NumLogic.CombMap.iter (fun mons_r (cst_r, _lc_r) ->
-                          if all_linear mons_r then
-                            let uni_r, ex_r =
-                              List.partition (function ([v], _) -> is_uni v | _ -> false) mons_r in
-                            if same_mons_list ex_l ex_r then (
-                              let d_ex = NumLogic.denom_w (ex_l, Num.Int 0, lc_l) in
-                              let w_l = NumLogic.mult d_ex (uni_l, cst_l, lc_l) in
-                              let w_r = NumLogic.mult d_ex (uni_r, cst_r, lc_l) in
-                              check_interval_gap ~w_l ~w_r lc_l))
-                        wr)
-                wl
-            | _ -> ())
-          ineqs in
+            eqs in
+        let ex_int_in_vs vs =
+          VarSet.exists (fun v -> not (is_uni v) && var_sort v = Int_sort) vs in
+        let unit_int_arm (mons, cst, _) =
+          Num.is_integer_num cst
+          && List.for_all (function
+              | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
+                is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
+              | _ -> false) mons in
+        List.iter (fun a ->
+            let lc = Terms.formula_loc (NumLogic.formula_of_sort [a]) in
+            if NumDefs.is_nonlinear_atom a then (
+              if ex_int_in_vs
+                   (VarSet.filter (fun v -> not (NumDefs.MonMap.mem [v] exact_uni_eqs))
+                      (NumDefs.fvs_atom a))
+              then fail_unsupported lc)
+            else
+              match NumLogic.flatten ~cmp_v:num_cmp_v a with
+              | NumLogic.Opti_w (w1, w2) | NumLogic.Subopti_w (w1, w2) ->
+                let w1' = NumLogic.subst_w ~cmp_v:num_cmp_v exact_uni_eqs w1 in
+                let w2' = NumLogic.subst_w ~cmp_v:num_cmp_v exact_uni_eqs w2 in
+                if (ex_int_in_vs (NumLogic.fvs_w w1') || ex_int_in_vs (NumLogic.fvs_w w2'))
+                   && not (unit_int_arm w1' && unit_int_arm w2')
+                then fail_unsupported lc
+              | _ -> ())
+          concl_extrema) in
     List.iter (fun (br : Problem.raw_branch) ->
         let prem0 = Quantifier.sb_formula_pred ~readonly:true q false rol sol br.prem in
         let concl0 = Quantifier.sb_formula_pred ~readonly:true q true rol sol br.concl in
@@ -697,48 +489,11 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
                 raise (NoAnswer (Lattice_sort,
                                  "Residual lattice obligation has no witness under branch premise",
                                  None, LatticeLogic.formula_loc sep_concl.cnj_lat)));
-            if sep_concl.cnj_num <> [] then (
-              let lin_concl = List.filter is_linear_num sep_concl.cnj_num in
-              if lin_concl <> [] then (
-                let lin_prem = List.filter is_linear_num sep_prem.cnj_num in
-                let prem_extrema =
-                  List.filter (function
-                      | (NumDefs.Opti _ | NumDefs.Subopti _) as a ->
-                        not (NumDefs.is_nonlinear_atom a)
-                      | _ -> false)
-                    sep_prem.cnj_num in
-                try
-                  check_int_divisibility ~lin_prem ~lin_concl
-                with NoAnswer _ as exn when prem_extrema <> [] ->
-                  let arms =
-                    try
-                      let _, _, optis, suboptis =
-                        NumLogic.split_flatten ~cmp_v:num_cmp_v prem_extrema in
-                      let arms =
-                        NumLogic.choices ~cost:NumLogic.choice_expansion_cost
-                          ~charge ~cmp_v:num_cmp_v ~intro_cho_ineq:false
-                          optis suboptis in
-                      List.map (fun arm ->
-                          let arm_atoms =
-                            List.map (function
-                                | NumLogic.Eq_w (_, _, wlc as w) ->
-                                  NumDefs.Eq (NumLogic.expand_w w, NumDefs.Cst (0, 1), wlc)
-                                | NumLogic.Leq_w (_, _, wlc as w) ->
-                                  NumDefs.Leq (NumLogic.expand_w w, NumDefs.Cst (0, 1), wlc)
-                                | NumLogic.Opti_w _ | NumLogic.Subopti_w _ -> assert false)
-                              arm in
-                          arm_atoms @ lin_prem)
-                        arms
-                    with Failure _ | NumDefs.Projection_limit _ -> raise exn in
-                  List.iter (fun arm_prem ->
-                      let arm_live =
-                        try
-                          Aux.is_right (NumLogic.satisfiable ~max_rows arm_prem)
-                          && NumLogic.satisfiable_sorted_charged ~charge ~on_limit:true arm_prem
-                        with NumDefs.Projection_limit _ -> true in
-                      if arm_live then
-                        check_int_divisibility ~lin_prem:arm_prem ~lin_concl)
-                    arms))))
+            if sep_concl.cnj_num <> [] then
+              let lin_prem = List.filter is_linear_num sep_prem.cnj_num in
+              let lin_concl, extra_concl =
+                List.partition is_linear_num sep_concl.cnj_num in
+              check_int_divisibility ~lin_prem ~lin_concl ~extra_concl))
       brs
 
 module Make (L : sig val sorts : Sort.packed list end) = struct

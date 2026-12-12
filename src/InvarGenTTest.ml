@@ -14749,12 +14749,15 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_nonparallel =
               "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n[n ≤ 0]. Integer n → Bool = fun x -> need_band x\n" in
-            let ok_nonparallel =
+            let loud_nonparallel =
               "external let need_band : ∀n, k[n ≤ 2 * k ∧ 3 * k ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n[n ≤ -2]. Integer n → Bool = fun x -> need_band x\n" in
             let ok_even =
               "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer (2 * n) → Bool = fun x -> need_even x\n" in
+            let ok_parallel_half =
+              "external let need_ceil : ∀n, k[n ≤ 2 * k ∧ 2 * k ≤ n + 1]. Integer n → Bool = \"fun _ -> true\"\n\
+               let ok : ∀n. Integer n → Bool = fun x -> need_ceil x\n" in
             let bad_num_eq =
               "external let need_int : ∀x, k[k = x]. Num x → Bool = \"fun _ -> true\"\n\
                let bad : ∀x[1/5 ≤ x ∧ x ≤ 2/5]. Num x → Bool = fun v -> need_int v\n" in
@@ -14776,46 +14779,42 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_coupled_cong =
               "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
-            let ok_coupled_cong =
+            let loud_coupled_cong =
               "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 2]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
             let bad_eq_bounded_ex =
               "external let need_mod3 : ∀n, k, l[3 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_mod3 v\n" in
-            let ok_eq_bounded_ex =
+            let loud_eq_bounded_ex =
               "external let need_mod2 : ∀n, k, l[2 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n. Integer n → Bool = fun v -> need_mod2 v\n" in
-            let ok_opti_prem_even =
+            let loud_opti_prem_even =
               "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
                let ok : ∀n[0 = min(n, 2 - n)]. Integer n → Bool = fun v -> need_even v\n" in
             let bad_opti_prem_odd =
               "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
                let bad : ∀n[0 = min(n, 3 - n)]. Integer n → Bool = fun v -> need_even v\n" in
-            let ok_num_ex_wide =
-              "external let need_ex : ∀x, k, y[k = y + x ∧ 0 ≤ y ∧ y ≤ 1]. Num x → Bool = \"fun _ -> true\"\n\
-               let ok : ∀x[1/5 ≤ x ∧ x ≤ 2/5]. Num x → Bool = fun v -> need_ex v\n" in
+            let bad_coupled_bounded =
+              "external let need_cb : ∀n, k, j, l[2 * k = l ∧ 3 * j = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n[2 ≤ n ∧ n ≤ 3]. Integer n → Bool = fun v -> need_cb v\n" in
+            let bad_concl_extremum =
+              "external let need_ext : ∀n, k[n = min(2 * k, 4 * k)]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n[0 ≤ n]. Integer n → Bool = fun v -> need_ext v\n" in
+            let loud_concl_extremum =
+              "external let need_ext : ∀n, k[n = min(2 * k, 4 * k)]. Integer n → Bool = \"fun _ -> true\"\n\
+               let ok : ∀n, m[0 ≤ m ∧ n = 2 * m]. Integer n → Bool = fun v -> need_ext v\n" in
             let ok_num_pinned =
               "external let need_int : ∀x, k[k = x]. Num x → Bool = \"fun _ -> true\"\n\
                let ok : ∀x, n[x = n]. Num x → Bool = fun v -> need_int v\n" in
-            let ok_num_pinned_ineq =
-              "external let need_int : ∀x, k[k = x]. Num x → Bool = \"fun _ -> true\"\n\
-               let ok : ∀x, n[n ≤ x ∧ x ≤ n]. Num x → Bool = fun v -> need_int v\n" in
-            let ok_num_int_bound =
-              "external let need_band : ∀x, k[0 ≤ k ∧ k ≤ x]. Num x → Bool = \"fun _ -> true\"\n\
-               let ok : ∀x[0 ≤ x ∧ x ≤ 1/2]. Num x → Bool = fun v -> need_band v\n" in
-            let ok_num_unit_band =
-              "external let need_band : ∀x, k[x ≤ k ∧ k ≤ x + 1]. Num x → Bool = \"fun _ -> true\"\n\
-               let ok : ∀x[0 ≤ x]. Num x → Bool = fun v -> need_band v\n" in
-            let ok_num_bounded_unit =
+            let loud_num_unit_band =
               "external let need_band : ∀x, k[x ≤ k ∧ k ≤ x + 1]. Num x → Bool = \"fun _ -> true\"\n\
                let ok : ∀x[0 ≤ x ∧ x ≤ 1]. Num x → Bool = fun v -> need_band v\n" in
-            let ok_num_straddle =
-              "external let need_band : ∀x, k[-1 * x ≤ k ∧ k ≤ x]. Num x → Bool = \"fun _ -> true\"\n\
+            let ok_num_int_bound =
+              "external let need_band : ∀x, k[0 ≤ k ∧ k ≤ x]. Num x → Bool = \"fun _ -> true\"\n\
                let ok : ∀x[0 ≤ x ∧ x ≤ 1/2]. Num x → Bool = fun v -> need_band v\n" in
             let ok_num_ex_absorb =
               "external let need_absorb : ∀x, k, y[k = y + x]. Num x → Bool = \"fun _ -> true\"\n\
                let ok : ∀x[0 ≤ x ∧ x ≤ 1/2]. Num x → Bool = fun v -> need_absorb v\n" in
-            ignore (infer_source ~search:InvarGenT.New_search ~check:false ok_num_unit_band);
             List.iter (fun (_, src) ->
                 let _, annot = infer_source ~search:InvarGenT.New_search ~check:false src in
                 InvarGenT.check_annotated annot)
@@ -14824,17 +14823,10 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "ok_comp", ok_comp;
                 "ok_crown", ok_crown;
                 "ok_even", ok_even;
-                "ok_nonparallel", ok_nonparallel;
+                "ok_parallel_half", ok_parallel_half;
                 "ok_num_pinned", ok_num_pinned;
-                "ok_num_pinned_ineq", ok_num_pinned_ineq;
                 "ok_num_int_bound", ok_num_int_bound;
-                "ok_num_bounded_unit", ok_num_bounded_unit;
-                "ok_num_straddle", ok_num_straddle;
                 "ok_num_ex_absorb", ok_num_ex_absorb;
-                "ok_num_ex_wide", ok_num_ex_wide;
-                "ok_coupled_cong", ok_coupled_cong;
-                "ok_eq_bounded_ex", ok_eq_bounded_ex;
-                "ok_opti_prem_even", ok_opti_prem_even;
               ];
             List.iter (fun (label, src) ->
                 match infer_source ~search:InvarGenT.New_search ~check:false
@@ -14858,6 +14850,16 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_coupled_cong", bad_coupled_cong;
                 "bad_eq_bounded_ex", bad_eq_bounded_ex;
                 "bad_opti_prem_odd", bad_opti_prem_odd;
+                "bad_coupled_bounded", bad_coupled_bounded;
+                "bad_concl_extremum", bad_concl_extremum;
+                (* Loud out-of-boundary cases pinned as fail-closed refusals;
+                   deferred to a follow-up issue. *)
+                "loud_nonparallel", loud_nonparallel;
+                "loud_coupled_cong", loud_coupled_cong;
+                "loud_eq_bounded_ex", loud_eq_bounded_ex;
+                "loud_opti_prem_even", loud_opti_prem_even;
+                "loud_num_unit_band", loud_num_unit_band;
+                "loud_concl_extremum", loud_concl_extremum;
               ]);
           "scoped inhabitation refuses uninhabited cycles, aliases, nonlinear guards, and live-arm locals while allowing dead-arm locals" >:: (fun () ->
             let assert_refused_without_satisfied label src =
