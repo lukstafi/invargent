@@ -1,0 +1,4 @@
+datatype Tower : int
+datacons Step : ∀n. Tower n ⟶ Tower (n+1)
+let rec root : ∀n. Tower n = Step root
+let view : Tower (-1) = match root with Step (Step x) -> x
