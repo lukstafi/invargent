@@ -34,3 +34,6 @@ import JCA.Programs.Select
 import JCA.Programs.Shift
 import JCA.Programs.Fresh
 import JCA.Programs.Premise
+import JCA.Programs.Replays
+import JCA.Programs.Example43
+import JCA.Programs.Alternatives
