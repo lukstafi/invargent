@@ -112,11 +112,24 @@ let with_horn_lattice_scope ~k_clause ~k_max k =
     if !horn_lattice_mode && k_clause < k_max then Some k_clause else None;
   Fun.protect ~finally:(fun () -> horn_lattice_scope := saved) k
 
-let lat_const_sym name = "|LC_" ^ escape name ^ "|"
-let lat_fn_sym name = "|LC_fn_" ^ escape name ^ "|"
-let lat_cex_sym name = "|LC_cex_" ^ escape name ^ "|"
+let contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
+  at 0
+
+let lat_const_prefix = "|LC_"
+let lat_const_sym name = lat_const_prefix ^ escape name ^ "|"
+let lat_fn_sym name = lat_const_prefix ^ "fn_" ^ escape name ^ "|"
+let lat_cex_sym name = lat_const_prefix ^ "cex_" ^ escape name ^ "|"
 let lat_leq_sym k = "lleq_k" ^ string_of_int k
 let lat_eq_sym k = "leq_k" ^ string_of_int k
+
+(** Whether SMT-LIB text printed by [Smt] names a declared lattice constant,
+    under either checker ([|LC_<c>|]) or Horn ([(|LC_fn_<c>| |LC_cex_<c>|)])
+    printing. Every lattice-constant symbol begins with [|LC_]. Variables,
+    constructors, order constants, and Horn predicates use other prefixes,
+    and [escape] encodes [|]. *)
+let mentions_lattice_constant text = contains text lat_const_prefix
 
 let rec lat_term = function
   | LatticeDefs.Bot -> "L_Bot"
@@ -487,7 +500,7 @@ let datatype_symbol tok =
   || String.starts_with ~prefix:"|T_" tok
   || String.starts_with ~prefix:"|Ex" tok
   || String.starts_with ~prefix:"|OC_" tok
-  || String.starts_with ~prefix:"|LC_" tok
+  || String.starts_with ~prefix:lat_const_prefix tok
   || String.starts_with ~prefix:"lleq_k" tok
   || String.starts_with ~prefix:"leq_k" tok
 
@@ -628,11 +641,6 @@ let assert_ s term = send s ("(assert " ^ term ^ ")")
 let declare_const s v =
   send s ("(declare-const " ^ var_sym v ^ " " ^ smt_sort (var_sort v) ^ ")");
   match valid_var v with Some g -> assert_ s g | None -> ()
-
-let contains s sub =
-  let n = String.length s and m = String.length sub in
-  let rec at i = i + m <= n && (String.sub s i m = sub || at (i + 1)) in
-  at 0
 
 (** Classification of a solver's [unknown] reason. *)
 type unknown_kind =
