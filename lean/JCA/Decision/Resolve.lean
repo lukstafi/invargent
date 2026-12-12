@@ -60,7 +60,7 @@ theorem trial_sound (inside : InputOnly (Source U) D) (premise : MGU D μ)
 
 theorem trial_complete (inside : InputOnly (Source U) D) (premise : MGU D μ)
     (joint : MGU (D ++ C) ν) (f : Frame U D C μ Y B) :
-    ∃ E ∈ candidates U ν, ∃ T, trial U base D C μ E = some T := by
+    ∃ E ∈ candidates U μ ν, ∃ T, trial U base D C μ E = some T := by
   obtain ⟨Z,T,small,keep⟩ := prune base joint f
   obtain ⟨E,m,valid,record⟩ := candidates_record base inside premise joint small keep
   have ext := small.extend valid
@@ -71,7 +71,7 @@ theorem trial_complete (inside : InputOnly (Source U) D) (premise : MGU D μ)
 
 def guess (U : Fin n → Prop) [DecidablePred U] (base : Tree rank)
     (D C : Constraint rank (Fin n)) (μ ν : Bodies rank n) :=
-  (candidates U ν).findSome? (trial U base D C μ)
+  (candidates U μ ν).findSome? (trial U base D C μ)
 
 theorem guess_sound (inside : InputOnly (Source U) D) (premise : MGU D μ)
     (yes : guess U base D C μ ν = some B) : ∃ η, Good U D C B η := by
