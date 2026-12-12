@@ -119,16 +119,21 @@ theorem certify_iff (t : Terms p) :
   · rintro ⟨fresh,sc,good⟩
     exact ⟨sc,fresh,fun w ρ => (D.pinned_iff sc w ρ).mpr (good _ (p.negative w) ρ)⟩
 
-theorem delivered {r : Reading} {d : Direction} {budget : Nat}
-    (fresh : D.Fresh) (ok : D.extract r budget d = some t) :
+theorem replay {r : Reading}
+    (fresh : D.Fresh) (ok : D.Solution r t) :
     D.certify t ∧ ∀ w ρ, D.request.Holds w ρ := by
-  obtain ⟨sc,good⟩ := D.extract_sound ok
+  obtain ⟨sc,good⟩ := ok
   have valid : D.certify t := by
     refine (D.certify_iff _).mpr ⟨fresh,sc,fun a neg => good a ?_⟩
     cases r
     · exact neg
     · exact a.binary_of_negative neg
   exact ⟨valid,fun w ρ => D.discharge sc _ _ (p.valid (Bool.and_eq_true_iff.mp valid).2 w ρ)⟩
+
+theorem delivered {r : Reading} {d : Direction} {budget : Nat}
+    (fresh : D.Fresh) (ok : D.extract r budget d = some t) :
+    D.certify t ∧ ∀ w ρ, D.request.Holds w ρ :=
+  D.replay fresh (D.extract_sound ok)
 
 end Task
 end InvarGenT.Lattice.Multi

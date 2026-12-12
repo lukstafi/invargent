@@ -43,3 +43,6 @@ import InvarGenT.Multi.DirectCorrect
 import InvarGenT.Multi.DirectExamples
 import InvarGenT.Multi.Sharing
 import InvarGenT.Multi.Linear
+import InvarGenT.Multi.Independent
+import InvarGenT.Multi.Solve
+import InvarGenT.Multi.Single
