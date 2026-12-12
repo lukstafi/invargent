@@ -57,3 +57,4 @@ import JCA.Direct
 import JCA.Front
 import JCA.GuardRun
 import JCA.LowerRun
+import JCA.Tandem.Force
