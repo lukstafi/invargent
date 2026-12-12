@@ -1,0 +1,1381 @@
+\documentclass[a4paper]{article}
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{fontspec,fancyvrb,newunicodechar}
+
+% Latin Modern Mono lacks the symbols that appear in InvarGenT listings.
+\newfontface\codesymbol{latinmodern-math.otf}
+\newunicodechar{⟶}{{\codesymbol\char"27F6}}
+\newunicodechar{→}{{\codesymbol\char"2192}}
+\newunicodechar{∃}{{\codesymbol\char"2203}}
+\newunicodechar{∀}{{\codesymbol\char"2200}}
+\newunicodechar{∧}{{\codesymbol\char"2227}}
+\newunicodechar{≤}{{\codesymbol\char"2264}}
+\newunicodechar{⊔}{{\codesymbol\char"2294}}
+\newunicodechar{⊓}{{\codesymbol\char"2293}}
+\newunicodechar{⊤}{{\codesymbol\char"22A4}}
+\newunicodechar{⊥}{{\codesymbol\char"22A5}}
+\newunicodechar{≰}{{\codesymbol\char"2270}}
+\DefineVerbatimEnvironment{code}{Verbatim}{fontsize=\small}
+
+\newcommand{\tmem}[1]{{\em #1\/}}
+\newcommand{\tmmathbf}[1]{\ensuremath{\boldsymbol{#1}}}
+\newcommand{\tmop}[1]{\ensuremath{\operatorname{#1}}}
+\newcommand{\tmstrong}[1]{\textbf{#1}}
+\newcommand{\tmverbatim}[1]{\texttt{#1}}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.2}
+\setlength{\emergencystretch}{2em}
+
+\begin{document}
+
+\title{InvarGenT: Manual}
+
+\author{
+  {\L}ukasz Stafiniak
+  \\ Institute of Computer Science\\
+  University of Wroc{\l}aw
+}
+
+\date{}
+\maketitle
+
+\begin{abstract}
+  InvarGenT is a proof-of-concept system for invariant generation by full type
+  inference with Guarded Algebraic Data Types and existential types encoded as
+  automatically generated GADTs. This user manual discusses motivating
+  examples, briefly presents the syntax of the InvarGenT language, and
+  describes the parameters of the inference process that can be passed to the
+  InvarGenT executable.
+\end{abstract}
+
+\section{Introduction}
+
+Type systems are an established natural deduction-style means to reason about
+programs. Dependent types can represent arbitrarily complex properties as they
+use the same language for both types and programs, the type of value returned
+by a function can itself be a function of the argument. Generalized Algebraic
+Data Types bring some of that expressivity to type systems that deal with
+data-types. Type systems with GADTs introduce the ability to reason about
+return type by case analysis of the input value, while keeping the benefits of
+a simple semantics of types, for example deciding equality between types can
+be very simple. Existential types hide some information conveyed in a type,
+usually when that information cannot be reconstructed in the type system. A
+part of the type will often fail to be expressible in the simple language of
+types, when the dependence on the input to the program is complex. GADTs
+express existential types by using local type variables for the hidden parts
+of the type encapsulated in a GADT.
+
+The InvarGenT type system for GADTs differs from more pragmatic approaches in
+mainstream functional languages in that we do not require any type annotations
+on expressions, even on recursive functions. The language of types includes
+linear equations and inequalities over integers and rational numbers, finite
+partial orders over declared elements, and open-world distributive lattices
+over declared generators.
+
+\section{Tutorial}
+
+The concrete syntax of InvarGenT is similar to that of OCaml. However, it does
+not currently cover records, the module system, objects, and polymorphic
+variant types. It supports higher-order functions, algebraic data-types
+including built-in tuple types, and linear pattern matching. It supports
+conjunctive patterns using the \tmverbatim{as} keyword, but it currently does
+not support disjunctive patterns. It currently has limited support for guarded
+patterns: after \tmverbatim{when}, only inequality \tmverbatim{<=} between
+values of the \tmverbatim{Integer} type are allowed.
+
+The first letter of a type variable gives its sort. The letters \tmverbatim{a
+b c r s t} are for \tmverbatim{type}, \tmverbatim{n k i j m l} for
+\tmverbatim{int}, \tmverbatim{x y z w} for \tmverbatim{num}, \tmverbatim{o p
+q} for \tmverbatim{order}, and \tmverbatim{e f g h} for \tmverbatim{lattice}.
+The remaining letters (\tmverbatim{d u v}) are reserved. A
+\tmverbatim{datatype} declaration names the sorts of the arguments of the
+type. For instance, \tmverbatim{datatype List : type * int} takes a type and
+an integer index. The datatype itself has sort \tmverbatim{type}. An integer
+affine term also fits in a \tmverbatim{num} position. A constraint can relate
+integer and rational variables.
+
+In examples here we use Unicode characters. For ASCII equivalents, take a
+quick look at the tables in the following section.
+
+We start with a simple example, a function that can compute a value from a
+representation of an expression -- a ready to use value whether it be
+\tmverbatim{Int} or \tmverbatim{Bool}. Prior to the introduction of GADT
+types, we could only implement a function \tmverbatim{eval : $\forall$a. Term
+a $\rightarrow$ Value} where, using OCaml syntax, \tmverbatim{type value = Int
+of int \textbar  Bool of bool}.
+\begin{code}
+datatype Term : type
+external let plus : Int → Int → Int = "(+)"
+external let is_zero : Int → Bool = "(=) 0"
+datacons Lit : Int ⟶ Term Int
+datacons Plus : Term Int * Term Int ⟶ Term Int
+datacons IsZero : Term Int ⟶ Term Bool
+datacons If : ∀a. Term Bool * Term a * Term a ⟶ Term a
+
+let rec eval = function
+  | Lit i -> i
+  | IsZero x -> is_zero (eval x)
+  | Plus (x, y) -> plus (eval x) (eval y)
+  | If (b, t, e) -> if eval b then eval t else eval e
+\end{code}
+Let us look at the corresponding generated, also called {\tmem{exported}},
+OCaml source code:
+\begin{code}
+type _ term =
+  | Lit : int -> int term
+  | Plus : int term * int term -> int term
+  | IsZero : int term -> bool term
+  | If : (*∀'a.*)bool term * 'a term * 'a term -> 'a term
+
+let plus : (int -> int -> int) = (+)
+let is_zero : (int -> bool) = (=) 0
+let rec eval : type a . (a term -> a) =
+  (function Lit i -> i | IsZero x -> is_zero (eval x)
+    | Plus (x, y) -> plus (eval x) (eval y)
+    | If (b, t, e) -> (if eval b then eval t else eval e))
+\end{code}
+\tmverbatim{Int} is OCaml's unindexed \tmverbatim{int}. \tmverbatim{Integer n}
+is the type of an integer with index \tmverbatim{n}. It also exports to OCaml
+\tmverbatim{int}. Literals, arithmetic and guard operands use
+\tmverbatim{Integer}. \tmverbatim{Num x} has a rational index and exports to
+OCaml \tmverbatim{float}. An external can convert between the indexed types,
+with an exact conversion over the binary64 integer range. \tmverbatim{external
+let to\_num : all n[-9007199254740992 <= n \&\& n <= 9007199254740992].
+Integer n -> Num n = "float\_of\_int"}.
+
+The syntax \tmverbatim{external let} allows us to name an OCaml library
+function or give an OCaml definition which we opt-out from translating to
+InvarGenT. Such a definition will be verified against the rest of the program
+when InvarGenT calls \tmverbatim{ocamlc -c} to verify the exported code.
+Another variant of \tmverbatim{external} (omitting the \tmverbatim{let}
+keyword) exports a value using \tmverbatim{external} in OCaml code, which is
+OCaml source declaration of the foreign function interface of OCaml. When we
+are not interested in linking and running the exported code, we can omit the
+part starting with the \tmverbatim{=} sign. The exported code will reuse the
+name in the FFI definition: \tmverbatim{external f : }...\tmverbatim{ = "f"}.
+
+The type inferred for the above example is \tmverbatim{eval : $\forall$a. Term
+a$\rightarrow$a}. GADTs make it possible to reveal that \tmverbatim{IsZero x}
+is a \tmverbatim{Term Bool} and therefore the result of \tmverbatim{eval}
+should in its case be \tmverbatim{Bool}, \tmverbatim{Plus (x, y)} is a
+\tmverbatim{Term Integer} and the result of \tmverbatim{eval} should in its
+case be \tmverbatim{Integer}, etc. The
+\tmverbatim{if/eif$\ldots$then$\ldots$else$\ldots$} syntax is a syntactic
+sugar for \tmverbatim{match$/$ematch $\ldots$ with True -> $\ldots$ \textbar
+False -> $\ldots$}, and any such expressions are exported using
+\tmverbatim{if} expressions.
+
+\tmverbatim{equal} is a function comparing values provided representation of
+their types:
+\begin{code}
+datatype Ty : type
+datatype Int
+datatype List : type
+datacons Zero : Int
+datacons Nil : ∀a. List a
+datacons TInt : Ty Int
+datacons TPair : ∀a, b. Ty a * Ty b ⟶ Ty (a, b)
+datacons TList : ∀a. Ty a ⟶ Ty (List a)
+external eq_int : Int → Int → Bool
+external b_and : Bool → Bool → Bool
+external b_not : Bool → Bool
+external forall2 : ∀a, b. (a → b → Bool) → List a → List b → Bool
+
+let rec equal = function
+  | TInt, TInt -> fun x y -> eq_int x y
+  | TPair (t1, t2), TPair (u1, u2) ->
+    (fun (x1, x2) (y1, y2) ->
+        b_and (equal (t1, u1) x1 y1)
+              (equal (t2, u2) x2 y2))
+  | TList t, TList u -> forall2 (equal (t, u))
+  | _ -> fun _ _ -> False
+\end{code}
+InvarGenT returns an unexpected type: \tmverbatim{equal$: \forall$a,b.(Ty a,
+Ty b)$\rightarrow$a$\rightarrow$a$\rightarrow$Bool}, one of four maximally
+general types of \tmverbatim{equal} as defined above. The other maximally
+general ``wrong'' types are \tmverbatim{$\forall$a,b.(Ty a, Ty
+b)$\rightarrow$b$\rightarrow$b$\rightarrow$Bool} and
+\tmverbatim{$\forall$a,b.(Ty a, Ty
+b)$\rightarrow$b$\rightarrow$a$\rightarrow$Bool}. This illustrates that
+unrestricted type systems with GADTs lack principal typing property.
+
+InvarGenT commits to a type of a toplevel definition before proceeding to the
+next one, so sometimes we need to provide more information in the program.
+Besides type annotations, there are three means to enrich the generated
+constraints: \tmverbatim{assert false} syntax for providing negative
+constraints, \tmverbatim{assert type e1 = e2; $\ldots$} and \tmverbatim{assert
+num e1 <= e2; $\ldots$} for positive constraints, and \tmverbatim{test} syntax
+for including constraints of use cases with constraint of a toplevel
+definition. To ensure only one maximally general type for \tmverbatim{equal},
+we use \tmverbatim{assert false} and \tmverbatim{test}. We can either add the
+\tmverbatim{assert false} clauses:
+\begin{code}
+  | TInt, TList l -> (function Nil -> assert false)
+  | TList l, TInt -> (fun _ -> function Nil -> assert false)
+\end{code}
+The first assertion excludes independence of the first encoded type and the
+second argument. The second assertion excludes independence of the second
+encoded type and the third argument. Or we can add the \tmverbatim{test}
+clause:
+\begin{code}
+test b_not (equal (TInt, TList TInt) Zero Nil)
+\end{code}
+The test ensures that arguments of distinct types can be~given. InvarGenT
+returns the expected type \tmverbatim{equal$: \forall$a,b.(Ty a, Ty
+b)$\rightarrow$a$\rightarrow$b$\rightarrow$Bool}.
+
+Now we demonstrate numerical invariants:
+\begin{code}
+datatype Binary : int
+datatype Carry : int
+datacons Zero : Binary 0
+datacons PZero : ∀n[0≤n]. Binary n ⟶ Binary(2 n)
+datacons POne : ∀n[0≤n]. Binary n ⟶ Binary(2 n + 1)
+datacons CZero : Carry 0
+datacons COne : Carry 1
+
+let rec plus =
+  function CZero ->
+    (function Zero -> (fun b -> b)
+      | PZero a1 as a ->
+        (function Zero -> a
+          | PZero b1 -> PZero (plus CZero a1 b1)
+          | POne b1 -> POne (plus CZero a1 b1))
+      | POne a1 as a ->
+        (function Zero -> a
+          | PZero b1 -> POne (plus CZero a1 b1)
+          | POne b1 -> PZero (plus COne a1 b1)))
+    | COne ->
+    (function Zero ->
+        (function Zero -> POne(Zero)
+          | PZero b1 -> POne b1
+          | POne b1 -> PZero (plus COne Zero b1))
+      | PZero a1 as a ->
+        (function Zero -> POne a1
+          | PZero b1 -> POne (plus CZero a1 b1)
+          | POne b1 -> PZero (plus COne a1 b1))
+      | POne a1 as a ->
+        (function Zero -> PZero (plus COne a1 Zero)
+          | PZero b1 -> PZero (plus COne a1 b1)
+          | POne b1 -> POne (plus COne a1 b1)))
+\end{code}
+We get \tmverbatim{plus$: \forall$i,k,n.Carry i$\rightarrow$Binary
+k$\rightarrow$Binary n$\rightarrow$Binary (n + k + i)}.
+
+We can introduce existential types directly in type declarations. To have an
+existential type inferred, we have to use \tmverbatim{efunction} or
+\tmverbatim{ematch} expressions, which differ from \tmverbatim{function} and
+\tmverbatim{match} only in that the (return) type is an existential type. To
+use a value of an existential type, we have to bind it with a
+\tmverbatim{let}..\tmverbatim{in} expression. Otherwise, the existential type
+will not be unpacked. An existential type will be automatically unpacked
+before being ``repackaged'' as another existential type. In the following
+artificial example, we abstract away the particular resulting location.
+\begin{code}
+datatype Room
+datatype Yard
+datatype Village
+datatype Castle : type
+datatype Place : type
+datacons Room : Room ⟶ Castle Room
+datacons Yard : Yard ⟶ Castle Yard
+datacons CastleRoom : Room ⟶ Place Room
+datacons CastleYard : Yard ⟶ Place Yard
+datacons Village : Village ⟶ Place Village
+
+external wander : ∀a. Place a → ∃b. Place b
+
+let rec find_castle = efunction
+  | CastleRoom x -> Room x
+  | CastleYard x -> Yard x
+  | Village _ as x ->
+    let y = wander x in
+    find_castle y
+\end{code}
+We get \tmverbatim{find\_castle$: \forall$a. Place a$\rightarrow$ $\exists$b.
+Castle b}. Next consider a slightly less artificial, toy example of computer
+hardware configuration. It illustrates many aspects of existential types in
+InvarGenT. We introduce functions \tmverbatim{config\_mem\_board} and
+\tmverbatim{config\_gpu} as external, i.e., ones whose definition is not
+type-checked by InvarGenT. Their types illustrate that existential types can
+be used in type annotations. Types \tmverbatim{Slow} and \tmverbatim{Fast},
+although declared as data-types, are phantom types, i.e. are not inhabited and
+convey information as parameters of other types.
+\begin{code}
+datatype Slow  datatype Fast  datatype Budget
+datacons Small : Budget  datacons Medium : Budget  datacons Large : Budget
+datatype Memory : type  datacons Best_mem : Memory Fast
+datatype Motherboard : type  datacons Best_board : Motherboard Fast
+external config_mem_board : Budget → ∃a. (Memory a, Motherboard a)
+datatype CPU : type
+datacons FastCPU : CPU Fast  datacons SlowCPU : CPU Slow
+datatype GPU : type
+datacons FastGPU : GPU Fast  datacons SlowGPU : GPU Slow
+external config_gpu : Budget → ∃a. GPU a
+datatype PC : type * type * type * type
+datacons PC :
+  ∀a,b,c,r. CPU a * GPU b * Memory c * Motherboard r ⟶ PC (a,b,c,r)
+datatype Usecase  datacons Gaming : Usecase
+datacons Scientific : Usecase  datacons Office : Usecase
+
+let budget_to_cpu = efunction
+  | Small -> SlowCPU | Medium -> FastCPU | Large -> FastCPU
+let usecase_to_gpu budget = efunction
+  | Gaming -> FastGPU | Scientific -> FastGPU
+  | Office -> config_gpu budget
+let rec configure = efunction
+  | Small, Gaming -> configure (Small, Office)
+  | Large, Gaming -> PC (FastCPU, FastGPU, Best_mem, Best_board)
+  | budget, usecase ->
+    let mem, board = config_mem_board budget in
+    let cpu = budget_to_cpu budget in
+    let gpu = usecase_to_gpu budget usecase in
+    PC (cpu, gpu, mem, board)
+\end{code}
+InvarGenT infers the following types:
+\begin{code}
+budget_to_cpu : Size → ∃a.CPU a
+usecase_to_gpu : Usecase → ∃a.GPU a
+configure : (Size, Usecase) → ∃a, b, c.PC (a, b, c, c)
+\end{code}
+The definition of \tmverbatim{configure} illustrates explicit elimination of
+existential types by \tmverbatim{let}..\tmverbatim{in} definitions: by design,
+inlining of \tmverbatim{cpu} or \tmverbatim{gpu} definitions would make the
+function not typeable. The call to \tmverbatim{config\_gpu} and the recursive
+call to \tmverbatim{configure} illustrate implicit elimination of existential
+types in return positions.
+
+A more practical existential type example:
+\begin{code}
+datatype List : type * int
+datacons LNil : ∀a. List(a, 0)
+datacons LCons : ∀n,a[0≤n]. a * List(a, n) ⟶ List(a, n+1)
+
+let rec filter f =
+  efunction LNil -> LNil
+    | LCons (x, xs) ->
+      eif f x then
+          let ys = filter f xs in
+          LCons (x, ys)
+      else filter f xs
+\end{code}
+We get \tmverbatim{filter$: \forall$n, a.(a$\rightarrow$Bool)$\rightarrow$List
+(a, n)$\rightarrow$ $\exists$k[0$\leq$k $\wedge$ k$\leq$n].List (a, k)}. Note
+that we need to use both \tmverbatim{efunction} and \tmverbatim{eif} above,
+since every use of \tmverbatim{function}, \tmverbatim{match} or
+\tmverbatim{if} will force the types of its branches to be equal. In
+particular, for lists with length the resulting length would have to be the
+same in each branch. If the constraint cannot be met, as for
+\tmverbatim{filter} with either \tmverbatim{function} or \tmverbatim{if}, the
+code will not type-check.
+
+A more complex example that computes bitwise {\tmem{or}} -- \tmverbatim{ub}
+stands for ``upper bound'':
+\begin{code}
+datatype Binary : int
+datacons Zero : Binary 0
+datacons PZero : ∀n [0≤n]. Binary n ⟶ Binary(2 n)
+datacons POne : ∀n [0≤n]. Binary n ⟶ Binary(2 n + 1)
+
+let rec ub = efunction
+  | Zero ->
+      (efunction Zero -> Zero
+        | PZero b1 as b -> b
+        | POne b1 as b -> b)
+  | PZero a1 as a ->
+      (efunction Zero -> a
+        | PZero b1 ->
+          let r = ub a1 b1 in
+          PZero r
+        | POne b1 ->
+          let r = ub a1 b1 in
+          POne r)
+  | POne a1 as a ->
+      (efunction Zero -> a
+        | PZero b1 ->
+          let r = ub a1 b1 in
+          POne r
+        | POne b1 ->
+          let r = ub a1 b1 in
+          POne r)
+\end{code}
+\tmverbatim{ub:$\forall$k,n.Binary k$\rightarrow$Binary n$\rightarrow
+\exists$:i[0$\leq$n $\wedge$ 0$\leq$k $\wedge$ n$\leq$i $\wedge$ k$\leq$i
+$\wedge$ i$\leq$n+k].Binary i}.
+
+Why cannot we shorten the above code by converting the initial cases to
+\tmverbatim{Zero -> (efunction b -> b)}? Without pattern matching, we do not
+make the contribution of \tmverbatim{Binary n} available. Knowing
+\tmverbatim{n$=$i} and not knowing \tmverbatim{0$\leq$n}, for the case
+\tmverbatim{k$=$0}, we get: \tmverbatim{ub:$\forall$k,n.Binary
+k$\rightarrow$Binary n$\rightarrow
+\exists$i[0$\leq$k$\wedge$n$\leq$i$\wedge$i$\leq$n+k].Binary i}.
+\tmverbatim{n$\leq {\nobreak}$i} follows from \tmverbatim{n$=$i},
+\tmverbatim{i$\leq$n+k} follows from \tmverbatim{n$=$i} and
+\tmverbatim{0$\leq$k}, but \tmverbatim{k$\leq$i} cannot be inferred from
+\tmverbatim{k$=$0} and \tmverbatim{n$=$i} without knowing that
+\tmverbatim{0$\leq$n}.
+
+\subsection{Order sort}
+
+A program can declare one finite partial order with an \tmverbatim{order} item
+before any declaration or definition uses the \tmverbatim{order} sort. The
+declaration lists comma-separated chains of upper-case element names connected
+by \tmverbatim{<=} (or $\leq$); a single name declares an isolated element,
+and the reflexive-transitive closure forms the poset. Every poset implicitly
+includes a least element \tmverbatim{\textbackslash bot} (⊥) and a
+greatest element \tmverbatim{\textbackslash top} or \tmverbatim{top} (⊤).
+Cycles between distinct names and collisions with datatype names are rejected.
+Order variables begin with \tmverbatim{o}, \tmverbatim{p}, or \tmverbatim{q},
+and atomic order constraints use only \tmverbatim{<=} ($\leq$) and
+\tmverbatim{=}.
+\begin{code}
+order Public ≤ Internal ≤ Secret, Internal ≤ Audit
+datatype Level : order
+datacons LPublic : Level Public
+datacons LInternal : Level Internal
+datacons LSecret : Level Secret
+datacons LAudit : Level Audit
+datatype Sink : order
+datacons MkSink : ∀o. Level o ⟶ Sink o
+datatype Log
+datacons Write : ∀o, p[o ≤ p]. Level o * Sink p ⟶ Log
+let write_to = fun lvl sink -> Write (lvl, sink)
+let publish = function
+  | LPublic -> True | LInternal -> True
+  | LSecret -> assert false | LAudit -> assert false
+\end{code}
+InvarGenT infers \tmverbatim{write\_to : $\forall$o, p[p $\leq$ o]. Level p
+$\rightarrow$ Sink o $\rightarrow$ Log} and \tmverbatim{publish : $\forall$o[o
+$\leq$ Internal]. Level o $\rightarrow$ Bool}.
+
+Satisfiability checks finite-domain existence over the declared elements and
+⊥, ⊤, so non-lattice gaps are detected even when transitivity finds
+no cycle:
+\begin{code}
+order Dev ≤ Lead, Dev ≤ Sre, Ops ≤ Lead, Ops ≤ Sre
+datatype Level : order
+datacons LDev : Level Dev
+datacons LOps : Level Ops
+datacons LLead : Level Lead
+datacons LSre : Level Sre
+datatype Relay
+datacons Relay : ∀q[Dev ≤ q ∧ Ops ≤ q ∧ q ≤ Lead ∧ q ≤ Sre]. Level q ⟶ Relay
+let no_relay = function Relay _ -> assert false
+\end{code}
+Because no element lies above both \tmverbatim{Dev} and \tmverbatim{Ops} while
+staying below both \tmverbatim{Lead} and \tmverbatim{Sre}, InvarGenT infers
+\tmverbatim{no\_relay : $\forall$a. Relay $\rightarrow$ a}.
+
+\subsection{Lattice sort}
+
+A program introduces generators of an open-world distributive lattice with one
+or more \tmverbatim{lattice} declarations. Each declaration uses the same
+chain syntax as \tmverbatim{order}: comma-separated chains of upper-case names
+connected by \tmverbatim{<=} (or $\leq$). Later declarations may add fresh
+generators and relate them to earlier ones, provided they neither form a cycle
+nor add any direct or transitive relation between two earlier generators.
+Constants must be declared before use and may not collide with datatype names
+or \tmverbatim{order} constants.
+
+Lattice variables start with \tmverbatim{e}, \tmverbatim{f}, \tmverbatim{g},
+or \tmverbatim{h}. Lattice terms combine declared constants, variables,
+\tmverbatim{\textbackslash bot} (⊥), and \tmverbatim{\textbackslash top}
+or \tmverbatim{top} (⊤) with join (\tmverbatim{\textbackslash /},
+\tmverbatim{\textbackslash sqcup}, ⊔) and meet
+(\tmverbatim{/\textbackslash}, \tmverbatim{\textbackslash sqcap}, ⊓),
+where meet binds tighter than join. Constraints use \tmverbatim{<=} ($\leq$)
+and \tmverbatim{=}.
+\begin{code}
+lattice IO, Exn
+lattice Net
+datatype Eff : lattice
+datacons DoIO : Eff IO
+datacons DoExn : Eff Exn
+datacons DoNet : Eff Net
+datacons Seq : ∀e, f. Eff e * Eff f ⟶ Eff (e ⊔ f)
+let branch_eff = efunction | True -> DoIO | False -> DoExn
+external let run_local : ∀e[e ≤ IO ⊔ Exn]. Eff e → Bool = "fun _ -> true"
+\end{code}
+InvarGenT infers \tmverbatim{branch\_eff : Bool $\rightarrow$ $\exists$e[e
+$\leq$ Exn ⊔ IO $\wedge$ Exn ⊓ IO $\leq$ e]. Eff e}. Both
+\tmverbatim{IO} and \tmverbatim{Exn} are incomparable declared generators; the
+negative join rule \tmverbatim{Net ≰ IO ⊔ Exn}
+ensures \tmverbatim{Net} stays excluded without closing the world against
+future generators. By contrast, if the \tmverbatim{Relay} example above uses
+\tmverbatim{lattice} instead of \tmverbatim{order}, the element
+\tmverbatim{Dev ⊔ Ops} satisfies \tmverbatim{Dev $\leq$ e $\wedge$ Ops
+$\leq$ e $\wedge$ e $\leq$ Lead $\wedge$ e $\leq$ Sre}, so
+\tmverbatim{no\_relay} is rejected because its \tmverbatim{assert false} arm
+is reachable.
+
+The solver decides satisfiability and entailment in the open-world
+distributive lattice theory determined by the declared order and the two
+negative facts (no undeclared \tmverbatim{a $\leq$ b}, and \tmverbatim{a
+$\leq$ b ⊔ c} only when \tmverbatim{a $\leq$ b} or \tmverbatim{a $\leq$
+c}, including \tmverbatim{a ≰ ⊥}). Termination
+without a pass budget rests on three facts. First, every finite set of
+declared generators and predicate parameters generates a finite free
+distributive lattice, so only finitely many semantically distinct lattice
+constraint formulas exist up to equivalence. Second, once non-lattice
+components have converged, the fixpoint loop records each pass as a semantic
+snapshot of the current lattice preconditions, postconditions, and discarded
+lattice answers (compared up to semantic equivalence, with abduction also
+excluding any candidate that implies a previously discarded answer). Third, if
+a semantic snapshot recurs without converging, the loop stops immediately with
+an exhaustion error instead of cycling; since the quotient state space is
+finite, every pure-lattice run terminates in finitely many passes. The
+independent checker encodes the declared principal up-sets plus one symbolic
+up-set coordinate in an SMT-LIB bitvector sort and enforces a lattice-term
+witness rule on existentials so Boolean complements cannot slip past
+distributive-lattice soundness.
+
+Besides displaying types of toplevel definitions, InvarGenT can also export an
+OCaml source file with all the required GADT definitions and type annotations.
+
+\section{Syntax}
+
+Below we present, using examples, the syntax of InvarGenT: the mathematical
+notation, the concrete syntax in ASCII and the concrete syntax using Unicode.
+
+\begin{center}\small
+\begin{tabular}{|l|l|l|l|}
+  \hline
+  type variable: types & $\alpha, \beta, \gamma, \tau$ & \tmverbatim{a},
+  \tmverbatim{b}, \tmverbatim{c}, \tmverbatim{r}, \tmverbatim{s},
+  \tmverbatim{t}, \tmverbatim{a1},... & \\
+  \hline
+  type variable: integers & $k, m, n$ & \tmverbatim{i}, \tmverbatim{j},
+  \tmverbatim{k}, \tmverbatim{l}, \tmverbatim{m}, \tmverbatim{n},
+  \tmverbatim{i1},... & \\
+  \hline
+  type variable: rationals & $x, y, z, w$ & \tmverbatim{w}, \tmverbatim{x},
+  \tmverbatim{y}, \tmverbatim{z}, \tmverbatim{x1},... & \\
+  \hline
+  type variable: order & $o, p, q$ & \tmverbatim{o}, \tmverbatim{p},
+  \tmverbatim{q}, \tmverbatim{o1},... & \\
+  \hline
+  type variable: lattice & $e, f, g, h$ & \tmverbatim{e}, \tmverbatim{f},
+  \tmverbatim{g}, \tmverbatim{h}, \tmverbatim{e1},... & \\
+  \hline
+  order/lattice extrema & $\bot, \top$ & \tmverbatim{\textbackslash bot},
+  \tmverbatim{\textbackslash top}, \tmverbatim{top} & \tmverbatim{⊥,
+  ⊤}\\
+  \hline
+  lattice join, meet & $e \sqcup f, e \sqcap f$ & \tmverbatim{e \textbackslash
+  / f}, \tmverbatim{e /\textbackslash{} f}, \tmverbatim{\textbackslash sqcup},
+  \tmverbatim{\textbackslash sqcap} & \tmverbatim{e ⊔ f}, \tmverbatim{e
+  ⊓ f}\\
+  \hline
+  type var. with coef. & $\frac{1}{3} n$ & \tmverbatim{1/3 n} & \\
+  \hline
+  type constructor & $\tmop{List}$ & \tmverbatim{List} & \\
+  \hline
+  number (type) & $7$ & \tmverbatim{7} & \\
+  \hline
+  numerical sum (type) & $m + n$ & \tmverbatim{m+n} & \\
+  \hline
+  existential type & $\exists k, n [k \leqslant n] . \tau$ & \tmverbatim{ex k,
+  n [k<=n].t} & \tmverbatim{$\exists$k,n[k$\leq$n].t}\\
+  \hline
+  type sort & $s_{\tmop{ty}}$ & \tmverbatim{type} & \\
+  \hline
+  number sort & $s_Z$ & \tmverbatim{int} & \\
+  \hline
+  rational sort & $s_R$ & \tmverbatim{num} & \\
+  \hline
+  order sort & $s_O$ & \tmverbatim{order} & \\
+  \hline
+  lattice sort & $s_L$ & \tmverbatim{lattice} & \\
+  \hline
+  function type & $\tau_1 \rightarrow \tau_2$ & \tmverbatim{t1 -> t2} &
+  \tmverbatim{t1 $\rightarrow$\tmverbatim{ t2}}\\
+  \hline
+  equation & $a \dot{=} b$ & \tmverbatim{a = b} & \\
+  \hline
+  inequation & $k \leqslant n$ & \tmverbatim{k <= n} & \tmverbatim{k $\leq$
+  n}\\
+  \hline
+  conjunction & $\varphi_1 \wedge \varphi_2$ & \tmverbatim{a=b \&\& b=a} &
+  \tmverbatim{a=b $\wedge$ b=a}\\
+  \hline
+\end{tabular}
+\end{center}
+
+For the syntax of expressions, we discourage non-ASCII symbols. Below $e, e_i$
+stand for any expression, $p, p_i$ stand for any pattern, $x$ stands for any
+lower-case identifier and $K$ for an upper-case identifier. $K_T$ stands for
+\tmverbatim{True}, $K_F$ for \tmverbatim{False}, and $K_u$ for
+\tmverbatim{()}.
+
+\begin{center}\small
+\begin{tabular}{|l|l|l|}
+  \hline
+  named value & $x$ & \tmverbatim{x} \ --lower-case identifier\\
+  \hline
+  numeral (expr.) & $7$ & \tmverbatim{7}\\
+  \hline
+  constructor & $K$ & \tmverbatim{K} \ --upper-case identifier\\
+  \hline
+  application & $e_1 e_2$ & \tmverbatim{e1 e2}\\
+  \hline
+  non-br. function & $\lambda (p_1 . \lambda (p_2 .e))$ & \tmverbatim{fun
+  (p1,p2) p3 -> e}\\
+  \hline
+  branching function & $\lambda (p_1 .e_1 \ldots p_n .e_n)$ &
+  \tmverbatim{function p1->e1 \textbar }...\tmverbatim{ \textbar  pn->en}\\
+  \hline
+  pattern match & $\lambda (p_1 .e_1 \ldots p_n .e_n) e$ & \tmverbatim{match e
+  with p1->e1 \textbar }...\tmverbatim{ \textbar  pn->en}\\
+  \hline
+  if-then-else clause & $\lambda (K_T .e_1, K_F .e_2) e$ & \tmverbatim{if e
+  then e1 else e2}\\
+  \hline
+  if-then-else condition & $\lambda (\_ \tmmathbf{\tmop{when}} m \leqslant
+  n.e_1, \ldots) K_u$ & \tmverbatim{if m <= n then e1 else e2}\\
+  \hline
+  postcond. function & $\lambda [K] (p_1 .e_1 \ldots p_n .e_n)$ &
+  \tmverbatim{efunction p1->e1 \textbar }...\\
+  \hline
+  postcond. match & $\lambda [K] (p_1 .e_1 \ldots p_n .e_n) e$ &
+  \tmverbatim{ematch e with p1->e1 \textbar }...\\
+  \hline
+  eif-then-else clause & $\lambda [K] (K_T .e_1, K_F .e_2) e$ &
+  \tmverbatim{eif e then e1 else e2}\\
+  \hline
+  eif-then-else condition & $\lambda [K] (\_ \tmmathbf{\tmop{when}} m
+  \leqslant n.e_1, \ldots) K_u$ & \tmverbatim{eif m <= n then e1 else e2}\\
+  \hline
+  rec. definition & $\tmmathbf{\tmop{letrec}} x = e_1  \tmmathbf{\tmop{in}}
+  e_2$ & \tmverbatim{let rec x = e1 in e2}\\
+  \hline
+  definition & $\tmmathbf{\tmop{let}} p = e_1  \tmmathbf{\tmop{in}} e_2$ &
+  \tmverbatim{let p1,p2 = e1 in e2}\\
+  \hline
+  asserting dead br. & $\tmmathbf{\tmop{assert} \tmop{false}}$ &
+  \tmverbatim{assert false}\\
+  \hline
+  runtime failure & $\tmmathbf{\tmop{runtime} \tmop{failure}} s$ &
+  \tmverbatim{runtime\_failure s}\\
+  \hline
+  assert equal types & $\tmmathbf{\tmop{assert} \tmop{type}} \tau_{e_1}
+  \dot{=} \tau_{e_2} ; e_3$ & \tmverbatim{assert type e1 = e2; e3}\\
+  \hline
+  assert inequality & $\tmmathbf{\tmop{assert} \tmop{num}} e_1 \leqslant e_2 ;
+  e_3$ & \tmverbatim{assert num e1 <= e2; e3}\\
+  \hline
+\end{tabular}
+\end{center}
+
+A built-in fail at runtime with the given text message is only needed for
+introducing existential types: a user-defined equivalent of
+\tmverbatim{runtime\_failure} would introduce a spurious branch for
+generalization.
+
+Toplevel expressions (corresponding to structure items in OCaml) introduce
+types, type and value constructors, global variables with given type \
+(external names) or inferred type (definitions).
+
+\begin{center}\small
+\begin{tabular}{|l|l|}
+  \hline
+  finite partial order & \tmverbatim{order Public <= Internal <= Secret,
+  Internal <= Audit}\\
+  \hline
+  distributive lattice & \tmverbatim{lattice IO, Exn; lattice Net}\\
+  \hline
+  type constructor & \tmverbatim{datatype List : type * int}\\
+  \hline
+  & \tmverbatim{type List = .. : type * int}\\
+  \hline
+  value constructor & \tmverbatim{datacons Cons : all n a. a * List(a,n) -->
+  List(a,n+1)}\\
+  \hline
+  & \tmverbatim{datacons Cons : $\forall$n,a. a * List(a,n) ⟶
+  List(a,n+1)}\\
+  \hline
+  & \tmverbatim{type List += Cons : all n a. a * List(a,n) --> List(a,n+1)}\\
+  \hline
+  declaration & \tmverbatim{external foo : $\forall$n,a. List(a,n)$\rightarrow
+  \exists$k[k<=n].List(a,k)="c\_foo"}\\
+  \hline
+  & \tmverbatim{external filter : $\forall$n,a. List(a,n)$\rightarrow
+  \exists$k[k<=n].List(a,k)}\\
+  \hline
+  let-declaration & \tmverbatim{external let mult : $\forall$n,m. Integer
+  n$\rightarrow$Integer m$\rightarrow \exists$k.Integer k = "( * )"}\\
+  \hline
+  rec. definition & \tmverbatim{let rec f =}...\\
+  \hline
+  non-rec. definition & \tmverbatim{let a, b =}...\\
+  \hline
+  definition with test & \tmverbatim{let rec f =}...\tmverbatim{ test e1;
+  }...\tmverbatim{; en}\\
+  \hline
+\end{tabular}
+\end{center}
+
+Toplevel non-recursive \tmverbatim{let} definitions are polymorphic as an
+exception. In expressions, \tmverbatim{let$\ldots$in} definitions are
+monomorphic, one should use the \tmverbatim{let rec$\ldots$in} syntax to get a
+polymorphic \tmverbatim{let}-binding.
+
+Toplevel \tmverbatim{let} and \tmverbatim{let rec} definitions and local
+\tmverbatim{let rec$\ldots$in} definitions may carry a written type scheme, as
+in \tmverbatim{let rec f : $\forall$n[0 $\leq$ n]. Integer n $\rightarrow$
+Bool = ...}. A written scheme is rigid by default: inference takes its
+precondition as a premise of the body, adds no atom to it, and neither equates
+nor instantiates its variables. Putting \tmverbatim{\_} as a conjunct of the
+precondition (as in \tmverbatim{$\forall$n[\_]. ...}, \tmverbatim{$\forall$n[0
+$\leq$ n $\wedge$ \_]. ...}, or \tmverbatim{$\forall$[\_]. ...} on a local
+helper over enclosing variables) marks the scheme flexible and lets inference
+add atoms and specialize variables. Declarations without a body
+(\tmverbatim{external}, \tmverbatim{datacons}, \tmverbatim{type +=}) refuse
+\tmverbatim{\_}. Generated \tmverbatim{.gadti}, \tmverbatim{.ml}, and Horn
+outputs print the solved scheme without \tmverbatim{\_}.
+
+Tests list expressions of type \tmverbatim{Bool} that at runtime have to
+evaluate to \tmverbatim{True}. Type inference is affected by the constraints
+generated to typecheck the expressions.
+
+There are variants of the if-then-else clause syntax supporting
+$\tmmathbf{\tmop{when}}$ conditions:
+\begin{itemize}
+  \item \tmverbatim{if m1 <= n1 \&\& m2 <= n2 \&\& $\ldots$ then e1 else e2}
+  is $\lambda (\_ \tmmathbf{\tmop{when}} \wedge_i m_i \leqslant n_i .e_1,
+  \_.e_2) K_u$,
+
+  \item \tmverbatim{if m <= n then e1 else e2} is $\lambda (\_
+  \tmmathbf{\tmop{when}} m \leqslant n.e_1, \_ \tmmathbf{\tmop{when}} n + 1
+  \leqslant m.e_2) K_u$. The operands have type \tmverbatim{Integer}.
+
+  \item similarly for the \tmverbatim{eif} variants.
+\end{itemize}
+We add the standard syntactic sugar for function definitions:
+\begin{itemize}
+  \item \tmverbatim{let $p_1$ $p_2$ $\ldots$ $p_n$ = $e_1$ in $e_2$} expands
+  to \tmverbatim{let $p_1$ = fun $p_2$ $\ldots$ $p_n$ -> $e_1$ in $e_2$}
+
+  \item \tmverbatim{let rec $l_1$ $p_2$ $\ldots$ $p_n$ = $e_1$ in $e_2$}
+  expands to \tmverbatim{let rec $l_1$ = fun $p_2$ $\ldots$ $p_n$ -> $e_1$ in
+  $e_2$}
+
+  \item top-level \tmverbatim{let} and \tmverbatim{let rec} definitions expand
+  correspondingly.
+\end{itemize}
+For simplicity of theory and implementation, mutual non-nested recursion and
+or-patterns are not provided. For mutual recursion, nest one recursive
+definition inside another.
+
+Each constructor name may be declared only once per program or signature,
+across all datatypes and both declaration forms (\tmverbatim{datacons} and
+\tmverbatim{type T +=}). The built-ins already declare \tmverbatim{True},
+\tmverbatim{False} and \tmverbatim{Tuple}.
+
+Like in OCaml, types of arguments in declarations of constructors are
+separated by asterisks. However, the type constructor for tuples is
+represented by commas, like in Haskell but unlike in OCaml.
+
+At any place between lexemes, regular comments encapsulated in
+\tmverbatim{(*$\ldots$*)} can occur. They are ignored during lexing. In front
+of all toplevel definitions and declarations, e.g. before a
+\tmverbatim{datatype}, \tmverbatim{datacons}, \tmverbatim{external},
+\tmverbatim{let rec} or \tmverbatim{let}, and in front of \tmverbatim{let rec}
+.. \tmverbatim{in} and \tmverbatim{let} .. \tmverbatim{in} nodes in
+expressions, documentation comments \tmverbatim{(**$\ldots$*)} can be put.
+Documentation comments at other places are syntax errors. Documentation
+comments are preserved both in generated interface files and in exported
+source code files.
+
+\section{Solver Parameters and CLI}
+
+The default settings of InvarGenT parameters should be sufficient for most
+cases. For example, after downloading InvarGenT source code and changing
+current directory to \tmverbatim{invargent}, we can enter, assuming a
+Unix-like shell:
+\begin{code}
+$ make main
+$ ./invargent examples/binary_upper_bound.gadt
+\end{code}
+To get the inferred types printed on standard output, use the
+\tmverbatim{-inform} option:
+\begin{code}
+$ ./invargent -inform examples/avl_tree.gadt
+\end{code}
+Below we demonstrate what happens with insufficiently high parameter setting.
+Consider this example:
+\begin{code}
+$ ./invargent -inform examples/flatten_septs.gadt
+File "examples/flatten_septs.gadt", line 8, characters 6-104:
+No answer in type: term abduction failed
+
+Perhaps increase the -term_abduction_timeout parameter.
+Perhaps increase the -term_abduction_fail parameter.
+$ ./invargent -inform -term_abduction_timeout 3000 examples/flatten_septs.gadt
+File "examples/flatten_septs.gadt", line 3, characters 26-261:
+No answer in num: numerical abduction failed
+
+Perhaps do not pass the -no_dead_code flag.
+Perhaps increase the -num_abduction_timeout parameter.
+Perhaps increase the -num_abduction_fail parameter.
+$ ./invargent -inform -term_abduction_timeout 3000 -num_abduction_rotations 4 \
+  examples/flatten_septs.gadt
+val flatten_septs :
+  ∀n, a. List ((a, a, a, a, a, a, a), n) → List (a, 7 n)
+InvarGenT: Generated file examples/flatten_septs.gadti
+InvarGenT: Generated file examples/flatten_septs.ml
+InvarGenT: Command "ocamlc -w -25 -c examples/flatten_septs.ml" exited with code 0
+\end{code}
+The \tmverbatim{Perhaps increase} suggestions are generated only when the
+corresponding limit has actually been exceeded. Remember however that the
+limits will often be exceeded for erroneus programs which should not
+type-check. Moreover, as illustrated above, other settings might be the
+culprit.
+
+To understand the intent of the solver parameters, we need a rough ``birds-eye
+view'' understanding of how InvarGenT works. The invariants and postconditions
+that we solve for are logical formulas and can be ordered by strength. Least
+Upper Bounds (LUBs) and Greatest Lower Bounds (GLBs) computations are
+traditional tools used for solving recursive equations over an ordered
+structure. In case of implicational constraints that are generated for type
+inference with GADTs, constraint abduction is a form of LUB computation.
+{\tmem{Constraint generalization}} is our term for computing the GLB wrt.
+strength for formulas that are conjunctions of atoms. We want the invariants
+of recursive definitions -- i.e. the types of recursive functions and formulas
+constraining their type variables -- to be as weak as possible, to make the
+use of the corresponding definitions as easy as possible. The weaker the
+invariant, the more general the type of definition. Therefore the use of LUB,
+constraint abduction. For postconditions -- i.e. the existential types of
+results computed by \tmverbatim{efunction} expressions and formulas
+constraining their type variables -- we want the strongest possible solutions,
+because stronger postcondition provides more information at use sites of a
+definition. Therefore we use GLB, constraint generalization, but only if
+existential types have been introduced by \tmverbatim{efunction} or
+\tmverbatim{ematch}.
+
+Below we discuss all of the InvarGenT options. We use the technical term
+{\tmem{terms}} to mean type shapes, types without the concern for the sort of
+numbers (or other sorts to come in the future).
+\begin{description}
+  \item[\tmverbatim{-inform}] Print type schemes of toplevel definitions as
+  they are inferred.
+
+  \item[\tmverbatim{-time}] Print the time it took to infer type schemes of
+  toplevel definitions.
+
+  \item[\tmverbatim{-no\_sig}] Do not generate the \tmverbatim{.gadti} file.
+
+  \item[\tmverbatim{-no\_ml}] Do not generate the \tmverbatim{.ml} file.
+
+  \item[\tmverbatim{-overwrite\_ml}] Overwrite the \tmverbatim{.ml} file if it
+  already exists.
+
+  \item[\tmverbatim{-ml\_file}] Generate the exported OCaml file under the
+  provided name.
+
+  \item[\tmverbatim{-no\_verif}] Do not call \tmverbatim{ocamlc -c} on the
+  generated \tmverbatim{.ml} file.
+
+  \item[\tmverbatim{-full\_annot}] Annotate the \tmverbatim{function} and
+  \tmverbatim{let}..\tmverbatim{in} nodes in generated OCaml code. This
+  increases the burden on inference a bit because the variables associated
+  with the nodes cannot be eliminated from the constraint during initial
+  simplification.
+
+  \item[\tmverbatim{-keep\_assert\_false}] Keep \tmverbatim{assert false}
+  clauses in exported code. When faced with multiple maximally general types
+  of a function, we sometimes want to prevent some interpretations by
+  asserting that a combination of arguments is not possible. These arguments
+  will not be compatible with the type inferred, causing exported code to fail
+  to typecheck. Sometimes we indicate unreachable cases just for
+  documentation. If the type is tight this will cause exported code to fail to
+  typecheck too. This option keeps pattern matching branches with
+  \tmverbatim{assert false} in their bodies in exported code nevertheless.
+
+  \item[\tmverbatim{-allow\_dead\_code}] Allow more programs with dead code
+  than would otherwise pass.
+
+  \item[\tmverbatim{-force\_no\_dead\_code}] Reject all programs with dead
+  code (may misclassify programs using {\tmem{min}} or {\tmem{max}} atoms).
+  Unreachable pattern matching branches lead to unsatisfiable premises of the
+  type inference constraint, which we detect. However, sometimes multiple
+  implications in the simplified form of the constraint can correspond to the
+  same path through the program, in particular when solving constraints with
+  {\tmem{min}} and {\tmem{max}} clauses. Dead code due to datatype mismatch,
+  i.e. patterns unreachable without resort to numerical constraints, is
+  detected even without using this option.
+
+  \item[\tmverbatim{-term\_abduction\_timeout}] Limit on term simple abduction
+  steps (default 700). Simple abduction works with a single implication
+  branch, which roughly corresponds to a single branch -- an execution path --
+  of the program.
+
+  \item[\tmverbatim{-term\_abduction\_fail}] Limit on backtracking steps in
+  term joint abduction (default 4). Joint abduction combines results for all
+  branches of the constraints.
+
+  \item[\tmverbatim{-no\_alien\_prem}] Do not include alien (e.g. numerical)
+  premise information in term abduction.
+
+  \item[\tmverbatim{-convergence\_step}] The iteration at which to start
+  widening numerical postconditions (default 8). Keep common atoms and old
+  inequalities implied by the new numeric constraints.
+
+  \item[\tmverbatim{-early\_postcond\_abd}] Include postconditions from
+  recursive calls in abduction from the start. We do not derive requirements
+  put on postconditions by recursive calls on first iteration. The
+  requirements may turn smaller after some derived invariants are included in
+  the premises. This option turns off the special treatment of postconditions
+  on first iteration.
+
+  \item[\tmverbatim{-num\_abduction\_rotations}] Numerical abduction:
+  coefficients from $\pm 1 / N$ to $\pm N$ (default 3). Numerical abduction
+  answers are built, roughly speaking, by adding premise equations of a branch
+  with conclusion of a branch to get an equation or inequality that does not
+  conflict with other branches, but is equivalent to the conclusion
+  equation/inequality. This parameter decides what range of coefficients is
+  tried. If the highest coefficient in correct answer is greater, abduction
+  might fail. However, it often succeeds because of other mechanisms used by
+  the abduction algorithm.
+
+  \item[\tmverbatim{-num\_prune\_at}] Keep less than $N$ elements in abduction
+  sums (default 6). By elements here we mean distinct variables -- lack of
+  constant multipliers in concrete syntax of types is just a syntactic
+  shortcoming.
+
+  \item[\tmverbatim{-num\_abduction\_timeout}] Limit on numerical simple
+  abduction steps (default 1000).
+
+  \item[\tmverbatim{-num\_abduction\_candidates}] Limit on candidate work in
+  each first simple numeric abduction search (default 100000). Candidate
+  generation, scoring and validation draw from the same limit.
+
+  \item[\tmverbatim{-num\_search\_rows}] Limit on the rows one numeric
+  abduction projection or cyclic replay implication may derive (default 8192).
+  The check stops if it exhausts the limit.
+
+  \item[\tmverbatim{-num\_abduction\_fail}] Limit on backtracking steps in
+  numerical joint abduction (default 10).
+
+  \item[\tmverbatim{-affine\_penalty}] How much to penalize an abduction
+  candidate inequality for containing a constant term (default 4). Too small a
+  value may lead to divergence, e.g. in some examples abduction will pick an
+  answer $a + 1$, which in the following step will force an answer $a + 2$,
+  then $a + 3$, etc.
+
+  \item[\tmverbatim{-reward\_constrn}] How much to reward introducing a
+  constraint on so-far unconstrained varialbe, or penalize if negative
+  (default 2).
+
+  \item[\tmverbatim{-complexity\_penalty}] How much to penalize an abduction
+  candidate inequality for complexity of its coefficients; the coefficient of
+  either the linear or power scaling of the coefficients (default 2.5).
+
+  \item[\tmverbatim{-abd\_lin\_thres\_scaling}] Scale the complexity cost of
+  coefficients linearly with a jump of the given height after coefficient 1
+  (default 2.0).
+
+  \item[{\tmstrong{\tmverbatim{-abd\_pow\_scaling}}}] Scale the complexity
+  cost of coefficients according to the given power.
+
+  \item[\tmverbatim{-prefer\_bound\_to\_local}] Prefer a bound coming from
+  outer scope, to inequality between two local parameters. In numerical
+  abduction heuristic, such bounds are usually doubly penalized: for having a
+  constant, and non-locality of parameters.
+
+  \item[\tmverbatim{-prefer\_bound\_to\_outer}] Prefer a bound coming from
+  outer scope, to inequality between two outer scope parameters. Outer-scope
+  constraints sometimes lead to an answer not general enough.
+
+  \item[\tmverbatim{-only\_off\_by\_1}] Limit the effect of
+  \tmverbatim{-prefer\_bound\_to\_local} and
+  \tmverbatim{-{\nobreak}prefer\_bound\_to\_outer} to inequalities with a
+  constant 1. This corresponds to an upper bound of an index into a
+  zero-indexed array/matrix/etc.
+
+  \item[\tmverbatim{-same\_with\_assertions}] Do not treat definitions with
+  positive assertions (\tmverbatim{assert num}, \tmverbatim{assert type})
+  specially. The special treatment is currently equivalent to passing
+  \tmverbatim{-{\nobreak}reward\_constrn -1} and
+  \tmverbatim{-prefer\_bound\_to\_local}.
+
+  \item[\tmverbatim{-concl\_abd\_penalty}] Penalize abductive guess when the
+  supporting argument comes from the partial answer, instead of from the
+  current premise (default 4). Guesses involving the partial answer are less
+  secure, for example they depend on the order in which the constraint to
+  explain is being processed.
+
+  \item[\tmverbatim{-more\_general\_num}] Filter out less general abduction
+  candidate atoms (does not guarantee overall more general answers). The
+  filtering is currently not performed by default to save on computational
+  cost.
+
+  \item[\tmverbatim{-no\_num\_abduction}] Turn off numerical abduction; will
+  not ensure correctness. Numerical abduction uses a brute-force algorithm and
+  will fail to work in reasonable time for complex constraints. However,
+  including the effects of \tmverbatim{assert false} clauses, and inference of
+  postconditions, do not rely on numerical abduction. If the numerical
+  invariant of a typeable (i.e. correct) function follows from
+  \tmverbatim{assert false} facts alone, a call with
+  \tmverbatim{-no\_num\_abduction} may still find the correct invariant and
+  postcondition.
+
+  \item[\tmverbatim{-stronger\_pruning}] Allow weaker answers when pruning
+  inequalities over integer indices. After clearing denominators, the search
+  can drop an inequality whose violation cannot exceed one.
+
+  \item[\tmverbatim{-disjelim\_rotations}] Disjunction elimination: check
+  coefficients from $1 / N$ (default 3). Numerical disjunction elimination is
+  performed by approximately finding the convex hull of the polytopes
+  corresponding to disjuncts. A step in an exact algorithm involves rotating a
+  side along a ridge -- an intersection with another side -- until the side
+  touches yet another side. We approximate by trying out a couple of
+  rotations: convex combinations of the inequalities defining the sides. This
+  parameter decides how many rotations to try.
+
+  \item[\tmverbatim{-postcond\_opti\_limit}] Limit the number of atoms $x =
+  \min (a, b)$, $x = \max (a, b)$ in (intermediate and final) postconditions
+  (default 4). Unfortunately, inference time is exponential in the number of
+  atoms of this form. The final postconditions usually have few of these
+  atoms, but a greater number is sometimes needed in the intermediate steps of
+  the main loop.
+
+  \item[\tmverbatim{-postcond\_subopti\_limit}] Limit the number of atoms
+  $\min (a, b) \leqslant x$, $x \leqslant \max (a, b)$ in (intermediate and
+  final) postconditions (default 4). Unfortunately, inference time is
+  exponential in the number of atoms of this form. The final postconditions
+  usually have few of these atoms, but a greater number is sometimes needed in
+  the intermediate steps of the main loop.
+
+  \item[\tmverbatim{-iterations\_timeout}] Last main algorithm iteration,
+  counting from zero; retries count toward it (default 11). Answers found in
+  an iteration of the main algorithm are propagated to use sites in the next
+  iteration. However, for about four initial iterations, each iteration turns
+  on additional processing which makes better sense with the results from the
+  previous iteration propagated. The solver runs at least iterations 0, 1, and
+  2 before returning an answer. It stops earlier if retries exhaust the budget
+  during those initial iterations, or if a bound below 2 is reached before
+  iteration 1 stabilizes. Once non-lattice constraints have converged,
+  pure-lattice progress may continue past this limit until the finite lattice
+  state space stabilizes or repeats.
+
+  \item[\tmverbatim{-richer\_answers}] Keep some equations in term abduction
+  answers even if redundant. Try keeping an initial guess out of a list of
+  candidate equations before trying to drop the equation from consideration.
+  We use fully maximal abduction for single branches, which cannot find
+  answers not implied by premise and conclusion of a branch. But we seed it
+  with partial answer to branches considered so far. Sometimes an atom is
+  required to solve another branch although it is redundant in given branch.
+  \tmverbatim{-richer\_answers} does not increase computational cost but
+  sometimes leads to answers that are not most general. This can always be
+  fixed by adding a \tmverbatim{test} clause to the definition which uses a
+  type conflicting with the too specific type.
+
+  \item[\tmverbatim{-prefer\_guess}] Try to guess equality-between-parameters
+  before considering other possibilities. Implied by
+  \tmverbatim{-richer\_answers} but less invasive.
+
+  \item[\tmverbatim{-more\_existential}] More general invariant at expense of
+  more existential postcondition. To avoid too abstract postconditions,
+  disjunction elimination can infer additional constraints over invariant
+  parameters. In rare cases a weaker postcondition but a more general
+  invariant can be beneficial.
+
+  \item[\tmverbatim{-show\_extypes}] Show datatypes encoding existential
+  types, and their identifiers with uses of existential types. The type system
+  in InvarGenT encodes existential types as GADT types, but this
+  representation is hidden from the user. Using \tmverbatim{-show\_extypes}
+  exposes the representation as follows. The encodings are exported in
+  \tmverbatim{.gadti} files as regular datatypes named \tmverbatim{exN}, and
+  existential types are printed using syntax \tmverbatim{$\exists$N:$\ldots$}
+  instead of $\exists \ldots$, where \tmverbatim{N} is the identifier of an
+  existential type.
+
+  \item[\tmverbatim{-passing\_ineq\_trs}] Include inequalities in conclusion
+  when solving numerical abduction. This setting leads to more inequalities
+  being tried for addition in numeric abduction answer.
+
+  \item[\tmverbatim{-not\_annotating\_fun}] Do not keep information for
+  annotating \tmverbatim{function} nodes. This may allow eliminating more
+  variables during initial constraint simplification.
+
+  \item[\tmverbatim{-annotating\_letin}] Keep information for annotating
+  \tmverbatim{let}..\tmverbatim{in} nodes. Will be set automatically anyway
+  when \tmverbatim{-full\_annot} is passed.
+
+  \item[\tmverbatim{-let\_in\_fallback}] Annotate
+  \tmverbatim{let}..\tmverbatim{in} nodes in fallback mode of \tmverbatim{.ml}
+  generation. When verifying the resulting \tmverbatim{.ml} file fails, a
+  retry is made with \tmverbatim{function} nodes annotated. This option
+  additionally annotates \tmverbatim{let}..\tmverbatim{in} nodes with types in
+  the regenerated \tmverbatim{.ml} file.
+
+  \item[\tmverbatim{-check\_rlimit}] Base resource limit for each solver query
+  of the independent SMT checker (default 1000000). Resource counts do not
+  depend on machine speed or load, so queries bounded by the resource limit
+  alone (for example with \tmverbatim{-check\_timeout 0}) give the same
+  verdict across machines for a given solver version. Under \tmverbatim{z3},
+  the checker scales this base limit per tactic step (ten times for plain
+  queries, \tmverbatim{default}, and \tmverbatim{qsat}; one hundred times for
+  \tmverbatim{qe}).
+
+  \item[\tmverbatim{-check\_timeout}] Wall-clock time limit in milliseconds
+  for each solver query of the independent SMT checker, and a shared
+  wall-clock budget for follow-up diagnosis queries (default 10000).
+  Non-diagnosis queries run without an overall deadline, so each solver step
+  gets the full limit. Under \tmverbatim{z3}, a quantified query runs a
+  portfolio of two or three tactics in turn (\tmverbatim{qsat} and
+  \tmverbatim{qe}, preceded by \tmverbatim{default} when needed), so one query
+  can take up to three times \tmverbatim{-check\_timeout}. An obligation that
+  needs several queries (such as term-witness checks for order or lattice
+  existentials) can take several times that, and a failing definition is also
+  rechecked after deriving datatype invariants. When a program check fails,
+  its follow-up diagnosis queries share a single budget of
+  \tmverbatim{-check\_timeout} milliseconds. Under \tmverbatim{z3}, each
+  diagnosis query and portfolio step gets at most what remains; under
+  \tmverbatim{cvc5}, the checker tests the deadline before starting a query,
+  but a started query keeps its session per-query limit. With
+  \tmverbatim{-check\_timeout 0}, no solver step has a wall-clock limit and
+  diagnosis has no wall-clock budget. The solver's resource limit
+  (\tmverbatim{-check\_rlimit}) alone bounds each query.
+\end{description}
+Let us have a look at tests from the \tmverbatim{examples} direcotory that
+need a non-default parameter setting. The program
+\tmverbatim{examples/flatten\_septs.gadt} has already been shown above. It is
+the only example that needs the \tmverbatim{-term\_abduction\_timeout} and
+\tmverbatim{-num\_abduction\_rotations} settings. The need for
+\tmverbatim{-num\_abduction\_rotations} comes from having an equation with
+large coefficient in the answer. The need for
+\tmverbatim{-term\_abduction\_timeout} comes from having bigger type shapes to
+handle during term, i.e. type shape, abduction.
+\begin{code}
+$ ./invargent -inform examples/non_pointwise_leq.gadt
+File "examples/non_pointwise_leq.gadt", line 12, characters 14-60:
+No answer in type: Answers do not converge
+
+Perhaps increase the -iterations_timeout parameter or try the
+-more_existential option or -prefer_guess option.
+$ ./invargent -inform -prefer_guess examples/non_pointwise_leq.gadt
+val leq : ∀a. Nat a → NatLeq (a, a)
+InvarGenT: Generated file examples/non_pointwise_leq.gadti
+InvarGenT: Generated file examples/non_pointwise_leq.ml
+InvarGenT: Command "ocamlc -w -25 -c examples/non_pointwise_leq.ml" exited with code 0
+\end{code}
+\begingroup\raggedright
+Other examples that need the \tmverbatim{-prefer\_guess} option:
+\tmverbatim{non\_pointwise\_zip1\_simpler.gadt},
+\tmverbatim{non\_pointwise\_zip1\_simpler2.gadt},
+\tmverbatim{non\_pointwise\_zip1\_modified.gadt}. On the other hand,
+\tmverbatim{non\_pointwise\_zip1.gadt} is inferred with default settings.\par
+\endgroup
+
+The response from the system does not always include an option which would
+make the inference succeed.
+\begin{code}
+$ ./invargent -inform examples/liquid_simplex_step_3a.gadt
+File "examples/liquid_simplex_step_3a.gadt", line 7, characters 49-1651:
+No answer in type: Answers do not converge
+
+Perhaps do not pass the -no_dead_code flag.
+Perhaps increase the -iterations_timeout parameter or try one of the options:
+-more_existential, -prefer_guess, -prefer_bound_to_local.
+Perhaps some definition is used with requirements on
+its inferred postcondition not warranted by the definition.
+$ ./invargent -inform -prefer_bound_to_local -only_off_by_1 \
+examples/liquid_simplex_step_3a.gadt
+val main_step3_test : ∀k, n[1 ≤ n ∧ 3 ≤ k]. Matrix (n, k) → Float
+InvarGenT: Generated file examples/liquid_simplex_step_3a.gadti
+InvarGenT: Generated file examples/liquid_simplex_step_3a.ml
+File "examples/liquid_simplex_step_3a.ml", line 43, characters 8-9:
+Warning 26: unused variable m.
+InvarGenT: Command "ocamlc -w -25 -c examples/liquid_simplex_step_3a.ml" exited with code 0
+\end{code}
+The other examples that need the \tmverbatim{-prefer\_bound\_to\_local}
+option, but not the \tmverbatim{-{\nobreak}only\_off\_by\_1} option:
+\tmverbatim{liquid\_simplex\_step\_6a\_2.gadt},
+\tmverbatim{liquid\_tower\_harder.gadt}.
+\begin{code}
+$ ./invargent -inform examples/pointwise_zip2_harder.gadt
+val zip2 : ∀a, b. Zip2 (a, b) → a → b
+InvarGenT: Generated file examples/pointwise_zip2_harder.gadti
+InvarGenT: Generated file examples/pointwise_zip2_harder.ml
+File "examples/pointwise_zip2_harder.ml", line 19, characters 21-32:
+Error: This kind of expression is not allowed as right-hand side of `let rec'
+InvarGenT: Command "ocamlc -w -25 -c examples/pointwise_zip2_harder.ml" exited with code 2
+InvarGenT: Regenerated file examples/pointwise_zip2_harder.ml
+File "examples/pointwise_zip2_harder.ml", line 21, characters 21-32:
+Error: This kind of expression is not allowed as right-hand side of `let rec'
+InvarGenT: Command "ocamlc -w -25 -c examples/pointwise_zip2_harder.ml" exited with code 2
+$ ./invargent -inform -no_ml examples/pointwise_zip2_harder.gadt
+val zip2 : ∀a, b. Zip2 (a, b) → a → b
+InvarGenT: Generated file examples/pointwise_zip2_harder.gadti
+\end{code}
+The example \tmverbatim{pointwise\_zip2\_harder.gadt} is not compatible with
+the pass-by-value semantics. We can avoid the complaint of the OCaml compiler
+by passing either the \tmverbatim{-no\_ml} flag or the \tmverbatim{-no\_verif}
+flag. More interestingly, we can notice that the file
+\tmverbatim{pointwise\_zip2\_harder.ml} is generated twice. This happens
+because InvarGenT, noticing the failure, generates an OCaml source with more
+type information, as if the \tmverbatim{-full\_annot} option was used.
+
+The examples \tmverbatim{liquid\_fft\_simpler.gadt} and
+\tmverbatim{liquid\_fft\_full\_asserted.gadt} contain assertions, but are
+nearly as hard as \tmverbatim{liquid\_fft.gadt},
+\tmverbatim{liquid\_fft\_full.gadt} respectively. They need the option
+\tmverbatim{-same\_with\_assertions} to not switch to settings tuned for cases
+where assertions capture the harder aspects of the invariants to infer.
+
+Unfortunately, inference fails for some examples regardless of parameters
+setting. We discuss them in the next section.
+
+\section{Limitations of Current InvarGenT Inference}
+
+Type inference for the type system underlying InvarGenT is undecidable. In
+some cases, the failure to infer a type is not at all problematic. Consider
+this example due to Chuan-kai Lin:
+\begin{code}
+datatype EquLR : type * type * type
+datacons EquL : ∀a, b. EquLR (a, a, b)
+datacons EquR : ∀a, b. EquLR (a, b, b)
+datatype Box : type
+datacons Cons : ∀a. a ⟶ Box a
+external let eq : ∀a. a → a → Bool = "(=)"
+
+let vary = fun e y ->
+  match e with
+  | EquL, EquL -> eq y "c"
+  | EquR, EquR -> Cons (match y with True -> 5 | False -> 7)
+\end{code}
+Although \tmverbatim{vary} has multiple types, it is a contrived example
+unlikely to have an intended type. However, not all cases of failure to infer
+a type for a correct program are due to contrived examples. The problems are
+not insurmountable theoretically. The algorithms used in the inference can
+incorporate heuristics for special cases, and can be modified to do a more
+exhaustive search.
+
+The example \tmverbatim{pointwise\_head.gadt} fails because of the limitations
+of the \tmverbatim{type} sort in representing disequalities.
+\begin{code}
+datatype Z
+datatype S : type
+datatype List : type * type
+datacons LNil : ∀a. List(a, Z)
+datacons LCons : ∀a, b. a * List(a, b) ⟶ List(a, S b)
+
+let head = function
+  | LCons (x, _) -> x
+  | LNil -> assert false
+\end{code}
+If we omit the \tmverbatim{LNil} branch, we get the technically correct but
+inadequate type \tmverbatim{$\forall$a, b. List(a, b) $\rightarrow$ a},
+because the type system does not guarantee exhaustiveness of the pattern
+matching. The intended type is \tmverbatim{$\forall$a, b. List(a, S b)
+$\rightarrow$ a}.
+
+The example \tmverbatim{non\_pointwise\_fd\_comp\_harder.gadt} is inferred an
+insufficiently general type \tmverbatim{$\forall$a, b. FunDesc (b, b)
+$\rightarrow$ FunDesc (b, a) $\rightarrow$ FunDesc (b, a)}.
+\begin{code}
+datatype FunDesc : type * type
+datacons FDI : ∀a. FunDesc (a, a)
+datacons FDC : ∀a, b. b ⟶ FunDesc (a, b)
+datacons FDG : ∀a, b. (a → b) ⟶ FunDesc (a, b)
+external fd_fun : ∀a, b. FunDesc (a, b) → a → b
+
+let fd_comp fd1 fd2 =
+  let o f g x = f (g x) in
+  match fd1 with
+    | FDI -> fd2
+    | FDC b ->
+      (match fd2 with
+        | FDI -> fd1
+        | FDC c -> FDC (fd_fun fd2 b)
+        | FDG g -> FDC (fd_fun fd2 b))
+    | FDG f ->
+      (match fd2 with
+        | FDI -> fd1
+        | FDC c -> FDC c
+        | FDG g -> FDG (o (fd_fun fd2) f))
+\end{code}
+This happens because the second argument \tmverbatim{fd2} is not expanded when
+\tmverbatim{fd1} is equal to \tmverbatim{FDI}. Type inference cannot carry out
+the different reasoning steps leading to the more general type.
+
+In the example \tmverbatim{liquid\_bsearch2\_harder4.gadt} it turns out to be
+too hard to infer the full postcondition.
+\begin{code}
+datatype Array : type * int
+external let array_make :
+  ∀n, a [0≤n]. Integer n → a → Array (a, n) = "fun a b -> Array.make a b"
+external let array_get :
+∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
+external let array_length :
+  ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
+datatype LinOrder
+datacons LE : LinOrder
+datacons GT : LinOrder
+datacons EQ : LinOrder
+external let compare : ∀a. a → a → LinOrder =
+  "fun a b -> let c = Pervasives.compare a b in
+              if c < 0 then LE else if c > 0 then GT else EQ"
+external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
+external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
+
+let bsearch key vec =
+  let rec look key vec lo hi =
+    eif lo <= hi then
+        let m = div2 (hi + lo) in
+        let x = array_get vec m in
+        ematch compare key x with
+          | LE -> look key vec lo (m + (-1))
+          | GT -> look key vec (m + 1) hi
+          | EQ -> eif equal key x then m else -1
+    else -1 in
+  look key vec 0 (array_length vec + (-1))
+\end{code}
+We get the result type \tmverbatim{$\exists$n[0 $\leqslant$ n + 1].Integer n}
+instead of \tmverbatim{$\exists$k[k $\leqslant$ n $\wedge$ 0 $\leqslant$ k +
+1].Integer k}. The inference of the intended type succeeds after we introduce
+an appropriate assertion, e.g. \tmverbatim{assert num -1 <= hi}. Alternatively, we could include a use case for \tmverbatim{bsearch}
+where the full postcondition is required.
+
+\begingroup\raggedright
+Examples \tmverbatim{liquid\_simplex\_step\_3.gadt},
+\tmverbatim{liquid\_simplex\_step\_4.gadt} and
+\tmverbatim{liquid\_gauss\_rowMax.gadt} result in uninformative, empty
+postconditions, because to tell more would require inspecting the behavior of
+the respective function across recursive calls. To save space, we list just
+the function definition from \tmverbatim{liquid\_simplex\_step\_3.gadt}:\par
+\endgroup
+\begin{code}
+let rec enter_var arr2 n j c j' =
+  eif j' + 2 <= n then
+    let c' = matrix_get arr2 0 j' in
+    eif less c' c then enter_var arr2 n j' c' (j'+1)
+    else enter_var arr2 n j c (j'+1)
+  else j
+\end{code}
+Fortunately, if the function is used in the same toplevel definition in which
+it is defined, use-site requirements facilitate the inference of the intended
+postcondition.
+
+The example \tmverbatim{liquid\_gauss\_harder.gadt} poses too big a challenge
+for InvarGenT. To get it pass the inference, we streamline one of the nested
+definitions, to not introduce another, unnecessary level of nesting. This
+gives the example \tmverbatim{liquid\_gauss2.gadt}, which needs to be run with
+the option \tmverbatim{-prefer\_bound\_to\_local}. Additionally, we can relax
+the constraint on the processed portion of the matrix, coming from the
+restriction on the matrix size intended in the original source of the FFT
+examples. In \tmverbatim{liquid\_gauss.gadt}, the whole matrix is processed
+and the inferred type is most general, under the default settings -- no need
+to pass any options to InvarGenT. The reason
+\tmverbatim{liquid\_gauss\_harder.gadt} is too difficult for InvarGenT is that
+the nesting interferes with the propagation of use-site constraints to the
+postcondition of the nested definition (the \tmverbatim{loop} inside
+\tmverbatim{rowMax}). Inference works for
+\tmverbatim{liquid\_gauss\_harder\_asserted.gadt}, because the assertion
+provides the required information to infer the \tmverbatim{rowMax} invariants
+directly.
+
+\end{document}

@@ -458,32 +458,11 @@ type quant_viol_response =
     Store_viol of Defs.VarSet.t
   | Fail_viol of Defs.VarSet.t
   | Ignore_viol
-val solve_aux :
-  use_quants:quant_viol_response ->
-  ?round_int:bool ->
-  ?strict:bool ->
-  ?charge:(int -> unit) ->
-  eqs:w_subst ->
-  ineqs:ineqs ->
-  eqs':w_subst ->
-  optis:(w * w) list ->
-  suboptis:(w * w) list ->
-  eqn:w list ->
-  ineqn:w list ->
-  cnj:NumDefs.atom list ->
-  cnj':w_atom list ->
-  cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
-  cmp_w:(w -> w -> int) ->
-  (Defs.VarSet.elt -> bool) ->
-  (w NumDefs.MonMap.t * ineqs *
-   (((mon * Num.num) list * Num.num * Defs.loc) *
-    ((mon * Num.num) list * Num.num * Defs.loc))
-   list *
-   (((mon * Num.num) list * Num.num * Defs.loc) *
-    ((mon * Num.num) list * Num.num * Defs.loc))
-   list) *
-  w list * w list * WSet.elt list * w_atom list * w list
 type num_solution = w_subst * ineqs * optis * suboptis
+
+(** Solve through the last implicit equality. The results are the solved
+    state, input equations and inequalities after substitution, implicit
+    equations, quantifier violations and bounds supplied by extrema. *)
 val solve_get_eqn :
   use_quants:quant_viol_response ->
   ?round_int:bool ->
@@ -502,7 +481,7 @@ val solve_get_eqn :
   cmp_w:(w -> w -> int) ->
   (Defs.VarSet.elt -> bool) ->
   (w_subst * ineqs * (w * w) list * (w * w) list) * w list * w list *
-  w list * w_atom list
+  w list * w_atom list * w list
 val solve :
   ?round_int:bool ->
   ?strict:bool ->
@@ -534,7 +513,6 @@ type eq_component = {
 }
 val eq_component_root : eq_component -> eq_component
 val eq_components :
-  ?extra_eqns:((Defs.var_name list * 'a) list * 'b * 'c) list ->
   ((NumDefs.MonMap.key * 'd) list * 'e * 'f) NumDefs.MonMap.t ->
   (Defs.var_name, eq_component) Hashtbl.t option
 val close_vs_with_components :

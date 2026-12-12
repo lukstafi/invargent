@@ -842,6 +842,27 @@ let c3_abd_tests =
         with Out_of_memory -> true in
       assert_bool "Out_of_memory escapes probe_unsolvable" escaped);
 
+    "#607: reusing the premise preserves liveness under a forced equality" >:: (fun () ->
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = true } in
+      let bvs = VarSet.singleton n in
+      let q = make_bvs_q ~bvs ~unis:[m; i; k; iv "i1"; iv "i2"; iv "i3"] in
+      let check rigid_params =
+        let call = mk_abd_call ~bvs ~rigid_params () in
+        (* Visit the shorter branch first so only validation can catch
+           the later answer killing it. *)
+        let brs = [
+          true, [], parse_num_formula "0 <= i ∧ 0 <= k ∧ 0 <= i1 ∧ 0 <= i2 ∧ 0 <= i3",
+            parse_num_formula "n + 1 <= 0";
+          true, [], parse_num_formula "0 = max(n, m + -1) ∧ m = 0", parse_num_formula "0 <= m";
+        ] in
+        match run_n ~settings q call ~discard:[] ~negatives:[] brs with
+        | Error (Terms.NoAnswer (Num_sort, "numerical abduction failed", _, _), flags) ->
+          assert_bool "the refusal reports a dead branch" flags.deadcode
+        | Error (e, _) -> assert_failure (Printexc.to_string e)
+        | Ok _ -> assert_failure "n <= -1 kills the premise forcing n = 0" in
+      check VarSet.empty;
+      check (VarSet.singleton j));
+
     "c3: #383 real seeded-probe control through Native_num_sort.abd" >:: (fun () ->
       (* Dead extremum arm keeps sibling live under nodeadcode; zero fail budget
          stops main search; seeded probe finds branch solvable and keeps num_fail set. *)

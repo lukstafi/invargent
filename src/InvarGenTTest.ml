@@ -7205,21 +7205,25 @@ test (let rec g : Integer = 1 in g)
         assert_rejects "the inferred domain must exclude the erased branch at use" Num_contradiction
           (f ^ "let bad = accept Bad"));
       "split cases of one premise cannot discard each other" >:: (fun () ->
-        (* Both extrema force [n = i = j]. Splitting them gives cases with
-           equivalent premises, each dead against the others' conclusions.
-           Discarding them all must not leave [lt x a] unchecked. *)
-        let code guard = "datatype Pair : int * int\n" ^
-          "datacons P : ∀i,j,n[n = max (i,j) ∧ n = min (i,j)]. " ^
+        let code premise guard = "datatype Pair : int * int\n" ^
+          "datacons P : ∀i,j,n[" ^ premise ^ "]. " ^
           "Integer n * Integer i ⟶ Pair (i,j)\n" ^
           "external let lt : ∀i,j[" ^ guard ^ "]. Integer i → Integer j → Bool = " ^
           "\"fun _ _ -> true\"\n" ^
           "let rec f = function P (x, a) -> lt x a\n" in
-        let _, annot = infer_source (code "i ≤ j") in
+        (* The weak bounds already force n = i = j before splitting. *)
+        let tied = code "n = max (i,j) ∧ n = min (i,j)" in
+        let _, annot = infer_source (tied "i ≤ j") in
         let printed = Format.asprintf "%a" Terms.pr_signature annot in
         assert_bool printed
           (contains printed "∀i, n[i = n].Integer i * Integer i ⟶ Pair (i, n)");
         assert_rejects "the premise forces x = a, so x + 1 ≤ a fails"
-          Num_contradiction (code "i + 1 ≤ j"));
+          Num_abduction (tied "i + 1 ≤ j");
+        (* Both arms force n = i, but the weak bounds only give i ≤ n.
+           Each case contradicts the other's conclusion. Discarding both
+           must still leave the call to [lt] checked. *)
+        assert_rejects "both choices force x = a"
+          Num_contradiction (code "n = max (i, 2 i + -n)" "i + 1 ≤ j"));
       run_example
         ~description:"a satisfiable split premise keeps its branch"
         "extremum_split_live";
