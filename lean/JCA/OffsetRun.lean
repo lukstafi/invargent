@@ -1,80 +1,15 @@
-import JCA.OffsetRun.Layout
-import JCA.OffsetRun.Output
-import JCA.OffsetRun.Lengths
-import JCA.OffsetRun.Size
-import JCA.OffsetRun.Grid
-import JCA.OffsetRun.Gates
-import JCA.OffsetRun.Render
-import JCA.OffsetRun.Work
-import JCA.OffsetRun.Polynomial
-import JCA.OffsetRun.SAT
-import JCA.OffsetRun.Prefix
-import JCA.OffsetRun.Moments
-import JCA.OffsetRun.Exact
-import JCA.OffsetRun.GateSize
-import JCA.OffsetRun.Forecast
-import JCA.OffsetRun.Lower
-import JCA.OffsetRun.GridLower
-import JCA.OffsetRun.WorkLower
-import JCA.OffsetRun.Controls
-import JCA.OffsetRun.Topology
-import JCA.OffsetRun.PrefixLower
-import JCA.OffsetRun.Families
-import JCA.OffsetRun.Pascal
-import JCA.OffsetRun.Lcm
-import JCA.OffsetRun.Halving
-import JCA.OffsetRun.Prime
-import JCA.OffsetRun.Search
-import JCA.OffsetRun.Cancellation
-import JCA.OffsetRun.Modular
-import JCA.OffsetRun.Dial
-import JCA.OffsetRun.Common
-import JCA.OffsetRun.Fifth
-import JCA.OffsetRun.ShortSAT
-import JCA.OffsetRun.ShortPrefix
-import JCA.OffsetRun.Counting
-import JCA.OffsetRun.Pairs
-import JCA.OffsetRun.Optimal
-import JCA.OffsetRun.Slots
-import JCA.OffsetRun.Necessity
-import JCA.OffsetRun.Tight
-import JCA.OffsetRun.ShortLower
-import JCA.OffsetRun.ShortControls
-import JCA.OffsetRun.Certificates
-import JCA.OffsetRun.CurveCancel
-import JCA.OffsetRun.Curves
-import JCA.OffsetRun.CurveCover
-import JCA.OffsetRun.CurvePlan
-import JCA.OffsetRun.CurvePad
-import JCA.OffsetRun.CurveDecode
-import JCA.OffsetRun.CurveMeter
-import JCA.OffsetRun.CurveSize
-import JCA.OffsetRun.Fourth
-import JCA.OffsetRun.CurveSAT
-import JCA.OffsetRun.CurvePrefix
-import JCA.OffsetRun.Tally
-import JCA.OffsetRun.CurveHigh
-import JCA.OffsetRun.CurveLower
-import JCA.OffsetRun.CurveControls
-import JCA.OffsetRun.Frequency
-import JCA.OffsetRun.Greedy
-import JCA.OffsetRun.Sparse
-import JCA.OffsetRun.Heavy
-import JCA.OffsetRun.Universal
-import JCA.OffsetRun.Quartic
-import JCA.OffsetRun.CoupledCover
-import JCA.OffsetRun.CoupledGates
-import JCA.OffsetRun.CoupledReduction
-import JCA.OffsetRun.CoupledMeter
-import JCA.OffsetRun.CoupledSize
-import JCA.OffsetRun.CoupledFourth
-import JCA.OffsetRun.CoupledSAT
 import JCA.OffsetRun.CoupledPrefix
-import JCA.OffsetRun.CoupledHigh
-import JCA.OffsetRun.CoupledLower
-import JCA.OffsetRun.CoupledControls
-import JCA.OffsetRun.CoupledProject
-import JCA.OffsetRun.CoupledCost
-import JCA.OffsetRun.CoupledOptimal
 import JCA.OffsetRun.CoupledMinimum
+import JCA.OffsetRun.Certificates
+import JCA.OffsetRun.ShortControls
+import JCA.OffsetRun.CurveControls
+import JCA.OffsetRun.CoupledControls
 import JCA.OffsetRun.CoupledForecast
+
+/-!
+# Metered compilation to two ordinary monadic rows
+
+The main results are `JCA.OffsetRun.Coupled.three_sat`,
+`JCA.OffsetRun.Coupled.prefix_reduction` and `JCA.OffsetRun.Output.verified`.
+See `JCA/OffsetRun/README.md` for the offset bounds and the other constructions.
+-/
