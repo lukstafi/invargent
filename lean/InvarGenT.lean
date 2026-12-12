@@ -76,3 +76,4 @@ import InvarGenT.Indexed.Facts
 import InvarGenT.Native
 import InvarGenT.Indexed.Arm
 import InvarGenT.Indexed.Guard
+import InvarGenT.Indexed.Clause
