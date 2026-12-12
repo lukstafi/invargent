@@ -448,9 +448,17 @@ let negation_elim_pre_solved
   let fallback () =
     if !fuel <= 0 || List.length public < 2 || is_right (satisfiable res) then res
     else
-      match find_map (fun state -> choose_for [state]) live with
-      | Some guard -> guard
-      | None -> res in
+      let charge = NumEnv.search_row_charge env "negation_elim.witness" in
+      let witness state =
+        match choose_for [state] with
+        | Some guard ->
+          (* A rational gap between consecutive integers cannot witness a
+             live integer arm, even if it excludes every forbidden cell. *)
+          if satisfiable_sorted_charged ~charge ~on_limit:false
+               (formula_of_state state @ guard)
+          then Some guard else None
+        | None -> None in
+      Option.value ~default:res (find_map witness live) in
   try match choose_for live with
     | Some formula -> formula
     | None ->
