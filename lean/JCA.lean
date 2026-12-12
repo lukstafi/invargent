@@ -62,3 +62,4 @@ import JCA.Tandem.Anchor
 import JCA.Tandem.Positions
 import JCA.Tandem.Shape
 import JCA.Tandem.Example
+import JCA.Tandem.Gates
