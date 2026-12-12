@@ -7,7 +7,7 @@ variable {n p : Nat}
 
 /-- Use the positive abscissas for the explicit ports. An auxiliary
     value at Y x supplies the missing zero point of that curve. -/
-def Fits (w : Labels n) :=
+def Fits {P : Type} (w : Fin n → P → Nat) :=
   ∀ (i : Fin n) (z : Int) (Y : Fin n → Int),
     (∀ j, (∃ x, z + w i j = Y x) ∨ ∃ x u, z + w i j = Y x + w x u) → z = Y i
 
