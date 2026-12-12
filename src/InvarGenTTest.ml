@@ -9292,6 +9292,29 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "a pattern can refute the guard of an assertion" >:: (fun () ->
         assert_scheme "Seed → Bool" "f"
           (pick_seed ^ "let f = function Pick n when 1 <= n -> assert false | Pick n -> True"));
+      "#590: the guard rules out one constructor of the scrutinee" >:: (fun () ->
+        (* Other admits negative indices, so the else branch is live.
+           Only matching the first constructor rules out the call. *)
+        let check decl pat =
+          let source = Printf.sprintf {gadt|datatype T : int
+datacons %s
+datacons Other : ∀k. Integer k ⟶ T k
+order P <= Q
+datatype Level : order
+external let need_nonneg : ∀k[0 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → T n → Level P → Integer 0 = fun x z l ->
+  if ? then need_nonneg x else (match z with %s -> use_q l | Other _ -> 0)
+|gadt} decl pat in
+          let spliced = apply_guard source in
+          let _, annot = infer_source spliced in
+          check_and_run annot;
+          assert_rejects "at zero the first constructor is possible" Order_abduction
+            (replace_once ~sub:"0 <= x" ~by:"1 <= x" spliced) in
+        with_nodeadcode false (fun () ->
+            check "Z : T 0" "Z";
+            check "Zero : ∀k[k = 0]. Integer k ⟶ T k" "Zero _";
+            check "Clamped : ∀n, k[k = max (n, 0)]. Integer n ⟶ T k" "Clamped _"));
       "#590: a nested match cannot discharge its own scrutinee" >:: (fun () ->
         (* Both Boolean patterns repeat the known scrutinee type. Their
            deduplicated premises coincide with the enclosing guard. *)

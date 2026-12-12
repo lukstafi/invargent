@@ -240,8 +240,8 @@ val normalize :
 (** Like {!normalize}, also returning the unsplit entry premises of real-code
     source arms as [(prem, guard_cnj, loc)]. When [rigid_inhabs] is supplied,
     also records each local rigid definition's enclosing premises and guard.
-    [allow_dead] defaults to [not !Defs.nodeadcode]. Under an impossible
-    numeric guard it preserves type shapes and discharges index constraints. *)
+    [allow_dead] defaults to [not !Defs.nodeadcode]. For numerically
+    unreachable arms it preserves type shapes and discharges index constraints. *)
 val normalize_with_arms :
   ?allow_dead:bool -> ?rigid_inhabs:rigid_inhab list ref ->
   Defs.quant_ops -> cnstrnt ->

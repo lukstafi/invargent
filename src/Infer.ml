@@ -8964,8 +8964,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
       match unify (guard @ prem) with
       | exception Contradiction _ -> ()
       | entry ->
-        if not (NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows
-                  entry.cnj_num) then Hashtbl.replace dead_guards id entry.cnj_typ in
+        if entry.cnj_num <> [] &&
+           not (NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows
+                  entry.cnj_num)
+        then Hashtbl.replace dead_guards id entry.cnj_typ in
   (* Raises [Contradiction] *)
   let simplify_brs = List.map
       (fun {guard_cnj; prem; concl; entry_clash; arm_opens; arm_facts; arm_prems} ->
@@ -9138,11 +9140,10 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
       ?(arm_facts = []) ?(arm_prems = []) prem entry_guard cn =
     let cnj, impls, dsjs, arm_locs, inhabs = flat_and cn in
     (* Deduplication can leave a nested arm with its parent's premise.
-       Only descendants of this implication inherit its dead guard. *)
+       Keep the implication ID even for a type equation: unifying the
+       scrutinee with a constructor can expose a numeric contradiction. *)
     let guard_id = match arm_prems with
-      | (id, own, _, _, _, _) :: _ when List.exists (function
-          | Terms.A (Num_atom (NumDefs.Leq _)) -> true
-          | _ -> false) own -> Some id
+      | (id, _ :: _, _, _, _, _) :: _ -> Some id
       | _ -> None in
     let arms0 = List.map (fun lc -> guard_id, prem, entry_guard, lc) arm_locs in
     let inhabs0 = List.map (fun (phi, lc) -> prem, entry_guard, phi, lc) inhabs in
