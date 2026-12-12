@@ -29,3 +29,4 @@ import JCA.FixedSamples.GuardCost
 import JCA.FixedSamples.Trace
 import JCA.FixedSamples.Restrict
 import JCA.FixedSamples.Synthesis
+import JCA.FixedSamples.TraceRun
