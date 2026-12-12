@@ -3962,14 +3962,16 @@ let term_of_linear = Contract.term_of_linear
 let norm_num_term = Contract.norm_num_term
 let norm_num_typ = Contract.norm_num_typ
 
+let norm_numeric_atom =
+  let n = norm_num_term in
+  function
+  | NumDefs.Eq (t1, t2, lc) -> NumDefs.Eq (n t1, n t2, lc)
+  | NumDefs.Leq (t1, t2, lc) -> NumDefs.Leq (n t1, n t2, lc)
+  | NumDefs.Opti (t1, t2, lc) -> NumDefs.Opti (n t1, n t2, lc)
+  | NumDefs.Subopti (t1, t2, lc) -> NumDefs.Subopti (n t1, n t2, lc)
+
 let norm_num_atom = function
-  | Terms.A (Num_atom a) ->
-    let n = norm_num_term in
-    Terms.A (Num_atom (match a with
-        | NumDefs.Eq (t1, t2, lc) -> NumDefs.Eq (n t1, n t2, lc)
-        | NumDefs.Leq (t1, t2, lc) -> NumDefs.Leq (n t1, n t2, lc)
-        | NumDefs.Opti (t1, t2, lc) -> NumDefs.Opti (n t1, n t2, lc)
-        | NumDefs.Subopti (t1, t2, lc) -> NumDefs.Subopti (n t1, n t2, lc)))
+  | Terms.A (Num_atom a) -> Terms.A (Num_atom (norm_numeric_atom a))
   | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
   | atom -> atom
 
@@ -4773,11 +4775,12 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                   | Guard_fails msg -> Some (Holes.Else_fails msg)
                   | Guard_check_undecided msg -> Some (Holes.Else_undecided msg))
                | Some _, None -> None in
-             let display_index v = hvsubst_typ rename (name_typ (TVar v)) in
+             let display_index v = norm_num_typ (hvsubst_typ rename (name_typ (TVar v))) in
              let comps_shown = List.map (fun comp ->
-                 let comp = NumDefs.hvsubst_atom nice_sb comp in
-                 let comp = NumDefs.subst_atom ~scale:scale_num num_v_unbox top_elim comp in
-                 NumDefs.hvsubst_atom rename comp) comps_raw in
+                 let named = NumDefs.hvsubst_atom nice_sb comp in
+                 let solved = NumDefs.subst_atom ~scale:scale_num num_v_unbox top_elim named in
+                 let shown = NumDefs.hvsubst_atom rename solved in
+                 if solved = named then shown else norm_numeric_atom shown) comps_raw in
              let shown_locals = List.filter (fun b -> b.Holes.local) outer_report.Holes.bindings in
              let ordered_vars =
                let acc = ref [] in
