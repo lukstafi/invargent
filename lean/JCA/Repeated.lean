@@ -57,3 +57,4 @@ import JCA.Repeated.Uniform
 import JCA.Repeated.UniversalPlain
 import JCA.Repeated.Numbering
 import JCA.Repeated.Diagonal
+import JCA.Repeated.Controls
