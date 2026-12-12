@@ -13,11 +13,12 @@ private theorem pair_bind {X Y : Type} {x : X} {a b c : Nat}
     (r : DAG.Run x a) (f : X → Y) (t : ∀ y, y = x → DAG.Run (f y) b)
     (h : a+b ≤ c) :
     BitRun.record ((r.bind f t).weaken h) =
-      ((t r.result r.correct).result,r.ticks+(t r.result r.correct).ticks) := rfl
+      let u := BitRun.record (t r.result r.correct)
+      (u.1,r.ticks+u.2) := rfl
 
 private theorem pair_weaken {X : Type} {x : X} {a b : Nat}
     (r : DAG.Run x a) (h : a ≤ b) :
-    (r.weaken h).result = r.result ∧ (r.weaken h).ticks = r.ticks := ⟨rfl,rfl⟩
+    BitRun.record (r.weaken h) = BitRun.record r := rfl
 
 private theorem route_min {l k : Nat} {cs : ThreeSAT.Formula Nat}
     (r : DAG.Run cs (BitRun.total l)) (size : cs.length ≤ Direct.satBound 1 * (l+1)^5)
@@ -29,7 +30,7 @@ private theorem route_min {l k : Nat} {cs : ThreeSAT.Formula Nat}
   have ticks := Nat.le_trans (Nat.mul_le_mul_left 6 pow) (sat_lower s r.result)
   unfold route
   rw [pair_bind]
-  simp only [(pair_weaken _ _).1, (pair_weaken _ _).2]
+  simp only [pair_weaken,← show satExecute s r.result = BitRun.record (satRun s r.result) from rfl]
   exact ⟨Nat.le_trans ticks (Nat.le_add_left ..),
     Nat.le_trans pow (written_lower s r.result symbols)⟩
 

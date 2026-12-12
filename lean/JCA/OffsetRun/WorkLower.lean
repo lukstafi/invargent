@@ -12,7 +12,7 @@ theorem render_lower (gs : Array (Gate A (Fin m))) :
   have d := grid_min s .down (.inr rfl) n t
   have u := grid_min s .up (.inl rfl) n (gridRun s .down n t).result
   have z := eighth n
-  simp only [render,n,t] at d u z ⊢
+  simp only [render,renderMode,gridRun,Mode.prepare,Mode.limit,n,t] at d u z ⊢
   omega
 
 theorem build_lower (ls : List (Gate A (Fin m))) :
@@ -35,8 +35,15 @@ theorem run_lower (es : System A (Fin m)) :
     unfold extent
     omega
   have h := build_lower s ls.result
-  rw [eq] at h
+  conv at h => lhs; rw [eq]
   exact Nat.le_add_right_of_le (Nat.le_trans h (Nat.le_add_left ..))
+
+private theorem bind_lower {X Y : Type} {x : X} {a b : Nat}
+    (r : DAG.Run x a) (f : X → Y) (t : ∀ y, y = x → DAG.Run (f y) b) :
+    (t r.result r.correct).ticks ≤ (r.bind f t).ticks := Nat.le_add_left ..
+
+private theorem weaken_lower {X : Type} {x : X} {a b : Nat}
+    (r : DAG.Run x a) (h : a ≤ b) : r.ticks ≤ (r.weaken h).ticks := Nat.le_refl _
 
 theorem sat_lower (cs : Words.ThreeSAT.Formula Nat) :
     6*(62*cs.length+1)^8 ≤ (satExecute s cs).2 := by
@@ -44,6 +51,9 @@ theorem sat_lower (cs : Words.ThreeSAT.Formula Nat) :
   have e : extent w.result.2 = 62*cs.length+1 := by rw [w.correct,sat_extent]; rfl
   have h := run_lower s w.result.2
   conv => lhs; rw [← e]
-  exact Nat.le_trans h (Nat.le_add_left ..)
+  unfold satExecute BitRun.record satRun
+  dsimp only
+  refine Nat.le_trans ?_ (bind_lower w (fromWords s) _)
+  exact Nat.le_trans h (weaken_lower (run s w.result.2) _)
 
 end JCA.OffsetRun

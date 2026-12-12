@@ -6,28 +6,37 @@ open Words (Signature Gate)
 open GroupRun.Loop (budget)
 variable {S A : Type} {rank : S → Nat} {m : Nat} (s : Signature rank)
 
-def renderCost (m k : Nat) := 4*gridCost (m+k) + budget k 49 + budget k 80 + budget m 33 + 6
+def renderFee (mode : Mode) (m k : Nat) := 4*layerCost (m+k) (mode.limit (m+k)) +
+    budget k 49 + budget k 80 + budget m 33 + 6 + mode.setup (m+k)
 
-def table (gs : Array (Gate A (Fin m))) : Output rank :=
+abbrev renderCost (m k : Nat) := renderFee .original m k
+
+def layout (mode : Mode) (gs : Array (Gate A (Fin m))) : Output rank :=
   let g := fun i : Fin gs.size => gs[i]
-  convert (Problem.mk (m+gs.size) (pre s (sample s g)) (post s (checks s g)))
+  convert (Problem.mk (m+gs.size) (preBy s (mode.key (m+gs.size)).value (sample s g)) (post s (checks s g)))
+
+abbrev table (gs : Array (Gate A (Fin m))) := layout s .original gs
 
 /-- All four layers go directly on their final tails. The two tagged
     layers share a shape but construct their own unary chains. -/
-def render (gs : Array (Gate A (Fin m))) :
-    DAG.Run (table s gs) (renderCost m gs.size) :=
+def renderMode (mode : Mode) (gs : Array (Gate A (Fin m))) :
+    DAG.Run (layout s mode gs) (renderFee mode m gs.size) :=
   let n := m+gs.size
+  let key := mode.prepare n
+  have le : ∀ i j, key.result.value (n := n) i j ≤ mode.limit n := by
+    rw [key.correct]
+    exact mode.le
   let low := checksRun s gs
   let hi := sampleRun s gs
-  let a := gridRun s .meet n []
-  let p := gridRun s .pins n low.result
-  let d := gridRun s .down n hi.result
-  let u := gridRun s .up n d.result
+  let a := emitLayer s key.result le .meet []
+  let p := emitLayer s key.result le .pins low.result
+  let d := emitLayer s key.result le .down hi.result
+  let u := emitLayer s key.result le .up d.result
   ⟨⟨n,a.result,p.result,u.result⟩,
-    low.ticks+hi.ticks+a.ticks+p.ticks+d.ticks+u.ticks+6,
+    low.ticks+hi.ticks+a.ticks+p.ticks+d.ticks+u.ticks+6+key.ticks,
     by
-      rw [a.correct,p.correct,u.correct,d.correct,low.correct,hi.correct,List.append_nil]
-      simp only [table,convert,pre,post,indexed_append,List.append_assoc]
+      rw [a.correct,p.correct,u.correct,d.correct,low.correct,hi.correct,List.append_nil,key.correct]
+      simp only [layout,convert,preBy,post,indexed_append,List.append_assoc]
       rfl,
     by
       have := low.bound
@@ -36,17 +45,25 @@ def render (gs : Array (Gate A (Fin m))) :
       have := p.bound
       have := d.bound
       have := u.bound
-      change _ ≤ 4*gridCost n + budget gs.size 49 + budget gs.size 80 + budget m 33 + 6
+      have := key.bound
+      change _ ≤ 4*layerCost n (mode.limit n) + budget gs.size 49 + budget gs.size 80 +
+        budget m 33 + 6 + mode.setup n
       omega⟩
 
-def buildCost (m k : Nat) := 5*k + 2 + renderCost m k
+abbrev render (gs : Array (Gate A (Fin m))) := renderMode s .original gs
 
-def buildRun (gs : List (Gate A (Fin m))) :
-    DAG.Run (convert (build s gs)) (buildCost m gs.length) :=
+def buildFee (mode : Mode) (m k : Nat) := 5*k + 2 + renderFee mode m k
+
+abbrev buildCost (m k : Nat) := buildFee .original m k
+
+def buildMode (mode : Mode) (gs : List (Gate A (Fin m))) :
+    DAG.Run (convert (buildBy s gs (mode.key (m+gs.length)).value)) (buildFee mode m gs.length) :=
   let t := LowerRun.Meter.array gs
-  let p := render s t.result
+  let p := renderMode s mode t.result
   ⟨p.result,t.ticks+p.ticks,by rw [p.correct,t.correct]; rfl,
     Nat.add_le_add t.bound (Nat.le_trans p.bound
       (by rw [t.correct,List.size_toArray]; exact Nat.le_refl _))⟩
+
+abbrev buildRun (gs : List (Gate A (Fin m))) := buildMode s .original gs
 
 end JCA.OffsetRun
