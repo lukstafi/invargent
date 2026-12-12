@@ -77,3 +77,4 @@ import JCA.PairWords.High
 import JCA.PairWords.Menus
 import JCA.PairWords.Trace
 import JCA.PairWords.Products
+import JCA.PairWords.Forward
