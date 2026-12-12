@@ -79,3 +79,4 @@ import JCA.Groups.Ends
 import JCA.Groups.Rows
 import JCA.Groups.Decode
 import JCA.Groups.Product
+import JCA.Groups.Encode
