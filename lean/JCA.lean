@@ -28,3 +28,4 @@ import JCA.Branching
 import JCA.Chains
 import JCA.Certificate.Generators
 import JCA.Certificate.Force
+import JCA.Certificate.Depth
