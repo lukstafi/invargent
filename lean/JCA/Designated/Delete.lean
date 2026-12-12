@@ -46,6 +46,26 @@ private theorem unique {Y : Type} (f : X → Y) {xs : List X} (h : (xs.map f).No
       · exact (no (List.mem_map.mpr ⟨x,mx',eq⟩)).elim
       · exact ih tail mx' my
 
+theorem solved_assign {D : Constraint rank X} (ok : Solved D) (t : X → Tree rank) :
+    ∃ s, Holds D s ∧ ∀ x, some x ∉ D.map head? → s x = t x := by
+  classical
+  let defines := fun x => ∃ e ∈ D, head? e = some x
+  let s := fun x => if p : defines x then p.choose.rhs.eval t else t x
+  have keep (x) (h : some x ∉ D.map head?) : s x = t x :=
+    dif_neg (fun p => h (List.mem_map.mpr p))
+  refine ⟨s,?_,keep⟩
+  intro e m
+  obtain ⟨x,h⟩ := Option.isSome_iff_exists.mp (ok.2 e m).1
+  have lhs : e.lhs = hole x := by
+    rw [head?] at h
+    cases eq : e.lhs <;> simp_all only [reduceCtorEq,Option.some.injEq]
+  have p : defines x := ⟨e,m,h⟩
+  have eq : p.choose = e := unique _ ok.1 p.choose_spec.1 m (p.choose_spec.2.trans h.symm)
+  have rhs : e.rhs.eval s = e.rhs.eval t :=
+    congr_eval _ fun y o => keep y ((ok.2 e m).2 _ ((mem_vars ..).mpr o))
+  rw [rhs,lhs,eval]
+  simp only [s,dif_pos p,eq]
+
 def publicHead (e : Eqn rank (Var n B)) : Bool :=
   match e.lhs with
   | hole (.inl _) => true
