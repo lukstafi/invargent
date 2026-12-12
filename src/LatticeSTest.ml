@@ -625,5 +625,18 @@ let tests = "LatticeS" >::: [
               st_comp_prem cnj_need_comp st_comp_ext));
     assert_bool "repeated complement premise projects via incoming witness"
       (implies_projected ~keep_vars:(VarSet.of_list [e_rig; f_rig])
-         st_comp_prem st_comp_ext));
+         st_comp_prem st_comp_ext);
+    (* Complement obligation on visible e1 (e_rig <= e1) is independent of
+       e_rig, while requiring a complement of e_rig itself stays rejected. *)
+    let st_le_vis = satisfiable_exn [leq (LVar e_rig) (LVar e1)] in
+    let cnj_comp_vis =
+      [eq (LVar e1) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top] in
+    let st_le_vis_ok = satisfiable_exn ~state:st_le_vis cnj_comp_vis in
+    let st_le_vis_bad = satisfiable_exn ~state:st_le_vis cnj_need_comp in
+    assert_bool "independent complement on visible index does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_comp_vis st_le_vis_ok));
+    assert_bool "complement on rigid witness under e_rig <= e1 stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_need_comp st_le_vis_bad));
 ]

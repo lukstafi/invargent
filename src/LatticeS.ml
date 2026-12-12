@@ -1208,6 +1208,7 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
     let rigid_vars = VarSet.filter is_rigid all_vars in
     if VarSet.is_empty rigid_vars then false
     else
+      let st1_vars = state_vars st1 in
       VarSet.exists (fun r ->
           let is_local_ex = can_elim r in
           let to_elim = VarSet.filter is_local_ex all_vars in
@@ -1235,25 +1236,47 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
               projected in
           if comp_atoms = [] then false
           else
-            (* Only non-rigid obligations directly entailed by [cnj] itself may
-               extend [st1]; bounds derived via [r] in [st2] must not justify
-               specializing [r]. *)
-            let cnj_elim = VarSet.filter is_local_ex (fvs_formula cnj) in
-            let cnj_surv, cnj_proj =
+            (* Non-rigid obligations drawn from [cnj] alone may extend [st1],
+               including fresh existential obligations on visible indices (such
+               as a complement of a visible parameter) whose component in
+               [cnj_proj] does not touch any rigid variable or prior [st1]
+               local existential. *)
+            let cnj_elim =
+              VarSet.filter
+                (fun v -> is_local_ex v && not (VarSet.mem v st1_vars))
+                (fvs_formula cnj) in
+            let _, cnj_proj =
               if VarSet.is_empty cnj_elim then [], cnj
               else project_exists ~poset ~vars:cnj_elim cnj in
-            let cnj_surv_set = VarSet.of_list cnj_surv in
+            let cnj_tainted =
+              let seed =
+                VarSet.filter (fun v ->
+                    is_rigid v || (is_local_ex v && VarSet.mem v st1_vars))
+                  (fvs_formula cnj_proj) in
+              let rec expand seen =
+                let next =
+                  List.fold_left (fun acc a ->
+                      let avs = fvs_atom a in
+                      if not (VarSet.is_empty (VarSet.inter acc avs)) then
+                        VarSet.union acc (VarSet.filter is_local_ex avs)
+                      else acc)
+                    seen cnj_proj in
+                if VarSet.cardinal next = VarSet.cardinal seen then seen
+                else expand next in
+              expand seed in
             let outer_facts =
               List.filter (fun a ->
-                  let avs = fvs_atom a in
-                  not (VarSet.exists is_rigid avs)
-                  && VarSet.is_empty (VarSet.inter cnj_surv_set avs))
+                  VarSet.is_empty (VarSet.inter cnj_tainted (fvs_atom a)))
                 cnj_proj in
+            let outer_local =
+              VarSet.filter is_local_ex (fvs_formula outer_facts) in
             let base =
               if outer_facts = [] then st1
               else satisfiable_exn ~poset ~state:st1 outer_facts in
             let comp_surv =
-              List.filter (fun v -> VarSet.mem v comp_vars) surviving in
+              List.filter (fun v ->
+                  VarSet.mem v comp_vars && not (VarSet.mem v outer_local))
+                surviving in
             if comp_surv = [] then
               not (implies_cnj ~poset base comp_atoms)
             else
@@ -1265,7 +1288,8 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
               if not (implies_cnj ~poset base kept_comp_atoms) then true
               else
                 let scope =
-                  VarSet.filter (fun v -> not (is_local_ex v))
+                  VarSet.filter (fun v ->
+                      not (is_local_ex v) || VarSet.mem v outer_local)
                     (VarSet.union all_vars (state_vars base)) in
                 Option.is_none
                   (find_witness ~poset ~premise:(state_formula base) ~scope

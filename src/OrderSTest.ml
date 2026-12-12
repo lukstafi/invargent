@@ -572,6 +572,21 @@ let tests = "OrderS" >::: [
     let st_no_witness_ext = satisfiable_exn ~state:st_no_witness cnj_crown in
     assert_bool "missing crown witness still rejects callee crown obligation"
       (specializes_rigid ~is_rigid:is_rigid_crown ~can_elim:can_elim_crown
-         st_no_witness cnj_crown st_no_witness_ext));
+         st_no_witness cnj_crown st_no_witness_ext);
+    (* Crown obligation on visible o1 (o_rig <= o1) is independent of o_rig,
+       while the same crown obligation on o_rig stays rejected. *)
+    let st_le_vis = satisfiable_exn [leq (OVar o_rig) (OVar o1)] in
+    let cnj_crown_vis =
+      [eq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S")] in
+    let st_le_vis_ok = satisfiable_exn ~state:st_le_vis cnj_crown_vis in
+    let st_le_vis_bad = satisfiable_exn ~state:st_le_vis cnj_crown in
+    assert_bool "independent crown obligation on visible index does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
+              st_le_vis cnj_crown_vis st_le_vis_ok));
+    assert_bool "crown obligation on rigid witness under o_rig <= o1 stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
+         st_le_vis cnj_crown st_le_vis_bad));
 
 ]

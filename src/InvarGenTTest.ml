@@ -8815,6 +8815,36 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match h with Wrap x -> need_comp x)" in
         assert_cli_dead_arm_hint lat_comp_witnessed_ok;
         assert_cli_dead_arm_new_search lat_comp_witnessed_ok;
+        (* An independent existential obligation on a visible index [y : Cap p]
+           or [y : Level p] does not specialize the hidden witness [e <= p] /
+           [o <= p], whereas applying the same callee to [x] stays rejected
+           below. *)
+        let lat_vis_comp_header =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datatype Box : lattice\n" ^
+          "datacons MkBox : ∀e, f[e <= f]. Cap e * Cap f ⟶ Box f\n" ^
+          "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" in
+        let lat_vis_comp_ok =
+          lat_vis_comp_header ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> need_comp y)" in
+        assert_cli_dead_arm_hint lat_vis_comp_ok;
+        assert_cli_dead_arm_new_search lat_vis_comp_ok;
+        let ord_vis_crown_header =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Box : order\n" ^
+          "datacons MkBox : ∀o, p[o <= p]. Level o * Level p ⟶ Box p\n" ^
+          "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" in
+        let ord_vis_crown_ok =
+          ord_vis_crown_header ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> crown y)" in
+        assert_cli_dead_arm_hint ord_vis_crown_ok;
+        assert_cli_dead_arm_new_search ord_vis_crown_ok;
         (* Rigid witness specialization, cross-witness equality, outer-scope
            escape, and uneliminable lattice/non-lattice constraints must stay
            rejected with a source location and no default hint. *)
@@ -8875,6 +8905,15 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (lat_header ^
            "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" ^
            "let g h = match B with B -> True | A -> (match h with Wrap x -> need_comp x)");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> need_comp x)");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let _ = need_comp y in need_comp x)");
+        assert_witness_refusal
+          (ord_vis_crown_header ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> crown x)");
         assert_witness_refusal
           (lat_header ^
            "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = id_cap x in (match True with True -> consume_p y))");

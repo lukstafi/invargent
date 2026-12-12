@@ -1032,6 +1032,7 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
     else
       let edges2 = Cl.edges cl2 in
       let nodes2 = Cl.nodes cl2 in
+      let st1_vars = state_vars st1 in
       let cnj_edges =
         match Cl.close poset (edges_of_formula cnj) with
         | Ok cl_cnj -> Cl.edges cl_cnj
@@ -1058,16 +1059,42 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
           let is_kept = function
             | OVar v -> not (is_local_ex v)
             | Bot | Top | Const _ -> true in
-          (* Only non-rigid obligations directly entailed by [cnj] itself may
-             extend [st1]; bounds on aliases derived via [r] in [st2] must not
-             justify specializing [r]. *)
-          let outer_facts =
+          (* Non-rigid obligations drawn from [cnj] alone may extend [st1],
+             including fresh existential obligations on visible indices (such
+             as a crown witness for a visible parameter) whose component in
+             [cnj] does not touch any rigid variable or prior [st1] local
+             existential. *)
+          let cnj_vars = fvs_formula cnj in
+          let cnj_tainted =
+            let seed =
+              VarSet.filter (fun v ->
+                  is_rigid v || (is_local_ex v && VarSet.mem v st1_vars))
+                cnj_vars in
+            let rec expand seen =
+              let next =
+                List.fold_left (fun acc a ->
+                    let avs = fvs_atom a in
+                    if not (VarSet.is_empty (VarSet.inter acc avs)) then
+                      VarSet.union acc (VarSet.filter is_local_ex avs)
+                    else acc)
+                  seen cnj in
+              if VarSet.cardinal next = VarSet.cardinal seen then seen
+              else expand next in
+            expand seed in
+          let untainted_cnj =
+            List.filter (fun a ->
+                VarSet.is_empty (VarSet.inter cnj_tainted (fvs_atom a)))
+              cnj in
+          let outer_local =
+            VarSet.filter is_local_ex (fvs_formula untainted_cnj) in
+          let kept_cnj_facts =
             List.filter_map (fun (u, v, lc) ->
                 if is_kept u && is_kept v
                    && not (is_rigid_term u) && not (is_rigid_term v) then
                   Some (Leq (u, v, lc))
                 else None)
               cnj_edges in
+          let outer_facts = untainted_cnj @ kept_cnj_facts in
           let base =
             if outer_facts = [] then st1
             else satisfiable_exn ~poset ~state:st1 outer_facts in
@@ -1085,7 +1112,10 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
             let reach = reachable_from r in
             let hidden =
               List.filter_map (function
-                  | OVar v when is_local_ex v && List.mem (OVar v) reach ->
+                  | OVar v
+                    when is_local_ex v
+                         && not (VarSet.mem v outer_local)
+                         && List.mem (OVar v) reach ->
                     Some v
                   | _ -> None)
                 nodes2 in
@@ -1096,7 +1126,8 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
                 | OVar v -> VarSet.mem v hidden_set
                 | Bot | Top | Const _ -> false in
               let scope =
-                VarSet.filter (fun v -> not (is_local_ex v))
+                VarSet.filter (fun v ->
+                    not (is_local_ex v) || VarSet.mem v outer_local)
                   (VarSet.union all_vars (state_vars base)) in
               let req =
                 List.filter_map (fun (u, v, lc) ->
