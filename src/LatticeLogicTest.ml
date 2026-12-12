@@ -807,7 +807,7 @@ let tests = "LatticeLogic" >::: [
       case "a visible alias of a rigid cannot shield a local"
         [eq e f; leq f g] use_p true;
       case "a visible operand does not hide a rigid operand"
-        [leq (join e f) g] use_p true;
+        [leq (meet e f) g] use_p true;
     ]);
 
   "#349: LatticeLogic.find_witness and SearchConfig.find_lattice_witness controls" >:: (fun () ->
