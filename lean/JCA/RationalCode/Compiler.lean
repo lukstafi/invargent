@@ -20,21 +20,25 @@ theorem base_head (f : Letter X) (a : Fin (arity f) → T X)
   | atom => exact Or.inl (Rational.Tree.node.inj e).1
   | left | right => exact Or.inr (Rational.Tree.node.inj e).1
 
-theorem different (ok : Admissible p) (x : Slots X Q) :
-    head (side p false x).head ≠ head (side p true x).head := by
+theorem opposite (ok : Admissible p) (x : Slots X Q) :
+    Pins.second (side p false x).head ≠ Pins.second (side p true x).head := by
   rcases x with q | ⟨m,t⟩
   · have h (b : Bool) : (p b q).head = .atom ∨ (p b q).head = .fork :=
       base_head _ _ (ok.atom b (fun _ => atom) q)
-    change head (p false q).head ≠ head (p true q).head
+    change Pins.second (p false q).head ≠ Pins.second (p true q).head
     have ne := ok.head q
-    rcases h false with u | u <;> rcases h true with v | v <;> simp_all [head]
-  · intro e
-    have he := congrArg phase e
-    rw [phase_head,phase_head] at he
+    rcases h false with u | u <;> rcases h true with v | v <;> simp_all [Pins.second]
+  · intro he
     change Pins.second (Pins.pin stamp exit false m t).head =
       Pins.second (Pins.pin stamp exit true m t).head at he
     cases k : m.flip <;> simp [Pins.pin,swapIf,k,(Pins.sides stamp exit m t).1,
       (Pins.sides stamp exit m t).2] at he
+
+theorem different (ok : Admissible p) (x : Slots X Q) :
+    head (side p false x).head ≠ head (side p true x).head := by
+  intro e
+  apply opposite ok x
+  rw [← phase_head,← phase_head,e]
 
 variable [DecidableEq X] (xs : Binary.Cover X) (qs : Binary.Cover Q)
   (p : Bool → PinsFor X Q) (C : Bool → System X (Q ⊕ X))
