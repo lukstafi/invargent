@@ -15,3 +15,4 @@ import JCA.Pivot
 import JCA.Unification
 import JCA.Answers
 import JCA.Presentation
+import JCA.Strategy
