@@ -6,6 +6,7 @@ import JCA.OffsetRun.CurveControls
 import JCA.OffsetRun.CoupledControls
 import JCA.OffsetRun.CoupledForecast
 import JCA.OffsetRun.Document
+import JCA.OffsetRun.CoupledFlat
 
 /-!
 # Metered compilation to two ordinary monadic rows
