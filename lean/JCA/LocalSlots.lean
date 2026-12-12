@@ -51,3 +51,4 @@ import JCA.LocalSlots.Decode
 import JCA.LocalSlots.Ranked
 import JCA.LocalSlots.Compiler
 import JCA.LocalSlots.Rates
+import JCA.LocalSlots.LinearThreshold
