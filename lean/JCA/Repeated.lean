@@ -26,3 +26,5 @@ import JCA.Repeated.Readback
 import JCA.Repeated.Lower
 import JCA.Repeated.Template
 import JCA.Repeated.Semi
+import JCA.Repeated.Program
+import JCA.Repeated.Compile
