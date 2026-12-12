@@ -6844,10 +6844,9 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
          (*[* Format.printf
            "simplify_brs:@\nguard_cnj=%a@\nprem=%a@\nconcl=%a@\n%!"
            pr_formula guard_cnj pr_formula prem pr_formula concl; *]*)
-         (* Skipping here does not unify [guard_cnj]. When no sibling or
-            enclosing branch unifies that guard (as with an existential [let]
-            beside [assert false]), it is first unified in [solve_dsj] when a
-            disjunction carries it. *)
+         (* Skipping here leaves [guard_cnj] unchecked in this branch. If a
+            disjunction carries that guard, [solve_dsj] unifies it and can be
+            the first place a contradiction surfaces. *)
          if concl=[] ||
             List.exists (function CFalse _ -> true | _ -> false) concl
          then prem, concl
