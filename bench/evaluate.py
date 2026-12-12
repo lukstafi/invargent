@@ -2311,10 +2311,14 @@ def render_ablation(out_dir, header):
             tested = sum((p, NO_CYCLES_VARIANT) in cells for p in progs)
         else:
             tested = len(progs)
-        out.append("| %s | %s | %s | %d | %s |" % (
-            s, doc.get(s, variant_doc.get(s, "")).strip(),
-            tested, len(changed[s]),
-            ", ".join("%s (%s)" % (p, cells[(p, s)]) for p in changed[s])))
+        strat_cells = [
+            s,
+            doc.get(s, variant_doc.get(s, "")).strip(),
+            str(tested),
+            str(len(changed[s])),
+            ", ".join("%s (%s)" % (p, cells[(p, s)]) for p in changed[s]),
+        ]
+        out.append("| " + " | ".join(markdown_cell(c) for c in strat_cells) + " |")
     # A killed run has no verdict: its strategy is not shown to be unneeded.
     unused = [s for s in names if reached[s] and not changed[s]
               and not any(killed_cell(p, s) for p in progs)]
@@ -2339,7 +2343,7 @@ def render_ablation(out_dir, header):
         if has_no_cycles:
             prog_cells.append(cells.get((p, NO_CYCLES_VARIANT), ""))
         prog_cells.append(cells.get((p, "all"), "same"))
-        out.append("| " + " | ".join(prog_cells) + " |")
+        out.append("| " + " | ".join(markdown_cell(c) for c in prog_cells) + " |")
     out += ["", "Programs not listed give the same verdict and type with every "
             "strategy off, one at a time"
             + (", with `-no_cycles` when tested," if has_no_cycles else "")
