@@ -8,3 +8,4 @@ import JCA.Constants.Canonical
 import JCA.Constants.Emit
 import JCA.Constants.Enumerate
 import JCA.Constants.Search
+import JCA.Constants.Solve
