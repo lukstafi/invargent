@@ -45,8 +45,8 @@ example : bitCheck early copy 1 (bits ++ [true]) = false := by decide
 /-- A root pointer equal to the table length. -/
 example : bitCheck early copy 1 [true,false,false,false,true,false,false] = false := by decide
 
-example : measured arity early copy 1 bits = (true,2253) := by decide
-example : checkCost 2 2 1 0 1 2 = 24162 := by decide
+example : measured arity early copy 1 bits = (true,1740) := by decide
+example : checkCost 2 2 1 0 1 2 = 29751 := by decide
 
 def goal : Constraint rank (Fin 2) := [⟨.hole 0,.hole 1⟩]
 

@@ -12,21 +12,30 @@ def gateCost (r body : Nat) := scanCost r body + 1
 
 def chainCost (a b : Nat) := a + b + 1
 
-def fireCost (s d r k : Nat) :=
+def fireCost (d r k : Nat) :=
   let probe := probeCost k
   let init := chainCost (chainCost 1 (probeCost d)) probe
-  let trans := scanCost s (chainCost probe probe)
+  let trans := scanCost k (probe + 1)
   let upward := gateCost r probe
   let downward := scanCost k (gateCost r 1)
   chainCost (chainCost (chainCost init trans) upward) downward
 
-def tableCost (s d r : Nat) := closeCost (s^2) (fireCost s d r (s^2))
+def tableCost (s d r : Nat) := closeCost (s^2) (fireCost d r (s^2))
 
 variable [DecidableEq I] [DecidableEq S] [DecidableEq X]
 
 def hasRun (old : Edges I) (le : old.length ≤ k) (i j : I) :
     Run (has old i j) (probeCost k) :=
   (Run.member (i,j) old le).change (by apply Bool.eq_iff_iff.mpr; simp)
+
+def bridgeRun (old : Edges I) (le : old.length ≤ k) (i j : I) :
+    Run (bridge old i j) (scanCost k (probeCost k + 1)) :=
+  let test := fun p : I × I => decide (p.1 = i) && has old p.2 j
+  let run : ∀ p, Run (test p) (probeCost k + 1) := fun p =>
+    if h : p.1 = i then
+      (hasRun old le p.2 j).visit.change (by simp [test,h])
+    else (Run.unit false).change (by simp [test,h]) |>.weaken (by simp)
+  (Run.any (p := test) run old).weaken (scan_mono le (Nat.le_refl _))
 
 namespace Gate
 
@@ -69,12 +78,11 @@ variable (G : Graph rank X I) (arity : ∀ g, rank g ≤ r) (D : Edges I)
 
 def fireRun (G : Graph rank X I) (arity : ∀ g, rank g ≤ r) (D old : Edges I)
     (le : old.length ≤ k) (e : I × I) :
-    Run (G.fire D old e) (fireCost G.space.list.length D.length r k) :=
+    Run (G.fire D old e) (fireCost D.length r k) :=
   let (i,j) := e
   let start := ((Run.unit (decide (i = j))).disj
     (hasRun D (Nat.le_refl _) i j)).disj (hasRun old le j i)
-  let mid := Run.any (p := fun a => has old i a && has old a j)
-    (fun a => (hasRun old le i a).conj (hasRun old le a j)) G.space.list
+  let mid := bridgeRun old le i j
   let up := Gate.togetherRun arity old le (G.read i) (G.read j)
   let down := Run.any (p := fun p : I × I => Gate.descend i j (G.read p.1) (G.read p.2))
     (fun p => Gate.descendRun arity i j (G.read p.1) (G.read p.2)) old

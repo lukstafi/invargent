@@ -8,6 +8,19 @@ def has (es : Edges I) (i j : I) := decide ((i,j) ∈ es)
 
 @[simp] theorem has_iff (es : Edges I) (i j : I) : has es i j ↔ (i,j) ∈ es := by simp [has]
 
+/-- Scan the table once. Only pairs leaving i trigger a second
+    lookup, so sparse tables need fewer probes. -/
+def bridge (old : Edges I) (i j : I) : Bool :=
+  old.any fun p => decide (p.1 = i) && has old p.2 j
+
+omit [DecidableEq S] [DecidableEq X] in
+theorem bridge_iff (old : Edges I) (i j : I) :
+    bridge old i j ↔ ∃ k, (i,k) ∈ old ∧ (k,j) ∈ old := by
+  simp [bridge,Prod.exists]
+  constructor
+  · rintro ⟨a,b,m,rfl,h⟩; exact ⟨b,m,h⟩
+  · rintro ⟨b,m,h⟩; exact ⟨i,b,m,rfl,h⟩
+
 namespace Graph
 variable (G : Graph rank X I) (D : Edges I)
 
@@ -16,7 +29,7 @@ variable (G : Graph rank X I) (D : Edges I)
 def fire (old : Edges I) (e : I × I) : Bool :=
   let (i,j) := e
   decide (i = j) || has D i j || has old j i ||
-    G.space.list.any (fun k => has old i k && has old k j) ||
+    bridge old i j ||
     Gate.together (has old) (G.read i) (G.read j) ||
     old.any (fun p => Gate.descend i j (G.read p.1) (G.read p.2))
 
@@ -25,7 +38,7 @@ theorem fire_iff (old : Edges I) (i j : I) :
       (∃ k, (i,k) ∈ old ∧ (k,j) ∈ old) ∨
       Gate.together (has old) (G.read i) (G.read j) ∨
       ∃ p ∈ old, Gate.descend i j (G.read p.1) (G.read p.2) := by
-  simp [fire,Space.complete,or_assoc]
+  simp [fire,bridge_iff,or_assoc]
 
 def table : Edges I := G.space.pairs.close (G.fire D)
 
