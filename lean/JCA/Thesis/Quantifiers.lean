@@ -224,28 +224,77 @@ end JCA.Thesis.Quantifiers
 
 namespace JCA.Thesis.Quantifiers
 
-variable {I : Type} [DecidableEq I] (q : Schedule I) [DecidablePred q.input]
+variable {I : Type} (q : Schedule I) [DecidablePred q.input]
 
-/-- A concrete list for a finite schedule. Remove duplicate names, then
-    put outputs before inputs at a tied time. -/
-def orderedNames (xs : List I) :=
-  (Tuples.distinct xs).mergeSort fun i j => decide (q.block i ≤ q.block j)
+/-- Structural insertion sort keeps the complete finite checker reducible
+    inside the kernel, including its rejection tests. -/
+def insert (i : I) : List I → List I
+  | [] => [i]
+  | j :: js => if q.block i ≤ q.block j then i::j::js else j::insert i js
+
+theorem mem_insert {i j : I} {xs : List I} :
+    j ∈ insert q i xs ↔ j = i ∨ j ∈ xs := by
+  induction xs with
+  | nil => simp [insert]
+  | cons k xs ih =>
+    rw [insert]
+    split
+    · simp
+    · simp only [List.mem_cons,ih]
+      exact or_left_comm
+
+theorem insert_ordered {i : I} {xs : List I} (miss : i ∉ xs)
+    (order : xs.Pairwise (fun u v => u ≠ v ∧ q.block u ≤ q.block v)) :
+    (insert q i xs).Pairwise (fun u v => u ≠ v ∧ q.block u ≤ q.block v) := by
+  induction xs with
+  | nil => simp [insert]
+  | cons j js ih =>
+    rw [insert]
+    have first := (List.pairwise_cons.mp order).1
+    split
+    · rename_i le
+      refine List.pairwise_cons.mpr ⟨?_,order⟩
+      intro k mem
+      have diff : i ≠ k := by rintro rfl; exact miss mem
+      refine ⟨diff,?_⟩
+      rcases List.mem_cons.mp mem with rfl | m
+      · exact le
+      · exact Nat.le_trans le (first k m).2
+    · rename_i gt
+      refine List.pairwise_cons.mpr ⟨?_,ih (fun h => miss (List.mem_cons.mpr (.inr h)))
+        (List.pairwise_cons.mp order).2⟩
+      intro k mem
+      rcases (mem_insert q).mp mem with rfl | m
+      · exact ⟨fun eq => miss (List.mem_cons.mpr (.inl eq.symm)),Nat.le_of_not_ge gt⟩
+      · exact first k m
+
+def sort : List I → List I
+  | [] => []
+  | i::xs => insert q i (sort xs)
+
+@[simp] theorem mem_sort {i : I} {xs : List I} : i ∈ sort q xs ↔ i ∈ xs := by
+  induction xs <;> simp_all [sort,mem_insert]
+
+theorem sort_correct {xs : List I} (nd : xs.Nodup) :
+    (sort q xs).Pairwise (fun u v => u ≠ v ∧ q.block u ≤ q.block v) := by
+  induction xs with
+  | nil => simp [sort]
+  | cons _ _ ih =>
+    rw [sort]
+    obtain ⟨miss,tail⟩ := List.nodup_cons.mp nd
+    exact insert_ordered q (by simpa) (ih tail)
+
+variable [DecidableEq I]
+
+/-- Remove duplicate names and put outputs before inputs at a tie. -/
+def orderedNames (xs : List I) := sort q (Tuples.distinct xs)
 
 theorem orderedNames_spec {xs : List I} (cover : ∀ i, i ∈ xs) :
     (∀ i, i ∈ orderedNames q xs) ∧ Ordered q (orderedNames q xs) := by
-  let le := fun i j => decide (q.block i ≤ q.block j)
-  have sorted : List.Pairwise (fun i j => le i j = true) (orderedNames q xs) := by
-    apply List.sorted_mergeSort
-    · intro i j k ij jk
-      exact decide_eq_true (Nat.le_trans (of_decide_eq_true ij) (of_decide_eq_true jk))
-    · intro i j
-      simp [le,Nat.le_total]
-  have diff : (orderedNames q xs).Nodup :=
-    (List.mergeSort_perm _ _).symm.nodup (Tuples.nodup_distinct _)
   refine ⟨fun i => by simp [orderedNames,cover i],?_⟩
-  apply (List.Pairwise.and diff sorted).imp
+  apply (sort_correct q (Tuples.nodup_distinct xs)).imp
   intro i j h
-  have earlier : q.block i ≤ q.block j := of_decide_eq_true h.2
+  have earlier : q.block i ≤ q.block j := h.2
   refine ⟨h.1,?_,?_⟩
   · intro hi hj
     simp [Schedule.block,hi,hj] at earlier
