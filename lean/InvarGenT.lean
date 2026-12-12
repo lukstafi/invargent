@@ -1,2 +1,3 @@
 import DatatypeInvariants
 import InvarGenT.Obligation
+import InvarGenT.Pattern
