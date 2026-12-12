@@ -65,3 +65,5 @@ import JCA.Restricted.Recover
 import JCA.Restricted.Tiny
 import JCA.Restricted.Solve
 import JCA.Restricted.Smoke
+import JCA.Restricted.Width
+import JCA.Restricted.FixedSize
