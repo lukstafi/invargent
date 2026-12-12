@@ -5,3 +5,4 @@ import JCA.Words.Chain
 import JCA.Words.Marker
 import JCA.Words.Rows
 import JCA.Words.Auxiliary
+import JCA.Words.Recover
