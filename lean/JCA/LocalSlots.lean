@@ -1,7 +1,9 @@
 import JCA.LocalSlots.Split
 import JCA.LocalSlots.Hidden
 import JCA.LocalSlots.Wire
+import JCA.LocalSlots.Lift
 import JCA.LocalSlots.Transport
+import JCA.LocalSlots.OldSignature
 import JCA.LocalSlots.Labels
 import JCA.LocalSlots.Profile
 import JCA.LocalSlots.Finite
@@ -45,6 +47,8 @@ import JCA.LocalSlots.States
 import JCA.LocalSlots.Cap
 import JCA.LocalSlots.Merge
 import JCA.LocalSlots.Overlay
+import JCA.LocalSlots.NoExtension
+import JCA.LocalSlots.Conservativity
 import JCA.LocalSlots.Compression
 import JCA.LocalSlots.UniformLinear
 import JCA.LocalSlots.Counting
