@@ -1,2 +1,4 @@
 import JCA.Thesis.Syntax
 import JCA.Thesis.Game
+import JCA.Thesis.Equations
+import JCA.Thesis.Scan
