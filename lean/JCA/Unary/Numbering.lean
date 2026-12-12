@@ -42,7 +42,7 @@ def restore (cs : Formula V) (v : Nat → Bool) := fun x => v ((names cs).idxOf 
 
 theorem restore_model {cs : Formula V} {v : Nat → Bool}
     (h : Models v (numbered cs)) : Models (restore cs v) cs :=
-  (renamed _ _ _).mp h
+  (renamed (names cs).idxOf v cs).mp h
 
 def numberModel (cs : Formula V) (v : V → Bool) : Nat → Bool :=
   fun i => ((names cs)[i]?.map v).getD false
