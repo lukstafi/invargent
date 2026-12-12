@@ -61,8 +61,8 @@ def seek (x : X) : (xs : List X) → DAG.Run (xs.idxOf x) (4*xs.length+1)
       ⟨t.result+1,t.ticks+4,by rw [t.correct]; simp [List.idxOf_cons,beq_false_of_ne h],
         by have := t.bound; rw [List.length_cons]; omega⟩
 
-def find (xs : List X) (k : Nat) (x : X) :
-    DAG.Run (locate xs k x) (4*xs.length+3) :=
+def find (xs : List X) (k : Nat) (le : xs.length ≤ k) (x : X) :
+    DAG.Run (locate xs k x) (4*k+3) :=
   let t := seek x xs
   ⟨⟨min t.result k,Nat.lt_succ_of_le (Nat.min_le_right ..)⟩,t.ticks+2,
     by rw [t.correct]; rfl,by have := t.bound; omega⟩

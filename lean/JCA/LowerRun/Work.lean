@@ -49,16 +49,16 @@ theorem degree : growth.degree = 2 := rfl
 def run (es : System (Letter rank) X) : DAG.Run (lower s es) (budget (size es)) :=
   let gs := Meter.normalize 0 es
   let ids := Meter.collect gs.result
-  let a := Meter.build s (Meter.find ids.result.1 ids.result.2) gs.result
+  let a := Meter.build s (Meter.find ids.result.1 ids.result.2
+    (by rw [ids.correct]; exact Nat.le_refl _)) gs.result
   ⟨a.result,gs.ticks+ids.ticks+a.ticks+1,
     by rw [a.correct,ids.correct,gs.correct]; rfl,
     by
       obtain ⟨len,supp⟩ := shape es
       have k : gs.result.length ≤ 3*size es := by rw [gs.correct]; exact len
-      have j : ids.result.1.length ≤ 4*size es := by rw [ids.correct,gs.correct]; exact supp
       have m : ids.result.2 ≤ 4*size es := by rw [ids.correct,gs.correct]; exact supp
       have scans := Nat.mul_le_mul k
-        (show 3*(4*ids.result.1.length + 3) + 6 ≤ 48*size es + 15 by omega)
+        (show 3*(4*ids.result.2 + 3) + 6 ≤ 48*size es + 15 by omega)
       have hg := gs.bound
       have := ids.bound
       have ha := a.bound
