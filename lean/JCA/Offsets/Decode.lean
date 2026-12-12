@@ -39,13 +39,14 @@ theorem effect (mono : Monadic.Mono rank) (p : Pattern rank H) {x} (hit : occurs
   simp only [change,eval_spell,Pattern.eval,nodes]
   omega
 
-/-- In the second witness the input and output lengths differ by
-    exactly the datum length from the first witness, excluding its leaf. -/
-theorem readoutBy {w : Labels n} (fresh : Fresh w) (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire n ⊕ B)}
+/-- The two witnesses force an arithmetic covering condition. Alternate
+    decoders can exploit equalities between translates before counting hits. -/
+theorem coverage {w : Labels n} (pos : ∀ i j, 0 < w i j) (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire n ⊕ B)}
     (answer : Answers (preBy s w sample) (post s low) (projects E))
     {a} (sat : projects E a) (d : Holds (meet rank n) a) :
     ∃ b, Holds low a ∧ Holds sample b ∧
-      ∀ i, (b (y i)).nodes + 1 = (a (z i)).nodes + (b (h i)).nodes := by
+      ∀ i j, (∃ x, change s.base (b (h i)) + w i j = change (a (z x)) (b (z x))) ∨
+        ∃ x u, change s.base (b (h i)) + w i j = change (a (z x)) (b (y x)) + w x u := by
   obtain ⟨b,sat',e⟩ := (answer true).1
   obtain ⟨Q,pres⟩ := presents_of_sat sat
   rw [pres.eq] at sat sat' answer
@@ -54,20 +55,13 @@ theorem readoutBy {w : Labels n} (fresh : Fresh w) (mono : Monadic.Mono rank) {B
   obtain ⟨large,shift⟩ := (both ..).mp both'
   obtain ⟨θ,ha⟩ := sat
   obtain ⟨φ,hb⟩ := sat'
-  let Z (x) := change (a (z x)) (b (z x))
-  let Y (x) := change (a (z x)) (b (y x))
-  refine ⟨b,lo,ex,fun i => ?_⟩
+  refine ⟨b,lo,ex,fun i j => ?_⟩
   let v := change s.base (b (h i))
-  suffices v = Y i by
-    simp only [v,Y,change,base_size] at this
-    omega
-  apply fresh.cover i v Z Y
-  intro j
   have first := (pins_iff ..).mp pins i j
   have second := (upBy_iff ..).mp large i j
   have bare : ∃ q, Q (marker i j) = hole q := by
     rw [ha] at first
-    obtain ⟨k,eq⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt (fresh.pos i j))
+    obtain ⟨k,eq⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt (pos i j))
     rw [hb,power,eq,List.replicate_succ,applyWord] at second
     cases t : Q (marker i j) with
     | hole q => exact ⟨q,rfl⟩
@@ -82,12 +76,26 @@ theorem readoutBy {w : Labels n} (fresh : Fresh w) (mono : Monadic.Mono rank) {B
     omega
   rcases seenBy s answer here with ⟨x,hit⟩|⟨x,u,hit⟩
   · left
-    exact ⟨x,by rw [val,effect mono _ hit]; unfold Z; rw [ha,hb]⟩
+    exact ⟨x,by rw [val,effect mono _ hit]; rw [ha,hb]⟩
   · right
     refine ⟨x,u,?_⟩
     rw [val,effect mono _ hit,← ha,← hb,(meet_iff _).mp d,(downBy_iff ..).mp shift]
-    simp only [Y,change,nodes,power,List.length_replicate]
+    simp only [change,nodes,power,List.length_replicate]
     omega
+
+/-- In the second witness the input and output lengths differ by
+    exactly the datum length from the first witness, excluding its leaf. -/
+theorem readoutBy {w : Labels n} (fresh : Fresh w) (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire n ⊕ B)}
+    (answer : Answers (preBy s w sample) (post s low) (projects E))
+    {a} (sat : projects E a) (d : Holds (meet rank n) a) :
+    ∃ b, Holds low a ∧ Holds sample b ∧
+      ∀ i, (b (y i)).nodes + 1 = (a (z i)).nodes + (b (h i)).nodes := by
+  obtain ⟨b,lo,ex,all⟩ := coverage s fresh.pos mono answer sat d
+  refine ⟨b,lo,ex,fun i => ?_⟩
+  have hit := fresh.cover i (change s.base (b (h i)))
+    (fun x => change (a (z x)) (b (z x))) (fun x => change (a (z x)) (b (y x))) (all i)
+  simp only [change,base_size] at hit
+  omega
 
 theorem readout (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire n ⊕ B)}
     (answer : Answers (pre s sample) (post s low) (projects E))
