@@ -121,3 +121,4 @@ import JCA.PurePin.Search
 import JCA.PurePin.Solve
 import JCA.RationalSound
 import JCA.RationalMGU
+import JCA.RationalWire.Wires
