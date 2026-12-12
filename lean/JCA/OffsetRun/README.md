@@ -39,6 +39,14 @@ characterization assumes the alphabet lists every symbol and equality
 on symbols is decidable. The reduction
 starts at 3-SAT. Its usual NP-hardness is an external premise.
 
+For explicit lists of letters ending in constants or numbered variables,
+use [Coupled.flatSAT or Coupled.flatPrefix](CoupledFlat.lean).
+[Flat.exact](Document.lean) proves that decoding recovers the original
+equations in order. The writer adds eight ticks per equation or pattern
+node, plus seven ticks. Written size and both polynomial degrees stay
+the same. [The empty control](FlatControls.lean) uses 1,770 compiler
+ticks and 1,447 writing ticks.
+
 ## Where the shorter labels come from
 
 The [two-witness argument](../Offsets/README.md) compares node counts at
@@ -120,10 +128,12 @@ lake env lean --stdin <<'EOF'
 import JCA.OffsetRun
 open JCA.OffsetRun
 #eval Coupled.Controls.small
+#eval Coupled.Controls.unfolded
 #eval [0,1,2].map fun k =>
   (k, forecast k + 2, Short.forecast k + 2, Curve.forecast k + 2, Coupled.forecast k + 2)
 #print axioms Coupled.three_sat
 #print axioms Coupled.prefix_reduction
+#print axioms Coupled.flat_prefix
 #print axioms Coupled.optimal
 #print axioms Curve.optimal
 #print axioms Output.verified

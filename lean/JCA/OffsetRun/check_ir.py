@@ -29,6 +29,7 @@ if __name__ == "__main__":
         "OffsetRun_Coupled_glue", "OffsetRun_Curve_pad", "OffsetRun_compileMode",
         "OffsetRun_Coupled_compile", "OffsetRun_indexed", "OffsetRun_Primes_next",
         "OffsetRun_Short_modulus", "GroupRun_Loop_iterate", "Words_Normalize_emit",
+        "GroupRun_Flat_page", "GroupRun_mass", "Monadic_flatten",
         "LowerRun_indices", "LowerRun_descend", "Words_spell", "List_replicateTR",
     }
     for variant in ("", "Short_", "Curve_", "Coupled_"):
@@ -41,6 +42,9 @@ if __name__ == "__main__":
               common | extra, forbidden, set())
         check(calls, "OffsetRun_" + variant + "prefixExecute___rarg",
               common | required | extra, forbidden, set())
+    writer = {"OffsetRun_Flat_write", "GroupRun_Flat_pageRun", "Front_flattenRun"}
+    check(calls, "OffsetRun_Coupled_flatSAT___rarg", common | writer, forbidden, set())
+    check(calls, "OffsetRun_Coupled_flatPrefix___rarg", common | required | writer, forbidden, set())
     exactly(calls, "Coupled_buildRun___rarg", "emitLayer", 4)
     exactly(calls, "Coupled_buildRun___rarg", "Coupled_glueRun", 1)
     exactly(calls, "Coupled_buildRun___rarg", "Coupled_plan", 1)
