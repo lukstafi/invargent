@@ -24,7 +24,7 @@ theorem positive (x : Node A X B) : 0 < weight x := by
 
 /-- One tag comparison can discard a mismatched pair of constructors.
     Equal constructors require comparing their payloads. -/
-private def different {V : Type} [DecidableEq V] {x y : V} {n : Nat}
+@[inline] private def different {V : Type} [DecidableEq V] {x y : V} {n : Nat}
     (ne : x ≠ y) (pos : 0 < n) : DAG.Run (decide (x = y)) n :=
   (Run.unit false).change (by simp [ne]) |>.weaken pos
 
