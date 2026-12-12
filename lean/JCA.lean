@@ -72,3 +72,4 @@ import JCA.Monadic.Criterion
 import JCA.Direct.Witness
 import JCA.Direct.Edges
 import JCA.Direct.Switches
+import JCA.Direct.Reach
