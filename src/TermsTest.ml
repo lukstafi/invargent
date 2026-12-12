@@ -1226,5 +1226,87 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
             (List.mem tok printed_tokens))
         canonical_tokens);
 
+  "#540: parser_unary_vals tracks redeclared arity and rejects Tuple constructors" >::
+    (fun () ->
+      reset_state ();
+      let src = {|
+datatype A
+datacons K : (Bool, Bool) ⟶ A
+let f1 = fun (K (x1, x2)) -> K (x1, x2)
+datatype A2
+datacons K : (Bool, Bool) ⟶ A2
+datatype B
+datacons K : Bool * Bool ⟶ B
+let f2 = fun (K (x1, x2)) -> K (x1, x2)
+datatype C
+type C += K : (Bool, Bool) ⟶ C
+let f3 = fun (K (x1, x2)) -> K (x1, x2)
+datatype D
+type D += K : D
+let f4 = fun (K ()) -> K ()
+|} in
+      let prog = Parser.program Lexer.token (Lexing.from_string src) in
+      (* Parsing must not leak named user constructors into [Terms.sigma]. *)
+      assert_equal None (Hashtbl.find_opt sigma (CNam "K"));
+      let find_let name =
+        match List.find_opt (function
+            | LetVal (_, PVar (x, _), _, _, _) -> x = name
+            | _ -> false) prog with
+        | Some (LetVal (_, _, Lam (_, [pat, [], body], _), _, _)) -> pat, body
+        | _ -> assert_failure ("expected lambda binding for " ^ name) in
+      (match find_let "f1" with
+       | PCons (CNam "K", [PCons (CNam "Tuple", [PVar ("x1", _); PVar ("x2", _)], _)], _),
+         Cons (CNam "K", [Cons (CNam "Tuple", [Var ("x1", _); Var ("x2", _)], _)], _) -> ()
+       | _ -> assert_failure "f1: expected unary K taking one tuple argument");
+      (match find_let "f2" with
+       | PCons (CNam "K", [PVar ("x1", _); PVar ("x2", _)], _),
+         Cons (CNam "K", [Var ("x1", _); Var ("x2", _)], _) -> ()
+       | _ -> assert_failure "f2: expected binary K taking two arguments after repeated unary K");
+      (match find_let "f3" with
+       | PCons (CNam "K", [PCons (CNam "Tuple", [PVar ("x1", _); PVar ("x2", _)], _)], _),
+         Cons (CNam "K", [Cons (CNam "Tuple", [Var ("x1", _); Var ("x2", _)], _)], _) -> ()
+       | _ -> assert_failure "f3: expected unary K via type += taking one tuple argument");
+      (match find_let "f4" with
+       | PCons (CNam "K", [], _), Cons (CNam "K", [], _) -> ()
+       | _ -> assert_failure "f4: expected nullary K via type += clearing unary_vals");
+      let assert_tuple_rejected ~label ~expected_cols parse_fn text =
+        reset_state ();
+        match parse_fn (Lexing.from_string text) with
+        | _ -> assert_failure (label ^ ": expected Tuple constructor to be refused")
+        | exception Report_toplevel (msg, Some loc) ->
+          assert_equal ~msg:label ~printer:Fun.id
+            "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg;
+          let col_beg = loc.beg_pos.Lexing.pos_cnum - loc.beg_pos.Lexing.pos_bol in
+          let col_end = loc.end_pos.Lexing.pos_cnum - loc.end_pos.Lexing.pos_bol in
+          assert_equal ~msg:(label ^ " line") ~printer:string_of_int 2 loc.beg_pos.Lexing.pos_lnum;
+          assert_equal ~msg:(label ^ " cols")
+            ~printer:(fun (a, b) -> Printf.sprintf "%d-%d" a b)
+            expected_cols (col_beg, col_end)
+        | exception Report_toplevel (msg, None) ->
+          assert_failure (label ^ ": expected located error, got " ^ msg) in
+      let parse_prog = Parser.program Lexer.token in
+      let parse_sig = Parser.signature Lexer.token in
+      assert_tuple_rejected ~label:"datacons nullary Tuple" ~expected_cols:(9, 14)
+        parse_prog "datatype T\ndatacons Tuple : T\n";
+      assert_tuple_rejected ~label:"datacons arg Tuple" ~expected_cols:(9, 14)
+        parse_prog "datatype T\ndatacons Tuple : Bool ⟶ T\n";
+      assert_tuple_rejected ~label:"type += nullary Tuple" ~expected_cols:(10, 15)
+        parse_prog "datatype T\ntype T += Tuple : T\n";
+      assert_tuple_rejected ~label:"type += arg Tuple" ~expected_cols:(10, 15)
+        parse_prog "datatype T\ntype T += Tuple : Bool ⟶ T\n";
+      assert_tuple_rejected ~label:"signature datacons Tuple" ~expected_cols:(9, 14)
+        parse_sig "datatype T\ndatacons Tuple : T\n";
+      (* Programmatic ValConstr named Tuple fails closed in check_source_sorts too. *)
+      reset_state ();
+      (match check_source_sorts [
+           TypConstr (None, CNam "T", [], dummy_loc);
+           ValConstr (None, CNam "Tuple", [], [], [], CNam "T", [], dummy_loc);
+         ] with
+       | _ -> assert_failure "check_source_sorts: expected Tuple constructor to be refused"
+       | exception Report_toplevel (msg, _) ->
+         assert_equal ~printer:Fun.id
+           "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg);
+      reset_state ());
+
 ]
 

@@ -3004,69 +3004,29 @@ let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b 
            [] r.Holes.requires
        | _ -> assert_failure "expected one plain hole report"));
   "#432 split: declaration-point constructor schemes, shadowing, built-ins, and singleton Tuple" >:: (fun () ->
-      (* True : Shade declared AFTER f keeps declaration-point Bool arms but
-         withholds the replacement because inference resolves True in sigma. *)
-      let later_true_src = {hole|let f : Bool → Bool = fun b -> match b with ?
-datatype Shade
-datacons True : Shade
-|hole} in
-      assert_hole_report later_true_src {hole|File "<src>", line 1, characters 46-47:
-Hole in f : Bool → Bool
-  goal: Bool
-  b : Bool
-  split on Bool (replacement withheld: constructor True of Bool is redeclared later in the file, so inference would misresolve the edited pattern):
-    | True -> ?
-      goal: Bool
-      b : Bool
-    | False -> ?
-      goal: Bool
-      b : Bool
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole};
-      assert_withheld_json ~expected_patterns:["True"; "False"]
-        ~reason_substr:"redeclared later" later_true_src;
-      (* Earlier unary K : Bool ⟶ A poisons parser_unary_vals for multi-arg K on B:
-         keep declaration-point arm facts, withhold replacement. *)
-      let earlier_unary_src = {hole|datatype A
-datacons K : Bool ⟶ A
-datatype B
-datacons K : Bool * Bool ⟶ B
-let f : B → Bool = fun b -> match b with ?
-|hole} in
-      assert_hole_report earlier_unary_src {hole|File "<src>", line 5, characters 43-44:
-Hole in f : B → Bool
-  goal: Bool
-  b : B
-  split on B (replacement withheld: constructor K of B follows an earlier unary declaration of the same name, so the parser would read its pattern as a single tuple argument):
-    | K (x1, x2) -> ?
-      goal: Bool
-      b : B
-      x1 : Bool
-      x2 : Bool
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole};
-      assert_withheld_json ~expected_patterns:["K (x1, x2)"]
-        ~reason_substr:"earlier unary declaration" earlier_unary_src;
-      (* User constructor named Tuple collides with built-in tuple pattern syntax:
-         keep declaration-point arm facts, withhold replacement. *)
-      let user_tuple_src = {hole|datatype T
-datacons Tuple : T
-let f : T → Bool = fun t -> match t with ?
-|hole} in
-      assert_hole_report user_tuple_src {hole|File "<src>", line 3, characters 43-44:
-Hole in f : T → Bool
-  goal: Bool
-  t : T
-  split on T (replacement withheld: constructor Tuple of T collides with built-in tuple pattern syntax):
-    | () -> ?
-      goal: Bool
-      t : T
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole};
-      assert_withheld_json ~expected_patterns:["()"]
-        ~reason_substr:"built-in tuple pattern syntax" user_tuple_src;
-      (* Rebinding edits that DO remain valid must apply, infer, and check. *)
-      let round_trip_edit ~fill_sub ~fill_by src =
+      let assert_available_json ~expected_patterns src =
+        let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+        assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+        assert_equal ~printer:(String.concat ", ") [] produced;
+        assert_equal ~printer:Fun.id (incomplete_note 1) err;
+        let doc = decode_strict_utf8_json out in
+        let split = match jfield "holes" doc with
+          | `Arr [h] -> jfield "split" h
+          | _ -> assert_failure "expected one hole in JSON" in
+        assert_equal ~msg:"reason must be null" `Null (jfield "reason" split);
+        (match jfield "replacement" split with
+         | `Obj _ -> ()
+         | _ -> assert_failure "expected populated replacement object");
+        match jfield "arms" split with
+        | `Arr arms ->
+          let pats = List.map (fun a ->
+              assert_equal ~msg:"open arm" (`Bool false) (jfield "assert_false" a);
+              match jfield "pattern" a with
+              | `Str p -> p
+              | _ -> assert_failure "expected string pattern") arms in
+          assert_equal ~printer:(String.concat ", ") expected_patterns pats
+        | _ -> assert_failure "expected arms array" in
+      let round_trip_edits ~fills src =
         Terms.reset_state ();
         Infer.reset_state ();
         let reports = ref [] in
@@ -3084,11 +3044,78 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         let spliced =
           String.sub src 0 beg ^ rep.Holes.rep_text ^
           String.sub src end_ (String.length src - end_) in
-        let filled = replace_once ~sub:fill_sub ~by:fill_by spliced in
+        let filled = List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
         Terms.reset_state ();
         Infer.reset_state ();
         ignore (infer_program ~check:true
                   (InvarGenT.parse (Lexing.from_string filled))) in
+      let round_trip_edit ~fill_sub ~fill_by src =
+        round_trip_edits ~fills:[fill_sub, fill_by] src in
+      (* True : Shade declared AFTER f no longer interferes with f's Bool split:
+         replacement is offered and round-trips with both Bool and Shade checked (#540). *)
+      let later_true_src = {hole|let f : Bool → Bool = fun b -> match b with ?
+datatype Shade
+datacons True : Shade
+let g : Shade → Shade = fun s -> match s with | True -> True
+|hole} in
+      assert_hole_report later_true_src {hole|File "<src>", line 1, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool:
+    | True -> ?
+      goal: Bool
+      b : Bool
+    | False -> ?
+      goal: Bool
+      b : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_available_json ~expected_patterns:["True"; "False"] later_true_src;
+      round_trip_edits ~fills:["| True -> ?", "| True -> False"; "| False -> ?", "| False -> True"]
+        later_true_src;
+      (* Earlier unary K : Bool ⟶ A is cleared from parser_unary_vals by binary K on B:
+         replacement is offered and round-trips through parsing, inference, and checking (#540). *)
+      let earlier_unary_src = {hole|datatype A
+datacons K : Bool ⟶ A
+datatype B
+datacons K : Bool * Bool ⟶ B
+let f : B → Bool = fun b -> match b with ?
+|hole} in
+      assert_hole_report earlier_unary_src {hole|File "<src>", line 5, characters 43-44:
+Hole in f : B → Bool
+  goal: Bool
+  b : B
+  split on B:
+    | K (x1, x2) -> ?
+      goal: Bool
+      b : B
+      x1 : Bool
+      x2 : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_available_json ~expected_patterns:["K (x1, x2)"] earlier_unary_src;
+      round_trip_edit ~fill_sub:"| K (x1, x2) -> ?" ~fill_by:"| K (x1, x2) -> x1" earlier_unary_src;
+      (* User constructor named Tuple is refused at parse time (#540). *)
+      let user_tuple_src = {hole|datatype T
+datacons Tuple : T
+let f : T → Bool = fun t -> match t with ?
+|hole} in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      (match InvarGenT.parse (Lexing.from_string user_tuple_src) with
+       | _ -> assert_failure "expected datacons Tuple : T to be refused"
+       | exception Defs.Report_toplevel (msg, Some loc) ->
+         assert_equal ~printer:Fun.id
+           "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg;
+         assert_equal ~printer:string_of_int 2 loc.Defs.beg_pos.Lexing.pos_lnum;
+         assert_equal ~printer:string_of_int 9
+           (loc.Defs.beg_pos.Lexing.pos_cnum - loc.Defs.beg_pos.Lexing.pos_bol);
+         assert_equal ~printer:string_of_int 14
+           (loc.Defs.end_pos.Lexing.pos_cnum - loc.Defs.end_pos.Lexing.pos_bol)
+       | exception Defs.Report_toplevel (msg, None) ->
+         assert_failure ("expected located Tuple refusal, got: " ^ msg));
+      (* Rebinding edits that DO remain valid must apply, infer, and check. *)
       round_trip_edit ~fill_sub:"| K x1 -> ?" ~fill_by:"| K x1 -> x1" {hole|datatype A
 datacons K : Bool * Bool ⟶ A
 datatype B
@@ -3170,6 +3197,68 @@ Hole in h : (Bool) → Bool
   split on (Bool): singleton tuple type Tuple cannot be split
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#540: declaration-scoped constructors, unary arity updates, and index witnesses" >:: (fun () ->
+      (* 1. Pre-declaration constructor use must fail in inference even with -no_check. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let forward_src = "let f = fun x -> match x with | Late -> True\ndatatype D\ndatacons Late : D\n" in
+      let forward_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string forward_src)) in
+      (match InvarGenT.infer ~check:false forward_prog with
+       | _ -> assert_failure "expected pre-declaration constructor Late to fail inference"
+       | exception Defs.Report_toplevel (msg, Some loc) ->
+         assert_equal ~printer:Fun.id "Undefined constructor Late" msg;
+         assert_equal ~printer:string_of_int 1 loc.Defs.beg_pos.Lexing.pos_lnum
+       | exception Defs.Report_toplevel (msg, None) ->
+         assert_failure ("expected located undefined constructor error, got: " ^ msg));
+      (match Infer.infer_prog_mockup forward_prog with
+       | _ -> assert_failure "expected infer_prog_mockup to refuse pre-declaration Late"
+       | exception Defs.Report_toplevel (msg, _) ->
+         assert_equal ~printer:Fun.id "Undefined constructor Late" msg);
+      (* 2. Replay of the same normalized shadowing program twice without reset_state,
+         plus infer_prog_mockup traversal. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let shadow_src = {|
+let f : Bool → Bool = fun b -> match b with | True -> False | False -> True
+datatype Shade
+datacons True : Shade
+let g : Shade → Shade = fun s -> match s with | True -> True
+|} in
+      let shadow_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string shadow_src)) in
+      ignore (InvarGenT.infer ~check:true shadow_prog);
+      ignore (InvarGenT.infer ~check:true shadow_prog);
+      ignore (Infer.infer_prog_mockup shadow_prog);
+      (* 3. Order-indexed constructor shadowing: solved_index_witnesses must resolve
+         K in f from D's declaration (emitting witness p = A), not E's later K. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let order_shadow_src = {|
+order A <= B
+datatype D : order
+datacons K : ∀o, p[p <= A && o <= p]. D o
+let f : D A = K
+datatype E : order
+datacons K : ∀o[B <= o]. E o
+let g : E B = K
+|} in
+      let order_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string order_shadow_src)) in
+      ignore (InvarGenT.infer ~check:true order_prog);
+      (* 4. Unary K followed by binary K and neighbouring tuple usage all infer and check. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let arity_src = {|
+datatype A
+datacons K : Bool ⟶ A
+let mk_a : A = K True
+let get_a : A → Bool = fun a -> match a with | K x -> x
+datatype B
+datacons K : Bool * Bool ⟶ B
+let mk_b : B = K (True, False)
+let get_b : B → Bool = fun b -> match b with | K (x1, x2) -> x1
+let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
+|} in
+      let arity_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string arity_src)) in
+      ignore (InvarGenT.infer ~check:true arity_prog));
   "#432 split: local let rec inferred precondition refutes arm inside its body only" >:: (fun () ->
       assert_hole_report {hole|datatype T : int
 datacons Z : T 0

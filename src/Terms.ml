@@ -19,6 +19,8 @@ type cns_name =
 | Extype of int
 
 let tuple = CNam "Tuple"
+let reserved_tuple_cns_msg =
+  "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor"
 let numtype = CNam "Num"
 let integertype = CNam "Integer"
 let booltype = CNam "Bool"
@@ -1988,6 +1990,8 @@ let check_source_sorts items =
       NumDefs.locate_size_limit name loc @@ fun () ->
       match item with
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
+        if name = tuple then
+          raise (Report_toplevel (reserved_tuple_cns_msg, Some loc));
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
         check_scheme_sorts lookup loc (vs, phi, TCons (tuple, result :: args));
         let used = ref (VarSet.union (vars_of_list vs)
@@ -2000,7 +2004,12 @@ let check_source_sorts items =
           constructor_parameters lookup fresh cn (List.map (fun v -> TVar v) ps) loc in
         let vs = if eqs = [] then vs else VarSet.elements (add_vars params (vars_of_list vs)) in
         let phi = eqs @ phi in
-        Hashtbl.replace sigma name (vs, phi, args, cn, params);
+        (* Only existential packages stay in [sigma] after parsing so [pr_exty]
+           can print parsed schemes; named constructors install per declaration
+           during inference. *)
+        (match name with
+         | Extype _ -> Hashtbl.replace sigma name (vs, phi, args, cn, params)
+         | CNam _ -> ());
         ValConstr (doc, name, vs, phi, args, cn, params, loc)
       | PrimVal (_, _, sch, _, loc) as item ->
         check_scheme_sorts lookup loc sch;
@@ -2633,11 +2642,18 @@ let builtin_gamma = [
    builtin_progseq, ([a], [], Fun (ty_unit, Fun (va, va))));
 ]
 
+let reset_user_constructors () =
+  let named =
+    Hashtbl.fold (fun k _ acc -> match k with CNam _ -> k :: acc | Extype _ -> acc)
+      sigma [] in
+  List.iter (fun k -> while Hashtbl.mem sigma k do Hashtbl.remove sigma k done) named;
+  Hashtbl.replace sigma (CNam "True") ([], [], [], booltype, []);
+  Hashtbl.replace sigma (CNam "False") ([], [], [], booltype, [])
+
 let setup_builtins () =
-  Hashtbl.add parser_unary_typs "Num" ();
-  Hashtbl.add parser_unary_typs "Integer" ();
-  Hashtbl.add sigma (CNam "True") ([], [], [], booltype, []);
-  Hashtbl.add sigma (CNam "False") ([], [], [], booltype, [])
+  Hashtbl.replace parser_unary_typs "Num" ();
+  Hashtbl.replace parser_unary_typs "Integer" ();
+  reset_user_constructors ()
 
 let () = setup_builtins ()
 

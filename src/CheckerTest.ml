@@ -3580,4 +3580,18 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         match Checker.check_program (annotated ~normalize:true global_const_run) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    "#540: checker refuses programmatic IValConstr named Tuple" >:: (fun () ->
+        let lc = dummy_loc in
+        let prog = [
+          ITypConstr (None, CNam "T", [], lc);
+          IValConstr (None, CNam "Tuple", [], [], [], CNam "T", [], Written, lc);
+        ] in
+        match Checker.check_program prog with
+        | () -> assert_failure "expected Checker.check_program to refuse Tuple constructor"
+        | exception Checker.Rejected { refuted = true; msg; _ } ->
+          assert_bool ("expected Tuple refusal message, got: " ^ msg)
+            (Aux.contains msg
+               "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor")
+        | exception Checker.Rejected { refuted = false; msg; _ } ->
+          assert_failure ("expected refuted, got undecided: " ^ msg));
   ]

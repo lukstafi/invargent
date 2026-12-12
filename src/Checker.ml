@@ -690,6 +690,7 @@ let gen_item ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattic
   match item with
   | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ -> env, []
   | IValConstr (_, name, vs, phi, args, c_n, c_args, _, loc) ->
+    if name = tuple then reject reserved_tuple_cns_msg loc;
     check_sch loc (vs, phi, TCons (tuple, TCons (c_n, c_args) :: args));
     let ps, eqs = constructor_parameters lookup fresh c_n c_args loc in
     let params = List.map (fun v -> TVar v) ps in

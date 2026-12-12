@@ -2455,6 +2455,7 @@ let can_use_assertion_goals prog =
     | _ -> true) prog
 
 let infer_prog_mockup (prog : program) =
+  reset_user_constructors ();
   let assertion_goals = No_assertion_goals in
   let _, rev_cns = List.fold_left (fun (gamma, acc) item ->
     match item with
@@ -2462,7 +2463,9 @@ let infer_prog_mockup (prog : program) =
     | _, LatticeDecl _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, TypConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimTyp _ -> gamma, ([], VarSet.empty, And []) :: acc
-    | _, ValConstr _ -> gamma, ([], VarSet.empty, And []) :: acc
+    | _, ValConstr (_, name, vs, phi, args, c_n, c_args, _) ->
+      Hashtbl.replace sigma name (vs, phi, args, c_n, c_args);
+      gamma, ([], VarSet.empty, And []) :: acc
     | _, PrimVal (_docu, x, tsch, _ext_def, _loc) ->
       (x, tsch) :: gamma, ([], VarSet.empty, And []) :: acc
     | new_ex_types,
@@ -2735,7 +2738,7 @@ type cns_decl = {
 
 type constructor_family =
   | Tuple_family
-  | Constructors of cns_decl list * string option
+  | Constructors of cns_decl list
   | Unsplittable of string
 
 let builtin_bool_decls = [
@@ -2756,12 +2759,6 @@ let constructors_of ~committed ~all_decls d =
   let all_cns = builtin_bool_decls @ val_constrs_of all_decls in
   let latest_idx = Hashtbl.create 32 in
   List.iteri (fun idx c -> Hashtbl.replace latest_idx c.c_name idx) committed_cns;
-  let all_latest_idx = Hashtbl.create 32 in
-  List.iteri (fun idx c -> Hashtbl.replace all_latest_idx c.c_name idx) all_cns;
-  let earlier_unary = Hashtbl.create 16 in
-  List.iter (fun c ->
-      if List.length c.c_args = 1 then Hashtbl.replace earlier_unary c.c_name ())
-    committed_cns;
   let indexed_committed = List.mapi (fun idx c -> idx, c) committed_cns in
   match d with
   | Extype _ ->
@@ -2778,29 +2775,7 @@ let constructors_of ~committed ~all_decls d =
         | Some (_, c) ->
           Unsplittable ("constructor " ^ cns_str c.c_name ^ " of " ^ name ^ " is shadowed")
         | None ->
-          (* Keep declaration-point arm facts, but withhold the replacement
-             when the parser or ordinary inference would give a pattern a
-             different meaning. *)
-          let withhold =
-            match List.find_opt (fun (_, c) -> c.c_name = tuple) avail with
-            | Some _ ->
-              Some ("constructor Tuple of " ^ name
-                    ^ " collides with built-in tuple pattern syntax")
-            | None ->
-              match List.find_opt (fun (idx, c) ->
-                  Hashtbl.find all_latest_idx c.c_name <> idx) avail with
-              | Some (_, c) ->
-                Some ("constructor " ^ cns_str c.c_name ^ " of " ^ name
-                      ^ " is redeclared later in the file, so inference would misresolve the edited pattern")
-              | None ->
-                match List.find_opt (fun (_, c) ->
-                    List.length c.c_args >= 2
-                    && Hashtbl.mem earlier_unary c.c_name) avail with
-                | Some (_, c) ->
-                  Some ("constructor " ^ cns_str c.c_name ^ " of " ^ name
-                        ^ " follows an earlier unary declaration of the same name, so the parser would read its pattern as a single tuple argument")
-                | None -> None in
-          Constructors (List.map snd avail, withhold) in
+          Constructors (List.map snd avail) in
     if d = tuple then
       if List.exists (fun c -> c.c_parent = tuple) all_cns then
         Unsplittable "built-in type Tuple has custom constructors"
@@ -3188,28 +3163,27 @@ let hole_reports ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observ
         resolve (List.concat_map (fun o ->
             match Lazy.force o with Local_precond a -> [a] | _ -> [])
             h.hole_scope) in
-      let arm_specs, withhold_reason = match raw_scrut with
+      let arm_specs = match raw_scrut with
         | TCons (d, arg_tys) ->
           (match constructors d with
-           | Unsplittable msg -> Error msg, None
+           | Unsplittable msg -> Error msg
            | Tuple_family ->
              let arity = List.length arg_tys in
              if arity = 1 then
-               Error "singleton tuple type Tuple cannot be split", None
+               Error "singleton tuple type Tuple cannot be split"
              else
                let names = fresh_pat_names used arity in
                let pat = PCons (tuple, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
-               Ok [pat, `Tuple], None
-           | Constructors (cs, withhold) ->
+               Ok [pat, `Tuple]
+           | Constructors cs ->
              Ok (List.map (fun c ->
                  let names = fresh_pat_names used (List.length c.c_args) in
                  let pat = PCons (c.c_name, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
                  pat, `Cns (c, names))
-                 cs),
-             withhold)
-        | TVar _ -> Error "the scrutinee's type is not determined", None
-        | Fun _ -> Error "cannot split on a function type", None
-        | Alien _ -> Error "cannot split on an index term", None in
+                 cs))
+        | TVar _ -> Error "the scrutinee's type is not determined"
+        | Fun _ -> Error "cannot split on a function type"
+        | Alien _ -> Error "cannot split on an index term" in
       let arms, reason = match arm_specs with
         | Error msg -> [], Some msg
         | Ok specs ->
@@ -3259,7 +3233,7 @@ let hole_reports ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observ
                       ~requires:base_requires ~extra_scrut:None in
                   r) in
               pat, Holes.Open arm_r in
-          List.map build_arm specs, withhold_reason in
+          List.map build_arm specs, None in
       { outer_report with
         Holes.split = Some { Holes.scrutinee = scrut_shown; whole; arms; reason } }
     | _ -> outer_report in
@@ -5855,6 +5829,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   LatticeDefs.with_lattice LatticeDefs.empty_poset @@ fun () ->
   let has_index_sorts = program_has_index_sorts prog in
   let run_with accept on_commit =
+    reset_user_constructors ();
     let typ_sorts = Hashtbl.create 32 in
     Hashtbl.replace typ_sorts booltype [];
     Hashtbl.replace typ_sorts integertype [Int_sort];
@@ -5863,6 +5838,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let cns_table = Hashtbl.create 32 in
     Hashtbl.replace cns_table (CNam "True") ([], [], [], booltype, []);
     Hashtbl.replace cns_table (CNam "False") ([], [], [], booltype, []);
+    let record_typ_sorts items =
+      List.iter (function
+          | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
+            Hashtbl.replace typ_sorts n sorts
+          | _ -> ()) items in
     let record_decls items =
       List.iter (function
           | ITypConstr (_, n, sorts, _) | IPrimTyp (_, n, sorts, _, _) ->
@@ -5871,7 +5851,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
           | _ -> ()) items in
     let declarations = program_declarations prog in
-    record_decls declarations;
+    record_typ_sorts declarations;
     let on_commit items =
       record_decls items;
       on_commit items in
@@ -6027,7 +6007,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             items = [val_item];
             reusable_schemes = [];
           } in
-        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p
+        Proposer.item driver ~finish:finish_answer ~leaf ~layers:[] p;
+        Hashtbl.replace sigma name (vs, phi, args, c_n, c_args)
       | _, PrimVal (docu, x, tsch, ext_def, lc) ->
         let p = make_base_problem source remaining (Num (0, lc)) [] None in
         let leaf _ = direct_answer Proposer.{

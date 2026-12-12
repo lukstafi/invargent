@@ -658,5 +658,22 @@ datacons Floor : Tower 0
 datacons Step : ∀n. Tower n ⟶ Tower (n+1)
 let rec spiral = Step spiral
 |};
+        (* #540: declaration-point scoping in Cycles.program_has_direct_cycle,
+           without relying on or mutating global Terms.sigma. *)
+        check true {|
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+let rec forever = Grow forever
+datatype Other
+datacons Grow : Bool ⟶ Other
+|};
+        check false {|
+datatype Other
+datacons Grow : Bool ⟶ Other
+let rec bad = Grow bad
+datatype Scale : num
+datacons Grow : ∀z[z≤0]. Scale (2 z+1) ⟶ Scale z
+|};
+        assert_equal None (Hashtbl.find_opt Terms.sigma (Terms.CNam "Grow"));
         check false "let id x = x\n");
   ]
