@@ -25,10 +25,11 @@ type cnstrnt =
 | All of VarSet.t * cnstrnt
 | Ex of VarSet.t * cnstrnt
 | ArmCheck of loc
+| RigidInhab of formula * loc
 
 let rec atoms_of_cnstrnt k = function
 | A cnj -> k cnj
-| ArmCheck _ -> k []
+| ArmCheck _ | RigidInhab _ -> k []
 | And [] -> k []
 | And [cn] -> atoms_of_cnstrnt k cn
 | And (cn::cns) ->
@@ -63,6 +64,8 @@ let rec pr_cnstrnt ppf = function
     fprintf ppf "@[<0>∃%a.@ %a@]"
       (pr_sep_list "," pr_tyvar) (VarSet.elements vs) pr_cnstrnt cn
   | ArmCheck lc -> fprintf ppf "arm(%a)" pr_loc lc
+  | RigidInhab (phi, lc) ->
+    fprintf ppf "inhab(%a@ %a)" pr_formula phi pr_loc lc
 
 and pr_disj_cnstrnt v ppf (vs, c, d, _) =
      fprintf ppf "@[<0>%a ∧@ (∀%a,%s.%a@ ⟹@ Φ)@]" pr_cnstrnt c
@@ -758,7 +761,7 @@ let necessary_contract gamma anchor body =
     | Ex (_, part) | Impl ([], part) -> collect acc part
     | Impl (prem, part) when List.for_all (function Eqty _ -> true | _ -> false) prem ->
       facts, (prem, part) :: pending
-    | All _ | Or _ | Impl _ | ArmCheck _ -> acc in
+    | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc in
   let rec close (facts, pending) =
     let solved = unify ~use_quants:false empty_q facts in
     let apply = subst_typ solved.cnj_typ in
@@ -821,7 +824,7 @@ let guard_context contracts observations =
     | Ex (_, part) | Impl ([], part) -> collect acc part
     | Or (v, (_, A [NotEx (rhs, _)], [Eqty (TVar x, t, _) as link], _) :: _, sub)
       when x = v && t = rhs -> facts, (rhs, link, [], sub) :: openings
-    | All _ | Or _ | Impl _ | ArmCheck _ -> acc in
+    | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc in
   let observe acc = function
     | Evaluated cn -> collect acc cn
     | Entered_let (cn, rhs, plain, packages) ->
@@ -1025,7 +1028,7 @@ let rec shallow_atoms acc = function
   | A atoms -> List.rev_append atoms acc
   | And cns -> List.fold_left shallow_atoms acc cns
   | Ex (_, cn) | Impl ([], cn) -> shallow_atoms acc cn
-  | All _ | Or _ | Impl _ | ArmCheck _ -> acc
+  | All _ | Or _ | Impl _ | ArmCheck _ | RigidInhab _ -> acc
 
 (* Lightweight evaluation graph built alongside constraint generation when
    holes are present (#470, #543).
@@ -2727,7 +2730,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
               VarSet.inter (vars_of_list sat_vs) (fvs_formula sat_atoms) in
             if VarSet.is_empty ex_vs then A sat_atoms
             else Ex (ex_vs, A sat_atoms) in
-      (cn_and def_cn (cn_and sat_cn cn2),
+      let inhab_cn =
+        if sig_cn = [] then And [] else RigidInhab (sig_cn, loc) in
+      (cn_and def_cn (cn_and inhab_cn (cn_and sat_cn cn2)),
        Letrec (docu, Local_rigid (vs, sig_cn, tb), x, e1, e2, loc)),
       mk_oe (Oe_letrec (x, oe1, oe2))
     | Letrec (docu, Some { scheme = (vs, sig_cn, ty); _ }, x, e1, e2, loc) ->
@@ -3516,10 +3521,8 @@ let check_rigid_inhabited loc phi =
      raise (Contradiction (Type_sort, "The written precondition is false", None, lc))
    | _ -> ());
   let sep = unify ~use_quants:false empty_q phi in
-  if sep.cnj_num <> [] then (
-    ignore (NumLogic.satisfiable_exn sep.cnj_num);
-    if not (NumLogic.satisfiable_sorted ~max_rows:!GuardBudget.search_max_rows sep.cnj_num) then
-      raise (Contradiction (Num_sort, "Unsatisfiable integer precondition", None, loc)));
+  if sep.cnj_num <> [] then
+    NumQuery.check_num_inhabited ~max_rows:!GuardBudget.search_max_rows loc sep.cnj_num;
   if sep.cnj_ord <> [] then ignore (OrderLogic.satisfiable_exn (OrderDefs.current_order ()) sep.cnj_ord);
   if sep.cnj_lat <> [] then ignore (LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) sep.cnj_lat);
   sep
@@ -3649,7 +3652,6 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi
             subst_formula elim_outer (hvsubst_formula nice_outer (subst_formula sb_outer_res w_phi)) in
           let w_ty =
             subst_typ elim_outer (hvsubst_typ nice_outer (subst_typ sb_outer_res w_ty)) in
-          ignore (check_rigid_inhabited lc w_phi);
           let elim_targets =
             VarMap.fold (fun _ (t, _) acc -> VarSet.union acc (fvs_typ t))
               ws.elim_sb VarSet.empty in
@@ -3659,11 +3661,17 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi
           let w_ty_nice = hvsubst_typ nice_sb w_ty in
           let vs_nice_set = vars_of_list vs_nice in
           (* Keep enclosing variables fixed when normalizing written equalities
-             of the local scheme, even when the enclosing definition is flexible. *)
+             of the local scheme, even when the enclosing definition is flexible.
+             Reachable local schemes are checked for inhabitation in [Search.check];
+             a dead arm allowed under [-allow_dead_code] may hold an unsatisfiable
+             written guard, so fall back to the unsimplified guard here. *)
           let q_pub = { q with uni_v = fun v -> not (VarSet.mem v vs_nice_set) } in
           let local_sb, phi =
-            separate_subst ~bvs:vs_nice_set ~apply:true q_pub w_phi_nice in
-          let phi = filter_ground_atoms phi in
+            try
+              let sb, phi =
+                separate_subst ~bvs:vs_nice_set ~apply:true q_pub w_phi_nice in
+              sb, filter_ground_atoms phi
+            with Contradiction _ -> VarMap.empty, w_phi_nice in
           let res = subst_typ local_sb w_ty_nice in
           let vs = VarSet.inter (VarSet.union (fvs_formula phi) (fvs_typ res)) vs_nice_set in
           vs_nice, VarMap.empty, local_sb, vs, nice_sb, (VarSet.elements vs, phi, res), Written in
@@ -4531,6 +4539,12 @@ and discharge_rigid_residual ~written_vs ~sig_cn ~loc q residual =
             | Order_atom oa -> ex_ord := oa :: !ex_ord
             | Lattice_atom la -> ex_lat := la :: !ex_lat)
       | PredVarU _ | PredVarB _ | NotEx _ | RetType _ -> ()) rem;
+  (* Per-branch witness obligations (order crowns, lattice complements, and
+     integer divisibility) are verified against each branch's originating
+     premise in [SearchChecks.check_rigid_branches]. Here we check only the
+     public consequences over [written_vs] so branch-local constructor
+     witnesses (e.g. a crown or parity witness introduced by a pattern match)
+     are not falsely rejected against the flat top-level guard. *)
   let proj_lat =
     if !ex_lat = [] then []
     else
@@ -7288,6 +7302,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let checks_written =
         if rigid_without_chi then item_has_rigid_written source
         else item_has_written source in
+      (* Validate top-level rigid written-scheme inhabitation at one shared
+         boundary before direct (cycle, alias) or solved candidates run. *)
+      if rigid_without_chi then
+        (match snd source with
+         | LetRecVal (_, _, _, Some { scheme = (_, sig_cn, _); flexible = false }, _, loc)
+         | LetVal (_, _, _, Some { scheme = (_, sig_cn, _); flexible = false }, loc) ->
+           ignore (check_rigid_inhabited loc sig_cn)
+         | _ -> ());
       let item_reporting ~leaf ~layers p =
         if reports_holes || checks_written then (
           let produced = ref [] in
@@ -7469,10 +7491,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let written_opt =
               if is_rigid_top then None
               else if written <> [] then Some (chi_id, t, written) else None in
+            let rigid_params_arg = match rigid_params with
+              | Some rp when is_rigid_top || not (VarSet.is_empty !rp) -> Some !rp
+              | _ -> None in
             let packages, ((q, phi_res, sb_chi) as solution) =
               run_solver ~driver ~guard_budget:p.guard_budget ~mode:p.assertion_goals
                 ~packages:new_ex_types ~written:written_opt
-                ?rigid_params:(Option.map (!) rigid_params) ~preserve cn in
+                ?rigid_params:rigid_params_arg ~preserve cn in
             let answer_tuple = lazy (
               if is_rigid_top then answer_fn chi_id solution
               else
@@ -7769,10 +7794,13 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 (* Inference can specialize the written indices, just as it can
                    for a named binding. The resulting scheme generalizes them. *)
                 if vs = [] then cn else Ex (vars_of_list vs, cn) in
+            let rigid_params_arg = match rigid_params with
+              | Some rp when is_rigid_top || not (VarSet.is_empty !rp) -> Some !rp
+              | _ -> None in
             let packages, (q, phi, sb_chi) =
               run_solver ~driver ~guard_budget:None ~mode:p.assertion_goals
                 ~packages:new_ex_types ~written:None
-                ?rigid_params:(Option.map (!) rigid_params) ~preserve cn in
+                ?rigid_params:rigid_params_arg ~preserve cn in
             let finish () =
               let elim_extypes = !elim_cell in
               let nice_sb, sb_raw, sb, gvs, phi, res =
@@ -7948,9 +7976,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     let skip_diag_resolve = function
       | Contradiction (_, ("The written precondition is false"
                           | "Unsatisfiable integer precondition"), _, _) -> true
+      | NoAnswer (_, "Could not witness satisfiability of numeric precondition", _, _) -> true
       | Contradiction (_, msg, _, _) when msg = unavailable_key_msg -> true
       | NoAnswer (_, msg, _, _) when msg = NumDefs.guard_search_limit_msg -> true
       | _ -> false in
+    let prog_has_holes =
+      on_holes <> None
+      && List.exists (fun (_, item) -> struct_item_holes item <> []) prog in
+    let pending_rigid_failure = ref None in
     let run_item source rest =
       let reusable_cycle_schemes = Proposer.reusable_cycle_schemes driver in
       if not rigid_without_chi || not (item_has_rigid_written source) then
@@ -7962,10 +7995,14 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             ~on_written_schemes ~on_holes source rest
         with (NoAnswer _ | Contradiction _) as exn
           when not (is_unreachable_arm exn) && not (skip_diag_resolve exn) ->
-          if on_holes <> None then (
+          if prog_has_holes then (
             (* Report-only hole mode continues past a failing rigid item so
                later items' holes are still reported before the deferred
-               rigid refusal fires (#432, #468). *)
+               rigid refusal fires (#432, #468). Retain the native failure so
+               inference still refuses even when [on_written_schemes] does not
+               raise. *)
+            if !pending_rigid_failure = None then
+              pending_rigid_failure := Some exn;
             try
               infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi:false
                 ~on_written_schemes ~on_holes source rest
@@ -7975,21 +8012,17 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           else (
             (* Diagnostic-only flexible re-solve on native rigid failure: names
                missing atoms via [Contract.check_item] without committing,
-               polluting solver flags, or marking strategies reached. *)
+               polluting solver flags, mutating [sigma], or marking strategies
+               reached. *)
             let diag_verdicts = ref [] in
             let saved_flags = Defs.save_solver_flags () in
             let saved_deadcode = !Defs.deadcode_flag in
-            let saved_all_ex = !all_ex_types in
-            let saved_extype_id = !extype_id in
+            let saved_packages = Proposer.save () in
             let saved_uses_pos = !uses_pos_assertions in
             let diag_ok =
               Fun.protect
                 ~finally:(fun () ->
-                    for id = saved_extype_id + 1 to !extype_id do
-                      Hashtbl.remove sigma (Extype id)
-                    done;
-                    extype_id := saved_extype_id;
-                    all_ex_types := saved_all_ex;
+                    Proposer.restore saved_packages;
                     Defs.restore_solver_flags saved_flags;
                     Defs.deadcode_flag := saved_deadcode;
                     uses_pos_assertions := saved_uses_pos)
@@ -8026,6 +8059,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
            raise (Internal_inference_error (name, loc, backtrace)));
         infer_items rest in
     infer_items prog;
+    Option.iter raise !pending_rigid_failure;
     if !time_toplevel then
       Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);
     Proposer.results driver in
@@ -8047,10 +8081,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
 
 type branch = Terms.formula * Terms.formula
 type arm_premise = Terms.formula * Terms.formula * Defs.loc
+type rigid_inhab = Terms.formula * Terms.formula * Terms.formula * Defs.loc
 
 let rec remove_qns = function
   | All (_, cn) | Ex (_, cn) -> remove_qns cn
-  | (A _ | ArmCheck _) as cn -> cn
+  | (A _ | ArmCheck _ | RigidInhab _) as cn -> cn
   | And cns -> And (List.map remove_qns cns)
   | Or (b0, disjs, cn) ->
     Or (b0, List.map
@@ -8124,7 +8159,7 @@ let prenexize cn =
     | All (vs, cn) when !at_uni ->
       q_add_vars upvs vs; aux upvs cn
     | Ex (vs, cn) when not !at_uni -> q_add_vars upvs vs; aux upvs cn
-    | (All _ | Ex _ | A _ | ArmCheck _) -> ()
+    | (All _ | Ex _ | A _ | ArmCheck _ | RigidInhab _) -> ()
     | And cns -> List.iter (aux upvs) cns
     | Or (v, disjs, subcn) ->
       let skip = Hashtbl.mem allvars v in
@@ -8395,30 +8430,34 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
              OrderLogic.formula_of_sort concl_ord @
              LatticeLogic.formula_of_sort concl_lat @ concl_so) in
   (* Produces: a formula, formula-constraint pairs,
-     disjuncts list list, and real-code arm locations at this entry. *)
+     disjuncts list list, real-code arm locations, and local rigid
+     inhabitation obligations at this entry. *)
   let rec flat_and = function
-    | A cns -> cns, [], [], []
-    | ArmCheck lc -> [], [], [], [lc]
+    | A cns -> cns, [], [], [], []
+    | ArmCheck lc -> [], [], [], [lc], []
+    | RigidInhab (phi, lc) -> [], [], [], [], [phi, lc]
     | And cns ->
-      let cnj, impls, dsjs, arm_locs =
-        List.fold_right (fun cn (c, i, d, a) ->
-            let c', i', d', a' = flat_and cn in
-            c' @ c, i' @ i, d' @ d, a' @ a)
-          cns ([], [], [], []) in
-      cnj, impls, dsjs, arm_locs
+      let cnj, impls, dsjs, arm_locs, inhabs =
+        List.fold_right (fun cn (c, i, d, a, r) ->
+            let c', i', d', a', r' = flat_and cn in
+            c' @ c, i' @ i, d' @ d, a' @ a, r' @ r)
+          cns ([], [], [], [], []) in
+      cnj, impls, dsjs, arm_locs, inhabs
     | Impl ([], concl) -> flat_and concl
     | Impl (prem, concl) ->
-      collect_chi_rec prem; [], [prem, concl], [], []
+      collect_chi_rec prem; [], [prem, concl], [], [], []
     | Or (b0, disjs, cn) ->
       visible_bvs := VarSet.add b0 !visible_bvs;
-      [], [], [disjs, cn], []
+      [], [], [disjs, cn], [], []
     | All _ | Ex _ -> assert false in
   (* Produces: normal branches, disjunction branches, and unsplit source-arm
-     entry checks (captured before adding each arm's own body [cnj]). *)
+     entry checks paired with local rigid inhabitation entries (captured
+     before adding each arm's own body [cnj]). *)
   let rec flat_cn ?(entry_clash = fun _ -> None) ?(arm_opens = [])
       ?(arm_facts = []) ?(arm_prems = []) prem entry_guard cn =
-    let cnj, impls, dsjs, arm_locs = flat_and cn in
+    let cnj, impls, dsjs, arm_locs, inhabs = flat_and cn in
     let arms0 = List.map (fun lc -> prem, entry_guard, lc) arm_locs in
+    let inhabs0 = List.map (fun (phi, lc) -> prem, entry_guard, phi, lc) inhabs in
     let guard_cnj = cnj @ entry_guard in
     let next_arm_facts = cnj @ arm_facts in
     let br0 =
@@ -8428,7 +8467,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
            {prem; guard_cnj; concl=dsjs; entry_clash;
             arm_opens; arm_facts=next_arm_facts; arm_prems},
            cnj, entry_guard, []) dsjs in
-    let brs, dsj_brs2, arms_sub = split3
+    let brs, dsj_brs2, checks_sub = split3
         (List.map
            (fun (raw_prem, concl) ->
               let more_prem = List.filter
@@ -8475,11 +8514,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                 ~arm_prems:child_prems
                 (more_prem @ prem) guard_cnj concl)
            impls) in
+    let arms_sub, inhabs_sub = List.split checks_sub in
     br0 :: List.concat brs, List.concat (dsj_brs1 :: dsj_brs2),
-    arms0 @ List.concat arms_sub in
+    (arms0 @ List.concat arms_sub, inhabs0 @ List.concat inhabs_sub) in
   (* Produces: enclosing premise, local RHS guard, outer entry guard, full
      guard formula, arm extra guard, enclosing implication depth, disjuncts,
-     body branches, body disjunctions, and body source-arm checks. *)
+     body branches, body disjunctions, and body source-arm/inhabitation checks. *)
   let flat_dsj
       ({prem=more_prem; guard_cnj; concl=(disjs, e_dsj); entry_clash;
         arm_opens; arm_facts; arm_prems},
@@ -8490,11 +8530,12 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
         more_prem guard_cnj e_dsj in
     more_prem, let_cnj, outer_guard, guard_cnj, arm_extra, let_depth, List.map
       (fun (bs, cn, prem, trigger) ->
-         let c_impls, c_disj, c_arms =
+         let c_impls, c_disj, (c_arms, c_inhabs) =
            flat_cn ~entry_clash ~arm_opens ~arm_facts ~arm_prems
              more_prem guard_cnj cn in
          assert (c_disj = []);
          assert (c_arms = []);
+         assert (c_inhabs = []);
          bs, cn, c_impls, prem, trigger)
       disjs,
     e_impls, e_disjs, e_arms in
@@ -8666,8 +8707,8 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
                arm_prems = prepend_step_opens (inner - 1) more_prem br.arm_prems} in
   let concat_brs more_brs =
     List.fold_left
-      (fun (brs, dsj_brs, arms)
-           (guard_cnj, arm_extra, let_depth, c_impls, more_prem, e_impls, e_disjs, e_arms) ->
+      (fun (brs, dsj_brs, (arms, inhabs))
+           (guard_cnj, arm_extra, let_depth, c_impls, more_prem, e_impls, e_disjs, (e_arms, e_inhabs)) ->
          (* Root equations of the selected disjunct link the scrutinee type to
             the opened package parameters for arms inside the body. *)
          let c_root = match c_impls with {concl; _} :: _ -> concl | [] -> [] in
@@ -8678,18 +8719,22 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
              (fun (arm_prem, arm_guard, arm_loc) ->
                 more_prem @ arm_prem, arm_extra @ arm_guard, arm_loc)
              e_arms in
+         let more_inhabs = List.map
+             (fun (arm_prem, arm_guard, sig_cn, loc) ->
+                more_prem @ arm_prem, arm_extra @ arm_guard, sig_cn, loc)
+             e_inhabs in
          more_brs @ brs,
          List.map (fun (br, let_cnj, outer_guard, inner_extra) ->
              add_let_prem ~let_depth more_prem br,
              let_cnj, outer_guard, arm_extra @ inner_extra)
            e_disjs @ dsj_brs,
-         arms @ more_arms)
-      ([], [], []) more_brs in
-  let prepare_brs (brs, dsjs, arms) =
+         (arms @ more_arms, inhabs @ more_inhabs))
+      ([], [], ([], [])) more_brs in
+  let prepare_brs (brs, dsjs, checks) =
     let dsjs = List.map flat_dsj dsjs in
     let brs = simplify_brs brs in
-    brs, dsjs, arms in
-  let rec loop (brs, dsj_brs, arms) =
+    brs, dsjs, checks in
+  let rec loop (brs, dsj_brs, (arms, inhabs)) =
     (*[* Format.printf
       "normalize-loop: init #brs=%d #dsj_brs=%d@\n%!"
       (List.length brs) (List.length dsj_brs);
@@ -8701,17 +8746,17 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
     let more_brs, dsj_brs =
       if more_brs = [] then partition_map (solve_dsj (ref true)) dsj_brs
       else more_brs, dsj_brs in
-    let more_brs, more_dsj, more_arms = prepare_brs (concat_brs more_brs) in
+    let more_brs, more_dsj, (more_arms, more_inhabs) = prepare_brs (concat_brs more_brs) in
     let dsj_brs =
       more_dsj @ dsj_brs in
-    let arms = arms @ more_arms in
+    let checks = arms @ more_arms, inhabs @ more_inhabs in
     (*[* Format.printf
       "normalize-loop: completed #brs=%d #dsj_brs=%d \
        brs=@\n%a@\nmore_brs=@\n%a@\n%!"
       (List.length brs) (List.length dsj_brs) pr_brs brs pr_brs more_brs;
     *]*)
-    if more_brs = [] || dsj_brs = [] then more_brs @ brs, dsj_brs, arms
-    else loop (more_brs @ brs, dsj_brs, arms) in
+    if more_brs = [] || dsj_brs = [] then more_brs @ brs, dsj_brs, checks
+    else loop (more_brs @ brs, dsj_brs, checks) in
   let check_dead_arms () =
     (* Validate each discharged dead arm as a unit after all [let] disjuncts
        have settled (type-level plus order and lattice sorts only; any
@@ -9103,17 +9148,20 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~dead_hint q cn =
           ~outer_live:top_live ~own_ret group_brs)
       by_arm in
   let sol0 = flat_cn [] [] cn in
-  let brs, dsj_brs, arms = loop (prepare_brs sol0) in
+  let brs, dsj_brs, (arms, inhabs) = loop (prepare_brs sol0) in
   assert (dsj_brs = []);
   if allow_dead && !dead_arm_brs <> [] then check_dead_arms ();
   (*[* Format.printf "normalize: done@\n%!"; *]*)
-  exty_res_chi, brs, arms
+  exty_res_chi, brs, arms, inhabs
 
-let normalize_with_arms q cn =
+let normalize_with_arms ?rigid_inhabs q cn =
   let dead_hint = ref false in
   try
-    normalize_with_arms_inner ~allow_dead:(not !nodeadcode)
-      ~run_triggers:true ~dead_hint q cn
+    let exty_res_chi, brs, arms, inhabs =
+      normalize_with_arms_inner ~allow_dead:(not !nodeadcode)
+        ~run_triggers:true ~dead_hint q cn in
+    Option.iter (fun r -> r := inhabs) rigid_inhabs;
+    exty_res_chi, brs, arms
   with Contradiction _ as e ->
     (* Under default flags, emit the [-allow_dead_code] hint only when a pure
        dry run with [allow_dead:true] clears deferred disjunct patterns and

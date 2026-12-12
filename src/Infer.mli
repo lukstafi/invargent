@@ -26,6 +26,7 @@ type cnstrnt =
 | All of Defs.VarSet.t * cnstrnt
 | Ex of Defs.VarSet.t * cnstrnt
 | ArmCheck of Defs.loc
+| RigidInhab of Terms.formula * Defs.loc
 
 val cn_and : cnstrnt -> cnstrnt -> cnstrnt
 
@@ -189,6 +190,7 @@ val normalize_program :
 
 type branch = Terms.formula * Terms.formula
 type arm_premise = Terms.formula * Terms.formula * Defs.loc
+type rigid_inhab = Terms.formula * Terms.formula * Terms.formula * Defs.loc
 
 val prenexize : cnstrnt -> Defs.quant_ops * cnstrnt
 (** Returns a map from existential type to the unary predicate variable
@@ -196,8 +198,10 @@ val prenexize : cnstrnt -> Defs.quant_ops * cnstrnt
 val normalize :
   Defs.quant_ops -> cnstrnt -> (int, int) Hashtbl.t * branch list
 (** Like {!normalize}, also returning the unsplit entry premises of real-code
-    source arms as [(prem, guard_cnj, loc)]. *)
+    source arms as [(prem, guard_cnj, loc)]. When [rigid_inhabs] is supplied,
+    also records each local rigid definition's enclosing premises and guard. *)
 val normalize_with_arms :
+  ?rigid_inhabs:rigid_inhab list ref ->
   Defs.quant_ops -> cnstrnt ->
   (int, int) Hashtbl.t * branch list * arm_premise list
 

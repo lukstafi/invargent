@@ -720,6 +720,80 @@ let residual_premise_guards ~protected phi =
    but adding those homogeneous differences is not, Farkas's lemma exhibits a
    linear ranking functional bounded below on [guard] that decreases strictly
    on every step, refuting any nonempty invariant. *)
+let try_direct_witness cnj =
+  let eval env =
+    let rec go = function
+      | Cst (i, j) -> Num.div_num (Num.num_of_int i) (Num.num_of_int j)
+      | Lin (i, j, v) ->
+        Num.mult_num (Num.div_num (Num.num_of_int i) (Num.num_of_int j)) (env v)
+      | Add ts ->
+        List.fold_left (fun acc t -> Num.add_num acc (go t)) (Num.Int 0) ts
+      | Mul ts ->
+        List.fold_left (fun acc t -> Num.mult_num acc (go t)) (Num.Int 1) ts in
+    go in
+  let atom_holds env = function
+    | Eq (a, b, _) -> Num.eq_num (eval env a) (eval env b)
+    | Leq (a, b, _) -> Num.le_num (eval env a) (eval env b)
+    | Opti _ | Subopti _ -> false in
+  let guided =
+    let vals = Hashtbl.create 8 in
+    let record v c is_lower =
+      let c =
+        if var_sort v = Int_sort then
+          if is_lower then Num.ceiling_num c else Num.floor_num c
+        else c in
+      match Hashtbl.find_opt vals v with
+      | None -> Hashtbl.replace vals v c
+      | Some cur ->
+        if (is_lower && Num.gt_num c cur) || (not is_lower && Num.lt_num c cur) then
+          Hashtbl.replace vals v c in
+    List.iter (function
+        | Leq (Cst (i, j), Lin (a, b, v), _) when a > 0 && b > 0 ->
+          let c = Num.div_num (Num.div_num (Num.num_of_int i) (Num.num_of_int j))
+              (Num.div_num (Num.num_of_int a) (Num.num_of_int b)) in
+          record v c true
+        | Leq (Lin (a, b, v), Cst (i, j), _) when a > 0 && b > 0 ->
+          let c = Num.div_num (Num.div_num (Num.num_of_int i) (Num.num_of_int j))
+              (Num.div_num (Num.num_of_int a) (Num.num_of_int b)) in
+          record v c false
+        | Eq (Lin (a, b, v), Cst (i, j), _)
+        | Eq (Cst (i, j), Lin (a, b, v), _) when a <> 0 && b <> 0 ->
+          let c = Num.div_num (Num.div_num (Num.num_of_int i) (Num.num_of_int j))
+              (Num.div_num (Num.num_of_int a) (Num.num_of_int b)) in
+          if var_sort v <> Int_sort || Num.is_integer_num c then
+            Hashtbl.replace vals v c
+        | _ -> ())
+      cnj;
+    fun v -> Option.value (Hashtbl.find_opt vals v) ~default:(Num.Int 0) in
+  let candidates = [
+    guided;
+    (fun _ -> Num.Int 0);
+    (fun _ -> Num.Int 1);
+    (fun _ -> Num.Int (-1));
+  ] in
+  List.exists (fun env -> List.for_all (atom_holds env) cnj) candidates
+
+let check_num_inhabited ~max_rows loc cnj =
+  if cnj = [] || try_direct_witness cnj then ()
+  else
+    let has_int =
+      VarSet.exists (fun v -> var_sort v = Int_sort) (fvs_formula cnj) in
+    let charge = NumLogic.row_charge (Some max_rows) in
+    (match NumLogic.satisfiable ~max_rows cnj with
+     | Left (Terms.Contradiction _ as exn) -> raise exn
+     | Left _ ->
+       raise (Terms.NoAnswer (Num_sort,
+                              "Could not witness satisfiability of numeric precondition",
+                              None, loc))
+     | Right _ -> ());
+    if has_int then (
+      if not (NumLogic.satisfiable_sorted_charged ~charge ~on_limit:true cnj) then
+        raise (Terms.Contradiction (Num_sort, "Unsatisfiable integer precondition", None, loc));
+      if not (NumLogic.satisfiable_sorted_charged ~charge ~on_limit:false cnj) then
+        raise (Terms.NoAnswer (Num_sort,
+                               "Could not witness satisfiability of numeric precondition",
+                               None, loc)))
+
 let refutes_recursive_step ?max_rows ~params ~guard step =
   Terms.preserving_fresh_ids @@ fun () ->
   let guard = List.filter (fun a ->

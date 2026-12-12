@@ -849,7 +849,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
             else
               let solved =
                 match if reuse_prem_state then List.assq_opt prem prem_solved_map else None with
-                | Some (p_eqs, p_ineqs) -> Some (p_eqs, p_ineqs)
+                | Some (p_eqs, p_ineqs) -> `Solved (p_eqs, p_ineqs)
                 | None ->
                   let run_solve () =
                     match if reuse_prem_state then Hashtbl.find_opt unsplit_of_id id else None with
@@ -866,13 +866,13 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                       solve ~charge:(NumEnv.search_row_charge env "abd_branches.prepare")
                         ~eqn:d_eqn ~ineqn:d_ineqn ~cmp_v ~cmp_w q.uni_v in
                   match run_solve () with
-                  | p_eqs, p_ineqs, _, _ -> Some (p_eqs, p_ineqs)
-                  | exception Terms.Contradiction _ -> None
-                  | exception Projection_limit _ -> raise (Projection_limit Rows) in
+                  | p_eqs, p_ineqs, _, _ -> `Solved (p_eqs, p_ineqs)
+                  | exception Terms.Contradiction _ -> `Unsat
+                  | exception Projection_limit _ -> `Limit in
               match solved with
-              | exception Projection_limit _ -> c_optis, c_suboptis
-              | None -> [], []
-              | Some (p_eqs, p_ineqs) ->
+              | `Limit -> c_optis, c_suboptis
+              | `Unsat -> [], []
+              | `Solved (p_eqs, p_ineqs) ->
                 let undischarged is_opti pair =
                   try
                     not (implies_case ~round_int

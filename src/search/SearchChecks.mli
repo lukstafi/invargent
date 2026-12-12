@@ -43,6 +43,27 @@ val check_recursive_guards :
   Problem.Pred.t list ->
   unit
 
+(** Verify that a rigid written precondition is inhabited across all sorts,
+    distinguishing a definite contradiction from an unwitnessed nonlinear or
+    budget-limited numeric guard. *)
+val check_rigid_inhabited :
+  max_rows:int ->
+  Defs.loc ->
+  Terms.formula ->
+  Terms.sep_formula
+
+(** Verify per-branch existential witness obligations (order, lattice, and
+    integer divisibility) over each live branch's originating premise when
+    rigid written parameters are in scope. *)
+val check_rigid_branches :
+  Quantifier.t ->
+  max_rows:int ->
+  brs:Problem.raw_branch list ->
+  rol:Terms.answer Problem.Pred.Map.t ->
+  sol:Terms.answer Problem.Pred.Map.t ->
+  Terms.formula ->
+  unit
+
 module Make (L : sig val sorts : Sort.packed list end) : sig
   (** Verify that every residual hidden-extremum group admits witnesses at
       every admitted key tuple. [row_budget] caps written-precondition

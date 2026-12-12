@@ -4389,7 +4389,7 @@ let b : B = X
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
-        | Infer.A _ -> false
+        | Infer.A _ | Infer.RigidInhab _ -> false
         | Infer.And cs -> List.exists has_arm_check cs
         | Infer.Impl (_, c) | Infer.Ex (_, c) | Infer.All (_, c) -> has_arm_check c
         | Infer.Or (_, ds, c) ->
@@ -13840,6 +13840,24 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
        ]);
       "#349: rigid definitions solved without χ (constraint structure, residual discharge, scoped inhabitation, mixed scopes)" >::: [
           "captured constraint structure separates rigid without χ from flexible and old search" >:: (fun () ->
+            let rec collect_pred_ids acc = function
+              | Infer.A phi ->
+                List.fold_left (fun acc -> function
+                    | Terms.PredVarU (i, _, _) | Terms.PredVarB (i, _, _, _) ->
+                      if List.mem i acc then acc else i :: acc
+                    | _ -> acc) acc phi
+              | Infer.Impl (phi, c) ->
+                let acc = List.fold_left (fun acc -> function
+                    | Terms.PredVarU (i, _, _) | Terms.PredVarB (i, _, _, _) ->
+                      if List.mem i acc then acc else i :: acc
+                    | _ -> acc) acc phi in
+                collect_pred_ids acc c
+              | Infer.And cs -> List.fold_left collect_pred_ids acc cs
+              | Infer.Or (_, arms, c2) ->
+                List.fold_left (fun acc (_, c, _, _) -> collect_pred_ids acc c)
+                  (collect_pred_ids acc c2) arms
+              | Infer.Ex (_, c) | Infer.All (_, c) -> collect_pred_ids acc c
+              | Infer.ArmCheck _ | Infer.RigidInhab _ -> acc in
             let rec count_preds = function
               | Infer.A phi ->
                 List.length (List.filter (function Terms.PredVarU _ | Terms.PredVarB _ -> true | _ -> false) phi)
@@ -13852,16 +13870,24 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 List.fold_left (fun acc (_, c, _, _) -> acc + count_preds c)
                   (count_preds c2) arms
               | Infer.Ex (_, c) | Infer.All (_, c) -> count_preds c
-              | Infer.ArmCheck _ -> 0 in
-            let rec has_all_under_pre = function
-              | Infer.All (vs, Infer.Impl (phi, _))
-                when not (Defs.VarSet.is_empty vs) && phi <> [] -> true
-              | Infer.And cs -> List.exists has_all_under_pre cs
+              | Infer.ArmCheck _ | Infer.RigidInhab _ -> 0 in
+            (* Match the exact written [∀n[0 ≤ n]] universal binder and guard atom,
+               returning its body constraint so callers can inspect inner scopes. *)
+            let has_zero_leq_var vs phi =
+              List.exists (function
+                  | Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Lin (1, 1, v), _))) ->
+                    Defs.VarSet.mem v vs && Defs.var_sort v = Defs.Int_sort
+                  | _ -> false) phi in
+            let rec find_written_all = function
+              | Infer.All (vs, Infer.Impl (phi, body))
+                when has_zero_leq_var vs phi -> Some body
+              | Infer.And cs -> List.find_map find_written_all cs
               | Infer.Or (_, arms, c2) ->
-                has_all_under_pre c2
-                || List.exists (fun (_, c, _, _) -> has_all_under_pre c) arms
-              | Infer.All (_, c) | Infer.Ex (_, c) | Infer.Impl (_, c) -> has_all_under_pre c
-              | Infer.A _ | Infer.ArmCheck _ -> false in
+                (match find_written_all c2 with
+                 | Some _ as hit -> hit
+                 | None -> List.find_map (fun (_, c, _, _) -> find_written_all c) arms)
+              | Infer.All (_, c) | Infer.Ex (_, c) | Infer.Impl (_, c) -> find_written_all c
+              | Infer.A _ | Infer.ArmCheck _ | Infer.RigidInhab _ -> None in
             let capture ~rigid_without_chi src =
               Terms.reset_state ();
               Infer.reset_state ();
@@ -13884,8 +13910,8 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
              | [cn] ->
                assert_equal ~msg:"native rigid must emit zero PredVarU occurrences"
                  ~printer:string_of_int 0 (count_preds cn);
-               assert_bool "native rigid must quantify written binders universally under D"
-                 (has_all_under_pre cn)
+               assert_bool "native rigid must quantify written Int binder n under 0 ≤ n"
+                 (Option.is_some (find_written_all cn))
              | _ -> assert_failure "expected single constraint for rigid_src");
             (match capture ~rigid_without_chi:false rigid_src with
              | [cn] ->
@@ -13899,10 +13925,19 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
              | _ -> assert_failure "expected single constraint for flex_src");
             (match capture ~rigid_without_chi:true mixed_src with
              | [cn] ->
-               assert_bool "mixed nested case keeps outer All and allocates PredVarU only for helper"
-                 (has_all_under_pre cn && count_preds cn > 0)
+               let total_ids = collect_pred_ids [] cn in
+               assert_equal ~msg:"mixed nested case must allocate exactly one predicate (for helper only)"
+                 ~printer:string_of_int 1 (List.length total_ids);
+               (match find_written_all cn with
+                | None -> assert_failure "mixed nested case must keep outer ∀n[0 ≤ n]"
+                | Some body ->
+                  let body_ids = collect_pred_ids [] body in
+                  assert_equal ~msg:"the sole predicate must live inside the outer rigid body"
+                    ~printer:string_of_int 1 (List.length body_ids);
+                  assert_equal ~msg:"no extra owner predicate may occur outside the outer rigid body"
+                    ~printer:string_of_int (count_preds body) (count_preds cn))
              | _ -> assert_failure "expected single constraint for mixed_src"));
-          "residual discharge refuses unproved ground lattice and existential chains with checking disabled" >:: (fun () ->
+          "residual discharge refuses unproved lattice, order, and integer witness obligations with checking disabled" >:: (fun () ->
             let preamble =
               "lattice A\n\
                external let need_top : ∀a[⊤ ≤ A]. a → Bool = \"fun _ -> true\"\n" in
@@ -13915,6 +13950,26 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                datatype Cap : lattice\n\
                external let need_le : ∀e, f[⊤ ≤ f ∧ f ≤ A]. Cap e → Bool = \"fun _ -> true\"\n\
                let bad : ∀e. Cap e → Bool = fun x -> need_le x\n" in
+            let bad_comp =
+              "lattice A ≤ B\n\
+               datatype Cap : lattice\n\
+               external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n\
+               let bad : ∀e. Cap e → Bool = fun x -> need_comp x\n" in
+            let ok_comp =
+              "lattice A ≤ B\n\
+               datatype Cap : lattice\n\
+               external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n\
+               let ok : ∀e[e = \\bot]. Cap e → Bool = fun x -> need_comp x\n" in
+            let bad_crown =
+              "order P ≤ R, P ≤ S, Q ≤ R, Q ≤ S\n\
+               datatype Level : order\n\
+               external let crown : ∀o, p[o ≤ p ∧ Q ≤ p ∧ p ≤ R ∧ p ≤ S]. Level o → Bool = \"fun _ -> true\"\n\
+               let bad : ∀o[o ≤ R ∧ o ≤ S]. Level o → Bool = fun x -> crown x\n" in
+            let ok_crown =
+              "order P ≤ R, P ≤ S, Q ≤ R, Q ≤ S\n\
+               datatype Level : order\n\
+               external let crown : ∀o, p[o ≤ p ∧ Q ≤ p ∧ p ≤ R ∧ p ≤ S]. Level o → Bool = \"fun _ -> true\"\n\
+               let ok : ∀o[o ≤ Q]. Level o → Bool = fun x -> crown x\n" in
             let bad_even_eq =
               "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun x -> need_even x\n" in
@@ -13926,31 +13981,49 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                let ok : ∀n. Integer (2 * n) → Bool = fun x -> need_even x\n" in
             let _, annot_ok = infer_source ~search:InvarGenT.New_search ~check:false keep_ground in
             InvarGenT.check_annotated annot_ok;
-            let _, annot_even = infer_source ~search:InvarGenT.New_search ~check:true ok_even in
+            let _, annot_comp = infer_source ~search:InvarGenT.New_search ~check:false ok_comp in
+            InvarGenT.check_annotated annot_comp;
+            let _, annot_crown = infer_source ~search:InvarGenT.New_search ~check:false ok_crown in
+            InvarGenT.check_annotated annot_crown;
+            let _, annot_even = infer_source ~search:InvarGenT.New_search ~check:false ok_even in
             InvarGenT.check_annotated annot_even;
             List.iter (fun (label, src) ->
                 match infer_source ~search:InvarGenT.New_search ~check:false
                         ~on_written_schemes:ignore src with
-                | _ -> assert_failure (label ^ ": expected refusal under ~check:false")
+                | _ -> assert_failure (label ^ ": expected refusal under ~check:false ~on_written_schemes:ignore")
                 | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ())
-              ["bad_ground", bad_ground; "bad_chain", bad_chain];
-            (* Rational search allows fractional witnesses in the flat residual
-               (needed for branch-local GADT witnesses like binary_plus_harder_annotated);
-               the independent z3 checker refutes missing integer witnesses. *)
-            List.iter (fun (label, src) ->
-                match infer_source ~search:InvarGenT.New_search ~check:true src with
-                | _ -> assert_failure (label ^ ": expected z3 checker refutation")
-                | exception Checker.Rejected { refuted = true; _ } -> ()
-                | exception Checker.Rejected { refuted = false; msg; _ } ->
-                  assert_failure (label ^ ": expected definite refutation, got:\n" ^ msg))
-              ["bad_even_eq", bad_even_eq; "bad_even_ineq", bad_even_ineq]);
-          "scoped inhabitation refuses integer-empty schemes and respects open-world lattice SatEx with checking disabled" >:: (fun () ->
+              [
+                "bad_ground", bad_ground;
+                "bad_chain", bad_chain;
+                "bad_comp", bad_comp;
+                "bad_crown", bad_crown;
+                "bad_even_eq", bad_even_eq;
+                "bad_even_ineq", bad_even_ineq;
+              ]);
+          "scoped inhabitation refuses uninhabited cycles, aliases, nonlinear guards, and live-arm locals while allowing dead-arm locals" >:: (fun () ->
+            let assert_refused_without_satisfied label src =
+              let seen = ref [] in
+              match infer_source ~search:InvarGenT.New_search ~check:false
+                      ~on_written_schemes:(fun vs -> seen := vs @ !seen) src with
+              | _ -> assert_failure (label ^ ": expected refusal under ~check:false")
+              | exception (Terms.NoAnswer _ | Terms.Contradiction _) ->
+                assert_equal ~msg:(label ^ ": must not emit Satisfied verdict")
+                  ~printer:string_of_int 0 (List.length !seen) in
             let int_empty =
               "let bad : ∀i[2 * i = 1]. Integer i → Bool = fun _ -> True\n" in
-            (match infer_source ~search:InvarGenT.New_search ~check:false
-                     ~on_written_schemes:ignore int_empty with
-             | _ -> assert_failure "expected integer-empty rigid scheme 2*i = 1 to be refused"
-             | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
+            let bad_cycle =
+              "datatype T : int\n\
+               datacons Step : ∀i. T i ⟶ T i\n\
+               let rec knot : ∀i[2 * i = 1]. T i = Step knot\n" in
+            let bad_alias =
+              "external let source : ∀k[0 ≤ k]. Integer 0 = \"0\"\n\
+               let a : ∀i[2 * i = 1]. Integer 0 = source\n" in
+            let bad_nonlinear =
+              "let f : ∀i[i * i = 2]. Integer i → Bool = fun _ -> True\n" in
+            assert_refused_without_satisfied "int_empty" int_empty;
+            assert_refused_without_satisfied "written_cycle" bad_cycle;
+            assert_refused_without_satisfied "written_alias" bad_alias;
+            assert_refused_without_satisfied "nonlinear_guard" bad_nonlinear;
             let lat_t2 = {|
 lattice A, B
 datatype Cap : lattice
@@ -13978,18 +14051,90 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                 InvarGenT.check_annotated annot;
                 ignore label)
               ["T2 open-world local SatEx", lat_t2; "T2b open-world local SatEx with outer e", lat_t2b];
-            (match infer_source ~search:InvarGenT.New_search ~check:false
-                     ~on_written_schemes:ignore lat_t3 with
-             | _ -> assert_failure "T3: expected refusal after Sub <= A, Sub <= B under ~check:false"
-             | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
+            assert_refused_without_satisfied "T3 after Sub <= A, Sub <= B" lat_t3;
             let truly_empty =
               "lattice A ≤ Top, B ≤ Top\n\
                datatype Cap : lattice\n\
                let bad : ∀e[⊤ ≤ e ∧ e ≤ A]. Cap e → Bool = fun _ -> assert false\n" in
-            match infer_source ~search:InvarGenT.New_search ~check:false
-                    ~on_written_schemes:ignore truly_empty with
-            | _ -> assert_failure "expected unsatisfiable lattice rigid scheme ⊤ ≤ e ∧ e ≤ A to be refused"
-            | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
+            assert_refused_without_satisfied "truly_empty lattice" truly_empty;
+            (* Unreachable arm allowed under [-allow_dead_code] must not refuse
+               the definition on a local rigid helper's guard, while the same
+               helper in the live arm still refuses. *)
+            let dead_arm_local =
+              "datatype Pick : int\n\
+               datacons Pick : ∀n[n ≤ 0]. Integer n ⟶ Pick n\n\
+               let f = function\n\
+               \  | Pick n when 1 <= n ->\n\
+               \      let rec h : ∀i[2 * i = 1]. Integer i → Bool = fun _ -> True in\n\
+               \      True\n\
+               \  | Pick n -> True\n" in
+            let live_arm_local =
+              "datatype Pick : int\n\
+               datacons Pick : ∀n[n ≤ 0]. Integer n ⟶ Pick n\n\
+               let f = function\n\
+               \  | Pick n when 1 <= n -> True\n\
+               \  | Pick n ->\n\
+               \      let rec h : ∀i[2 * i = 1]. Integer i → Bool = fun _ -> True in\n\
+               \      True\n" in
+            let saved_nodeadcode = !Defs.nodeadcode in
+            Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
+                Defs.nodeadcode := false;
+                let _, annot_dead =
+                  infer_source ~search:InvarGenT.New_search ~check:false dead_arm_local in
+                InvarGenT.check_annotated annot_dead;
+                match infer_source ~search:InvarGenT.New_search ~check:false
+                        ~on_written_schemes:ignore live_arm_local with
+                | _ -> assert_failure "live-arm uninhabited local rigid helper must refuse"
+                | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()));
+          "hole observer and diagnostic retry preserve refusal and sigma package entries" >:: (fun () ->
+            (* Finding 4: non-raising [on_holes] + [on_written_schemes] must
+               never turn a rigid refusal into a successful inference result,
+               with or without holes, while still reporting later hole goals. *)
+            let run_with_holes ~on_holes src =
+              Terms.reset_state ();
+              Infer.reset_state ();
+              let prog =
+                Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
+              InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+                ~on_holes ~on_written_schemes:ignore prog in
+            let id_src = "let id : ∀a. a → a = fun x -> True\n" in
+            (match run_with_holes ~on_holes:ignore id_src with
+             | _ -> assert_failure "hole observer must not accept invalid rigid id_src"
+             | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
+            let holed_src =
+              "let f : ∀a. a → a = fun x -> let _ = ? in True\n\
+               let g = fun y -> ?\n" in
+            let seen_items = ref [] in
+            (match run_with_holes
+                     ~on_holes:(fun rs ->
+                         seen_items := List.map (fun r -> r.Holes.item) rs @ !seen_items)
+                     holed_src with
+             | _ -> assert_failure "hole observer must still raise native rigid failure on holed_src"
+             | exception (Terms.NoAnswer _ | Terms.Contradiction _) ->
+               assert_bool "g's hole must still be reported before refusal"
+                 (List.mem "g" !seen_items));
+            (* Finding 5: diagnostic retry must restore pre-existing [sigma]
+               entries installed by [normalize_program] for [efunction]. *)
+            let efun_bad_src =
+              "let id : ∀a. a → a = fun x ->\n\
+               \  let pack = efunction y -> y in\n\
+               \  let _ = pack x in True\n" in
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let prog =
+              Infer.normalize_program (InvarGenT.parse (Lexing.from_string efun_bad_src)) in
+            let ex_ids = List.concat_map fst prog in
+            assert_bool "expected efunction package from normalize_program" (ex_ids <> []);
+            let snap_sigma () =
+              List.map (fun (id, _) -> id, Hashtbl.find_opt Terms.sigma (Terms.Extype id)) ex_ids in
+            let before = snap_sigma () in
+            (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
+                     ~on_written_schemes:ignore prog with
+             | _ -> assert_failure "expected refusal for rigid id with efunction"
+             | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ());
+            let after = snap_sigma () in
+            assert_equal ~msg:"diagnostic retry must not mutate pre-existing sigma Extype entries"
+              before after);
           "rigid outer definition enclosing unannotated local let rec with mixed guard and ExLam" >:: (fun () ->
             let mixed_guard_src =
               "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x ->\n\

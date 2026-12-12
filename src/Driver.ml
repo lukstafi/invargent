@@ -21,6 +21,7 @@ type branch_solver =
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   ?written:(int * Terms.typ * Terms.formula) ->
   ?rigid_params:Defs.VarSet.t ->
+  ?rigid_inhabs:Infer.rigid_inhab list ->
   uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
@@ -31,11 +32,13 @@ let solve_checked_with ?(solve_branches : branch_solver = SearchReplays.solve)
     check_only ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
   let q_ops, cn = Infer.prenexize cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
-  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q_ops cn in
+  let rigid_inhabs = ref [] in
+  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms ~rigid_inhabs q_ops cn in
   (*[* Format.printf "solver: normalized=@\n%a@\n%!" Infer.pr_brs brs; *]*)
   let brs = Infer.simplify preserve q_ops brs in
   solve_branches ?settings ~check_only ~arms ?on_unreachable_arm ?written
-    ?rigid_params ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+    ?rigid_params ~rigid_inhabs:!rigid_inhabs ~uses_pos_assertions
+    q_ops new_ex_types exty_res_of_chi brs
 
 let solve_checked ?solve_branches check_only =
   solve_checked_with ?solve_branches check_only

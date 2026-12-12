@@ -101,6 +101,9 @@ let save () =
   { all_ex_types; extype_id = !Terms.extype_id; sigma_ex }
 
 let restore snap =
+  for id = snap.extype_id + 1 to !Terms.extype_id do
+    Hashtbl.remove Terms.sigma (Terms.Extype id)
+  done;
   if !Terms.all_ex_types != snap.all_ex_types then (
     let keep_ids = Hashtbl.create (List.length snap.all_ex_types) in
     List.iter (fun (i, _) -> Hashtbl.replace keep_ids i ()) snap.all_ex_types;

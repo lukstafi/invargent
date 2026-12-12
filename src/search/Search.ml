@@ -75,7 +75,9 @@ module Make
     arms : arm_premise list;
     on_unreachable_arm : (Defs.sort -> Defs.loc -> unit) option;
     written : written_contract option;
+    has_rigid : bool;
     rigid_params : Defs.VarSet.t;
+    rigid_inhabs : (Terms.formula * Terms.formula * Terms.formula * Defs.loc) list;
     new_ex_types : (int * Defs.loc) list;
     q : Quantifier.t;
     orig_ren : (Defs.var_name, Defs.var_name) Hashtbl.t;
@@ -169,7 +171,10 @@ module Make
     | Step_abort of failure
 
   let prepare ~(settings : Settings.t) ~check_only ~arms ?on_unreachable_arm
-      ?written ?(rigid_params = VarSet.empty) q_ops new_ex_types exty_res_chi brs =
+      ?written ?rigid_params ?(rigid_inhabs = [])
+      q_ops new_ex_types exty_res_chi brs =
+    let has_rigid = Option.is_some rigid_params in
+    let rigid_params = Option.value rigid_params ~default:VarSet.empty in
     let q, orig_ren = Quantifier.create q_ops in
     let upward_of = Quantifier.upward_of q in
     let tpar_vs = Hashtbl.create 16 in
@@ -271,7 +276,9 @@ module Make
       arms;
       on_unreachable_arm;
       written;
+      has_rigid;
       rigid_params;
+      rigid_inhabs;
       new_ex_types;
       q;
       orig_ren;
@@ -1148,6 +1155,27 @@ module Make
                  raise (Contradiction (sort, unreachable_arm_msg, None, arm_loc)))
              s.arms
          | _ -> ());
+        List.iter (fun (arm_prem, arm_guard, sig_cn, lc) ->
+            let reachable =
+              match check_arm s residual_state rol sol (arm_prem, arm_guard, lc) with
+              | Some _ -> false
+              | None ->
+                let cnj =
+                  Quantifier.sb_formula_pred ~readonly:true s.q false rol sol
+                    (arm_guard @ arm_prem) in
+                let num_cn =
+                  map_some (function A (Num_atom a) -> Some a | _ -> None) cnj in
+                num_cn = []
+                || NumLogic.satisfiable_sorted ~max_rows:s.settings.hidden_extremum_rows num_cn in
+            if reachable then
+              ignore
+                (SearchChecks.check_rigid_inhabited
+                   ~max_rows:s.settings.hidden_extremum_rows lc sig_cn))
+          s.rigid_inhabs;
+        if s.has_rigid then
+          SearchChecks.check_rigid_branches s.q
+            ~max_rows:s.settings.hidden_extremum_rows
+            ~brs:s.branches ~rol ~sol ans_res;
         Ok { converged = conv; residual_state }
     with (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = !settle_flags in
@@ -1312,10 +1340,10 @@ module Make
       finalize conv
 
   let solve_clauses ~(settings : Settings.t) ?call_inputs
-      ~check_only ~arms ?on_unreachable_arm ?written ?rigid_params
+      ~check_only ~arms ?on_unreachable_arm ?written ?rigid_params ?rigid_inhabs
       q_ops new_ex_types exty_res_chi brs =
     let s =
       prepare ~settings ~check_only ~arms ?on_unreachable_arm ?written ?rigid_params
-        q_ops new_ex_types exty_res_chi brs in
+        ?rigid_inhabs q_ops new_ex_types exty_res_chi brs in
     solve s ?call_inputs ()
 end

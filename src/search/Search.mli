@@ -104,6 +104,7 @@ module Make
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
     ?written:Problem.written_contract ->
     ?rigid_params:Defs.VarSet.t ->
+    ?rigid_inhabs:(Terms.formula * Terms.formula * Terms.formula * Defs.loc) list ->
     Defs.quant_ops ->
     (int * Defs.loc) list ->
     (int, int) Hashtbl.t ->
@@ -205,6 +206,7 @@ module Make
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
     ?written:Problem.written_contract ->
     ?rigid_params:Defs.VarSet.t ->
+    ?rigid_inhabs:(Terms.formula * Terms.formula * Terms.formula * Defs.loc) list ->
     Defs.quant_ops ->
     (int * Defs.loc) list ->
     (int, int) Hashtbl.t ->

@@ -81,6 +81,12 @@ val bounded_integer_points :
 val residual_premise_guards :
   protected:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula
 
+(** Verify that a numeric precondition is inhabited, using a fast concrete
+    sorted-point probe followed by bounded rational and integer feasibility
+    checks that fail closed on unwitnessed nonlinear or budget-limited integer
+    guards. *)
+val check_num_inhabited : max_rows:int -> Defs.loc -> NumDefs.formula -> unit
+
 (** Decide whether every step satisfying [guard] and [step] leaves the
     recession cone of [guard] along [params]. *)
 val refutes_recursive_step :

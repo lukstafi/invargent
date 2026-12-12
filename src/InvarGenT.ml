@@ -26,7 +26,8 @@ module Dual_replays = SearchReplays.Make (SearchAdapters.Sort_list)
 let branches_of_search : search -> Driver.branch_solver = function
   | Old_search ->
     fun ?settings:_ ?(check_only = []) ?(arms = []) ?on_unreachable_arm
-      ?written ?rigid_params:_ ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs ->
+      ?written ?rigid_params:_ ?rigid_inhabs:_ ~uses_pos_assertions
+      q_ops new_ex_types exty_res_of_chi brs ->
     Invariants.solve ~check_only ~arms ?on_unreachable_arm ?written
       ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
   | New_search -> Dual_replays.solve

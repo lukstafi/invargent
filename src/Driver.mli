@@ -21,6 +21,7 @@ type branch_solver =
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   ?written:(int * Terms.typ * Terms.formula) ->
   ?rigid_params:Defs.VarSet.t ->
+  ?rigid_inhabs:Infer.rigid_inhab list ->
   uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
