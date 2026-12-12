@@ -14,3 +14,4 @@ import JCA.LocalSlots.Threshold
 import JCA.LocalSlots.Machine
 import JCA.LocalSlots.Vocabulary
 import JCA.LocalSlots.Height
+import JCA.LocalSlots.Uniform
