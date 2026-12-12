@@ -4,3 +4,6 @@ import JCA.BinaryCode.Branch
 import JCA.BinaryCode.Endpoints
 import JCA.BinaryCode.Wrapper
 import JCA.BinaryCode.Read
+import JCA.BinaryCode.Modes
+import JCA.BinaryCode.Sound
+import JCA.BinaryCode.Correct
