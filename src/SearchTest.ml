@@ -1935,6 +1935,12 @@ let check_half : ∀x. Num x → Bool = fun x ->
          prevents the quantified checker from certifying the clause. *)
       let unlifted = undecided "existential variable occurs outside quantified clause scope" in
       let same_prem () = problem (And [Impl ([inner], def); Impl ([inner], arm)]) in
+      let shared_type left right =
+        let t = VNam (Type_sort, "t") in
+        let bind prem name =
+          Impl (prem, A [Eqty (TVar t, TCons (name, []), dummy_loc)]) in
+        check (Ex (VarSet.singleton t,
+                   And [Impl ([outer], def); bind left booltype; bind right stringtype])) in
       [
         "an enclosing definition refutes the arm" >:: (fun () ->
             assert_equal (GuardAbd.Fails (Some "unreachable match arm"))
@@ -1944,6 +1950,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
         "a negative cannot inherit a sibling definition" >:: (fun () ->
             let negative = A [CFalse dummy_loc] in
             incomplete (check (And [Impl ([outer], def); Impl ([inner; outer], negative)])));
+        "an uncertain arm cannot choose the type of a live sibling" >:: (fun () ->
+            incomplete (shared_type [inner; outer] [le (c 1) (lin m)]));
+        "two uncertain arms cannot choose incompatible types independently" >:: (fun () ->
+            let prem = [le (lin k) (c 0); outer] in
+            incomplete (shared_type prem prem));
         "equal premises do not make siblings one scope" >:: (fun () ->
             unlifted (GA.check_branches ~env ~extra_guard:[] (same_prem ())));
         "equal-premise siblings under both complements" >:: (fun () ->

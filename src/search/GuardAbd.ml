@@ -397,7 +397,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       let rec fixpoint sb =
         let changed = ref false in
         let sb' = List.fold_left (fun sb (scope, prem, concl) ->
-            if check_reach ~strict:true ~sb scope prem = Feas_unsat then sb
+            (* A possibly dead arm cannot choose a type for a live sibling. *)
+            if check_reach ~strict:true ~sb scope prem <> Feas_sat then sb
             else
               match Terms.solve ~use_quants:false ~sb prob.q (extra_terms @ prem) with
               | exception Contradiction _ -> sb
@@ -500,6 +501,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                         | Feas_unsat -> non_num_err, unk_dead in
                       go clauses negs non_num_err unk_dead rest
                     | concl_sep ->
+                      (* An unverified arm may still need a type witness.
+                         Solving two such arms locally could assign incompatible
+                         types to the same variable. *)
+                      let unk_dead = match unk_dead, prem_feas with
+                        | None, Feas_unknown r when
+                            VarMap.exists (fun v _ ->
+                                var_sort v = Type_sort && not (VarMap.mem v prem_sep.cnj_typ))
+                              concl_sep.cnj_typ -> Some r
+                        | _ -> unk_dead in
                       let has_notex_viol = List.exists (function
                           | NotEx (t, _) ->
                             (match subst_typ concl_sep.cnj_typ t with
