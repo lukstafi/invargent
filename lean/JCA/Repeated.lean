@@ -9,3 +9,4 @@ import JCA.Repeated.Forward
 import JCA.Repeated.Monotone
 import JCA.Repeated.Counter
 import JCA.Repeated.Reverse
+import JCA.Repeated.Binary
