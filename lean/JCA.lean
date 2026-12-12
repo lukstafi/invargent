@@ -145,3 +145,4 @@ import JCA.Counter.Write
 import JCA.Counter.Complete
 import JCA.Counter.Hypotheses
 import JCA.Counter.Reduction
+import JCA.Counter.Rows
