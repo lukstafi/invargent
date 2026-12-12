@@ -59,16 +59,7 @@ import JCA.GuardRun
 import JCA.LowerRun
 import JCA.Tandem
 import JCA.Groups
-import JCA.Offsets.Sidon
-import JCA.Offsets.Cover
-import JCA.Offsets.Rows
-import JCA.Offsets.Decode
-import JCA.Offsets.Encode
-import JCA.Offsets.Gates
-import JCA.Offsets.Reduction
 import JCA.BitRun
-import JCA.Offsets.Lower
-import JCA.Offsets.Double
 import JCA.Maximal
 import JCA.GroupRun
-import JCA.Offsets.Separation
+import JCA.Offsets
