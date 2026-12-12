@@ -38,6 +38,19 @@ def tags (as : Binary.Cover A) : Binary.Cover (Tag M) where
       exact .tail _ (List.mem_flatMap.mpr ⟨i,hues.complete _,List.mem_cons_of_mem _
         (List.mem_map.mpr ⟨k,(StackLog.states M as).complete _,rfl⟩)⟩)
 
+theorem inks_length (qs : Binary.Cover Q) (as : Binary.Cover A) :
+    (inks M qs as).items.length = 3 * (1 + (StackLog.tokens M qs as).items.length) := by
+  simp only [inks,List.length_flatMap,List.length_cons,List.length_map]
+  change (hues.items.map (Function.const Hue ((StackLog.tokens M qs as).items.length + 1))).sum = _
+  rw [List.map_const,List.sum_replicate_nat,show hues.items.length = 3 by rfl,Nat.add_comm]
+
+theorem tags_length (as : Binary.Cover A) :
+    (tags M as).items.length = 1 + 3 * (1 + (StackLog.states M as).items.length) := by
+  simp only [tags,List.length_cons,List.length_flatMap,List.length_map]
+  change (hues.items.map (Function.const Hue ((StackLog.states M as).items.length + 1))).sum + 1 = _
+  rw [List.map_const,List.sum_replicate_nat,show hues.items.length = 3 by rfl]
+  omega
+
 def classify : Ink M → Tag M
   | .inr i => .tape i
   | .inl (i,a) => .block i (StackLog.start M a)
@@ -51,7 +64,8 @@ def combine : Tag M → Tag M → Tag M
     if j = next i then .tape i else .bad
   | _, _ => .bad
 
-def Recognizer (qs : Binary.Cover Q) (as : Binary.Cover A) : TreeTest.Machine (Ink M) (Tag M) :=
+def Recognizer (qs : Binary.Cover Q) (as : Binary.Cover A) [DecidableEq A] :
+    TreeTest.Machine (Ink M) (Tag M) :=
   ⟨inks M qs as,tags M as,classify M,combine M⟩
 
 theorem combine_block {l r : Tag M} {i : Hue} {k : StackLog.Kind M}
