@@ -687,6 +687,91 @@ let try_projected_subopti (env : NumEnv.t) ~spend_first ~cmp_v ~qcmp_v ~uni_v ~b
       List.iter (fun r -> try_trans_a (Leq_w r)) param_rows;
       false
 
+let complete_hidden_witness_bounds ~spend_first ~cmp_v ~hidden_witness
+    ~d_ineqs d_ineqs0 =
+  let is_linear_bound (vars, _, _) =
+    List.for_all (fun (m, _) -> Mon.degree m = 1) vars in
+  let norm_row w = norm_by_gcd (norm_by_lcd (norm_w ~cmp_v w)) in
+  let has_scaled_hidden_witness (vars, _, _) =
+    List.exists (function
+        | [v], coef -> hidden_witness v && abs_num coef >/ !/1
+        | _ -> false) vars in
+  let d_rows = unsolve d_ineqs0 in
+  let witness_seeds =
+    map_some (fun w ->
+        if is_linear_bound w then
+          let nw = norm_row w in
+          if has_scaled_hidden_witness nw then Some nw else None
+        else None) d_rows in
+  (* Eliminate one visible variable without introducing another. The probe
+     checks the same pairs as expansion but never constructs or charges a row. *)
+  let exception Limit in
+  let iter_pairs remaining rows visit =
+    List.iter (fun ((vars, cst, lc) as w) ->
+        let vs = fvs_w w in
+        List.iter (function
+            | ([u] as m), coef when not (hidden_witness u) ->
+              (match Hashtbl.find_opt d_ineqs m with
+               | None -> ()
+               | Some (lhs, rhs) ->
+                 let bounds, combine =
+                   if coef >/ !/0 then lhs, sum_w ~cmp_v else rhs, diff ~cmp_v in
+                 let rest = lazy (
+                   mult (!/1 // abs_num coef) (List.remove_assoc m vars, cst, lc)) in
+                 CombMap.iter (fun bvars (bcst, blc) ->
+                     if !remaining = 0 then raise Limit;
+                     decr remaining;
+                     let b = bvars, bcst, blc in
+                     if is_linear_bound b && VarSet.subset (fvs_w b) vs then
+                       visit (fun () -> combine (Lazy.force rest) b))
+                   bounds)
+            | _ -> ()) vars) rows in
+  let can_expand () =
+    let exception Found in
+    try
+      iter_pairs (ref 256) witness_seeds (fun _ -> raise Found);
+      false
+    with Found -> true | Limit -> false in
+  let rounds w = not (equal_w ~cmp_v (round_closed_row w) w) in
+  if not (List.exists rounds witness_seeds || can_expand ()) then []
+  else
+    let max_rounds = 3 and max_derived = 64 and remaining = ref 512 in
+    let seen = ref (wset_of_list (List.map norm_row d_rows)) in
+    let derived = ref [] and count = ref 0 in
+    let add_row w =
+      if !count < max_derived && is_linear_bound w && not (taut_w false w)
+         && VarSet.exists hidden_witness (fvs_w w) then
+        let w = round_closed_row (norm_row w) in
+        if not (taut_w false w) && VarSet.exists hidden_witness (fvs_w w)
+           && not (WSet.mem w !seen) then (
+          seen := WSet.add w !seen;
+          derived := w :: !derived;
+          incr count;
+          Some w)
+        else None
+      else None in
+    let seed_rounded =
+      map_some (fun nw ->
+          let rw = round_closed_row nw in
+          if equal_w ~cmp_v rw nw then None
+          else match add_row rw with
+            | Some added when has_scaled_hidden_witness added -> Some added
+            | _ -> None)
+        witness_seeds in
+    let rec expand round frontier =
+      if round < max_rounds && frontier <> [] && !count < max_derived then (
+        let next = ref [] in
+        iter_pairs remaining frontier (fun derive ->
+            spend_first ();
+            (match add_row (derive ()) with
+             | Some added when has_scaled_hidden_witness added ->
+               next := added :: !next
+             | _ -> ());
+            if !count >= max_derived then raise Limit);
+        expand (round + 1) (List.rev !next)) in
+    (try expand 0 (seed_rounded @ witness_seeds) with Limit -> ());
+    List.rev !derived
+
 let joint_sample_rotations (env : NumEnv.t) ~spend_first ~cmp_v samples premises goals =
   let directions = List.map (norm_w ~cmp_v) (unsubst premises) in
   let fit acc goal =

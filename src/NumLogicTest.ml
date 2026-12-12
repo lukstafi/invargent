@@ -4214,6 +4214,40 @@ let tests = "NumLogic" >::: [
         (List.memq Strategy.hidden_witness_bounds reached);
       assert_equal ~printer:(Terms.pr_to_str pr_formula) base (answer actual) in
     [
+      "derived rows" >:: (fun () ->
+        let check prem expected =
+          let _, ineqn, _, _ = rows prem in
+          let _, bounds, _, _ =
+            solve ~cmp_v ~cmp_w:(order_rows cmp_v) q.uni_v ~ineqn in
+          let derived = NumCands.complete_hidden_witness_bounds
+              ~spend_first:ignore ~cmp_v ~hidden_witness:((=) m)
+              ~d_ineqs:(NumCands.complete_ineqs ~cmp_v bounds) bounds in
+          let _, wanted, _, _ = rows expected in
+          List.iter (fun row ->
+              assert_bool (Format.asprintf "missing %a" pr_ineq row)
+                (List.exists (equal_w ~cmp_v row) derived)) wanted in
+        check "n ≤ i ∧ 2 m ≤ i + n ∧ i + n ≤ 2 m + 1" "m ≤ i ∧ n ≤ m";
+        check "0 ≤ n ∧ 2 m ≤ n ∧ n ≤ 2 m + 1" "0 ≤ m");
+      "failed preparation contributes to a later guard stop" >:: (fun () ->
+        let budget = make_guard_search_budget () in
+        let (), reached = TestFixtures.reached_during (fun () ->
+            with_guard_search_budget budget (fun () ->
+                let env = SearchWiring.num_env () in
+                let guard = Option.get env.guard in
+                let knobs = {env.knobs with abd_candidates_count = 1} in
+                (* The first pair spends the last unit. The second hits the
+                   local candidate limit. The base needs no candidates. *)
+                guard.spend_work Guard_other_rows (!guard_abduction_work - 1);
+                let result = attempt {env with knobs}
+                    "0 ≤ n ∧ n ≤ 2 m + 1 ∧ 0 ≤ i ∧ i ≤ 2 m + 1" "0 ≤ 0" in
+                assert_equal [] (answer result);
+                assert_bool "no premise was proposed"
+                  (not (List.memq Strategy.hidden_witness_bounds (Strategy.reached ())));
+                match guard.spend_work Guard_other_rows 1 with
+                | () -> assert_failure "refunded a failed probe"
+                | exception Guard_search_limit _ -> ())) in
+        assert_bool "later refusal attributes the probe"
+          (guard_budget_intervened budget && List.memq Strategy.hidden_witness_bounds reached));
       "contradiction with the goal" >:: (fun () ->
         (* The base admits n = i = 1 and m = 1/2. Completion adds 1 ≤ m,
            which contradicts the goal only when the two are solved together. *)
