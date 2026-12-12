@@ -31,3 +31,4 @@ import InvarGenT.Symbolic.Binding
 import InvarGenT.Symbolic.Hoist
 import InvarGenT.Symbolic.Substitute
 import InvarGenT.Symbolic.Alias
+import InvarGenT.Symbolic.Terms
