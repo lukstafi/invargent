@@ -84,3 +84,4 @@ import InvarGenT.Indexed.Infer
 import InvarGenT.Indexed.Link
 import InvarGenT.Indexed.Client
 import InvarGenT.Indexed.Store
+import InvarGenT.Indexed.Execute
