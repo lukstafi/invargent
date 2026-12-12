@@ -16,3 +16,4 @@ import JCA.Thesis.Enumerator
 import JCA.Thesis.Flat
 import JCA.Thesis.FlatGame
 import JCA.Thesis.Engine
+import JCA.Thesis.Coverage
