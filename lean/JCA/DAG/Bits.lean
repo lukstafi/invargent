@@ -15,7 +15,7 @@ namespace Codec
 
 def unary (n : Nat) : Bits := List.replicate n true ++ [false]
 
-private def tally : Nat → Bits → Option (Nat × Bits)
+def tally : Nat → Bits → Option (Nat × Bits)
   | _, [] => none
   | a, false :: s => some (a,s)
   | a, true :: s => tally (a+1) s
@@ -72,10 +72,9 @@ theorem index_size {n : Nat} (i : Fin n) : ((index n).pack i).length ≤ n := by
   rw [nat_size]
   exact i.isLt
 
-
 variable {α : Type} (C : Codec α)
 
-private def many : Nat → Bits → Option (List α × Bits)
+def many : Nat → Bits → Option (List α × Bits)
   | 0, s => some ([],s)
   | n+1, s => do
     let (a,r) ← C.read s
