@@ -15,3 +15,4 @@ import JCA.Stacks.Size
 import JCA.Stacks.Clock
 import JCA.Stacks.Weighted
 import JCA.Stacks.Ledger
+import JCA.Stacks.Capacity
