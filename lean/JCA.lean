@@ -128,3 +128,4 @@ import JCA.RationalWire.Compiler
 import JCA.RationalWire.Separate
 import JCA.RationalWire.Read
 import JCA.RationalWire.Write
+import JCA.RationalWire.Binary
