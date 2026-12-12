@@ -1,4 +1,5 @@
 import InvarGenT.Invariants.Block
+import InvarGenT.Invariants.GuardSplit
 
 /- Track the quantifiers and scheme guards on the way to a local
    declaration. On a right-hand side we pass through a universal guard.
@@ -22,16 +23,16 @@ def scope : Route → Scope → Scope
     erase a dependency seen on the way in. -/
 def guards : Route → Scope → Bool
   | .here, _ => true
-  | .rhs s r, C => (C.inside s).clear (s.guard.flatMap Test.fv) && r.guards (C.inside s)
+  | .rhs s r, C => C.separate s && r.guards (C.inside s)
   | .cont s r, C => r.guards (C.resume s)
 
 def permit (r : Route) (C : Scope) (s : Spec) :=
-  r.guards C && (r.scope C).guardAware s
+  r.guards C && (r.scope C).filtered s
 
 /-- Pass a flag for the enclosing guards to each declaration of the
     target block. The local environment still changes at each binding. -/
 def protectedGate (r : Route) (C : Scope) : Gate :=
-  fun D s => r.guards C && D.guardAware s
+  fun D s => r.guards C && D.filtered s
 
 /-- Some legal choices reach the target. -/
 def Possible : Route → Scope → Val → (Val → Prop) → Prop
@@ -77,15 +78,10 @@ theorem transfer (ok : r.guards C = true) (vary : C.Varies ρ τ)
     exact ih ok (vary.resume s w z) next go
   | rhs s r ih =>
     obtain ⟨w,u,admitted,next⟩ := live
-    obtain ⟨z,_,go⟩ := checked
+    obtain ⟨z,⟨_,instanceOk⟩,go⟩ := checked
     obtain ⟨clean,rest⟩ := Bool.and_eq_true_iff.mp ok
-    have same := vary.inside s w z u
-    have valid : s.admits (C.enter s τ z u) := by
-      intro test member
-      have agree := same.agree (xs := s.guard.flatMap Test.fv) clean
-      exact (test.stable (fun x hx =>
-        agree x (List.mem_flatMap.mpr ⟨_, member, hx⟩))).mp (admitted test member)
-    exact ih rest same next (go u valid)
+    exact ih rest (vary.inside s w z u) next
+      (go u (Scope.exchange clean vary admitted instanceOk))
 
 /-- A live argument and a checked unguarded reject are incompatible under
     a protected sequence of scheme guards. Ordinary control-flow tests
@@ -108,12 +104,22 @@ theorem no_hidden_arm {V : Type} {heap : Heap V} {ext : External}
       (Block.goal gate (facts round) (r.scope C) ν (env ν) (out ν)
         (.bind x s (.abs p m l q body) rest)).Holds) : False := by
   obtain ⟨clean,last⟩ := Bool.and_eq_true_iff.mp ok
-  obtain ⟨_,ν,same,⟨_,_,_,_,admitted,value,matched⟩,obligation⟩ :=
+  obtain ⟨_,_,same,⟨w,u,_,_,admitted,value,matched⟩,obligation⟩ :=
     transfer clean vary live checked
-  obtain ⟨_,z,check,_⟩ := Block.holds_bind.mp obligation
-  exact no_hidden_reject (c := gate (r.scope C) s)
-    (env := fun w => (env ν).push x (s.instances ((r.scope C).bind s ν w)))
-    ty last coverage rounds admitted value i matched unguarded negative same ⟨z,check⟩
+  obtain ⟨_,z,check,⟨_,instanceOk⟩,_⟩ := Block.holds_bind.mp obligation
+  have path : Domain s.type 0 a := ty.symm ▸ Domain.first a b
+  have cleanType := Scope.filtered_allow last
+  have cleanGuard := (Bool.and_eq_true_iff.mp last).2
+  have typed := checkDef_typed (check u (Scope.exchange cleanGuard same admitted instanceOk))
+  rw [ty, Annotation.eval, ← Scope.stable_domain cleanType path same w z u] at typed
+  cases typed with
+  | abs arms =>
+    obtain ⟨_,_,arm⟩ := Clause.enter (arms i) (accurate_round coverage rounds round) matched value
+    cases arm with
+    | guards _ _ _ _ go =>
+      have bad := go fun k => by have := k.isLt; omega
+      rw [negative] at bad
+      cases bad
 
 /-- A total pattern (wildcard or binder) cannot hide a live reject with
     the protected gate. If any enclosing guard is suspect, we must

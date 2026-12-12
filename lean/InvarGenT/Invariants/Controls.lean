@@ -80,7 +80,7 @@ theorem bad_value : Leaf bad ∧ bad.RecValue (some 2) := by
 private theorem identity_value : Leaf identityFn ∧ identityFn.RecValue (some 1) := by
   simp [identityFn, single, Leaf, Expr.RecValue, forall_zero]
 
-private theorem fn_value : Leaf fn ∧ fn.RecValue (some 2) := by
+theorem fn_value : Leaf fn ∧ fn.RecValue (some 2) := by
   simp [fn, forward, single, Leaf, Expr.RecValue, forall_zero]
 
 private theorem vacuous (ρ : Val) (s : Spec) (h : s.guard = []) : s.admits ρ := by

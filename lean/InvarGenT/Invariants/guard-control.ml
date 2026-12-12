@@ -56,6 +56,16 @@ let nested expected name guard =
                      Cons (CNam "True", [], loc), loc) in
   run expected name body
 
+let witness_only () =
+  let test = A (Num_atom
+      (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Lin (1, 1, k), loc))) in
+  let scheme = [n], [test], Fun (packet n, boolean) in
+  let call = App (Var ("need", loc), Var ("x", loc), loc) in
+  let using_need = Lam (None, [PVar ("x", loc), [], call], loc) in
+  let body = Letrec (None, (scheme, false, Inferred), "h", using_need,
+                     Cons (CNam "True", [], loc), loc) in
+  run true "0 ≤ k, call need" body
+
 let eq a b = A (Num_atom (NumDefs.Eq (a, b, loc)))
 let var x = NumDefs.Lin (1, 1, x)
 let const x = NumDefs.Cst (x, 1)
@@ -68,4 +78,5 @@ let () =
   test false "n = k, k = 2" [n] [eq (var n) (var k); eq (var k) (const 2)] n;
   nested false "outer all n" [];
   nested true "outer n = k" [eq (var n) (var k)];
-  nested false "outer n = k, k = 2" [eq (var n) (var k); eq (var k) (const 2)]
+  nested false "outer n = k, k = 2" [eq (var n) (var k); eq (var k) (const 2)];
+  witness_only ()
