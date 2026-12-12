@@ -32,3 +32,4 @@ import JCA.Certificate.Depth
 import JCA.Certificate.Written
 import JCA.Certificate.Pointers
 import JCA.Certificate.Inspect
+import JCA.Certificate.Small
