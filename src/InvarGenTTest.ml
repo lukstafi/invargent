@@ -5055,6 +5055,25 @@ let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
       let llc_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_lat_contra in
       assert_bool llc_out (contains llc_out "else branch: does not check under negation");
       assert_bool llc_out (not (contains llc_out "suggest:"));
+      (* #590: compile the actual edit. Moving the same call into the live
+         arm must still expose its precondition or index mismatch. *)
+      let check_splice ?default failure dead live =
+        let spliced = with_nodeadcode false (fun () -> apply_guard dead) in
+        assert_rejects "default flags reject the dead arm"
+          (Option.value default ~default:failure) spliced;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source spliced in
+            check_and_run annot;
+            assert_rejects "the reachable call must check" failure
+              (replace_once ~sub:"if ? then" ~by:"if 1 <= x then" live)) in
+      check_splice ~default:Num_budget Num_abduction dead_clamp_else live_clamp_else;
+      check_splice Order_abduction dead_ord_contra live_ord_contra;
+      check_splice Lattice_abduction dead_lat_contra live_lat_contra;
+      with_nodeadcode false (fun () ->
+          assert_rejects "the dead arm must fit the written result" Type_abduction
+            (replace_once ~sub:"else need_pos 0" ~by:"else \"bad\"" dc_spliced);
+          assert_rejects "both arms must share a result type" Type_abduction
+            "let f = fun x -> if 0 <= 0 then 0 else \"bad\"");
       (* (c) Conjunction negation checks inner-arm reachability across the whole
              negation (a <= -1 \/ 6 <= a), both directly and inside an
              unconstrained wildcard binding (check_joint_if_result). *)
@@ -9416,6 +9435,46 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
       "a pattern can refute the guard of an assertion" >:: (fun () ->
         assert_scheme "Seed → Bool" "f"
           (pick_seed ^ "let f = function Pick n when 1 <= n -> assert false | Pick n -> True"));
+      "#590: the guard rules out one constructor of the scrutinee" >:: (fun () ->
+        (* Other admits negative indices, so the else branch is live.
+           Only matching the first constructor rules out the call. *)
+        let check decl pat =
+          let source = Printf.sprintf {gadt|datatype T : int
+datacons %s
+datacons Other : ∀k. Integer k ⟶ T k
+order P <= Q
+datatype Level : order
+external let need_nonneg : ∀k[0 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → T n → Level P → Integer 0 = fun x z l ->
+  if ? then need_nonneg x else (match z with %s -> use_q l | Other _ -> 0)
+|gadt} decl pat in
+          let spliced = apply_guard source in
+          let _, annot = infer_source spliced in
+          check_and_run annot;
+          assert_rejects "at zero the first constructor is possible" Order_abduction
+            (replace_once ~sub:"0 <= x" ~by:"1 <= x" spliced) in
+        with_nodeadcode false (fun () ->
+            check "Z : T 0" "Z";
+            check "Zero : ∀k[k = 0]. Integer k ⟶ T k" "Zero _";
+            check "Clamped : ∀n, k[k = max (n, 0)]. Integer n ⟶ T k" "Clamped _"));
+      "#590: a nested match cannot discharge its own scrutinee" >:: (fun () ->
+        (* Both Boolean patterns repeat the known scrutinee type. Their
+           deduplicated premises coincide with the enclosing guard. *)
+        assert_cli_rejects_without_hint ~expect:"No answer in num: numerical abduction failed"
+          ["-allow_dead_code"; "-no_check"]
+          {gadt|external let positive : ∀k[1 ≤ k]. Integer k → Bool = "fun _ -> true"
+let f = fun x -> if 0 <= 0 then (match positive 0 with True -> 0 | False -> 0) else 0
+|gadt});
+      "#590: only the live arm fixes the argument index" >:: (fun () ->
+        with_nodeadcode false (fun () ->
+            assert_scheme ~check:true "Level P → Integer 0" "f"
+              {gadt|order P <= Q
+datatype Level : order
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f = fun v -> if 0 <= 0 then use_p v else use_q v
+|gadt}));
       "#205: unreachable numeric real-code arm is rejected by default and accepted under -allow_dead_code" >:: (fun () ->
         let source =
           pick_seed ^ "let g = function Pick n when 1 <= n -> True | _ -> False" in

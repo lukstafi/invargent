@@ -250,9 +250,11 @@ val normalize :
   Defs.quant_ops -> cnstrnt -> (int, int) Hashtbl.t * branch list
 (** Like {!normalize}, also returning the unsplit entry premises of real-code
     source arms as [(prem, guard_cnj, loc)]. When [rigid_inhabs] is supplied,
-    also records each local rigid definition's enclosing premises and guard. *)
+    also records each local rigid definition's enclosing premises and guard.
+    [allow_dead] defaults to [not !Defs.nodeadcode]. For numerically
+    unreachable arms it preserves type shapes and discharges index constraints. *)
 val normalize_with_arms :
-  ?rigid_inhabs:rigid_inhab list ref ->
+  ?allow_dead:bool -> ?rigid_inhabs:rigid_inhab list ref ->
   Defs.quant_ops -> cnstrnt ->
   (int, int) Hashtbl.t * branch list * arm_premise list
 
