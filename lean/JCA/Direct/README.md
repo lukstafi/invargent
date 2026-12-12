@@ -115,7 +115,7 @@ To replay the two-letter compiler, run
 
 ```sh
 cd lean
-lake build JCA.Front
+lake build JCA.Front JCA.Direct.Doubling
 lake env lean --stdin <<'LEAN'
 import JCA.Front
 import JCA.Direct.Doubling
