@@ -6893,6 +6893,73 @@ class InvargentRevScopeTest(unittest.TestCase):
                         shutil.rmtree(parity_dir)
                 self.assertEqual(evaluate.invargent_rev(), head)
 
+    def test_parity_tally_refuses_out_aliasing_inputs(self):
+        initial = {
+            "src/Main.ml": "()\n",
+            "bench/evaluate.py": "# harness\n",
+            "examples/demo.gadt": "let x = 1\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-parity-alias-") as (
+            repo, _head, _git, write_file
+        ):
+            fake_exe = os.path.join(repo, "_build", "invargent")
+            os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
+            with open(fake_exe, "wb") as f:
+                f.write(b"fake-bin")
+            examples_dir = os.path.join(repo, "examples")
+            fake_fixture = {
+                "program": "demo",
+                "scope": "bench",
+                "tier": "sprint",
+                "flags": "",
+                "target": "examples/demo.gadti.target",
+            }
+
+            edited_fixture = "let x = 2 (* local edit *)\n"
+            demo_gadt = write_file("examples/demo.gadt", edited_fixture)
+            counts_content = "old\tdemo\tInvarGenT:case\t40\t12\n"
+            counts_path = write_file("bench/run-a/counts.tsv", counts_content)
+            symlink_to_gadt = os.path.join(repo, "bench", "run-a", "demo-link.csv")
+            os.symlink(demo_gadt, symlink_to_gadt)
+            hardlink_to_counts = os.path.join(repo, "bench", "run-a", "counts-hardlink.csv")
+            os.link(counts_path, hardlink_to_counts)
+
+            cases = [
+                ("tracked-fixture", ["--no-build", "--out", demo_gadt, "demo"], demo_gadt, edited_fixture),
+                (
+                    "suite-pass-counts",
+                    ["--no-build", "--suite-pass-counts", counts_path, "--out", counts_path, "demo"],
+                    counts_path,
+                    counts_content,
+                ),
+                (
+                    "symlink-to-fixture",
+                    ["--no-build", "--out", symlink_to_gadt, "demo"],
+                    demo_gadt,
+                    edited_fixture,
+                ),
+                (
+                    "hardlink-to-counts",
+                    ["--no-build", "--suite-pass-counts", counts_path, "--out", hardlink_to_counts, "demo"],
+                    counts_path,
+                    counts_content,
+                ),
+            ]
+            with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                 mock.patch.object(evaluate, "EXE", fake_exe), \
+                 mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                 mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
+                 mock.patch.object(parity_tally, "run_fixture_pair", side_effect=AssertionError("must not run compiler")):
+                for label, argv, preserved_path, expected_content in cases:
+                    with self.subTest(case=label):
+                        err = io.StringIO()
+                        with contextlib.redirect_stdout(io.StringIO()), \
+                             contextlib.redirect_stderr(err):
+                            rc = parity_tally.main(argv)
+                        self.assertNotEqual(rc, 0)
+                        self.assertIn("aliases tally input", err.getvalue())
+                        self.assertEqual(read_text(preserved_path), expected_content)
+
 
 class TestSetupSh(unittest.TestCase):
     """Tests for bench/setup.sh using isolated stub tools on PATH."""

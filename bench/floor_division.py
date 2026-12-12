@@ -417,17 +417,11 @@ def main():
     if not args.no_build:
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ev.ROOT, check=True,
                        stderr=subprocess.DEVNULL)
-    exclude_paths = list(ev.output_artifact_paths(
-        args.out, ("floor_division.csv", "floor_division.md"),
-    ))
-    if args.emit:
-        exclude_paths.extend(
-            os.path.join(args.emit, "%s.%s.gadt" % (name, form))
-            for name, _flags, _source, prims in runnable
-            if prims
-            for form in FORMS
-        )
-    tc = ev.toolchain(exclude_paths=exclude_paths)
+    tc = ev.toolchain(
+        exclude_paths=ev.output_artifact_paths(
+            args.out, ("floor_division.csv", "floor_division.md"),
+        ),
+    )
     print("\n".join(tc), file=sys.stderr)
     results = {}
     jobs = []
