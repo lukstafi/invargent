@@ -1,4 +1,4 @@
-import InvarGenT.Progress.Total
+import InvarGenT.Progress.Behavior
 
 namespace InvarGenT.Progress
 open Runtime Inventory Formula
@@ -80,8 +80,10 @@ theorem complete_program {check : Prop → Formula → Prop} (trust : Reliable c
     (locals : ∀ i ∈ items, localItem i) (shape : any.program items)
     (ok : Checked check (facts r) empty items)
     (total : Coverage.program ⟨declared,facts r⟩ items) :
-    ∃ t : Table, t.Closed ∧ ∀ d,
-      (t.machine noCalls).LoadProgress blank (facts r) noExternals empty blank items d := by
+    ∃ t : Table, t.Closed ∧
+      (let M := t.machine noCalls
+       (∀ d, M.LoadProgress blank (facts r) noExternals empty blank items d) ∧
+       (M.Completes blank (facts r) noExternals empty blank items ∨ M.Diverges blank blank items)) := by
   obtain ⟨idx,num⟩ := numbering (items.flatMap item)
   obtain ⟨cl,known⟩ := Inventory.program shape num
   let t := table (items.flatMap item) idx
@@ -93,12 +95,15 @@ theorem complete_program {check : Prop → Formula → Prop} (trust : Reliable c
     ⟨accurate_round covered rounds r,fun _ _ _ _ _ bad => bad.elim,fun _ _ _ _ bad => bad.elim⟩
   have valid : Coverage.Valid ⟨declared,facts r⟩ (Has (facts r) noExternals M.heap) M.heap :=
     ⟨covered,svc.accurate,fun _ _ _ => Coverage.closures total idx⟩
-  refine ⟨t,cl,Machine.load_total mem svc valid known (checked_programs_are_typable trust ok)
-    ?_ (fun _ _ h => h.elim) total⟩
-  intro i m
-  have hi := locals i m
-  cases i with
-  | prim => exact False.elim hi
-  | _ => trivial
+  have supplied : ∀ i ∈ items, Supplies (facts r) noExternals M.heap blank i := by
+    intro i m
+    have hi := locals i m
+    cases i with
+    | prim => exact False.elim hi
+    | _ => trivial
+  have env : Models (Has (facts r) noExternals M.heap) blank empty := fun _ _ h => h.elim
+  have typed := checked_programs_are_typable trust ok
+  exact ⟨t,cl,Machine.load_total mem svc valid known typed supplied env total,
+    Machine.total_behavior mem svc valid known typed supplied env total⟩
 
 end InvarGenT.Progress
