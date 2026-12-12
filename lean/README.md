@@ -311,6 +311,10 @@ operations on individual names and indices.
   implications. Each premise and conclusion can be a single equation.
   The [reverse compiler](JCA/LowerRun/README.md) also gives prefix
   elimination by composing the two directions.
+* With [two quantified rows](JCA/Tandem/README.md), one implication
+  and a partial example already express arbitrary word equations.
+  [Three plain rows](JCA/Groups/README.md) suffice without a prefix.
+  Each version can force exponential answer graphs on linear inputs.
 * For one letter, [length certificates](JCA/Unary/README.md) and
   [SAT replay](JCA/Direct/Replay.lean) avoid guessing expanded answer
   terms. A [linear family](JCA/Direct/Doubling.lean) forces exponentially
