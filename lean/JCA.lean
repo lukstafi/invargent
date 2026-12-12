@@ -115,3 +115,4 @@ import JCA.BitPins
 import JCA.PurePin.Size
 import JCA.PurePin.Interval
 import JCA.PurePin.Finite
+import JCA.PurePin.Verify
