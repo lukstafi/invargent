@@ -15,28 +15,43 @@ theorem mono {n k d e : Nat} (len : n ≤ k) (body : d ≤ e) :
     budget n d ≤ budget k e :=
   Nat.add_le_add_right (Nat.mul_le_mul len (Nat.add_le_add_right body _)) _
 
-/-- Carry the current value and meter as accumulators. The reference
-    computation occurs only in the loop invariant. -/
-private def go (f : Fin n → α → α) (seed : α) (meter : ∀ i x, DAG.Run (f i x) d) :
-    (fuel k : Nat) → (h : k + fuel = n) →
-    (v : α) → v = iterate f seed k (by omega) →
-    (t : Nat) → t ≤ k*(d+4) →
-    DAG.Run (iterate f seed n (Nat.le_refl _)) (budget n d)
-  | 0, k, h, v, eq, t, le =>
-    ⟨v,t+1,by simp only [Nat.add_zero] at h; subst k; exact eq,
-      by simp only [Nat.add_zero] at h; subst k; exact Nat.succ_le_succ le⟩
-  | fuel+1, k, h, v, eq, t, le =>
+/-- The accumulator reads only a metered step. The reference
+    computation, cost bounds and seed stay out of the recursion. -/
+@[nospecialize] private def go (worker : Fin n → α → α × Nat) :
+    (fuel k : Nat) → k + fuel = n → α → Nat → α × Nat
+  | 0, _, _, v, t => (v,t+1)
+  | fuel+1, k, h, v, t =>
+    let next := worker ⟨k,by omega⟩ v
+    go worker fuel (k+1) (by omega) next.1 (t + next.2 + 4)
+
+private theorem go_ok (f : Fin n → α → α) (seed : α) (meter : ∀ i x, DAG.Run (f i x) d)
+    (cost : Fin n → Nat) (le : ∀ i x, cost i ≤ (meter i x).ticks + 4)
+    (fuel k : Nat) (h : k + fuel = n)
+    (v : α) (eq : v = iterate f seed k (by omega))
+    (t : Nat) (upper : t ≤ k*(d+4)) (lo : iterate (fun i u => cost i + u) 0 k (by omega) ≤ t) :
+    let out := go (fun i x => let r := meter i x; (r.result,r.ticks)) fuel k h v t
+    out.1 = iterate f seed n (Nat.le_refl _) ∧ out.2 ≤ budget n d ∧
+      iterate (fun i u => cost i + u) 0 n (Nat.le_refl _) ≤ out.2 := by
+  induction fuel generalizing k v t with
+  | zero =>
+    simp only [Nat.add_zero] at h
+    subst k
+    exact ⟨eq,Nat.succ_le_succ upper,Nat.le_succ_of_le lo⟩
+  | succ fuel ih =>
     let i : Fin n := ⟨k,by omega⟩
-    let next := meter i v
-    go f seed meter fuel (k+1) (by omega) next.result
-      (next.correct.trans (congrArg (f i) eq))
-      (t + next.ticks + 4) (by have := next.bound; rw [Nat.succ_mul]; omega)
+    exact ih (k+1) (by omega) (meter i v).result
+      ((meter i v).correct.trans (congrArg (f i) eq)) (t + (meter i v).ticks + 4)
+      (by have := (meter i v).bound; rw [Nat.succ_mul]; omega)
+      (by rw [iterate]; have := le i v; unfold i at *; omega)
 
-def run (f : Fin n → α → α) (seed : α) (meter : ∀ i x, DAG.Run (f i x) d) :
+@[macro_inline] def run (f : Fin n → α → α) (seed : α) (meter : ∀ i x, DAG.Run (f i x) d) :
     DAG.Run (iterate f seed n (Nat.le_refl _)) (budget n d) :=
-  go f seed meter n 0 (Nat.zero_add n) seed rfl 0 (Nat.zero_le _)
+  let out := go (fun i x => let r := meter i x; (r.result,r.ticks)) n 0 (Nat.zero_add n) seed 0
+  have ok := go_ok f seed meter (fun _ => 0) (fun _ _ => Nat.zero_le _) n 0
+    (Nat.zero_add n) seed rfl 0 (Nat.zero_le _) (Nat.le_refl _)
+  ⟨out.1,out.2,ok.1,ok.2.1⟩
 
-def mapOnto (f : Fin n → α) (meter : ∀ i, DAG.Run (f i) d) (tail : List α) :
+@[macro_inline] def mapOnto (f : Fin n → α) (meter : ∀ i, DAG.Run (f i) d) (tail : List α) :
     DAG.Run ((LowerRun.indices n).map f ++ tail) (budget n (d+1)) :=
   let step := fun i t => f i :: t
   let r := run step tail (fun i t => LowerRun.Meter.step (meter i) (· :: t) 1)
@@ -47,7 +62,7 @@ def mapOnto (f : Fin n → α) (meter : ∀ i, DAG.Run (f i) d) (tail : List α)
     | zero => intro; rfl
     | succ k ih => intro h; rw [iterate,ih]; rfl)
 
-def flatOnto (f : Fin n → List α) (meter : ∀ i t, DAG.Run (f i ++ t) d) (tail : List α) :
+@[macro_inline] def flatOnto (f : Fin n → List α) (meter : ∀ i t, DAG.Run (f i ++ t) d) (tail : List α) :
     DAG.Run ((LowerRun.indices n).flatMap f ++ tail) (budget n d) :=
   let step := fun i t => f i ++ t
   let r := run step tail meter
@@ -64,26 +79,9 @@ def flatOnto (f : Fin n → List α) (meter : ∀ i t, DAG.Run (f i ++ t) d) (ta
     accumulator through the loop, even with a changing state. -/
 theorem run_min (f : Fin n → α → α) (seed : α) (meter : ∀ i x, DAG.Run (f i x) d)
     (cost : Fin n → Nat) (le : ∀ i x, cost i ≤ (meter i x).ticks + 4) :
-    iterate (fun i t => cost i + t) 0 n (Nat.le_refl _) ≤ (run f seed meter).ticks := by
-  suffices ∀ fuel k h v eq t upper,
-      iterate (fun i u => cost i + u) 0 k (by omega) ≤ t →
-      iterate (fun i u => cost i + u) 0 n (Nat.le_refl _) ≤
-        (go f seed meter fuel k h v eq t upper).ticks from this n 0 _ _ _ _ _ (Nat.le_refl _)
-  intro fuel
-  induction fuel with
-  | zero =>
-    intro k h v eq t upper lo
-    rw [go]
-    simp only [Nat.add_zero] at h
-    subst k
-    exact Nat.le_succ_of_le lo
-  | succ fuel ih =>
-    intro k h v eq t upper lo
-    rw [go]
-    apply ih
-    rw [iterate]
-    have := le ⟨k,by omega⟩ v
-    omega
+    iterate (fun i t => cost i + t) 0 n (Nat.le_refl _) ≤ (run f seed meter).ticks :=
+  (go_ok f seed meter cost le n 0 (Nat.zero_add n) seed rfl 0
+    (Nat.zero_le _) (Nat.le_refl _)).2.2
 
 theorem map_min (f : Fin n → α) (meter : ∀ i, DAG.Run (f i) d) (tail : List α) :
     4*n ≤ (mapOnto f meter tail).ticks := by

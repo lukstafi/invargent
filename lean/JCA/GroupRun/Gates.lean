@@ -31,13 +31,25 @@ def lowRun :
     (d := 40) (fun j => ⟨lowEq s j gs[j],40,rfl,Nat.le_refl _⟩) []
   r.change (by simp [lift,low,Function.comp_def,lowEq_eq])
 
+private def pushLink (j : Fin k) (g : Gate (Letter rank) (Fin m)) (t : Page rank (m+k)) :
+    Page rank (m+k) :=
+  match g with
+  | .product _ u q =>
+    ⟨var (.h (Fin.natAdd m j) 0),var (.y (Fin.castAdd k u) 0)⟩ ::
+    ⟨var (.y (Fin.natAdd m j) 0),var (.y (Fin.castAdd k q) 0)⟩ :: t
+  | _ => t
+
+private theorem pushLink_eq (j : Fin k) (g : Gate (Letter rank) (Fin m)) (t : Page rank (m+k)) :
+    pushLink j g t = lift (link j g) ++ t := by
+  cases g <;> rfl
+
 /-- Only a product contributes links. Each step reads one gate and
     prepends zero or two equations between numbered holes. -/
 def linksRun :
     DAG.Run ((LowerRun.indices gs.size).flatMap fun j => lift (link j gs[j]))
       (Loop.budget gs.size 96) :=
   let r := Loop.flatOnto (fun j : Fin gs.size => lift (link j gs[j]))
-    (d := 96) (fun j t => ⟨lift (link j gs[j]) ++ t,96,rfl,Nat.le_refl _⟩) []
+    (d := 96) (fun j t => ⟨pushLink j gs[j] t,96,pushLink_eq ..,Nat.le_refl _⟩) []
   r.change (List.append_nil _)
 
 def sampleRun :
