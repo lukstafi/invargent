@@ -46,3 +46,4 @@ import JCA.Partition
 import JCA.Thesis
 import JCA.Colouring
 import JCA.Programs
+import JCA.Decision
