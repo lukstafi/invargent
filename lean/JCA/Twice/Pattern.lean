@@ -26,7 +26,7 @@ def addr : Wire n → Address
   | .h i j => .marker i.val j.val
   | .y i j => .output i.val j.val
 
-def port (i : Fin n) : Port i := ⟨n,by have := Groups.wide i; omega⟩
+def port (i : Fin n) : Port i := ⟨n,Nat.lt_succ_of_lt (Groups.wide i)⟩
 
 namespace Table
 variable (t : Table A m k)
