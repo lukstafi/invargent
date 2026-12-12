@@ -65,3 +65,4 @@ import JCA.OffsetRun.Quartic
 import JCA.OffsetRun.CoupledCover
 import JCA.OffsetRun.CoupledGates
 import JCA.OffsetRun.CoupledReduction
+import JCA.OffsetRun.CoupledMeter
