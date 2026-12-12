@@ -57,6 +57,15 @@ through the Packet field. Adding a constructor Owed at −1 keeps that index
 possible forever. For Tower, a single cyclic value at all integer indices
 satisfies the unfolding premise. No sound round can infer nonnegativity.
 
+[The finite search](InvarGenT/Closure/Families.lean) lists all ordered
+pairs of numeric parameters and zero. It checks each proposed bound
+against all constructors of the family, allowing the solver to drop
+non-numeric guards. [Iteration](InvarGenT/Closure/Iteration.lean)
+proves stabilization in at most the size of the pool plus one final
+test. `checked_with_search` supplies the invariant premise of the
+safety theorem from the successful queries. In the [example](InvarGenT/Closure/Example.lean)
+Packet acquires a bound in round one and Cargo in round two.
+
 ### From obligations to expressions
 
 [Pattern.lean](InvarGenT/Pattern.lean) proves both directions for the
@@ -232,6 +241,26 @@ the alignment of selected paths and the binding equations forced by
 the rebuilt premise. See [certificate](JCA/Certificate/Small.lean) for
 the exact statement.
 
+The [common-witness variant](JCA/Certificate/Volume.lean) bounds the
+depth when each premise can use the same instance. For a chain of
+input-only premises under an initial universal block,
+[chain_iff](JCA/Nested/Chain.lean) proves that pointwise feasibility
+and a witness for each premise suffice. It also gives a rigid unification
+test. [Crossing](JCA/Nested/Crossing.lean) exhibits the failure when
+neither premise implies the other.
+
+### One implication with few inputs
+
+The [colouring reductions](JCA/Colouring/README.md) verify both
+constructions in the paper. With an input-only premise, the number of
+universal inputs visible to the outputs can drop from six to **two**.
+One fixed equation in the premise and one equation in the conclusion
+suffice. When all outputs can see at most the same **one** input,
+`Single.solve_iff` gives an executable solver. The [3-Partition
+reduction](JCA/Partition/README.md) covers monadic signatures. For its
+family, allowing a branching constructor changes the shortest successful
+premise from mB equations to one when mB is positive.
+
 ### From rigid equations to two implications
 
 [System.reduction](JCA/Chains/Reduction.lean) starts from any finite
@@ -257,11 +286,43 @@ source problem and construction time remain separate questions.
   [BinarySignature](JCA/BinarySignature.lean) transfers the equivalence to
   answers by equations over exactly one binary symbol and one constant.
 
+[Padding](JCA/Branching/README.md) extends the hard family to any
+signature with a branching symbol and a constant. A fixed interpretation
+of a binary constructor by a term using a higher-arity constructor can
+introduce new answers on other instances. The guide gives the precise
+impossibility theorem and its two-row control.
+
+[The translation to programs](JCA/Programs/README.md) turns two
+implications into one nonrecursive two-clause match. It preserves the
+whole relation of argument and result types of live schemes, allowing
+the clauses to have different witnesses. `Fixed.executable` starts
+from the rigid equation problem and ends at the InvarGenT typing rules.
+The guide also contrasts the principal scheme for `slot` with the
+absence of a principal scheme for `example43`.
+
+### Two compatible input-only implications
+
+[The torus compiler](JCA/Tiling/README.md) proves the equivalence with
+tiling a square of side 2ⁿ. Its equations have depth at most one.
+The premises have a common instance. One variant supplies the complete
+instance in a shared chain of 3n+1 ground trees. Even with these short
+inputs, the diagonal family forces exponentially many distinct subterms
+in every answer pattern.
+
+The reductions verify mathematical equivalences. Where a size bound is
+given, the proof guides specify what is counted. The external hardness
+theorems and the algorithms' running times remain separate questions.
+
 ### Thesis and arithmetic
 
 [Prefix.lean](Prefix.lean) includes the [Proposition A.11 counterexample](../jca/agent-collab/thesis-review-1.md#L38).
 The original Theorem 4.5 has a [counterexample with two live branches](../jca/agent-collab/thesis-review-2.md#L10).
-The repair targets [Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23).
+[Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23) keeps the
+type equations and their shared witnesses while checking the side
+conditions. [The combination proof](JCA/Thesis/README.md) treats both
+type-carrier cases. The exhaustive stream assumes a covering source
+of written candidates and sound, covering side enumerators. There is
+also an executable checker for finite side models.
 
 The [quadratic caller](JCA/Arithmetic/README.md) from
 [review 66](../jca/agent-collab/thesis-review-66.md) has public optimum

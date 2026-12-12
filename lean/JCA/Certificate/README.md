@@ -82,3 +82,31 @@ A variable pointer ends at a rigid letter. This justifies the induction in
 `Rebuild.determined`. [share](Small.lean) applies the resulting identities
 to the original conclusion. The proof establishes the certificate size
 and the logical verifier criterion. It does not time a DAG unifier.
+
+## Several implications with a common witness
+
+[Common](Common.lean) starts with one answer instance that satisfies
+every premise at once. Specializing to it makes the non-input parameters
+ground without losing any of the premises. When the premises mention
+only universal inputs, their joint satisfiability suffices. Play the
+answer strategy against that joint input. This works with interleaved
+quantifiers as well.
+
+[Pool](Pool.lean) runs each premise separately and pools the requests
+made at a mark. All k runs refer to the same ground values. With m nodes
+across all written equations the depth bound becomes
+
+```
+L = (2n + m)(kn + 1).
+```
+
+[Volume](Volume.lean) derives `joint_certificate`. The test needs one
+unification of all the instantiated premises to check consistency.
+For relevance, each conclusion uses the MGU of **its own** premise.
+Using the joint MGU there would test too few cases.
+
+The bound for the unshared trees is n times the sum of the first L
+powers of r, starting with 1. For a monadic signature this gives at
+most nL. For branching signatures a polynomial shared bound is impossible
+in general. The [tiling family](../Tiling/README.md) forces exponentially
+many distinct subterms even with two compatible premises.
