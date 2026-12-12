@@ -38,3 +38,4 @@ import JCA.Certificate.Common
 import JCA.Certificate.Pool
 import JCA.Certificate.Volume
 import JCA.Nested.Inputs
+import JCA.Nested.Rigid
