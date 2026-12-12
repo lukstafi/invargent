@@ -1,5 +1,4 @@
-import JCA.Repeated.Single
-import JCA.Repeated.Languages
+import JCA.Repeated.LiteralSite
 import JCA.Repeated.Pinned
 import JCA.Repeated.Samples
 import JCA.Repeated.Checks
