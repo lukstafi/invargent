@@ -73,3 +73,4 @@ import JCA.LinearExamples.Names
 import JCA.LinearExamples.Retain
 import JCA.LinearExamples.Marks
 import JCA.LinearExamples.Depth
+import JCA.LinearExamples.Share
