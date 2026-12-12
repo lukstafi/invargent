@@ -13,3 +13,4 @@ import JCA.FixedSamples.Solve
 import JCA.FixedSamples.Width
 import JCA.FixedSamples.Work
 import JCA.FixedSamples.Advance
+import JCA.FixedSamples.Fold
