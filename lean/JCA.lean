@@ -118,3 +118,4 @@ import JCA.PurePin.Finite
 import JCA.PurePin.Verify
 import JCA.Rational
 import JCA.PurePin.Search
+import JCA.PurePin.Solve
