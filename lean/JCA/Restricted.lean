@@ -12,3 +12,7 @@ import JCA.Restricted.Synthesis
 import JCA.Restricted.Bound
 import JCA.Restricted.Dispatch
 import JCA.Restricted.Controls
+import JCA.Restricted.Pack
+import JCA.Restricted.Unary
+import JCA.Restricted.Extract
+import JCA.Restricted.Reduction
