@@ -17,14 +17,13 @@ the declarations to be the literal output of the two MGUs in the paper.
   The no-sharing construction keeps all arities fixed for a fixed source
   system with a varying ground input.
 
-The lower bounds here are Lean reductions from
-[finite rigid systems](../Chains/README.md). Applying the undecidability
-and fixed-system representation theorems cited in
-[the paper](../../../jca/paper/sections/two.tex) gives the corresponding
-negative answers. This directory does not formalize those external
-theorems. It leaves open the combination of fixed bounded-rank index
-alphabet, a height bound, and no sharing. It gives no lower bound for
-index height two.
+The lower bounds start from [finite rigid systems](../Chains/README.md).
+[Halting.uniform](../Halting/Rigid.lean) now constructs such a system for
+each tape machine with one prescribed input. [LocalSlots](../LocalSlots/README.md)
+settles the combined restriction. For each fixed alphabet size, rank and
+height bound, no sharing gives a finite decision table. The existence
+proof is nonuniform. The reductions here give no lower bound for index
+height two.
 
 ## The exact fragment
 

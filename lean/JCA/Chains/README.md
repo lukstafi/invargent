@@ -83,7 +83,7 @@ in row order with the premise first.
 
 The circuit bound concerns representation size. The proof uses
 classical choice to obtain gate indices and leaves execution time open.
-The starting point is SREU with ground hypotheses. The external
-[hardness theorem](../../../jca/paper/sections/two.tex#L29) for that
-problem and the classification in the computability hierarchy are
-outside this proof.
+The starting point is SREU with ground hypotheses.
+[Halting.finite](../Halting/Trees.lean) supplies the source instances
+directly from tape machines. [FixedAlias](../FixedAlias/README.md)
+shows how to use only two rigid equations at the source.

@@ -137,9 +137,10 @@ serve as the result. [Core.only_result](AllResults.lean) forces the
 literal result pattern R, even at arguments where no case applies.
 `Compiles.only_result` gives the same conclusion for projected equations.
 
-The source boundary is the [finite rigid system](../Chains/README.md).
-The external representation of recursively enumerable languages by such
-systems and the running time of the reductions remain open here.
+[Halting.uniform](../Halting/Rigid.lean) represents tape languages by
+[finite rigid systems](../Chains/README.md). [Halting.inhabits](../Halting/Programs.lean)
+then gives the equivalence with live typing. The proof leaves the running
+time of the reductions open.
 
 ## Examples and controls
 

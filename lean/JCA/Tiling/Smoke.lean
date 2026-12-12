@@ -1,6 +1,6 @@
 import JCA.Tiling.Examples
 
-/- Run separately with lake env lean JCA/Tiling/Smoke.lean. This uses
+/- Also runnable with lake env lean JCA/Tiling/Smoke.lean. This uses
    the executable compiler, including the two finite equation lists. -/
 namespace JCA.Tiling.Torus.Examples
 

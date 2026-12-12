@@ -1,6 +1,6 @@
 # Finite profiles for local constructor indices
 
-This answers the combined restriction left open in the
+This answers the question about combined restrictions in the
 [Restricted guide](../Restricted/README.md). The question comes from
 [the source section](../../../jca/paper/sections/source.tex).
 
