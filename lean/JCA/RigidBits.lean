@@ -12,3 +12,5 @@ import JCA.RigidBits.Controls
 import JCA.RigidBits.Bound
 import JCA.RigidBits.Variables
 import JCA.RigidBits.Input
+import JCA.RigidBits.Shape
+import JCA.RigidBits.Tiny
