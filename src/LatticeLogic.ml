@@ -558,3 +558,498 @@ let project_exists poset ~vars cnj =
 
 let project_consequences poset ~vars cnj =
   snd (project_internal ~exact:false poset ~vars cnj)
+
+let lattice_of = function
+  | Terms.Alien (Terms.Lattice_term t) -> t
+  | Terms.TVar v when var_sort v = Lattice_sort -> LVar v
+  | _ -> assert false
+
+let typ_of_lattice = function
+  | LVar v -> Terms.TVar v
+  | (Bot | Top | Const _ | Join _ | Meet _) as t ->
+    Terms.Alien (Terms.Lattice_term t)
+
+let sort_formula = List.map
+    Terms.(function
+        | Eqty (t1, t2, loc) ->
+          Eq (lattice_of t1, lattice_of t2, loc)
+        | A (Lattice_atom a) -> a
+        | _ -> assert false)
+
+let formula_of_sort = List.map Terms.(fun a -> A (Lattice_atom a))
+
+let sort_of_assoc = List.map
+    (fun (v, (t, lc)) -> Eq (LVar v, lattice_of t, lc))
+
+let sort_of_subst sb = sort_of_assoc (varmap_to_assoc sb)
+
+let separate_subst poset q ?(avoid = VarSet.empty) ?(keep_uni = false)
+    ?(no_csts = false) ?(keep = VarSet.empty) ?(bvs = VarSet.empty) ~apply cnj =
+  if cnj = [] then VarMap.empty, VarMap.empty, [] else
+  match satisfiable poset cnj with
+  | Left _ ->
+    (* Preserve inconsistent constraints for the caller's satisfiability check. *)
+    VarMap.empty, VarMap.empty, cnj
+  | Right st ->
+    let can_elim_var v =
+      not (VarSet.mem v avoid) &&
+      not (VarSet.mem v keep) &&
+      (keep_uni || not (q.uni_v v)) in
+    let can_orient_term v rep =
+      can_elim_var v &&
+      not (has_var_term v rep) &&
+      let rvs = fvs_term rep in
+      (if VarSet.is_empty rvs then not no_csts else true) &&
+      VarSet.for_all (fun w ->
+          v <> w &&
+          q.cmp_v v w <> Left_of &&
+          (not (q.uni_v v) || q.uni_v w)) rvs in
+    let rep_rank v =
+      let r0 = if can_elim_var v then 1 else 0 in
+      let r1 = if q.uni_v v then 0 else 1 in
+      let r2 = if VarSet.mem v bvs then 0 else 1 in
+      r0, r1, r2 in
+    let better_var v1 v2 =
+      let c = compare (rep_rank v1) (rep_rank v2) in
+      if c <> 0 then c < 0
+      else match q.cmp_v v1 v2 with
+        | Left_of -> true
+        | Right_of -> false
+        | Same_params | Same_quant -> compare v1 v2 < 0 in
+    let all_vars = VarSet.elements (fvs_formula cnj) in
+    let const_terms =
+      Bot :: Top :: List.map (fun s -> Const s) (poset_elements poset) in
+    let find_eq_const v =
+      List.find_opt (fun c -> implies_atom poset st (Eq (LVar v, c, dummy_loc))) const_terms in
+    let sb = ref VarMap.empty in
+    let lsb = ref VarMap.empty in
+    let kept_eqs = ref [] in
+    let add_binding v rep lc =
+      let lsb_loc = VarMap.map (fun t -> t, dummy_loc) !lsb in
+      let rep = normalize_term ~poset (lsubst_term lsb_loc rep) in
+      if can_orient_term v rep then (
+        let one = VarMap.singleton v (rep, lc) in
+        lsb := VarMap.map (fun t -> normalize_term ~poset (lsubst_term one t)) !lsb;
+        sb := VarMap.map (fun (ty, l) ->
+            typ_of_lattice (normalize_term ~poset (lsubst_term one (lattice_of ty))), l) !sb;
+        lsb := VarMap.add v rep !lsb;
+        sb := VarMap.add v (typ_of_lattice rep, lc) !sb;
+        true)
+      else false in
+    (* Step 1: equivalence classes of variables and atomic constants. *)
+    let rec partition visited acc = function
+      | [] -> List.rev acc
+      | v :: rest ->
+        if VarSet.mem v visited then partition visited acc rest
+        else
+          let peers = v :: List.filter (fun w ->
+              not (VarSet.mem w visited) && v <> w &&
+              implies_atom poset st (Eq (LVar v, LVar w, dummy_loc))) rest in
+          let visited = List.fold_left (fun s x -> VarSet.add x s) visited peers in
+          partition visited (peers :: acc) rest in
+    let classes = partition VarSet.empty [] all_vars in
+    let loc_of_eq t1 t2 =
+      match List.find_opt (function
+          | Eq (a, b, _) | Leq (a, b, _) ->
+            (a = t1 && b = t2) || (a = t2 && b = t1)) cnj with
+      | Some a -> atom_loc a
+      | None -> formula_loc cnj in
+    List.iter (fun vars ->
+        let eq_const = find_eq_const (List.hd vars) in
+        let best_var =
+          List.fold_left (fun acc v -> if better_var v acc then v else acc)
+            (List.hd vars) (List.tl vars) in
+        let rep = match eq_const with
+          | Some c when not no_csts -> c
+          | _ -> LVar best_var in
+        List.iter (fun v ->
+            let tv = LVar v in
+            if tv <> rep then
+              let lc = loc_of_eq tv rep in
+              if not (add_binding v rep lc) then
+                kept_eqs := Eq (tv, rep, lc) :: !kept_eqs) vars;
+        (match eq_const with
+         | Some c when no_csts ->
+           let lc = loc_of_eq (LVar best_var) c in
+           kept_eqs := Eq (LVar best_var, c, lc) :: !kept_eqs
+         | _ -> ())) classes;
+    (* Step 2: compound equalities [v = t] where [t] is a join/meet term. *)
+    let compound_defs = List.filter_map (function
+        | Eq (LVar v, ((Join _ | Meet _) as t), lc)
+        | Eq (((Join _ | Meet _) as t), LVar v, lc) -> Some (v, t, lc)
+        | Leq (LVar v, ((Join _ | Meet _) as t), lc)
+          when implies_atom poset st (Leq (t, LVar v, lc)) -> Some (v, t, lc)
+        | Leq (((Join _ | Meet _) as t), LVar v, lc)
+          when implies_atom poset st (Leq (LVar v, t, lc)) -> Some (v, t, lc)
+        | _ -> None) cnj in
+    List.iter (fun (v, t, lc) ->
+        if not (VarMap.mem v !lsb) then
+          ignore (add_binding v t lc)) compound_defs;
+    let lsb_loc = VarMap.map (fun t -> t, dummy_loc) !lsb in
+    let subst_norm a =
+      match lsubst_atom lsb_loc a with
+      | Eq (s, t, lc) -> Eq (normalize_term ~poset s, normalize_term ~poset t, lc)
+      | Leq (s, t, lc) -> Leq (normalize_term ~poset s, normalize_term ~poset t, lc) in
+    let residual =
+      if apply then
+        let applied = List.map subst_norm cnj in
+        let non_taut = List.filter (fun a -> not (taut_atom ~poset a)) applied in
+        dedup_formula (non_taut @ List.rev !kept_eqs)
+      else
+        (* Only drop an equality when the extracted substitution itself makes
+           it tautological; testing against [st] would circularly drop
+           unencoded compound equalities such as [f = g ⊔ h] when [f := e]. *)
+        let is_eliminated_eq = function
+          | Eq _ as a -> taut_atom ~poset (subst_norm a)
+          | Leq _ -> false in
+        let kept = List.filter (fun a ->
+            not (taut_atom ~poset a) && not (is_eliminated_eq a)) cnj in
+        let sb_eqs = VarMap.fold (fun v rep acc ->
+            Eq (LVar v, rep, dummy_loc) :: acc) !lsb [] in
+        let kept_st = match satisfiable poset (sb_eqs @ kept) with
+          | Right s -> Some s | Left _ -> None in
+        let extra = List.filter (fun eq ->
+            match kept_st with
+            | Some s -> not (implies_atom poset s eq)
+            | None -> true) (List.rev !kept_eqs) in
+        dedup_formula (kept @ extra) in
+    !sb, !lsb, residual
+
+let rec subterms_of_term acc = function
+  | (Bot | Top | Const _ | LVar _) as t -> t :: acc
+  | (Join (a, b) | Meet (a, b)) as t ->
+    subterms_of_term (subterms_of_term (t :: acc) a) b
+
+let subterms_of_formula phi =
+  let acc =
+    List.fold_left (fun acc -> function
+        | Eq (a, b, _) | Leq (a, b, _) -> subterms_of_term (subterms_of_term acc a) b)
+      [] phi in
+  List.sort_uniq Stdlib.compare acc
+
+let default_witness_pool_limit = 256
+let default_witness_search_steps = 4096
+
+let find_witness
+    ?(pool_limit = default_witness_pool_limit)
+    ?(search_steps = default_witness_search_steps)
+    ?(on_pool_size = ignore)
+    poset ~premise ~scope ~hidden req =
+  on_pool_size 0;
+  if hidden = [] then Some [] else
+  match satisfiable poset premise with
+  | Left _ ->
+    (* Under an inconsistent premise any constant witness is vacuously valid. *)
+    Some (List.map (fun h -> h, Bot) hidden)
+  | Right prem_st ->
+    let hidden_set = VarSet.of_list hidden in
+    let atom_hidden a = VarSet.inter (fvs_atom a) hidden_set in
+    let const_reqs, var_reqs =
+      List.partition (fun a -> VarSet.is_empty (atom_hidden a)) req in
+    if not (implies_cnj poset prem_st const_reqs) then None else
+    (* Early exit: if [premise ∧ req] is unsatisfiable with [hidden] free,
+       no lattice term witness can exist. *)
+    if not (is_right (satisfiable poset ~state:prem_st var_reqs)) then None else
+    let scope_lat = VarSet.filter (fun v -> var_sort v = Lattice_sort) scope in
+    let req_edges = decompose_formula poset var_reqs in
+    (* Step 1: exact pure-bound join-of-lowers / meet-of-uppers fast path. *)
+    let try_direct_witness () =
+      let rec assign assigned remaining =
+        match remaining with
+        | [] -> Some assigned
+        | _ ->
+          let avail = VarSet.union scope_lat (varmap_domain assigned) in
+          let lsb = VarMap.map (fun t -> t, dummy_loc) assigned in
+          let cur_edges = List.concat_map (fun (s, t, lc) ->
+              decompose_leq poset lc (lsubst_term lsb s) (lsubst_term lsb t)) req_edges in
+          let try_h h =
+            let _, lowers, uppers = split_edges_on_var poset h cur_edges in
+            let avail_low = List.filter (fun (a, _, _) ->
+                VarSet.subset (fvs_term a) avail) lowers in
+            let avail_up = List.filter (fun (_, d, _) ->
+                VarSet.subset (fvs_term d) avail) uppers in
+            let pure_low = List.for_all (fun (a, b, _) ->
+                b = Bot && VarSet.subset (fvs_term a) avail) lowers in
+            let pure_up = List.for_all (fun (c, d, _) ->
+                c = Top && VarSet.subset (fvs_term d) avail) uppers in
+            let raw_cands =
+              (if pure_low && lowers <> [] then
+                 [join_terms ~poset (List.map (fun (a, _, _) -> a) lowers)]
+               else []) @
+              (if pure_up && uppers <> [] then
+                 [meet_terms ~poset (List.map (fun (_, d, _) -> d) uppers)]
+               else []) @
+              (if not pure_low && avail_low <> [] then
+                 [join_terms ~poset (List.map (fun (a, _, _) -> a) avail_low)]
+               else []) @
+              (if not pure_up && avail_up <> [] then
+                 [meet_terms ~poset (List.map (fun (_, d, _) -> d) avail_up)]
+               else []) @
+              (if lowers = [] && uppers = [] then [Bot] else []) in
+            let h_reqs = List.filter (fun a ->
+                let hs = atom_hidden a in
+                VarSet.cardinal hs = 1 && VarSet.mem h hs) var_reqs in
+            List.find_map (fun t ->
+                let t = normalize_term ~poset (lsubst_term lsb t) in
+                if not (VarSet.subset (fvs_term t) scope_lat) then None
+                else if h_reqs = [] then Some t
+                else
+                  let lsb' = VarMap.add h (t, dummy_loc) lsb in
+                  if implies_cnj poset prem_st (List.map (lsubst_atom lsb') h_reqs)
+                  then Some t
+                  else None) raw_cands in
+          match List.find_map (fun h -> Option.map (fun t -> h, t) (try_h h)) remaining with
+          | None -> None
+          | Some (h, t) ->
+            let assigned' = VarMap.add h t assigned in
+            let remaining' = List.filter ((<>) h) remaining in
+            assign assigned' remaining' in
+      match assign VarMap.empty hidden with
+      | None -> None
+      | Some assigned ->
+        let lsb = VarMap.map (fun t -> t, dummy_loc) assigned in
+        let inst = List.map (lsubst_atom lsb) var_reqs in
+        if implies_cnj poset prem_st inst then
+          Some (List.map (fun h -> h, VarMap.find h assigned) hidden)
+        else None in
+    match try_direct_witness () with
+    | Some _ as ok -> ok
+    | None ->
+      (* Step 2: expand the semantically deduplicated witness pool to closure
+         layer by layer over the finite distributive lattice, running the
+         constraint search after each layer so small witnesses return
+         immediately while multi-generator combinations are never missed. *)
+      let scope_terms = List.map (fun v -> LVar v) (VarSet.elements scope_lat) in
+      let k = poset_const_count poset in
+      let decl_terms = List.init k (fun i -> Const (poset_name_of_id poset (i + 1))) in
+      let visible_terms =
+        List.filter (fun t -> VarSet.subset (fvs_term t) scope_lat)
+          (subterms_of_formula (premise @ req)) in
+      let direct_bounds = List.concat_map (fun h ->
+          let _, lowers, uppers = split_edges_on_var poset h req_edges in
+          let lo = List.filter_map (fun (a, _, _) ->
+              if VarSet.subset (fvs_term a) scope_lat then Some a else None) lowers in
+          let hi = List.filter_map (fun (_, d, _) ->
+              if VarSet.subset (fvs_term d) scope_lat then Some d else None) uppers in
+          (if lo <> [] then [join_terms ~poset lo] else []) @
+          (if hi <> [] then [meet_terms ~poset hi] else [])) hidden in
+      let rel_vars = VarSet.inter scope_lat (fvs_formula (premise @ req)) in
+      let rel_consts =
+        let tbl = Hashtbl.create 16 in
+        let rec scan = function
+          | Const s -> Hashtbl.replace tbl s ()
+          | Join (a, b) | Meet (a, b) -> scan a; scan b
+          | Bot | Top | LVar _ -> () in
+        List.iter (function
+            | Eq (a, b, _) | Leq (a, b, _) -> scan a; scan b) (premise @ req);
+        Hashtbl.fold (fun s () acc -> Const s :: acc) tbl [] in
+      let rel_basis = List.sort_uniq Stdlib.compare
+          (List.map (fun v -> LVar v) (VarSet.elements rel_vars)
+           @ rel_consts @ [Bot; Top] @ visible_terms @ direct_bounds) in
+      let full_basis = List.sort_uniq Stdlib.compare
+          (scope_terms @ decl_terms @ [Bot; Top] @ visible_terms @ direct_bounds) in
+      let unary_for h =
+        List.filter (fun a ->
+            let hs = atom_hidden a in
+            VarSet.cardinal hs = 1 && VarSet.mem h hs) var_reqs in
+      let search_pool pool =
+        let domains = List.map (fun h ->
+            let ureqs = unary_for h in
+            let dom =
+              if ureqs = [] then pool
+              else List.filter (fun t ->
+                  let lsb = VarMap.singleton h (t, dummy_loc) in
+                  implies_cnj poset prem_st (List.map (lsubst_atom lsb) ureqs)) pool in
+            h, dom) hidden in
+        if List.exists (fun (_, dom) -> dom = []) domains then None else
+        let ordered =
+          List.sort (fun (_, d1) (_, d2) -> compare (List.length d1) (List.length d2)) domains in
+        let n = List.length ordered in
+        let vars = Array.of_list (List.map fst ordered) in
+        let doms = Array.of_list (List.map snd ordered) in
+        let idx_of = Hashtbl.create n in
+        Array.iteri (fun i h -> Hashtbl.replace idx_of h i) vars;
+        let checks_at = Array.make n [] in
+        List.iter (fun a ->
+            let hs = atom_hidden a in
+            if VarSet.cardinal hs >= 2 then (
+              let max_i = VarSet.fold (fun h acc -> max acc (Hashtbl.find idx_of h)) hs 0 in
+              checks_at.(max_i) <- a :: checks_at.(max_i))) var_reqs;
+        let steps = ref 0 in
+        let rec search i lsb =
+          if i = n then Some lsb
+          else if !steps >= search_steps then None
+          else
+            let h = vars.(i) in
+            let checks = checks_at.(i) in
+            let rec try_dom = function
+              | [] -> None
+              | _ when !steps >= search_steps -> None
+              | t :: more ->
+                incr steps;
+                let lsb' = VarMap.add h (t, dummy_loc) lsb in
+                let ok =
+                  checks = [] ||
+                  implies_cnj poset prem_st (List.map (lsubst_atom lsb') checks) in
+                if not ok then try_dom more
+                else match search (i + 1) lsb' with
+                  | Some _ as ans -> ans
+                  | None -> try_dom more in
+            try_dom doms.(i) in
+        match search 0 VarMap.empty with
+        | None -> None
+        | Some lsb ->
+          Some (List.map (fun h -> h, fst (VarMap.find h lsb)) hidden) in
+      (* Evaluate terms across up to 60 satisfying valuations of [D(poset) ∧ prem_st]
+         as a sound necessary-condition hash key for O(1) semantic bucket lookup. *)
+      let build_val_hash basis =
+        let prem_atoms = state_formula prem_st in
+        let all_vars =
+          List.fold_left (fun acc t -> VarSet.union acc (fvs_term t))
+            (fvs_formula prem_atoms) basis in
+        let var_arr = Array.of_list (VarSet.elements all_vars) in
+        let nv = Array.length var_arr in
+        let nc = poset_const_count poset in
+        let const_arr = Array.init nc (fun i -> i + 1) in
+        let rec eval_val vmap cmap = function
+          | Bot -> false
+          | Top -> true
+          | Const s ->
+            (match poset_const_id poset s with
+             | Some id -> cmap id
+             | None -> false)
+          | LVar v -> vmap v
+          | Join (a, b) -> eval_val vmap cmap a || eval_val vmap cmap b
+          | Meet (a, b) -> eval_val vmap cmap a && eval_val vmap cmap b in
+        let holds_prem vmap cmap =
+          List.for_all (function
+              | Leq (a, b, _) -> (not (eval_val vmap cmap a)) || eval_val vmap cmap b
+              | Eq (a, b, _) -> eval_val vmap cmap a = eval_val vmap cmap b) prem_atoms in
+        let valid_consts cmap =
+          let ok = ref true in
+          for i = 0 to nc - 1 do
+            let ci = const_arr.(i) in
+            if cmap ci then
+              for j = 0 to nc - 1 do
+                let cj = const_arr.(j) in
+                if poset_leq_id poset ci cj && not (cmap cj) then ok := false
+              done
+          done;
+          !ok in
+        let vals = ref [] in
+        let add_val vmap cmap =
+          if List.length !vals < 60 && valid_consts cmap && holds_prem vmap cmap then
+            vals := (vmap, cmap) :: !vals in
+        if nv + nc <= 6 then (
+          let total = 1 lsl (nv + nc) in
+          for mask = 0 to total - 1 do
+            let vtbl = Hashtbl.create (nv + 1) in
+            for i = 0 to nv - 1 do
+              Hashtbl.replace vtbl var_arr.(i) ((mask lsr i) land 1 = 1)
+            done;
+            let ctbl = Hashtbl.create (nc + 1) in
+            for j = 0 to nc - 1 do
+              Hashtbl.replace ctbl const_arr.(j) ((mask lsr (nv + j)) land 1 = 1)
+            done;
+            let vmap v = Option.value (Hashtbl.find_opt vtbl v) ~default:false in
+            let cmap id = Option.value (Hashtbl.find_opt ctbl id) ~default:false in
+            add_val vmap cmap
+          done)
+        else (
+          let try_c cmap =
+            add_val (fun _ -> false) cmap;
+            add_val (fun _ -> true) cmap;
+            for i = 0 to nv - 1 do
+              let vi = var_arr.(i) in
+              add_val (fun v -> v = vi) cmap
+            done in
+          try_c (fun _ -> false);
+          try_c (fun _ -> true);
+          for j = 0 to nc - 1 do
+            let cj = const_arr.(j) in
+            try_c (fun id -> poset_leq_id poset cj id)
+          done);
+        let val_arr = Array.of_list (List.rev !vals) in
+        let m = Array.length val_arr in
+        let all_ones = if m = 0 then 0 else (1 lsl m) - 1 in
+        let atom_mask f =
+          let acc = ref 0 in
+          for i = 0 to m - 1 do
+            if f val_arr.(i) then acc := !acc lor (1 lsl i)
+          done;
+          !acc in
+        let vmasks = Hashtbl.create (nv + 1) in
+        Array.iter (fun v ->
+            Hashtbl.replace vmasks v (atom_mask (fun (vmap, _) -> vmap v))) var_arr;
+        let cmasks = Hashtbl.create (nc + 1) in
+        Array.iter (fun id ->
+            Hashtbl.replace cmasks id (atom_mask (fun (_, cmap) -> cmap id))) const_arr;
+        let rec sig_of = function
+          | Bot -> 0
+          | Top -> all_ones
+          | LVar v -> Option.value (Hashtbl.find_opt vmasks v) ~default:0
+          | Const s ->
+            (match poset_const_id poset s with
+             | Some id -> Option.value (Hashtbl.find_opt cmasks id) ~default:0
+             | None -> 0)
+          | Join (a, b) -> sig_of a lor sig_of b
+          | Meet (a, b) -> sig_of a land sig_of b in
+        sig_of in
+      let total_pool = ref 0 in
+      let search_to_closure basis =
+        let cap = pool_limit in
+        if !total_pool >= cap then None else
+        let sig_of = build_val_hash basis in
+        let seen_norm = Hashtbl.create 64 in
+        let buckets : (int, term list) Hashtbl.t = Hashtbl.create 64 in
+        let add_unique pool_ref frontier_ref t =
+          if !total_pool < cap then (
+            let t = normalize_term ~poset t in
+            if not (Hashtbl.mem seen_norm t) then (
+              Hashtbl.add seen_norm t ();
+              let s = sig_of t in
+              let bucket = Option.value (Hashtbl.find_opt buckets s) ~default:[] in
+              if not (List.exists (fun u ->
+                  implies_atom poset prem_st (Eq (t, u, dummy_loc))) bucket) then (
+                incr total_pool;
+                on_pool_size !total_pool;
+                Hashtbl.replace buckets s (t :: bucket);
+                pool_ref := t :: !pool_ref;
+                frontier_ref := t :: !frontier_ref))) in
+        let pool_ref = ref [] in
+        let frontier_ref = ref [] in
+        List.iter (add_unique pool_ref frontier_ref) basis;
+        let gens = List.rev !pool_ref in
+        let rec close_with mk op_elems =
+          let cur_pool = List.rev !pool_ref in
+          match search_pool cur_pool with
+          | Some _ as ok -> ok
+          | None ->
+            if !total_pool >= cap then None else
+            let frontier = List.rev !frontier_ref in
+            if frontier = [] then None
+            else (
+              frontier_ref := [];
+              List.iter (fun t1 ->
+                  if !total_pool < cap then
+                    List.iter (fun t2 ->
+                        if !total_pool < cap && t1 <> t2 then
+                          add_unique pool_ref frontier_ref (mk t1 t2))
+                      op_elems) frontier;
+              if !frontier_ref = [] then None else close_with mk op_elems) in
+        (* Phase A: meet-closure over generators. *)
+        match close_with (fun a b -> Meet (a, b)) gens with
+        | Some _ as ok -> ok
+        | None ->
+          if !total_pool >= cap then None else (
+            (* Phase B: join-closure over the meet-semilattice. *)
+            let meets = List.rev !pool_ref in
+            frontier_ref := !pool_ref;
+            close_with (fun a b -> Join (a, b)) meets) in
+      match search_to_closure rel_basis with
+      | Some _ as ok -> ok
+      | None ->
+        if !total_pool >= pool_limit
+           || List.length full_basis = List.length rel_basis
+        then None
+        else search_to_closure full_basis

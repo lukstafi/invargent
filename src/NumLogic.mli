@@ -772,3 +772,36 @@ val coordinate_interval :
   Num.num Defs.VarMap.t -> Defs.var_name -> Num.num option * Num.num option
 val nearest_in_interval :
   Num.num option * Num.num option -> Num.num -> Num.num
+type subst = (NumDefs.term * Defs.loc) Defs.VarMap.t
+val subst_num_formula : subst -> NumDefs.formula -> NumDefs.formula
+val subst_formula : Terms.subst -> NumDefs.formula -> NumDefs.formula
+type residual_eq_kind =
+  | Nonlinear_eq
+  | Held_int_eq of Defs.var_name
+  | Linear_eq
+
+val separate_subst :
+  Defs.quant_ops ->
+  ?no_csts:bool ->
+  ?avoid:Defs.VarSet.t ->
+  ?keep:Defs.VarSet.t ->
+  ?keep_uni:bool ->
+  ?bvs:Defs.VarSet.t ->
+  apply:bool ->
+  NumDefs.formula ->
+  Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula
+
+(** Like {!separate_subst}, and also classifies each residual equation emitted
+    from the solved system by the monomial degrees and integer-sort check of
+    its normalized row, without rebuilding polynomials. *)
+val separate_subst_classified :
+  Defs.quant_ops ->
+  ?no_csts:bool ->
+  ?avoid:Defs.VarSet.t ->
+  ?keep:Defs.VarSet.t ->
+  ?keep_uni:bool ->
+  ?bvs:Defs.VarSet.t ->
+  apply:bool ->
+  NumDefs.formula ->
+  Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula *
+  (residual_eq_kind * NumDefs.atom) list
