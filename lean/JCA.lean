@@ -101,3 +101,4 @@ import JCA.TwoRigid
 import JCA.TwoVars
 import JCA.RigidCode
 import JCA.TinyRigid
+import JCA.FixedAlias.Syntax
