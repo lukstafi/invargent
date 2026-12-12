@@ -9,7 +9,7 @@ open Maximal.Relax (terms root_mem)
 variable {X Y H : Type}
 
 namespace Spec
-variable (A : Spec X Y) [DecidableEq X] [DecidableEq Y]
+variable (A : Spec X Y) [DecidableEq Y]
 
 local notation "P" => A.program
 local notation "T" => A.program.Ty
@@ -55,8 +55,6 @@ end Spec
 open Binary.Problem
 variable {G I : Type} {L : Layout (G ⊕ I)} {R : Problem L H}
     [DecidableEq H] [DecidableEq I] (E : R.Index)
-
-attribute [local instance] Fixed.sameSlot
 
 def spec : Spec R.Var (Coord H I) where
   xs := E.variables
@@ -114,11 +112,11 @@ variable {J Z : Type} [DecidableEq J] [DecidableEq Z] [DecidableEq X]
 
 def compile := (spec M.compile).program
 
-/-- Uniform height four and no sharing across indices *at the same
+/-- Uniform height three and no sharing across indices *at the same
     time*. Box and the two checking symbols can have large arities. -/
 theorem reduction (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) :
     let p := compile M
-    NoCross p ∧ p.rank .tag = 1 ∧ Bounded p 4 ∧
+    NoCross p ∧ p.rank .tag = 1 ∧ Bounded p 3 ∧
       (Core.Inhabits p Spec.syms Γ inv ↔ ∃ d, M.Solves d) ∧
       (HasPrefixAnswer p.univ p.premise p.conclusion ↔ ∃ d, M.Solves d) := by
   have t := (transfer M.compile Γ inv).trans M.reduction

@@ -7,7 +7,7 @@ open Maximal.Relax (terms root_mem)
 variable {X Y H : Type}
 
 namespace Spec
-variable (A : Spec X Y) [DecidableEq X] [DecidableEq Y]
+variable (A : Spec X Y) [DecidableEq Y]
 
 local notation "P" => A.program
 local notation "T" => A.program.Ty

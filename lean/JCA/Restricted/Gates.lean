@@ -48,12 +48,12 @@ def endpt (i b : Bool) : A.Gate :=
 abbrev Data := Y ⊕ A.Gate
 abbrev Field := A.Data ⊕ Unit
 abbrev Public := X ⊕ (A.Gate ⊕ Bool)
-abbrev Block := X ⊕ (A.Gate ⊕ (A.Gate ⊕ Unit))
-abbrev Param := A.Data ⊕ A.Block
+abbrev Block := A.Data ⊕ (A.Gate ⊕ Bool)
+abbrev Param := A.Data ⊕ A.Field
 
 def data : Cover A.Data := A.ys.sum A.gates
 def public : Cover A.Public := A.xs.sum (A.gates.sum Separate.bits)
-def block : Cover A.Block := A.xs.sum (A.gates.sum (A.gates.sum Separate.one))
+def block : Cover A.Block := A.data.sum (A.gates.sum Separate.bits)
 
 def gate : A.Gate → Term A.Data
   | ⟨.hole y,_⟩ => hole (.inl y)
@@ -61,11 +61,17 @@ def gate : A.Gate → Term A.Data
     obtain ⟨p,m,h⟩ := List.mem_flatMap.mp h
     exact List.mem_flatMap.mpr ⟨p,m,child h j⟩⟩)
 
-def slot (i : Bool) (b : Bool) : A.Block → Term A.Data
-  | .inl x => A.gate (A.entry i x)
-  | .inr (.inl v) => hole (.inr v)
-  | .inr (.inr (.inl v)) => if b then A.gate v else hole (.inr v)
-  | .inr (.inr (.inr _)) => hole (.inr (A.endpt i b))
+def slot (i : Bool) : A.Block → A.Data
+  | .inl z => z
+  | .inr (.inl v) => .inr v
+  | .inr (.inr b) => .inr (A.endpt i b)
+
+/-- Check the same array twice, as a vector of values and as the
+    one-step gate expressions. The last two values have to coincide. -/
+def demand : A.Block → Term A.Field
+  | .inl z => hole (.inl z)
+  | .inr (.inl v) => (A.gate v).sub (fun z => hole (.inl z))
+  | .inr (.inr _) => hole (.inr ())
 
 end Spec
 end JCA.Restricted.Shallow

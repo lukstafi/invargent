@@ -7,7 +7,7 @@ open Maximal.Relax (terms root_mem)
 variable {X Y H : Type}
 
 namespace Spec
-variable (A : Spec X Y) [DecidableEq X] [DecidableEq Y]
+variable (A : Spec X Y) [DecidableEq Y]
 
 local notation "P" => A.program
 local notation "T" => A.program.Ty
@@ -37,15 +37,41 @@ theorem copied (i : Bool) (u : A.Data → T) (y : Y) :
   rw [base,Sum.elim_inl,he]
   rfl
 
-theorem protected_value (i : Bool) (u : A.Data → T) (v : X ⊕ A.Gate) :
-    (A.base i u v).nodes < (A.marker i u).nodes := by
-  let p : A.Block := v.elim .inl (fun w => .inr (.inl w))
-  obtain ⟨j,h⟩ := List.mem_iff_get.mp (A.block.both.complete (p,false))
-  have e : A.args i u (A.block.both.items.get j) = A.base i u v := by
-    rw [h]; cases v <;> rfl
+theorem smaller (i : Bool) (u : A.Data → T) (v : A.Data) :
+    (u v).nodes < (A.marker i u).nodes := by
+  obtain ⟨j,h⟩ := List.mem_iff_get.mp (A.block.complete (.inl v))
+  have e : A.args i u (A.block.items.get j) = u v := by rw [h]; rfl
   rw [← e]
   exact Tree.smaller (g := .original (.inl (.inr i))) (rank := (P).rank)
-    (fun j => A.args i u (A.block.both.items.get j)) j
+    (fun j => A.args i u (A.block.items.get j)) j
+
+theorem protected_value (i : Bool) (u : A.Data → T) (v : X ⊕ A.Gate)
+    {x : H} {θ : H → T} {q : (P).Term H}
+    (eq : θ x = A.marker i u) (hit : q.eval θ = A.base i u v) :
+    ¬ occurs x q := by
+  have avoid (z : A.Data) (p : (P).Term H) (same : p.eval θ = u z) : ¬ occurs x p := by
+    intro h
+    have le := occurs_size h θ
+    rw [eq,same] at le
+    exact Nat.not_le_of_gt (A.smaller i u z) le
+  cases v with
+  | inr w => exact avoid (.inr w) q hit
+  | inl a =>
+    rw [base,Sum.elim_inl] at hit
+    generalize A.entry i a = w at hit
+    rcases w with ⟨(y|⟨s,args⟩),h⟩
+    · exact avoid (.inl y) q hit
+    · simp only [gate,old,code,Program.extend,Frames.term,sub,eval] at hit
+      cases q with
+      | hole y =>
+        intro occ
+        cases (show x = y from occ)
+        rw [eval,eq] at hit
+        cases (Tree.node.inj hit).1
+      | node t f =>
+        obtain ⟨rfl,e⟩ := Tree.node.inj hit
+        rintro ⟨j,occ⟩
+        exact avoid _ (f j) (congrFun (eq_of_heq e) j) occ
 
 def box (g : A.Public → T) : T :=
   .node (.original (.inr ())) fun j => g (A.public.items.get j)
@@ -61,7 +87,7 @@ theorem box_inj {g h : A.Public → T} (e : A.box g = A.box h) : g = h := by
 theorem tuple_eval (q : A.Public → (P).Term H) (θ : H → T) :
     (A.tuple q).eval θ = A.box (fun v => (q v).eval θ) := rfl
 
-theorem eval_wrap {Z : Type} (i : Bool) (q : A.Block × Bool → Pattern A.rank Z)
+theorem eval_wrap {Z : Type} (i : Bool) (q : A.Block → Pattern A.rank Z)
     (θ : Z → T) : ((P).extend.term (A.wrap i q)).eval θ =
       A.key i (fun v => ((P).extend.term (q v)).eval θ) := rfl
 
@@ -74,10 +100,7 @@ theorem col_eq (i : Bool) (b : A.Field → T) (v : A.Public) :
   rw [col,read]
   split
   · rfl
-  · rw [eval_wrap,marker]
-    apply congrArg (A.key i)
-    funext p
-    rw [← Frames.sub_term,eval_sub]; rfl
+  · rfl
 
 theorem intro_eq (i : Bool) (b : A.Field → T) :
     (P).introIndices i b () = A.box (A.read i (fun z => b (.inl z)) (b (.inr ()))) :=
@@ -85,14 +108,21 @@ theorem intro_eq (i : Bool) (b : A.Field → T) :
 
 theorem use_iff (i : Bool) (b : A.Field → T) :
     inst (use P i) b ↔ A.Diagonal i (b (.inr ())) := by
+  have eq (c : A.Param → T) : (use P i (.inr ())).eval c =
+      A.key i (fun p => (A.old (A.demand p)).eval (fun z => c (.inr z))) := by
+    change ((P).extend.term (A.U i (.inr ()))).eval c = _
+    rw [U,eval_wrap]
+    apply congrArg (A.key i)
+    funext p
+    rw [← Frames.sub_term,eval_sub]; rfl
   constructor
   · rintro ⟨c,h⟩
-    exact ⟨fun z => c (.inr z),h (.inr ())⟩
+    exact ⟨fun z => c (.inr z),(h (.inr ())).trans (eq c)⟩
   · rintro ⟨d,e⟩
     refine ⟨Sum.elim (fun z => b (.inl z)) d,?_⟩
     rintro (z|_)
     · rfl
-    · exact e
+    · exact e.trans (eq (Sum.elim (fun z => b (.inl z)) d)).symm
 
 end Spec
 end JCA.Restricted.Shallow

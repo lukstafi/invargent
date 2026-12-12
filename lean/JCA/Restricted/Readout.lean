@@ -7,7 +7,7 @@ open Maximal.Relax (terms root_mem)
 variable {X Y H : Type}
 
 namespace Spec
-variable (A : Spec X Y) [DecidableEq X] [DecidableEq Y]
+variable (A : Spec X Y) [DecidableEq Y]
 
 local notation "P" => A.program
 local notation "T" => A.program.Ty
@@ -65,22 +65,22 @@ theorem solved {u : A.Data → T}
       subst x
       exact ih j _
 
-def key (i : Bool) (u : A.Block × Bool → T) : T :=
-  .node (.original (.inl (.inr i))) fun j => u (A.block.both.items.get j)
+def key (i : Bool) (u : A.Block → T) : T :=
+  .node (.original (.inl (.inr i))) fun j => u (A.block.items.get j)
 
-def args (i : Bool) (u : A.Data → T) (p : A.Block × Bool) :=
-  (A.old (A.slot i p.2 p.1)).eval u
+def args (i : Bool) (u : A.Data → T) (p : A.Block) :=
+  u (A.slot i p)
 
 def marker (i : Bool) (u : A.Data → T) := A.key i (A.args i u)
 
 def Diagonal (i : Bool) (t : T) :=
-  ∃ d : A.Block → T, t = A.key i (fun p => d p.1)
+  ∃ d : A.Field → T, t = A.key i (fun p => (A.old (A.demand p)).eval d)
 
-theorem key_inj {i : Bool} {u v : A.Block × Bool → T}
+theorem key_inj {i : Bool} {u v : A.Block → T}
     (same : A.key i u = A.key i v) : u = v := by
   have e := eq_of_heq (Tree.node.inj same).2
   funext p
-  obtain ⟨j,h⟩ := List.mem_iff_get.mp (A.block.both.complete p)
+  obtain ⟨j,h⟩ := List.mem_iff_get.mp (A.block.complete p)
   exact h ▸ congrFun e j
 
 def Check (i : Bool) (b : Y → T) :=
@@ -91,19 +91,30 @@ theorem diagonal (i : Bool) (u : A.Data → T) :
       u = A.full (fun y => u (.inl y)) ∧ A.Check i (fun y => u (.inl y)) := by
   constructor
   · rintro ⟨d,h⟩
-    have eq (p : A.Block) : A.args i u (p,true) = A.args i u (p,false) := by
-      rw [A.key_inj h]
-    have fix := A.solved (u := u) (fun v => (eq (.inr (.inr (.inl v)))).symm)
-    have ok := eq (.inr (.inr (.inr ())))
+    have e := A.key_inj h
+    have same (z : A.Data) : u z = d (.inl z) := congrFun e (.inl z)
+    have solved (v : A.Gate) : u (.inr v) = (A.old (A.gate v)).eval u := by
+      refine Eq.trans (congrFun e (.inr (.inl v))) ?_
+      rw [demand,old,← Frames.sub_term,← Frames.sub_term,eval_sub]
+      exact congrArg (fun f => (A.old (A.gate v)).eval f) (funext same).symm
+    have fix := A.solved solved
+    have ok : u (.inr (A.endpt i true)) = u (.inr (A.endpt i false)) :=
+      (congrFun e (.inr (.inr true))).trans (congrFun e (.inr (.inr false))).symm
     rw [fix] at ok
     exact ⟨fix,ok⟩
   · rintro ⟨fix,h⟩
     let b := fun y => u (.inl y)
     rw [fix]
-    refine ⟨fun p => A.args i (A.full b) (p,false),?_⟩
+    let d : A.Field → T := Sum.elim (A.full b) (fun _ => (A.old (A.c i).rhs).eval b)
+    refine ⟨d,?_⟩
     apply congrArg (A.key i)
     funext p
-    rcases p with ⟨(x|v|v|_),(_|_)⟩ <;> first | rfl | exact A.full_eq b v | exact h
+    rcases p with z|v|(_|_)
+    · rfl
+    · rw [demand,old,← Frames.sub_term,← Frames.sub_term,eval_sub]
+      exact (A.full_eq b v).symm
+    · rfl
+    · exact h
 
 end Spec
 end JCA.Restricted.Shallow

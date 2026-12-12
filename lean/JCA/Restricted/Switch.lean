@@ -7,7 +7,7 @@ open Maximal.Relax (terms root_mem)
 variable {X Y H : Type}
 
 namespace Spec
-variable {A : Spec X Y} [DecidableEq X] [DecidableEq Y]
+variable {A : Spec X Y} [DecidableEq Y]
 
 local notation "P" => A.program
 local notation "T" => A.program.Ty
@@ -45,7 +45,7 @@ theorem bare (b : Bool) : ∃ x, Q (A.port b) = hole x := by
     cases (Tree.node.inj a).1.symm.trans (Tree.node.inj d).1
 
 /-- A port is tested by one arm and filled by the *other*. Its value
-    when filled contains every data and gate column. -/
+    when filled contains every variable read by the other columns. -/
 theorem fresh {b : Bool} {x : H} (name : Q (A.port b) = hole x) (v : X ⊕ A.Gate) :
     ¬ occurs x (Q (A.atBase v)) := by
   obtain ⟨u,t,θ,e⟩ := (ok (!b)).1
@@ -53,9 +53,8 @@ theorem fresh {b : Bool} {x : H} (name : Q (A.port b) = hole x) (v : X ⊕ A.Gat
     have h := e (A.port (!(!b)))
     rw [fixed,Bool.not_not,name,eval] at h
     exact h
-  have lt := A.protected_value (!b) u v
-  rw [← A.read_base _ _ t,e,eq] at lt
-  exact fun occ => Nat.not_le_of_gt lt (occurs_size occ θ)
+  exact A.protected_value (!b) u v eq.symm
+    ((e _).symm.trans (A.read_base _ _ _ _))
 
 theorem overwrite {b : Bool} {x : H} (name : Q (A.port b) = hole x)
     (θ : H → T) (t : T) :
