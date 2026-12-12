@@ -6,3 +6,4 @@ import JCA.GroupRun.Tags
 import JCA.GroupRun.Ports
 import JCA.GroupRun.Gates
 import JCA.GroupRun.Render
+import JCA.GroupRun.Work
