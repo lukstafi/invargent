@@ -44,3 +44,4 @@ import JCA.Nested.Crossing
 import JCA.Tiling
 import JCA.Partition
 import JCA.Thesis
+import JCA.Colouring
