@@ -18,3 +18,4 @@ import JCA.BinaryCode.RoundTrip
 import JCA.BinaryCode.Controls
 import JCA.BinaryCode.Wide.Colour
 import JCA.BinaryCode.Wide.Answer
+import JCA.BinaryCode.Wide.Search
