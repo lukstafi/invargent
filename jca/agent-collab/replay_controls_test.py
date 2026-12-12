@@ -224,13 +224,24 @@ print("audit driver finished")
 
 
 def run_cli(args, *, cwd=HERE, env=None):
-    return subprocess.run(
-        [sys.executable, str(REPLAY_CONTROLS), *args],
+    child_env = dict(os.environ if env is None else env)
+    warning_parts = [p for p in child_env.get("PYTHONWARNINGS", "").split(",") if p]
+    warning_parts.append("error::ResourceWarning")
+    child_env["PYTHONWARNINGS"] = ",".join(warning_parts)
+    proc = subprocess.run(
+        [sys.executable, "-B", str(REPLAY_CONTROLS), *args],
         cwd=cwd,
-        env=env,
+        env=child_env,
         text=True,
         capture_output=True,
     )
+    # A file finalizer can raise without changing the child's exit status.
+    for line in proc.stderr.splitlines():
+        if line.startswith("ResourceWarning: unclosed file "):
+            raise AssertionError(
+                f"replay_controls.py leaked an open file: {line}\n{proc.stderr}"
+            )
+    return proc
 
 
 def test_modes_and_targeting(work, compiler, fixed_driver):
@@ -1990,6 +2001,70 @@ with TemporaryDirectory() as tmp:
         ), safepath_data["report"]
 
 
+def test_run_cli_leak_check(work):
+    # Negative control: a child that leaks an open file exits 0, yet run_cli
+    # fails on the ResourceWarning line emitted by the finalizer, while
+    # preserving caller env vars and non-leaking failing-child stderr.
+    clean_script = work / "clean_cli.py"
+    clean_script.write_text(
+        "import os\n"
+        "with open(__file__, encoding='utf-8'):\n"
+        "    pass\n"
+        "print(os.environ.get('RUN_CLI_PROBE', ''))\n",
+        encoding="utf-8",
+    )
+    failing_script = work / "failing_cli.py"
+    failing_script.write_text(
+        "import sys\n"
+        "print('expected cli failure', file=sys.stderr)\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    leaking_script = work / "leaking_cli.py"
+    leaking_script.write_text(
+        "leaked = open(__file__, encoding='utf-8')\n"
+        "del leaked\n",
+        encoding="utf-8",
+    )
+    saved_replay_controls = REPLAY_CONTROLS
+    try:
+        globals()["REPLAY_CONTROLS"] = clean_script
+        res = run_cli([])
+        assert res.returncode == 0, res
+        custom_env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+        custom_env["RUN_CLI_PROBE"] = "kept"
+        custom_env_before = dict(custom_env)
+        res_env = run_cli([], env=custom_env)
+        assert res_env.returncode == 0, res_env
+        assert res_env.stdout.strip() == "kept", res_env.stdout
+        assert custom_env == custom_env_before, "run_cli mutated caller env"
+
+        globals()["REPLAY_CONTROLS"] = failing_script
+        res_fail = run_cli([])
+        assert res_fail.returncode == 2, res_fail
+        assert "expected cli failure" in res_fail.stderr, res_fail.stderr
+
+        globals()["REPLAY_CONTROLS"] = leaking_script
+        for label, call_env in (
+            ("default env", None),
+            ("env without PYTHONWARNINGS", custom_env),
+            (
+                "env ignoring ResourceWarning",
+                dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
+            ),
+        ):
+            try:
+                run_cli([], env=call_env)
+            except AssertionError as exc:
+                assert "ResourceWarning: unclosed file " in str(exc), (label, exc)
+            else:
+                raise AssertionError(
+                    f"run_cli did not fail on a leaking child ({label})"
+                )
+    finally:
+        globals()["REPLAY_CONTROLS"] = saved_replay_controls
+
+
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)
     mod = importlib.util.module_from_spec(spec)
@@ -2019,6 +2094,7 @@ def main():
         test_ml_file_stale_export_and_timeout_cleanup(work, compiler)
         test_signed_status_and_launch_errors(work, compiler)
         test_stall_timeout(work, compiler, fixed_driver)
+        test_run_cli_leak_check(work)
         test_replay_all_registration()
 
     print(
