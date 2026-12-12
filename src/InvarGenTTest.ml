@@ -10944,6 +10944,81 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
         assert_witness_refusal
           (lat_header ^
            "let g h = match B with B -> True | A -> let _ = (match h with Wrap x -> id_cap x) in True"));
+      "#598: dead-arm witness chains" >::: (
+        let chain = "order P <= Q\n" in
+        let crown = "order P <= R, P <= S, Q <= R, Q <= S\n" in
+        let box order bounds =
+          order ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datacons MkP : Level P\n" ^
+          "datatype Box : order\n" ^
+          "datacons MkBox : ∀o, p" ^ bounds ^ ". Level o * Level p ⟶ Box p\n" in
+        let raise_level =
+          "external let raise_level : ∀p, q[p <= q]. Level p → Level q = \"fun x -> x\"\n" in
+        let use_p =
+          "external let use_p : ∀o[o <= P]. Level o → Bool = \"fun _ -> true\"\n" in
+        let levels = box chain "[o <= p]" ^ raise_level ^ use_p ^
+          "external let use_q : ∀o[o <= Q]. Level o → Bool = \"fun _ -> true\"\n" in
+        let crowns = box crown "[o <= p]" ^ raise_level ^ use_p ^
+          "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" in
+        let caps = "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datacons MkP : Cap P\n" ^
+          "datatype Box : lattice\n" ^
+          "datacons MkBox : ∀e, f[e <= f]. Cap e * Cap f ⟶ Box f\n" ^
+          "external let raise_cap : ∀f, g[f <= g]. Cap f → Cap g = \"fun x -> x\"\n" ^
+          "external let use_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" in
+        let shared bounds = box crown bounds ^
+          "external let use : ∀o, p, q[p <= q && o <= q && q <= R]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" in
+        let lift bounds = box chain bounds ^ use_p ^
+          "external let lift : ∀p, q[p <= q && q <= Q]. Level p → Level q = \"fun x -> x\"\n" in
+        let hidden_lift = lift "[o <= p && o <= Q]" in
+        let program header body =
+          header ^ "let g box = match B with B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> " ^ body ^ ")" in
+        let step first second =
+          "let z = " ^ first ^ " in (match True with True -> " ^ second ^ " z)" in
+        (* A match binder keeps the result index local across both checks.
+           A let binder can pin that index in the type substitution. *)
+        let local_step first second =
+          "match " ^ first ^ " with z -> (match True with True -> " ^ second ^ ")" in
+        let accept name header body =
+          name >:: (fun () ->
+            let source = program header body in
+            assert_cli_dead_arm_hint source;
+            with_nodeadcode false (fun () ->
+                let _, annot = infer_source source in
+                Checker.check_program annot;
+                ignore (compile_exported_ml
+                          ~run_suffix:"let () = assert (g (MkBox (MkP, MkP)))" annot))) in
+        let refuse name header body =
+          name >:: (fun () ->
+            assert_cli_dead_arm_located_refusal
+              ~expect:"cannot specialize opened existential witness" (program header body)) in
+        [
+          accept "visible raise" levels (step "raise_level y" "use_q");
+          refuse "hidden raise" levels (step "raise_level x" "use_q");
+          refuse "hidden raise below P" levels (step "raise_level x" "use_p");
+          accept "visible raise into crown" crowns (step "raise_level y" "crown");
+          refuse "hidden raise into crown" crowns (step "raise_level x" "crown");
+          refuse "hidden crown raise below P" crowns (step "raise_level x" "use_p");
+          accept "visible raise into complement" caps (step "raise_cap y" "need_comp");
+          refuse "hidden raise into complement" caps (step "raise_cap x" "need_comp");
+          refuse "hidden lattice raise below P" caps (step "raise_cap x" "use_p");
+          accept "shared upper bound" (shared "[o <= R]") "use x y";
+          refuse "missing upper bound" (shared "") "use x y";
+          accept "refine visible interval" (lift "[o <= p]") (step "lift y" "use_p");
+          accept "local raise" levels (local_step "raise_level y" "use_q z");
+          refuse "local hidden raise" levels (local_step "raise_level x" "use_p z");
+          accept "local raise into crown" crowns (local_step "raise_level y" "crown z");
+          refuse "local hidden crown raise" crowns (local_step "raise_level x" "use_p z");
+          accept "local raise into complement" caps (local_step "raise_cap y" "need_comp z");
+          refuse "local hidden lattice raise" caps (local_step "raise_cap x" "use_p z");
+          accept "refine local interval" (lift "[o <= p]") (local_step "lift y" "use_p z");
+          accept "hidden interval before refinement" hidden_lift (local_step "lift x" "True");
+          refuse "refine hidden interval" hidden_lift (local_step "lift x" "use_p z");
+        ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]
