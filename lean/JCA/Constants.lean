@@ -16,3 +16,4 @@ import JCA.Constants.Examples
 import JCA.Constants.Steps
 import JCA.Constants.Minimal
 import JCA.Constants.Relations
+import JCA.Constants.MaximalColours
