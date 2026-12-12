@@ -69,3 +69,4 @@ import JCA.Tandem.Meter
 import JCA.Tandem.Growth
 import JCA.Tandem.Probe
 import JCA.Tandem.Three
+import JCA.Tandem.Series
