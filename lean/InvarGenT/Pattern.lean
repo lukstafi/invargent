@@ -18,6 +18,7 @@ structure Ctor where
   Public : Type
   Hidden : Type
   result : Public → Ty
+  datatype : ∀ a, ∃ tag ts ns, result a = .data tag ts ns
   guard : Public → Hidden → Prop
   field : Public → Hidden → Fin arity → Ty
 
@@ -166,6 +167,7 @@ def pack : Ctor where
   Public := Int
   Hidden := Int
   result n := .data 0 [] [n]
+  datatype n := ⟨0, [], [n], rfl⟩
   guard n m := n = m ∧ 0 ≤ m
   field _ m _ := .int m
 

@@ -9,6 +9,7 @@ def box : Ctor where
   Public := Unit
   Hidden := Bool
   result _ := .data 1 [] []
+  datatype _ := ⟨1, [], [], rfl⟩
   guard _ _ := True
   field _ b _ := if b then .bool else .int 0
 
