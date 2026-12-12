@@ -4191,7 +4191,7 @@ let tests = "NumLogic" >::: [
     let q = make_q ~same_params:[[i; n]] ~unis:[i; n; m] [i; n; m] in
     let cmp_v = make_cmp q in
     let rows s = split_flatten ~cmp_v (numeric_formula s) in
-    let attempt ?(skip=0) env prem goal =
+    let attempt ?(skip=0) ?(validate=fun _ _ -> ()) env prem goal =
       let ctx = NumEnv.new_ctx ~nodeadcode:false env in
       let _, ineqn, _, _ = rows prem in
       NumAbdSimple.abd_simple ctx ~deadcode_unsat:(fun _ -> false)
@@ -4199,7 +4199,7 @@ let tests = "NumLogic" >::: [
         ~qcmp_v:q.cmp_v ~cmp_w:(order_rows cmp_v) ~orig_ren:(Hashtbl.create 0)
         ~upward_of:q.upward_of cmp_v q.uni_v ~bvs:(vars_of_list [i; n])
         ~xbvs:[] ~nonparam_vars:VarSet.empty ~branch_source_extrema:[]
-        ~discard:[] ~validation:[] ~validate:(fun _ _ -> ()) skip
+        ~discard:[] ~validation:[] ~validate skip
         (empty_state, [], [], Ints.empty) (0, ([], ([], ineqn), rows goal)) in
     let answer result =
       match result with
@@ -4248,6 +4248,19 @@ let tests = "NumLogic" >::: [
                 | exception Guard_search_limit _ -> ())) in
         assert_bool "later refusal attributes the probe"
           (guard_budget_intervened budget && List.memq Strategy.hidden_witness_bounds reached));
+      "a step timeout is inconclusive" >:: (fun () ->
+        let env = SearchWiring.num_env () in
+        let knobs = {env.knobs with abd_timeout_count = 1} in
+        (* Completion proves the goal but needs one more step to return.
+           The base candidate 1 ≤ n fails validation against n = 0. *)
+        let validate _ st =
+          ignore (satisfiable_exn ~state:st (numeric_formula "n = 0")) in
+        let run () = attempt ~validate {env with knobs}
+            "0 ≤ n ∧ n ≤ 2 m + 1" "0 ≤ m" in
+        assert_equal ~msg:"base refusal" JointAbd.Unsolved
+          (Strategy.without ["hidden_witness_bounds"] run);
+        assert_equal ~msg:"completed premise timed out" JointAbd.Out_of_budget
+          (Strategy.without [] run));
       "contradiction with the goal" >:: (fun () ->
         (* The base admits n = i = 1 and m = 1/2. Completion adds 1 ≤ m,
            which contradicts the goal only when the two are solved together. *)

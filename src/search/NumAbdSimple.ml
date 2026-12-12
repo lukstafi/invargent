@@ -539,10 +539,11 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
       match try_completed () with
       | JointAbd.Solved _ as answer -> answer
       | JointAbd.Unsolved | JointAbd.Out_of_budget
-      | exception (Terms.Contradiction _ | Projection_limit _ | Timeout
+      | exception (Terms.Contradiction _ | Projection_limit _
                   | NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted) ->
-        (* Only branch-local work starts over. The shared guard budget counts
-           failed probes too, and Guard_search_limit must escape (#472). *)
+        (* A step timeout must reach the handler below. Otherwise a failed
+           retry can turn it into a conclusive refusal. The shared guard
+           budget counts failed probes too (#472). *)
         candidates := 0;
         ctx.flags.deadcode <- false;
         (match ctx.retry, saved_retry_fuel with
