@@ -1,8 +1,8 @@
 import JCA.PureRun.Run
 
 namespace JCA.PureRun
-open Partition (Instance names_size constant_sum)
-open PurePin.Blocks (Port h margin stride atPort start_lo)
+open Partition (Instance constant_sum)
+open PurePin.Blocks (Port h margin stride atPort)
 open GroundPin (sum_append)
 
 def peak : List Nat → Nat
@@ -32,41 +32,76 @@ theorem sum_le {xs : List Nat} {b : Nat} (h : ∀ i ∈ xs, i ≤ b) : xs.sum �
     rw [List.sum_cons,List.length_cons,Nat.succ_mul,Nat.add_comm (_ * b)]
     exact Nat.add_le_add (h _ (.head _)) (ih (fun i hi => h i (.tail _ hi)))
 
-variable {R : Instance} (promise : R.Three)
-include promise
+variable {R : Instance}
 
-private theorem upper (i : R.Input) : atPort R i ≤ 5*unary R := by
-  have m : 1 ≤ R.groups := Nat.le_trans (Nat.succ_pos _) i.row.isLt
-  have cap : R.capacity ≤ R.groups * R.capacity := by
-    simpa only [Nat.one_mul] using Nat.mul_le_mul_right R.capacity m
+/-- The last target has highest position, even when an item may
+    weigh more than a bin. Empty groups have no targets. -/
+def tallest (R : Instance) :=
+  if R.groups = 0 then 0 else 2*(R.groups*stride R) + R.capacity
+
+private theorem upper (i : R.Input) : atPort R i ≤ tallest R := by
+  have nz : R.groups ≠ 0 := Nat.ne_of_gt (Nat.lt_of_le_of_lt (Nat.zero_le _) i.row.isLt)
   have row := Nat.mul_le_mul_right (stride R) i.row.isLt
   rw [Nat.succ_mul] at row
   have pos := i.pos.isLt
-  rw [atPort,PurePin.Blocks.start,margin,Nat.succ_mul,unary_eq,promise.number]
-  simp only [stride,Nat.mul_add,Nat.mul_one] at row ⊢
+  rw [atPort,PurePin.Blocks.start,margin,Nat.succ_mul,tallest,if_neg nz]
   omega
 
-theorem label_bound (x : Port R) : h R x ≤ 5*unary R := by
+theorem below (x : Port R) : h R x ≤ tallest R := by
   cases x with
   | hub | left | center => exact Nat.zero_le _
-  | target i => exact upper promise i
-  | right j => exact upper promise ⟨j,0⟩
+  | target i => exact upper i
+  | right j => exact upper ⟨j,0⟩
   | tip t =>
-    have nz := t.row.isLt
-    have m : 1 ≤ R.groups := by have := promise.number; omega
-    have cap : R.capacity ≤ R.groups * R.capacity := by
-      simpa only [Nat.one_mul] using Nat.mul_le_mul_right R.capacity m
-    have := (promise.range t.row).2
-    have := t.pos.isLt
-    rw [h,unary_eq]
+    have item : R.weight t.row ≤ R.groups * R.capacity := by
+      rw [←R.total]
+      exact in_sum (List.mem_map.mpr ⟨_,Partition.mem_names _,rfl⟩)
+    apply Nat.le_trans (Nat.le_trans (show t.pos.val+1 ≤ R.weight t.row from t.pos.isLt) item)
+    rw [tallest]
+    split
+    · rename_i z
+      simp [z]
+    · simp only [stride,Nat.mul_add,Nat.mul_one]
+      omega
+
+theorem attained (R : Instance) : ∃ x, h R x = tallest R := by
+  rw [tallest]
+  split
+  · exact ⟨.hub,rfl⟩
+  · rename_i nz
+    let j : R.Group := ⟨R.groups-1,by omega⟩
+    have row : j.val+1 = R.groups := by unfold j; simp; omega
+    have eq := congrArg (· * stride R) row
+    simp only [Nat.succ_mul] at eq
+    refine ⟨.target ⟨j,⟨R.capacity,Nat.lt_succ_self _⟩⟩,?_⟩
+    simp only [h,atPort,PurePin.Blocks.start,margin,Nat.succ_mul]
     omega
 
+theorem peak_eq (R : Instance) : peak (packet R).labels = tallest R := by
+  apply Nat.le_antisymm
+  · rw [labels_eq]
+    apply peak_le
+    intro i hi
+    obtain ⟨x,_,rfl⟩ := List.mem_map.mp hi
+    exact below x
+  · obtain ⟨x,hit⟩ := attained R
+    apply le_peak
+    rw [labels_eq,←hit]
+    exact List.mem_map.mpr ⟨x,List.mem_iff_getElem?.mpr ⟨_,inverse R x⟩,rfl⟩
+
+variable (promise : R.Three)
+include promise
+
 theorem max_height : peak (packet R).labels ≤ 5*unary R := by
-  rw [labels_eq]
-  apply peak_le
-  intro i hi
-  obtain ⟨x,_,rfl⟩ := List.mem_map.mp hi
-  exact label_bound promise x
+  rw [peak_eq,tallest]
+  split
+  · exact Nat.zero_le _
+  · rename_i nz
+    have cap : R.capacity ≤ R.groups * R.capacity := by
+      simpa only [Nat.one_mul] using Nat.mul_le_mul_right R.capacity (Nat.pos_of_ne_zero nz)
+    rw [unary_eq,promise.number]
+    simp only [stride,Nat.mul_add,Nat.mul_one]
+    omega
 
 theorem sum_upper : (packet R).labels.sum ≤ (2*unary R+1)*(5*unary R) := by
   rw [←width promise]
