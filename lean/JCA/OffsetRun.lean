@@ -77,3 +77,4 @@ import JCA.OffsetRun.CoupledProject
 import JCA.OffsetRun.CoupledCost
 import JCA.OffsetRun.CoupledOptimal
 import JCA.OffsetRun.CoupledMinimum
+import JCA.OffsetRun.CoupledForecast
