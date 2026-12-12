@@ -64,3 +64,4 @@ import JCA.Maximal
 import JCA.GroupRun
 import JCA.Offsets
 import JCA.PairWords
+import JCA.Twice.System
