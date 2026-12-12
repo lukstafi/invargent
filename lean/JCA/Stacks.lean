@@ -27,3 +27,4 @@ import JCA.Stacks.Estimates
 import JCA.Stacks.Maximal
 import JCA.Stacks.Replay
 import JCA.Stacks.Scratch
+import JCA.Stacks.Private
