@@ -22,3 +22,4 @@ import JCA.FixedSamples.PaletteRun
 import JCA.FixedSamples.InputRun
 import JCA.FixedSamples.Execute
 import JCA.FixedSamples.Quartic
+import JCA.FixedSamples.Examples
