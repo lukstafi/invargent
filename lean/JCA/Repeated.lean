@@ -20,3 +20,6 @@ import JCA.Repeated.Grammar
 import JCA.Repeated.Colors
 import JCA.Repeated.Agreement
 import JCA.Repeated.Shift
+import JCA.Repeated.Machine
+import JCA.Repeated.Records
+import JCA.Repeated.Readback
