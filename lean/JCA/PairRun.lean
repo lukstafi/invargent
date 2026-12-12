@@ -15,3 +15,5 @@ import JCA.PairRun.Eliminate
 import JCA.PairRun.Flat
 import JCA.PairRun.Explicit
 import JCA.PairRun.Fixed
+import JCA.PairRun.Counts
+import JCA.PairRun.Lower
