@@ -19,3 +19,7 @@ import InvarGenT.Multi.Plan
 import InvarGenT.Multi.Optimize
 import InvarGenT.Multi.Prime
 import InvarGenT.Multi.Coupled
+import InvarGenT.Multi.Frontier
+import InvarGenT.Multi.Literal
+import InvarGenT.Multi.Normal
+import InvarGenT.Multi.Optimal
