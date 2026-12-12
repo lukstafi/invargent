@@ -26,16 +26,20 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 diffing, target matching under the lexer's aliases (checked against
 src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
 locale independence, invalid UTF-8 on normal and timeout paths, binary Git
-reads, `invargent_rev` dirty-tree scope, and an AST guard over `evaluate.py`), and CLI selection validation for
+reads, `invargent_rev` dirty-tree scope, `parity_tally.load_fixtures`,
+`bench/liquid/check.py`, `read_text`, and an AST guard over `evaluate.py`,
+`parity_tally.py`, `liquid/check.py`, and `doc/icfp27/gen_numbers.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, `floor_division.py`, and
 `setup.sh` (one-solver modes, unsupported-platform exit rules, and argument
 refusal, run against stub tools on PATH).
 With CI's warning setting, the smoke wrappers read only lines beginning
-with `ResourceWarning: unclosed file ` in these two drivers' stderr.
+with `ResourceWarning: unclosed file ` in `evaluate.py`, `floor_division.py`,
+and `gen_numbers.py`'s stderr.
 Outside scope: running the full benchmark manifest and live Eldarica and
 Golem runs.
 """
 import ast
+import codecs
 import collections
 import contextlib
 import csv
@@ -68,6 +72,7 @@ COMPARE_PY = os.path.join(BENCH_DIR, "compare.py")
 EVALUATE_PY = os.path.join(BENCH_DIR, "evaluate.py")
 FLOOR_PY = os.path.join(BENCH_DIR, "floor_division.py")
 GEN_NUMBERS_PY = os.path.join(ROOT, "doc", "icfp27", "gen_numbers.py")
+LIQUID_CHECK_PY = os.path.join(BENCH_DIR, "liquid", "check.py")
 PARITY_TALLY_PY = os.path.join(BENCH_DIR, "parity_tally.py")
 SETUP_SH = os.path.join(BENCH_DIR, "setup.sh")
 sys.path.insert(0, BENCH_DIR)
@@ -107,9 +112,7 @@ def temp_parent():
     return parent if parent and os.path.isdir(parent) else None
 
 
-def read_text(path):
-    with open(path) as f:
-        return f.read()
+read_text = evaluate.read_text
 
 
 def read_csv_rows(path):
@@ -124,14 +127,14 @@ def run_compare(baseline, rerun, *extra_args):
     )
 
 
-def run_bench(script, cli_args, env):
+def run_bench(script, cli_args, env, *, timeout=180):
     proc = subprocess.run(
         [sys.executable, "-B", script] + cli_args,
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=timeout,
     )
     # A file finalizer can raise without changing the child's exit status.
     if any(line.startswith("ResourceWarning: unclosed file ")
@@ -152,7 +155,7 @@ def _parse_tex_macros(tex_text):
     return dict(re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text))
 
 
-def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
+def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out", env=None):
     fake_root = os.path.join(tmp, "root")
     results_dir = os.path.join(fake_root, "bench", "results")
     if not os.path.isdir(results_dir):
@@ -168,9 +171,8 @@ def _gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
         f.write(raw_csv)
     out_dir = os.path.join(tmp, out_name)
     os.makedirs(out_dir, exist_ok=True)
-    proc = subprocess.run(
-        [sys.executable, "-B", GEN_NUMBERS_PY, "--root", fake_root, "--out", out_dir],
-        capture_output=True, text=True, timeout=60,
+    proc = run_bench(
+        GEN_NUMBERS_PY, ["--root", fake_root, "--out", out_dir], env, timeout=60
     )
     return proc, out_dir
 
@@ -746,6 +748,82 @@ class CompareTest(unittest.TestCase):
         self.assertNotEqual(bad_schema.returncode, 0)
         self.assertIn("strategy column", bad_schema.stderr)
 
+    def test_ablation_mode_header_reported_once(self):
+        body = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail,time\n"
+            'p,none,,h1,accepts,"reached: a",0.10\n'
+            "p,a,,h1,same,,0.10\n"
+            'q,none,,h2,accepts,"reached: a",0.20\n'
+            "q,a,,h2,same,,0.20\n"
+        )
+        reached = "# ablation_mode: reached\n" + body
+        full = "# ablation_mode: full\n" + body
+
+        # Matching modes emit no mode warning and preserve summary lines.
+        for extra_args in ((), ("--ablation",)):
+            for mode_name, mode_csv in (("reached", reached), ("full", full)):
+                with self.subTest(case="matching", mode=mode_name, extra_args=extra_args):
+                    proc_same = self.compare(mode_csv, mode_csv, *extra_args)
+                    self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
+                    self.assertNotIn("Ablation mode changed:", proc_same.stdout)
+                    self.assertIn("No row differences.", proc_same.stdout)
+
+                    proc_time = self.compare(
+                        mode_csv, mode_csv.replace("0.10", "0.15"), *extra_args
+                    )
+                    self.assertEqual(proc_time.returncode, 0, proc_time.stderr)
+                    self.assertNotIn("Ablation mode changed:", proc_time.stdout)
+                    self.assertIn("Only timings changed.", proc_time.stdout)
+
+        # Mismatched modes report once and suppress both summary lines.
+        for extra_args in ((), ("--ablation",)):
+            with self.subTest(case="mismatch_identical", extra_args=extra_args):
+                proc_diff = self.compare(reached, full, *extra_args)
+                self.assertEqual(proc_diff.returncode, 0, proc_diff.stderr)
+                self.assertEqual(
+                    proc_diff.stdout.count("Ablation mode changed: 'reached' -> 'full'"),
+                    1,
+                )
+                self.assertIn(
+                    "Pairs with input warnings or non-timing differences: 0.",
+                    proc_diff.stdout,
+                )
+                self.assertNotIn("No row differences.", proc_diff.stdout)
+                self.assertNotIn("Only timings changed.", proc_diff.stdout)
+
+            with self.subTest(case="mismatch_timing", extra_args=extra_args):
+                proc_timing = self.compare(
+                    reached, full.replace("0.10", "0.15"), *extra_args
+                )
+                self.assertEqual(proc_timing.returncode, 0, proc_timing.stderr)
+                self.assertEqual(
+                    proc_timing.stdout.count("Ablation mode changed: 'reached' -> 'full'"),
+                    1,
+                )
+                self.assertIn("Pairs with timing differences: 2.", proc_timing.stdout)
+                self.assertNotIn("Only timings changed.", proc_timing.stdout)
+                self.assertNotIn("No row differences.", proc_timing.stdout)
+
+        # Missing # ablation_mode: on one side reports once and suppresses summary lines.
+        with self.subTest(case="missing_one_side"):
+            proc_legacy = self.compare(body, reached)
+            self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
+            self.assertEqual(
+                proc_legacy.stdout.count("Ablation mode changed: None -> 'reached'"), 1
+            )
+            self.assertNotIn("No row differences.", proc_legacy.stdout)
+            self.assertNotIn("Only timings changed.", proc_legacy.stdout)
+
+        # Duplicate # ablation_mode: header fails closed.
+        with self.subTest(case="duplicate_header"):
+            dup = "# ablation_mode: reached\n# ablation_mode: full\n" + body
+            proc_dup = self.compare(reached, dup)
+            self.assertNotEqual(proc_dup.returncode, 0)
+            self.assertIn("duplicate provenance header key 'ablation_mode'", proc_dup.stderr)
+            self.assertEqual(proc_dup.stdout, "")
+
 
 class ResultsMarkdownTest(unittest.TestCase):
     def test_checker_answer_and_solver_verdicts(self):
@@ -765,6 +843,84 @@ class ResultsMarkdownTest(unittest.TestCase):
         self.assertEqual(cells["answer solves clauses"], "passes")
         self.assertEqual(cells["answer solves clauses (Int)"], "undecided")
         self.assertEqual(cells["spacer"], "timeout")
+
+    def test_ablation_tables_escape_cells(self):
+        # Every cell in both ablation.md tables goes through markdown_cell,
+        # escaping backslashes before pipes so `\|` renders as `\\\|`.
+        strat = r"strat\a|b\|c"
+        desc = r"proposes a \ b | c \| d"
+        prog = r"prog\a|b\|c"
+        tier = r"tier\1|2\|3"
+        verdict = r"accepts \ | \|"
+        outcome = r"rejects \ | \|"
+        first_outcome = r"timeout \ | \|"
+        nc_outcome = r"nc \ | \|"
+        all_outcome = r"all \ | \|"
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-ablation-escape-", dir=temp_parent()
+        ) as scratch:
+            csv_path = os.path.join(scratch, "ablation.csv")
+            cols = list(evaluate.ABLATION_REQUIRED_COLS) + ["first_outcome"]
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write(f"# strategies: {strat}\n")
+                w = csv.DictWriter(f, fieldnames=cols)
+                w.writeheader()
+                base_row = {
+                    "program": prog,
+                    "tier": tier,
+                    "time": "0.10",
+                    "baseline": verdict,
+                    "baseline_time": "0.10",
+                    "detail": "",
+                    "budget_hints": "",
+                    "flags": "",
+                    "fixture_sha256": "abc",
+                    "tags": "",
+                    "first_outcome": "",
+                }
+                w.writerow({**base_row, "strategy": "none", "outcome": verdict,
+                            "detail": f"reached: {strat}"})
+                w.writerow({**base_row, "strategy": strat, "outcome": outcome,
+                            "first_outcome": first_outcome})
+                w.writerow({**base_row, "strategy": evaluate.NO_CYCLES_VARIANT,
+                            "outcome": nc_outcome})
+                w.writerow({**base_row, "strategy": "all", "outcome": all_outcome})
+
+            fake_proc = types.SimpleNamespace(stdout=f"{strat} {desc}\n".encode("utf-8"))
+            with mock.patch.object(evaluate.subprocess, "run", return_value=fake_proc), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                evaluate.render_ablation(
+                    scratch, ["invargent: deadbeef", f"strategies: {strat}"]
+                )
+            md = evaluate.read_text(os.path.join(scratch, "ablation.md"))
+
+        self.assertIn(
+            "## Strategies\n\n"
+            "| strategy | what it proposes | programs reaching it | programs changed | changes |\n"
+            "|---|---|---|---|---|\n"
+            r"| strat\\a\|b\\\|c | proposes a \\ b \| c \\\| d | 1 | 1 "
+            r"| prog\\a\|b\\\|c (rejects \\ \| \\\|, rechecked: first timeout \\ \| \\\|) |"
+            "\n"
+            r"| no_cycles | disable the Cycles plugin (-no_cycles) | 1 | 1 "
+            r"| prog\\a\|b\\\|c (nc \\ \| \\\|) |"
+            "\n"
+            r"| all | every strategy off | 1 | 1 "
+            r"| prog\\a\|b\\\|c (all \\ \| \\\|) |"
+            "\n",
+            md,
+        )
+        self.assertIn(
+            "## Programs that change\n\n"
+            "| program | tier | default run | time (s) | strategies it needs | no_cycles | all off |\n"
+            "|---|---|---|---|---|---|---|\n"
+            r"| prog\\a\|b\\\|c | tier\\1\|2\\\|3 | accepts \\ \| \\\| | 0.10 "
+            r"| strat\\a\|b\\\|c (rejects \\ \| \\\|, rechecked: first timeout \\ \| \\\|) "
+            r"| nc \\ \| \\\| | all \\ \| \\\| |"
+            "\n",
+            md,
+        )
 
 
 class ResultsSignatureTest(unittest.TestCase):
@@ -3437,6 +3593,154 @@ class EntryAnyControlsTest(unittest.TestCase):
                 f"fresh binder {bound_raw!r} captured free {free_v0!r}",
             )
 
+    def test_smt_quoted_and_bare_binders(self):
+        def norm(text):
+            sexps = evaluate._smt_parse_sexps(text)
+            self.assertEqual(len(sexps), 1)
+            return evaluate._smt_alpha_normalize(sexps[0])
+
+        # 1. Bare and quoted simple symbols resolve to the same binder in both
+        #    directions across forall, exists, and let.
+        for head, canonical in (
+            ("forall", "(forall ((|_v0| Int)) (= |_v0| 0))"),
+            ("exists", "(exists ((|_v0| Int)) (= |_v0| 0))"),
+        ):
+            for text in (
+                f"({head} ((x Int)) (= x 0))",
+                f"({head} ((x Int)) (= |x| 0))",
+                f"({head} ((|x| Int)) (= x 0))",
+                f"({head} ((|x| Int)) (= |x| 0))",
+                f"({head} ((i_n~2561 Int)) (= |i_n~2561| 0))",
+                f"({head} ((|i_n~2561| Int)) (= i_n~2561 0))",
+                f"({head} ((|_v0| Int)) (= _v0 0))",
+                f"({head} ((_v0 Int)) (= |_v0| 0))",
+            ):
+                with self.subTest(form=text):
+                    self.assertEqual(norm(text), canonical)
+
+        let_canonical = "(let ((|_v0| 1)) (= |_v0| 0))"
+        for text in (
+            "(let ((x 1)) (= x 0))",
+            "(let ((x 1)) (= |x| 0))",
+            "(let ((|x| 1)) (= x 0))",
+            "(let ((|x| 1)) (= |x| 0))",
+        ):
+            with self.subTest(form=text):
+                self.assertEqual(norm(text), let_canonical)
+
+        # Binder ordering uses first occurrence across spellings.
+        self.assertEqual(
+            norm("(forall ((x Int) (|y| Int)) (= |y| |x|))"),
+            norm("(forall ((a Int) (b Int)) (= a b))"),
+        )
+
+        # 2. Shadowing, restoration, and parallel let across spellings.
+        self.assertEqual(
+            norm("(forall ((x Int)) (and (forall ((|x| Int)) (= x |x|)) (= |x| 0)))"),
+            norm("(forall ((a Int)) (and (forall ((b Int)) (= b b)) (= a 0)))"),
+        )
+        self.assertEqual(
+            norm("(forall ((|x| Int)) (and (exists ((x Int)) (= |x| x)) (= x 0)))"),
+            norm("(forall ((a Int)) (and (exists ((b Int)) (= b b)) (= a 0)))"),
+        )
+        self.assertEqual(
+            norm("(forall ((|x| Int)) (let ((x (+ x 1)) (|y| |x|)) (+ |x| y)))"),
+            norm("(forall ((a Int)) (let ((b (+ a 1)) (c a)) (+ b c)))"),
+        )
+
+        # 3. Duplicate binders across bare and quoted spellings fail closed.
+        for dup in (
+            "(forall ((x Int) (|x| Int)) (= x 0))",
+            "(forall ((|x| Int) (x Int)) (= x 0))",
+            "(exists ((x Int) (|x| Int)) (= x 0))",
+            "(let ((x 1) (|x| 2)) x)",
+            "(let ((|x| 1) (x 2)) |x|)",
+        ):
+            with self.subTest(duplicate=dup):
+                with self.assertRaisesRegex(ValueError, "duplicate SMT-LIB"):
+                    norm(dup)
+
+        # 4. Non-simple quoted symbols stay distinct from numerals, decimals,
+        #    bitvectors, keywords, strings, reserved words, and simple symbols.
+        untouched_cases = [
+            ("(forall ((|0| Int)) (= |0| 0))", "(forall ((|_v0| Int)) (= |_v0| 0))"),
+            ("(forall ((|1.5| Real)) (= |1.5| 1.5))", "(forall ((|_v0| Real)) (= |_v0| 1.5))"),
+            ("(forall ((|#b01| (_ BitVec 2))) (= |#b01| #b01))",
+             "(forall ((|_v0| (_ BitVec 2))) (= |_v0| #b01))"),
+            ("(forall ((|:k| Int)) (f |:k| :k))", "(forall ((|_v0| Int)) (f |_v0| :k))"),
+            ('(forall ((|"s"| String)) (= |"s"| "s"))',
+             '(forall ((|_v0| String)) (= |_v0| "s"))'),
+            ("(forall ((|forall| Int)) (forall ((x Int)) (= |forall| |x|)))",
+             "(forall ((|_v0| Int)) (forall ((|_v1| Int)) (= |_v0| |_v1|)))"),
+            ("(forall ((|let| Int)) (let ((x |let|)) (= |x| |let|)))",
+             "(forall ((|_v0| Int)) (let ((|_v1| |_v0|)) (= |_v1| |_v0|)))"),
+            ("(forall ((|forall| Int)) (f |forall| forall))",
+             "(forall ((|_v0| Int)) (f |_v0| forall))"),
+            ("(forall ((|a b| Int)) (= |a b| a))", "(forall ((|_v0| Int)) (= |_v0| a))"),
+            ("(forall ((|i#1| Int)) (= |i#1| |i#2|))",
+             "(forall ((|_v0| Int)) (= |_v0| |i#2|))"),
+            ("(forall ((|x\n| Int)) (= |x\n| x))", "(forall ((|_v0| Int)) (= |_v0| x))"),
+            ("(forall ((x Int)) (= x |x\n|))", "(forall ((|_v0| Int)) (= |_v0| |x\n|))"),
+            ("(forall ((x Int) (|x\n| Int)) (= |x| |x\n|))",
+             "(forall ((|_v0| Int) (|_v1| Int)) (= |_v0| |_v1|))"),
+        ]
+        for text, expected in untouched_cases:
+            with self.subTest(untouched=text):
+                self.assertEqual(norm(text), expected)
+
+        # Bare token with trailing newline is not a valid simple symbol binder.
+        with self.assertRaisesRegex(ValueError, "malformed SMT-LIB forall binder"):
+            evaluate._smt_alpha_normalize(["forall", [["x\n", "Int"]], ["=", "x\n", "0"]])
+
+        # 5. Printed free symbols and sort symbols keep their original spelling,
+        #    while free `_v0` / `|_v0|` in sorts still blocks `|_v0|` reuse.
+        self.assertEqual(
+            norm("(forall ((x Int)) (= |x| |y|))"),
+            "(forall ((|_v0| Int)) (= |_v0| |y|))",
+        )
+        self.assertEqual(
+            norm("(forall ((|x| Int)) (= x y))"),
+            "(forall ((|_v0| Int)) (= |_v0| y))",
+        )
+        self.assertNotEqual(
+            norm("(forall ((x Int)) (= |x| |y|))"),
+            norm("(forall ((x Int)) (= x y))"),
+        )
+        self.assertEqual(
+            norm("(forall ((x |_v0|)) (= |x| 0))"),
+            "(forall ((|_v1| |_v0|)) (= |_v1| 0))",
+        )
+        self.assertEqual(
+            norm("(forall ((|x| _v0)) (= x 0))"),
+            "(forall ((|_v1| _v0)) (= |_v1| 0))",
+        )
+        # Sort operand of `(as ident sort)` is never captured by a term binder,
+        # and still reserves its symbol against fresh binder generation.
+        self.assertEqual(
+            norm("(forall ((S Int)) (= (as c |S|) c))"),
+            "(forall ((|_v0| Int)) (= (as c |S|) c))",
+        )
+        self.assertEqual(
+            norm("(forall ((|S| Int)) (= (as c S) c))"),
+            "(forall ((|_v0| Int)) (= (as c S) c))",
+        )
+        self.assertEqual(
+            norm("(forall ((x Int)) (= (as c |_v0|) c))"),
+            "(forall ((|_v1| Int)) (= (as c |_v0|) c))",
+        )
+
+        # 6. File-level clauses_of agrees when binder and body quoting differ.
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-clauses-quote-", dir=temp_parent()
+        ) as work:
+            bare_file = os.path.join(work, "bare.smt2")
+            mixed_file = os.path.join(work, "mixed.smt2")
+            with open(bare_file, "w", encoding="utf-8") as f:
+                f.write("(assert (forall ((x Int) (y Int)) (=> (<= x y) (|pre_f| x y))))\n")
+            with open(mixed_file, "w", encoding="utf-8") as f:
+                f.write("(assert (forall ((|x| Int) (y Int)) (=> (<= x |y|) (|pre_f| |x| y))))\n")
+            self.assertEqual(evaluate.clauses_of(bare_file), evaluate.clauses_of(mixed_file))
+
     def test_entry_any_live_unconstrained_root_no_change(self):
         # capped_climb has an unconstrained root whose two exports differ only
         # in fresh binder numbers (#314).
@@ -5747,16 +6051,30 @@ class ParityTallyTest(unittest.TestCase):
                         log.write(json.dumps(argv) + "\\n")
                     gadt = argv[-1]
                     name = gadt[:-5]
-                    is_new = "-new_search" in argv
+                    # Model the post-switch default: flagless runs new search,
+                    # and explicit -old_search / -new_search apply left-to-right.
+                    is_old = False
+                    for flag in argv:
+                        if flag == "-old_search":
+                            is_old = True
+                        elif flag == "-new_search":
+                            is_old = False
+                    is_new = not is_old
                     with open({mode_file!r}, encoding="utf-8") as f:
                         mode = f.read().strip()
                     if mode == "missing_gadti":
                         sys.exit(0)
-                    if mode in ("unknown_option", "warned_unknown_option") and is_new:
-                        if mode == "warned_unknown_option":
-                            print("sys:1: ResourceWarning: unclosed file", file=sys.stderr)
-                        print("fake_invargent: unknown option '-new_search'.", file=sys.stderr)
-                        sys.exit(2)
+                    if mode in ("unknown_option", "warned_unknown_option"):
+                        bad_flag = (
+                            "-old_search" if "-old_search" in argv
+                            else "-new_search" if "-new_search" in argv
+                            else None
+                        )
+                        if bad_flag is not None:
+                            if mode == "warned_unknown_option":
+                                print("sys:1: ResourceWarning: unclosed file", file=sys.stderr)
+                            print(f"fake_invargent: unknown option '{{bad_flag}}'.", file=sys.stderr)
+                            sys.exit(2)
                     if mode == "lookalike" and is_new:
                         print("fake_invargent: unknown option '-new_search'.")
                         print("No answer in num: numerical abduction failed")
@@ -5874,12 +6192,12 @@ class ParityTallyTest(unittest.TestCase):
                 self.assertEqual(argv[idx + 1], expected_ct, argv)
                 variants.append((prog, argv[idx + 2:-1]))
             self.assertEqual(variants, [
-                ("broader_guard", []),
+                ("broader_guard", ["-old_search"]),
                 ("broader_guard", ["-new_search"]),
-                ("moving_interval_guard", []),
+                ("moving_interval_guard", ["-old_search"]),
                 ("moving_interval_guard", ["-new_search"]),
-                ("liquid_bsearch_simpler_exact", []),
-                ("liquid_bsearch_simpler_exact", ["-no_check"]),
+                ("liquid_bsearch_simpler_exact", ["-old_search"]),
+                ("liquid_bsearch_simpler_exact", ["-old_search", "-no_check"]),
                 ("liquid_bsearch_simpler_exact", ["-new_search"]),
                 ("liquid_bsearch_simpler_exact", ["-new_search", "-no_check"]),
             ])
@@ -5927,8 +6245,8 @@ class ParityTallyTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("tool error on fixture(s): broader_guard", bad.stderr)
 
-            # Negative control: compiler rejecting -new_search as an unknown
-            # option is a tool error, not a search regression, also when a
+            # Negative control: compiler rejecting -old_search or -new_search as an
+            # unknown option is a tool error, not a search regression, also when a
             # runtime warning precedes the option error on stderr.
             for mode in ("unknown_option", "warned_unknown_option"):
                 with self.subTest(mode=mode):
@@ -6007,10 +6325,11 @@ class ParityTallyTest(unittest.TestCase):
 
             proc, calls, rows, out_new = tally("new", "before")
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            # Every invocation is the new search's; the default search never runs.
+            # Every invocation is the new search's; the old search never runs.
             self.assertEqual(len(calls), 4)
             for argv in calls:
                 self.assertIn("-new_search", argv)
+                self.assertNotIn("-old_search", argv)
             self.assertEqual(calls[-1][-3:-1], ["-new_search", "-no_check"])
             self.assertIn("# search: new", read_text(out_new))
             self.assertIn("Tally of the new search alone (3 fixtures; ", proc.stdout)
@@ -6064,7 +6383,9 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(len(calls), 4)
             for argv in calls:
+                self.assertIn("-old_search", argv)
                 self.assertNotIn("-new_search", argv)
+            self.assertEqual(calls[-1][-3:-1], ["-old_search", "-no_check"])
             self.assertEqual(rows["broader_guard"]["outcome"], "accepts")
             self.assertEqual(rows["broader_guard"]["old_suite_max_pass_count"], "8")
             for row in rows.values():
@@ -6106,10 +6427,11 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("verdict changed: new_outcome ('rejects' -> 'accepts')", mixed_verdict.stdout)
             self.assertIn("Pairs with input warnings or non-timing differences: 1.", mixed_verdict.stdout)
 
-            # A one-search tool error still fails the tally.
-            proc, calls, rows, out = tally("new", "unknown_option")
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("tool error on fixture(s): broader_guard", proc.stderr)
+            # A one-search tool error still fails the tally on either side.
+            for side in ("new", "old"):
+                proc, calls, rows, out = tally(side, "unknown_option")
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("tool error on fixture(s): broader_guard", proc.stderr)
 
 
 class DoctestTest(unittest.TestCase):
@@ -6189,6 +6511,24 @@ class ResourceWarningWrapperTest(unittest.TestCase):
                         else:
                             run_bench(script, [], env)
                     self.assertEqual(procs[0].returncode, 0, procs[0].stderr)
+
+    def test_gen_numbers_wrapper_raises_on_unclosed_file_warning(self):
+        env = dict(os.environ, PYTHONWARNINGS="error::ResourceWarning")
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-leak-", dir=temp_parent()
+        ) as scratch:
+            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src:
+                raw_csv = src.read()
+            proc, _ = _gen_numbers_on_raw(scratch, raw_csv, env=env)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            leaking = os.path.join(scratch, "leaking_gen_numbers.py")
+            with open(leaking, "w", encoding="utf-8") as f:
+                f.write("leaked = open(__file__, encoding='utf-8')\ndel leaked\n")
+            with mock.patch.object(sys.modules[__name__], "GEN_NUMBERS_PY", leaking):
+                with self.assertRaises(AssertionError) as caught:
+                    _gen_numbers_on_raw(scratch, raw_csv, out_name="out-leak", env=env)
+            self.assertIn("ResourceWarning: unclosed file ", str(caught.exception))
 
 
 class ToolOutputDecodingTest(unittest.TestCase):
@@ -6278,7 +6618,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 self.assertEqual(evaluate.strategies(), ["strat_a"])
                 evaluate.render_ablation(scratch, ["invargent: deadbeef", "strategies: strat_a"])
             md = evaluate.read_text(os.path.join(scratch, "ablation.md"))
-            self.assertIn("→ desc \\xff", md)
+            self.assertIn(r"| strat_a | → desc \\xff |", md)
 
     def test_invargent_rev_reads_git_output_as_bytes(self):
         with tempfile.TemporaryDirectory(
@@ -6407,17 +6747,13 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 self.assertTrue(payload["csv_has_utf8_arrow"])
         self.assertTrue(tested_c)
 
-    def test_evaluate_has_no_locale_default_text_io_ast(self):
-        """Static guard over bench/evaluate.py only.
+    def _text_io_ast_violations(self, path):
+        tree = ast.parse(evaluate.read_text(path), filename=path)
+        parents = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
 
-        Checks every `open(...)` call whose mode is not a string literal
-        containing 'b' (requiring a non-None `encoding` keyword) and every
-        `subprocess.{run,Popen,check_output,check_call,call}` call (forbidding
-        `text`, `universal_newlines`, `encoding`, and `errors` keywords so all
-        captured output decodes through `decode_output`). Does not inspect
-        other modules under bench/ or dynamic wrappers around open/subprocess.
-        """
-        tree = ast.parse(evaluate.read_text(EVALUATE_PY), filename=EVALUATE_PY)
         violations = []
         subproc_fns = {"run", "Popen", "check_output", "check_call", "call"}
         forbidden_subproc_kw = {"text", "universal_newlines", "encoding", "errors"}
@@ -6426,6 +6762,9 @@ class ToolOutputDecodingTest(unittest.TestCase):
             if not isinstance(node, ast.Call):
                 continue
             if isinstance(node.func, ast.Name) and node.func.id == "open":
+                parent = parents.get(node)
+                if not (isinstance(parent, ast.withitem) and parent.context_expr is node):
+                    violations.append(f"L{node.lineno}: open() outside with statement")
                 mode_node = node.args[1] if len(node.args) >= 2 else None
                 for kw in node.keywords:
                     if kw.arg == "mode":
@@ -6437,10 +6776,14 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 )
                 if not is_binary:
                     enc_kw = next((kw for kw in node.keywords if kw.arg == "encoding"), None)
-                    if enc_kw is None or (
-                        isinstance(enc_kw.value, ast.Constant) and enc_kw.value.value is None
-                    ):
+                    if enc_kw is None:
                         violations.append(f"L{node.lineno}: open() without encoding=")
+                    elif isinstance(enc_kw.value, ast.Constant):
+                        val = enc_kw.value.value
+                        if not isinstance(val, str) or codecs.lookup(val).name != "utf-8":
+                            violations.append(
+                                f"L{node.lineno}: open() with non-UTF-8 encoding={val!r}"
+                            )
             elif (
                 isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name)
@@ -6454,8 +6797,202 @@ class ToolOutputDecodingTest(unittest.TestCase):
                     violations.append(
                         f"L{node.lineno}: subprocess.{node.func.attr}() with {', '.join(bad)}"
                     )
+        return violations
 
-        self.assertEqual(violations, [], "\n".join(violations))
+    def test_evaluate_has_no_locale_default_text_io_ast(self):
+        """Static guard over the closed four-script allowlist.
+
+        Inspects only `bench/evaluate.py`, `bench/parity_tally.py`,
+        `bench/liquid/check.py`, and `doc/icfp27/gen_numbers.py`. For every
+        direct `open(...)` call, requires it to be the context expression of a
+        `with` item and, unless its mode is a string literal containing 'b',
+        requires an `encoding` keyword whose literal value (when constant) is
+        UTF-8. For every `subprocess.{run,Popen,check_output,check_call,call}`
+        call, forbids `text`, `universal_newlines`, `encoding`, and `errors`
+        keywords so captured tool output decodes through `decode_output`.
+        Deliberately does not inspect other modules, `pathlib.Path` I/O,
+        dynamic wrappers around `open`/`subprocess`, or non-literal encoding
+        expressions.
+        """
+        allowlist = (
+            EVALUATE_PY,
+            PARITY_TALLY_PY,
+            LIQUID_CHECK_PY,
+            GEN_NUMBERS_PY,
+        )
+        for path in allowlist:
+            with self.subTest(path=os.path.relpath(path, ROOT)):
+                violations = self._text_io_ast_violations(path)
+                self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_parity_tally_load_fixtures_decodes_utf8_and_invalid_bytes(self):
+        probe = textwrap.dedent(
+            r"""
+            import json, os, sys, tempfile
+            sys.path.insert(0, sys.argv[1])
+            import parity_tally
+
+            with tempfile.TemporaryDirectory() as scratch:
+                ok_exe = os.path.join(scratch, "ok_flags")
+                with open(ok_exe, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"#!{sys.executable}\n"
+                        "import sys\n"
+                        "sys.stdout.buffer.write("
+                        "b'program\\tin_suite\\tin_manifest\\tflags\\texpected_rejection\\tmust_decide\\r\\n'"
+                        "b'demo\\tactive\\t1\\t\\tnote \\xe2\\x86\\x92 \\xff\\t0\\r\\n')\n"
+                    )
+                os.chmod(ok_exe, 0o755)
+                rows = parity_tally.load_fixtures(
+                    check_flags_exe=ok_exe, suite_path="s", manifest_path="m"
+                )
+
+                bad_exe = os.path.join(scratch, "bad_flags")
+                with open(bad_exe, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"#!{sys.executable}\n"
+                        "import sys\n"
+                        "sys.stderr.buffer.write(b'boom \\xe2\\x86\\x92 \\xff\\n')\n"
+                        "sys.exit(2)\n"
+                    )
+                os.chmod(bad_exe, 0o755)
+                err_msg = None
+                try:
+                    parity_tally.load_fixtures(
+                        check_flags_exe=bad_exe, suite_path="s", manifest_path="m"
+                    )
+                except RuntimeError as exc:
+                    err_msg = str(exc)
+
+            print(json.dumps({"rows": rows, "err_msg": err_msg}))
+            """
+        )
+        env = dict(os.environ)
+        env.pop("LANG", None)
+        for key in list(env):
+            if key.startswith("LC_"):
+                env.pop(key)
+        env["LC_ALL"] = "C"
+        env["PYTHONUTF8"] = "0"
+        env["PYTHONCOERCECLOCALE"] = "0"
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, BENCH_DIR],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(len(payload["rows"]), 1)
+        self.assertEqual(payload["rows"][0]["expected_rejection"], "note → \\xff")
+        self.assertIn("boom → \\xff", payload["err_msg"])
+
+    def test_liquid_check_closes_files_and_uses_utf8(self):
+        probe = textwrap.dedent(
+            r"""
+            import contextlib, gc, importlib.util, io, json, os, sys, tempfile
+            check_path = sys.argv[1]
+            spec = importlib.util.spec_from_file_location("liquid_check", check_path)
+            check = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(check)
+
+            with tempfile.TemporaryDirectory() as scratch:
+                here = os.path.join(scratch, "liquid")
+                src = os.path.join(here, "src")
+                os.makedirs(src)
+                hs_path = os.path.join(src, "Demo.hs")
+                original = "-- \u2200x \u2192 x\n{-@ f :: Int -> Int @-}\nf x = x\n"
+                with open(hs_path, "w", encoding="utf-8") as f:
+                    f.write(original)
+
+                fake_bin = os.path.join(scratch, "bin")
+                os.makedirs(fake_bin)
+                fake_cabal = os.path.join(fake_bin, "cabal")
+                with open(fake_cabal, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"#!{sys.executable}\n"
+                        "import os, sys\n"
+                        "with open(os.path.join(os.getcwd(), 'src', 'Demo.hs'), encoding='utf-8') as src:\n"
+                        "    body = src.read()\n"
+                        "sys.stdout.buffer.write(b'\\x1b[32mCompiling Demo \\xe2\\x86\\x92 \\xff\\x1b[0m\\n')\n"
+                        "verdict = b'LIQUID: SAFE\\n' if '{-@' in body else b'LIQUID: UNSAFE\\n'\n"
+                        "sys.stderr.buffer.write(verdict)\n"
+                        "sys.exit(0 if '{-@' in body else 1)\n"
+                    )
+                os.chmod(fake_cabal, 0o755)
+                os.environ["PATH"] = fake_bin + os.pathsep + os.environ.get("PATH", "")
+
+                check.HERE = here
+                check.SRC = src
+                check.PORTS = {"Demo": ("demo", "liquid_demo_\u2192")}
+                check.MUTATIONS = {}
+
+                v_mut = check.with_text(hs_path, "-- \u2200x \u2192 x\nf x = x\n", "Demo")
+                with open(hs_path, "rb") as f:
+                    restored = f.read()
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    check.main()
+                tsv_path = os.path.join(scratch, "liquidhaskell.tsv")
+                with open(tsv_path, "rb") as f:
+                    tsv_bytes = f.read()
+                gc.collect()
+
+            print(json.dumps({
+                "v_mut": v_mut,
+                "restored_ok": restored == original.encode("utf-8"),
+                "tsv": tsv_bytes.decode("utf-8"),
+            }))
+            """
+        )
+        env = dict(os.environ)
+        env.pop("LANG", None)
+        for key in list(env):
+            if key.startswith("LC_"):
+                env.pop(key)
+        env["LC_ALL"] = "C"
+        env["PYTHONUTF8"] = "0"
+        env["PYTHONCOERCECLOCALE"] = "0"
+        env["PYTHONWARNINGS"] = "error::ResourceWarning"
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, LIQUID_CHECK_PY],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("ResourceWarning", proc.stderr)
+        self.assertIn("Demo      SAFE, 1 annotation lines, 1 needed", proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["v_mut"], "UNSAFE")
+        self.assertTrue(payload["restored_ok"])
+        self.assertIn("liquid_demo_→\tDemo\tSAFE\t1\tyes\n", payload["tsv"])
+
+    def test_read_text_reads_utf8_under_c_locale(self):
+        self.assertIs(read_text, evaluate.read_text)
+        probe = textwrap.dedent(
+            r"""
+            import json, os, sys, tempfile
+            sys.path.insert(0, sys.argv[1])
+            import evaluate
+            with tempfile.TemporaryDirectory() as scratch:
+                p = os.path.join(scratch, "sample.txt")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("\u2200n. n \u2192 n\n")
+                print(json.dumps({"text": evaluate.read_text(p)}))
+            """
+        )
+        env = dict(os.environ)
+        env.pop("LANG", None)
+        for key in list(env):
+            if key.startswith("LC_"):
+                env.pop(key)
+        env["LC_ALL"] = "C"
+        env["PYTHONUTF8"] = "0"
+        env["PYTHONCOERCECLOCALE"] = "0"
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, BENCH_DIR],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["text"], "∀n. n → n\n")
 
 
 class InvargentRevScopeTest(unittest.TestCase):

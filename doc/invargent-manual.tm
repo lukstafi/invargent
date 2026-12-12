@@ -1339,6 +1339,12 @@
     <verbatim|-check_timeout 0>, no solver step has a wall-clock limit and
     diagnosis has no wall-clock budget. The solver's resource limit
     (<verbatim|-check_rlimit>) alone bounds each query.
+
+    <item*|<verbatim|-new_search>>Use the rewritten phase-driven search loop
+    (default).
+
+    <item*|<verbatim|-old_search>>Use the legacy search loop. Temporary
+    fallback until the legacy search is removed.
   </description>
 
   Let us have a look at tests from the <verbatim|examples> direcotory that

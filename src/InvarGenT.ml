@@ -18,7 +18,9 @@ type search =
   | Old_search
   | New_search
 
-let solve_checked_with ?(search = Old_search) ?settings ?on_unreachable_arm
+let default_search = New_search
+
+let solve_checked_with ?(search = default_search) ?settings ?on_unreachable_arm
     check_only ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
   let q_ops, cn = Infer.prenexize cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
@@ -167,7 +169,7 @@ let report_holes ~search ~json ~source ?(on_written_schemes = Contract.refuse)
     Format.printf "%a@\n%!" pr_exception c_exn;
     raise i_exn
 
-let process_file ?(search = Old_search) ?(do_sig=false) ?(do_ml=false)
+let process_file ?(search = default_search) ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
     ?(on_written_schemes = Contract.refuse) ?check fname =
@@ -289,7 +291,7 @@ let cli_options () =
   and verif_ml = ref true
   and full_annot = ref false
   and holes_json = ref false
-  and search = ref Old_search in
+  and search = ref default_search in
   let set_convergence_step i =
     Invariants.disj_step.(5) <- i in
   let with_integer_ref ((_, spec, _) as option) =
@@ -482,7 +484,9 @@ let cli_options () =
     "-trace_answers", Arg.Unit Trace.answers_to_stderr,
     " Print each search pass's proposed predicate answers, to stderr";
     "-new_search", Arg.Unit (fun () -> search := New_search),
-    " Use the rewritten phase-driven search loop (#349)";
+    " Use the rewritten phase-driven search loop (#349; default)";
+    "-old_search", Arg.Unit (fun () -> search := Old_search),
+    " Use the legacy search loop (temporary fallback until #350 removes it)";
   ] in
   let run fname =
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
