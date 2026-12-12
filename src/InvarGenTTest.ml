@@ -13458,6 +13458,47 @@ let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |})));
+      "#594: local lattice scheme keeps the outer input when returning Cap ⊤" >:: (fun () ->
+        let open Terms in
+        let open LatticeDefs in
+        let check name binder ~same =
+          let result = if same then binder else "⊤" in
+          let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_ab True in
+  h x
+|} name binder binder binder result binder binder in
+          let _, annot = infer_source src in
+          check_and_run annot;
+          let check_arrow ((_, phi, ty) as sch) bounds arg res =
+            let leq (a, b) = Terms.A (Lattice_atom (Leq (a, b, Defs.dummy_loc))) in
+            let expected = List.map leq bounds in
+            assert_bool (name ^ ": unexpected scheme " ^ pr_to_str pr_typscheme sch)
+              (Terms.subformula expected phi && Terms.subformula phi expected &&
+               match ty with
+               | Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r])) ->
+                 LatticeLogic.lattice_of a = arg && LatticeLogic.lattice_of r = res
+               | _ -> false) in
+          match List.find_map (function
+              | ILetRecVal (_, x, Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            outer, _, _, _, _) when x = name -> Some (outer, inner)
+              | _ -> None) annot with
+          | Some ((([e], _, _) as outer), (([f], _, _) as inner)) ->
+            let input = LVar e and output = LVar f in
+            let bounds = if same then [Const "A", input; Const "B", input] else [Const "A", input] in
+            check_arrow outer bounds input (if same then input else Top);
+            assert_bool "h must bind its own result" (e <> f);
+            check_arrow inner [input, output; Const "B", output] input output;
+            let unbound, _ = letrec_scope ~in_scope:((=) e) inner in
+            assert_bool "unexpected local witness" (Defs.VarSet.is_empty unbound)
+          | _ -> assert_failure (name ^ ": expected one outer and one local binder") in
+        check "outer_cap_e" "e" ~same:true;
+        check "outer_lat_top" "g" ~same:false;
+        check "outer_lat_top" "e" ~same:false);
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
