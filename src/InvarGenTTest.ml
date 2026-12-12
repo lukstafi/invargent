@@ -1457,6 +1457,23 @@ let hole_avl_skipped () =
   replace_once ~sub:"    | Empty -> assert false" ~by:"    | Empty -> let y = assert false in ?"
     (avl_before "let rotl")
 
+let skipped_rigid_f =
+  "let f : ∀x[x * x = -1]. Num x → Bool = fun _ -> ?\n"
+
+let goals_after_skip source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let goals = ref [] in
+  match infer_program ~check:false ~on_written_schemes:ignore
+          ~on_holes:(fun rs -> goals := !goals @ rs)
+          (InvarGenT.parse (Lexing.from_string source)) with
+  | _ -> assert_failure "expected the deferred rigid refusal"
+  | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _) ->
+    assert_equal ~printer:Fun.id "Could not witness satisfiability of numeric precondition" msg;
+    List.iter (fun r -> assert_equal ~msg:(Format.asprintf "%a" Holes.pr_text [r])
+                  ~printer:Holes.json_status Holes.Goal r.Holes.status) !goals;
+    !goals
+
 let decode_strict_utf8_json s =
   assert_bool "JSON output must be valid UTF-8" (String.is_valid_utf_8 s);
   let len = String.length s in
@@ -1814,6 +1831,25 @@ Hole in rotr
   goal: unreached: typing skipped this code
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#588: skipped and committed items keep their own hole statuses" >:: (fun () ->
+      let source = skipped_rigid_f ^ "let f = fun y -> ?\n" ^ hole_avl_skipped () in
+      let run args =
+        let status, out, err, produced = run_hole_cli ~args source in
+        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_equal ~printer:(String.concat ", ") [] produced;
+        let diagnostic = if args = [] then out else err in
+        assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
+        out in
+      let text = run [] in
+      assert_bool text (contains text "Hole in f\n  goal: unsolved");
+      assert_bool text (contains text "Hole in rotr\n  goal: unreached");
+      let doc = decode_strict_utf8_json (run ["-holes_json"]) in
+      match jfield "holes" doc with
+      | `Arr holes ->
+        assert_equal [`Str "f", `Str "unsolved"; `Str "f", `Str "goal";
+                      `Str "rotr", `Str "unreached"]
+          (List.map (fun h -> jfield "item" h, jfield "status" h) holes)
+      | _ -> assert_failure "expected a JSON array of holes");
   "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
       let status, out, err, produced = run_hole_cli ~args:["-holes_json"] hole_bad in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
@@ -14570,6 +14606,36 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                         ~on_written_schemes:ignore live_arm_local with
                 | _ -> assert_failure "live-arm uninhabited local rigid helper must refuse"
                 | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()));
+          "#588: a skipped rigid definition leaves dependent items unsolved" >:: (fun () ->
+            let goals = goals_after_skip (skipped_rigid_f ^ {hole|let use = fun x -> f x
+let (a, b) = (use, use)
+let via_a = a ?
+let via_b = b ?
+let rec tested = fun x -> x test f ?
+let g = fun y -> ?
+let local = fun f -> (f, ?)
+let f = f ?
+let rec use = fun x -> x test use ?
+let f = True
+let ok = fun y -> (f, ?)
+external let a : Bool → Bool = "fun x -> x"
+let restored = fun y -> (a, ?)
+|hole}) in
+            assert_equal ~printer:(String.concat ", ") ["g"; "local"; "use"; "ok"; "restored"]
+              (List.map (fun r -> r.Holes.item) goals));
+          "#588: a skipped rigid binding hides an earlier external" >:: (fun () ->
+            let goals = goals_after_skip
+                ("external let f : Bool → Bool = \"fun x -> x\"\n" ^ skipped_rigid_f ^
+                 "let use = f ?\nlet g = fun y -> ?\n") in
+            assert_equal ~printer:(String.concat ", ") ["g"]
+              (List.map (fun r -> r.Holes.item) goals);
+            assert_equal ~msg:"g sees only its local parameter" ~printer:(String.concat ", ")
+              ["y"] (List.map (fun b -> b.Holes.name) (List.hd goals).Holes.bindings));
+          "#588: an independent lookup error still stops inference" >:: (fun () ->
+            match goals_after_skip (skipped_rigid_f ^ "let h = missing\n") with
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_equal ~printer:Fun.id "Undefined variable missing" msg
+            | _ -> assert_failure "expected an independent lookup error");
           "hole observer and diagnostic retry preserve refusal and sigma package entries" >:: (fun () ->
             (* Finding 4: non-raising [on_holes] + [on_written_schemes] must
                never turn a rigid refusal into a successful inference result,
@@ -14664,9 +14730,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                program skips the flexible retry for that item, still reports
                later independent items' hole goals, and still raises the
                original inconclusive-precondition refusal. *)
-            let inconcl_holed_src =
-              "let f : ∀x[x * x = -1]. Num x → Bool = fun _ -> ?\n\
-               let g = fun y -> ?\n" in
+            let inconcl_holed_src = skipped_rigid_f ^ "let g = fun y -> ?\n" in
             let seen_inc = ref [] in
             let verdicts_inc = ref [] in
             Terms.reset_state ();
