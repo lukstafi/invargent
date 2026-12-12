@@ -55,3 +55,27 @@ def sizeRun : (xs : List A) → Run xs.length (xs.length+1)
     ⟨t.result+1,t.ticks+1,congrArg Nat.succ t.correct,Nat.succ_le_succ t.bound⟩
 
 end JCA.Front
+
+namespace JCA.Front
+open DAG
+
+/-- Invoke the body once per coordinate with an explicit counter. -/
+def tabulate {A : Type} (n : Nat) (f : Fin n → A) (i m : Nat) (h : i+m = n) :
+    Run (List.ofFn fun j : Fin m => f ⟨i+j.val,by omega⟩) (m+1) :=
+  match m with
+  | 0 => (Run.unit []).change (by simp)
+  | m+1 =>
+    let t := tabulate n f (i+1) m (by omega)
+    let x := f ⟨i,by omega⟩
+    ⟨x :: t.result,t.ticks+1,by
+      rw [t.correct,List.ofFn_succ]
+      congr 1
+      · apply congrArg List.ofFn
+        funext j
+        simp [Nat.add_assoc,Nat.add_comm 1],
+      Nat.succ_le_succ t.bound⟩
+
+def enumerate {A : Type} {n : Nat} (f : Fin n → A) : Run (List.ofFn f) (n+1) :=
+  (tabulate n f 0 n (Nat.zero_add n)).change (by simp)
+
+end JCA.Front
