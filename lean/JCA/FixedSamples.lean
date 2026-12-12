@@ -26,3 +26,4 @@ import JCA.FixedSamples.Examples
 import JCA.FixedSamples.Guard
 import JCA.FixedSamples.GuardRun
 import JCA.FixedSamples.GuardCost
+import JCA.FixedSamples.Trace
