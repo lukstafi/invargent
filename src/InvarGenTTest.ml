@@ -11418,8 +11418,28 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
            check_and_run annot_o;
            let rendered_o =
              compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot_o in
-           assert_bool ("expected inner_c guard ≤ High in:\n" ^ rendered_o)
-             (contains rendered_o "≤ High].");
+           (match List.find_map (function
+                | Terms.ILetRecVal (_, "outer_c",
+                                    Terms.Lam (_, [(_, _, Terms.Letrec (_, ((ic_vs, ic_phi, _) as ic_sch, _, _),
+                                                                        "inner_c", _, _, _))], _),
+                                    ([], _, _), _, _, _, _) ->
+                  Some (ic_vs, ic_phi, ic_sch)
+                | _ -> None) annot_o with
+            | Some ([p_in], ic_phi, ic_sch) ->
+              let has_const_bound = List.exists (function
+                  | Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.OVar v, OrderDefs.Const "High", _))) ->
+                    v = p_in
+                  | _ -> false) ic_phi in
+              assert_bool ("expected inner_c guard " ^ Defs.var_str p_in ^ " ≤ High in "
+                           ^ Terms.pr_to_str Terms.pr_typscheme ic_sch) has_const_bound;
+              let unbound, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) ic_sch in
+              assert_bool "expected zero lr_witnesses for inner_c" (Defs.VarSet.is_empty unbound);
+              let expected_ic =
+                Printf.sprintf "let rec inner_c : (*type %s [%s ≤ High].*)"
+                  (Defs.var_str p_in) (Defs.var_str p_in) in
+              assert_bool ("missing inner_c annotation " ^ expected_ic ^ " in:\n" ^ rendered_o)
+                (contains rendered_o expected_ic)
+            | _ -> assert_failure "unexpected AST shape for outer_c/inner_c");
            let shadow_eq_src =
              "lattice A, B\n\
               datatype Cap : lattice\n\

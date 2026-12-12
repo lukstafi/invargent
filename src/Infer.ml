@@ -2561,7 +2561,13 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi
       | None -> [], [] in
     (*[* Format.printf
       "annotate_expr-typ_sch: ans=@ %a@\n%!" pr_ans ans; *]*)
-    let nice_sb, (vs_nice, phi) = nice_ans ~fvs:ren_names ~sb:nice_sb ans in
+    (* Reserve free variables in [elim_sb]'s codomain before naming local
+       binders so rewriting free occurrences cannot capture an outer target. *)
+    let elim_targets =
+      VarMap.fold (fun _ (t, _) acc -> VarSet.union acc (fvs_typ t))
+        elim_sb VarSet.empty in
+    let reserved = VarSet.union ren_names elim_targets in
+    let nice_sb, (vs_nice, phi) = nice_ans ~fvs:reserved ~sb:nice_sb ans in
     let bvs = vars_of_list vs_nice in
     (* Apply enclosing scheme eliminations to free occurrences before solving
        local equalities, keeping this scheme's own binders untouched (#542). *)
@@ -2594,7 +2600,7 @@ let annotate_expr_with_scopes ?on_letrec ?(top_elim = VarMap.empty) q res_sb chi
     let res, fresh =
       result_type
         (add_vars (vs_nice @ varmap_codom nice_sb)
-           (VarSet.union ren_names (fvs_formula phi))) sb in
+           (VarSet.union reserved (fvs_formula phi))) sb in
     let vs = VarSet.inter
         (VarSet.union (fvs_formula phi) (fvs_typ res))
         (vars_of_list (fresh @ vs_nice)) in
