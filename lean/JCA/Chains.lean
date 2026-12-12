@@ -10,3 +10,4 @@ import JCA.Chains.Bound
 import JCA.Chains.Occurrences
 import JCA.Chains.Normalization
 import JCA.Chains.Controls
+import JCA.Chains.Output
