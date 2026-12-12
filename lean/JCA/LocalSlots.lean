@@ -15,3 +15,8 @@ import JCA.LocalSlots.Machine
 import JCA.LocalSlots.Vocabulary
 import JCA.LocalSlots.Height
 import JCA.LocalSlots.Uniform
+import JCA.LocalSlots.Pins
+import JCA.LocalSlots.Rows
+import JCA.LocalSlots.Matching
+import JCA.LocalSlots.Multiplicity
+import JCA.LocalSlots.Digits
