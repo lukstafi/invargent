@@ -37,27 +37,33 @@ theorem power_min (k : Nat) (p : Pattern rank X) : 6*k ≤ (powerRun s k p).tick
   exact run_min (n := k) (fun _ => Words.step s.g) p (d := 2)
     (fun _ q => ⟨Words.step s.g q,2,rfl,Nat.le_refl _⟩) (fun _ => 6) (fun _ _ => Nat.le_refl _)
 
-private theorem grid_cost (n : Nat) :
+private theorem grid_cost (w : Labels n) :
     ((LowerRun.indices n).map fun i =>
-      ((LowerRun.indices (count n)).map fun j => 6*tag i j).sum).sum = 6*tagSum (span n) := by
-  rw [← grid_sum]
+      ((LowerRun.indices (count n)).map fun j => 6*w i j).sum).sum = 6*labelSum w := by
+  unfold labelSum
   have column (i : Fin n) (js : List (Port n)) :
-      (js.map fun j => 6*tag i j).sum = 6*(js.map (tag i)).sum := by
+      (js.map fun j => 6*w i j).sum = 6*(js.map (w i)).sum := by
     induction js <;> simp [*, Nat.mul_add]
   simp only [grid,column]
   generalize LowerRun.indices n = is
   induction is <;> simp [*, join_sum, column, Nat.mul_add]
 
-theorem grid_min (l : Layer) (test : l = .up ∨ l = .down) (n : Nat) (tail : Row rank n) :
-    6*tagSum (span n) ≤ (gridRun s l n tail).ticks := by
-  let f := fun i : Fin n => fun j : Port n => number (cell s l i j)
-  have le (i : Fin n) (j : Port n) : 6*tag i j ≤ (cellRun s l i j).ticks := by
+theorem emit_min (key : Key) {cap : Nat} (h : ∀ i j, key.value (n := n) i j ≤ cap)
+    (l : Layer) (test : l = .up ∨ l = .down) (tail : Row rank n) :
+    6*labelSum (k := n) key.value ≤ (emitLayer s key h l tail).ticks := by
+  let f := fun i : Fin n => fun j : Port n => number (cellBy s key.value l i j)
+  have le (i : Fin n) (j : Port n) : 6*key.value i j ≤ (emitCell s key h l i j).ticks := by
     rcases test with rfl|rfl
     · exact Nat.le_add_right_of_le (power_min s _ (var (.h i)))
     · exact Nat.le_add_right_of_le (power_min s _ (var (.y i)))
-  apply Nat.le_trans (Nat.le_of_eq (grid_cost n).symm)
+  apply Nat.le_trans (Nat.le_of_eq (grid_cost (n := n) key.value).symm)
   exact Nat.le_add_right_of_le (flat_cost (fun i => (LowerRun.indices (count n)).map (f i))
-    (fun i t => mapOnto (f i) (cellRun s l i) t) tail _
-    (fun i t => map_cost (f i) (cellRun s l i) t _ (le i)))
+    (fun i t => mapOnto (f i) (emitCell s key h l i) t) tail _
+    (fun i t => map_cost (f i) (emitCell s key h l i) t _ (le i)))
+
+theorem grid_min (l : Layer) (test : l = .up ∨ l = .down) (n : Nat) (tail : Row rank n) :
+    6*tagSum (span n) ≤ (gridRun s l n tail).ticks := by
+  rw [← grid_sum]
+  exact emit_min s .original tag_le l test tail
 
 end JCA.OffsetRun
