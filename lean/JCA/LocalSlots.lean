@@ -32,3 +32,8 @@ import JCA.LocalSlots.Candidates
 import JCA.LocalSlots.Train
 import JCA.LocalSlots.Converge
 import JCA.LocalSlots.Queries
+import JCA.LocalSlots.Cap
+import JCA.LocalSlots.Merge
+import JCA.LocalSlots.Overlay
+import JCA.LocalSlots.Compression
+import JCA.LocalSlots.UniformLinear

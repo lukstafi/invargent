@@ -31,7 +31,7 @@ variable (A : Pins r n) (R : Reader r)
 
 def state (f : Mask n) := R.scan ((yes f).map A.goal)
 
-variable (nonempty : 0 < n) (diff : A.Distinct) {d : Nat} (ok : R.Recognizes d) (syms : Roster S)
+variable (nonempty : 0 < n) (diff : A.Distinct) {d : Nat} (ok : Linear.Recognizes R d) (syms : Roster S)
     (pos : 0 < d) (depth : ∀ j, (A.target j).depth ≤ d)
 
 include nonempty diff ok syms pos depth
@@ -72,7 +72,7 @@ end Pins
 
 /-- A triply exponential state lower bound at fixed b = p = 2. -/
 theorem Colours.states_lower {b : Nat} (h : 0 < b) (p d : Nat)
-    (R : Reader (rank b p)) (ok : R.Recognizes (d+2)) :
+    (R : Reader (rank b p)) (ok : Linear.Recognizes R (d+2)) :
     2^(b^(p^(d+1))) ≤ R.states.length :=
   (pins h p d).states_lower R (Nat.pow_pos h) (distinct h p d) ok (alphabet b)
     (Nat.zero_lt_succ _) (fun j => depth h j)

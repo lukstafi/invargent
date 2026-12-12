@@ -5,9 +5,12 @@ open Programs Pattern
 
 variable {S X : Type} {r : S → Nat} (table : List (Packet r))
 
+attribute [local instance] Decision.termEq
+variable [DecidableEq S]
+
 /-- Read one profile at a time. A flag remembers whether a letter
     outside the table has occurred. Counts saturate at a fixed limit. -/
-def book := table.flatten.map Prod.fst
+def book := Fixed.dedup (table.flatten.map Prod.fst)
 
 abbrev Idx := Fin (book table).length
 abbrev Counter := Fin (limit table + 1)
@@ -24,9 +27,6 @@ theorem enumerable (s : State table) : s ∈ states table := by
 def initial : State table := (true,fun _ => 0)
 
 def cut (n : Nat) : Counter table := ⟨min (limit table) n,Nat.lt_succ_of_le (Nat.min_le_left _ _)⟩
-
-attribute [local instance] Decision.termEq
-variable [DecidableEq S]
 
 def step (a : Profile r) (s : State table) : State table :=
   (decide (a ∈ book table) && s.1,fun j =>
@@ -65,7 +65,7 @@ theorem absent {xs : Packet r} (mem : xs ∈ table)
   apply (missing ..).mpr
   intro h
   obtain ⟨i,m,rfl⟩ := List.mem_map.mp h
-  exact out (List.mem_map.mpr ⟨_,List.mem_flatten.mpr ⟨_,mem,m⟩,rfl⟩)
+  exact out ((Fixed.dedup_mem ..).mpr (List.mem_map.mpr ⟨_,List.mem_flatten.mpr ⟨_,mem,m⟩,rfl⟩))
 
 variable (P : Program r X) [∀ i, DecidableEq (P.β i)] [∀ i, DecidableEq (P.γ i)]
 

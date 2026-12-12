@@ -38,6 +38,19 @@ theorem swap {u v : List (Profile r)} (h : R.scan u = R.scan v)
 
 end Reader
 
+namespace Linear
+open Restricted
+
+def Recognizes (R : Reader r) (d : Nat) :=
+  ∀ {X : Type} (P : Program r X) [∀ i, DecidableEq (P.β i)] [∀ i, DecidableEq (P.γ i)],
+    Independent P → Bounded P d → Clear P →
+    (R.run (stream P) = true ↔ HasPrefixAnswer P.univ P.premise P.conclusion)
+
+end Linear
+
+theorem Reader.linear {R : Reader r} {d : Nat} (h : R.Recognizes d) : Linear.Recognizes R d :=
+  fun P _ _ lin => h P (Restricted.independent_apart P lin)
+
 namespace Machine
 
 variable [DecidableEq S] (table : List (Packet r))

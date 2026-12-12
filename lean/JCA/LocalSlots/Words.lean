@@ -10,6 +10,19 @@ namespace Pins
 
 variable (A : Pins r n) (m : Nat) (w : List (Fin n))
 
+def residual : Restricted.Residual (A.program m) where
+  arg
+    | false => Sum.inr
+    | true => Sum.inl
+  field
+    | false => Fin.elim0
+    | true => id
+  at_K := by rintro (_|_) _ <;> rfl
+  at_U := by rintro (_|_) x; exact nomatch x; rfl
+
+theorem independent : Restricted.Independent (A.program m) :=
+  (Restricted.noCross_independent _ (A.residual m)).mp (A.apart m)
+
 def word := List.replicate m A.donor ++ w.map A.goal
 
 theorem letters : stream ((A.select w).program m) = A.word m w := by
@@ -28,14 +41,14 @@ theorem letters : stream ((A.select w).program m) = A.word m w := by
       simp only [List.getElem_map,List.getElem_ofFn,goal_profile]
       rfl
 
-variable (R : Reader r) {d : Nat} (ok : R.Recognizes d) (syms : Roster S)
+variable (R : Reader r) {d : Nat} (ok : Linear.Recognizes R d) (syms : Roster S)
     (pos : 0 < d) (depth : ∀ j, (A.target j).depth ≤ d)
 
 include ok syms pos depth in
 theorem runs (diff : A.Distinct) :
     R.run (A.word m w) = true ↔ (Fixed.dedup w).length ≤ m := by
   let B := A.select w
-  rw [← letters,ok (B.program m) (B.apart m) (B.bounded m pos (fun j => depth (w.get j)))
+  rw [← letters,ok (B.program m) (B.independent m) (B.bounded m pos (fun j => depth (w.get j)))
     (B.clear m),samples_iff A m w diff syms]
 
 include ok syms pos depth in
