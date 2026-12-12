@@ -82,3 +82,4 @@ import InvarGenT.Indexed.Program
 import InvarGenT.Indexed.Append
 import InvarGenT.Indexed.Infer
 import InvarGenT.Indexed.Link
+import InvarGenT.Indexed.Client
