@@ -24,7 +24,7 @@ def tableCost (s d r : Nat) := closeCost (s^2) (fireCost d r (s^2))
 
 variable [DecidableEq I] [DecidableEq S] [DecidableEq X]
 
-def hasRun (old : Edges I) (le : old.length ≤ k) (i j : I) :
+@[inline] def hasRun (old : Edges I) (le : old.length ≤ k) (i j : I) :
     Run (has old i j) (probeCost k) :=
   (Run.member (i,j) old le).change (by apply Bool.eq_iff_iff.mpr; simp)
 

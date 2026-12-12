@@ -12,7 +12,7 @@ def scopeCost (n k r : Nat) := scanCost n (rootCost k r)
 def checkCost (n m k d c r : Nat) :=
   chainCost (scopeCost n k r) (verifyCost (m+k) d c r)
 
-def Gate.permitRun [DecidableEq I] (arity : ∀ g, rank g ≤ r) (ok : X → Bool)
+@[inline] def Gate.permitRun [DecidableEq I] (arity : ∀ g, rank g ≤ r) (ok : X → Bool)
     (seen : List I) (len : seen.length ≤ k) :
     (g : Gate rank X I) → Run (g.permits ok seen) (gateCost r (probeCost k))
   | .input x => (Run.unit (ok x)).weaken (by simp [gateCost])

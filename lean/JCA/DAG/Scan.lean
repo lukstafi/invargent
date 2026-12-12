@@ -8,7 +8,7 @@ def probeCost (size : Nat) := scanCost size 1
 
 namespace Run
 
-def member (i : I) (xs : List I) (le : xs.length ≤ k) :
+@[inline] def member (i : I) (xs : List I) (le : xs.length ≤ k) :
     Run (decide (i ∈ xs)) (probeCost k) :=
   (any (p := fun j => decide (i = j)) (fun j => unit _) xs).change
     (by apply Bool.eq_iff_iff.mpr; simp) |>.weaken (scan_mono le (Nat.le_refl _))
@@ -43,7 +43,7 @@ theorem length_close : (u.close fire).length ≤ u.list.length := by
   · simp [iterate]
   · exact u.length_step fire _
 
-def stepRun (old : List I) (le : old.length ≤ u.list.length) :
+@[inline] def stepRun (old : List I) (le : old.length ≤ u.list.length) :
     Run (u.step fire old) (stepCost u.list.length d) :=
   Run.filter (p := fun i => decide (i ∈ old) || fire old i)
     (fun i => (Run.member i old le).disj (fireRun old le i)) u.list

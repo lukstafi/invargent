@@ -76,22 +76,52 @@ def unit (a : α) : Run a 1 := ⟨a,1,rfl,Nat.le_refl _⟩
 
 variable {p : α → Bool} (test : ∀ a, Run (p a) d)
 
-/-- Eager scans deliberately count even the suffix that an implementation
-    using short-circuit Boolean operators could skip. -/
-def any : (xs : List α) → Run (xs.any p) (scanCost xs.length d)
-  | [] => (unit false).weaken (by simp [scanCost])
-  | a :: xs => ((test a).disj (any xs)).change List.any_cons.symm |>.weaken
-      (by simp only [List.length_cons,scan_succ,Nat.le_refl])
+/-- Eager scans charge for every suffix, even when a Boolean operator
+    could short-circuit. Only the metered test reaches the recursion.
+    Neither its specification nor the bound on its cost is an input. -/
+@[nospecialize] private def scan {β : Type} (test : α → Bool × Nat)
+    (start : β) (combine : α → Bool → β → β) : List α → β × Nat
+  | [] => (start, 1)
+  | a :: xs =>
+    let first := test a
+    let rest := scan test start combine xs
+    (combine a first.1 rest.1, first.2 + rest.2 + 1)
 
-def all : (xs : List α) → Run (xs.all p) (scanCost xs.length d)
-  | [] => (unit true).weaken (by simp [scanCost])
-  | a :: xs => ((test a).conj (all xs)).change List.all_cons.symm |>.weaken
-      (by simp only [List.length_cons,scan_succ,Nat.le_refl])
+section
+variable {β : Type} (start : β) (combine : α → Bool → β → β)
+    (ref : List α → β) (nil : ref [] = start)
+    (cons : ∀ a xs, ref (a :: xs) = combine a (p a) (ref xs))
 
-def filter : (xs : List α) → Run (xs.filter p) (scanCost xs.length d)
-  | [] => (unit []).weaken (by simp [scanCost])
-  | a :: xs => ((test a).both (filter xs) (fun b ys => if b then a::ys else ys)).change
-      List.filter_cons.symm |>.weaken (by simp only [List.length_cons,scan_succ,Nat.le_refl])
+include nil cons in
+private theorem scan_ok (xs : List α) :
+    let r := scan (fun x => let b := test x; (b.result, b.ticks)) start combine xs
+    r.1 = ref xs ∧ r.2 ≤ scanCost xs.length d := by
+  induction xs with
+  | nil => exact ⟨nil.symm, by simp [scan, scanCost]⟩
+  | cons a xs ih =>
+    simp only [scan, cons, List.length_cons, scan_succ]
+    exact ⟨by rw [(test a).correct, ih.1], Nat.succ_le_succ (Nat.add_le_add (test a).bound ih.2)⟩
+
+@[inline] private def collect (nil : ref [] = start)
+    (cons : ∀ a xs, ref (a :: xs) = combine a (p a) (ref xs))
+    (xs : List α) : Run (ref xs) (scanCost xs.length d) :=
+  let r := scan (fun x => let b := test x; (b.result, b.ticks)) start combine xs
+  have ok := scan_ok test start combine ref nil cons xs
+  ⟨r.1, r.2, ok.1, ok.2⟩
+
+end
+
+@[inline] def any (xs : List α) : Run (xs.any p) (scanCost xs.length d) :=
+  collect test false (fun _ b t => b || t) (fun ys => ys.any p) rfl
+    (fun _ _ => List.any_cons) xs
+
+@[inline] def all (xs : List α) : Run (xs.all p) (scanCost xs.length d) :=
+  collect test true (fun _ b t => b && t) (fun ys => ys.all p) rfl
+    (fun _ _ => List.all_cons) xs
+
+@[inline] def filter (xs : List α) : Run (xs.filter p) (scanCost xs.length d) :=
+  collect test [] (fun a b t => if b then a::t else t) (List.filter p) rfl
+    (fun _ _ => List.filter_cons) xs
 
 end Run
 end JCA.DAG

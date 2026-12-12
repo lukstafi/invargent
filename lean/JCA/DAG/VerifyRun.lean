@@ -33,7 +33,7 @@ private theorem atPair_length (arity : ∀ g, rank g ≤ r) (i : I) (p : I × I)
 
 /-- Fuse the flat-map with the child test. Each pair contributes one
     head inspection and at most r membership probes. -/
-def readyRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length ≤ k)
+@[inline] def readyRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length ≤ k)
     (seen : List I) (le : seen.length ≤ G.space.list.length) (i : I) :
     Run (ready (G.dependencies pairs) seen i) (readyCost G.space.list.length r k) :=
   let probe := fun j => decide (j ∈ seen)
@@ -45,7 +45,7 @@ def readyRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length
     (by rw [ready,dependencies,List.all_flatMap]; rfl) |>.weaken
       (scan_mono len (Nat.le_refl _))
 
-def acyclicRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length ≤ k) :
+@[inline] def acyclicRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length ≤ k) :
     Run (acyclic G.space (G.dependencies pairs)) (acyclicCost G.space.list.length r k) :=
   let test := ready (G.dependencies pairs)
   let closure := G.space.closeRun test (G.readyRun arity pairs len)
@@ -53,7 +53,7 @@ def acyclicRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.leng
     have le : xs.length ≤ G.space.list.length := e ▸ G.space.length_close test
     Run.all (p := fun i => decide (i ∈ xs)) (fun i => Run.member i xs le) G.space.list
 
-def legalRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length ≤ k) :
+@[inline] def legalRun (arity : ∀ g, rank g ≤ r) (pairs : Edges I) (len : pairs.length ≤ k) :
     Run (G.legal pairs) (legalCost G.space.list.length r k) :=
   let agree := fun p : I × I => (G.read p.1).agree (G.read p.2)
   let ok := (Run.all (p := agree) (fun p => Run.unit (agree p)) pairs).weaken
