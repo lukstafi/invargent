@@ -11,6 +11,9 @@ structure Problem (rank : S → Nat) where
 
 def Problem.Yes (p : Problem rank) := HasAnswer p.d p.c
 
+def buildBy (ls : List (Gate A (Fin m))) (w : Labels (m+ls.length)) : Problem rank :=
+  ⟨m + ls.length,preBy s w (sample s ls.get),post s (checks s ls.get)⟩
+
 def build (ls : List (Gate A (Fin m))) : Problem rank :=
   ⟨m + ls.length,pre s (sample s ls.get),post s (checks s ls.get)⟩
 
@@ -25,6 +28,12 @@ include mono
 section
 variable [Subsingleton A] (a : A)
 include a
+
+theorem reductionBy (es : System A (Fin m))
+    {w : Labels (m + (emit 0 es).length + 1 + (program m (emit 0 es)).length)} (fresh : Fresh w) :
+    (buildBy s (program m (emit 0 es)) w).Yes ↔ Solvable es :=
+  (gatesBy s a mono _ fresh).trans ((LowerRun.feasible_iff (LowerRun.offset_ok es)).trans
+    (normalize es))
 
 /-- One-letter word equations need just one ordinary implication and
     a partial example. Extra unary symbols in the target are allowed. -/

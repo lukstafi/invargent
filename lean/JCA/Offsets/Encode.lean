@@ -25,16 +25,21 @@ def model : Wire n → Pattern rank (Fin n × Port n)
 def play (v : Fin n × Port n → Tree rank) (c : Wire n) := (model s a b c).eval v
 
 def small := play s a b (fun _ => s.base)
-def large := play s a b (fun p => value s (tag p.1 p.2 + b p.1))
+def largeBy (w : Labels n) := play s a b (fun p => value s (w p.1 p.2 + b p.1))
+abbrev large := largeBy s a b tag
 
 theorem ready : Holds (meet rank n) (small s a b) := by
   rw [meet_iff]
   simp [small,play,model,value,Pattern.eval]
 
-theorem grown : Holds (up s n) (large s a b) ∧ Holds (down s n) (large s a b) := by
-  rw [up_iff,down_iff]
-  simp only [large,play,model,Pattern.eval,eval_lift,eval_spell,add]
+theorem grownBy (w : Labels n) :
+    Holds (upBy s w) (largeBy s a b w) ∧ Holds (downBy s w) (largeBy s a b w) := by
+  rw [upBy_iff,downBy_iff]
+  simp only [largeBy,play,model,Pattern.eval,eval_lift,eval_spell,add]
   exact ⟨fun _ _ => trivial,fun _ _ => congrArg (value s) (by omega)⟩
+
+theorem grown : Holds (up s n) (large s a b) ∧ Holds (down s n) (large s a b) :=
+  grownBy s a b tag
 
 theorem forced {v} (val : inst (model s a b) v) (ok : Holds (meet rank n) v) :
     v = small s a b := by
@@ -48,8 +53,8 @@ theorem forced {v} (val : inst (model s a b) v) (ok : Holds (meet rank n) v) :
   subst θ
   exact funext hv
 
-theorem encode {sample low : Clause rank n} (lo : Holds low (small s a b))
-    (ex : Holds sample (large s a b)) : HasAnswer (pre s sample) (post s low) := by
+theorem encodeBy (w : Labels n) {sample low : Clause rank n} (lo : Holds low (small s a b))
+    (ex : Holds sample (largeBy s a b w)) : HasAnswer (preBy s w sample) (post s low) := by
   refine ⟨_,graph (wires n) (model s a b),?_⟩
   rw [(graph_presents listed _).eq]
   have point (v) : inst (model s a b) (play s a b v) := ⟨v,fun _ => rfl⟩
@@ -60,6 +65,9 @@ theorem encode {sample low : Clause rank n} (lo : Holds low (small s a b))
     rw [forced s a b val ok]
     exact (both ..).mpr ⟨(pins_iff ..).mpr fun _ _ => rfl,lo⟩
   | true =>
-    exact ⟨⟨_,point _,(both ..).mpr ⟨(both ..).mpr (grown s a b),ex⟩⟩,by simp [post,Holds]⟩
+    exact ⟨⟨_,point _,(both ..).mpr ⟨(both ..).mpr (grownBy s a b w),ex⟩⟩,by simp [post,Holds]⟩
+
+theorem encode {sample low : Clause rank n} (lo : Holds low (small s a b))
+    (ex : Holds sample (large s a b)) : HasAnswer (pre s sample) (post s low) := encodeBy s a b tag lo ex
 
 end JCA.Offsets

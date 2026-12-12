@@ -54,11 +54,11 @@ def rhs (l : Fin m → Nat) : Gate A (Fin m) → Nat
 theorem letter (d : Nat) : next s.g (value s d) = value s (d+1) := by
   rw [value,value,power,power,List.replicate_succ,applyWord]
 
-theorem forward (l : Fin m → Nat) (ok : ∀ j, arithmetic l (gs j)) :
-    HasAnswer (pre s (sample s gs)) (post s (checks s gs)) := by
+theorem forwardBy (w : Labels (m+k)) (l : Fin m → Nat) (ok : ∀ j, arithmetic l (gs j)) :
+    HasAnswer (preBy s w (sample s gs)) (post s (checks s gs)) := by
   let a : Fin (m+k) → Nat := Fin.addCases l fun j => lhs l (gs j)
   let b : Fin (m+k) → Nat := Fin.addCases (fun _ => 0) fun j => rhs l (gs j)
-  apply encode s a b
+  apply encodeBy s a b w
   · rw [checks_iff]
     intro j
     have hj := ok j
@@ -70,12 +70,15 @@ theorem forward (l : Fin m → Nat) (ok : ∀ j, arithmetic l (gs j)) :
     · rw [hj]
   · rw [sample_iff]
     refine ⟨fun i => ?_,fun j => ?_⟩
-    · simp only [large,play,model,eval_lift,b,Fin.addCases_left]; rfl
+    · simp only [largeBy,play,model,eval_lift,b,Fin.addCases_left]; rfl
     · have hj := ok j
       cases e : gs j <;>
-        simp [e,link,Holds,large,play,model,a,b,lhs,rhs,arithmetic,
+        simp [e,link,Holds,largeBy,play,model,a,b,lhs,rhs,arithmetic,
           Fin.addCases_left,Fin.addCases_right,Pattern.eval] at hj ⊢
       rw [hj]
+
+theorem forward (l : Fin m → Nat) (ok : ∀ j, arithmetic l (gs j)) :
+    HasAnswer (pre s (sample s gs)) (post s (checks s gs)) := forwardBy s gs tag l ok
 
 end JCA.Offsets
 
@@ -117,18 +120,27 @@ theorem arithmetic_of {a b} (lo : Holds (checks s gs) a) (hi : Holds (sample s g
       Tandem.Growth.next_nodes,read,arithmetic] at d ⊢
     omega
 
+theorem observedBy {w : Labels (m+k)} (fresh : Fresh w) (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire (m+k) ⊕ B)}
+    (answer : Answers (preBy s w (sample s gs)) (post s (checks s gs)) (projects E))
+    {a} (sat : projects E a) (d : Holds (meet rank (m+k)) a) :
+    ∀ j, arithmetic (fun i => height (a (z (Fin.castAdd k i)))) (gs j) := by
+  obtain ⟨b,lo,hi,sum⟩ := readoutBy s fresh mono answer sat d
+  exact arithmetic_of s gs lo hi sum
+
 theorem observed (mono : Monadic.Mono rank) {B : Type} {E : Constraint rank (Wire (m+k) ⊕ B)}
     (answer : Answers (pre s (sample s gs)) (post s (checks s gs)) (projects E))
     {a} (sat : projects E a) (d : Holds (meet rank (m+k)) a) :
-    ∀ j, arithmetic (fun i => height (a (z (Fin.castAdd k i)))) (gs j) := by
-  obtain ⟨b,lo,hi,sum⟩ := readout s mono answer sat d
-  exact arithmetic_of s gs lo hi sum
+    ∀ j, arithmetic (fun i => height (a (z (Fin.castAdd k i)))) (gs j) := observedBy s gs (fresh_tag _) mono answer sat d
+
+theorem backwardBy {w : Labels (m+k)} (fresh : Fresh w) (mono : Monadic.Mono rank)
+    (ok : HasAnswer (preBy s w (sample s gs)) (post s (checks s gs))) :
+    ∃ l, ∀ j, arithmetic l (gs j) := by
+  obtain ⟨a,b,lo,hi,sum⟩ := decodeBy s fresh mono ok
+  exact ⟨_,arithmetic_of s gs lo hi sum⟩
 
 theorem backward (mono : Monadic.Mono rank)
     (ok : HasAnswer (pre s (sample s gs)) (post s (checks s gs))) :
-    ∃ l, ∀ j, arithmetic l (gs j) := by
-  obtain ⟨a,b,lo,hi,sum⟩ := decode s mono ok
-  exact ⟨_,arithmetic_of s gs lo hi sum⟩
+    ∃ l, ∀ j, arithmetic l (gs j) := backwardBy s gs (fresh_tag _) mono ok
 
 theorem length_iff [Subsingleton A] (g : Gate A (Fin m)) (σ : Fin m → List A) :
     g.Holds σ ↔ arithmetic (fun x => (σ x).length) g := by
@@ -137,18 +149,22 @@ theorem length_iff [Subsingleton A] (g : Gate A (Fin m)) (σ : Fin m → List A)
   cases g <;> simp only [Gate.Holds,arithmetic,same,List.length_cons,List.length_nil,
     List.length_append]
 
-theorem gates [Subsingleton A] (letter : A) (mono : Monadic.Mono rank)
-    (ls : List (Gate A (Fin m))) :
-    HasAnswer (pre s (sample s ls.get)) (post s (checks s ls.get)) ↔ Gate.Feasible ls := by
+theorem gatesBy [Subsingleton A] (letter : A) (mono : Monadic.Mono rank)
+    (ls : List (Gate A (Fin m))) {w : Labels (m+ls.length)} (fresh : Fresh w) :
+    HasAnswer (preBy s w (sample s ls.get)) (post s (checks s ls.get)) ↔ Gate.Feasible ls := by
   constructor
   · intro h
-    obtain ⟨l,ok⟩ := backward s _ mono h
+    obtain ⟨l,ok⟩ := backwardBy s _ fresh mono h
     refine ⟨fun x => List.replicate (l x) letter,fun g mem => ?_⟩
     obtain ⟨i,rfl⟩ := List.mem_iff_get.mp mem
     rw [length_iff]
     simpa only [List.length_replicate] using ok i
   · rintro ⟨σ,h⟩
-    exact forward s _ (fun x => (σ x).length)
+    exact forwardBy s _ w (fun x => (σ x).length)
       fun j => (length_iff ..).mp (h _ (List.get_mem ..))
+
+theorem gates [Subsingleton A] (letter : A) (mono : Monadic.Mono rank)
+    (ls : List (Gate A (Fin m))) :
+    HasAnswer (pre s (sample s ls.get)) (post s (checks s ls.get)) ↔ Gate.Feasible ls := gatesBy s letter mono ls (fresh_tag _)
 
 end JCA.Offsets

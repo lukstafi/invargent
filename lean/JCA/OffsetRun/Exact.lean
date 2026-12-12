@@ -54,13 +54,13 @@ theorem pins_eq (n : Nat) : mass (pins s n) = 3*span n := by
   simp [fee,Colouring.size,Words.base_size]
 
 theorem up_eq (n : Nat) : mass (up s n) = 3*span n + tagSum (span n) := by
-  rw [up,grid_fee _ tag ?_,grid_sum]
+  rw [up,upBy,grid_fee _ tag ?_,grid_sum]
   intro i j
   simp only [fee,spell_size,power,List.length_replicate,Colouring.size]
   omega
 
 theorem down_eq (n : Nat) : mass (down s n) = 3*span n + tagSum (span n) := by
-  rw [down,grid_fee _ tag ?_,grid_sum]
+  rw [down,downBy,grid_fee _ tag ?_,grid_sum]
   intro i j
   simp only [fee,spell_size,power,List.length_replicate,Colouring.size]
   omega
