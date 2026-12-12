@@ -102,3 +102,4 @@ import JCA.TwoRigid.Assignments
 import JCA.TwoRigid.Reduction
 import JCA.TwoRigid.Halting
 import JCA.TwoVars.Base
+import JCA.TwoVars.Phase
