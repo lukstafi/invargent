@@ -8,3 +8,4 @@ import JCA.RigidBits.Congruence
 import JCA.RigidBits.Verify
 import JCA.RigidBits.Enumerate
 import JCA.RigidBits.Search
+import JCA.RigidBits.Controls
