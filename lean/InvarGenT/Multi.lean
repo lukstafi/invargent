@@ -40,3 +40,4 @@ import InvarGenT.Multi.CheckerExamples
 import InvarGenT.Multi.Direct
 import InvarGenT.Multi.Stabilize
 import InvarGenT.Multi.DirectCorrect
+import InvarGenT.Multi.DirectExamples
