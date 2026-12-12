@@ -475,11 +475,26 @@ val negation_elim_pre_solved :
   verif_cns:(state Lazy.t * state) list ->
   (NumDefs.formula * Defs.loc * state option) list ->
   NumDefs.formula
+type residual_eq_kind =
+  | Nonlinear_eq
+  | Held_int_eq of Defs.var_name
+  | Linear_eq
+
 val separate_subst :
   Defs.quant_ops -> ?no_csts:bool -> ?avoid:Defs.VarSet.t ->
   ?keep:Defs.VarSet.t -> ?keep_uni:bool -> ?bvs:Defs.VarSet.t ->
   apply:bool -> NumDefs.formula ->
   Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula
+
+(** Like {!separate_subst}, and also classifies each residual equation emitted
+    from the solved system by the monomial degrees and integer-sort check of
+    its normalized row, without rebuilding polynomials. *)
+val separate_subst_classified :
+  Defs.quant_ops -> ?no_csts:bool -> ?avoid:Defs.VarSet.t ->
+  ?keep:Defs.VarSet.t -> ?keep_uni:bool -> ?bvs:Defs.VarSet.t ->
+  apply:bool -> NumDefs.formula ->
+  Terms.subst * NumDefs.term Defs.VarMap.t * NumDefs.formula *
+  (residual_eq_kind * NumDefs.atom) list
 
 (** Build a strict total variable order for one numeric solve from [q.cmp_v],
     ordering rightmost quantifier variables first and breaking ties within a

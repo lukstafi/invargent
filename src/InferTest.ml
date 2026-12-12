@@ -50,6 +50,157 @@ let tests = "Infer" >::: [
       assert_bool "published type preserves Pair shape"
         (match published_ty with TCons (CNam "Pair", [_; _]) -> true | _ -> false));
 
+  "#539: recursive_answer keeps held nonlinear v = t equations on the interface" >::
+    (fun () ->
+      let open Defs in
+      let open Terms in
+      let open NumDefs in
+      let loc = dummy_loc in
+      let delta = Defs.delta in
+      let right_of lhss others =
+        {
+          empty_q with
+          uni_v = (fun v -> List.mem v lhss);
+          cmp_v = (fun a b ->
+              if a = b then Same_quant
+              else if List.mem a lhss && List.mem b others then Right_of
+              else if List.mem b lhss && List.mem a others then Left_of
+              else Same_quant);
+        } in
+      let check_held_v_eq ~label ~written ~q ~pred_vs ~shape ~eq ~local_var ~extra_residual =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let residual =
+          Eqty (TVar delta, shape, loc) :: A (Num_atom eq) :: extra_residual in
+        let predicates = [0, (delta :: pred_vs, [])] in
+        let _, _, _, (_, published_phi, published_ty) =
+          recursive_answer ~written [] loc 0 (q, residual, predicates) in
+        let num_phi =
+          List.filter_map (function A (Num_atom a) -> Some a | _ -> None) published_phi in
+        assert_bool (label ^ ": published scheme retains held nonlinear v = t equation")
+          (num_phi <> [] &&
+           NumS.implies_cnj (NumS.satisfiable_exn num_phi) [eq]);
+        Option.iter (fun lv ->
+            assert_bool (label ^ ": branch-local nonlinear v = t stays out of published scheme")
+              (not (VarSet.mem lv (Terms.fvs_formula published_phi))))
+          local_var;
+        assert_equal ~msg:(label ^ ": published type preserves shape")
+          ~printer:(pr_to_str Terms.pr_ty) shape published_ty in
+      (* Rational [x = y * z] held because [x] is universal and ordered before [y, z]. *)
+      let x = VNam (Num_sort, "x")
+      and y = VNam (Num_sort, "y")
+      and z = VNam (Num_sort, "z")
+      and local_w = VNam (Num_sort, "w") in
+      check_held_v_eq
+        ~label:"rational x = y * z"
+        ~written:[]
+        ~q:(right_of [x; local_w] [y; z])
+        ~pred_vs:[x]
+        ~shape:(TCons (CNam "Triple", [TVar x; TVar y; TVar z]))
+        ~eq:(Eq (Lin (1, 1, x), Mul [Lin (1, 1, y); Lin (1, 1, z)], loc))
+        ~local_var:(Some local_w)
+        ~extra_residual:[
+          A (Num_atom (Eq (Lin (1, 1, local_w), Mul [Lin (1, 1, y); Lin (1, 1, y)], loc)));
+        ];
+      (* Integer [k = n * m] held because [k] is universal and ordered before [n, m]. *)
+      let k = VNam (Int_sort, "k")
+      and n = VNam (Int_sort, "n")
+      and m = VNam (Int_sort, "m")
+      and local_j = VNam (Int_sort, "j") in
+      check_held_v_eq
+        ~label:"integer k = n * m"
+        ~written:[]
+        ~q:(right_of [k; local_j] [n; m])
+        ~pred_vs:[k]
+        ~shape:(TCons (CNam "Triple", [TVar k; TVar n; TVar m]))
+        ~eq:(Eq (Lin (1, 1, k), Mul [Lin (1, 1, n); Lin (1, 1, m)], loc))
+        ~local_var:(Some local_j)
+        ~extra_residual:[
+          A (Num_atom (Eq (Lin (1, 1, local_j), Mul [Lin (1, 1, n); Lin (1, 1, n)], loc)));
+        ];
+      (* Mixed-sort [k = x * y] held by sort restriction with [k] only in [written]. *)
+      let q_mixed = { (right_of [k] [x; y]) with uni_v = (fun _ -> false) } in
+      check_held_v_eq
+        ~label:"mixed-sort k = x * y with k only in written"
+        ~written:[A (Num_atom (Leq (Cst (0, 1), Lin (1, 1, k), loc)))]
+        ~q:q_mixed
+        ~pred_vs:[]
+        ~shape:(TCons (CNam "Pair", [TVar x; TVar y]))
+        ~eq:(Eq (Lin (1, 1, k), Mul [Lin (1, 1, x); Lin (1, 1, y)], loc))
+        ~local_var:None
+        ~extra_residual:[];
+      (* Linear mixed-sort [k = x] stays retained; linear same-sort [x = y + 1] stays omitted. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let lin_mixed = Eq (Lin (1, 1, k), Lin (1, 1, x), loc) in
+      let _, _, _, (_, mixed_phi, _) =
+        recursive_answer [] loc 0
+          (q_mixed,
+           [Eqty (TVar delta, TCons (CNam "Pair", [TVar k; TVar x]), loc);
+            A (Num_atom lin_mixed)],
+           [0, ([delta], [])]) in
+      let mixed_num =
+        List.filter_map (function A (Num_atom a) -> Some a | _ -> None) mixed_phi in
+      assert_bool "linear mixed-sort k = x stays published"
+        (mixed_num <> [] &&
+         NumS.implies_cnj (NumS.satisfiable_exn mixed_num) [lin_mixed]);
+      (* Coefficient-range fallback emits [k - x + min_int = 0] whose LHS is a
+         sum, so the affine rule omits it just as before. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let lin_min_int = Eq (Add [Lin (1, 1, k); Cst (min_int, 1)], Lin (1, 1, x), loc) in
+      let _, _, _, (_, min_int_phi, _) =
+        recursive_answer [] loc 0
+          (q_mixed,
+           [Eqty (TVar delta, TCons (CNam "Pair", [TVar k; TVar x]), loc);
+            A (Num_atom lin_min_int)],
+           [0, ([delta], [])]) in
+      assert_equal ~msg:"linear mixed-sort k + min_int = x with sum LHS stays omitted"
+        ~printer:(pr_to_str Terms.pr_formula) [] min_int_phi;
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let lin_same = Eq (Lin (1, 1, x), Add [Lin (1, 1, y); Cst (1, 1)], loc) in
+      let _, _, _, (_, same_phi, _) =
+        recursive_answer [] loc 0
+          (right_of [x] [y],
+           [Eqty (TVar delta, TCons (CNam "Pair", [TVar x; TVar y]), loc);
+            A (Num_atom lin_same)],
+           [0, ([delta; x], [])]) in
+      assert_equal ~msg:"linear same-sort x = y + 1 is not added by integer_equations"
+        ~printer:(pr_to_str Terms.pr_formula) [] same_phi;
+      (* A 4097-monomial [x = t] is discarded when branch-local and retained
+         when all variables stay on the interface, without hitting the
+         4096-monomial polynomial expansion cap. *)
+      let xs = List.init 64 (fun i -> VNam (Num_sort, Printf.sprintf "u%d" i))
+      and ys = List.init 64 (fun j -> VNam (Num_sort, Printf.sprintf "v%d" j)) in
+      let sum4097 =
+        Mul [Lin (1, 1, y); Lin (1, 1, z)]
+        :: List.concat_map (fun xi ->
+            List.map (fun yj -> Mul [Lin (1, 1, xi); Lin (1, 1, yj)]) ys) xs in
+      let eq4097 = Eq (Lin (1, 1, x), Add sum4097, loc) in
+      let q_big = right_of [x] (y :: z :: xs @ ys) in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let _, _, _, (_, big_phi, _) =
+        recursive_answer [] loc 0
+          (q_big,
+           [Eqty (TVar delta, TCons (numtype, [TVar x]), loc);
+            A (Num_atom eq4097)],
+           [0, ([delta; x], [])]) in
+      assert_equal ~msg:"4097-monomial branch-local x = t is discarded without expansion"
+        ~printer:(pr_to_str Terms.pr_formula) [] big_phi;
+      let all_shape =
+        TCons (CNam "All", List.map (fun v -> TVar v) (x :: y :: z :: xs @ ys)) in
+      check_held_v_eq
+        ~label:"4097-monomial all-interface x = t"
+        ~written:[]
+        ~q:q_big
+        ~pred_vs:[x]
+        ~shape:all_shape
+        ~eq:eq4097
+        ~local_var:None
+        ~extra_residual:[]);
+
   "#439: recursive_answer classifies a 4096-monomial residual equation without exceeding the cap" >::
     (fun () ->
       let open Defs in

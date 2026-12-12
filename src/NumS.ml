@@ -6349,6 +6349,11 @@ let subst_formula sb phi =
   if VarMap.is_empty sb then phi
   else List.map (subst_atom Terms.num_v_unbox sb) phi
 
+type residual_eq_kind =
+  | Nonlinear_eq
+  | Held_int_eq of var_name
+  | Linear_eq
+
 let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
   (* Within one quantifier block, eliminate rational variables before
      integer ones so mixed equations like [2 y = n] stay sort-valid. *)
@@ -6453,11 +6458,44 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
       (* A solved RHS can require -min_int even though the equation can
          use min_int after changing its sign. *)
       expand_residual (diff ~cmp_v w ([m, !/1], !/0, lc)) in
+  let linear_atom_kind row_fn = function
+    | Eq (Lin (1, 1, v), _, _) when var_sort v = Int_sort ->
+      let vars_s, cst_s, lc_s = row_fn () in
+      let rhs_vars = List.filter (fun (m', _) -> m' <> [v]) vars_s in
+      if integer_w (rhs_vars, cst_s, lc_s) then Linear_eq
+      else Held_int_eq v
+    | _ -> Linear_eq in
   let more_single = List.map (fun (v, (_, _, lc as w)) ->
-      expand_binding [v] lc w) retained in
+      let fits_w = row_fits_int w in
+      let atom = expand_binding [v] lc w in
+      let kind =
+        if w_has_nonlinear w then Nonlinear_eq
+        else
+          linear_atom_kind
+            (fun () ->
+               if fits_w then w
+               else norm_by_gcd (diff ~cmp_v w ([[v], !/1], !/0, lc)))
+            atom in
+      kind, atom) retained in
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
       if List.for_all (fun v -> not (VarMap.mem v eqs)) m then
-        Some (expand_binding m lc (subst_w ~cmp_v eqs_mon w))
+        let w' = subst_w ~cmp_v eqs_mon w in
+        let vars', _, _ = w' in
+        let cancels_m =
+          match List.assoc_opt m vars' with
+          | Some c -> c =/ !/1
+          | None -> false in
+        let atom = expand_binding m lc w' in
+        let kind =
+          if not cancels_m
+             || List.exists (fun (m', _) -> m' <> m && Mon.is_nonlin m') vars'
+          then Nonlinear_eq
+          else if row_fits_int w' then Linear_eq
+          else
+            linear_atom_kind
+              (fun () -> norm_by_gcd (diff ~cmp_v w' ([m, !/1], !/0, lc)))
+              atom in
+        Some (kind, atom)
       else
         let row = norm_w ~cmp_v (subst_w ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
         if zero_p row then None
@@ -6465,18 +6503,28 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
           (* Preserve the integral form of rewritten compound equations when
              it fits. Normalizing by the GCD can leave fractional coefficients. *)
           let integral = norm_by_lcd row in
-          if row_fits_sides integral then
-            let lhs, rhs = expand_sides integral in
-            Some (Eq (lhs, rhs, lc))
-          else Some (expand_residual row)) comp_eqs in
-  let more = more_single @ more_comp in
+          let fits_integral = row_fits_sides integral in
+          let atom =
+            if fits_integral then
+              let lhs, rhs = expand_sides integral in
+              Eq (lhs, rhs, lc)
+            else expand_residual row in
+          let kind =
+            if w_has_nonlinear row then Nonlinear_eq
+            else
+              linear_atom_kind
+                (fun () -> if fits_integral then integral else norm_by_gcd row)
+                atom in
+          Some (kind, atom)) comp_eqs in
+  let more_classified = more_single @ more_comp in
+  let more = List.map snd more_classified in
   (*[* Format.printf
     "NumS.separate_subst: no_csts=%b@ eq-keys=%a@ sb=%a@\n%!"
     no_csts pr_vars (varmap_domain eqs)
     pr_num_subst sb; *]*)
   if not apply
   then
-    sb, more @ List.filter (function Eq _ -> false | _ -> true) cnj
+    sb, more @ List.filter (function Eq _ -> false | _ -> true) cnj, more_classified
   else
     let _, ineqn, optis, suboptis = split_flatten ~cmp_v cnj in
     (* FIXME: drop [keep] variables before substituting? *)
@@ -6489,21 +6537,27 @@ let separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj =
     let phi_num = cnj_to_num_formula ([], ineqn, optis, suboptis) in
     (*[* Format.printf "NumS.separate_subst: bvs=%a@ phi=%a@\n%!"
       pr_vars bvs pr_formula phi_num; *]*)
-    sb, more @ phi_num
-         
-(* TODO: move to VarMap-based solutions? *)
-let separate_subst q ?(no_csts=false)
+    sb, more @ phi_num, more_classified
+
+let separate_subst_classified q ?(no_csts=false)
     ?(avoid=VarSet.empty) ?(keep=VarSet.empty) ?(keep_uni=true)
     ?(bvs=VarSet.empty) ~apply cnj =
   (*[* Format.printf "NumS.separate_subst: keep=%a@ bvs=%a@ cnj=%a@\n%!"
     pr_vars keep pr_vars bvs pr_formula cnj; *]*)
-  let sb, phi = (* separate_num_subst *)
+  let sb, phi, eq_kinds = (* separate_num_subst *)
     separate_subst_aux q ~no_csts ~avoid ~keep ~keep_uni ~bvs ~apply cnj in
   (*[* Format.printf "NumS.separate_subst: res phi=%a@\n%!"
     pr_formula phi; *]*)
   VarMap.map (fun (t, lc) -> Terms.num t, lc) sb,
   VarMap.map (fun (t,lc) -> t) sb,
-  phi
+  phi,
+  eq_kinds
+
+(* TODO: move to VarMap-based solutions? *)
+let separate_subst q ?no_csts ?avoid ?keep ?keep_uni ?bvs ~apply cnj =
+  let sb_ty, sb_num, phi, _ =
+    separate_subst_classified q ?no_csts ?avoid ?keep ?keep_uni ?bvs ~apply cnj in
+  sb_ty, sb_num, phi
 
 let unexpand_cst lhs rhs loc =
   let unpack = function
