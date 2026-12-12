@@ -46,3 +46,6 @@ import JCA.LocalSlots.Support
 import JCA.LocalSlots.Cost
 import JCA.LocalSlots.Smoke
 import JCA.LocalSlots.Single
+import JCA.LocalSlots.Codes
+import JCA.LocalSlots.Decode
+import JCA.LocalSlots.Ranked
