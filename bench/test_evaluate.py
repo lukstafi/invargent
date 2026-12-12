@@ -766,6 +766,84 @@ class ResultsMarkdownTest(unittest.TestCase):
         self.assertEqual(cells["answer solves clauses (Int)"], "undecided")
         self.assertEqual(cells["spacer"], "timeout")
 
+    def test_ablation_tables_escape_cells(self):
+        # Every cell in both ablation.md tables goes through markdown_cell,
+        # escaping backslashes before pipes so `\|` renders as `\\\|`.
+        strat = r"strat\a|b\|c"
+        desc = r"proposes a \ b | c \| d"
+        prog = r"prog\a|b\|c"
+        tier = r"tier\1|2\|3"
+        verdict = r"accepts \ | \|"
+        outcome = r"rejects \ | \|"
+        first_outcome = r"timeout \ | \|"
+        nc_outcome = r"nc \ | \|"
+        all_outcome = r"all \ | \|"
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-ablation-escape-", dir=temp_parent()
+        ) as scratch:
+            csv_path = os.path.join(scratch, "ablation.csv")
+            cols = list(evaluate.ABLATION_REQUIRED_COLS) + ["first_outcome"]
+            with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                f.write("# invargent: deadbeef\n")
+                f.write(f"# strategies: {strat}\n")
+                w = csv.DictWriter(f, fieldnames=cols)
+                w.writeheader()
+                base_row = {
+                    "program": prog,
+                    "tier": tier,
+                    "time": "0.10",
+                    "baseline": verdict,
+                    "baseline_time": "0.10",
+                    "detail": "",
+                    "budget_hints": "",
+                    "flags": "",
+                    "fixture_sha256": "abc",
+                    "tags": "",
+                    "first_outcome": "",
+                }
+                w.writerow({**base_row, "strategy": "none", "outcome": verdict,
+                            "detail": f"reached: {strat}"})
+                w.writerow({**base_row, "strategy": strat, "outcome": outcome,
+                            "first_outcome": first_outcome})
+                w.writerow({**base_row, "strategy": evaluate.NO_CYCLES_VARIANT,
+                            "outcome": nc_outcome})
+                w.writerow({**base_row, "strategy": "all", "outcome": all_outcome})
+
+            fake_proc = types.SimpleNamespace(stdout=f"{strat} {desc}\n".encode("utf-8"))
+            with mock.patch.object(evaluate.subprocess, "run", return_value=fake_proc), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                evaluate.render_ablation(
+                    scratch, ["invargent: deadbeef", f"strategies: {strat}"]
+                )
+            md = evaluate.read_text(os.path.join(scratch, "ablation.md"))
+
+        self.assertIn(
+            "## Strategies\n\n"
+            "| strategy | what it proposes | programs reaching it | programs changed | changes |\n"
+            "|---|---|---|---|---|\n"
+            r"| strat\\a\|b\\\|c | proposes a \\ b \| c \\\| d | 1 | 1 "
+            r"| prog\\a\|b\\\|c (rejects \\ \| \\\|, rechecked: first timeout \\ \| \\\|) |"
+            "\n"
+            r"| no_cycles | disable the Cycles plugin (-no_cycles) | 1 | 1 "
+            r"| prog\\a\|b\\\|c (nc \\ \| \\\|) |"
+            "\n"
+            r"| all | every strategy off | 1 | 1 "
+            r"| prog\\a\|b\\\|c (all \\ \| \\\|) |"
+            "\n",
+            md,
+        )
+        self.assertIn(
+            "## Programs that change\n\n"
+            "| program | tier | default run | time (s) | strategies it needs | no_cycles | all off |\n"
+            "|---|---|---|---|---|---|---|\n"
+            r"| prog\\a\|b\\\|c | tier\\1\|2\\\|3 | accepts \\ \| \\\| | 0.10 "
+            r"| strat\\a\|b\\\|c (rejects \\ \| \\\|, rechecked: first timeout \\ \| \\\|) "
+            r"| nc \\ \| \\\| | all \\ \| \\\| |"
+            "\n",
+            md,
+        )
+
 
 class ResultsSignatureTest(unittest.TestCase):
     def test_results_csv_records_normalized_inferred_signature(self):
@@ -6278,7 +6356,7 @@ class ToolOutputDecodingTest(unittest.TestCase):
                 self.assertEqual(evaluate.strategies(), ["strat_a"])
                 evaluate.render_ablation(scratch, ["invargent: deadbeef", "strategies: strat_a"])
             md = evaluate.read_text(os.path.join(scratch, "ablation.md"))
-            self.assertIn("→ desc \\xff", md)
+            self.assertIn(r"| strat_a | → desc \\xff |", md)
 
     def test_invargent_rev_reads_git_output_as_bytes(self):
         with tempfile.TemporaryDirectory(
