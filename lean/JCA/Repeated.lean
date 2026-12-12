@@ -73,3 +73,4 @@ import JCA.Repeated.Veanes
 import JCA.Repeated.Undecidable
 import JCA.Repeated.Bare
 import JCA.Repeated.Samples
+import JCA.Repeated.Languages
