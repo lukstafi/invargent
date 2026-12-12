@@ -15,15 +15,12 @@ verified by running and what you verified by reading.
   write, and every comment in code.
 - `@@CHECKOUT@@` is the main checkout at `@@MAIN@@`. Other sessions read it; you never move it.
 - In `src/`, the front end spans `Lexer.mll`, `Parser.mly` and `Terms.ml`. Constraint
-  generation and the per-item driver are in `Infer.ml`. By default, the rewritten search in
-  `src/search/` (`invargent_search`, entered through `SearchReplays.ml` and `SearchAdapters.ml`)
-  runs the search with native numeric, order, and lattice sorts. The legacy 2013-2015 search in
-  `invargent_old_search` (`Invariants.ml`, `Abduction.ml`, `DisjElim.ml`, `NumS.ml`) stays
-  selectable behind `-old_search` and `INVARGENT_SEARCH=old` until #350 removes it. The driver
+  generation and the per-item driver are in `Infer.ml`. The phase-driven search in
+  `src/search/` (`invargent_search`, entered through `SearchWiring.ml` and `SearchReplays.ml`)
+  runs with native numeric, order, and lattice sorts. The driver
   (`InvarGenT.ml`, called by `Main.ml`) invokes the checker (`Checker.ml`, `Smt.ml`) and the Horn
-  export (`Horn.ml`). The legacy core keeps state in positional tuples and global references and
-  holds disabled trace blocks in the `(*[* ... *]*)` convention; preserve that style outside the
-  lines a change to it needs, and use an argument where one can replace a new global reference.
+  export (`Horn.ml`). Preserve the `(*[* ... *]*)` convention for disabled trace blocks in modules
+  that use it, and use an argument where one can replace a new global reference.
 - Fixture programs live in `examples/<name>.gadt`. Golden tests compare the inferred interface
   to `<name>.gadti.target` and compare generated OCaml text to `<name>.ml.target` where the test
   pins that text. See `src/InvarGenTTest.ml` and `src/CheckerTest.ml`. Add each new case next to

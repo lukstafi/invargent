@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""Tally -old_search versus -new_search parity over the fixture corpus.
+"""Tally the fixture corpus under the native search.
 
 Reads the live fixture list, per-fixture compiler flags, `expected_rejections`,
 and `must_decide` from `src/InvarGenTTest.ml` and `bench/programs.tsv` through
 `src/CheckProgramFlags.exe --list`, failing closed on any flag mismatch, unknown
 tag, or malformed suite definition.
 
-For each selected fixture, runs `invargent -no_verif -no_ml` twice in fresh
-temporary directories — once with `-old_search` and once with `-new_search`
-— under the same flags, per-run wall-clock timeout (`--infer-timeout`), and
-checker timeout (`--check-timeout`; `must_decide` fixtures always use
-`-check_timeout 0`, matching `InvarGenTTest.ml`).
-`--search old` or `--search new` runs only that search. The other search's
-columns stay empty, its suite pass counts included. The row's `outcome` is then
-the selected search's own outcome, with `error` reported as `tool_error`.
+For each selected fixture, runs `invargent -no_verif -no_ml` once in a fresh
+temporary directory under the fixture's flags, per-run wall-clock timeout
+(`--infer-timeout`), and checker timeout (`--check-timeout`; `must_decide`
+fixtures always use `-check_timeout 0`, matching `InvarGenTTest.ml`).
+The CSV keeps the historical schema (`CSV_COLUMNS`) with `# search: new` and
+empty `old_*` columns so `compare.py` can pair new tallies with archived
+`both`/`new` parity CSVs. The row's `outcome` is the search's own outcome, with
+`error` reported as `tool_error`.
 When the checker refutes a fixture listed in `expected_rejections`, the tally
-runs that search once more with `-no_check` and records in `target_match`
+runs the compiler once more with `-no_check` and records in `new_target_match`
 whether the unchecked signature matches the target. A refuted fixture that is
 not listed, or an undecided one, gets no second run. A tool error in the second
-run keeps the checked verdict, adds the error to `detail`, and makes the row a
-`tool_error`.
+run keeps the checked verdict, adds the error to `new_detail`, and makes the
+row a `tool_error`.
 
 Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
 `Checker: [undecided]`, legacy `Checker:` verdict headlines, and
@@ -28,8 +28,7 @@ Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
 `evaluate.checker_failure` to distinguish verdicts from tool errors such as
 missing solvers or broken solver protocols. Compares each accepted signature
 with its target using `evaluate.signature_tokens`, as in `results.csv`'s
-`expected_type`. Compares the two searches and hashes their signatures after
-collapsing whitespace.
+`expected_type`, and hashes signatures after collapsing whitespace.
 A CLI option error is read from stderr alone, and only when stdout is empty:
 OCaml `Arg` reports it before the compiler writes anything to stdout. Every
 stderr line is matched against `Arg`'s three error forms, so a runtime warning
@@ -39,17 +38,18 @@ classifies as it would without the option-error check. Once stdout is
 nonempty the compiler is past option parsing, so a lookalike on stderr (a
 solver the checker runs shares it) cannot override a checker verdict either.
 Deliberately does not compile or run exported OCaml, run CHC
-solvers, execute inline unit tests in `InvarGenTTest.ml`, judge which side of a
-disagreement is preferable (#350), or write any file inside the checkout unless
-`--out` points there.
+solvers, execute inline unit tests in `InvarGenTTest.ml`, select a retired
+search backend, or write any file inside the checkout unless `--out` points
+there.
 
-The separate `classify-suite` command joins reviewed classifications to cases
-that passed under the old search and failed under the new search. It reads
-only the OUnit 2 coordinator's final InvarGenT summary (pass, failure, error
-and todo-as-skip records and their counters) and the exact TSV schema
-`case<TAB>classification<TAB>evidence`. It ignores worker events, assertion
-text, backtraces, timings and other Dune test output. It rejects incomplete
-summaries, unsupported result kinds and missing or stale classifications.
+The separate `classify-suite` command reads archived OUnit 2 logs without
+launching a compiler, joining reviewed classifications to cases that passed in
+the first log and failed in the second. It reads only the OUnit 2 coordinator's
+final InvarGenT summary (pass, failure, error and todo-as-skip records and
+their counters) and the exact TSV schema `case<TAB>classification<TAB>evidence`.
+It ignores worker events, assertion text, backtraces, timings and other Dune
+test output. It rejects incomplete summaries, unsupported result kinds and
+missing or stale classifications.
 
 The optional suite pass-count files contain only records of the form
 `old|new<TAB>fixture<TAB>case<TAB>budget<TAB>count`, with a nonnegative
@@ -57,15 +57,13 @@ integer budget and count.
 The fixture key is an example basename or a `bench/floor/` key. The writer
 omits the `.gadt` suffix. The case is the suite case's label, nonempty and free of
 tabs and line breaks. The budget is the iteration budget the case set for its searches.
-The tally accepts only these records as pass-count input. It rejects malformed
-records, including the three-field records written before the case and budget
-were recorded.
+The tally accepts only these records as pass-count input and populates only the
+`new_suite_*` columns. It rejects malformed records, including the three-field
+records written before the case and budget were recorded.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
-malformed listing, compiler launch failure, CLI option errors such as an
-unsupported `-old_search` or `-new_search`, checker solver infrastructure failures, or exit 0
-without `.gadti`). A completed tally exits 0 even when the two searches
-disagree.
+malformed listing, compiler launch failure, CLI option errors, checker solver
+infrastructure failures, or exit 0 without `.gadti`).
 """
 import argparse
 import collections
@@ -119,17 +117,6 @@ SUITE_CLASSES = frozenset({
     "missing piece", "recorded requirement", "new search bug", "old answer wrong",
 })
 
-BOTH_SAME_CLASS = {
-    "rejects": "both_reject",
-    "timeout": "both_timeout",
-    "checker_refuted": "both_checker_refuted",
-    "checker_undecided": "both_checker_undecided",
-    "checker_other": "both_checker_other",
-    "killed": "both_killed",
-}
-
-SEARCH_FLAGS = {"old": ("-old_search",), "new": ("-new_search",)}
-SEARCH_CHOICES = {"both": ("old", "new"), "old": ("old",), "new": ("new",)}
 RESULT_FIELDS = (
     "outcome", "checker_verdict", "rejection_kind", "target_match", "signature_sha256", "detail",
 )
@@ -451,27 +438,8 @@ def classify_run(status, out, signature, flags, target_text, err=""):
     return base
 
 
-def classify_pair(old_res, new_res):
-    """Combine old-search and new-search classifications into one parity class."""
-    old_o = old_res["outcome"]
-    new_o = new_res["outcome"]
-    if old_o == "error" or new_o == "error":
-        return "tool_error"
-    if old_o == "accepts" and new_o == "accepts":
-        if old_res["normalized_signature"] == new_res["normalized_signature"]:
-            return "same_type"
-        return "different_type"
-    if old_o == "accepts":
-        return "new_" + new_o
-    if new_o == "accepts":
-        return "old_" + old_o
-    if old_o == new_o:
-        return BOTH_SAME_CLASS.get(old_o, f"both_fail:{old_o}_vs_{new_o}")
-    return f"both_fail:{old_o}_vs_{new_o}"
-
-
 def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, extra_flags, target_text):
-    """Run one search variant on fixture bytes in an isolated scratch directory."""
+    """Run one compiler invocation on fixture bytes in an isolated scratch directory."""
     with tempfile.TemporaryDirectory(prefix=f"invargent-parity-{name}-") as work:
         gadt = name + ".gadt"
         with open(os.path.join(work, gadt), "wb") as f:
@@ -489,7 +457,7 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
 
 
 def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
-                           search_flags, target_text):
+                           target_text):
     """Compare a refuted fixture's unchecked signature with its target.
 
     Returns the `target_match` of a `-no_check` run, or `no answer: <outcome>`
@@ -498,7 +466,7 @@ def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infe
     """
     res = run_single(
         compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
-        list(search_flags) + ["-no_check"], target_text,
+        ["-no_check"], target_text,
     )
     error = (res["detail"] or "tool error") if res["outcome"] == "error" else None
     if res["outcome"] != "accepts":
@@ -506,9 +474,8 @@ def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infe
     return res["target_match"], error
 
 
-def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=ev.EXAMPLES,
-                     searches=SEARCH_CHOICES["both"]):
-    """Run the selected searches on one fixture and build its CSV row dict."""
+def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=ev.EXAMPLES):
+    """Run the compiler on one fixture and build its CSV row dict."""
     name = fixture["program"]
     gadt_path = os.path.join(examples_dir, name + ".gadt")
     with open(gadt_path, "rb") as f:
@@ -520,30 +487,24 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
     flags = flags_str.split() if flags_str else []
     eff_check_timeout = 0 if fixture["must_decide"] == "1" else check_timeout
 
-    results = {}
     rerun_error = False
-    for search in searches:
-        res = run_single(
+    res = run_single(
+        compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
+        (), target_text,
+    )
+    if fixture["expected_rejection"] and res["outcome"] == "checker_refuted":
+        res["target_match"], error = unchecked_target_match(
             compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
-            list(SEARCH_FLAGS[search]), target_text,
+            target_text,
         )
-        if fixture["expected_rejection"] and res["outcome"] == "checker_refuted":
-            res["target_match"], error = unchecked_target_match(
-                compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
-                SEARCH_FLAGS[search], target_text,
-            )
-            if error is not None:
-                # The checked verdict stands; the rerun's tool error fails the tally.
-                res["detail"] = f"{res['detail']}; -no_check rerun: {error}"[:320]
-                rerun_error = True
-        results[search] = res
-    if rerun_error:
+        if error is not None:
+            # The checked verdict stands; the rerun's tool error fails the tally.
+            res["detail"] = f"{res['detail']}; -no_check rerun: {error}"[:320]
+            rerun_error = True
+    if rerun_error or res["outcome"] == "error":
         outcome = "tool_error"
-    elif len(results) == 2:
-        outcome = classify_pair(results["old"], results["new"])
     else:
-        (only,) = results.values()
-        outcome = "tool_error" if only["outcome"] == "error" else only["outcome"]
+        outcome = res["outcome"]
     row = {
         "program": name,
         "in_suite": fixture["in_suite"],
@@ -554,25 +515,14 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
         "flags": flags_str,
         "fixture_sha256": fhash,
     }
-    for search in SEARCH_FLAGS:
-        res = results.get(search)
-        for field in RESULT_FIELDS:
-            row[f"{search}_{field}"] = "" if res is None else res[field]
+    for field in RESULT_FIELDS:
+        row[f"old_{field}"] = ""
+        row[f"new_{field}"] = res[field]
     return row
 
 
-def _failure_bucket(outcome):
-    if outcome.startswith("new_"):
-        return "old_accepts_new_fails"
-    if outcome.startswith("old_"):
-        return "new_accepts_old_fails"
-    if outcome.startswith("both_"):
-        return "both_fail"
-    return "other"
-
-
-def format_summary(rows, *, scope="all", searches=SEARCH_CHOICES["both"]):
-    """Format human-readable parity counts for stdout."""
+def format_summary(rows, *, scope="all"):
+    """Format human-readable corpus tally counts for stdout."""
     counts = collections.Counter(r["outcome"] for r in rows)
     suite_counts = collections.Counter(r["in_suite"] for r in rows)
     lines = []
@@ -584,40 +534,17 @@ def format_summary(rows, *, scope="all", searches=SEARCH_CHOICES["both"]):
         )
     else:
         parts.append(f"scope={scope}")
-    if len(searches) == 2:
-        lines.append(f"Parity tally ({'; '.join(parts)})")
-        lines.append(f"  same_type: {counts['same_type']}")
-        lines.append(f"  different_type: {counts['different_type']}")
-
-        failed_rows = [r for r in rows if r["outcome"] not in ("same_type", "different_type")]
-        lines.append(f"  failed: {len(failed_rows)}")
-        bucket_labels = (
-            ("old_accepts_new_fails", "old accepts, new fails"),
-            ("new_accepts_old_fails", "new accepts, old fails"),
-            ("both_fail", "both fail"),
-            ("other", "other / tool_error"),
-        )
-        for bucket_key, heading in bucket_labels:
-            sub = collections.Counter(
-                r["outcome"] for r in failed_rows if _failure_bucket(r["outcome"]) == bucket_key
-            )
-            if sub:
-                lines.append(f"    {heading}: {sum(sub.values())}")
-                for cls in sorted(sub):
-                    lines.append(f"      {cls}: {sub[cls]}")
-    else:
-        lines.append(f"Tally of the {searches[0]} search alone ({'; '.join(parts)})")
-        for cls in sorted(counts):
-            lines.append(f"  {cls}: {counts[cls]}")
+    lines.append(f"Corpus tally ({'; '.join(parts)})")
+    for cls in sorted(counts):
+        lines.append(f"  {cls}: {counts[cls]}")
 
     lines.append("Target matches (among accepted):")
-    for side in searches:
-        accepted = [r for r in rows if r[f"{side}_outcome"] == "accepts"]
-        tm = collections.Counter(r[f"{side}_target_match"] for r in accepted)
-        lines.append(
-            f"  {side}: {tm['yes']} yes, {tm['no']} no, "
-            f"{tm['no target']} no target ({len(accepted)} accepted)"
-        )
+    accepted = [r for r in rows if r["new_outcome"] == "accepts"]
+    tm = collections.Counter(r["new_target_match"] for r in accepted)
+    lines.append(
+        f"  new: {tm['yes']} yes, {tm['no']} no, "
+        f"{tm['no target']} no target ({len(accepted)} accepted)"
+    )
 
     er_rows = [r for r in rows if r["expected_rejection"]]
     if er_rows:
@@ -625,11 +552,10 @@ def format_summary(rows, *, scope="all", searches=SEARCH_CHOICES["both"]):
         summary = ", ".join(f"{cls}={er_counts[cls]}" for cls in sorted(er_counts))
         lines.append(f"Expected rejections ({len(er_rows)} listed): {summary}")
         lines.append("Unchecked target matches (among refuted expected rejections):")
-        for side in searches:
-            refuted = [r for r in er_rows if r[f"{side}_outcome"] == "checker_refuted"]
-            tm = collections.Counter(r[f"{side}_target_match"] for r in refuted)
-            detail = ", ".join(f"{m}={tm[m]}" for m in sorted(tm)) or "none"
-            lines.append(f"  {side}: {detail} ({len(refuted)} refuted)")
+        refuted = [r for r in er_rows if r["new_outcome"] == "checker_refuted"]
+        tm = collections.Counter(r["new_target_match"] for r in refuted)
+        detail = ", ".join(f"{m}={tm[m]}" for m in sorted(tm)) or "none"
+        lines.append(f"  new: {detail} ({len(refuted)} refuted)")
 
     if scope == "all":
         subsets = (
@@ -713,13 +639,6 @@ def main(argv=None):
         default="all",
         help="fixture set to run: all (suite union manifest, default), "
              "suite (active InvarGenTTest fixtures), or manifest (programs.tsv)",
-    )
-    ap.add_argument(
-        "--search",
-        choices=tuple(SEARCH_CHOICES),
-        default="both",
-        help="searches to run: both (default), old (-old_search alone), "
-             "or new (-new_search alone); the other search's columns stay empty",
     )
     ap.add_argument(
         "--out",
@@ -825,10 +744,9 @@ def main(argv=None):
     exclude_paths = (args.out,) if args.out else ()
     tc = ev.toolchain(None, compiler=compiler, revision=revision,
                       exclude_paths=exclude_paths)
-    searches = SEARCH_CHOICES[args.search]
     header_lines = tc + [
         f"scope: {args.scope}",
-        f"search: {args.search}",
+        "search: new",
         limits_header(args.infer_timeout, args.check_timeout),
     ]
 
@@ -842,7 +760,6 @@ def main(argv=None):
                     compiler=compiler,
                     infer_timeout=args.infer_timeout,
                     check_timeout=args.check_timeout,
-                    searches=searches,
                 ): f["program"]
                 for f in selected
             }
@@ -855,10 +772,11 @@ def main(argv=None):
 
     ordered = [results[f["program"]] for f in selected]
     for row in ordered:
-        for search in SEARCH_FLAGS:
-            entry = pass_counts.get((search, row["program"])) if search in searches else None
-            for column, value in suite_pass_cells(entry).items():
-                row[f"{search}_suite_{column}"] = value
+        for column, value in suite_pass_cells(None).items():
+            row[f"old_suite_{column}"] = value
+        entry = pass_counts.get(("new", row["program"]))
+        for column, value in suite_pass_cells(entry).items():
+            row[f"new_suite_{column}"] = value
     if args.out:
         try:
             write_csv(args.out, ordered, header_lines)
@@ -866,7 +784,7 @@ def main(argv=None):
             print(f"error: failed writing {args.out}: {e}", file=sys.stderr)
             return 1
 
-    print(format_summary(ordered, scope=args.scope, searches=searches))
+    print(format_summary(ordered, scope=args.scope))
     if args.out:
         print(f"Wrote {args.out}", file=sys.stderr)
 

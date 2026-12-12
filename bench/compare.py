@@ -44,14 +44,19 @@ import parity_tally as pt
 
 SOLVER_FIELDS = {prefix + solver
                  for prefix in ("", "any_") for solver in ev.SOLVERS}
-SEARCH_MODES = {mode: frozenset(sides) for mode, sides in pt.SEARCH_CHOICES.items()}
+SEARCH_SIDES = ("old", "new")
+SEARCH_MODES = {
+    "both": frozenset(SEARCH_SIDES),
+    "old": frozenset({"old"}),
+    "new": frozenset({"new"}),
+}
 SEARCH_COLUMNS = {
     side: frozenset(col for col in pt.CSV_COLUMNS if col.startswith(side + "_"))
-    for side in pt.SEARCH_FLAGS
+    for side in SEARCH_SIDES
 }
 PARITY_VERDICTS = {
     f"{side}_{field}"
-    for side in pt.SEARCH_FLAGS
+    for side in SEARCH_SIDES
     for field in ("outcome", "checker_verdict", "rejection_kind")
 }
 TIMINGS = {"time", "infer_time", "baseline_time"} | {
