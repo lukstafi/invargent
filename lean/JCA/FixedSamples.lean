@@ -37,3 +37,4 @@ import JCA.FixedSamples.Controls
 import JCA.FixedSamples.Copy
 import JCA.FixedSamples.Anchor
 import JCA.FixedSamples.Counting
+import JCA.FixedSamples.Code
