@@ -1,6 +1,6 @@
 import JCA.BitPins.OneBit
 import JCA.BitPins.SpineSize
-import JCA.BitPins.Threshold
+import JCA.BitPins.ZeroBased
 import JCA.Partition.Controls
 
 namespace JCA.BitPins.Controls
@@ -23,6 +23,18 @@ theorem five_fail (k : Nat) :
       Forces (marks k) no V := by
   rw [bit_threshold,depth_iff]
   decide
+
+/-- The same 32 coordinates need only five tests to recover the
+    partition distinction, even though five cannot force freshness. -/
+theorem five_distinguish (k : Nat) :
+    Plain (yes.D (arity k)) (yes.C (arity k))
+      (probes (marks k) yes (zeroBased (marks k) yes 5)) ∧
+    ¬ Plain (no.D (arity k)) (no.C (arity k))
+      (probes (marks k) no (zeroBased (marks k) no 5)) ∧
+    ¬ Forces (marks k) no (zeroBased (marks k) no 5) :=
+  ⟨(zero_reduction (marks k) yes 5 (by decide)).mpr ⟨_,split_yes⟩,
+    fun h => unsplit ((zero_reduction (marks k) no 5 (by decide)).mp h),
+    zero_not_fresh (marks k) no 5 (by decide)⟩
 
 def first : no.Token := ⟨⟨0,by decide⟩,⟨0,by decide⟩⟩
 
