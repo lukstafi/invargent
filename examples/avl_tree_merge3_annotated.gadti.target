@@ -36,6 +36,6 @@ external remove_min_binding :
    ∀n, a[1 ≤ n]. Avl (a, n) → ∃k[k + 2 ≤ 2 n ∧ n ≤ k + 1 ∧ k ≤ n].Avl (a, k)
 
 val merge :
-   ∀k, n, a[k ≤ n + 2 ∧ n ≤ k + 2].
-   (Avl (a, k), Avl (a, n)) → ∃i[i ≤ k + n ∧ n ≤ i ∧ k ≤ i ∧
-     i≤max (n + 1, k + 1)].Avl (a, i)
+   ∀k, n, a[n ≤ k + 2 ∧ k ≤ n + 2].
+   (Avl (a, n), Avl (a, k)) → ∃i[i ≤ n + k ∧ k ≤ i ∧ n ≤ i ∧
+     i≤max (k + 1, n + 1)].Avl (a, i)

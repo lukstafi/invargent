@@ -16,6 +16,8 @@ val abd_branches :
   (NumDefs.formula -> NumLogic.w_subst) ->
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
+  ?rigid_params:Defs.VarSet.t ->
+  ?rigid_implied:(NumLogic.w_atom -> bool) ->
   xbvs:(int * Defs.VarSet.t) list ->
   orig_ren:(Defs.var_name, Defs.var_name) Hashtbl.t ->
   upward_of:(Defs.var_name -> Defs.var_name -> bool) ->

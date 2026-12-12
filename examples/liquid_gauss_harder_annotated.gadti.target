@@ -70,7 +70,7 @@ val rowElim :
    Array (Float, j) → Array (Float, i) → Integer k → Integer n → ()
 
 val rowMax :
-   ∀i, j, k, n[0 ≤ k ∧ k + 1 ≤ n ∧ k + 1 ≤ j ∧ i ≤ n].
-   Matrix (n, j) → Integer i → Integer k → ∃l[0 ≤ l ∧ l + 1 ≤ n].Integer l
+   ∀i, n, n1, n2[0 ≤ i ∧ i + 1 ≤ n1 ∧ i + 1 ≤ n2 ∧ n ≤ n1].
+   Matrix (n1, n2) → Integer n → Integer i → ∃l[0 ≤ l ∧ l + 1 ≤ n1].Integer l
 
 val gauss : ∀k, n[n + 1 ≤ k ∧ 0 ≤ n]. Matrix (n, k) → ()

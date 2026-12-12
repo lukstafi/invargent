@@ -215,6 +215,365 @@ let check_recursive_guards (q : Quantifier.t) chi_rec
       try check_chi (Problem.Pred.id pred)
       with Exit | NumLogic.Projection_limit _ -> ()) preds
 
+let check_rigid_inhabited ~max_rows loc phi =
+  (match List.find_opt (function CFalse _ -> true | _ -> false) phi with
+   | Some (CFalse lc) ->
+     raise (Contradiction (Type_sort, "The written precondition is false", None, lc))
+   | _ -> ());
+  let sep = Terms.unify ~use_quants:false empty_q phi in
+  if sep.cnj_num <> [] then
+    NumQuery.check_num_inhabited ~max_rows loc sep.cnj_num;
+  if sep.cnj_ord <> [] then
+    ignore (OrderLogic.satisfiable_exn (OrderDefs.current_order ()) sep.cnj_ord);
+  if sep.cnj_lat <> [] then
+    ignore (LatticeLogic.satisfiable_exn (LatticeDefs.current_lattice ()) sep.cnj_lat);
+  sep
+
+let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
+    let is_uni v = q.op.uni_v v in
+    let ex_fvs_atom a = VarSet.filter (fun v -> not (is_uni v)) (fvs_atom a) in
+    let usable_res =
+      List.filter (function
+          | PredVarU _ | PredVarB _ | NotEx _ | RetType _ | CFalse _ -> false
+          | _ -> true)
+        residual in
+    let pull_ex_residual seed =
+      let rec expand vs =
+        let vs' =
+          List.fold_left (fun acc a ->
+              let a_ex = ex_fvs_atom a in
+              if VarSet.is_empty (VarSet.inter acc a_ex) then acc
+              else VarSet.union acc a_ex)
+            vs usable_res in
+        if VarSet.cardinal vs' = VarSet.cardinal vs then vs else expand vs' in
+      let reach = expand seed in
+      if VarSet.is_empty reach then []
+      else
+        List.filter (fun a -> not (VarSet.is_empty (VarSet.inter reach (ex_fvs_atom a))))
+          usable_res in
+    let is_linear_num = function
+      | (NumDefs.Eq _ | NumDefs.Leq _) as a -> not (NumDefs.is_nonlinear_atom a)
+      | NumDefs.Opti _ | NumDefs.Subopti _ -> false in
+    (* Eliminate existentials before universals, and within each quantifier
+       block eliminate [Num_sort] before [Int_sort] (matching [NumLogic.ml])
+       so mixed equations like [2*y = i] resolve [y] into [i] instead of
+       rewriting an integer parameter into a rational one. *)
+    let num_cmp_v v1 v2 =
+      if v1 = v2 then 0
+      else
+        let u1 = is_uni v1 and u2 = is_uni v2 in
+        if u1 <> u2 then (if u1 then 1 else -1)
+        else
+          let n1 = var_sort v1 = Num_sort and n2 = var_sort v2 = Num_sort in
+          if n1 <> n2 then (if n1 then -1 else 1)
+          else compare v1 v2 in
+    let num_cmp_w = NumLogic.order_rows num_cmp_v in
+    let charge = NumLogic.row_charge (Some max_rows) in
+    (* Narrow fail-closed integer-witness check on rigid branches:
+       validate exact congruences only when an existential [Int_sort] witness
+       is fixed by one pure-integer equation (with integer-coefficient
+       existential shifts only) or bounded by parallel pure-integer universal
+       bounds (or trivially inhabited by an exact integer endpoint or width >= 1).
+       Any other existential [Int_sort] shape (non-parallel fractional bounds,
+       real universals or real existentials in integer equations, coupled
+       fractional integer equations, or conclusion extrema/nonlinear atoms over
+       existential integers) fails closed rather than accepting on rational
+       reasoning alone. *)
+    let check_int_divisibility ~lin_prem ~lin_concl ~extra_concl =
+      let eqs, ineqs, _, _ =
+        if lin_concl = [] then NumDefs.MonMap.empty, NumDefs.MonMap.empty, [], []
+        else
+          try
+            NumLogic.solve ~round_int:true ~charge ~cnj:(lin_prem @ lin_concl)
+              ~cmp_v:num_cmp_v ~cmp_w:num_cmp_w (fun _ -> false)
+          with NumDefs.Projection_limit _ ->
+            raise (NoAnswer (Num_sort, "Residual numeric constraint exceeded projection limit",
+                             None, Terms.formula_loc (NumLogic.formula_of_sort lin_concl))) in
+      let all_int_lin mons =
+        List.for_all (function ([v], _) -> var_sort v = Int_sort | _ -> false) mons in
+      let all_int_uni mons =
+        List.for_all (function
+            | ([v], _) -> is_uni v && var_sort v = Int_sort
+            | _ -> false)
+          mons in
+      let is_exact_int_w (mons, _, _ as w) =
+        all_int_lin mons
+        && Num.eq_num (NumLogic.denom_w w) (Num.Int 1)
+        && List.for_all (function
+            | ([v], c) -> is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
+            | _ -> false) mons in
+      let fail_unsupported lc =
+        raise (NoAnswer (Num_sort,
+                         "Residual integer witness constraint is outside supported congruence shapes",
+                         None, lc)) in
+      let lcm_big a b =
+        if Big_int.eq_big_int a Big_int.zero_big_int then b
+        else if Big_int.eq_big_int b Big_int.zero_big_int then a
+        else
+          Big_int.mult_big_int
+            (Big_int.div_big_int a (Big_int.gcd_big_int a b)) b in
+      let check_congruence ~d ~max_r ~d_w lc =
+        let ce_exists =
+          try
+            let d_rhs = NumLogic.expand_w d_w in
+            let q_v = fresh_var Int_sort and r_v = fresh_var Int_sort in
+            let d_q = NumLogic.expand_mon_term d [q_v] in
+            let max_r_t = NumLogic.expand_w ([], max_r, lc) in
+            let ce =
+              NumDefs.Eq (d_rhs, NumDefs.add d_q (NumDefs.Lin (1, 1, r_v)), lc)
+              :: NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Lin (1, 1, r_v), lc)
+              :: NumDefs.Leq (NumDefs.Lin (1, 1, r_v), max_r_t, lc)
+              :: lin_prem in
+            NumLogic.satisfiable_sorted_charged ~charge ~on_limit:true ce
+          with Failure _ | NumDefs.Projection_limit _ -> true in
+        if ce_exists then
+          raise (NoAnswer (Num_sort,
+                           "Residual integer divisibility constraint not implied by branch premise",
+                           None, lc)) in
+      let same_mons_list m1 m2 =
+        List.length m1 = List.length m2
+        && List.for_all2 (fun (a, ca) (b, cb) -> a = b && Num.eq_num ca cb) m1 m2 in
+      NumDefs.MonMap.iter (fun m (mons, cst, lc) ->
+          match NumDefs.Mon.as_var m with
+          | Some k when not (is_uni k) && var_sort k = Int_sort ->
+            if not (List.for_all (function ([_], _) -> true | _ -> false) mons) then
+              fail_unsupported lc;
+            let uni_mons, ex_mons =
+              List.partition (function ([v], _) -> is_uni v | _ -> false) mons in
+            if not (all_int_uni uni_mons)
+               || not (List.for_all (function
+                   | ([v], c) -> var_sort v = Int_sort && Num.is_integer_num c
+                   | _ -> false) ex_mons)
+            then
+              fail_unsupported lc;
+            let w_uni = uni_mons, cst, lc in
+            let d = NumLogic.denom_w w_uni in
+            if Num.gt_num d (Num.Int 1) then
+              let d_w = NumLogic.mult d w_uni in
+              let max_r = Num.sub_num d (Num.Int 1) in
+              check_congruence ~d ~max_r ~d_w lc
+          | _ -> ())
+        eqs;
+      NumDefs.MonMap.iter (fun m (wl, wr) ->
+          match NumDefs.Mon.as_var m with
+          | Some k when not (is_uni k) && var_sort k = Int_sort ->
+            NumLogic.CombMap.iter (fun mons_l (cst_l, lc_l) ->
+                NumLogic.CombMap.iter (fun mons_r (cst_r, _lc_r) ->
+                    let w_l = mons_l, cst_l, lc_l in
+                    let w_r = mons_r, cst_r, lc_l in
+                    if is_exact_int_w w_l || is_exact_int_w w_r then ()
+                    else if same_mons_list mons_l mons_r && all_int_uni mons_l then (
+                      let gap = Num.sub_num cst_r cst_l in
+                      if Num.ge_num gap (Num.Int 1) then ()
+                      else if Num.ge_num gap (Num.Int 0) then (
+                        let d_l = Num.big_int_of_num (NumLogic.denom_w w_l) in
+                        let d_r = Num.big_int_of_num (NumLogic.denom_w w_r) in
+                        let d_num = Num.num_of_big_int (lcm_big d_l d_r) in
+                        if Num.gt_num d_num (Num.Int 1) then
+                          let c = Num.mult_num d_num gap in
+                          let max_r = Num.sub_num (Num.sub_num d_num (Num.Int 1)) c in
+                          if Num.ge_num max_r (Num.Int 1) then
+                            let d_w = NumLogic.mult d_num w_l in
+                            check_congruence ~d:d_num ~max_r ~d_w lc_l)
+                      else fail_unsupported lc_l)
+                    else fail_unsupported lc_l)
+                  wr)
+              wl
+          | _ -> ())
+        ineqs;
+      (* For conclusion extrema mentioning an existential [Int_sort] witness
+         (after substituting exact universal integer equations), allow only
+         pure-[Int_sort] integer-constant arms with at most one existential
+         integer variable and unit coefficient [+/-1]; fail closed on every
+         other conclusion extremum (such as [n = min(2*k, 4*k)] or
+         [0 = min(k + j, k - j)]). Nonlinear [Eq]/[Leq] conclusions stay
+         outside this check as in round 1. *)
+      let concl_extrema =
+        List.filter (function NumDefs.Opti _ | NumDefs.Subopti _ -> true | _ -> false)
+          extra_concl in
+      if concl_extrema <> [] then (
+        (* Substitute every solved existential equation (both [Num_sort] and
+           [Int_sort], e.g. [x = 2*j + n] or [k = 2*j + n]) into conclusion
+           extrema before checking [unit_int_arm]. Also compute connected
+           components of existential variables across [lin_concl @ concl_extrema]
+           and fail closed whenever a conclusion extremum lies in a component
+           containing both an existential [Num_sort] and an existential
+           [Int_sort] variable. *)
+        let ex_eqs =
+          NumDefs.MonMap.filter (fun m _ ->
+              match NumDefs.Mon.as_var m with
+              | Some v -> not (is_uni v)
+              | None -> false)
+            eqs in
+        let ex_int_in_vs vs =
+          VarSet.exists (fun v -> not (is_uni v) && var_sort v = Int_sort) vs in
+        let ex_num_in_vs vs =
+          VarSet.exists (fun v -> not (is_uni v) && var_sort v = Num_sort) vs in
+        let uni_pinned =
+          NumDefs.MonMap.fold (fun m (mons, _, _) acc ->
+              match NumDefs.Mon.as_var m with
+              | Some v when not (is_uni v)
+                         && List.for_all (function ([u], _) -> is_uni u | _ -> false) mons ->
+                VarSet.add v acc
+              | _ -> acc)
+            eqs VarSet.empty in
+        let ex_vars_of_atom a =
+          VarSet.filter (fun v -> not (is_uni v) && not (VarSet.mem v uni_pinned))
+            (NumDefs.fvs_atom a) in
+        let all_concl_ex_atoms =
+          List.map ex_vars_of_atom (lin_concl @ concl_extrema) in
+        let expand_ex_comp seed =
+          let rec go vs =
+            let vs' =
+              List.fold_left (fun acc avs ->
+                  if VarSet.is_empty (VarSet.inter acc avs) then acc
+                  else VarSet.union acc avs)
+                vs all_concl_ex_atoms in
+            if VarSet.cardinal vs' = VarSet.cardinal vs then vs else go vs' in
+          go seed in
+        (* Check whether an allowed extremum witness [k] participates in any
+           inequality in [ineqs] coupled to another existential variable with a
+           non-unit coefficient, fractional constant, non-Int sort, or multiple
+           other existentials. *)
+        let coupled_ineq_unsupported k =
+          let bad_bound (mons, cst) =
+            let exs =
+              List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons in
+            if exs = [] then false
+            else
+              not (Num.is_integer_num cst)
+              || List.length exs > 1
+              || not (List.for_all (function
+                  | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
+                    is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
+                  | _ -> false) mons) in
+          let side_bad side =
+            NumLogic.CombMap.exists (fun mons (cst, _) -> bad_bound (mons, cst)) side in
+          let side_mentions_k_bad side =
+            NumLogic.CombMap.exists (fun mons (cst, _) ->
+                List.exists (function ([v], _) -> v = k | _ -> false) mons
+                && bad_bound (mons, cst))
+              side in
+          NumDefs.MonMap.exists (fun m (wl, wr) ->
+              match NumDefs.Mon.as_var m with
+              | Some v when v = k -> side_bad wl || side_bad wr
+              | Some v when not (is_uni v) ->
+                side_mentions_k_bad wl || side_mentions_k_bad wr
+              | _ -> false)
+            ineqs in
+        let unit_int_arm (mons, cst, _) =
+          Num.is_integer_num cst
+          && List.for_all (function
+              | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
+                is_uni v || (Num.eq_num (Num.abs_num c) (Num.Int 1)
+                             && not (coupled_ineq_unsupported v))
+              | _ -> false) mons
+          && List.length
+               (List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons) <= 1 in
+        List.iter (fun a ->
+            let lc = Terms.formula_loc (NumLogic.formula_of_sort [a]) in
+            let comp = expand_ex_comp (ex_vars_of_atom a) in
+            if ex_num_in_vs comp && ex_int_in_vs comp then
+              fail_unsupported lc;
+            if NumDefs.is_nonlinear_atom a then (
+              if ex_int_in_vs
+                   (VarSet.filter (fun v -> not (NumDefs.MonMap.mem [v] ex_eqs))
+                      (NumDefs.fvs_atom a))
+              then fail_unsupported lc)
+            else
+              match NumLogic.flatten ~cmp_v:num_cmp_v a with
+              | NumLogic.Opti_w (w1, w2) | NumLogic.Subopti_w (w1, w2) ->
+                let w1' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_eqs w1 in
+                let w2' = NumLogic.subst_w ~cmp_v:num_cmp_v ex_eqs w2 in
+                if (ex_int_in_vs (NumLogic.fvs_w w1') || ex_int_in_vs (NumLogic.fvs_w w2'))
+                   && not (unit_int_arm w1' && unit_int_arm w2')
+                then fail_unsupported lc
+              | _ -> ())
+          concl_extrema) in
+    List.iter (fun (br : Problem.raw_branch) ->
+        let prem0 = Quantifier.sb_formula_pred ~readonly:true q false rol sol br.prem in
+        let concl0 = Quantifier.sb_formula_pred ~readonly:true q true rol sol br.concl in
+        let prem_ex_seed =
+          VarSet.filter (fun v -> not (is_uni v)) (fvs_formula prem0) in
+        let pulled_prem = pull_ex_residual prem_ex_seed in
+        let prem_full = prem0 @ pulled_prem in
+        let concl_ex_seed =
+          VarSet.filter (fun v -> not (is_uni v)) (fvs_formula concl0) in
+        let pulled_concl = pull_ex_residual concl_ex_seed in
+        let all_concl = concl0 @ pulled_concl in
+        let sep_prem_opt =
+          try Some (Terms.unify ~use_quants:false empty_q prem_full)
+          with Contradiction _ -> None in
+        match sep_prem_opt with
+        | None -> ()
+        | Some sep_prem0 ->
+          let sep_concl0 =
+            Terms.unify ~use_quants:false empty_q
+              (subst_formula sep_prem0.cnj_typ all_concl) in
+          let ex_ty_sb =
+            VarMap.filter (fun v _ -> not (is_uni v)) sep_concl0.cnj_typ in
+          let sep_prem, sep_concl =
+            if VarMap.is_empty ex_ty_sb then sep_prem0, sep_concl0
+            else
+              match
+                try Some (Terms.unify ~use_quants:false empty_q (subst_formula ex_ty_sb prem_full))
+                with Contradiction _ -> None
+              with
+              | None -> sep_prem0, sep_concl0
+              | Some sp ->
+                sp, Terms.unify ~use_quants:false empty_q (subst_formula sp.cnj_typ all_concl) in
+          let ord_poset = OrderDefs.current_order () in
+          let lat_poset = LatticeDefs.current_lattice () in
+          let live_prem =
+            (sep_prem.cnj_num = []
+             || (Aux.is_right (NumLogic.satisfiable ~max_rows sep_prem.cnj_num)
+                 && NumLogic.satisfiable_sorted ~max_rows sep_prem.cnj_num))
+            && (sep_prem.cnj_ord = []
+                || Aux.is_right (OrderLogic.satisfiable ord_poset sep_prem.cnj_ord))
+            && (sep_prem.cnj_lat = []
+                || Aux.is_right (LatticeLogic.satisfiable lat_poset sep_prem.cnj_lat)) in
+          if live_prem then (
+            let keep_vars =
+              VarSet.filter is_uni
+                (VarSet.union
+                   (VarSet.union (NumDefs.fvs_formula sep_prem.cnj_num)
+                      (NumDefs.fvs_formula sep_concl.cnj_num))
+                   (VarSet.union
+                      (VarSet.union (OrderDefs.fvs_formula sep_prem.cnj_ord)
+                         (OrderDefs.fvs_formula sep_concl.cnj_ord))
+                      (VarSet.union (LatticeDefs.fvs_formula sep_prem.cnj_lat)
+                         (LatticeDefs.fvs_formula sep_concl.cnj_lat)))) in
+            if sep_concl.cnj_ord <> [] then (
+              let st_prem = OrderLogic.satisfiable_exn ord_poset sep_prem.cnj_ord in
+              let st_concl =
+                OrderLogic.satisfiable_exn ord_poset (sep_prem.cnj_ord @ sep_concl.cnj_ord) in
+              if not (OrderLogic.implies_projected ~poset:ord_poset ~keep_vars st_prem st_concl)
+              then
+                raise (NoAnswer (Order_sort,
+                                 "Residual order obligation has no witness under branch premise",
+                                 None, OrderLogic.formula_loc sep_concl.cnj_ord)));
+            if sep_concl.cnj_lat <> [] then (
+              let st_prem = LatticeLogic.satisfiable_exn lat_poset sep_prem.cnj_lat in
+              let st_concl = LatticeLogic.satisfiable_exn lat_poset sep_concl.cnj_lat in
+              if not (LatticeLogic.implies_projected lat_poset ~keep_vars st_prem st_concl)
+              then
+                raise (NoAnswer (Lattice_sort,
+                                 "Residual lattice obligation has no witness under branch premise",
+                                 None, LatticeLogic.formula_loc sep_concl.cnj_lat)));
+            if sep_concl.cnj_num <> [] then
+              let lin_prem = List.filter is_linear_num sep_prem.cnj_num in
+              let lin_concl = List.filter is_linear_num sep_concl.cnj_num in
+              (* Inspect conclusion extrema from the branch's own obligation
+                 [concl0] rather than solver-synthesized residual disjunctions
+                 pulled from unrelated calls. *)
+              let sep_direct =
+                Terms.unify ~use_quants:false empty_q
+                  (subst_formula sep_prem.cnj_typ concl0) in
+              let extra_concl =
+                List.filter (fun a -> not (is_linear_num a)) sep_direct.cnj_num in
+              check_int_divisibility ~lin_prem ~lin_concl ~extra_concl))
+      brs
+
 module Make (L : sig val sorts : Sort.packed list end) = struct
   module MS = Sorts.Make (L)
 
@@ -222,7 +581,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     PredVarU (q.find_chi b, TVar b, dummy_loc)
 
   let check_hidden_extrema_num (q : Quantifier.t) ~row_budget ~allow_export
-      ~can_export ~written ~(brs : Problem.raw_branch list) ~rol ~sol residual =
+      ~can_export ~rigid_params ~rigid_precond ~written ~(brs : Problem.raw_branch list) ~rol ~sol residual =
     let owners = List.filter (fun b -> not (q.is_chiK (q.find_chi b))) q.negbs in
     let owned b = Hashtbl.find q.b_vs b in
     let params = List.fold_left (fun vs b -> VarSet.union vs (owned b))
@@ -297,12 +656,20 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
       if List.length (List.filter extremum conn) > hidden_extremum_budget then
         List.filter (fun a -> not (extremum a)) conn
       else conn in
+    let rigid_bounds =
+      if VarSet.is_empty rigid_params || rigid_precond = [] then []
+      else
+        try (solve ~use_quants:false q.op rigid_precond).cnj_num
+        with Contradiction _ | NumLogic.Projection_limit _ -> [] in
     let owner_invariant keys =
       let matching = List.filter
           (fun b -> not (VarSet.is_empty (VarSet.inter keys (owned b)))) owners in
       let base = invariant_of matching in
       let seeds = VarSet.union keys (NumDefs.fvs_formula base) in
-      base @ concat_map (fun b -> relevant_written seeds (written_bounds_of b)) matching in
+      let rigid_written =
+        if rigid_bounds = [] || VarSet.is_empty (VarSet.inter seeds rigid_params) then []
+        else relevant_written seeds rigid_bounds in
+      base @ rigid_written @ concat_map (fun b -> relevant_written seeds (written_bounds_of b)) matching in
     let is_num_live prem_num =
       let adm = owner_invariant (NumDefs.fvs_formula prem_num) @ prem_num in
       Aux.is_right (NumLogic.satisfiable adm) in
@@ -775,10 +1142,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     | exception Proposed export -> export
 
   let check_hidden_extrema q ?(row_budget = default_hidden_extremum_rows)
-      ?(allow_export = fun () -> true) ~can_export ~written ~brs ~rol ~sol residual =
+      ?(allow_export = fun () -> true) ~can_export
+      ?(rigid_params = VarSet.empty) ?(rigid_precond = [])
+      ~written ~brs ~rol ~sol residual =
     match
       check_hidden_extrema_num q ~row_budget ~allow_export ~can_export
-        ~written ~brs ~rol ~sol residual
+        ~rigid_params ~rigid_precond ~written ~brs ~rol ~sol residual
     with
     | Covered None -> Ok None
     | Covered (Some num_formula) -> Ok (Some (NumLogic.formula_of_sort num_formula))
@@ -800,7 +1169,8 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         { Problem.is_nonrec = true; prem; concl }) brs in
     match
       check_hidden_extrema_num q ~row_budget ~allow_export:(fun () -> false)
-        ~can_export:false ~written:None ~brs ~rol:Problem.Pred.Map.empty ~sol residual
+        ~can_export:false ~rigid_params:VarSet.empty ~rigid_precond:[]
+        ~written:None ~brs ~rol:Problem.Pred.Map.empty ~sol residual
     with
     | Covered replaced -> replaced
     | Export _ -> assert false

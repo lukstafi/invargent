@@ -175,11 +175,17 @@ val map_written_schemes :
   (Defs.VarSet.t -> string -> lc -> typ_scheme -> typ_scheme) ->
   Defs.VarSet.t -> uexpr -> uexpr
 
-(** Post-constraint generation expression: number of predicate
-    variable holding the invariant for each [let rec] expression, and
-    whether its scheme was written; variables standing for the argument
-    and return type of each [function] expression. *)
-type iexpr = (int * provenance, (Defs.var_name * Defs.var_name)) expr
+(** How a local [let rec] gets its scheme after constraint generation:
+    either from an inferred/flexible predicate variable [chi_id], or directly
+    from its rigid written scheme without allocating a predicate (#349). *)
+type local_scheme_ref =
+  | Local_chi of int * provenance
+  | Local_rigid of typ_scheme
+
+(** Post-constraint generation expression: scheme reference for each [let rec]
+    expression, and variables standing for the argument and return type of
+    each [function] expression. *)
+type iexpr = (local_scheme_ref, (Defs.var_name * Defs.var_name)) expr
 
 (** The annotation, besides providing the type scheme, tells whether
     nested type schemes have free variables in scope of the

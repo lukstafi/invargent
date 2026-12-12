@@ -28,6 +28,8 @@ val sparse_separating_guard :
 val negation_elim_pre_solved :
   ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
   ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
+  ?upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
+  ?rigid_params:Defs.VarSet.t ->
   NumEnv.t ->
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
@@ -38,6 +40,8 @@ val negation_elim_pre_solved :
 val negation_elim :
   ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
   ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
+  ?upward_of:(Defs.var_name -> Defs.var_name -> bool) ->
+  ?rigid_params:Defs.VarSet.t ->
   NumEnv.t ->
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->

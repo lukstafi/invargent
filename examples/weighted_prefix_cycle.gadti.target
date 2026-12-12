@@ -57,4 +57,4 @@ datacons Balance : ∀x, y,
 
 val held : ∀x, y, z[x = 0 ∧ -y = 0 ∧ -z ≤ 0 ∧ x ≤ 1 + z]. Held (x, y, z)
 
-val axis : ∀x[0 ≤ x]. Held (0, 0, x)
+val axis : ∀z[0 ≤ z]. Held (0, 0, z)

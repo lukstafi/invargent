@@ -12,6 +12,6 @@ external val seed :
      min (l, -2 l + 5 + -2 i) ≤ 0].Integer l
 
 val run :
-   ∀k, n, x[x ≤ 1 ∧ 0 ≤ x ∧ n ≤ 2 ∧ 0 ≤ n].
-   (Integer n, Integer k) → Nat → ∃l[0 ≤ l ∧ 2 l + 2 n ≤ 5 ∧
-     min (l, -2 l + 5 + -2 n) ≤ 0 ∧ l ≤ x + 3].Integer l
+   ∀i, j, x[0 ≤ i ∧ i ≤ 2 ∧ 0 ≤ x ∧ x ≤ 1].
+   (Integer i, Integer j) → Nat → ∃l[0 ≤ l ∧ 2 l + 2 i ≤ 5 ∧
+     min (l, -2 l + 5 + -2 i) ≤ 0 ∧ l ≤ x + 3].Integer l

@@ -8,7 +8,7 @@ datacons Low : ∀i[i ≤ 0].Integer i ⟶ Input
 
 external val low : Input
 
-val pack : ∀n[n ≤ 0]. Integer n → Seed
+val pack : ∀i[i ≤ 0]. Integer i → Seed
 
 val seed : Seed
 

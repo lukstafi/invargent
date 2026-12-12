@@ -13,6 +13,7 @@ exception Charge_limit
     original guards that another sort can already exclude. *)
 type abd_call = {
   bvs : Defs.VarSet.t;
+  rigid_params : Defs.VarSet.t;
   xbvs : (Problem.Pred.t * Defs.VarSet.t) list;
   orig_ren : (Defs.var_name, Defs.var_name) Hashtbl.t;
   b_of_v : Defs.var_name -> Defs.var_name;

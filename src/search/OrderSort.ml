@@ -395,27 +395,53 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     let count = ref 0 in
     let exception Budget in
     let eq_concl, leq_concl = List.partition (function Eq _ -> true | Leq _ -> false) concl in
+    let is_ex_var = function
+      | OVar v -> not (q.uni_v v) && not (VarSet.mem v bvs)
+      | _ -> false in
+    let is_foreign_uni = function
+      | OVar v -> q.uni_v v && not (VarSet.mem v bvs)
+      | _ -> false in
+    (* Solve an equality between a local existential and a foreign universal
+       directly before splitting it into two inequalities, so the first half
+       cannot pick a strictly stronger [bvs] bound that contradicts the reverse
+       half. *)
+    let ex_eqs = List.filter_map (function
+        | Eq (a, b, _) as eq
+          when ((is_ex_var a && is_foreign_uni b) || (is_ex_var b && is_foreign_uni a))
+               && scope_ok q ~bvs ~upward_of a b ->
+          Some (a, b, eq)
+        | _ -> None) eq_concl in
     let goals = edges_of_formula eq_concl @ edges_of_formula leq_concl in
     let rec solve ans val_st =
       match Cl.close poset (edges_of_formula (ans @ prem)) with
       | Error _ -> None
       | Ok prem_cl ->
-        match List.find_opt (fun (a, b, _) -> not (Cl.implies_leq prem_cl a b)) goals with
-        | None -> Some (ans, val_st)
-        | Some goal ->
-          let rec try_cands = function
+        let try_cands cands =
+          let rec loop = function
             | [] -> None
             | c :: rest ->
               incr count;
               if !count > steps then raise Budget;
               let ans' = c :: ans in
               match validate_candidate q ~bvs ~discard ~verif_cns ~validation:val_st ans' with
-              | None -> try_cands rest
+              | None -> loop rest
               | Some val_st' ->
                 match solve ans' val_st' with
                 | Some _ as ok -> ok
-                | None -> try_cands rest in
-          try_cands (candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_cl goal) in
+                | None -> loop rest in
+          loop cands in
+        let solve_goal () =
+          match List.find_opt (fun (a, b, _) -> not (Cl.implies_leq prem_cl a b)) goals with
+          | None -> Some (ans, val_st)
+          | Some goal ->
+            try_cands (candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_cl goal) in
+        match List.find_opt (fun (a, b, _) ->
+            not (Cl.implies_leq prem_cl a b && Cl.implies_leq prem_cl b a)) ex_eqs with
+        | Some (_, _, eq) ->
+          (match try_cands [eq] with
+           | Some _ as ok -> ok
+           | None -> solve_goal ())
+        | None -> solve_goal () in
     match solve acc validation with
     | Some (ans, states) -> JointAbd.Solved (ans, states)
     | None -> JointAbd.Unsolved
@@ -440,6 +466,14 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
       ~discard ~verif_cns brs
 
   let abd ~settings q (call : Sort.abd_call) ~discard ~negatives brs =
+    let abd_bvs =
+      if VarSet.is_empty call.bvs || VarSet.is_empty call.rigid_params then call.bvs
+      else
+        VarSet.union call.bvs
+          (VarSet.filter (fun v ->
+               VarSet.exists (fun b ->
+                   q.cmp_v v b = Left_of && call.upward_of v b) call.bvs)
+             call.rigid_params) in
     let flags = ref empty_solver_flags in
     let note = function
       | JointAbd.Timeout -> flags := { !flags with order_timeout = true }
@@ -448,8 +482,8 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     match
       FiniteAbd.abd ~satisfiable:(fun f -> satisfiable f) ~subformula
         ~negation_elim:(fun ~verif_cns negs ->
-            negation_elim q ~bvs:call.bvs ~upward_of:call.upward_of ~verif_cns negs)
-        ~abduct:(abduct ~settings ~note q ~bvs:call.bvs ~upward_of:call.upward_of
+            negation_elim q ~bvs:abd_bvs ~upward_of:call.upward_of ~verif_cns negs)
+        ~abduct:(abduct ~settings ~note q ~bvs:abd_bvs ~upward_of:call.upward_of
                    ~nonparam_vars:call.nonparam_vars ~discard)
         ~dissociate:call.dissociate ~negatives brs
     with

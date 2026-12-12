@@ -129,14 +129,14 @@ module Make
 
   (* Run branch abduction with its nested split/unsplit-fallback and
      constant-premise retries, all sharing [ctx]. *)
-  let run_abd_core (ctx : NumEnv.ctx) ~on_joint_stop q ~bvs ~xbvs ~orig_ren
+  let run_abd_core (ctx : NumEnv.ctx) ~on_joint_stop q ~bvs ?(rigid_params = VarSet.empty) ?(rigid_implied = fun _ -> false) ~xbvs ~orig_ren
       ~upward_of ~nonparam_vars ~required ~discard ~iter_no ?site ?caller_checks
       ~round_int brs =
     let env = ctx.env in
     let knobs = env.knobs in
     let run_split ~kept_dead ~kept_dead_budget split fixed_for =
       NumAbdBranches.abd_branches ctx ~on_joint_stop ~round_int
-        ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~xbvs
+        ~kept_dead ~kept_dead_budget ~split fixed_for q ~bvs ~rigid_params ~rigid_implied ~xbvs
         ~orig_ren ~upward_of ~nonparam_vars ~discard ?caller_checks brs in
     let run retry_kind fixed_for =
       let pre_split_deadcode = ctx.flags.deadcode in
@@ -285,6 +285,109 @@ module Make
           is_nonrec,
           List.map (fun (p, rn) -> Problem.Pred.id p, rn) chi_pos,
           prem, concl) brs in
+    let rigid_implied =
+      if VarSet.is_empty call.rigid_params then (fun _ -> false)
+      else
+        let rigid_prems =
+          List.filter_map (fun (_, _, prem, concl) ->
+              if VarSet.disjoint call.rigid_params
+                   (VarSet.union (NumDefs.fvs_formula prem) (NumDefs.fvs_formula concl))
+              then None
+              else Some (List.filter (fun a ->
+                  VarSet.subset (NumDefs.fvs_atom a) call.rigid_params) prem))
+            verif_brs_num
+          @ List.filter_map (fun (cnj, _) ->
+              if VarSet.disjoint call.rigid_params (NumDefs.fvs_formula cnj) then None
+              else Some (List.filter (fun a ->
+                  VarSet.subset (NumDefs.fvs_atom a) call.rigid_params) cnj))
+            negatives in
+        let common = match rigid_prems with
+          | [] -> []
+          | first :: rest ->
+            List.filter (fun a ->
+                List.for_all (fun p ->
+                    List.exists (fun b -> NumDefs.eq_atom a b) p) rest)
+              first in
+        if common = [] then (fun _ -> false)
+        else
+          let cmp_v = NumLogic.make_cmp q in
+          let cmp_w = NumLogic.order_rows cmp_v in
+          let charge = NumEnv.search_row_charge env "abd.rigid_precond" in
+          let states =
+            try
+              let eqn, ineqn, optis, suboptis =
+                NumLogic.split_flatten ~cmp_v common in
+              let d_eqs, d_ineqs, d_optis, d_suboptis =
+                NumLogic.solve ~charge ~eqn ~ineqn ~optis ~suboptis
+                  ~cmp_v ~cmp_w q.uni_v in
+              let arms =
+                if d_optis = [] && d_suboptis = [] then [[]]
+                else if List.length d_optis + List.length d_suboptis <= 4 then
+                  NumLogic.choices ~cost:NumLogic.choice_expansion_cost ~charge
+                    ~cmp_v ~intro_cho_ineq:false
+                    d_optis d_suboptis
+                else [[]] in
+              Aux.map_some (fun arm ->
+                  let o_eqn, o_ineqn, _, _ = NumLogic.split_formula arm in
+                  try
+                    let eqs, ineqs, _, _ =
+                      NumLogic.solve ~charge ~eqs:d_eqs ~ineqs:d_ineqs
+                        ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in
+                    Some (eqs, ineqs)
+                  with Terms.Contradiction _ -> None)
+                arms
+            with Terms.Contradiction _ | NumLogic.Projection_limit _ -> [] in
+          if states = [] then (fun _ -> false)
+          else
+            let local_charge () =
+              let rows = ref 0 in
+              fun n ->
+                rows := !rows + n;
+                if !rows > 256 then raise (NumLogic.Projection_limit Rows) in
+            let holds_leq (eqs, ineqs) w =
+              let w' = NumLogic.subst_w ~cmp_v eqs w in
+              NumLogic.taut_w false w'
+              || (let charge = local_charge () in
+                  try NumLogic.implies_ineq ~charge ~cmp_v ~cmp_w ineqs w'
+                  with NumLogic.Projection_limit _ -> false) in
+            let holds_eq (eqs, ineqs) w =
+              let w' = NumLogic.subst_w ~cmp_v eqs w in
+              NumLogic.zero_p w'
+              || (let charge = local_charge () in
+                  try
+                    NumLogic.implies_ineq ~charge ~cmp_v ~cmp_w ineqs w'
+                    && NumLogic.implies_ineq ~charge ~cmp_v ~cmp_w ineqs
+                         (NumLogic.mult (Num.num_of_int (-1)) w')
+                  with NumLogic.Projection_limit _ -> false) in
+            let cache : (int * ((NumLogic.mon * string) list * string) list, bool) Hashtbl.t =
+              Hashtbl.create 64 in
+            let key_w (vs, c, _) =
+              List.map (fun (m, k) -> m, Num.string_of_num k) vs,
+              Num.string_of_num c in
+            let key_of = function
+              | NumLogic.Leq_w w -> 0, [key_w w]
+              | NumLogic.Eq_w w -> 1, [key_w w]
+              | NumLogic.Subopti_w (w1, w2) -> 2, [key_w w1; key_w w2]
+              | NumLogic.Opti_w (w1, w2) -> 3, [key_w w1; key_w w2] in
+            fun a ->
+              let k = key_of a in
+              match Hashtbl.find_opt cache k with
+              | Some res -> res
+              | None ->
+                let res =
+                  match a with
+                  | NumLogic.Leq_w w ->
+                    List.for_all (fun st -> holds_leq st w) states
+                  | NumLogic.Eq_w w ->
+                    List.for_all (fun st -> holds_eq st w) states
+                  | NumLogic.Subopti_w (w1, w2) ->
+                    List.for_all (fun st -> holds_leq st w1 || holds_leq st w2) states
+                  | NumLogic.Opti_w (w1, w2) ->
+                    List.for_all (fun st ->
+                        holds_leq st w1 && holds_leq st w2
+                        && (holds_eq st w1 || holds_eq st w2)) states in
+                if Hashtbl.length cache < 512 then Hashtbl.add cache k res;
+                res in
     let run_body () =
       let brs_num = List.filter (fun (_, _, _, concl) -> concl <> []) verif_brs_num in
       let all_input a =
@@ -339,9 +442,10 @@ module Make
                    Some (prem_st, full)
                  with Contradiction _ -> None)
               verif_brs_num in
+          let neg_keep_vs = VarSet.union bvs call.rigid_params in
           let num_neg_cns = map_some
               (fun (cnj, lc) ->
-                 let elimvs = VarSet.diff (NumDefs.fvs_formula cnj) bvs in
+                 let elimvs = VarSet.diff (NumDefs.fvs_formula cnj) neg_keep_vs in
                  try Some (cnj, snd (NumPrune.simplify env q elimvs cnj), lc)
                  with Contradiction _ -> None)
               negatives in
@@ -365,6 +469,8 @@ module Make
               NumNeg.negation_elim_pre_solved
                 ~satisfiable:(fun ?state f -> Prim.satisfiable ?state f)
                 ~implies_cnj:(fun st f -> Prim.implies_cnj st f)
+                ~upward_of:call.upward_of
+                ~rigid_params:call.rigid_params
                 env q ~bvs ~verif_cns:verif_cns_num
                 (List.map (fun (_, guard, lc, st) -> guard, lc, st) live_neg) in
           let live_proposal =
@@ -476,7 +582,7 @@ module Make
               else None in
             let run_abd ?(required = true) ~round_int neg_atoms =
               run_abd_core ctx ~on_joint_stop:settings.on_joint_stop q
-                ~bvs ~xbvs ~orig_ren:call.orig_ren ~upward_of:call.upward_of
+                ~bvs ~rigid_params:call.rigid_params ~rigid_implied ~xbvs ~orig_ren:call.orig_ren ~upward_of:call.upward_of
                 ~nonparam_vars:call.nonparam_vars ?caller_checks ~required
                 ~discard ~iter_no:call.round ~site:call.trace_site ~round_int
                 ((true, [], [], neg_atoms) :: brs_num) in
@@ -804,7 +910,7 @@ module Make
                             try
                               let nvs_wo, ans_wo =
                                 run_abd_core ctx ~on_joint_stop:settings.on_joint_stop q
-                                  ~bvs ~xbvs ~orig_ren:call.orig_ren ~upward_of:call.upward_of
+                                  ~bvs ~rigid_params:call.rigid_params ~rigid_implied ~xbvs ~orig_ren:call.orig_ren ~upward_of:call.upward_of
                                   ~nonparam_vars:call.nonparam_vars ~required:false
                                   ~discard ~iter_no:call.round ~round_int:false
                                   ((true, [], [], reduced_neg) :: brs_num) in

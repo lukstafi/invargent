@@ -955,7 +955,11 @@ type provenance =
   | Written
   | Inferred
 
-type iexpr = (int * provenance, (var_name * var_name)) expr
+type local_scheme_ref =
+  | Local_chi of int * provenance
+  | Local_rigid of typ_scheme
+
+type iexpr = (local_scheme_ref, (var_name * var_name)) expr
 
 type uexpr = (written_scheme option, unit) expr
 

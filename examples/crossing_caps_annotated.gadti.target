@@ -16,7 +16,7 @@ external val step :
    Integer i → Integer j → Integer m → Integer n → StepResult (i, j, m, n)
 
 val climb :
-   ∀i, j, k, n[j ≤ 0 ∧ k≤max (1, -2 j + -2) ∧
-   min (0, n + -i + -20)≤j ∧ min (0, -k)≤j].
-   Integer j → Integer k → Integer n → Integer i → Nat → ∃l[n ≤ l ∧
-     l≤max (n, i + -k + 20)].Integer l
+   ∀i, j, k, m[i ≤ 0 ∧ k≤max (1, -2 i + -2) ∧ min (0, -k)≤i ∧
+   min (0, -m + j + -20)≤i].
+   Integer i → Integer k → Integer j → Integer m → Nat → ∃n[j ≤ n ∧
+     n≤max (j, m + -k + 20)].Integer n

@@ -13,7 +13,7 @@ datacons MCons : ∀m, n, a[0 ≤ n ∧ 0 ≤ m].Vec (a, m) * Mat (a, n, m) ⟶
 
 val append : ∀k, n, a. Vec (a, k) → Vec (a, n) → Vec (a, n + k)
 
-val flatten : ∀i, k, n, a[i*k = n]. Mat (a, k, i) → Vec (a, n)
+val flatten : ∀m, n, a. Mat (a, n, m) → Vec (a, n*m)
 
 val row1 : Vec (Bool, 3)
 

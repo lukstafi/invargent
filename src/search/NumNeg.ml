@@ -247,7 +247,10 @@ let sparse_separating_guard env ~variables ~live ~forbidden_states ~fuel ~accept
 let negation_elim_pre_solved
     ?(satisfiable = fun ?state f -> NumLogic.satisfiable ?state f)
     ?(implies_cnj = fun st f -> NumLogic.implies_cnj st f)
+    ?upward_of
+    ?(rigid_params = VarSet.empty)
     (env : NumEnv.t) q ~bvs ~verif_cns neg_cns =
+  let upward_of = Option.value upward_of ~default:q.upward_of in
   let live = List.map snd verif_cns in
   if neg_cns = [] then [] else
   (* Pre-solve any forbidden branch the caller has not already solved: drop
@@ -312,23 +315,47 @@ let negation_elim_pre_solved
     else if c2 then 1
     else cmp_v v1 v2 in
   let uni_v v = q.uni_v v && not (VarSet.mem v bvs) in
+  let is_rigid_uni v = uni_v v && VarSet.mem v rigid_params in
+  let foreign_uni v = uni_v v && not (VarSet.mem v rigid_params) in
+  (* An outer rigid parameter may appear in a candidate guard only alongside a
+     predicate parameter [w ∈ bvs] or existential witness [not (q.uni_v w)]
+     that it lexically encloses; pure outer-rigid constraints stay in
+     [guard_cnj] and are never proposed. *)
+  let rigid_anchored vs =
+    not (VarSet.exists is_rigid_uni vs)
+    || VarSet.exists (fun w ->
+           (VarSet.mem w bvs || not (q.uni_v w))
+           && VarSet.for_all (fun u ->
+                  not (is_rigid_uni u)
+                  || (q.cmp_v u w = Left_of && upward_of u w)) vs) vs in
+  let cand_scope_ok d =
+    List.for_all (fun a ->
+        let vs = fvs_atom a in
+        not (VarSet.exists foreign_uni vs) && rigid_anchored vs)
+      d in
   let revert cnj =
     let rev_sb, _, _, _ =
       solve ~cnj ~cmp_v ~cmp_w q.uni_v in
     MonMap.fold (fun m w acc ->
         match m with
-        | [v] when uni_v v -> VarMap.add v (expand_w w) acc
+        | [v] when foreign_uni v -> VarMap.add v (expand_w w) acc
+        | [v] when is_rigid_uni v && not (VarSet.exists uni_v (fvs_w w)) ->
+          VarMap.add v (expand_w w) acc
         | _ -> acc) rev_sb VarMap.empty in
   let public = List.map
       (fun ((cnj, loc), _) ->
          let rev_sb = revert cnj in
          let cnj = List.map (nsubst_atom rev_sb) cnj in
-         let guard_cnj, cnj = List.partition
-             (fun a -> VarSet.exists uni_v (fvs_atom a)) cnj in
+         let is_guard_atom a =
+           let vs = fvs_atom a in
+           VarSet.exists foreign_uni vs || not (rigid_anchored vs) in
+         let guard_cnj, cnj = List.partition is_guard_atom cnj in
          NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj, loc) neg_cns in
   let try_candidate ?(cmp = better) ?key ((_, sel) as acc) d =
-    let key = match key with Some k -> k | None -> score d in
-    if cmp key sel then (d, key) else acc in
+    if not (cand_scope_ok d) then acc
+    else
+      let key = match key with Some k -> k | None -> score d in
+      if cmp key sel then (d, key) else acc in
   let try_leq ?cmp loc acc lhs rhs =
     let w = NumDefs.diff lhs rhs in
     let k = denom w in
@@ -440,7 +467,8 @@ let negation_elim_pre_solved
   let rec specialize chosen denominator =
     let subst = VarMap.singleton gap (Cst (1, denominator)) in
     let formula = List.map (nsubst_atom subst) chosen in
-    if validated_num formula = 0 then
+    if not (cand_scope_ok formula) then None
+    else if validated_num formula = 0 then
       (if excludes formula then Some formula else None)
     else if denominator = max_int then None
     else specialize chosen (if denominator > max_int / 2 then max_int else 2 * denominator) in
@@ -480,7 +508,7 @@ let negation_elim_pre_solved
          | Some guard -> guard | None -> res)
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
 
-let negation_elim ?satisfiable ?implies_cnj env q ~bvs ~verif_cns neg_cns =
+let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in
-  negation_elim_pre_solved ?satisfiable ?implies_cnj env q ~bvs ~verif_cns
+  negation_elim_pre_solved ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns
     (List.map (fun (cnj, loc) -> cnj, loc, None) neg_cns)

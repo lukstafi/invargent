@@ -42,6 +42,12 @@ type 'p failure = {
     [extype_id]). Owned by the driver. *)
 type snapshot
 
+(** Snapshot current existential-package registrations and [sigma] entries. *)
+val save : unit -> snapshot
+
+(** Roll back existential-package registrations and [sigma] entries to [snap]. *)
+val restore : snapshot -> unit
+
 (** Abstract handle to a tentative answer paired with the state snapshot left
     by the attempt that produced it. *)
 type 'a found

@@ -20,6 +20,8 @@ type branch_solver =
   ?arms:Infer.arm_premise list ->
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   ?written:(int * Terms.typ * Terms.formula) ->
+  ?rigid_params:Defs.VarSet.t ->
+  ?rigid_inhabs:Infer.rigid_inhab list ->
   uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
@@ -31,6 +33,7 @@ val solve_checked_with :
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   Defs.loc list ->
   ?written:(int * Terms.typ * Terms.formula) ->
+  ?rigid_params:Defs.VarSet.t ->
   uses_pos_assertions:bool ->
   new_ex_types:(int * Defs.loc) list ->
   preserve:Defs.VarSet.t ->
@@ -58,6 +61,7 @@ val infer :
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
+  ?rigid_without_chi:bool ->
   ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
   Infer.program ->
   (string * Terms.typ_scheme) list * Terms.annot_item list
@@ -91,6 +95,7 @@ exception Incomplete_program_failed of int
     gets an entry that says so. *)
 val report_holes :
   ?solve_branches:branch_solver ->
+  ?rigid_without_chi:bool ->
   json:bool ->
   source:string ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
@@ -100,6 +105,7 @@ val report_holes :
 
 val process_file :
   ?solve_branches:branch_solver ->
+  ?rigid_without_chi:bool ->
   ?do_sig:bool ->
   ?do_ml:bool ->
   ?overwrite_ml:bool ->
@@ -118,6 +124,7 @@ val set_lin_thres_scaling : float -> unit
 val cli_options :
   ?extra_cli:(Arg.key * Arg.spec * Arg.doc) list ->
   ?solve_branches:(unit -> branch_solver) ->
+  ?rigid_without_chi:(unit -> bool) ->
   unit ->
   ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * (string -> int option)
 

@@ -18,6 +18,8 @@ module Make (S : sig val sorts : Invargent_search.Sort.packed list end) : sig
     ?arms:Infer.arm_premise list ->
     ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
     ?written:(int * Terms.typ * Terms.formula) ->
+    ?rigid_params:Defs.VarSet.t ->
+    ?rigid_inhabs:(Terms.formula * Terms.formula * Terms.formula * Defs.loc) list ->
     uses_pos_assertions:bool ->
     Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
     (Terms.formula * Terms.formula) list ->
@@ -36,6 +38,8 @@ val solve :
   ?arms:Infer.arm_premise list ->
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   ?written:(int * Terms.typ * Terms.formula) ->
+  ?rigid_params:Defs.VarSet.t ->
+  ?rigid_inhabs:(Terms.formula * Terms.formula * Terms.formula * Defs.loc) list ->
   uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
@@ -67,6 +71,8 @@ module For_tests : sig
       arms:Invargent_search.Problem.arm_premise list ->
       ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
       ?written:Invargent_search.Problem.written_contract ->
+      ?rigid_params:Defs.VarSet.t ->
+      ?rigid_inhabs:(Terms.formula * Terms.formula * Terms.formula * Defs.loc) list ->
       Defs.quant_ops ->
       (int * Defs.loc) list ->
       (int, int) Hashtbl.t ->

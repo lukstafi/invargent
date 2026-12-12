@@ -20,6 +20,8 @@ type branch_solver =
   ?arms:Infer.arm_premise list ->
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
   ?written:(int * Terms.typ * Terms.formula) ->
+  ?rigid_params:Defs.VarSet.t ->
+  ?rigid_inhabs:Infer.rigid_inhab list ->
   uses_pos_assertions:bool ->
   Defs.quant_ops -> (int * Defs.loc) list -> (int, int) Hashtbl.t ->
   (Terms.formula * Terms.formula) list ->
@@ -27,14 +29,16 @@ type branch_solver =
 
 let solve_checked_with ?(solve_branches : branch_solver = SearchReplays.solve)
     ?settings ?on_unreachable_arm
-    check_only ?written ~uses_pos_assertions ~new_ex_types ~preserve cn =
+    check_only ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
   let q_ops, cn = Infer.prenexize cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
-  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms q_ops cn in
+  let rigid_inhabs = ref [] in
+  let exty_res_of_chi, brs, arms = Infer.normalize_with_arms ~rigid_inhabs q_ops cn in
   (*[* Format.printf "solver: normalized=@\n%a@\n%!" Infer.pr_brs brs; *]*)
   let brs = Infer.simplify preserve q_ops brs in
   solve_branches ?settings ~check_only ~arms ?on_unreachable_arm ?written
-    ~uses_pos_assertions q_ops new_ex_types exty_res_of_chi brs
+    ?rigid_params ~rigid_inhabs:!rigid_inhabs ~uses_pos_assertions
+    q_ops new_ex_types exty_res_of_chi brs
 
 let solve_checked ?solve_branches check_only =
   solve_checked_with ?solve_branches check_only
@@ -46,12 +50,12 @@ let solver = default_check_excluded []
 let infer ?(check_excluded = default_check_excluded) ?(solver = solver)
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
     ?accept ?on_commit ?on_holes ?(on_written_schemes = Contract.refuse)
-    ?(extra_layers = []) prog =
+    ?(rigid_without_chi = true) ?(extra_layers = []) prog =
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes
     ~guard_solver:SearchReplays.guard_solver
-    ~on_written_schemes ~extra_layers solver prog
+    ~on_written_schemes ~rigid_without_chi ~extra_layers solver prog
 
 let parse lexbuf =
   try Parser.program Lexer.token lexbuf
@@ -81,6 +85,7 @@ exception Incomplete_program of int
 exception Incomplete_program_failed of int
 
 let report_holes ?(solve_branches : branch_solver = SearchReplays.solve)
+    ?(rigid_without_chi = true)
     ~json ~source ?(on_written_schemes = Contract.refuse)
     fname parsed =
   (* The definitions that hold holes, in the order inference meets them;
@@ -107,6 +112,7 @@ let report_holes ?(solve_branches : branch_solver = SearchReplays.solve)
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
           ignore (infer ~check_excluded ~solver:(check_excluded []) ~check:false
+                    ~rigid_without_chi
                     ~on_holes:(fun rs -> incr committed; reports := rs @ !reports)
                     ~on_written_schemes:deferred_written
                     (Infer.normalize_program parsed));
@@ -155,6 +161,7 @@ let report_holes ?(solve_branches : branch_solver = SearchReplays.solve)
     raise i_exn
 
 let process_file ?(solve_branches : branch_solver = SearchReplays.solve)
+    ?(rigid_without_chi = true)
     ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
@@ -176,14 +183,15 @@ let process_file ?(solve_branches : branch_solver = SearchReplays.solve)
   Infer.annotating_letin := infer_annot_letin || full_annot;
   if List.exists (fun item -> struct_item_holes item <> []) parsed then (
     restore_annotations ();
-    report_holes ~solve_branches ~json:holes_json ~source ~on_written_schemes fname parsed);
+    report_holes ~solve_branches ~rigid_without_chi ~json:holes_json ~source ~on_written_schemes fname parsed);
   let check_in_driver = match check with
     | None -> !Checker.enabled
     | Some _ -> false in
   let check_excluded check_only = solve_checked ~solve_branches check_only in
   let solver = check_excluded [] in
   let _, annot =
-    try infer ~check_excluded ~solver ~check:check_in_driver ~on_written_schemes
+    try infer ~check_excluded ~solver ~check:check_in_driver ~rigid_without_chi
+          ~on_written_schemes
           (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
@@ -270,7 +278,8 @@ let set_lin_thres_scaling v =
   SearchConfig.complexity_scale := `LinThres (2.0, v)
 
 let cli_options ?(extra_cli = [])
-    ?(solve_branches = fun () -> (SearchReplays.solve : branch_solver)) () =
+    ?(solve_branches = fun () -> (SearchReplays.solve : branch_solver))
+    ?(rigid_without_chi = fun () -> true) () =
   let do_ml = ref true
   and overwrite_ml = ref false
   and ml_fname = ref ""
@@ -472,7 +481,8 @@ let cli_options ?(extra_cli = [])
   ] @ extra_cli) in
   let run fname =
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
-    process_file ~solve_branches:(solve_branches ()) fname ~do_sig:!do_sig ~do_ml:!do_ml
+    process_file ~solve_branches:(solve_branches ())
+      ~rigid_without_chi:(rigid_without_chi ()) fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
       ~full_annot:!full_annot ~holes_json:!holes_json in
   cli, run

@@ -48,14 +48,14 @@ external enter_var :
      l≤max (j + -1, n)].Integer l
 
 val depart_var :
-   ∀i, j, k, l, m, n, n1[j + 1 ≤ n1 ∧ m ≤ n1 ∧ l ≤ n ∧ 1 ≤ m ∧ 0 ≤ j ∧
-   i + 1 ≤ n ∧ 0 ≤ i ∧ 0 ≤ k].
-   Matrix (n, n1) → Integer l → Integer m → Integer j → Integer i → Float →
-     Integer k → ∃l[0 ≤ l ∧ l + 1 ≤ n].Integer l
+   ∀i, j, k, m, n, n1, n2[0 ≤ k ∧ m ≤ n1 ∧ 1 ≤ n ∧ n ≤ n2 ∧ 0 ≤ j ∧
+   j + 1 ≤ n2 ∧ 0 ≤ i ∧ i + 1 ≤ n1].
+   Matrix (n1, n2) → Integer m → Integer n → Integer j → Integer i → Float →
+     Integer k → ∃l[0 ≤ l ∧ l + 1 ≤ n1].Integer l
 
 val init_ratio :
-   ∀i, j, k, l, m, n[i + 1 ≤ l ∧ j ≤ l ∧ m ≤ n ∧ 1 ≤ j ∧ 0 ≤ i ∧ 0 ≤ k].
-   Matrix (n, l) → Integer m → Integer j → Integer i → Integer k → ∃l[
-     0 ≤ l ∧ l + 1 ≤ n].(Integer l, Float)
+   ∀i, j, m, n, n1, n2[0 ≤ i ∧ m ≤ n1 ∧ 1 ≤ n ∧ n ≤ n2 ∧ 0 ≤ j ∧ j + 1 ≤ n2].
+   Matrix (n1, n2) → Integer m → Integer n → Integer j → Integer i →
+     ∃l[0 ≤ l ∧ l + 1 ≤ n1].(Integer l, Float)
 
 val main_step3_test : ∀k, n[2 ≤ k ∧ 1 ≤ n]. Matrix (n, k) → Float

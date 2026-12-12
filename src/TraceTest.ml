@@ -34,6 +34,19 @@ let parse_guard_work lines =
     "TRACE guard_work used=%d limit=%d separator=%d separator_limits=%d validate=%d candidates=%d prep=%d other=%d stops=%d t=%s"
     (fun u l s sl v c p o st _ -> u, l, s, sl, v, c, p, o, st)
 
+let local_const_source =
+  "datatype Nat\n\
+   datacons Z : Nat\n\
+   datacons S : Nat ⟶ Nat\n\
+   external let observe : ∀i. Integer i → Bool = \"fun v -> v = 0\"\n\
+   let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0 ∧ _].\n\
+     Integer i → Integer n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Integer l =\n\
+     fun flag width -> efunction\n\
+     | Z -> 0\n\
+     | S d -> 0\n\
+   test (let p = run 1 4 (S (S Z)) in let ok = observe p in\n\
+         let q = run 0 4 (S (S Z)) in observe q)\n"
+
 let global_const_source =
   "datatype Nat\n\
    datacons Z : Nat\n\
@@ -145,7 +158,8 @@ let tests = "Trace" >::: [
                     InvarGenTTest.contains l " restart " && has_time l) lines);
 
     "local constant retry attempt is recorded" >:: (fun () ->
-        let _, lines = Trace.capture (fun () -> infer_fixture "guarded_client_key") in
+        let _, lines = Trace.capture (fun () ->
+            InvarGenTTest.infer_source local_const_source) in
         assert_has_line ~msg:"expected attempt=const-retry-local/..."
           (fun l -> InvarGenTTest.contains l "TRACE num_abd " &&
                     InvarGenTTest.contains l "attempt=const-retry-local/" &&

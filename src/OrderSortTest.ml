@@ -124,7 +124,7 @@ let with_old_budgets ~steps ~fails f =
       OrderS.abd_fail_timeout_count := saved_fails)
 
 let call ?(dissociate = false) ?(upward_of = fun _ _ -> false) bvs : Sort.abd_call = {
-  bvs; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id; upward_of;
+  bvs; rigid_params = VarSet.empty; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id; upward_of;
   nonparam_vars = VarSet.empty; allow_fractional = (fun _ -> false); round = 2;
   trace_site = "test"; recover_caller = false; dissociate; neg_before_abd = true;
   any_negatives = false;

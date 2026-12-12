@@ -944,16 +944,21 @@ let pr_annot_rec ppf = function
     fprintf ppf ":@ %a@ " pr_typscheme (sch, b)
   | _ -> ()
 
+let has_anon_type_var t =
+  VarSet.exists (function VId (Type_sort, _) -> true | _ -> false) (fvs_typ t)
+
 let pr_annot_full lettys ppf = function
   | LetRecNode (sch, b, _) ->
     fprintf ppf ":@ %a@ " pr_typscheme (sch, b)
-  | LamNode (Some (arg, ret), _) ->
-    fprintf ppf ":@ %a -> %a)" pr_ty arg pr_ty ret    
+  | LamNode (Some (arg, ret), _)
+    when not (has_anon_type_var arg || has_anon_type_var ret) ->
+    fprintf ppf ":@ %a -> %a)" pr_ty arg pr_ty ret
   | MatchVal (Some (arg, ret), _) ->
     fprintf ppf ":@ %a)" pr_ty arg
   | MatchRes (Some (arg, ret), _) ->
     fprintf ppf ") :@ %a)" pr_ty ret
-  | LamOpen (Some _, _)->
+  | LamOpen (Some (arg, ret), _)
+    when not (has_anon_type_var arg || has_anon_type_var ret) ->
     fprintf ppf "("
   | MatchValOpen (Some _, _) ->
     fprintf ppf "("
@@ -963,8 +968,9 @@ let pr_annot_full lettys ppf = function
   | LetInNode (Some (arg, ret), _) ->
     if lettys then fprintf ppf ":@ %a)" pr_ty arg
 
-  | LamNode (None, _) | MatchVal (None, _) | MatchRes (None, _)
-  | LamOpen (None, _) | MatchValOpen (None, _) | MatchResOpen (None, _)
+  | LamNode _ | LamOpen _
+  | MatchVal (None, _) | MatchRes (None, _)
+  | MatchValOpen (None, _) | MatchResOpen (None, _)
   | LetInOpen (None, _) | LetInNode (None, _) -> ()
 
 

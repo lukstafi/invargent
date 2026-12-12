@@ -14,5 +14,5 @@ external val seed :
 external val twice : ∀j. Integer j → Integer (2 j)
 
 val run :
-   ∀n, x[n ≤ 2 ∧ x ≤ 1 ∧ 0 ≤ x ∧ 0 ≤ n ∧ x≤max (-2 n + 3, 2 n + -3)].
-   Integer n → Nat → ∃l[0 ≤ l ∧ l + x ≤ 1].Integer l
+   ∀i, x[0 ≤ i ∧ i ≤ 2 ∧ 0 ≤ x ∧ x ≤ 1 ∧ x≤max (-2 i + 3, 2 i + -3)].
+   Integer i → Nat → ∃l[0 ≤ l ∧ l + x ≤ 1].Integer l

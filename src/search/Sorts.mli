@@ -61,6 +61,7 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
     Terms.subst * Terms.formula
 
   val split :
+    ?rigid_params:Defs.VarSet.t ->
     bool -> avs:Defs.var_name list -> Terms.formula ->
     bvs:Defs.VarSet.t -> Quantifier.t ->
     Terms.formula * Terms.formula * (Defs.var_name * Terms.answer) list

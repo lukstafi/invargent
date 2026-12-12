@@ -22,20 +22,49 @@ let manifest_flags = lazy (
             | _ -> failwith ("malformed row in " ^ path ^ ": " ^ line)));
   tbl)
 
-(* The signature the command line would print for a fixture, run unchecked
+(* The signature the command line would print for a witness, run unchecked
    as [bench/evaluate.py --ablation] runs it, or the rejection it raises. *)
-let infer_fixture file =
-  let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
-  let flags =
-    match Hashtbl.find_opt (Lazy.force manifest_flags) file with
-    | Some flags -> flags
-    | None -> failwith ("witness fixture missing from bench/programs.tsv: " ^ file) in
-  let saved = !Defs.nodeadcode in
-  if List.mem "-allow_dead_code" flags then Defs.nodeadcode := false;
-  Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) (fun () ->
-      match InvarGenTTest.infer_source ~check:false source with
-      | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
-      | exception exn -> Error exn)
+type witness_input =
+  | Fixture of string
+  | Inline of string * string
+
+let witness_label = function
+  | Fixture file -> file
+  | Inline (label, _) -> label
+
+let infer_witness = function
+  | Fixture file ->
+    let source = InvarGenTTest.input_file (InvarGenTTest.example_path file ^ ".gadt") in
+    let flags =
+      match Hashtbl.find_opt (Lazy.force manifest_flags) file with
+      | Some flags -> flags
+      | None -> failwith ("witness fixture missing from bench/programs.tsv: " ^ file) in
+    let saved = !Defs.nodeadcode in
+    if List.mem "-allow_dead_code" flags then Defs.nodeadcode := false;
+    Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved) (fun () ->
+        match InvarGenTTest.infer_source ~check:false source with
+        | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
+        | exception exn -> Error exn)
+  | Inline (_, source) ->
+    (match InvarGenTTest.infer_source ~check:false source with
+     | _, annot -> Ok (Terms.pr_to_str Terms.pr_signature annot)
+     | exception exn -> Error exn)
+
+(* Flexible twin of [guarded_client_key]: rigid solving without χ discharges
+   the fixture directly, while flexible inference still exercises
+   [fixed_for_retry]. *)
+let flexible_guarded_client_key =
+  "datatype Nat\n\
+   datacons Z : Nat\n\
+   datacons S : Nat ⟶ Nat\n\
+   external let observe : ∀i. Integer i → Bool = \"fun v -> v = 0\"\n\
+   let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1 + -i)≤0 ∧ _].\n\
+     Integer i → Integer n → Nat → ∃l[0≤l ∧ l≤i ∧ min(k+l + -n,n + -k)≤0]. Integer l =\n\
+     fun flag width -> efunction\n\
+     | Z -> 0\n\
+     | S d -> 0\n\
+   test (let p = run 1 4 (S (S Z)) in let ok = observe p in\n\
+         let q = run 0 4 (S (S Z)) in observe q)\n"
 
 (* How a witness changes when its strategy is off. *)
 type change =
@@ -43,40 +72,41 @@ type change =
   | Rejects_saying of string  (** a rejection that [rejection] does not name *)
   | Other_type
 
-(* Each strategy with a fixture whose outcome changes when that strategy
+(* Each strategy with a witness whose outcome changes when that strategy
    alone is off. A switch wired to nothing fails its row. *)
-let witnesses : (Strategy.t * string * change) list =
+let witnesses : (Strategy.t * witness_input * change) list =
   let open InvarGenTTest in
   let open Strategy in
+  let f name = Fixture name in
   let r reason = Rejects reason in [
-    affine_retry, "joint_affine_abduction", r Num_abduction;
-    joint_retry, "joint_affine_abduction", r Num_abduction;
-    combined_guards, "broader_guard", r Num_abduction;
-    branch_packages, "packed_closure", r Type_mismatch;
-    name_consumed_matches, "observed_coordinate", r Num_budget;
-    value_patterns, "constructor_value_bounds", r Num_abduction;
-    exclude_bands, "fractional_guard_result", r Reachable_assert;
-    guardless_callers, "local_guard_helper", r (Quantifier_violation Defs.Type_sort);
-    guard_erasure, "variable_width_interval", r Num_budget;
-    complement_proofs, "interior_interval", r Num_abduction;
-    boundary_probes, "interior_interval", r Num_abduction;
-    call_inputs, "callback_input", r Type_mismatch;
-    export_precondition, "exported_min_precondition", r Hidden_extremum;
-    supplier_pass, "crossing_caps", r Not_converging;
-    recover_caller, "moving_floor_calls", r Not_converging;
-    unsplit_retry, "moving_floor_rising_test", r Num_abduction;
-    fixed_for_retry, "guarded_client_key", r Num_budget;
-    keep_discarded_retry, "kept_discarded_retry", Rejects_saying "discarded as dead code";
-    hidden_witness_bounds, "liquid_bsearch_simpler", r Not_converging;
-    cycle_written, "fixed_orbit", r Num_budget;
-    cycle_affine, "affine_cyclic_values", r Not_converging;
-    cycle_planar, "weighted_prefix_cycle", r Num_abduction;
-    cycle_word, "word_guard_cycle", r Num_abduction;
-    cycle_spectral, "spectral_cyclic_value", r Num_abduction;
-    cycle_caller, "caller_cyclic_value",
+    affine_retry, f "joint_affine_abduction", r Num_abduction;
+    joint_retry, f "joint_affine_abduction", r Num_abduction;
+    combined_guards, f "broader_guard", r Num_abduction;
+    branch_packages, f "packed_closure", r Type_mismatch;
+    name_consumed_matches, f "observed_coordinate", r Num_budget;
+    value_patterns, f "constructor_value_bounds", r Num_abduction;
+    exclude_bands, f "fractional_guard_result", r Reachable_assert;
+    guardless_callers, f "local_guard_helper", r (Quantifier_violation Defs.Type_sort);
+    guard_erasure, f "variable_width_interval", r Num_budget;
+    complement_proofs, f "interior_interval", r Reachable_assert;
+    boundary_probes, f "interior_interval", r Reachable_assert;
+    call_inputs, f "callback_input", r Type_mismatch;
+    export_precondition, f "exported_min_precondition", r Hidden_extremum;
+    supplier_pass, f "crossing_caps", r Not_converging;
+    recover_caller, f "moving_floor_calls", r Not_converging;
+    unsplit_retry, f "moving_floor_rising_test", r Num_abduction;
+    fixed_for_retry, Inline ("guarded_client_key (flexible)", flexible_guarded_client_key), r Num_budget;
+    keep_discarded_retry, f "kept_discarded_retry", Rejects_saying "discarded as dead code";
+    hidden_witness_bounds, f "liquid_bsearch_simpler", r Not_converging;
+    cycle_written, f "fixed_orbit", r Num_budget;
+    cycle_affine, f "affine_cyclic_values", r Not_converging;
+    cycle_planar, f "weighted_prefix_cycle", r Num_abduction;
+    cycle_word, f "word_guard_cycle", r Num_abduction;
+    cycle_spectral, f "spectral_cyclic_value", r Num_abduction;
+    cycle_caller, f "caller_cyclic_value",
       Rejects_saying "The written type of starts is a contract";
-    cycle_folded, "folded_quadratic_cycle", r Num_abduction;
-    alias_reuse, "weighted_prefix_cycle", Other_type;
+    cycle_folded, f "folded_quadratic_cycle", r Num_abduction;
+    alias_reuse, f "weighted_prefix_cycle", Other_type;
   ]
 
 let tests = "Strategy" >::: [
@@ -102,17 +132,18 @@ let tests = "Strategy" >::: [
             assert_bool (s.Strategy.name ^ " has no witness")
               (List.memq s covered)) (Strategy.all ()));
     "each strategy changes its witness when it is off" >:::
-    List.map (fun (s, file, expected) ->
+    List.map (fun (s, input, expected) ->
+        let file = witness_label input in
         (s.Strategy.name ^ ": " ^ file) >:: (fun () ->
             (* The ablation reruns a program only with the strategies its
                default run reached, so a witness's own switch must be among
                them, or the ablation never shows the change asserted below. *)
             let default, reached =
-              TestFixtures.reached_during (fun () -> infer_fixture file) in
+              TestFixtures.reached_during (fun () -> infer_witness input) in
             let reached = List.memq s reached in
             assert_bool (file ^ " does not reach " ^ s.Strategy.name ^ " by default")
               reached;
-            let off = Strategy.without [s.Strategy.name] (fun () -> infer_fixture file) in
+            let off = Strategy.without [s.Strategy.name] (fun () -> infer_witness input) in
             match default, off, expected with
             | Error exn, _, _ ->
               assert_failure (file ^ " is rejected by default: " ^ Printexc.to_string exn)

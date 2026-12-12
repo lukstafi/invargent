@@ -124,14 +124,14 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
      - [export_precondition]: at most [settings.budget] seeded replays, since
        each replay calls [Phase.resume] which strictly decreases [rounds_left]. *)
   let solve ?settings ?(check_only = []) ?(arms = []) ?on_unreachable_arm
-      ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
+      ?written ?rigid_params ?rigid_inhabs ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
     let settings = match settings with
       | Some s -> s
       | None -> SearchWiring.settings_of_globals () in
     SearchConfig.with_assertion_settings ~uses_pos_assertions (fun () ->
         let session =
           Search_impl.prepare ~settings ~check_only ~arms ?on_unreachable_arm
-            ?written q_ops new_ex_types exty_res_chi brs in
+            ?written ?rigid_params ?rigid_inhabs q_ops new_ex_types exty_res_chi brs in
         let q = Search_impl.quantifier session in
         let is_rec_exchi = Search_impl.is_rec_exchi session in
         let get_round () = Search_impl.last_round session in

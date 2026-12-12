@@ -137,7 +137,7 @@ let infer_source_with ?search ?settings ?(check = true) src =
   let check_excluded check_only =
     InvarGenT.solve_checked_with ?search ?settings check_only in
   let solver = check_excluded [] in
-  InvarGenT.infer ~check_excluded ~solver ~check (Infer.normalize_program prog)
+  InvarGenT.infer ?search ~check_excluded ~solver ~check (Infer.normalize_program prog)
 
 let input_file path =
   In_channel.with_open_text path In_channel.input_all
@@ -249,7 +249,7 @@ let split_tie_tests ?order_expected ?lattice_expected name split_invariant =
   ]
 
 let host_call ~bvs ~has_guards : Sort.abd_call = {
-  bvs; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
+  bvs; rigid_params = Defs.VarSet.empty; xbvs = []; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
   upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
   allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
   recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = has_guards;
@@ -591,7 +591,7 @@ let tests = "Search" >::: [
           ] in
           let pred = Problem.Pred.make ~kind:Invariant 1 in
           let call : Sort.abd_call = {
-            bvs; xbvs = [pred, bvs]; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
+            bvs; rigid_params = Defs.VarSet.empty; xbvs = [pred, bvs]; orig_ren = Hashtbl.create 1; b_of_v = Fun.id;
             upward_of = (fun _ _ -> false); nonparam_vars = Defs.VarSet.empty;
             allow_fractional = (fun _ -> false); round = 2; trace_site = "test";
             recover_caller = false; dissociate = false; neg_before_abd = true; any_negatives = false } in

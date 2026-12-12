@@ -66,5 +66,5 @@ external norm :
    Array (Float, i) → Integer k → Integer n → ()
 
 val rowMax :
-   ∀i, j, k, n[0 ≤ k ∧ k + 1 ≤ n ∧ k + 1 ≤ j ∧ i ≤ n].
-   Matrix (n, j) → Integer i → Integer k → ∃l[0 ≤ l ∧ l + 1 ≤ n].Integer l
+   ∀i, k, m, n[0 ≤ i ∧ i + 1 ≤ n ∧ i + 1 ≤ k ∧ m ≤ n].
+   Matrix (n, k) → Integer m → Integer i → ∃l[0 ≤ l ∧ l + 1 ≤ n].Integer l

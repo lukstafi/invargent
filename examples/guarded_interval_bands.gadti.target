@@ -15,4 +15,5 @@ external val obs : ∀i. Integer i → Integer i
 external val small : ∀i[i ≤ 6]. Integer i → Bool
 
 val run :
-   ∀k, n[k ≤ n + 1 ∧ n ≤ k + 5]. State k → Nat → ∃j[n ≤ j ∧ j ≤ n + 6].Integer j
+   ∀i, k[k ≤ i + 5 ∧ i ≤ k + 1].
+   State i → Nat → ∃j[k ≤ j ∧ j ≤ k + 6].Integer j
