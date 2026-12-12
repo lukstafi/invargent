@@ -1097,18 +1097,6 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
       let rigid_in_st1 =
         List.map (fun v -> LVar v)
           (VarSet.elements (VarSet.filter is_rigid st1_vars)) in
-      let rigid_linked_st1 =
-        let rec expand seen =
-          let next =
-            List.fold_left (fun acc a ->
-                let avs = fvs_atom a in
-                if not (VarSet.is_empty (VarSet.inter acc avs)) then
-                  VarSet.union acc avs
-                else acc)
-              seen st1_atoms in
-          if VarSet.cardinal next = VarSet.cardinal seen then seen
-          else expand next in
-        expand (VarSet.filter is_rigid st1_vars) in
       let st1_subterms = subterms_of_formula st1_atoms in
       let witnessed st ~hidden req =
         if req = [] then true
@@ -1179,9 +1167,15 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
       VarSet.exists (fun r ->
           let is_local_ex = can_elim r in
           let is_fresh_ex v = is_local_ex v && not (VarSet.mem v st1_vars) in
-          let is_restricted v =
-            is_rigid v || (is_local_ex v && VarSet.mem v rigid_linked_st1) in
           let cnj_norm = subst_st1_aliases ~is_local_ex cnj in
+          let restricted =
+            if not (VarSet.exists (fun v -> is_local_ex v && VarSet.mem v st1_vars)
+                      (fvs_formula cnj_norm)) then rigid_vars
+            else
+              (* The lattice state retains the decomposed input edges. *)
+              OrderClosure.restricted_vars ~rigid:rigid_vars ~is_local:is_local_ex
+                ~fvs:fvs_atom st1_atoms in
+          let is_restricted v = VarSet.mem v restricted in
           let cnj_rig = subst_fresh_rigid ~is_fresh_ex ~is_restricted cnj_norm in
           let cnj_elim = VarSet.filter is_fresh_ex (fvs_formula cnj_rig) in
           let cnj_surv, cnj_proj =
