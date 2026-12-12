@@ -21,3 +21,5 @@ import JCA.Colouring.TwoProof
 import JCA.Colouring.TwoSize
 import JCA.Colouring.SingleDepth
 import JCA.Colouring.SingleCuts
+import JCA.Colouring.SingleMatch
+import JCA.Colouring.SingleSolve
