@@ -19,6 +19,8 @@
  (deps (universe) (sandbox always) invargent-manual.tex invargent.tex)
  (action
   (progn
-   (run latexmk -pdf -interaction=nonstopmode -halt-on-error invargent.tex)
-   (run latexmk -lualatex -interaction=nonstopmode -halt-on-error invargent-manual.tex)
+   (run latexmk -pdf -interaction=nonstopmode -halt-on-error
+    -outdir=. -auxdir=. invargent.tex)
+   (run latexmk -lualatex -interaction=nonstopmode -halt-on-error
+    -outdir=. -auxdir=. invargent-manual.tex)
    (run sh %{dep:copy-to-source.sh} %{workspace_root} invargent-manual.pdf))))

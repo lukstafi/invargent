@@ -2,7 +2,10 @@
 \usepackage[margin=22mm]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage[T1]{fontenc}
-\usepackage{lmodern,stmaryrd}
+\usepackage{lmodern,stmaryrd,accsupp}
+% LaTeX assembles the constructor arrow from two glyphs. The lexer reads one.
+\newcommand{\constructorarrow}{\BeginAccSupp{method=hex,unicode,ActualText=27F6}%
+  $\longrightarrow$\EndAccSupp{}}
 \SetSymbolFont{stmry}{bold}{U}{stmry}{m}{n}
 \allowdisplaybreaks
 
@@ -38,7 +41,9 @@
 \end{abstract}
 
 \noindent\textbf{Historical note.} This document is frozen. It describes the 2015
-InvarGenT solver. The current solver no longer uses the
+InvarGenT solver with amendments from December 2026 on orders, lattices,
+written type schemes and the iteration schedule. The current solver no
+longer uses the
 \texttt{Abduction}, \texttt{DisjElim} and \texttt{Joint} modules.
 
 \section{Data Structures and Concrete Syntax}
@@ -346,9 +351,9 @@ types, type and value constructors, global variables with given type \
   \tmverbatim{TypConstr}\\
   \hline
   value constructor & \tmverbatim{datacons Cons : all n a. a *
-  List(a,n)-->List(a,n+1)} & \tmverbatim{ValConstr}\\
+  List(a,n)-{}->List(a,n+1)} & \tmverbatim{ValConstr}\\
   \hline
-  & \tmverbatim{datacons Cons : $\forall$n,a. a * List(a,n) $\longrightarrow$
+  & \tmverbatim{datacons Cons : $\forall$n,a. a * List(a,n) \constructorarrow{}
   List(a,n+1)} & \\
   \hline
   declaration & \tmverbatim{external filter :

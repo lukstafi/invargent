@@ -56,7 +56,7 @@ dune build @doc-private # build the API documentation and module index into _bui
 dune clean              # remove the build directory
 ```
 
-Edit the [manual](doc/invargent-manual.tex) in LaTeX. `dune build @pdf` runs LuaLaTeX through `latexmk` so readers can copy the Unicode symbols in code examples. The advisory `Paper check` workflow uploads `invargent-manual.pdf` as the `invargent-manual` artifact. The [design document](doc/invargent.pdf) describes the 2015 solver. `@pdf` checks [its source](doc/invargent.tex) with pdfLaTeX in a sandbox and leaves the archived PDF in place.
+Edit the [manual](doc/invargent-manual.tex) in LaTeX. `dune build @pdf` runs LuaLaTeX through `latexmk` so readers can copy the Unicode symbols in code examples. The advisory `Paper check` workflow uploads `invargent-manual.pdf` as the `invargent-manual` artifact. The [design document](doc/invargent.pdf) describes the 2015 solver with amendments from December 2026 on orders, lattices, written type schemes and the iteration schedule. `@pdf` checks [its source](doc/invargent.tex) with pdfLaTeX in a sandbox and leaves the archived PDF in place.
 
 The paper's two aliases run pdfLaTeX through `latexmk`. Together with `@pdf`, they need these packages on top of TeX Live's `scheme-basic`:
 
@@ -65,7 +65,7 @@ tlmgr install latexmk acmart booktabs caption cmap comment environ everyshi \
   fancyvrb float fontaxes fontname hyperxmp ifmtarg inconsolata kastrup \
   libertine mathpartir microtype mmap mweights ncctools newtx newunicodechar \
   pgf tcolorbox totpages trimspaces upquote xcolor xkeyval xstring \
-  collection-luatex fontspec geometry lm lm-math stmaryrd
+  accsupp collection-luatex fontspec geometry lm lm-math stmaryrd
 ```
 
 On Debian or Ubuntu, these packages hold the same set (the advisory `Paper check` workflow in `.github/workflows/paper.yml` installs this list and runs `@pdf` and `@paper-check`):

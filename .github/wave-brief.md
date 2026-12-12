@@ -15,7 +15,7 @@ verified by running and what you verified by reading.
   write, and every comment in code.
 - `@@CHECKOUT@@` is the main checkout at `@@MAIN@@`. Other sessions read it; you never move it.
 - The manual is `doc/invargent-manual.tex`. `dune build @pdf` builds it. The design document
-  `doc/invargent.tex` describes the 2015 solver and is frozen.
+  `doc/invargent.tex` is frozen at the 2015 design with December 2026 amendments.
 - In `src/`, the front end spans `Lexer.mll`, `Parser.mly` and `Terms.ml`. Constraint
   generation and the per-item driver are in `Infer.ml`. The phase-driven search in
   `src/search/` (`invargent_search`, entered through `SearchWiring.ml` and `SearchReplays.ml`)
