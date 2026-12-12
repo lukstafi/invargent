@@ -1080,7 +1080,7 @@ and obs_kind =
   | Oe_abort
   | Oe_seq of obs_expr list * obs_expr option
   | Oe_bag of obs_expr list
-  | Oe_var of string * (int * int option) option
+  | Oe_var of string * (int * bool list option) option
   | Oe_lam of cnstrnt * obs_arm list * obs_arm list
   | Oe_app of obs_expr * obs_expr
   | Oe_let of string list * string list * obs_expr * obs_expr * bool
@@ -1092,10 +1092,11 @@ and obs_kind =
 
 type obs_val =
   | Ov_none
+  | Ov_unknown
   | Ov_exhausted
-  | Ov_cns_ref of int * int * int option
+  | Ov_cns_ref of int * int * bool list option
   | Ov_rec_def of rec_def
-  | Ov_cns_rec of int * int * int option * rec_def
+  | Ov_cns_rec of int * int * bool list option * rec_def * obs_val
   | Ov_bag of int * int list * obs_val list * bool
   | Ov_ambiguous of int * obs_val list
   | Ov_lam of int * int * obs_arm list * obs_arm list * (string * obs_val) list * bool * bool
@@ -1103,6 +1104,7 @@ and rec_def = {
   rd_id : int;
   rd_cap_vals : obs_val list;
   rd_has_capture : bool;
+  mutable rd_cyclic : bool;
   mutable rd_val : obs_val;
   mutable rd_has_h : bool;
   mutable rd_caller_dep : bool;
@@ -1113,14 +1115,6 @@ let rec whole_pat_vars = function
   | PAnd (p1, p2, _) -> whole_pat_vars p1 @ whole_pat_vars p2
   | _ -> []
 
-let rec cns_fn_arity = function
-  | Fun (_, r) ->
-    (match cns_fn_arity r with
-     | Some n -> Some (n + 1)
-     | None -> None)
-  | TVar _ -> None
-  | _ -> Some 0
-
 let obs_step_budget = 4096
 let obs_exhausted_msg = "hole requirement replay exceeded step budget"
 let obs_ambiguous_msg = "hole requirement depends on an unresolved branch"
@@ -1130,26 +1124,29 @@ let obs_indirect_target_msg = "hole requirement depends on an invoked local clos
 let obs_val_id = function
   | Ov_none -> 0
   | Ov_exhausted -> -1
+  | Ov_unknown -> -2
   | Ov_rec_def rd -> rd.rd_id
   | Ov_cns_ref (id, _, _)
-  | Ov_cns_rec (id, _, _, _)
+  | Ov_cns_rec (id, _, _, _, _)
   | Ov_bag (id, _, _, _)
   | Ov_ambiguous (id, _)
   | Ov_lam (id, _, _, _, _, _, _) -> id
 
-let obs_val_has_holes = function
-  | Ov_none | Ov_exhausted | Ov_cns_ref _ -> false
-  | Ov_rec_def rd | Ov_cns_rec (_, _, _, rd) -> rd.rd_has_h
+let rec obs_val_has_holes = function
+  | Ov_none | Ov_unknown | Ov_exhausted | Ov_cns_ref _ -> false
+  | Ov_rec_def rd -> rd.rd_has_h
+  | Ov_cns_rec (_, _, _, _, cur) -> obs_val_has_holes cur
   | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) -> vs <> []
   | Ov_lam (_, _, _, _, _, has_h, _) -> has_h
 
-let obs_val_caller_dep = function
+let rec obs_val_caller_dep = function
   | Ov_lam (_, _, _, _, _, _, caller_dep) -> caller_dep
-  | Ov_rec_def rd | Ov_cns_rec (_, _, _, rd) -> rd.rd_caller_dep
+  | Ov_rec_def rd -> rd.rd_caller_dep
+  | Ov_cns_rec (_, _, _, _, cur) -> obs_val_caller_dep cur
   | _ -> false
 
-let bind_obs_none env vars =
-  List.fold_left (fun acc x -> (x, Ov_none) :: acc) env vars
+let bind_obs_unknown env vars =
+  List.fold_left (fun acc x -> (x, Ov_unknown) :: acc) env vars
 
 let collect_hole_vals vs =
   let seen = ref [] in
@@ -1157,12 +1154,13 @@ let collect_hole_vals vs =
     match v with
     | Ov_ambiguous (_, inner) | Ov_bag (_, _, inner, _) ->
       List.fold_left add acc inner
-    | Ov_rec_def rd | Ov_cns_rec (_, _, _, rd) ->
+    | Ov_rec_def rd ->
       if List.mem rd.rd_id !seen then acc
       else begin
         seen := rd.rd_id :: !seen;
         add acc rd.rd_val
       end
+    | Ov_cns_rec (_, _, _, _, cur) -> add acc cur
     | _ when obs_val_has_holes v ->
       if List.exists (fun y -> obs_val_id y = obs_val_id v) acc then acc else v :: acc
     | _ -> acc in
@@ -1181,6 +1179,7 @@ let collect_bag_info vs =
       hole_vs := v :: !hole_vs in
   let rec scan = function
     | Ov_none -> ()
+    | Ov_unknown -> has_lam := true
     | Ov_exhausted -> exhausted := true
     | Ov_cns_ref (_, cid, _) -> add_cns cid
     | Ov_rec_def rd ->
@@ -1189,9 +1188,10 @@ let collect_bag_info vs =
         List.iter scan rd.rd_cap_vals;
         scan rd.rd_val
       end
-    | Ov_cns_rec (_, cid, _, rd) ->
+    | Ov_cns_rec (_, cid, _, rd, cur) ->
       add_cns cid;
-      scan (Ov_rec_def rd)
+      scan (Ov_rec_def rd);
+      scan cur
     | Ov_bag (_, cids, hvs, hl) ->
       if hl then has_lam := true;
       List.iter add_cns cids;
@@ -1264,12 +1264,13 @@ let run_obs_graph ?on_hole_obs recorded root =
   let iter_val_holes allowed f v =
     let seen = Hashtbl.create 8 in
     let rec visit = function
-      | Ov_none | Ov_exhausted | Ov_cns_ref _ -> ()
-      | Ov_rec_def rd | Ov_cns_rec (_, _, _, rd) ->
+      | Ov_none | Ov_unknown | Ov_exhausted | Ov_cns_ref _ -> ()
+      | Ov_rec_def rd ->
         if not (Hashtbl.mem seen rd.rd_id) then begin
           Hashtbl.add seen rd.rd_id ();
           visit rd.rd_val
         end
+      | Ov_cns_rec (_, _, _, _, cur) -> visit cur
       | Ov_bag (_, _, vs, _) | Ov_ambiguous (_, vs) -> List.iter visit vs
       | Ov_lam (id, _, arms, _, cap_env, has_h, _) ->
         if has_h && not (Hashtbl.mem seen id) then begin
@@ -1299,8 +1300,8 @@ let run_obs_graph ?on_hole_obs recorded root =
   let val_hole_intervals v =
     let seen = Hashtbl.create 8 in
     let rec collect acc = function
-      | Ov_none | Ov_exhausted | Ov_cns_ref _ -> acc, true
-      | Ov_rec_def rd | Ov_cns_rec (_, _, _, rd) ->
+      | Ov_none | Ov_unknown | Ov_exhausted | Ov_cns_ref _ -> acc, true
+      | Ov_rec_def rd ->
         if not rd.rd_has_h then acc, true
         else if Hashtbl.mem seen rd.rd_id then acc, false
         else begin
@@ -1308,6 +1309,7 @@ let run_obs_graph ?on_hole_obs recorded root =
           let acc', complete = collect acc rd.rd_val in
           acc', complete && rd.rd_val <> Ov_none
         end
+      | Ov_cns_rec (_, _, _, _, cur) -> collect acc cur
       | Ov_bag (id, _, vs, _) | Ov_ambiguous (id, vs) ->
         if vs = [] then acc, true
         else begin
@@ -1362,28 +1364,32 @@ let run_obs_graph ?on_hole_obs recorded root =
       let v = Ov_ambiguous (!next_val_id, hole_vs) in
       Hashtbl.add amb_intern key v;
       v in
-  let intern_cns_ref cns_id arity_opt =
-    match arity_opt with
-    | Some n when n <= 0 -> Ov_none
+  let intern_cns_ref cns_id params_opt =
+    match params_opt with
+    | Some [] -> Ov_none
     | _ ->
-      let key = (cns_id, arity_opt) in
+      let key = (cns_id, params_opt) in
       match Hashtbl.find_opt cns_ref_intern key with
       | Some v -> v
       | None ->
         incr next_val_id;
-        let v = Ov_cns_ref (!next_val_id, cns_id, arity_opt) in
+        let v = Ov_cns_ref (!next_val_id, cns_id, params_opt) in
         Hashtbl.add cns_ref_intern key v;
         v in
-  let step_cns_arity = function
-    | Some n -> Some (n - 1)
+  let step_cns_params = function
+    | Some (_ :: rest) -> Some rest
+    | Some [] -> Some []
     | None -> None in
-  let intern_cns_rec cns_id arity_opt rd =
-    let key = (cns_id, arity_opt, rd.rd_id) in
+  let next_param_trusted_scalar = function
+    | Some (s :: _) -> s
+    | _ -> false in
+  let intern_cns_rec cns_id params_opt rd cur =
+    let key = (cns_id, params_opt, rd.rd_id, obs_val_id cur) in
     match Hashtbl.find_opt cns_rec_intern key with
     | Some v -> v
     | None ->
       incr next_val_id;
-      let v = Ov_cns_rec (!next_val_id, cns_id, arity_opt, rd) in
+      let v = Ov_cns_rec (!next_val_id, cns_id, params_opt, rd, cur) in
       Hashtbl.add cns_rec_intern key v;
       v in
   let intern_bag vs =
@@ -1405,6 +1411,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       else
         let comp = match v with
           | Ov_none -> Ov_none
+          | Ov_unknown -> Ov_unknown
           | Ov_exhausted -> Ov_exhausted
           | Ov_bag _ -> v
           | _ -> intern_bag [v] in
@@ -1475,6 +1482,7 @@ let run_obs_graph ?on_hole_obs recorded root =
           rd_id = !next_val_id;
           rd_cap_vals = List.map (fun (_, _, v) -> v) rhs_outer;
           rd_has_capture = outer_fvs <> [];
+          rd_cyclic = false;
           rd_val = Ov_none;
           rd_has_h = rhs.oe_lo <= rhs.oe_hi
                      || List.exists (fun (_, _, v) -> obs_val_has_holes v) rhs_outer;
@@ -1483,16 +1491,23 @@ let run_obs_graph ?on_hole_obs recorded root =
         Hashtbl.add rec_def_intern key rd;
         rd in
     rd, (x, Ov_rec_def rd) :: env in
+  let is_rec_cycle rd = function
+    | Ov_rec_def rd' | Ov_cns_rec (_, _, _, rd', _) -> rd'.rd_id = rd.rd_id
+    | _ -> false in
   let lookup_var env x cns_ref_opt =
     match List.assoc_opt x env with
     | Some (Ov_rec_def rd) ->
       (match cns_ref_opt with
-       | Some (cns_id, arity_opt) -> intern_cns_rec cns_id arity_opt rd
+       | Some (cns_id, params_opt) -> intern_cns_rec cns_id params_opt rd (Ov_rec_def rd)
        | None -> Ov_rec_def rd)
-    | Some Ov_none | None ->
+    | Some Ov_none ->
       (match cns_ref_opt with
-       | Some (cns_id, arity_opt) -> intern_cns_ref cns_id arity_opt
+       | Some (cns_id, params_opt) -> intern_cns_ref cns_id params_opt
        | None -> Ov_none)
+    | Some Ov_unknown | None ->
+      (match cns_ref_opt with
+       | Some (cns_id, params_opt) -> intern_cns_ref cns_id params_opt
+       | None -> Ov_unknown)
     | Some v -> v in
   let collect_for_hole ~path env oe =
     let emitted = Hashtbl.create 32 in
@@ -1546,13 +1561,17 @@ let run_obs_graph ?on_hole_obs recorded root =
       | Some emit_scopes ->
         if emit_scopes != !open_attaches then
           mark_outer_scopes !open_attaches emit_scopes in
-    let check_opaque_arg v =
+    let check_opaque_arg ~allow_unknown v =
       let seen = ref [] in
       let rec scan = function
         | Ov_none -> ()
+        | Ov_unknown ->
+          if not allow_unknown then set_unavail obs_ambiguous_msg
         | Ov_exhausted -> set_unavail obs_exhausted_msg
-        | Ov_cns_ref (_, cns_id, _) -> check_cns_ref cns_id
-        | Ov_cns_rec (_, cns_id, _, rd) ->
+        | Ov_cns_ref (_, cns_id, _) ->
+          check_cns_ref cns_id;
+          set_unavail obs_external_cb_msg
+        | Ov_cns_rec (_, cns_id, _, rd, _) ->
           check_cns_ref cns_id;
           scan (Ov_rec_def rd)
         | Ov_rec_def rd ->
@@ -1563,6 +1582,7 @@ let run_obs_graph ?on_hole_obs recorded root =
           end
         | Ov_bag (_, cns_ids, _, has_lam) ->
           List.iter check_cns_ref cns_ids;
+          if cns_ids <> [] then set_unavail obs_external_cb_msg;
           if has_lam then set_unavail obs_ambiguous_msg
         | Ov_ambiguous _ | Ov_lam _ ->
           set_unavail obs_ambiguous_msg in
@@ -1631,7 +1651,8 @@ let run_obs_graph ?on_hole_obs recorded root =
       | Oe_letrec (x, rhs, body) ->
         let rd, env_rec = intern_rec_def oe.oe_id env x rhs in
         let v_rhs, rhs_branched = eval ~tail:false env_rec rhs in
-        if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
+        if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
+        else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
         rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
         rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
         let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
@@ -1661,32 +1682,33 @@ let run_obs_graph ?on_hole_obs recorded root =
         res, b1 || b2 || b3
     and apply ~immediate_choice ~tail v1 v2 =
       match v1 with
-      | Ov_none ->
-        check_opaque_arg v2;
+      | Ov_none | Ov_unknown ->
+        check_opaque_arg ~allow_unknown:false v2;
         set_unavail obs_ambiguous_msg;
         Ov_none, false
       | Ov_exhausted ->
         set_unavail obs_exhausted_msg;
         Ov_exhausted, false
-      | Ov_cns_ref (_, cns_id, arity_opt) ->
+      | Ov_cns_ref (_, cns_id, params_opt) ->
         check_cns_ref cns_id;
-        check_opaque_arg v2;
-        intern_cns_ref cns_id (step_cns_arity arity_opt), false
-      | Ov_cns_rec (_, cns_id, arity_opt, rd) ->
+        check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v2;
+        intern_cns_ref cns_id (step_cns_params params_opt), false
+      | Ov_cns_rec (_, cns_id, params_opt, rd, _) ->
         check_cns_ref cns_id;
-        List.iter check_opaque_arg rd.rd_cap_vals;
-        check_opaque_arg v2;
-        if rd.rd_has_capture then set_unavail obs_ambiguous_msg;
-        intern_cns_ref cns_id (step_cns_arity arity_opt), false
+        List.iter (check_opaque_arg ~allow_unknown:false) rd.rd_cap_vals;
+        check_opaque_arg ~allow_unknown:(next_param_trusted_scalar params_opt) v2;
+        if rd.rd_has_capture || rd.rd_cyclic then set_unavail obs_ambiguous_msg;
+        intern_cns_ref cns_id (step_cns_params params_opt), false
       | Ov_rec_def rd ->
-        List.iter check_opaque_arg rd.rd_cap_vals;
-        check_opaque_arg v2;
+        List.iter (check_opaque_arg ~allow_unknown:false) rd.rd_cap_vals;
+        check_opaque_arg ~allow_unknown:false v2;
         set_unavail obs_ambiguous_msg;
         Ov_none, false
       | Ov_bag (_, cns_ids, _, has_lam) as v ->
         List.iter check_cns_ref cns_ids;
+        if cns_ids <> [] then set_unavail obs_external_cb_msg;
         if has_lam then set_unavail obs_ambiguous_msg;
-        check_opaque_arg v2;
+        check_opaque_arg ~allow_unknown:false v2;
         intern_bag [v; v2], false
       | Ov_ambiguous _ as v ->
         set_unavail obs_ambiguous_msg;
@@ -1913,7 +1935,8 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Oe_letrec (x, rhs, body) ->
       let rd, env_rec = intern_rec_def oe.oe_id env x rhs in
       let v_rhs, rhs_branched = walk (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env_rec rhs in
-      if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
+      if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
+      else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
       rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
       rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
       let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
@@ -1982,41 +2005,53 @@ let run_obs_graph ?on_hole_obs recorded root =
       let v1 = if b2 then taint_val_for_branch v1 else v1 in
       let res, b3 = d_apply ~immediate_choice:(is_immediate_choice e1) allowed v1 v2 in
       res, b1 || b2 || b3
-  and d_apply ~immediate_choice allowed v1 v2 =
+  and d_apply ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
     match v1 with
-    | Ov_none ->
+    | Ov_none | Ov_unknown ->
       iter_val_holes allowed record_reached_hole v2;
       if obs_val_has_holes v2 then
         mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
       intern_bag [v2], false
-    | Ov_cns_ref (_, cns_id, arity_opt) ->
+    | Ov_cns_ref (_, cns_id, params_opt) ->
       iter_val_holes allowed record_reached_hole v2;
-      let next_ref = intern_cns_ref cns_id (step_cns_arity arity_opt) in
-      let bag = intern_bag [next_ref; v2] in
-      (if bag = Ov_none then next_ref else bag), false
+      if obs_val_has_holes v2 then
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+      let next_ref = intern_cns_ref cns_id (step_cns_params params_opt) in
+      let res =
+        if next_param_trusted_scalar params_opt && v2 = Ov_unknown then next_ref
+        else
+          let bag = intern_bag [next_ref; v2] in
+          if bag = Ov_none then next_ref else bag in
+      res, false
     | Ov_rec_def rd ->
-      d_apply ~immediate_choice allowed rd.rd_val v2
-    | Ov_cns_rec (_, cns_id, arity_opt, rd) ->
-      let res, br = d_apply ~immediate_choice allowed rd.rd_val v2 in
-      let next_arity = step_cns_arity arity_opt in
-      let res' = match res with
-        | Ov_exhausted | Ov_ambiguous _ -> res
-        | Ov_none ->
-          (match next_arity with
-           | Some n when n > 0 -> intern_cns_ref cns_id (Some n)
-           | _ -> Ov_none)
-        | _ ->
-          (match next_arity with
-           | Some n when n <= 0 -> res
-           | _ ->
-             let bag = intern_bag [intern_cns_ref cns_id next_arity; res] in
-             if bag = Ov_none then res else bag) in
-      res', br
+      if rd.rd_cyclic || List.mem rd.rd_id seen_rec then begin
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+        Ov_none, true
+      end else
+        d_apply ~seen_rec:(rd.rd_id :: seen_rec) ~immediate_choice allowed rd.rd_val v2
+    | Ov_cns_rec (_, cns_id, params_opt, rd, cur) ->
+      if rd.rd_cyclic then begin
+        mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
+        Ov_none, true
+      end else
+        let res, br =
+          d_apply ~seen_rec ~immediate_choice allowed cur v2 in
+        let next_params = step_cns_params params_opt in
+        let res' = match res with
+          | Ov_exhausted | Ov_ambiguous _ -> res
+          | Ov_none ->
+            (match next_params with
+             | Some (_ :: _) -> intern_cns_ref cns_id next_params
+             | Some [] | None -> Ov_none)
+          | _ ->
+            (match next_params with
+             | Some [] -> res
+             | _ -> intern_cns_rec cns_id next_params rd res) in
+        res', br
     | Ov_bag (_, _, hole_vs, _) as v ->
       List.iter (iter_val_holes allowed record_reached_hole) hole_vs;
       iter_val_holes allowed record_reached_hole v2;
-      if v2 <> Ov_none then
-        List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
+      List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
       if obs_val_has_holes v2 then
         mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
       intern_bag [v; v2], false
@@ -2104,7 +2139,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     List.iter (fun g -> ignore (walk_sub allowed (Lazy.force tainted) g)) arm.oa_later_guards;
     walk_sub allowed (Lazy.force tainted) arm.oa_body in
   let walk_unapplied_arm straight_line allowed env idx arm =
-    let env' = bind_obs_none env arm.oa_vars in
+    let env' = bind_obs_unknown env arm.oa_vars in
     if straight_line then
       List.iter (fun sub -> ignore (walk_sub allowed env' sub)) (arm_oes arm)
     else
@@ -2132,7 +2167,18 @@ type local_written_entry = {
   lw_scope : guard_observation Lazy.t list;
 }
 
-let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
+let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(value_patterns=[]) ?holes ?on_hole_obs ?local_written ?family_counts ?(shadowed_scalars=CNames.empty) ?(written=[]) ?(in_body=true) ~assertion_goals arities gamma e t =
+  let is_trusted_scalar = function
+    | TCons (c, [_]) when c = integertype && not (CNames.mem c shadowed_scalars) -> true
+    | TCons (c, []) when c = booltype && not (CNames.mem c shadowed_scalars) -> true
+    | _ -> false in
+  let rec cns_arg_scalars = function
+    | Fun (arg, r) ->
+      (match cns_arg_scalars r with
+       | Some rest -> Some (is_trusted_scalar arg :: rest)
+       | None -> None)
+    | TVar _ -> None
+    | _ -> Some [] in
   let contracts = Hashtbl.create 2 in
   let alias_arities = Hashtbl.create 2 in
   let rec known_arrows gamma = function
@@ -2357,9 +2403,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let cns_oe = mk_oe (Oe_cns [cn]) in
       let cns_ref =
         if phi = [] then None
-        else match cns_fn_arity res with
-          | Some 0 -> None
-          | arity_opt -> Some (cns_oe.oe_id, arity_opt) in
+        else match cns_arg_scalars res with
+          | Some [] -> None
+          | params_opt -> Some (cns_oe.oe_id, params_opt) in
       let oe = mk_oe (Oe_seq ([cns_oe], Some (mk_oe (Oe_var (x, cns_ref))))) in
       (cn, e), oe
     | Num (i, loc) as e ->
@@ -2924,17 +2970,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
 
 let live_packages packages = List.filter (fun (i, _) -> List.mem_assoc i !all_ex_types) packages
 
-let gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals gamma e t =
-  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals (Hashtbl.create 2) gamma e t
+let gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?written ~assertion_goals gamma e t =
+  constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?written ~assertion_goals (Hashtbl.create 2) gamma e t
 
 let constr_gen_expr gamma e t = gen_expr ~assertion_goals:No_assertion_goals gamma e t
 
-let constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ~assertion_goals ~arities gamma tests =
+let constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ~assertion_goals ~arities gamma tests =
   let elim_cells = ref [] in
   let cns, tests, preserve = split3
       (List.map
          (fun e ->
-            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ~in_body:false ~assertion_goals arities gamma e
+            let (cn, e), elim_ex, preserve = constr_gen_expr_with_arities ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ~in_body:false ~assertion_goals arities gamma e
                 (TCons (booltype, [])) in
             elim_cells := elim_ex :: !elim_cells;
             cn, e, preserve)
@@ -3033,7 +3079,7 @@ let prefer_unreachable ~fail retry =
   if is_unreachable_arm retry.Proposer.exn && not (is_unreachable_arm fail.Proposer.exn)
   then retry else fail
 
-let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
+let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?call_signature ?(assume_precondition=true) ?(value_patterns=[]) ?(call_constraints=No_call_policy) ~assertion_goals ?(nonrecursive_branch=false) gamma x e sig_cn tb tests =
   (* χ is a predicate on one type variable. A written scheme constrains
      the instances χ can admit, and each recursive use instantiates both. *)
   let anchor = match tb, sig_cn with
@@ -3074,7 +3120,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
       Some (def_typ,def_typ,other) in
   let written_local = has_written_local e in
   let (expr_cn, e), elim_cell, preserve =
-    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts
+    constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars
       ~written:(if assume_precondition then signature_shape @ sig_cn else signature_shape)
       ~value_patterns ~assertion_goals arities gamma e anchor in
   let def_cn =
@@ -3098,7 +3144,7 @@ let constr_gen_letrec ?paired_openings ?package_openings ?holes ?on_hole_obs ?lo
         Impl ([chi_b], body) in
     All (anchor_vars, definition) in
   let test_cn, tests, elim_cells, more_preserve =
-    constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ~assertion_goals ~arities gamma tests in
+    constr_gen_tests ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ~assertion_goals ~arities gamma tests in
   chi_id, def_typ,
   cn_and def_cn (cn_and (Ex (vars_of_list [a], A [chi_a])) test_cn),
   e, tests, elim_cell::elim_cells, more_preserve @ preserve
@@ -3113,11 +3159,11 @@ let rec erase_index_args extra = function
   | TCons (c, args) -> TCons (c, List.map (erase_index_args extra) args)
   | Fun (a, b) -> Fun (erase_index_args extra a, erase_index_args extra b)
 
-let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals gamma p e ta =
+let constr_gen_let ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?written ~assertion_goals gamma p e ta =
   let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e) in
   let pcns = constr_gen_pat p ta in
   let bs, exeqs, exphi, env = envfrag_gen_pat_split 0 p ta in
-  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?written ~assertion_goals gamma e ta in
+  let (cn, e), elim_cell, preserve = gen_expr ?package_openings ?holes ?on_hole_obs ?local_written ?family_counts ?shadowed_scalars ?written ~assertion_goals gamma e ta in
   (* OCaml retains GADT type indices on toplevel [let] patterns even when
      index-sort contradictions are allowed, so enforce type-level pattern
      equations unconditionally while erasing index arguments. *)
@@ -3186,6 +3232,16 @@ let family_constructor_counts (prog : program) =
         Hashtbl.replace tbl c_n (prev + 1)
       | _ -> ()) prog;
   tbl
+
+let shadowed_builtin_scalars (prog : program) =
+  List.fold_left (fun acc (_, item) ->
+      match item with
+      | TypConstr (_, n, _, _) | PrimTyp (_, n, _, _, _)
+        when n = integertype || n = booltype -> CNames.add n acc
+      | ValConstr (_, _, _, _, _, c_n, _, _)
+        when c_n = integertype || c_n = booltype -> CNames.add c_n acc
+      | _ -> acc)
+    CNames.empty prog
 
 let infer_prog_mockup (prog : program) =
   reset_user_constructors ();
@@ -6602,6 +6658,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   let run_with accept on_commit =
     reset_user_constructors ();
     let family_counts = family_constructor_counts prog in
+    let shadowed_scalars = shadowed_builtin_scalars prog in
     let typ_sorts = Hashtbl.create 32 in
     Hashtbl.replace typ_sorts booltype [];
     Hashtbl.replace typ_sorts integertype [Int_sort];
@@ -6857,7 +6914,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let has_local_w = List.exists has_written_local (p.expr :: p.tests) in
             let local_written = if has_local_w then Some (ref []) else None in
             let chi_id, _, cn, e, tests, elim_cells, preserve =
-              constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ?call_signature
+              constr_gen_letrec ~paired_openings ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars ?call_signature
                 ~assume_precondition
                 ~value_patterns:p.value_patterns ~call_constraints:p.calls
                 ~assertion_goals:p.assertion_goals ~nonrecursive_branch:(pat_loc <> None)
@@ -7128,7 +7185,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             let has_local_w = has_written_local p.expr in
             let local_written = if has_local_w then Some (ref []) else None in
             let is_arm, bs, exeqs, exphi, env, cn, (pat, e), elim_cell, preserve =
-              constr_gen_let ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~written:sig_cn
+              constr_gen_let ~package_openings ?holes ?on_hole_obs ?local_written ~family_counts ~shadowed_scalars ~written:sig_cn
                 ~assertion_goals:p.assertion_goals p.ctx.gamma p_pat p.expr t in
             let preserve = add_vars preserve
                 (VarSet.union (fvs_typ t)
