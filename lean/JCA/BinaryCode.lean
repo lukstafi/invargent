@@ -14,3 +14,5 @@ import JCA.BinaryCode.Wide.Correct
 import JCA.BinaryCode.Branching
 import JCA.BinaryCode.Wide.Image
 import JCA.BinaryCode.Wide.Size
+import JCA.BinaryCode.RoundTrip
+import JCA.BinaryCode.Controls
