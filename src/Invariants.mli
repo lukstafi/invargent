@@ -100,54 +100,6 @@ val discard_of_sep :
 val add_discard :
   Defs.sort -> discard_entry -> Abduction.discarded -> Abduction.discarded
 
-type q_view
-
-val make_q_view :
-  op:Defs.quant_ops ->
-  positive_b:(Defs.var_name -> bool) ->
-  is_chiK:(int -> bool) ->
-  add_b_vs_of:(Defs.var_name -> Terms.hvsubst -> unit) ->
-  b_vs:(Defs.var_name, Defs.VarSet.t) Hashtbl.t ->
-  b_qvs:(Defs.var_name, Defs.var_name list) Hashtbl.t ->
-  b_renaming:(Defs.var_name, Terms.hvsubst) Hashtbl.t ->
-  add_bchi:(Defs.var_name -> int -> posi:bool -> chiK:bool -> unit) ->
-  chiK_anchor:(int, Defs.var_name) Hashtbl.t ->
-  get_recbvs:(unit -> Defs.VarSet.t) ->
-  param_renaming:(Defs.var_name -> bool) ->
-  find_b:(int -> Defs.var_name list) ->
-  find_b_of_v:(Defs.var_name -> Defs.var_name) ->
-  find_chi:(Defs.var_name -> int) ->
-  allbvs:Defs.VarSet.t ->
-  allchi:Aux.Ints.t ->
-  negbs:Defs.var_name list ->
-  recover_escaping:(int, Terms.subst) Hashtbl.t ->
-  q_view
-
-type export = {
-  owner : Defs.var_name;
-  guard : NumDefs.formula;
-  instantiated : NumDefs.formula;
-  refusal : exn;
-}
-
-type extremum_check =
-  | Covered of NumDefs.formula option
-  | Export of export
-
-val check_hidden_extrema_live :
-  q_view ->
-  can_export:bool ->
-  written:(int * Terms.typ * Terms.formula) option ->
-  brs:(bool * Terms.formula * Terms.formula) list ->
-  rol:chi_subst -> sol:chi_subst ->
-  Terms.formula -> extremum_check
-
-val call_input_samples :
-  q_view ->
-  (bool * Terms.formula * Terms.formula) list ->
-  (bool * Terms.formula * Terms.formula) list ->
-  Terms.sep_formula list
-
 val opens_result_at_caller :
   is_rec_exchi:(int -> bool) -> Terms.formula -> bool
 
@@ -156,14 +108,19 @@ val strengthen_guarded_callers :
   (bool * Terms.formula * Terms.formula) list ->
   (bool * Terms.formula * Terms.formula) list option
 
-val check_recursive_guards :
-  q_view -> (int, unit) Hashtbl.t ->
-  (bool * Terms.formula * Terms.formula) list -> int list -> unit
-
 module For_tests : sig
   (** Register one negative invariant and expose its parameters and the
       legacy Split pass over a supplied abduction answer. *)
   val split_invariant :
     Defs.quant_ops -> owner:Defs.var_name -> params:Terms.hvsubst ->
     Defs.VarSet.t * (Terms.formula -> unit)
+
+  (** Direct legacy [call_input_samples] entry point for differential tests
+      against [Invargent_search.ReplayHelpers.call_input_samples]. *)
+  val call_input_samples :
+    Defs.quant_ops ->
+    chiKs:int list ->
+    (bool * Terms.formula * Terms.formula) list ->
+    (bool * Terms.formula * Terms.formula) list ->
+    Terms.sep_formula list
 end

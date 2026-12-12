@@ -1166,36 +1166,6 @@ let check_hidden_extrema_clauses q_ops ~owners ~brs sol residual =
   | Covered replaced -> replaced
   | Export _ -> assert false
 
-type q_view = q_with_bvs
-
-let make_q_view ~op ~positive_b ~is_chiK ~add_b_vs_of ~b_vs ~b_qvs ~b_renaming
-    ~add_bchi ~chiK_anchor ~get_recbvs ~param_renaming ~find_b ~find_b_of_v
-    ~find_chi ~allbvs ~allchi ~negbs ~recover_escaping : q_view = {
-  op;
-  cmp_v = op.cmp_v;
-  uni_v = op.uni_v;
-  positive_b;
-  is_chiK;
-  add_b_vs_of;
-  b_vs;
-  b_qvs;
-  b_renaming;
-  add_bchi;
-  chiK_anchor;
-  get_recbvs;
-  param_renaming;
-  find_b;
-  find_b_of_v;
-  find_chi;
-  allbvs;
-  allchi;
-  negbs;
-  recover_escaping;
-}
-
-let check_hidden_extrema_live q ~can_export ~written ~brs ~rol ~sol residual =
-  check_hidden_extrema q ~can_export ~check_strategy:false ~written ~brs rol sol residual
-
 (* 10 *)
 let strat q bvs b ans =
   let (_, ans_r), ans = fold_map
@@ -1414,16 +1384,6 @@ let split do_postcond ~avs ans negchi_locs ~bvs ~cand_bvs q =
   let ans_res, discard, sol =
     loop ~avs:(vars_of_list avs) ~bvs ans [] solT in
   ans_res, discard, sol
-
-module For_tests = struct
-  let split_invariant op ~owner ~params =
-    let q, _ = new_q op in
-    q.add_bchi owner 0 ~posi:false ~chiK:false;
-    q.add_b_vs_of owner params;
-    let bvs = q.get_recbvs () in
-    bvs, fun ans ->
-      ignore (split false ~avs:[] ans (Hashtbl.create 0) ~bvs ~cand_bvs:bvs q)
-end
 
 (** Eliminate provided variables if they do not contribute to
     constraints and generally simplify the formula. *)
@@ -3487,3 +3447,20 @@ let solve ?(check_only=[]) ?(arms=[]) ?on_unreachable_arm ?written ~uses_pos_ass
   with_assertion_settings ~uses_pos_assertions (fun () ->
       solve_constraints check_only arms on_unreachable_arm written q_ops
         new_ex_types exty_res_chi brs)
+
+module For_tests = struct
+  let split_invariant op ~owner ~params =
+    let q, _ = new_q op in
+    q.add_bchi owner 0 ~posi:false ~chiK:false;
+    q.add_b_vs_of owner params;
+    let bvs = q.get_recbvs () in
+    bvs, fun ans ->
+      ignore (split false ~avs:[] ans (Hashtbl.create 0) ~bvs ~cand_bvs:bvs q)
+
+  let call_input_samples op ~chiKs branches sites =
+    let q, _ = new_q op in
+    List.iter (fun i ->
+        let b = Terms.fresh_typ_var () in
+        q.add_bchi b i ~posi:false ~chiK:true) chiKs;
+    call_input_samples q branches sites
+end

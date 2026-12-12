@@ -58,7 +58,7 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/Phase/index.html}[Phase]} — Named search phases and their single transition function.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/Quantifier/index.html}[Quantifier]} — Per-solve predicate-variable quantifier environment and substitution.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/QuantScope/index.html}[QuantScope]} — Quantifier-prefix ownership and scope checks for finite sorts.
-- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Sort/index.html}[Sort]} — Module signatures for non-term sorts, numeric primitives, term host, and legacy checks.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Sort/index.html}[Sort]} — Module signatures for non-term sorts, numeric primitives, and the term host.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/Sorts/index.html}[Sorts]} — Cross-sort operations implemented as folds over packed sorts.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/JointAbd/index.html}[JointAbd]} — Shared joint abduction retry loop across branches.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/FiniteAbd/index.html}[FiniteAbd]} — Preparation, candidate validation, and joint abduction shared by finite sorts.
@@ -76,7 +76,9 @@ Wrapped search library built on [invargent_shared] alone. Start at {{:../invarge
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermAbd/index.html}[TermAbd]} — Term-equality candidates and branch admission checks.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermDisjElim/index.html}[TermDisjElim]} — Term anti-unification and index-sort generalization across live branches.
 - {{:../invargent_search@c32d1b4d57ae/Invargent_search/TermHost/index.html}[TermHost]} — Term host using constructor families to exclude phantom cases.
-- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S], [Sort.NUM], [Sort.HOST], and [Sort.LEGACY].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/SearchChecks/index.html}[SearchChecks]} — Native post-convergence hidden-extremum and recursive-guard numeric checks.
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/ReplayHelpers/index.html}[ReplayHelpers]} — Pure replay analysis helpers for [call_inputs] and [guardless_callers].
+- {{:../invargent_search@c32d1b4d57ae/Invargent_search/Search/index.html}[Search]} — Main fixpoint search loop over [Sort.S], [Sort.NUM], and [Sort.HOST].
 
 {1 Driver ([invargent_driver])}
 
