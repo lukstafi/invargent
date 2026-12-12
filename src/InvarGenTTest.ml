@@ -14806,6 +14806,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_coupled_unit_extremum =
               "external let need_cext : ∀n, k, j[k = 2 * j + n ∧ 0 = min(k, 2 - k)]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_cext v\n" in
+            let bad_ineq_coupled_extremum =
+              "external let need_iext : ∀n, k, j[0 = min(k, 3 - k) ∧ 3 * j ≤ k + n ∧ k + n ≤ 3 * j + 1]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun v -> need_iext v\n" in
             let loud_concl_extremum =
               "external let need_ext : ∀n, k[n = min(2 * k, 4 * k)]. Integer n → Bool = \"fun _ -> true\"\n\
                let ok : ∀n, m[0 ≤ m ∧ n = 2 * m]. Integer n → Bool = fun v -> need_ext v\n" in
@@ -14860,6 +14863,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_concl_extremum", bad_concl_extremum;
                 "bad_two_witness_extremum", bad_two_witness_extremum;
                 "bad_coupled_unit_extremum", bad_coupled_unit_extremum;
+                "bad_ineq_coupled_extremum", bad_ineq_coupled_extremum;
                 (* Loud out-of-boundary cases pinned as fail-closed refusals;
                    deferred to a follow-up issue. *)
                 "loud_nonparallel", loud_nonparallel;
@@ -15017,9 +15021,14 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
             assert_equal ~msg:"diagnostic retry must not mutate pre-existing sigma Extype entries"
               before after;
             (* Confirm Finding 5: hole-report continuation past a failing rigid
-               item must also restore pre-existing [sigma] entries while still
-               reporting the later item's hole goal. *)
-            let efun_bad_holed_src = efun_bad_src ^ "let g = fun y -> ?\n" in
+               item must restore both pre-existing [Extype] entries and any
+               constructor [CNam] bindings installed during the continuation,
+               while still reporting the later item's hole goal. *)
+            let efun_bad_holed_src =
+              efun_bad_src
+              ^ "datatype Marker\n\
+                 datacons Mark : Marker\n\
+                 let g = fun y -> ?\n" in
             Terms.reset_state ();
             Infer.reset_state ();
             let prog_h =
@@ -15032,6 +15041,7 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
               List.map (fun (id, _) -> id, Hashtbl.find_opt Terms.sigma (Terms.Extype id))
                 ex_ids_h in
             let before_h = snap_sigma_h () in
+            let before_mark = Hashtbl.find_opt Terms.sigma (Terms.CNam "Mark") in
             let seen_h = ref [] in
             (match InvarGenT.infer ~search:InvarGenT.New_search ~check:false
                      ~on_holes:(fun rs ->
@@ -15042,8 +15052,11 @@ let rec outer : ∀e[e <= A]. Cap e → Cap e = fun x ->
                assert_bool "g's hole must still be reported in isolated continuation"
                  (List.mem "g" !seen_h));
             let after_h = snap_sigma_h () in
+            let after_mark = Hashtbl.find_opt Terms.sigma (Terms.CNam "Mark") in
             assert_equal ~msg:"hole-report continuation must not mutate pre-existing sigma Extype entries"
-              before_h after_h);
+              before_h after_h;
+            assert_equal ~msg:"hole-report continuation must restore constructor CNam bindings in sigma"
+              before_mark after_mark);
           "rigid outer definition enclosing unannotated local let rec with mixed guard and ExLam" >:: (fun () ->
             let mixed_guard_src =
               "let f : ∀n[1 ≤ n]. Integer n → Integer n = fun x ->\n\

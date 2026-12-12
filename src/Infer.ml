@@ -8593,7 +8593,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | Some d -> d
       | None ->
         hole_saved_state :=
-          Some (Proposer.save (), Defs.save_solver_flags (),
+          Some (Proposer.save (), Hashtbl.copy sigma,
+                LatticeDefs.current_lattice (), Defs.save_solver_flags (),
                 !Defs.deadcode_flag, !uses_pos_assertions);
         let d = Proposer.create
             ~initial_gamma:(Proposer.gamma driver)
@@ -8686,8 +8687,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       ~finally:(fun () ->
           match !hole_saved_state with
           | None -> ()
-          | Some (pkgs, flags, dc, up) ->
+          | Some (pkgs, saved_sigma, saved_lat, flags, dc, up) ->
             Proposer.restore pkgs;
+            Hashtbl.clear sigma;
+            Hashtbl.iter (Hashtbl.replace sigma) saved_sigma;
+            LatticeDefs.set_lattice saved_lat;
             Defs.restore_solver_flags flags;
             Defs.deadcode_flag := dc;
             uses_pos_assertions := up)

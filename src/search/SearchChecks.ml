@@ -297,7 +297,11 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
             | _ -> false)
           mons in
       let is_exact_int_w (mons, _, _ as w) =
-        all_int_lin mons && Num.eq_num (NumLogic.denom_w w) (Num.Int 1) in
+        all_int_lin mons
+        && Num.eq_num (NumLogic.denom_w w) (Num.Int 1)
+        && List.for_all (function
+            | ([v], c) -> is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
+            | _ -> false) mons in
       let fail_unsupported lc =
         raise (NoAnswer (Num_sort,
                          "Residual integer witness constraint is outside supported congruence shapes",
@@ -400,11 +404,42 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
             eqs in
         let ex_int_in_vs vs =
           VarSet.exists (fun v -> not (is_uni v) && var_sort v = Int_sort) vs in
+        (* Check whether an allowed extremum witness [k] participates in any
+           inequality in [ineqs] coupled to another existential variable with a
+           non-unit coefficient, fractional constant, non-Int sort, or multiple
+           other existentials. *)
+        let coupled_ineq_unsupported k =
+          let bad_bound (mons, cst) =
+            let exs =
+              List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons in
+            if exs = [] then false
+            else
+              not (Num.is_integer_num cst)
+              || List.length exs > 1
+              || not (List.for_all (function
+                  | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
+                    is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
+                  | _ -> false) mons) in
+          let side_bad side =
+            NumLogic.CombMap.exists (fun mons (cst, _) -> bad_bound (mons, cst)) side in
+          let side_mentions_k_bad side =
+            NumLogic.CombMap.exists (fun mons (cst, _) ->
+                List.exists (function ([v], _) -> v = k | _ -> false) mons
+                && bad_bound (mons, cst))
+              side in
+          NumDefs.MonMap.exists (fun m (wl, wr) ->
+              match NumDefs.Mon.as_var m with
+              | Some v when v = k -> side_bad wl || side_bad wr
+              | Some v when not (is_uni v) ->
+                side_mentions_k_bad wl || side_mentions_k_bad wr
+              | _ -> false)
+            ineqs in
         let unit_int_arm (mons, cst, _) =
           Num.is_integer_num cst
           && List.for_all (function
               | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
-                is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
+                is_uni v || (Num.eq_num (Num.abs_num c) (Num.Int 1)
+                             && not (coupled_ineq_unsupported v))
               | _ -> false) mons
           && List.length
                (List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons) <= 1 in
