@@ -36,3 +36,4 @@ import JCA.Constants.Degree
 import JCA.Constants.Encode
 import JCA.Constants.Produce
 import JCA.Constants.Index
+import JCA.Constants.ReductionBits
