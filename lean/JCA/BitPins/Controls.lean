@@ -1,5 +1,6 @@
 import JCA.BitPins.OneBit
 import JCA.BitPins.SpineSize
+import JCA.BitPins.Threshold
 import JCA.Partition.Controls
 
 namespace JCA.BitPins.Controls
@@ -16,6 +17,12 @@ theorem distinction (k : Nat) : target (marks k) yes ∧ ¬ target (marks k) no 
     independent pins, the unsplittable instance fails even there. -/
 theorem branching : no.Target (arity 2) ∧ ¬target (marks 2) no :=
   ⟨(difference (alpha 2)).2.mpr ⟨true,by decide⟩,(distinction 2).2⟩
+
+theorem five_fail (k : Nat) :
+    ¬∃ V : Paint (arity k) no 5, Uses no V [(marks k).base,(marks k).pin true] ∧
+      Forces (marks k) no V := by
+  rw [bit_threshold,depth_iff]
+  decide
 
 def first : no.Token := ⟨⟨0,by decide⟩,⟨0,by decide⟩⟩
 

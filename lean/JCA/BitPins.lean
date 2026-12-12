@@ -10,3 +10,6 @@ import JCA.BitPins.OneBit
 import JCA.BitPins.Controls
 import JCA.BitPins.Spine
 import JCA.BitPins.SpineSize
+import JCA.BitPins.Exact
+import JCA.BitPins.Profiles
+import JCA.BitPins.Threshold
