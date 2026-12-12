@@ -75,3 +75,4 @@ import JCA.Tandem.Diagonal
 import JCA.Tandem.Exponential
 import JCA.Groups.Counting
 import JCA.Groups.Read
+import JCA.Groups.Ends
