@@ -828,6 +828,117 @@ let check_num_inhabited ~max_rows loc cnj =
                            "Could not witness satisfiability of numeric precondition",
                            None, loc))
 
+(* A rational projection preserves existence over integers when each
+   remaining integer witness ranges over an interval with integral endpoints.
+   Bounds on different hidden integers must be independent. *)
+let integral_intervals ~charge hidden phi =
+  let integers = int_coordinates hidden in
+  VarSet.is_empty integers ||
+  List.for_all (fun a ->
+      match VarSet.elements (VarSet.inter integers (fvs_atom a)) with
+      | [] -> true
+      | [v] ->
+        (match flatten ~charge ~cmp_v:compare a with
+         | Leq_w ((ms, _, _) as w) when List.mem_assoc [v] ms && not (w_has_nonlinear w) ->
+           integer_w (snd (extract_v_subst [v] w))
+         | _ -> false)
+      | _ -> false) phi
+
+let entails_exists ~charge ~hidden premise goal =
+  let st = satisfiable_case_charged ~charge (fun _ _ -> true) premise in
+  let implies = implies_cnj_charged ~charge st in
+  if VarSet.is_empty hidden then implies goal
+  else
+    let keep = VarSet.diff (fvs_formula (premise @ goal)) hidden in
+    match separate_subst_charged ~charge empty_q ~keep ~apply:true (premise @ goal) with
+    | exception Terms.Contradiction _ -> false
+    | _, _, rest ->
+      let remaining = VarSet.inter hidden (fvs_formula rest) in
+      if VarSet.is_empty remaining then implies rest
+      else integral_intervals ~charge remaining rest &&
+        match project_exists_charged ~charge ~vars:remaining rest with
+        | [] -> false
+        | [cell] -> implies cell
+        | cells ->
+          Terms.preserving_fresh_ids @@ fun () ->
+          let region closed = {closed; strict = []} in
+          complement_region_charged ~charge ~context:[region premise]
+            (List.map region cells) = []
+
+let implies_projected ~max_rows ~keep_vars premise goal =
+  if goal = [] then true else
+  let keep = VarSet.union keep_vars (fvs_formula premise) in
+  let hidden = VarSet.diff (fvs_formula goal) keep in
+  try entails_exists ~charge:(row_charge (Some max_rows)) ~hidden premise goal with
+  | Projection_limit _ | Nonlinear_elimination -> false
+  | Failure msg when msg = "int_of_big_int" -> false
+
+let specializes_rigid ~max_rows q ~is_rigid ~can_elim premise body =
+  let rigid = VarSet.filter is_rigid (fvs_formula (premise @ body)) in
+  if VarSet.is_empty rigid || body = [] then false
+  else
+    let charge = row_charge (Some max_rows) in
+    let linked atoms r =
+      let _, connected = Terms.connected [r] ([], atoms) in
+      Terms.fvs_formula connected in
+    (* Solving [k = 1] in the premise [k = n] would silently specialize
+       [n]. Keep later aliases of a rigid index fixed. *)
+    let atoms = formula_of_sort premise in
+    let protected =
+      VarSet.fold (fun r acc ->
+          let locals = VarSet.filter (fun v -> q.cmp_v v r = Right_of) (linked atoms r) in
+          VarSet.union locals acc)
+        rigid rigid in
+    let sb, _, _ = separate_subst_charged ~charge q ~keep:protected ~apply:false body in
+    let sb = VarMap.filter (fun v (t, _) ->
+        VarSet.for_all (fun r -> not (VarSet.mem r protected) || can_elim r v)
+          (Terms.fvs_typ t)) sb in
+    (* Supply the inputs of one opening together, in prefix order. Each
+       result becomes available to the next call. Projecting all later
+       witnesses together would couple successive integer lengths and
+       pull in unrelated openings. *)
+    let independent, dependent = VarMap.partition (fun _ (t, _) ->
+        VarSet.is_empty (VarSet.inter protected (Terms.fvs_typ t))) sb in
+    let original = subst_formula independent premise in
+    let atoms = formula_of_sort original in
+    let cmp = make_cmp q in
+    let inputs =
+      VarSet.elements (fvs_formula original)
+      |> List.filter (fun v -> VarMap.mem v dependent)
+      |> List.sort (fun v w -> cmp w v) in
+    let rec narrows current = function
+      | [] -> false
+      | v :: rest ->
+        let _, part = Terms.connected [v] ([], atoms) in
+        let component = Terms.fvs_formula part in
+        let inside w = VarSet.mem w component in
+        let bindings = VarMap.filter (fun w _ -> inside w) dependent in
+        let updated = subst_formula bindings current in
+        let goal = subst_formula bindings (sort_formula part) in
+        let sources = VarMap.fold (fun _ (t, _) acc -> VarSet.union acc (Terms.fvs_typ t))
+            bindings VarSet.empty in
+        VarSet.exists (fun r ->
+            let later = VarSet.filter (fun w -> inside w && q.cmp_v w r = Right_of) rigid in
+            let prior = List.filter (fun a ->
+                VarSet.is_empty (VarSet.inter later (fvs_atom a))) current in
+            not (entails_exists ~charge ~hidden:later prior goal))
+          (VarSet.inter protected sources)
+        || narrows updated (List.filter (fun w -> not (inside w)) rest) in
+    narrows original inputs ||
+    let premise = subst_formula sb premise and body = subst_formula sb body in
+    let atoms = formula_of_sort body in
+    let relevant = VarSet.fold (fun r acc -> VarSet.union acc (linked atoms r))
+        protected protected in
+    let required, visible = List.partition (fun a ->
+        not (VarSet.is_empty (VarSet.inter relevant (fvs_atom a)))) body in
+    let premise = visible @ premise in
+    let hidden =
+      VarSet.filter (fun v ->
+          not (VarSet.mem v protected) &&
+          VarSet.for_all (fun r -> can_elim r v) (VarSet.inter protected (linked atoms v)))
+        (VarSet.diff (fvs_formula required) (fvs_formula premise)) in
+    not (entails_exists ~charge ~hidden premise required)
+
 let refutes_recursive_step ?max_rows ~params ~guard step =
   Terms.preserving_fresh_ids @@ fun () ->
   let guard = List.filter (fun a ->

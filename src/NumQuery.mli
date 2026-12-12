@@ -87,6 +87,20 @@ val residual_premise_guards :
     guards. *)
 val check_num_inhabited : max_rows:int -> Defs.loc -> NumDefs.formula -> unit
 
+(** Prove that every solution of the premise extends to the goal, keeping
+    the premise variables and [keep_vars] fixed. An inconclusive proof
+    leaves the two compatibility groups separate. *)
+val implies_projected :
+  max_rows:int -> keep_vars:Defs.VarSet.t ->
+  NumDefs.formula -> NumDefs.formula -> bool
+
+(** Does the body require a restriction on a rigid index? [can_elim r v]
+    permits a local variable [v] to depend on [r]. *)
+val specializes_rigid :
+  max_rows:int -> Defs.quant_ops -> is_rigid:(Defs.var_name -> bool) ->
+  can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
+  NumDefs.formula -> NumDefs.formula -> bool
+
 (** Decide whether every step satisfying [guard] and [step] leaves the
     recession cone of [guard] along [params]. *)
 val refutes_recursive_step :
