@@ -47,3 +47,4 @@ import InvarGenT.Lattice.Syntax
 import InvarGenT.Lattice.Decision
 import InvarGenT.Lattice.Point
 import InvarGenT.Lattice.Product
+import InvarGenT.Lattice.Pairs
