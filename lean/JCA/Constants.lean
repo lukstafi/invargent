@@ -11,3 +11,4 @@ import JCA.Constants.Search
 import JCA.Constants.Solve
 import JCA.Constants.Inclusion
 import JCA.Constants.Count
+import JCA.Constants.Distinct
