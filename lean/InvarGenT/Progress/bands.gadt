@@ -1,0 +1,6 @@
+datatype Seed
+datacons Pick : ∀i[i≤0]. Integer i ⟶ Seed
+let only = function
+  | Pick n when (-2) <= n -> True
+  | Pick n when n + 1 <= (-2) -> False
+let answer = only (Pick (-3))
