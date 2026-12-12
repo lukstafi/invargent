@@ -69,12 +69,12 @@ def expected := Expected.written (valuation 0) .bool
 def accepts (gate : Gate) (block : Block) : Prop :=
   Accepted Valid (block.goal gate nonnegative Scope.empty (valuation 0) start expected)
 
-private theorem done_ok {gate : Gate} {C : Scope} {ρ : Val} {Γ : Env} (value : Γ 11 .bool) :
+theorem done_ok {gate : Gate} {C : Scope} {ρ : Val} {Γ : Env} (value : Γ 11 .bool) :
     (done.goal gate nonnegative C ρ Γ expected).Holds := by
   change True ∧ (gen nonnegative false Γ (.var 11) .bool).Holds
   exact ⟨trivial, (gen_iff ..).mpr (.var value)⟩
 
-private theorem bad_value : Leaf bad ∧ bad.RecValue (some 2) := by
+theorem bad_value : Leaf bad ∧ bad.RecValue (some 2) := by
   simp [bad, single, Leaf, Expr.RecValue, forall_zero]
 
 private theorem identity_value : Leaf identityFn ∧ identityFn.RecValue (some 1) := by
