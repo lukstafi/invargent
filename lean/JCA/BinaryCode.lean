@@ -7,3 +7,6 @@ import JCA.BinaryCode.Read
 import JCA.BinaryCode.Modes
 import JCA.BinaryCode.Sound
 import JCA.BinaryCode.Correct
+import JCA.BinaryCode.Wide.Encode
+import JCA.BinaryCode.Wide.Decode
+import JCA.BinaryCode.Apply.Smallest
