@@ -67,8 +67,9 @@ val state_formula : state -> LatticeDefs.formula
 
 (** Merge mutual inequalities into equalities (oriented by [?bvs] and [?q])
     and prune redundant atoms under optional [guard]. With [canonical_eqs],
-    link each class to one representative before pruning. Leave it off when
-    the variables of individual equations determine scope or ownership. *)
+    link each class of mutually reachable atomic terms to one representative
+    before pruning. Equalities to extrema use the nontrivial inequality.
+    Leave this off when individual links determine scope or ownership. *)
 val collapse_atoms :
   ?bvs:Defs.VarSet.t -> ?q:Defs.quant_ops -> ?canonical_eqs:bool ->
   LatticeDefs.poset -> ?guard:LatticeDefs.formula ->

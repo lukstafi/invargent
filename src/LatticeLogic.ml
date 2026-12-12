@@ -455,22 +455,29 @@ let collapse_atoms ?(bvs = VarSet.empty) ?q ?(canonical_eqs = false) poset ?guar
      reverses the atoms. In a whole precondition we can link every member
      to the same representative. Scope checks need the original links. *)
   let canonicalize atoms =
-    let eqs, bounds = List.partition (function Eq _ -> true | Leq _ -> false) atoms in
-    match eqs with
-    | [] | [_] -> atoms
-    | _ ->
-      match Cl.close poset (decompose_formula poset eqs) with
-      | Error _ -> atoms
-      | Ok cl ->
-        let equations = function
-          | [] -> []
-          | t :: ts as members ->
-            let rep = List.fold_left (fun u v -> if prefer_left u v then u else v) t ts in
-            List.filter_map (fun v ->
-                if v = rep then None else
+    (* Closure also finds longer cycles and supplies the tautological
+       reverse edges omitted by [decompose_leq] at the extrema. *)
+    let atomic = function Bot | Top | Const _ | LVar _ -> true | Join _ | Meet _ -> false in
+    let atomic_edges = List.filter (fun (u, v, _) -> atomic u && atomic v) edges in
+    match Cl.close poset atomic_edges with
+    | Error _ -> atoms
+    | Ok cl ->
+      let bounds = List.filter (function
+          | Eq (u, v, _) | Leq (u, v, _) ->
+            not (atomic u && atomic v && Cl.implies_eq cl u v)) atoms in
+      let equations = function
+        | [] | [_] -> []
+        | t :: ts as members ->
+          let rep = List.fold_left (fun u v -> if prefer_left u v then u else v) t ts in
+          List.filter_map (fun v ->
+              if v = rep then None else
+              match rep with
+              | Bot -> Some (Leq (v, Bot, Cl.edge_loc cl v Bot))
+              | Top -> Some (Leq (Top, v, Cl.edge_loc cl Top v))
+              | _ ->
                 let lc = loc_union (Cl.edge_loc cl rep v) (Cl.edge_loc cl v rep) in
                 Some (Eq (rep, v, lc))) members in
-        bounds @ List.concat_map equations (Cl.equiv_classes cl) in
+      bounds @ List.concat_map equations (Cl.equiv_classes cl) in
   let deduped = dedup_formula combined in
   let rec prune kept = function
     | [] -> List.rev kept

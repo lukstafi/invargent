@@ -497,6 +497,27 @@ let tests = "LatticeSort" >::: [
         ~printer:pr_formula [eq (lv "e3") (lv "e1"); eq (lv "e3") (lv "e2")]
         (collapse ~bvs [link; bound; leq (lv "e2") (lv "e3")]));
 
+  "#595: atomic cycles and their chords give the same equations" >:: (fun () ->
+      let p = poset_exn [["A"]; ["B"]] in
+      let a = c "A" and x = lv "e1" and y = lv "e2" in
+      let cycle = [leq a x; leq x y; leq y a] in
+      List.iter (fun input ->
+          assert_equal ~printer:pr_formula [eq a x; eq a y]
+            (LatticeLogic.collapse_atoms ~canonical_eqs:true p input))
+        [cycle; leq x a :: cycle; leq a y :: cycle; leq y x :: cycle]);
+
+  "#595: extremum classes retain their one-way bounds" >:: (fun () ->
+      let collapse = LatticeLogic.collapse_atoms ~canonical_eqs:true (poset_exn [["A"]]) in
+      let x = lv "e1" and y = lv "e2" in
+      List.iter (fun (extreme, expected) ->
+          let triangle = [eq extreme x; eq extreme y; eq x y] in
+          List.iter (fun input ->
+              assert_equal ~printer:pr_formula expected (collapse input))
+            [triangle; List.rev triangle; [eq x y; eq extreme y]])
+        [Bot, [leq x Bot; leq y Bot]; Top, [leq Top x; leq Top y]];
+      let ground = [leq Top (c "A")] in
+      assert_equal ~printer:pr_formula ground (collapse ground));
+
   "#595: local filtering retains both links through the local variable" >:: (fun () ->
       let p = poset_exn [["A"]] in
       let q = make_q ~uni_v:(fun _ -> true) ~cmp_v:strict_cmp () in
@@ -521,12 +542,13 @@ let tests = "LatticeSort" >::: [
       let q = make_q ~uni_v:(fun _ -> true) ~cmp_v:strict_cmp () in
       let simplify ans = snd (MS.simplify q ~bvs:VarSet.empty ans) in
       LatticeDefs.with_lattice (poset_exn [["A"]; ["B"]]) (fun () ->
-          let input = LatticeLogic.formula_of_sort
-              [eq (c "A") (lv "e2"); eq (c "A") (lv "e1")] in
-          let vs, first = simplify ([], input) in
-          let _, second = simplify (VarSet.elements vs, first) in
-          assert_bool "successive preconditions must contain the same atoms"
-            (Terms.subformula first second && Terms.subformula second first)));
+          List.iter (fun constant ->
+              let atoms = [eq constant (lv "e2"); eq constant (lv "e1")] in
+              let vs, first = simplify ([], LatticeLogic.formula_of_sort atoms) in
+              let _, second = simplify (VarSet.elements vs, first) in
+              assert_bool ("successive preconditions differ for " ^ pr_formula atoms)
+                (Terms.subformula first second && Terms.subformula second first))
+            [c "A"; Bot; Top]));
 
   "installed finite_equiv tracks the active lattice poset dynamically" >:: (fun () ->
       let module MS = Sorts.Make (SearchWiring.Native_sorts) in
