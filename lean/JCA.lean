@@ -66,3 +66,4 @@ import JCA.Offsets.Decode
 import JCA.Offsets.Encode
 import JCA.Offsets.Gates
 import JCA.Offsets.Reduction
+import JCA.BitRun
