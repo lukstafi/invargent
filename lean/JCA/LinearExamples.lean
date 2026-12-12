@@ -14,3 +14,4 @@ import JCA.LinearExamples.Height
 import JCA.LinearExamples.Search
 import JCA.LinearExamples.Screen
 import JCA.LinearExamples.Solve
+import JCA.LinearExamples.Controls
