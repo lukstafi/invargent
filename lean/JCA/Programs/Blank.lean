@@ -38,7 +38,7 @@ theorem at_blank [DecidableEq X] (w : Data C) :
   rw [paint_word]
   rfl
 
-/-- The program functional really changes for every new input. -/
+/-- Different inputs give different declarations. -/
 theorem blank_inj [DecidableEq X] {w v : Data C}
     (h : (matchOf M x w).U false blank = (matchOf M x v).U false blank) : w = v := by
   rw [at_blank,at_blank] at h

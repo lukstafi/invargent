@@ -24,7 +24,7 @@ theorem exact_result {H : Type} {s t : (compile M).Term H}
 namespace Pin
 variable (x : X) (w : Data C)
 
-/-- One input, one answer in each representation. -/
+/-- The four representations agree on existence for each input. -/
 theorem interfaces (Γ : InvarGenT.Env) (inv : InvarGenT.Invariant) :
     let t := Signature.ground (word M w)
     let yes := ∃ d, M.Solves d ∧ d x = w

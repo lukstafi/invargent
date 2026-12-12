@@ -27,7 +27,7 @@ theorem when_opens (θ : Unit → P.Ty) (i : Bool) :
   have var (x : Option Bool) : P.extend.term (hole x) = hole x := rfl
   simp [embed,D,Branching.Frames.translate,Branching.Frames.eqn,Holds,var,scheme,eval]
 
-/-- The fit and body constraints admit T(p,R,R) → p. -/
+/-- The fit and body constraints allow T(p,R,R) → p. -/
 theorem solution : P.Solution (A.install scheme (hole ())) := by
   apply A.accepted_with
   · intro i

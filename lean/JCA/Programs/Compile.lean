@@ -4,7 +4,7 @@ namespace JCA.Programs
 open Pattern Branching
 variable {S X : Type} {r : S → Nat} {D C : Bool → Constraint r X}
 
-/-- Each row must admit at least one joint premise and conclusion instance.
+/-- Each row must have at least one joint premise and conclusion instance.
     The two rows need not have a common instance. -/
 def Feasible (D C : Bool → Constraint r X) :=
   ∀ i, ∃ g, Holds (D i) g ∧ Holds (C i) g
