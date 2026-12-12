@@ -41,7 +41,13 @@ def stack : (n : Nat) → (Fin n → A) → A
   | 0,_ => o.zero
   | n+1,args => o.pair false (stack n (args ∘ Fin.succ)) (args 0)
 
-def num (n : Nat) := o.stack n (fun _ => o.zero)
+/-- Key digits use the right spine. A zero first child keeps each digit
+    distinct from a slot even when their binary constructors agree. -/
+def num (n : Nat) : A :=
+  if n = 0 then o.zero else o.pair (decide (n % 2 = 1)) o.zero (num (n / 2))
+termination_by n
+decreasing_by omega
+
 def key (n : Nat) := o.pair true o.zero (o.num n)
 
 end Ops

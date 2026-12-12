@@ -36,15 +36,17 @@ theorem stack_inj {n : Nat} {a b : Fin n → T}
     exact Fin.cases d (fun j => congrFun (ih e) j) i
 
 theorem num_inj {m n} (h : tree.num m = tree.num n) : m = n := by
-  induction m generalizing n with
-  | zero =>
-    cases n with
-    | zero => rfl
-    | succ n => exact False.elim (zero_ne_pair h)
-  | succ m ih =>
-    cases n with
-    | zero => exact False.elim (zero_ne_pair h.symm)
-    | succ n => exact congrArg Nat.succ (ih (pair_inj h).2.1)
+  induction m using Nat.strongRecOn generalizing n with
+  | ind m ih =>
+    rw [Ops.num,Ops.num.eq_1 tree n] at h
+    split at h <;> split at h
+    · omega
+    · exact False.elim (zero_ne_pair h)
+    · exact False.elim (zero_ne_pair h.symm)
+    · obtain ⟨bit,_,e⟩ := pair_inj h
+      have eq := ih (m / 2) (by omega) e
+      simp only [decide_eq_decide] at bit
+      omega
 
 theorem key_inj {m n} (h : tree.key m = tree.key n) : m = n :=
   num_inj (pair_inj h).2.2

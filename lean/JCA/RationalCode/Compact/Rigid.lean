@@ -72,6 +72,24 @@ theorem fixed_stack (kl : Keyed l) {n : Nat} {a : Fin n → T} {y : T}
       | zero => exact ht
       | succ j => exact next j
 
+theorem fixed_num (kl : Keyed l) {n : Nat} {y : T}
+    (h : Generated l u (tree.num n) y) : y = tree.num n := by
+  induction n using Nat.strongRecOn generalizing y with
+  | ind n ih =>
+    rw [Ops.num] at h ⊢
+    split at h
+    · rename_i e
+      rw [if_pos e]
+      exact fixed_zero kl h
+    · rename_i pos
+      have safe (q) :
+          tree.pair (decide (n % 2 = 1)) tree.zero (tree.num (n / 2)) ≠ l q := by
+        obtain ⟨b,m,t,eq⟩ := kl q
+        rw [eq]
+        exact fun e => zero_ne_pair (pair_inj e).2.1
+      obtain ⟨z,t,rfl,hz,ht⟩ := split_pair (common h safe)
+      rw [if_neg pos,fixed_zero kl hz,ih (n / 2) (by omega) ht]
+
 theorem fixed_key (kl : Keyed l) {n : Nat} {y : T}
     (h : Generated l u (tree.key n) y) : y = tree.key n := by
   have safe (q) : tree.key n ≠ l q := by
@@ -79,8 +97,7 @@ theorem fixed_key (kl : Keyed l) {n : Nat} {y : T}
     rw [eq]
     exact fun e => zero_ne_pair (pair_inj e).2.1
   obtain ⟨z,t,rfl,hz,ht⟩ := split_pair (common h safe)
-  obtain ⟨b,rfl,next⟩ := fixed_stack kl ht
-  rw [fixed_zero kl hz,show b = (fun _ => tree.zero) from funext fun i => fixed_zero kl (next i)]
+  rw [fixed_zero kl hz,fixed_num kl ht]
   rfl
 
 end JCA.RationalCode.Compact

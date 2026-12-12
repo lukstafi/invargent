@@ -23,9 +23,18 @@ theorem eval_stack (v : X → T) (n : Nat) (a : Fin n → Form X) :
     rw [Ops.stack,eval_pair,ih,Ops.stack]
     rfl
 
+theorem eval_num (v : X → T) (n : Nat) :
+    Rational.eval v (syn.num n) = tree.num n := by
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    rw [Ops.num,Ops.num.eq_1 tree n]
+    split
+    · exact eval_zero _
+    · rw [eval_pair,eval_zero,ih (n/2) (by omega)]
+
 theorem eval_key (v : X → T) (n : Nat) :
     Rational.eval v (syn.key n) = tree.key n := by
-  simp only [Ops.key,Ops.num,eval_pair,eval_zero,eval_stack,Function.comp_def]
+  rw [Ops.key,Ops.key,eval_pair,eval_zero,eval_num]
 
 namespace Code
 variable (c : Code r)
