@@ -175,12 +175,6 @@
     datacons TList : <math|\<forall\>>a. Ty a <math|\<longrightarrow\>> Ty
     (List a)
 
-    datatype Boolean
-
-    datacons True : Boolean
-
-    datacons False : Boolean
-
     external eq_int : Int <math|\<rightarrow\>> Int <math|\<rightarrow\>>
     Bool
 
@@ -475,12 +469,6 @@
   A more practical existential type example:
 
   <\code>
-    datatype Bool
-
-    datacons True : Bool
-
-    datacons False : Bool
-
     datatype List : type * int
 
     datacons LNil : <math|\<forall\>>a. List(a, 0)
@@ -940,6 +928,11 @@
   For simplicity of theory and implementation, mutual non-nested recursion
   and or-patterns are not provided. For mutual recursion, nest one recursive
   definition inside another.
+
+  Each constructor name may be declared only once per program or signature,
+  across all datatypes and both declaration forms (<verbatim|datacons> and
+  <verbatim|type T +=>). The built-ins already declare <verbatim|True>,
+  <verbatim|False> and <verbatim|Tuple>.
 
   Like in OCaml, types of arguments in declarations of constructors are
   separated by asterisks. However, the type constructor for tuples is

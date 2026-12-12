@@ -3756,6 +3756,25 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
             "\nlet rec ok_64 : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
             ok_int_vars ok_int_prod) in
         Checker.check_program ok_64);
+    "#592: checker refutes duplicate IValConstr items and isolates candidates" >:: (fun () ->
+        let ty = ITypConstr (None, CNam "T", [], dummy_loc) in
+        let k line =
+          IValConstr (None, CNam "K", [], [], [], CNam "T", [], Written,
+                      TestFixtures.constructor_loc line) in
+        let refused run =
+          match run () with
+          | () -> assert_failure "checker accepted a second K"
+          | exception Checker.Rejected {refuted = true; msg; loc} ->
+            assert_equal ~printer:Fun.id ("Checker: [refuted] " ^ TestFixtures.duplicate_k) msg;
+            assert_equal (TestFixtures.constructor_loc 4) loc in
+        refused (fun () -> Checker.check_program [ty; k 2; k 4]);
+        Checker.with_session (fun session ->
+            Checker.commit_items session [ty];
+            Checker.check_candidate session [k 2];
+            Checker.check_candidate session [k 2];
+            Checker.commit_items session [k 2];
+            refused (fun () -> Checker.check_candidate session [k 4]);
+            refused (fun () -> Checker.commit_items session [k 4])));
     "#540: checker refuses programmatic IValConstr named Tuple" >:: (fun () ->
         let lc = dummy_loc in
         let prog = [

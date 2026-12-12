@@ -150,6 +150,7 @@ val crosses_xparams :
 (** {2 Printing} *)
 val current_file_name : string ref
 
+val pr_loc_span : Format.formatter -> loc -> unit
 val pr_loc_long : Format.formatter -> loc -> unit
 val pr_error_loc : Format.formatter -> loc -> unit
 val pr_guard_notes : Format.formatter -> loc -> unit

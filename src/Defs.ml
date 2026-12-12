@@ -266,19 +266,22 @@ let current_file_name = ref ""
 
 open Format
 
+let pr_loc_span ppf loc =
+  let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
+  if loc.end_pos.pos_lnum > loc.beg_pos.pos_lnum then
+    fprintf ppf "lines %d-%d, characters %d-%d"
+      loc.beg_pos.pos_lnum loc.end_pos.pos_lnum clbeg
+      (loc.end_pos.pos_cnum - loc.end_pos.pos_bol)
+  else
+    fprintf ppf "line %d, characters %d-%d"
+      loc.beg_pos.pos_lnum clbeg
+      (clbeg + (loc.end_pos.pos_cnum - loc.beg_pos.pos_cnum))
+
 let pr_loc_long ppf loc =
   (* Keep the location on one unbreakable line so editors and compile modes
      parse it even when the file path exceeds the formatter margin (#478). *)
   if loc = dummy_loc then fprintf ppf "{no loc}" else
-    let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
-    if loc.end_pos.pos_lnum > loc.beg_pos.pos_lnum then
-      fprintf ppf "File \"%s\", lines %d-%d, characters %d-%d:"
-        !current_file_name loc.beg_pos.pos_lnum loc.end_pos.pos_lnum clbeg
-        (loc.end_pos.pos_cnum - loc.end_pos.pos_bol)
-    else
-      fprintf ppf "File \"%s\", line %d, characters %d-%d:"
-        !current_file_name loc.beg_pos.pos_lnum clbeg
-        (clbeg+(loc.end_pos.pos_cnum - loc.beg_pos.pos_cnum))
+    fprintf ppf "File \"%s\", %a:" !current_file_name pr_loc_span loc
 
 let guard_calls loc = List.sort_uniq compare (List.map fst loc.call_guards)
 

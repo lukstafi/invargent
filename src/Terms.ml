@@ -19,8 +19,28 @@ type cns_name =
 | Extype of int
 
 let tuple = CNam "Tuple"
-let reserved_tuple_cns_msg =
-  "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor"
+
+(* Each traversal owns its declarations. The parser also needs arities and
+   the checker needs schemes, so keep the first span beside that information. *)
+let check_constructor_name declared name loc =
+  let refuse msg = raise (Report_toplevel (msg, Some loc)) in
+  match name with
+  | Extype _ -> ()
+  | CNam "Tuple" ->
+    refuse "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor"
+  | CNam (("True" | "False") as n) ->
+    refuse (Printf.sprintf "Cannot declare constructor %s: %s is a constructor of the built-in Bool" n n)
+  | CNam n ->
+    match Hashtbl.find_opt declared name with
+    | None -> ()
+    | Some (first, _) ->
+      let where = if first = dummy_loc then "" else Format.asprintf " at %a" pr_loc_span first in
+      refuse (Printf.sprintf "Cannot declare constructor %s: %s is already declared%s" n n where)
+
+let declare_constructor declared name loc data =
+  check_constructor_name declared name loc;
+  Hashtbl.replace declared name (loc, data)
+
 let numtype = CNam "Num"
 let integertype = CNam "Integer"
 let booltype = CNam "Bool"
@@ -2029,6 +2049,7 @@ let annot_item_name_loc = function
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
 let check_source_sorts items =
+  let declared = Hashtbl.create 32 in
   let lookup = index_sorts (List.filter_map (function
       | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
         Some (name, sorts)
@@ -2038,8 +2059,7 @@ let check_source_sorts items =
       NumDefs.locate_size_limit name loc @@ fun () ->
       match item with
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
-        if name = tuple then
-          raise (Report_toplevel (reserved_tuple_cns_msg, Some loc));
+        declare_constructor declared name loc ();
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
         check_scheme_sorts lookup loc (vs, phi, TCons (tuple, result :: args));
         let used = ref (VarSet.union (vars_of_list vs)
@@ -2678,7 +2698,7 @@ let preserving_fresh_ids f =
 let parser_more_items = ref []
 let parser_unary_typs =
   Hashtbl.create 15
-let parser_unary_vals = Hashtbl.create 31
+let parser_val_constrs = Hashtbl.create 31
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
 
@@ -2711,7 +2731,7 @@ let reset_state () =
   fresh_var_id := 0;
   parser_more_items := [];
   Hashtbl.clear parser_unary_typs;
-  Hashtbl.clear parser_unary_vals;
+  Hashtbl.clear parser_val_constrs;
   Hashtbl.clear registered_notex_vars;
   parser_last_typ := 0;
   parser_last_num := 0;
