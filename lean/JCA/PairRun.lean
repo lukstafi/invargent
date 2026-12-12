@@ -17,3 +17,5 @@ import JCA.PairRun.Explicit
 import JCA.PairRun.Fixed
 import JCA.PairRun.Counts
 import JCA.PairRun.Lower
+import JCA.PairRun.Controls
+import JCA.PairRun.Roundtrip
