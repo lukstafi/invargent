@@ -55,6 +55,21 @@ def _read_csv_header(csv_path):
         return comments, list(reader.fieldnames or [])
 
 
+def _run_gen_numbers(args):
+    env = os.environ.copy()
+    env["PYTHONWARNINGS"] = "error::ResourceWarning"
+    proc = subprocess.run(
+        [sys.executable, "-B", str(GEN_NUMBERS_PY)] + list(args),
+        capture_output=True, text=True, timeout=60, env=env,
+    )
+    for line in proc.stderr.splitlines():
+        if line.startswith("ResourceWarning: unclosed file "):
+            raise AssertionError(
+                f"gen_numbers.py leaked an open file: {line}\n{proc.stderr}"
+            )
+    return proc
+
+
 def _run_gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
     fake_root = Path(tmp) / "root"
     results_dir = fake_root / "bench" / "results"
@@ -69,11 +84,7 @@ def _run_gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
     (results_dir / "results.csv").write_bytes(raw_csv)
     out_dir = Path(tmp) / out_name
     out_dir.mkdir(exist_ok=True)
-    proc = subprocess.run(
-        [sys.executable, "-B", str(GEN_NUMBERS_PY),
-         "--root", str(fake_root), "--out", str(out_dir)],
-        capture_output=True, text=True, timeout=60,
-    )
+    proc = _run_gen_numbers(["--root", str(fake_root), "--out", str(out_dir)])
     return proc, out_dir
 
 
@@ -117,15 +128,17 @@ def _join_backslash_lines(lines):
     joined = []
     cur = []
     for raw in lines:
-        stripped = raw.strip()
-        if not stripped:
+        line = raw.rstrip("\r\n")
+        if not line.strip():
             if cur:
                 raise ValueError("blank line inside backslash-continued command")
             continue
-        if stripped.endswith("\\"):
-            cur.append(stripped[:-1].rstrip())
+        if re.search(r"\\[ \t]+$", line):
+            raise ValueError("whitespace after trailing backslash in command")
+        if line.endswith("\\"):
+            cur.append(line[:-1].strip())
         else:
-            cur.append(stripped)
+            cur.append(line.strip())
             joined.append(" ".join(part for part in cur if part))
             cur = []
     if cur:
@@ -283,10 +296,9 @@ class GenNumbersCliTest(unittest.TestCase):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
-            proc = subprocess.run(
-                [sys.executable, "-B", str(GEN_NUMBERS_PY), "--root", str(root),
-                 "--results-dir", str(results_dir), "--out", str(out_dir)],
-                capture_output=True, text=True, timeout=60,
+            proc = _run_gen_numbers(
+                ["--root", str(root), "--results-dir", str(results_dir),
+                 "--out", str(out_dir)]
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
@@ -297,10 +309,8 @@ class GenNumbersCliTest(unittest.TestCase):
                 )
             empty_out = Path(tmp) / "out-empty-results-dir"
             empty_out.mkdir()
-            empty_proc = subprocess.run(
-                [sys.executable, "-B", str(GEN_NUMBERS_PY), "--root", str(ROOT),
-                 "--results-dir", "", "--out", str(empty_out)],
-                capture_output=True, text=True, timeout=60,
+            empty_proc = _run_gen_numbers(
+                ["--root", str(ROOT), "--results-dir", "", "--out", str(empty_out)]
             )
             self.assertNotEqual(empty_proc.returncode, 0)
             self.assertIn("--results-dir", empty_proc.stderr)
@@ -414,23 +424,57 @@ class TexPackageListSyncTest(unittest.TestCase):
         readme_pkgs = _parse_readme_apt_tex_packages(readme_text)
         workflow_pkgs = _parse_workflow_apt_tex_packages(workflow_text)
         self.assertEqual(readme_pkgs, workflow_pkgs)
-        self.assertEqual(len(readme_pkgs), 9)
 
-        # Negative controls: package drift is detected.
-        drifted_readme = readme_text.replace(" texlive-publishers", "")
-        self.assertNotEqual(_parse_readme_apt_tex_packages(drifted_readme), workflow_pkgs)
-        drifted_workflow = workflow_text.replace(
-            "texlive-publishers", "texlive-publishers texlive-extra-utils"
+        # Negative controls: self-contained fixtures detect package drift
+        # without pinning the live files to a specific package name or count.
+        sample_readme = (
+            "```\n"
+            "sudo apt-get install latexmk texlive-latex-base \\\n"
+            "  texlive-publishers\n"
+            "```\n"
         )
-        self.assertNotEqual(readme_pkgs, _parse_workflow_apt_tex_packages(drifted_workflow))
+        sample_workflow = (
+            "      - name: Install TeX packages from README.md\n"
+            "        run: |\n"
+            "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\\n"
+            "            latexmk texlive-latex-base \\\n"
+            "            texlive-publishers\n"
+        )
+        self.assertEqual(
+            _parse_readme_apt_tex_packages(sample_readme),
+            _parse_workflow_apt_tex_packages(sample_workflow),
+        )
+        self.assertNotEqual(
+            _parse_readme_apt_tex_packages(
+                sample_readme.replace("  texlive-publishers\n", "  texlive-science\n")
+            ),
+            _parse_workflow_apt_tex_packages(sample_workflow),
+        )
+        self.assertNotEqual(
+            _parse_readme_apt_tex_packages(sample_readme),
+            _parse_workflow_apt_tex_packages(
+                sample_workflow.replace(
+                    "texlive-publishers", "texlive-publishers texlive-extra-utils"
+                )
+            ),
+        )
 
-        # Negative controls: malformed or missing blocks fail closed.
+        # Negative controls: malformed, missing, or whitespace-after-backslash
+        # continuations fail closed.
         for label, bad_readme in (
             ("missing_block", "no apt command here\n"),
             ("unclosed_fence", "```\nsudo apt-get install latexmk\n"),
             ("duplicate_pkg", "```\nsudo apt-get install latexmk latexmk\n```\n"),
             ("shell_meta", "```\nsudo apt-get install latexmk; true\n```\n"),
             ("extra_line", "```\nsudo apt-get install latexmk\necho ok\n```\n"),
+            (
+                "space_after_backslash",
+                "```\nsudo apt-get install latexmk \\ \n  texlive-latex-base\n```\n",
+            ),
+            (
+                "tab_after_backslash",
+                "```\nsudo apt-get install latexmk \\\t\n  texlive-latex-base\n```\n",
+            ),
         ):
             with self.subTest(bad_readme=label):
                 with self.assertRaises(ValueError):
@@ -454,6 +498,13 @@ class TexPackageListSyncTest(unittest.TestCase):
                 "      - name: Install TeX packages from README.md\n"
                 "        run: |\n"
                 "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk latexmk\n",
+            ),
+            (
+                "space_after_backslash",
+                "      - name: Install TeX packages from README.md\n"
+                "        run: |\n"
+                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \\ \n"
+                "            latexmk\n",
             ),
         ):
             with self.subTest(bad_workflow=label):

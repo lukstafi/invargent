@@ -7997,7 +7997,21 @@ class TestSetupSh(unittest.TestCase):
                     self.assertNotIn("installed ", proc.stdout)
                     self.assertFalse(os.path.exists(os.path.join(target, binary)))
 
-        # 4. Linux x86_64 z3 .zip fixture covering unpack, directory guard, and z3_ok checks.
+    @unittest.skipUnless(shutil.which("unzip"), "unzip is required for z3 .zip fixture")
+    def test_post_install_verification_for_z3_zip(self):
+        # Linux x86_64 z3 .zip fixture covering unpack, directory guard, and z3_ok checks.
+        curl_copy_stub = (
+            "#!/usr/bin/env bash\n"
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'cp "$STUB_ARCHIVE" "$out"\n'
+        )
+        sha_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
+        )
         z3_dir = "z3-5.4.1-x64-glibc-2.39"
         z3_member = f"{z3_dir}/bin/z3"
         z3_sha = "b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85"
