@@ -1,4 +1,4 @@
-import JCA.Arithmetic.Facets
+import JCA.Arithmetic.Cap
 import JCA.Arithmetic.Encoding
 
 namespace JCA.Arithmetic
@@ -37,14 +37,14 @@ theorem project_child (m : Nat) {d z x : Int} (pos : 0 < d) (p : Project m d z x
     lift using m private coordinates. -/
 theorem separation (m : Nat) :
     (∀ rs, Typing (Admits rs) → Covers (Admits rs) (2^m) →
-      ∃ qs : List Row, 2^m + 1 = qs.length ∧
+      ∃ qs : List Row, qs.length = 2^m + 2 ∧
         qs.Pairwise (fun r s => ¬ SameLine r s) ∧
-        ∀ q ∈ qs, q ∈ rs ∧ Facet (Admits rs) q ∧ 0 < q.b) ∧
+        ∀ q ∈ qs, q ∈ rs ∧ Facet (Admits rs) q) ∧
     Typing (Project m) ∧ Covers (Project m) (2^m) ∧
     (rows m).length = 2*m+3 ∧
     (Encoding.encode m (rows m)).length = m+1+((3*m+5)*(12*m+7)+2*(2*m+3)+1) := by
   rw [projected]
-  exact ⟨fun _ t h => public_facets t h,capped_typing _,capped_covers _,
+  exact ⟨fun _ t h => all_facets t h,capped_typing _,capped_covers _,
     (rows_size m).1, Encoding.quadratic_size m⟩
 
 end JCA.Arithmetic
