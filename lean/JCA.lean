@@ -93,3 +93,4 @@ import JCA.Front.Degree
 import JCA.Words
 import JCA.Constants
 import JCA.Unary
+import JCA.Front.Compiler
