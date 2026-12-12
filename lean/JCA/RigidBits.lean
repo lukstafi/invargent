@@ -9,3 +9,4 @@ import JCA.RigidBits.Verify
 import JCA.RigidBits.Enumerate
 import JCA.RigidBits.Search
 import JCA.RigidBits.Controls
+import JCA.RigidBits.Bound
