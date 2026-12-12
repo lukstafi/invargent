@@ -83,3 +83,4 @@ import JCA.Direct.Span
 import JCA.Direct.Size
 import JCA.Direct.Polynomial
 import JCA.Front.Stream
+import JCA.Front.Choices
