@@ -40,3 +40,5 @@ import JCA.Programs.Alternatives
 import JCA.Programs.Slot
 import JCA.Programs.Rigidity
 import JCA.Programs.Principal
+import JCA.Programs.ReplayResult
+import JCA.Programs.AllResults
