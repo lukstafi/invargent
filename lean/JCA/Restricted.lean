@@ -20,3 +20,10 @@ import JCA.Restricted.Spare
 import JCA.Restricted.Flexible
 import JCA.Restricted.Recheck
 import JCA.Restricted.SetData
+import JCA.Restricted.Grid
+import JCA.Restricted.Box
+import JCA.Restricted.FixedRows
+import JCA.Restricted.Wide
+import JCA.Restricted.Sound
+import JCA.Restricted.Instance
+import JCA.Restricted.Depth
