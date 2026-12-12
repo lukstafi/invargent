@@ -45,4 +45,19 @@ theorem trailing (x : Input) (b : Bool) (s : Bits) :
     decode (codec.pack x ++ b :: s) = none := by
   rw [decode,Codec.exactly,(codec.spec _ x (b :: s)).mpr rfl]
 
+theorem truncated {x : Input} {s : Bits} {b : Bool} {t : Bits}
+    (short : codec.pack x = s ++ b :: t) : decode s = none := by
+  cases d : decode s with
+  | none => rfl
+  | some y =>
+    have same : codec.read (codec.pack x) = some (y,b :: t) :=
+      (codec.spec ..).mpr (by rw [short,(decode_iff ..).mp d])
+    have full := (codec.spec (codec.pack x) x []).mpr (List.append_nil _).symm
+    rw [full] at same
+    cases same
+
+theorem exact_language (s : Bits) : (decode s).isSome = true ↔ ∃ x, s = codec.pack x := by
+  rw [Option.isSome_iff_exists]
+  exact exists_congr (fun _ => decode_iff ..)
+
 end JCA.BinaryInput

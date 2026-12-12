@@ -85,4 +85,13 @@ theorem bounds (P : Question n) :
   rw [size,Nat.add_mul]
   omega
 
+theorem quadratic (P : Question n) :
+    (codec.pack ⟨n,P⟩).length ≤ (n + nodes P + 2)^2 := by
+  apply Nat.le_trans (bounds P).2
+  apply Nat.le_trans (m := (n+2) * (nodes P + 1))
+  · rw [Nat.mul_add,Nat.mul_one]
+    omega
+  · rw [Nat.pow_two]
+    exact Nat.mul_le_mul (by omega) (by omega)
+
 end JCA.BinaryInput
