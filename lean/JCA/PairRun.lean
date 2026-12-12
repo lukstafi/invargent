@@ -7,3 +7,6 @@ import JCA.PairRun.First
 import JCA.PairRun.Gates
 import JCA.PairRun.Render
 import JCA.PairRun.Work
+import JCA.PairRun.Mass
+import JCA.PairRun.Size
+import JCA.PairRun.Measured
