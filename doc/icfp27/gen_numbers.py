@@ -286,17 +286,19 @@ def main():
 
     # The DSolve table.
     dsolve = {}
-    for line in open(path("bench", "dsolve.tsv"), encoding="utf-8"):
-        if line.startswith("#") or not line.strip():
-            continue
-        f = line.rstrip("\n").split("\t")
-        dsolve[f[1]] = f
+    with open(path("bench", "dsolve.tsv"), encoding="utf-8") as src:
+        for line in src:
+            if line.startswith("#") or not line.strip():
+                continue
+            f = line.rstrip("\n").split("\t")
+            dsolve[f[1]] = f
     liquid = {}
-    for line in open(path("bench", "liquidhaskell.tsv"), encoding="utf-8"):
-        if line.startswith("#") or not line.strip():
-            continue
-        f = line.rstrip("\n").split("\t")
-        liquid[f[0]] = f
+    with open(path("bench", "liquidhaskell.tsv"), encoding="utf-8") as src:
+        for line in src:
+            if line.startswith("#") or not line.strip():
+                continue
+            f = line.rstrip("\n").split("\t")
+            liquid[f[0]] = f
     define("MainPrograms", len(MAIN))
     define("MainAccepted", sum(by_name[p]["invargent"] == "accepts" for p in MAIN))
     define("MainAnnotations", sum(int(by_name[p]["annotations"]) for p in MAIN))
