@@ -13,24 +13,17 @@ structure Markers (rank : S → Nat) where
   nullary : rank a = 0
   diff : a ≠ b
 
-private theorem has_nullary (t : Tree rank) : ∃ a, rank a = 0 := by
-  induction t with
-  | node g args ih =>
-    by_cases h : rank g = 0
-    · exact ⟨g,h⟩
-    · exact ih ⟨0,by omega⟩
-
 theorem available (A : Alphabet rank) : Nonempty (Markers rank) := by
-  obtain ⟨x,h⟩ := has_nullary A.base
+  obtain ⟨⟨x,h⟩⟩ := Certificate.has_zero A.base
   by_cases e : x = A.first
   · exact ⟨⟨x,A.second,h,fun eq => A.diff (e.symm.trans eq)⟩⟩
   · exact ⟨⟨x,A.first,h,e⟩⟩
 
 theorem positive_markers (t : Tree rank) (g : S) (h : 0 < rank g) :
-    ∃ M : Markers rank, 0 < rank M.b := by
-  obtain ⟨x,e⟩ := has_nullary t
+    ∃ M : Markers rank, M.b = g := by
+  obtain ⟨⟨x,e⟩⟩ := Certificate.has_zero t
   have diff : x ≠ g := by intro eq; rw [eq] at e; omega
-  exact ⟨⟨x,g,e,diff⟩,h⟩
+  exact ⟨⟨x,g,e,diff⟩,rfl⟩
 
 /-- A separate algebra with just two constants. -/
 def binary (_ : Bool) := 0

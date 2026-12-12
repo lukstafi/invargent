@@ -84,10 +84,10 @@ theorem lower :
 
 omit pos promise in
 theorem every_signature (t : Tree rank) (g : S) (h : 0 < rank g) :
-    ∃ N : Markers rank, ∀ R : Instance, R.Three →
+    ∃ N : Markers rank, N.b = g ∧ ∀ R : Instance, R.Three →
       (Plain (R.D rank) (R.C rank) (pair N R) ↔ R.Triples) ∧
-      RestrictedInput N R ∧ size N R ≤ 12*unary R + 2 + unary R*(unary R+1)*rank N.b / 2 := by
-  obtain ⟨N,p⟩ := positive_markers t g h
-  exact ⟨N,fun _ h => lower N p h⟩
+      RestrictedInput N R ∧ size N R ≤ 12*unary R + 2 + unary R*(unary R+1)*rank g / 2 := by
+  obtain ⟨N,rfl⟩ := positive_markers t g h
+  exact ⟨N,rfl,fun _ pr => lower N h pr⟩
 
 end JCA.BitPins.Spine
