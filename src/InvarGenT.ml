@@ -329,7 +329,7 @@ let cli_options () =
     "<count> Limit on cumulative candidate and projection work in a guarded search (default 8000000)";
     nonnegative_int "-num_search_rows" GuardBudget.search_max_rows
     "Expected a nonnegative row limit"
-    "<rows> Limit on rows in one abduction projection or cyclic replay implication (default 8192)";
+    "<rows> Limit on rows per abduction projection, extremum split, disjunction arm projection or cyclic replay implication (default 8192)";
   ] @ List.map with_integer_ref [
     "-num_abduction_fail", Arg.Set_int SearchConfig.num_abd_fail_timeout_count,
     "<steps> Limit on backtracking steps in numerical joint abduction (default 20)";
