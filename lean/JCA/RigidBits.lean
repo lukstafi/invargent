@@ -5,3 +5,6 @@ import JCA.RigidBits.Size
 import JCA.RigidBits.Support
 import JCA.RigidBits.Saturate
 import JCA.RigidBits.Congruence
+import JCA.RigidBits.Verify
+import JCA.RigidBits.Enumerate
+import JCA.RigidBits.Search
