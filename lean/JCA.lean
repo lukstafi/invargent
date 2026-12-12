@@ -73,3 +73,4 @@ import JCA.Tandem.Series
 import JCA.Tandem.Increasing
 import JCA.Tandem.Diagonal
 import JCA.Tandem.Exponential
+import JCA.Groups.Counting
