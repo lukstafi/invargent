@@ -5,11 +5,11 @@ namespace JCA.Front
 open DAG Direct Monadic Words
 variable {A B C I : Type} {l n : Nat}
 
-def mapped (f : A → B) (xs : List A) (h : xs.length ≤ l) :
+@[inline] def mapped (f : A → B) (xs : List A) (h : xs.length ≤ l) :
     Stream (xs.map f) (scanCost l 1) :=
   Stream.weaken (Stream.map _ _) (scan_mono h (Nat.le_refl _))
 
-def givenNames (hn : n ≤ l) (f : Fin n → B) :
+@[inline] def givenNames (hn : n ≤ l) (f : Fin n → B) :
     Stream ((names n).map f) (visits l 1) :=
   Stream.use ((enumerate (fun i : Fin n => i)).weaken (Nat.succ_le_succ hn))
     (fun xs => xs.map f) (fun xs eq =>
@@ -24,10 +24,10 @@ def graphCost (l : Nat) :=
 
 variable (ts : List (Tip C n)) (ht : ts.length ≤ l) (hn : n ≤ l)
 
-def vertexRun : DAG.Run (vertices ts) (vertexCost l) :=
+@[inline] def vertexRun : DAG.Run (vertices ts) (vertexCost l) :=
   Stream.finish (Stream.append (mapped _ _ ht) (givenNames hn _))
 
-def insertRun (d : Arcs C n) (hd : d.length ≤ l) :
+@[inline] def insertRun (d : Arcs C n) (hd : d.length ≤ l) :
     DAG.Run (Direct.insert (I := I) ts d) (arcCost l) :=
   Stream.finish (Stream.append (mapped _ _ hd)
     (byName hn _ fun _ => mapped _ ts ht))
@@ -50,7 +50,7 @@ def compatibleRun (f : Vertex C n → Vertex C n → Wire C I n) (a b) :
     · exact Stream.visit (Stream.one _)
   all_goals exact Stream.visit Stream.nil
 
-def graphRun (i : I) (d c : Arcs C n) (hd : d.length ≤ l) (hc : c.length ≤ l) :
+@[inline] def graphRun (i : I) (d c : Arcs C n) (hd : d.length ≤ l) (hc : c.length ≤ l) :
     Stream (topology ts i d c) (graphCost l) :=
   let R := Wire.path i
   let goals (k) := c.flatMap fun p => force (R k p.1 p.2) true

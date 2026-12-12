@@ -7,7 +7,7 @@ variable {C I B : Type} {l n k : Nat}
 
 def visits (l k : Nat) := (l+1) + scanCost l k
 
-def byName (hn : n ≤ l) (f : Fin n → List B)
+@[inline] def byName (hn : n ≤ l) (f : Fin n → List B)
     (w : ∀ i, Stream (f i) k) :
     Stream ((names n).flatMap f) (visits l k) :=
   Stream.use ((enumerate (fun i : Fin n => i)).weaken (Nat.succ_le_succ hn))
@@ -23,7 +23,7 @@ def orderCost (l : Nat) := visits l (scanCost l (visits l 2 + 1))
 variable [DecidableEq C] (ts : List (Tip C n)) (ht : ts.length ≤ l)
     (hn : n ≤ l) (U : Fin n → Prop) [DecidablePred U]
 
-def selectRun (x : Fin n) :
+@[inline] def selectRun (x : Fin n) :
     Stream (uniqueAt (I := I) ts x) (selectCost l) :=
   Stream.append
     (Stream.use ((Stream.finish (Stream.map (fun t => (Wire.tip (I := I) x t,true)) ts)).weaken
@@ -32,10 +32,10 @@ def selectRun (x : Fin n) :
       if h : t = u then fun tail => ⟨tail,2,by simp [h],Nat.le_refl _⟩ else
         fun tail => ⟨[(.tip x t,false),(.tip x u,false)]::tail,2,by simp [h],Nat.le_refl _⟩)
 
-def choicesRun : Stream (choices (I := I) ts) (chooseCost l) :=
+@[inline] def choicesRun : Stream (choices (I := I) ts) (chooseCost l) :=
   Stream.append (Stream.one _) (byName hn _ (selectRun ts ht))
 
-def orderAtRun (x : Fin n) (t : Tip C n) :
+@[inline] def orderAtRun (x : Fin n) (t : Tip C n) :
     Stream (orderAt (I := I) U x t) (visits l 2 + 1) := by
   unfold orderAt
   split
@@ -49,7 +49,7 @@ def orderAtRun (x : Fin n) (t : Tip C n) :
         else fun tail => ⟨tail,2,by simp [h],Nat.le_refl _⟩)
   · exact Stream.weaken Stream.nil (Nat.le_add_left ..)
 
-def orderRun : Stream (order (I := I) ts U) (orderCost l) :=
+@[inline] def orderRun : Stream (order (I := I) ts U) (orderCost l) :=
   byName hn _ fun x => Stream.loop _ ts ht fun t _ => orderAtRun hn U x t
 
 end JCA.Front

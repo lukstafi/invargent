@@ -37,21 +37,21 @@ theorem Within.le {es : Constraint rank (Fin n)} (h : Within l es) :
     3 * Colouring.written es + 6 * es.length + 1 ≤ 3*l + 6*l + 1 :=
   Nat.succ_le_succ (Nat.add_le_add (Nat.mul_le_mul_left _ h.1) (Nat.mul_le_mul_left _ h.2))
 
-def plainRun (h : Source l is D C) :
+@[inline] def plainRun (h : Source l is D C) :
     DAG.Run (plain U mono is D C) (wordCost l) :=
   Stream.finish (Stream.loop _ is h.indices fun i m =>
     let small := each is D C h m
     Stream.append (Stream.weaken (e := fun _ => 3*l + 6*l + 1) (equationsRun mono U i (D i)) small.1.le)
       (Stream.weaken (e := fun _ => 3*l + 6*l + 1) (equationsRun mono U i (C i)) small.2.le))
 
-def guardsRun (hi : is.length ≤ l) :
+@[inline] def guardsRun (hi : is.length ≤ l) :
     DAG.Run (guards ts is) (guardCost l) :=
   Stream.finish (Stream.loop _ is hi fun i _ =>
     byName hn _ fun x => mapped (connection i x) ts ht)
 
 variable [DecidableEq S]
 
-def rowRun (i : I) (a : Within l (D i)) (b : Within l (C i)) :
+@[inline] def rowRun (i : I) (a : Within l (D i)) (b : Within l (C i)) :
     Stream (topology ts i (arcs mono (D i)) (arcs mono (C i))) (rowCost l) :=
   Stream.use ((arcsRun mono (D i)).weaken (show _ ≤ l + 2*l + 1 by unfold Within at a; omega))
     (fun d => topology ts i d (arcs mono (C i))) fun d e =>
@@ -60,7 +60,7 @@ def rowRun (i : I) (a : Within l (D i)) (b : Within l (C i)) :
       graphRun ts ht hn i d c (by rw [e,arcs,List.length_map]; exact a.2)
         (by rw [f,arcs,List.length_map]; exact b.2)
 
-def clausesRun (h : Source l is D C) :
+@[inline] def clausesRun (h : Source l is D C) :
     DAG.Run (clauses U mono ts is D C) (clauseCost l) :=
   Stream.finish (Stream.append
     (Stream.append (choicesRun ts ht hn) (orderRun ts ht hn U))

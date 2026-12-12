@@ -39,13 +39,43 @@ end
 def nil : Stream ([] : List A) 1 := fun t => Run.unit t
 def one (x : A) : Stream [x] 1 := fun t => Run.unit (x :: t)
 
-def collect (f : A → List B) :
-    (xs : List A) → (∀ x ∈ xs, Stream (f x) n) → Stream (xs.flatMap f) (scanCost xs.length n)
-  | [], _ => weaken nil (by simp [scanCost])
-  | x::xs, w =>
-    let a := w x (.head _)
-    let b := collect f xs (fun y m => w y (.tail _ m))
-    weaken (visit (append a b)) (by rw [List.length_cons,scan_succ]; omega)
+/-- Keep the scan independent of both the reference computation and
+    the bound on its body. Even an unused higher-order argument can
+    cause a compiler to evaluate a closed subexpression eagerly.
+    The worker stays fixed across recursive calls. Only the proof
+    that the next argument belongs to its domain changes. -/
+@[nospecialize] private def scan {domain : List A}
+    (w : ∀ x ∈ domain, List B → List B × Nat) :
+    (xs : List A) → xs ⊆ domain → List B → List B × Nat
+  | [], _, t => (t, 1)
+  | x::xs, h, t =>
+    let right := scan w xs (fun _ m => h (.tail _ m)) t
+    let left := w x (h (.head _)) right.1
+    (left.1, right.2 + left.2 + 1)
+
+private theorem scan_ok (f : A → List B) {domain : List A}
+    (w : ∀ x ∈ domain, Stream (f x) n) (xs : List A) (h : xs ⊆ domain) (tail : List B) :
+    let r := scan (fun x m t => let b := w x m t; (b.result, b.ticks)) xs h tail
+    r.1 = xs.flatMap f ++ tail ∧ r.2 ≤ scanCost xs.length n := by
+  induction xs with
+  | nil => simp [scan, scanCost]
+  | cons x xs ih =>
+    have sub : xs ⊆ domain := fun _ m => h (.tail _ m)
+    let right := scan (fun y m t => let b := w y m t; (b.result, b.ticks)) xs sub tail
+    have rest : right.1 = xs.flatMap f ++ tail ∧ right.2 ≤ scanCost xs.length n := ih sub
+    let left := w x (h (.head _)) right.1
+    change left.result = _ ∧ right.2 + left.ticks + 1 ≤ _
+    constructor
+    · rw [left.correct, rest.1, List.flatMap_cons, List.append_assoc]
+    · rw [List.length_cons, scan_succ, Nat.add_comm n]
+      exact Nat.succ_le_succ (Nat.add_le_add rest.2 left.bound)
+
+@[inline] def collect (f : A → List B) (xs : List A) (w : ∀ x ∈ xs, Stream (f x) n) :
+    Stream (xs.flatMap f) (scanCost xs.length n) :=
+  fun tail =>
+    let r := scan (fun x m t => let b := w x m t; (b.result, b.ticks)) xs (List.Subset.refl _) tail
+    have ok := scan_ok f w xs (List.Subset.refl _) tail
+    ⟨r.1, r.2, ok.1, ok.2⟩
 
 @[inline] def loop (f : A → List B) (s : List A) (le : s.length ≤ m)
     (w : ∀ x ∈ s, Stream (f x) n) : Stream (s.flatMap f) (scanCost m n) :=

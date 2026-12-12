@@ -21,7 +21,7 @@ def select (f : A → Option B) : (xs : List A) →
 
 termination_by structural xs _ => xs
 
-def leavesRun (rank : S → Nat) (alphabet : List S) (n : Nat) {l : Nat}
+@[inline] def leavesRun (rank : S → Nat) (alphabet : List S) (n : Nat) {l : Nat}
     (ha : alphabet.length ≤ l) (hn : n ≤ l) :
     DAG.Run (leaves rank alphabet n) (vertexCost l) :=
   Stream.finish (Stream.append
@@ -42,7 +42,7 @@ def prepare : Prepared rank I n :=
 def budget (l : Nat) :=
   vertexCost l + (clauseCost l + (guardCost l + wordCost l + 1) + 1)
 
-def prepareRun :
+@[nospecialize] def prepareRun :
     DAG.Run (prepare U mono alphabet is D C) (budget (Direct.size alphabet is D C)) :=
   let l := Direct.size alphabet is D C
   have hn : n ≤ l := by unfold l Direct.size; omega
