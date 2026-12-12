@@ -47,7 +47,6 @@ let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_fla
 
 module Make
     (L : sig val sorts : Sort.packed list end)
-    (_ : Sort.NUM)
     (Host : Sort.HOST)
     (Legacy : Sort.LEGACY) = struct
   module MS = Sorts.Make (L)

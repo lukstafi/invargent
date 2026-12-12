@@ -1,4 +1,4 @@
-(** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, {!Sort.HOST}, and
+(** Main fixpoint search loop over {!Sort.S}, {!Sort.HOST}, and
     {!Sort.LEGACY} (#349).
 
     The loop tests only {!Phase.val-facts} and never compares a pass number against
@@ -11,7 +11,6 @@
 
 module Make
     (L : sig val sorts : Sort.packed list end)
-    (_ : Sort.NUM)
     (Host : Sort.HOST)
     (Legacy : Sort.LEGACY) : sig
   (** Complete immutable state of one pass of the fixpoint loop. *)

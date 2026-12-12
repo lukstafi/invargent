@@ -56,6 +56,8 @@
   gen_numbers.py
   numbers.tex
   tables.tex
+  %{project_root}/README.md
+  %{project_root}/.github/workflows/paper.yml
   %{project_root}/bench/results/results.csv
   %{project_root}/bench/results/toolchain.txt
   %{project_root}/bench/dsolve.tsv

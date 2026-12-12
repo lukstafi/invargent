@@ -66,6 +66,52 @@ let capture_solver_log k =
 (** The lines of the solver session that [k ()] runs. *)
 let solver_log_lines k = snd (capture_solver_log k)
 
+(** Writes a mock SMT solver script answering [(echo "ready")], optional
+    portfolio tactics ([default], [qsat], [qe]), optional plain [(check-sat)],
+    and [(get-info :reason-unknown)], then invokes [f script] and cleans up. *)
+let with_mock_z3 ?(name="z3") ?plain
+    ?(default=("unknown", "(:reason-unknown \"incomplete\")")) ?qsat ?qe f =
+  let dir = Filename.temp_dir "invargent_mock_smt_" "" in
+  let script = Filename.concat dir name in
+  Out_channel.with_open_text script (fun oc ->
+      output_string oc
+        "#!/bin/sh\n\
+         last=\"\"\n\
+         while IFS= read -r line; do\n\
+           case \"$line\" in\n\
+             '(echo \"ready\")') printf 'ready\\n' ;;\n";
+      (* The emitter supplies the case arm's closing parenthesis. *)
+      let emit pattern (status, reason) =
+        Printf.fprintf oc "%s) last=%s; printf '%%s\\n' %s ;;\n"
+          pattern (Filename.quote reason) (Filename.quote status) in
+      if Option.is_some qsat || Option.is_some qe then
+        emit "'(check-sat-using '*default*" default;
+      Option.iter (emit "'(check-sat-using '*qsat*") qsat;
+      Option.iter (emit "'(check-sat-using '*qe*") qe;
+      Option.iter (emit "'(check-sat)'") plain;
+      output_string oc
+        "    '(check-sat'*)\n\
+               printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
+             '(get-info :reason-unknown)') printf '%s\\n' \"$last\" ;;\n\
+             '(exit)') exit 0 ;;\n\
+           esac\n\
+         done\n");
+  Unix.chmod script 0o755;
+  Fun.protect
+    ~finally:(fun () ->
+        if Sys.file_exists script then Sys.remove script;
+        if Sys.file_exists dir then Unix.rmdir dir)
+    (fun () -> f script)
+
+(** Builders for hand-constructed [ILetRecVal] + [Letrec (..., Inferred)]
+    programs whose unbound local scheme variables [Parser.finalize_program]
+    would refuse. *)
+let mk_inferred_letrec ?(loc = dummy_loc) ?(has_free = false) name scheme rhs body =
+  Letrec (None, (scheme, has_free, Inferred), name, rhs, body, loc)
+
+let mk_outer_letrec ?(loc = dummy_loc) ?(decls = []) ?(prov = Written) name scheme body =
+  decls @ [ILetRecVal (None, name, body, scheme, [], no_choices, prov, loc)]
+
 (** {2 Programs without inference} *)
 
 (* An annotated program written directly: every [let rec], local ones
@@ -680,8 +726,7 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
         let bool_typ = TCons (booltype, []) in
         let k = num_v "k" and n = num_v "n" in
         let wrap body =
-          decls @ [ILetRecVal (None, "bad", body, ([], [], bool_typ),
-                               [], no_choices, Inferred, dummy_loc)] in
+          mk_outer_letrec ~decls ~prov:Inferred "bad" ([], [], bool_typ) body in
         let assert_refutes label body =
           match Checker.check_program (wrap body) with
           | () -> assert_failure ("the checker accepted " ^ label)
@@ -695,19 +740,15 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
         (* Direct witness: [k] is free in [h]'s scheme, so z3 must not be
            allowed to choose [k = -1] and falsify Packet's invariant [0 <= k]. *)
         let direct =
-          Letrec (None, (([], [], Fun (packet k, bool_typ)), false, Inferred),
-                  "h", bad_fun, ok_true, dummy_loc) in
+          mk_inferred_letrec "h" ([], [], Fun (packet k, bool_typ)) bad_fun ok_true in
         assert_refutes "a local let rec with a free witness" direct;
         (* Inherited witness: the outer [let rec] introduces witness [k];
            the inner [let rec] reuses [k] from scope without introducing new
            witnesses of its own, so [st.witnessed] must still block the invariant. *)
         let id_fun = Lam (None, [PVar ("x", dummy_loc), [], Var ("x", dummy_loc)], dummy_loc) in
         let nested =
-          Letrec (None, (([], [], Fun (packet k, packet k)), false, Inferred),
-                  "f", id_fun,
-                  Letrec (None, (([], [], Fun (packet k, bool_typ)), false, Inferred),
-                          "g", bad_fun, ok_true, dummy_loc),
-                  dummy_loc) in
+          mk_inferred_letrec "f" ([], [], Fun (packet k, packet k)) id_fun
+            (mk_inferred_letrec "g" ([], [], Fun (packet k, bool_typ)) bad_fun ok_true) in
         assert_refutes "a nested local let rec reusing an enclosing witness" nested;
         (* Positive control: even under an enclosing witness [k], a nested
            [let rec] whose universally quantified type [Packet n] does not
@@ -718,11 +759,8 @@ external need : ∀n[0≤n]. Packet n → Bool = "fun _ -> true"
                 App (Var ("need", dummy_loc), Var ("x", dummy_loc), dummy_loc)],
                dummy_loc) in
         let quantified =
-          Letrec (None, (([], [], Fun (packet k, packet k)), false, Inferred),
-                  "f", id_fun,
-                  Letrec (None, (([n], [], Fun (packet n, bool_typ)), false, Inferred),
-                          "ok", use_need, ok_true, dummy_loc),
-                  dummy_loc) in
+          mk_inferred_letrec "f" ([], [], Fun (packet k, packet k)) id_fun
+            (mk_inferred_letrec "ok" ([n], [], Fun (packet n, bool_typ)) use_need ok_true) in
         match Checker.check_program (wrap quantified) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
@@ -2129,39 +2167,6 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
             assert_equal ~printer:Fun.id expected_msg (Checker.failure_reason (Smt.Unknown reason)))
           portfolio_cases;
         (* 3. Planted mock z3 solver exercising Smt.check and Checker.check_items across portfolio steps. *)
-        let with_mock_z3 ?(name="z3") ?plain
-            ?(default=("unknown", "(:reason-unknown \"incomplete\")")) ?qsat ?qe f =
-          let dir = Filename.temp_dir "invargent_mock_smt_" "" in
-          let script = Filename.concat dir name in
-          Out_channel.with_open_text script (fun oc ->
-              output_string oc
-                "#!/bin/sh\n\
-                 last=\"\"\n\
-                 while IFS= read -r line; do\n\
-                   case \"$line\" in\n\
-                     '(echo \"ready\")') printf 'ready\\n' ;;\n";
-              (* The emitter supplies the case arm's closing parenthesis. *)
-              let emit pattern (status, reason) =
-                Printf.fprintf oc "%s) last=%s; printf '%%s\\n' %s ;;\n"
-                  pattern (Filename.quote reason) (Filename.quote status) in
-              if Option.is_some qsat || Option.is_some qe then
-                emit "'(check-sat-using '*default*" default;
-              Option.iter (emit "'(check-sat-using '*qsat*") qsat;
-              Option.iter (emit "'(check-sat-using '*qe*") qe;
-              Option.iter (emit "'(check-sat)'") plain;
-              output_string oc
-                "    '(check-sat'*)\n\
-                       printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
-                     '(get-info :reason-unknown)') printf '%s\\n' \"$last\" ;;\n\
-                     '(exit)') exit 0 ;;\n\
-                   esac\n\
-                 done\n");
-          Unix.chmod script 0o755;
-          Fun.protect
-            ~finally:(fun () ->
-                if Sys.file_exists script then Sys.remove script;
-                if Sys.file_exists dir then Unix.rmdir dir)
-            (fun () -> f script) in
         let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
         let lin v = NumDefs.Lin (1, 1, v) in
         let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
@@ -2428,11 +2433,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           (Smt.classify_unknown ~timeout_ms:0
              (Smt.Portfolio [u "qsat" "canceled"; s "qe"]));
         (* 3. End-to-end mock z3 runs through Checker.check_items. *)
-        let run_mock ~name ~body ~rlimit ~timeout_ms ?(order = OrderDefs.empty_poset) items =
-          let dir = Filename.temp_dir "invargent_mock_482_" "" in
-          let script = Filename.concat dir name in
-          Out_channel.with_open_text script (fun oc -> output_string oc body);
-          Unix.chmod script 0o755;
+        let check_undecided ~script ~rlimit ~timeout_ms ?(order = OrderDefs.empty_poset) items =
           let saved_cmd = !Checker.solver_command
           and saved_rlimit = !Checker.rlimit
           and saved_timeout = !Checker.timeout_ms in
@@ -2443,15 +2444,23 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
             ~finally:(fun () ->
                 Checker.solver_command := saved_cmd;
                 Checker.rlimit := saved_rlimit;
-                Checker.timeout_ms := saved_timeout;
-                if Sys.file_exists script then Sys.remove script;
-                if Sys.file_exists dir then Unix.rmdir dir)
+                Checker.timeout_ms := saved_timeout)
             (fun () ->
                 match Checker.check_items ~order items with
                 | () -> assert_failure "expected undecided rejection"
                 | exception Checker.Rejected { refuted = false; msg; _ } -> msg
                 | exception Checker.Rejected { refuted = true; msg; _ } ->
                   assert_failure ("expected undecided, got refuted:\n" ^ msg)) in
+        let run_custom_mock ~name ~body ~rlimit ~timeout_ms ?order items =
+          let dir = Filename.temp_dir "invargent_mock_482_" "" in
+          let script = Filename.concat dir name in
+          Out_channel.with_open_text script (fun oc -> output_string oc body);
+          Unix.chmod script 0o755;
+          Fun.protect
+            ~finally:(fun () ->
+                if Sys.file_exists script then Sys.remove script;
+                if Sys.file_exists dir then Unix.rmdir dir)
+            (fun () -> check_undecided ~script ~rlimit ~timeout_ms ?order items) in
         let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m") in
         let lin v = NumDefs.Lin (1, 1, v) in
         let leq a b = A (Num_atom (NumDefs.Leq (a, b, dummy_loc))) in
@@ -2462,45 +2471,27 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
           ["p", Checker.All ([n], Checker.Ex ([m], Checker.Atoms [mk_leaf (leq (lin n) (lin m))]))] in
         let qf_item =
           ["p", Checker.All ([n], Checker.Atoms [mk_leaf (leq (NumDefs.Cst (0, 1)) (lin n))])] in
-        let portfolio_mock =
-          "#!/bin/sh\n\
-           last=\"\"\n\
-           while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-               '(echo \"ready\")') printf 'ready\\n' ;;\n\
-               '(check-sat-using '*qsat*) last='(:reason-unknown \"canceled\")'; printf 'unknown\\n' ;;\n\
-               '(check-sat-using '*qe*) last='(:reason-unknown \"max. resource limit exceeded\")'; printf 'unknown\\n' ;;\n\
-               '(check-sat'*) printf '(error \"unexpected check command: %s\")\\n' \"$line\" ;;\n\
-               '(get-info :reason-unknown)') printf '%s\\n' \"$last\" ;;\n\
-               '(exit)') exit 0 ;;\n\
-             esac\n\
-           done\n" in
-        let msg_p0 = run_mock ~name:"z3" ~body:portfolio_mock ~rlimit:1000 ~timeout_ms:0 q_item in
+        let msg_p0 =
+          with_mock_z3
+            ~qsat:("unknown", "(:reason-unknown \"canceled\")")
+            ~qe:("unknown", "(:reason-unknown \"max. resource limit exceeded\")")
+            (fun script -> check_undecided ~script ~rlimit:1000 ~timeout_ms:0 q_item) in
         assert_bool ("expected portfolio resource-limit diagnostic in:\n" ^ msg_p0)
           (contains msg_p0 "[undecided]"
            && contains msg_p0
              "[the solver ran out of its resource limit: qsat: canceled; qe: max. resource limit exceeded; see -check_rlimit]"
            && not (contains msg_p0 "ambiguous")
            && not (contains msg_p0 "-check_timeout"));
-        let plain_canceled_mock =
-          "#!/bin/sh\n\
-           while IFS= read -r line; do\n\
-             case \"$line\" in\n\
-               '(echo \"ready\")') printf 'ready\\n' ;;\n\
-               '(check-sat'*) printf 'unknown\\n' ;;\n\
-               '(get-info :reason-unknown)') printf '(:reason-unknown \"canceled\")\\n' ;;\n\
-               '(exit)') exit 0 ;;\n\
-             esac\n\
-           done\n" in
-        let msg_t_only =
-          run_mock ~name:"z3" ~body:plain_canceled_mock ~rlimit:0 ~timeout_ms:10_000 qf_item in
+        let check_plain_canceled ~name ~rlimit ~timeout_ms =
+          with_mock_z3 ~name ~plain:("unknown", "(:reason-unknown \"canceled\")")
+            (fun script -> check_undecided ~script ~rlimit ~timeout_ms qf_item) in
+        let msg_t_only = check_plain_canceled ~name:"z3" ~rlimit:0 ~timeout_ms:10_000 in
         assert_bool ("expected timeout-only diagnostic in:\n" ^ msg_t_only)
           (contains msg_t_only "[undecided]"
            && contains msg_t_only "[the solver timed out: canceled; see -check_timeout]"
            && not (contains msg_t_only "ambiguous")
            && not (contains msg_t_only "-check_rlimit"));
-        let msg_none =
-          run_mock ~name:"z3" ~body:plain_canceled_mock ~rlimit:0 ~timeout_ms:0 qf_item in
+        let msg_none = check_plain_canceled ~name:"z3" ~rlimit:0 ~timeout_ms:0 in
         assert_bool ("expected neutral unknown diagnostic in:\n" ^ msg_none)
           (contains msg_none "[undecided]"
            && contains msg_none "[the solver answered unknown: canceled]"
@@ -2508,15 +2499,13 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
            && not (contains msg_none "-check_rlimit")
            && not (contains msg_none "-check_timeout"));
         (* cvc5 also has configured limits, while unknown backends stay Ambiguous. *)
-        let msg_cvc5 =
-          run_mock ~name:"cvc5" ~body:plain_canceled_mock ~rlimit:1000 ~timeout_ms:0 qf_item in
+        let msg_cvc5 = check_plain_canceled ~name:"cvc5" ~rlimit:1000 ~timeout_ms:0 in
         assert_bool ("expected resource-limit diagnostic for cvc5 in:\n" ^ msg_cvc5)
           (contains msg_cvc5 "[undecided]"
            && contains msg_cvc5 "[the solver ran out of its resource limit: canceled; see -check_rlimit]"
            && not (contains msg_cvc5 "ambiguous")
            && not (contains msg_cvc5 "-check_timeout"));
-        let msg_other =
-          run_mock ~name:"other_smt" ~body:plain_canceled_mock ~rlimit:1000 ~timeout_ms:0 qf_item in
+        let msg_other = check_plain_canceled ~name:"other_smt" ~rlimit:1000 ~timeout_ms:0 in
         assert_bool ("expected ambiguous diagnostic for unknown backend in:\n" ^ msg_other)
           (contains msg_other "[undecided]"
            && contains msg_other
@@ -2553,7 +2542,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
              esac\n\
            done\n" in
         let msg_w =
-          run_mock ~name:"z3" ~body:witness_mock ~rlimit:1000 ~timeout_ms:0 ~order witness_item in
+          run_custom_mock ~name:"z3" ~body:witness_mock ~rlimit:1000 ~timeout_ms:0 ~order witness_item in
         assert_bool ("expected term-witness resource-limit diagnostic in:\n" ^ msg_w)
           (contains msg_w "[undecided]"
            && contains msg_w "order existential requires a term witness"
@@ -2561,7 +2550,7 @@ let rec ok_gate : Gate = Mk (LLow, LHigh)
            && not (contains msg_w "ambiguous")
            && not (contains msg_w "-check_timeout"));
         let msg_w_other =
-          run_mock ~name:"other_smt" ~body:witness_mock ~rlimit:1000 ~timeout_ms:0 ~order witness_item in
+          run_custom_mock ~name:"other_smt" ~body:witness_mock ~rlimit:1000 ~timeout_ms:0 ~order witness_item in
         assert_bool ("expected term-witness ambiguous diagnostic for unknown backend in:\n" ^ msg_w_other)
           (contains msg_w_other "[undecided]"
            && contains msg_w_other "order existential requires a term witness"
@@ -3018,21 +3007,20 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
            global coordinates must not lose its witness to the capture guard. *)
         let b = VNam (Type_sort, "b") in
         let bool_ty = TCons (booltype, []) in
+        let id_fun = Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc) in
+        let call_id_x = App (Var ("id", lc), Var ("x", lc), lc) in
+        let mk_lat_outer decls inner =
+          mk_outer_letrec ~loc:lc ~decls:[ILatticeDecl (None, decls, lc)]
+            "outer" ([], [], Fun (bool_ty, bool_ty))
+            (Lam (None, [(PVar ("x", lc), [], inner)], lc)) in
         let id_sch =
           ([b],
            [lat_eq (LatticeDefs.LVar e)
               (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A"))],
            Fun (TVar b, TVar b)) in
-        let dep_eq_prog = [
-          ILatticeDecl (None, [["A"]], lc);
-          ILetRecVal (None, "outer",
-            Lam (None, [(PVar ("x", lc), [],
-              Letrec (None, (id_sch, true, Inferred), "id",
-                Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
-                App (Var ("id", lc), Var ("x", lc), lc), lc))], lc),
-            ([], [], Fun (bool_ty, bool_ty)),
-            [], no_choices, Written, lc);
-        ] in
+        let dep_eq_prog =
+          mk_lat_outer [["A"]]
+            (mk_inferred_letrec ~loc:lc ~has_free:true "id" id_sch id_fun call_id_x) in
         Checker.check_program dep_eq_prog;
         (* Same dependent outer equality when an independent inequality survives
            inside SatEx (reflexive [A <= A] or declared [A <= B]). *)
@@ -3043,16 +3031,8 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
                 (LatticeDefs.Meet (LatticeDefs.LVar f, LatticeDefs.Const "A"));
               extra_atom],
              Fun (TVar b, TVar b)) in
-          [
-            ILatticeDecl (None, decls, lc);
-            ILetRecVal (None, "outer",
-              Lam (None, [(PVar ("x", lc), [],
-                Letrec (None, (sch, true, Inferred), "id",
-                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
-                  App (Var ("id", lc), Var ("x", lc), lc), lc))], lc),
-              ([], [], Fun (bool_ty, bool_ty)),
-              [], no_choices, Written, lc);
-          ] in
+          mk_lat_outer decls
+            (mk_inferred_letrec ~loc:lc ~has_free:true "id" sch id_fun call_id_x) in
         Checker.check_program
           (dep_eq_with_ineq [["A"]] (lat_leq (LatticeDefs.Const "A") (LatticeDefs.Const "A")));
         Checker.check_program
@@ -3230,18 +3210,9 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
             ([b],
              [lat_eq (LatticeDefs.LVar e) (LatticeDefs.LVar g); p_atom],
              Fun (TVar b, TVar b)) in
-          [
-            ILatticeDecl (None, decls, lc);
-            ILetRecVal (None, "outer",
-              Lam (None, [(PVar ("x", lc), [],
-                Letrec (None, (id_two_sch, true, Inferred), "id",
-                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
-                  Letrec (None, (probe_sch, true, Inferred), "probe",
-                    Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
-                    App (Var ("id", lc), Var ("x", lc), lc), lc), lc))], lc),
-              ([], [], Fun (bool_ty, bool_ty)),
-              [], no_choices, Written, lc);
-          ] in
+          mk_lat_outer decls
+            (mk_inferred_letrec ~loc:lc ~has_free:true "id" id_two_sch id_fun
+               (mk_inferred_letrec ~loc:lc ~has_free:true "probe" probe_sch id_fun call_id_x)) in
         Checker.check_program (probe_prog [["A"]; ["B"]] meet_ab_bot);
         Checker.check_program
           (probe_prog [["A"; "C"]; ["B"; "D"]]
@@ -3254,18 +3225,9 @@ let rec outer : ∀a[\top <= A]. a → a = fun x ->
         let probe_ab_prog id_reqs probe_reqs =
           let id_sch' = ([b], id_reqs, Fun (TVar b, TVar b)) in
           let probe_sch' = ([b], probe_reqs, Fun (TVar b, TVar b)) in
-          [
-            ILatticeDecl (None, [["A"]; ["B"]], lc);
-            ILetRecVal (None, "outer",
-              Lam (None, [(PVar ("x", lc), [],
-                Letrec (None, (id_sch', true, Inferred), "id",
-                  Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
-                  Letrec (None, (probe_sch', true, Inferred), "probe",
-                    Lam (None, [(PVar ("y", lc), [], Var ("y", lc))], lc),
-                    App (Var ("id", lc), Var ("x", lc), lc), lc), lc))], lc),
-              ([], [], Fun (bool_ty, bool_ty)),
-              [], no_choices, Written, lc);
-          ] in
+          mk_lat_outer [["A"]; ["B"]]
+            (mk_inferred_letrec ~loc:lc ~has_free:true "id" id_sch' id_fun
+               (mk_inferred_letrec ~loc:lc ~has_free:true "probe" probe_sch' id_fun call_id_x)) in
         let join_eq =
           lat_eq (LatticeDefs.LVar e)
             (LatticeDefs.Meet (LatticeDefs.LVar f,

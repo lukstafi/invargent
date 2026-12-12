@@ -9,7 +9,7 @@ open Terms
 open Invargent_search
 
 module Search_impl =
-  Search.Make (SearchAdapters.Sort_list) (NumLogic) (SearchAdapters.Host) (SearchAdapters.Legacy)
+  Search.Make (SearchAdapters.Sort_list) (SearchAdapters.Host) (SearchAdapters.Legacy)
 
 let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
   match orig with

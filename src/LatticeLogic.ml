@@ -427,7 +427,10 @@ let collapse_atoms ?(bvs = VarSet.empty) ?q poset ?guard atoms =
     | LVar v ->
       if VarSet.mem v bvs then 1
       else (match q with Some q when q.uni_v v -> 2 | _ -> 3)
-    | Join _ | Meet _ -> 4 in
+    | Join _ | Meet _ ->
+      (* Defensive: decompose_leq splits Join on the left and Meet on the right,
+         so no bidirectional edge in eq_table can hold a Join or Meet. *)
+      4 in
   let prefer_left u v =
     let ru = rank u and rv = rank v in
     if ru <> rv then ru < rv

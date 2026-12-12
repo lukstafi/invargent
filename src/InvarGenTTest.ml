@@ -876,8 +876,8 @@ let remove_if_exists path =
 
 (** Runs [f] on a fresh directory and removes the directory and its
     entries afterwards, making them writable first. *)
-let with_export_dir f =
-  let dir = Filename.temp_dir "invargent_441" "" in
+let with_export_dir ?(prefix = "invargent_export_") f =
+  let dir = Filename.temp_dir prefix "" in
   let rec remove path =
     match (Unix.lstat path).Unix.st_kind with
     | Unix.S_DIR ->
@@ -911,7 +911,7 @@ let run_cli_raw ?env ~streams args =
     | None -> Unix.create_process exe argv Unix.stdin fd_out fd_err
     | Some env -> Unix.create_process_env exe argv env Unix.stdin fd_out fd_err in
   let argv = Array.of_list (exe :: args) in
-  with_export_dir (fun dir ->
+  with_export_dir ~prefix:"invargent_cli_" (fun dir ->
       let out_file = Filename.concat dir "stdout.txt" in
       match streams with
       | Merged ->
@@ -946,11 +946,15 @@ let run_invargent_cli args =
   let status, out, _ = run_cli ~streams:Merged args in
   status, out
 
-let run_invargent_cli_on_source extra_args source =
-  with_export_dir (fun dir ->
+let run_cli_on_source ?(prefix = "invargent_cli_src_") ~streams extra_args source =
+  with_export_dir ~prefix (fun dir ->
       let src_file = Filename.concat dir "source.gadt" in
       write_text_file src_file source;
-      run_invargent_cli (extra_args @ [src_file]))
+      run_cli ~streams (extra_args @ [src_file]))
+
+let run_invargent_cli_on_source extra_args source =
+  let status, out, _ = run_cli_on_source ~streams:Merged extra_args source in
+  status, out
 
 let pr_process_status = function
   | Unix.WEXITED n -> Printf.sprintf "WEXITED %d" n
@@ -1400,7 +1404,7 @@ let cli_help_defaults =
     path shown as [<src>], and the outputs that exist beside it afterwards. *)
 let run_hole_cli ?(args = []) source =
   let outputs = [".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-  with_export_dir (fun dir ->
+  with_export_dir ~prefix:"invargent_hole_" (fun dir ->
       let base = Filename.concat dir "hole" in
       let src_file = base ^ ".gadt" in
       write_text_file src_file source;
@@ -4093,23 +4097,27 @@ let tests =
                  (case ^ ": iteration budget changed from 7 to 8 during the fixture run") msg)));
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
-        let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
-            if not (Filename.check_suffix file ".gadt") ||
-               ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
-            then None
-            else (
-              Terms.reset_state ();
-              let path = Filename.concat dir file in
-              match In_channel.with_open_text path (fun input ->
-                  let lexbuf = Lexing.from_channel input in
-                  Lexing.set_filename lexbuf path;
-                  ignore (InvarGenT.parse lexbuf)) with
-              | () -> None
-              | exception Defs.Report_toplevel (msg, loc) ->
-                let place = match loc with
-                  | None -> file
-                  | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
-                Some (place ^ " " ^ msg))) in
+        let saved_file = !Defs.current_file_name in
+        let errors =
+          Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_file) (fun () ->
+              Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
+                  if not (Filename.check_suffix file ".gadt") ||
+                     ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
+                  then None
+                  else (
+                    Terms.reset_state ();
+                    let path = Filename.concat dir file in
+                    Defs.current_file_name := path;
+                    match In_channel.with_open_text path (fun input ->
+                        let lexbuf = Lexing.from_channel input in
+                        Lexing.set_filename lexbuf path;
+                        ignore (InvarGenT.parse lexbuf)) with
+                    | () -> None
+                    | exception Defs.Report_toplevel (msg, loc) ->
+                      let place = match loc with
+                        | None -> file
+                        | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
+                      Some (place ^ " " ^ msg)))) in
         assert_equal ~printer:(String.concat "\n") [] errors);
       "#477: every .gadti.target parses back and is compared by a golden case" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
@@ -4662,12 +4670,9 @@ test (let p = run 3 (S (S Z)) in observe p)
             Format.pp_print_flush ppf ();
             assert_equal ~printer:Fun.id "{no loc}" (Buffer.contents buf));
         (* End-to-end CLI check with a temporary file whose path exceeds 80 characters. *)
-        let src_file = Filename.temp_file ("invargent_long_path_" ^ String.make 70 'x' ^ "_") ".gadt" in
-        assert_bool ("temp path exceeds 80 characters: " ^ src_file) (String.length src_file > 80);
-        let base = Filename.chop_suffix src_file ".gadt" in
-        Fun.protect ~finally:(fun () ->
-            List.iter (fun ext -> remove_if_exists (base ^ ext))
-              [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+        with_export_dir ~prefix:("invargent_long_path_" ^ String.make 70 'x' ^ "_") (fun dir ->
+            let src_file = Filename.concat dir "source.gadt" in
+            assert_bool ("temp path exceeds 80 characters: " ^ src_file) (String.length src_file > 80);
             write_text_file src_file "let f = fun x -> f ?x\n";
             let status, out = run_invargent_cli [src_file] in
             assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;

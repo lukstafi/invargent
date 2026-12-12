@@ -1,9 +1,25 @@
 #!/usr/bin/env python3
-"""Regression tests for doc/icfp27/gen_numbers.py."""
+"""Regression tests for doc/icfp27/gen_numbers.py and Ubuntu TeX package list sync.
+
+Boundary for the Ubuntu TeX package list parsers (`_parse_readme_apt_tex_packages`
+and `_parse_workflow_apt_tex_packages`):
+- Recognized forms (closed allowlist):
+  - `README.md`: a single triple-backtick fenced block containing one
+    backslash-continued command `sudo apt-get install <pkg>...`.
+  - `.github/workflows/paper.yml`: a single step named
+    `Install TeX packages from README.md` whose literal `run: |` block contains
+    one backslash-continued command
+    `sudo DEBIAN_FRONTEND=noninteractive apt-get install -y <pkg>...`.
+  - Package tokens must match `^[a-z0-9][a-z0-9+.-]*$` with no duplicates.
+- Deliberately not read: prose outside fenced blocks, `tlmgr install` blocks,
+  other workflow steps, YAML anchors/folded blocks, or arbitrary shell syntax.
+  Missing, duplicated, unclosed, or malformed blocks fail closed with ValueError.
+"""
 import csv
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -59,6 +75,165 @@ def _run_gen_numbers_on_raw(tmp, raw_csv, *, out_name="out"):
         capture_output=True, text=True, timeout=60,
     )
     return proc, out_dir
+
+
+def _read_csv_with_header(csv_path):
+    comments = []
+    with open(csv_path, encoding="utf-8", newline="") as f:
+        body_lines = []
+        in_header = True
+        for line in f:
+            if in_header and line.startswith("#"):
+                comments.append(line[1:].strip())
+            else:
+                in_header = False
+                body_lines.append(line)
+    if not body_lines:
+        return comments, [], []
+    reader = csv.DictReader(body_lines)
+    return comments, list(reader.fieldnames or []), list(reader)
+
+
+def _parse_tex_macros(tex_text):
+    return dict(re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text))
+
+
+def _run_gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
+    buf = io.StringIO()
+    for h in header:
+        buf.write("# " + h + "\n")
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return _run_gen_numbers_on_raw(
+        tmp, buf.getvalue().encode("utf-8"), out_name=out_name
+    )
+
+
+_APT_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
+
+
+def _join_backslash_lines(lines):
+    joined = []
+    cur = []
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            if cur:
+                raise ValueError("blank line inside backslash-continued command")
+            continue
+        if stripped.endswith("\\"):
+            cur.append(stripped[:-1].rstrip())
+        else:
+            cur.append(stripped)
+            joined.append(" ".join(part for part in cur if part))
+            cur = []
+    if cur:
+        raise ValueError("dangling trailing backslash in command")
+    return joined
+
+
+def _validate_packages(tokens, *, source):
+    if not tokens:
+        raise ValueError(f"{source}: empty package list")
+    seen = set()
+    for tok in tokens:
+        if not _APT_PKG_RE.match(tok):
+            raise ValueError(f"{source}: unexpected token {tok!r}")
+        if tok in seen:
+            raise ValueError(f"{source}: duplicate package {tok!r}")
+        seen.add(tok)
+    return tokens
+
+
+def _parse_readme_apt_tex_packages(text):
+    """Parse the single `sudo apt-get install` fenced block in README.md."""
+    matches = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if lines[i].strip().startswith("```"):
+            block = []
+            i += 1
+            closed = False
+            while i < len(lines):
+                if lines[i].strip() == "```":
+                    closed = True
+                    break
+                block.append(lines[i])
+                i += 1
+            if not closed:
+                raise ValueError("README.md: unclosed fenced code block")
+            if any(line.lstrip().startswith("sudo apt-get install ") for line in block):
+                cmds = _join_backslash_lines(block)
+                if len(cmds) != 1:
+                    raise ValueError(
+                        f"README.md: expected 1 apt-get command in block, got {len(cmds)}"
+                    )
+                prefix = "sudo apt-get install "
+                if not cmds[0].startswith(prefix):
+                    raise ValueError(f"README.md: unexpected command prefix: {cmds[0]!r}")
+                matches.append(
+                    _validate_packages(cmds[0][len(prefix):].split(), source="README.md")
+                )
+        i += 1
+    if len(matches) != 1:
+        raise ValueError(
+            f"README.md: expected 1 `sudo apt-get install` fenced block, found {len(matches)}"
+        )
+    return matches[0]
+
+
+def _parse_workflow_apt_tex_packages(text):
+    """Parse the `Install TeX packages from README.md` step in paper.yml."""
+    lines = text.splitlines()
+    step_re = re.compile(r"^(\s*)-\s+name:\s+Install TeX packages from README\.md\s*$")
+    matches = []
+    i = 0
+    while i < len(lines):
+        m = step_re.match(lines[i])
+        if m:
+            step_indent = len(m.group(1))
+            i += 1
+            run_indent = None
+            while i < len(lines):
+                line = lines[i]
+                stripped = line.strip()
+                if stripped and (len(line) - len(line.lstrip(" "))) <= step_indent:
+                    break
+                if re.match(r"^\s+run:\s*\|\s*$", line):
+                    run_indent = len(line) - len(line.lstrip(" "))
+                    i += 1
+                    break
+                i += 1
+            if run_indent is None:
+                raise ValueError("paper.yml: missing `run: |` in Install TeX packages step")
+            block = []
+            while i < len(lines):
+                line = lines[i]
+                stripped = line.strip()
+                if stripped and (len(line) - len(line.lstrip(" "))) <= run_indent:
+                    break
+                block.append(line)
+                i += 1
+            cmds = _join_backslash_lines(block)
+            if len(cmds) != 1:
+                raise ValueError(
+                    f"paper.yml: expected 1 apt-get command in step, got {len(cmds)}"
+                )
+            prefix = "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "
+            if not cmds[0].startswith(prefix):
+                raise ValueError(f"paper.yml: unexpected command prefix: {cmds[0]!r}")
+            matches.append(
+                _validate_packages(cmds[0][len(prefix):].split(), source="paper.yml")
+            )
+            continue
+        i += 1
+    if len(matches) != 1:
+        raise ValueError(
+            f"paper.yml: expected 1 `Install TeX packages from README.md` step, found {len(matches)}"
+        )
+    return matches[0]
 
 
 class GenNumbersCliTest(unittest.TestCase):
@@ -130,6 +305,160 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertNotEqual(empty_proc.returncode, 0)
             self.assertIn("--results-dir", empty_proc.stderr)
             self.assertEqual(list(empty_out.iterdir()), [])
+
+    def test_accepts_provenance_header_in_results_csv(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-smoke-gen-numbers-", dir=_temp_parent()
+        ) as tmp:
+            raw_csv = (
+                b"# invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5\n"
+                b"# z3: Z3 version 5.4.1 - 64 bit\n"
+                b"# box: test-box\n"
+                + (ROOT / "bench" / "results" / "results.csv").read_bytes()
+            )
+            proc, out_dir = _run_gen_numbers_on_raw(tmp, raw_csv)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for fn in ("numbers.tex", "tables.tex"):
+                self.assertEqual(
+                    (out_dir / fn).read_bytes(),
+                    (DOC_DIR / fn).read_bytes(),
+                    fn,
+                )
+
+    def test_accepts_archived_schema_without_golem(self):
+        header, columns, rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "results.csv"
+        )
+        self.assertIn("golem", columns)
+        # Keep the current programs and outcomes while replaying the archived
+        # solver schema. The provenance test above compares the current TeX.
+        archived_columns = [c for c in columns if c != "golem" and not c.startswith("golem_")]
+        archived_header = [line for line in header if not line.startswith("golem:")]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-no-golem-", dir=_temp_parent()
+        ) as tmp:
+            proc, out_dir = _run_gen_numbers_on_rows(
+                tmp, archived_header, archived_columns, rows
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            tables = (out_dir / "tables.tex").read_text(encoding="utf-8")
+            self.assertEqual(macros["AllGolem"], r"\tbd{}")
+            self.assertNotIn("MainGolem", macros)
+            self.assertIn(" & Spacer & Spacer (Int) & Eldarica & Any & None ", tables)
+            self.assertNotIn(" & Golem", tables)
+
+    def test_separates_value_restriction_from_search_fails(self):
+        # Structural checks on the checked-in TeX files (independent of total
+        # benchmark counts, which change on routine reruns).
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        tables = (DOC_DIR / "tables.tex").read_text(encoding="utf-8")
+        for tier in ("Dsolve", "Gadt", "Sprint", "All"):
+            self.assertEqual(
+                int(macros[f"{tier}ValueRestriction"])
+                + int(macros[f"{tier}ParseErrors"])
+                + int(macros[f"{tier}SearchFails"]),
+                int(macros[f"{tier}Rejects"]),
+                tier,
+            )
+            self.assertEqual(
+                int(macros[f"{tier}Accepted"])
+                + int(macros[f"{tier}Checker"])
+                + int(macros[f"{tier}ValueRestriction"])
+                + int(macros[f"{tier}ParseErrors"])
+                + int(macros[f"{tier}SearchFails"])
+                + int(macros[f"{tier}Timeout"]),
+                int(macros[f"{tier}Programs"]),
+                tier,
+            )
+        self.assertIn("& Checker rejects & Value restr. & Parse err. & Search fails \\\\", tables)
+        for prog in ("diverging\\_result", "pointwise\\_zip2\\_harder", "unconstrained\\_result"):
+            self.assertIn(
+                r"\texttt{%s}" % prog.replace(r"\_", r"\_\allowbreak "),
+                macros["ValueRestrictionList"],
+            )
+            line = next(l for l in tables.splitlines() if r"\texttt{%s} &" % prog in l)
+            self.assertIn(" & value restr. & ", line)
+        self.assertIn(r"\texttt{liquid\_\allowbreak quicksort}", macros["ParseErrorList"])
+        qsort_line = next(l for l in tables.splitlines() if r"\texttt{liquid\_quicksort} &" in l)
+        self.assertIn(" & parse error & ", qsort_line)
+
+        # A results.csv without rejection_kind must fail closed (both when
+        # detail is still present and when neither classification column is).
+        header, cols, base_rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "results.csv"
+        )
+        cols_without_kind = [c for c in cols if c != "rejection_kind"]
+        cols_without_kind_or_detail = [c for c in cols_without_kind if c != "detail"]
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-vr-", dir=_temp_parent()
+        ) as tmp:
+            for label, fieldnames, test_rows in (
+                ("missing_rejection_kind_with_detail", cols_without_kind, base_rows),
+                ("missing_rejection_kind_and_detail", cols_without_kind_or_detail, base_rows),
+                ("header_only_missing_rejection_kind", cols_without_kind, []),
+            ):
+                with self.subTest(label=label):
+                    proc, _ = _run_gen_numbers_on_rows(
+                        tmp, header, fieldnames, test_rows, out_name="out-" + label
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn("no 'rejection_kind' column", proc.stderr, label)
+                    self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
+
+
+class TexPackageListSyncTest(unittest.TestCase):
+    def test_readme_and_paper_workflow_ubuntu_tex_packages_match(self):
+        readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
+        workflow_text = (ROOT / ".github" / "workflows" / "paper.yml").read_text(encoding="utf-8")
+        readme_pkgs = _parse_readme_apt_tex_packages(readme_text)
+        workflow_pkgs = _parse_workflow_apt_tex_packages(workflow_text)
+        self.assertEqual(readme_pkgs, workflow_pkgs)
+        self.assertEqual(len(readme_pkgs), 9)
+
+        # Negative controls: package drift is detected.
+        drifted_readme = readme_text.replace(" texlive-publishers", "")
+        self.assertNotEqual(_parse_readme_apt_tex_packages(drifted_readme), workflow_pkgs)
+        drifted_workflow = workflow_text.replace(
+            "texlive-publishers", "texlive-publishers texlive-extra-utils"
+        )
+        self.assertNotEqual(readme_pkgs, _parse_workflow_apt_tex_packages(drifted_workflow))
+
+        # Negative controls: malformed or missing blocks fail closed.
+        for label, bad_readme in (
+            ("missing_block", "no apt command here\n"),
+            ("unclosed_fence", "```\nsudo apt-get install latexmk\n"),
+            ("duplicate_pkg", "```\nsudo apt-get install latexmk latexmk\n```\n"),
+            ("shell_meta", "```\nsudo apt-get install latexmk; true\n```\n"),
+            ("extra_line", "```\nsudo apt-get install latexmk\necho ok\n```\n"),
+        ):
+            with self.subTest(bad_readme=label):
+                with self.assertRaises(ValueError):
+                    _parse_readme_apt_tex_packages(bad_readme)
+
+        for label, bad_workflow in (
+            ("missing_step", "jobs:\n  paper-check:\n    steps: []\n"),
+            (
+                "missing_run_block",
+                "      - name: Install TeX packages from README.md\n"
+                "        run: sudo apt-get install -y latexmk\n",
+            ),
+            (
+                "wrong_prefix",
+                "      - name: Install TeX packages from README.md\n"
+                "        run: |\n"
+                "          sudo apt-get install -y latexmk\n",
+            ),
+            (
+                "duplicate_pkg",
+                "      - name: Install TeX packages from README.md\n"
+                "        run: |\n"
+                "          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y latexmk latexmk\n",
+            ),
+        ):
+            with self.subTest(bad_workflow=label):
+                with self.assertRaises(ValueError):
+                    _parse_workflow_apt_tex_packages(bad_workflow)
 
 
 if __name__ == "__main__":

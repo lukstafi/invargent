@@ -61,7 +61,9 @@ import textwrap
 import types
 import unittest
 import warnings
+import zipfile
 from itertools import product
+from pathlib import Path
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -554,6 +556,47 @@ class CompareTest(unittest.TestCase):
             + "p,active,accepts,accepts,,,,,h1\n"
             + "q,active,accepts,accepts,,,,,h2\n"
         )
+        # both vs old where the common search (old) and inputs match: reported once, 0 changed rows.
+        proc_both_old = self.compare(both, one_old)
+        self.assertEqual(proc_both_old.returncode, 0, proc_both_old.stderr)
+        self.assertEqual(
+            proc_both_old.stdout.count(
+                "Search mode changed: 'both' -> 'old' (comparing common search: old)"
+            ),
+            1,
+        )
+        self.assertIn("Pairs with input warnings or non-timing differences: 0.", proc_both_old.stdout)
+        self.assertNotIn("new_outcome", proc_both_old.stdout)
+        self.assertNotIn("new_detail", proc_both_old.stdout)
+        self.assertNotIn("verdict changed: outcome", proc_both_old.stdout)
+        self.assertNotIn("No row differences.", proc_both_old.stdout)
+        self.assertNotIn("Only timings changed.", proc_both_old.stdout)
+
+        # both vs old where the common search (old) genuinely changes verdict.
+        one_old_changed = one_old.replace(
+            "p,active,accepts,accepts,,,,,h1\n",
+            "p,active,rejects,rejects,,,,,h1\n",
+        )
+        proc_both_old_verdict = self.compare(both, one_old_changed)
+        self.assertEqual(proc_both_old_verdict.returncode, 0, proc_both_old_verdict.stderr)
+        self.assertEqual(
+            proc_both_old_verdict.stdout.count(
+                "Search mode changed: 'both' -> 'old' (comparing common search: old)"
+            ),
+            1,
+        )
+        self.assertIn(
+            "verdict changed: old_outcome ('accepts' -> 'rejects')",
+            proc_both_old_verdict.stdout,
+        )
+        self.assertNotIn("new_outcome", proc_both_old_verdict.stdout)
+        self.assertNotIn("new_detail", proc_both_old_verdict.stdout)
+        self.assertNotIn("verdict changed: outcome", proc_both_old_verdict.stdout)
+        self.assertIn(
+            "Pairs with input warnings or non-timing differences: 1.",
+            proc_both_old_verdict.stdout,
+        )
+
         proc_old_new = self.compare(one_old, one_new)
         self.assertEqual(proc_old_new.returncode, 0, proc_old_new.stderr)
         self.assertEqual(
@@ -837,7 +880,11 @@ class ResultsMarkdownTest(unittest.TestCase):
             md = evaluate.markdown([result], ["spacer", "spacer_int"], [], args)
         _, table = md.split("## Programs\n", 1)
         header, _, row = table.strip().splitlines()
-        cells = dict(zip(header.strip("|").split(" | "), row.strip("|").split(" | ")))
+        cells = dict(zip(
+            (c.strip() for c in header.strip("|").split(" | ")),
+            (c.strip() for c in row.strip("|").split(" | ")),
+        ))
+        self.assertEqual(cells["program"], "liquid_heapsort_heapify_simpler2")
         self.assertEqual(cells["checker verdict"], "accepted")
         self.assertEqual(cells["existential heads"], "0")
         self.assertEqual(cells["answer solves clauses"], "passes")
@@ -1229,104 +1276,6 @@ class ExportOnlyTest(unittest.TestCase):
                 self.assertIn("error: broader_guard: broader_guard.smt2:", proc.stderr)
                 self.assertIn("missing final (check-sat)", proc.stderr)
                 self.assertFalse(os.path.exists(out))
-
-
-class GenNumbersTest(unittest.TestCase):
-    def test_gen_numbers_accepts_provenance_header_in_results_csv(self):
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-smoke-gen-numbers-", dir=temp_parent()
-        ) as tmp:
-            with open(os.path.join(ROOT, "bench", "results", "results.csv"), "rb") as src:
-                raw_csv = (
-                    b"# invargent: facc6d2649e24112ffb258ae5707e7241e9bf6c5\n"
-                    b"# z3: Z3 version 5.4.1 - 64 bit\n"
-                    b"# box: test-box\n"
-                    + src.read()
-                )
-            proc, out_dir = _gen_numbers_on_raw(tmp, raw_csv)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            for fn in ("numbers.tex", "tables.tex"):
-                self.assertEqual(
-                    read_text(os.path.join(out_dir, fn)),
-                    read_text(os.path.join(ROOT, "doc", "icfp27", fn)),
-                    fn,
-                )
-
-    def test_gen_numbers_accepts_archived_schema_without_golem(self):
-        header, columns, rows = evaluate.read_csv_with_header(
-            os.path.join(ROOT, "bench", "results", "results.csv")
-        )
-        self.assertIn("golem", columns)
-        # Keep the current programs and outcomes while replaying the archived
-        # solver schema. The provenance test above compares the current TeX.
-        archived_columns = [c for c in columns if c != "golem" and not c.startswith("golem_")]
-        archived_header = [line for line in header if not line.startswith("golem:")]
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-gen-numbers-no-golem-", dir=temp_parent()
-        ) as tmp:
-            proc, out_dir = _gen_numbers_on_rows(tmp, archived_header, archived_columns, rows)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            macros = _parse_tex_macros(read_text(os.path.join(out_dir, "numbers.tex")))
-            tables = read_text(os.path.join(out_dir, "tables.tex"))
-            self.assertEqual(macros["AllGolem"], r"\tbd{}")
-            self.assertNotIn("MainGolem", macros)
-            self.assertIn(" & Spacer & Spacer (Int) & Eldarica & Any & None ", tables)
-            self.assertNotIn(" & Golem", tables)
-
-    def test_gen_numbers_separates_value_restriction_from_search_fails(self):
-        # Structural checks on the checked-in TeX files (independent of total
-        # benchmark counts, which change on routine reruns).
-        macros = _parse_tex_macros(read_text(os.path.join(ROOT, "doc", "icfp27", "numbers.tex")))
-        tables = read_text(os.path.join(ROOT, "doc", "icfp27", "tables.tex"))
-        for tier in ("Dsolve", "Gadt", "Sprint", "All"):
-            self.assertEqual(
-                int(macros[f"{tier}ValueRestriction"])
-                + int(macros[f"{tier}ParseErrors"])
-                + int(macros[f"{tier}SearchFails"]),
-                int(macros[f"{tier}Rejects"]),
-                tier,
-            )
-            self.assertEqual(
-                int(macros[f"{tier}Accepted"])
-                + int(macros[f"{tier}Checker"])
-                + int(macros[f"{tier}ValueRestriction"])
-                + int(macros[f"{tier}ParseErrors"])
-                + int(macros[f"{tier}SearchFails"])
-                + int(macros[f"{tier}Timeout"]),
-                int(macros[f"{tier}Programs"]),
-                tier,
-            )
-        self.assertIn("& Checker rejects & Value restr. & Parse err. & Search fails \\\\", tables)
-        for prog in ("diverging\\_result", "pointwise\\_zip2\\_harder", "unconstrained\\_result"):
-            self.assertIn(r"\texttt{%s}" % prog.replace(r"\_", r"\_\allowbreak "), macros["ValueRestrictionList"])
-            line = next(l for l in tables.splitlines() if r"\texttt{%s} &" % prog in l)
-            self.assertIn(" & value restr. & ", line)
-        self.assertIn(r"\texttt{liquid\_\allowbreak quicksort}", macros["ParseErrorList"])
-        qsort_line = next(l for l in tables.splitlines() if r"\texttt{liquid\_quicksort} &" in l)
-        self.assertIn(" & parse error & ", qsort_line)
-
-        # A results.csv without rejection_kind must fail closed (both when
-        # detail is still present and when neither classification column is).
-        header, cols, base_rows = evaluate.read_csv_with_header(
-            os.path.join(ROOT, "bench", "results", "results.csv")
-        )
-        cols_without_kind = [c for c in cols if c != "rejection_kind"]
-        cols_without_kind_or_detail = [c for c in cols_without_kind if c != "detail"]
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-gen-numbers-vr-", dir=temp_parent()
-        ) as tmp:
-            for label, fieldnames, test_rows in (
-                ("missing_rejection_kind_with_detail", cols_without_kind, base_rows),
-                ("missing_rejection_kind_and_detail", cols_without_kind_or_detail, base_rows),
-                ("header_only_missing_rejection_kind", cols_without_kind, []),
-            ):
-                with self.subTest(label=label):
-                    proc, _ = _gen_numbers_on_rows(
-                        tmp, header, fieldnames, test_rows
-                    )
-                    self.assertNotEqual(proc.returncode, 0, label)
-                    self.assertIn("no 'rejection_kind' column", proc.stderr, label)
-                    self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
 
 
 class ExpectedTypeTest(unittest.TestCase):
@@ -2267,8 +2216,8 @@ class RejectionKindTest(unittest.TestCase):
                 self.assertFalse(os.path.exists(out))
 
         # In default / --entry any mode, a malformed initial .smt2 is also a
-        # tool error when the compiler times out or exits non-zero.
-        for label, exit_status in (("timeout", None), ("nonzero", 1)):
+        # tool error when the compiler times out, exits non-zero, or is killed by a signal.
+        for label, exit_status in (("timeout", None), ("nonzero", 1), ("killed", -9)):
             with self.subTest(initial_failure=label), tempfile.TemporaryDirectory(dir=temp_parent()) as scratch:
                 def fake_failed_run(cmd, timeout, cwd=None):
                     if "-horn" in cmd:
@@ -2454,8 +2403,8 @@ class RejectionKindTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for fn in ("numbers.tex", "tables.tex"):
                 self.assertEqual(
-                    read_text(os.path.join(out_dir, fn)),
-                    read_text(os.path.join(ROOT, "doc", "icfp27", fn)),
+                    Path(out_dir, fn).read_bytes(),
+                    Path(ROOT, "doc", "icfp27", fn).read_bytes(),
                     fn,
                 )
 
@@ -8047,6 +7996,92 @@ class TestSetupSh(unittest.TestCase):
                     self.assertIn(target, proc.stderr)
                     self.assertNotIn("installed ", proc.stdout)
                     self.assertFalse(os.path.exists(os.path.join(target, binary)))
+
+        # 4. Linux x86_64 z3 .zip fixture covering unpack, directory guard, and z3_ok checks.
+        z3_dir = "z3-5.4.1-x64-glibc-2.39"
+        z3_member = f"{z3_dir}/bin/z3"
+        z3_sha = "b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85"
+        z3_banner = "Z3 version 5.4.1 - 64 bit"
+        eld_ok_stub = "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n"
+        golem_ok_stub = "#!/usr/bin/env bash\nprintf 'Golem 0.9.0\\n'\n"
+
+        def write_z3_zip(path, payload_bytes):
+            with zipfile.ZipFile(path, "w") as zf:
+                zi = zipfile.ZipInfo(z3_member)
+                zi.external_attr = 0o100755 << 16
+                zf.writestr(zi, payload_bytes)
+
+        with self.subTest(flag="--solvers", binary="z3", outcome="ok"):
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                archive = os.path.join(td, f"{z3_dir}.zip")
+                write_z3_zip(
+                    archive,
+                    f"#!/usr/bin/env bash\nprintf '{z3_banner}\\n'\n".encode("utf-8"),
+                )
+                stubs = {
+                    "curl": curl_copy_stub,
+                    "sha256sum": sha_stub,
+                    "eld": eld_ok_stub,
+                    "golem": golem_ok_stub,
+                }
+                script, env, prefix, _ = self._make_env(
+                    td, uname_pair=("Linux", "x86_64"), stubs=stubs,
+                )
+                env["STUB_ARCHIVE"] = archive
+                env["STUB_SHA256"] = z3_sha
+                proc = self._run_setup(script, env, "--solvers")
+                target = os.path.join(prefix, "z3")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(f"z3: installed {z3_banner} as {target}", proc.stdout)
+                self.assertTrue(os.path.isfile(target))
+
+        with self.subTest(flag="--solvers", binary="z3", outcome="unrunnable"):
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                archive = os.path.join(td, f"{z3_dir}.zip")
+                write_z3_zip(archive, b"#!/nonexistent/interpreter\n")
+                stubs = {
+                    "curl": curl_copy_stub,
+                    "sha256sum": sha_stub,
+                    "eld": eld_ok_stub,
+                    "golem": golem_ok_stub,
+                }
+                script, env, prefix, _ = self._make_env(
+                    td, uname_pair=("Linux", "x86_64"), stubs=stubs,
+                )
+                env["STUB_ARCHIVE"] = archive
+                env["STUB_SHA256"] = z3_sha
+                proc = self._run_setup(script, env, "--solvers")
+                target = os.path.join(prefix, "z3")
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("does not run here", proc.stderr)
+                self.assertNotIn("z3: installed ", proc.stdout)
+                self.assertFalse(os.path.exists(target))
+
+        with self.subTest(flag="--solvers", binary="z3", outcome="destination_is_dir"):
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                archive = os.path.join(td, f"{z3_dir}.zip")
+                write_z3_zip(
+                    archive,
+                    f"#!/usr/bin/env bash\nprintf '{z3_banner}\\n'\n".encode("utf-8"),
+                )
+                stubs = {
+                    "curl": curl_copy_stub,
+                    "sha256sum": sha_stub,
+                    "eld": eld_ok_stub,
+                    "golem": golem_ok_stub,
+                }
+                script, env, prefix, _ = self._make_env(
+                    td, uname_pair=("Linux", "x86_64"), stubs=stubs,
+                )
+                target = os.path.join(prefix, "z3")
+                os.mkdir(target)
+                env["STUB_ARCHIVE"] = archive
+                env["STUB_SHA256"] = z3_sha
+                proc = self._run_setup(script, env, "--solvers")
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(f"z3: {target} is a directory", proc.stderr)
+                self.assertNotIn("z3: installed ", proc.stdout)
+                self.assertFalse(os.path.exists(os.path.join(target, "z3")))
 
     @staticmethod
     def _write_solver_archive(path, fmt, member_name, payload_bytes):

@@ -147,10 +147,11 @@ scratch=$(mktemp -d) &&
     dune exec src/Tests.exe -- -only-name '(broader_guard)' &&
   python3 -B bench/parity_tally.py --scope manifest \
     --suite-pass-counts "$scratch/old.tsv" --suite-pass-counts "$scratch/new.tsv" \
-    --out "$scratch/parity.csv" broader_guard
+    --out "$scratch/parity.csv" broader_guard &&
+  python3 -B bench/compare.py bench/results/parity.csv "$scratch/parity.csv"
 ```
 
-Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run, so read the headroom from the `_pass_headroom` column.
+Compare a fresh tally against `bench/results/parity.csv` (never against itself) to check for regressions against the committed baseline; a single-fixture run like `broader_guard` above reports the remaining committed rows as unpaired, while a full `--scope all` rerun pairs all 285 rows. Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run, so read the headroom from the `_pass_headroom` column.
 
 ### Current parity table
 
@@ -309,7 +310,7 @@ A second exclusive serial window on the same machine (1-minute load 4.1 at start
 | default (`none`) | `02c7369` | accepts | 252.43 | accepts | yes | `guard_erasure`, `fixed_for_retry` |
 | `-disable guard_erasure` | `02c7369` | accepts | 251.66 | same | yes | `guard_erasure`, `fixed_for_retry` |
 
-- **Resolved (`all` off and initial pass).** With every strategy disabled, inference rejects in 252.23 s with `No answer in num: numerical abduction failed`. The default run accepts on the first pass with the target signature (normalized SHA-256 `927a9789a4c8548b24cf1a5134467f9aa90357a0032b4eb8c5ec8ec5b034127a`), reaching only `guard_erasure` and `fixed_for_retry`. Because `binary_plus_harder.gadt` has no `assert false` arm, `guard_erasure` has nothing to erase, and `-disable guard_erasure` at `02c7369` in the paired window accepts in 251.66 s with the identical signature (`same`, matching the earlier `1dbc1d1` cell in #175). The initial search pass therefore requires `fixed_for_retry`, and the `all`-off failure is not a timeout artifact.
+- **Resolved (`all` off and initial pass).** With every strategy disabled, inference rejects in 252.23 s with `No answer in num: numerical abduction failed`. The default run accepts on the first pass with the target signature (normalized SHA-256 `927a9789a4c8548b24cf1a5134467f9aa90357a0032b4eb8c5ec8ec5b034127a`), reaching only `guard_erasure` and `fixed_for_retry`. Because `binary_plus_harder.gadt` has no `assert false` arm, `guard_erasure` has no guarded `assert false` assertion goal to certify, and `-disable guard_erasure` at `02c7369` in the paired window accepts in 251.66 s with the identical signature (`same`, matching the earlier `1dbc1d1` cell in #175). The initial search pass therefore requires `fixed_for_retry`, and the `all`-off failure is not a timeout artifact.
 - **Runtime regression (`1dbc1d1..02c7369`, #237).** The paired window confirmed a +48.6% slowdown (+82.57 s, from 169.86 s at `1dbc1d1` to 252.43 s at `02c7369`), pushing the default cell past the 180 s cap of the full tables. A third exclusive serial bisect over the first-parent merges of `1dbc1d1..02c7369` (1-minute load 4.3 at start, 2.8 at end) isolated PR #218 (`2ccf539`, *Check premise-only dead code in `NumS.abd_branches validate`*) as the first slow merge: 216.25 s vs 169.58 s at its first parent `e96da8b` (PR #214) and 169.14 s at `b6eac32` (PR #212). Deterministic counters on `e96da8b` and `2ccf539` showed identical `validate` call counts (1,065,981) and dead-code raises (113,908), while PR #218's premise-only guard added 2,000,053 premise solves (+1,997,748 `abd_branches.validate` `solve` calls and +68,542 projection rows). A further ~33 s entered between `88567b3` (PR #220, 219.78 s) and `02c7369` (252.43 s). PR #240 later resolved #237.
 
 After PR #240, the three cells ran again serially (`jobs=1`) with the same 600 s per-cell cap and ablation flags in an exclusive window on `Lukaszs-MacBook-Pro` (1-minute load 2.3 at start, 1.4 after default, 1.8 after `fixed_for_retry`, 1.5 at end) at clean revision `11843a9629ce43a43a43180872bb9fc150e8f63b` (`compiler_sha256` `6391bc6937d96f55f34dd41355f3e09933be530b63c13b3ca8223602104e83b1`, unchanged `fixture_sha256` and `.gadti.target` digest):

@@ -272,7 +272,7 @@ let has_unique_max_degree terms =
   count = 1
 
 let drop_affine_poly (mons, _) =
-  MonMap.filter (fun m _ -> Mon.degree m >= 2) mons, Num.num_of_int 0
+  MonMap.filter (fun m _ -> Mon.is_nonlin m) mons, Num.num_of_int 0
 
 (* Expand only the degree-at-least-2 part of a term, preserving original
    summand order and nested sum grouping so intermediate cancellations stay
@@ -287,7 +287,7 @@ let rec nonlinear_poly_of_term = function
       (MonMap.empty, Num.num_of_int 0) terms
 
 let is_nonlinear_poly (mons, _) =
-  MonMap.exists (fun m _ -> Mon.degree m >= 2) mons
+  MonMap.exists (fun m _ -> Mon.is_nonlin m) mons
 
 (* Summands of degree at most 1 cannot cancel a monomial of degree at least 2.
    A single summand of strictly highest degree therefore settles nonlinearity

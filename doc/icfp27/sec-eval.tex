@@ -44,7 +44,7 @@ The benchmark driver builds the tool, runs the programs and solvers, and writes 
 The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{}, Eldarica \NEldaricaVersion{} and Golem \NGolemVersion.
 A second-machine run at the same commit \texttt{0fbaf58} on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every verdict, expected-type check, normalized signature digest, Horn export count, and CHC solver outcome across the 250 manifest programs, every outcome and signature across the 61 floor-division rows, and every solver verdict, entry-clause comparison, answer check, and prediction across the 126 unconstrained-entry problems.
 Manifest runs taking at least 1\,s take a median 1.05 times as long on Linux (0.90--1.11$\times$).
-Across all 1,195 paired rows of the four tables (including 758 ablation rows: 250 default runs and 508 non-default cells), only one cell differs, at the 180\,s per-run cap: \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} with all strategies disabled timed out in parallel on macOS and rejected in 175.42\,s on serial recheck, whereas on Linux both the parallel pass and serial recheck timed out at 180\,s.
+Across all 1,195 paired rows of the four tables (including 758 ablation rows: 250 default runs and 508 non-default cells), only one row has a different non-timing outcome, at the 180\,s per-run cap. With all strategies disabled, \texttt{liquid\_\allowbreak bsearch\_\allowbreak harder} timed out in parallel on macOS and rejected in 175.42\,s on serial recheck, whereas on Linux both the parallel pass and the serial recheck timed out at 180\,s.
 
 \subsection{Q1: Coverage}
 

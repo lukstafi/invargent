@@ -28,7 +28,7 @@ The checker has its own implementation of Figure~\ref{fig:gen}.
 On an annotated program nothing in the figure is unknown.
 The rule for $\kw{let\ rec}$ uses the annotated scheme in place of $\chi$.
 The rule for $\kw{let}$ takes the annotated disjunct.
-An erased arm is an $\kw{assert\ false}$ and yields $\mathbf{F}$ under the premises of its pattern and guard, so the claim that the arm is unreachable becomes an obligation.
+A guarded $\kw{assert\ false}$ arm yields $\mathbf{F}$ under the premises of its pattern and guard, so the claim that the arm is unreachable becomes an obligation.
 
 The result is a closed first-order formula built from atoms with $\wedge$, $\Rightarrow$, $\forall$ and $\exists$.
 The checker splits it through conjunctions, universal quantifiers and implications into \emph{obligations}

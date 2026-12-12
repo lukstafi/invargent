@@ -876,8 +876,11 @@ end
 
 let trace_joint_stop (stop : JointAbd.stop) =
   if Trace.enabled () then
-    Trace.emit (Printf.sprintf "TRACE joint sort=%s fails=%d limit=%d probe=%s"
-                  (sort_str stop.sort) stop.fails stop.limit
+    let limit =
+      if stop.limit = max_int then "unbounded"
+      else string_of_int stop.limit in
+    Trace.emit (Printf.sprintf "TRACE joint sort=%s fails=%d limit=%s probe=%s"
+                  (sort_str stop.sort) stop.fails limit
                   (match stop.probe with
                    | JointAbd.Resolved -> "resolved"
                    | Inconclusive -> "inconclusive"

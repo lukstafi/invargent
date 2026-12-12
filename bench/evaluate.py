@@ -1676,7 +1676,7 @@ def strategies():
 
 def infer_alone(row, args, disable, source_bytes):
     """One InvarGenT run on a program, with the strategies in `disable` off.
-    Returns its verdict (accepts, rejects or timeout), the time, the
+    Returns its verdict (accepts, rejects, timeout or killed), the time, the
     normalized signature of an accepted program, the strategies the run
     reached, the last line of a rejection, and any budget-limit hints the
     rejection printed."""
