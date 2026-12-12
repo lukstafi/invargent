@@ -25,3 +25,4 @@ import JCA.Constants.Maxima
 import JCA.Constants.Shortest
 import JCA.Constants.Principal
 import JCA.Constants.Controls
+import JCA.Constants.Promote
