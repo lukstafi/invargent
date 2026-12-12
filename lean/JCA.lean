@@ -109,3 +109,4 @@ import JCA.TwoVars.Trace
 import JCA.TwoVars.Complete
 import JCA.TwoVars.System
 import JCA.TwoVars.Reduction
+import JCA.TwoVars.Halting
