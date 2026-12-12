@@ -112,3 +112,4 @@ import JCA.TwoVars.Reduction
 import JCA.TwoVars.Halting
 import JCA.RigidCode.Alphabet
 import JCA.RigidCode.Parser
+import JCA.RigidCode.Reduction
