@@ -41,3 +41,4 @@ import InvarGenT.Lattice.Capture
 import InvarGenT.Lattice.Separate
 import InvarGenT.Lattice.Models
 import InvarGenT.Lattice.Binary
+import InvarGenT.Lattice.Principal
