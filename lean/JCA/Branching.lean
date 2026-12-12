@@ -6,3 +6,5 @@ import JCA.Branching.Slots
 import JCA.Branching.Reduction
 import JCA.Branching.Counterexample
 import JCA.Branching.Chains
+import JCA.Branching.Pack
+import JCA.Branching.Freeze
