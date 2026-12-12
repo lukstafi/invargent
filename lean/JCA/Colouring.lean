@@ -16,3 +16,5 @@ import JCA.Colouring.ThreeProof
 import JCA.Colouring.ThreeSize
 import JCA.Colouring.Blocks
 import JCA.Colouring.Alignment
+import JCA.Colouring.Two
+import JCA.Colouring.TwoProof
