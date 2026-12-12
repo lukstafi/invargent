@@ -45,3 +45,4 @@ import InvarGenT.Lattice.Principal
 import InvarGenT.Lattice.Projection
 import InvarGenT.Lattice.Syntax
 import InvarGenT.Lattice.Decision
+import InvarGenT.Lattice.Point
