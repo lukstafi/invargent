@@ -7,3 +7,4 @@ import JCA.Stacks.Action
 import JCA.Stacks.Layout
 import JCA.Stacks.Program
 import JCA.Stacks.Forward
+import JCA.Stacks.Trace
