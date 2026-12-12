@@ -1,4 +1,4 @@
-import JCA.TwoVars.ShortLeanRules
+import JCA.TwoVars.ShortClasses
 import JCA.TwoVars.Short
 
 namespace JCA.TwoVars.ShortLean
