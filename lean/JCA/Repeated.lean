@@ -52,3 +52,4 @@ import JCA.Repeated.Interpreter
 import JCA.Repeated.Tape
 import JCA.Repeated.Jump
 import JCA.Repeated.Termination
+import JCA.Repeated.Universal
