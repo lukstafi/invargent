@@ -40,9 +40,9 @@ theorem Within.le {es : Constraint rank (Fin n)} (h : Within l es) :
 def plainRun (h : Source l is D C) :
     DAG.Run (plain U mono is D C) (wordCost l) :=
   Stream.finish (Stream.loop _ is h.indices fun i m =>
-    let ⟨a,b⟩ := each is D C h m
-    Stream.append (Stream.weaken (equationsRun mono U i (D i)) a.le)
-      (Stream.weaken (equationsRun mono U i (C i)) b.le))
+    let small := each is D C h m
+    Stream.append (Stream.weaken (equationsRun mono U i (D i)) small.1.le)
+      (Stream.weaken (equationsRun mono U i (C i)) small.2.le))
 
 def guardsRun (hi : is.length ≤ l) :
     DAG.Run (guards ts is) (guardCost l) :=

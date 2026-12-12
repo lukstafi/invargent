@@ -7,18 +7,19 @@ variable {A B S I : Type} {rank : S → Nat} {n : Nat}
 
 /-- One application of a fixed, constant-cost filter to each entry. -/
 def select (f : A → Option B) : (xs : List A) →
-    Stream (xs.filterMap f) (scanCost xs.length 1)
-  | [] => Stream.nil
-  | x::xs =>
-    fun tail =>
+    (tail : List B) → DAG.Run (xs.filterMap f ++ tail) (scanCost xs.length 1)
+  | [], tail => DAG.Run.unit tail
+  | x::xs, tail =>
       let t := select f xs tail
       ⟨match f x with
         | some y => y :: t.result
         | none => t.result,t.ticks+2,by
           rw [t.correct,List.filterMap_cons]
           cases f x <;> rfl,by
-          have := t.bound
-          rw [List.length_cons,scan_succ]; omega⟩
+          rw [List.length_cons,scan_succ,Nat.add_comm 1]
+          exact Nat.add_le_add_right t.bound 2⟩
+
+termination_by structural xs _ => xs
 
 def leavesRun (rank : S → Nat) (alphabet : List S) (n : Nat) {l : Nat}
     (ha : alphabet.length ≤ l) (hn : n ≤ l) :
