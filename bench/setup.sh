@@ -41,6 +41,17 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+# Warn when setup chose $PREFIX/$bin but PATH resolves $bin to another file.
+warn_if_shadowed() {
+  local label="$1" bin="$2" resolved
+  # Guard on hashall so `bash +h` does not abort under `set -e`.
+  if [[ $- == *h* ]]; then hash -r; fi
+  resolved="$(command -v "$bin" || true)"
+  if [ -n "$resolved" ] && ! [ "$resolved" -ef "$PREFIX/$bin" ]; then
+    say "$label: $resolved comes first on PATH; put $PREFIX ahead of it."
+  fi
+}
+
 # z3 runs the checker and Spacer. CI uses 5.4.1 for the resource-limited
 # moving_interval_guard and moving_native_menu checker tests. On x86_64 Linux
 # the release build CI uses goes to $PREFIX; its z3 links libz3 statically.
@@ -80,8 +91,8 @@ install_z3() {
   else
     die "z3 is not on PATH: brew install z3, or apt-get install z3"
   fi
-  if [ -n "$z3_prefix" ] && [ -n "$z3_path" ] && [ "$z3_path" != "$PREFIX/z3" ]; then
-    say "z3: $z3_path comes first on PATH; put $PREFIX ahead of it."
+  if [ -n "$z3_prefix" ]; then
+    warn_if_shadowed z3 z3
   fi
 }
 
@@ -101,9 +112,13 @@ install_eldarica() {
     *)
       eld_asset="" ;;
   esac
+  local eld_prefix=""
   eld_path="$(command -v eld || true)"
   if eld_ok "$eld_path"; then
     say "eldarica: Eldarica v$ELDARICA_VERSION at $eld_path"
+  elif eld_ok "$PREFIX/eld"; then
+    eld_prefix="$PREFIX"
+    say "eldarica: Eldarica v$ELDARICA_VERSION at $PREFIX/eld"
   elif [ -z "$eld_asset" ]; then
     if [ "${1:-}" = alone ]; then
       die "eldarica: no native build for $(uname -s) $(uname -m); the release's eldarica-bin-$ELDARICA_VERSION.zip runs on a JVM"
@@ -125,7 +140,11 @@ install_eldarica() {
     trap - EXIT
     eld_ok "$PREFIX/eld" \
       || die "eldarica: installed $PREFIX/eld did not report Eldarica v$ELDARICA_VERSION"
+    eld_prefix="$PREFIX"
     say "eldarica: installed Eldarica v$ELDARICA_VERSION as $PREFIX/eld"
+  fi
+  if [ -n "$eld_prefix" ]; then
+    warn_if_shadowed eldarica eld
   fi
 }
 
@@ -148,9 +167,13 @@ install_golem() {
     *)
       golem_asset="" ;;
   esac
+  local golem_prefix=""
   golem_path="$(command -v golem || true)"
   if golem_ok "$golem_path"; then
     say "golem: Golem $GOLEM_VERSION at $golem_path"
+  elif golem_ok "$PREFIX/golem"; then
+    golem_prefix="$PREFIX"
+    say "golem: Golem $GOLEM_VERSION at $PREFIX/golem"
   elif [ -z "$golem_asset" ]; then
     if [ "${1:-}" = alone ]; then
       die "golem: no release build for $(uname -s) $(uname -m)"
@@ -171,7 +194,11 @@ install_golem() {
     trap - EXIT
     golem_ok "$PREFIX/golem" \
       || die "golem: installed $PREFIX/golem did not report Golem $GOLEM_VERSION"
+    golem_prefix="$PREFIX"
     say "golem: installed Golem $GOLEM_VERSION as $PREFIX/golem"
+  fi
+  if [ -n "$golem_prefix" ]; then
+    warn_if_shadowed golem golem
   fi
 }
 

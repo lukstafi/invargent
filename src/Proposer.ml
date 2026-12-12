@@ -74,18 +74,22 @@ type ('p, 'a) layer = {
 let make_layer ?on_enter ?on_escape strategies =
   { strategies; on_enter; on_escape }
 
-let with_fits (fits : NumS.fits) f =
-  let prev_affine = !NumS.affine_search
-  and prev_joint = !NumS.joint_search
-  and prev_guard = !NumS.guard_choice in
-  NumS.affine_search := fits.affine;
-  NumS.joint_search := fits.joint;
-  NumS.guard_choice := fits.guard;
+let affine_search = ref NumDefs.Ordinary
+let joint_search = ref NumDefs.Ordinary
+let guard_choice = ref NumDefs.Ordinary
+
+let with_fits (fits : NumDefs.fits) f =
+  let prev_affine = !affine_search
+  and prev_joint = !joint_search
+  and prev_guard = !guard_choice in
+  affine_search := fits.affine;
+  joint_search := fits.joint;
+  guard_choice := fits.guard;
   Fun.protect
     ~finally:(fun () ->
-        NumS.affine_search := prev_affine;
-        NumS.joint_search := prev_joint;
-        NumS.guard_choice := prev_guard)
+        affine_search := prev_affine;
+        joint_search := prev_joint;
+        guard_choice := prev_guard)
     f
 
 let save () =
@@ -258,7 +262,7 @@ let solve driver ~finish ~leaf ~layers problem =
             try eval_below ~tentative:true p' with
             | (Defs.Report_toplevel _ | NumDefs.Projection_limit NumDefs.Expansion) as exn ->
               Error (make_failure p' exn)
-            | NumS.Guard_search_limit _ as exn when speculative -> Error (make_failure p' exn) in
+            | NumDefs.Guard_search_limit _ as exn when speculative -> Error (make_failure p' exn) in
           run_candidates ~tentative ~speculative current (k res) in
       let run_layer () =
         (* First check if any Instead strategy in this layer takes over.

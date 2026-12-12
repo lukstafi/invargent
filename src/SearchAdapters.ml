@@ -313,48 +313,48 @@ let emit_num_event = function
 
 let num_env () : NumEnv.t =
   let guard =
-    Option.map (fun (b : NumS.guard_hooks) : NumEnv.guard_hooks -> {
+    Option.map (fun (b : GuardBudget.guard_hooks) : NumEnv.guard_hooks -> {
         spend_work = b.spend_work;
         separator_limit = b.separator_limit;
         separator_skip = b.separator_skip;
         projection_exhausted = b.projection_exhausted;
         push_probe = (fun s -> b.push_probe (strategy_of_num s));
         pop_probe = b.pop_probe;
-      }) (NumS.active_guard_hooks ()) in
+      }) (GuardBudget.active_guard_hooks ()) in
   {
     knobs = {
-      abd_rotations = !NumS.abd_rotations;
-      abd_prune_at = !NumS.abd_prune_at;
-      abd_timeout_count = !NumS.abd_timeout_count;
-      abd_candidates_count = !NumS.abd_candidates_count;
-      search_max_rows = !NumS.search_max_rows;
-      abd_fail_timeout_count = !NumS.abd_fail_timeout_count;
-      disjelim_rotations = !NumS.disjelim_rotations;
-      strong_int_pruning = !NumS.strong_int_pruning;
-      passing_ineq_trs = !NumS.passing_ineq_trs;
-      subopti_of_cst = !NumS.subopti_of_cst;
-      revert_csts = !NumS.revert_csts;
-      discard_penalty = !NumS.discard_penalty;
-      more_general = !NumS.more_general;
-      affine_penalty = !NumS.affine_penalty;
-      reward_constrn = !NumS.reward_constrn;
-      complexity_penalty = !NumS.complexity_penalty;
-      nonparam_vars_penalty = !NumS.nonparam_vars_penalty;
-      prefer_bound_to_local = !NumS.prefer_bound_to_local;
-      prefer_bound_to_outer = !NumS.prefer_bound_to_outer;
-      only_off_by_1 = !NumS.only_off_by_1;
-      concl_abd_penalty = !NumS.concl_abd_penalty;
-      complexity_scale = !NumS.complexity_scale;
-      max_opti_postcond = !NumS.max_opti_postcond;
-      max_subopti_postcond = !NumS.max_subopti_postcond;
-      drop_csts = !DisjElim.drop_csts;
-      no_num_abduction = !Abduction.no_num_abduction;
+      abd_rotations = !SearchConfig.num_abd_rotations;
+      abd_prune_at = !SearchConfig.num_abd_prune_at;
+      abd_timeout_count = !GuardBudget.abd_timeout_count;
+      abd_candidates_count = !SearchConfig.num_abd_candidates_count;
+      search_max_rows = !GuardBudget.search_max_rows;
+      abd_fail_timeout_count = !SearchConfig.num_abd_fail_timeout_count;
+      disjelim_rotations = !SearchConfig.disjelim_rotations;
+      strong_int_pruning = !SearchConfig.strong_int_pruning;
+      passing_ineq_trs = !SearchConfig.passing_ineq_trs;
+      subopti_of_cst = !SearchConfig.subopti_of_cst;
+      revert_csts = !SearchConfig.revert_csts;
+      discard_penalty = !SearchConfig.discard_penalty;
+      more_general = !SearchConfig.num_more_general;
+      affine_penalty = !SearchConfig.affine_penalty;
+      reward_constrn = !SearchConfig.reward_constrn;
+      complexity_penalty = !SearchConfig.complexity_penalty;
+      nonparam_vars_penalty = !SearchConfig.nonparam_vars_penalty;
+      prefer_bound_to_local = !SearchConfig.prefer_bound_to_local;
+      prefer_bound_to_outer = !SearchConfig.prefer_bound_to_outer;
+      only_off_by_1 = !SearchConfig.only_off_by_1;
+      concl_abd_penalty = !SearchConfig.concl_abd_penalty;
+      complexity_scale = !SearchConfig.complexity_scale;
+      max_opti_postcond = !SearchConfig.max_opti_postcond;
+      max_subopti_postcond = !SearchConfig.max_subopti_postcond;
+      drop_csts = !SearchConfig.drop_csts;
+      no_num_abduction = !SearchConfig.no_num_abduction;
       force_nodeadcode = !Defs.force_nodeadcode;
     };
     fits = {
-      affine = !NumS.affine_search;
-      joint = !NumS.joint_search;
-      guard = !NumS.guard_choice;
+      affine = !Proposer.affine_search;
+      joint = !Proposer.joint_search;
+      guard = !Proposer.guard_choice;
     };
     guard;
     strategy_enabled = (fun s -> Strategy.is_enabled (strategy_of_num s));
@@ -697,7 +697,7 @@ module Shadow_num_sort : Sort.S
           Num_sort.converge q ?recover_caps ?localvs ?guard ?suppliers ~initstep c1 c2)
 
   let negation_elim q ~bvs ~upward_of ~verif_cns negs =
-    if shadow_enabled && NumS.active_guard_hooks () <> None then (
+    if shadow_enabled && GuardBudget.active_guard_hooks () <> None then (
       record_shadow_skip "negation_elim";
       Native_num_sort.negation_elim q ~bvs ~upward_of ~verif_cns negs)
     else
@@ -741,7 +741,7 @@ module Shadow_num_sort : Sort.S
               not (NumDefs.is_integral_atom a) &&
               not (call.Sort.allow_fractional a)) (prem @ concl)) brs in
     if shadow_enabled &&
-       (NumS.active_guard_hooks () <> None || has_r6_mixed_sort_diff) then (
+       (GuardBudget.active_guard_hooks () <> None || has_r6_mixed_sort_diff) then (
       record_shadow_skip "abd";
       Native_num_sort.abd ~settings q call ~discard ~negatives brs)
     else
@@ -884,10 +884,10 @@ let trace_joint_stop (stop : JointAbd.stop) =
                    | Not_run -> "not-run"))
 
 let settings_of_globals () : Settings.t = {
-  term_abd_steps = !Abduction.timeout_count;
-  term_abd_fails = !Abduction.fail_timeout_count;
-  order_abd_steps = !OrderS.abd_timeout_count;
-  order_abd_fails = !OrderS.abd_fail_timeout_count;
+  term_abd_steps = !SearchConfig.term_abd_timeout;
+  term_abd_fails = !SearchConfig.term_abd_fail;
+  order_abd_steps = !SearchConfig.order_abd_timeout;
+  order_abd_fails = !SearchConfig.order_abd_fail;
   on_joint_stop = trace_joint_stop;
   on_solve_begin = Trace.solve_begin;
   on_pass = Trace.pass;
@@ -898,24 +898,24 @@ let settings_of_globals () : Settings.t = {
         | Settings.Post -> Trace.Post in
       Trace.answer ~iter_no:round ~kind pred_id text);
   on_solve_end = Trace.solve_end;
-  more_general = !Abduction.more_general;
-  richer_answers = !Abduction.richer_answers;
-  prefer_guess = !Abduction.prefer_guess;
-  revert_cst = !Abduction.revert_cst;
-  guess_eqs_nonvar = !Abduction.guess_eqs_nonvar;
-  neg_before_abd = !Abduction.neg_before_abd;
-  more_existential = !DisjElim.more_existential;
+  more_general = !SearchConfig.term_more_general;
+  richer_answers = !SearchConfig.richer_answers;
+  prefer_guess = !SearchConfig.prefer_guess;
+  revert_cst = !SearchConfig.revert_cst;
+  guess_eqs_nonvar = !SearchConfig.guess_eqs_nonvar;
+  neg_before_abd = !SearchConfig.neg_before_abd;
+  more_existential = !SearchConfig.more_existential;
   sort_negatives_after =
-    (let n = !Abduction.num_neg_since in
+    (let n = !SearchConfig.num_neg_since in
      if !OCaml.drop_assert_false || n = max_int then n else n + 1);
-  guessing = Invariants.disj_step.(4) - Invariants.disj_step.(2);
-  before_forcing = Invariants.disj_step.(3) - Invariants.disj_step.(2);
-  widen_after = Invariants.disj_step.(5);
-  budget = !Invariants.timeout_count;
-  early_postcond_abd = !Invariants.early_postcond_abd;
-  use_prior_discards = !Invariants.use_prior_discards;
-  check_negatives = !Invariants.neg_constrns;
-  pure_lattice_bypass = !Invariants.pure_lattice_budget_bypass;
+  guessing = SearchConfig.disj_step.(4) - SearchConfig.disj_step.(2);
+  before_forcing = SearchConfig.disj_step.(3) - SearchConfig.disj_step.(2);
+  widen_after = SearchConfig.disj_step.(5);
+  budget = !SearchConfig.iterations_timeout;
+  early_postcond_abd = !SearchConfig.early_postcond_abd;
+  use_prior_discards = !SearchConfig.use_prior_discards;
+  check_negatives = !SearchConfig.neg_constrns;
+  pure_lattice_bypass = !SearchConfig.pure_lattice_budget_bypass;
   nodeadcode = !Defs.nodeadcode;
   supplier_pass = (fun () -> Strategy.is_enabled Strategy.supplier_pass);
 }

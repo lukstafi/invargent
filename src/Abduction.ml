@@ -5,18 +5,18 @@
     @author Lukasz Stafiniak lukstafi (AT) gmail.com
     @since Mar 2013
 *)
-let timeout_count = ref 700(* 5000 *)(* 50000 *)
-let fail_timeout_count = ref (* 4 *)10
-let no_alien_prem = ref true(* false *)
-let guess_eqs_nonvar = ref true
-let prefer_guess = ref false
-let neg_before_abd = ref true
-let num_neg_since = ref 1
+let timeout_count = SearchConfig.term_abd_timeout
+let fail_timeout_count = SearchConfig.term_abd_fail
+let no_alien_prem = SearchConfig.no_alien_prem
+let guess_eqs_nonvar = SearchConfig.guess_eqs_nonvar
+let prefer_guess = SearchConfig.prefer_guess
+let neg_before_abd = SearchConfig.neg_before_abd
+let num_neg_since = SearchConfig.num_neg_since
 let term_neg_since = ref (* 1 *)0
-let more_general = ref false
-let richer_answers = ref false
-let no_num_abduction = ref false
-let revert_cst = ref true
+let more_general = SearchConfig.term_more_general
+let richer_answers = SearchConfig.richer_answers
+let no_num_abduction = SearchConfig.no_num_abduction
+let revert_cst = SearchConfig.revert_cst
 let revert_at_uni = ref true
 let verif_all_brs = ref (* true *)false
 

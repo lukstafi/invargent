@@ -1,0 +1,91 @@
+(** Stateless numeric query, projection, witness, and guard-refutation
+    procedures over {!NumLogic} (#349).
+
+    Shared by [Infer], [Contract], [Cycles], [Invargent_search], and [NumS]
+    inside [invargent_shared]. Every entry point takes its row limits
+    explicitly and allocates no top-level mutable state.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013–2026
+*)
+
+(** Propose a scalar key from upper bounds on the payload. The same [key]
+    denotes the outer key in [admission] and [required] and the formal
+    parameter in [post]. Only terms over [scope] can be exported. *)
+val conditional_key :
+  scope:Defs.VarSet.t -> key:Defs.var_name -> result:Defs.var_name ->
+  admission:NumDefs.formula -> post:NumDefs.formula ->
+  bands:NumDefs.formula list -> required:NumDefs.formula ->
+  Defs.loc -> Terms.package_witness option
+
+(** Feasibility of a numeric premise and a finite conjunction of
+    admission => postcondition clauses. *)
+val conditional_satisfiable :
+  ?max_rows:int -> NumDefs.formula -> (NumDefs.formula * NumDefs.formula) list -> bool
+
+(** Return a linear cell if it is equivalent under [admission] to the
+    nonempty projection. No variable in [vars] may occur in the admission.
+    Generated rows, case visits, and candidate implication checks draw
+    from the same [max_rows] budget. *)
+val project_single_cell :
+  ?max_rows:int -> vars:Defs.VarSet.t -> admission:NumDefs.formula ->
+  NumDefs.formula -> NumDefs.formula option
+
+type common_result =
+  | Covered
+  | Uncovered of { exact : bool; none_covered : bool }
+
+(** Search for a free observation satisfying [pre] and
+    [forall keys. admission => exists witnesses. post] over sorted valuations
+    (passing [max_rows] for multi-coordinate integer tuple checks). *)
+val common_result_check :
+  max_rows:int ->
+  ?alternatives:NumDefs.formula list ->
+  keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
+  admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula ->
+  common_result
+
+(** Rational feasibility query used by cycle and hidden-extremum checks. *)
+val common_result_possible :
+  keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
+  admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula -> bool
+
+type quant_block =
+  | Forall of Defs.VarSet.t
+  | Exists of Defs.VarSet.t
+
+(** Validity of [prefix . /\_{i} (admission_i => post_i)] over the rationals.
+    [prefix] lists disjoint quantifier blocks from outermost to innermost.
+    Raises [Invalid_argument] on overlapping blocks or unbound variables,
+    and [NumLogic.Projection_limit] when [max_rows] is exhausted. *)
+val quantified_clauses_valid :
+  ?caller:string -> ?max_rows:int -> prefix:quant_block list ->
+  (NumDefs.formula * NumDefs.formula) list -> bool
+
+(** Sample a constant from a solution that respects the variables' sorts.
+    With [integer], the term must also take an integer value. *)
+val constant_witness :
+  max_rows:int -> integer:bool -> NumDefs.term -> NumDefs.formula -> Defs.loc ->
+  NumDefs.term option
+
+(** All integer values in the rational projection of the disjuncts onto the
+    term. Raises [NumLogic.Projection_limit] for unbounded or oversized
+    projections. *)
+val bounded_integer_points :
+  max_rows:int -> max_points:int -> NumDefs.term -> NumDefs.formula list -> Defs.loc ->
+  NumDefs.term list
+
+(** Eliminate numeric variables outside [protected] that are defined by linear
+    equations in a branch premise, returning the constraints that still
+    restrict [protected]. *)
+val residual_premise_guards :
+  protected:Defs.VarSet.t -> NumDefs.formula -> NumDefs.formula
+
+(** Decide whether every step satisfying [guard] and [step] leaves the
+    recession cone of [guard] along [params]. *)
+val refutes_recursive_step :
+  ?max_rows:int ->
+  params:(Defs.var_name * Defs.var_name) list ->
+  guard:NumDefs.formula ->
+  NumDefs.formula ->
+  Defs.loc option

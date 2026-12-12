@@ -96,3 +96,46 @@ val project_exists :
 val project_consequences :
   LatticeDefs.poset -> vars:Defs.VarSet.t -> LatticeDefs.formula ->
   LatticeDefs.formula
+
+val lattice_of : Terms.typ -> LatticeDefs.term
+val typ_of_lattice : LatticeDefs.term -> Terms.typ
+val sort_formula : Terms.formula -> LatticeDefs.formula
+val formula_of_sort : LatticeDefs.formula -> Terms.formula
+val sort_of_assoc :
+  (Defs.var_name * (Terms.typ * Defs.loc)) list -> LatticeDefs.formula
+val sort_of_subst : Terms.subst -> LatticeDefs.formula
+
+(** Extract legal variable substitutions (atomic or compound) from proved
+    equalities in [cnj], keeping forbidden equalities in the residual. *)
+val separate_subst :
+  LatticeDefs.poset ->
+  Defs.quant_ops ->
+  ?avoid:Defs.VarSet.t ->
+  ?keep_uni:bool ->
+  ?no_csts:bool ->
+  ?keep:Defs.VarSet.t ->
+  ?bvs:Defs.VarSet.t ->
+  apply:bool ->
+  LatticeDefs.formula ->
+  Terms.subst * LatticeDefs.term Defs.VarMap.t * LatticeDefs.formula
+
+(** Sorted, duplicate-free list of all lattice subterms occurring in [phi]. *)
+val subterms_of_formula : LatticeDefs.formula -> LatticeDefs.term list
+
+val default_witness_pool_limit : int
+val default_witness_search_steps : int
+
+(** Find a lattice term (built from variables in [scope], declared constants,
+    [⊥], [⊤], [⊔], and [⊓]) for each variable in [hidden] such that [premise]
+    propositional-entails [req] after substituting the witnesses. Calls
+    [on_pool_size 0] at entry and [on_pool_size n] as closure expands. *)
+val find_witness :
+  ?pool_limit:int ->
+  ?search_steps:int ->
+  ?on_pool_size:(int -> unit) ->
+  LatticeDefs.poset ->
+  premise:LatticeDefs.formula ->
+  scope:Defs.VarSet.t ->
+  hidden:Defs.var_name list ->
+  LatticeDefs.formula ->
+  (Defs.var_name * LatticeDefs.term) list option

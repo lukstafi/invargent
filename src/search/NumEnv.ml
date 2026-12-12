@@ -180,7 +180,7 @@ let case_split env check ~cmp_v ~intro_cho_ineq optis suboptis =
     NumLogic.choices ~cost:NumLogic.choice_expansion_cost
       ~charge:(traced_row_charge env check)
       ~cmp_v ~intro_cho_ineq optis suboptis
-  with NumLogic.Projection_limit _ ->
+  with NumLogic.Projection_limit Rows ->
     let loc = List.fold_left (fun lc ((_, _, a), (_, _, b)) ->
         loc_union lc (loc_union a b)) dummy_loc (optis @ suboptis) in
     raise (Terms.NoAnswer (Num_sort, NumLogic.case_split_limit_msg, None, loc))

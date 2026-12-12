@@ -659,4 +659,114 @@ datacons Step : ∀n. Tower n ⟶ Tower (n+1)
 let rec spiral = Step spiral
 |};
         check false "let id x = x\n");
+
+    "#349: SearchConfig, GuardBudget, and Proposer own the aliased runtime ref cells" >:: (fun () ->
+        assert_bool "affine_search" (Proposer.affine_search == NumS.affine_search);
+        assert_bool "joint_search" (Proposer.joint_search == NumS.joint_search);
+        assert_bool "guard_choice" (Proposer.guard_choice == NumS.guard_choice);
+        assert_bool "guard_abduction_work"
+          (GuardBudget.guard_abduction_work == NumS.guard_abduction_work);
+        assert_bool "search_max_rows"
+          (GuardBudget.search_max_rows == NumS.search_max_rows);
+        assert_bool "abd_timeout_count"
+          (GuardBudget.abd_timeout_count == NumS.abd_timeout_count);
+        assert_bool "order_abd_timeout"
+          (SearchConfig.order_abd_timeout == OrderS.abd_timeout_count);
+        assert_bool "order_abd_fail"
+          (SearchConfig.order_abd_fail == OrderS.abd_fail_timeout_count);
+        assert_bool "witness_pool_limit"
+          (SearchConfig.witness_pool_limit == LatticeS.witness_pool_limit);
+        assert_bool "witness_search_steps"
+          (SearchConfig.witness_search_steps == LatticeS.witness_search_steps);
+        assert_bool "last_witness_pool_size"
+          (SearchConfig.last_witness_pool_size == LatticeS.last_witness_pool_size);
+        assert_bool "term_abd_timeout"
+          (SearchConfig.term_abd_timeout == Abduction.timeout_count);
+        assert_bool "more_existential"
+          (SearchConfig.more_existential == DisjElim.more_existential);
+        assert_bool "drop_csts"
+          (SearchConfig.drop_csts == DisjElim.drop_csts);
+        assert_bool "last_solve_pass"
+          (SearchConfig.last_solve_pass == Invariants.last_solve_pass);
+        assert_bool "iterations_timeout"
+          (SearchConfig.iterations_timeout == Invariants.timeout_count);
+        assert_bool "disj_step"
+          (SearchConfig.disj_step == Invariants.disj_step);
+        assert_bool "neg_constrns"
+          (SearchConfig.neg_constrns == Invariants.neg_constrns);
+        assert_bool "reward_constrn"
+          (SearchConfig.reward_constrn == NumS.reward_constrn);
+        assert_bool "prefer_bound_to_local"
+          (SearchConfig.prefer_bound_to_local == NumS.prefer_bound_to_local));
+
+    "#349: GuardBudget nested spending, exception restore, and suspension" >:: (fun () ->
+        let saved_work = !GuardBudget.guard_abduction_work in
+        Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work) (fun () ->
+            GuardBudget.guard_abduction_work := 10;
+            let outer = GuardBudget.make_guard_search_budget () in
+            GuardBudget.with_guard_search_budget outer (fun () ->
+                let spend_via_gb n =
+                  match GuardBudget.active_guard_hooks () with
+                  | Some h -> h.spend_work NumDefs.Guard_candidate n
+                  | None -> assert_failure "expected active GuardBudget hooks" in
+                let spend_via_nums n =
+                  match NumS.active_guard_hooks () with
+                  | Some h -> h.spend_work NumDefs.Guard_validate n
+                  | None -> assert_failure "expected active NumS guard hooks" in
+                spend_via_gb 3;
+                spend_via_nums 2;
+                (* Nested inner budget with tighter cap raises and restores outer. *)
+                GuardBudget.guard_abduction_work := 4;
+                let inner = NumS.make_guard_search_budget () in
+                let raised =
+                  try
+                    NumS.with_guard_search_budget inner (fun () ->
+                        spend_via_gb 3;
+                        spend_via_nums 2;
+                        false)
+                  with NumDefs.Guard_search_limit _ -> true in
+                assert_bool "inner budget exhaustion raises Guard_search_limit" raised;
+                assert_bool "inner budget marked intervened"
+                  (GuardBudget.guard_budget_intervened inner);
+                assert_bool "outer budget not yet intervened"
+                  (not (GuardBudget.guard_budget_intervened outer));
+                (* Suspension hides the active budget and restores it even on exception. *)
+                let susp_raised =
+                  try
+                    GuardBudget.without_guard_search_budget (fun () ->
+                        assert_equal None (GuardBudget.active_guard_hooks ());
+                        assert_equal None (NumS.active_guard_hooks ());
+                        raise Not_found)
+                  with Not_found -> true in
+                assert_bool "exception propagates through without_guard_search_budget" susp_raised;
+                (* Outer still has exactly 5 of 10 units remaining. *)
+                spend_via_gb 5;
+                assert_bool "outer still not intervened at exact limit"
+                  (not (GuardBudget.guard_budget_intervened outer));
+                let outer_raised =
+                  try spend_via_nums 1; false
+                  with NumS.Guard_search_limit _ -> true in
+                assert_bool "outer budget exhausts on 11th unit" outer_raised;
+                assert_bool "outer budget marked intervened after exhaustion"
+                  (NumS.guard_budget_intervened outer)));
+        assert_equal None (GuardBudget.active_guard_hooks ());
+        (* SearchConfig.with_assertion_settings restores cells on exception. *)
+        let saved_reward = !SearchConfig.reward_constrn
+        and saved_prefer = !SearchConfig.prefer_bound_to_local
+        and saved_same = !SearchConfig.same_with_assertions in
+        Fun.protect ~finally:(fun () ->
+            SearchConfig.reward_constrn := saved_reward;
+            SearchConfig.prefer_bound_to_local := saved_prefer;
+            SearchConfig.same_with_assertions := saved_same) (fun () ->
+            SearchConfig.same_with_assertions := false;
+            let raised =
+              try
+                SearchConfig.with_assertion_settings ~uses_pos_assertions:true (fun () ->
+                    assert_equal (-1) !NumS.reward_constrn;
+                    assert_equal true !NumS.prefer_bound_to_local;
+                    raise Not_found)
+              with Not_found -> true in
+            assert_bool "with_assertion_settings re-raises exception" raised;
+            assert_equal saved_reward !SearchConfig.reward_constrn;
+            assert_equal saved_prefer !SearchConfig.prefer_bound_to_local));
   ]

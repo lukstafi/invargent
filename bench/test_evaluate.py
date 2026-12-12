@@ -26,9 +26,9 @@ over written direct cycles, ablation `budget_hints` extraction and recording,
 diffing, target matching under the lexer's aliases (checked against
 src/Lexer.mll), `evaluate.py` doctests, tool-output decoding and UTF-8 writers (including
 locale independence, invalid UTF-8 on normal and timeout paths, binary Git
-reads, `parity_tally.load_fixtures`, `bench/liquid/check.py`, `read_text`,
-and an AST guard over `evaluate.py`, `parity_tally.py`, `liquid/check.py`,
-and `doc/icfp27/gen_numbers.py`), and CLI selection validation for
+reads, `invargent_rev` dirty-tree scope, `parity_tally.load_fixtures`,
+`bench/liquid/check.py`, `read_text`, and an AST guard over `evaluate.py`,
+`parity_tally.py`, `liquid/check.py`, and `doc/icfp27/gen_numbers.py`), and CLI selection validation for
 programs, tiers, solvers, recheck/render modes, `floor_division.py`, and
 `setup.sh` (one-solver modes, unsupported-platform exit rules, and argument
 refusal, run against stub tools on PATH).
@@ -6995,6 +6995,664 @@ class ToolOutputDecodingTest(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["text"], "∀n. n → n\n")
 
 
+class InvargentRevScopeTest(unittest.TestCase):
+    """Tests for evaluate.invargent_rev() dirty-tree detection."""
+
+    @contextlib.contextmanager
+    def _temp_git_repo(self, initial_files, *, prefix="invargent-rev-"):
+        git_env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith("GIT_")
+        }
+        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        git_env["GIT_CONFIG_SYSTEM"] = os.devnull
+        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=temp_parent()) as repo:
+            def git(*args):
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    env=git_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            def write_file(rel, content):
+                path = os.path.join(repo, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                return path
+
+            git("init")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            for rel, content in initial_files.items():
+                write_file(rel, content)
+            git("add", ".")
+            git("commit", "-m", "initial")
+            head = git("rev-parse", "HEAD")
+            with mock.patch.dict(os.environ, git_env, clear=True), \
+                 mock.patch.object(evaluate, "ROOT", repo):
+                yield repo, head, git, write_file
+
+    def test_invargent_rev_checks_compiler_harness_and_corpus(self):
+        initial = {
+            ".gitignore": "/examples/*.ml\n",
+            "dune": "v1\n",
+            "dune-project": "v1\n",
+            "src/Main.ml": "v1\n",
+            "bench/evaluate.py": "v1\n",
+            "bench/programs.tsv": "v1\n",
+            "bench/results/ablation.csv": "v1\n",
+            "examples/a.gadt": "v1\n",
+            "doc/paper.tex": "v1\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-rev-scope-") as (
+            repo, head, git, write_file
+        ):
+            dirty = f"{head} (uncommitted changes)"
+            self.assertEqual(evaluate.invargent_rev(), head)
+
+            for rel in (
+                "src/Main.ml",
+                "dune",
+                "dune-project",
+                "bench/evaluate.py",
+                "bench/programs.tsv",
+                "examples/a.gadt",
+            ):
+                with self.subTest(modified=rel):
+                    write_file(rel, "v2\n")
+                    try:
+                        self.assertEqual(evaluate.invargent_rev(), dirty)
+                    finally:
+                        git("checkout", "--", rel)
+                    self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Staged edits in bench/ must also mark the revision dirty.
+            with self.subTest(staged="bench/programs.tsv"):
+                write_file("bench/programs.tsv", "v2\n")
+                git("add", "bench/programs.tsv")
+                try:
+                    self.assertEqual(evaluate.invargent_rev(), dirty)
+                finally:
+                    git("reset", "--hard", "HEAD")
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Untracked files in evaluated trees still mark dirty even
+            # when user git config hides untracked files by default.
+            git("config", "status.showUntrackedFiles", "no")
+            for rel in (
+                "examples/a_exact.gadt",
+                "bench/floor/a.existential.edit.gadt",
+                "bench/results_extra.py",
+            ):
+                with self.subTest(untracked=rel):
+                    path = write_file(rel, "extra\n")
+                    try:
+                        self.assertEqual(evaluate.invargent_rev(), dirty)
+                    finally:
+                        os.remove(path)
+                    self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Custom --out inside bench/ (including glob metacharacters)
+            # excludes only the mode's own generated output filenames,
+            # leaving unrelated files in the same directory flagged.
+            for custom_rel in ("bench/run-a", "bench/run[1]"):
+                with self.subTest(custom_out=custom_rel):
+                    custom_dir = os.path.join(repo, custom_rel)
+                    excludes = evaluate.output_artifact_paths(
+                        custom_dir, ("ablation.csv", "ablation.md"),
+                    )
+                    write_file(os.path.join(custom_rel, "ablation.csv"), "a\n")
+                    write_file(os.path.join(custom_rel, "ablation.md"), "b\n")
+                    try:
+                        self.assertEqual(evaluate.invargent_rev(), dirty)
+                        self.assertEqual(
+                            evaluate.invargent_rev(exclude_paths=excludes),
+                            head,
+                        )
+                        unrelated = write_file(
+                            os.path.join(custom_rel, "unrelated.py"), "x\n"
+                        )
+                        try:
+                            self.assertEqual(
+                                evaluate.invargent_rev(exclude_paths=excludes),
+                                dirty,
+                            )
+                        finally:
+                            os.remove(unrelated)
+                    finally:
+                        shutil.rmtree(custom_dir)
+                    self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Generated outputs in bench/results/, ignored artifacts under
+            # examples/, and unrelated docs leave the revision clean.
+            write_file("bench/results/ablation.csv", "updated\n")
+            extra_out = write_file("bench/results/export_only.csv", "new\n")
+            ignored_ml = write_file("examples/a.ml", "(* generated *)\n")
+            write_file("doc/paper.tex", "v2\n")
+            try:
+                self.assertEqual(evaluate.invargent_rev(), head)
+            finally:
+                os.remove(extra_out)
+                os.remove(ignored_ml)
+                git("checkout", "--", "bench/results/ablation.csv", "doc/paper.tex")
+
+    def test_invargent_rev_symlink_exclusions(self):
+        initial = {
+            "src/Main.ml": "v1\n",
+            "bench/evaluate.py": "v1\n",
+            "bench/subdir/keep": "v1\n",
+            "bench/run-a/ablation.csv": "tracked\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-rev-symlink-") as (
+            repo, _initial_head, git, write_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-rev-outside-", dir=temp_parent()
+        ) as outside:
+            # Commit a leaf symlink pointing at bench/evaluate.py and an in-repo
+            # symlink pointing outside, so neither link itself dirties git status.
+            link_dir = os.path.join(repo, "bench", "run-link")
+            os.makedirs(link_dir)
+            os.symlink(
+                os.path.join("..", "evaluate.py"),
+                os.path.join(link_dir, "ablation.csv"),
+            )
+            outside_sub = os.path.join(outside, "work", "subdir")
+            os.makedirs(outside_sub)
+            os.symlink(outside_sub, os.path.join(repo, "out-link"))
+            git("add", "bench/run-link/ablation.csv", "out-link")
+            git("commit", "-m", "add symlinks")
+            head = git("rev-parse", "HEAD")
+            dirty = f"{head} (uncommitted changes)"
+            self.assertEqual(evaluate.invargent_rev(), head)
+
+            # A committed leaf symlink at an excluded output path must not
+            # exempt edits to its target.
+            with self.subTest(case="committed-leaf-symlink"):
+                write_file("bench/evaluate.py", "v2\n")
+                try:
+                    excludes = evaluate.output_artifact_paths(
+                        link_dir, ("ablation.csv", "ablation.md"),
+                    )
+                    self.assertEqual(
+                        evaluate.invargent_rev(exclude_paths=excludes), dirty
+                    )
+                finally:
+                    git("checkout", "--", "bench/evaluate.py")
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Outside symlink into checkout followed by `..` writes into
+            # checkout/bench/run-b, so those outputs must be excluded.
+            with self.subTest(case="outside-symlink-dotdot-into-checkout"):
+                in_link = os.path.join(outside, "in-link")
+                os.symlink(os.path.join(repo, "bench", "subdir"), in_link)
+                out_via_link = os.path.join(in_link, "..", "run-b")
+                excludes = evaluate.output_artifact_paths(
+                    out_via_link, ("ablation.csv", "ablation.md"),
+                )
+                write_file("bench/run-b/ablation.csv", "a\n")
+                write_file("bench/run-b/ablation.md", "b\n")
+                try:
+                    self.assertEqual(evaluate.invargent_rev(), dirty)
+                    self.assertEqual(
+                        evaluate.invargent_rev(exclude_paths=excludes), head
+                    )
+                finally:
+                    shutil.rmtree(os.path.join(repo, "bench", "run-b"))
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+            # In-checkout symlink pointing outside followed by `..` resolves
+            # outside the checkout, so it must not exempt checkout/bench/run-a.
+            with self.subTest(case="checkout-symlink-dotdot-outside"):
+                out_via_link = os.path.join(repo, "out-link", "..", "bench", "run-a")
+                excludes = evaluate.output_artifact_paths(
+                    out_via_link, ("ablation.csv", "ablation.md"),
+                )
+                write_file("bench/run-a/ablation.csv", "edited\n")
+                try:
+                    self.assertEqual(
+                        evaluate.invargent_rev(exclude_paths=excludes), dirty
+                    )
+                finally:
+                    git("checkout", "--", "bench/run-a/ablation.csv")
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+    def test_invargent_rev_fails_closed_on_git_status_error(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-git-err-", dir=temp_parent()
+        ) as fake_bin:
+            fake_git = os.path.join(fake_bin, "git")
+            with open(fake_git, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    "if sys.argv[1] == 'rev-parse':\n"
+                    "    sys.stdout.buffer.write(b'deadbeef\\n')\n"
+                    "elif sys.argv[1] == 'status':\n"
+                    "    sys.exit(128)\n"
+                )
+            os.chmod(fake_git, 0o755)
+            path_env = fake_bin + os.pathsep + os.environ.get("PATH", "")
+            with mock.patch.dict(os.environ, {"PATH": path_env}):
+                self.assertEqual(
+                    evaluate.invargent_rev(), "deadbeef (uncommitted changes)"
+                )
+
+    def test_recheck_accepts_custom_out_inside_bench(self):
+        initial = {
+            "src/Main.ml": "()\n",
+            "bench/evaluate.py": "# harness\n",
+            "bench/subdir/keep": "v1\n",
+            "examples/demo.gadt": "let x = 1\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-recheck-custom-out-") as (
+            repo, head, _git, write_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-recheck-link-", dir=temp_parent()
+        ) as outside:
+            fake_exe = os.path.join(repo, "_build", "invargent")
+            os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
+            with open(fake_exe, "wb") as f:
+                f.write(b"fake-bin")
+            bin_hash = evaluate.file_sha256(fake_exe)
+            box = evaluate.current_box()
+
+            custom_dir = os.path.join(repo, "bench", "run-a")
+            os.makedirs(custom_dir)
+            csv_path = os.path.join(custom_dir, "ablation.csv")
+            write_file("bench/run-a/ablation.md", "# Ablation\n")
+            in_link = os.path.join(outside, "in-link")
+            os.symlink(os.path.join(repo, "bench", "subdir"), in_link)
+            csv_via_link = os.path.join(in_link, "..", "run-a", "ablation.csv")
+
+            with mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
+                 mock.patch.object(evaluate, "EXE", fake_exe), \
+                 mock.patch.object(evaluate, "strategies", return_value=["strat_a"]):
+                _, fixture_hash = evaluate.read_fixture("demo")
+                with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                    for line in (
+                        f"invargent: {head}",
+                        f"compiler_sha256: {bin_hash}",
+                        f"box: {box}",
+                        "strategies: strat_a",
+                        "ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS),
+                        "ablation_mode: reached",
+                        "limit: InvarGenT 180 s per run, 1 runs in parallel",
+                    ):
+                        f.write(f"# {line}\n")
+                    w = csv.DictWriter(f, fieldnames=list(evaluate.ABLATION_REQUIRED_COLS))
+                    w.writeheader()
+                    w.writerow({
+                        "program": "demo",
+                        "tier": "sprint",
+                        "strategy": "none",
+                        "outcome": "accepts",
+                        "time": "0.01",
+                        "baseline": "accepts",
+                        "baseline_time": "0.01",
+                        "detail": "reached: strat_a",
+                        "budget_hints": "",
+                        "flags": "",
+                        "fixture_sha256": fixture_hash,
+                        "tags": "",
+                    })
+
+                by_name = {"demo": ("demo", "sprint", "", "", "")}
+                evaluate.verify_ablation_inputs(csv_path, by_name)
+                evaluate.verify_ablation_inputs(csv_via_link, by_name)
+
+                # An unrelated file in the same custom directory must still fail.
+                unrelated = write_file("bench/run-a/unrelated.py", "x = 1\n")
+                try:
+                    with self.assertRaises(SystemExit) as caught:
+                        evaluate.verify_ablation_inputs(csv_path, by_name)
+                    self.assertIn("compiler revision mismatch", str(caught.exception))
+                finally:
+                    os.remove(unrelated)
+
+    def test_floor_division_and_parity_tally_exclude_own_outputs(self):
+        demo_src = (
+            'external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"\n'
+            'let half x = div2 x\n'
+        )
+        tracked_floor = "(* tracked floor variant *)\n"
+        initial = {
+            "src/Main.ml": "()\n",
+            "bench/evaluate.py": "# harness\n",
+            "bench/floor/demo.universal.gadt": tracked_floor,
+            "examples/demo.gadt": demo_src,
+        }
+        with self._temp_git_repo(initial, prefix="invargent-writers-out-") as (
+            repo, head, _git, write_file
+        ):
+            dirty = f"{head} (uncommitted changes)"
+            fake_exe = os.path.join(repo, "_build", "invargent")
+            os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
+            with open(fake_exe, "wb") as f:
+                f.write(b"fake-bin")
+            examples_dir = os.path.join(repo, "examples")
+            floor_dir = os.path.join(repo, "bench", "floor")
+
+            # Consecutive floor_division.py --out --emit runs into bench/run-floor
+            # emit both variants and stay clean; an unrelated file marks dirty.
+            with self.subTest(writer="floor_division"):
+                floor_out = os.path.join(repo, "bench", "run-floor")
+                floor_csv = os.path.join(floor_out, "floor_division.csv")
+                emitted_ex = os.path.join(floor_out, "demo.existential.gadt")
+                emitted_univ = os.path.join(floor_out, "demo.universal.gadt")
+                fake_floor_res = {
+                    "outcome": "accepts",
+                    "time": "0.01",
+                    "annotations": 0,
+                    "fixture_sha256": "0" * 64,
+                    "signature": ["val half : Int"],
+                    "message": "",
+                }
+                floor_argv = [
+                    "floor_division.py", "--no-build",
+                    "--out", floor_out, "--emit", floor_out, "demo",
+                ]
+                try:
+                    with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                         mock.patch.object(evaluate, "EXE", fake_exe), \
+                         mock.patch.object(floor_division, "FLOOR", floor_dir), \
+                         mock.patch.object(
+                             floor_division, "baseline_source_path",
+                             side_effect=lambda name, examples_dir=None: os.path.join(
+                                 examples_dir or os.path.join(repo, "examples"),
+                                 name + ".gadt",
+                             ),
+                         ), \
+                         mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
+                         mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
+                         mock.patch.object(floor_division, "run_one", return_value=fake_floor_res), \
+                         mock.patch.object(floor_division.shutil, "which", return_value="/usr/bin/z3"), \
+                         mock.patch.object(sys, "argv", floor_argv), \
+                         contextlib.redirect_stderr(io.StringIO()):
+                        floor_division.main()
+                        self.assertTrue(os.path.exists(emitted_ex))
+                        self.assertTrue(os.path.exists(emitted_univ))
+                        header1, _, _ = evaluate.read_csv_with_header(floor_csv)
+                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head)
+
+                        floor_division.main()
+                        header2, _, _ = evaluate.read_csv_with_header(floor_csv)
+                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
+
+                        unrelated = write_file("bench/run-floor/unrelated.py", "x = 1\n")
+                        try:
+                            floor_division.main()
+                            header3, _, _ = evaluate.read_csv_with_header(floor_csv)
+                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty)
+                        finally:
+                            os.remove(unrelated)
+                finally:
+                    if os.path.exists(floor_out):
+                        shutil.rmtree(floor_out)
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+            # floor_division.py --emit must refuse corpus directories before writing.
+            with self.subTest(writer="floor_division_emit_collision"):
+                floor_out = os.path.join(repo, "bench", "run-floor-bad")
+                tracked_path = os.path.join(floor_dir, "demo.universal.gadt")
+                for bad_emit in (floor_dir, examples_dir):
+                    err = io.StringIO()
+                    with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                         mock.patch.object(evaluate, "EXE", fake_exe), \
+                         mock.patch.object(floor_division, "FLOOR", floor_dir), \
+                         mock.patch.object(
+                             floor_division, "baseline_source_path",
+                             side_effect=lambda name, examples_dir=None: os.path.join(
+                                 examples_dir or os.path.join(repo, "examples"),
+                                 name + ".gadt",
+                             ),
+                         ), \
+                         mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
+                         mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
+                         mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
+                         mock.patch.object(floor_division, "run_one", side_effect=AssertionError("must not run compiler")), \
+                         mock.patch.object(sys, "argv", [
+                             "floor_division.py", "--no-build",
+                             "--out", floor_out, "--emit", bad_emit, "demo",
+                         ]), \
+                         contextlib.redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as caught:
+                            floor_division.main()
+                    self.assertNotEqual(caught.exception.code, 0)
+                    self.assertIn("aliases input or protected directory", err.getvalue())
+                    self.assertEqual(read_text(tracked_path), tracked_floor)
+                    self.assertFalse(os.path.exists(os.path.join(examples_dir, "demo.existential.gadt")))
+
+            # Consecutive parity_tally.py runs into bench/run-parity/parity.csv
+            # stay clean; an unrelated file beside the CSV marks it dirty.
+            with self.subTest(writer="parity_tally"):
+                parity_out = os.path.join(repo, "bench", "run-parity", "parity.csv")
+                fake_fixture = {
+                    "program": "demo",
+                    "scope": "bench",
+                    "tier": "sprint",
+                    "flags": "",
+                    "target": "examples/demo.gadti.target",
+                }
+                fake_pair = {col: "" for col in parity_tally.CSV_COLUMNS}
+                fake_pair.update({
+                    "program": "demo",
+                    "in_suite": "active",
+                    "in_manifest": "1",
+                    "outcome": "match_accept",
+                    "old_outcome": "accepts",
+                    "new_outcome": "accepts",
+                    "fixture_sha256": "0" * 64,
+                })
+                try:
+                    with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                         mock.patch.object(evaluate, "EXE", fake_exe), \
+                         mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                         mock.patch.object(parity_tally, "run_fixture_pair", return_value=fake_pair), \
+                         contextlib.redirect_stdout(io.StringIO()), \
+                         contextlib.redirect_stderr(io.StringIO()):
+                        rc1 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
+                        self.assertEqual(rc1, 0)
+                        header1, _, _ = evaluate.read_csv_with_header(parity_out)
+                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head)
+
+                        rc2 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
+                        self.assertEqual(rc2, 0)
+                        header2, _, _ = evaluate.read_csv_with_header(parity_out)
+                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
+
+                        unrelated = write_file("bench/run-parity/unrelated.py", "x = 1\n")
+                        try:
+                            rc3 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
+                            self.assertEqual(rc3, 0)
+                            header3, _, _ = evaluate.read_csv_with_header(parity_out)
+                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty)
+                        finally:
+                            os.remove(unrelated)
+                finally:
+                    parity_dir = os.path.dirname(parity_out)
+                    if os.path.exists(parity_dir):
+                        shutil.rmtree(parity_dir)
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+    def test_parity_tally_refuses_out_aliasing_inputs(self):
+        main_src = "let () = () (* compiler source *)\n"
+        initial = {
+            "src/Main.ml": main_src,
+            "bench/evaluate.py": "# harness\n",
+            "examples/demo.gadt": "let x = 1\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-parity-alias-") as (
+            repo, _head, _git, write_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-parity-ext-", dir=temp_parent()
+        ) as outside:
+            fake_exe = os.path.join(repo, "_build", "invargent")
+            os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
+            with open(fake_exe, "wb") as f:
+                f.write(b"fake-bin")
+            examples_dir = os.path.join(repo, "examples")
+            fake_fixture = {
+                "program": "demo",
+                "scope": "bench",
+                "tier": "sprint",
+                "flags": "",
+                "target": "examples/demo.gadti.target",
+            }
+
+            edited_fixture = "let x = 2 (* local edit *)\n"
+            demo_gadt = write_file("examples/demo.gadt", edited_fixture)
+            counts_content = "old\tdemo\tInvarGenT:case\t40\t12\n"
+            counts_path = write_file("bench/run-a/counts.tsv", counts_content)
+            symlink_to_gadt = os.path.join(repo, "bench", "run-a", "demo-link.csv")
+            os.symlink(demo_gadt, symlink_to_gadt)
+
+            # Compiler-source collision vectors (all singly linked so no case
+            # is masked by the st_nlink > 1 check):
+            main_ml = os.path.join(repo, "src", "Main.ml")
+            # 1. File symlink inside src/ pointing outside the tree, tested via
+            #    the link, a two-hop link through bench/, AND the external target directly.
+            ext_src_content = "let external_val = 42\n"
+            ext_src = os.path.join(outside, "External.ml")
+            with open(ext_src, "w", encoding="utf-8") as f:
+                f.write(ext_src_content)
+            linked_src = os.path.join(repo, "src", "Linked.ml")
+            os.symlink(ext_src, linked_src)
+            two_hop_src = os.path.join(repo, "bench", "run-a", "two-hop.csv")
+            os.symlink(linked_src, two_hop_src)
+            # 2. Directory symlink inside src/ pointing to a shared search dir,
+            #    tested via both src/search/Search.ml and the external path directly.
+            ext_search_dir = os.path.join(outside, "shared-search")
+            os.makedirs(ext_search_dir)
+            ext_search_content = "let search = 1\n"
+            ext_search_ml = os.path.join(ext_search_dir, "Search.ml")
+            with open(ext_search_ml, "w", encoding="utf-8") as f:
+                f.write(ext_search_content)
+            os.symlink(ext_search_dir, os.path.join(repo, "src", "search"))
+            src_search_ml = os.path.join(repo, "src", "search", "Search.ml")
+            # 3. Directory alias to src/ (and literal SRC/Main.ml on
+            #    case-insensitive filesystems such as APFS).
+            alias_src_dir = os.path.join(outside, "SRC")
+            os.symlink(os.path.join(repo, "src"), alias_src_dir)
+            alias_main = os.path.join(alias_src_dir, "Main.ml")
+
+            singly_linked_cases = [
+                ("tracked-fixture", ["--no-build", "--out", demo_gadt, "demo"], demo_gadt, edited_fixture),
+                (
+                    "suite-pass-counts",
+                    ["--no-build", "--suite-pass-counts", counts_path, "--out", counts_path, "demo"],
+                    counts_path,
+                    counts_content,
+                ),
+                (
+                    "symlink-to-fixture",
+                    ["--no-build", "--out", symlink_to_gadt, "demo"],
+                    demo_gadt,
+                    edited_fixture,
+                ),
+                (
+                    "symlinked-compiler-source-via-link",
+                    ["--no-build", "--out", linked_src, "demo"],
+                    ext_src,
+                    ext_src_content,
+                ),
+                (
+                    "symlinked-compiler-source-via-target",
+                    ["--no-build", "--out", ext_src, "demo"],
+                    ext_src,
+                    ext_src_content,
+                ),
+                (
+                    "two-hop-symlink-through-src",
+                    ["--no-build", "--out", two_hop_src, "demo"],
+                    ext_src,
+                    ext_src_content,
+                ),
+                (
+                    "symlinked-src-subdir-via-src",
+                    ["--no-build", "--out", src_search_ml, "demo"],
+                    ext_search_ml,
+                    ext_search_content,
+                ),
+                (
+                    "symlinked-src-subdir-via-target",
+                    ["--no-build", "--out", ext_search_ml, "demo"],
+                    ext_search_ml,
+                    ext_search_content,
+                ),
+                (
+                    "dir-alias-to-src",
+                    ["--no-build", "--out", alias_main, "demo"],
+                    main_ml,
+                    main_src,
+                ),
+            ]
+            upper_main = os.path.join(repo, "SRC", "Main.ml")
+            if os.path.exists(upper_main):
+                singly_linked_cases.append((
+                    "case-insensitive-SRC-Main",
+                    ["--no-build", "--out", upper_main, "demo"],
+                    main_ml,
+                    main_src,
+                ))
+
+            with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                 mock.patch.object(evaluate, "EXE", fake_exe), \
+                 mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                 mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
+                 mock.patch.object(parity_tally, "run_fixture_pair", side_effect=AssertionError("must not run compiler")):
+                for label, argv, preserved_path, expected_content in singly_linked_cases:
+                    with self.subTest(case=label):
+                        self.assertEqual(os.lstat(preserved_path).st_nlink, 1)
+                        err = io.StringIO()
+                        with contextlib.redirect_stdout(io.StringIO()), \
+                             contextlib.redirect_stderr(err):
+                            rc = parity_tally.main(argv)
+                        self.assertNotEqual(rc, 0)
+                        self.assertIn("aliases tally input", err.getvalue())
+                        self.assertNotIn("multiply linked file", err.getvalue())
+                        self.assertEqual(read_text(preserved_path), expected_content)
+
+                # Create each hard link only inside its own case so singly linked
+                # controls above cannot be masked by st_nlink > 1.
+                hardlink_cases = [
+                    (
+                        "hardlink-to-counts",
+                        counts_path,
+                        os.path.join(repo, "bench", "run-a", "counts-hardlink.csv"),
+                        ["--no-build", "--suite-pass-counts", counts_path, "--out",
+                         os.path.join(repo, "bench", "run-a", "counts-hardlink.csv"), "demo"],
+                        counts_content,
+                    ),
+                    (
+                        "hardlink-to-compiler-source",
+                        main_ml,
+                        os.path.join(repo, "bench", "parity-from-main.csv"),
+                        ["--no-build", "--out",
+                         os.path.join(repo, "bench", "parity-from-main.csv"), "demo"],
+                        main_src,
+                    ),
+                ]
+                for label, target_path, link_path, argv, expected_content in hardlink_cases:
+                    with self.subTest(case=label):
+                        os.link(target_path, link_path)
+                        try:
+                            err = io.StringIO()
+                            with contextlib.redirect_stdout(io.StringIO()), \
+                                 contextlib.redirect_stderr(err):
+                                rc = parity_tally.main(argv)
+                            self.assertNotEqual(rc, 0)
+                            self.assertIn("multiply linked file", err.getvalue())
+                            self.assertEqual(read_text(target_path), expected_content)
+                        finally:
+                            os.remove(link_path)
+
+
 class TestSetupSh(unittest.TestCase):
     """Tests for bench/setup.sh using isolated stub tools on PATH."""
 
@@ -7389,6 +8047,285 @@ class TestSetupSh(unittest.TestCase):
                     self.assertIn(target, proc.stderr)
                     self.assertNotIn("installed ", proc.stdout)
                     self.assertFalse(os.path.exists(os.path.join(target, binary)))
+
+    @staticmethod
+    def _write_solver_archive(path, fmt, member_name, payload_bytes):
+        if fmt == "gz":
+            with open(path, "wb") as f:
+                f.write(gzip.compress(payload_bytes))
+        else:
+            with tarfile.open(path, "w:bz2") as tf:
+                info = tarfile.TarInfo(name=member_name)
+                info.size = len(payload_bytes)
+                info.mode = 0o755
+                tf.addfile(info, io.BytesIO(payload_bytes))
+
+    def test_prefix_reused_without_redownload(self):
+        curl_copy_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'cp "$STUB_ARCHIVE" "$out"\n'
+        )
+        sha_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
+        )
+        cases = (
+            (
+                "--eldarica",
+                "eldarica",
+                "eld",
+                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
+                "Eldarica v2.3",
+                "Eldarica v2.2",
+                "gz",
+            ),
+            (
+                "--golem",
+                "golem",
+                "golem",
+                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
+                "Golem 0.9.0",
+                "Golem 0.8.0",
+                "tar.bz2",
+            ),
+        )
+
+        for flag, label, binary, expected_sha, banner, old_banner, fmt in cases:
+            # 1. Second run before $PREFIX is on PATH reuses $PREFIX/<bin> and
+            # does not invoke curl again.
+            with self.subTest(flag=flag, case="second_run_no_redownload"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    archive = os.path.join(td, f"payload.{fmt}")
+                    self._write_solver_archive(
+                        archive, fmt, binary,
+                        f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
+                    )
+                    stubs = {"curl": curl_copy_stub, "sha256sum": sha_stub}
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+                    )
+                    env["STUB_ARCHIVE"] = archive
+                    env["STUB_SHA256"] = expected_sha
+                    target = os.path.join(prefix, binary)
+
+                    first = self._run_setup(script, env, flag)
+                    self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                    self.assertIn(f"{label}: installed {banner} as {target}", first.stdout)
+                    self.assertEqual(len(read_text(call_log).splitlines()), 1)
+
+                    os.unlink(call_log)
+                    second = self._run_setup(script, env, flag)
+                    self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+                    self.assertIn(f"{label}: {banner} at {target}", second.stdout)
+                    self.assertNotIn("installed ", second.stdout)
+                    self.assertNotIn("comes first on PATH", second.stdout)
+                    self.assertIn(f"Add {prefix} to PATH for the solvers.", second.stdout)
+                    self.assertFalse(os.path.exists(call_log))
+
+            # 2. Working binary in $PREFIX off PATH is also accepted on an
+            # unsupported platform without failing or downloading.
+            with self.subTest(flag=flag, case="unsupported_platform_uses_prefix"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Linux", "arm64"),
+                    )
+                    self._write_stub(
+                        prefix, binary,
+                        f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n",
+                    )
+                    target = os.path.join(prefix, binary)
+                    proc = self._run_setup(script, env, flag)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f"{label}: {banner} at {target}", proc.stdout)
+                    self.assertNotIn("comes first on PATH", proc.stdout)
+                    self.assertFalse(os.path.exists(call_log))
+
+            # 3. Wrong-version binary in $PREFIX off PATH is not reused.
+            with self.subTest(flag=flag, case="wrong_version_in_prefix_redownloads"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"),
+                    )
+                    self._write_stub(
+                        prefix, binary,
+                        f"#!/usr/bin/env bash\nprintf '{old_banner}\\n'\n",
+                    )
+                    proc = self._run_setup(script, env, flag)
+                    self.assertEqual(proc.returncode, 99, proc.stdout + proc.stderr)
+                    self.assertTrue(os.path.exists(call_log))
+
+    def test_path_shadowing_notice(self):
+        curl_copy_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "curl %s\\n" "$*" >> "$STUB_LOG"\n'
+            'out=""\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi\n'
+            'done\n'
+            'cp "$STUB_ARCHIVE" "$out"\n'
+        )
+        sha_stub = (
+            "#!/usr/bin/env bash\n"
+            'printf "%s  %s\\n" "$STUB_SHA256" "$1"\n'
+        )
+        cases = (
+            (
+                "--eldarica",
+                "eldarica",
+                "eld",
+                "8b2d01a7abe5aaa56bf07f3cf657634ca708314844cef2c8f8b92ac1b72ccb93",
+                "Eldarica v2.3",
+                "Eldarica v2.2",
+                "gz",
+            ),
+            (
+                "--golem",
+                "golem",
+                "golem",
+                "a8b9df27a875e24aca8698bcf8a1fd3dbcaf1847d04ede70e1d33f8f02d70afc",
+                "Golem 0.9.0",
+                "Golem 0.8.0",
+                "tar.bz2",
+            ),
+        )
+
+        for flag, label, binary, expected_sha, banner, old_banner, fmt in cases:
+            # 1. Older binary on PATH shadows a working $PREFIX/<bin>, both when
+            # $PREFIX is absent from PATH and when $PREFIX trails on PATH.
+            for path_mode in ("prefix_absent", "prefix_after"):
+                with self.subTest(flag=flag, case=path_mode):
+                    with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                        old_stub = f"#!/usr/bin/env bash\nprintf '{old_banner}\\n'\n"
+                        script, env, prefix, call_log = self._make_env(
+                            td, uname_pair=("Darwin", "arm64"), stubs={binary: old_stub},
+                        )
+                        bin_dir = os.path.join(td, "bin")
+                        if path_mode == "prefix_after":
+                            env["PATH"] = f"{bin_dir}:{prefix}"
+                        self._write_stub(
+                            prefix, binary,
+                            f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n",
+                        )
+                        proc = self._run_setup(script, env, flag)
+                        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertIn(f"{label}: {banner} at {os.path.join(prefix, binary)}", proc.stdout)
+                        self.assertIn(
+                            f"{label}: {os.path.join(bin_dir, binary)} comes first on PATH; "
+                            f"put {prefix} ahead of it.",
+                            proc.stdout,
+                        )
+                        if path_mode == "prefix_absent":
+                            self.assertIn(f"Add {prefix} to PATH for the solvers.", proc.stdout)
+                        else:
+                            self.assertNotIn("Add ", proc.stdout)
+                        self.assertFalse(os.path.exists(call_log))
+
+            # 2. Fresh install into $PREFIX warns when an older PATH binary still
+            # precedes $PREFIX, and stays quiet when $PREFIX already comes first.
+            for prefix_first in (False, True):
+                with self.subTest(flag=flag, case=f"fresh_install_prefix_first_{prefix_first}"):
+                    with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                        archive = os.path.join(td, f"payload.{fmt}")
+                        self._write_solver_archive(
+                            archive, fmt, binary,
+                            f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n".encode("utf-8"),
+                        )
+                        stubs = {
+                            binary: f"#!/usr/bin/env bash\nprintf '{old_banner}\\n'\n",
+                            "curl": curl_copy_stub,
+                            "sha256sum": sha_stub,
+                        }
+                        script, env, prefix, _ = self._make_env(
+                            td, uname_pair=("Darwin", "arm64"),
+                            prefix_on_path=prefix_first, stubs=stubs,
+                        )
+                        bin_dir = os.path.join(td, "bin")
+                        env["STUB_ARCHIVE"] = archive
+                        env["STUB_SHA256"] = expected_sha
+                        proc = self._run_setup(script, env, flag)
+                        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertIn(
+                            f"{label}: installed {banner} as {os.path.join(prefix, binary)}",
+                            proc.stdout,
+                        )
+                        notice = (
+                            f"{label}: {os.path.join(bin_dir, binary)} comes first on PATH; "
+                            f"put {prefix} ahead of it."
+                        )
+                        if prefix_first:
+                            self.assertNotIn("comes first on PATH", proc.stdout)
+                        else:
+                            self.assertIn(notice, proc.stdout)
+
+            # 3. Working binary on PATH does not warn even when $PREFIX also has one.
+            with self.subTest(flag=flag, case="working_path_no_warning"):
+                with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                    ok_stub = f"#!/usr/bin/env bash\nprintf '{banner}\\n'\n"
+                    script, env, prefix, call_log = self._make_env(
+                        td, uname_pair=("Darwin", "arm64"), stubs={binary: ok_stub},
+                    )
+                    self._write_stub(prefix, binary, ok_stub)
+                    bin_dir = os.path.join(td, "bin")
+                    proc = self._run_setup(script, env, flag)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f"{label}: {banner} at {os.path.join(bin_dir, binary)}", proc.stdout)
+                    self.assertNotIn("comes first on PATH", proc.stdout)
+                    self.assertFalse(os.path.exists(call_log))
+
+        # 4. --solvers emits the same shadowing notice across z3, Eldarica, and Golem.
+        with self.subTest(case="solvers_all_three_shadowed"):
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                stubs = {
+                    "z3": "#!/usr/bin/env bash\nprintf 'Z3 version 4.13.0 - 64 bit\\n'\n",
+                    "eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.2\\n'\n",
+                    "golem": "#!/usr/bin/env bash\nprintf 'Golem 0.8.0\\n'\n",
+                }
+                script, env, prefix, call_log = self._make_env(
+                    td, uname_pair=("Darwin", "arm64"), stubs=stubs,
+                )
+                bin_dir = os.path.join(td, "bin")
+                self._write_stub(prefix, "z3", "#!/usr/bin/env bash\nprintf 'Z3 version 5.4.1 - 64 bit\\n'\n")
+                self._write_stub(prefix, "eld", "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n")
+                self._write_stub(prefix, "golem", "#!/usr/bin/env bash\nprintf 'Golem 0.9.0\\n'\n")
+                proc = self._run_setup(script, env, "--solvers")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                for label, binary in (("z3", "z3"), ("eldarica", "eld"), ("golem", "golem")):
+                    self.assertIn(
+                        f"{label}: {os.path.join(bin_dir, binary)} comes first on PATH; "
+                        f"put {prefix} ahead of it.",
+                        proc.stdout,
+                    )
+                self.assertFalse(os.path.exists(call_log))
+
+        # 5. Invoking setup.sh with `bash +h` (hashing disabled) still succeeds
+        # and emits the shadowing notice without aborting on `hash -r`.
+        with self.subTest(case="bash_plus_h_shadowing"):
+            with tempfile.TemporaryDirectory(dir=temp_parent()) as td:
+                script, env, prefix, call_log = self._make_env(
+                    td,
+                    uname_pair=("Darwin", "arm64"),
+                    stubs={"eld": "#!/usr/bin/env bash\nprintf 'Eldarica v2.2\\n'\n"},
+                )
+                bin_dir = os.path.join(td, "bin")
+                self._write_stub(
+                    prefix, "eld", "#!/usr/bin/env bash\nprintf 'Eldarica v2.3\\n'\n",
+                )
+                proc = subprocess.run(
+                    ["bash", "+h", script, "--eldarica"],
+                    env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(
+                    f"eldarica: {os.path.join(bin_dir, 'eld')} comes first on PATH; "
+                    f"put {prefix} ahead of it.",
+                    proc.stdout,
+                )
+                self.assertFalse(os.path.exists(call_log))
 
 
 if __name__ == "__main__":

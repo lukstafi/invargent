@@ -128,8 +128,14 @@ Only the Python standard library is needed. Every tool-capturing subprocess
 call reads raw bytes and decodes them as UTF-8 with `backslashreplace` and
 normalized LF newlines through `decode_output`, independent of locale, on
 both normal and timeout paths; `run_split` encodes `str` `stdin` as UTF-8.
-`invargent_rev` inspects `git status --porcelain -- src` as bytes so
-non-UTF-8 filenames do not fail. Every output text file is written as UTF-8,
+`invargent_rev` inspects `git status --porcelain --untracked-files=normal`
+over `dune`, `dune-project`, `src`, `bench`, and `examples` (excluding
+`bench/results`, the default output directory, plus the active `--out`
+mode's own generated output filenames when `--out` lies inside the checkout)
+as raw bytes so non-UTF-8 filenames do not fail, uncommitted edits in
+compiler, harness, or corpus inputs mark the revision dirty, and a non-zero
+exit fails closed; edits inside `bench/results` or outside those paths (such
+as `doc/` or `jca/`) do not. Every output text file is written as UTF-8,
 while tracked input and artifact readers stay strict UTF-8.
 
 With --export-only, the script runs the manifest's compiler command once
@@ -212,6 +218,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1970,7 +1977,11 @@ def verify_ablation_inputs(path, by_name):
         missing_meta = [k for k in ABLATION_REQUIRED_META if not meta.get(k)]
         if missing_meta:
             errors.append("missing provenance header keys: %s" % ", ".join(missing_meta))
-    cur_rev = invargent_rev()
+    cur_rev = invargent_rev(
+        exclude_paths=output_artifact_paths(
+            os.path.dirname(path), ("ablation.csv", "ablation.md"),
+        ),
+    )
     if meta.get("invargent") and meta["invargent"] != cur_rev:
         errors.append("compiler revision mismatch: recorded %r, current %r"
                       % (meta["invargent"], cur_rev))
@@ -2187,21 +2198,212 @@ def split_strategies(value):
     return [s.strip() for s in value.split(",") if s.strip()]
 
 
-def invargent_rev():
+# Paths whose uncommitted edits change the compiler, harness, or evaluated
+# corpus. `bench/results` holds generated outputs (including `ablation.csv`
+# immediately verified by `--recheck`) and is excluded so writing results does
+# not mark subsequent runs dirty.
+REV_STATUS_PATHSPECS = (
+    "dune",
+    "dune-project",
+    "src",
+    "bench",
+    "examples",
+    ":(exclude)bench/results",
+)
+
+
+def output_artifact_paths(out_dir, filenames):
+    """Paths of the generated output files for one run under `out_dir`."""
+    return tuple(os.path.join(out_dir, name) for name in filenames)
+
+
+def _path_variants(path):
+    """Yield the unfollowed path, every intermediate symlink target, and realpath."""
+    seen = set()
+    cur = path
+    for _ in range(40):
+        parent_raw, name = os.path.split(cur)
+        if name in ("", ".", ".."):
+            break
+        candidate = os.path.join(os.path.realpath(parent_raw or "."), name)
+        if candidate in seen:
+            break
+        seen.add(candidate)
+        yield candidate
+        if not os.path.islink(candidate):
+            break
+        link_target = os.readlink(candidate)
+        cur = (link_target if os.path.isabs(link_target)
+               else os.path.join(os.path.dirname(candidate), link_target))
+    resolved = os.path.realpath(path)
+    if resolved not in seen:
+        yield resolved
+
+
+def _ancestors_hit_dir(path, directory):
+    """Whether `path` or any ancestor directory refers to `directory`."""
+    dir_exists = os.path.exists(directory)
+    cur = path
+    while True:
+        if dir_exists and os.path.exists(cur):
+            try:
+                if os.path.samefile(cur, directory):
+                    return True
+            except OSError:
+                pass
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    try:
+        rel = os.path.relpath(path, os.path.realpath(directory))
+    except ValueError:
+        return False
+    return rel != ".." and not rel.startswith(".." + os.sep)
+
+
+def _aliases_file(out_path, input_path):
+    """Whether writing `out_path` would overwrite `input_path`."""
+    in_real = os.path.realpath(input_path)
+    for candidate in _path_variants(out_path):
+        if candidate == in_real:
+            return True
+        if os.path.exists(candidate) and os.path.exists(in_real):
+            try:
+                if os.path.samefile(candidate, in_real):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def _expand_protected_trees(protected_dirs):
+    """Expand `protected_dirs` with resolved targets of symlinks inside them.
+
+    Returns `(dirs, files)` covering every protected directory, every resolved
+    symlinked directory reachable from those trees, and the resolved target of
+    every non-directory symlink inside them.
+    """
+    dirs = []
+    files = []
+    seen_dirs = set()
+    stack = []
+    for tree in protected_dirs:
+        dirs.append(tree)
+        real_tree = os.path.realpath(tree)
+        if real_tree != tree:
+            dirs.append(real_tree)
+        if os.path.isdir(real_tree):
+            stack.append(real_tree)
+    while stack:
+        cur = stack.pop()
+        try:
+            st = os.stat(cur)
+        except OSError:
+            continue
+        key = (st.st_dev, st.st_ino)
+        if key in seen_dirs:
+            continue
+        seen_dirs.add(key)
+        try:
+            with os.scandir(cur) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        target = os.path.realpath(entry.path)
+                        if os.path.isdir(target):
+                            dirs.append(target)
+                            stack.append(target)
+                        else:
+                            files.append(target)
+                    elif entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+        except OSError:
+            continue
+    return dirs, files
+
+
+def _check_output_collision(out_path, inputs, exp_dirs, exp_files):
+    for candidate in _path_variants(out_path):
+        try:
+            st = os.lstat(candidate)
+        except OSError:
+            st = None
+        if st is not None and not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
+            return f"multiply linked file ({candidate})"
+        for tree in exp_dirs:
+            if _ancestors_hit_dir(candidate, tree):
+                return tree
+    for inp in (*inputs, *exp_files):
+        if _aliases_file(out_path, inp):
+            return inp
+    return None
+
+
+def find_output_collision(out_path, *, inputs=(), protected_dirs=()):
+    """Return a conflicting input or reason if writing `out_path` is unsafe, else None.
+
+    Checks the supplied path's ancestry, intermediate symlink hops, and resolved
+    destination using filesystem identity (`os.path.samefile`) against `inputs`,
+    `protected_dirs`, and the resolved targets of symlinks inside `protected_dirs`,
+    and refuses multiply linked non-directory files (`st_nlink > 1`).
+    """
+    exp_dirs, exp_files = _expand_protected_trees(protected_dirs)
+    return _check_output_collision(out_path, inputs, exp_dirs, exp_files)
+
+
+def find_any_output_collision(output_paths, *, inputs=(), protected_dirs=()):
+    """Return `(out_path, reason)` for the first unsafe path in `output_paths`, else None."""
+    exp_dirs, exp_files = _expand_protected_trees(protected_dirs)
+    for out_path in output_paths:
+        reason = _check_output_collision(out_path, inputs, exp_dirs, exp_files)
+        if reason is not None:
+            return out_path, reason
+    return None
+
+
+def _repo_relpath(path):
+    parent_raw, name = os.path.split(path)
+    if name in ("", ".", ".."):
+        return None
+    root = os.path.realpath(ROOT)
+    # Resolve the parent directory before joining `name` so a symlink followed
+    # by `..` resolves in OS traversal order while a leaf symlink is not followed.
+    parent = os.path.realpath(parent_raw or ".")
+    target = os.path.join(parent, name)
+    if os.path.islink(target):
+        return None
+    try:
+        rel = os.path.relpath(target, root)
+    except ValueError:
+        return None
+    if rel in (".", "..") or rel.startswith(".." + os.sep):
+        return None
+    return rel.replace(os.sep, "/")
+
+
+def invargent_rev(exclude_paths=()):
     """The commit string written to the header of results.md and ablation.md."""
+    pathspecs = list(REV_STATUS_PATHSPECS)
+    for path in exclude_paths:
+        rel = _repo_relpath(path)
+        if rel is not None:
+            pathspecs.append(":(literal,exclude)" + rel)
     git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
-                                    capture_output=True).stdout.strip()
+                                    capture_output=True)
+    head = git("rev-parse", "HEAD")
     # Only whether status printed anything matters, so filenames stay raw bytes.
-    dirty = git("status", "--porcelain", "--", "src")
-    return decode_output(git("rev-parse", "HEAD")) + (
+    status = git("status", "--porcelain", "--untracked-files=normal", "--",
+                 *pathspecs)
+    dirty = status.returncode != 0 or bool(status.stdout.strip())
+    return decode_output(head.stdout.strip()) + (
         " (uncommitted changes)" if dirty else "")
 
 
-def header_matches_head(header):
+def header_matches_head(header, *, exclude_paths=()):
     """Whether the header's invargent commit matches the current checkout."""
     rev = next((l[len("invargent: "):].strip() for l in header
                 if l.startswith("invargent: ")), None)
-    return rev == invargent_rev()
+    return rev == invargent_rev(exclude_paths=exclude_paths)
 
 
 def render_ablation(out_dir, header):
@@ -2247,7 +2449,10 @@ def render_ablation(out_dir, header):
     recorded = recorded_strategies(header)
     if recorded is not None:
         names = recorded + [s for s in names if s not in recorded]
-    elif header_matches_head(header):
+    elif header_matches_head(
+        header,
+        exclude_paths=output_artifact_paths(out_dir, ("ablation.csv", "ablation.md")),
+    ):
         names = list(doc) + [s for s in names if s not in doc]
     else:
         print("Warning: ablation.csv has no recorded strategy list and comes "
@@ -2380,9 +2585,10 @@ def render_ablation(out_dir, header):
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
 
-def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None):
+def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
+              exclude_paths=()):
     compiler = EXE if compiler is None else compiler
-    revision = invargent_rev() if revision is None else revision
+    revision = invargent_rev(exclude_paths=exclude_paths) if revision is None else revision
     if ocaml_version is None:
         ocaml_version = first_line(["ocamlfind", "ocamlopt", "-version"])
     cpu = "?"
@@ -3125,7 +3331,8 @@ def main():
                        stderr=subprocess.DEVNULL)
     if args.ablation or args.reached_only:
         # The CHC solvers' versions do not matter here; z3 is still recorded in tc.
-        tc = toolchain()
+        out_files = ("reached.csv",) if args.reached_only else ("ablation.csv", "ablation.md")
+        tc = toolchain(exclude_paths=output_artifact_paths(args.out, out_files))
         print("\n".join(tc), file=sys.stderr)
         if args.reached_only:
             reached_only(rows, args, tc)
@@ -3136,7 +3343,16 @@ def main():
         tc = toolchain(compiler=args.compiler, revision="unknown (supplied binary)",
                        ocaml_version="unknown (supplied binary)")
     else:
-        tc = toolchain(None if args.export_only else solvers)
+        if args.export_only:
+            out_files = ("export_only.csv",)
+        elif args.entry == "any":
+            out_files = ("entry_any.csv", "entry_any.md")
+        else:
+            out_files = ("results.csv", "results.md", "toolchain.txt")
+        tc = toolchain(
+            None if args.export_only else solvers,
+            exclude_paths=output_artifact_paths(args.out, out_files),
+        )
     print("\n".join(tc), file=sys.stderr)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:

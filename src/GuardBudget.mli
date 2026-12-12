@@ -1,0 +1,45 @@
+(** Runtime ownership for guarded-search work budgets and row/fuel limits (#349).
+
+    One active budget spans the guarded replays of an item, shared across
+    [Infer], [Cycles], the native numeric sort (through {!active_guard_hooks}),
+    and the legacy [NumS] solver during coexistence.
+
+    Released under the GNU General Public Licence (version 2 or
+    higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013–2026
+*)
+
+(** Cumulative work limit for a guarded item ([-guard_abduction_work]). *)
+val guard_abduction_work : int ref
+
+(** Row limit for one abduction projection or cyclic replay implication
+    ([-num_search_rows]). *)
+val search_max_rows : int ref
+
+(** Step/fuel limit for numeric simple abduction and cyclic guard searches
+    ([-num_abduction_timeout]). *)
+val abd_timeout_count : int ref
+
+type guard_search_budget
+
+type guard_hooks = {
+  spend_work : NumDefs.guard_work_kind -> int -> unit;
+  separator_limit : unit -> unit;
+  separator_skip : unit -> bool;
+  projection_exhausted : unit -> unit;
+  push_probe : Strategy.t -> unit;
+  pop_probe : unit -> unit;
+}
+
+val make_guard_search_budget : unit -> guard_search_budget
+val with_guard_search_budget : guard_search_budget -> (unit -> 'a) -> 'a
+(** Suspend any active guarded-search budget for the duration of a diagnostic
+    probe (restoring the previous binding on return or exception). *)
+val without_guard_search_budget : (unit -> 'a) -> 'a
+val with_guard_probe : Strategy.t -> (unit -> 'a) -> 'a
+val guard_budget_intervened : guard_search_budget -> bool
+val trace_guard_search_budget : guard_search_budget -> unit
+val active_guard_hooks : unit -> guard_hooks option
+
+val charge_guard_rows : ?kind:NumDefs.guard_work_kind -> (int -> unit) -> int -> unit
+val traced_row_charge : string -> int -> unit
+val search_row_charge : string -> int -> unit
