@@ -47,12 +47,9 @@ theorem impossible₁ :
     (needed one fun θ h => (forced θ h).1) (needed one fun θ h => (forced θ h).2.1)
     (needed one fun θ h => (forced θ h).2.2)
 
-def triple : Pattern r (Fin 4) := .node P.f fun z =>
-  if z.val = 0 then .hole 0 else if z.val = 1 then .hole 1 else .hole 2
+def body (q : Pattern r (Fin 4)) (i : Fin 4) : Pattern r (Fin 4) := if i = 3 then q else hole i
 
-def body (i : Fin 4) : Pattern r (Fin 4) := if i = 3 then triple P else hole i
-
-theorem fresh : Fresh U (body P) := by
+theorem fresh (q : Pattern r (Fin 4)) : Fresh U (body q) := by
   intro i hi
   unfold U at hi
   refine ⟨i,if_neg (by omega),?_⟩
@@ -61,36 +58,30 @@ theorem fresh : Fresh U (body P) := by
   have : i = j := occ
   omega
 
-theorem gnd (g : Fin 4 → Tree r) (t : T) :
-    (P.pad.term (lift t)).eval g = P.pad.tree t := by
-  induction t with
-  | node s args ih => simp only [lift,Frames.term,eval_sub,Frames.tree,ih]
+variable (F : Frames arity r)
 
-theorem pre₁_pad (g : Fin 4 → Tree r) : Holds (P.pad.translate test) g ↔ g 3 = P.pad.tree b := by
-  simp [Frames.translate,Holds,test,Frames.eqn,gnd,Frames.term,eval]
+theorem pre₁_pad (g : Fin 4 → Tree r) : Holds (F.translate test) g ↔ g 3 = F.tree b := by
+  simp [Frames.translate,Holds,test,Frames.eqn,padded_ground,Frames.term,eval]
 
-theorem post₁_pad (g : Fin 4 → Tree r) : Holds (P.pad.translate force) g ↔
-    g 0 = P.pad.tree atom ∧ g 1 = P.pad.tree atom ∧ g 2 = P.pad.tree atom := by
-  simp [Frames.translate,Holds,force,Frames.eqn,gnd,Frames.term,eval]
+theorem post₁_pad (g : Fin 4 → Tree r) : Holds (F.translate force) g ↔
+    g 0 = F.tree atom ∧ g 1 = F.tree atom ∧ g 2 = F.tree atom := by
+  simp [Frames.translate,Holds,force,Frames.eqn,padded_ground,Frames.term,eval]
+
+theorem answer₁ (A : Alphabet r) (cap : Captures F) :
+    HasPrefixAnswer U (fun _ : Unit => F.translate test) (fun _ => F.translate force) := by
+  obtain ⟨q,h⟩ := cap (0 : Fin 4) 1 2
+  apply (prefix_patterns _ A _ _).mpr
+  refine ⟨Fin 4,body q,fresh q,fun _ => ⟨?_,?_⟩⟩
+  · let ω : Fin 4 → Tree r := fun _ => F.tree atom
+    exact ⟨_,⟨ω,fun _ => rfl⟩,(pre₁_pad F _).mpr ((h ω).mpr ⟨rfl,rfl,rfl⟩)⟩
+  · rintro g ⟨θ,eq⟩ hit
+    rw [pre₁_pad,eq 3] at hit
+    rw [post₁_pad,funext eq]
+    exact (h θ).mp hit
 
 theorem possible₁ (big : 3 ≤ r P.f) :
-    HasPrefixAnswer U (fun _ : Unit => P.pad.translate test) (fun _ => P.pad.translate force) := by
-  apply (prefix_patterns _ P.alphabet _ _).mpr
-  refine ⟨Fin 4,body P,fresh P,fun _ => ⟨?_,?_⟩⟩
-  · let ω : Fin 4 → Tree r := fun _ => P.pad.tree atom
-    refine ⟨_,⟨ω,fun _ => rfl⟩,(pre₁_pad P _).mpr ?_⟩
-    change (triple P).eval ω = _
-    rw [branch_val,triple,eval]
-    congr 1; funext z; split
-    · rfl
-    · split <;> rfl
-  · rintro g ⟨θ,eq⟩ hit
-    rw [pre₁_pad,branch_val,eq 3] at hit
-    change (triple P).eval θ = _ at hit
-    rw [triple,eval] at hit
-    have pin := eq_of_heq (Tree.node.inj hit).2
-    rw [post₁_pad,funext eq]
-    exact ⟨congrFun pin P.first,congrFun pin P.second,congrFun pin ⟨2,big⟩⟩
+    HasPrefixAnswer U (fun _ : Unit => P.pad.translate test) (fun _ => P.pad.translate force) :=
+  answer₁ P.pad P.alphabet (pad_captures P big)
 
 def D₁ (_ : Unit) := packed test
 def C₁ (_ : Unit) := packed force
@@ -140,3 +131,95 @@ theorem prefix_boundary :
   · exact fun eq D C _ _ => (P.prefix_extension eq U D C).mp
 
 end JCA.Branching.Padding
+
+namespace JCA.Branching.Counterexample
+open Binary.Signature
+
+variable {S : Type} {r : S → Nat} (F : Frames arity r)
+
+/-- A different constructor context cannot repair constant padding
+    on a signature with a single constant and no binary constructor.
+    Both arguments must be retained and the constant mapped literally. -/
+theorem obstruction (keep : F.Keeps) (unique : Sole (F.tree atom)) (none : NoBinary r) :
+    ¬ HasAnswer D₂ C₂ ∧
+      HasAnswer (fun i => F.translate (D₂ i)) (fun i => F.translate (C₂ i)) :=
+  ⟨fun h => impossible ((packed_iff D C).mp h),
+    (Frames.packed_iff keep D C).mpr (answer F (captures F keep unique none))⟩
+
+theorem prefix_obstruction (A : Alphabet r) (keep : F.Keeps) (unique : Sole (F.tree atom))
+    (none : NoBinary r) :
+    ¬ HasPrefixAnswer U D₁ C₁ ∧
+      HasPrefixAnswer U (fun i => F.translate (D₁ i)) (fun i => F.translate (C₁ i)) := by
+  refine ⟨?_,(Frames.prefix_packed_iff keep U (fun _ => test) (fun _ => force)).mpr
+    (answer₁ F A (captures F keep unique none))⟩
+  intro h
+  have test' := Frames.prefix_packed_iff (id_keeps arity) U (fun _ : Unit => test) (fun _ => force)
+  simp only [id_translate] at test'
+  exact impossible₁ (test'.mp h)
+
+end JCA.Branching.Counterexample
+
+namespace JCA.Branching
+open Binary.Signature
+
+variable {S : Type} {r : S → Nat}
+
+open Pattern Counterexample
+
+/-- Reflection itself forces an interpretation to retain each argument.
+    Otherwise two ground terms differing there would become equal. -/
+theorem keeps_of_reflection (F : Frames arity r)
+    (reflect : ∀ {I V : Type} (D C : I → Constraint arity V),
+      HasAnswer (fun i => F.translate (D i)) (fun i => F.translate (C i)) → HasAnswer D C) :
+    F.Keeps := by
+  rintro (_|_) i
+  · exact nomatch i
+  apply Classical.byContradiction
+  intro missing
+  let u : Fin (arity true) → Term Unit := fun _ => lift atom
+  let v : Fin (arity true) → Term Unit := fun j => if j = i then lift b else lift atom
+  let E : Unit → Constraint arity Unit := fun _ => [⟨node true u,node true v⟩]
+  have eq : F.term (node true u) = F.term (node true v) := by
+    rw [Frames.term,Frames.term]
+    apply congr_sub
+    intro j present
+    have ne : j ≠ i := fun e => missing (e ▸ present)
+    simp [u,v,ne]
+  have ok : HasAnswer (fun i => F.translate (E i)) (fun i => F.translate (E i)) := by
+    refine ⟨Empty,[],fun _ => ⟨⟨fun _ => F.tree atom,⟨Empty.elim,?_⟩,?_⟩,fun _ _ h => h⟩⟩
+    · intro _ h; cases h
+    · simp [E,Holds,Frames.translate,Frames.eqn,eq]
+  obtain ⟨_,_,h⟩ := reflect E E ok
+  obtain ⟨g,_,sat⟩ := (h ()).1
+  have same := sat ⟨node true u,node true v⟩ (.head [])
+  have hit := congrFun (eq_of_heq (Tree.node.inj same).2) i
+  exact a_ne_b (by simpa [u,v] using hit)
+
+/-- Reflection for *all* ordinary instances by a literal-preserving
+    interpretation is possible exactly when the target with one constant
+    contains a binary symbol. -/
+theorem literal_reflection (a : S) (zero : r a = 0) (unique : ∀ s, r s = 0 → s = a) :
+    (∃ F : Frames arity r, Sole (F.tree atom) ∧
+      ∀ {I V : Type} (D C : I → Constraint arity V),
+        (HasAnswer (fun i => F.translate (D i)) (fun i => F.translate (C i)) ↔ HasAnswer D C)) ↔
+      ∃ s, r s = 2 := by
+  constructor
+  · rintro ⟨F,lit,reflect⟩
+    have keep := keeps_of_reflection F (fun D C => (reflect D C).mp)
+    apply Classical.byContradiction
+    intro no
+    have bad := Counterexample.obstruction F keep lit (fun s eq => no ⟨s,eq⟩)
+    exact bad.1 ((reflect _ _).mp bad.2)
+  · rintro ⟨s,eq⟩
+    let P : Padding r := ⟨a,s,zero,Nat.le_of_eq eq.symm⟩
+    refine ⟨P.pad,?_,fun D C => P.extension eq D C⟩
+    intro f hf args
+    have ef := unique f hf
+    subst f
+    unfold atom
+    rw [Frames.tree]
+    change Tree.node P.a _ = Pattern.eval _ P.null
+    rw [Padding.null,Pattern.eval]
+    congr 1; funext i; exact (P.zeroElim i).elim
+
+end JCA.Branching

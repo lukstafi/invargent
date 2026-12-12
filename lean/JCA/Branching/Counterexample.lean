@@ -1,4 +1,4 @@
-import JCA.Branching.Reduction
+import JCA.Branching.Leaves
 
 /- The converse for a padded ternary constructor does not extend to
    arbitrary binary instances, even when there are just two rows. -/
@@ -136,29 +136,26 @@ open Pattern Binary.Signature Name
 
 variable {S : Type} {r : S → Nat} (P : Padding r)
 
-theorem padded_ground (g : Name → Tree r) (t : T) :
-    (P.pad.term (lift t)).eval g = P.pad.tree t := by
+variable (F : Frames arity r)
+
+theorem padded_ground {V : Type} (g : V → Tree r) (t : T) :
+    (F.term (lift t)).eval g = F.tree t := by
   induction t with
   | node s args ih => simp only [lift,Frames.term,eval_sub,Frames.tree,ih]
 
 theorem pre_pad (g : Name → Tree r) :
-    Holds (P.rows D false) g ↔ g x = P.pad.tree b := by
-  simp [Padding.rows,Frames.translate,D,Holds,Frames.eqn,padded_ground,Frames.term,eval]
+    Holds (F.translate (D false)) g ↔ g x = F.tree b := by
+  simp [Frames.translate,D,Holds,Frames.eqn,padded_ground,Frames.term,eval]
 
 theorem post_pad (g : Name → Tree r) :
-    Holds (P.rows C false) g ↔
-      g i = P.pad.tree atom ∧ g j = P.pad.tree atom ∧ g k = P.pad.tree atom := by
-  simp [Padding.rows,Frames.translate,C,Holds,Frames.eqn,padded_ground,Frames.term,eval]
+    Holds (F.translate (C false)) g ↔
+      g i = F.tree atom ∧ g j = F.tree atom ∧ g k = F.tree atom := by
+  simp [Frames.translate,C,Holds,Frames.eqn,padded_ground,Frames.term,eval]
 
 theorem pins_pad (g : Name → Tree r) :
-    Holds (P.rows D true) g ↔
-      g i = P.pad.tree b ∧ g j = P.pad.tree c ∧ g k = P.pad.tree d := by
-  simp [Padding.rows,Frames.translate,D,Holds,Frames.eqn,padded_ground,Frames.term,eval]
-
-def witness : Name → Pattern r Name
-  | x => .node P.f fun z =>
-      if z.val = 0 then .hole i else if z.val = 1 then .hole j else .hole k
-  | n => .hole n
+    Holds (F.translate (D true)) g ↔
+      g i = F.tree b ∧ g j = F.tree c ∧ g k = F.tree d := by
+  simp [Frames.translate,D,Holds,Frames.eqn,padded_ground,Frames.term,eval]
 
 theorem branch_val :
     P.pad.tree b = Tree.node P.f (fun _ => P.pad.tree atom) := by
@@ -177,32 +174,64 @@ theorem branch_val :
       rw [Padding.null,eval]
       congr 1; funext z; exact (P.zeroElim z).elim
 
-theorem possible (big : 3 ≤ r P.f) : HasAnswer (P.rows D) (P.rows C) := by
+def Captures (F : Frames arity r) :=
+  ∀ {V : Type} (u v w : V), ∃ q : Pattern r V,
+    ∀ θ, q.eval θ = F.tree b ↔ θ u = F.tree atom ∧ θ v = F.tree atom ∧ θ w = F.tree atom
+
+theorem pad_captures (big : 3 ≤ r P.f) : Captures P.pad := by
+  intro V u v w
+  refine ⟨node P.f (fun z => if z.val = 0 then hole u else if z.val = 1 then hole v else hole w),?_⟩
+  intro θ
+  rw [eval,branch_val]
+  constructor
+  · intro hit
+    have pin := eq_of_heq (Tree.node.inj hit).2
+    exact ⟨congrFun pin P.first,congrFun pin P.second,congrFun pin ⟨2,big⟩⟩
+  · rintro ⟨l,m,n⟩
+    congr 1; funext z
+    split
+    · exact l
+    · split <;> assumption
+
+theorem captures (keep : F.Keeps) (unique : Sole (F.tree atom)) (none : NoBinary r) :
+    Captures F := by
+  intro V u v w
+  have eq : F.tree b = eval (fun _ => F.tree atom) (F.frame true) := by
+    simp [b,pair,Frames.tree]
+  rw [eq]
+  exact unique.three none (u := (⟨0,by decide⟩ : Fin (arity true))) (v := ⟨1,by decide⟩)
+    (by decide) (keep true _) (keep true _) u v w
+
+def witness (q : Pattern r Name) : Name → Pattern r Name
+  | x => q
+  | n => .hole n
+
+theorem answer (cap : Captures F) :
+    HasAnswer (fun row => F.translate (D row)) (fun row => F.translate (C row)) := by
+  obtain ⟨q,h⟩ := cap i j k
   apply (answers_are_patterns true complete _ _).mpr
-  refine ⟨Name,witness P,?_⟩
+  refine ⟨Name,witness q,?_⟩
   intro row
   cases row
   · constructor
-    · let ω : Name → Tree r := fun _ => P.pad.tree atom
-      refine ⟨_,⟨ω,fun _ => rfl⟩,(pre_pad P _).mpr ?_⟩
-      rw [branch_val,witness,eval]
-      congr 1; funext z; split
-      · rfl
-      · split <;> rfl
+    · let ω : Name → Tree r := fun _ => F.tree atom
+      exact ⟨_,⟨ω,fun _ => rfl⟩,(pre_pad F _).mpr ((h ω).mpr ⟨rfl,rfl,rfl⟩)⟩
     · rintro g ⟨θ,eq⟩ test
-      rw [pre_pad,branch_val,eq x,witness,eval] at test
-      have pin := eq_of_heq (Tree.node.inj test).2
+      rw [pre_pad,eq x] at test
       rw [post_pad,funext eq]
-      exact ⟨congrFun pin P.first,congrFun pin P.second,congrFun pin ⟨2,big⟩⟩
+      exact (h θ).mp test
   · constructor
     · let θ : Name → Tree r
-        | i => P.pad.tree b
-        | j => P.pad.tree c
-        | k => P.pad.tree d
-        | x => P.pad.tree atom
-      exact ⟨_,⟨θ,fun _ => rfl⟩,(pins_pad P _).mpr ⟨rfl,rfl,rfl⟩⟩
+        | i => F.tree b
+        | j => F.tree c
+        | k => F.tree d
+        | x => F.tree atom
+      exact ⟨_,⟨θ,fun _ => rfl⟩,(pins_pad F _).mpr ⟨rfl,rfl,rfl⟩⟩
     · intro _ _ _ _ h
       cases h
+
+theorem possible (big : 3 ≤ r P.f) : HasAnswer (P.rows D) (P.rows C) :=
+  answer P.pad (pad_captures P big)
 
 theorem padding_changes_existence (big : 3 ≤ r P.f) :
     ¬ HasAnswer D C ∧ HasAnswer (P.rows D) (P.rows C) := ⟨impossible,possible P big⟩
