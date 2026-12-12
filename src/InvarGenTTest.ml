@@ -10512,6 +10512,39 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "(match t with True -> zero y | False -> " ^ second ^ " y)" in
         assert_cli_dead_arm_hint (shared "zero");
         assert_cli_dead_arm_located_refusal ~expect:"Contradiction in num" (shared "one"));
+      "#604: a sum links two enclosing branches to a dead arm" >:: (fun () ->
+        let header =
+          tag_decls ^
+          "external let add : ∀m1, m2, n [n = m1 + m2]. Integer m1 → Integer m2 → Integer n = \"fun a b -> a + b\"\n" ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let ge_one : ∀k [1 ≤ k]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "let g t x1 x2 =\n" ^
+          "  let y = add x1 x2 in\n" in
+        let arm = "match B with B -> True | A -> ge_one y" in
+        let one = "  let _ = (match t with True -> le_zero x1) in\n" in
+        let both = "  let _ = (match t with True -> le_zero x1 | False -> le_zero x2) in\n" in
+        assert_cli_dead_arm_hint (header ^ one ^ arm);
+        let refuse = assert_cli_dead_arm_located_refusal ~expect:"multiple enclosing branches" in
+        refuse (header ^ both ^ arm);
+        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")"));
+      "#604: each filter in a chain receives the preceding length" >:: (fun () ->
+        let chain param input =
+          input_file (example_path "filter" ^ ".gadt") ^ tag_decls ^
+          "let g" ^ param ^ " = match B with B -> True | A ->\n" ^
+          "  let ys = filter (fun _ -> True) " ^ input ^ " in\n" ^
+          "  let zs = filter (fun _ -> True) ys in\n" ^
+          "  let ws = filter (fun _ -> True) zs in True" in
+        assert_cli_dead_arm_hint (chain "" "(LCons (True, LNil))");
+        assert_cli_dead_arm_hint (chain " xs" "xs"));
+      "#604: unrelated hidden integers do not constrain an earlier filter" >:: (fun () ->
+        assert_cli_dead_arm_hint
+          (input_file (example_path "filter" ^ ".gadt") ^ tag_decls ^
+           "datatype Interval\n" ^
+           "datacons MkInterval : ∀i, j [0 ≤ i ∧ i ≤ j]. Integer i * Integer j ⟶ Interval\n" ^
+           "let g iv = match B with B -> True | A ->\n" ^
+           "  let ys = filter (fun _ -> True) LNil in\n" ^
+           "  let zs = filter (fun _ -> True) ys in\n" ^
+           "  match iv with MkInterval (a, b) -> True"));
       "#544: dead-arm validation merges equivalent order and lattice compatibility groups" >:: (fun () ->
         let ctors_9 decl_fn =
           String.concat "\n" (List.init 9 (fun i -> decl_fn (i + 1))) ^ "\n" in

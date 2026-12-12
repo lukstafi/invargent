@@ -9624,27 +9624,27 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
       groups :=
         if !subsumed then List.rev next_groups
         else (st_live, st_body) :: List.rev next_groups in
-    let check_outer_live ~sb_base ~body_atoms ret_vars outer_live st =
-      let close_equiv sb vs =
-        let rec loop cur =
-          let next =
-            VarMap.fold (fun v (t, _) acc ->
-                let tvs = fvs_typ t in
-                if VarSet.mem v acc
-                   || not (VarSet.is_empty (VarSet.inter acc tvs))
-                then VarSet.add v (VarSet.union acc tvs)
-                else acc)
-              sb cur in
-          if VarSet.cardinal next = VarSet.cardinal cur then cur
-          else loop next in
-        loop vs in
-      let base_vs = close_equiv sb_base (fvs_formula body_atoms) in
+    let check_outer_live ~st_base ~body_atoms ret_vars outer_live st =
+      (* A numeric relation such as [n = i + j] links a use of [n] in
+         the dead arm to enclosing branches that constrain [i] or [j]. *)
+      let relations =
+        VarMap.fold (fun v (t, _) acc -> VarSet.add v (fvs_typ t) :: acc)
+          st_base.sb (List.map NumDefs.fvs_atom (numeric st_base)) in
+      let rec close_equiv cur =
+        let next =
+          List.fold_left (fun acc vs ->
+              if VarSet.is_empty (VarSet.inter acc vs) then acc
+              else VarSet.union acc vs)
+            cur relations in
+        if VarSet.cardinal next = VarSet.cardinal cur then cur
+        else close_equiv next in
+      let base_vs = close_equiv (fvs_formula body_atoms) in
       let compat_outer =
         List.filter_map (fun (b_prem, b_concl) ->
             match extend_state ~check_body:false st b_prem with
             | st_prem ->
               let body = strip_ret ret_vars b_concl in
-              Some (st_prem, body, close_equiv sb_base (fvs_formula body))
+              Some (st_prem, body, close_equiv (fvs_formula body))
             | exception Contradiction _ -> None)
           outer_live in
       let rec expand_deps dep_vs =
@@ -9655,10 +9655,7 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
             dep_vs compat_outer in
         if VarSet.cardinal next = VarSet.cardinal dep_vs then dep_vs
         else expand_deps next in
-      let shared_vs =
-        VarMap.fold (fun v (t, _) acc ->
-            VarSet.add v (VarSet.union (fvs_typ t) acc))
-          sb_base (fvs_formula body_atoms) in
+      let shared_vs = List.fold_left VarSet.union base_vs relations in
       let dep_vs = VarSet.inter shared_vs (expand_deps base_vs) in
       let spec_count = ref 0 in
       List.iter (fun (st_prem, body, b_vs) ->
@@ -9779,11 +9776,11 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ?(keep_notex=false) ~dea
               (prev_prem, prev_link, prev_ret, prev_facts,
                (rest, arm_opens, arm_facts, concl) :: prev_brs))
         cond_brs;
-      check_outer_live ~sb_base:sb_entry ~body_atoms:uncond_body
+      check_outer_live ~st_base:st_entry ~body_atoms:uncond_body
         own_ret outer_live st_uncond;
       let all_cond_body = List.concat !cond_bodies in
       List.iter (fun (_, g_all_st) ->
-          check_outer_live ~sb_base:sb_entry
+          check_outer_live ~st_base:st_entry
             ~body_atoms:(all_cond_body @ uncond_body)
             own_ret outer_live g_all_st)
         !live_groups;

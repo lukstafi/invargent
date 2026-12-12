@@ -850,18 +850,20 @@ let entails_exists ~charge ~hidden premise goal =
   if VarSet.is_empty hidden then implies goal
   else
     let keep = VarSet.diff (fvs_formula (premise @ goal)) hidden in
-    let _, _, rest = separate_subst_charged ~charge empty_q ~keep ~apply:true (premise @ goal) in
-    let remaining = VarSet.inter hidden (fvs_formula rest) in
-    if VarSet.is_empty remaining then implies rest
-    else integral_intervals ~charge remaining rest &&
-      match project_exists_charged ~charge ~vars:remaining rest with
-      | [] -> false
-      | [cell] -> implies cell
-      | cells ->
-        Terms.preserving_fresh_ids @@ fun () ->
-        let region closed = {closed; strict = []} in
-        complement_region_charged ~charge ~context:[region premise]
-          (List.map region cells) = []
+    match separate_subst_charged ~charge empty_q ~keep ~apply:true (premise @ goal) with
+    | exception Terms.Contradiction _ -> false
+    | _, _, rest ->
+      let remaining = VarSet.inter hidden (fvs_formula rest) in
+      if VarSet.is_empty remaining then implies rest
+      else integral_intervals ~charge remaining rest &&
+        match project_exists_charged ~charge ~vars:remaining rest with
+        | [] -> false
+        | [cell] -> implies cell
+        | cells ->
+          Terms.preserving_fresh_ids @@ fun () ->
+          let region closed = {closed; strict = []} in
+          complement_region_charged ~charge ~context:[region premise]
+            (List.map region cells) = []
 
 let implies_projected ~max_rows ~keep_vars premise goal =
   if goal = [] then true else
@@ -891,24 +893,39 @@ let specializes_rigid ~max_rows q ~is_rigid ~can_elim premise body =
     let sb = VarMap.filter (fun v (t, _) ->
         VarSet.for_all (fun r -> not (VarSet.mem r protected) || can_elim r v)
           (Terms.fvs_typ t)) sb in
-    (* Supplying an input of the next package can change its bounds.
-       For each earlier witness used to supply it, the new bounds must
-       still admit a result at every value of that witness. *)
+    (* Supply the inputs of one opening together, in prefix order. Each
+       result becomes available to the next call. Projecting all later
+       witnesses together would couple successive integer lengths and
+       pull in unrelated openings. *)
     let independent, dependent = VarMap.partition (fun _ (t, _) ->
         VarSet.is_empty (VarSet.inter protected (Terms.fvs_typ t))) sb in
     let original = subst_formula independent premise in
+    let atoms = formula_of_sort original in
+    let cmp = make_cmp q in
+    let inputs =
+      VarSet.elements (fvs_formula original)
+      |> List.filter (fun v -> VarMap.mem v dependent)
+      |> List.sort (fun v w -> cmp w v) in
+    let rec narrows current = function
+      | [] -> false
+      | v :: rest ->
+        let _, part = Terms.connected [v] ([], atoms) in
+        let component = Terms.fvs_formula part in
+        let inside w = VarSet.mem w component in
+        let bindings = VarMap.filter (fun w _ -> inside w) dependent in
+        let updated = subst_formula bindings current in
+        let goal = subst_formula bindings (sort_formula part) in
+        let sources = VarMap.fold (fun _ (t, _) acc -> VarSet.union acc (Terms.fvs_typ t))
+            bindings VarSet.empty in
+        VarSet.exists (fun r ->
+            let later = VarSet.filter (fun w -> inside w && q.cmp_v w r = Right_of) rigid in
+            let prior = List.filter (fun a ->
+                VarSet.is_empty (VarSet.inter later (fvs_atom a))) current in
+            not (entails_exists ~charge ~hidden:later prior goal))
+          (VarSet.inter protected sources)
+        || narrows updated (List.filter (fun w -> not (inside w)) rest) in
+    narrows original inputs ||
     let premise = subst_formula sb premise and body = subst_formula sb body in
-    let narrows =
-      VarMap.exists (fun v (t, _) ->
-          VarSet.mem v (fvs_formula original) &&
-          VarSet.exists (fun r ->
-              VarSet.mem r protected &&
-              let later = VarSet.filter (fun w -> q.cmp_v w r = Right_of) rigid in
-              let prior = List.filter (fun a ->
-                  VarSet.is_empty (VarSet.inter later (fvs_atom a))) original in
-              not (entails_exists ~charge ~hidden:later prior premise))
-            (Terms.fvs_typ t)) dependent in
-    narrows ||
     let atoms = formula_of_sort body in
     let relevant = VarSet.fold (fun r acc -> VarSet.union acc (linked atoms r))
         protected protected in
