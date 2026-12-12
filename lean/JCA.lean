@@ -104,3 +104,4 @@ import JCA.TwoRigid.Halting
 import JCA.TwoVars.Base
 import JCA.TwoVars.Phase
 import JCA.TwoVars.Palette
+import JCA.TwoVars.Force
