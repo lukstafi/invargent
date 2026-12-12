@@ -19,3 +19,5 @@ import JCA.RigidBits.TinyCost
 import JCA.RigidBits.Code
 import JCA.RigidBits.Languages
 import JCA.RigidBits.TinyControls
+import JCA.RigidBits.Fixed
+import JCA.RigidBits.FixedLanguage

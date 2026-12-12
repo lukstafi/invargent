@@ -24,6 +24,23 @@ theorem layout (f : Frame) :
   rw [fork,fork]
   simp only [Frame.start,literal,List.append_assoc,List.cons_append,List.nil_append]
 
+theorem folded {A : Type} (letter : A → Bin) (w : List A) (t : Bin) :
+    literal (w.foldl (fun z a => .fork (letter a) z) t) =
+      w.reverse.flatMap (fun a => true :: literal (letter a)) ++ literal t := by
+  induction w generalizing t with
+  | nil => simp
+  | cons a w ih =>
+    rw [List.foldl_cons,ih,List.reverse_cons,List.flatMap_append,lit_fork]
+    simp
+
+theorem lit_prefix {u v : Bin} {s t : Bits} (e : literal u ++ s = literal v ++ t) :
+    literal u = literal v ∧ s = t := by
+  let tree (x : Bin) := TreeTest.literal (X := Bool) x
+  have ha := (term.spec _ (tree u) s).mpr (rfl : literal u ++ s = _)
+  have hb := (term.spec _ (tree v) t).mpr e
+  obtain ⟨same,rfl⟩ := Prod.mk.inj (Option.some.inj (ha.symm.trans hb))
+  exact ⟨congrArg term.pack same,rfl⟩
+
 variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
     (M : Machine Q A) (qs : Binary.Cover Q) (as : Binary.Cover A)
 
@@ -37,12 +54,8 @@ def back := literal (TinyRigid.bottom M qs as) ++ term.pack Xv
 
 theorem stacked (w : List A) (t : Bin) :
     literal (w.foldl (TinyRigid.push M qs as) t) =
-      w.reverse.flatMap (block M qs as) ++ literal t := by
-  induction w generalizing t with
-  | nil => simp
-  | cons a w ih =>
-    rw [List.foldl_cons,ih,List.reverse_cons,List.flatMap_append,TinyRigid.push,lit_fork]
-    simp [block]
+      w.reverse.flatMap (block M qs as) ++ literal t :=
+  folded (TinyRigid.letter M qs as) w t
 
 /-- For a fixed machine, emit a fixed bit prefix, one block per
     letter from right to left, and a fixed suffix. -/
@@ -66,11 +79,7 @@ theorem block_inj {a b : A} (e : block M qs as a = block M qs as b) : a = b := b
 
 theorem block_prefix {a b : A} {s t : Bits}
     (e : block M qs as a ++ s = block M qs as b ++ t) : a = b ∧ s = t := by
-  have eq := (List.cons.inj e).2
-  let tree (u : A) := TreeTest.literal (X := Bool) (TinyRigid.letter M qs as u)
-  have ha := (term.spec _ (tree a) s).mpr (rfl : term.pack (tree a) ++ s = _)
-  have hb := (term.spec _ (tree b) t).mpr eq
-  obtain ⟨same,rfl⟩ := Prod.mk.inj (Option.some.inj (ha.symm.trans hb))
-  exact ⟨block_inj M qs as (congrArg (fun p => true :: term.pack p) same),rfl⟩
+  obtain ⟨same,rfl⟩ := lit_prefix (List.cons.inj e).2
+  exact ⟨block_inj M qs as (congrArg (List.cons true) same),rfl⟩
 
 end JCA.RigidBits.Tiny
