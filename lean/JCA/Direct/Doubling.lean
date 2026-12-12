@@ -88,3 +88,44 @@ theorem forced_pattern {P : Words.Wire (Port n) → Pattern rank H}
   simp [Signature.model,values,Direct.spell_size,Colouring.size]
 
 end JCA.Direct.Doubling
+
+namespace JCA.Direct.Doubling
+open Words Certificate
+variable {S B : Type} {rank : S → Nat} (s : Signature rank) (n : Nat)
+
+def anchor : Words.Wire (Port n) := .aux (some (Fin.last n)) false
+def required := applyWord (List.replicate (2^n) s.g) s.base
+
+theorem required_depth : 2^n + 1 ≤ (required s n).depth := by
+  suffices ∀ k, k+1 ≤ (applyWord (List.replicate k s.g) s.base).depth from this _
+  intro k
+  induction k with
+  | zero => simp [Signature.base,applyWord,Tree.depth]
+  | succ k ih =>
+    rw [List.replicate_succ,applyWord,next]
+    exact Nat.succ_le_of_lt (Nat.lt_of_le_of_lt ih
+      (Tree.shallower (rank := rank) (g := s.g.val) (fun _ => applyWord (List.replicate k s.g) s.base) ⟨0,by rw [s.g.property]; decide⟩))
+
+variable (mono : Monadic.Mono rank)
+    {E : Constraint rank (Words.Wire (Port n) ⊕ B)}
+    (ok : Answers (Single.D (problem s n) s) (Single.C (problem s n) s) (projects E))
+include mono ok
+
+theorem all_models (g) (h : projects E g) : g (anchor n) = required s n := by
+  obtain ⟨P,pres⟩ := presents_of_sat h
+  rw [pres.eq] at ok h
+  obtain ⟨m,_,rfl⟩ := unique s n mono ok
+  obtain ⟨θ,h⟩ := h
+  simpa [anchor,Signature.model,values,required] using h (anchor n)
+
+/-- Private coordinates and shared subterms cannot compress the
+    repeated unary constructor below one node per level. -/
+theorem forced_graph {nodes : List (Pattern rank (Words.Wire (Port n) ⊕ B))}
+    (closed : Closed nodes) (written : Contains nodes E) :
+    2^n + 1 ≤ (nodes.filter built).length := by
+  obtain ⟨g,m,_⟩ := (ok (.inl (false,false))).1
+  exact Nat.le_trans (required_depth s n)
+    (projected_depth ⟨s.base,s.a,s.g.val,s.diff⟩ closed written ⟨g,m⟩
+      (all_models s n mono ok))
+
+end JCA.Direct.Doubling
