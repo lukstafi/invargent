@@ -32,3 +32,4 @@ import JCA.Repeated.Halting
 import JCA.Repeated.Size
 import JCA.Repeated.Affine
 import JCA.Repeated.Growth
+import JCA.Repeated.Parity
