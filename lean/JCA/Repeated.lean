@@ -44,3 +44,7 @@ import JCA.Repeated.Change
 import JCA.Repeated.Stable
 import JCA.Repeated.Fixed
 import JCA.Repeated.Plain
+import JCA.Repeated.Stacks
+import JCA.Repeated.StackCheck
+import JCA.Repeated.StackWrite
+import JCA.Repeated.StackRead
