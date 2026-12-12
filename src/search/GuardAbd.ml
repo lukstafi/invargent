@@ -24,11 +24,15 @@ type abduce_result =
   | Failed of string
   | Undecided_abd of string
 
+(** Step IDs identify enclosing scopes. The formulas are in premise order,
+    which can differ from nesting order for deferred let openings. *)
+type guard_premise = (int * Terms.formula) list
+
 type scoped_problem = {
   q : Defs.quant_ops;
   prefix : NumQuery.quant_block list;
-  branches : (Terms.formula * Terms.formula) list;
-  arms : (Terms.formula * Terms.formula * Defs.loc) list;
+  branches : (guard_premise * Terms.formula) list;
+  arms : (guard_premise * Terms.formula * Defs.loc) list;
   nodeadcode : bool;
   has_unresolved_local_pred : bool;
   notex_violation : string option;
@@ -286,8 +290,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     | Contradiction (_, msg, _, _) -> Error msg
     | NoAnswer (_, msg, _, _) -> Error msg
 
+  let unpack steps =
+    ints_of_list (List.map fst steps), List.concat_map snd steps
+
+  let encloses ?(strict=false) outer inner =
+    Ints.subset outer inner && (not strict || not (Ints.equal outer inner))
+
   type prepared_clause = {
-    raw_prem : formula;
+    scope : Ints.t;
     prem_num : NumDefs.formula;
     concl_num : NumDefs.formula;
     prem_feas : feasibility;
@@ -305,38 +315,17 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
 
   let prepare_problem ~max_rows ~extra_guard prob =
     let extra_terms = List.map (fun a -> Terms.A (Num_atom a)) extra_guard in
-    (* As [Search.prepare] does: a negative branch ([CFalse]) inherits the
-       conclusions of positive sibling branches whose premises are a subset of
-       its own (such as the scrutinee's type equation from the enclosing
-       match). *)
-    let pos_brs = List.filter (fun (_, concl) ->
-        not (List.exists (function CFalse _ -> true | _ -> false) concl))
-        prob.branches in
-    let branches_with_raw = List.map (fun (prem, concl) ->
-        if List.exists (function CFalse _ -> true | _ -> false) concl then
-          let more = List.concat_map snd (List.filter (fun (prem2, _) ->
-              List.for_all (fun a -> List.mem a prem) prem2) pos_brs) in
-          prem, (more @ prem, concl)
-        else prem, (prem, concl)) prob.branches in
-    let branches = List.map snd branches_with_raw in
-    (* Propagate defining existential bindings (e.g. [Letin]/[pack_value]
-       variables [ta0] and match-scrutinee indices) across branches whenever
-       the defining branch's premise is a subset of every branch mentioning
-       the variable. *)
-    let prem_subset p1 p2 =
-      List.for_all (fun a -> List.mem a p2) p1 in
+    let branches = List.map (fun (steps, concl) ->
+        let scope, prem = unpack steps in
+        scope, prem, concl) prob.branches in
+    let is_negative = List.exists (function CFalse _ -> true | _ -> false) in
+    let pos_brs = List.filter (fun (_, _, concl) -> not (is_negative concl)) branches in
+    let inherited ~strict scope =
+      List.concat_map (fun (other, _, concl) ->
+          if encloses ~strict other scope then concl else []) pos_brs in
     let is_defining_atom = function
       | Eqty _ | A _ | RetType _ | PredVarU _ | PredVarB _ -> true
       | CFalse _ | NotEx _ -> false in
-    let dom_facts ~strict prem =
-      let dom_concls =
-        List.concat_map snd (List.filter (fun (prem2, _) ->
-            prem_subset prem2 prem
-            && (not strict || not (prem_subset prem prem2))) pos_brs) in
-      List.filter (function
-          | Eqty _ | A _ | RetType _ -> true
-          | CFalse _ | NotEx _ | PredVarU _ | PredVarB _ -> false)
-        dom_concls in
     let connected_ex_vars ~dom ~prem =
       let is_ex v = not (prob.q.uni_v v) in
       let init = VarSet.filter is_ex (fvs_formula (extra_terms @ prem)) in
@@ -349,16 +338,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               else VarSet.union acc (VarSet.filter is_ex afvs)) vs dom in
           if VarSet.cardinal vs' = VarSet.cardinal vs then vs else close vs' in
         close init in
-    let has_unrepresented_def ~strict ~dom ~prem ex_vars =
+    let has_unrepresented_def ~strict ~dom ~scope ex_vars =
       not (VarSet.is_empty ex_vars)
-      && List.exists (fun (prem2, concl2) ->
-          (* Clauses at [prem] (for positive/arm checks) or strictly inside
-             [prem] run only after [prem] is entered and cannot restrict
-             entry reachability. *)
-          let runs_inside =
-            prem_subset prem prem2
-            && (strict || not (prem_subset prem2 prem)) in
-          not runs_inside
+      && List.exists (fun (other, _, concl2) ->
+          (* A body cannot restrict entry into its own scope. Negatives
+             already inherit positive conclusions at that scope. *)
+          not (encloses ~strict:(not strict) scope other)
           && List.exists (fun a ->
               is_defining_atom a
               && not (List.mem a dom)
@@ -372,13 +357,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
        premise is already represented in [dom]; otherwise return [Feas_unknown]
        so a contradiction cannot report a definite failure without a certified
        witness. *)
-    let check_reach ~strict ?(extra_dom = []) ~sb prem =
+    let check_reach ~strict ?(extra_dom = []) ~sb scope prem =
       let dom =
         List.filter (function
             | Eqty _ | A _ | RetType _ -> true
             | CFalse _ | NotEx _ | PredVarU _ | PredVarB _ -> false)
-          extra_dom
-        @ dom_facts ~strict prem in
+          (extra_dom @ inherited ~strict scope) in
       let reach_all = extra_terms @ dom @ prem in
       if List.exists (function CFalse _ -> true | _ -> false) reach_all then
         Feas_unsat
@@ -395,11 +379,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
             | Feas_unknown _ as u -> u
             | Feas_sat ->
               let ex_vars = connected_ex_vars ~dom ~prem in
-              if has_unrepresented_def ~strict ~dom ~prem ex_vars then
+              if has_unrepresented_def ~strict ~dom ~scope ex_vars then
                 Feas_unknown
                   "branch reachability depends on incomplete operand constraints"
               else Feas_sat in
-    let branch_mentions v (prem, concl) =
+    let branch_mentions v (_, prem, concl) =
       VarSet.mem v (fvs_formula prem) || VarSet.mem v (fvs_formula concl) in
     let sort_compatible v t =
       match var_sort v with
@@ -412,9 +396,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let collect_ex_sb () =
       let rec fixpoint sb =
         let changed = ref false in
-        let sb' = List.fold_left (fun sb (prem, concl) ->
-            if List.exists (function CFalse _ -> true | _ -> false) concl then sb
-            else if check_reach ~strict:true ~sb prem = Feas_unsat then sb
+        let sb' = List.fold_left (fun sb (scope, prem, concl) ->
+            (* A possibly dead arm cannot choose a type for a live sibling. *)
+            if check_reach ~strict:true ~sb scope prem <> Feas_sat then sb
             else
               match Terms.solve ~use_quants:false ~sb prob.q (extra_terms @ prem) with
               | exception Contradiction _ -> sb
@@ -436,13 +420,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                          && VarSet.for_all (fun u ->
                              u = v || prob.q.cmp_v u v <> Right_of) (fvs_typ t')
                          && (var_sort v = Type_sort
-                             || List.for_all (fun ((p2, _) as b2) ->
-                                 not (branch_mentions v b2) || prem_subset prem p2)
+                             || List.for_all (fun ((other, _, _) as b2) ->
+                                 not (branch_mentions v b2) || encloses scope other)
                                branches) then (
                         changed := true;
                         VarMap.add v (t', lc) acc)
                       else acc) concl_sep.cnj_typ sb)
-            sb branches in
+            sb pos_brs in
         if !changed then fixpoint sb' else sb' in
       fixpoint VarMap.empty in
     let global_ex_sb = collect_ex_sb () in
@@ -451,8 +435,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let arm_feas =
       if not prob.nodeadcode || prob.arms = [] then []
       else
-        List.map (fun (arm_prem, arm_guard, _) ->
-            check_reach ~strict:true ~extra_dom:arm_guard ~sb:global_ex_sb arm_prem)
+        List.map (fun (steps, arm_guard, _) ->
+            let scope, prem = unpack steps in
+            check_reach ~strict:true ~extra_dom:arm_guard ~sb:global_ex_sb scope prem)
           prob.arms in
     let rec go clauses negs non_num_err unk_dead = function
       | [] ->
@@ -461,14 +446,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           arm_feas;
           non_num_error = non_num_err;
           unknown_dead_reason = unk_dead }
-      | (raw_prem, (prem, concl)) :: rest ->
-        let is_cfalse =
-          List.exists (function CFalse _ -> true | _ -> false) concl in
+      | (scope, prem, concl) :: rest ->
+        let negative = is_negative concl in
         let reach_feas =
-          check_reach ~strict:(not is_cfalse) ~sb:global_ex_sb raw_prem in
+          check_reach ~strict:(not negative) ~sb:global_ex_sb scope prem in
         if reach_feas = Feas_unsat then
           go clauses negs non_num_err unk_dead rest
         else
+        let prem = if negative then inherited ~strict:false scope @ prem else prem in
         let prem_all = extra_terms @ prem in
         if List.exists (function CFalse _ -> true | _ -> false) prem_all then
           go clauses negs non_num_err unk_dead rest
@@ -516,6 +501,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                         | Feas_unsat -> non_num_err, unk_dead in
                       go clauses negs non_num_err unk_dead rest
                     | concl_sep ->
+                      (* An unverified arm may still need a type witness.
+                         Solving two such arms locally could assign incompatible
+                         types to the same variable. *)
+                      let unk_dead = match unk_dead, prem_feas with
+                        | None, Feas_unknown r when
+                            VarMap.exists (fun v _ ->
+                                var_sort v = Type_sort && not (VarMap.mem v prem_sep.cnj_typ))
+                              concl_sep.cnj_typ -> Some r
+                        | _ -> unk_dead in
                       let has_notex_viol = List.exists (function
                           | NotEx (t, _) ->
                             (match subst_typ concl_sep.cnj_typ t with
@@ -556,7 +550,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                           go clauses negs non_num_err unk_dead rest
                         | Ok () ->
                           let cl = {
-                            raw_prem = prem;
+                            scope;
                             prem_num = prem_sep.cnj_num;
                             concl_num = concl_sep.cnj_num;
                             prem_feas;
@@ -564,7 +558,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                             concl_sep;
                           } in
                           go (cl :: clauses) negs non_num_err unk_dead rest in
-    go [] [] None None branches_with_raw
+    go [] [] None None branches
 
   (* Only drop linear equalities/inequalities proved tautological; never drop
      extrema such as [0 = max (m, 0)] which still constrain [m <= 0]. *)
@@ -615,7 +609,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 let rhs_vs = NumDefs.fvs_term t in
                 (* Lift [v := t] globally when every variable in [t] and every
                    universal in [cl.prem_num] sits left of [v], and either
-                   [cl.raw_prem] dominates every clause mentioning [v] or every
+                   [cl.scope] encloses every clause mentioning [v] or every
                    clause mentioning [v] independently defines [v = t]. *)
                 let rhs_in_scope =
                   not (VarSet.mem v rhs_vs)
@@ -629,22 +623,20 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                   NumDefs.eq_atom
                     (NumDefs.Eq (t1, t2, dummy_loc))
                     (NumDefs.Eq (t1, t1, dummy_loc)) in
-                let same_def_prems = List.filter_map (fun (cl1, nsb1) ->
+                let same_def_scopes = List.filter_map (fun (cl1, nsb1) ->
                     match VarMap.find_opt v nsb1 with
                     | Some t1 when eq_term t t1
                         && VarSet.for_all (fun u ->
                             not (q.uni_v u) || q.cmp_v u v = Left_of)
                           (NumDefs.fvs_formula cl1.prem_num) ->
-                      Some cl1.raw_prem
+                      Some cl1.scope
                     | _ -> None) defs in
                 let dominates_or_agrees =
                   List.for_all (fun (cl2, nsb2) ->
                       let u2 = VarSet.union (NumDefs.fvs_formula cl2.prem_num)
                           (NumDefs.fvs_formula cl2.concl_num) in
                       not (VarSet.mem v u2)
-                      || List.exists (fun p1 ->
-                          List.for_all (fun a -> List.mem a cl2.raw_prem) p1)
-                        same_def_prems
+                      || List.exists (fun s -> encloses s cl2.scope) same_def_scopes
                       || (match VarMap.find_opt v nsb2 with
                           | Some t2 -> eq_term t t2
                           | None -> false))
@@ -1018,15 +1010,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                   || VarSet.mem k (NumDefs.fvs_formula cl.concl_num) in
                 let rec close certified remaining =
                   let newly = VarSet.filter (fun k ->
-                      let pinning_prems = List.filter_map (fun cl ->
-                          if clause_pins certified k cl then Some cl.raw_prem
+                      let pinning_scopes = List.filter_map (fun cl ->
+                          if clause_pins certified k cl then Some cl.scope
                           else None) clauses in
-                      pinning_prems <> []
+                      pinning_scopes <> []
                       && List.for_all (fun cl ->
                           not (clause_mentions k cl)
-                          || List.exists (fun p1 ->
-                              List.for_all (fun a -> List.mem a cl.raw_prem) p1)
-                            pinning_prems) clauses)
+                          || List.exists (fun s -> encloses s cl.scope) pinning_scopes) clauses)
                     remaining in
                   if VarSet.is_empty newly then remaining
                   else close (VarSet.union certified newly) (VarSet.diff remaining newly) in
@@ -1184,12 +1174,15 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
            [else_prob.prefix] so existential witnesses shared across
            disjuncts are checked jointly rather than chosen independently
            per disjunct. *)
+        let last_id = List.fold_left (fun acc (steps, _) ->
+            List.fold_left (fun acc (id, _) -> max acc id) acc steps)
+            0 else_prob.branches in
         let combined_branches =
-          List.concat_map (fun neg_c ->
-              let g = A (Num_atom neg_c) in
-              List.map (fun (prem, concl) -> g :: prem, concl)
+          List.concat (List.mapi (fun i neg_c ->
+              let step = last_id + i + 1, [A (Num_atom neg_c)] in
+              List.map (fun (steps, concl) -> step :: steps, concl)
                 else_prob.branches)
-            neg_cs in
+            neg_cs) in
         let combined_prob =
           { else_prob with branches = combined_branches; arms = [] } in
         let typing_verdict, _ =

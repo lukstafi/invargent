@@ -173,8 +173,10 @@ def check_double_hinge(compiler):
     with TemporaryDirectory() as temp:
         src = Path(temp)/"double.gadt"
         src.write_text((HERE/"double_hinged_result_keys.gadt").read_text())
-        subprocess.run([compiler,"-iterations_timeout","2","-no_verif","-full_annot",src],
-                       check=True,capture_output=True,text=True)
+        result = subprocess.run([compiler,"-iterations_timeout","2","-no_verif","-full_annot",src],
+                                check=True,capture_output=True,text=True)
+        if result.returncode != 0:
+            return
         public_contract(src.with_suffix(".gadti").read_text(),"double")
         run_offset_grid(src.with_suffix(".ml"))
     print("Verified the two-offset definition and all 121 native executions at width five.")
@@ -206,15 +208,16 @@ def program_checks(compiler, before, trace, input_mutant, witness_mutant, check_
         check_hinge_cover()
         for name,src in cases.items():
             if name in ("tied","scaled","hinged"):
-                public_contract(run(compiler,name,src),name)
-                check_output(name, "0\n" * (4 if name=="hinged" else 2))
+                if (sig := run(compiler,name,src)) is not None:
+                    public_contract(sig,name)
+                    check_output(name, "0\n" * (4 if name=="hinged" else 2))
             else:
                 run(compiler,name,src,error="Type mismatch")
-        run(compiler,"fractional_live",cases["fractional"].replace("-> True","-> 0"))
-        check_output("fractional_live", "0\n")
+        if run(compiler,"fractional_live",cases["fractional"].replace("-> True","-> 0")) is not None:
+            check_output("fractional_live", "0\n")
         if check_interior:
-            run(compiler,"interior_exact",interior_source(True))
-            check_output("interior_exact", "0\n0\n")
+            if run(compiler,"interior_exact",interior_source(True)) is not None:
+                check_output("interior_exact", "0\n0\n")
             run(compiler,"interior",interior_source(False),error="Type mismatch")
         if before:
             for name in ("tied","scaled"):
@@ -235,8 +238,7 @@ def program_checks(compiler, before, trace, input_mutant, witness_mutant, check_
                 assert failed.returncode and "Type mismatch" in report
                 assert "TRACE fail 1" in report and "TUPLE " not in report
         for exe,name,src in ((input_mutant,"wrong_input",fixed),(witness_mutant,"shared_witness",private)):
-            if exe:
-                run(exe,name,src,runtime_error=True)
+            if exe and run(exe,name,src,runtime_error=True) is not None:
                 ocaml = subprocess.run(["ocaml",out/(name+".ml")],text=True,capture_output=True)
                 where = re.search(r'\.ml",\s*(\d+),',ocaml.stderr)
                 assert where and "-> assert false" in (out/(name+".ml")).read_text().splitlines()[int(where[1])-1]

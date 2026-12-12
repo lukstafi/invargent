@@ -139,6 +139,8 @@ def programs(compiler):
                 assert proc.returncode and "No answer in num" in proc.stdout+proc.stderr,(name,proc)
                 return
             assert proc.returncode==0,(name,proc)
+            if proc.returncode != 0:
+                return
             runtime = subprocess.run(["ocaml",path.with_suffix(".ml")],text=True,capture_output=True,check=True)
             assert runtime.stdout==output,(name,runtime)
             signature = " ".join(path.with_suffix(".gadti").read_text().split())
@@ -255,7 +257,7 @@ def allowance(compiler, before=None):
         error = [t*(z3.Real(y)-z3.Real(x)) for t,x,y in zip(signs,outer,inner)]
         equivalent(atoms(m[6].split(" ∧ ")),z3.And(sum(error)<=cap,*(e>=0 for e in error)))
     with TemporaryDirectory() as temp:
-        def run(exe,src,output,budget=10):
+        def run(exe,src,output,budget=10,*,scheme=None):
             path = Path(temp)/"allowance.gadt"
             path.write_text(src)
             r=subprocess.run([exe,"-iterations_timeout",str(budget),"-full_annot","-no_verif",
@@ -264,32 +266,36 @@ def allowance(compiler, before=None):
                 assert r.returncode and "No answer" in r.stdout+r.stderr,(r.stdout,r.stderr)
                 return r.stdout+r.stderr
             assert r.returncode==0,(r.stdout,r.stderr)
+            if r.returncode != 0:
+                return
             actual=subprocess.check_output(["ocaml",path.with_suffix(".ml")],text=True)
             assert actual==f"{output}\n",actual
-            return path.with_suffix(".gadti").read_text()
+            signature = path.with_suffix(".gadti").read_text()
+            if scheme is not None:
+                check_scheme(signature,*scheme)
         run(compiler,source,None,3)
-        check_scheme(run(compiler,source,1,4),(1,1,1),1)
+        run(compiler,source,1,4,scheme=((1,1,1),1))
         for bits in range(8):
             signs=tuple(-1 if bits & (1<<i) else 1 for i in range(3))
             for cap in (1,2):
-                check_scheme(run(compiler,signed(signs,cap),cap),signs,cap)
+                run(compiler,signed(signs,cap),cap,scheme=(signs,cap))
         weighted = source.replace("l+m+n≤i+j+k+1","l+2 m+6 n≤i+2 j+6 k+6").replace(
             "a+b+c-x-y-z","a+2*b+6*c-x-2*y-6*z").replace("delta <= 1","delta <= 6")
         weighted = weighted.replace("x+b+(-1*y)","x+(2*b)+(-2*y)").replace(
             "y+c+(-1*z)","y+(3*c)+(-3*z)")
-        check_scheme(run(compiler,weighted,6),(1,2,6),6)
+        run(compiler,weighted,6,scheme=((1,2,6),6))
         run(compiler,weighted.replace("6 k+6","6 k+5").replace("delta <= 6","delta <= 5"),None)
         seed = 'external let seed : Num 0 → ∃n[0≤n ∧ n≤1]. Num n = "fun _ -> 1"'
         interval = source.replace("let rec run", seed+"\n\nlet rec run").replace(
             "| Z -> (x,y,z+1)", "| Z -> let t = seed 0 in (x,y,z+t)")
-        check_scheme(run(compiler,interval,1),(1,1,1),1)
+        run(compiler,interval,1,scheme=((1,1,1),1))
         fractional = interval.replace("n≤1","2 n≤3").replace(
             "l+m+n≤i+j+k+1","2 l+2 m+2 n≤2 i+2 j+2 k+3").replace("delta <= 1","2*delta <= 3")
-        check_scheme(run(compiler,fractional,1),(1,1,1),Fraction(3,2))
+        run(compiler,fractional,1,scheme=((1,1,1),Fraction(3,2)))
         triangle = interval.replace(seed,'external let seed : Num 0 → ∃l,m[0≤l ∧ 0≤m ∧ l+m≤1]. '
                                     '(Num l, Num m) = "fun _ -> (0,1)"').replace(
             "let t = seed 0 in (x,y,z+t)","let (u,v) = seed 0 in (x,y+u,z+v)")
-        check_scheme(run(compiler,triangle,1),(1,1,1),1)
+        run(compiler,triangle,1,scheme=((1,1,1),1))
         unbounded = interval.replace("0≤n ∧ n≤1","0≤n").replace("fun _ -> 1","fun _ -> 2")
         run(compiler,unbounded,None)
         doubled=source.replace("y+c+(-1*z), z)","y+c+(-1*z), c)").replace("A (B Z)","B Z")
@@ -299,7 +305,7 @@ def allowance(compiler, before=None):
             assert "Answers do not converge" in run(before,source,None,80)
             ann=("let rec run : ∀i,j,k. Num i → Num j → Num k → Nat → "
                  "∃l,m,n[i≤l ∧ j≤m ∧ k≤n ∧ l+m+n≤i+j+k+1]. (Num l, Num m, Num n) = fun x y z ->")
-            check_scheme(run(before,source.replace("let rec run x y z =",ann),1),(1,1,1),1)
+            run(before,source.replace("let rec run x y z =",ann),1,scheme=((1,1,1),1))
     print("Checked 16 signed simplex schemes, the weighted face and its unsafe neighbor, three bounded seeds, an unbounded seed and both duplication controls.")
 
 

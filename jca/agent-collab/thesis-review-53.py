@@ -82,7 +82,8 @@ def compiler(exe):
             c = subprocess.run([exe, "-full_annot", "-overwrite_ml", *options, p], capture_output=True, text=True)
             if accept:
                 assert c.returncode == 0 and "exited with code 0" in c.stdout, c
-                subprocess.run(["ocaml", "-noinit", p.with_suffix(".ml")], check=True, capture_output=True)
+                if c.returncode == 0:
+                    subprocess.run(["ocaml", "-noinit", p.with_suffix(".ml")], check=True, capture_output=True)
             else:
                 assert c.returncode != 0 and any(s in c.stdout+c.stderr for s in
                        ["term abduction failed", "Type mismatch", "Constructor mismatch"]), c

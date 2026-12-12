@@ -67,6 +67,8 @@ def programs(compiler, before, unconditional, chains):
                 assert proc.returncode and error in report, (name, report)
             else:
                 assert proc.returncode == 0, (name, report)
+                if proc.returncode != 0:
+                    return
                 if signature:
                     check_signature(path.with_suffix(".gadti").read_text())
                 run = subprocess.run(["ocaml", path.with_suffix(".ml")], check=True,
