@@ -18,3 +18,5 @@ import JCA.Repeated.Trees
 import JCA.Repeated.Invariants
 import JCA.Repeated.Grammar
 import JCA.Repeated.Colors
+import JCA.Repeated.Agreement
+import JCA.Repeated.Shift
