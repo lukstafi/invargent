@@ -99,3 +99,4 @@ import JCA.Front.Controls
 import JCA.Direct.Answer
 import JCA.Direct.Short
 import JCA.Certificate.Necessary
+import JCA.Direct.Doubling
