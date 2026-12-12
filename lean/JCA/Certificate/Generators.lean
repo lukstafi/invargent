@@ -1,4 +1,5 @@
 import JCA.Certificate.Generators.Graph
+import JCA.Certificate.Generators.Controls
 
 namespace JCA.Certificate
 open Generators

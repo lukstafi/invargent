@@ -23,4 +23,16 @@ structure Rebuild (μ : Bodies rank n) (M : List (Term rank n)) where
     outgoing edge and every root can start a new generator problem. -/
 def rebuildBound (n m r : Nat) := m + n + (m*r + n)*(m+n+1)
 
+theorem rebuildBound_mono {n m r n' m' r' : Nat}
+    (names : n ≤ n') (terms : m ≤ m') (arity : r ≤ r') :
+    rebuildBound n m r ≤ rebuildBound n' m' r' :=
+  Nat.add_le_add (Nat.add_le_add terms names)
+    (Nat.mul_le_mul (Nat.add_le_add (Nat.mul_le_mul terms arity) names)
+      (Nat.succ_le_succ (Nat.add_le_add terms names)))
+
+theorem Small.weaken {B : Bodies rank n} {k l : Nat} (h : Small B k) (le : k ≤ l) :
+    Small B l := by
+  obtain ⟨ts,closed,roots,bound⟩ := h
+  exact ⟨ts,closed,roots,Nat.le_trans bound le⟩
+
 end JCA.Certificate
