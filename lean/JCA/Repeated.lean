@@ -53,3 +53,5 @@ import JCA.Repeated.Tape
 import JCA.Repeated.Jump
 import JCA.Repeated.Termination
 import JCA.Repeated.Universal
+import JCA.Repeated.Uniform
+import JCA.Repeated.UniversalPlain
