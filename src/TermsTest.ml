@@ -48,6 +48,18 @@ let small_products =
     Mul [q "y"; q "x"];
   ]
 
+let assert_rigid_underscore_error parser_fn label source =
+  let under_col = String.index source '_' in
+  match parser_fn source with
+  | _ -> assert_failure (label ^ ": expected syntax error on _")
+  | exception Report_toplevel (msg, Some loc) ->
+    assert_bool (label ^ ": unexpected message: " ^ msg)
+      (Aux.contains msg "_ in a precondition needs a definition with a body");
+    assert_equal ~msg:(label ^ ": location on _") ~printer:string_of_int
+      under_col loc.beg_pos.Lexing.pos_cnum
+  | exception Report_toplevel (msg, None) ->
+    assert_failure (label ^ ": expected located error, got unlocated: " ^ msg)
+
 let tests = "Terms" >::: [
   "quantified bindings respect the prefix after composition" >::
     (fun () ->
@@ -937,17 +949,6 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
        reset_state ();
        Fun.protect ~finally:reset_state (fun () ->
            Parser.program Lexer.token (Lexing.from_string source)) in
-     let assert_rigid_error label source =
-       let under_col = String.index source '_' in
-       match parse source with
-       | _ -> assert_failure (label ^ ": expected syntax error on _")
-       | exception Report_toplevel (msg, Some loc) ->
-         assert_bool (label ^ ": unexpected message: " ^ msg)
-           (Aux.contains msg "_ in a precondition needs a definition with a body");
-         assert_equal ~msg:(label ^ ": location on _") ~printer:string_of_int
-           under_col loc.beg_pos.Lexing.pos_cnum
-       | exception Report_toplevel (msg, None) ->
-         assert_failure (label ^ ": expected located error, got unlocated: " ^ msg) in
      let rigid_cases = [
        "external let", "external let f : ∀a[_]. a → a = \"fun x -> x\"";
        "external", "external f : ∀a[_]. a → a";
@@ -978,7 +979,8 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
          | _ -> assert_failure "expected rigid outer g with flexible binderless local loop");
      ]
      @ List.map (fun (label, source) ->
-         ("refused on " ^ label) >:: (fun () -> assert_rigid_error label source))
+         ("refused on " ^ label) >:: (fun () ->
+           assert_rigid_underscore_error parse label source))
        rigid_cases
      @ [
        "refused in existential types and Parser.formula" >:: (fun () ->
@@ -1190,28 +1192,29 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         \  let rec local_rigid : ∀[0 ≤ n]. Integer n → Bool = fun y -> True in\n\
         \  let rec local_flex : ∀[0 ≤ n ∧ _]. Integer n → Bool = fun y -> local_rigid y in\n\
         \  local_flex x" in
+      let assert_prog_ast stage = function
+        | [OrderDecl _; LatticeDecl _; TypConstr _;
+           ValConstr (_, CNam "C", [], [A (Num_atom _)], [], CNam "T", [], _);
+           ValConstr (_, CNam "CArg", [], [A (Num_atom _)], [TCons (CNam "Bool", [])], CNam "T", [], _);
+           TypConstr (_, CNam "E", [], _);
+           ValConstr (_, CNam "EC", [], [CFalse _], [], CNam "E", [], _);
+           ValConstr (_, CNam "ECArg", [], [CFalse _], [TCons (CNam "Bool", [])], CNam "E", [], _);
+           PrimVal (_, "ext_multi", ([], [A (Num_atom _); A (Order_atom _); A (Lattice_atom _)], _), Left _, _);
+           PrimVal (_, "ext_str", ([], [CFalse _], _), Left "ext_str", _);
+           PrimVal (_, "ext_false", ([], [CFalse _], _), Right _, _);
+           LetVal (_, PVar ("rigid_top", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, _);
+           LetRecVal (_, "rigid_rec", _, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, _, _);
+           LetVal (_, PVar ("flex_sole", _), _, Some { scheme = ([], [], _); flexible = true }, _);
+           LetRecVal (_, "flex_rec", _, Some { scheme = ([], [], _); flexible = true }, _, _);
+           LetVal (_, PVar ("flex_guard", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, _);
+           LetVal (_, PVar ("flex_leading", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, _);
+           LetRecVal (_, "outer",
+                      Lam (_, [(_, _, Letrec (_, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, "local_rigid", _,
+                                              Letrec (_, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, "local_flex", _, _, _), _))], _),
+                      Some { flexible = false; _ }, _, _)] -> ()
+        | _ -> assert_failure ("unexpected " ^ stage ^ " program AST for binderless schemes") in
       let parsed_prog = parse_prog prog_src in
-      (match parsed_prog with
-       | [OrderDecl _; LatticeDecl _; TypConstr _;
-          ValConstr (_, CNam "C", [], [A (Num_atom _)], [], CNam "T", [], _);
-          ValConstr (_, CNam "CArg", [], [A (Num_atom _)], [TCons (CNam "Bool", [])], CNam "T", [], _);
-          TypConstr (_, CNam "E", [], _);
-          ValConstr (_, CNam "EC", [], [CFalse _], [], CNam "E", [], _);
-          ValConstr (_, CNam "ECArg", [], [CFalse _], [TCons (CNam "Bool", [])], CNam "E", [], _);
-          PrimVal (_, "ext_multi", ([], [A (Num_atom _); A (Order_atom _); A (Lattice_atom _)], _), Left _, _);
-          PrimVal (_, "ext_str", ([], [CFalse _], _), Left "ext_str", _);
-          PrimVal (_, "ext_false", ([], [CFalse _], _), Right _, _);
-          LetVal (_, PVar ("rigid_top", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, _);
-          LetRecVal (_, "rigid_rec", _, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, _, _);
-          LetVal (_, PVar ("flex_sole", _), _, Some { scheme = ([], [], _); flexible = true }, _);
-          LetRecVal (_, "flex_rec", _, Some { scheme = ([], [], _); flexible = true }, _, _);
-          LetVal (_, PVar ("flex_guard", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, _);
-          LetVal (_, PVar ("flex_leading", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, _);
-          LetRecVal (_, "outer",
-                     Lam (_, [(_, _, Letrec (_, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, "local_rigid", _,
-                                             Letrec (_, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, "local_flex", _, _, _), _))], _),
-                     Some { flexible = false; _ }, _, _)] -> ()
-       | _ -> assert_failure "unexpected parsed program AST for binderless schemes");
+      assert_prog_ast "parsed" parsed_prog;
       let printed_prog = pr_to_str pr_program parsed_prog in
       assert_bool ("missing ∀[0 ≤ 0] in printed program:\n" ^ printed_prog)
         (Aux.contains printed_prog "∀[0 ≤ 0].");
@@ -1223,22 +1226,13 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         (Aux.contains printed_prog "∀[0 ≤ n].");
       assert_bool ("missing ∀[0 ≤ n ∧ _] in printed program:\n" ^ printed_prog)
         (Aux.contains printed_prog "∀[0 ≤ n ∧ _].");
-      let reprinted_prog = pr_to_str pr_program (parse_prog printed_prog) in
+      let reparsed_prog = parse_prog printed_prog in
+      assert_prog_ast "reparsed" reparsed_prog;
+      let reprinted_prog = pr_to_str pr_program reparsed_prog in
       assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
         printed_prog reprinted_prog;
       (* Body-less declarations still refuse _ in binderless preconditions, pointing at _. *)
-      let assert_binderless_rigid_err parser_fn label src =
-        let under_col = String.index src '_' in
-        match parser_fn src with
-        | _ -> assert_failure (label ^ ": expected error on _")
-        | exception Report_toplevel (msg, Some loc) ->
-          assert_bool (label ^ ": unexpected message: " ^ msg)
-            (Aux.contains msg "_ in a precondition needs a definition with a body");
-          assert_equal ~msg:(label ^ ": location on _") ~printer:string_of_int
-            under_col loc.beg_pos.Lexing.pos_cnum
-        | exception Report_toplevel (msg, None) ->
-          assert_failure (label ^ ": expected located error, got: " ^ msg) in
-      List.iter (fun (label, src) -> assert_binderless_rigid_err parse_prog label src)
+      List.iter (fun (label, src) -> assert_rigid_underscore_error parse_prog label src)
         [
           "external _", "external f : ∀[_]. Bool";
           "external with string _", "external f : ∀[_]. Bool = \"f\"";
@@ -1248,7 +1242,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           "type += nullary _", "type T = ..\ntype T += C : ∀[_]. T";
           "type += arrow _", "type T = ..\ntype T += C : ∀[_]. Bool ⟶ T";
         ];
-      List.iter (fun (label, src) -> assert_binderless_rigid_err parse_sig label src)
+      List.iter (fun (label, src) -> assert_rigid_underscore_error parse_sig label src)
         [
           "sig external _", "external f : ∀[_]. Bool";
           "sig val _", "val f : ∀[_]. Bool";
