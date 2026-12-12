@@ -218,6 +218,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2214,6 +2215,89 @@ REV_STATUS_PATHSPECS = (
 def output_artifact_paths(out_dir, filenames):
     """Paths of the generated output files for one run under `out_dir`."""
     return tuple(os.path.join(out_dir, name) for name in filenames)
+
+
+def _path_variants(path):
+    """Yield the unfollowed path, every intermediate symlink target, and realpath."""
+    seen = set()
+    cur = path
+    for _ in range(40):
+        parent_raw, name = os.path.split(cur)
+        if name in ("", ".", ".."):
+            break
+        candidate = os.path.join(os.path.realpath(parent_raw or "."), name)
+        if candidate in seen:
+            break
+        seen.add(candidate)
+        yield candidate
+        if not os.path.islink(candidate):
+            break
+        link_target = os.readlink(candidate)
+        cur = (link_target if os.path.isabs(link_target)
+               else os.path.join(os.path.dirname(candidate), link_target))
+    resolved = os.path.realpath(path)
+    if resolved not in seen:
+        yield resolved
+
+
+def _ancestors_hit_dir(path, directory):
+    """Whether `path` or any ancestor directory refers to `directory`."""
+    dir_exists = os.path.exists(directory)
+    cur = path
+    while True:
+        if dir_exists and os.path.exists(cur):
+            try:
+                if os.path.samefile(cur, directory):
+                    return True
+            except OSError:
+                pass
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    try:
+        rel = os.path.relpath(path, os.path.realpath(directory))
+    except ValueError:
+        return False
+    return rel != ".." and not rel.startswith(".." + os.sep)
+
+
+def _aliases_file(out_path, input_path):
+    """Whether writing `out_path` would overwrite `input_path`."""
+    in_real = os.path.realpath(input_path)
+    for candidate in _path_variants(out_path):
+        if candidate == in_real:
+            return True
+        if os.path.exists(candidate) and os.path.exists(in_real):
+            try:
+                if os.path.samefile(candidate, in_real):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def find_output_collision(out_path, *, inputs=(), protected_dirs=()):
+    """Return a conflicting input or reason if writing `out_path` is unsafe, else None.
+
+    Checks the supplied path's ancestry, intermediate symlink hops, and resolved
+    destination using filesystem identity (`os.path.samefile`), and refuses
+    multiply linked non-directory files (`st_nlink > 1`).
+    """
+    for candidate in _path_variants(out_path):
+        try:
+            st = os.lstat(candidate)
+        except OSError:
+            st = None
+        if st is not None and not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
+            return f"multiply linked file ({candidate})"
+        for tree in protected_dirs:
+            if _ancestors_hit_dir(candidate, tree):
+                return tree
+    for inp in inputs:
+        if _aliases_file(out_path, inp):
+            return inp
+    return None
 
 
 def _repo_relpath(path):

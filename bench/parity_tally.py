@@ -670,33 +670,9 @@ def limits_header(infer_timeout, check_timeout):
     )
 
 
-def _aliases_file(out_path, input_path):
-    """Whether writing `out_path` would overwrite `input_path`."""
-    out_real = os.path.realpath(out_path)
-    in_real = os.path.realpath(input_path)
-    if out_real == in_real:
-        return True
-    try:
-        return (
-            os.path.exists(out_real)
-            and os.path.exists(in_real)
-            and os.path.samefile(out_real, in_real)
-        )
-    except OSError:
-        return False
-
-
-def _is_within(path, directory):
-    try:
-        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(directory))
-    except ValueError:
-        return False
-    return rel != ".." and not rel.startswith(".." + os.sep)
-
-
 def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
                              *, examples_dir=None):
-    """Return the tally input or input tree aliased by `out_path`, or None."""
+    """Return the tally input or protected tree aliased by `out_path`, or None."""
     if examples_dir is None:
         examples_dir = ev.EXAMPLES
     inputs = list(suite_pass_counts)
@@ -714,13 +690,11 @@ def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
         os.path.abspath(__file__),
         os.path.abspath(ev.__file__),
     ])
-    for inp in inputs:
-        if _aliases_file(out_path, inp):
-            return inp
-    for tree in (examples_dir, os.path.join(ev.ROOT, "src")):
-        if _is_within(out_path, tree):
-            return tree
-    return None
+    return ev.find_output_collision(
+        out_path,
+        inputs=inputs,
+        protected_dirs=(examples_dir, os.path.join(ev.ROOT, "src")),
+    )
 
 
 def main(argv=None):

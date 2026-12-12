@@ -7316,10 +7316,16 @@ class InvargentRevScopeTest(unittest.TestCase):
                     os.remove(unrelated)
 
     def test_floor_division_and_parity_tally_exclude_own_outputs(self):
+        demo_src = (
+            'external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"\n'
+            'let half x = div2 x\n'
+        )
+        tracked_floor = "(* tracked floor variant *)\n"
         initial = {
             "src/Main.ml": "()\n",
             "bench/evaluate.py": "# harness\n",
-            "examples/demo.gadt": "let x = 1\n",
+            "bench/floor/demo.universal.gadt": tracked_floor,
+            "examples/demo.gadt": demo_src,
         }
         with self._temp_git_repo(initial, prefix="invargent-writers-out-") as (
             repo, head, _git, write_file
@@ -7330,35 +7336,47 @@ class InvargentRevScopeTest(unittest.TestCase):
             with open(fake_exe, "wb") as f:
                 f.write(b"fake-bin")
             examples_dir = os.path.join(repo, "examples")
+            floor_dir = os.path.join(repo, "bench", "floor")
 
-            # Consecutive floor_division.py runs into bench/run-floor stay clean;
-            # an unrelated file beside the outputs marks the header dirty.
+            # Consecutive floor_division.py --out --emit runs into bench/run-floor
+            # emit both variants and stay clean; an unrelated file marks dirty.
             with self.subTest(writer="floor_division"):
                 floor_out = os.path.join(repo, "bench", "run-floor")
                 floor_csv = os.path.join(floor_out, "floor_division.csv")
+                emitted_ex = os.path.join(floor_out, "demo.existential.gadt")
+                emitted_univ = os.path.join(floor_out, "demo.universal.gadt")
                 fake_floor_res = {
                     "outcome": "accepts",
                     "time": "0.01",
                     "annotations": 0,
                     "fixture_sha256": "0" * 64,
-                    "signature": ["val x : Int"],
+                    "signature": ["val half : Int"],
                     "message": "",
                 }
+                floor_argv = [
+                    "floor_division.py", "--no-build",
+                    "--out", floor_out, "--emit", floor_out, "demo",
+                ]
                 try:
                     with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                          mock.patch.object(evaluate, "EXE", fake_exe), \
-                         mock.patch.object(floor_division, "FLOOR", os.path.join(repo, "bench", "floor")), \
+                         mock.patch.object(floor_division, "FLOOR", floor_dir), \
                          mock.patch.object(
                              floor_division, "baseline_source_path",
-                             side_effect=lambda name: os.path.join(examples_dir, name + ".gadt"),
+                             side_effect=lambda name, examples_dir=None: os.path.join(
+                                 examples_dir or os.path.join(repo, "examples"),
+                                 name + ".gadt",
+                             ),
                          ), \
                          mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
                          mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
                          mock.patch.object(floor_division, "run_one", return_value=fake_floor_res), \
                          mock.patch.object(floor_division.shutil, "which", return_value="/usr/bin/z3"), \
-                         mock.patch.object(sys, "argv", ["floor_division.py", "--no-build", "--out", floor_out, "demo"]), \
+                         mock.patch.object(sys, "argv", floor_argv), \
                          contextlib.redirect_stderr(io.StringIO()):
                         floor_division.main()
+                        self.assertTrue(os.path.exists(emitted_ex))
+                        self.assertTrue(os.path.exists(emitted_univ))
                         header1, _, _ = evaluate.read_csv_with_header(floor_csv)
                         self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head)
 
@@ -7377,6 +7395,38 @@ class InvargentRevScopeTest(unittest.TestCase):
                     if os.path.exists(floor_out):
                         shutil.rmtree(floor_out)
                 self.assertEqual(evaluate.invargent_rev(), head)
+
+            # floor_division.py --emit must refuse corpus directories before writing.
+            with self.subTest(writer="floor_division_emit_collision"):
+                floor_out = os.path.join(repo, "bench", "run-floor-bad")
+                tracked_path = os.path.join(floor_dir, "demo.universal.gadt")
+                for bad_emit in (floor_dir, examples_dir):
+                    err = io.StringIO()
+                    with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                         mock.patch.object(evaluate, "EXE", fake_exe), \
+                         mock.patch.object(floor_division, "FLOOR", floor_dir), \
+                         mock.patch.object(
+                             floor_division, "baseline_source_path",
+                             side_effect=lambda name, examples_dir=None: os.path.join(
+                                 examples_dir or os.path.join(repo, "examples"),
+                                 name + ".gadt",
+                             ),
+                         ), \
+                         mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
+                         mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
+                         mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
+                         mock.patch.object(floor_division, "run_one", side_effect=AssertionError("must not run compiler")), \
+                         mock.patch.object(sys, "argv", [
+                             "floor_division.py", "--no-build",
+                             "--out", floor_out, "--emit", bad_emit, "demo",
+                         ]), \
+                         contextlib.redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as caught:
+                            floor_division.main()
+                    self.assertNotEqual(caught.exception.code, 0)
+                    self.assertIn("aliases input or protected directory", err.getvalue())
+                    self.assertEqual(read_text(tracked_path), tracked_floor)
+                    self.assertFalse(os.path.exists(os.path.join(examples_dir, "demo.existential.gadt")))
 
             # Consecutive parity_tally.py runs into bench/run-parity/parity.csv
             # stay clean; an unrelated file beside the CSV marks it dirty.
@@ -7431,14 +7481,17 @@ class InvargentRevScopeTest(unittest.TestCase):
                 self.assertEqual(evaluate.invargent_rev(), head)
 
     def test_parity_tally_refuses_out_aliasing_inputs(self):
+        main_src = "let () = () (* compiler source *)\n"
         initial = {
-            "src/Main.ml": "()\n",
+            "src/Main.ml": main_src,
             "bench/evaluate.py": "# harness\n",
             "examples/demo.gadt": "let x = 1\n",
         }
         with self._temp_git_repo(initial, prefix="invargent-parity-alias-") as (
             repo, _head, _git, write_file
-        ):
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-parity-ext-", dir=temp_parent()
+        ) as outside:
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
@@ -7461,6 +7514,27 @@ class InvargentRevScopeTest(unittest.TestCase):
             hardlink_to_counts = os.path.join(repo, "bench", "run-a", "counts-hardlink.csv")
             os.link(counts_path, hardlink_to_counts)
 
+            # Compiler-source collision vectors:
+            # 1. Hard link from src/Main.ml into bench/
+            main_ml = os.path.join(repo, "src", "Main.ml")
+            hardlink_to_main = os.path.join(repo, "bench", "parity-from-main.csv")
+            os.link(main_ml, hardlink_to_main)
+            # 2. Symlink inside src/ pointing to a file outside the tree, plus
+            #    a second hop through bench/
+            ext_src_content = "let external_val = 42\n"
+            ext_src = os.path.join(outside, "External.ml")
+            with open(ext_src, "w", encoding="utf-8") as f:
+                f.write(ext_src_content)
+            linked_src = os.path.join(repo, "src", "Linked.ml")
+            os.symlink(ext_src, linked_src)
+            two_hop_src = os.path.join(repo, "bench", "run-a", "two-hop.csv")
+            os.symlink(linked_src, two_hop_src)
+            # 3. Directory alias to src/ (and literal SRC/Main.ml on
+            #    case-insensitive filesystems such as APFS)
+            alias_src_dir = os.path.join(outside, "SRC")
+            os.symlink(os.path.join(repo, "src"), alias_src_dir)
+            alias_main = os.path.join(alias_src_dir, "Main.ml")
+
             cases = [
                 ("tracked-fixture", ["--no-build", "--out", demo_gadt, "demo"], demo_gadt, edited_fixture),
                 (
@@ -7481,7 +7555,40 @@ class InvargentRevScopeTest(unittest.TestCase):
                     counts_path,
                     counts_content,
                 ),
+                (
+                    "hardlink-to-compiler-source",
+                    ["--no-build", "--out", hardlink_to_main, "demo"],
+                    main_ml,
+                    main_src,
+                ),
+                (
+                    "symlinked-compiler-source-outside-tree",
+                    ["--no-build", "--out", linked_src, "demo"],
+                    ext_src,
+                    ext_src_content,
+                ),
+                (
+                    "two-hop-symlink-through-src",
+                    ["--no-build", "--out", two_hop_src, "demo"],
+                    ext_src,
+                    ext_src_content,
+                ),
+                (
+                    "dir-alias-to-src",
+                    ["--no-build", "--out", alias_main, "demo"],
+                    main_ml,
+                    main_src,
+                ),
             ]
+            upper_main = os.path.join(repo, "SRC", "Main.ml")
+            if os.path.exists(upper_main):
+                cases.append((
+                    "case-insensitive-SRC-Main",
+                    ["--no-build", "--out", upper_main, "demo"],
+                    main_ml,
+                    main_src,
+                ))
+
             with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                  mock.patch.object(evaluate, "EXE", fake_exe), \
                  mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
