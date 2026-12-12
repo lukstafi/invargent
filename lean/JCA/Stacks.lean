@@ -21,3 +21,4 @@ import JCA.Stacks.Budget
 import JCA.Stacks.CostBound
 import JCA.Stacks.Registers
 import JCA.Stacks.Walk
+import JCA.Stacks.Timed
