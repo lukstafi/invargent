@@ -34,13 +34,17 @@ Checked boundary (closed allowlist):
   `<workspace>/_build/<context>/_doc/_html` with `<workspace>/dune-project`, or
   when `--workspace-root` is given; disabled by `--no-dune`): queries
   `dune describe workspace --format=csexp --lang=0.1` for the current local
-  libraries and their module names. A `<lib>@<hex>` directory whose `<lib>` is
-  not a current local library, or a module page whose module is not in that
-  library's current module set, is classified as stale. Any link from
-  `index.html` or `invargent/index.html` into a stale library or stale module
-  fails closed. Unlinked stale entries are ignored with a `NOTE` advising
-  `dune clean`, or fail closed when `--fail-on-stale` is passed (as in CI).
-  `--fail-on-stale` requires workspace reconciliation and fails closed if
+  libraries and each module's live odoc path (`<Mod>` for top-level/unwrapped
+  modules and wrapped roots, `<Lib>/<Mod>` for wrapped submodules identified by
+  `<lib>__<mod>` `.cmt`/`.cmti` stems). A `<lib>@<hex>` directory whose `<lib>`
+  is not a current local library, or a page whose path under `<lib>@<hex>/` does
+  not match a live module path (including stale top-level pages left after a
+  library switches between unwrapped and wrapped), is classified as stale by one
+  shared predicate used for both page discovery and link validation. Any link
+  from `index.html` or `invargent/index.html` into a stale library or stale
+  module path fails closed. Unlinked stale entries are ignored with a `NOTE`
+  advising `dune clean`, or fail closed when `--fail-on-stale` is passed (as in
+  CI). `--fail-on-stale` requires workspace reconciliation and fails closed if
   `--no-dune` is passed or no Dune workspace is detected or given via
   `--workspace-root`.
   Multiple `<lib>@<hex>` directories for the same live library fail closed.
@@ -135,8 +139,22 @@ def _assoc_fields(entries: object, what: str) -> dict[str, object]:
     return fields
 
 
+def _extract_optional_path(fields: dict[str, object], key: str, what: str) -> str | None:
+    raw = fields.get(key)
+    if raw is None or raw == []:
+        return None
+    if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], str) and raw[0]:
+        return raw[0]
+    raise ValueError(f"malformed {key!r} field in {what}: {raw!r}")
+
+
 def parse_workspace_libraries(data: bytes) -> dict[str, set[str]]:
-    """Extract {library_name: {module_names}} for local libraries from dune describe csexp."""
+    """Extract {library_name: {live_module_relpaths}} for local libraries from dune describe csexp.
+
+    Each live module path is `<Mod>` for an unwrapped module or wrapped root, or
+    `<Lib>/<Mod>` for a wrapped submodule (whose `.cmt`/`.cmti` stem is
+    `<lib>__<mod>`, case-insensitive).
+    """
     tree = parse_csexp(data)
     if not isinstance(tree, list):
         raise ValueError("expected top-level list from `dune describe workspace`")
@@ -158,14 +176,26 @@ def parse_workspace_libraries(data: bytes) -> dict[str, set[str]]:
         raw_modules = fields.get("modules")
         if not isinstance(raw_modules, list):
             raise ValueError(f"missing modules list for library {lib_name!r}")
-        mod_names: set[str] = set()
+        wrapped_root = lib_name[0].upper() + lib_name[1:]
+        lib_lower = lib_name.lower()
+        mod_paths: set[str] = set()
         for mod_entry in raw_modules:
             mod_fields = _assoc_fields(mod_entry, f"module of {lib_name}")
             mod_name = mod_fields.get("name")
             if not isinstance(mod_name, str) or not mod_name:
                 raise ValueError(f"missing module name in library {lib_name!r}: {mod_fields!r}")
-            mod_names.add(mod_name)
-        libraries[lib_name] = mod_names
+            what = f"module {mod_name!r} of {lib_name!r}"
+            cmt = _extract_optional_path(mod_fields, "cmt", what)
+            cmti = _extract_optional_path(mod_fields, "cmti", what)
+            artifact = cmt or cmti
+            if artifact is None:
+                raise ValueError(f"missing cmt/cmti path for {what}")
+            stem_lower = Path(artifact).stem.lower()
+            if stem_lower == f"{lib_lower}__{mod_name.lower()}":
+                mod_paths.add(f"{wrapped_root}/{mod_name}")
+            else:
+                mod_paths.add(mod_name)
+        libraries[lib_name] = mod_paths
 
     return libraries
 
@@ -371,10 +401,31 @@ def _resolve_local_href(
     return resolved, None
 
 
+def _is_live_library_path(
+    lib_name: str,
+    sub_parts: tuple[str, ...],
+    workspace_libraries: dict[str, set[str]],
+) -> bool:
+    """Return True when sub_parts under <lib>@<hex>/ matches a live Dune module path."""
+    live_paths = workspace_libraries.get(lib_name)
+    if live_paths is None or not sub_parts:
+        return False
+    top = sub_parts[0]
+    if top not in live_paths:
+        return False
+    wrapped_root = lib_name[0].upper() + lib_name[1:]
+    if top == wrapped_root and len(sub_parts) >= 2:
+        second = sub_parts[1]
+        if second == "index.html" or second.startswith(NON_MODULE_CHILD_PREFIXES):
+            return True
+        return f"{top}/{second}" in live_paths
+    return True
+
+
 def _classify_library_pages(
     lib_dir: Path,
     lib_name: str,
-    live_modules: set[str] | None,
+    workspace_libraries: dict[str, set[str]] | None,
 ) -> tuple[list[Path], list[Path]]:
     """Partition module index.html files inside one <lib>@<hex> dir into (live, stale)."""
     live_pages: list[Path] = []
@@ -387,7 +438,9 @@ def _classify_library_pages(
         child_index = child / "index.html"
         if not child_index.is_file():
             continue
-        child_is_live = live_modules is None or child.name in live_modules
+        child_is_live = workspace_libraries is None or _is_live_library_path(
+            lib_name, (child.name, "index.html"), workspace_libraries
+        )
         (live_pages if child_is_live else stale_pages).append(child_index.resolve())
 
         if child.name == wrapped_root_name:
@@ -398,8 +451,10 @@ def _classify_library_pages(
                     continue
                 sub_index = sub / "index.html"
                 if sub_index.is_file():
-                    sub_is_live = child_is_live and (
-                        live_modules is None or sub.name in live_modules
+                    sub_is_live = workspace_libraries is None or _is_live_library_path(
+                        lib_name,
+                        (child.name, sub.name, "index.html"),
+                        workspace_libraries,
                     )
                     (live_pages if sub_is_live else stale_pages).append(
                         sub_index.resolve()
@@ -413,32 +468,14 @@ def _is_stale_target(
     root: Path,
     workspace_libraries: dict[str, set[str]],
 ) -> bool:
-    """Return True when target lies under a private library or module absent from Dune."""
+    """Return True when target lies under a private library or module path absent from Dune."""
     rel_parts = target.relative_to(root).parts
     if not rel_parts:
         return False
     match = PRIVATE_LIB_DIR_RE.match(rel_parts[0])
     if not match:
         return False
-    lib_name = match.group(1)
-    if lib_name not in workspace_libraries:
-        return True
-    live_modules = workspace_libraries[lib_name]
-    if len(rel_parts) < 2:
-        return False
-    top_mod = rel_parts[1]
-    if top_mod not in live_modules:
-        return True
-    wrapped_root_name = lib_name[0].upper() + lib_name[1:]
-    if top_mod == wrapped_root_name and len(rel_parts) >= 3:
-        sub = rel_parts[2]
-        if (
-            sub != "index.html"
-            and not sub.startswith(NON_MODULE_CHILD_PREFIXES)
-            and sub not in live_modules
-        ):
-            return True
-    return False
+    return not _is_live_library_path(match.group(1), rel_parts[1:], workspace_libraries)
 
 
 def check_api_index(
@@ -559,7 +596,7 @@ def check_api_index(
 
     for lib_dir, lib_name in private_lib_dirs:
         if workspace_libraries is not None and lib_name not in workspace_libraries:
-            _, stale_pages = _classify_library_pages(lib_dir, lib_name, set())
+            _, stale_pages = _classify_library_pages(lib_dir, lib_name, workspace_libraries)
             if stale_pages:
                 for page in stale_pages:
                     if page not in linked_stale_targets:
@@ -586,10 +623,9 @@ def check_api_index(
 
     required_pages: list[Path] = []
     for lib_dir, lib_name in live_lib_dirs:
-        live_modules = (
-            None if workspace_libraries is None else workspace_libraries[lib_name]
+        lib_pages, stale_pages = _classify_library_pages(
+            lib_dir, lib_name, workspace_libraries
         )
-        lib_pages, stale_pages = _classify_library_pages(lib_dir, lib_name, live_modules)
         for page in stale_pages:
             if page not in linked_stale_targets:
                 stale_entries.append(page.relative_to(root).as_posix())

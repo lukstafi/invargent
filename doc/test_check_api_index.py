@@ -453,7 +453,43 @@ class TestCheckApiIndex(unittest.TestCase):
                     [
                         ["name", "invargent_shared"],
                         ["local", "true"],
-                        ["modules", [[["name", "Terms"]], [["name", "Defs"]]]],
+                        [
+                            "modules",
+                            [
+                                [
+                                    ["name", "Terms"],
+                                    ["cmt", ["_build/default/src/.invargent_shared.objs/byte/terms.cmt"]],
+                                    ["cmti", []],
+                                ],
+                                [
+                                    ["name", "Defs"],
+                                    ["cmt", []],
+                                    ["cmti", ["_build/default/src/.invargent_shared.objs/byte/defs.cmti"]],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    "library",
+                    [
+                        ["name", "invargent_search"],
+                        ["local", "true"],
+                        [
+                            "modules",
+                            [
+                                [
+                                    ["name", "Invargent_search"],
+                                    ["cmt", ["_build/default/src/search/.invargent_search.objs/byte/invargent_search.cmt"]],
+                                    ["cmti", []],
+                                ],
+                                [
+                                    ["name", "Search"],
+                                    ["cmt", ["_build/default/src/search/.invargent_search.objs/byte/invargent_search__Search.cmt"]],
+                                    ["cmti", []],
+                                ],
+                            ],
+                        ],
                     ],
                 ],
                 [
@@ -468,7 +504,10 @@ class TestCheckApiIndex(unittest.TestCase):
         )
         self.assertEqual(
             check_api_index.parse_workspace_libraries(payload),
-            {"invargent_shared": {"Terms", "Defs"}},
+            {
+                "invargent_shared": {"Terms", "Defs"},
+                "invargent_search": {"Invargent_search", "Invargent_search/Search"},
+            },
         )
 
         dup = sexp(
@@ -512,7 +551,7 @@ class TestCheckApiIndex(unittest.TestCase):
     def test_stale_deleted_library_and_moved_modules_handled(self) -> None:
         ws_libs = {
             "invargent_shared": {"Terms"},
-            "invargent_search": {"Invargent_search", "Search"},
+            "invargent_search": {"Invargent_search", "Invargent_search/Search"},
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -566,7 +605,7 @@ class TestCheckApiIndex(unittest.TestCase):
             # A real missing live module still fails even while stale entries exist.
             ws_libs_with_holes = {
                 "invargent_shared": {"Terms", "Holes"},
-                "invargent_search": {"Invargent_search", "Search"},
+                "invargent_search": {"Invargent_search", "Invargent_search/Search"},
             }
             _write(
                 root / "invargent_shared@c32d1b4d57ae" / "Holes" / "index.html",
@@ -578,10 +617,99 @@ class TestCheckApiIndex(unittest.TestCase):
             self.assertEqual(len(missing_errors), 1, missing_errors)
             self.assertIn("Holes/index.html", missing_errors[0])
 
+    def test_unwrapped_and_wrapped_layout_switch_both_link_outcomes(self) -> None:
+        ws_libs = {
+            "invargent_shared": {"Terms"},
+            "invargent_search": {"Invargent_search", "Invargent_search/Search"},
+        }
+        # 1. Library switched from unwrapped to wrapped: stale top-level Search/index.html
+        # sits beside live Invargent_search/Search/index.html.
+        stale_top_rel = "invargent_search@c32d1b4d57ae/Search/index.html"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_valid_tree(root)
+            _write(root / stale_top_rel, "<html><body>stale top-level Search</body></html>")
+
+            # Outcome A: old link removed -> default passes with stale entry recorded;
+            # --fail-on-stale fails closed advising `dune clean`.
+            stale: list[str] = []
+            errors, _, required_pages = check_api_index.check_api_index(
+                root, workspace_libraries=ws_libs, stale_out=stale
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(required_pages, 3)
+            self.assertEqual(stale, [stale_top_rel])
+
+            strict_errors, _, _ = check_api_index.check_api_index(
+                root, workspace_libraries=ws_libs, fail_on_stale=True
+            )
+            self.assertEqual(len(strict_errors), 1, strict_errors)
+            self.assertIn(stale_top_rel, strict_errors[0])
+            self.assertIn("dune clean", strict_errors[0])
+
+            # Outcome B: old link kept -> both default and --fail-on-stale fail closed.
+            pkg = root / "invargent" / "index.html"
+            pkg.write_text(
+                pkg.read_text(encoding="utf-8").replace(
+                    "</ul>", f'<li><a href="../{stale_top_rel}">old Search</a></li></ul>'
+                ),
+                encoding="utf-8",
+            )
+            for fail_on_stale in (False, True):
+                with self.subTest(fail_on_stale=fail_on_stale):
+                    link_errors, _, _ = check_api_index.check_api_index(
+                        root, workspace_libraries=ws_libs, fail_on_stale=fail_on_stale
+                    )
+                    self.assertTrue(
+                        any(
+                            "links to stale private library page" in e
+                            and stale_top_rel in e
+                            for e in link_errors
+                        ),
+                        link_errors,
+                    )
+
+        # 2. Library switched from wrapped to unwrapped: stale Invargent_shared/Terms/index.html
+        # sits beside live Terms/index.html.
+        stale_wrapped_root = "invargent_shared@c32d1b4d57ae/Invargent_shared/index.html"
+        stale_wrapped_sub = "invargent_shared@c32d1b4d57ae/Invargent_shared/Terms/index.html"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _build_valid_tree(root)
+            _write(root / stale_wrapped_root, "<html><body>stale root</body></html>")
+            _write(root / stale_wrapped_sub, "<html><body>stale sub</body></html>")
+
+            stale = []
+            errors, _, _ = check_api_index.check_api_index(
+                root, workspace_libraries=ws_libs, stale_out=stale
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(stale, [stale_wrapped_root, stale_wrapped_sub])
+
+            pkg = root / "invargent" / "index.html"
+            pkg.write_text(
+                pkg.read_text(encoding="utf-8").replace(
+                    "</ul>",
+                    f'<li><a href="../{stale_wrapped_sub}">old wrapped Terms</a></li></ul>',
+                ),
+                encoding="utf-8",
+            )
+            link_errors, _, _ = check_api_index.check_api_index(
+                root, workspace_libraries=ws_libs, fail_on_stale=True
+            )
+            self.assertTrue(
+                any(
+                    "links to stale private library page" in e
+                    and stale_wrapped_sub in e
+                    for e in link_errors
+                ),
+                link_errors,
+            )
+
     def test_link_to_stale_page_fails_closed(self) -> None:
         ws_libs = {
             "invargent_shared": {"Terms"},
-            "invargent_search": {"Invargent_search", "Search"},
+            "invargent_search": {"Invargent_search", "Invargent_search/Search"},
         }
         cases = [
             (
@@ -623,7 +751,7 @@ class TestCheckApiIndex(unittest.TestCase):
     def test_multiple_hashes_for_live_library_fails_closed(self) -> None:
         ws_libs = {
             "invargent_shared": {"Terms"},
-            "invargent_search": {"Invargent_search", "Search"},
+            "invargent_search": {"Invargent_search", "Invargent_search/Search"},
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -658,7 +786,7 @@ class TestCheckApiIndex(unittest.TestCase):
     def test_cli_reports_stale_note_and_no_dune_hint(self) -> None:
         ws_libs = {
             "invargent_shared": {"Terms"},
-            "invargent_search": {"Invargent_search", "Search"},
+            "invargent_search": {"Invargent_search", "Invargent_search/Search"},
         }
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
