@@ -9,3 +9,4 @@ import JCA.Stacks.Program
 import JCA.Stacks.Forward
 import JCA.Stacks.Trace
 import JCA.Stacks.Advance
+import JCA.Stacks.Reduction
