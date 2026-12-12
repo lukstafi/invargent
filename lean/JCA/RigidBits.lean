@@ -22,3 +22,5 @@ import JCA.RigidBits.TinyControls
 import JCA.RigidBits.Fixed
 import JCA.RigidBits.FixedLanguage
 import JCA.RigidBits.Threshold
+import JCA.RigidBits.Rules
+import JCA.RigidBits.RuleLanguage
