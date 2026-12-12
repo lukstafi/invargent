@@ -69,6 +69,53 @@ discards a real counterexample to x² ≤ 1 even though x = 2 works over
 the rationals. [NamedControls](NamedControls.lean) checks the two
 solver paths by kernel reduction and validates ∀x ∃i. floor(x) = i.
 
+## Indexed types
+
+[Typed.linear_iff](Typed.lean) extends transfer to whole formulas with
+finite type trees. A variable of sort Ty can stand for an arbitrarily
+large tree. The proof allows any bound on the number fields and type
+arguments of a constructor. Discrete fields, including integer indices,
+can be part of its tag. The signature needs a constructor with no type
+arguments.
+
+[Graph](Graph.lean) compiles the equality of two compound type terms
+by matching them against the same fresh type. One child equation per
+argument and one arithmetic equation per field suffice. Each inner
+type variable gets a fresh stack position. [Mixed.transfer](Mixed.lean)
+handles any alternation of number, type and shared quantifiers in the
+resulting language. [Elementarity](Elementarity.lean) also preserves the
+original free type and number parameters under inclusion.
+
+The key step is [Frame.add_tree](MoreTrees.lean). A quantified type
+might contain thousands of unequal irrational fields. We cannot assume
+an order-preserving linear map from all its labels into the rationals.
+
+1. A bounded collection of paths exposes only the subtrees that later
+   tests can inspect. Remember their tags and their equality relation.
+   For their numeric fields use [Parallel](Parallel.lean), which
+   preserves bounded comparisons independently of the number of
+   previously exposed fields.
+2. Mark those constructor nodes. Rebuild equal marked subtrees together.
+   At an unmarked child, reuse its earlier partner if a path near an
+   old root reached the same tree. Give the other children fresh labels.
+3. [Collisions](Collisions.lean) proves that reconstruction introduces
+   no new equalities. Comparison with a copied tree can expose a whole
+   chain of marked nodes. The old observation depth pays for this
+   chain twice, once to force a copy and once to rule out a collision.
+   Each descent strictly decreases the number of marks at or below the
+   current depth.
+
+[Typed.filter_correct](TypedFilter.lean) guards nonlinear answers.
+[Hidden.type_witness](Hidden.lean) explains why
+[has_real_existential](../../../src/Checker.ml#L1594) counts
+**type** witnesses. Use the three constructors Unit, Fun and Box(x).
+Ask for t distinct from Unit and all Fun(u,v), with
+∀x. t = Box(x) → x² = 2. Only the type witness is existential.
+The formula holds in a larger model containing a square root of two
+and fails over the rationals. Replacing x² = 2 by 2x = 1 makes the
+formula linear and true in both. These are semantic controls. They
+make no claim about solver performance on quantified datatypes.
+
 ## Scope
 
 All algebraic hypotheses are explicit. The library does not construct
@@ -82,5 +129,7 @@ polynomial expansion and the polarity of the resulting formula.
 flags, including a summary of opaque declarations. A correct front
 end can reject extra cases under `Facts.Conservative`. The proofs
 do not verify the OCaml analyzer, declaration parser, emitted strings,
-solver executable or resource limits. The arithmetic fragment has one
-world. Lattice coordinates and type variables are outside `checked`.
+solver executable or resource limits. The named arithmetic fragment has
+one world. The typed theorem uses its own syntax and handles discrete
+data through the shared context. It does not implement the lattice
+encoding or integrate with the typing derivations.
