@@ -1,4 +1,4 @@
-import JCA.Branching.Slots
+import JCA.Branching.Match
 
 namespace JCA.Branching.Padding
 open Pattern Binary Binary.Signature Binary.Problem
@@ -29,16 +29,7 @@ theorem reflect_pattern {p : R.Var → Pattern r X} {C : Bool → Constraint ari
     intro row
     obtain ⟨g,⟨ω,eq⟩,pre⟩ := (h row).1
     exact ⟨ω,by rwa [← funext eq]⟩
-  intro row
-  constructor
-  · obtain ⟨ω,pre⟩ := compatible row
-    exact ⟨_,⟨fun x => P.unpad.tree (ω x),fun v => (P.unpad.eval_term (p v) ω).symm⟩,
-      P.project pre⟩
-  · rintro g ⟨θ,eq⟩ pre
-    rw [funext eq] at pre ⊢
-    obtain ⟨ρ,next,fixed⟩ := P.lift_match E compatible pre
-    have post := P.project (D := C row) ((h row).2 _ ⟨ρ,fun _ => rfl⟩ next)
-    simpa only [← P.unpad.eval_term,funext fixed] using post
+  exact P.reflect h (fun _ _ pre => P.lift_match E compatible pre)
 
 theorem reflect_iff (C : Bool → Constraint arity R.Var) :
     HasAnswer (P.rows E.D) (P.rows C) ↔ HasAnswer E.D C := by

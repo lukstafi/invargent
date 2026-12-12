@@ -73,7 +73,10 @@ noncomputable def rowDefs (h : P.Compatible E p) (row : Bool) : Definitions r R.
   name := h.name
   unique := h.unique
   rhs s := (P.pad.term (rhs E.plan row s)).sub p
-  rooted s := (P.rooted_rhs E.plan row s).sub p
+  depth ω x := (ω x).nodes
+  decreases ω sat s _ occ := by
+    rw [sat]
+    exact ((P.rooted_rhs E.plan row s).sub p).shrinks occ ω
 
 theorem solves (h : P.Compatible E p) (row : Bool) (ω : X → Tree r) :
     (h.rowDefs row).Solves ω ↔ Holds (P.rows E.D row) (fun v => (p v).eval ω) := by

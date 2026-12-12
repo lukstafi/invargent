@@ -10,19 +10,19 @@ def Outside (ω θ : X → Tree r) := ∀ x, D.rule x = none → ω x = θ x
     satisfies the row. A witness supplies the evaluation order only. -/
 theorem extend {ω : X → Tree r} (sat : D.Solves ω) (ξ : X → Tree r) :
     ∃ θ, D.Solves θ ∧ D.Outside θ ξ := by
-  refine ⟨fun x => D.run ξ ((ω x).nodes + 1) x,?_,?_⟩
+  refine ⟨fun x => D.run ξ (D.depth ω x + 1) x,?_,?_⟩
   · intro i
     dsimp only
     rw [run,D.rule_name]
     apply congr_eval
     intro x occ
-    exact D.stable sat ξ _ x (Nat.le_of_lt (D.lower sat occ)) _ (Nat.le_succ _)
+    exact D.stable sat ξ _ x (D.lower sat occ) _ (Nat.lt_succ_self _)
   · intro x free
     simp only [run,free]
 
 theorem agree {ω θ : X → Tree r} (one : D.Solves ω) (two : D.Solves θ)
     (same : D.Outside ω θ) : ω = θ := by
-  have bounded (n : Nat) (x : X) (small : (ω x).nodes < n) : ω x = θ x := by
+  have bounded (n : Nat) (x : X) (small : D.depth ω x < n) : ω x = θ x := by
     induction n generalizing x with
     | zero => omega
     | succ n ih =>
