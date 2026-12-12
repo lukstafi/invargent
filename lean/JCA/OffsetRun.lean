@@ -68,3 +68,4 @@ import JCA.OffsetRun.CoupledReduction
 import JCA.OffsetRun.CoupledMeter
 import JCA.OffsetRun.CoupledSize
 import JCA.OffsetRun.CoupledFourth
+import JCA.OffsetRun.CoupledSAT
