@@ -9,3 +9,6 @@ import JCA.Tiling.Instance
 import JCA.Tiling.Equivalence
 import JCA.Tiling.Syntax
 import JCA.Tiling.Prefix
+import JCA.Tiling.Enumeration
+import JCA.Tiling.Compiler
+import JCA.Tiling.Shallow
