@@ -10,3 +10,5 @@ import InvarGenT.Heap
 import InvarGenT.Match
 import InvarGenT.Recursion
 import InvarGenT.Evaluation
+import InvarGenT.Safety
+import InvarGenT.Loading

@@ -97,11 +97,35 @@ the [existential extension](../doc/lukstafi-phd-thesis.tm#L3347) to address.
 The [generation figure](../doc/icfp27/sec-types.tex#L164) flags a question
 about the constructor predicate at package introduction.
 
-The converse in Theorem 3.2 concerns completeness of constraint generation.
-It can wait. Runtime safety needs a separate argument from the
-[embedding](../doc/lukstafi-phd-thesis.tm#L3550), including a proof of
-`Unfolds` for actual values, contracts for primitives, arithmetic assumptions
-and a policy for non-exhaustive matches.
+### Safety of finite runs
+
+[Loading.lean](InvarGenT/Loading.lean) proves `checked_safety`. Start in
+a checked program with well-typed primitive bindings and initial
+environment. Follow any finite prefix of successful installations, then
+enter a definition or a test. No expression reached from there can be
+`assert false`, fail a numeric assertion or supply a primitive argument
+outside its declared domain. We require constructor coverage, sound
+invariant rounds and primitive results that meet their contracts.
+
+* [Heap.lean](InvarGenT/Heap.lean) defines value typing by the greatest
+  consistent relation on heap addresses and types. One observation gives
+  the `Unfolds` premise. [Match.lean](InvarGenT/Match.lean) derives the
+  clause premises from a match that inspects only constructor identities
+  and fields.
+* [Recursion.lean](InvarGenT/Recursion.lean) constructs a consistent
+  relation for all instances of a recursive scheme together. In the
+  concrete tower example the heap has only one address.
+* [Evaluation.lean](InvarGenT/Evaluation.lean) proves preservation for
+  successful finite evaluations. [Safety.lean](InvarGenT/Safety.lean)
+  separately covers visits to subexpressions, even ones that never
+  return. A guard can be visited before checking its inequality.
+
+The semantics uses mathematical integers and an immutable heap. It
+allows any matching arm with true guards. Recursive allocation covers
+closures, constructors, literals in fields and variable references.
+It leaves out evaluation of more general recursive right-hand sides.
+The safety statement does not guarantee progress, match exhaustiveness,
+termination, or safety under native overflow or effects.
 
 ## FSCD 2027 and Chapter 4
 
