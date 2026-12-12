@@ -49,11 +49,62 @@ tree and two distinct root symbols. The signature is single-sorted.
 | `top_check` | For a true premise, if the conclusion passes escape, checking the conclusion itself decides existence. |
 | `jointSearch_iff` | Decide the stronger public problem `HasJoint` with arbitrary reads and premise. Some active point must be in the image of the successful substitution. The original moves giving this point need not be winning moves. |
 
-The general one-implication searches take a complete finite list of
+The original `leadOne` and `tailOne` searches take a complete finite list of
 constructors. Their tree enumerations can be very large. A successful
 `leadOne` is sound for all reads. Its negative result needs a completeness
 hypothesis from the table. No general decision claim is made for a
 nonempty arbitrary premise with nonclosed reads.
+
+## Several implications
+
+[FamilySearch](FamilySearch.lean) decides `Family.Common`, which asks
+for one public point activating every premise. Relevance is tested
+separately on all rows. The policy must have closed public reads or
+each premise must use only retained inputs. `Family.compatible_iff`
+decides ordinary leading existence for arbitrary reads when the
+premises are jointly satisfiable on retained inputs. The empty family
+is allowed. [Pooled](Pooled.lean) combines the relevance paths of all
+branches, following [Round 44](../../../jca/agent-collab/round-44-common-witness.md).
+
+`Family.one_iff` gives the single-branch result for arbitrary ranked
+signatures with decidable equality. Supply `Certificate.Packing`, a
+nullary symbol and either a branching symbol or a proof that every
+arity is at most one. The algorithm needs only the written constructors
+and the packing symbols. [FamilyControls](FamilyControls.lean) runs the
+solver on a signature of infinitely many constants.
+
+## Required rows and maximality
+
+[Extension](Extension.lean) treats [Round 42](../../../jca/agent-collab/round-42-maximal.md)
+for arbitrary public permissions, uniform private permissions per
+witness and all three escape rules. A nontrivial alphabet with explicit
+packing suffices. Ordinary consistency may use different rows for
+different premises.
+
+* `Seed.present_iff` decides whether a specified public pattern has
+  any admissible presentation. `Seed.examples_iff` tests a nonempty
+  finite list of required ground rows.
+* `Seed.all_maxima` computes every maximal extension of a tuple pattern.
+  `Seed.extend` takes an equation system. `none` means an inconsistent
+  seed. `Seed.successful` guarantees a nonempty list for every successful
+  seed. The reported matrices themselves pass the tests.
+* `Seed.stream_iff` enumerates the global maxima over any covering
+  sequence of finite ground batches. `Seed.one_stage` and
+  `Seed.antichain` exclude duplicates. [Batches](Batches.lean) builds
+  the batches from an enumeration of the symbols, including countably
+  infinite signatures. `Seed.semidecision` gives an effective positive
+  test for general leading existence with enumerable symbols. Empty
+  stages give no exhaustion criterion.
+
+[Visible](Visible.lean) assigns private names to the visible holes of
+the public MGU and freezes the others. The seed's leaf count bounds the
+required number of names. [Seeds](Seeds.lean) enumerates cuts of ground
+subtrees. It restores missing public occurrences when an atom needs
+weak scope. [Budget](Budget.lean) sharpens the core size to n minus the
+number of retained universals. Every private input and retained universal
+needs a distinct surviving residual. The resulting finite searches
+can grow quickly. [SeedControls](SeedControls.lean) tests a required
+private read and maximization over incompatible premises.
 
 ## Proof routes
 
@@ -117,4 +168,10 @@ nonempty arbitrary premise with nonclosed reads.
   establish the weak-only case. A four-position unary example has a
   weak answer with every port designated, no weak answer with only the
   key designated, and no strong answer even with the enlarged set.
-  The general equal-set weak-only hardness question remains open here.
+* [Tracks](Tracks.md) gives a different route to that weak-only
+  question. `Tracks.two_calls` proves that directed ground reachability
+  with a shared substitution reduces to paired observations over the
+  same ports. Each body may use every port, even on the second side.
+  The guide includes a proposed guarded-implication transfer for a
+  larger fixed signature. Lean verifies the two-call reduction.
+  The guard transfer and the external source hardness remain separate.
