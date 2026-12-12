@@ -3,12 +3,12 @@ import JCA.Arithmetic.Public
 namespace JCA.Arithmetic
 
 /-- A supporting line cuts out a one-dimensional proper face. The
-    two tight points have different first coordinates and the third
+    two tight points are distinct and the third
     feasible point lies off the line. This also witnesses full dimension. -/
 def Facet (P : Public) (r : Row) :=
   (∀ d z x, 0 < d → P d z x → 0 ≤ r.slack d z x) ∧
   (∃ d z x e u v, 0 < d ∧ 0 < e ∧ P d z x ∧ P e u v ∧
-    z*e ≠ u*d ∧ r.slack d z x = 0 ∧ r.slack e u v = 0) ∧
+    (z*e ≠ u*d ∨ x*e ≠ v*d) ∧ r.slack d z x = 0 ∧ r.slack e u v = 0) ∧
   ∃ d z x, 0 < d ∧ P d z x ∧ 0 < r.slack d z x
 
 def SameLine (r s : Row) :=
@@ -118,11 +118,10 @@ private theorem short_step {z x a b : Int} (point : Admits rs 1 z x)
 /-- Choose the steepest leftward slope of the active lower bounds.
     Since the actual child lies to the left, every upper bound allows
     this slope too. A short step then exposes a nontrivial segment. -/
-theorem contact_facet (typing : Typing (Admits rs)) (caller : Covers (Admits rs) N) (le : j ≤ N) :
-    ∃ q ∈ rs, Facet (Admits rs) q ∧ q.Hit j := by
+theorem contact_leading (typing : Typing (Admits rs)) (caller : Covers (Admits rs) N) (le : j ≤ N) :
+    ∃ q ∈ rs, Facet (Admits rs) q ∧ q.Hit j ∧ 0 ≤ q.a + q.b*(j+j : Int) := by
   have p := typing.contacts caller le
   obtain ⟨q,mem,hit,best⟩ := Row.max_slope (contact_hit typing caller le)
-  refine ⟨q,mem,⟨fun _ _ _ _ h => h q mem,?_,Row.off_line typing mem hit p⟩,hit⟩
   have next := typing.child (by decide) p
   have step : ∀ r ∈ rs, r.slack 1 j ((j : Int)*j) = 0 → r.a*q.b ≤ r.b*q.a := by
     intro r mr tight
@@ -137,55 +136,63 @@ theorem contact_facet (typing : Typing (Admits rs)) (caller : Covers (Admits rs)
       rw [Int.mul_comm q.b (_-_)] at right
       exact Int.le_trans left right
   obtain ⟨d,pos,inRows⟩ := short_step p step
-  refine ⟨_,_,_,_,_,_,by decide,pos,p,inRows,?_,hit.2,?_⟩
+  have slope := typing.safe pos inRows j
+  simp only [advance,Int.mul_sub,Int.mul_assoc,Int.mul_left_comm,Int.mul_comm] at slope
+  refine ⟨q,mem,⟨fun _ _ _ _ h => h q mem,?_,Row.off_line typing mem hit p⟩,hit,?_⟩
+  case refine_2 =>
+    simp only [Int.mul_add,Int.mul_comm]
+    omega
+  refine ⟨_,_,_,_,_,_,by decide,pos,p,inRows,Or.inl ?_,hit.2,?_⟩
   · have := hit.1
     rw [Int.mul_one,Int.mul_comm]
     omega
   · rw [Row.offset,hit.2,Int.mul_zero,Int.mul_comm q.b q.a]
     omega
 
-private theorem representatives (P : Public) (rs : List Row) :
-    ∃ qs : List Row, qs.Pairwise (fun r s => ¬ SameLine r s) ∧
-      (∀ q ∈ qs, q ∈ rs ∧ Facet P q ∧ 0 < q.b) ∧
-      ∀ r ∈ rs, Facet P r → 0 < r.b → ∃ q ∈ qs, SameLine r q := by
-  induction rs with
-  | nil => exact ⟨[],by simp,by simp,by simp⟩
-  | cons r rs ih =>
-    obtain ⟨qs,nd,ok,cover⟩ := ih
-    by_cases add : Facet P r ∧ 0 < r.b ∧ ¬ ∃ q ∈ qs, SameLine r q
-    · refine ⟨r::qs,List.pairwise_cons.mpr ⟨?_,nd⟩,?_,?_⟩
-      · exact fun q mem same => add.2.2 ⟨q,mem,same⟩
-      · intro q mem
-        rcases List.mem_cons.mp mem with rfl | tail
-        · exact ⟨by simp,add.1,add.2.1⟩
-        · exact ⟨List.mem_cons_of_mem _ (ok q tail).1,(ok q tail).2⟩
-      · intro t mem facet pos
-        rcases List.mem_cons.mp mem with rfl | tail
-        · exact ⟨_,by simp,fun _ _ _ _ => Iff.rfl⟩
-        · obtain ⟨q,h,same⟩ := cover t tail facet pos
-          exact ⟨q,List.mem_cons_of_mem _ h,same⟩
-    · refine ⟨qs,nd,?_,?_⟩
-      · exact fun q mem => ⟨List.mem_cons_of_mem _ (ok q mem).1,(ok q mem).2⟩
-      · intro t mem facet pos
-        rcases List.mem_cons.mp mem with rfl | tail
-        · exact Classical.byContradiction fun h => add ⟨facet,pos,h⟩
-        · exact cover t tail facet pos
-
-/-- The bound counts distinct geometric facets, even when the input
-    repeats a row, rescales it, or adds redundant supporting lines. -/
-theorem public_facets (typing : Typing (Admits rs)) (caller : Covers (Admits rs) N) :
-    ∃ qs : List Row, (N+2)/2 ≤ qs.length ∧ qs.Pairwise (fun r s => ¬ SameLine r s) ∧
-      ∀ q ∈ qs, q ∈ rs ∧ Facet (Admits rs) q ∧ 0 < q.b := by
-  obtain ⟨qs,nd,ok,cover⟩ := representatives (Admits rs) rs
-  refine ⟨qs,?_,nd,ok⟩
-  have hits : ∀ j ∈ List.range (N+1), ∃ q ∈ qs, q.Hit j := by
-    intro j mem
-    obtain ⟨r,inRows,facet,hit⟩ := contact_facet typing caller
-      (Nat.le_of_lt_succ (List.mem_range.mp mem))
-    obtain ⟨q,mq,same⟩ := cover r inRows facet hit.1
-    exact ⟨q,mq,(ok q mq).2.2,(same _ _ _ (by decide)).mp hit.2⟩
-  have bound := count_contacts qs List.nodup_range hits
-  rw [List.length_range] at bound
+/-- A left-facing supporting segment at contact j has slope at most
+    2j by safety at depth j. A chord from j to k > j would have slope
+    j+k. Thus the chosen row cannot also contain a later contact. -/
+theorem no_later {k : Nat} (hit : r.Hit j) (slope : 0 ≤ r.a + r.b*(j+j : Int))
+    (lt : j < k) : ¬ r.Hit k := by
+  intro other
+  have chord := Row.slope hit other (Nat.ne_of_lt lt)
+  have rise := Int.mul_lt_mul_of_pos_left (show (j+j : Int) < (j+k : Int) by omega) hit.1
   omega
+
+/-- Choose one new line at each contact, starting at zero. -/
+theorem lower_facets (typing : Typing (Admits rs)) (caller : Covers (Admits rs) N)
+    (le : j ≤ N) :
+    ∃ qs : List Row, qs.length = j+1 ∧ qs.Pairwise (fun r s => ¬ SameLine r s) ∧
+      ∀ q ∈ qs, q ∈ rs ∧ Facet (Admits rs) q ∧
+        ∃ k ≤ j, q.Hit k ∧ 0 ≤ q.a + q.b*(k+k : Int) := by
+  induction j with
+  | zero =>
+    obtain ⟨q,mem,facet,hit,slope⟩ := contact_leading typing caller le
+    refine ⟨[q],rfl,by simp,?_⟩
+    intro r hr
+    obtain rfl := List.mem_singleton.mp hr
+    exact ⟨mem,facet,0,Nat.le_refl _,hit,slope⟩
+  | succ j ih =>
+    obtain ⟨qs,size,nd,ok⟩ := ih (by omega)
+    obtain ⟨q,mem,facet,hit,slope⟩ := contact_leading typing caller le
+    refine ⟨q::qs,by rw [List.length_cons,size],List.pairwise_cons.mpr ⟨?_,nd⟩,?_⟩
+    · intro r mr same
+      obtain ⟨_,_,k,bound,h,s⟩ := ok r mr
+      apply no_later h s (show k < j+1 by omega)
+      exact ⟨h.1,(same _ _ _ (by decide)).mp hit.2⟩
+    · intro r mr
+      rcases List.mem_cons.mp mr with rfl | tail
+      · exact ⟨mem,facet,j+1,Nat.le_refl _,hit,slope⟩
+      · obtain ⟨m,f,k,bound,h,s⟩ := ok r tail
+        exact ⟨m,f,k,by omega,h,s⟩
+
+theorem public_facets (typing : Typing (Admits rs)) (caller : Covers (Admits rs) N) :
+    ∃ qs : List Row, N+1 = qs.length ∧ qs.Pairwise (fun r s => ¬ SameLine r s) ∧
+      ∀ q ∈ qs, q ∈ rs ∧ Facet (Admits rs) q ∧ 0 < q.b := by
+  obtain ⟨qs,size,nd,ok⟩ := lower_facets typing caller (Nat.le_refl N)
+  refine ⟨qs,size.symm,nd,?_⟩
+  intro q mem
+  obtain ⟨mr,facet,_,_,hit,_⟩ := ok q mem
+  exact ⟨mr,facet,hit.1⟩
 
 end JCA.Arithmetic

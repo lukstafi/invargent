@@ -37,7 +37,7 @@ theorem project_child (m : Nat) {d z x : Int} (pos : 0 < d) (p : Project m d z x
     lift using m private coordinates. -/
 theorem separation (m : Nat) :
     (∀ rs, Typing (Admits rs) → Covers (Admits rs) (2^m) →
-      ∃ qs : List Row, (2^m + 2)/2 ≤ qs.length ∧
+      ∃ qs : List Row, 2^m + 1 = qs.length ∧
         qs.Pairwise (fun r s => ¬ SameLine r s) ∧
         ∀ q ∈ qs, q ∈ rs ∧ Facet (Admits rs) q ∧ 0 < q.b) ∧
     Typing (Project m) ∧ Covers (Project m) (2^m) ∧
