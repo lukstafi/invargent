@@ -50,4 +50,30 @@ def pageRun (es : Constraint rank (Fin n)) :
   put mono (fun _ => page mono es) (fun _ => 8*mass es + 1) es [] 0
     (List.append_nil _) (by simp)
 
+private theorem visit_ticks (p : Pattern rank (Fin n)) :
+    (Front.visit mono p).ticks = Colouring.size p := by
+  change (Front.flattenRun mono p).ticks = _
+  rw [← written_length mono]
+  induction p with
+  | hole => rfl
+  | node f args ih =>
+    by_cases h : rank f = 0
+    · simp only [Front.flattenRun,flatten,dif_pos h,List.length_nil]
+    · simp only [Front.flattenRun,flatten,dif_neg h,List.length_cons,ih]
+
+private theorem put_ticks (target : Unit → List (Line rank n)) (limit : Unit → Nat)
+    (es : Constraint rank (Fin n)) (acc : List (Line rank n)) (t : Nat)
+    (ok : page mono es ++ acc = target ()) (le : t + 8*mass es + 1 ≤ limit ()) :
+    (put mono target limit es acc t ok le).ticks = t + 8*mass es + 1 := by
+  induction es generalizing acc t with
+  | nil => rfl
+  | cons e es ih =>
+    rw [put]
+    simp only [ih,visit_ticks,mass_cons,fee]
+    omega
+
+theorem page_ticks (es : Constraint rank (Fin n)) :
+    (pageRun mono es).ticks = 8*mass es + 1 := by
+  rw [pageRun,put_ticks,Nat.zero_add]
+
 end JCA.GroupRun.Flat
