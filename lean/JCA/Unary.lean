@@ -31,3 +31,4 @@ import JCA.Unary.GuardWitness
 import JCA.Unary.CheckCNF
 import JCA.Unary.Index
 import JCA.Unary.GuardExamples
+import JCA.Unary.Collapse
