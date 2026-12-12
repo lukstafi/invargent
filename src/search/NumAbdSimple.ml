@@ -537,8 +537,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
           NumEnv.strategy_mark env Hidden_witness_bounds;
           run_premise completed in
       match try_completed () with
-      | JointAbd.Solved _ as answer -> answer
-      | JointAbd.Unsolved | JointAbd.Out_of_budget
+      | (JointAbd.Solved _ | JointAbd.Out_of_budget) as answer -> answer
+      | JointAbd.Unsolved
       | exception (Terms.Contradiction _ | Projection_limit _
                   | NumEnv.Candidates_exhausted | NumEnv.Retry_exhausted) ->
         (* A step timeout must reach the handler below. Otherwise a failed
