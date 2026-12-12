@@ -12,3 +12,6 @@ import InvarGenT.Multi.Extrema
 import InvarGenT.Multi.Fragments
 import InvarGenT.Multi.Cost
 import InvarGenT.Multi.Size
+import InvarGenT.Multi.Pin
+import InvarGenT.Multi.Graph
+import InvarGenT.Multi.Cover
