@@ -3,15 +3,22 @@ import JCA.FixedSamples.Leaves
 namespace JCA.FixedSamples
 variable {A B : Type} [DecidableEq A]
 
-/-- Collapse the old class of a onto the old class of b. The two
-    representatives are evaluated once when constructing the new map. -/
-def merge (old : A → A) (a b : A) : A → A :=
+/-- Return a record so the compiler finishes preparing the lookup
+    before it receives the query argument. -/
+structure Representatives (A : Type) where
+  ask : A → A
+
+instance : CoeFun (Representatives A) (fun _ => A → A) := ⟨Representatives.ask⟩
+
+/-- Collapse the old class of a onto the old class of b. Both representatives
+    are cached in the closure. Each query calls the previous lookup once. -/
+def merge (old : A → A) (a b : A) : Representatives A :=
   let x := old a
   let y := old b
-  fun i => let z := old i; if z = x then y else z
+  ⟨fun i => let z := old i; if z = x then y else z⟩
 
-def partition : Links A → A → A
-  | [] => id
+def partition : Links A → Representatives A
+  | [] => ⟨id⟩
   | (a,b)::es => merge (partition es) a b
 
 def ConstantOn (p : A → A) (f : A → B) := ∀ i j, p i = p j → f i = f j
