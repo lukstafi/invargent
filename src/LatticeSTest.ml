@@ -600,5 +600,30 @@ let tests = "LatticeS" >::: [
     assert_bool "alias-derived bound cannot justify specializing rigid witness"
       (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_rig st_via_rig);
     assert_bool "explicit non-rigid bound justifies derived bound on rigid witness"
-      (not (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_vis st_via_vis)));
+      (not (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_vis st_via_vis));
+    (* Retained alias specialization (PR #572 thread 4896788003): when
+       projection substitutes e_app := e1, the resulting e1 <= P is still
+       caught through the retained alias e1 = e_rig. *)
+    let st_ret_alias = satisfiable_exn
+        [eq (LVar e_app) (LVar e1); eq (LVar e_app) (LVar e_rig)] in
+    let cnj_ret_alias = [leq (LVar e_app) (c "P"); eq (LVar e_rig) (LVar e_app)] in
+    let st_ret_alias_ext = satisfiable_exn ~state:st_ret_alias cnj_ret_alias in
+    assert_bool "retained alias catches rigid specialization after projection"
+      (specializes_rigid ~is_rigid ~can_elim st_ret_alias cnj_ret_alias
+         st_ret_alias_ext);
+    (* Incoming complement witness f_rig justifies calling need_comp on e_rig,
+       and repeated complement premises project cleanly via find_witness. *)
+    let f_rig = v "f_rig" in
+    let st_comp_prem = satisfiable_exn
+        [eq (meet (LVar e_rig) (LVar f_rig)) Bot;
+         eq (join (LVar e_rig) (LVar f_rig)) Top] in
+    let st_comp_ext = satisfiable_exn ~state:st_comp_prem cnj_need_comp in
+    let is_rigid_comp x = x = e_rig || x = f_rig in
+    let can_elim_comp _ w = w = e_app || w = f_app in
+    assert_bool "incoming complement witness justifies callee complement obligation"
+      (not (specializes_rigid ~is_rigid:is_rigid_comp ~can_elim:can_elim_comp
+              st_comp_prem cnj_need_comp st_comp_ext));
+    assert_bool "repeated complement premise projects via incoming witness"
+      (implies_projected ~keep_vars:(VarSet.of_list [e_rig; f_rig])
+         st_comp_prem st_comp_ext));
 ]

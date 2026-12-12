@@ -8622,6 +8622,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint ord_nonlat_dom_ok;
         assert_cli_dead_arm_new_search ord_nonlat_dom_ok;
+        let ord_nonlat_joint_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i ->
+              Printf.sprintf
+                "datacons C%d : ∀o, p, q[o <= Q && o <= p && P <= p && p <= R && p <= q && S <= q]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_nonlat_joint_ok;
+        assert_cli_dead_arm_new_search ord_nonlat_joint_ok;
         let lat_eq_ok =
           "lattice P <= Q\n" ^ tag_decls ^
           "datatype L : lattice\n" ^
@@ -8646,6 +8657,17 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
         assert_cli_dead_arm_hint lat_bound_ok;
         assert_cli_dead_arm_new_search lat_bound_ok;
+        let lat_comp_9_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i ->
+              Printf.sprintf
+                "datacons C%d : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. L e" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint lat_comp_9_ok;
+        assert_cli_dead_arm_new_search lat_comp_9_ok;
         (* A mismatch in the 9th equivalent order or lattice arm, or behind a
            less-specific order constructor, must stay rejected without hint. *)
         let ord_9th_bad =
@@ -8768,6 +8790,31 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match (h1, h2) with (Wrap x, Wrap y) -> consume (join_cap x y))" in
         assert_cli_dead_arm_hint lat_join_ok;
         assert_cli_dead_arm_new_search lat_join_ok;
+        (* When the constructor premise itself supplies the witness for a crown
+           or complement precondition, calling the polymorphic callee stays
+           admitted (paired with the missing-witness refusals below). *)
+        let ord_crown_witnessed_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o ⟶ Hidden\n" ^
+          "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> crown x)" in
+        assert_cli_dead_arm_hint ord_crown_witnessed_ok;
+        assert_cli_dead_arm_new_search ord_crown_witnessed_ok;
+        let lat_comp_witnessed_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e ⟶ Hidden\n" ^
+          "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> need_comp x)" in
+        assert_cli_dead_arm_hint lat_comp_witnessed_ok;
+        assert_cli_dead_arm_new_search lat_comp_witnessed_ok;
         (* Rigid witness specialization, cross-witness equality, outer-scope
            escape, and uneliminable lattice/non-lattice constraints must stay
            rejected with a source location and no default hint. *)

@@ -524,10 +524,12 @@ let tests = "OrderS" >::: [
     assert_bool "explicit non-rigid bound justifies derived bound on rigid witness"
       (not (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_vis st_via_vis));
 
-    (* Non-lattice crown poset: equated var and dominating-bound var project
-       cleanly while a genuine two-sided crown stays conservative. *)
+    (* Non-lattice crown poset: equated var, dominating-bound var, and
+       jointly witnessable multi-variable premises project cleanly while a
+       genuine unwitnessed crown stays conservative. *)
     let crown = poset_exn [["P"; "R"]; ["P"; "S"]; ["Q"; "R"]; ["Q"; "S"]] in
     with_order crown @@ fun () ->
+    let o3 = v "o3" and p_rig = v "p_rig" and p_app = v "p_app" in
     let st_c1 = satisfiable_exn [leq (OVar o1) (c "R"); leq (OVar o1) (c "S")] in
     let st_c_eq = satisfiable_exn ~state:st_c1
         [eq (OVar o1) (OVar o2); leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
@@ -541,6 +543,35 @@ let tests = "OrderS" >::: [
     assert_bool "dominating single lower bound projects on non-lattice poset"
       (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_dom);
     assert_bool "genuine crown stays conservative on non-lattice poset"
-      (not (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_mid)));
+      (not (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_mid));
+    (* Joint witness choice: o1 <= Q admits o2 = R, o3 = Top even though
+       max_lb(o3) = S is incomparable with R. *)
+    let st_q = satisfiable_exn [leq (OVar o1) (c "Q")] in
+    let st_q_pq = satisfiable_exn ~state:st_q
+        [leq (OVar o1) (OVar o2); leq (c "P") (OVar o2); leq (OVar o2) (c "R");
+         leq (OVar o2) (OVar o3); leq (c "S") (OVar o3)] in
+    assert_bool "joint witness (R, Top) projects on crown poset"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st_q st_q_pq);
+    (* Incoming crown witness p_rig justifies calling crown on o_rig, whereas
+       the same call without p_rig stays rejected. *)
+    let st_crown_prem = satisfiable_exn
+        [leq (OVar o_rig) (OVar p_rig); leq (c "Q") (OVar p_rig);
+         leq (OVar p_rig) (c "R"); leq (OVar p_rig) (c "S")] in
+    let cnj_crown =
+      [eq (OVar o_rig) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S")] in
+    let st_crown_ext = satisfiable_exn ~state:st_crown_prem cnj_crown in
+    let is_rigid_crown x = x = o_rig || x = p_rig in
+    let can_elim_crown _ w = w = o_app || w = p_app in
+    assert_bool "incoming crown witness justifies callee crown obligation"
+      (not (specializes_rigid ~is_rigid:is_rigid_crown ~can_elim:can_elim_crown
+              st_crown_prem cnj_crown st_crown_ext));
+    let st_no_witness = satisfiable_exn
+        [leq (OVar o_rig) (c "R"); leq (OVar o_rig) (c "S")] in
+    let st_no_witness_ext = satisfiable_exn ~state:st_no_witness cnj_crown in
+    assert_bool "missing crown witness still rejects callee crown obligation"
+      (specializes_rigid ~is_rigid:is_rigid_crown ~can_elim:can_elim_crown
+         st_no_witness cnj_crown st_no_witness_ext));
 
 ]

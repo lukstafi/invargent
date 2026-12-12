@@ -49,8 +49,8 @@ val state_formula : state -> OrderDefs.formula
 val state_vars : state -> Defs.VarSet.t
 
 (** Whether [st1] implies [st2] projected onto [keep_vars] (and constants).
-    On a non-lattice poset, returns [false] when eliminating a variable with
-    both lower and upper bounds that is not equated to any kept term. *)
+    On a non-lattice poset, verifies hidden variables jointly via
+    {!find_witness} over [keep_vars] and [state_vars st1]. *)
 val implies_projected :
   ?poset:OrderDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
@@ -58,8 +58,9 @@ val implies_projected :
 (** Whether extending [st1] with [cnj] to [st2] adds a constraint on a
     variable [r] satisfying [is_rigid] after existentially projecting
     variables [w] admitted by [can_elim r w]. Non-rigid obligations drawn
-    from [cnj] alone may justify derived bounds on [r], but bounds derived
-    from [r] through aliases in [st1] may not. *)
+    from [cnj] alone may justify derived bounds on [r], and on non-lattice
+    posets reachable eliminated variables are checked via {!find_witness}
+    against [st1] plus those non-rigid obligations. *)
 val specializes_rigid :
   ?poset:OrderDefs.poset ->
   is_rigid:(Defs.var_name -> bool) ->

@@ -63,17 +63,19 @@ val state_formula : state -> LatticeDefs.formula
 val state_vars : state -> Defs.VarSet.t
 
 (** Whether [st1] implies [st2] after exact existential projection onto
-    [keep_vars]. Returns [false] when any eliminated variable cannot be
-    eliminated into an equivalent quantifier-free conjunction. *)
+    [keep_vars], falling back to {!find_witness} over [keep_vars] and
+    [state_vars st1] for any surviving hidden variables. *)
 val implies_projected :
   ?poset:LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
 (** Whether extending [st1] with [cnj] to [st2] adds a constraint on a
-    variable [r] satisfying [is_rigid] after exact existential projection
-    of variables [w] admitted by [can_elim r w]. Non-rigid obligations drawn
-    from [cnj] alone may justify derived bounds on [r], but bounds derived
-    from [r] through aliases in [st1] may not. *)
+    variable [r] satisfying [is_rigid] (including through retained aliases)
+    after exact existential projection of variables [w] admitted by
+    [can_elim r w]. Non-rigid obligations drawn from [cnj] alone may justify
+    derived bounds on [r], and surviving application variables connected to
+    [r] are checked via {!find_witness} against [st1] plus those non-rigid
+    obligations. *)
 val specializes_rigid :
   ?poset:LatticeDefs.poset ->
   is_rigid:(Defs.var_name -> bool) ->

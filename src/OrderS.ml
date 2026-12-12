@@ -244,131 +244,6 @@ let state_vars = function
         | Bot | Top | Const _ -> acc)
       VarSet.empty (Cl.nodes cl)
 
-(* On a non-lattice poset, eliminate hidden variables only when a constructive
-   kept-term witness (maximum kept lower bound, else minimum kept upper bound)
-   satisfies every kept bound and preserves order among eliminated variables. *)
-let order_elim_safe poset cl nodes ~is_kept ~relevant =
-  poset_is_lattice poset ||
-  let elim = List.filter (fun t -> not (is_kept t) && relevant t) nodes in
-  if elim = [] then true
-  else
-    let consts = List.init (poset_size poset) (poset_term_of_id poset) in
-    let kept_terms =
-      List.sort_uniq Stdlib.compare
-        (List.filter is_kept nodes @ consts) in
-    let kept_nonbot = List.filter (fun t -> t <> Bot) kept_terms in
-    let kept_nontop = List.filter (fun t -> t <> Top) kept_terms in
-    let witness_of t =
-      let lbs = List.filter (fun u -> Cl.implies_leq cl u t) kept_nonbot in
-      let max_lb =
-        if lbs = [] then Some Bot
-        else
-          List.find_opt
-            (fun u -> List.for_all (fun u' -> Cl.implies_leq cl u' u) lbs)
-            lbs in
-      match max_lb with
-      | Some _ as w -> w
-      | None ->
-        let ubs = List.filter (fun v -> Cl.implies_leq cl t v) kept_nontop in
-        if ubs = [] then Some Top
-        else
-          List.find_opt
-            (fun v -> List.for_all (fun v' -> Cl.implies_leq cl v v') ubs)
-            ubs in
-    let witnesses = List.map (fun t -> t, witness_of t) elim in
-    List.for_all (fun (_, w) -> Option.is_some w) witnesses &&
-    List.for_all (fun (t1, w1) ->
-        List.for_all (fun (t2, w2) ->
-            not (Cl.implies_leq cl t1 t2)
-            || Cl.implies_leq cl (Option.get w1) (Option.get w2))
-          witnesses)
-      witnesses
-
-let implies_projected ?poset ~keep_vars st1 st2 =
-  match st2 with
-  | Empty -> true
-  | Closed cl2 ->
-    let poset = match poset with Some p -> p | None -> Cl.poset cl2 in
-    let is_kept = function
-      | OVar v -> VarSet.mem v keep_vars
-      | Bot | Top | Const _ -> true in
-    let cl1 = match st1 with
-      | Empty -> Cl.empty poset
-      | Closed cl -> cl in
-    let edges2 = Cl.edges cl2 in
-    let nodes2 = Cl.nodes cl2 in
-    order_elim_safe poset cl2 nodes2 ~is_kept ~relevant:(fun _ -> true) &&
-    List.for_all (fun (u, v, _) ->
-        not (is_kept u && is_kept v) || Cl.implies_leq cl1 u v)
-      edges2
-
-let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
-  match st2 with
-  | Empty -> false
-  | Closed cl2 ->
-    let poset = match poset with Some p -> p | None -> Cl.poset cl2 in
-    let all_vars = state_vars st2 in
-    let rigid_vars = VarSet.filter is_rigid all_vars in
-    if VarSet.is_empty rigid_vars then false
-    else
-      let edges2 = Cl.edges cl2 in
-      let nodes2 = Cl.nodes cl2 in
-      let cnj_edges =
-        match Cl.close poset (edges_of_formula cnj) with
-        | Ok cl_cnj -> Cl.edges cl_cnj
-        | Error _ -> [] in
-      let is_rigid_term = function
-        | OVar v -> is_rigid v
-        | Bot | Top | Const _ -> false in
-      let reachable_from r =
-        let rec loop seen =
-          let next =
-            List.fold_left (fun acc (u, v, _) ->
-                match u, v with
-                | OVar _, OVar _ ->
-                  if List.mem u acc && not (List.mem v acc) then v :: acc
-                  else if List.mem v acc && not (List.mem u acc) then u :: acc
-                  else acc
-                | _ -> acc)
-              seen edges2 in
-          if List.length next = List.length seen then seen
-          else loop next in
-        loop [OVar r] in
-      VarSet.exists (fun r ->
-          let is_local_ex = can_elim r in
-          let is_kept = function
-            | OVar v -> not (is_local_ex v)
-            | Bot | Top | Const _ -> true in
-          let reach = reachable_from r in
-          let safe =
-            order_elim_safe poset cl2 nodes2 ~is_kept
-              ~relevant:(fun t -> List.mem t reach) in
-          if not safe then true
-          else
-            let rigid_facts =
-              List.filter_map (fun (u, v, lc) ->
-                  if is_kept u && is_kept v && (u = OVar r || v = OVar r) then
-                    Some (Leq (u, v, lc))
-                  else None)
-                edges2 in
-            if rigid_facts = [] then false
-            else
-              (* Only non-rigid obligations directly entailed by [cnj] itself
-                 may extend [st1]; bounds on aliases derived via [r] in [st2]
-                 must not justify specializing [r]. *)
-              let outer_facts =
-                List.filter_map (fun (u, v, lc) ->
-                    if is_kept u && is_kept v
-                       && not (is_rigid_term u) && not (is_rigid_term v) then
-                      Some (Leq (u, v, lc))
-                    else None)
-                  cnj_edges in
-              let base =
-                if outer_facts = [] then st1
-                else satisfiable_exn ~poset ~state:st1 outer_facts in
-              not (implies_cnj ~poset base rigid_facts))
-        rigid_vars
-
 (* {2 Quantifier-scoped checks for [Invariants.split]} *)
 
 (* Predicate ownership can split a prenex block. Any order variable in
@@ -1108,3 +983,128 @@ let find_witness ?poset ~premise ~scope ~hidden req =
     | None -> None
     | Some osb ->
       Some (List.map (fun h -> h, fst (VarMap.find h osb)) hidden)
+
+let implies_projected ?poset ~keep_vars st1 st2 =
+  match st2 with
+  | Empty -> true
+  | Closed cl2 ->
+    let poset = match poset with Some p -> p | None -> Cl.poset cl2 in
+    let is_kept = function
+      | OVar v -> VarSet.mem v keep_vars
+      | Bot | Top | Const _ -> true in
+    let cl1 = match st1 with
+      | Empty -> Cl.empty poset
+      | Closed cl -> cl in
+    let edges2 = Cl.edges cl2 in
+    let kept_ok =
+      List.for_all (fun (u, v, _) ->
+          not (is_kept u && is_kept v) || Cl.implies_leq cl1 u v)
+        edges2 in
+    if not kept_ok then false
+    else if poset_is_lattice poset then true
+    else
+      let hidden =
+        List.filter_map (function
+            | OVar v when not (VarSet.mem v keep_vars) -> Some v
+            | _ -> None)
+          (Cl.nodes cl2) in
+      if hidden = [] then true
+      else
+        let scope =
+          VarSet.diff (VarSet.union keep_vars (state_vars st1))
+            (VarSet.of_list hidden) in
+        let req =
+          List.filter_map (fun (u, v, lc) ->
+              if is_kept u && is_kept v then None
+              else Some (Leq (u, v, lc)))
+            edges2 in
+        Option.is_some
+          (find_witness ~poset ~premise:(state_formula st1) ~scope ~hidden req)
+
+let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
+  match st2 with
+  | Empty -> false
+  | Closed cl2 ->
+    let poset = match poset with Some p -> p | None -> Cl.poset cl2 in
+    let all_vars = state_vars st2 in
+    let rigid_vars = VarSet.filter is_rigid all_vars in
+    if VarSet.is_empty rigid_vars then false
+    else
+      let edges2 = Cl.edges cl2 in
+      let nodes2 = Cl.nodes cl2 in
+      let cnj_edges =
+        match Cl.close poset (edges_of_formula cnj) with
+        | Ok cl_cnj -> Cl.edges cl_cnj
+        | Error _ -> [] in
+      let is_rigid_term = function
+        | OVar v -> is_rigid v
+        | Bot | Top | Const _ -> false in
+      let reachable_from r =
+        let rec loop seen =
+          let next =
+            List.fold_left (fun acc (u, v, _) ->
+                match u, v with
+                | OVar _, OVar _ ->
+                  if List.mem u acc && not (List.mem v acc) then v :: acc
+                  else if List.mem v acc && not (List.mem u acc) then u :: acc
+                  else acc
+                | _ -> acc)
+              seen edges2 in
+          if List.length next = List.length seen then seen
+          else loop next in
+        loop [OVar r] in
+      VarSet.exists (fun r ->
+          let is_local_ex = can_elim r in
+          let is_kept = function
+            | OVar v -> not (is_local_ex v)
+            | Bot | Top | Const _ -> true in
+          (* Only non-rigid obligations directly entailed by [cnj] itself may
+             extend [st1]; bounds on aliases derived via [r] in [st2] must not
+             justify specializing [r]. *)
+          let outer_facts =
+            List.filter_map (fun (u, v, lc) ->
+                if is_kept u && is_kept v
+                   && not (is_rigid_term u) && not (is_rigid_term v) then
+                  Some (Leq (u, v, lc))
+                else None)
+              cnj_edges in
+          let base =
+            if outer_facts = [] then st1
+            else satisfiable_exn ~poset ~state:st1 outer_facts in
+          let rigid_facts =
+            List.filter_map (fun (u, v, lc) ->
+                if is_kept u && is_kept v && (u = OVar r || v = OVar r) then
+                  Some (Leq (u, v, lc))
+                else None)
+              edges2 in
+          if rigid_facts <> [] && not (implies_cnj ~poset base rigid_facts) then
+            true
+          else if poset_is_lattice poset then
+            false
+          else
+            let reach = reachable_from r in
+            let hidden =
+              List.filter_map (function
+                  | OVar v when is_local_ex v && List.mem (OVar v) reach ->
+                    Some v
+                  | _ -> None)
+                nodes2 in
+            if hidden = [] then false
+            else
+              let hidden_set = VarSet.of_list hidden in
+              let mentions_hidden = function
+                | OVar v -> VarSet.mem v hidden_set
+                | Bot | Top | Const _ -> false in
+              let scope =
+                VarSet.filter (fun v -> not (is_local_ex v))
+                  (VarSet.union all_vars (state_vars base)) in
+              let req =
+                List.filter_map (fun (u, v, lc) ->
+                    if mentions_hidden u || mentions_hidden v then
+                      Some (Leq (u, v, lc))
+                    else None)
+                  edges2 in
+              Option.is_none
+                (find_witness ~poset ~premise:(state_formula base) ~scope
+                   ~hidden req))
+        rigid_vars
