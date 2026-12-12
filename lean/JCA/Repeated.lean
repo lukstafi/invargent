@@ -39,3 +39,5 @@ import JCA.Repeated.Equations
 import JCA.Repeated.Rigid
 import JCA.Repeated.SREU
 import JCA.Repeated.Ordinary
+import JCA.Repeated.Slots
+import JCA.Repeated.Change
