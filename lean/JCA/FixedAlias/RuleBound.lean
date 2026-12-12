@@ -1,5 +1,4 @@
-import JCA.FixedAlias.RuleSystem
-import JCA.FixedAlias.RuleInput
+import JCA.FixedAlias.RuleMeasure
 
 namespace JCA.FixedAlias
 open Chains Turing TwoRigid
