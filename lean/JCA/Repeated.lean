@@ -23,3 +23,5 @@ import JCA.Repeated.Shift
 import JCA.Repeated.Machine
 import JCA.Repeated.Records
 import JCA.Repeated.Readback
+import JCA.Repeated.Lower
+import JCA.Repeated.Template
