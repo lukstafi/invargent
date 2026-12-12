@@ -36,3 +36,4 @@ import InvarGenT.Symbolic.Coordinates
 import InvarGenT.Symbolic.Finite
 import InvarGenT.Symbolic.Solver
 import InvarGenT.Lattice.Bits
+import InvarGenT.Lattice.Evaluate
