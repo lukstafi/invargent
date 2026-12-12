@@ -1,6 +1,7 @@
 import InvarGenT.Multi.SparseCost
 import InvarGenT.Multi.Independent
 import InvarGenT.Multi.Certificate
+import InvarGenT.Multi.Trim
 
 namespace InvarGenT.Lattice.Multi.Task
 variable {p : Order} (D : Task p)
@@ -8,8 +9,8 @@ variable {p : Order} (D : Task p)
 /-- The scope-compatible pure bounds avoid enumerating rows for the
     construction. Separable comparisons can use the single-term algorithm. -/
 def shortcut : Option (Terms p) :=
-  if D.Pure .low then some (D.direct .low)
-  else if D.Pure .high then some (D.direct .high)
+  if D.Pure .low then some (D.trimmed .low)
+  else if D.Pure .high then some (D.trimmed .high)
   else if D.independent then some D.separate
   else none
 
@@ -20,11 +21,11 @@ theorem shortcut_exact {t : Terms p} (yes : D.shortcut = some t) (r : Reading) :
   split at yes
   · rename_i h
     cases yes
-    exact ⟨D.direct_scope h,D.direct_iff r h⟩
+    exact ⟨D.trimmed_scope h,D.trimmed_iff r h⟩
   split at yes
   · rename_i h
     cases yes
-    exact ⟨D.direct_scope h,D.direct_iff r h⟩
+    exact ⟨D.trimmed_scope h,D.trimmed_iff r h⟩
   split at yes
   · rename_i h
     cases yes
