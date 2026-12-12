@@ -16,3 +16,5 @@ import JCA.BinaryCode.Wide.Image
 import JCA.BinaryCode.Wide.Size
 import JCA.BinaryCode.RoundTrip
 import JCA.BinaryCode.Controls
+import JCA.BinaryCode.Wide.Colour
+import JCA.BinaryCode.Wide.Answer
