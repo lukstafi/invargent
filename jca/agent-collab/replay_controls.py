@@ -35,7 +35,6 @@ Report-parser boundary (`parse_report`):
 - Ignores all other stdout/stderr text (driver prints, strict-mode output, traces).
 """
 import argparse
-import ast
 from dataclasses import dataclass
 import fcntl
 import io
@@ -593,6 +592,37 @@ def _run_wrapper(state_dir, argv):
         )
         sys.exit(config["exit_code"])
 
+    if mode == "stall" and config.get("stall_timeout") is not None:
+        stall_timeout = config["stall_timeout"]
+        raw_ack = os.environ.get(replay_support.COMPILER_TIMEOUT_ACK_VARIABLE)
+        ack_ok = False
+        if raw_ack is not None:
+            try:
+                ack_s = float(raw_ack)
+            except ValueError:
+                ack_s = None
+            if ack_s is not None and math.isfinite(ack_s) and 0 < ack_s <= stall_timeout:
+                ack_ok = True
+        if not ack_ok:
+            reason = (
+                f"--stall-timeout {stall_timeout:g} s was not applied by "
+                f"replay_support.compiler_timeout before stall "
+                f"({replay_support.COMPILER_TIMEOUT_ACK_VARIABLE}={raw_ack!r})"
+            )
+            sys.stderr.write(f"replay_controls: {reason}\n")
+            sys.stderr.flush()
+            record_end(
+                injected=True,
+                injected_ok=False,
+                reason=reason,
+                compiler_returncode=None,
+                exit_code=config["exit_code"],
+                ml_path=str(ml_path),
+                ml_existed=ml_existed_before,
+                gadti_existed=gadti_path.exists(),
+            )
+            sys.exit(config["exit_code"])
+
     rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded], status_dir=state_dir)
     if launch_error is not None:
         record_end(
@@ -1058,54 +1088,6 @@ def _resolve_compiler(compiler):
     return resolved
 
 
-def _find_replay_support(search_dirs):
-    """Return the first replay_support module path resolved from search_dirs, or None."""
-    for directory in search_dirs:
-        base = Path(directory)
-        module_path = base / "replay_support.py"
-        if module_path.is_file():
-            return module_path
-        package_init = base / "replay_support" / "__init__.py"
-        if package_init.is_file():
-            return package_init
-    return None
-
-
-def _replay_support_has_timeout_override(driver_path, import_root, extra_pythonpath=()):
-    """Return (supported, resolved_path) for the replay_support module driver_path will import."""
-    search_dirs = [Path(driver_path).resolve().parent, Path(import_root).resolve(), *extra_pythonpath]
-    support_path = _find_replay_support(search_dirs)
-    if support_path is None:
-        return False, None
-    try:
-        tree = ast.parse(support_path.read_text(encoding="utf-8"), str(support_path))
-    except (OSError, SyntaxError):
-        return False, support_path
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "COMPILER_TIMEOUT_VARIABLE":
-                    try:
-                        return (
-                            ast.literal_eval(node.value) == replay_support.COMPILER_TIMEOUT_VARIABLE,
-                            support_path,
-                        )
-                    except (ValueError, SyntaxError):
-                        return False, support_path
-    return False, support_path
-
-
-def _clean_pythonpath_entries(raw_pp, caller_cwd):
-    entries = []
-    if raw_pp:
-        for item in raw_pp.split(os.pathsep):
-            if not item:
-                continue
-            p = Path(item)
-            entries.append(str(p if p.is_absolute() else (caller_cwd / p).resolve()))
-    return entries
-
-
 def run_control(
     driver_path,
     compiler,
@@ -1146,17 +1128,6 @@ def run_control(
     compiler_path = _resolve_compiler(compiler)
 
     import_root = Path(driver_root).resolve() if driver_root is not None else HERE
-    caller_cwd = Path.cwd()
-    clean_entries = _clean_pythonpath_entries(os.environ.get("PYTHONPATH"), caller_cwd)
-    if stall_timeout is not None:
-        supported, resolved_support = _replay_support_has_timeout_override(
-            driver_path, import_root, clean_entries
-        )
-        if not supported:
-            where = str(resolved_support) if resolved_support is not None else "import search path"
-            raise ValueError(
-                f"--stall-timeout requires {where} to define {replay_support.COMPILER_TIMEOUT_VARIABLE}"
-            )
     found_ocaml = shutil.which("ocaml")
     real_ocaml = str(Path(found_ocaml).resolve()) if found_ocaml else None
 
@@ -1178,6 +1149,7 @@ def run_control(
             "mode": mode,
             "target": target.to_dict(),
             "check_timeout": check_timeout,
+            "stall_timeout": stall_timeout,
             "exit_code": exit_code,
             "tamper_on": tamper_on,
             "tamper_exit_code": tamper_exit_code,
@@ -1193,6 +1165,7 @@ def run_control(
         env.pop("JCA_SAVE_PROGRAMS", None)
         env.pop("JCA_CHECK_TIMEOUT_MS", None)
         env.pop(replay_support.COMPILER_TIMEOUT_VARIABLE, None)
+        env.pop(replay_support.COMPILER_TIMEOUT_ACK_VARIABLE, None)
 
         effective_revision = None if strict else revision
         if effective_revision is not None:
@@ -1204,7 +1177,15 @@ def run_control(
 
         # Preserve caller PYTHONPATH (resolving relative entries before changing cwd)
         # so compiler and ocaml shims restore it cleanly without the audit directory.
-        if clean_entries:
+        caller_cwd = Path.cwd()
+        raw_pp = env.get("PYTHONPATH")
+        clean_entries = []
+        if raw_pp:
+            for item in raw_pp.split(os.pathsep):
+                if not item:
+                    continue
+                p = Path(item)
+                clean_entries.append(str(p if p.is_absolute() else (caller_cwd / p).resolve()))
             env["JCA_CONTROL_CLEAN_PYTHONPATH"] = os.pathsep.join(clean_entries)
         else:
             env.pop("JCA_CONTROL_CLEAN_PYTHONPATH", None)
@@ -1664,18 +1645,6 @@ def main(argv=None):
             base_driver = archived_collab / driver_ref
             if not base_driver.is_file():
                 sys.exit(f"driver {driver_ref} does not exist at {git_rev} ({commit_sha[:8]})")
-            if args.stall_timeout is not None:
-                supported, resolved_support = _replay_support_has_timeout_override(
-                    base_driver,
-                    archived_collab,
-                    _clean_pythonpath_entries(os.environ.get("PYTHONPATH"), Path.cwd()),
-                )
-                if not supported:
-                    where = str(resolved_support) if resolved_support is not None else "import search path"
-                    sys.exit(
-                        f"--stall-timeout is not supported by {where} at "
-                        f"{git_rev} ({commit_sha[:8]}): missing {replay_support.COMPILER_TIMEOUT_VARIABLE}"
-                    )
             results.append(
                 run_control(
                     base_driver,
@@ -1687,18 +1656,6 @@ def main(argv=None):
             )
 
     if args.base is None:
-        if args.stall_timeout is not None:
-            supported, resolved_support = _replay_support_has_timeout_override(
-                worktree_driver,
-                HERE,
-                _clean_pythonpath_entries(os.environ.get("PYTHONPATH"), Path.cwd()),
-            )
-            if not supported:
-                where = str(resolved_support) if resolved_support is not None else "import search path"
-                sys.exit(
-                    f"--stall-timeout is not supported by {where}: "
-                    f"missing {replay_support.COMPILER_TIMEOUT_VARIABLE}"
-                )
         results.append(
             run_control(
                 worktree_driver,

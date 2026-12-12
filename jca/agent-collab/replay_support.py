@@ -84,6 +84,7 @@ REVISION_VARIABLE = "JCA_COMPILER_REVISION"
 SAVE_VARIABLE = "JCA_SAVE_PROGRAMS"
 CHECK_TIMEOUT_VARIABLE = "JCA_CHECK_TIMEOUT_MS"
 COMPILER_TIMEOUT_VARIABLE = "JCA_COMPILER_TIMEOUT_S"
+COMPILER_TIMEOUT_ACK_VARIABLE = "JCA_COMPILER_TIMEOUT_APPLIED_S"
 SUMMARY_PREFIX = "replay:"
 
 DEFAULT_CHECK_TIMEOUT_MS = 10000
@@ -264,15 +265,25 @@ class _Saver:
         (self.directory / (stem + ".args")).write_text(options + "\n", encoding="utf-8")
 
 
+def _apply_compiler_timeout(args, kwargs):
+    """Apply compiler_timeout to subprocess kwargs and acknowledge an active cap to the child."""
+    cap_s = _env_compiler_timeout_s()
+    effective_timeout = compiler_timeout(kwargs.get("timeout"), args[1:])
+    if effective_timeout is not None:
+        kwargs["timeout"] = effective_timeout
+    if cap_s is not None and effective_timeout is not None:
+        child_env = dict(os.environ if kwargs.get("env") is None else kwargs["env"])
+        child_env[COMPILER_TIMEOUT_ACK_VARIABLE] = repr(effective_timeout)
+        kwargs["env"] = child_env
+
+
 def _wrap_compiler_run(original, saver=None):
     def run(args, *rest, **kwargs):
         source = _program_file(args)
         if source is not None:
             if saver is not None:
                 saver.save(source, _options(args, source))
-            effective_timeout = compiler_timeout(kwargs.get("timeout"), args[1:])
-            if effective_timeout is not None:
-                kwargs["timeout"] = effective_timeout
+            _apply_compiler_timeout(args, kwargs)
         return original(args, *rest, **kwargs)
     return run
 
@@ -479,9 +490,7 @@ class _Replay:
             program = _Program(0, f"{source.stem} {options}".strip())
             if self.saver:
                 self.saver.save(source, options)
-            effective_timeout = compiler_timeout(kwargs.get("timeout"), args[1:])
-            if effective_timeout is not None:
-                kwargs["timeout"] = effective_timeout
+            _apply_compiler_timeout(args, kwargs)
             start = time.monotonic()
             try:
                 result = self.launch(original, args, rest, kwargs)

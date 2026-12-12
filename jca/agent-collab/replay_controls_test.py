@@ -1786,18 +1786,35 @@ print("no timeout driver finished")
         else:
             raise AssertionError(f"expected ValueError for {bad_kw!r}")
 
-    # 5. --compare-base works with --stall-timeout when base replay_support.py supports
-    # JCA_COMPILER_TIMEOUT_S, and fails closed when base replay_support.py predates it.
+    # 5. Runtime cap acknowledgment catches missing or partial support and follows Python's
+    # real import resolution (with a short outer --timeout so any regression returns promptly).
+    support_src = REPLAY_SUPPORT.read_text(encoding="utf-8")
+    old_support = support_src.replace(
+        "def _env_compiler_timeout_s():",
+        "def _env_compiler_timeout_s():\n    return None\n\ndef _unused_env_compiler_timeout_s():",
+        1,
+    )
+    assert old_support != support_src
+    # Partial support: honors JCA_COMPILER_TIMEOUT_S when timeout= is passed, but leaves
+    # calls omitting timeout= uncapped (and unacknowledged).
+    partial_support = support_src.replace(
+        "def _apply_compiler_timeout(args, kwargs):",
+        "def _apply_compiler_timeout(args, kwargs):\n"
+        "    if kwargs.get('timeout') is not None:\n"
+        "        kwargs['timeout'] = compiler_timeout(kwargs['timeout'], args[1:])\n"
+        "    return\n\n"
+        "def _unused_apply_compiler_timeout(args, kwargs):",
+        1,
+    )
+    assert partial_support != support_src
+
     repo = work / "stall_repo"
     collab = repo / "jca" / "agent-collab"
     collab.mkdir(parents=True)
     shutil.copyfile(REPLAY_CONTROLS, collab / "replay_controls.py")
     (collab / "long_timeout_driver.py").write_text(long_driver.read_text(encoding="utf-8"), encoding="utf-8")
-    # First commit: old replay_support.py without COMPILER_TIMEOUT_VARIABLE.
-    old_support = REPLAY_SUPPORT.read_text(encoding="utf-8").replace(
-        'COMPILER_TIMEOUT_VARIABLE = "JCA_COMPILER_TIMEOUT_S"\n', ""
-    )
-    (collab / "replay_support.py").write_text(old_support, encoding="utf-8")
+    (collab / "no_timeout_driver.py").write_text(no_timeout_driver.read_text(encoding="utf-8"), encoding="utf-8")
+
     git_env = dict(
         os.environ,
         GIT_AUTHOR_NAME="Test",
@@ -1807,42 +1824,50 @@ print("no timeout driver finished")
         GIT_CONFIG_GLOBAL="/dev/null",
         GIT_CONFIG_SYSTEM="/dev/null",
     )
-    for cmd in (
-        ["git", "init", "-q"],
-        ["git", "add", "."],
-        ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "old support"],
-    ):
-        subprocess.run(cmd, cwd=repo, env=git_env, check=True)
-    old_rev = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, env=git_env, text=True, capture_output=True, check=True
-    ).stdout.strip()
 
-    # Second commit: current replay_support.py with COMPILER_TIMEOUT_VARIABLE.
-    shutil.copyfile(REPLAY_SUPPORT, collab / "replay_support.py")
-    for cmd in (
-        ["git", "add", "jca/agent-collab/replay_support.py"],
-        ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "new support"],
-    ):
-        subprocess.run(cmd, cwd=repo, env=git_env, check=True)
+    def _git_commit_support(content, msg):
+        (collab / "replay_support.py").write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo, env=git_env, check=True)
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg],
+                       cwd=repo, env=git_env, check=True)
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, env=git_env, text=True, capture_output=True, check=True
+        ).stdout.strip()
 
-    res_old_base = subprocess.run(
-        [
-            sys.executable, str(collab / "replay_controls.py"),
-            "--compiler", str(compiler),
-            "--mode", "stall",
-            "--stall-timeout", "0.5",
-            "--program", "alpha",
-            "--compare-base", old_rev,
-            "jca/agent-collab/long_timeout_driver.py",
-        ],
-        cwd=repo,
-        text=True,
-        capture_output=True,
-    )
-    assert res_old_base.returncode != 0 and "JCA_COMPILER_TIMEOUT_S" in res_old_base.stderr, (
-        res_old_base.returncode, res_old_base.stdout, res_old_base.stderr
-    )
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    old_rev = _git_commit_support(old_support, "old support")
+    partial_rev = _git_commit_support(partial_support, "partial support")
+    _git_commit_support(support_src, "full support")
 
+    # 5a. --compare-base against old support (no cap) and partial support (skips timeout=None)
+    # refuses before sleeping instead of hanging until --timeout 5.
+    for rev, drv in ((old_rev, "jca/agent-collab/long_timeout_driver.py"),
+                     (partial_rev, "jca/agent-collab/no_timeout_driver.py")):
+        res_bad_base = subprocess.run(
+            [
+                sys.executable, str(collab / "replay_controls.py"),
+                "--compiler", str(compiler),
+                "--mode", "stall",
+                "--stall-timeout", "0.5",
+                "--timeout", "5",
+                "--program", "alpha",
+                "--compare-base", rev,
+                "--json",
+                drv,
+            ],
+            cwd=repo,
+            text=True,
+            capture_output=True,
+        )
+        assert res_bad_base.returncode == 2, (rev, res_bad_base.returncode, res_bad_base.stdout, res_bad_base.stderr)
+        bad_base, good_wt = json.loads(res_bad_base.stdout)
+        assert bad_base["timed_out"] is False, bad_base
+        assert bad_base["injected"][0]["injected_ok"] is False, bad_base["injected"]
+        assert bad_base["injected"][0].get("stalled") is not True, bad_base["injected"]
+        assert any("was not applied by replay_support.compiler_timeout" in e for e in bad_base["errors"]), bad_base
+        assert good_wt["errors"] == [] and good_wt["injected"][0]["stalled"] is True, good_wt
+
+    # 5b. --compare-base against full support succeeds on both legs under --check-timeout 60000.
     res_new_base = subprocess.run(
         [
             sys.executable, str(collab / "replay_controls.py"),
@@ -1850,6 +1875,7 @@ print("no timeout driver finished")
             "--mode", "stall",
             "--stall-timeout", "0.5",
             "--check-timeout", "60000",
+            "--timeout", "5",
             "--program", "alpha",
             "--compare-base", "HEAD",
             "--json",
@@ -1870,25 +1896,92 @@ print("no timeout driver finished")
             for d in p["differences"]
         ), item["report"]
 
+    # 5c. A nested driver (like refined-datatypes/replay.py) that prepends its own older
+    # checkout's agent-collab directory to sys.path fails closed before sleeping, even when
+    # JCA_COMPILER_TIMEOUT_APPLIED_S is leaked in the caller's environment.
+    nested_root = work / "old_nested_checkout"
+    nested_sub = nested_root / "refined-datatypes"
+    nested_sub.mkdir(parents=True)
+    (nested_root / "replay_support.py").write_text(old_support, encoding="utf-8")
+    nested_driver = nested_sub / "replay.py"
+    nested_driver.write_text('''"""Stand-in nested driver prepending its own parent checkout before importing replay_support."""
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+import subprocess
+from tempfile import TemporaryDirectory
 
-    # 5b. An absolute driver path whose own directory shadows replay_support.py with an older
-    # version fails closed even without --base/--compare-base.
+exe = Path(sys.argv[1]).resolve(strict=True)
+with TemporaryDirectory() as tmp:
+    src = Path(tmp) / "unique.gadt"
+    src.write_text("ok", encoding="utf-8")
+    subprocess.run([exe, "-overwrite_ml", src], text=True, capture_output=True)
+''', encoding="utf-8")
+    spoof_env = dict(os.environ, JCA_COMPILER_TIMEOUT_APPLIED_S="0.1")
+    res_nested = run_cli([
+        "--compiler", str(compiler),
+        "--mode", "stall",
+        "--stall-timeout", "0.5",
+        "--timeout", "5",
+        "--program", "unique",
+        "--json",
+        str(nested_driver),
+    ], env=spoof_env)
+    assert res_nested.returncode == 2, (res_nested.returncode, res_nested.stdout, res_nested.stderr)
+    nested_data = json.loads(res_nested.stdout)
+    assert nested_data["timed_out"] is False, nested_data
+    assert nested_data["injected"][0]["injected_ok"] is False, nested_data["injected"]
+    assert any("was not applied by replay_support.compiler_timeout" in e for e in nested_data["errors"]), nested_data
+
+    # 5d. An external driver beside an older sibling replay_support.py fails closed normally,
+    # and succeeds under PYTHONSAFEPATH=1 where Python skips the script directory and imports
+    # head's replay_support.py from PYTHONPATH.
     shadow_dir = work / "shadow_old_checkout"
     shadow_dir.mkdir()
     (shadow_dir / "replay_support.py").write_text(old_support, encoding="utf-8")
-    shadow_driver = shadow_dir / "long_timeout_driver.py"
-    shadow_driver.write_text(long_driver.read_text(encoding="utf-8"), encoding="utf-8")
+    shadow_driver = shadow_dir / "no_timeout_driver.py"
+    shadow_driver.write_text(no_timeout_driver.read_text(encoding="utf-8"), encoding="utf-8")
+
+    normal_env = dict(os.environ)
+    normal_env.pop("PYTHONSAFEPATH", None)
     res_shadow = run_cli([
         "--compiler", str(compiler),
         "--mode", "stall",
         "--stall-timeout", "0.5",
+        "--timeout", "5",
         "--program", "alpha",
+        "--json",
         str(shadow_driver),
-    ])
-    assert res_shadow.returncode != 0 and "JCA_COMPILER_TIMEOUT_S" in res_shadow.stderr, (
-        res_shadow.returncode, res_shadow.stdout, res_shadow.stderr
-    )
-    assert str(shadow_dir / "replay_support.py") in res_shadow.stderr, res_shadow.stderr
+    ], env=normal_env)
+    assert res_shadow.returncode == 2, (res_shadow.returncode, res_shadow.stdout, res_shadow.stderr)
+    shadow_data = json.loads(res_shadow.stdout)
+    assert shadow_data["timed_out"] is False, shadow_data
+    assert any("was not applied by replay_support.compiler_timeout" in e for e in shadow_data["errors"]), shadow_data
+
+    if sys.version_info >= (3, 11):
+        safepath_env = dict(normal_env, PYTHONSAFEPATH="1")
+        res_safepath = run_cli([
+            "--compiler", str(compiler),
+            "--mode", "stall",
+            "--stall-timeout", "0.5",
+            "--timeout", "5",
+            "--program", "alpha",
+            "--json",
+            str(shadow_driver),
+        ], env=safepath_env)
+        assert res_safepath.returncode == 0, (
+            res_safepath.returncode, res_safepath.stdout, res_safepath.stderr
+        )
+        safepath_data = json.loads(res_safepath.stdout)
+        assert safepath_data["stall_timeout"] == 0.5, safepath_data
+        assert safepath_data["injected"][0]["stalled"] is True, safepath_data["injected"]
+        assert any(
+            "no answer within 0.5 s" in d
+            for p in safepath_data["report"]["programs"] if p["status"] == "differs"
+            for d in p["differences"]
+        ), safepath_data["report"]
 
 
 def test_replay_all_registration():

@@ -107,6 +107,7 @@ def replay(work, revision, before="", variable="0123456", compiler="compiler", t
     env.pop("JCA_SAVE_PROGRAMS", None)
     env.pop("JCA_CHECK_TIMEOUT_MS", None)
     env.pop("JCA_COMPILER_TIMEOUT_S", None)
+    env.pop("JCA_COMPILER_TIMEOUT_APPLIED_S", None)
     if variable:
         env["JCA_COMPILER_REVISION"] = variable
     res = subprocess.run([sys.executable, driver, work / compiler, work], env=env,
