@@ -114,3 +114,4 @@ import JCA.RigidCode.Alphabet
 import JCA.RigidCode.Parser
 import JCA.RigidCode.Reduction
 import JCA.RigidCode.Halting
+import JCA.Numbered.Pairs
