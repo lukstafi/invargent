@@ -7,3 +7,4 @@ import JCA.BitRun.Words
 import JCA.BitRun.Selectors
 import JCA.BitRun.Build
 import JCA.BitRun.Compile
+import JCA.BitRun.Widths
