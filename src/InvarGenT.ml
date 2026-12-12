@@ -35,14 +35,14 @@ let solver = default_check_excluded []
 
 let infer ?(check_excluded = default_check_excluded) ?solver
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
-    ?accept ?on_commit ?on_holes ?(on_written_schemes = Contract.refuse)
+    ?accept ?on_commit ?on_holes ?on_hole_commit ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) prog =
   let solver = match solver with
     | Some s -> s
     | None -> check_excluded [] in
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
-  Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes
+  Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes ?on_hole_commit
     ~guard_solver:SearchReplays.guard_solver
     ~on_written_schemes ~extra_layers solver prog
 
@@ -75,18 +75,15 @@ exception Incomplete_program_failed of int
 
 let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
     fname parsed =
-  (* The definitions that hold holes, in the order inference meets them;
-     each one whose answer is committed reports once, perhaps nothing. *)
+  (* Normalization preserves the item's location, even when names repeat. *)
   let holed = List.filter_map (fun item ->
       let name = match item with
         | LetRecVal (_, x, _, _, _, _) | LetVal (_, PVar (x, _), _, _, _) -> x
         | _ -> "let" in
       match List.sort_uniq compare (struct_item_holes item) with
       | [] -> None
-      | locs -> Some (name, locs)) parsed in
-  let item_holes = List.concat_map (fun (name, locs) ->
-      List.map (fun loc -> name, loc) locs) holed in
-  let committed = ref 0 in
+      | locs -> Some (snd (struct_item_name_loc item), name, locs)) parsed in
+  let committed = Hashtbl.create 16 in
   let reports = ref [] in
   (* Progress lines would break the JSON document on standard output. *)
   let inform = !Infer.inform_toplevel and time = !Infer.time_toplevel in
@@ -98,7 +95,8 @@ let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
         Infer.inform_toplevel := inform; Infer.time_toplevel := time) (fun () ->
         try
           ignore (infer ~check:false
-                    ~on_holes:(fun rs -> incr committed; reports := rs @ !reports)
+                    ~on_holes:(fun rs -> reports := rs @ !reports)
+                    ~on_hole_commit:(fun loc -> Hashtbl.replace committed loc ())
                     ~on_written_schemes:deferred_written
                     (Infer.normalize_program parsed));
           None
@@ -115,15 +113,16 @@ let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
   (* A hole of a committed definition that has no report is one typing
      skipped. A hole of a definition inference did not finish is unsolved. *)
   let reached = List.map (fun r -> r.Holes.loc) !reports in
-  let unreached = List.concat (List.mapi (fun i (item, locs) ->
-      let status = if i < !committed then Holes.Unreached else Holes.Unsolved in
+  let missing = List.concat_map (fun (item_loc, item, locs) ->
+      let status = if Hashtbl.mem committed item_loc then Holes.Unreached else Holes.Unsolved in
       List.filter_map (fun loc ->
           if List.mem loc reached then None
           else Some {Holes.loc; item; item_scheme = None; status;
                      goal = None; any_type = false; given = []; requires = [];
-                     bindings = []; split = None; guard = None}) locs) holed) in
-  let reports = !reports @ unreached in
-  let count = List.length (List.sort_uniq compare (List.map snd item_holes)) in
+                     bindings = []; split = None; guard = None}) locs) holed in
+  let reports = !reports @ missing in
+  let locs = List.concat_map (fun (_, _, locs) -> locs) holed in
+  let count = List.length (List.sort_uniq compare locs) in
   let note = Printf.sprintf
       "InvarGenT: %d typed hole%s; the program is incomplete, so it was not \
        checked and no file was written." count (if count = 1 then "" else "s") in
