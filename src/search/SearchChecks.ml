@@ -767,6 +767,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     match check ~fallback:true false [] residual with
     | false, _ -> Covered None
     | true, replaced ->
+      (* A replacement can join hidden-index groups that passed separately, so
+         recheck the combined residual unconditionally before it reaches the
+         negative branches. *)
       ignore (check ~fallback:false false [] replaced);
       Covered (Some replaced)
     | exception Proposed export -> export

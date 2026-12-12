@@ -1991,7 +1991,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
         [[]; parse "0 <= n"; parse "1 <= n"; parse "1 <= n ∧ m <= 0"; parse "n <= -1"];
       (* 3. call_input_samples: run each side in its own Terms.preserving_fresh_ids
             scope and compare both ordered samples and the next fresh ID. *)
-      let f_var = VNam (Type_sort, "f") and g_var = VNam (Type_sort, "g") in
+      let f_var = VNam (Type_sort, "f")
+      and g_var = VNam (Type_sort, "g")
+      and h_var = VNam (Type_sort, "h") in
       let arg_f = VNam (Type_sort, "af") and ret_f = VNam (Type_sort, "rf") in
       let n_act = VNam (Int_sort, "na") in
       let int_t v = TCons (integertype, [TVar v]) in
@@ -2000,7 +2002,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         prem = [PredVarU (1, TVar f_var, dummy_loc)];
         concl = [Eqty (TVar f_var, Fun (TVar arg_f, TVar ret_f), dummy_loc)];
       } in
-      let site_br : Problem.raw_branch = {
+      let site_br1 : Problem.raw_branch = {
         is_nonrec = true;
         prem = [];
         concl = [
@@ -2008,20 +2010,31 @@ let check_half : ∀x. Num x → Bool = fun x ->
           PredVarU (1, TVar g_var, dummy_loc);
         ];
       } in
-      let raw_brs = [def_br; site_br] in
+      let site_br2 : Problem.raw_branch = {
+        is_nonrec = true;
+        prem = [];
+        concl = [
+          Eqty (TVar h_var, Fun (TCons (booltype, []), TCons (booltype, [])), dummy_loc);
+          PredVarU (1, TVar h_var, dummy_loc);
+        ];
+      } in
+      let raw_brs = [def_br; site_br1; site_br2] in
       let tuple_brs = List.map (fun (br : Problem.raw_branch) ->
           br.is_nonrec, br.prem, br.concl) raw_brs in
       let native_samples, native_next_id =
         Terms.preserving_fresh_ids (fun () ->
             let q, _ = Quantifier.create empty_q in
-            let s = ReplayHelpers.call_input_samples q raw_brs [site_br] in
+            let s = ReplayHelpers.call_input_samples q raw_brs [site_br1; site_br2] in
             s, Terms.fresh_typ_var ()) in
       let legacy_samples, legacy_next_id =
         Terms.preserving_fresh_ids (fun () ->
             let s = Invariants.For_tests.call_input_samples empty_q ~chiKs:[]
-                tuple_brs [List.nth tuple_brs 1] in
+                tuple_brs [List.nth tuple_brs 1; List.nth tuple_brs 2] in
             s, Terms.fresh_typ_var ()) in
-      assert_bool "expected nonempty call_input_samples" (native_samples <> []);
+      assert_equal ~msg:"expected two distinct call_input_samples"
+        ~printer:string_of_int 2 (List.length native_samples);
+      assert_bool "ordered samples are order-sensitive (reversing changes list)"
+        (native_samples <> List.rev native_samples);
       assert_equal ~msg:"call_input_samples must match Invariants exactly"
         legacy_samples native_samples;
       assert_equal ~msg:"call_input_samples must advance fresh variable IDs identically"
@@ -2032,7 +2045,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
         prem = parse "0 <= n";
         concl = [PredVarU (1, TVar g_var, dummy_loc)];
       } in
-      let unguarded_brs = [def_br; site_br] in
+      let unguarded_brs = [def_br; site_br1] in
       assert_equal None
         (ReplayHelpers.strengthen_guarded_callers ~is_chiK:(fun _ -> false) unguarded_brs);
       let mixed_brs = [def_br; guarded_caller] in
