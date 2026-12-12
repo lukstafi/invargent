@@ -9,3 +9,4 @@ import JCA.Chains.Graphs
 import JCA.Chains.Bound
 import JCA.Chains.Occurrences
 import JCA.Chains.Normalization
+import JCA.Chains.Controls
