@@ -7,8 +7,9 @@ open Partition (Instance names mem_names mem_slots)
 open Partition.Instance (body body_input body_output copy_exact)
 variable {S H : Type} {rank : S → Nat} (M : Markers rank) (R : Instance)
 
-theorem patterns : target M R ↔ ∃ (H : Type) (P : R.Var → Pattern rank H),
-    Ordinary (R.D rank) (R.C rank) (inst P) ∧ LinearExamples.Covers (samples M R) (inst P) := by
+theorem plain_patterns (es : Samples rank R.Var R.Var) :
+    Plain (R.D rank) (R.C rank) es ↔ ∃ (H : Type) (P : R.Var → Pattern rank H),
+    Ordinary (R.D rank) (R.C rank) (inst P) ∧ LinearExamples.Covers es (inst P) := by
   constructor
   · rintro ⟨K,E,row,cover⟩
     obtain ⟨v,sat,_⟩ := (row ()).1
@@ -19,6 +20,10 @@ theorem patterns : target M R ↔ ∃ (H : Type) (P : R.Var → Pattern rank H),
     refine ⟨_,graph (names R.width) P,?_⟩
     rw [(graph_presents mem_names P).eq]
     exact ⟨row,cover⟩
+
+theorem patterns : target M R ↔ ∃ (H : Type) (P : R.Var → Pattern rank H),
+    Ordinary (R.D rank) (R.C rank) (inst P) ∧ LinearExamples.Covers (samples M R) (inst P) :=
+  plain_patterns R _
 
 theorem premise_iff (g : R.Var → Tree rank) :
     Holds (R.D rank) g ↔ ∀ t : R.Token, g (R.y t.row 0) = g (R.y t.row t.pos.succ) := by
@@ -52,25 +57,26 @@ theorem ordinary : Ordinary (R.D rank) (R.C rank) (inst (body rank ok)) := by
   rw [holds_map,holds_map] at eq
   exact eq.mp
 
-/-- For a bit example choose the pinned values as the assignment of
+/-- For a probe choose the pinned values as the assignment of
     the input names. The output values themselves fill the blanks. -/
-theorem covered : LinearExamples.Covers (samples M R) (inst (body rank ok)) := by
+theorem probes_covered {k : Nat} (V : Paint rank R k) :
+    LinearExamples.Covers (probes M R V) (inst (body rank ok)) := by
   intro e mem
-  rcases cases_sample M R e mem with rfl | ⟨i,rfl⟩
+  rcases cases_probe M R V e mem with rfl | ⟨i,rfl⟩
   · exact ⟨_,base_in M ok,⟨fun _ => M.base,fun x => (eval_lift M.base _).symm⟩⟩
-  · let ρ := fun x => M.pin (bit R i x)
+  · let ρ := V i
     let g := fun x => (body rank ok x).eval ρ
     refine ⟨g,⟨ρ,fun _ => rfl⟩,g,fun x => ?_⟩
     by_cases h : R.U x
-    · rw [test_input M R i x h,eval_lift]
+    · rw [probe,if_pos (show x.val < R.inputs.length from h),eval_lift]
       obtain ⟨j,rfl⟩ := (R.prefix_shape x).1.mp h
       unfold g
       rw [body_input]
       rfl
-    · rw [test_output M R i x h]; rfl
+    · rw [probe,if_neg (show ¬ x.val < R.inputs.length from h)]; rfl
 
 theorem forward (feasible : R.Feasible) : target M R := by
   obtain ⟨f,h⟩ := feasible
-  exact (patterns M R).mpr ⟨_,_,ordinary M h,covered M h⟩
+  exact (patterns M R).mpr ⟨_,_,ordinary M h,probes_covered M h (bits M R)⟩
 
 end JCA.BitPins

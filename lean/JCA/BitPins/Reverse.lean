@@ -26,7 +26,7 @@ theorem project_fresh {R : Instance} {P : R.Var → Pattern rank H} (h : Fresh R
   | node => exact no_lift _ _
 
 variable {M : Markers rank} {R : Instance} {P : R.Var → Pattern rank H}
-    (ok : LinearExamples.Covers (samples M R) (inst P))
+    {k : Nat} {V : Paint rank R k} (ok : LinearExamples.Covers (probes M R V) (inst P))
 include ok
 
 omit ok in
@@ -50,9 +50,9 @@ theorem simulation {g : R.Var → Tree binary} (m : inst (project ∘ P) g) :
     rw [eval_lift]; rfl
   · rw [eq]; rfl
 
-theorem transfer (row : Ordinary (R.D rank) (R.C rank) (inst P)) : R.Target binary := by
+theorem transfer (sep : Separates M R V) (row : Ordinary (R.D rank) (R.C rank) (inst P)) : R.Target binary := by
   apply (prefix_patterns R.U two _ _).mpr
-  refine ⟨H,project ∘ P,project_fresh (fresh ok),fun _ =>
+  refine ⟨H,project ∘ P,project_fresh (fresh ok sep),fun _ =>
     ⟨⟨_,zero_image,(premise_iff R _).mpr (fun _ => rfl)⟩,?_⟩⟩
   intro g mem active
   have h := (premise_iff R _).mp active
@@ -65,9 +65,17 @@ omit ok
 
 /-- The original binding count now applies in an algebra of two
     constants, regardless of the arities in the starting signature. -/
-theorem reverse (yes : target M R) : R.Feasible := by
-  obtain ⟨H,P,row,cover⟩ := (patterns M R).mp yes
-  exact Instance.reverse two (fun _ => Nat.zero_le _) (transfer cover row)
+theorem probes_iff (sep : Separates M R V) :
+    Plain (R.D rank) (R.C rank) (probes M R V) ↔ R.Feasible := by
+  rw [plain_patterns]
+  constructor
+  · rintro ⟨H,P,row,cover⟩
+    exact Instance.reverse two (fun _ => Nat.zero_le _) (transfer cover sep row)
+  · rintro ⟨f,h⟩
+    exact ⟨_,_,ordinary M h,probes_covered M h V⟩
+
+theorem reverse (yes : target M R) : R.Feasible :=
+  (probes_iff (bits_separate M R)).mp yes
 
 theorem reduction (M : Markers rank) (R : Instance) : target M R ↔ R.Feasible :=
   ⟨reverse,forward M⟩

@@ -15,26 +15,30 @@ theorem complete_blanks (xs : List R.Var) :
 
 /-- The entire list of blank occurrences is exactly the corresponding
     sublist of output coordinates. There are no blanks inside terms. -/
-theorem test_blanks (i : Bit R) (xs : List R.Var) :
-    (xs.flatMap fun x => (test M R i x).vars) =
+theorem probe_blanks (v : R.Var → Tree rank) (xs : List R.Var) :
+    (xs.flatMap fun x => (probe R v x).vars) =
       xs.filter (fun x => decide (R.inputs.length ≤ x.val)) := by
   induction xs with
   | nil => rfl
   | cons x xs ih =>
-    by_cases h : R.U x
-    · rw [List.flatMap_cons,ih,test_input M R i x h,ground,List.nil_append]
+    by_cases h : x.val < R.inputs.length
+    · rw [List.flatMap_cons,ih,probe, if_pos h,ground,List.nil_append]
       exact (List.filter_cons_of_neg (by simp [Nat.not_le_of_lt (show x.val < _ from h)])).symm
-    · rw [List.flatMap_cons,ih,test_output M R i x h]
+    · rw [List.flatMap_cons,ih,probe, if_neg h]
       exact (List.filter_cons_of_pos (by simp [Nat.le_of_not_gt (show ¬x.val < _ from h)])).symm
 
-theorem independent : Independent (names R.width) (samples M R) := by
+theorem probes_independent {k : Nat} (V : Paint rank R k) :
+    Independent (names R.width) (probes M R V) := by
   intro e mem
   unfold Restricted.Linear
-  rcases cases_sample M R e mem with rfl | ⟨i,rfl⟩
+  rcases cases_probe M R V e mem with rfl | ⟨i,rfl⟩
   · rw [complete_blanks]
     exact List.nodup_nil
-  · rw [test_blanks]
+  · rw [probe_blanks]
     exact List.Pairwise.filter _ (names_nd _)
+
+theorem independent : Independent (names R.width) (samples M R) :=
+  probes_independent M R (bits M R)
 
 theorem partial_ground (e : Example rank R) (mem : e ∈ samples M R) (x : R.Var) :
     e x = hole x ∨ ∃ bit, e x = lift (M.pin bit) := by

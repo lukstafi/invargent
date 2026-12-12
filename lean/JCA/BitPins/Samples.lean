@@ -44,10 +44,43 @@ theorem separate (x y : R.Var) (hx : R.U x) (hy : R.U y)
 
 def complete : Example rank R := fun _ => lift M.base
 
+abbrev Paint (rank : S → Nat) (R : Instance) (k : Nat) := Fin k → R.Var → Tree rank
+
 /-- Inputs receive ground pins. Each output position uses its own
     coordinate as a blank name. -/
-def test (i : Bit R) : Example rank R := fun x =>
-  if x.val < R.inputs.length then lift (M.pin (bit R i x)) else hole x
+def probe (v : R.Var → Tree rank) : Example rank R := fun x =>
+  if x.val < R.inputs.length then lift (v x) else hole x
+
+variable {k : Nat} (V : Paint rank R k)
+
+def probes : Samples rank R.Var R.Var :=
+  complete M R :: (names k).map (fun i => probe R (V i))
+
+theorem cases_probe (e : Example rank R) (h : e ∈ probes M R V) :
+    e = complete M R ∨ ∃ i, e = probe R (V i) := by
+  rcases List.mem_cons.mp h with h | h
+  · exact .inl h
+  · obtain ⟨i,_,rfl⟩ := List.mem_map.mp h
+    exact .inr ⟨i,rfl⟩
+
+structure Separates : Prop where
+  active : ∀ x, R.U x → ∃ i, V i x ≠ M.base
+  distinct : ∀ x y, R.U x → R.U y → (∀ i, V i x = V i y) → x = y
+
+def Forces :=
+  ∀ (H : Type) (P : R.Var → Pattern rank H), LinearExamples.Covers (probes M R V) (inst P) →
+    Fresh R.U P
+
+def bits : Paint rank R (depth R.inputs.length) := fun i x => M.pin (bit R i x)
+
+theorem bits_separate : Separates M R (bits M R) := by
+  constructor
+  · intro x hx
+    obtain ⟨i,e⟩ := nonzero R x hx
+    exact ⟨i,by rw [bits,e]; exact Ne.symm M.distinct⟩
+  · exact fun x y hx hy h => separate R x y hx hy (fun i => M.injective (h i))
+
+def test (i : Bit R) := probe R (bits M R i)
 
 theorem test_input (i : Bit R) (x : R.Var) (hx : R.U x) :
     test M R i x = lift (M.pin (bit R i x)) := if_pos hx
@@ -55,21 +88,17 @@ theorem test_input (i : Bit R) (x : R.Var) (hx : R.U x) :
 theorem test_output (i : Bit R) (x : R.Var) (hx : ¬R.U x) :
     test M R i x = hole x := if_neg hx
 
-def samples : Samples rank R.Var R.Var :=
-  complete M R :: (names (depth R.inputs.length)).map (test M R)
+def samples := probes M R (bits M R)
 
 theorem sample_count : (samples M R).length = depth R.inputs.length + 1 := by
-  rw [samples,List.length_cons,List.length_map,names_size]
+  rw [samples,probes,List.length_cons,List.length_map,names_size]
 
 theorem test_mem (i : Bit R) : test M R i ∈ samples M R :=
   .tail _ (List.mem_map.mpr ⟨i,mem_names _,rfl⟩)
 
 theorem cases_sample (e : Example rank R) (h : e ∈ samples M R) :
-    e = complete M R ∨ ∃ i, e = test M R i := by
-  rcases List.mem_cons.mp h with h | h
-  · exact .inl h
-  · obtain ⟨i,_,rfl⟩ := List.mem_map.mp h
-    exact .inr ⟨i,rfl⟩
+    e = complete M R ∨ ∃ i, e = test M R i :=
+  cases_probe M R (bits M R) e h
 
 def target := Plain (R.D rank) (R.C rank) (samples M R)
 
