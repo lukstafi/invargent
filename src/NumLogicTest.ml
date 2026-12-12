@@ -3890,14 +3890,16 @@ let tests = "NumLogic" >::: [
     let suboptis k =
       List.init k (fun i ->
           Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
-    let assert_limit ~expected_msg ~check ~limit f =
+    let assert_limit ?expected_loc ?(used=0) ~expected_msg ~check ~limit f =
       let outcome, lines =
         with_search_rows limit (fun () ->
             Trace.capture (fun () ->
                 try Ok (ignore (f ())) with
-                | Terms.NoAnswer (Num_sort, msg, _, _) when msg = expected_msg -> Error ())) in
+                | Terms.NoAnswer (Num_sort, msg, _, loc) when msg = expected_msg ->
+                  Option.iter (fun expected -> assert_equal expected loc) expected_loc;
+                  Error ())) in
       assert_equal ~msg:("expected row-budget refusal at " ^ check) (Error ()) outcome;
-      assert_row_stop ~check ~used:0 ~limit lines in
+      assert_row_stop ~check ~used ~limit lines in
     let assert_no_limit ~check ~limit f =
       let res, lines = with_search_rows limit (fun () -> Trace.capture f) in
       let prefix = Printf.sprintf "TRACE num_limit check=%s " check in
@@ -4046,6 +4048,25 @@ let tests = "NumLogic" >::: [
         assert_limit ~expected_msg:case_split_limit_msg
           ~check:"disjelim.choices" ~limit:!search_max_rows (run_k 13));
 
+      "#29: disjelim bounds the projection of each extremum choice" >:: (fun () ->
+        (* Both choices fit at two. In the x arm, x <= 0 and x <= y
+           each pair with all three lower bounds on x. *)
+        let extremum = numeric_formula "min (x, y) ≤ 0" in
+        let expected_loc = atom_loc (List.hd extremum) in
+        let br = numeric_formula "z1 ≤ x ∧ z2 ≤ x ∧ z3 ≤ x" @ extremum in
+        let target = VarSet.remove (VNam (Num_sort, "x")) (fvs_formula br) in
+        let run prem () =
+          disjelim q ~target_vs:target ~preserve:target ~bvs:target
+            ~param_bvs:VarSet.empty ~guess:false ~initstep:false [prem, br] in
+        let check = "disjelim.region" in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check ~limit:2 (run []);
+        ignore (assert_no_limit ~check ~limit:6 (run []));
+        (* Projecting the premise adds one more row to this choice. *)
+        let prem = numeric_formula "z1 ≤ x ∧ x ≤ z2" in
+        assert_limit ~expected_loc ~expected_msg:case_split_limit_msg ~check
+          ~used:6 ~limit:6 (run prem);
+        ignore (assert_no_limit ~check ~limit:7 (run prem)));
+
       "zero extrema charge nothing even when search_max_rows is zero" >:: (fun () ->
         let vx = mk_var "x" 0 in
         let linear = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in
@@ -4053,11 +4074,13 @@ let tests = "NumLogic" >::: [
         let kept = assert_no_limit ~check:"prune_redund.atoms" ~limit:0
             (fun () -> prune_redundant q ~initstep:false linear) in
         assert_equal ~printer:string_of_int 1 (List.length kept);
+        (* With no choice, even a premise that pairs bounds has no split budget. *)
+        let prem = numeric_formula "0 ≤ x ∧ x ≤ 1" in
         let _, _, ans, _ = assert_no_limit ~check:"disjelim.choices" ~limit:0
             (fun () ->
                disjelim q ~target_vs:target ~preserve:target ~bvs:target
                  ~param_bvs:VarSet.empty ~guess:false ~initstep:false
-                 [[], linear]) in
+                 [prem, linear]) in
         assert_bool "linear disjelim succeeds at limit=0"
           (implies_cnj (satisfiable_exn ans) linear));
     ]);

@@ -180,13 +180,18 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
              (fun opti_subopti ->
                 try
                   let o_eqn, o_ineqn, _, _ = split_formula opti_subopti in
+                  (* Enumeration counts choices. Each choice also projects
+                     the branch and its premise under the chosen equalities.
+                     The empty product represents a branch without a split. *)
+                  let charge = match opti_subopti with
+                    | [] -> ignore
+                    | _ -> NumEnv.traced_row_charge env "disjelim.region" in
                   let eqs, ineqs, _, _ =
-                    solve ~eqs ~ineqs ~eqn:o_eqn
-                      ~ineqn:o_ineqn
+                    solve ~charge ~eqs ~ineqs ~eqn:o_eqn ~ineqn:o_ineqn
                       ~cmp_v ~cmp_w q.uni_v in
                   let cnj' = subst_w_formula ~cmp_v eqs prem in
                   let p_eqs, p_ineqs, p_optis, p_suboptis =
-                    solve ~cnj' ~cmp_v ~cmp_w q.uni_v in
+                    solve ~charge ~cnj' ~cmp_v ~cmp_w q.uni_v in
                   (* Simplify downto preserved variables. *)
                   let eqs = MonMap.filter
                       (fun m _ -> mon_all_in preserved m) eqs in
@@ -197,7 +202,12 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                   let p_ineqs = MonMap.filter
                       (fun m _ -> mon_all_in preserved m) p_ineqs in
                   Some (idx, ((p_eqs, p_ineqs, p_optis, p_suboptis), (eqs, ineqs)))
-                with Terms.Contradiction _ -> None)
+                with
+                | Terms.Contradiction _ -> None
+                | Projection_limit Rows ->
+                  let loc = List.fold_left (fun loc a -> loc_union loc (w_atom_loc a))
+                      dummy_loc opti_subopti in
+                  raise (Terms.NoAnswer (Num_sort, case_split_limit_msg, None, loc)))
              (NumEnv.case_split env "disjelim.choices" ~cmp_v ~intro_cho_ineq:true
                 split_optis split_suboptis) in
            if regions = [] then None else Some (regions, optis, suboptis)
