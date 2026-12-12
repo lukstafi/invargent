@@ -1,2 +1,4 @@
 import JCA.Colouring.Base
 import JCA.Colouring.Palette
+import JCA.Colouring.Pins
+import JCA.Colouring.PinsForward
