@@ -1,1 +1,1 @@
-import JCA.OneRigidVar.Solver
+import JCA.OneRigidVar.Collapse
