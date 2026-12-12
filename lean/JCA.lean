@@ -159,3 +159,4 @@ import JCA.StackLog.Table
 import JCA.StackLog.Rigid
 import JCA.StackLog.Uniform
 import JCA.Halting.Rigid
+import JCA.Halting.Trees
