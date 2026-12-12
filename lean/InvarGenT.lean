@@ -67,3 +67,4 @@ import InvarGenT.Symbolic.Pick
 import InvarGenT.Symbolic.Simplify
 import InvarGenT.Symbolic.Clean
 import InvarGenT.Symbolic.Pipeline
+import InvarGenT.Lattice.Pipeline
