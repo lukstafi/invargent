@@ -7,3 +7,5 @@ import JCA.Turing.Reduction
 import JCA.Turing.Program
 import JCA.Turing.Decision
 import JCA.Turing.Diagonal
+import JCA.Turing.Decode
+import JCA.Turing.Language
