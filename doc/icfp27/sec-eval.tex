@@ -69,9 +69,13 @@ The value restriction~(\S\ref{sec:types}) refuses \NAllValueRestriction{} progra
 Parsing rejects \NAllParseErrors{} (\NParseErrorList).
 The quicksort file contains untranslated OCaml.
 
-When the type is accepted and is not the expected one, it is still a checked typing.
-There are \NAllUnexpected{} such cases.
-\pending{Classify the \NAllUnexpected{} cases: whether each inferred type is weaker than the expected one, stronger, or incomparable. The checker guarantees only that each is a typing.}
+The inferred signature differs from its reference in \NAllUnexpected{} accepted programs.
+There are \NAllNoTarget{} accepted programs without a reference.
+For \texttt{fd\_comp} in \texttt{non\_pointwise\_fd\_comp\_harder}, inference specializes the reference $\mathsf{FunDesc}(c,b) \to \mathsf{FunDesc}(b,a) \to \mathsf{FunDesc}(c,a)$ to $c=b$, giving a strictly less general type.
+For \texttt{enter\_var} in \texttt{liquid\_simplex\_step\_3}, the inferred type admits negative indices on the third argument and leaves the result index unconstrained.
+The reference requires a nonnegative third index and bounds the result from below and above.
+Neither type is an instance of the other.
+The references come from the corresponding \texttt{\_annotated} rows in the Sprint tier of Table~\ref{tab:full}, where both programs check at their written types.
 
 \subsection{Q2: The checker}
 

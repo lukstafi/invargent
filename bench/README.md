@@ -79,7 +79,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `rejection_kind`: `value_restriction`, `parse_error` or `search_failure` for `rejects` rows, classified on the full compiler output before `detail` is truncated to 160 characters. The cell is blank for other outcomes.
 - `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters; for `killed`, `signal N`. Blank for other outcomes.
 - `budget_hints`: in `results.csv`, `export_only.csv`, and `ablation.csv`, the `-…` budget parameters a non-checker rejecting run asked to raise, comma-separated in emission order (deduplicated). Blank for other outcomes or when no budget hint was printed.
-- `expected type`: the signature equals the `.gadti.target`, up to layout.
+- `expected type`: the signature matches the reference `.gadti.target` in printed tokens. For `liquid_simplex_step_3` and `non_pointwise_fd_comp_harder`, the reference is the `_annotated` sibling's target. Every other program uses its own target.
 - `signature_sha256`: the SHA-256 of the run's completed `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when there is no completed signature. The digest can be present on a rejected row if OCaml verification fails after signature export.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.

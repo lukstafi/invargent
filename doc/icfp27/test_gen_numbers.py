@@ -432,6 +432,28 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertIn(" & Spacer & Spacer (Int) & Eldarica & Any & None ", tables)
             self.assertNotIn(" & Golem", tables)
 
+    def test_separates_missing_references_from_signature_mismatches(self):
+        header, cols, rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "results.csv"
+        )
+        for row in rows:
+            if row["invargent"] == "accepts":
+                row["expected_type"] = {
+                    "non_pointwise_fd_comp_harder": "no",
+                    "liquid_simplex_step_3": "no target",
+                    "liquid_simplex_step_3_annotated": "no target",
+                }.get(row["program"], "yes")
+            else:
+                row["expected_type"] = "no"
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-references-", dir=_temp_parent()
+        ) as tmp:
+            proc, out_dir = _run_gen_numbers_on_rows(tmp, header, cols, rows)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            macros = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(macros["AllUnexpected"], "1")
+            self.assertEqual(macros["AllNoTarget"], "2")
+
     def test_separates_value_restriction_from_search_fails(self):
         # Structural checks on the checked-in TeX files (independent of total
         # benchmark counts, which change on routine reruns).

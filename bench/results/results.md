@@ -175,7 +175,7 @@ DSolve's columns are from Table 1 of the Liquid Types paper (PLDI 2008): the lin
 | liquid_simplex_harder | dsolve | accepts | accepted | 7.40 | yes | 0 | 17 | 0 | passes | passes | sat | 0.14 | passes | sat | 0.14 | passes | sat | 0.17 | passes | sat | 0.10 | passes |  |
 | liquid_simplex_step_2 | dsolve | accepts | accepted | 0.07 | yes | 0 | 4 | 0 | passes | passes | sat | 0.03 | passes | sat | 0.03 | passes | sat | 0.03 | passes | sat | 0.01 | passes |  |
 | liquid_simplex_step_2a | dsolve | accepts | accepted | 0.07 | yes | 0 | 5 | 0 | passes | passes | sat | 0.02 | passes | sat | 0.02 | passes | sat | 0.04 | passes | sat | 0.01 | passes |  |
-| liquid_simplex_step_3 | dsolve | accepts | accepted | 0.04 | no target | 0 | 2 | 0 | passes | passes | sat | 0.01 | passes | sat | 0.01 | passes | sat | 0.02 | passes | sat | 0.00 | passes | todo in the test suite |
+| liquid_simplex_step_3 | dsolve | accepts | accepted | 0.04 | no | 0 | 2 | 0 | passes | passes | sat | 0.01 | passes | sat | 0.01 | passes | sat | 0.02 | passes | sat | 0.00 | passes | todo in the test suite |
 | liquid_simplex_step_3_annotated | sprint | accepts | accepted | 0.06 | yes | 1 | 0 | 0 |  |  | nothing to infer |  |  | nothing to infer |  |  | nothing to infer |  |  | nothing to infer |  |  |  |
 | liquid_simplex_step_3a | dsolve | accepts | accepted | 0.54 | yes | 0 | 3 | 0 | passes | passes | sat | 0.06 | passes | sat | 0.05 | passes | sat | 0.05 | passes | sat | 0.03 | passes |  |
 | liquid_simplex_step_4_annotated | sprint | accepts | accepted | 0.19 | yes | 2 | 1 | 0 | passes | passes | sat | 0.01 | passes | sat | 0.01 | passes | sat | 0.03 | passes | sat | 0.01 | passes |  |
@@ -221,7 +221,7 @@ DSolve's columns are from Table 1 of the Liquid Types paper (PLDI 2008): the lin
 | non_pointwise_avl_small_rec | gadt | accepts | accepted | 0.02 | yes | 0 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  |  |
 | non_pointwise_fd_comp | gadt | accepts | accepted | 0.06 | yes | 0 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  |  |
 | non_pointwise_fd_comp2 | gadt | accepts | accepted | 0.03 | yes | 0 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  |  |
-| non_pointwise_fd_comp_harder | gadt | accepts | accepted | 0.05 | no target | 0 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | todo in the test suite |
+| non_pointwise_fd_comp_harder | gadt | accepts | accepted | 0.05 | no | 0 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | todo in the test suite |
 | non_pointwise_fd_comp_harder_annotated | sprint | accepts | accepted | 0.05 | yes | 1 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  |  |
 | non_pointwise_leq | gadt | accepts | accepted | 0.01 | yes | 0 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  |  |
 | non_pointwise_run_state | gadt | accepts | accepted | 0.02 | yes | 0 | 0 | 0 |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  | no numeric constraint |  |  |  |
