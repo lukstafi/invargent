@@ -46,3 +46,4 @@ import InvarGenT.Multi.Linear
 import InvarGenT.Multi.Independent
 import InvarGenT.Multi.Solve
 import InvarGenT.Multi.Single
+import InvarGenT.Multi.Replay
