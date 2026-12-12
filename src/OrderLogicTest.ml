@@ -417,6 +417,11 @@ let tests = "OrderLogic" >::: [
       | Error (msg, _) -> assert_failure msg in
     let n_consts = poset_size p in
     let const_terms = List.init n_consts (poset_term_of_id p) in
+    let upper_checks = ref 0 and lower_checks = ref 0 in
+    let implies_leq u w =
+      if u = OVar o1 && w = c "A" then incr upper_checks;
+      if u = OVar o2_loc && w = OVar o2 then incr lower_checks;
+      Cl.implies_leq prem_cl u w in
     let ranked =
       OrderClosure.rank_goal_candidates
         ~bvs ~nonparam_vars:VarSet.empty ~fvs:fvs_term
@@ -424,7 +429,7 @@ let tests = "OrderLogic" >::: [
         ~term_size
         ~consts_above:(fun _ -> 1) ~consts_below:(fun _ -> 1)
         ~exact_weak_bonus:(n_consts + 1)
-        ~implies_leq:(Cl.implies_leq prem_cl)
+        ~implies_leq
         ~scope_ok:(fun _ _ -> true)
         ~is_taut:(fun u w -> taut_atom ~poset:p (leq u w))
         ~pool:(Cl.nodes prem_cl @ [OVar o1; OVar o2] @ const_terms)
@@ -434,6 +439,8 @@ let tests = "OrderLogic" >::: [
        assert_equal ~msg:"top-ranked candidate must be A <= o2 (strict_jumps = 0)"
          (c "A", OVar o2) (u, w)
      | [] -> assert_failure "expected non-empty ranked candidates");
+    assert_equal ~msg:"upper jump scored once" ~printer:string_of_int 1 !upper_checks;
+    assert_equal ~msg:"lower jump scored once" ~printer:string_of_int 1 !lower_checks;
     (* End-to-end OrderS.abd on the same rotating-call branch shape. *)
     with_order p @@ fun () ->
     let q_ord = make_q ~uni_v:(fun x -> x = o1 || x = o2) () in

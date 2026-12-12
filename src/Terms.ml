@@ -2619,10 +2619,9 @@ let () = pr_exty :=
     let vs, phi, ty, ety_n, pvs = Hashtbl.find sigma (Extype i) in
     let ty = match ty with [ty] -> ty | _ -> assert false in
     let sb =
-      try varmap_of_assoc
-            (List.map2 (fun v t -> v, (t, dummy_loc)) pvs args)
-      with Invalid_argument("List.map2") ->
-        (* assert false *) VarMap.empty in
+      if List.length pvs = List.length args then
+        varmap_of_assoc (List.map2 (fun v t -> v, (t, dummy_loc)) pvs args)
+      else VarMap.empty in
     let evs = VarSet.elements
         (VarSet.diff (vars_of_list vs) (vars_of_list pvs)) in
     (* Substitution into the body of ∃ must keep its binders distinct from

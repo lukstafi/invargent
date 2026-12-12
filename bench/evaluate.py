@@ -2229,7 +2229,12 @@ def output_artifact_paths(out_dir, filenames):
 
 
 def _path_variants(path):
-    """Yield the unfollowed path, every intermediate symlink target, and realpath."""
+    """Yield the unfollowed path, intermediate symlink targets, and realpath.
+
+    This walk follows links from the proposed output. The protected-tree
+    scan also finds links from a protected input tree to an output outside
+    the checkout.
+    """
     seen = set()
     cur = path
     for _ in range(40):
@@ -2561,7 +2566,7 @@ def render_ablation(out_dir, header):
             str(len(changed[s])),
             ", ".join("%s (%s)" % (p, cells[(p, s)]) for p in changed[s]),
         ]
-        out.append("| " + " | ".join(markdown_cell(c) for c in strat_cells) + " |")
+        out.append(markdown_row(markdown_cell(c) for c in strat_cells))
     # A killed run has no verdict: its strategy is not shown to be unneeded.
     unused = [s for s in names if reached[s] and not changed[s]
               and not any(killed_cell(p, s) for p in progs)]
@@ -2576,7 +2581,7 @@ def render_ablation(out_dir, header):
         prog_head.append(NO_CYCLES_VARIANT)
     prog_head.append("all off")
     out += ["## Programs that change", "",
-            "| " + " | ".join(prog_head) + " |",
+            markdown_row(prog_head),
             "|" + "---|" * len(prog_head)]
     for p in affected:
         prog_cells = [
@@ -2586,7 +2591,7 @@ def render_ablation(out_dir, header):
         if has_no_cycles:
             prog_cells.append(cells.get((p, NO_CYCLES_VARIANT), ""))
         prog_cells.append(cells.get((p, "all"), "same"))
-        out.append("| " + " | ".join(markdown_cell(c) for c in prog_cells) + " |")
+        out.append(markdown_row(markdown_cell(c) for c in prog_cells))
     out += ["", "Programs not listed give the same verdict and type with every "
             "strategy off, one at a time"
             + (", with `-no_cycles` when tested," if has_no_cycles else "")
@@ -2686,6 +2691,10 @@ def dsolve_table():
     return table
 
 
+def markdown_row(cells):
+    return "| " + " | ".join(cells) + " |"
+
+
 def markdown_cell(text):
     r"""Escape a Markdown table cell. Backslashes go first, so the
     backslash that escapes a pipe is not doubled.
@@ -2717,7 +2726,7 @@ def markdown(results, solvers, tc, args):
             "answer solves clauses"]
     for s in solvers:
         head += [s + " solved", s + " solution passes"]
-    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out += [markdown_row(head), "|" + "---|" * len(head)]
     for tier in ["dsolve", "gadt", "sprint", "all"]:
         rs = [r for r in results if tier == "all" or r["tier"] == tier]
         if not rs:
@@ -2732,7 +2741,7 @@ def markdown(results, solvers, tc, args):
             chc = [r for r in acc if r.get(s) not in (None, "not CHC", "no numeric constraint", "nothing to infer")]
             cells += ["%d / %d" % (sum(r.get(s) == "sat" for r in chc), len(chc)),
                       str(sum(r.get(s + "_model") == "passes" for r in chc))]
-        out.append("| " + " | ".join(cells) + " |")
+        out.append(markdown_row(cells))
     out += ["", "Solved counts are over the accepted programs whose clauses are "
             "ordinary CHC with at least one numeric constraint.", ""]
     # The DSolve benchmarks side by side.
@@ -2749,7 +2758,7 @@ def markdown(results, solvers, tc, args):
             "LiquidHaskell annotation", "InvarGenT", "annotations", "InvarGenT (s)"]
     for s in solvers:
         head += [s, s + " (s)"]
-    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out += [markdown_row(head), "|" + "---|" * len(head)]
     by_name = {r["program"]: r for r in results}
     for example, d in dsolve.items():
         r = by_name.get(example, {})
@@ -2761,7 +2770,7 @@ def markdown(results, solvers, tc, args):
                  r.get("infer_time", "")]
         for s in solvers:
             cells += [r.get(s, ""), r.get(s + "_time", "")]
-        out.append("| " + " | ".join(cells) + " |")
+        out.append(markdown_row(cells))
     out.append("")
     # Full table.
     out += ["## Programs", ""]
@@ -2773,7 +2782,7 @@ def markdown(results, solvers, tc, args):
     for s in solvers:
         head += [s, s + " (s)", "solution"]
     head += ["note"]
-    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out += [markdown_row(head), "|" + "---|" * len(head)]
     for r in results:
         cells = [r["program"], r["tier"], r.get("invargent", ""),
                  r.get("checker_verdict", ""),
@@ -2785,7 +2794,7 @@ def markdown(results, solvers, tc, args):
         for s in solvers:
             cells += [r.get(s, ""), r.get(s + "_time", ""), r.get(s + "_model", "")]
         cells.append((r.get("note") or "") + ((" " + r["detail"]) if r.get("detail") else ""))
-        out.append("| " + " | ".join(markdown_cell(c) for c in cells) + " |")
+        out.append(markdown_row(markdown_cell(c) for c in cells))
     return "\n".join(out) + "\n"
 
 
@@ -2951,7 +2960,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
             "unsat by some solver", "unsat by every solver"]
     for s in solvers:
         head += [s + ", inferred", s + ", any"]
-    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out += [markdown_row(head), "|" + "---|" * len(head)]
     uncompared = [r for r in rs if r.get("entries_differ") not in ("yes", "no")]
     for tier in ["dsolve", "gadt", "sprint", "all"]:
         ts = [r for r in rs if tier == "all" or r["tier"] == tier]
@@ -2968,7 +2977,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
                  str(sum(r in unsat_all for r in ts))]
         for s in solvers:
             cells += [tally(ts, s), tally(ts, "any_" + s)]
-        out.append("| " + " | ".join(cells) + " |")
+        out.append(markdown_row(cells))
     if alpha_compare:
         diff_caption = (
             "\"Entry clauses change\" counts the problems whose two exports "
@@ -2993,7 +3002,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         for r in uncompared:
             note = " ".join(r.get("any_export_note", "").splitlines())
             cells = [markdown_cell(c) for c in (r["program"], note)]
-            out.append("| " + " | ".join(cells) + " |")
+            out.append(markdown_row(cells))
         out.append("")
     out += ["## Cross-check against InvarGenT's answer", ""]
     found = disagreements(rs, solvers)
@@ -3005,9 +3014,9 @@ def entry_any_markdown(rs, solvers, tc, args=None):
                 "than its inferred precondition admits. A problem expected sat and "
                 "found unsat points at the export or at the solver.", ""]
         head = ["program", "solver", "expected", "verdict", "detail"]
-        out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+        out += [markdown_row(head), "|" + "---|" * len(head)]
         for row in found:
-            out.append("| " + " | ".join(markdown_cell(c) for c in row) + " |")
+            out.append(markdown_row(markdown_cell(c) for c in row))
     elif any(r.get("any_" + s) in ("sat", "unsat") for r in rs for s in solvers):
         out += ["Every definite verdict agrees with the prediction for its reading."]
     else:
@@ -3016,8 +3025,8 @@ def entry_any_markdown(rs, solvers, tc, args=None):
     if undecided:
         out += ["Undecided under `-horn_entry any`:", ""]
         head = ["program", "solver", "expected", "any", "inferred"]
-        out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-        out += ["| " + " | ".join(markdown_cell(c) for c in row) + " |"
+        out += [markdown_row(head), "|" + "---|" * len(head)]
+        out += [markdown_row(markdown_cell(c) for c in row)
                 for row in undecided]
         out.append("")
     near_cap = near_cap_answer_checks(rs, header)
@@ -3034,7 +3043,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         + (["answer, Int"] if ints else [])
     for s in solvers:
         head += [s + ", inferred", s + ", any", "(s)", "solution"]
-    out += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    out += [markdown_row(head), "|" + "---|" * len(head)]
     for r in rs:
         cells = [r["program"], r["tier"], r.get("root_preconditions", ""),
                  r.get("any_answer_solves", "")] \
@@ -3042,7 +3051,7 @@ def entry_any_markdown(rs, solvers, tc, args=None):
         for s in solvers:
             cells += [r.get(s, ""), r.get("any_" + s, ""), r.get("any_" + s + "_time", ""),
                       r.get("any_" + s + "_model", "")]
-        out.append("| " + " | ".join(markdown_cell(c) for c in cells) + " |")
+        out.append(markdown_row(markdown_cell(c) for c in cells))
     return "\n".join(out) + "\n"
 
 

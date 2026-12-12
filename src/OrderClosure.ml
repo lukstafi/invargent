@@ -346,6 +346,17 @@ let rank_goal_candidates
   let nonparam_count t =
     VarSet.fold (fun x acc ->
         if VarSet.mem x nonparam_vars then acc + 1 else acc) (fvs t) 0 in
+  let memoize_jump strict =
+    let scores = Hashtbl.create 32 in
+    fun t ->
+      match Hashtbl.find_opt scores t with
+      | Some score -> score
+      | None ->
+        let score = if strict t then 1 else 0 in
+        Hashtbl.add scores t score;
+        score in
+  let upper_jump = memoize_jump (fun u -> not (implies_leq u a)) in
+  let lower_jump = memoize_jump (fun v -> not (implies_leq b v)) in
   let score u v =
     let new_ext =
       (if is_ext u && u <> a then 1 else 0)
@@ -355,9 +366,7 @@ let rank_goal_candidates
     (* Prefer equality-preserving rewrites of the goal ([u = a] and [v = b]
        under [implies_leq]) over strict inequality jumps ([a < u] or [v < b]),
        so recursive rotations do not over-strengthen [A ≤ v] into [u ≤ v]. *)
-    let strict_jumps =
-      (if implies_leq u a then 0 else 1)
-      + (if implies_leq b v then 0 else 1) in
+    let strict_jumps = upper_jump u + lower_jump v in
     let exact = if u = a && v = b then 0 else 1 in
     let ext = (if is_ext u then 1 else 0) + (if is_ext v then 1 else 0) in
     let kind = match is_const u, is_const v with

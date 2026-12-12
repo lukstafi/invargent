@@ -413,6 +413,9 @@ let c2_disjelim_and_neg_tests =
         (String.concat ";" (List.map (fun (idx, f) ->
              Printf.sprintf "%d:%s" idx (formula_str f)) brs))
     | Error (e, _) -> "Error:" ^ Printexc.to_string e in
+  let disjelim_ok label = function
+    | Ok (_, _, ans, _) -> ans
+    | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
   [
     "#601: disjelim keeps the bound from an Opti with a zero arm" >:: (fun () ->
       let n = iv "n" in
@@ -437,9 +440,6 @@ let c2_disjelim_and_neg_tests =
       assert_same_formula "Subopti adds no bound" [] (remainder [sub]));
 
     "c2: disjelim affine fit modes (Observe and Recover)" >:: (fun () ->
-      let disjelim_ok label = function
-        | Ok (_, _, ans, _) -> ans
-        | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
       let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in
       let preserve = vars_of_list [i; j; k] in
       let aff_brs = [
@@ -483,9 +483,6 @@ let c2_disjelim_and_neg_tests =
             (NumLogic.implies_cnj (NumLogic.satisfiable_exn rec_ans) cap)));
 
     "c2: disjelim knob plumbing (disjelim_rotations, max_opti_postcond, max_subopti_postcond, subopti_of_cst)" >:: (fun () ->
-      let disjelim_ok label = function
-        | Ok (_, _, ans, _) -> ans
-        | Error (e, _) -> assert_failure (label ^ " failed: " ^ Printexc.to_string e) in
       let has_opti = List.exists (function Opti _ -> true | _ -> false) in
       let has_subopti = List.exists (function Subopti _ -> true | _ -> false) in
       let q = q_of_order ~unis:[] [i, 0; j, 1; k, 2] in

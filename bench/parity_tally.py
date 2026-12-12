@@ -325,11 +325,17 @@ def parse_fixture_listing(text):
 
 
 def load_fixtures(
-    check_flags_exe=CHECK_FLAGS_EXE,
-    suite_path=SUITE_SOURCE,
-    manifest_path=MANIFEST_PATH,
+    check_flags_exe=None,
+    suite_path=None,
+    manifest_path=None,
 ):
     """Invoke `CheckProgramFlags.exe --list` and return parsed fixture rows."""
+    if check_flags_exe is None:
+        check_flags_exe = CHECK_FLAGS_EXE
+    if suite_path is None:
+        suite_path = SUITE_SOURCE
+    if manifest_path is None:
+        manifest_path = MANIFEST_PATH
     if not os.path.exists(check_flags_exe):
         raise FileNotFoundError(
             f"{check_flags_exe} is missing; build it with `dune build src/CheckProgramFlags.exe`"

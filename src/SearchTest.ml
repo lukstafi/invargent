@@ -707,11 +707,11 @@ let rec id = function Z -> Z | S x -> S (id x)
               assert_bool (flag ^ " must not create .gadti") (not (Sys.file_exists gadti)))
             ["-old_search"; "-new_search"]));
 
-  "New_search fixture: without postconditions (eval)" >::
+  "Search fixture: without postconditions (eval)" >::
     run_new_search_fixture "eval";
-  "New_search fixture: existential postcondition (avl_tree)" >::
+  "Search fixture: existential postcondition (avl_tree)" >::
     run_new_search_fixture "avl_tree";
-  "New_search fixture: widening pass (capped_climb)" >:: (fun () ->
+  "Search fixture: widening pass (capped_climb)" >:: (fun () ->
       let (), lines = Trace.capture (run_new_search_fixture "capped_climb") in
       let reached_widening =
         List.exists (fun line ->
@@ -723,14 +723,14 @@ let rec id = function Z -> Z | S x -> S (id x)
             | [] -> false) lines in
       assert_bool "expected capped_climb to reach widening (pass >= 8)"
         reached_widening);
-  "New_search fixture: order sort (order_security)" >::
+  "Search fixture: order sort (order_security)" >::
     run_new_search_fixture "order_security";
-  "New_search fixture: lattice sort (lattice_guard)" >::
+  "Search fixture: lattice sort (lattice_guard)" >::
     run_new_search_fixture "lattice_guard";
   "#388: new search checks the written pattern precondition" >::
     run_new_search_fixture "pattern_written_precondition";
 
-  "New_search preserves #313 fractional-premise allowlist" >:: (fun () ->
+  "Search preserves #313 fractional-premise allowlist" >:: (fun () ->
       let frac_loop_src = {|
 external let at_most_three_halves : ∀n[2 n ≤ 3]. Integer n → Bool = "fun _ -> true"
 external let at_most_succ : ∀n, k[n ≤ k + 1]. Integer n → Integer k → Bool = "fun _ _ -> true"
@@ -759,7 +759,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let wf_actual =
         Terms.pr_to_str Terms.pr_typscheme (List.assoc "check_half" wf_sigs) in
       assert_bool
-        ("New_search written fractional premise should keep ∀x. Num x → Bool, got: " ^ wf_actual)
+        ("Search written fractional premise should keep ∀x. Num x → Bool, got: " ^ wf_actual)
         (signature_tokens wf_actual =
          signature_tokens "∀x. Num x → Bool");
       Checker.check_program wf_annot);
