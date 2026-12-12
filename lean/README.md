@@ -288,6 +288,37 @@ quantified list of coordinates and returns equations for a successful
 answer. The guide also covers common witnesses and the search for
 separate witnesses.
 
+The [graph checker](JCA/DAG/README.md) reads the question and the
+strategy as bitstrings and checks them without expanding shared terms.
+It includes a polynomial work bound and a polynomial bound on the
+length of a successful certificate for one implication.
+
+### Monadic signatures
+
+The [word compilers](JCA/Direct/README.md) answer the
+[question about polynomial reductions](../jca/paper/sections/conclusion.tex#L25)
+in the paper. With at least two unary symbols and a constant, joint
+abduction with or without a prefix and systems of word equations reduce
+to one another over the **same alphabet**. The proofs give polynomial
+output sizes and explicit work bounds for written inputs with unit-cost
+operations on individual names and indices.
+
+* The [leaf graph](JCA/Monadic/README.md) reduces a universal test to
+  component membership and one joint witness per row. It leads to a
+  single word system. A second proof by elimination yields an executable
+  solver with at most one unary letter.
+* The [marker argument](JCA/Words/README.md) goes from words to
+  implications. Each premise and conclusion can be a single equation.
+  The [reverse compiler](JCA/LowerRun/README.md) also gives prefix
+  elimination by composing the two directions.
+* For one letter, [length certificates](JCA/Unary/README.md) and
+  [SAT replay](JCA/Direct/Replay.lean) avoid guessing expanded answer
+  terms. A [linear family](JCA/Direct/Doubling.lean) forces exponentially
+  many constructor nodes even in a shared graph of answer equations.
+* With [constants alone](JCA/Constants/README.md) Lean proves the
+  reduction from colouring, computes maximal and principal answers,
+  and checks certificates with a polynomial work bound.
+
 ### One implication with few inputs
 
 The [colouring reductions](JCA/Colouring/README.md) verify both
@@ -349,8 +380,8 @@ inputs, the diagonal family forces exponentially many distinct subterms
 in every answer pattern.
 
 The reductions verify mathematical equivalences. Where a size bound is
-given, the proof guides specify what is counted. The external hardness
-theorems and the algorithms' running times remain separate questions.
+given, the proof guides specify what is counted. The proofs assume no external hardness
+theorems. Work bounds apply only to the specified metered programs.
 
 ### Thesis and arithmetic
 
