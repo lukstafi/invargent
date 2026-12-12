@@ -33,3 +33,4 @@ import JCA.OffsetRun.Fifth
 import JCA.OffsetRun.ShortSAT
 import JCA.OffsetRun.ShortPrefix
 import JCA.OffsetRun.Counting
+import JCA.OffsetRun.Pairs
