@@ -13,3 +13,5 @@ import JCA.BitPins.SpineSize
 import JCA.BitPins.Exact
 import JCA.BitPins.Profiles
 import JCA.BitPins.Threshold
+import JCA.BitPins.Edges
+import JCA.BitPins.Packet
