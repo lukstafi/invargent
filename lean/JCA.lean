@@ -65,3 +65,4 @@ import JCA.GroupRun
 import JCA.Offsets
 import JCA.PairWords
 import JCA.Twice
+import JCA.LinearExamples.Scan
