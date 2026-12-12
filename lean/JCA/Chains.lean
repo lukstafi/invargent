@@ -7,3 +7,5 @@ import JCA.Chains.Reduction
 import JCA.Chains.Input
 import JCA.Chains.Graphs
 import JCA.Chains.Bound
+import JCA.Chains.Occurrences
+import JCA.Chains.Normalization
