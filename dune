@@ -1,9 +1,10 @@
 ; jca/ holds research notes and is not part of the build. Dune sees it as data,
-; so that a test can compare its fixture copies with examples/. bench/ is data
-; too: the paper in doc/icfp27 takes its numbers from bench/results.
-(dirs src examples doc jca bench)
+; so that a test can compare its fixture copies with examples/. bench/ and
+; .github/ are data too: the paper in doc/icfp27 takes its numbers from
+; bench/results and checks its Ubuntu TeX package list against .github/workflows/paper.yml.
+(dirs src examples doc jca bench .github)
 
-(data_only_dirs jca bench)
+(data_only_dirs jca bench .github)
 
 ; A plain `dune build` stages what `dune install` installs and compiles the
 ; test executables in src/ (which need ounit2). A build without ounit2 can

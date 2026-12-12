@@ -60,9 +60,15 @@ let rec pat_vars acc = function
   | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
   | PCons (_, args, _) -> List.fold_left pat_vars acc args
 
+type guard_hole_kind =
+| Guard_if
+| Guard_eif
+| Guard_when
+
 type hole_request =
 | Fill
 | Cases of loc
+| Guard of guard_hole_kind
 
 type ('a, 'b) expr =
 | Var of string * loc
@@ -262,6 +268,16 @@ let expr_holes ?(filter = fun _ -> true) e =
           aux (List.fold_left (fun acc (a, b) -> aux (aux acc a) b) acc guards)
             body) acc cls in
   List.rev (aux [] e)
+
+let guard_hole_of_guards = function
+  | [Hole (Guard kind, q_loc), _] -> Some (kind, q_loc)
+  | _ -> None
+
+let guard_if_arms = function
+  | [One _, [Hole (Guard ((Guard_if | Guard_eif) as kind), q_loc), _], e1;
+     One _, [], e2] ->
+    Some (kind, q_loc, e1, e2)
+  | _ -> None
 
 let cns_str = function
   | CNam c -> c
@@ -1295,6 +1311,17 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         with Not_found -> "if", "then", "else" in
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if aux cond
         kwd_then aux e1 kwd_else aux e2
+    | App (Lam (_, [One _, [Hole (Guard Guard_if, _), _], e1;
+                    One _, [], e2], _),
+           Cons (CNam "Tuple", [], _), _) ->
+      fprintf ppf "@[<0>(if@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
+    | App (Lam (_, [One _, [Hole (Guard Guard_eif, _), _], e1;
+                    One _, [], e2], _),
+           Cons (CNam "Tuple", [], _), _)
+    | App (ExLam (_, [One _, [Hole (Guard Guard_eif, _), _], e1;
+                      One _, [], e2], _),
+           Cons (CNam "Tuple", [], _), _) ->
+      fprintf ppf "@[<0>(eif@ ?@ then@ %a@ else@ %a)@]" aux e1 aux e2
     | App (Lam (_, [One _, ([lhs1, rhs1] as ineqs), e1;
                     One _, [NumAdd (rhs2, Num (1, _),
                                     _), lhs2], e2], _),
@@ -1417,8 +1444,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     if guards = []
     then fprintf ppf "@[<2>%a@ ->@ %a@]"
         pr_pat pat body exp
-    else fprintf ppf "@[<2>%a@ when@ %a@ ->@ %a@]"
-        pr_pat pat (pr_sep_list "&&" pr_guard_leq) guards body exp
+    else match guard_hole_of_guards guards with
+      | Some _ ->
+        fprintf ppf "@[<2>%a@ when@ ?@ ->@ %a@]"
+          pr_pat pat body exp
+      | None ->
+        fprintf ppf "@[<2>%a@ when@ %a@ ->@ %a@]"
+          pr_pat pat (pr_sep_list "&&" pr_guard_leq) guards body exp
 
   (* An operand that prints as [let], [match], [if] or [fun] would
      capture the rest of the arithmetic expression. *)

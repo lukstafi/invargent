@@ -266,16 +266,6 @@ let current_file_name = ref ""
 
 open Format
 
-let pr_loc_pos_only ppf loc =
-  fprintf ppf "@[<1>:%d@,-%d:@]"
-    loc.beg_pos.pos_cnum loc.end_pos.pos_cnum
-
-let pr_loc_short ppf loc =
-  let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
-  fprintf ppf "@[<1>%s:%d:%d@,-%d:I:@]"
-  !current_file_name loc.beg_pos.pos_lnum clbeg
-  (clbeg+(loc.end_pos.pos_cnum - loc.beg_pos.pos_cnum))
-
 let pr_loc_long ppf loc =
   (* Keep the location on one unbreakable line so editors and compile modes
      parse it even when the file path exceeds the formatter margin (#478). *)
@@ -309,12 +299,6 @@ let pr_guard_notes ppf loc =
    | _ -> ());
   List.iter (print "Callee guard originates here.")
     (List.sort_uniq compare (List.filter_map snd loc.call_guards))
-
-let pr_loc_emb ppf loc =
-  let clbeg = loc.beg_pos.pos_cnum - loc.beg_pos.pos_bol in
-  let clend = loc.end_pos.pos_cnum - loc.end_pos.pos_bol in
-  fprintf ppf "@[<1>{%d:%d@,-%d:%d}@]"
-    loc.beg_pos.pos_lnum clbeg loc.end_pos.pos_lnum clend
 
 let pr_loc ppf loc = pr_loc_long ppf loc
 

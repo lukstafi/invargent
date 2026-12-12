@@ -1,5 +1,4 @@
-(** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, {!Sort.HOST}, and
-    {!Sort.LEGACY} (#349).
+(** Main fixpoint search loop over {!Sort.S} and {!Sort.HOST} (#349).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -47,7 +46,6 @@ let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_fla
 
 module Make
     (L : sig val sorts : Sort.packed list end)
-    (_ : Sort.NUM)
     (Host : Sort.HOST) = struct
   module MS = Sorts.Make (L)
   module Checks = SearchChecks.Make (L)

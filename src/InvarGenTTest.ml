@@ -877,8 +877,8 @@ let remove_if_exists path =
 
 (** Runs [f] on a fresh directory and removes the directory and its
     entries afterwards, making them writable first. *)
-let with_export_dir f =
-  let dir = Filename.temp_dir "invargent_441" "" in
+let with_export_dir ?(prefix = "invargent_export_") f =
+  let dir = Filename.temp_dir prefix "" in
   let rec remove path =
     match (Unix.lstat path).Unix.st_kind with
     | Unix.S_DIR ->
@@ -912,7 +912,7 @@ let run_cli_raw ?env ~streams args =
     | None -> Unix.create_process exe argv Unix.stdin fd_out fd_err
     | Some env -> Unix.create_process_env exe argv env Unix.stdin fd_out fd_err in
   let argv = Array.of_list (exe :: args) in
-  with_export_dir (fun dir ->
+  with_export_dir ~prefix:"invargent_cli_" (fun dir ->
       let out_file = Filename.concat dir "stdout.txt" in
       match streams with
       | Merged ->
@@ -947,11 +947,15 @@ let run_invargent_cli args =
   let status, out, _ = run_cli ~streams:Merged args in
   status, out
 
-let run_invargent_cli_on_source extra_args source =
-  with_export_dir (fun dir ->
+let run_cli_on_source ?(prefix = "invargent_cli_src_") ~streams extra_args source =
+  with_export_dir ~prefix (fun dir ->
       let src_file = Filename.concat dir "source.gadt" in
       write_text_file src_file source;
-      run_invargent_cli (extra_args @ [src_file]))
+      run_cli ~streams (extra_args @ [src_file]))
+
+let run_invargent_cli_on_source extra_args source =
+  let status, out, _ = run_cli_on_source ~streams:Merged extra_args source in
+  status, out
 
 let pr_process_status = function
   | Unix.WEXITED n -> Printf.sprintf "WEXITED %d" n
@@ -1401,7 +1405,7 @@ let cli_help_defaults =
     path shown as [<src>], and the outputs that exist beside it afterwards. *)
 let run_hole_cli ?(args = []) source =
   let outputs = [".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"] in
-  with_export_dir (fun dir ->
+  with_export_dir ~prefix:"invargent_hole_" (fun dir ->
       let base = Filename.concat dir "hole" in
       let src_file = base ^ ".gadt" in
       write_text_file src_file source;
@@ -1423,6 +1427,24 @@ let assert_hole_report ?(args = []) source expected =
   assert_equal ~printer:(String.concat ", ") [] produced;
   assert_equal ~printer:Fun.id "" err;
   assert_equal ~printer:Fun.id expected out
+
+let apply_guard source =
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let reports = ref [] in
+  ignore (infer_program ~check:false
+            ~on_holes:(fun rs -> reports := rs @ !reports)
+            (InvarGenT.parse (Lexing.from_string source)));
+  let r = match List.filter (fun r -> r.Holes.guard <> None) !reports with
+    | [r] -> r
+    | rs -> assert_failure (Printf.sprintf "expected 1 guard report, got %d" (List.length rs)) in
+  match Holes.guard_replacement ~source r with
+  | None -> assert_failure "expected a single-comparison guard replacement"
+  | Some rep ->
+    let beg = rep.Holes.rep_start.Lexing.pos_cnum
+    and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
+    String.sub source 0 beg ^ rep.Holes.rep_text ^
+    String.sub source end_ (String.length source - end_)
 
 let hole_bad = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> ?
@@ -4520,6 +4542,706 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
         assert_bool msg (contains msg "typed hole");
         assert_equal ~printer:string_of_int 46
           (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+  "#432 guard: written maximum if ? pins text, JSON, splice round-trip, and ocaml execution" >:: (fun () ->
+      let src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if ? then a else b
+|hole} in
+      assert_hole_report src {hole|File "<src>", line 2, characters 16-17:
+Hole in bad : ∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n
+  goal: Integer n
+  given: n=max (i, k)
+  a : Integer i
+  b : Integer k
+  guard (if): k ≤ i
+    carried by: k in b : Integer k; i in a : Integer i
+    else branch: checks under negation
+    suggest: b <= a
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let status, json_out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id (incomplete_note 1) err;
+      assert_equal ~printer:Fun.id
+        ("{\"file\": \"<src>\", \"holes\": [{\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+         "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"item\": \"bad\", " ^
+         "\"scheme\": \"∀i, k, n[n=max (i, k)]. Integer i → Integer k → Integer n\", " ^
+         "\"status\": \"goal\", \"goal\": \"Integer n\", \"any_type\": false, " ^
+         "\"given\": [\"n=max (i, k)\"], \"requires\": [], " ^
+         "\"variables\": [{\"name\": \"a\", \"type\": \"Integer i\", \"local\": true}, " ^
+         "{\"name\": \"b\", \"type\": \"Integer k\", \"local\": true}], " ^
+         "\"guard\": {\"kind\": \"if\", \"status\": \"ok\", \"condition\": [\"k ≤ i\"], " ^
+         "\"carriers\": [{\"var\": \"k\", \"bindings\": [{\"name\": \"b\", \"type\": \"Integer k\"}]}, " ^
+         "{\"var\": \"i\", \"bindings\": [{\"name\": \"a\", \"type\": \"Integer i\"}]}], " ^
+         "\"else_status\": \"checks\", \"else_checks\": true, \"else_reason\": null, \"reason\": null, " ^
+         "\"replacement\": {\"start\": {\"line\": 2, \"col\": 16, \"offset\": 93}, " ^
+         "\"end\": {\"line\": 2, \"col\": 17, \"offset\": 94}, \"text\": \"b <= a\"}}}]}\n")
+        json_out;
+      (* Splice the returned byte range, check under the written scheme, and run
+         the generated OCaml on tie and both strict orderings. *)
+      let spliced = apply_guard src in
+      assert_bool ("unexpected spliced source:\n" ^ spliced)
+        (contains spliced "if b <= a then a else b");
+      let run_src = spliced ^ {hole|
+external let print_int : ∀n. Integer n → () = "fun n -> print_int n; print_newline ()"
+let _ = print_int (bad 3 3)
+let _ = print_int (bad 5 2)
+let _ = print_int (bad 2 5)
+|hole} in
+      let _, annot = infer_source run_src in
+      check_and_run ~expect_output:"3\n5\n5\n" annot);
+  "#432 guard: written AVL create and rotr eif ?, hl/hr splice, and Node 4th-arg requires" >:: (fun () ->
+      (* 1. Written AVL create: index-only report with l/r carriers, checks else, no raw l <= r edit. *)
+      let create_src = avl_before "let create" ^ {hole|let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  eif ? then Node (l, x, r, height r + 1)
+  else Node (l, x, r, height l + 1)
+|hole} in
+      let status, out, err, produced = run_hole_cli create_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool out (contains out "guard (eif): n ≤ k");
+      assert_bool out (contains out "carried by: n in l : Avl (a, n); k in r : Avl (a, k)");
+      assert_bool out (contains out "else branch: checks under negation");
+      assert_bool out (contains out "edit withheld:");
+      assert_bool ("must not suggest raw l <= r:\n" ^ out) (not (contains out "suggest:"));
+      let _, create_json, _, _ = run_hole_cli ~args:["-holes_json"] create_src in
+      assert_bool create_json (contains create_json "\"kind\": \"eif\"");
+      assert_bool create_json (contains create_json "\"else_checks\": true");
+      assert_bool create_json (contains create_json "\"replacement\": null");
+      (* 2. create with explicit hl/hr integer bindings splices and checks. *)
+      let create_hl = avl_before "let create" ^ {hole|let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  let hl = height l in
+  let hr = height r in
+  eif ? then Node (l, x, r, hr + 1)
+  else Node (l, x, r, hl + 1)
+|hole} in
+      let create_spliced = apply_guard create_hl in
+      assert_bool create_spliced (contains create_spliced "eif hl <= hr then");
+      let _, create_annot = infer_source create_spliced in
+      check_and_run create_annot;
+      (* 3. Node 4th-argument contextual requires (not in given) drives if ?. *)
+      let node_req_src = avl_before "let create" ^ {hole|let f :
+   ∀a, k, n [n ≤ k + 2 ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → Integer 0 =
+  fun l x r ->
+    let hl = height l in
+    let hr = height r in
+    let _ = Node (l, x, r, if ? then hr + 1 else hl + 1) in
+    0
+|hole} in
+      let status, node_out, _, _ = run_hole_cli node_req_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool node_out (contains node_out "requires: i=max (k + 1, n + 1)");
+      assert_bool node_out (contains node_out "guard (if): k ≤ n");
+      assert_bool node_out (contains node_out "suggest: hl <= hr");
+      let node_spliced = apply_guard node_req_src in
+      let _, node_annot = infer_source node_spliced in
+      check_and_run node_annot;
+      (* 4. Written AVL rotr eif ? checks nested ematch else branch under negation. *)
+      let rotr_src = avl_before "let rotr" ^ {hole|let rotr :
+   ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i) =
+  fun l x r ->
+    ematch l with
+    | Empty -> assert false
+    | Node (ll, lx, lr, _) ->
+      eif ? then
+        let r' = create lr x r in
+        create ll lx r'
+      else
+        ematch lr with
+        | Empty -> assert false
+        | Node (lrl, lrx, lrr, _) ->
+          let l' = create ll lx lrl in
+          let r' = create lrr x r in
+          create l' lrx r'
+|hole} in
+      let status, rotr_out, err, _ = run_hole_cli rotr_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool rotr_out (contains rotr_out "guard (eif): j ≤ i + 1");
+      assert_bool rotr_out (contains rotr_out "carried by: j in lr : Avl (a, j); i in ll : Avl (a, i)");
+      assert_bool rotr_out (contains rotr_out "else branch: checks under negation");
+      assert_bool rotr_out (contains rotr_out "edit withheld:"));
+  "#432 guard: when ? on binomial_heap, avl_tree_merge3, shadowing, wildcard, and operand hole" >:: (fun () ->
+      (* 1. binomial_heap ins_tree when ? splices i + 1 <= j and checks. *)
+      let bh_src =
+        replace_once ~sub:"| i, j when i+1<=j -> HCons (t, ts)"
+          ~by:"| i, j when ? -> HCons (t, ts)"
+          (input_file (example_path "binomial_heap" ^ ".gadt")) in
+      let status, bh_out, err, _ = run_hole_cli bh_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool bh_out (contains bh_out "guard (when):");
+      assert_bool bh_out (contains bh_out "else branch: none (when clause)");
+      assert_bool bh_out (contains bh_out "suggest: i + 1 <= j");
+      let bh_spliced = apply_guard bh_src in
+      let _, bh_annot = infer_source bh_spliced in
+      check_and_run bh_annot;
+      (* 2. avl_tree_merge3_annotated when ? splices ht1 <= ht2' + 2 and checks. *)
+      let m3_src =
+        replace_once ~sub:"| ht1, ht2' when ht1 <= ht2'+2 && ht2' <= ht1+2 -> create t1 x t2'"
+          ~by:"| ht1, ht2' when ? -> create t1 x t2'"
+          (input_file (example_path "avl_tree_merge3_annotated" ^ ".gadt")) in
+      let status, m3_out, err, _ = run_hole_cli m3_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool m3_out (contains m3_out "guard (when): k ≤ n1 + 2");
+      assert_bool m3_out (contains m3_out "else branch: none (when clause)");
+      assert_bool m3_out (contains m3_out "suggest: ht1 <= ht2' + 2");
+      let m3_spliced = apply_guard m3_src in
+      let _, m3_annot = infer_source m3_spliced in
+      InvarGenT.check_annotated m3_annot;
+      (* 3. Two-comparison when ? reports both comparisons and withholds edit. *)
+      let two_when = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = function
+  | x when ? -> need_band x
+  | _ -> 0
+|hole} in
+      let status, two_out, _, _ = run_hole_cli two_when in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool two_out (contains two_out "guard (when):");
+      assert_bool two_out (contains two_out "else branch: none (when clause)");
+      assert_bool two_out (contains two_out "edit withheld: conjunction of 2 comparisons");
+      assert_bool two_out (not (contains two_out "suggest:"));
+      (* 4. Pattern-bound integer shadowing outer name resolves to nearest binding. *)
+      let shadow_src = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀m, n. Integer m → Integer n → Integer 0 = fun x y ->
+  match y with
+  | x when ? -> need_pos x
+  | _ -> 0
+|hole} in
+      let shadow_spliced = apply_guard shadow_src in
+      assert_bool shadow_spliced (contains shadow_spliced "when 1 <= x ->");
+      let _, shadow_annot = infer_source shadow_spliced in
+      check_and_run shadow_annot;
+      (* 5. Nonrecursive shadowing resolves earlier binding, not the item under construction. *)
+      let nonrec_src = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer k = "fun x -> x"
+let f : ∀k[1 ≤ k]. Integer k → Integer k = fun x -> need_pos x
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  match x with
+  | y when ? -> let _ = f y in 0
+  | _ -> 0
+|hole} in
+      let nonrec_spliced = apply_guard nonrec_src in
+      assert_bool nonrec_spliced (contains nonrec_spliced "when 1 <= y ->");
+      let _, nonrec_annot = infer_source nonrec_spliced in
+      check_and_run nonrec_annot;
+      (* 6. Sibling wildcard violating rigid contract withholds when ? edit and keeps deferred refusal. *)
+      let bad_wild = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer k = "fun x -> x"
+let f : ∀n. Integer n → Integer n = function
+  | x when ? -> need_pos x
+  | y -> need_pos y
+|hole} in
+      let status, wild_out, _, _ = run_hole_cli bad_wild in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool wild_out (contains wild_out "guard (when): 1 ≤ n");
+      assert_bool wild_out (contains wild_out "edit withheld: enclosing written scheme is not satisfied by the other branches");
+      assert_bool wild_out (not (contains wild_out "suggest:"));
+      assert_bool wild_out (contains wild_out "The written type of f is a contract");
+      (* 7. when ? <= 10 remains an ordinary operand hole, not a guard hole. *)
+      let op_hole = {hole|let f : ∀n. Integer n → Integer 0 = function
+  | x when ? <= 10 -> 0
+  | _ -> 0
+|hole} in
+      let status, op_out, _, _ = run_hole_cli op_hole in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool op_out (not (contains op_out "guard (when):"));
+      assert_bool op_out (contains op_out "goal: Integer"));
+  "#432 guard: independent else check, conjunction negation, and local let rec in else" >:: (fun () ->
+      (* 1. Single-comparison if ? with broken else still reports then condition and fails else. *)
+      let bad_else = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if ? then a else a
+|hole} in
+      let status, out, err, _ = run_hole_cli bad_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool out (contains out "guard (if): k ≤ i");
+      assert_bool out (contains out "else branch: does not check under negation");
+      assert_bool out (contains out "edit withheld: else branch does not check under the negation");
+      assert_bool out (not (contains out "suggest:"));
+      (* 2. Two-comparison if ?: checks when both negated disjuncts pass, fails when one fails. *)
+      let two_ok = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  if ? then need_band a else 0
+|hole} in
+      let status, ok_out, _, _ = run_hole_cli two_ok in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool ok_out (contains ok_out "guard (if):");
+      assert_bool ok_out (contains ok_out "else branch: checks under negation");
+      assert_bool ok_out (contains ok_out "edit withheld: conjunction of 2 comparisons");
+      let two_bad_one = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+external let need_le5 : ∀k[k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  if ? then need_band a else need_le5 a
+|hole} in
+      let status, b1_out, _, _ = run_hole_cli two_bad_one in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool b1_out (contains b1_out "guard (if):");
+      assert_bool b1_out (contains b1_out "else branch: does not check under negation");
+      assert_bool b1_out (not (contains b1_out "suggest:"));
+      (* 3. Local let rec inside else reports else undecided and withholds edit. *)
+      let local_rec_else = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b ->
+    if ? then a
+    else
+      let rec id x = id x in
+      id b
+|hole} in
+      let status, lr_out, _, _ = run_hole_cli local_rec_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool lr_out (contains lr_out "guard (if): k ≤ i");
+      assert_bool lr_out (contains lr_out "else branch: undecided under negation");
+      assert_bool lr_out (not (contains lr_out "suggest:"));
+      (* 4. Unconstrained if ? checks that both arms share one result type:
+            Integer 0 vs Bool fails else and withholds edit; Integer 0 vs 0 checks and splices. *)
+      let mismatch_if = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let _ = if ? then need_pos x else True in
+  0
+|hole} in
+      let status, mm_out, _, _ = run_hole_cli mismatch_if in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool mm_out (contains mm_out "guard (if): 1 ≤ n");
+      assert_bool mm_out (contains mm_out "else branch: does not check under negation");
+      assert_bool mm_out (not (contains mm_out "suggest:"));
+      let matching_if = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let _ = if ? then need_pos x else 0 in
+  0
+|hole} in
+      let status, ok_if_out, _, _ = run_hole_cli matching_if in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool ok_if_out (contains ok_if_out "guard (if): 1 ≤ n");
+      assert_bool ok_if_out (contains ok_if_out "else branch: checks under negation");
+      assert_bool ok_if_out (contains ok_if_out "suggest: 1 <= x");
+      (* 5. Contradictory else preserves the abduced then condition (not Unavailable),
+            and contradictory then reports guard failure (not Unavailable). *)
+      let contra_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else need_pos 0
+|hole} in
+      let status, ce_out, err, _ = run_hole_cli contra_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool ce_out (contains ce_out "guard (if): 1 ≤ n");
+      assert_bool ce_out (contains ce_out "else branch: does not check under negation");
+      assert_bool ce_out (not (contains ce_out "suggest:"));
+      assert_bool ce_out (not (contains ce_out "unavailable:"));
+      let contra_then = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos 0 else 0
+|hole} in
+      let status, ct_out, err, _ = run_hole_cli contra_then in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool ct_out (contains ct_out "guard (if): no guard found");
+      assert_bool ct_out (not (contains ct_out "unavailable:"));
+      (* 6. Unreachable inner real-code arm in else fails under default flags
+            and succeeds (with spliceable edit) under -allow_dead_code. *)
+      let dead_inner_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 1 <= x then 0 else 0)
+|hole} in
+      let status, dead_out, _, _ = run_hole_cli dead_inner_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool dead_out (contains dead_out "guard (if): 1 ≤ n");
+      assert_bool dead_out (contains dead_out "else branch: does not check under negation (unreachable match arm)");
+      assert_bool dead_out (not (contains dead_out "suggest:"));
+      let status, allow_out, _, _ = run_hole_cli ~args:["-allow_dead_code"] dead_inner_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool allow_out (contains allow_out "else branch: checks under negation");
+      assert_bool allow_out (contains allow_out "suggest: 1 <= x");
+      let dead_spliced =
+        replace_once ~sub:"if ? then" ~by:"if 1 <= x then" dead_inner_else in
+      let status_def, out_def = run_invargent_cli_on_source [] dead_spliced in
+      assert_bool ("default flags must reject spliced dead inner arm:\n" ^ out_def)
+        (status_def <> Unix.WEXITED 0);
+      let status_allow, out_allow =
+        run_invargent_cli_on_source ["-allow_dead_code"] dead_spliced in
+      assert_equal ~msg:out_allow ~printer:pr_process_status
+        (Unix.WEXITED 0) status_allow;
+      (* 7. Unwritten eif ? with downstream consumer must not certify an edit
+            when the solved existential package is unconstrained. *)
+      let unwritten_eif_consumer = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let only_zero : Integer 0 → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let y = eif ? then need_pos x else 1 in
+  only_zero y
+|hole} in
+      let status, eif_out, _, _ = run_hole_cli unwritten_eif_consumer in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool eif_out (contains eif_out "guard (eif): 1 ≤ n");
+      assert_bool eif_out (contains eif_out "else branch: undecided under negation (unwritten eif has no written existential result type)");
+      assert_bool eif_out (not (contains eif_out "suggest:"));
+      let unwritten_eif_triv = {hole|external let only_zero : Integer 0 → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  let y = eif ? then 1 else 0 in
+  only_zero y
+|hole} in
+      let status, eif_t_out, _, _ = run_hole_cli unwritten_eif_triv in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool eif_t_out (contains eif_t_out "guard (eif): undecided (unwritten eif has no written existential result type)");
+      assert_bool eif_t_out (not (contains eif_t_out "no guard needed"));
+      (* 8. Confirm regressions:
+            (a) Dead inner arm under -allow_dead_code with phantom order/lattice
+                witness (if 0 <= 0 then use_bot v else use_top v) drops the dead
+                arm after operand propagation and checks. *)
+      let dead_ord_else = {hole|order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let v = MkL in
+    if 0 <= 0 then use_p v else use_q v
+|hole} in
+      let status, do_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_ord_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool do_out (contains do_out "else branch: checks under negation");
+      assert_bool do_out (contains do_out "suggest: 1 <= x");
+      let dead_lat_else = {hole|lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_bot : Cap ⊥ → Integer 0 = "fun _ -> 0"
+external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let v = MkC in
+    if 0 <= 0 then use_bot v else use_top v
+|hole} in
+      let status, dl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_lat_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dl_out (contains dl_out "else branch: checks under negation");
+      assert_bool dl_out (contains dl_out "suggest: 1 <= x");
+      (* (b) Dead inner arm with contradictory need_pos 0 under -allow_dead_code
+             propagates operand definitions (including extremum relations like
+             clamp) and drops unreachable order/lattice contradictions before
+             reporting failure; reachable contradictions remain rejected. *)
+      let dead_contra_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 0 <= 0 then 0 else need_pos 0)
+|hole} in
+      let status, dc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_contra_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dc_out (contains dc_out "else branch: checks under negation");
+      assert_bool dc_out (contains dc_out "suggest: 1 <= x");
+      let dc_spliced =
+        replace_once ~sub:"if ? then" ~by:"if 1 <= x then" dead_contra_else in
+      let status_dc, out_dc =
+        run_invargent_cli_on_source ["-allow_dead_code"] dc_spliced in
+      assert_equal ~msg:out_dc ~printer:pr_process_status (Unix.WEXITED 0) status_dc;
+      let dead_clamp_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 0 <= clamp x then 0 else need_pos 0)
+|hole} in
+      let status, dcl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_clamp_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dcl_out (contains dcl_out "else branch: checks under negation");
+      assert_bool dcl_out (contains dcl_out "suggest: 1 <= x");
+      let live_clamp_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x else (if 0 <= clamp x then need_pos 0 else 0)
+|hole} in
+      let status, lcl_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_clamp_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool lcl_out (contains lcl_out "else branch: does not check under negation");
+      assert_bool lcl_out (not (contains lcl_out "suggest:"));
+      let cond_op_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
+  if ? then need_pos x
+  else if 0 <= (if y <= 0 then clamp y else clamp y) then 0 else need_pos 0
+|hole} in
+      let status, cop_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] cond_op_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool cop_out (contains cop_out "guard (if): 1 ≤ k");
+      assert_bool cop_out (contains cop_out "else branch: undecided under negation");
+      assert_bool cop_out (not (contains cop_out "does not check under negation"));
+      assert_bool cop_out (not (contains cop_out "suggest:"));
+      let local_rec_op_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let rec zero = fun z -> 0 in
+    if 0 <= zero x then 0 else need_pos 0
+|hole} in
+      let status, lro_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] local_rec_op_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool lro_out (contains lro_out "guard (if): 1 ≤ n");
+      assert_bool lro_out (contains lro_out "else branch: undecided under negation");
+      assert_bool lro_out (not (contains lro_out "does not check under negation"));
+      assert_bool lro_out (not (contains lro_out "suggest:"));
+      (* Under default flags with both bodies returning 0 (no body contradiction),
+         incomplete conditional/local-rec operand constraints must still report
+         arm reachability as Undecided rather than certifying Checks. *)
+      let cond_op_zero_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
+  if ? then need_pos x
+  else if 0 <= (if y <= 0 then clamp y else clamp y) then 0 else 0
+|hole} in
+      let status, coz_out, err, _ = run_hole_cli cond_op_zero_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool coz_out (contains coz_out "guard (if): 1 ≤ k");
+      assert_bool coz_out (contains coz_out "else branch: undecided under negation");
+      assert_bool coz_out (not (contains coz_out "checks under negation"));
+      assert_bool coz_out (not (contains coz_out "suggest:"));
+      let local_rec_zero_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let rec zero = fun z -> 0 in
+    if 0 <= zero x then 0 else 0
+|hole} in
+      let status, lrz_out, err, _ = run_hole_cli local_rec_zero_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool lrz_out (contains lrz_out "guard (if): 1 ≤ n");
+      assert_bool lrz_out (contains lrz_out "else branch: undecided under negation");
+      assert_bool lrz_out (not (contains lrz_out "checks under negation"));
+      assert_bool lrz_out (not (contains lrz_out "suggest:"));
+      let dead_ord_contra = {hole|order P <= Q
+datatype Level : order
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Level P → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then 0 else use_q v)
+|hole} in
+      let status, doc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_ord_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool doc_out (contains doc_out "else branch: checks under negation");
+      assert_bool doc_out (contains doc_out "suggest: 1 <= x");
+      let live_ord_contra = {hole|order P <= Q
+datatype Level : order
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Level P → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then use_q v else 0)
+|hole} in
+      let status, loc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_ord_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool loc_out (contains loc_out "else branch: does not check under negation");
+      assert_bool loc_out (not (contains loc_out "suggest:"));
+      let dead_lat_contra = {hole|lattice A
+datatype Cap : lattice
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then 0 else use_top v)
+|hole} in
+      let status, dlc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] dead_lat_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool dlc_out (contains dlc_out "else branch: checks under negation");
+      assert_bool dlc_out (contains dlc_out "suggest: 1 <= x");
+      let live_lat_contra = {hole|lattice A
+datatype Cap : lattice
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_top : Cap ⊤ → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
+  if ? then need_pos x else (if 0 <= 0 then use_top v else 0)
+|hole} in
+      let status, llc_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] live_lat_contra in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool llc_out (contains llc_out "else branch: does not check under negation");
+      assert_bool llc_out (not (contains llc_out "suggest:"));
+      (* (c) Conjunction negation checks inner-arm reachability across the whole
+             negation (a <= -1 \/ 6 <= a), both directly and inside an
+             unconstrained wildcard binding (check_joint_if_result). *)
+      let two_inner_if = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  if ? then need_band a else (if a <= 0 then 0 else 0)
+|hole} in
+      let status, ti_out, err, _ = run_hole_cli two_inner_if in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool ti_out (contains ti_out "guard (if): 0 ≤ n ∧ n ≤ 5");
+      assert_bool ti_out (contains ti_out "else branch: checks under negation");
+      assert_bool ti_out (contains ti_out "edit withheld: conjunction of 2 comparisons");
+      let two_inner_wild_ok = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  let _ = if ? then need_band a else (if a <= 0 then 0 else 0) in
+  0
+|hole} in
+      let status, tiw_out, err, _ = run_hole_cli two_inner_wild_ok in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool tiw_out (contains tiw_out "guard (if): 0 ≤ n ∧ n ≤ 5");
+      assert_bool tiw_out (contains tiw_out "else branch: checks under negation");
+      assert_bool tiw_out (contains tiw_out "edit withheld: conjunction of 2 comparisons");
+      let two_inner_wild_bad = {hole|external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun a ->
+  let _ = if ? then need_band a else (if a <= 0 then True else True) in
+  0
+|hole} in
+      let status, tiwb_out, err, _ = run_hole_cli two_inner_wild_bad in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool tiwb_out (contains tiwb_out "guard (if): 0 ≤ n ∧ n ≤ 5");
+      assert_bool tiwb_out (contains tiwb_out "else branch: does not check under negation");
+      (* (d) Empty guard_vars preserves Undecided_abd when check_branches is
+             undecided on an existential integer witness. *)
+      let hidden_undec = {hole|datatype Hidden
+datacons Wrap : ∀n. Integer n ⟶ Hidden
+external let need_half : ∀n, k[n ≤ 2 k ∧ 2 k ≤ n + 1]. Integer n → Integer 0 = "fun _ -> 0"
+let f : Hidden → Integer 0 = fun h ->
+  if ? then (match h with | Wrap x -> need_half x) else 0
+|hole} in
+      let status, hu_out, err, _ = run_hole_cli hidden_undec in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool hu_out (contains hu_out "guard (if): undecided (existential integer witness could not be discharged)");
+      assert_bool hu_out (not (contains hu_out "no integer index variables")));
+  "#432 guard: syntax, spacing, holed bodies, rigid refusal, UTF-8, CLI, and refusals" >:: (fun () ->
+      (* 1. Parenthesized if (?) stays an ordinary Boolean expression hole, not a guard hole. *)
+      let paren_src = "let f : Bool = if (?) then True else False\n" in
+      let status, p_out, _, _ = run_hole_cli paren_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool p_out (not (contains p_out "guard (if):"));
+      let _, p_json, _, _ = run_hole_cli ~args:["-holes_json"] paren_src in
+      assert_bool p_json (not (contains p_json "\"guard\":"));
+      (* 2. Adjacent if? gets a leading space in its replacement text. *)
+      let adj_src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if? then a else b
+|hole} in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let reports = ref [] in
+      ignore (infer_program ~check:false
+                ~on_holes:(fun rs -> reports := rs @ !reports)
+                (InvarGenT.parse (Lexing.from_string adj_src)));
+      let rep = match List.find_map (Holes.guard_replacement ~source:adj_src) !reports with
+        | Some r -> r
+        | None -> assert_failure "expected replacement for adjacent if?" in
+      assert_equal ~printer:Fun.id " b <= a" rep.Holes.rep_text;
+      let beg = rep.Holes.rep_start.Lexing.pos_cnum
+      and end_ = rep.Holes.rep_end.Lexing.pos_cnum in
+      let adj_spliced =
+        String.sub adj_src 0 beg ^ rep.Holes.rep_text ^
+        String.sub adj_src end_ (String.length adj_src - end_) in
+      let _, adj_annot = infer_source adj_spliced in
+      check_and_run adj_annot;
+      (* 3. Holed bodies refuse to certify. *)
+      let holed_then = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if ? then ? else b
+|hole} in
+      let status, ht_out, _, _ = run_hole_cli holed_then in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool ht_out (contains ht_out "then branch contains an unresolved hole");
+      let holed_else = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if ? then a else ?
+|hole} in
+      let status, he_out, _, _ = run_hole_cli holed_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool he_out (contains he_out "guard (if): k ≤ i");
+      assert_bool he_out (contains he_out "else branch: undecided under negation (else branch contains an unresolved hole)");
+      assert_bool he_out (not (contains he_out "suggest:"));
+      (* 4. Rigid ∀a, b. a → b stays rejected (no silent specialization). *)
+      let rigid_src = {hole|let f : ∀a, b. a → b = fun x -> if ? then x else x
+|hole} in
+      let status, rig_out, _, _ = run_hole_cli rigid_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool rig_out (contains rig_out "no guard found");
+      (* 5. Terms.catches_all is false on a guard-hole clause. *)
+      let parsed_when = InvarGenT.parse (Lexing.from_string
+          "let f = function | x when ? -> x | _ -> 0\n") in
+      let has_guard_clause = ref false in
+      List.iter (function
+          | Terms.LetVal (_, _, Terms.Lam (_, cls, _), _, _) ->
+            (match cls with
+             | c1 :: _ ->
+               has_guard_clause := true;
+               assert_bool "guard-hole clause must not satisfy catches_all"
+                 (not (Terms.catches_all c1))
+             | [] -> ())
+          | _ -> ()) parsed_when;
+      assert_bool "expected parsed when ? clause" !has_guard_clause;
+      (* 6. Multibyte UTF-8 offsets match exact byte positions and splice cleanly. *)
+      let utf8_src = "(* → café *)\nlet bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =\n  fun a b -> if ? then a else b\n" in
+      let expected_off = String.index utf8_src '?' in
+      let status, u_json, _, _ = run_hole_cli ~args:["-holes_json"] utf8_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_bool u_json
+        (contains u_json (Printf.sprintf "\"offset\": %d" expected_off));
+      (* 7. Both default new search and -old_search run the native guard solver,
+            leave overwrite sentinel untouched, and mix fill/split/guard cleanly. *)
+      let guard_src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if ? then a else b
+|hole} in
+      List.iter (fun args ->
+          let status, out, err, produced = run_hole_cli ~args guard_src in
+          let label = String.concat " " args in
+          assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
+          assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
+          assert_equal ~msg:label ~printer:Fun.id "" err;
+          assert_bool (label ^ ": " ^ out) (contains out "suggest: b <= a"))
+        [[]; ["-old_search"]; ["-no_check"]; ["-overwrite_ml"]];
+      let sentinel = Filename.temp_file "invargent_guard_sentinel_" ".ml" in
+      Fun.protect ~finally:(fun () -> remove_if_exists sentinel) (fun () ->
+          write_text_file sentinel "let sentinel = ()\n";
+          let status, out, _, _ =
+            run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel] guard_src in
+          assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+          assert_bool out (contains out "suggest: b <= a");
+          assert_equal ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel));
+      let mixed_src = {hole|let f1 : Integer 0 = ?
+let f2 : Bool → Bool = fun b -> match b with ?
+let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if ? then a else b
+|hole} in
+      let status, mix_json, err, _ = run_hole_cli ~args:["-holes_json"] mixed_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id (incomplete_note 3) err;
+      assert_bool mix_json (contains mix_json "\"item\": \"f1\"");
+      assert_bool mix_json (contains mix_json "\"split\":");
+      assert_bool mix_json (contains mix_json "\"guard\":");
+      (* 8. infer_prog without on_holes and OCaml.pr_ml both refuse guard holes at ?. *)
+      let q_col = 16 in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let parsed_guard = InvarGenT.parse (Lexing.from_string guard_src) in
+      (match infer_program ~check:false parsed_guard with
+       | _ -> assert_failure "inference accepted a guard hole without on_holes"
+       | exception Defs.Report_toplevel (msg, Some loc) ->
+         assert_bool msg (contains msg "typed hole");
+         assert_equal ~printer:string_of_int q_col
+           (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let _, annot = infer_program ~check:false ~on_holes:ignore
+          (InvarGenT.parse (Lexing.from_string guard_src)) in
+      match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
+      | _ -> assert_failure "the OCaml printer accepted a guard hole"
+      | exception Defs.Report_toplevel (msg, Some loc) ->
+        assert_bool msg (contains msg "typed hole");
+        assert_equal ~printer:string_of_int q_col
+          (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
@@ -4630,23 +5352,27 @@ let tests =
                  (case ^ ": iteration budget changed from 7 to 8 during the fixture run") msg)));
       "all GADT example sources have well-sorted written indices" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
-        let errors = Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
-            if not (Filename.check_suffix file ".gadt") ||
-               ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
-            then None
-            else (
-              Terms.reset_state ();
-              let path = Filename.concat dir file in
-              match In_channel.with_open_text path (fun input ->
-                  let lexbuf = Lexing.from_channel input in
-                  Lexing.set_filename lexbuf path;
-                  ignore (InvarGenT.parse lexbuf)) with
-              | () -> None
-              | exception Defs.Report_toplevel (msg, loc) ->
-                let place = match loc with
-                  | None -> file
-                  | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
-                Some (place ^ " " ^ msg))) in
+        let saved_file = !Defs.current_file_name in
+        let errors =
+          Fun.protect ~finally:(fun () -> Defs.current_file_name := saved_file) (fun () ->
+              Sys.readdir dir |> Array.to_list |> List.filter_map (fun file ->
+                  if not (Filename.check_suffix file ".gadt") ||
+                     ProgramManifest.is_untranslated (Filename.chop_suffix file ".gadt")
+                  then None
+                  else (
+                    Terms.reset_state ();
+                    let path = Filename.concat dir file in
+                    Defs.current_file_name := path;
+                    match In_channel.with_open_text path (fun input ->
+                        let lexbuf = Lexing.from_channel input in
+                        Lexing.set_filename lexbuf path;
+                        ignore (InvarGenT.parse lexbuf)) with
+                    | () -> None
+                    | exception Defs.Report_toplevel (msg, loc) ->
+                      let place = match loc with
+                        | None -> file
+                        | Some loc -> Format.asprintf "%s %a" file Defs.pr_loc loc in
+                      Some (place ^ " " ^ msg)))) in
         assert_equal ~printer:(String.concat "\n") [] errors);
       "#477: every .gadti.target parses back and is compared by a golden case" >:: (fun () ->
         let dir = Filename.dirname (example_path "pointwise_head") in
@@ -5201,12 +5927,9 @@ test (let p = run 3 (S (S Z)) in observe p)
             Format.pp_print_flush ppf ();
             assert_equal ~printer:Fun.id "{no loc}" (Buffer.contents buf));
         (* End-to-end CLI check with a temporary file whose path exceeds 80 characters. *)
-        let src_file = Filename.temp_file ("invargent_long_path_" ^ String.make 70 'x' ^ "_") ".gadt" in
-        assert_bool ("temp path exceeds 80 characters: " ^ src_file) (String.length src_file > 80);
-        let base = Filename.chop_suffix src_file ".gadt" in
-        Fun.protect ~finally:(fun () ->
-            List.iter (fun ext -> remove_if_exists (base ^ ext))
-              [".gadt"; ".gadti"; ".ml"; ".ml.failed"; ".cmi"; ".cmo"]) (fun () ->
+        with_export_dir ~prefix:("invargent_long_path_" ^ String.make 70 'x' ^ "_") (fun dir ->
+            let src_file = Filename.concat dir "source.gadt" in
+            assert_bool ("temp path exceeds 80 characters: " ^ src_file) (String.length src_file > 80);
             write_text_file src_file "let f = fun x -> f ?x\n";
             let status, out = run_invargent_cli [src_file] in
             assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;

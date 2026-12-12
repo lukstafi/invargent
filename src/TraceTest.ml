@@ -568,4 +568,24 @@ let rec look key vec lo hi =
                     has_time l) both_lines;
         assert_has_line ~msg:"expected solve timeout line under combined trace"
           (fun l -> starts_with "TRACE solve timeout pass=2 " l && has_time l) both_lines);
+
+    "trace_joint_stop prints limit=unbounded for max_int and numeric limit otherwise" >:: (fun () ->
+        let settings = SearchAdapters.settings_of_globals () in
+        let (), lines = Trace.capture (fun () ->
+            settings.Invargent_search.Settings.on_joint_stop
+              { Invargent_search.JointAbd.sort = Defs.Lattice_sort;
+                fails = 0;
+                limit = max_int;
+                probe = Invargent_search.JointAbd.Not_run };
+            settings.Invargent_search.Settings.on_joint_stop
+              { Invargent_search.JointAbd.sort = Defs.Order_sort;
+                fails = 3;
+                limit = 10;
+                probe = Invargent_search.JointAbd.Resolved }) in
+        assert_equal ~printer:(String.concat "\n")
+          [
+            "TRACE joint sort=lattice fails=0 limit=unbounded probe=not-run";
+            "TRACE joint sort=order fails=3 limit=10 probe=resolved";
+          ]
+          lines);
   ]

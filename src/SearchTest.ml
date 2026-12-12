@@ -8,6 +8,41 @@
 open OUnit
 open Invargent_search
 
+(* Shared mock host stubs for Search.Make unit tests so any
+   Sort.HOST interface change edits one place. *)
+module Empty_sorts = struct
+  let sorts = []
+end
+
+module Make_mock_host (D : sig
+    type discard
+    val no_discard : discard
+    val is_empty_discard : discard -> bool
+  end) = struct
+  type discard = D.discard
+  let no_discard = D.no_discard
+  let is_empty_discard = D.is_empty_discard
+  let cut _ _ _ = None
+  let sort_discards _ _ = []
+  let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
+    Ok ((Defs.VarSet.empty, Defs.VarMap.empty, ([], [])), Defs.empty_solver_flags)
+  let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
+      ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
+    Ok (false, [], ([], []), [])
+end
+
+module Default_int_host = Make_mock_host (struct
+    type discard = int
+    let no_discard = 0
+    let is_empty_discard d = d = 0
+  end)
+
+module Default_unit_host = Make_mock_host (struct
+    type discard = unit
+    let no_discard = ()
+    let is_empty_discard () = true
+  end)
+
 (* Reference model of [Invariants.ml:2230-2233, 2323-2325, 2419-2421, 2513-2515,
    2681-2682, 2692, 2902, 3048, 3053, 3088] using pass numbers and [disj_step],
    to verify that [Phase.facts] and [Phase.next] match the old schedule under
@@ -486,18 +521,14 @@ let tests = "Search" >::: [
         cut_calls := 0;
         abd_calls := 0;
         Terms.reset_state ();
-        let module Mock_sorts = struct let sorts = [] end in
         let b = Terms.fresh_typ_var () in
         let dummy_atom =
           Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
-        let module Mock_host : Sort.HOST with type discard = int = struct
-          type discard = int
-          let no_discard = 0
-          let is_empty_discard d = d = 0
+        let module Mock_host = struct
+          include Default_int_host
           let cut sort _ d =
             incr cut_calls;
             if cut_on_round2 && d < 1 then Some (sort, d + 1) else None
-          let sort_discards _ _ = []
 
           let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
@@ -512,11 +543,8 @@ let tests = "Search" >::: [
                   Defs.empty_solver_flags)
             else
               Error (Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
-          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-            Ok (false, [], ([], []), [])
         end in
-        let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+        let module S = Search.Make (Empty_sorts) (Mock_host) in
         let brs = [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -844,16 +872,11 @@ let check_half : ∀x. Num x → Bool = fun x ->
   "clean later abduction pass clears stale per-attempt budget flags" >:: (fun () ->
       (* Test on a failing descent (where post-convergence settlement does not
          run) so clearing is proven by [replace_abd_flags], not settlement. *)
-      let module Mock_sorts = struct let sorts = [] end in
       let b = Terms.fresh_typ_var () in
       let dummy_atom =
         Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
-      let module Mock_host : Sort.HOST with type discard = int = struct
-        type discard = int
-        let no_discard = 0
-        let is_empty_discard d = d = 0
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
+      let module Mock_host = struct
+        include Default_int_host
 
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
           if round = 0 then
@@ -867,11 +890,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
           else
             (* Pass 2 fails cleanly with empty flags; stale num_timeout must stay clear. *)
             Error (Terms.NoAnswer (Defs.Num_sort, "clean fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
       let brs = [
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -892,18 +912,14 @@ let check_half : ∀x. Num x → Bool = fun x ->
         let abd_calls = ref 0 in
         let cut_calls = ref 0 in
         Terms.reset_state ();
-        let module Mock_sorts = struct let sorts = [] end in
         let b = Terms.fresh_typ_var () in
         let dummy_atom =
           Terms.Eqty (Terms.TVar b, Terms.ty_unit, Defs.dummy_loc) in
-        let module Mock_host : Sort.HOST with type discard = int = struct
-          type discard = int
-          let no_discard = 0
-          let is_empty_discard d = d = 0
+        let module Mock_host = struct
+          include Default_int_host
           let cut sort _ d =
             incr cut_calls;
             Some (sort, d + 1)
-          let sort_discards _ _ = []
 
           let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call) ~discard:_ _ _ =
             incr abd_calls;
@@ -917,11 +933,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
                   Defs.empty_solver_flags)
             else
               Error (Terms.NoAnswer (Defs.Num_sort, "mock fail", None, Defs.dummy_loc), Defs.empty_solver_flags)
-          let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-              ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-            Ok (false, [], ([], []), [])
         end in
-        let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+        let module S = Search.Make (Empty_sorts) (Mock_host) in
         let brs = [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -1143,13 +1156,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let seen_pos_vars = ref [] in
       let abd_rounds = ref [] in
       let mode = ref `Producer in
-      let module Mock_sorts = struct let sorts = [] end in
-      let module Mock_host : Sort.HOST with type discard = int = struct
-        type discard = int
-        let no_discard = 0
-        let is_empty_discard d = d = 0
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
+      let module Mock_host = struct
+        include Default_int_host
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ ({round; _} : Sort.abd_call)
             ~discard:_ brs _ =
           abd_rounds := round :: !abd_rounds;
@@ -1201,11 +1209,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
               Ok ((VarSet.empty, VarMap.empty,
                    ([fresh], [Eqty (TVar target, TCons (box, [TVar fresh]), dummy_loc)])),
                   empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
       let brs = [
         [PredVarU (1, TVar b_neg, dummy_loc)],
         [PredVarU (1, TVar b_pos, dummy_loc)];
@@ -1347,13 +1352,9 @@ let check_half : ∀x. Num x → Bool = fun x ->
       let sample = sep_formulas [Eqty (TVar b, ty_unit, dummy_loc)] in
       let recorded = ref [] in
       let pass1_calls = ref 0 in
-      let module Mock_sorts = struct let sorts = [] end in
-      let module Mock_host : Sort.HOST with type discard = int = struct
-        type discard = int
-        let no_discard = 0
-        let is_empty_discard d = d = 0
+      let module Mock_host = struct
+        include Default_int_host
         let cut sort _ d = if d < 1 then Some (sort, d + 1) else None
-        let sort_discards _ _ = []
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs _
             ({round; trace_site; _} : Sort.abd_call) ~discard:_ _ _ =
           recorded := (round, trace_site, List.length call_inputs) :: !recorded;
@@ -1365,11 +1366,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
                    empty_solver_flags))
           else
             Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
       let brs = [
         [PredVarU (1, TVar b, dummy_loc)],
         [PredVarU (1, TVar b, dummy_loc)];
@@ -1447,27 +1445,30 @@ let check_half : ∀x. Num x → Bool = fun x ->
       (* Returned Type_sort failure routes to on_replay when call_inputs is
          enabled without marking reached until a proposal runs (#472), and
          passes through when call_inputs is disabled. *)
-      Strategy.without [] (fun () ->
-          let hit = route_call_inputs type_bt
-              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
-          assert_bool "Backtrack Type_sort must route to call_inputs" hit;
-          assert_bool "route_call_inputs checks is_enabled without marking reached"
-            (not (List.memq Strategy.call_inputs (Strategy.reached ()))));
+      let hit, reached =
+        TestFixtures.reached_during (fun () ->
+            route_call_inputs type_bt
+              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false)) in
+      assert_bool "Backtrack Type_sort must route to call_inputs" hit;
+      assert_bool "route_call_inputs checks is_enabled without marking reached"
+        (not (List.memq Strategy.call_inputs reached));
       Strategy.without ["call_inputs"] (fun () ->
           let hit = route_call_inputs type_bt
               ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
           assert_bool "disabled call_inputs must pass through" (not hit));
       (* Raised (Abort) Type_sort failure and non-Type_sort failures must NOT
          consult Strategy.call_inputs. *)
-      Strategy.without [] (fun () ->
-          let hit_abort = route_call_inputs type_abort
-              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
-          let hit_num = route_call_inputs num_bt
-              ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
-          assert_bool "Abort Type_sort must not route to call_inputs" (not hit_abort);
-          assert_bool "Backtrack Num_sort must not route to call_inputs" (not hit_num);
-          assert_bool "call_inputs must stay unreached"
-            (not (List.memq Strategy.call_inputs (Strategy.reached ()))));
+      let (hit_abort, hit_num), reached_other =
+        TestFixtures.reached_during (fun () ->
+            let hit_abort = route_call_inputs type_abort
+                ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+            let hit_num = route_call_inputs num_bt
+                ~on_replay:(fun _ -> true) ~on_passthrough:(fun _ -> false) in
+            hit_abort, hit_num) in
+      assert_bool "Abort Type_sort must not route to call_inputs" (not hit_abort);
+      assert_bool "Backtrack Num_sort must not route to call_inputs" (not hit_num);
+      assert_bool "call_inputs must stay unreached"
+        (not (List.memq Strategy.call_inputs reached_other));
       (* preserving_reachable_assert: success merges numeric abduction flags;
          ordinary failure restores round and orig; limit surfaces without restoring. *)
       let reach_flags = { empty_solver_flags with num_candidates = true; deadcode = true } in
@@ -1496,21 +1497,13 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | _ -> assert_failure "expected Run_ok");
       (* Verify Search.Make.merge_num_abd_flags preserves non-numeric retry flags
          (such as order_timeout) on a genuine converged value. *)
-      let module Flag_sorts = struct let sorts = [] end in
-      let module Flag_host : Sort.HOST with type discard = unit = struct
-        type discard = unit
-        let no_discard = ()
-        let is_empty_discard () = true
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
+      let module Flag_host = struct
+        include Default_unit_host
         let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
           Ok ((VarSet.empty, VarMap.empty, ([], [])),
               { empty_solver_flags with order_timeout = true })
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
       end in
-      let module SF = Search.Make (Flag_sorts) (NumLogic) (Flag_host) in
+      let module SF = Search.Make (Empty_sorts) (Flag_host) in
       let b_flag = VNam (Type_sort, "b_flag") in
       let flag_session =
         SF.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
@@ -1576,18 +1569,18 @@ let check_half : ∀x. Num x → Bool = fun x ->
       } in
       let saved_flags = Defs.save_solver_flags () in
       Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
-          Strategy.without [] (fun () ->
-              let rejected_hidden =
+          let rejected_hidden, reached_hidden =
+            TestFixtures.reached_during (fun () ->
                 try
                   ignore (infer_source_with ~search:InvarGenT.New_search
                             ~settings:(make_settings 2) ~check:false min_src);
                   false
                 with Terms.Contradiction (Defs.Num_sort, msg, _, _) ->
-                  msg = Invariants.hidden_extremum_msg in
-              assert_bool "budget=2 leaves rounds_left=0 so export_precondition cannot run"
-                rejected_hidden;
-              assert_bool "export_precondition stays unreached when budget is exhausted"
-                (not (List.memq Strategy.export_precondition (Strategy.reached ()))));
+                  msg = Invariants.hidden_extremum_msg) in
+          assert_bool "budget=2 leaves rounds_left=0 so export_precondition cannot run"
+            rejected_hidden;
+          assert_bool "export_precondition stays unreached when budget is exhausted"
+            (not (List.memq Strategy.export_precondition reached_hidden));
           (* With default budget, export_precondition succeeds and calls the
              custom settings' begin/end observers once per definition solve. *)
           begins := 0; ends := 0;
@@ -1613,20 +1606,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
   "settlement failures: raising check adapter and raising arm callback" >:: (fun () ->
       let open Defs in
       let open Terms in
-      let module Mock_sorts = struct let sorts = [] end in
-      let module Mock_host : Sort.HOST with type discard = unit = struct
-        type discard = unit
-        let no_discard = ()
-        let is_empty_discard () = true
-        let cut _ _ _ = None
-        let sort_discards _ _ = []
-        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _ _ ~discard:_ _ _ =
-          Ok ((VarSet.empty, VarMap.empty, ([], [])), empty_solver_flags)
-        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_ ~param_bvs:_
-            ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
-          Ok (false, [], ([], []), [])
-      end in
-      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
+      let module S = Search.Make (Empty_sorts) (Default_unit_host) in
       let end_events = ref [] in
       let settings = {
         Settings.default with
@@ -2062,4 +2042,471 @@ let check_half : ∀x. Num x → Bool = fun x ->
          assert_equal false (List.nth ns 1).is_nonrec;
          assert_equal [] (List.nth ns 1).prem
        | _ -> assert_failure "expected Some strengthened branches from both implementations"));
+
+  "#432 guard: GuardAbd proof boundaries, shared witnesses, and integer soundness" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let open Infer in
+      let module GA = GuardAbd.Make (SearchAdapters.Sort_list) in
+      let env = SearchAdapters.num_env () in
+      let lin v = NumDefs.Lin (1, 1, v) in
+      let cst n = NumDefs.Cst (n, 1) in
+      let leq t1 t2 = Terms.A (Num_atom (NumDefs.Leq (t1, t2, dummy_loc))) in
+      let eq t1 t2 = Terms.A (Num_atom (NumDefs.Eq (t1, t2, dummy_loc))) in
+      let opti_max v t1 t2 =
+        Terms.A (Num_atom (NumDefs.Opti (NumDefs.diff t1 (lin v), NumDefs.diff t2 (lin v), dummy_loc))) in
+      let make_prob ?(nodeadcode = true) cn =
+        let q, prefix, cn' = Infer.prenexize_with_prefix cn in
+        let branches, arms = Infer.normalize_guard_cnstrnt q cn' in
+        { GuardAbd.q; prefix; branches; arms; nodeadcode;
+          has_unresolved_local_pred = false; notex_violation = None } in
+      (* 1. Incompatible shared-witness control (mirrors NumSTest.ml:1542):
+            ∃k ∀n1, n2. (0 ≤ n1 ≤ 1 => n1 ≤ k) ∧ (0 ≤ n2 ≤ 0 => k ≤ n2)
+            Each clause alone has a witness, yet no single k satisfies both. *)
+      let k = VNam (Int_sort, "k") in
+      let n1 = VNam (Int_sort, "n1") and n2 = VNam (Int_sort, "n2") in
+      let shared_cn =
+        Ex (VarSet.singleton k,
+            And [
+              All (VarSet.singleton n1,
+                   Impl ([leq (cst 0) (lin n1); leq (lin n1) (cst 1)],
+                         A [leq (lin n1) (lin k)]));
+              All (VarSet.singleton n2,
+                   Impl ([leq (cst 0) (lin n2); leq (lin n2) (cst 0)],
+                         A [leq (lin k) (lin n2)]));
+            ]) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob shared_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "shared-witness counterexample must not check"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on shared-witness counterexample, got Undecided: " ^ msg));
+      (* 2. Already-sufficient premise returns No_guard_needed. *)
+      let m = VNam (Int_sort, "m") and n = VNam (Int_sort, "n") in
+      let gvs = vars_of_list [m; n] in
+      let triv_prem = [leq (lin n) (lin m)] in
+      let triv_prob =
+        make_prob (All (gvs, Impl (triv_prem, A [leq (lin n) (lin m)]))) in
+      assert_equal GuardAbd.No_guard_needed
+        (GA.abduce ~env ~guard_vars:gvs ~entry_prem:triv_prem triv_prob);
+      (* 3. Opti in premise: k = max (m, n) => m = k abduces n <= m,
+            and else branch (n = k) checks under negation m + 1 <= n. *)
+      let r = VNam (Int_sort, "r") in
+      let max_prem = [opti_max r (lin m) (lin n)] in
+      let max_all = vars_of_list [m; n; r] in
+      let then_max = make_prob (All (max_all, Impl (max_prem, A [eq (lin m) (lin r)]))) in
+      let else_max = make_prob (All (max_all, Impl (max_prem, A [eq (lin n) (lin r)]))) in
+      (match GA.abduce ~env ~guard_vars:gvs ~entry_prem:max_prem ~else_prob:else_max then_max with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Checks
+           (GA.check_else_negation ~env ~comparisons:[c] else_max)
+       | _ -> assert_failure "expected single abduced comparison for max");
+      (* 4. Eq splits into two inequalities, and already-entailed half is pruned. *)
+      let eq_prob = make_prob (All (gvs, Impl ([], A [eq (lin m) (lin n)]))) in
+      (match GA.abduce ~env ~guard_vars:gvs ~entry_prem:[] eq_prob with
+       | GuardAbd.Abduced cs ->
+         assert_equal ~printer:string_of_int 2 (List.length cs)
+       | _ -> assert_failure "expected two inequalities for m = n");
+      let half_prem = [leq (lin m) (lin n)] in
+      let half_prob = make_prob (All (gvs, Impl (half_prem, A [eq (lin m) (lin n)]))) in
+      (match GA.abduce ~env ~guard_vars:gvs ~entry_prem:half_prem half_prob with
+       | GuardAbd.Abduced [_] -> ()
+       | _ -> assert_failure "expected pruning to leave one comparison when m <= n is given");
+      (* 5. Multi-comparison conjunction: else fails when just one negated disjunct fails. *)
+      let two_prob =
+        make_prob (All (VarSet.singleton m,
+                        Impl ([], A [leq (cst 0) (lin m); leq (lin m) (cst 5)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] two_prob with
+       | GuardAbd.Abduced ([_; _] as cs) ->
+         (* Else requires m <= -1: passes under !(0 <= m) [m <= -1], fails under !(m <= 5) [6 <= m]. *)
+         let bad_else =
+           make_prob (All (VarSet.singleton m, Impl ([], A [leq (lin m) (cst (-1))]))) in
+         (match GA.check_else_negation ~env ~comparisons:cs bad_else with
+          | GuardAbd.Fails _ -> ()
+          | _ -> assert_failure "conjunction negation must fail when one disjunct fails")
+       | _ -> assert_failure "expected 2-comparison conjunction for 0 <= m <= 5");
+      (* 6. CFalse negative exclusion: m <= 0 => CFalse abduces 1 <= m. *)
+      let neg_prob =
+        make_prob (All (VarSet.singleton m,
+                        Impl ([leq (lin m) (cst 0)], A [CFalse dummy_loc]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] neg_prob with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Checks
+           (GA.check_branches ~env ~extra_guard:[c] neg_prob)
+       | _ -> assert_failure "expected 1 <= m to exclude m <= 0 => CFalse");
+      (* 7. Contradictory entry fails separately from feasible entry + impossible candidate. *)
+      let contra_prem = [leq (lin m) (cst 0); leq (cst 1) (lin m)] in
+      let contra_prob =
+        make_prob (All (VarSet.singleton m, Impl (contra_prem, A [leq (cst 0) (lin m)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:contra_prem contra_prob with
+       | GuardAbd.Failed msg ->
+         assert_bool msg (Aux.contains msg "contradictory")
+       | _ -> assert_failure "contradictory entry must return Failed");
+      let feas_prem = [leq (cst 0) (lin m)] in
+      let imposs_prob =
+        make_prob (All (VarSet.singleton m, Impl (feas_prem, A [leq (lin m) (cst (-1))]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:feas_prem imposs_prob with
+       | GuardAbd.Failed msg ->
+         assert_bool msg (not (Aux.contains msg "contradictory"))
+       | _ -> assert_failure "feasible entry with impossible goal must fail without vacuous guard");
+      (* 8. Hidden universal with favorable existential projection:
+            ∀m, u. m <= u <= m + 1 => u <= 5 must abduce m <= 4 (not m <= 5);
+            ∀m, u. 0 <= u => u <= m has no sufficient guard over m alone. *)
+      let u = VNam (Int_sort, "u") in
+      let hid_prem = [leq (lin m) (lin u); leq (lin u) (NumDefs.Add [lin m; cst 1])] in
+      let hid_prob =
+        make_prob (All (vars_of_list [m; u], Impl (hid_prem, A [leq (lin u) (cst 5)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] hid_prob with
+       | GuardAbd.Abduced [c] ->
+         (* Verify m = 5 does not satisfy c, while m = 4 does. *)
+         assert_equal GuardAbd.Feas_unsat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 5, dummy_loc)]);
+         assert_equal GuardAbd.Feas_sat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 4, dummy_loc)])
+       | _ -> assert_failure "expected m <= 4 for hidden universal u in [m, m + 1]");
+      let unb_prob =
+        make_prob (All (vars_of_list [m; u],
+                        Impl ([leq (cst 0) (lin u)], A [leq (lin u) (lin m)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] unb_prob with
+       | GuardAbd.Failed _ -> ()
+       | _ -> assert_failure "unbounded hidden universal must fail, not certify existential projection");
+      (* 9. Fractional integer witness: ∃k:Int. 2k = 1 is refuted;
+            ∀n:Int ∃k:Int. 2k = n is Undecided (never Checks). *)
+      let frac1 =
+        make_prob (Ex (VarSet.singleton k, A [eq (NumDefs.Lin (2, 1, k)) (cst 1)])) in
+      (match GA.check_branches ~env ~extra_guard:[] frac1 with
+       | GuardAbd.Fails _ -> ()
+       | _ -> assert_failure "2*k = 1 over Int must fail");
+      let frac_n =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton k, A [eq (NumDefs.Lin (2, 1, k)) (lin n)]))) in
+      (match GA.check_branches ~env ~extra_guard:[] frac_n with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Checks -> assert_failure "∀n ∃k:Int. 2k = n must never return Checks"
+       | GuardAbd.Fails _ -> ());
+      (* 10. Row-limit exhaustion returns Undecided_abd (never vacuous success). *)
+      let tight_env = { env with knobs = { env.knobs with search_max_rows = 1 } } in
+      let a = VNam (Int_sort, "a") and b = VNam (Int_sort, "b")
+      and c = VNam (Int_sort, "c") and d = VNam (Int_sort, "d")
+      and x = VNam (Int_sort, "x") and y = VNam (Int_sort, "y") in
+      let heavy_prem = [
+        opti_max x (lin a) (lin b);
+        opti_max y (lin c) (lin d);
+        leq (cst 0) (lin a); leq (cst 0) (lin b);
+        leq (cst 0) (lin c); leq (cst 0) (lin d);
+      ] in
+      let heavy_prob =
+        make_prob (All (vars_of_list [a; b; c; d; x; y],
+                        Impl (heavy_prem, A [leq (lin x) (lin y)]))) in
+      (match GA.abduce ~env:tight_env ~guard_vars:(vars_of_list [a; b; c; d])
+               ~entry_prem:heavy_prem heavy_prob with
+       | GuardAbd.Undecided_abd _ -> ()
+       | GuardAbd.No_guard_needed | GuardAbd.Abduced _ ->
+         assert_failure "row-limit exhaustion must not certify a vacuous guard"
+       | GuardAbd.Failed _ ->
+         assert_failure "row-limit exhaustion should report Undecided_abd");
+      (* 11. Non-numeric (type clash) fails immediately in GuardAbd.abduce. *)
+      let q_m = { empty_q with uni_v = (fun v -> v = m) } in
+      let type_clash = {
+        GuardAbd.q = q_m;
+        prefix = [NumQuery.Forall (VarSet.singleton m)];
+        branches = [[], [Eqty (TCons (booltype, []), TCons (integertype, [TVar m]), dummy_loc)]];
+        arms = [];
+        nodeadcode = true;
+        has_unresolved_local_pred = false;
+        notex_violation = None;
+      } in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] type_clash with
+       | GuardAbd.Failed _ -> ()
+       | _ -> assert_failure "non-numeric type clash must fail");
+      (* 12. Local-review regressions:
+             (a) Extremum [0 = max (m, 0)] survives witness substitution [k := 0]
+                 and requires [m <= 0] rather than returning No_guard_needed. *)
+      let opti_after_sub =
+        make_prob (All (VarSet.singleton m,
+                        Ex (VarSet.singleton k,
+                            A [eq (lin k) (cst 0); opti_max k (lin m) (cst 0)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] opti_after_sub with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Feas_unsat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 1, dummy_loc)]);
+         assert_equal GuardAbd.Feas_sat
+           (GA.check_feasible ~max_rows:env.knobs.search_max_rows
+              [c; NumDefs.Eq (lin m, cst 0, dummy_loc)])
+       | _ -> assert_failure "0 = max(m, 0) must abduce m <= 0 after k := 0");
+      (* (b) Sampled points must not conflate witnesses that depend on an outer
+             universal: ∀n:Int. ∃kr:Num. (0<=n<=1 => kr=n) ∧ (0<=n ∧ 2n<=1 => kr<=0)
+             holds over integers (kr = n), so it must not return Fails. *)
+      let kr = VNam (Num_sort, "kr") in
+      let dep_witness =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton kr,
+                            And [
+                              Impl ([leq (cst 0) (lin n); leq (lin n) (cst 1)],
+                                    A [eq (lin kr) (lin n)]);
+                              Impl ([leq (cst 0) (lin n); leq (NumDefs.Lin (2, 1, n)) (cst 1)],
+                                    A [leq (lin kr) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] dep_witness with
+       | GuardAbd.Fails _ ->
+         assert_failure "point-dependent witness formula holds on integers and must not fail"
+       | GuardAbd.Checks | GuardAbd.Undecided _ -> ());
+      (* (c) Entailed rational atom [r >= -1] under [r >= 0] alongside an
+             unproved rational relaxation on an integer universal must not
+             trigger a false rational counterexample. *)
+      let rr = VNam (Num_sort, "rr") in
+      let rat_entailed =
+        make_prob (All (vars_of_list [n; rr],
+                        Impl ([leq (cst 0) (lin rr);
+                               leq (cst 0) (lin n);
+                               leq (lin n) (cst 1);
+                               leq (NumDefs.Lin (2, 1, n)) (cst 1)],
+                              Ex (VarSet.singleton kr,
+                                  A [leq (cst (-1)) (lin rr);
+                                     leq (lin kr) (cst 0);
+                                     eq (lin kr) (lin n)])))) in
+      (match GA.check_branches ~env ~extra_guard:[] rat_entailed with
+       | GuardAbd.Fails _ ->
+         assert_failure "entailed rational atom rr >= -1 must not produce a false counterexample"
+       | GuardAbd.Checks | GuardAbd.Undecided _ -> ());
+      (* (d) Branch premises over guard variables stay in forbidden-cell
+             projection: (1 <= m => m <= -1) ∧ (m <= -1 => 1 <= m) abduces m = 0. *)
+      let prem_forb =
+        make_prob (All (VarSet.singleton m,
+                        And [
+                          Impl ([leq (cst 1) (lin m)], A [leq (lin m) (cst (-1))]);
+                          Impl ([leq (lin m) (cst (-1))], A [leq (cst 1) (lin m)]);
+                        ])) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m) ~entry_prem:[] prem_forb with
+       | GuardAbd.Abduced [_; _] -> ()
+       | _ -> assert_failure "expected m <= 0 && 0 <= m for guarded contradictory arms");
+      (* (e) When fast projection picks a single comparison whose else fails,
+             continue to Path 2 to find an alternative whose else checks. *)
+      let alt_then =
+        make_prob (All (vars_of_list [n; u],
+                        Impl ([eq (lin u) (lin n); leq (cst 1) (lin u)],
+                              A [leq (cst 2) (lin u)]))) in
+      let alt_else =
+        make_prob (All (VarSet.singleton n, Impl ([], A [leq (cst 1) (lin n)]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton n) ~entry_prem:[]
+               ~else_prob:alt_else alt_then with
+       | GuardAbd.Abduced [c] ->
+         assert_equal GuardAbd.Checks
+           (GA.check_else_negation ~env ~comparisons:[c] alt_else)
+       | _ -> assert_failure "expected single-comparison guard (n <= 0) whose else checks");
+      (* 13. Peer review + round 1 regressions:
+             (a) Single-clause private existential left of universal:
+                 ∃k:Int. ∀n:Int. (0 <= n <= 1 => k = n) must fail, not drop k := n. *)
+      let single_scope_cn =
+        Ex (VarSet.singleton k,
+            All (VarSet.singleton n,
+                 Impl ([leq (cst 0) (lin n); leq (lin n) (cst 1)],
+                       A [eq (lin k) (lin n)]))) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob single_scope_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "∃k ∀n. (0<=n<=1 => k=n) must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on ∃k ∀n. k=n, got Undecided: " ^ msg));
+      (* (b) Shared order and lattice witnesses across clauses must not pass
+             independently: ∃o ∀n. (n<=0 => o=⊥) ∧ (1<=n => o=⊤) must fail. *)
+      let ov = VNam (Order_sort, "o") in
+      let ord_shared_cn =
+        Ex (VarSet.singleton ov,
+            All (VarSet.singleton n,
+                 And [
+                   Impl ([leq (lin n) (cst 0)],
+                         A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Bot, dummy_loc)))]);
+                   Impl ([leq (cst 1) (lin n)],
+                         A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Top, dummy_loc)))]);
+                 ])) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob ord_shared_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "shared order witness o=⊥ ∧ o=⊤ must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on shared order witness, got Undecided: " ^ msg));
+      let lv = VNam (Lattice_sort, "e") in
+      let lat_shared_cn =
+        Ex (VarSet.singleton lv,
+            All (VarSet.singleton n,
+                 And [
+                   Impl ([leq (lin n) (cst 0)],
+                         A [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar lv, LatticeDefs.Bot, dummy_loc)))]);
+                   Impl ([leq (cst 1) (lin n)],
+                         A [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar lv, LatticeDefs.Top, dummy_loc)))]);
+                 ])) in
+      (match GA.check_branches ~env ~extra_guard:[] (make_prob lat_shared_cn) with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "shared lattice witness e=⊥ ∧ e=⊤ must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on shared lattice witness, got Undecided: " ^ msg));
+      (* (c) Incomplete search vs proof of no guard: ∀n:Int. ∃k:Int. 2*k = n
+             in abduce must report Undecided_abd (n = 0 suffices with k = 0),
+             never Failed "no satisfiable comparison guard suffices". *)
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton n) ~entry_prem:[] frac_n with
+       | GuardAbd.Undecided_abd _ -> ()
+       | GuardAbd.Failed msg ->
+         assert_failure ("∀n ∃k:Int. 2k=n must return Undecided_abd, got Failed: " ^ msg)
+       | GuardAbd.No_guard_needed ->
+         assert_failure "∀n ∃k:Int. 2k=n must not return No_guard_needed"
+       | GuardAbd.Abduced cs ->
+         (* If a future improvement finds n = 0, verify it genuinely checks. *)
+         assert_equal GuardAbd.Checks
+           (GA.check_branches ~env ~extra_guard:cs frac_n));
+      (* (d) Discriminating candidate-feasibility control: entry premise 0 <= m
+             is feasible and then has CFalse under 0 <= m (skipping fast_candidate),
+             so only candidate feasibility blocks the vacuous complement m <= -1. *)
+      let cand_feas_prob =
+        make_prob (All (VarSet.singleton m,
+                        Impl ([leq (cst 0) (lin m)], A [CFalse dummy_loc]))) in
+      (match GA.abduce ~env ~guard_vars:(VarSet.singleton m)
+               ~entry_prem:[leq (cst 0) (lin m)] cand_feas_prob with
+       | GuardAbd.Failed msg ->
+         assert_bool msg (not (Aux.contains msg "contradictory"))
+       | _ -> assert_failure "unsatisfiable candidate m <= -1 under 0 <= m must fail");
+      (* 14. Round-2 negation-disjunct shared-witness regressions:
+             (a) Numeric existential preceding guard variable across negation
+                 disjuncts: comparisons = [0 <= n; n <= 5],
+                 else = ∃kr:Num. ∀n:Int. (n <= -1 => kr = 0) ∧ (6 <= n => kr = 1)
+                 must fail, while a compatible shared witness (kr = 0 on both)
+                 must check. *)
+      let band_comps = [NumDefs.Leq (cst 0, lin n, dummy_loc);
+                        NumDefs.Leq (lin n, cst 5, dummy_loc)] in
+      let neg_shared_num_bad =
+        make_prob (Ex (VarSet.singleton kr,
+                       All (VarSet.singleton n,
+                            And [
+                              Impl ([leq (lin n) (cst (-1))], A [eq (lin kr) (cst 0)]);
+                              Impl ([leq (cst 6) (lin n)], A [eq (lin kr) (cst 1)]);
+                            ]))) in
+      (match GA.check_else_negation ~env ~comparisons:band_comps neg_shared_num_bad with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "∃kr ∀n. (n<=-1 => kr=0) ∧ (6<=n => kr=1) must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on incompatible shared witness across disjuncts, got Undecided: " ^ msg));
+      let neg_shared_num_ok =
+        make_prob (Ex (VarSet.singleton kr,
+                       All (VarSet.singleton n,
+                            And [
+                              Impl ([leq (lin n) (cst (-1))], A [eq (lin kr) (cst 0)]);
+                              Impl ([leq (cst 6) (lin n)], A [eq (lin kr) (cst 0)]);
+                            ]))) in
+      assert_equal GuardAbd.Checks
+        (GA.check_else_negation ~env ~comparisons:band_comps neg_shared_num_ok);
+      (* (b) Order existential preceding guard variable across negation disjuncts:
+             ∃o:Order. ∀n:Int. (n <= -1 => o = ⊥) ∧ (6 <= n => o = ⊤) must fail. *)
+      let neg_shared_ord_bad =
+        make_prob (Ex (VarSet.singleton ov,
+                       All (VarSet.singleton n,
+                            And [
+                              Impl ([leq (lin n) (cst (-1))],
+                                    A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Bot, dummy_loc)))]);
+                              Impl ([leq (cst 6) (lin n)],
+                                    A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Top, dummy_loc)))]);
+                            ]))) in
+      (match GA.check_else_negation ~env ~comparisons:band_comps neg_shared_ord_bad with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "∃o ∀n. (n<=-1 => o=⊥) ∧ (6<=n => o=⊤) must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on incompatible shared order witness across disjuncts, got Undecided: " ^ msg));
+      (* (c) Defining operand existential inside else still propagates across
+             both negation disjuncts so dead inner branches are dropped. *)
+      let xop = VNam (Int_sort, "xop") in
+      let neg_op_def =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [eq (lin xop) (lin n)]);
+                              Impl ([leq (cst 0) (lin xop); leq (lin xop) (cst 5)],
+                                    A [CFalse dummy_loc]);
+                            ]))) in
+      assert_equal GuardAbd.Checks
+        (GA.check_else_negation ~env ~comparisons:band_comps neg_op_def);
+      (* (d) When a strictly dominating operand constraint has unknown
+             reachability (e.g. nonlinear atom), a contradiction in the inner
+             arm must report Undecided rather than Fails. *)
+      let nonlin_eq =
+        Terms.A (Num_atom (NumDefs.Eq (lin xop, NumDefs.Mul [lin n; lin n], dummy_loc))) in
+      let unk_reach_num =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [nonlin_eq]);
+                              Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] unk_reach_num with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "unestablished reachability with numeric contradiction must return Undecided"
+       | GuardAbd.Checks ->
+         assert_failure "unestablished reachability with numeric contradiction must not return Checks");
+      let unk_reach_ord =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [nonlin_eq]);
+                              Impl ([leq (lin xop) (cst (-1))],
+                                    A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.Bot, OrderDefs.Top, dummy_loc)))]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] unk_reach_ord with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "unestablished reachability with order contradiction must return Undecided"
+       | GuardAbd.Checks ->
+         assert_failure "unestablished reachability with order contradiction must not return Checks");
+      (* (e) Non-dominating defining obligation or unresolved PredVarU on an
+             operand existential must downgrade reachability to Undecided
+             rather than reporting a contradiction as Fails. *)
+      let non_dom_op =
+        make_prob (All (VarSet.singleton m,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([leq (lin m) (cst 0)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (cst 1) (lin m)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] non_dom_op with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "non-dominating operand constraints must return Undecided, not Fails"
+       | GuardAbd.Checks ->
+         assert_failure "non-dominating operand constraints must not return Checks");
+      let pred_op =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [PredVarU (999999, TCons (integertype, [TVar xop]), dummy_loc)]);
+                              Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] pred_op with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "unresolved PredVarU operand definition must return Undecided, not Fails"
+       | GuardAbd.Checks ->
+         assert_failure "unresolved PredVarU operand definition must not return Checks");
+      (* (f) Real-code arm reachability (ArmCheck) under nodeadcode uses the
+             same completeness check: a trivial arm guarded by a conditional
+             operand whose definitions do not dominate the arm must report
+             Undecided rather than certifying Checks. *)
+      let arm_non_dom =
+        make_prob (All (VarSet.singleton m,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([leq (lin m) (cst 0)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (cst 1) (lin m)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (lin xop) (cst (-1))], ArmCheck dummy_loc);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] arm_non_dom with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "ArmCheck with incomplete conditional operand must not certify Checks"
+       | GuardAbd.Fails _ ->
+         assert_failure "ArmCheck with incomplete conditional operand should report Undecided"));
 ]

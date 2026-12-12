@@ -1501,7 +1501,7 @@ let later_ok = need_pos 2
                     ["requirement"; "satisfiability of the type of foo"])
                 [false; true]));
     "#480: Horn.export publishes atomically via a temporary sibling" >:: (fun () ->
-        InvarGenTTest.with_export_dir (fun dir ->
+        InvarGenTTest.with_export_dir ~prefix:"invargent_horn_" (fun dir ->
             let annot = infer "let x = 1\n" in
             let out = Filename.concat dir "out.smt2" in
             let old = Filename.concat dir "old.smt2" in
@@ -1618,48 +1618,75 @@ let later_ok = need_pos 2
             assert_bool (label ^ ": exported guard must entail exact bound " ^ string_of_int lb)
               (Contract.covers_written_domain ([v], phi, ty) ([v], expected, ty))
           | _ -> assert_failure (label ^ ": expected single index binder") in
-        let rec find_local_letrec target = function
-          | Terms.Letrec (_, (sch, _, prov), x, _, _, _) when x = target -> Some (sch, prov)
-          | Terms.Letrec (_, _, _, e1, e2, _) ->
-            (match find_local_letrec target e1 with
-             | Some _ as hit -> hit
-             | None -> find_local_letrec target e2)
-          | Terms.Lam (_, cls, _) | Terms.ExLam (_, cls, _) ->
-            List.find_map (fun (_, _, b) -> find_local_letrec target b) cls
-          | Terms.Letin (_, _, e1, e2, _) | Terms.App (e1, e2, _) | Terms.NumAdd (e1, e2, _) ->
-            (match find_local_letrec target e1 with
-             | Some _ as hit -> hit
-             | None -> find_local_letrec target e2)
-          | Terms.Cons (_, es, _) -> List.find_map (find_local_letrec target) es
-          | Terms.NumCoef (_, e, _) | Terms.RuntimeFailure (e, _) -> find_local_letrec target e
-          | Terms.AssertLeq (_, _, e, _) | Terms.AssertEqty (_, _, e, _) -> find_local_letrec target e
-          | Terms.Var _ | Terms.Num _ | Terms.String _ | Terms.AssertFalse _ | Terms.Hole _ -> None in
+        (* Single walker for the local [loop] binding inside [f]; fails
+           explicitly if the expected AST shape changes. *)
+        let map_local_letrec ~target ~f expr =
+          let found = ref false in
+          let rec walk = function
+            | Terms.Letrec (docu, info, x, e1, e2, loc) when x = target ->
+              found := true;
+              Terms.Letrec (docu, f info loc, x, e1, e2, loc)
+            | Terms.Letrec (docu, info, x, e1, e2, loc) ->
+              Terms.Letrec (docu, info, x, walk e1, walk e2, loc)
+            | Terms.Lam (docu, cls, loc) ->
+              Terms.Lam (docu, List.map (fun (p, gs, b) -> p, gs, walk b) cls, loc)
+            | Terms.ExLam (docu, cls, loc) ->
+              Terms.ExLam (docu, List.map (fun (p, gs, b) -> p, gs, walk b) cls, loc)
+            | Terms.Letin (docu, p, e1, e2, loc) ->
+              Terms.Letin (docu, p, walk e1, walk e2, loc)
+            | Terms.App (e1, e2, loc) ->
+              Terms.App (walk e1, walk e2, loc)
+            | Terms.NumAdd (e1, e2, loc) ->
+              Terms.NumAdd (walk e1, walk e2, loc)
+            | Terms.Cons (c, es, loc) ->
+              Terms.Cons (c, List.map walk es, loc)
+            | Terms.NumCoef (n, e, loc) ->
+              Terms.NumCoef (n, walk e, loc)
+            | Terms.RuntimeFailure (e, loc) ->
+              Terms.RuntimeFailure (walk e, loc)
+            | Terms.AssertLeq (t1, t2, e, loc) ->
+              Terms.AssertLeq (t1, t2, walk e, loc)
+            | Terms.AssertEqty (t1, t2, e, loc) ->
+              Terms.AssertEqty (t1, t2, walk e, loc)
+            | (Terms.Var _ | Terms.Num _ | Terms.String _
+              | Terms.AssertFalse _ | Terms.Hole _) as e -> e in
+          let expr' = walk expr in
+          if not !found then
+            assert_failure ("local let rec " ^ target ^ " not found in expression");
+          expr' in
+        let find_local_letrec target expr =
+          let hit = ref None in
+          ignore (map_local_letrec ~target
+                    ~f:(fun ((sch, _, prov) as info) _loc -> hit := Some (sch, prov); info)
+                    expr);
+          match !hit with
+          | Some res -> res
+          | None -> assert_failure ("local let rec " ^ target ^ " missing after match") in
         let strengthen_f_guard lb annot =
           List.map (function
               | Terms.ILetRecVal (docu, "f", e, (([v] as vs), _, ty), tests, elim, prov, loc) ->
                 let phi' = [Terms.a_num (NumDefs.Leq (NumDefs.Cst (lb, 1), NumDefs.Lin (1, 1, v), loc))] in
                 Terms.ILetRecVal (docu, "f", e, (vs, phi', ty), tests, elim, prov, loc)
               | item -> item) annot in
-        let rec map_local_loop lb = function
-          | Terms.Letrec (docu, (([v] as vs, _, ty), flag, prov), "loop", e1, e2, loc) ->
-            let phi' = [Terms.a_num (NumDefs.Leq (NumDefs.Cst (lb, 1), NumDefs.Lin (1, 1, v), loc))] in
-            Terms.Letrec (docu, ((vs, phi', ty), flag, prov), "loop", e1, e2, loc)
-          | Terms.Letrec (docu, info, x, e1, e2, loc) ->
-            Terms.Letrec (docu, info, x, map_local_loop lb e1, map_local_loop lb e2, loc)
-          | Terms.Lam (docu, cls, loc) ->
-            Terms.Lam (docu, List.map (fun (p, gs, b) -> p, gs, map_local_loop lb b) cls, loc)
-          | Terms.ExLam (docu, cls, loc) ->
-            Terms.ExLam (docu, List.map (fun (p, gs, b) -> p, gs, map_local_loop lb b) cls, loc)
-          | Terms.Letin (docu, p, e1, e2, loc) ->
-            Terms.Letin (docu, p, map_local_loop lb e1, map_local_loop lb e2, loc)
-          | Terms.App (e1, e2, loc) ->
-            Terms.App (map_local_loop lb e1, map_local_loop lb e2, loc)
-          | e -> e in
         let strengthen_loop_guard lb annot =
-          List.map (function
-              | Terms.ILetRecVal (docu, "f", e, sch, tests, elim, prov, loc) ->
-                Terms.ILetRecVal (docu, "f", map_local_loop lb e, sch, tests, elim, prov, loc)
-              | item -> item) annot in
+          let found_f = ref false in
+          let annot' =
+            List.map (function
+                | Terms.ILetRecVal (docu, "f", e, sch, tests, elim, prov, loc) ->
+                  found_f := true;
+                  let e' = map_local_letrec ~target:"loop"
+                      ~f:(fun (sch, flag, prov) loc ->
+                          match sch with
+                          | ([v] as vs), _, ty ->
+                            let phi' = [Terms.a_num (NumDefs.Leq (NumDefs.Cst (lb, 1), NumDefs.Lin (1, 1, v), loc))] in
+                            (vs, phi', ty), flag, prov
+                          | _ -> assert_failure "local let rec loop: expected single index binder")
+                      e in
+                  Terms.ILetRecVal (docu, "f", e', sch, tests, elim, prov, loc)
+                | item -> item) annot in
+          if not !found_f then
+            assert_failure "toplevel let rec f not found when strengthening local loop";
+          annot' in
         let assert_answer_fails label annot =
           match check_answer annot with
           | () -> assert_failure (label ^ ": expected check_answer to fail")
@@ -1689,9 +1716,10 @@ let at_zero = f 0
          | Some (e, f_sch, Terms.Written) ->
            assert_exact_lb "rigid f exported guard" 0 f_sch;
            (match find_local_letrec "loop" e with
-            | Some (loop_sch, Terms.Written) ->
+            | loop_sch, Terms.Written ->
               assert_exact_lb "rigid local loop exported guard" (-2) loop_sch
-            | _ -> assert_failure "expected Written local loop after Horn.abstract_program")
+            | _, Terms.Inferred ->
+              assert_failure "expected Written local loop after Horn.abstract_program")
          | _ -> assert_failure "expected Written toplevel f after Horn.abstract_program");
         check_answer rigid_annot;
         assert_answer_fails "strengthened rigid f (1 <= n)" (strengthen_f_guard 1 rigid_annot);

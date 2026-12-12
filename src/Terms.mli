@@ -42,12 +42,20 @@ val pat_loc : pat -> lc
 (** The variable names bound by a pattern, prepended to [acc]. *)
 val pat_vars : string list -> pat -> string list
 
-(** What a hole [?] asks for (#432): a fill at an expression position, or a
-    case split at [match e with ?] / [ematch e with ?], carrying the span of
-    the whole split expression. *)
+(** Which syntactic guard position a guard hole occupies (#432). *)
+type guard_hole_kind =
+| Guard_if
+| Guard_eif
+| Guard_when
+
+(** What a hole [?] asks for (#432): a fill at an expression position, a
+    case split at [match e with ?] / [ematch e with ?] (carrying the span of
+    the whole split expression), or a guard hole at [if ?], [eif ?], or
+    [when ?]. *)
 type hole_request =
 | Fill
 | Cases of lc
+| Guard of guard_hole_kind
 
 (** [string option] at [Letrec] and [Letin] are documentation
     comments. ['a] and ['b] parameters stand for annotations, e.g. type
@@ -82,6 +90,15 @@ val expr_uses_var : string -> ('a, 'b) expr -> bool
     clause guards and in code that typing skips (#432). When [filter] is
     given, only holes whose request satisfies it are returned. *)
 val expr_holes : ?filter:(hole_request -> bool) -> ('a, 'b) expr -> lc list
+(** Recognizes the sentinel guard list placed by the parser for [if ?],
+    [eif ?], and [when ?] (#432). *)
+val guard_hole_of_guards :
+  (('a, 'b) expr * ('a, 'b) expr) list -> (guard_hole_kind * lc) option
+(** Recognizes the two-arm clause list lowered from [if ? then e1 else e2]
+    and [eif ? then e1 else e2] (#432). *)
+val guard_if_arms :
+  ('a, 'b) clause list ->
+  (guard_hole_kind * lc * ('a, 'b) expr * ('a, 'b) expr) option
 (** The values of the thesis's calculus, [v ::= K v̄ | λ(c̄)], with variables
     and literals, with arithmetic on values, and with a [let] or a [match]
     of values around values. Only the definition of a value is generalized

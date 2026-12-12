@@ -10,7 +10,62 @@ open Invargent_search
 
 module Make (S : sig val sorts : Sort.packed list end) = struct
   module Host = TermHost.Make (S) (SearchWiring.Phantom_family)
-  module Search_impl = Search.Make (S) (NumLogic) (Host)
+  module Search_impl = Search.Make (S) (Host)
+
+  module Guard_abd_impl = GuardAbd.Make (S)
+
+  let prepare_guard_problem (inp : Infer.guard_branch_input) =
+    try
+      let q, prefix, cn = Infer.prenexize_with_prefix inp.gb_cn in
+      let branches, arms = Infer.normalize_guard_cnstrnt q cn in
+      Ok {
+        GuardAbd.q;
+        prefix;
+        branches;
+        arms;
+        nodeadcode = !Defs.nodeadcode || !Defs.force_nodeadcode;
+        has_unresolved_local_pred = inp.gb_has_unresolved_local_pred;
+        notex_violation = None;
+      }
+    with
+    | Contradiction (_, msg, _, _) -> Error msg
+    | Report_toplevel (msg, _) -> Error msg
+
+  let map_check_verdict = function
+    | GuardAbd.Checks -> Infer.Guard_checks
+    | GuardAbd.Fails msg -> Infer.Guard_fails msg
+    | GuardAbd.Undecided msg -> Infer.Guard_check_undecided msg
+
+  let guard_solver : Infer.guard_solver =
+    let gs_abduce ~guard_vars ~entry_prem ?else_input then_input =
+      match prepare_guard_problem then_input with
+      | Error msg -> Infer.Guard_abduce_failed msg
+      | Ok then_prob ->
+        let else_prob = match else_input with
+          | None -> None
+          | Some ei ->
+            (match prepare_guard_problem ei with
+             | Ok p -> Some p
+             | Error _ -> None) in
+        let env = SearchWiring.num_env () in
+        match Guard_abd_impl.abduce ~env ~guard_vars ~entry_prem ?else_prob then_prob with
+        | GuardAbd.Abduced cs -> Infer.Guard_abduced cs
+        | GuardAbd.No_guard_needed -> Infer.Guard_no_guard_needed
+        | GuardAbd.Failed msg -> Infer.Guard_abduce_failed msg
+        | GuardAbd.Undecided_abd msg -> Infer.Guard_abduce_undecided msg in
+    let gs_check_else_negation ~comparisons else_input =
+      match prepare_guard_problem else_input with
+      | Error msg -> Infer.Guard_fails (Some msg)
+      | Ok else_prob ->
+        let env = SearchWiring.num_env () in
+        map_check_verdict (Guard_abd_impl.check_else_negation ~env ~comparisons else_prob) in
+    let gs_check_branch branch_input =
+      match prepare_guard_problem branch_input with
+      | Error msg -> Infer.Guard_fails (Some msg)
+      | Ok prob ->
+        let env = SearchWiring.num_env () in
+        map_check_verdict (Guard_abd_impl.check_branches ~env ~extra_guard:[] prob) in
+    { Infer.gs_abduce; gs_check_else_negation; gs_check_branch }
 
   let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
     match orig with

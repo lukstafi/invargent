@@ -1,5 +1,4 @@
-(** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, and {!Sort.HOST}
-    (#349).
+(** Main fixpoint search loop over {!Sort.S} and {!Sort.HOST} (#349).
 
     The loop tests only {!Phase.val-facts} and never compares a pass number against
     a threshold. All phase transitions go through {!Phase.next} and
@@ -11,7 +10,6 @@
 
 module Make
     (L : sig val sorts : Sort.packed list end)
-    (_ : Sort.NUM)
     (Host : Sort.HOST) : sig
   (** Complete immutable state of one pass of the fixpoint loop. *)
   type state = {

@@ -167,6 +167,17 @@ let expand_if_syntax_nums is_ex ineqs e1 e2 cond_lc case1_lc case2_lc lc =
   else App (Lam ((), cases, lc), Cons (tuple, [], cond_lc), lc)
 
 
+let expand_if_guard_hole is_ex q_loc e1 e2 case1_lc case2_lc lc =
+  let kind = if is_ex then Guard_eif else Guard_if in
+  let cases =
+    [One case1_lc, [Hole (Guard kind, q_loc), Num (0, dummy_loc)], e1;
+     One case2_lc, [], e2] in
+  if is_ex
+  then (incr extype_id;
+        App (ExLam (!extype_id, cases, lc),
+             Cons (tuple, [], q_loc), lc))
+  else App (Lam ((), cases, lc), Cons (tuple, [], q_loc), lc)
+
 let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
   let cases =
     [PCons (CNam "True", [], case1_lc), [], e1;
@@ -714,12 +725,22 @@ expr:
             (rhs_loc 6)
             (get_loc ()) }
   | IF expr THEN expr ELSE expr
-      { expand_if_syntax_bool false $2 $4 $6
+      { match $2 with
+        | Hole (Fill, q_loc) when rhs_loc 2 = q_loc ->
+          expand_if_guard_hole false q_loc $4 $6
+            (rhs_loc 4) (rhs_loc 6) (get_loc ())
+        | _ ->
+          expand_if_syntax_bool false $2 $4 $6
             (rhs_loc 4)
             (rhs_loc 6)
             (get_loc ()) }
   | EIF expr THEN expr ELSE expr
-      { expand_if_syntax_bool true $2 $4 $6
+      { match $2 with
+        | Hole (Fill, q_loc) when rhs_loc 2 = q_loc ->
+          expand_if_guard_hole true q_loc $4 $6
+            (rhs_loc 4) (rhs_loc 6) (get_loc ())
+        | _ ->
+          expand_if_syntax_bool true $2 $4 $6
             (rhs_loc 4)
             (rhs_loc 6)
             (get_loc ()) }
@@ -809,22 +830,27 @@ match_cases:
       { [$1, [], $2] }
   | match_cases BAR pattern match_action
       { ($3, [], $4) :: $1 }
-  |  pattern when_guards match_action
-      { [$1, $2, $3] }
-  | match_cases BAR pattern when_guards match_action
-      { ($3, $4, $5) :: $1 }
+  |  pattern when_clause
+      { let gs, e = $2 in [$1, gs, e] }
+  | match_cases BAR pattern when_clause
+      { let gs, e = $4 in ($3, gs, e) :: $1 }
 ;
-when_guards:
-  | WHEN expr_leqs_list { List.rev $2 }
+when_clause:
+  | WHEN expr_leqs_list match_action { List.rev $2, $3 }
+  | WHEN QUESTION arrow_expr { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], $3 }
 ;
 expr_leqs_list:
   | expr LESSEQUAL expr
     { [$1, $3] }
   | expr_leqs_list LOGAND expr LESSEQUAL expr
     { ($3, $5) :: $1 } 
-match_action:
+arrow_expr:
   | ARROW expr %prec below_WITH
       { $2 }
+;
+match_action:
+  | arrow_expr
+      { $1 }
   | error
       { syntax_error "-> expected (function or match action)" 1 }
 ;
