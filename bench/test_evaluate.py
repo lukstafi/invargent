@@ -7511,16 +7511,12 @@ class InvargentRevScopeTest(unittest.TestCase):
             counts_path = write_file("bench/run-a/counts.tsv", counts_content)
             symlink_to_gadt = os.path.join(repo, "bench", "run-a", "demo-link.csv")
             os.symlink(demo_gadt, symlink_to_gadt)
-            hardlink_to_counts = os.path.join(repo, "bench", "run-a", "counts-hardlink.csv")
-            os.link(counts_path, hardlink_to_counts)
 
-            # Compiler-source collision vectors:
-            # 1. Hard link from src/Main.ml into bench/
+            # Compiler-source collision vectors (all singly linked so no case
+            # is masked by the st_nlink > 1 check):
             main_ml = os.path.join(repo, "src", "Main.ml")
-            hardlink_to_main = os.path.join(repo, "bench", "parity-from-main.csv")
-            os.link(main_ml, hardlink_to_main)
-            # 2. Symlink inside src/ pointing to a file outside the tree, plus
-            #    a second hop through bench/
+            # 1. File symlink inside src/ pointing outside the tree, tested via
+            #    the link, a two-hop link through bench/, AND the external target directly.
             ext_src_content = "let external_val = 42\n"
             ext_src = os.path.join(outside, "External.ml")
             with open(ext_src, "w", encoding="utf-8") as f:
@@ -7529,13 +7525,23 @@ class InvargentRevScopeTest(unittest.TestCase):
             os.symlink(ext_src, linked_src)
             two_hop_src = os.path.join(repo, "bench", "run-a", "two-hop.csv")
             os.symlink(linked_src, two_hop_src)
+            # 2. Directory symlink inside src/ pointing to a shared search dir,
+            #    tested via both src/search/Search.ml and the external path directly.
+            ext_search_dir = os.path.join(outside, "shared-search")
+            os.makedirs(ext_search_dir)
+            ext_search_content = "let search = 1\n"
+            ext_search_ml = os.path.join(ext_search_dir, "Search.ml")
+            with open(ext_search_ml, "w", encoding="utf-8") as f:
+                f.write(ext_search_content)
+            os.symlink(ext_search_dir, os.path.join(repo, "src", "search"))
+            src_search_ml = os.path.join(repo, "src", "search", "Search.ml")
             # 3. Directory alias to src/ (and literal SRC/Main.ml on
-            #    case-insensitive filesystems such as APFS)
+            #    case-insensitive filesystems such as APFS).
             alias_src_dir = os.path.join(outside, "SRC")
             os.symlink(os.path.join(repo, "src"), alias_src_dir)
             alias_main = os.path.join(alias_src_dir, "Main.ml")
 
-            cases = [
+            singly_linked_cases = [
                 ("tracked-fixture", ["--no-build", "--out", demo_gadt, "demo"], demo_gadt, edited_fixture),
                 (
                     "suite-pass-counts",
@@ -7550,20 +7556,14 @@ class InvargentRevScopeTest(unittest.TestCase):
                     edited_fixture,
                 ),
                 (
-                    "hardlink-to-counts",
-                    ["--no-build", "--suite-pass-counts", counts_path, "--out", hardlink_to_counts, "demo"],
-                    counts_path,
-                    counts_content,
-                ),
-                (
-                    "hardlink-to-compiler-source",
-                    ["--no-build", "--out", hardlink_to_main, "demo"],
-                    main_ml,
-                    main_src,
-                ),
-                (
-                    "symlinked-compiler-source-outside-tree",
+                    "symlinked-compiler-source-via-link",
                     ["--no-build", "--out", linked_src, "demo"],
+                    ext_src,
+                    ext_src_content,
+                ),
+                (
+                    "symlinked-compiler-source-via-target",
+                    ["--no-build", "--out", ext_src, "demo"],
                     ext_src,
                     ext_src_content,
                 ),
@@ -7574,6 +7574,18 @@ class InvargentRevScopeTest(unittest.TestCase):
                     ext_src_content,
                 ),
                 (
+                    "symlinked-src-subdir-via-src",
+                    ["--no-build", "--out", src_search_ml, "demo"],
+                    ext_search_ml,
+                    ext_search_content,
+                ),
+                (
+                    "symlinked-src-subdir-via-target",
+                    ["--no-build", "--out", ext_search_ml, "demo"],
+                    ext_search_ml,
+                    ext_search_content,
+                ),
+                (
                     "dir-alias-to-src",
                     ["--no-build", "--out", alias_main, "demo"],
                     main_ml,
@@ -7582,7 +7594,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             ]
             upper_main = os.path.join(repo, "SRC", "Main.ml")
             if os.path.exists(upper_main):
-                cases.append((
+                singly_linked_cases.append((
                     "case-insensitive-SRC-Main",
                     ["--no-build", "--out", upper_main, "demo"],
                     main_ml,
@@ -7594,15 +7606,51 @@ class InvargentRevScopeTest(unittest.TestCase):
                  mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
                  mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
                  mock.patch.object(parity_tally, "run_fixture_pair", side_effect=AssertionError("must not run compiler")):
-                for label, argv, preserved_path, expected_content in cases:
+                for label, argv, preserved_path, expected_content in singly_linked_cases:
                     with self.subTest(case=label):
+                        self.assertEqual(os.lstat(preserved_path).st_nlink, 1)
                         err = io.StringIO()
                         with contextlib.redirect_stdout(io.StringIO()), \
                              contextlib.redirect_stderr(err):
                             rc = parity_tally.main(argv)
                         self.assertNotEqual(rc, 0)
                         self.assertIn("aliases tally input", err.getvalue())
+                        self.assertNotIn("multiply linked file", err.getvalue())
                         self.assertEqual(read_text(preserved_path), expected_content)
+
+                # Create each hard link only inside its own case so singly linked
+                # controls above cannot be masked by st_nlink > 1.
+                hardlink_cases = [
+                    (
+                        "hardlink-to-counts",
+                        counts_path,
+                        os.path.join(repo, "bench", "run-a", "counts-hardlink.csv"),
+                        ["--no-build", "--suite-pass-counts", counts_path, "--out",
+                         os.path.join(repo, "bench", "run-a", "counts-hardlink.csv"), "demo"],
+                        counts_content,
+                    ),
+                    (
+                        "hardlink-to-compiler-source",
+                        main_ml,
+                        os.path.join(repo, "bench", "parity-from-main.csv"),
+                        ["--no-build", "--out",
+                         os.path.join(repo, "bench", "parity-from-main.csv"), "demo"],
+                        main_src,
+                    ),
+                ]
+                for label, target_path, link_path, argv, expected_content in hardlink_cases:
+                    with self.subTest(case=label):
+                        os.link(target_path, link_path)
+                        try:
+                            err = io.StringIO()
+                            with contextlib.redirect_stdout(io.StringIO()), \
+                                 contextlib.redirect_stderr(err):
+                                rc = parity_tally.main(argv)
+                            self.assertNotEqual(rc, 0)
+                            self.assertIn("multiply linked file", err.getvalue())
+                            self.assertEqual(read_text(target_path), expected_content)
+                        finally:
+                            os.remove(link_path)
 
 
 class TestSetupSh(unittest.TestCase):

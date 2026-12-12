@@ -378,13 +378,9 @@ def find_output_collisions(output_paths, runnable, *, examples_dir=None, floor_d
                     glob.glob(os.path.join(floor_dir, "%s.%s.*.gadt" % (name, form)))
                 )
     protected_dirs = (examples_dir, floor_dir, os.path.join(ev.ROOT, "src"))
-    for out_path in output_paths:
-        reason = ev.find_output_collision(
-            out_path, inputs=inputs, protected_dirs=protected_dirs,
-        )
-        if reason is not None:
-            return out_path, reason
-    return None
+    return ev.find_any_output_collision(
+        output_paths, inputs=inputs, protected_dirs=protected_dirs,
+    )
 
 
 def main():

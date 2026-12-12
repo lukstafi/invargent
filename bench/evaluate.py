@@ -2277,13 +2277,52 @@ def _aliases_file(out_path, input_path):
     return False
 
 
-def find_output_collision(out_path, *, inputs=(), protected_dirs=()):
-    """Return a conflicting input or reason if writing `out_path` is unsafe, else None.
+def _expand_protected_trees(protected_dirs):
+    """Expand `protected_dirs` with resolved targets of symlinks inside them.
 
-    Checks the supplied path's ancestry, intermediate symlink hops, and resolved
-    destination using filesystem identity (`os.path.samefile`), and refuses
-    multiply linked non-directory files (`st_nlink > 1`).
+    Returns `(dirs, files)` covering every protected directory, every resolved
+    symlinked directory reachable from those trees, and the resolved target of
+    every non-directory symlink inside them.
     """
+    dirs = []
+    files = []
+    seen_dirs = set()
+    stack = []
+    for tree in protected_dirs:
+        dirs.append(tree)
+        real_tree = os.path.realpath(tree)
+        if real_tree != tree:
+            dirs.append(real_tree)
+        if os.path.isdir(real_tree):
+            stack.append(real_tree)
+    while stack:
+        cur = stack.pop()
+        try:
+            st = os.stat(cur)
+        except OSError:
+            continue
+        key = (st.st_dev, st.st_ino)
+        if key in seen_dirs:
+            continue
+        seen_dirs.add(key)
+        try:
+            with os.scandir(cur) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        target = os.path.realpath(entry.path)
+                        if os.path.isdir(target):
+                            dirs.append(target)
+                            stack.append(target)
+                        else:
+                            files.append(target)
+                    elif entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+        except OSError:
+            continue
+    return dirs, files
+
+
+def _check_output_collision(out_path, inputs, exp_dirs, exp_files):
     for candidate in _path_variants(out_path):
         try:
             st = os.lstat(candidate)
@@ -2291,12 +2330,34 @@ def find_output_collision(out_path, *, inputs=(), protected_dirs=()):
             st = None
         if st is not None and not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
             return f"multiply linked file ({candidate})"
-        for tree in protected_dirs:
+        for tree in exp_dirs:
             if _ancestors_hit_dir(candidate, tree):
                 return tree
-    for inp in inputs:
+    for inp in (*inputs, *exp_files):
         if _aliases_file(out_path, inp):
             return inp
+    return None
+
+
+def find_output_collision(out_path, *, inputs=(), protected_dirs=()):
+    """Return a conflicting input or reason if writing `out_path` is unsafe, else None.
+
+    Checks the supplied path's ancestry, intermediate symlink hops, and resolved
+    destination using filesystem identity (`os.path.samefile`) against `inputs`,
+    `protected_dirs`, and the resolved targets of symlinks inside `protected_dirs`,
+    and refuses multiply linked non-directory files (`st_nlink > 1`).
+    """
+    exp_dirs, exp_files = _expand_protected_trees(protected_dirs)
+    return _check_output_collision(out_path, inputs, exp_dirs, exp_files)
+
+
+def find_any_output_collision(output_paths, *, inputs=(), protected_dirs=()):
+    """Return `(out_path, reason)` for the first unsafe path in `output_paths`, else None."""
+    exp_dirs, exp_files = _expand_protected_trees(protected_dirs)
+    for out_path in output_paths:
+        reason = _check_output_collision(out_path, inputs, exp_dirs, exp_files)
+        if reason is not None:
+            return out_path, reason
     return None
 
 
