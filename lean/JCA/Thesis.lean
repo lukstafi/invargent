@@ -7,3 +7,5 @@ import JCA.Thesis.Matrix
 import JCA.Thesis.Recognition
 import JCA.Thesis.Addresses
 import JCA.Thesis.Language
+import JCA.Thesis.Query
+import JCA.Thesis.Compile
