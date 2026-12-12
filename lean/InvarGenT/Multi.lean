@@ -8,3 +8,7 @@ import InvarGenT.Multi.Search
 import InvarGenT.Multi.Propagation
 import InvarGenT.Multi.Compile
 import InvarGenT.Multi.Synthesize
+import InvarGenT.Multi.Extrema
+import InvarGenT.Multi.Fragments
+import InvarGenT.Multi.Cost
+import InvarGenT.Multi.Size
