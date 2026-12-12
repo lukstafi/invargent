@@ -1081,33 +1081,44 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
           else
             List.filter (fun a -> not (implies_atom ~poset st1 a))
               (List.map (osubst_atom osb) atoms) in
-      let subst_fresh_eqs ~is_fresh_ex atoms =
+      let project_fresh ~is_fresh_ex atoms =
         match Cl.close poset (edges_of_formula atoms) with
         | Error _ -> atoms
         | Ok cl ->
-          let cl_nodes = Cl.nodes cl in
-          let non_fresh_terms =
-            List.filter (function OVar v -> not (is_fresh_ex v) | _ -> true)
-              cl_nodes
-            @ consts in
-          let osb =
-            List.fold_left (fun acc -> function
-                | OVar v when is_fresh_ex v ->
-                  (match List.find_opt (fun t -> Cl.implies_eq cl (OVar v) t)
-                           non_fresh_terms with
-                   | Some rep -> VarMap.add v (rep, dummy_loc) acc
-                   | None -> acc)
-                | _ -> acc)
-              VarMap.empty cl_nodes in
-          if VarMap.is_empty osb then atoms
+          if poset_is_lattice poset then
+            let is_kept_term = function
+              | OVar v -> not (is_fresh_ex v)
+              | Bot | Top | Const _ -> true in
+            List.filter_map (fun (u, v, lc) ->
+                if is_kept_term u && is_kept_term v then
+                  let a = Leq (u, v, lc) in
+                  if taut_atom ~poset a then None else Some a
+                else None)
+              (Cl.edges cl)
           else
-            List.filter (fun a -> not (taut_atom ~poset a))
-              (List.map (osubst_atom osb) atoms) in
+            let cl_nodes = Cl.nodes cl in
+            let non_fresh_terms =
+              List.filter (function OVar v -> not (is_fresh_ex v) | _ -> true)
+                cl_nodes
+              @ consts in
+            let osb =
+              List.fold_left (fun acc -> function
+                  | OVar v when is_fresh_ex v ->
+                    (match List.find_opt (fun t -> Cl.implies_eq cl (OVar v) t)
+                             non_fresh_terms with
+                     | Some rep -> VarMap.add v (rep, dummy_loc) acc
+                     | None -> acc)
+                  | _ -> acc)
+                VarMap.empty cl_nodes in
+            if VarMap.is_empty osb then atoms
+            else
+              List.filter (fun a -> not (taut_atom ~poset a))
+                (List.map (osubst_atom osb) atoms) in
       VarSet.exists (fun r ->
           let is_local_ex = can_elim r in
           let is_fresh_ex v = is_local_ex v && not (VarSet.mem v st1_vars) in
           let cnj_norm = subst_st1_aliases ~is_local_ex cnj in
-          let cnj_sub = subst_fresh_eqs ~is_fresh_ex cnj_norm in
+          let cnj_sub = project_fresh ~is_fresh_ex cnj_norm in
           let fresh_in_sub =
             VarSet.elements (VarSet.filter is_fresh_ex (fvs_formula cnj_sub)) in
           (* Tier 1: [st1] alone already witnesses [cnj_sub]. *)

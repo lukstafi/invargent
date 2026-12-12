@@ -58,10 +58,12 @@ val implies_projected :
 (** Whether extending [st1] with [cnj] to [st2] adds a constraint on a
     variable [r] satisfying [is_rigid] after existentially projecting
     variables [w] admitted by [can_elim r w]. Resolves prior [st1] local
-    aliases (preferring rigid representatives over visible ones), checks
-    whether [st1] alone witnesses the new obligations, and otherwise partitions
-    out atoms free of rigid and unaliased prior local variables before
-    verifying the remainder by implication or {!find_witness}. *)
+    aliases (preferring rigid representatives over visible ones), projects
+    fresh variables via closure edges between kept terms on lattice posets (or
+    fresh-equality substitution on non-lattice posets), checks whether [st1]
+    alone witnesses the new obligations, and otherwise partitions out atoms
+    free of rigid and unaliased prior local variables before verifying the
+    remainder by implication or {!find_witness}. *)
 val specializes_rigid :
   ?poset:OrderDefs.poset ->
   is_rigid:(Defs.var_name -> bool) ->

@@ -8909,6 +8909,24 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           "  | A -> (match box with MkBox (x, y) -> let z = copy y in (match True with True -> crown z))" in
         assert_cli_dead_arm_hint ord_copy_vis_step_ok;
         assert_cli_dead_arm_new_search ord_copy_vis_step_ok;
+        let ord_chain_hidden_ok =
+          "order P <= Q\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o, p[o <= p && o <= Q && P <= p]. Level o * Level p ⟶ Hidden\n" ^
+          "external let use : ∀o, p, q[o <= q && P <= q && q <= p && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+          "let g h = match B with B -> True | A -> (match h with Wrap (x, y) -> use x y)" in
+        assert_cli_dead_arm_hint ord_chain_hidden_ok;
+        assert_cli_dead_arm_new_search ord_chain_hidden_ok;
+        let ord_chain_vis_ok =
+          "order P <= Q\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Box : order\n" ^
+          "datacons MkBox : ∀o, p[o <= Q]. Level o * Level p ⟶ Box p\n" ^
+          "external let use : ∀o, p, q[p <= q && o <= q && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+          "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use x y)" in
+        assert_cli_dead_arm_hint ord_chain_vis_ok;
+        assert_cli_dead_arm_new_search ord_chain_vis_ok;
         (* Rigid witness specialization, cross-witness equality, outer-scope
            escape, and uneliminable lattice/non-lattice constraints must stay
            rejected with a source location and no default hint. *)
@@ -8998,6 +9016,20 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           (ord_vis_crown_header ^
            "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" ^
            "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let z = copy x in (match True with True -> crown z))");
+        assert_witness_refusal
+          ("order P <= Q\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀o, p[o <= Q && P <= p]. Level o * Level p ⟶ Hidden\n" ^
+           "external let use : ∀o, p, q[o <= q && P <= q && q <= p && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap (x, y) -> use x y)");
+        assert_witness_refusal
+          ("order P <= Q\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Box : order\n" ^
+           "datacons MkBox : ∀o, p. Level o * Level p ⟶ Box p\n" ^
+           "external let use : ∀o, p, q[p <= q && o <= q && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use x y)");
         assert_witness_refusal
           (lat_header ^
            "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = id_cap x in (match True with True -> consume_p y))");

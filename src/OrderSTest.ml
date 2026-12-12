@@ -633,6 +633,45 @@ let tests = "OrderS" >::: [
               st_copy_vis cnj_crown_copy st_copy_vis_ext));
     assert_bool "prior local copy of rigid witness stays rejected across steps"
       (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
-         st_copy_rig cnj_crown_copy st_copy_rig_ext));
+         st_copy_rig cnj_crown_copy st_copy_rig_ext);
+    (* Exact closure projection on a chain (lattice order poset):
+       1. Witness depending on hidden inputs (w = max(o_rig, P) under o_rig <= p_rig).
+       2. Fixed witness once a visible obligation is imposed (p <= w, o_rig <= w, w <= Q). *)
+    let chain = poset_exn [["P"; "Q"]] in
+    with_order chain @@ fun () ->
+    let w_app = v "w_app" in
+    let is_rigid_both x = x = o_rig || x = p_rig in
+    let can_elim_chain _ w = w = o_app || w = p_app || w = w_app in
+    let st_chain_ok = satisfiable_exn
+        [leq (OVar o_rig) (OVar p_rig); leq (OVar o_rig) (c "Q");
+         leq (c "P") (OVar p_rig)] in
+    let st_chain_missing = satisfiable_exn
+        [leq (OVar o_rig) (c "Q"); leq (c "P") (OVar p_rig)] in
+    let cnj_chain_hidden =
+      [eq (OVar o_rig) (OVar o_app); eq (OVar p_rig) (OVar p_app);
+       leq (OVar o_app) (OVar w_app); leq (c "P") (OVar w_app);
+       leq (OVar w_app) (OVar p_app); leq (OVar w_app) (c "Q")] in
+    let st_chain_ok_ext = satisfiable_exn ~state:st_chain_ok cnj_chain_hidden in
+    let st_chain_missing_ext =
+      satisfiable_exn ~state:st_chain_missing cnj_chain_hidden in
+    assert_bool "chain closure projection admits witness depending on hidden inputs"
+      (not (specializes_rigid ~is_rigid:is_rigid_both ~can_elim:can_elim_chain
+              st_chain_ok cnj_chain_hidden st_chain_ok_ext));
+    assert_bool "chain closure projection rejects when o <= p premise is missing"
+      (specializes_rigid ~is_rigid:is_rigid_both ~can_elim:can_elim_chain
+         st_chain_missing cnj_chain_hidden st_chain_missing_ext);
+    let st_chain_vis = satisfiable_exn [leq (OVar o_rig) (c "Q")] in
+    let cnj_chain_vis =
+      [eq (OVar o_rig) (OVar o_app); eq (OVar o1) (OVar p_app);
+       leq (OVar p_app) (OVar w_app); leq (OVar o_app) (OVar w_app);
+       leq (OVar w_app) (c "Q")] in
+    let st_chain_vis_ext = satisfiable_exn ~state:st_chain_vis cnj_chain_vis in
+    let st_chain_vis_bad = satisfiable_exn cnj_chain_vis in
+    assert_bool "chain closure projection admits fixed witness once visible obligation holds"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+              st_chain_vis cnj_chain_vis st_chain_vis_ext));
+    assert_bool "chain closure projection rejects when hidden o <= Q premise is missing"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+         empty_state cnj_chain_vis st_chain_vis_bad));
 
 ]
