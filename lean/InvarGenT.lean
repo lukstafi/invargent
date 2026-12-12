@@ -20,3 +20,4 @@ import InvarGenT.Invariants
 import InvarGenT.Closure.Iteration
 import InvarGenT.Closure.Sound
 import InvarGenT.Closure.Families
+import InvarGenT.Closure.Example
