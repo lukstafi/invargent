@@ -672,6 +672,33 @@ let tests = "OrderS" >::: [
               st_chain_vis cnj_chain_vis st_chain_vis_ext));
     assert_bool "chain closure projection rejects when hidden o <= Q premise is missing"
       (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
-         empty_state cnj_chain_vis st_chain_vis_bad));
+         empty_state cnj_chain_vis st_chain_vis_bad);
+    (* Provenance preservation (PR #572 thread 4897295575): a visible consequence
+       derived through a rigid-equated fresh variable or through a rigid witness
+       cannot justify specializing that rigid witness. *)
+    let st_alias_pq = satisfiable_exn [eq (OVar o_rig) (OVar o1)] in
+    let cnj_prov_eq =
+      [eq (OVar o_rig) (OVar o_app); leq (OVar o1) (OVar o_app);
+       leq (OVar o_app) (c "P")] in
+    let st_prov_eq = satisfiable_exn ~state:st_alias_pq cnj_prov_eq in
+    assert_bool "consequence derived via rigid-equated fresh var stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+         st_alias_pq cnj_prov_eq st_prov_eq);
+    let cnj_prov_thru =
+      [leq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar o_rig);
+       leq (OVar o_rig) (OVar p_app); leq (OVar p_app) (c "P")] in
+    let st_prov_thru = satisfiable_exn ~state:st_alias_pq cnj_prov_thru in
+    assert_bool "consequence routed through rigid witness stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+         st_alias_pq cnj_prov_thru st_prov_thru);
+    (* Unrelated prior local variable (PR #572 thread 4897295582): refining a
+       prior local disconnected from rigid witnesses does not specialize them. *)
+    let st_unrel = satisfiable_exn
+        [leq (OVar o_rig) (OVar o1); leq (OVar o_app) (c "P")] in
+    let cnj_unrel = [eq (OVar o_app) Bot] in
+    let st_unrel_ext = satisfiable_exn ~state:st_unrel cnj_unrel in
+    assert_bool "refining unrelated prior local does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+              st_unrel cnj_unrel st_unrel_ext)));
 
 ]

@@ -1033,11 +1033,26 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
     let rigid_vars = VarSet.filter is_rigid all_vars in
     if VarSet.is_empty rigid_vars then false
     else
-      let st1_vars = state_vars st1 in
+      let st1_atoms = state_formula st1 in
+      let st1_vars = fvs_formula st1_atoms in
       let consts = List.init (poset_size poset) (poset_term_of_id poset) in
       let rigid_in_st1 =
         List.map (fun v -> OVar v)
           (VarSet.elements (VarSet.filter is_rigid st1_vars)) in
+      (* Prior [st1] local variables only need rigid protection when they lie
+         in the connected component of a rigid witness in [st1]. *)
+      let rigid_linked_st1 =
+        let rec expand seen =
+          let next =
+            List.fold_left (fun acc a ->
+                let avs = fvs_atom a in
+                if not (VarSet.is_empty (VarSet.inter acc avs)) then
+                  VarSet.union acc avs
+                else acc)
+              seen st1_atoms in
+          if VarSet.cardinal next = VarSet.cardinal seen then seen
+          else expand next in
+        expand (VarSet.filter is_rigid st1_vars) in
       let witnessed st ~hidden req =
         if req = [] then true
         else if hidden = [] then implies_cnj ~poset st req
@@ -1081,6 +1096,32 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
           else
             List.filter (fun a -> not (implies_atom ~poset st1 a))
               (List.map (osubst_atom osb) atoms) in
+      (* Substitute fresh variables equated in [atoms] to a restricted variable
+         before projection, so obligations on a rigid witness cannot be
+         re-derived as visible-only consequences. *)
+      let subst_fresh_rigid ~is_fresh_ex ~is_restricted atoms =
+        let rest_in_atoms =
+          List.map (fun v -> OVar v)
+            (VarSet.elements
+               (VarSet.filter is_restricted (fvs_formula atoms))) in
+        if rest_in_atoms = [] then atoms
+        else
+          match Cl.close poset (edges_of_formula atoms) with
+          | Error _ -> atoms
+          | Ok cl ->
+            let osb =
+              List.fold_left (fun acc -> function
+                  | OVar v when is_fresh_ex v ->
+                    (match List.find_opt (fun t -> Cl.implies_eq cl (OVar v) t)
+                             rest_in_atoms with
+                     | Some rep -> VarMap.add v (rep, dummy_loc) acc
+                     | None -> acc)
+                  | _ -> acc)
+                VarMap.empty (Cl.nodes cl) in
+            if VarMap.is_empty osb then atoms
+            else
+              List.filter (fun a -> not (taut_atom ~poset a))
+                (List.map (osubst_atom osb) atoms) in
       let project_fresh ~is_fresh_ex atoms =
         match Cl.close poset (edges_of_formula atoms) with
         | Error _ -> atoms
@@ -1117,21 +1158,35 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
       VarSet.exists (fun r ->
           let is_local_ex = can_elim r in
           let is_fresh_ex v = is_local_ex v && not (VarSet.mem v st1_vars) in
+          let is_restricted v =
+            is_rigid v || (is_local_ex v && VarSet.mem v rigid_linked_st1) in
           let cnj_norm = subst_st1_aliases ~is_local_ex cnj in
-          let cnj_sub = project_fresh ~is_fresh_ex cnj_norm in
+          let cnj_rig = subst_fresh_rigid ~is_fresh_ex ~is_restricted cnj_norm in
+          let cnj_sub = project_fresh ~is_fresh_ex cnj_rig in
           let fresh_in_sub =
             VarSet.elements (VarSet.filter is_fresh_ex (fvs_formula cnj_sub)) in
           (* Tier 1: [st1] alone already witnesses [cnj_sub]. *)
           if witnessed st1 ~hidden:fresh_in_sub cnj_sub then false
+          else if poset_is_lattice poset then
+            (* Tier 2 (lattice poset): project only the non-rigid atoms of
+               [cnj_rig] so transitive consequences routed through restricted
+               variables never justify their own specialization. *)
+            let non_rig =
+              List.filter (fun a ->
+                  not (VarSet.exists is_restricted (fvs_atom a)))
+                cnj_rig in
+            let vis_atoms = project_fresh ~is_fresh_ex non_rig in
+            if vis_atoms = [] then true
+            else
+              let base_vis = satisfiable_exn ~poset ~state:st1 vis_atoms in
+              not (implies_cnj ~poset base_vis cnj_sub)
           else
-            (* Tier 2: split [cnj_sub] into atoms free of rigid and unaliased
-               prior [st1] local variables ([vis_atoms]) and remaining atoms
+            (* Tier 2 (non-lattice poset): split [cnj_sub] into atoms free of
+               restricted variables ([vis_atoms]) and remaining atoms
                ([rem_atoms]). Fresh variables bound in [vis_atoms] depend only
                on visible kept variables and constants, so [rem_atoms] adds no
                constraint on rigid witnesses when [st1 ∧ vis_atoms] witnesses
                it over the remaining fresh variables. *)
-            let is_restricted v =
-              is_rigid v || (is_local_ex v && VarSet.mem v st1_vars) in
             let vis_atoms, rem_atoms =
               List.partition (fun a ->
                   not (VarSet.exists is_restricted (fvs_atom a)))

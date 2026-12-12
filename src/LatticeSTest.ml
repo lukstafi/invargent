@@ -702,5 +702,19 @@ let tests = "LatticeS" >::: [
               st_copy_join cnj_comp_copy st_copy_join_ext));
     assert_bool "prior local copy of rigid witness stays rejected across steps"
       (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
-         st_copy_rig cnj_comp_copy st_copy_rig_ext));
+         st_copy_rig cnj_comp_copy st_copy_rig_ext);
+    (* Unrelated prior local variable (PR #572 thread 4897295582) and
+       rigid-equated fresh variable (thread 4897295575). *)
+    let st_unrel = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); leq (LVar e_app) (c "P")] in
+    let cnj_unrel = [eq (LVar e_app) Bot] in
+    let st_unrel_ext = satisfiable_exn ~state:st_unrel cnj_unrel in
+    assert_bool "refining unrelated prior local does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_unrel cnj_unrel st_unrel_ext));
+    let cnj_prov_eq =
+      [eq (LVar e_rig) (LVar e_app); eq (LVar e1) (LVar e_app);
+       leq (LVar e_app) (c "P")] in
+    let st_prov_eq = satisfiable_exn ~state:st_alias cnj_prov_eq in
+    assert_bool "consequence derived via rigid-equated fresh var stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim st_alias cnj_prov_eq st_prov_eq));
 ]
