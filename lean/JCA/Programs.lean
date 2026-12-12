@@ -12,3 +12,5 @@ import JCA.Programs.Chains
 import JCA.Programs.Codec
 import JCA.Programs.Core
 import JCA.Programs.Typing
+import JCA.Programs.Scheme
+import JCA.Programs.Controls
