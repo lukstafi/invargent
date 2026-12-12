@@ -994,18 +994,6 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
          (match Parser.formula Lexer.token (Lexing.from_string "_") with
           | _ -> assert_failure "Parser.formula must reject _"
           | exception Parsing.Parse_error -> ()));
-       "marker-free binderless guards stay rejected everywhere" >:: (fun () ->
-         List.iter (fun (label, src) ->
-             match InvarGenT.parse (Lexing.from_string src) with
-             | _ -> assert_failure (label ^ ": marker-free binderless guard must be rejected")
-             | exception Report_toplevel (_, Some _) -> ()
-             | exception Report_toplevel (_, None) ->
-               assert_failure (label ^ ": expected located syntax error"))
-           [
-             "let", "let f : ∀[0 ≤ 0]. Bool = True";
-             "external", "external f : ∀[0 ≤ 0]. Bool";
-             "datacons", "datatype T\ndatacons C : ∀[0 ≤ 0]. T";
-           ]);
      ]);
 
   "#477: function types inside tuples and multi-argument constructors round-trip" >::
@@ -1112,6 +1100,189 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         "datatype Pair : type * type\ndatacons P : ∀a, b, c. Pair (a → b, b → c)";
       expect_sig_error "sort mismatch in signature"
         "datatype Box : int\nval f : ∀a. Box a");
+
+  "#547: binderless constrained schemes ∀[φ]. τ and ∀[_]. τ parse and round-trip" >::
+    (fun () ->
+      let parse_prog src =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            InvarGenT.parse (Lexing.from_string src)) in
+      let parse_sig src =
+        reset_state ();
+        Fun.protect ~finally:reset_state (fun () ->
+            InvarGenT.parse_signature (Lexing.from_string src)) in
+      let bool_ty = TCons (CNam "Bool", []) in
+      let zero = NumDefs.Cst (0, 1) in
+      (* Printed binderless schemes round-trip through pr_signature and Parser.signature. *)
+      let false_sch = ([], [CFalse dummy_loc], Fun (bool_ty, bool_ty)) in
+      let false_printed = pr_to_str pr_typscheme false_sch in
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        "∀[FALSE]. Bool → Bool" false_printed;
+      let sig_items = [
+        IOrderDecl (None, [["Low"; "High"]], dummy_loc);
+        ILatticeDecl (None, [["Read"; "Write"]], dummy_loc);
+        ITypConstr (None, CNam "T", [], dummy_loc);
+        IValConstr (None, CNam "C", [], [CFalse dummy_loc], [], CNam "T", [], Written, dummy_loc);
+        IPrimVal (None, "ext_false", false_sch, Left "ext_false", dummy_loc);
+        IPrimVal (None, "ext_num",
+                  ([], [A (Num_atom (NumDefs.Leq (zero, zero, dummy_loc)))], bool_ty),
+                  Right "ext_num", dummy_loc);
+        IPrimVal (None, "ext_ord",
+                  ([], [A (Order_atom (OrderDefs.Leq (OrderDefs.Const "Low",
+                                                      OrderDefs.Const "High", dummy_loc)))],
+                   bool_ty),
+                  Right "ext_ord", dummy_loc);
+        IPrimVal (None, "ext_lat",
+                  ([], [A (Lattice_atom (LatticeDefs.Leq (LatticeDefs.Const "Read",
+                                                          LatticeDefs.Const "Write", dummy_loc)))],
+                   bool_ty),
+                  Right "ext_lat", dummy_loc);
+        ILetVal (None, PVar ("v", dummy_loc), Cons (CNam "True", [], dummy_loc),
+                 ([], [CFalse dummy_loc], bool_ty),
+                 ["v", ([], [CFalse dummy_loc], bool_ty)],
+                 { opened = []; packages = []; uses = [] }, Written, dummy_loc);
+      ] in
+      let sig_text = pr_to_str pr_signature sig_items in
+      assert_bool ("missing ∀[FALSE] in signature:\n" ^ sig_text)
+        (Aux.contains sig_text "∀[FALSE].");
+      assert_bool ("missing ∀[Low ≤ High] in signature:\n" ^ sig_text)
+        (Aux.contains sig_text "∀[Low ≤ High].");
+      assert_bool ("missing ∀[Read ≤ Write] in signature:\n" ^ sig_text)
+        (Aux.contains sig_text "∀[Read ≤ Write].");
+      let parsed_sig = parse_sig sig_text in
+      (match parsed_sig with
+       | [OrderDecl _; LatticeDecl _; TypConstr _;
+          ValConstr (_, CNam "C", [], [CFalse _], [], CNam "T", [], _);
+          PrimVal (_, "ext_false", (([], [CFalse _], Fun (TCons (CNam "Bool", []), TCons (CNam "Bool", []))) as sch_false), Left _, _);
+          PrimVal (_, "ext_num", (([], [A (Num_atom (NumDefs.Leq _))], TCons (CNam "Bool", [])) as sch_num), Right _, _);
+          PrimVal (_, "ext_ord", (([], [A (Order_atom (OrderDefs.Leq _))], TCons (CNam "Bool", [])) as sch_ord), Right _, _);
+          PrimVal (_, "ext_lat", (([], [A (Lattice_atom (LatticeDefs.Leq _))], TCons (CNam "Bool", [])) as sch_lat), Right _, _);
+          PrimVal (_, "v", ([], [CFalse _], TCons (CNam "Bool", [])), Right _, _)] ->
+         assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+           false_printed (pr_to_str pr_typscheme sch_false);
+         assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+           "∀[0 ≤ 0]. Bool" (pr_to_str pr_typscheme sch_num);
+         assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+           "∀[Low ≤ High]. Bool" (pr_to_str pr_typscheme sch_ord);
+         assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+           "∀[Read ≤ Write]. Bool" (pr_to_str pr_typscheme sch_lat)
+       | _ -> assert_failure ("unexpected parsed signature AST:\n" ^ sig_text));
+      (* Program declarations, multi-conjunct order, and rigid/flexible binderless definitions round-trip. *)
+      let prog_src =
+        "order Low ≤ High\n\
+         lattice Read ≤ Write\n\
+         datatype T\n\
+         datacons C : ∀[0 ≤ 0]. T\n\
+         datacons CArg : ∀[0 ≤ 0]. Bool ⟶ T\n\
+         type E = ..\n\
+         type E += EC : ∀[FALSE]. E\n\
+         type E += ECArg : ∀[FALSE]. Bool ⟶ E\n\
+         external ext_multi : ∀[0 ≤ 0 ∧ Low ≤ High ∧ Read ≤ Write]. Bool\n\
+         external ext_str : ∀[FALSE]. Bool → Bool = \"ext_str\"\n\
+         external let ext_false : ∀[FALSE]. Bool → Bool = \"fun x -> x\"\n\
+         let rigid_top : ∀[0 ≤ 0]. Bool = True\n\
+         let rec rigid_rec : ∀[0 ≤ 0]. Bool → Bool = fun x -> x\n\
+         let flex_sole : ∀[_]. a → a = fun x -> x\n\
+         let rec flex_rec : ∀[_]. a → a = fun x -> x\n\
+         let flex_guard : ∀[0 ≤ 0 ∧ _]. Bool = True\n\
+         let flex_leading : ∀[_ ∧ 0 ≤ 0]. Bool = True\n\
+         let rec outer : ∀n[0 ≤ n]. Integer n → Bool = fun x ->\n\
+        \  let rec local_rigid : ∀[0 ≤ n]. Integer n → Bool = fun y -> True in\n\
+        \  let rec local_flex : ∀[0 ≤ n ∧ _]. Integer n → Bool = fun y -> local_rigid y in\n\
+        \  local_flex x" in
+      let parsed_prog = parse_prog prog_src in
+      (match parsed_prog with
+       | [OrderDecl _; LatticeDecl _; TypConstr _;
+          ValConstr (_, CNam "C", [], [A (Num_atom _)], [], CNam "T", [], _);
+          ValConstr (_, CNam "CArg", [], [A (Num_atom _)], [TCons (CNam "Bool", [])], CNam "T", [], _);
+          TypConstr (_, CNam "E", [], _);
+          ValConstr (_, CNam "EC", [], [CFalse _], [], CNam "E", [], _);
+          ValConstr (_, CNam "ECArg", [], [CFalse _], [TCons (CNam "Bool", [])], CNam "E", [], _);
+          PrimVal (_, "ext_multi", ([], [A (Num_atom _); A (Order_atom _); A (Lattice_atom _)], _), Left _, _);
+          PrimVal (_, "ext_str", ([], [CFalse _], _), Left "ext_str", _);
+          PrimVal (_, "ext_false", ([], [CFalse _], _), Right _, _);
+          LetVal (_, PVar ("rigid_top", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, _);
+          LetRecVal (_, "rigid_rec", _, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, _, _);
+          LetVal (_, PVar ("flex_sole", _), _, Some { scheme = ([], [], _); flexible = true }, _);
+          LetRecVal (_, "flex_rec", _, Some { scheme = ([], [], _); flexible = true }, _, _);
+          LetVal (_, PVar ("flex_guard", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, _);
+          LetVal (_, PVar ("flex_leading", _), _, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, _);
+          LetRecVal (_, "outer",
+                     Lam (_, [(_, _, Letrec (_, Some { scheme = ([], [A (Num_atom _)], _); flexible = false }, "local_rigid", _,
+                                             Letrec (_, Some { scheme = ([], [A (Num_atom _)], _); flexible = true }, "local_flex", _, _, _), _))], _),
+                     Some { flexible = false; _ }, _, _)] -> ()
+       | _ -> assert_failure "unexpected parsed program AST for binderless schemes");
+      let printed_prog = pr_to_str pr_program parsed_prog in
+      assert_bool ("missing ∀[0 ≤ 0] in printed program:\n" ^ printed_prog)
+        (Aux.contains printed_prog "∀[0 ≤ 0].");
+      assert_bool ("missing ∀[_] in printed program:\n" ^ printed_prog)
+        (Aux.contains printed_prog "∀[_].");
+      assert_bool ("missing ∀[0 ≤ 0 ∧ _] in printed program:\n" ^ printed_prog)
+        (Aux.contains printed_prog "∀[0 ≤ 0 ∧ _].");
+      assert_bool ("missing ∀[0 ≤ n] in printed program:\n" ^ printed_prog)
+        (Aux.contains printed_prog "∀[0 ≤ n].");
+      assert_bool ("missing ∀[0 ≤ n ∧ _] in printed program:\n" ^ printed_prog)
+        (Aux.contains printed_prog "∀[0 ≤ n ∧ _].");
+      let reprinted_prog = pr_to_str pr_program (parse_prog printed_prog) in
+      assert_equal ~cmp:Aux.equal_modulo_layout ~printer:Fun.id
+        printed_prog reprinted_prog;
+      (* Body-less declarations still refuse _ in binderless preconditions, pointing at _. *)
+      let assert_binderless_rigid_err parser_fn label src =
+        let under_col = String.index src '_' in
+        match parser_fn src with
+        | _ -> assert_failure (label ^ ": expected error on _")
+        | exception Report_toplevel (msg, Some loc) ->
+          assert_bool (label ^ ": unexpected message: " ^ msg)
+            (Aux.contains msg "_ in a precondition needs a definition with a body");
+          assert_equal ~msg:(label ^ ": location on _") ~printer:string_of_int
+            under_col loc.beg_pos.Lexing.pos_cnum
+        | exception Report_toplevel (msg, None) ->
+          assert_failure (label ^ ": expected located error, got: " ^ msg) in
+      List.iter (fun (label, src) -> assert_binderless_rigid_err parse_prog label src)
+        [
+          "external _", "external f : ∀[_]. Bool";
+          "external with string _", "external f : ∀[_]. Bool = \"f\"";
+          "external let _", "external let f : ∀[0 ≤ 0 ∧ _]. Bool = \"true\"";
+          "datacons nullary _", "datatype T\ndatacons C : ∀[_]. T";
+          "datacons arrow _", "datatype T\ndatacons C : ∀[_]. Bool ⟶ T";
+          "type += nullary _", "type T = ..\ntype T += C : ∀[_]. T";
+          "type += arrow _", "type T = ..\ntype T += C : ∀[_]. Bool ⟶ T";
+        ];
+      List.iter (fun (label, src) -> assert_binderless_rigid_err parse_sig label src)
+        [
+          "sig external _", "external f : ∀[_]. Bool";
+          "sig val _", "val f : ∀[_]. Bool";
+          "sig external val _", "external val f : ∀[FALSE ∧ _]. Bool";
+        ];
+      (* Malformed binderless forms stay rejected with located syntax errors. *)
+      let assert_syntax_err parser_fn label expected_sub src =
+        match parser_fn src with
+        | _ -> assert_failure (label ^ ": expected syntax error")
+        | exception Report_toplevel (msg, Some _) ->
+          assert_bool (label ^ ": unexpected message: " ^ msg)
+            (Aux.contains msg expected_sub)
+        | exception Report_toplevel (msg, None) ->
+          assert_failure (label ^ ": expected located error, got: " ^ msg) in
+      assert_syntax_err parse_prog "empty brackets in let" "Syntax error"
+        "let f : ∀[]. Bool = True";
+      assert_syntax_err parse_prog "empty brackets in external" "Syntax error"
+        "external f : ∀[]. Bool";
+      assert_syntax_err parse_sig "empty brackets in sig" "Syntax error"
+        "val f : ∀[]. Bool";
+      assert_syntax_err parse_prog "unclosed bracket after _ in external" "unclosed \"[\""
+        "external f : ∀[_. Bool";
+      assert_syntax_err parse_prog "unclosed bracket after _ in let" "unclosed \"[\""
+        "let f : ∀[_. Bool = True";
+      assert_syntax_err parse_prog "unclosed bracket in external" "Syntax error"
+        "external f : ∀[0 ≤ 0. Bool";
+      assert_syntax_err parse_prog "unclosed bracket after FALSE in external" "Syntax error"
+        "external f : ∀[FALSE. Bool";
+      assert_syntax_err parse_prog "missing dot in external" "unclosed \"all\""
+        "external f : ∀[FALSE] Bool";
+      assert_syntax_err parse_prog "missing dot in let" "unclosed \"all\""
+        "let f : ∀[0 ≤ 0] Bool = True";
+      assert_syntax_err parse_prog "bare forall dot" "variables or [ expected"
+        "external f : ∀. Bool");
 
   "#489: LEXER_ALIASES entries match Lexer.token and printer spellings" >::
     (fun () ->
