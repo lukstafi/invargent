@@ -110,3 +110,5 @@ import JCA.PurePin.Decode
 import JCA.PurePin.Local
 import JCA.PurePin.Load
 import JCA.PurePin.Reduction
+import JCA.SampleDAG
+import JCA.BitPins
