@@ -1,5 +1,6 @@
 import JCA.BinaryCode.Correct
 import JCA.BinaryCode.Apply.Ordinary
+import JCA.BinaryCode.Apply.Smoke
 
 namespace JCA.BinaryCode
 open RationalTrees RationalReplay RationalWire
