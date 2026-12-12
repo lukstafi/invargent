@@ -1,4 +1,5 @@
 import JCA.DAG.MachineRun
+import JCA.DAG.CommonRun
 
 namespace JCA.DAG.Controls
 
@@ -75,5 +76,25 @@ example : machine rank 2 badSource bits = false := by decide
 example : execute arity source bits = (true,1887) := by decide
 example : execute arity source [] = (false,90) := by decide
 example : execute arity badSource bits = (false,3339) := by decide
+
+def identity : Plan rank 1 1 := ⟨#v[.input 0],#v[0]⟩
+
+/-- Each row can be activated, but the two assignments disagree on x. -/
+def separate : Family rank 1 3 2 :=
+  ⟨conflict,#v[[(0,1)],[(0,2)]],#v[[(0,1)],[(0,2)]]⟩
+
+example : ∀ i, check #v[true] (separate.row i) identity := by decide
+example : Family.verify #v[true] separate identity = false := by decide
+
+/-- Pooling for relevance would allow row two to borrow row one's
+    assumption. Its own premise is empty. -/
+def borrow : Family rank 1 3 2 :=
+  ⟨conflict,#v[[(0,1)],[]],#v[[],[(0,1)]]⟩
+
+example : check #v[true] borrow.pooled identity = true := by decide
+example : Family.verify #v[true] borrow identity = false := by decide
+
+def localGoal : Family rank 1 3 2 := { borrow with goals := #v[[(0,1)],[]] }
+example : Family.verify #v[true] localGoal identity = true := by decide
 
 end JCA.DAG.Controls
