@@ -28,19 +28,25 @@ theorem prefix_size (symbols : List T) :
   Nat.le_trans (sat_size ..) (Nat.add_le_add_left
     (composition (Direct.sat_size U mono alphabet is D C) satSpace) _)
 
+/-- State the composition at an arbitrary metered 3-CNF. Inlining
+    prevents strict evaluation of the source-size proof index. -/
+@[inline] def route {l : Nat} {cs : ThreeSAT.Formula Nat}
+    (r : DAG.Run cs (BitRun.total l)) (size : cs.length ≤ Direct.satBound 1 * (l+1)^5) :
+    DAG.Run (sat s cs) (prefixWork * (l+1)^40) :=
+  let out := r.bind
+    (n := satWork * (Direct.satBound 1 + 1)^8 * (l+1)^40)
+    (sat s) fun ys eq => (satRun s ys).weaken (Nat.le_trans (sat_work _)
+      (composition (by rw [eq]; exact size) _))
+  out.weaken (by
+    rw [prefixWork,Nat.add_mul]
+    exact Nat.add_le_add_right (Nat.le_trans (BitRun.total_degree l)
+      (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (Nat.succ_pos l) (by decide : 10 ≤ 40)))) _)
+
 /-- The source may have no unary constructor. The target needs a
     constant and a unary constructor, possibly among other symbols. -/
 def prefixRun : DAG.Run (prefixOutput s U mono alphabet is D C)
     (prefixWork * (Direct.size alphabet is D C + 1)^40) :=
-  let l := Direct.size alphabet is D C
-  let r := (BitRun.run U mono alphabet is D C).bind
-    (n := satWork * (Direct.satBound 1 + 1)^8 * (l+1)^40)
-    (sat s) fun cs eq => (satRun s cs).weaken (Nat.le_trans (sat_work _)
-      (composition (by rw [eq]; exact Direct.sat_size U mono alphabet is D C) _))
-  r.weaken (by
-    rw [prefixWork,Nat.add_mul]
-    exact Nat.add_le_add_right (Nat.le_trans (BitRun.total_degree l)
-      (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (Nat.succ_pos l) (by decide : 10 ≤ 40)))) _)
+  route s (BitRun.run U mono alphabet is D C) (Direct.sat_size ..)
 
 def prefixExecute := BitRun.record (prefixRun s U mono alphabet is D C)
 
