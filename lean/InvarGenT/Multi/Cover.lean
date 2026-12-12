@@ -89,41 +89,6 @@ theorem complete (cover : Hits pins g) (small : pins.length ≤ n) : (find n g).
         · rw [Option.isSome_map]
           exact ih (erase tail) (smaller y hy)
 
-def minimum : Nat → Graph α → Option (List α)
-  | 0, g => find 0 g
-  | n+1, g =>
-    match minimum n g with
-    | some xs => some xs
-    | none => find (n+1) g
-
-theorem minimum_complete (h : Hits pins g) (small : pins.length ≤ n) :
-    (minimum n g).isSome := by
-  cases n with
-  | zero => exact complete h small
-  | succ n => rw [minimum]; split; exact rfl; exact complete h small
-
-theorem minimum_sound (ok : minimum n g = some pins) :
-    Hits pins g ∧ pins.length ≤ n ∧ ∀ ys, Hits ys g → pins.length ≤ ys.length := by
-  induction n with
-  | zero =>
-    obtain ⟨h,k⟩ := sound (show find 0 g = some pins from ok)
-    exact ⟨h,k,fun _ _ => Nat.le_trans k (Nat.zero_le _)⟩
-  | succ d ih =>
-    rw [minimum] at ok
-    split at ok
-    · rename_i xs win
-      cases ok
-      obtain ⟨h,k,best⟩ := ih win
-      exact ⟨h,Nat.le_succ_of_le k,best⟩
-    · rename_i none
-      obtain ⟨h,k⟩ := sound ok
-      refine ⟨h,k,fun ys hit => ?_⟩
-      by_cases tiny : ys.length ≤ d
-      · have success := minimum_complete hit tiny
-        rw [none] at success
-        contradiction
-      · omega
-
 /-- Upper bound counting even the branches skipped on early success. -/
 def trials : Nat → Graph α → Nat
   | _, [] => 1

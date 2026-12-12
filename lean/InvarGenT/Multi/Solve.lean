@@ -1,4 +1,4 @@
-import InvarGenT.Multi.Sparse
+import InvarGenT.Multi.SparseCost
 import InvarGenT.Multi.Independent
 import InvarGenT.Multi.Certificate
 
@@ -34,11 +34,10 @@ theorem shortcut_exact {t : Terms p} (yes : D.shortcut = some t) (r : Reading) :
 /-- Check feasibility once using only the names in the premise.
     Each subsequent entailment is a propositional implication. -/
 def verify (r : Reading) (t : Terms p) :=
-  !({D with goals := []}.live r) || !D.goals.any fun e => refute D.pre (D.instantiate t e)
+  !D.initial r || !D.goals.any fun e => refute D.pre (D.instantiate t e)
 
 theorem verify_iff (r : Reading) (t : Terms p) : D.verify r t ↔ D.Works r t := by
-  have live : {D with goals := []}.live r ↔ r.Live D.pre :=
-    ({D with goals := []} : Task p).live_iff r
+  have live := D.initial_iff r
   simp only [verify,Bool.or_eq_true,Bool.not_eq_true',Bool.eq_false_iff,ne_eq,live,
     List.any_eq_true,refute_iff]
   constructor
@@ -62,8 +61,10 @@ theorem verify_iff (r : Reading) (t : Terms p) : D.verify r t ↔ D.Works r t :=
 def solve (r : Reading) (budget := 0) : Option (Terms p) :=
   match D.shortcut with
   | some t => if D.verify r t then some t else none
-  | none => if budget = 0 then D.projected r (if D.horn .high then .high else .low)
-            else D.extract r budget .low
+  | none =>
+    if D.horn .high then D.projected r .high
+    else if D.horn .low || budget == 0 then D.projected r .low
+    else D.extract r budget .low
 
 theorem solve_sound {r : Reading} {budget : Nat} {t : Terms p}
     (yes : D.solve r budget = some t) : D.Solution r t := by
@@ -77,6 +78,8 @@ theorem solve_sound {r : Reading} {budget : Nat} {t : Terms p}
     · contradiction
   · split at yes
     · exact D.projected_sound yes
+    split at yes
+    · exact D.projected_sound yes
     · exact D.extract_sound yes
 
 theorem solve_iff (r : Reading) (budget : Nat) :
@@ -87,6 +90,8 @@ theorem solve_iff (r : Reading) (budget : Nat) :
     rw [← (D.shortcut_exact win r).2,← D.verify_iff]
     split <;> simp_all
   · split
+    · exact D.projected_iff ..
+    split
     · exact D.projected_iff ..
     · exact D.extract_iff ..
 

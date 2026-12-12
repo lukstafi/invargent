@@ -113,18 +113,18 @@ theorem collect_sources {d : Direction} {rs : List (Rule (Cell p))}
     exact List.forall_mem_cons.mpr ⟨good _ sc first,tail _ sc last⟩
 
 theorem oriented_cover (d : Direction) : (D.oriented d).Covered D.cells := by
-    cases d
-    · exact D.cover
-    · exact D.dual_cover
+  cases d
+  · exact D.cover
+  · exact D.dual_cover
 
 theorem no_model {r : Reading} (bad : ¬ D.Solvable r) (d : Direction) :
     ¬∃ b, (D.oriented d).Models b := by
-    rintro ⟨b,m⟩
-    apply bad
-    apply (D.table_iff r).mpr
-    cases d with
-    | low => exact .inr ⟨b,(D.system_iff _).mp m⟩
-    | high => exact .inr ⟨_,(D.system_iff _).mp ((D.system.dual_iff _).mp m)⟩
+  rintro ⟨b,m⟩
+  apply bad
+  apply (D.table_iff r).mpr
+  cases d with
+  | low => exact .inr ⟨b,(D.system_iff _).mp m⟩
+  | high => exact .inr ⟨_,(D.system_iff _).mp ((D.system.dual_iff _).mp m)⟩
 
 /-- A failed Horn task has a small obstruction. The bound counts
     observable cells, independent of how many rows share each one. -/

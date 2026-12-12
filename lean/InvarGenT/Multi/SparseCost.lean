@@ -49,17 +49,58 @@ theorem rule_count {w : Nat} (h : D.LocalWidth w) :
     rw [sample_count]
     exact Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by decide) (h.2 e m))
 
+theorem sparse_horn (ok : D.horn .low) : D.sparse.horn := by
+  simpa only [System.horn,List.all_eq_true,same_rules] using D.horn_low ok
+
+theorem sparse_dual_horn (ok : D.horn .high) : D.sparse.dual.horn := by
+  simpa only [System.horn,System.dual,List.all_eq_true,List.forall_mem_map,same_rules]
+    using D.horn_high ok
+
 theorem projected_states (d : Direction) (ok : D.horn d) :
     (match d with | .low => D.sparse | .high => D.sparse.dual).visits
       D.projectedCells.length (fun _ => false) ≤ D.cells.length + 1 := by
   rw [D.projected_count]
   apply System.horn_visits
   cases d with
-  | low =>
-    have h := D.horn_low ok
-    simpa only [System.horn,List.all_eq_true,same_rules] using h
-  | high =>
-    have h := D.horn_high ok
-    simpa only [System.horn,System.dual,List.all_eq_true,List.forall_mem_map,same_rules] using h
+  | low => exact D.sparse_horn ok
+  | high => exact D.sparse_dual_horn ok
+
+variable {r : Reading} {t u : Terms p}
+
+theorem projected_least (h : D.horn .low)
+    (ok : D.projected r .low = some t) (other : D.Solution r u) : D.Below t u := by
+  rw [projected] at ok
+  split at ok
+  · rename_i yes
+    obtain ⟨f,win,rfl⟩ := Option.map_eq_some.mp ok
+    have live := (D.initial_iff _).mp yes
+    have m := D.tabulate_good false other.1 ((D.local_iff live _).mpr other.2)
+    have bound := D.least_extension (f:=f) other.1 fun c _ =>
+      System.least (System.deterministic (D.sparse_horn h)) win ((D.sparse_iff _).mpr m) c
+    intro x mx
+    apply always_le
+    intro v bit
+    rw [build_eq] at bit
+    exact bound x mx v.atBit v.env bit
+  · cases ok
+    exact fun _ _ a _ => a.d.least _
+
+theorem projected_greatest (h : D.horn .high)
+    (ok : D.projected r .high = some t) (other : D.Solution r u) : D.Below u t := by
+  rw [projected] at ok
+  split at ok
+  · rename_i yes
+    obtain ⟨f,win,rfl⟩ := Option.map_eq_some.mp ok
+    have live := (D.initial_iff _).mp yes
+    have m := D.tabulate_good true other.1 ((D.local_iff live _).mpr other.2)
+    have bound := D.greatest_extension (f:=f) other.1 fun c _ =>
+      System.greatest (System.deterministic (D.sparse_dual_horn h)) win ((D.sparse_iff _).mpr m) c
+    intro x mx
+    apply always_le
+    intro v bit
+    rw [build_eq]
+    exact bound x mx v.atBit v.env bit
+  · cases ok
+    exact fun _ _ a _ => a.d.greatest _
 
 end InvarGenT.Lattice.Multi.Task

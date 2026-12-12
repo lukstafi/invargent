@@ -1,55 +1,20 @@
-import InvarGenT.Multi.Semantics
-import InvarGenT.Multi.Rows
-import InvarGenT.Multi.Observation
-import InvarGenT.Multi.Extension
-import InvarGenT.Multi.Representation
-import InvarGenT.Multi.Circuit
-import InvarGenT.Multi.Search
-import InvarGenT.Multi.Propagation
-import InvarGenT.Multi.Compile
-import InvarGenT.Multi.Synthesize
-import InvarGenT.Multi.Extrema
-import InvarGenT.Multi.Fragments
-import InvarGenT.Multi.Cost
-import InvarGenT.Multi.Size
-import InvarGenT.Multi.Pin
-import InvarGenT.Multi.Graph
-import InvarGenT.Multi.Cover
-import InvarGenT.Multi.Plan
-import InvarGenT.Multi.Optimize
-import InvarGenT.Multi.Prime
-import InvarGenT.Multi.Coupled
-import InvarGenT.Multi.Frontier
-import InvarGenT.Multi.Literal
-import InvarGenT.Multi.Normal
-import InvarGenT.Multi.Optimal
-import InvarGenT.Multi.Compact
-import InvarGenT.Multi.Controls
-import InvarGenT.Multi.SAT
-import InvarGenT.Multi.Chain
-import InvarGenT.Multi.Blocker
-import InvarGenT.Multi.Sharp
-import InvarGenT.Multi.PinnedBlocker
-import InvarGenT.Multi.Freeze
-import InvarGenT.Multi.Budget
-import InvarGenT.Multi.Double
-import InvarGenT.Multi.Family
-import InvarGenT.Multi.Tight
-import InvarGenT.Multi.Certificate
-import InvarGenT.Multi.CheckerExamples
-import InvarGenT.Multi.Direct
-import InvarGenT.Multi.Stabilize
-import InvarGenT.Multi.DirectCorrect
-import InvarGenT.Multi.DirectExamples
-import InvarGenT.Multi.Sharing
-import InvarGenT.Multi.Linear
-import InvarGenT.Multi.Independent
 import InvarGenT.Multi.Solve
 import InvarGenT.Multi.Single
-import InvarGenT.Multi.Replay
+import InvarGenT.Multi.Linear
+import InvarGenT.Multi.Tight
+import InvarGenT.Multi.SAT
 import InvarGenT.Multi.Stages
-import InvarGenT.Multi.StageExamples
-import InvarGenT.Multi.Projection
-import InvarGenT.Multi.Sparse
-import InvarGenT.Multi.SparseCost
 import InvarGenT.Multi.Switches
+import InvarGenT.Multi.DirectExamples
+import InvarGenT.Multi.StageExamples
+import InvarGenT.Multi.CheckerExamples
+import InvarGenT.Multi.Replay
+
+/-!
+# Simultaneous scoped witnesses for lattice indices
+
+Start with `InvarGenT.Lattice.Multi.Task.solve_iff` for the decision
+procedure and `Task.solve_certified` for replay. `Double.tight` gives
+sharp bounds on the size of failure certificates. See the proof guide
+in `Multi/README.md` for the other results and runnable examples.
+-/

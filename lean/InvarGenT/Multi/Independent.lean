@@ -19,8 +19,8 @@ def focus (x : Name) := D.goals.filter (fun e => decide (D.Alone x e))
 
 def Independent := ∀ e ∈ D.goals, ∃ x ∈ D.hidden, e ∈ D.focus x
 
-/-- Edge equality is needed only for membership in the filtered goals.
-    Use the predicate directly for the executable independence test. -/
+/-- Test the predicate on each comparison directly, avoiding
+    equality tests on the goal list. -/
 def independent := D.goals.all fun e => D.hidden.any fun x => decide (D.Alone x e)
 
 theorem independent_iff : D.independent ↔ D.Independent := by

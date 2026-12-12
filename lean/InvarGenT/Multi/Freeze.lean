@@ -12,12 +12,7 @@ theorem complement (xs : List α) (f : α → Bool) :
     intro x m
     simp [m]
   rw [eq]
-  clear eq
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    cases h : f x <;> simp only [List.filter_cons,h,Bool.not_true,Bool.not_false,
-      Bool.false_eq_true,if_false,if_true,List.length_cons] <;> omega
+  exact split_count xs f
 
 end System
 

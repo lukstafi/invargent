@@ -62,16 +62,21 @@ theorem build_solution {f : Table p} (ok : D.Good f) (d : Direction) (r : Readin
     exact (D.local_iff live _).mpr (D.compact_solution ok d r).2 v pre
   · exact D.vacuous live _
 
+def initial (r : Reading) := ({D with goals := []} : Task p).live r
+
+theorem initial_iff (r : Reading) : D.initial r ↔ r.Live D.pre :=
+  ({D with goals := []} : Task p).live_iff r
+
 /-- This path never builds the global product of visible inputs.
     Test the premise alone, then project separately for each output
     and each comparison. -/
 def projected (r : Reading) (d : Direction) : Option (Terms p) :=
-  if {D with goals := []}.live r then D.build d <$> D.sparseSearch d else some (extreme p d)
+  if D.initial r then D.build d <$> D.sparseSearch d else some (extreme p d)
 
 theorem projected_iff (r : Reading) (d : Direction) :
     (D.projected r d).isSome ↔ D.Solvable r := by
   rw [projected,table_iff]
-  have eq : {D with goals := []}.live r ↔ r.Live D.pre := ({D with goals := []} : Task p).live_iff _
+  have eq := D.initial_iff r
   split
   · rename_i yes
     rw [Option.isSome_map,sparseSearch_iff,or_iff_right (fun no => no (eq.mp yes))]
@@ -86,7 +91,7 @@ theorem projected_sound {r : Reading} {d : Direction} {t : Terms p}
     exact D.build_solution (D.sparse_found ok) d r
   · rename_i no
     cases yes
-    refine ⟨?_,D.vacuous (fun h => no (({D with goals := []} : Task p).live_iff r |>.mpr h)) _⟩
+    refine ⟨?_,D.vacuous (fun h => no ((D.initial_iff r).mpr h)) _⟩
     cases d <;> simp [Scoped,extreme,Tree.InScope,Tree.reads]
 
 end InvarGenT.Lattice.Multi.Task

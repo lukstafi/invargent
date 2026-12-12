@@ -32,7 +32,7 @@ theorem branches (S : System α) : S.Branches S.branching := by
   exact (mem_unique ..).mpr (List.mem_flatMap.mpr ⟨r,mr,by rw [if_pos wide]; exact mx⟩)
 
 /-- Count all states in the recursion tree, including unexplored siblings
-    after a successful branch. This counts states, not machine steps. -/
+    after a successful branch. The unit is one search state. -/
 def visits (S : System α) : Nat → Bits α → Nat
   | 0, _ => 1
   | n+1, a =>

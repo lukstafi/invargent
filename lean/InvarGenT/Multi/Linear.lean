@@ -3,14 +3,6 @@ import InvarGenT.Multi.Sharing
 namespace InvarGenT.Lattice.Multi.Task
 variable {p : Order}
 
-private theorem split_count {α : Type} (xs : List α) (f : α → Bool) :
-    (xs.filter f).length + (xs.filter (fun x => !f x)).length = xs.length := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    cases h : f x <;> simp only [List.filter_cons,h,Bool.not_true,Bool.not_false,
-      Bool.false_eq_true,if_false,if_true,List.length_cons] <;> omega
-
 private theorem bins (d : Direction) (xs : List Name) (es : List (Edge p)) (nd : xs.Nodup) :
     (xs.map (fun x => (es.filter fun e => d.head e == .name x).length)).sum ≤ es.length := by
   induction xs generalizing es with
@@ -64,7 +56,7 @@ theorem shared (d : Direction) (n : Nat) :
     rw [pool,List.length_append,Nat.succ_mul,← Nat.add_assoc]
     exact Nat.add_le_add ih.2 (D.layer_bound d _)
 
-/-- All output trees together admit a shared representation bounded
+/-- All output trees together have a shared representation bounded
     by one initial constant and one layer of source terms plus at most
     one extra connective per comparison per round. -/
 theorem direct_size (d : Direction) :

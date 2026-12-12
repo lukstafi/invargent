@@ -3,6 +3,14 @@ import InvarGenT.Multi.Cost
 namespace InvarGenT.Lattice.Multi
 variable {α : Type} {p : Order}
 
+theorem split_count {α : Type} (xs : List α) (f : α → Bool) :
+    (xs.filter f).length + (xs.filter (fun x => !f x)).length = xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases h : f x <;> simp only [List.filter_cons,h,Bool.not_true,Bool.not_false,
+      Bool.false_eq_true,if_false,if_true,List.length_cons] <;> omega
+
 theorem nodup_size [DecidableEq α] {xs ys : List α} (no : xs.Nodup)
     (included : ∀ x ∈ xs, x ∈ ys) : xs.length ≤ ys.length := by
   induction xs generalizing ys with
@@ -46,8 +54,8 @@ theorem cell_bound : D.cells.length ≤ D.active.length * D.rows.length := by
   apply Nat.le_trans (unique_length _)
   exact Nat.le_of_eq (Pair.length_flat _ _ _ (fun _ => List.length_map _))
 
-/-- Scope width, rather than the total number of visible inputs,
-    determines the number of possible unknowns for each output. -/
+/-- Each output needs at most one unknown per projection onto
+    its visible names and generators. -/
 theorem scope_bound : D.cells.length ≤
     (D.active.map fun x => p.worlds.length * 2^(D.visible x).length).sum := by
   let all := D.active.flatMap fun x => (Point.samples p (D.visible x)).map (D.cell x)

@@ -1,5 +1,5 @@
 import InvarGenT.Multi.Prime
-import InvarGenT.Multi.Optimize
+import InvarGenT.Multi.Solve
 
 /- The coupled two-variable problem req2 from src/LatticeLogicTest.ml. -/
 namespace InvarGenT.Lattice.Multi.Coupled
@@ -79,11 +79,20 @@ theorem strict : ¬ AlwaysLe hi lo := by
 /-- The maximal witness is different from the join expected in the
     regression test. Both satisfy the same seven comparisons. -/
 theorem computes_greatest (r : Reading) (budget : Nat) :
-    ∃ t, joint.optimize r budget = some t ∧ joint.Solution r t ∧
+    ∃ t, joint.solve r budget = some t ∧ joint.Solution r t ∧
       joint.Below (bind hi) t ∧ joint.Below t (bind hi) := by
-  obtain ⟨t,yes,ok,maximal⟩ := (joint.greatest_iff dual_horn.2).mp ⟨_,greatest r⟩
-  refine ⟨t,?_,ok,maximal _ (greatest r),?_⟩
-  · simpa only [Task.optimize,dual_horn.1,dual_horn.2,Bool.false_eq_true,if_false,if_true] using yes
+  have found := (joint.projected_iff r .high).mpr ⟨_,greatest r⟩
+  obtain ⟨t,yes⟩ := Option.isSome_iff_exists.mp found
+  have ok := joint.projected_sound yes
+  have maximal := joint.projected_greatest dual_horn.2 yes (greatest r)
+  refine ⟨t,?_,ok,maximal,?_⟩
+  · have fallback : joint.shortcut = none := by
+      have a : ¬joint.Pure .low := by decide
+      have b : ¬joint.Pure .high := by decide
+      have c : ¬joint.independent := by decide
+      simp [Task.shortcut,a,b,c]
+    rw [Task.solve,fallback]
+    simpa only [dual_horn.2,if_true] using yes
   · obtain ⟨_,upper,_,fixed⟩ := (interval ..).mp ok.2
     intro x mem
     simp only [joint,List.mem_cons,List.not_mem_nil,or_false] at mem

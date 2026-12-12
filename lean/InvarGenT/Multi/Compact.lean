@@ -71,36 +71,6 @@ theorem compact_solution {f : Table p} (h : D.Good f) (d : Direction) (r : Readi
     exact (D.realizes_iff sc hit).mp h.2
   · exact D.vacuous live _
 
-/-- Search direction and output normal form can be chosen separately. -/
-def chooseTable (budget : Nat) :=
-  if D.horn .low then D.search .low
-  else if D.horn .high then D.search .high
-  else match D.plan budget with
-    | some q => D.byPlan q
-    | none => D.search .low
-
-theorem chosen {budget : Nat} {f : Table p} (yes : D.chooseTable budget = some f) :
-    D.Good f := by
-  unfold chooseTable at yes
-  split at yes
-  · exact D.found yes
-  split at yes
-  · exact D.found yes
-  split at yes
-  · exact D.byPlan_sound yes
-  · exact D.found yes
-
-theorem chooseTable_iff (budget : Nat) :
-    (D.chooseTable budget).isSome ↔ ∃ f, D.Good f := by
-  unfold chooseTable
-  split
-  · exact D.search_iff _
-  split
-  · exact D.search_iff _
-  split
-  · exact D.byPlan_iff _
-  · exact D.search_iff _
-
 def extract (r : Reading) (budget : Nat) (d : Direction) : Option (Terms p) :=
   if D.live r then D.compact d <$> D.chooseTable budget else some (extreme p d)
 
