@@ -73,7 +73,7 @@ theorem checked : Checked Valid (facts 1) empty program := by
   apply (Item.goal_iff ..).mpr
   refine .recursive trivial ⟨_, 0, rfl⟩ ?_ ?_
   · rintro t ⟨n,rfl⟩
-    apply Typed.abs
+    apply Judgment.abs
     intro i
     refine .arm (.inr (.bind _ _)) ?_
     intro Δ bind info

@@ -73,7 +73,7 @@ theorem explicit_iff :
                             unfold limited
                             omega
   · rintro ⟨lo,hi⟩
-    apply Typed.abs
+    apply Judgment.abs
     intro i
     refine .arm (.inr (.bind _ _)) ?_
     intro Δ b _

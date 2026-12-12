@@ -90,7 +90,7 @@ theorem generated (ok : valid ρ (gen labels G c Γ e t)) :
     have result := ((TypeExpr.data d.tag (rename args d.result)).equal_iff t ρ).mp ok.1
     rw [TypeExpr.eval,rename_val] at result
     rw [← result]
-    refine Typed.ctor (k := d.ctor) (val (point ρ args) d.result) (point ρ args)
+    refine Judgment.ctor (k := d.ctor) (val (point ρ args) d.result) (point ρ args)
       ⟨rfl,(change_all ..).mp ((tests_iff ..).mp ok.2.1)⟩ ?_
     intro i
     have field := ih i (c := false) (t := (d.field i).apply args) (ρ := ρ) (Γ := Γ)
@@ -103,7 +103,7 @@ theorem generated (ok : valid ρ (gen labels G c Γ e t)) :
     cases t with
     | arr s t =>
       rw [erase,TypeExpr.eval]
-      apply Typed.abs
+      apply Judgment.abs
       intro i
       rw [gen] at ok
       exact clause_ok ((each_iff _ ρ).mp ok i) (rejected (e := body i))

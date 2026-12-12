@@ -73,7 +73,7 @@ theorem step_typed (order : n ≤ m) (rep : Fits s.w n) (lo : 0 ≤ i) (go : i �
 
 theorem loop_typed (order : n ≤ m) (rep : Fits s.w n) (lo : 0 ≤ i) :
     Typed plain true (scope A n m) (s.shadow loop) (.arr (.int i) (.int 0)) := by
-  apply Typed.abs
+  apply Judgment.abs
   intro j
   refine .arm (.inr (.bind 0 _)) ?_
   intro Δ bind _

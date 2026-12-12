@@ -19,7 +19,7 @@ theorem promote (typed : Typed inv c Γ e t) : Typed inv true Γ e t := by
   | abs _ _ _ _ _ _ _ ih =>
     cases typed with
     | abs arms =>
-      apply Typed.abs
+      apply Judgment.abs
       intro i
       cases arms i with
       | arm fit check =>
@@ -77,7 +77,7 @@ theorem onArrows_typed {ρ : Val} {a : Annotation}
     cases a with
     | arr a b =>
       simp only [onArrows, holds_each] at ok
-      apply Typed.abs
+      apply Judgment.abs
       intro i
       exact arm_typed (fun _ _ _ => (gen_iff ..).mp) (fun _ _ _ => (gen_iff ..).mp)
         (fun _ => ih i) (ok i)

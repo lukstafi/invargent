@@ -72,7 +72,7 @@ theorem pack_iff :
                 simp [pick,lx,rx] at eq nonpos bound
                 exact ⟨by omega,bound⟩
   · rintro ⟨nonpos,bound⟩
-    apply Typed.abs
+    apply Judgment.abs
     intro i
     refine .arm (.inr (.bind 0 _)) ?_
     intro Δ bind _
@@ -121,7 +121,7 @@ private theorem extract {Δ} (b : Pat.Binds (pattern 0) seed Δ) :
 
 theorem match_typed (Γ : Env) (s : Config) :
     Typed plain false Γ (s.shadow branches) (.arr seed (.int 0)) := by
-  apply Typed.abs
+  apply Judgment.abs
   intro i
   have split : i = 0 ∨ i = 1 := by omega
   rcases split with rfl | rfl

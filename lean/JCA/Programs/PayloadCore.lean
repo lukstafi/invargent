@@ -72,7 +72,7 @@ theorem typed_iff (v : Triple P.rank) : HasType P symbols a Γ inv v ↔ Safe a 
       exact ⟨(clause_iff P symbols a Γ inv false _ _).mp (arms 0),
         (clause_iff P symbols a Γ inv true _ _).mp (arms 1)⟩
   · intro ok
-    apply Typed.abs
+    apply Judgment.abs
     intro j
     apply (clause_iff P symbols a Γ inv _ _ _).mpr
     cases Core.row j

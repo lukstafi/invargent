@@ -6,11 +6,13 @@ open Formula
 /-- Strengthening the premises on actual arguments preserves a derivation.
     This lets definitions checked on the first attempt coexist with those
     that needed a retry. -/
-theorem Typed.strengthen {weak strong : Invariant} (entails : ∀ t, strong t → weak t)
-    {c Γ e t} (h : Typed weak c Γ e t) : Typed strong c Γ e t := by
-  induction h using Typed.rec
-    (motive_2 := fun a b Γ p _ l r e s t _ => Clause strong a b Γ p l r e s t)
-    (motive_3 := fun c Γ _ l r e t _ => Guarded strong c Γ l r e t) with
+theorem Judgment.map (target : Mode → Mode) (keep : target .shared = .shared)
+    {weak strong : Invariant} (entails : ∀ t, strong t → weak t)
+    {mode c Γ e t} (h : Judgment weak mode c Γ e t) :
+    Judgment strong (target mode) c Γ e t := by
+  induction h using Judgment.rec
+    (motive_2 := fun m a b Γ p _ l r e s t _ => Branch strong (target m) a b Γ p l r e s t)
+    (motive_3 := fun m c Γ _ l r e t _ => GuardChecks strong (target m) c Γ l r e t) with
   | var h => exact .var h
   | lit n => exact .lit n
   | add _ _ i j => exact .add i j
@@ -21,12 +23,23 @@ theorem Typed.strengthen {weak strong : Invariant} (entails : ∀ t, strong t �
   | assertLe _ _ le _ i j k => exact .assertLe i j le k
   | assertEq _ _ _ i j k => exact .assertEq i j k
   | letIn _ _ i j => exact .letIn i j
+  | shared first types _ fit numeric _ ih jh =>
+    rw [keep] at ih jh ⊢
+    exact .shared first types ih fit numeric jh
   | letRec safe _ sat _ i j => exact .letRec safe i sat j
   | arm fit _ ih =>
     refine .arm fit fun Δ binds facts => ih Δ binds ?_
     intro yes
     exact ⟨entails _ (facts yes).1, fun x hx => entails _ ((facts yes).2 x hx)⟩
   | guards a b _ _ _ i j k => exact .guards a b i j k
+
+theorem Typed.strengthen {weak strong : Invariant} (entails : ∀ t, strong t → weak t)
+    {c Γ e t} (h : Typed weak c Γ e t) : Typed strong c Γ e t :=
+  Judgment.map id rfl entails h
+
+theorem Typed.shared {inv : Invariant} {c Γ e t} (h : Typed inv c Γ e t) :
+    Judgment inv .shared c Γ e t :=
+  Judgment.map (fun _ => .shared) rfl (fun _ h => h) h
 
 end InvarGenT
 

@@ -22,7 +22,7 @@ theorem erase (typed : Typed inv c Γ (s.shadow e) t) : Typed inv c Γ e t := by
   | abs p m l r b il ir ib =>
     cases typed with
     | abs arms =>
-      apply Typed.abs
+      apply Judgment.abs
       intro i
       cases arms i with
       | arm fit body =>
