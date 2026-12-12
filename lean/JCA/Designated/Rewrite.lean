@@ -11,16 +11,16 @@ theorem head_iff {X : Type} (e : Eqn rank X) (x : X) :
   cases e.lhs <;> simp
 
 /-- Data needed to transport either escape convention to a presentation
-    without private names. -/
-structure Rewrite (U : Mask n) (E : Matrix rank n B)
-    (f : Eqn rank (Var n B) → Eqn rank (Var n Empty)) : Prop where
+    over a different type of private names. -/
+structure Rewrite {Y : Type} (U : Mask n) (E : Matrix rank n B)
+    (f : Eqn rank (Var n B) → Eqn rank (Var n Y)) : Prop where
   head : ∀ e ∈ E, ∀ i, e.lhs = hole (.inl i) → (f e).lhs = hole (.inl i)
   right : ∀ e ∈ E, ∀ i, occurs (.inl i) (f e).rhs → occurs (.inl i) e.rhs
   uses : ∀ e ∈ E, ∀ i, Uses (f e) i ↔ Uses e i
   valid : ∀ e ∈ E, Valid U [e] → Valid U [f e]
 
-variable {U K : Mask n} {order : Comparison n} {mode : Rule}
-    {E : Matrix rank n B} {f : Eqn rank (Var n B) → Eqn rank (Var n Empty)}
+variable {Y : Type} {U K : Mask n} {order : Comparison n} {mode : Rule}
+    {E : Matrix rank n B} {f : Eqn rank (Var n B) → Eqn rank (Var n Y)}
 
 def PublicHeads (E : Matrix rank n B) := ∀ e ∈ E, ∃ i, e.lhs = hole (.inl i)
 
@@ -58,7 +58,11 @@ theorem Rewrite.strong (r : Rewrite U E f) (heads : PublicHeads E)
       obtain ⟨g,mg,rfl⟩ := List.mem_map.mp ma
       exact (h.1.2 e m).2 _ ((mem_vars ..).mpr (r.right e m j ((mem_vars ..).mp occ)))
         (List.mem_map.mpr ⟨g,mg,restore g mg j he⟩)
-    · cases x
+    · obtain ⟨a,ma,he⟩ := List.mem_map.mp hit
+      obtain ⟨g,mg,rfl⟩ := List.mem_map.mp ma
+      obtain ⟨_,_,copy⟩ := eq g mg
+      rw [copy] at he
+      cases he
   · intro a hit
     obtain ⟨e,m,rfl⟩ := List.mem_map.mp hit
     exact fun k hk head u hu occ =>
