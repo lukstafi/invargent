@@ -69,3 +69,5 @@ import JCA.Repeated.Literal
 import JCA.Repeated.Pinned
 import JCA.Repeated.Window
 import JCA.Repeated.Turing
+import JCA.Repeated.Veanes
+import JCA.Repeated.Undecidable
