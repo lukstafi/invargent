@@ -63,3 +63,4 @@ import JCA.Tandem.Positions
 import JCA.Tandem.Shape
 import JCA.Tandem.Example
 import JCA.Tandem.Gates
+import JCA.Tandem.Reduction
