@@ -3989,14 +3989,16 @@ let term_of_linear = Contract.term_of_linear
 let norm_num_term = Contract.norm_num_term
 let norm_num_typ = Contract.norm_num_typ
 
+let norm_numeric_atom =
+  let n = norm_num_term in
+  function
+  | NumDefs.Eq (t1, t2, lc) -> NumDefs.Eq (n t1, n t2, lc)
+  | NumDefs.Leq (t1, t2, lc) -> NumDefs.Leq (n t1, n t2, lc)
+  | NumDefs.Opti (t1, t2, lc) -> NumDefs.Opti (n t1, n t2, lc)
+  | NumDefs.Subopti (t1, t2, lc) -> NumDefs.Subopti (n t1, n t2, lc)
+
 let norm_num_atom = function
-  | Terms.A (Num_atom a) ->
-    let n = norm_num_term in
-    Terms.A (Num_atom (match a with
-        | NumDefs.Eq (t1, t2, lc) -> NumDefs.Eq (n t1, n t2, lc)
-        | NumDefs.Leq (t1, t2, lc) -> NumDefs.Leq (n t1, n t2, lc)
-        | NumDefs.Opti (t1, t2, lc) -> NumDefs.Opti (n t1, n t2, lc)
-        | NumDefs.Subopti (t1, t2, lc) -> NumDefs.Subopti (n t1, n t2, lc)))
+  | Terms.A (Num_atom a) -> Terms.A (Num_atom (norm_numeric_atom a))
   | Eqty (t1, t2, lc) -> Eqty (norm_num_typ t1, norm_num_typ t2, lc)
   | atom -> atom
 
@@ -4103,7 +4105,15 @@ let fresh_pat_names used arity =
       else loop (name :: acc) (k + 1) (n - 1) in
   loop [] 1 arity
 
-let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observations =
+let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
+    ~top_elim ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observations =
+  (* A provisional name can disappear when the published scheme solves its
+     equalities. Keep a product factored when a displayed coefficient
+     cannot fit in an OCaml int. *)
+  let scale_num n d = NumDefs.mul (NumDefs.Cst (n, d)) in
+  let name_typ t = subst_typ ~scale_num top_elim (hvsubst_typ nice_sb t) in
+  let name_formula phi =
+    subst_formula ~scale_num top_elim (hvsubst_formula nice_sb phi) in
   (* Derive a local [let rec] scheme from its predicate solution in the raw
      inference-variable space, mirroring [annotate_expr_with_scopes] without
      naming it early, so free variables stay in the hole's scope (#470). *)
@@ -4215,6 +4225,10 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
           | Terms.A (Lattice_atom (LatticeDefs.Eq (t1, t2, _))) -> t1 <> t2
           | Eqty (t1, t2, _) -> t1 <> t2
           | _ -> true) (List.map norm_num_atom phi) in
+    let unique_atoms phi =
+      List.rev (List.fold_left (fun acc a ->
+          if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
+          then acc else a :: acc) [] phi) in
     let scheme_fvs (vs, phi, ty) =
       VarSet.diff (VarSet.union (fvs_typ ty) (fvs_formula phi)) (vars_of_list vs) in
     let simplify_over visible phi =
@@ -4249,11 +4263,8 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
         | Some (atom, (v, t)) ->
           eliminate (subst_formula (VarMap.singleton v (num_term t, dummy_loc))
                        (List.filter (( != ) atom) num)) in
-      let phi = drop_reflexive (eliminate num @ others (subst_formula typ_sb phi)) in
-      let phi = List.fold_left (fun acc a ->
-          if List.exists (fun b -> replace_loc_atom dummy_loc a = replace_loc_atom dummy_loc b) acc
-          then acc else a :: acc) [] phi in
-      let phi = List.rev phi in
+      let phi = unique_atoms
+          (drop_reflexive (eliminate num @ others (subst_formula typ_sb phi))) in
       (* A ground atom, such as a written lattice premise, is kept: no
          variable connects it, yet it may be what decides the hole. *)
       let kept = snd (connected (VarSet.elements visible) ([], phi)) in
@@ -4361,16 +4372,25 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
                 not (List.exists (fun g -> plain g = plain atom) given)) requires
         with Contradiction _ | NoAnswer _ | NumLogic.Projection_limit _
            | Failure _ -> requires in
-    let nice_typ = hvsubst_typ nice_sb and nice = hvsubst_formula nice_sb in
-    let goal = nice_typ goal in
-    let nice_scrut = Option.map nice_typ raw_scrut in
+    let goal = name_typ goal in
+    let nice_scrut = Option.map name_typ raw_scrut in
     let nice_binding b =
       let vs, phi, ty = b.Holes.scheme in
       let bound = vars_of_list vs in
-      let sb_free = VarMap.filter (fun v _ -> not (VarSet.mem v bound)) nice_sb in
-      {b with Holes.scheme = vs, hvsubst_formula sb_free phi, hvsubst_typ sb_free ty} in
+      let free sb = VarMap.filter (fun v _ -> not (VarSet.mem v bound)) sb in
+      let naming = free nice_sb and elim = free top_elim in
+      let phi = hvsubst_formula naming phi and ty = hvsubst_typ naming ty in
+      let phi =
+        if VarMap.is_empty elim then phi
+        else unique_atoms (drop_reflexive (subst_formula ~scale_num elim phi)) in
+      {b with Holes.scheme = vs, phi, subst_typ ~scale_num elim ty} in
     let locals = List.map nice_binding locals in
-    let given = nice given and requires = nice requires in
+    let given = name_formula given and requires = name_formula requires in
+    let given, requires =
+      if VarMap.is_empty top_elim then given, requires
+      else
+        let given = unique_atoms (drop_reflexive given) in
+        given, formula_diff (unique_atoms (drop_reflexive requires)) given in
     (* Name the free variables the answer left unnamed, such as the indices of
        pattern variables and captured local-scheme variables, away from the
        names already shown. Local polymorphic binders are named in the next
@@ -4522,7 +4542,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
     | TCons (n, [Alien (Num_term (NumDefs.Lin (1, 1, v)))])
       when n = integertype && var_sort v = Int_sort -> Some v
     | _ -> None in
-  let render_guard_edit ~entry_num ~raw_locals ~rename_disp comp_raw =
+  let render_guard_edit ~entry_num ~raw_locals ~display_index comp_raw =
     let direct_bindings = List.filter_map (fun b ->
         match b.Holes.scheme with
         | [], _, ty ->
@@ -4554,16 +4574,14 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
           (match find_binding_name v with
            | Some name -> Ok name
            | None ->
-             let disp_v = rename_disp v in
-             Error ("index " ^ var_str disp_v ^
-                    " is not directly bound as an Integer variable in scope"))
+             Error (Format.asprintf "index %a is not directly bound as an Integer variable in scope"
+                      pr_ty (display_index v)))
         | NumDefs.Lin (c, 1, v) when c > 1 ->
           (match find_binding_name v with
            | Some name -> Ok (Printf.sprintf "%d * %s" c name)
            | None ->
-             let disp_v = rename_disp v in
-             Error ("index " ^ var_str disp_v ^
-                    " is not directly bound as an Integer variable in scope"))
+             Error (Format.asprintf "index %a is not directly bound as an Integer variable in scope"
+                      pr_ty (display_index v)))
         | NumDefs.Add ts ->
           let rec map_ok acc = function
             | [] -> Ok (String.concat " + " (List.rev acc))
@@ -4784,13 +4802,12 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
                   | Guard_fails msg -> Some (Holes.Else_fails msg)
                   | Guard_check_undecided msg -> Some (Holes.Else_undecided msg))
                | Some _, None -> None in
-             let rename_disp v =
-               let v' = match VarMap.find_opt v nice_sb with Some u -> u | None -> v in
-               match VarMap.find_opt v' rename with Some u -> u | None -> v' in
-             let disp_sb =
-               let vs = NumDefs.fvs_formula comps_raw in
-               VarSet.fold (fun v acc -> VarMap.add v (rename_disp v) acc) vs VarMap.empty in
-             let comps_shown = List.map (NumDefs.hvsubst_atom disp_sb) comps_raw in
+             let display_index v = norm_num_typ (hvsubst_typ rename (name_typ (TVar v))) in
+             let comps_shown = List.map (fun comp ->
+                 let named = NumDefs.hvsubst_atom nice_sb comp in
+                 let solved = NumDefs.subst_atom ~scale:scale_num num_v_unbox top_elim named in
+                 let shown = NumDefs.hvsubst_atom rename solved in
+                 if solved = named then shown else norm_numeric_atom shown) comps_raw in
              let shown_locals = List.filter (fun b -> b.Holes.local) outer_report.Holes.bindings in
              let ordered_vars =
                let acc = ref [] in
@@ -4818,7 +4835,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
                     None, Some "else branch is unreachable"
                   | None | Some Holes.Else_checks ->
                     (match render_guard_edit ~entry_num:entry_num_raw
-                             ~raw_locals ~rename_disp single_raw with
+                             ~raw_locals ~display_index single_raw with
                      | Ok s -> Some s, None
                      | Error msg -> None, Some msg))
                | _ ->
@@ -4879,7 +4896,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false) ~ite
                       let extra =
                         subst_formula arm_sep.cnj_typ local_preconds
                         @ sep_formula arm_sep @ others arm_given in
-                      let body_atoms = body_phi @ hvsubst_formula nice_sb extra in
+                      let body_atoms = body_phi @ name_formula extra in
                       match check_conjunction_sat ~check_cfalse:true ~bound_base:true
                               empty_q body_atoms with
                       | Ok _ -> true
@@ -8140,14 +8157,21 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 recursive_answer_full ~written ~drop_implied_written:(pat_loc = None)
                   ~rigid_params:rp ~rigid_preconds:rpre bvs loc chi_id solution) in
             let scheme = lazy (let _, _, _, _, typ_sch = Lazy.force answer_tuple in typ_sch) in
+            let top_naming = lazy (
+              let _, _, more_sb, _, (vs, phi, ty) = Lazy.force answer_tuple in
+              let names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
+              let elim =
+                if is_rigid_top then VarMap.empty
+                else VarMap.filter (fun v _ -> v <> delta && not (VarSet.mem v names)) more_sb in
+              names, elim) in
             let finished = lazy (
               let elim_extypes = concat_map (!) elim_cells in
-              let nice_sb, sb_res, more_sb, sb, ((vs, phi, ty) as typ_sch) = Lazy.force answer_tuple in
+              let nice_sb, sb_res, more_sb, sb, typ_sch = Lazy.force answer_tuple in
               (* Report-only inference for an item with a split retains an
                  unresolved result variable; plain holes and completed code
                  keep #261 unchanged. *)
               if not generalizes && not reports_split then refuse_generalization loc (x, typ_sch);
-              let top_names = add_vars vs (VarSet.union (fvs_formula phi) (fvs_typ ty)) in
+              let top_names, top_elim = Lazy.force top_naming in
               let paired_packages = conditional_package_witness ~gamma:p.ctx.gamma ~name:x
                   ~scheme:typ_sch ~body:e ~opened:elim_extypes !paired_openings in
               let test_packages = if paired_packages = [] then [] else
@@ -8155,9 +8179,6 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let on_letrec, get_locals =
                 if rigid_without_chi then None, (fun () -> [])
                 else make_local_solved_collector ~res_sb:sb ~chi_sb:sb_chi local_written in
-              let top_elim =
-                if is_rigid_top then VarMap.empty
-                else VarMap.filter (fun v _ -> v <> delta && not (VarSet.mem v top_names)) more_sb in
               let e, scopes =
                 annotate_expr_with_scopes ?on_letrec ~top_elim q sb sb_chi nice_sb top_names e in
               let pkg_ws = package_witnesses !package_openings q sb scopes elim_extypes in
@@ -8202,10 +8223,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 | None -> []
                 | Some recorded ->
                   let nice_sb, _, _, sb, typ_sch = Lazy.force answer_tuple in
+                  let _, top_elim = Lazy.force top_naming in
                   let constructors =
                     constructors_of ~committed:(snd (Proposer.results driver))
                       ~all_decls:declarations in
-                  hole_reports ?guard_solver ~solved_packages ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
+                  hole_reports ?guard_solver ~solved_packages ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
                     ~constructors q sb sb_chi nice_sb !recorded) in
             Solved_letrec {
               packages;
@@ -8577,7 +8599,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                     let constructors =
                       constructors_of ~committed:(snd (Proposer.results driver))
                         ~all_decls:declarations in
-                    hole_reports ?guard_solver ~solved_packages ~item:(item_name_of_pat p_pat) ~scheme:top_sch
+                    hole_reports ?guard_solver ~solved_packages ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
                       ~written:(defsig <> None) ~constructors
                       q sb_raw sb_chi nice_sb !recorded) in
               let solved =
