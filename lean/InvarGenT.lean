@@ -95,3 +95,4 @@ import InvarGenT.Shared.Packet
 import InvarGenT.Shared.Intersection
 import InvarGenT.Shared.Countermodel
 import InvarGenT.Shared.Exact
+import InvarGenT.Shared.Intervals
