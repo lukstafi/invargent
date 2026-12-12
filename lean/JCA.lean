@@ -146,3 +146,4 @@ import JCA.Counter.Complete
 import JCA.Counter.Hypotheses
 import JCA.Counter.Reduction
 import JCA.Counter.Rows
+import JCA.RationalWire.Minimal
