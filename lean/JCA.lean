@@ -105,3 +105,4 @@ import JCA.PurePin.Count
 import JCA.PurePin.Blocks
 import JCA.PurePin.Instance
 import JCA.PurePin.Position
+import JCA.PurePin.Exact
