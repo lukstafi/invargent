@@ -9319,8 +9319,8 @@ let rec run : ∀i,j,x[0≤i ∧ i≤%d ∧ 0≤x ∧ x≤1]. (Integer i, Intege
            (match prior with r when 1 <= r && r <= hi -> assert false | _ -> 0)
 test (let p = run (%d,2) (S (S Z)) in observe p)
 |} hi_i lower hi_i lower test_i in
-        (* With 0 <= i <= 1, no implied equalities arise; bounded integer cover
-           in common_result_check admits Exclude_bands with the written domain. *)
+        (* With 0 <= i <= 1, bounded integer cover rules out the guard
+           without implied equalities or a narrower written domain. *)
         let sigs1, annot1 = infer_source (make_source 1 1 6) in
         let actual1 = Terms.pr_to_str Terms.pr_typscheme (List.assoc "run" sigs1) in
         assert_bool actual1 (contains actual1 "0 ≤ i ∧ i ≤ 1");

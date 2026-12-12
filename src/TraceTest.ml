@@ -390,6 +390,14 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
                     InvarGenTTest.contains l " separator=0 " &&
                     has_time l) lat_lines);
 
+    "integer-impossible guards settle on the first solve (#321)" >:: (fun () ->
+        List.iter (fun file ->
+            let _, lines = Trace.capture (fun () -> infer_fixture file) in
+            let solves = List.filter (starts_with "TRACE solve ") lines in
+            assert_equal ~msg:file ~printer:string_of_int 1 (List.length solves);
+            assert_has_line ~msg:file (starts_with "TRACE solve converged pass=2 ") solves)
+          ["lattice_guard"; "fractional_guard_result"; "joint_native_guard"]);
+
     "guarded search trace separates separator rows, candidate validations, and attempts" >:: (fun () ->
         let saved_timeout = !GuardBudget.abd_timeout_count in
         let _, lines =

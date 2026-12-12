@@ -26,6 +26,13 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
 
   val extend : ?charge_label:string -> Sort.solver_state -> Terms.sep_formula -> Sort.solver_state
 
+  (** Reject false premises and solve type equations under the state's substitution. *)
+  val solve_premise : Quantifier.t -> Sort.solver_state -> Terms.formula -> Terms.sep_formula
+
+  (** Check the remaining sorts of a solved premise. A bounded integer
+      check that runs out of work leaves the premise potentially live. *)
+  val satisfiable_sorted : Terms.sep_formula -> bool
+
   val satisfiable :
     ?charge_label:string ->
     Quantifier.t -> Sort.solver_state -> Terms.formula -> Sort.solver_state
