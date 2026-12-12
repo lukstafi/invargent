@@ -45,3 +45,9 @@ import JCA.Restricted.FlatSolver
 import JCA.Restricted.Diagonal
 import JCA.Restricted.Residual
 import JCA.Restricted.Raw
+import JCA.Restricted.Spine
+import JCA.Restricted.Separate
+import JCA.Restricted.Marker
+import JCA.Restricted.Unroll
+import JCA.Restricted.Tie
+import JCA.Restricted.Disjoint
