@@ -12,23 +12,15 @@
  (action
   (run python3 -B -W error::ResourceWarning test_check_api_index.py)))
 
-; `dune build @pdf` rebuilds the PDFs with TeXmacs and copies them into doc/.
-; Each rule declares no targets so `dune build @all` skips it even where
-; TeXmacs is installed; `(universe)` ensures reruns restore deleted outputs
-; (trading away incremental caching on `@pdf`).
-
+; No targets, so @all still works without TeX. Rebuild on request so a
+; deleted manual reappears. The frozen design PDF stays as checked in.
 (rule
  (alias pdf)
- (deps (universe) (sandbox always) invargent-article.tm invargent.tm biblio.bib)
+ (deps (universe) (sandbox always) invargent-manual.tex invargent.tex)
  (action
   (progn
-   (run texmacs -c invargent-article.tm invargent.pdf -q)
-   (run sh %{dep:copy-to-source.sh} %{workspace_root} invargent.pdf))))
-
-(rule
- (alias pdf)
- (deps (universe) (sandbox always) invargent-manual-article.tm invargent-manual.tm)
- (action
-  (progn
-   (run texmacs -c invargent-manual-article.tm invargent-manual.pdf -q)
+   (run latexmk -pdf -interaction=nonstopmode -halt-on-error
+    -outdir=. -auxdir=. invargent.tex)
+   (run latexmk -lualatex -interaction=nonstopmode -halt-on-error
+    -outdir=. -auxdir=. invargent-manual.tex)
    (run sh %{dep:copy-to-source.sh} %{workspace_root} invargent-manual.pdf))))
