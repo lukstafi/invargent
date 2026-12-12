@@ -15,3 +15,5 @@ import JCA.BitPins.Profiles
 import JCA.BitPins.Threshold
 import JCA.BitPins.Edges
 import JCA.BitPins.Packet
+import JCA.BitPins.Meter
+import JCA.BitPins.Run
