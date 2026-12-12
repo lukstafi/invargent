@@ -49,3 +49,5 @@ import JCA.LocalSlots.Single
 import JCA.LocalSlots.Codes
 import JCA.LocalSlots.Decode
 import JCA.LocalSlots.Ranked
+import JCA.LocalSlots.Compiler
+import JCA.LocalSlots.Rates

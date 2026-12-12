@@ -41,42 +41,41 @@ theorem small (n : Nat) : Decision.height (fallback P n) ≤ n+1 := by
 namespace Key
 variable (A : Key r k p)
 
-open Classical in
-noncomputable def restore (c : Code k p) : P.Term (Fin (rank k p c)) :=
-  if h : ∃ s, A.label s = c then
-    node (.original h.choose) (fun j => hole (Fin.cast (congrArg (rank k p) h.choose_spec) j))
-  else fallback P _
+def restore (c : Code k p) : P.Term (Fin (rank k p c)) :=
+  match A.read c.1 with
+  | none => fallback P _
+  | some s =>
+    if h : r s = rank k p c then node (.original s) (fun j => hole (Fin.cast h j))
+    else fallback P _
 
 theorem recover (s : S) : A.restore P (A.label s) = node (rank := P.rank) (.original s) hole := by
-  have h : ∃ t, A.label t = A.label s := ⟨s,rfl⟩
-  rw [restore,dif_pos h]
-  have aux (t) (e : A.label t = A.label s) :
-      (node (rank := P.rank) (.original t)
-        (fun j => hole (Fin.cast (congrArg (rank k p) e) j))) =
-      node (rank := P.rank) (.original s) hole := by
-    have he := A.inj _ _ (congrArg Prod.fst e)
-    subst t
-    rfl
-  exact aux _ h.choose_spec
+  rw [restore,show A.read (A.label s).1 = some s from A.back s]
+  simp only [dif_pos (show r s = rank k p (A.label s) from rfl)]
+  rfl
 
 theorem includes (c : Code k p) (j : Fin (rank k p c)) : occurs j (A.restore P c) := by
   rw [restore]
   split
+  · exact present ..
+  split
   · rename_i h
-    have e := congrArg (rank k p) h.choose_spec
-    refine ⟨Fin.cast e.symm j,?_⟩
+    refine ⟨Fin.cast h.symm j,?_⟩
     exact Fin.ext rfl
   · exact present ..
 
 theorem short (c : Code k p) : Decision.height (A.restore P c) ≤ p + 2 := by
+  have low := Nat.le_trans (Ranked.small P (rank k p c))
+    (Nat.succ_le_succ (Nat.le_of_lt c.2.isLt))
   rw [restore]
+  split
+  · exact low
   split
   · rw [← Decision.height_iff]
     intro j
     trivial
-  · exact Nat.le_trans (Ranked.small ..) (Nat.succ_le_succ (Nat.le_of_lt c.2.isLt))
+  · exact low
 
-noncomputable def down : Frames (A.rename P).rank P.rank where
+def down : Frames (A.rename P).rank P.rank where
   frame
     | .original c => A.restore P c
     | .tag => node .tag hole

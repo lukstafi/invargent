@@ -1,5 +1,6 @@
 import JCA.LocalSlots.Cost
 import JCA.LocalSlots.Single
+import JCA.LocalSlots.Rates
 import JCA.LocalSlots.Uniform
 import JCA.Restricted.Probe
 
@@ -62,6 +63,28 @@ theorem trained : Learn.Ready [examplePins.donor] (training 2) :=
 
 theorem converged (k : Nat) (h : 2 ≤ k) : training k = training 2 :=
   Learn.stable _ _ trained h
+
+namespace Universal
+
+def key : Ranked.Key (Colours.rank 2 1) 4 2 :=
+  Ranked.number (Colours.alphabet 2) (by decide) (by rintro (_|_) <;> simp [Colours.rank])
+
+def canonical := packet (key.rename (PinsP 2))
+  (fun x => (key.up (PinsP 2)).term
+    (numbered (PinsP 2).xs (examplePins.scheme 2 (Nat.le_refl _)) x))
+
+def solve (m : Nat) :=
+  match key.solve (PinsP m) [canonical] with
+  | some q => Restricted.check (PinsP m) q
+  | none => false
+
+#guard Packet.check canonical
+#guard key.run (PinsP 3) [canonical]
+#guard solve 3
+#guard !solve 1
+#guard Decision.height (key.restore (PinsP 3) (3,2)) == 3
+
+end Universal
 
 namespace Hidden
 

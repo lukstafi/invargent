@@ -1,4 +1,4 @@
-import JCA.LocalSlots.Transport
+import JCA.LocalSlots.Labels
 
 namespace JCA.LocalSlots.Ranked
 open Programs Pattern Branching
@@ -19,18 +19,16 @@ def syms (k p : Nat) : Roster (Code k p) :=
 
 structure Key (r : S → Nat) (k p : Nat) where
   id : S → Fin k
-  inj : ∀ a b, id a = id b → a = b
   small : ∀ s, r s ≤ p
+  read : Fin k → Option S
+  back : ∀ s, read (id s) = some s
 
 def number [DecidableEq S] (a : Roster S) (len : a.items.length ≤ k)
     (arity : ∀ s, r s ≤ p) : Key r k p where
   id s := Fin.castLE len (Restricted.lookup a s)
-  inj := by
-    intro s t h
-    apply a.key_inj
-    rw [← Restricted.lookup_key,← Restricted.lookup_key]
-    exact Fin.ext (congrArg (@Fin.val k) h)
   small := arity
+  read i := a.items[i.val]?
+  back s := lookup _ _ (a.complete s)
 
 namespace Key
 variable (A : Key r k p) (P : Program r X)
