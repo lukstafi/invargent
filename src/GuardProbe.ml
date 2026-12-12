@@ -103,6 +103,11 @@ let () =
     print_endline "\"untranslated\""
   | Checker.Rejected {refuted; _} ->
     print_endline (if refuted then "\"refuted\"" else "\"undecided\"")
-  | (Report_toplevel _ | Contradiction _ | NoAnswer _) as exn ->
+  (* Solver startup and communication errors carry no source location.
+     They invalidate the run, even if other fixtures have already passed. *)
+  | Report_toplevel (_, None) as exn ->
+    Format.eprintf "%a@." pr_exception exn;
+    exit 2
+  | (Report_toplevel (_, Some _) | Contradiction _ | NoAnswer _) as exn ->
     Format.eprintf "%a@." pr_exception exn;
     print_endline "\"inference_failed\""

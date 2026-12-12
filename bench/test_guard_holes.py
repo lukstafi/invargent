@@ -42,6 +42,11 @@ test (match 0 with _ when 0 <= 1 -> True | _ -> True)
         site, = gh.probe("baseline", ROW, MAXIMUM)
         self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("accepted", "b <= a"))
 
+    def test_missing_solver_aborts_the_run(self):
+        row = ["example", "sprint", "-check_solver missing-guard-solver", "", ""]
+        with self.assertRaisesRegex(RuntimeError, "Checker: .*missing-guard-solver"):
+            gh.probe("baseline", row, MAXIMUM)
+
     def test_clause_conjunction(self):
         source = """external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
 let f : ∀n. Integer n → Integer 0 = function
