@@ -13,6 +13,7 @@ import InvarGenT.Multi.Replay
 import InvarGenT.Multi.Envelope
 import InvarGenT.Multi.Best
 import InvarGenT.Multi.ForcedJoin
+import InvarGenT.Multi.JoinDepth
 
 /-!
 # Simultaneous scoped witnesses for lattice indices

@@ -11,7 +11,7 @@ def extra : Edge schema :=
 
 def forced : Task schema := {joint with goals := extra :: joint.goals}
 
-private def maxOutside : Point schema :=
+def maxOutside : Point schema :=
   ⟨⟨bits schema.k (fun i => decide (i ≥ 3)),by decide⟩,fun _ => true⟩
 
 /-- Among points missing all three lower generators, the largest
