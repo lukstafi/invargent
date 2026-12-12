@@ -27,15 +27,22 @@ def states (qs : Binary.Cover Q) (alphabet : Binary.Cover A) : Binary.Cover (Sta
 def sweep : Command (State Q A) A := .test false .drainR (fun _ => .drainL)
 
 def respond : Option (Q × A × Dir) → Command (State Q A) A
-  | none => sweep
+  | none => .stop
   | some (q,a,.left) => .push true a (.turn q)
   | some (q,a,.stay) => .push true a (.main q)
   | some (q,a,.right) => .push false a (.main q)
 
 variable (M : Machine Q A)
 
+/-- A missing transition branches directly to the shared drain.
+    Its scan state can be left without outgoing edges. -/
+def dispatch (q : Q) (a : A) : State Q A :=
+  match M.next q a with
+  | none => .drainL
+  | some _ => .scan q a
+
 def code : State Q A → Command (State Q A) A
-  | .main q => .test true (.scan q M.blank) (.scan q)
+  | .main q => .test true (dispatch M q M.blank) (dispatch M q)
   | .scan q a => respond (M.next q a)
   | .turn q => .test false (.resume q M.blank) (.resume q)
   | .resume q a => .push true a (.main q)

@@ -15,7 +15,7 @@ theorem Dir.cost_range (d : Dir) : 2 ≤ d.cost ∧ d.cost ≤ 4 := by
 variable {Q A : Type} (M : Machine Q A) (qs : Binary.Cover Q) (alphabet : Binary.Cover A)
 
 def scanned (x : Window Q A) : Config (State Q A) A :=
-  ⟨.scan x.state (Window.top M.blank x.right),x.left,x.right.tail⟩
+  ⟨dispatch M x.state (Window.top M.blank x.right),x.left,x.right.tail⟩
 
 theorem scan (x : Window Q A) :
     Step (compile M qs alphabet) (pack x) (scanned M x) := by
@@ -25,8 +25,13 @@ theorem scan (x : Window Q A) :
 
 theorem respond_step (x : Window Q A) (y : Config (State Q A) A) :
     Step (compile M qs alphabet) (scanned M x) y ↔
-      (respond (Window.read M x)).exec x.left x.right.tail = some y :=
-  step_iff _ _ _ _ _
+      (match Window.read M x with
+        | none => sweep
+        | some t => respond (some t)).exec x.left x.right.tail = some y := by
+  rw [step_iff]
+  unfold scanned
+  simp only [dispatch, Window.read]
+  cases e : M.next x.state (Window.top M.blank x.right) <;> simp [code,e]
 
 /-- A left move first puts the written symbol back, then transfers
     the left top (blank on underflow) onto the right stack. -/
