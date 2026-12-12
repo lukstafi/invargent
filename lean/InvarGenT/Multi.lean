@@ -37,3 +37,6 @@ import InvarGenT.Multi.Family
 import InvarGenT.Multi.Tight
 import InvarGenT.Multi.Certificate
 import InvarGenT.Multi.CheckerExamples
+import InvarGenT.Multi.Direct
+import InvarGenT.Multi.Stabilize
+import InvarGenT.Multi.DirectCorrect
