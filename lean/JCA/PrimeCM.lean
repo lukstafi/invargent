@@ -2,3 +2,4 @@ import JCA.PrimeCM.Machine
 import JCA.PrimeCM.Layout
 import JCA.PrimeCM.Flow
 import JCA.PrimeCM.Multiply
+import JCA.PrimeCM.Divide
