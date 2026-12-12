@@ -7729,12 +7729,19 @@ class InvargentRevScopeTest(unittest.TestCase):
                  contextlib.redirect_stdout(io.StringIO()), \
                  contextlib.redirect_stderr(io.StringIO()):
                 rc = parity_tally.main(["--no-build", "--out", main_out, "demo"])
-            self.assertEqual(rc, 0)
-            real_main = os.path.join(repo, "bench", "run-b", "parity.csv")
-            self.assertTrue(os.path.isfile(real_main))
-            self.assertFalse(os.path.exists(os.path.join(outside, "run-b")))
-            header, _, _ = evaluate.read_csv_with_header(real_main)
-            self.assertEqual(evaluate.parse_header_meta(header)["invargent"], head)
+                self.assertEqual(rc, 0)
+                real_main = os.path.join(repo, "bench", "run-b", "parity.csv")
+                self.assertTrue(os.path.isfile(real_main))
+                self.assertFalse(os.path.exists(os.path.join(outside, "run-b")))
+                header, _, _ = evaluate.read_csv_with_header(real_main)
+                self.assertEqual(evaluate.parse_header_meta(header)["invargent"], head)
+
+                # Run a second time while bench/run-b/parity.csv already exists so
+                # invargent_rev() exercises _repo_relpath() exclusion through the symlink.
+                rc2 = parity_tally.main(["--no-build", "--out", main_out, "demo"])
+                self.assertEqual(rc2, 0)
+                header2, _, _ = evaluate.read_csv_with_header(real_main)
+                self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
 
 
 class TestSetupSh(unittest.TestCase):
