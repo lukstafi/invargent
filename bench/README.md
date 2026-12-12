@@ -57,6 +57,17 @@ The driver replaces one guard at a time with `?`. It splices the report's single
 
 An index-only report gives a condition without a source edit. A failed `else` check has its own row outcome. An undecided guard, `else` check or edited program counts as undecided, as does a process timeout at a site. The totals list unreached holes, unsolved definitions and unavailable reports separately. A solver startup or communication error stops the run.
 
+At `b354fb21` on `minix-amd-linux`, 236 of 250 originals passed. Inference failed on 13 and one was untranslated. Of the 236, 113 had a numeric guard. The run predates #590.
+
+| Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
+|---|---:|---:|---:|---:|---:|
+| `if` | 170 | 1 | 1 | 0 | 1 |
+| `eif` | 56 | 0 | 0 | 7 | 0 |
+| `when` | 61 | 6 | 6 | 3 | 0 |
+| Total | 287 | 7 | 7 | 10 | 1 |
+
+Of the other 269 sites, 115 had no report available, 38 lay in definitions inference could no longer solve, and 114 yielded no guard. One needed no guard and one failed the `else` check. In `avl_tree_merge3_annotated`, the checker accepted `ht1 <= ht2' + 2` in place of `ht1 <= ht2'+2 && ht2' <= ht1+2`.
+
 ## What the CHC solvers are asked
 
 `invargent -horn` writes the problem InvarGenT solves, as constrained Horn clauses in SMT-LIB 2. It starts from the answer the checker of #16 has accepted.
