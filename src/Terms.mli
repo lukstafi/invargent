@@ -561,7 +561,9 @@ val preserving_fresh_ids : (unit -> 'a) -> 'a
 
 val catches_all : ('a, 'b) clause -> bool
 val pr_export_pat : (bool * string) list -> Format.formatter -> pat -> unit
-val pr_pat_with : (cns_name -> string) -> Format.formatter -> pat -> unit
+val pr_pat_with :
+  ?cns_ty:(cns_name -> string option) ->
+  (cns_name -> string) -> Format.formatter -> pat -> unit
 val pr_pat : Format.formatter -> pat -> unit
 
 type ('a, 'b) pr_expr_annot =
@@ -580,6 +582,7 @@ val pr_expr :
   ?export_if:(string * string * string) ->
   ?export_bool:((bool * string) list) ->
   ?export_cns:(cns_name -> string) ->
+  ?export_cns_ty:(cns_name -> string option) ->
   ?export_progseq:(string * string * string) ->
   ?export_runtime_failure:string ->
   ?branch_result_type:('b -> bool) ->

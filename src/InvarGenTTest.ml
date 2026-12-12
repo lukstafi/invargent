@@ -3305,30 +3305,33 @@ let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
       assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
         (not (contains arity_ml "assert false"));
       (* 4. Different datatypes declared upfront before conflicting datacons K:
-         emitted OCaml keeps distinct constructors so discarded K True still types. *)
+         emitted OCaml disambiguates shadowed uses with type constraints while
+         keeping constructor names intact for external let definitions. *)
       let _, upfront_annot = infer_source ~check:true {|
-datatype A
+datatype A : type
 datatype B
-datacons K : Bool ⟶ A
+datacons K : ∀a. a ⟶ A a
 let ok : Bool = let _ = K True in True
 datacons K : Bool * Bool ⟶ B
+external let ext_b : B = "K (true, false)"
 let mk_b : B = K (True, False)
 |} in
       ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (ok = true); ignore mk_b"
+                ~run_suffix:"let () = assert (ok = true); ignore ext_b; ignore mk_b"
                 upfront_annot);
-      (* 5. Same-datatype constructor shadowing emits distinct OCaml constructors
-         in one variant and uses each according to its declaration point. *)
+      (* 5. Same-datatype constructor shadowing renames earlier shadowed
+         declarations and keeps the latest K unmangled for external let. *)
       let _, same_dt_annot = infer_source ~check:true {|
 datatype T
 datacons K : T
 let t0 : T = K
 datacons K : Bool ⟶ T
 let t1 : T = K True
+external let t2 : T = "K false"
 let f : T → Bool = fun t -> match t with | K x -> x | _ -> False
 |} in
       ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (f t0 = false); assert (f t1 = true)"
+                ~run_suffix:"let () = assert (f t0 = false); assert (f t1 = true); assert (f t2 = false)"
                 same_dt_annot);
       (* 6. User-redeclared datatype Bool with True/False must not lower to OCaml
          built-in true/false or if-then-else. *)
