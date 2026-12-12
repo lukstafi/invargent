@@ -1733,6 +1733,29 @@ let tests = "NumLogic" >::: [
          ~alternatives:[numeric_formula "0≤l ∧ l≤0" @ numeric_formula "x≤l ∧ l≤x+1"]
          ~keys ~witnesses ~admissions:[frac_post]
          ~post:[] (numeric_formula "0≤n ∧ n≤1")));
+  "#604: numeric obligations respect witness scope and integer parity" >:: (fun () ->
+    let v name = VNam (Int_sort, name) in
+    let m, n, k, j = v "m", v "n", v "k", v "j" in
+    let q = make_q ~unis:[n; j] [m; n; k; j] in
+    let nf s = if s = "" then [] else numeric_formula s in
+    let specializes premise body =
+      let can_elim r w = not (q.uni_v w) && q.cmp_v w r = Right_of in
+      specializes_rigid ~max_rows:8192 q ~is_rigid:q.uni_v ~can_elim
+        (nf premise) (nf body) in
+    assert_bool "chained calls supply the inputs of both packages"
+      (not (specializes "0≤n ∧ n≤m ∧ 0≤j ∧ j≤k" "m=0 ∧ k=n"));
+    assert_bool "an outer index cannot depend on a hidden index" (specializes "" "m=n");
+    assert_bool "a local index can copy a hidden index" (not (specializes "" "k=n"));
+    assert_bool "a local alias cannot narrow its source" (specializes "k=n" "k=1");
+    assert_bool "a bound follows from the opening" (not (specializes "n≤m" "n≤m"));
+    assert_bool "an unrelated flexible parameter may be constrained"
+      (not (specializes "n≤1" "m=0"));
+    assert_bool "a hidden integer may be odd" (specializes "" "2 k=n");
+    assert_bool "a fixed even index has a half" (not (specializes "n=2" "2 k=n"));
+    let implies = implies_projected ~max_rows:8192 ~keep_vars:(VarSet.singleton n) in
+    assert_bool "projection retains parity" (not (implies [] (nf "2 k=n")));
+    assert_bool "an integral definition is enough" (implies [] (nf "k=n+1"));
+    assert_bool "a rational half always exists" (implies [] (nf "2 x=n")));
   "#128: quantified_clauses_valid handles alternating prefixes and guarded sibling clauses" >:: (fun () ->
     let v name = VNam (Int_sort, name) in
     let vs names = vars_of_list (List.map v names) in

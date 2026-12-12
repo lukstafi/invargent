@@ -828,6 +828,61 @@ let check_num_inhabited ~max_rows loc cnj =
                            "Could not witness satisfiability of numeric precondition",
                            None, loc))
 
+(* Eliminate integer indices only through sort-correct definitions. Rational
+   projection of [2 k = n] would otherwise forget that [n] must be even. *)
+let entails_exists ~max_rows ~hidden premise goal =
+  let st = satisfiable_exn ~max_rows premise in
+  let implies = implies_cnj ~max_rows st in
+  if VarSet.is_empty hidden then implies goal
+  else
+    let keep = VarSet.diff (fvs_formula goal) hidden in
+    let keep = VarSet.union keep (fvs_formula premise) in
+    let _, _, rest = separate_subst empty_q ~keep ~apply:true (premise @ goal) in
+    let remaining = VarSet.inter hidden (fvs_formula rest) in
+    if VarSet.is_empty remaining then implies rest
+    else VarSet.for_all (fun v -> var_sort v = Num_sort) remaining
+         && List.exists implies (project_exists ~max_rows ~vars:remaining rest)
+
+let implies_projected ~max_rows ~keep_vars premise goal =
+  if goal = [] then true else
+  let keep = VarSet.union keep_vars (fvs_formula premise) in
+  let hidden = VarSet.diff (fvs_formula goal) keep in
+  try entails_exists ~max_rows ~hidden premise goal with
+  | Projection_limit _ | Nonlinear_elimination -> false
+  | Failure msg when msg = "int_of_big_int" -> false
+
+let specializes_rigid ~max_rows q ~is_rigid ~can_elim premise body =
+  let rigid = VarSet.filter is_rigid (fvs_formula (premise @ body)) in
+  if VarSet.is_empty rigid || body = [] then false
+  else
+    (* A later local linked to a witness by a premise can already carry
+       its value. Solving [k = 1] in the premise [k = n] would silently
+       specialize [n]. Earlier inputs of the package remain flexible. *)
+    let atoms = formula_of_sort premise in
+    let protected =
+      VarSet.fold (fun r acc ->
+          let _, linked = Terms.connected [r] ([], atoms) in
+          let locals = VarSet.filter (fun v -> q.cmp_v v r = Right_of)
+              (Terms.fvs_formula linked) in
+          VarSet.union locals acc)
+        rigid rigid in
+    let touches a = not (VarSet.is_empty (VarSet.inter protected (fvs_atom a))) in
+    (* A package can mention its input before the body supplies it. Use
+       the same definition in the opening and the body, provided that no
+       outer variable would acquire a dependency on an inner witness. *)
+    let sb, _, _ = separate_subst q ~keep:protected ~apply:false body in
+    let sb = VarMap.filter (fun v (t, _) ->
+        VarSet.for_all (fun r -> not (VarSet.mem r protected) || can_elim r v)
+          (Terms.fvs_typ t)) sb in
+    let premise = subst_formula sb premise and body = subst_formula sb body in
+    let required, visible = List.partition touches body in
+    let premise = visible @ premise in
+    let hidden =
+      VarSet.filter (fun v ->
+          not (VarSet.mem v protected) && VarSet.for_all (fun r -> can_elim r v) rigid)
+        (VarSet.diff (fvs_formula required) (fvs_formula premise)) in
+    not (entails_exists ~max_rows ~hidden premise required)
+
 let refutes_recursive_step ?max_rows ~params ~guard step =
   Terms.preserving_fresh_ids @@ fun () ->
   let guard = List.filter (fun a ->

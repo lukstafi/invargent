@@ -10492,6 +10492,26 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           [] live_return_mismatch;
         assert_cli_rejects_without_hint ~expect:"term abduction failed"
           ["-allow_dead_code"] live_return_mismatch);
+      "#604: dead-arm numeric obligations use the bounds of hidden indices" >:: (fun () ->
+        let consume bound =
+          tag_decls ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ Hidden\n" ^
+          "external let check : ∀k[" ^ bound ^ " ≤ k]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with B -> True | A -> (match h with Wrap x -> check x)" in
+        assert_cli_dead_arm_hint (consume "0");
+        assert_cli_dead_arm_located_refusal
+          ~expect:"cannot specialize opened existential witness" (consume "1");
+        assert_cli_dead_arm_hint (tag_decls ^ "let g = match B with B -> 0 | A -> 1");
+        (* Both inner branches constrain the same argument. *)
+        let shared second =
+          tag_decls ^
+          "external let zero : Integer 0 → Bool = \"fun _ -> true\"\n" ^
+          "external let one : Integer 1 → Bool = \"fun _ -> true\"\n" ^
+          "let g t y = match B with B -> True | A -> " ^
+          "(match t with True -> zero y | False -> " ^ second ^ " y)" in
+        assert_cli_dead_arm_hint (shared "zero");
+        assert_cli_dead_arm_located_refusal ~expect:"Contradiction in num" (shared "one"));
       "#544: dead-arm validation merges equivalent order and lattice compatibility groups" >:: (fun () ->
         let ctors_9 decl_fn =
           String.concat "\n" (List.init 9 (fun i -> decl_fn (i + 1))) ^ "\n" in
