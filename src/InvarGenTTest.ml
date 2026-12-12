@@ -29,6 +29,302 @@ let signature_tokens text =
 let equal_signature_tokens a b =
   signature_tokens a = signature_tokens b
 
+type linear_addend =
+  | Add_cst of int * int
+  | Add_lin of int * int * string
+
+(* Round-trip verifier for printed [.gadti] signatures (#546).
+
+   Boundary (fail-closed):
+   - Reads every [val], [external], and [external val] item parsed by
+     [InvarGenT.parse_signature], slicing each item's exact source span from
+     its parser location and verifying its optional doc-comment and header
+     tokens before reprinting its [typ_scheme] with [Terms.pr_typscheme].
+   - Canonicalizes only three benign parser/printer normalizations on both
+     target and reprinted token streams:
+     1. Order of comma-separated binders in [∃v1, ..., vk] headers.
+     2. Order of addends in flat linear [+] sums bounded by delimiter tokens.
+     3. Pivot choice in flat linear [Opti]/[Subopti] guard atoms
+        ([v ≤ max (a1, a2)], [min (a1, a2) ≤ v], [v = min/max (a1, a2)]).
+   - Deliberately does not normalize parentheses, arrows, tuples, type
+     constructors, [∀] binders, nonlinear [*] products, [Eqty]/order/lattice
+     atoms, or [datacons] declarations (whose result indices [extract_datatyp]
+     desugars). *)
+let lident_of_token = function
+  | Parser.LIDENT_ABCRST s
+  | Parser.LIDENT_NUMERIC s
+  | Parser.LIDENT_RESERVED s
+  | Parser.LIDENT_OPQ s
+  | Parser.LIDENT_EFGH s -> Some s
+  | _ -> None
+
+(* Fail-closed token canonicalizer for [check_signature_roundtrip] (#546).
+   Normalizes only:
+   1. Order of comma-separated binders in [∃v1, ..., vk] headers.
+   2. Order of addends in flat linear [+] sums bounded by delimiter tokens.
+   3. Pivot choice in flat linear [Opti]/[Subopti] guard atoms
+      ([v ≤ max (a1, a2)], [min (a1, a2) ≤ v], [v = min/max (a1, a2)]). *)
+let canonicalize_scheme_tokens tokens =
+  let take_linear_addend = function
+    | Parser.LPAREN :: Parser.INT n :: Parser.SLASH :: Parser.INT d
+      :: Parser.RPAREN :: Parser.LIDENT_NUMERIC v :: rest
+      when n <> 0 && d > 1 ->
+      Some (Add_lin (n, d, v), rest)
+    | Parser.LPAREN :: Parser.INT n :: Parser.SLASH :: Parser.INT d
+      :: Parser.RPAREN :: rest
+      when n <> 0 && d > 1 ->
+      Some (Add_cst (n, d), rest)
+    | Parser.INT n :: Parser.LIDENT_NUMERIC v :: rest
+      when n <> 0 && n <> 1 && n <> -1 ->
+      Some (Add_lin (n, 1, v), rest)
+    | Parser.MINUS :: Parser.LIDENT_NUMERIC v :: rest ->
+      Some (Add_lin (-1, 1, v), rest)
+    | Parser.LIDENT_NUMERIC v :: rest ->
+      Some (Add_lin (1, 1, v), rest)
+    | Parser.INT n :: rest ->
+      Some (Add_cst (n, 1), rest)
+    | _ -> None in
+  let negate_addend = function
+    | Add_cst (n, d) ->
+      if n = min_int then None else Some (Add_cst (-n, d))
+    | Add_lin (n, d, v) ->
+      if n = min_int then None else Some (Add_lin (-n, d, v)) in
+  let tokens_of_addend = function
+    | Add_cst (n, 1) -> [Parser.INT n]
+    | Add_cst (n, d) ->
+      [Parser.LPAREN; Parser.INT n; Parser.SLASH; Parser.INT d; Parser.RPAREN]
+    | Add_lin (1, 1, v) -> [Parser.LIDENT_NUMERIC v]
+    | Add_lin (-1, 1, v) -> [Parser.MINUS; Parser.LIDENT_NUMERIC v]
+    | Add_lin (n, 1, v) -> [Parser.INT n; Parser.LIDENT_NUMERIC v]
+    | Add_lin (n, d, v) ->
+      [Parser.LPAREN; Parser.INT n; Parser.SLASH; Parser.INT d; Parser.RPAREN;
+       Parser.LIDENT_NUMERIC v] in
+  let tokens_of_sorted_sum addends =
+    let rec join = function
+      | [] -> [Parser.INT 0]
+      | [a] -> tokens_of_addend a
+      | a :: rest -> tokens_of_addend a @ (Parser.PLUS :: join rest) in
+    join (List.sort compare addends) in
+  let take_linear_sum toks =
+    match take_linear_addend toks with
+    | None -> None
+    | Some (first, rest) ->
+      let rec loop acc = function
+        | Parser.PLUS :: rest ->
+          (match take_linear_addend rest with
+           | Some (a, rest') -> loop (a :: acc) rest'
+           | None -> None)
+        | rest -> Some (List.rev acc, rest) in
+      loop [first] rest in
+  let take_opti_pivot toks =
+    match take_linear_addend toks with
+    | Some ((Add_lin (n, _, _) | Add_cst (n, 1)) as pivot, rest)
+      when (match pivot with Add_lin _ -> n > 0 | Add_cst _ -> n = 0) ->
+      Some (pivot, rest)
+    | _ -> None in
+  let subtract_sums lhs rhs =
+    let lhs = match lhs with [Add_cst (0, 1)] -> [] | _ -> lhs in
+    let rhs = match rhs with [Add_cst (0, 1)] -> [] | _ -> rhs in
+    let neg_rhs = List.fold_right (fun a acc ->
+        match acc, negate_addend a with
+        | Some xs, Some na -> Some (na :: xs)
+        | _ -> None) rhs (Some []) in
+    Option.map (fun neg -> lhs @ neg) neg_rhs in
+  let canonicalize_opti_atom atom_toks =
+    let take_pair = function
+      | Parser.LPAREN :: rest ->
+        (match take_linear_sum rest with
+         | Some (a1, Parser.COMMA :: rest) ->
+           (match take_linear_sum rest with
+            | Some (a2, [Parser.RPAREN]) -> Some (a1, a2)
+            | _ -> None)
+         | _ -> None)
+      | _ -> None in
+    let emit_subopti t1 t2 =
+      match t1, t2 with
+      | Some s1, Some s2 ->
+        Some ([Parser.MIN; Parser.LPAREN]
+              @ tokens_of_sorted_sum s1
+              @ [Parser.COMMA]
+              @ tokens_of_sorted_sum s2
+              @ [Parser.RPAREN; Parser.LESSEQUAL; Parser.INT 0])
+      | _ -> None in
+    let emit_opti t1 t2 =
+      match t1, t2 with
+      | Some s1, Some s2 ->
+        Some ([Parser.INT 0; Parser.EQUAL; Parser.MAX; Parser.LPAREN]
+              @ tokens_of_sorted_sum s1
+              @ [Parser.COMMA]
+              @ tokens_of_sorted_sum s2
+              @ [Parser.RPAREN])
+      | _ -> None in
+    match atom_toks with
+    | Parser.MIN :: Parser.LPAREN :: rest ->
+      (match take_linear_sum rest with
+       | Some (a1, Parser.COMMA :: rest) ->
+         (match take_linear_sum rest with
+          | Some (a2, Parser.RPAREN :: Parser.LESSEQUAL :: rhs_toks) ->
+            (match take_opti_pivot rhs_toks with
+             | Some (rhs, []) ->
+               emit_subopti (subtract_sums a1 [rhs]) (subtract_sums a2 [rhs])
+             | _ -> None)
+          | _ -> None)
+       | _ -> None)
+    | _ ->
+      (match take_opti_pivot atom_toks with
+       | Some (lhs, Parser.LESSEQUAL :: Parser.MAX :: rest) ->
+         (match take_pair rest with
+          | Some (a1, a2) ->
+            emit_subopti (subtract_sums [lhs] a1) (subtract_sums [lhs] a2)
+          | None -> None)
+       | Some (lhs, Parser.EQUAL :: Parser.MIN :: rest) ->
+         (match take_pair rest with
+          | Some (a1, a2) ->
+            emit_opti (subtract_sums [lhs] a1) (subtract_sums [lhs] a2)
+          | None -> None)
+       | Some (lhs, Parser.EQUAL :: Parser.MAX :: rest) ->
+         (match take_pair rest with
+          | Some (a1, a2) ->
+            emit_opti (subtract_sums a1 [lhs]) (subtract_sums a2 [lhs])
+          | None -> None)
+       | _ -> None) in
+  let take_ex_binders toks =
+    let rec loop acc = function
+      | tok :: Parser.COMMA :: rest when lident_of_token tok <> None ->
+        loop (tok :: acc) rest
+      | tok :: ((Parser.LBRACKET | Parser.DOT) :: _ as rest)
+        when lident_of_token tok <> None ->
+        Some (List.rev (tok :: acc), rest)
+      | _ -> None in
+    loop [] toks in
+  let split_bracket_contents toks =
+    let rec loop depth acc = function
+      | [] -> None
+      | Parser.RBRACKET :: rest when depth = 0 -> Some (List.rev acc, rest)
+      | Parser.LBRACKET :: rest -> loop (depth + 1) (Parser.LBRACKET :: acc) rest
+      | Parser.RBRACKET :: rest -> loop (depth - 1) (Parser.RBRACKET :: acc) rest
+      | tok :: rest -> loop depth (tok :: acc) rest in
+    loop 0 [] toks in
+  let split_conjuncts toks =
+    let rec loop depth cur acc = function
+      | [] -> List.rev (List.rev cur :: acc)
+      | Parser.LOGAND :: rest when depth = 0 ->
+        loop 0 [] (List.rev cur :: acc) rest
+      | Parser.LBRACKET :: rest ->
+        loop (depth + 1) (Parser.LBRACKET :: cur) acc rest
+      | Parser.RBRACKET :: rest ->
+        loop (max 0 (depth - 1)) (Parser.RBRACKET :: cur) acc rest
+      | tok :: rest -> loop depth (tok :: cur) acc rest in
+    loop 0 [] [] toks in
+  let is_sum_start_prev = function
+    | None -> true
+    | Some (Parser.LPAREN | Parser.COMMA | Parser.LBRACKET
+           | Parser.LOGAND | Parser.LESSEQUAL | Parser.EQUAL) -> true
+    | Some _ -> false in
+  let is_sum_end_next = function
+    | [] -> true
+    | (Parser.RPAREN | Parser.COMMA | Parser.RBRACKET
+      | Parser.LOGAND | Parser.LESSEQUAL | Parser.EQUAL) :: _ -> true
+    | _ -> false in
+  let rec canonicalize_tokens prev = function
+    | [] -> []
+    | Parser.EX :: rest ->
+      (match take_ex_binders rest with
+       | Some (binders, after) ->
+         let sorted = List.sort compare binders in
+         let rec intersperse = function
+           | [] -> []
+           | [b] -> [b]
+           | b :: bs -> b :: Parser.COMMA :: intersperse bs in
+         let emitted = Parser.EX :: intersperse sorted in
+         let last = List.hd (List.rev emitted) in
+         emitted @ canonicalize_tokens (Some last) after
+       | None -> Parser.EX :: canonicalize_tokens (Some Parser.EX) rest)
+    | Parser.LBRACKET :: rest ->
+      (match split_bracket_contents rest with
+       | Some (inside, after) ->
+         let atoms = split_conjuncts inside in
+         let canon_atoms = List.map (fun atom ->
+             match canonicalize_opti_atom atom with
+             | Some canon -> canon
+             | None -> canonicalize_tokens None atom) atoms in
+         let rec join_and = function
+           | [] -> []
+           | [a] -> a
+           | a :: rest -> a @ (Parser.LOGAND :: join_and rest) in
+         (Parser.LBRACKET :: join_and canon_atoms)
+         @ (Parser.RBRACKET :: canonicalize_tokens (Some Parser.RBRACKET) after)
+       | None ->
+         Parser.LBRACKET :: canonicalize_tokens (Some Parser.LBRACKET) rest)
+    | (tok :: rest) as all ->
+      if is_sum_start_prev prev then
+        match take_linear_sum all with
+        | Some (addends, after)
+          when List.length addends >= 2 && is_sum_end_next after ->
+          let emitted = tokens_of_sorted_sum addends in
+          let last = List.hd (List.rev emitted) in
+          emitted @ canonicalize_tokens (Some last) after
+        | _ -> tok :: canonicalize_tokens (Some tok) rest
+      else tok :: canonicalize_tokens (Some tok) rest in
+  canonicalize_tokens None tokens
+
+let check_signature_roundtrip ?filename label content =
+  let strip_val_header docu kind item_name tokens =
+    let tokens = match docu, tokens with
+      | Some doc, Parser.DOCUCOMMENT d :: rest when d = doc -> Some rest
+      | None, tokens -> Some tokens
+      | Some _, _ -> None in
+    match tokens with
+    | None -> None
+    | Some tokens ->
+      (match kind, tokens with
+       | Aux.Left _, Parser.EXTERNAL :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | Aux.Right _, Parser.EXTERNAL :: Parser.LIDENT_RESERVED "val"
+                      :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | Aux.Right _, Parser.LIDENT_RESERVED "val" :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | _ -> None) in
+  Terms.reset_state ();
+  Fun.protect ~finally:Terms.reset_state (fun () ->
+      let lexbuf = Lexing.from_string content in
+      Option.iter (Lexing.set_filename lexbuf) filename;
+      match InvarGenT.parse_signature lexbuf with
+      | items ->
+        List.filter_map (function
+            | Terms.PrimVal (docu, item_name, sch, kind, loc) ->
+              let start = loc.Defs.beg_pos.Lexing.pos_cnum in
+              let stop = loc.Defs.end_pos.Lexing.pos_cnum in
+              if start < 0 || stop < start || stop > String.length content then
+                Some (Printf.sprintf "%s (%s): invalid source span %d..%d"
+                        label item_name start stop)
+              else
+                let raw = String.sub content start (stop - start) in
+                (match strip_val_header docu kind item_name (signature_tokens raw) with
+                 | None ->
+                   Some (Printf.sprintf "%s (%s): unexpected item header in %S"
+                           label item_name raw)
+                 | Some target_tokens ->
+                   let reprinted = Terms.pr_to_str Terms.pr_typscheme sch in
+                   let target_canon = canonicalize_scheme_tokens target_tokens in
+                   let reprinted_canon =
+                     canonicalize_scheme_tokens (signature_tokens reprinted) in
+                   if target_canon = reprinted_canon then None
+                   else
+                     Some (Printf.sprintf
+                             "%s (%s): reprinted scheme differs\n  target:    %s\n  reprinted: %s"
+                             label item_name (String.trim raw) reprinted))
+            | Terms.OrderDecl _ | Terms.LatticeDecl _ | Terms.TypConstr _
+            | Terms.PrimTyp _ | Terms.ValConstr _ -> None
+            | Terms.LetVal _ | Terms.LetRecVal _ ->
+              Some (label ^ ": unexpected let item in parsed signature")) items
+      | exception Defs.Report_toplevel (msg, loc) ->
+        let place = match loc with
+          | None -> label
+          | Some loc -> Format.asprintf "%a" Defs.pr_loc loc in
+        [place ^ " " ^ msg])
+
 let example_path = TestFixtures.example_path
 let floor_path = TestFixtures.fixture_path "bench/floor"
 let floor_dir () = TestFixtures.fixture_dir "bench/floor" ""
@@ -497,6 +793,13 @@ let check_and_run ?expect_output annot =
           | exception exn -> ignore (Unix.close_process_in ic); raise exn in
         assert_equal (Unix.WEXITED 0) (Unix.close_process_in ic);
         assert_equal ~printer:Fun.id expected output)
+
+let uses_for name annot =
+  List.concat_map (function
+      | Terms.ILetVal (_, _, _, _, _, ch, _, _)
+      | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
+        List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
+      | _ -> []) annot
 
 let contains = Aux.contains
 
@@ -3676,27 +3979,17 @@ let tests =
           |> List.sort String.compare in
         assert_bool "expected .gadti.target fixtures in examples/" (targets <> []);
         let saved_file = !Defs.current_file_name in
-        let parse_errors = List.filter_map (fun file ->
+        let parse_errors = List.concat_map (fun file ->
             let name = Filename.chop_suffix file suffix in
             if Sys.int_size <> 63 && Hashtbl.find_opt golden_targets name = Some true
-            then None
+            then []
             else (
-              Terms.reset_state ();
               let path = Filename.concat dir file in
+              let content = input_file path in
               Defs.current_file_name := file;
               Fun.protect ~finally:(fun () ->
-                  Defs.current_file_name := saved_file;
-                  Terms.reset_state ()) (fun () ->
-                  match In_channel.with_open_text path (fun input ->
-                      let lexbuf = Lexing.from_channel input in
-                      Lexing.set_filename lexbuf path;
-                      ignore (InvarGenT.parse_signature lexbuf)) with
-                  | () -> None
-                  | exception Defs.Report_toplevel (msg, loc) ->
-                    let place = match loc with
-                      | None -> file
-                      | Some loc -> Format.asprintf "%a" Defs.pr_loc loc in
-                    Some (place ^ " " ^ msg)))) targets in
+                  Defs.current_file_name := saved_file) (fun () ->
+                  check_signature_roundtrip ~filename:path file content))) targets in
         let orphans = List.filter_map (fun file ->
             let name = Filename.chop_suffix file suffix in
             if Hashtbl.mem golden_targets name then None else Some file) targets in
@@ -3704,6 +3997,119 @@ let tests =
           parse_errors
           @ List.map (fun file -> file ^ ": no golden test case compares this target") orphans in
         assert_equal ~printer:(String.concat "\n") [] errors);
+      "#546: signature round-trip check catches silent precedence misparses" >:: (fun () ->
+        let assert_roundtrip_ok label sig_text =
+          assert_equal ~msg:label ~printer:(String.concat "\n")
+            [] (check_signature_roundtrip label sig_text) in
+        let assert_silent_misparse label expected_item sig_text =
+          (* Confirm the broken signature parses silently first, then verify
+             the reprint comparison catches the regrouped scheme. *)
+          Terms.reset_state ();
+          Fun.protect ~finally:Terms.reset_state (fun () ->
+              ignore (InvarGenT.parse_signature (Lexing.from_string sig_text)));
+          match check_signature_roundtrip label sig_text with
+          | [] ->
+            assert_failure (label ^ ": expected reprint mismatch, but check passed")
+          | errs ->
+            let combined = String.concat "\n" errs in
+            assert_bool
+              (Printf.sprintf "%s: expected mismatch for %s, got:\n%s"
+                 label expected_item combined)
+              (contains combined ("(" ^ expected_item ^ "): reprinted scheme differs")) in
+        (* Real motivating fixture (#519 / #546): removing the parens around
+           rowMax's function element inside the returned pair still parses as a
+           five-argument function returning a pair, and must fail the sweep.
+           Locate the parens by token position so formatting changes cannot
+           break the mutation. *)
+        let rowmax_ok = input_file (example_path "liquid_gauss_rowMax_2" ^ ".gadti.target") in
+        assert_roundtrip_ok "liquid_gauss_rowMax_2 intact" rowmax_ok;
+        let rowmax_broken =
+          let buf = Lexing.from_string rowmax_ok in
+          let rec lex acc = match Lexer.token buf with
+            | Parser.EOF -> List.rev acc
+            | tok -> lex ((Lexing.lexeme_start buf, tok) :: acc) in
+          let rec find_rowmax = function
+            | (_, Parser.LIDENT_RESERVED "val")
+              :: (_, Parser.LIDENT_ABCRST "rowMax")
+              :: (_, Parser.COLON) :: rest -> rest
+            | _ :: rest -> find_rowmax rest
+            | [] -> assert_failure "val rowMax not found in liquid_gauss_rowMax_2.gadti.target" in
+          let rec find_inner_open = function
+            | (_, Parser.LPAREN) :: (open_pos, Parser.LPAREN) :: rest ->
+              let rec find_close depth = function
+                | (close_pos, Parser.RPAREN) :: (_, Parser.COMMA) :: _ when depth = 0 ->
+                  open_pos, close_pos
+                | (_, Parser.LPAREN) :: rest -> find_close (depth + 1) rest
+                | (_, Parser.RPAREN) :: rest when depth > 0 -> find_close (depth - 1) rest
+                | _ :: rest -> find_close depth rest
+                | [] -> assert_failure "matching inner ')' not found in rowMax" in
+              find_close 0 rest
+            | _ :: rest -> find_inner_open rest
+            | [] -> assert_failure "parenthesized pair element '((' not found in rowMax" in
+          let open_pos, close_pos = find_inner_open (find_rowmax (lex [])) in
+          String.sub rowmax_ok 0 open_pos
+          ^ String.sub rowmax_ok (open_pos + 1) (close_pos - open_pos - 1)
+          ^ String.sub rowmax_ok (close_pos + 1) (String.length rowmax_ok - close_pos - 1) in
+        assert_silent_misparse "liquid_gauss_rowMax_2 unparenthesized arrow in pair"
+          "rowMax" rowmax_broken;
+        (* Unparenthesized arrow in a unary constructor wrapping a tuple. *)
+        assert_roundtrip_ok "unary constructor wrapping tuple of arrow"
+          "datatype Box : type\nval f : ∀a, b, c. Box (((a → b), c))";
+        assert_silent_misparse "unparenthesized arrow in Box tuple" "f"
+          "datatype Box : type\nval f : ∀a, b, c. Box (a → b, c)";
+        (* Multi-argument constructor with parenthesized arrow arguments. *)
+        assert_roundtrip_ok "multi-arg constructor with arrows"
+          "datatype Pair : type * type\nval f : ∀a, b, c. Pair ((a → b), (b → c))";
+        (* Right-associated arrow with redundant parens vs left-associated arrow. *)
+        assert_roundtrip_ok "left-associated arrow"
+          "val f : ∀a, b, c. (a → b) → c";
+        assert_silent_misparse "redundant parens on right-associated arrow" "f"
+          "val f : ∀a, b, c. a → (b → c)";
+        (* Unparenthesized tuple containing an existential. *)
+        assert_roundtrip_ok "parenthesized tuple with existential"
+          "val f : ∀b. (∃a.a, b)";
+        assert_silent_misparse "unparenthesized tuple with existential" "f"
+          "val f : ∀b. ∃a.a, b";
+        (* Redundant parens around a linear sum stay caught. *)
+        assert_silent_misparse "redundant parens around linear sum" "f"
+          "val f : ∀n. Integer ((n + 1))";
+        (* Guard formulas: Eqty regrouping, expanded constant products, and
+           redundant parens in a retained nonlinear product stay caught. *)
+        assert_silent_misparse "Eqty with unparenthesized arrow in tuple" "f"
+          "val f : ∀a, b, c[a = (b → c, b)]. a → b";
+        assert_silent_misparse "constant product over parenthesized sum" "f"
+          "val f : ∀i, k, n[2 * (i + k) = n]. Integer i → Integer k → Integer n";
+        assert_roundtrip_ok "retained nonlinear product"
+          "val f : ∀i, k, n[i*(k + n) = n]. Integer i → Integer k → Integer n";
+        assert_silent_misparse "redundant parens in retained nonlinear product" "f"
+          "val f : ∀i, k, n[i * ((k + n)) = n]. Integer i → Integer k → Integer n";
+        (* Allowed benign normalizations and all val/external header forms pass. *)
+        assert_roundtrip_ok "headers, doc comments, and allowed normalizations"
+          "(** doc *)\n\
+           datatype T : int\n\
+           external raw : ∀i, k, n[i + k + 1 ≤ n]. Integer (n + k + i) → T n\n\
+           external val prim : ∀i, k, n[i = max (2 k + n, k + n + 19)]. Integer i → Bool\n\
+           (** val doc *)\n\
+           val f : ∀i, k, n. Integer i → ∃n, k[0 ≤ n ∧ n ≤ k ∧ i ≤ max (2 k + n, k + n + 19)]. (Integer n, Integer k)";
+        (* Extremum canonicalization equates equivalent pivots and distinguishes
+           different constants and Opti vs Subopti (#546). *)
+        let canon s = canonicalize_scheme_tokens (signature_tokens s) in
+        let sub_i = "[i ≤ max (2 k + n, k + n + 19)]" in
+        let sub_n = "[min (-2 k + i, -k + i + -19) ≤ n]" in
+        let sub_n_20 = "[min (-2 k + i, -k + i + -20) ≤ n]" in
+        assert_equal ~msg:"skew_floor Subopti pivots compare equal"
+          (canon sub_i) (canon sub_n);
+        assert_bool "Subopti rejects constant change 19 -> 20 across pivots"
+          (canon sub_i <> canon sub_n_20);
+        let opt_i = "[i = max (2 k + n, k + n + 19)]" in
+        let opt_n = "[n = min (i + -2 k, i + -k + -19)]" in
+        let opt_n_20 = "[n = min (i + -2 k, i + -k + -20)]" in
+        assert_equal ~msg:"Opti pivots compare equal"
+          (canon opt_i) (canon opt_n);
+        assert_bool "Opti rejects constant change 19 -> 20 across pivots"
+          (canon opt_i <> canon opt_n_20);
+        assert_bool "Subopti and Opti stay distinct"
+          (canon sub_i <> canon opt_i));
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
@@ -11198,12 +11604,6 @@ external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
 let bad_wrap = function WrapJoin x -> consume x
 |});
       "#317: local let rec call witnesses for order and lattice schemes" >:: (fun () ->
-        let uses_for name annot =
-          List.concat_map (function
-              | Terms.ILetVal (_, _, _, _, _, ch, _, _)
-              | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
-                List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
-              | _ -> []) annot in
         let local_ord_src = {|
 order Low ≤ Mid ≤ High
 datatype Level : order
@@ -11249,6 +11649,11 @@ let rec outer_lat : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
         check_and_run annot_l;
         assert_equal ~msg:"expected 2 local let rec lattice call witnesses for h"
           ~printer:string_of_int 2 (List.length (uses_for "h" annot_l));
+        if selected_search () = InvarGenT.New_search then begin
+          let sig_l = Format.asprintf "%a" Terms.pr_signature annot_l in
+          assert_bool ("expected outer_lat at A ≤ e alone (#541), got:\n" ^ sig_l)
+            (contains sig_l "val outer_lat : ∀e[A ≤ e]. Cap e → Bool")
+        end;
         (* Unsatisfiable local let rec order call still fails closed. *)
         assert_rejects "unsatisfiable local let rec order call rejected" Order_abduction {|
 order Low ≤ High
@@ -11258,6 +11663,132 @@ let bad_local_bot =
   let rec h : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = fun _ -> True in
   h LBot
 |});
+      "#541: native lattice abduction preserves local existential joins and meets" >:: (fun () ->
+        let check_new_sig ~name ~expected src =
+          let sigs, annot = infer_source ~search:InvarGenT.New_search src in
+          check_and_run annot;
+          let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+          assert_bool
+            (Printf.sprintf "#541 %s: expected %s, got %s" name expected actual)
+            (equal_signature_tokens expected actual) in
+        let lat_head = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+external let need_a : ∀e[A ≤ e]. Cap e → Bool = "fun _ -> true"
+external let widen_ab : ∀e, f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = "fun _ -> CTop"
+external let force_top : Cap ⊤ → Bool = "fun _ -> true"
+external let same_cap : ∀e. Cap e → Cap e → Bool = "fun _ _ -> true"
+|} in
+        (* Inhabitation alone (h never called), rigid and flexible. *)
+        check_new_sig ~name:"outer_lat_nocall" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_nocall : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  True
+|});
+        check_new_sig ~name:"outer_lat_nocall" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_nocall : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  True
+|});
+        (* Result forced to Cap ⊤ still leaves outer_lat at A ≤ e alone. *)
+        check_new_sig ~name:"outer_lat_force_top" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_force_top : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  force_top (h x)
+|});
+        check_new_sig ~name:"outer_lat_force_top" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_force_top : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  force_top (h x)
+|});
+        (* Unannotated outer definition and unannotated direct call keep minimal bounds. *)
+        check_new_sig ~name:"outer_lat_unannot" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_unannot = fun x ->
+  let _ = need_a x in
+  let rec h = fun y -> widen_ab y in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"direct_widen_bare" ~expected:"∀e. Cap e → Bool"
+          (lat_head ^ {|
+let rec direct_widen_bare = fun x ->
+  let _ = widen_ab x in True
+|});
+        (* Dual meet: f <= e /\ f <= B witnessed by f = e meet B under e <= A alone. *)
+        let meet_head = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CBot : Cap ⊥
+external let make_cap_below_ab : ∀e[e ≤ A ∧ e ≤ B]. Bool → Cap e = "fun _ -> CBot"
+|} in
+        check_new_sig ~name:"outer_meet" ~expected:"∀e[e ≤ A]. Cap e → Bool"
+          (meet_head ^ {|
+let rec outer_meet : ∀e[e ≤ A]. Cap e → Bool = fun x ->
+  let rec h : ∀f[f ≤ e ∧ f ≤ B]. Cap e → Cap f = fun _ -> make_cap_below_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_meet" ~expected:"∀e[e ≤ A]. Cap e → Bool"
+          (meet_head ^ {|
+let rec outer_meet : ∀e[e ≤ A ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[f ≤ e ∧ f ≤ B]. Cap e → Cap f = fun _ -> make_cap_below_ab True in
+  let _ = h x in True
+|});
+        (* Converse control: consuming h x at Cap e legitimately requires B ≤ e. *)
+        let outer_cap_e_rigid = lat_head ^ {|
+let rec outer_cap_e : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  same_cap x (h x)
+|} in
+        assert_rigid_refuses ~search:InvarGenT.New_search
+          ~expected_name:"outer_cap_e" ~expected_atom:"B ≤ e" outer_cap_e_rigid;
+        check_new_sig ~name:"outer_cap_e" ~expected:"∀e[B ≤ e ∧ A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_cap_e : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  same_cap x (h x)
+|});
+        (* Upper-bounded join: f <= C with A <= C, B <= C requires e <= C, not B <= e. *)
+        let need_c_head = {|
+lattice A ≤ C, B ≤ C
+datatype Cap : lattice
+datacons CC : Cap C
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CC"
+|} in
+        assert_rigid_refuses ~search:InvarGenT.New_search
+          ~expected_name:"outer_need_c" ~expected_atom:"e ≤ C"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        (* Unsatisfiable local scheme still fails closed. *)
+        assert_rejected "unsatisfiable local lattice join rejected" Lattice_abduction (fun () ->
+            ignore (infer_source ~search:InvarGenT.New_search {|
+lattice A, B, C
+datatype Cap : lattice
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> Obj.magic 0"
+let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|})));
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
@@ -11309,6 +11840,61 @@ let bad_local_bot =
          "lattice A ≤ Top\n\
           datatype Cap : lattice\n\
           external let need_a : ∀e[A ≤ e]. Cap e → Bool = \"fun _ -> true\"\n" in
+       let cap_var = function
+         | Terms.TCons (Terms.CNam "Cap", [arg]) -> Terms.var_of_typ arg
+         | _ -> None in
+       let check_cap_leq_scheme ~label ~enclosing ~in_scope ((i_vs, i_phi, i_ty) as sch) =
+         let g_in = match i_vs with
+           | [g] -> g
+           | _ -> assert_failure (label ^ ": expected single binder in "
+                                  ^ Terms.pr_to_str Terms.pr_typscheme sch) in
+         assert_bool (label ^ ": binder must differ from enclosing " ^ Defs.var_str enclosing)
+           (g_in <> enclosing);
+         (match i_ty with
+          | Terms.Fun (a, r) when cap_var a = Some g_in && cap_var r = Some g_in -> ()
+          | _ -> assert_failure (label ^ ": unexpected arrow "
+                                 ^ Terms.pr_to_str Terms.pr_typscheme sch));
+         let has_leq = List.exists (function
+             | Terms.A (Terms.Lattice_atom (LatticeDefs.Leq (LatticeDefs.LVar l, LatticeDefs.LVar r, _))) ->
+               l = g_in && r = enclosing
+             | _ -> false) i_phi in
+         assert_bool (label ^ ": expected guard " ^ Defs.var_str g_in ^ " ≤ " ^ Defs.var_str enclosing
+                      ^ " in " ^ Terms.pr_to_str Terms.pr_typscheme sch) has_leq;
+         let unbound, _ = Terms.letrec_scope ~in_scope sch in
+         assert_bool (label ^ ": expected zero lr_witnesses") (Defs.VarSet.is_empty unbound);
+         g_in in
+       let check_542_outer_inner ~guard_suffix =
+         let src =
+           Printf.sprintf
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e%s]. Cap f → Cap f = fun y -> y in x\n"
+             guard_suffix in
+         List.iter (fun search ->
+             let _, annot = infer_source ~search src in
+             InvarGenT.check_annotated annot;
+             let e_out, g_in = match List.find_map (function
+                 | Terms.ILetRecVal (_, "outer",
+                                     Terms.Lam (_, [(_, _, Terms.Letrec (_, (inner_sch, _, _),
+                                                                         "inner", _, _, _))], _),
+                                     ([e_out], _, _), _, _, _, _) ->
+                   Some (e_out, inner_sch)
+                 | _ -> None) annot with
+               | Some (e_out, inner_sch) ->
+                 let g_in = check_cap_leq_scheme ~label:"inner" ~enclosing:e_out
+                     ~in_scope:(fun v -> v = e_out) inner_sch in
+                 e_out, g_in
+               | None -> assert_failure "unexpected AST shape for outer/inner" in
+             let rendered =
+               compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot in
+             let expected_guard =
+               Printf.sprintf "type %s [%s ≤ %s]."
+                 (Defs.var_str g_in) (Defs.var_str g_in) (Defs.var_str e_out) in
+             assert_bool ("missing well-scoped inner guard " ^ expected_guard ^ " in:\n" ^ rendered)
+               (contains rendered expected_guard);
+             assert_bool ("_ leaked into .ml:\n" ^ rendered) (not (contains rendered "∧ _")))
+           [InvarGenT.Old_search; InvarGenT.New_search] in
        [
          "on_written_schemes:ignore keeps published types" >:: (fun () ->
            List.iter (fun (name, expected, src) ->
@@ -11547,6 +12133,152 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
                      (lat_preamble ^ "let f : ∀e[_]. Cap e → Bool = fun x -> need_a x\n"));
            ignore (infer_source
                      (lat_preamble ^ "let f : ∀e[A ≤ e]. Cap e → Bool = fun x -> need_a x\n")));
+         "#542: rigid local let rec keeps enclosing lattice binder" >:: (fun () ->
+           check_542_outer_inner ~guard_suffix:"");
+         "#542: flexible local let rec exports well-scoped enclosing lattice binder" >:: (fun () ->
+           check_542_outer_inner ~guard_suffix:" ∧ _");
+         "#542: called local let rec checks without unwitnessed lr_witnesses" >:: (fun () ->
+           let called_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in inner x\n" in
+           List.iter (fun search ->
+               let _, annot = infer_source ~search called_src in
+               check_and_run annot;
+               match List.find_map (function
+                   | Terms.ILetRecVal (_, "outer",
+                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
+                                       ([e_out], _, _), _, _, _, _) ->
+                     Some (e_out, in_sch)
+                   | _ -> None) annot with
+               | Some (e_out, in_sch) ->
+                 ignore (check_cap_leq_scheme ~label:"called inner" ~enclosing:e_out
+                           ~in_scope:(fun v -> v = e_out) in_sch)
+               | None -> assert_failure "unexpected AST shape for called outer/inner")
+             [InvarGenT.Old_search; InvarGenT.New_search]);
+         "#542: three-level nested local let rec links mid to outer and inner to mid" >:: (fun () ->
+           let nested3_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x ->\n\
+             \    let rec mid : ∀f[f <= e]. Cap f → Cap f =\n\
+             \      fun y ->\n\
+             \        let rec inner : ∀g[g <= f]. Cap g → Cap g = fun z -> z in y in\n\
+             \    x\n" in
+           List.iter (fun search ->
+               let _, annot = infer_source ~search nested3_src in
+               check_and_run annot;
+               match List.find_map (function
+                   | Terms.ILetRecVal (_, "outer",
+                                       Terms.Lam (_, [(_, _, Terms.Letrec (_, (mid_sch, _, _), "mid",
+                                         Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
+                                         _, _))], _),
+                                       ([e_out], _, _), _, _, _, _) ->
+                     Some (e_out, mid_sch, in_sch)
+                   | _ -> None) annot with
+               | Some (e_out, mid_sch, in_sch) ->
+                 let g_mid = check_cap_leq_scheme ~label:"mid" ~enclosing:e_out
+                     ~in_scope:(fun v -> v = e_out) mid_sch in
+                 let h_in = check_cap_leq_scheme ~label:"inner" ~enclosing:g_mid
+                     ~in_scope:(fun v -> v = e_out || v = g_mid) in_sch in
+                 assert_bool "inner binder must differ from outer binder" (h_in <> e_out)
+               | None -> assert_failure "unexpected AST shape for 3-level nesting")
+             [InvarGenT.Old_search; InvarGenT.New_search]);
+         "#542: non-recursive toplevel let keeps enclosing lattice binder" >:: (fun () ->
+           let nonrec_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in x\n" in
+           check_and_run (snd (infer_source nonrec_src)));
+         "#542: order local let rec keeps enclosing variable bound" >:: (fun () ->
+           let ord_var_src =
+             "order Low <= High\n\
+              datatype Lvl : order\n\
+              let rec outer_o : ∀o[o <= High]. Lvl o → Lvl o =\n\
+             \  fun x -> let rec inner_o : ∀p[p <= o]. Lvl p → Lvl p = fun y -> y in x\n" in
+           let _, annot_o = infer_source ord_var_src in
+           check_and_run annot_o;
+           match List.find_map (function
+               | Terms.ILetRecVal (_, "outer_o",
+                                   Terms.Lam (_, [(_, _, Terms.Letrec (_, ((io_vs, io_phi, _) as io_sch, _, _),
+                                                                       "inner_o", _, _, _))], _),
+                                   ([o_out], _, _), _, _, _, _) ->
+                 Some (o_out, io_vs, io_phi, io_sch)
+               | _ -> None) annot_o with
+           | Some (o_out, [p_in], io_phi, io_sch) when p_in <> o_out ->
+             let has_ord_leq = List.exists (function
+                 | Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.OVar l, OrderDefs.OVar r, _))) ->
+                   l = p_in && r = o_out
+                 | _ -> false) io_phi in
+             assert_bool ("expected inner_o guard " ^ Defs.var_str p_in ^ " ≤ " ^ Defs.var_str o_out
+                          ^ " in " ^ Terms.pr_to_str Terms.pr_typscheme io_sch) has_ord_leq;
+             let unbound, _ = Terms.letrec_scope ~in_scope:(fun v -> v = o_out) io_sch in
+             assert_bool "expected zero lr_witnesses for inner_o" (Defs.VarSet.is_empty unbound)
+           | _ -> assert_failure "unexpected AST shape for outer_o/inner_o");
+         "#542: order local let rec substitutes constant equality bound" >:: (fun () ->
+           let ord_const_src =
+             "order Low <= High\n\
+              datatype Lvl : order\n\
+              let rec outer_c : ∀o[o = High]. Lvl o → Lvl o =\n\
+             \  fun x -> let rec inner_c : ∀p[p <= o]. Lvl p → Lvl p = fun y -> y in x\n" in
+           let _, annot_c = infer_source ord_const_src in
+           check_and_run annot_c;
+           let rendered_c =
+             compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot_c in
+           match List.find_map (function
+               | Terms.ILetRecVal (_, "outer_c",
+                                   Terms.Lam (_, [(_, _, Terms.Letrec (_, ((ic_vs, ic_phi, _) as ic_sch, _, _),
+                                                                       "inner_c", _, _, _))], _),
+                                   ([], _, _), _, _, _, _) ->
+                 Some (ic_vs, ic_phi, ic_sch)
+               | _ -> None) annot_c with
+           | Some ([p_in], ic_phi, ic_sch) ->
+             let has_const_bound = List.exists (function
+                 | Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.OVar v, OrderDefs.Const "High", _))) ->
+                   v = p_in
+                 | _ -> false) ic_phi in
+             assert_bool ("expected inner_c guard " ^ Defs.var_str p_in ^ " ≤ High in "
+                          ^ Terms.pr_to_str Terms.pr_typscheme ic_sch) has_const_bound;
+             let unbound, _ = Terms.letrec_scope ~in_scope:(fun _ -> false) ic_sch in
+             assert_bool "expected zero lr_witnesses for inner_c" (Defs.VarSet.is_empty unbound);
+             let expected_ic =
+               Printf.sprintf "let rec inner_c : (*type %s [%s ≤ High].*)"
+                 (Defs.var_str p_in) (Defs.var_str p_in) in
+             assert_bool ("missing inner_c annotation " ^ expected_ic ^ " in:\n" ^ rendered_c)
+               (contains rendered_c expected_ic)
+           | _ -> assert_failure "unexpected AST shape for outer_c/inner_c");
+         "#542: multi-variable equality with shadowed local binder" >:: (fun () ->
+           let shadow_eq_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e, f[e = f ∧ e <= A]. Cap e → Cap f → Cap e =\n\
+             \  fun x y -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun z -> z in x\n" in
+           check_and_run (snd (infer_source shadow_eq_src)));
+         "#542: inferred local let rec preserves outer lattice variable" >:: (fun () ->
+           let inferred_local_src =
+             "lattice A, B\n\
+              datatype Cap : lattice\n\
+              let rec outer : ∀e[e <= A]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner = fun y -> let _ = y in x in inner True\n" in
+           check_and_run (snd (infer_source inferred_local_src)));
+         "#542: rigid refusal preservation on genuinely too-weak local scheme" >:: (fun () ->
+           let neg_rigid_src =
+             "lattice A ≤ Top, B ≤ Top\n\
+              datatype Cap : lattice\n\
+              external let need_a : ∀e[A <= e]. Cap e → Cap e = \"fun x -> x\"\n\
+              let rec outer : ∀e[e <= Top]. Cap e → Cap e =\n\
+             \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> need_a y in x\n" in
+           assert_rigid_refuses ~line:5 ~expected_name:"inner" ~expected_atom:"A ≤ f" neg_rigid_src;
+           let seen = ref [] in
+           ignore (infer_source ~on_written_schemes:(fun vs -> seen := !seen @ vs) neg_rigid_src);
+           match List.find_opt (fun v -> v.Contract.name = "inner") !seen with
+           | Some { Contract.outcome = Contract.Strengthened (_, [Terms.A (Terms.Lattice_atom
+               (LatticeDefs.Leq (LatticeDefs.Const "A", LatticeDefs.LVar v, _)))]); _ }
+             when Defs.var_str v = "f" -> ()
+           | _ -> assert_failure "expected inner to report only missing atom A ≤ f");
          "source printer round-trip preserves flexible bit" >:: (fun () ->
            let roundtrip_src =
              "let f : ∀a[_]. a → a = fun x -> x\n\
@@ -11629,10 +12361,6 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |} in
-           assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
-             outer_lat_rigid;
-           (* Certify in-tree that [h]'s precondition has a single-term lattice
-              witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
            let poset =
              match LatticeDefs.build_poset [["A"; "Top"]; ["B"; "Top"]] with
              | Ok p -> p
@@ -11640,6 +12368,39 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
            let loc = Defs.dummy_loc in
            let ve = Defs.VNam (Defs.Lattice_sort, "e") in
            let vf = Defs.VNam (Defs.Lattice_sort, "f") in
+           (match selected_search () with
+            | InvarGenT.Old_search ->
+              assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
+                outer_lat_rigid
+            | InvarGenT.New_search ->
+              (* #541: native lattice abduction keeps local existential bounds
+                 instead of over-strengthening outer_lat with B ≤ e. *)
+              let sigs_ol, annot_ol = infer_source outer_lat_rigid in
+              check_and_run annot_ol;
+              let actual_ol =
+                Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer_lat" sigs_ol) in
+              assert_bool
+                ("expected outer_lat at ∀e[A ≤ e]. Cap e → Bool, got: " ^ actual_ol)
+                (equal_signature_tokens "∀e[A ≤ e]. Cap e → Bool" actual_ol);
+              (match uses_for "h" annot_ol with
+               | [(_, ([{ Terms.wdef = Terms.WEq (Terms.Alien (Terms.Lattice_term wt)); _ }], refs))] ->
+                 let sb =
+                   List.fold_left (fun acc (ph, r) ->
+                       match r with
+                       | Terms.WScope _ -> Defs.VarMap.add ph (LatticeDefs.LVar ve, loc) acc
+                       | Terms.WScheme _ | Terms.WOpened _ -> acc)
+                     Defs.VarMap.empty refs in
+                 let wt = LatticeDefs.lsubst_term sb wt in
+                 let expected_join = LatticeDefs.Join (LatticeDefs.LVar ve, LatticeDefs.Const "B") in
+                 assert_bool
+                   (Format.asprintf "expected h witness equivalent to e ⊔ B, got %a"
+                      LatticeDefs.pr_term wt)
+                   (LatticeLogic.equiv_formula poset
+                      [LatticeDefs.Eq (LatticeDefs.LVar vf, wt, loc)]
+                      [LatticeDefs.Eq (LatticeDefs.LVar vf, expected_join, loc)])
+               | _ -> assert_failure "expected single lattice call witness for h in outer_lat"));
+           (* Certify in-tree that [h]'s precondition has a single-term lattice
+              witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
            let lleq a b = LatticeDefs.Leq (a, b, loc) in
            let prem = [lleq (LatticeDefs.Const "A") (LatticeDefs.LVar ve)] in
            let req = [

@@ -228,6 +228,24 @@ let rejection_message ~refuted detail =
 let reject detail loc =
   raise (Rejected {msg = rejection_message ~refuted:true detail; loc; refuted = true})
 
+let reject_undecided detail loc =
+  raise (Rejected {msg = rejection_message ~refuted:false detail; loc; refuted = false})
+
+let item_where name =
+  if String.starts_with ~prefix:"the " name
+     || String.starts_with ~prefix:"a " name
+     || String.starts_with ~prefix:"clause " name
+  then name
+  else "the definition of " ^ name
+
+let reject_size_limit ~where loc cause =
+  reject_undecided (NumDefs.solver_size_limit_msg cause ^ ", in " ^ where) loc
+
+let reject_item_size_limit name loc f =
+  try f ()
+  with NumDefs.Projection_limit cause ->
+    reject_size_limit ~where:(item_where name) loc cause
+
 (** {2 The search's witnesses}
 
     A witness defines a variable that the typing rules leave existential.
@@ -566,7 +584,7 @@ let rec gen st env e t : f =
               check_type_sorts st.lookup loc ty;
               check_order_consts_typ st.order loc ty;
               check_lattice_consts_typ st.lattice loc ty
-            with Report_toplevel _ | NumDefs.Projection_limit _ -> malformed what loc);
+            with Report_toplevel _ -> malformed what loc);
            check ty
          | WIfLt (a, b, yes, no) ->
            let sort = match Hashtbl.find_opt st.constructors tag with
@@ -677,7 +695,9 @@ let ungeneralized_unless_value ~values e schs loc =
         | [] -> ()
         | vs -> reject (non_value_generalized_msg x vs) loc) schs
 
-let gen_item ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup constructors env item =
+let gen_item ?(locate_limit = reject_item_size_limit) ?(invariants=[]) ?(assumed=ref false) ?(values=true) ~order ~lattice lookup constructors env item =
+  let item_name, item_loc = annot_item_name_loc item in
+  locate_limit item_name item_loc @@ fun () ->
   let st ctx choices =
     {order; lattice; constructors; lookup; ren = VarMap.empty; choices; opened_envs = []; ctx; invariants;
      chain = false; witnessed = VarSet.empty; assumed} in
@@ -1336,7 +1356,8 @@ let rec split univ prems acc f =
 let pr_premises ppf prems =
   let print ppf = function
     | PredVarU (id,_,_) as atom when id = Smt.conditional_key_pred ->
-      Format.pp_print_string ppf (Smt.atom atom)
+      Format.pp_print_string ppf
+        (try Smt.atom atom with NumDefs.Projection_limit _ -> pr_to_str pr_atom atom)
     | atom -> pr_atom ppf atom in
   Aux.pr_sep_list " ∧" print ppf prems
 
@@ -1412,6 +1433,22 @@ let rec leaves_of = function
   | Conj fs -> List.concat_map leaves_of fs
   | Imp (_, f) | All (_, f) | Ex (_, f) | SatEx (_, f) -> leaves_of f
 
+(* Location and description for an item-level failure before obligations
+   are split into individual arms. Never attributes the failure to an
+   arbitrary arm from the first leaf. *)
+let item_place ?item_loc name f =
+  let ls = leaves_of f in
+  let loc = match item_loc with
+    | Some lc when lc <> dummy_loc -> lc
+    | _ ->
+      match List.find_opt (fun l -> atom_loc l.atom <> dummy_loc) ls with
+      | Some l -> atom_loc l.atom
+      | None -> dummy_loc in
+  let where = match ls with
+    | l :: _ when l.ctx.item <> "" -> l.ctx.item
+    | _ -> item_where name in
+  loc, where
+
 let is_trivial = function Atoms [] | Conj [] -> true | _ -> false
 
 (* Keep only leaves satisfying [pred], pruning empty subtrees and
@@ -1454,8 +1491,10 @@ let typs_of_atom = function
   | Eqty (a, b, _) -> [a; b]
   | _ -> []
 
-(* The constructors of the type sort used in the obligations. *)
-let collect_constructors ?(lookup = index_sorts []) obligations =
+(* Collect type constructors across grouped obligations, wrapping each group
+   with its own [locate] handler so a [Projection_limit] names the offending
+   item in a single pass. *)
+let collect_constructors_grouped ?(lookup = index_sorts []) groups =
   let tbl = Hashtbl.create 32 in
   let rec typ = function
     | TVar _ | Alien _ -> ()
@@ -1477,9 +1516,16 @@ let collect_constructors ?(lookup = index_sorts []) obligations =
     | Conj fs -> List.iter f fs
     | Imp (p, g) -> List.iter atom p; f g
     | All (_, g) | Ex (_, g) | SatEx (_, g) -> f g in
-  List.iter (fun ob -> List.iter atom ob.prems; f ob.goal) obligations;
+  List.iter (fun (locate, obs) ->
+      locate (fun () ->
+          List.iter (fun ob -> List.iter atom ob.prems; f ob.goal) obs))
+    groups;
   Hashtbl.replace tbl (tuple, 0) [];
   Hashtbl.fold (fun (c, _) sorts acc -> (c, sorts) :: acc) tbl []
+
+(* The constructors of the type sort used in the obligations. *)
+let collect_constructors ?(lookup = index_sorts []) obligations =
+  collect_constructors_grouped ~lookup [(fun k -> k ()), obligations]
 
 type stats = { mutable queries : int; mutable obligations : int; mutable time : float;
                mutable quantified : int }
@@ -1582,78 +1628,85 @@ let facts_for_obligation summary ob goal =
   !acc
 
 let query ?deadline ?(decl_summary = SmtDecls.empty_summary)
-    ?(lattice = LatticeDefs.empty_poset) solver ob goal =
+    ?(lattice = LatticeDefs.empty_poset) ?(catch_size_limit = true) solver ob goal =
   let expired = match deadline with
     | Some d -> Unix.gettimeofday () >= d
     | None -> false in
   if expired then Smt.Unknown (Smt.Single "timeout") else
   (stats.queries <- stats.queries + 1;
-   let decl_facts = facts_for_obligation decl_summary ob goal in
-   let has_nonlinear_ob =
-     List.exists atom_has_nonlinear ob.prems || f_has_nonlinear goal in
-   let all_ob_vars =
-     all_vars_f (VarSet.union (vars_of_list ob.univ) (fvs_formula ob.prems)) goal in
-   let has_nonlinear_real_ob =
-     decl_facts.has_nonlinear_real
-     || (has_nonlinear_ob && not !Smt.int_mode &&
-         VarSet.exists (fun v -> var_sort v = Num_sort) all_ob_vars) in
-   let quantified_decls = decl_facts.has_quantifier in
-   let free = VarSet.diff
-       (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
-   let closed_body =
-     match ob.univ, ob.prems, goal with
-     | [], [], (Ex (_, g) | SatEx (_, g))
-       when not quantified_decls && VarSet.is_empty free && not (quantified g) ->
-       let body = smt_query ~lattice g in
-       (match goal with
-        | SatEx _ -> Some (g, body)
-        | _ when not (Smt.contains body "|LC_") -> Some (g, body)
-        | _ -> None)
-     | _ -> None in
-   match closed_body with
-   | Some (g, body) ->
-     (* A closed existential holds iff its body is satisfiable.
-        Over nonlinear [Real], a model can use irrational coordinates, so [Sat]
-        cannot witness a rational point, while [Unsat] still refutes it.
-        A lattice constant's symbolic coordinate is a solver constant. A
-        requirement ranges over it, and a satisfiability check would choose
-        it, so a requirement that names one takes the validity check. For a
-        scheme's constraint ([SatEx]), the free global coordinates and their
-        up-set axioms are the Skolem form of [smt_query]'s existential
-        coordinate prefix, so both paths read a lattice [SatEx] identically. *)
-     Smt.push solver;
-     List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
-     Smt.assert_ solver body;
-     let answer = match Smt.check ?deadline solver with
-       | Smt.Sat ->
-         if has_nonlinear_real_ob then Smt.Unknown (Smt.Single "nonlinear rational witness")
-         else Smt.Unsat
-       | Smt.Unsat -> Smt.Sat
-       | Smt.Unknown _ as answer -> answer in
-     Smt.pop solver;
-     answer
-   | None ->
-   if has_nonlinear_real_ob && (has_real_existential goal || decl_facts.has_real_quantifier) then
-     Smt.Unknown (Smt.Single (if has_real_existential goal then "nonlinear rational existential"
-                              else "nonlinear rational quantifier in declarations"))
-   else begin
-     if quantified goal then stats.quantified <- stats.quantified + 1;
-     Smt.push solver;
-     List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
-     (* These premises are outside the binders, so opposite bounds need no
-        rewrite for quantifier elimination. *)
-     List.iter (fun a -> Smt.assert_ solver (Smt.atom a))
-       (List.concat_map index_equalities ob.prems);
-     Smt.assert_ solver ("(not " ^ smt_query ~lattice goal ^ ")");
-     let raw =
-       Smt.check ?deadline ~quantified:(quantified_decls || quantified goal)
-         ~default_first:(quantified_decls || has_nonlinear_ob || decl_facts.has_nonlinear_real) solver in
-     Smt.pop solver;
-     match raw with
-     | Smt.Sat when has_nonlinear_real_ob ->
-       Smt.Unknown (Smt.Single "nonlinear rational countermodel")
-     | answer -> answer
-   end)
+   try
+     let decl_facts = facts_for_obligation decl_summary ob goal in
+     let has_nonlinear_ob =
+       List.exists atom_has_nonlinear ob.prems || f_has_nonlinear goal in
+     let all_ob_vars =
+       all_vars_f (VarSet.union (vars_of_list ob.univ) (fvs_formula ob.prems)) goal in
+     let has_nonlinear_real_ob =
+       decl_facts.has_nonlinear_real
+       || (has_nonlinear_ob && not !Smt.int_mode &&
+           VarSet.exists (fun v -> var_sort v = Num_sort) all_ob_vars) in
+     let quantified_decls = decl_facts.has_quantifier in
+     let free = VarSet.diff
+         (VarSet.union (fvs_formula ob.prems) (fvs_f goal)) (vars_of_list ob.univ) in
+     let closed_body =
+       match ob.univ, ob.prems, goal with
+       | [], [], (Ex (_, g) | SatEx (_, g))
+         when not quantified_decls && VarSet.is_empty free && not (quantified g) ->
+         let body = smt_query ~lattice g in
+         (match goal with
+          | SatEx _ -> Some (g, body)
+          | _ when not (Smt.contains body "|LC_") -> Some (g, body)
+          | _ -> None)
+       | _ -> None in
+     match closed_body with
+     | Some (g, body) ->
+       (* A closed existential holds iff its body is satisfiable.
+          Over nonlinear [Real], a model can use irrational coordinates, so [Sat]
+          cannot witness a rational point, while [Unsat] still refutes it.
+          A lattice constant's symbolic coordinate is a solver constant. A
+          requirement ranges over it, and a satisfiability check would choose
+          it, so a requirement that names one takes the validity check. For a
+          scheme's constraint ([SatEx]), the free global coordinates and their
+          up-set axioms are the Skolem form of [smt_query]'s existential
+          coordinate prefix, so both paths read a lattice [SatEx] identically. *)
+       Smt.push solver;
+       List.iter (Smt.declare_const solver) (VarSet.elements (fvs_f g));
+       Smt.assert_ solver body;
+       let answer = match Smt.check ?deadline solver with
+         | Smt.Sat ->
+           if has_nonlinear_real_ob then Smt.Unknown (Smt.Single "nonlinear rational witness")
+           else Smt.Unsat
+         | Smt.Unsat -> Smt.Sat
+         | Smt.Unknown _ as answer -> answer in
+       Smt.pop solver;
+       answer
+     | None ->
+     if has_nonlinear_real_ob && (has_real_existential goal || decl_facts.has_real_quantifier) then
+       Smt.Unknown (Smt.Single (if has_real_existential goal then "nonlinear rational existential"
+                                else "nonlinear rational quantifier in declarations"))
+     else begin
+       (* Translate all SMT terms before pushing onto the solver stack so an
+          expansion limit never leaks a pushed frame. *)
+       let prem_smt =
+         List.map Smt.atom (List.concat_map index_equalities ob.prems) in
+       let goal_smt = "(not " ^ smt_query ~lattice goal ^ ")" in
+       if quantified goal then stats.quantified <- stats.quantified + 1;
+       Smt.push solver;
+       List.iter (Smt.declare_const solver) (ob.univ @ VarSet.elements free);
+       (* These premises are outside the binders, so opposite bounds need no
+          rewrite for quantifier elimination. *)
+       List.iter (Smt.assert_ solver) prem_smt;
+       Smt.assert_ solver goal_smt;
+       let raw =
+         Smt.check ?deadline ~quantified:(quantified_decls || quantified goal)
+           ~default_first:(quantified_decls || has_nonlinear_ob || decl_facts.has_nonlinear_real) solver in
+       Smt.pop solver;
+       match raw with
+       | Smt.Sat when has_nonlinear_real_ob ->
+         Smt.Unknown (Smt.Single "nonlinear rational countermodel")
+       | answer -> answer
+     end
+   with NumDefs.Projection_limit cause when catch_size_limit ->
+     Smt.Unknown (Smt.Single (NumDefs.solver_size_limit_msg cause)))
 
 (** {2 Deriving the invariants}
 
@@ -1682,8 +1735,8 @@ let numeric phi =
 (* The candidate bounds of each family, with that family's constructors. *)
 let invariant_candidates annot =
   let rules d = List.filter_map (function
-      | IValConstr (_, _, _, phi, args, c_n, c_args, _, loc) when c_n = d ->
-        Some (numeric phi, args, c_args, loc)
+      | IValConstr (_, ctor_name, _, phi, args, c_n, c_args, _, loc) when c_n = d ->
+        Some (cns_str ctor_name, numeric phi, args, c_args, loc)
       | _ -> None) annot in
   List.filter_map (function
       (* A literal is a value of [Num] that no constructor builds. *)
@@ -1698,17 +1751,24 @@ let invariant_candidates annot =
 
 (** A query that the solver cannot decide derives no bound, and marks the
     derivation incomplete so a subsequent failure under weaker premises is
-    reported as undecided rather than refuted. *)
-let solve_invariants_status solver families : invariants * bool =
+    reported as undecided rather than refuted. When [locate_limit] is passed,
+    a {!NumDefs.Projection_limit} is reported at the constructor instead of
+    silently weakening the derived bounds. *)
+let solve_invariants_status ?locate_limit solver families : invariants * bool =
   let complete = ref true in
-  let holds previous (guard, fields, c_args, loc) bound =
+  let holds previous (ctor_name, guard, fields, c_args, loc) bound =
     match bound_atom c_args loc bound with
     | None -> false
     | Some atom ->
       let goal = Atoms [{atom; ctx = {item = "an invariant"; arm = None};
                          kind = Other; what = "invariant"}] in
       let prems = guard @ List.concat_map (value_facts previous loc) fields in
-      match query solver {univ = []; prems; goal} goal with
+      let run_query () =
+        query ~catch_size_limit:(locate_limit = None) solver {univ = []; prems; goal} goal in
+      let answer = match locate_limit with
+        | Some locate -> locate ctor_name loc run_query
+        | None -> run_query () in
+      match answer with
       | Smt.Unsat -> true
       | Smt.Sat -> false
       | Smt.Unknown _ -> complete := false; false in
@@ -1929,25 +1989,34 @@ let unwitnessed_failure solver kind loc where answer =
 
 let check_term_witnesses ?(decl_summary = SmtDecls.empty_summary)
     ?(lattice = LatticeDefs.empty_poset) solver ob =
-  let goal = eliminate_premise_eqs ob in
-  let surviving =
+  let find_surviving goal =
     match unwitnessed_ex Order_sort goal, unwitnessed_ex Lattice_sort goal with
     | None, None -> None
     | Some (_, ls), None -> Some (Order_witness, ls)
     | None, Some (_, ls) -> Some (Lattice_witness, ls)
     | Some (_, ols), Some (_, lls) ->
       Some (Order_and_lattice_witness, if ols <> [] then ols else lls) in
-  match surviving with
+  match find_surviving ob.goal with
   | None -> None
-  | Some (kind, ls) ->
-    match query ~decl_summary ~lattice solver ob (reject_unwitnessed_ex goal) with
-    | Smt.Unsat -> None
-    | (Smt.Sat | Smt.Unknown _) as answer ->
+  | Some (orig_kind, orig_ls) ->
+    let place ls goal =
       let ls = if ls <> [] then ls else leaves_of goal in
-      let loc, where = match ls with
-        | l :: _ -> atom_loc l.atom, Some (where_of l)
-        | [] -> dummy_loc, None in
-      Some (kind, answer, loc, where)
+      match ls with
+      | l :: _ -> atom_loc l.atom, Some (where_of l)
+      | [] -> dummy_loc, None in
+    match eliminate_premise_eqs ob with
+    | exception NumDefs.Projection_limit cause ->
+      let loc, where = place orig_ls ob.goal in
+      Some (orig_kind, Smt.Unknown (Smt.Single (NumDefs.solver_size_limit_msg cause)), loc, where)
+    | goal ->
+      match find_surviving goal with
+      | None -> None
+      | Some (kind, ls) ->
+        match query ~decl_summary ~lattice solver ob (reject_unwitnessed_ex goal) with
+        | Smt.Unsat -> None
+        | (Smt.Sat | Smt.Unknown _) as answer ->
+          let loc, where = place ls goal in
+          Some (kind, answer, loc, where)
 
 let diagnose ?(budget = new_diag_budget !timeout_ms)
     ?(decl_summary = SmtDecls.empty_summary) ?(lattice = LatticeDefs.empty_poset) solver ob =
@@ -2019,7 +2088,7 @@ let empty_state () = {
   env = builtin_gamma;
 }
 
-let extend_state ?invariants ?values st annot =
+let extend_state ?(locate_limit = reject_item_size_limit) ?invariants ?values st annot =
   let order, has_order_decl =
     List.fold_left (fun (order, has_decl) -> function
         | IOrderDecl (_, chains, loc) ->
@@ -2054,19 +2123,24 @@ let extend_state ?invariants ?values st annot =
         p, env, acc
       | _ ->
         let assumed = ref false in
-        let env, fs = gen_item ?invariants ~assumed ?values ~order ~lattice lookup constructors env item in
+        let _, item_loc = annot_item_name_loc item in
+        let env, fs = gen_item ~locate_limit ?invariants ~assumed ?values ~order ~lattice lookup constructors env item in
         lattice, env,
-        List.rev_append (List.map (fun (x, f) -> x, f, !assumed, lattice) fs) acc)
+        List.rev_append (List.map (fun (x, f) -> x, f, !assumed, lattice, item_loc) fs) acc)
       (st.lattice, st.env, []) annot in
   {order; has_order_decl; lattice; sort_decls; constructors; env}, lookup, List.rev rev_items
 
-let generate_with_lattice ?invariants ?values annot =
-  let _, _, items = extend_state ?invariants ?values (empty_state ()) annot in
-  List.map (fun (x, f, _, lat) -> x, f, lat) items
+let generate_with_lattice_located ?(locate_limit = reject_item_size_limit) ?invariants ?values annot =
+  let _, _, items = extend_state ~locate_limit ?invariants ?values (empty_state ()) annot in
+  List.map (fun (x, f, _, lat, loc) -> x, f, lat, loc) items
+
+let generate_with_lattice ?(locate_limit = reject_item_size_limit) ?invariants ?values annot =
+  let _, _, items = extend_state ~locate_limit ?invariants ?values (empty_state ()) annot in
+  List.map (fun (x, f, _, lat, _) -> x, f, lat) items
 
 let generate_items ?invariants annot =
   let _, _, items = extend_state ?invariants (empty_state ()) annot in
-  List.map (fun (x, f, assumed, _) -> x, f, assumed) items
+  List.map (fun (x, f, assumed, _, _) -> x, f, assumed) items
 
 let generate ?invariants annot =
   List.map (fun (x, f, _) -> x, f) (generate_items ?invariants annot)
@@ -2083,7 +2157,7 @@ let downgrade_incomplete complete failures =
    in program order, so discarded or truncated failures spend none of
    [budget]. *)
 let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.empty_summary)
-    ?declared solver retry per_item =
+    ?(item_loc_of = fun _ -> None) ?declared solver retry per_item =
   let second = ref None in
   let regenerated () = match !second with
     | Some pair -> pair
@@ -2136,17 +2210,39 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
       let per_item = List.map (fun i ->
           let x, f, _ = items.(i) in
           if !verbose then Format.printf "@[<hv 2>Checker: %s, with invariants:@ %a@]@\n%!" x pr_f f;
-          i, obligations_of [x, f]) again in
+          try i, obligations_of [x, f]
+          with NumDefs.Projection_limit cause ->
+            let loc, where = item_place ?item_loc:(item_loc_of i) x f in
+            reject_size_limit ~where loc cause) again in
       let all = List.concat_map snd per_item in
       let deferred = List.concat_map (fun (raw, _) ->
           List.map (function
               | `Query (ob, _) | `TermWitness (_, ob, _, _, _) -> ob) raw) first in
       stats.obligations <- stats.obligations + List.length all;
-      (* The session starts again, so that it declares the type
-         constructors of these obligations and any deferred failures, in
-         the same transcript. *)
+      (* Collect constructors before resetting the solver so an expansion limit
+         cannot erase solver declarations while leaving [declared] stale. *)
+      let retry_groups =
+        List.map (fun (i, obs) ->
+            let x, f, _ = items.(i) in
+            (fun k ->
+               try k ()
+               with NumDefs.Projection_limit cause ->
+                 let loc, where = item_place ?item_loc:(item_loc_of i) x f in
+                 reject_size_limit ~where loc cause),
+            obs) per_item in
+      let deferred_groups =
+        List.map (fun ob ->
+            (fun k ->
+               try k ()
+               with NumDefs.Projection_limit cause ->
+                 let loc, where = match leaves_of ob.goal with
+                   | l :: _ -> atom_loc l.atom, where_of l
+                   | [] -> dummy_loc, "the program" in
+                 reject_size_limit ~where loc cause),
+            [ob]) deferred in
+      let ctors =
+        collect_constructors_grouped ~lookup (retry_groups @ deferred_groups) in
       Smt.reset solver;
-      let ctors = collect_constructors ~lookup (all @ deferred) in
       Option.iter (fun r -> r := Some (order, lattice, ctors)) declared;
       Smt.with_types ctors @@ fun () ->
       Smt.declare solver (Smt.declare_types ~order ~lattice ctors);
@@ -2183,22 +2279,22 @@ let with_solver ?(timeout = !timeout_ms) ?hint k =
 
 (** Derive bounds from the original constructors, together with whether
     every derivation query received a definite verdict. *)
-let derive_invariants_status ?solver annot =
+let derive_invariants_status ?locate_limit ?solver annot =
   match invariant_candidates annot with
   | [] -> [], true
   | families ->
     match solver with
-    | Some solver -> solve_invariants_status solver families
+    | Some solver -> solve_invariants_status ?locate_limit solver families
     | None ->
       (* Export and model validation must derive the same premises. These
          quantifier-free queries use a resource limit independent of load. *)
       with_solver ~timeout:0 ~hint:"Horn clauses need a solver to derive datatype bounds."
-        (fun solver -> solve_invariants_status solver families)
+        (fun solver -> solve_invariants_status ?locate_limit solver families)
 
 (** Derive bounds from the original constructors. The checker can reuse
     its solver when it retries a failed definition. *)
-let derive_invariants ?solver annot =
-  fst (derive_invariants_status ?solver annot)
+let derive_invariants ?locate_limit ?solver annot =
+  fst (derive_invariants_status ?locate_limit ?solver annot)
 
 let merge_ctors current needed =
   let tbl = Hashtbl.create 32 in
@@ -2221,15 +2317,29 @@ let ctors_subset ~current needed =
       | None -> false) needed
 
 let check_items_in_solver ?(order = OrderDefs.empty_poset)
-    ?(lattice = LatticeDefs.empty_poset) ~lookup ?(declarations=[]) ?retry ?declared solver items =
+    ?(lattice = LatticeDefs.empty_poset) ~lookup ?(declarations=[])
+    ?(item_loc_of = fun _ -> None) ?retry ?declared solver items =
   if !verbose then List.iter (fun (x, f) ->
       Format.printf "@[<hv 2>Checker: %s:@ %a@]@\n%!" x pr_f f) items;
-  let per_item = List.map (fun item -> obligations_of [item]) items in
+  let per_item = List.mapi (fun i ((x, f) as item) ->
+      try obligations_of [item]
+      with NumDefs.Projection_limit cause ->
+        let loc, where = item_place ?item_loc:(item_loc_of i) x f in
+        reject_size_limit ~where loc cause) items in
   let obligations = List.concat per_item in
   if !verbose then List.iter (fun ob ->
       Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
   stats.obligations <- stats.obligations + List.length obligations;
-  let needed = collect_constructors ~lookup obligations in
+  let needed =
+    collect_constructors_grouped ~lookup
+      (List.mapi (fun i ((x, f), obs) ->
+           (fun k ->
+              try k ()
+              with NumDefs.Projection_limit cause ->
+                let loc, where = item_place ?item_loc:(item_loc_of i) x f in
+                reject_size_limit ~where loc cause),
+           obs)
+         (List.combine items per_item)) in
   let ctors = match declared with
     | None ->
       Smt.declare solver (Smt.declare_types ~order ~lattice needed);
@@ -2256,7 +2366,7 @@ let check_items_in_solver ?(order = OrderDefs.empty_poset)
   match retry with
   | None -> check_all ~budget ~decl_summary ~lattice solver obligations
   | Some retry ->
-    check_retrying ~order ~lattice ~lookup ~budget ~decl_summary ?declared solver retry per_item
+    check_retrying ~order ~lattice ~lookup ~budget ~decl_summary ~item_loc_of ?declared solver retry per_item
 
 (** Check constraint items, as [generate] makes them. [declarations] are
     sent to the solver after the datatypes and before the obligations: the
@@ -2280,22 +2390,17 @@ let group_by_lattice items =
     | [] ->
       let acc = if cur_rev = [] then acc else (cur_lat, List.rev cur_rev) :: acc in
       List.rev acc
-    | (idx, x, f, assumed, lat) :: rest ->
-      if cur_rev = [] then go lat [idx, x, f, assumed] acc rest
+    | (idx, x, f, assumed, lat, item_loc) :: rest ->
+      if cur_rev = [] then go lat [idx, x, f, assumed, item_loc] acc rest
       else if LatticeDefs.poset_equal cur_lat lat then
-        go cur_lat ((idx, x, f, assumed) :: cur_rev) acc rest
+        go cur_lat ((idx, x, f, assumed, item_loc) :: cur_rev) acc rest
       else
-        go lat [idx, x, f, assumed] ((cur_lat, List.rev cur_rev) :: acc) rest in
+        go lat [idx, x, f, assumed, item_loc] ((cur_lat, List.rev cur_rev) :: acc) rest in
   go LatticeDefs.empty_poset [] []
-    (List.mapi (fun i (x, f, assumed, lat) -> i, x, f, assumed, lat) items)
+    (List.mapi (fun i (x, f, assumed, lat, item_loc) -> i, x, f, assumed, lat, item_loc) items)
 
-(** Check constraint items, each paired with the lattice poset in scope
-    at its declaration site. Consecutive items sharing a lattice poset
-    reuse the same solver declarations without a reset. *)
-let check_items_by_lattice ?(order = OrderDefs.empty_poset)
-    ?(lookup = index_sorts []) ?(declarations=[]) ?retry_for ?solver_hint items =
-  let runs = group_by_lattice
-      (List.map (fun (x, f, lat) -> x, f, false, lat) items) in
+let check_runs_by_lattice ?(order = OrderDefs.empty_poset)
+    ?(lookup = index_sorts []) ?(declarations=[]) ?retry_for ?solver_hint runs =
   let start = Unix.gettimeofday () in
   Fun.protect
     ~finally:(fun () ->
@@ -2304,12 +2409,23 @@ let check_items_by_lattice ?(order = OrderDefs.empty_poset)
       with_solver ?hint:solver_hint (fun solver ->
           let declared = ref None in
           List.iter (fun (lat, run_items) ->
-              let batch = List.map (fun (_, x, f, _) -> x, f) run_items in
+              let batch = List.map (fun (_, x, f, _, _) -> x, f) run_items in
+              let locs = Array.of_list (List.map (fun (_, _, _, _, lc) -> lc) run_items) in
+              let item_loc_of i = locs.(i) in
               let retry = Option.map (fun f ->
-                  let indices = List.map (fun (idx, _, _, _) -> idx) run_items in
+                  let indices = List.map (fun (idx, _, _, _, _) -> idx) run_items in
                   fun solver -> f solver indices) retry_for in
               check_items_in_solver ~order ~lattice:lat ~lookup ~declarations
-                ?retry ~declared solver batch) runs))
+                ~item_loc_of ?retry ~declared solver batch) runs))
+
+(** Check constraint items, each paired with the lattice poset in scope
+    at its declaration site. Consecutive items sharing a lattice poset
+    reuse the same solver declarations without a reset. *)
+let check_items_by_lattice ?(order = OrderDefs.empty_poset)
+    ?(lookup = index_sorts []) ?(declarations=[]) ?retry_for ?solver_hint items =
+  let runs = group_by_lattice
+      (List.map (fun (x, f, lat) -> x, f, false, lat, None) items) in
+  check_runs_by_lattice ~order ~lookup ~declarations ?retry_for ?solver_hint runs
 
 (** Raises [Rejected] when an obligation does not hold or the solver
     cannot decide it, and [Report_toplevel] when the solver is missing. *)
@@ -2320,7 +2436,8 @@ let check_program annot =
     let all_arr, complete = match !inv_cache with
       | Some pair -> pair
       | None ->
-        let invariants, complete = derive_invariants_status ~solver annot in
+        let invariants, complete =
+          derive_invariants_status ~locate_limit:reject_item_size_limit ~solver annot in
         if !verbose then List.iter (fun inv ->
             Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
             invariants;
@@ -2329,11 +2446,12 @@ let check_program annot =
         inv_cache := Some pair;
         pair in
     List.map (fun idx ->
-        let x, f, assumed, _ = all_arr.(idx) in x, f, assumed) indices,
+        let x, f, assumed, _, _ = all_arr.(idx) in x, f, assumed) indices,
     complete in
-  let items = List.map (fun (x, f, _, lat) -> x, f, lat) gen_items in
-  check_items_by_lattice ~order:st.order ~lookup ~retry_for
-    ~solver_hint:"Use -no_check to skip the program check." items
+  let runs = group_by_lattice
+      (List.map (fun (x, f, assumed, lat, lc) -> x, f, assumed, lat, Some lc) gen_items) in
+  check_runs_by_lattice ~order:st.order ~lookup ~retry_for
+    ~solver_hint:"Use -no_check to skip the program check." runs
 
 (** A persistent checking session across the items of one program. It keeps
     one SMT solver process, evaluates each candidate against a tentative copy
@@ -2387,7 +2505,8 @@ let check_candidate session candidate_items =
         stats.time <- stats.time +. (Unix.gettimeofday () -. start))
     (fun () ->
       let next_st, lookup, gen_items = extend_state session.state candidate_items in
-      let runs = group_by_lattice gen_items in
+      let runs = group_by_lattice
+          (List.map (fun (x, f, assumed, lat, lc) -> x, f, assumed, lat, Some lc) gen_items) in
       if runs <> [] then (
         session.checked_any <- true;
         let solver = ensure_solver session in
@@ -2399,7 +2518,9 @@ let check_candidate session candidate_items =
             let invariants, complete = match session.invariants with
               | Some pair -> pair
               | None ->
-                let pair = derive_invariants_status ~solver session.declarations in
+                let pair =
+                  derive_invariants_status ~locate_limit:reject_item_size_limit
+                    ~solver session.declarations in
                 if !verbose then List.iter (fun inv ->
                     Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
                     (fst pair);
@@ -2413,11 +2534,13 @@ let check_candidate session candidate_items =
           List.iter (fun (lat, run_items) ->
               let retry solver =
                 let all_arr, complete = regen_all solver in
-                List.map (fun (idx, _, _, _) ->
-                    let x, f, assumed, _ = all_arr.(idx) in x, f, assumed) run_items,
+                List.map (fun (idx, _, _, _, _) ->
+                    let x, f, assumed, _, _ = all_arr.(idx) in x, f, assumed) run_items,
                 complete in
-              let items = List.map (fun (_, x, f, _) -> x, f) run_items in
-              check_items_in_solver ~order:next_st.order ~lattice:lat ~lookup ~retry
+              let items = List.map (fun (_, x, f, _, _) -> x, f) run_items in
+              let locs = Array.of_list (List.map (fun (_, _, _, _, lc) -> lc) run_items) in
+              let item_loc_of i = locs.(i) in
+              check_items_in_solver ~order:next_st.order ~lattice:lat ~lookup ~item_loc_of ~retry
                 ~declared:session.declared solver items) runs
         with Smt.Solver_failure msg -> solver_error ?hint:session.solver_hint msg))
 

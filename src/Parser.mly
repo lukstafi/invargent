@@ -1025,6 +1025,12 @@ opt_constr_intro:
       { unclosed "[" 3 "]" 5 }
   | ALL lident_list error
       { unclosed "all" 1 "." 3 }
+  | ALL LBRACKET precond_formula RBRACKET DOT
+      { let phi, flex = $3 in [], List.rev phi, flex }
+  | ALL LBRACKET precond_formula RBRACKET error
+      { unclosed "all" 1 "." 5 }
+  | ALL LBRACKET precond_formula error
+      { unclosed "[" 2 "]" 4 }
   | ALL error
       { syntax_error "variables or [ expected" 2 }
   | /* empty */
@@ -1176,16 +1182,6 @@ opt_sig_typ_scheme:
   | COLON opt_constr_intro typ
       { let vs, phi, flex = $2 in
         Some { scheme = (vs, phi, $3); flexible = flex <> [] } }
-  | COLON ALL LBRACKET precond_formula RBRACKET DOT typ
-      { let phi, flex = $4 in
-        if flex = [] then
-          syntax_error
-            "variables expected after ∀ (only flexible preconditions with _ may omit binders)" 3;
-        Some { scheme = ([], List.rev phi, $7); flexible = true } }
-  | COLON ALL LBRACKET precond_formula RBRACKET error
-      { unclosed "all" 2 "." 6 }
-  | COLON ALL LBRACKET precond_formula error
-      { unclosed "[" 3 "]" 5 }
 ;
 opt_tests:
   | /* empty */

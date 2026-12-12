@@ -355,6 +355,34 @@ def markdown(results, whole, tc, args):
     return "\n".join(out) + "\n"
 
 
+def find_output_collisions(output_paths, runnable, *, examples_dir=None, floor_dir=None):
+    """Return `(out_path, reason)` for the first output aliasing an input or protected tree."""
+    if examples_dir is None:
+        examples_dir = ev.EXAMPLES
+    if floor_dir is None:
+        floor_dir = FLOOR
+    inputs = [
+        os.path.join(ev.ROOT, "bench", "programs.tsv"),
+        os.path.join(ev.ROOT, "bench", "dsolve.tsv"),
+        os.path.join(ev.ROOT, "dune"),
+        os.path.join(ev.ROOT, "dune-project"),
+        ev.EXE,
+        os.path.abspath(__file__),
+        os.path.abspath(ev.__file__),
+    ]
+    for name, _flags, _source, prims in runnable:
+        inputs.append(baseline_source_path(name, examples_dir=examples_dir))
+        if prims:
+            for form in FORMS:
+                inputs.extend(
+                    glob.glob(os.path.join(floor_dir, "%s.%s.*.gadt" % (name, form)))
+                )
+    protected_dirs = (examples_dir, floor_dir, os.path.join(ev.ROOT, "src"))
+    return ev.find_any_output_collision(
+        output_paths, inputs=inputs, protected_dirs=protected_dirs,
+    )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -412,12 +440,26 @@ def main():
                      % "; ".join(dropped))
     elif not runnable:
         ap.error("dsolve tier has no whole DSolve program or exact div2/div4 declaration")
+    report_outputs = ev.output_artifact_paths(
+        args.out, ("floor_division.csv", "floor_division.md"),
+    )
+    emit_outputs = tuple(
+        os.path.join(args.emit, "%s.%s.gadt" % (name, form))
+        for name, _flags, _source, prims in runnable
+        if prims
+        for form in FORMS
+    ) if args.emit else ()
+    all_outputs = report_outputs + emit_outputs
+    collision = find_output_collisions(all_outputs, runnable)
+    if collision is not None:
+        out_path, reason = collision
+        ap.error(f"output path {out_path} aliases input or protected directory {reason}")
     if shutil.which("z3") is None:
         ap.error("z3 is required for the InvarGenT checker")
     if not args.no_build:
         subprocess.run(["dune", "build", "src/Main.exe"], cwd=ev.ROOT, check=True,
                        stderr=subprocess.DEVNULL)
-    tc = ev.toolchain()
+    tc = ev.toolchain(exclude_paths=all_outputs)
     print("\n".join(tc), file=sys.stderr)
     results = {}
     jobs = []
