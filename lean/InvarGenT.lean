@@ -100,3 +100,4 @@ import InvarGenT.Shared.Limits
 import InvarGenT.Shared.Check
 import InvarGenT.Shared.Decision
 import InvarGenT.Linear
+import InvarGenT.Shared.Examples
