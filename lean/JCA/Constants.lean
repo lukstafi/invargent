@@ -28,3 +28,4 @@ import JCA.Constants.Controls
 import JCA.Constants.Promote
 import JCA.Constants.Certificate
 import JCA.Constants.Witness
+import JCA.Constants.Input
