@@ -1,4 +1,4 @@
-import JCA.Repeated.Position
+import JCA.Repeated.Single
 import JCA.Repeated.Languages
 import JCA.Repeated.Pinned
 import JCA.Repeated.Samples
