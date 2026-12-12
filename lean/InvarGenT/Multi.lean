@@ -35,3 +35,5 @@ import InvarGenT.Multi.Budget
 import InvarGenT.Multi.Double
 import InvarGenT.Multi.Family
 import InvarGenT.Multi.Tight
+import InvarGenT.Multi.Certificate
+import InvarGenT.Multi.CheckerExamples
