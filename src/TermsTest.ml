@@ -1427,7 +1427,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
     (fun () ->
       let source = "datatype T\ndatacons K : T\n" in
       List.iter (fun parse ->
-          TestFixtures.assert_constructor_refused ~first:2 ~line:3 "K"
+          TestFixtures.assert_constructor_refused ~parse ~first:2 ~line:3 "K"
             (source ^ "datacons K : (∃n. Integer n) ⟶ T\n");
           let check () =
             match parse Lexer.token (Lexing.from_string source) with
