@@ -76,3 +76,4 @@ import JCA.Tandem.Exponential
 import JCA.Groups.Counting
 import JCA.Groups.Read
 import JCA.Groups.Ends
+import JCA.Groups.Rows
