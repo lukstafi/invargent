@@ -38,3 +38,4 @@ import JCA.FixedSamples.Copy
 import JCA.FixedSamples.Anchor
 import JCA.FixedSamples.Counting
 import JCA.FixedSamples.Code
+import JCA.FixedSamples.Sharp
