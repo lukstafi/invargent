@@ -26,3 +26,4 @@ import InvarGenT.Symbolic.Groups
 import InvarGenT.Symbolic.Miniscope
 import InvarGenT.Symbolic.Split
 import InvarGenT.Symbolic.Route
+import InvarGenT.Symbolic.Fresh
