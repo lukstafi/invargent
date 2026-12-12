@@ -516,14 +516,7 @@ let tests = "Search" >::: [
               ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
             Ok (false, [], ([], []), [])
         end in
-        let module Mock_legacy : Sort.LEGACY = struct
-          type proposal = unit
-          let is_solver_limit = Invariants.is_solver_limit_with
-          let allow_fractional _ _ = false
-          let check_recursive_guards _ _ _ _ = ()
-          let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = Ok None
-        end in
-        let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+        let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
         let brs = [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -878,14 +871,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
       end in
-      let module Mock_legacy : Sort.LEGACY = struct
-        type proposal = unit
-        let is_solver_limit = Invariants.is_solver_limit_with
-        let allow_fractional _ _ = false
-        let check_recursive_guards _ _ _ _ = ()
-        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = Ok None
-      end in
-      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
       let brs = [
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
         [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -935,14 +921,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
               ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
             Ok (false, [], ([], []), [])
         end in
-        let module Mock_legacy : Sort.LEGACY = struct
-          type proposal = unit
-          let is_solver_limit = Invariants.is_solver_limit_with
-          let allow_fractional _ _ = false
-          let check_recursive_guards _ _ _ _ = ()
-          let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ = Ok None
-        end in
-        let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+        let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
         let brs = [
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)],
           [Terms.PredVarU (1, Terms.TVar b, Defs.dummy_loc)];
@@ -1226,15 +1205,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
       end in
-      let module Mock_legacy : Sort.LEGACY with type proposal = unit = struct
-        type proposal = unit
-        let is_solver_limit = Invariants.is_solver_limit_with
-        let allow_fractional _ _ = false
-        let check_recursive_guards _ _ _ _ = ()
-        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
-          Ok None
-      end in
-      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
       let brs = [
         [PredVarU (1, TVar b_neg, dummy_loc)],
         [PredVarU (1, TVar b_pos, dummy_loc)];
@@ -1398,15 +1369,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
       end in
-      let module Mock_legacy : Sort.LEGACY with type proposal = unit = struct
-        type proposal = unit
-        let is_solver_limit = Invariants.is_solver_limit_with
-        let allow_fractional _ _ = false
-        let check_recursive_guards _ _ _ _ = ()
-        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
-          Ok None
-      end in
-      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
       let brs = [
         [PredVarU (1, TVar b, dummy_loc)],
         [PredVarU (1, TVar b, dummy_loc)];
@@ -1547,15 +1510,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
       end in
-      let module Flag_legacy : Sort.LEGACY with type proposal = unit = struct
-        type proposal = unit
-        let is_solver_limit = Invariants.is_solver_limit_with
-        let allow_fractional _ _ = false
-        let check_recursive_guards _ _ _ _ = ()
-        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
-          Ok None
-      end in
-      let module SF = Search.Make (Flag_sorts) (NumS) (Flag_host) (Flag_legacy) in
+      let module SF = Search.Make (Flag_sorts) (NumLogic) (Flag_host) in
       let b_flag = VNam (Type_sort, "b_flag") in
       let flag_session =
         SF.prepare ~settings:Settings.default ~check_only:[] ~arms:[]
@@ -1671,37 +1626,33 @@ let check_half : ∀x. Num x → Bool = fun x ->
             ~up_of_anchor:_ ~do_num:_ ~guess:_ ~initstep:_ ~residuum:_ _ =
           Ok (false, [], ([], []), [])
       end in
-      let raise_in_check = ref false in
-      let module Mock_legacy : Sort.LEGACY with type proposal = unit = struct
-        type proposal = unit
-        let is_solver_limit = Invariants.is_solver_limit_with
-        let allow_fractional _ _ = false
-        let check_recursive_guards _ _ _ _ = ()
-        let check_hidden_extrema _ ~can_export:_ ~written:_ ~brs:_ ~rol:_ ~sol:_ ~residual:_ =
-          if !raise_in_check then raise (NumS.Projection_limit NumS.Rows)
-          else Ok None
-      end in
-      let module S = Search.Make (Mock_sorts) (NumS) (Mock_host) (Mock_legacy) in
+      let module S = Search.Make (Mock_sorts) (NumLogic) (Mock_host) in
       let end_events = ref [] in
       let settings = {
         Settings.default with
         on_solve_end = (fun status r -> end_events := (status, r) :: !end_events);
       } in
-      (* 1. Unexpected exception escaping check (NumS.Projection_limit) must
+      (* 1. Unexpected exception escaping check (NumLogic.Projection_limit) must
             invoke on_solve_end "failed-after-convergence" and propagate. *)
-      raise_in_check := true;
       let check_raised =
-        try
-          ignore (S.solve_clauses ~settings ~check_only:[] ~arms:[]
-                    empty_q [] (Hashtbl.create 1) []);
-          false
-        with NumS.Projection_limit NumS.Rows -> true in
+        let session =
+          S.prepare ~settings ~check_only:[] ~arms:[]
+            empty_q [] (Hashtbl.create 1) [] in
+        match S.run session () with
+        | S.Run_ok conv ->
+          (try
+             ignore (S.finalize
+                       ~check:(fun _ -> raise (NumLogic.Projection_limit NumDefs.Rows))
+                       conv);
+             false
+           with NumLogic.Projection_limit NumDefs.Rows -> true)
+        | S.Backtrack _ | S.Abort _ ->
+          assert_failure "expected empty system to converge before settlement" in
       assert_bool "Projection_limit escaping check must propagate" check_raised;
       assert_equal ~msg:"raising check adapter must emit failed-after-convergence at round 2"
         [("failed-after-convergence", 2)] !end_events;
       (* 2. Contradiction raised by on_unreachable_arm inside finish must return
             Error with empty flags and emit failed-after-convergence in Search.Make.solve. *)
-      raise_in_check := false;
       end_events := [];
       let unreachable_arm =
         [Eqty (TCons (CNam "Int", []), TCons (booltype, []), dummy_loc)], [], dummy_loc in
@@ -1814,4 +1765,301 @@ let check_half : ∀x. Num x → Bool = fun x ->
             empty_solver_flags (Defs.save_solver_flags ());
           assert_equal ~msg:"last_solve_pass must remain round 2 after raising success observer"
             ~printer:string_of_int 2 !Invariants.last_solve_pass));
+
+    "#349 PR2: SearchChecks.is_solver_limit and allow_fractional" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      assert_bool "Answers do not converge is a solver limit"
+        (SearchChecks.is_solver_limit empty_solver_flags
+           (NoAnswer (Type_sort, "Answers do not converge", None, dummy_loc)));
+      assert_bool "abd_projection_limit_msg is a solver limit"
+        (SearchChecks.is_solver_limit empty_solver_flags
+           (NoAnswer (Num_sort, NumLogic.abd_projection_limit_msg, None, dummy_loc)));
+      assert_bool "case_split_limit_msg is a solver limit"
+        (SearchChecks.is_solver_limit empty_solver_flags
+           (NoAnswer (Num_sort, NumLogic.case_split_limit_msg, None, dummy_loc)));
+      assert_bool "guard_search_limit_msg is a solver limit"
+        (SearchChecks.is_solver_limit empty_solver_flags
+           (NoAnswer (Num_sort, NumDefs.guard_search_limit_msg, None, dummy_loc)));
+      assert_bool "guard_projection_limit_msg is a solver limit"
+        (SearchChecks.is_solver_limit empty_solver_flags
+           (NoAnswer (Num_sort, NumDefs.guard_projection_limit_msg, None, dummy_loc)));
+      assert_bool "hidden_extremum_budget_msg is a solver limit"
+        (SearchChecks.is_solver_limit empty_solver_flags
+           (Contradiction (Num_sort, SearchChecks.hidden_extremum_budget_msg, None, dummy_loc)));
+      assert_bool "numerical abduction failed without flags is not a limit"
+        (not (SearchChecks.is_solver_limit empty_solver_flags
+                (NoAnswer (Num_sort, "numerical abduction failed", None, dummy_loc))));
+      assert_bool "numerical abduction failed with num_timeout is a limit"
+        (SearchChecks.is_solver_limit { empty_solver_flags with num_timeout = true }
+           (NoAnswer (Num_sort, "numerical abduction failed", None, dummy_loc)));
+      assert_bool "term abduction timeout is excluded from solver limits"
+        (not (SearchChecks.is_solver_limit { empty_solver_flags with term_timeout = true }
+                (NoAnswer (Type_sort, "term abduction failed", None, dummy_loc))));
+      let n = VNam (Int_sort, "n") and x = VNam (Num_sort, "x") in
+      let frac = NumDefs.Leq (Lin (1, 2, x), Lin (1, 1, n), dummy_loc) in
+      let other_frac = NumDefs.Leq (Lin (1, 3, x), Lin (1, 1, n), dummy_loc) in
+      let integ = NumDefs.Leq (Lin (1, 1, n), Cst (5, 1), dummy_loc) in
+      let br : Problem.raw_branch = {
+        is_nonrec = true;
+        prem = [A (Num_atom frac); A (Num_atom integ)];
+        concl = [];
+      } in
+      let allow = SearchChecks.allow_fractional [br] in
+      assert_bool "whitelists written fractional atom" (allow frac);
+      assert_bool "rejects unwritten fractional atom" (not (allow other_frac));
+      assert_bool "integral atom is not in written_frac allowlist" (not (allow integ)));
+
+    "#349 PR2: SearchChecks.check_recursive_guards refutes leaving step and preserves fresh IDs" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let chi_id = 1 in
+      let b = VNam (Type_sort, "b") and b' = VNam (Type_sort, "b'") in
+      let n = VNam (Int_sort, "n") and n' = VNam (Int_sort, "n'") in
+      let int_ty v = TCons (integertype, [TVar v]) in
+      let make_env step_atom =
+        let q, _ = Quantifier.create empty_q in
+        q.add_bchi b chi_id ~posi:false ~chiK:false;
+        q.add_bchi b' chi_id ~posi:true ~chiK:false;
+        let chi_rec = Hashtbl.create 2 in
+        Hashtbl.add chi_rec chi_id ();
+        let br : Problem.raw_branch = {
+          is_nonrec = false;
+          prem = [PredVarU (chi_id, TVar b, dummy_loc)];
+          concl = [
+            Eqty (TVar b, int_ty n, dummy_loc);
+            A (Num_atom (NumDefs.Leq (Cst (0, 1), Lin (1, 1, n), dummy_loc)));
+            Eqty (TVar b', int_ty n', dummy_loc);
+            A (Num_atom step_atom);
+            PredVarU (chi_id, TVar b', dummy_loc);
+          ];
+        } in
+        let pred = Quantifier.pred_of_id q chi_id in
+        q, chi_rec, [br], [pred] in
+      (* Step n' = n - 1 leaves guard 0 <= n on every iteration -> must refute. *)
+      let q1, chi_rec1, brs1, preds1 =
+        make_env (NumDefs.Eq (Lin (1, 1, n'), Add [Lin (1, 1, n); Cst (-1, 1)], dummy_loc)) in
+      let before_id = Terms.preserving_fresh_ids (fun () -> Terms.fresh_typ_var ()) in
+      let refuted =
+        try
+          SearchChecks.check_recursive_guards q1 chi_rec1 brs1 preds1;
+          false
+        with Contradiction (Num_sort, "Recursive call leaves the guard domain", None, _) -> true in
+      assert_bool "decreasing step against 0 <= n must be refuted" refuted;
+      let after_id = Terms.preserving_fresh_ids (fun () -> Terms.fresh_typ_var ()) in
+      assert_equal ~msg:"check_recursive_guards must preserve fresh variable IDs"
+        before_id after_id;
+      (* Step n' = n + 1 stays inside the recession cone of 0 <= n -> accepted. *)
+      let q2, chi_rec2, brs2, preds2 =
+        make_env (NumDefs.Eq (Lin (1, 1, n'), Add [Lin (1, 1, n); Cst (1, 1)], dummy_loc)) in
+      SearchChecks.check_recursive_guards q2 chi_rec2 brs2 preds2);
+
+    "#349 PR2: SearchChecks.check_hidden_extrema_clauses (#180 decoupling, alternation, row_budget)" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let module Checks = SearchChecks.Make (SearchAdapters.Sort_list) in
+      let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
+      let b = VNam (Type_sort, "b") in
+      let n1 = VNam (Int_sort, "n1") and n2 = VNam (Int_sort, "n2") in
+      let k = VNam (Int_sort, "k") and j = VNam (Int_sort, "j") and l = VNam (Int_sort, "l") in
+      let order_q ranks uni_list =
+        let rank v = match List.assoc_opt v ranks with Some r -> r | None -> 100 in
+        let cmp_v v1 v2 =
+          let r1 = rank v1 and r2 = rank v2 in
+          if r1 < r2 then Left_of else if r1 > r2 then Right_of else Same_quant in
+        { empty_q with cmp_v; uni_v = (fun v -> List.mem v uni_list) } in
+      let q_decouple = order_q [n1, 0; n2, 0; k, 1; j, 1; l, 1] [n1; n2] in
+      let outer_row = [], parse "k<=5" in
+      let first_arm bound =
+        parse ("a = Integer n1 ∧ " ^ bound), parse "a = Integer j ∧ j<=max(k, 3)" in
+      let unrelated_arm =
+        parse "a = Integer n2 ∧ l=n2", parse "a = Integer l ∧ l=n2" in
+      let residual = parse "n1<=max(k, 3) ∧ k<=5" in
+      let p1 = Problem.Pred.make ~kind:Problem.Pred.Invariant 1 in
+      let sol_map = Problem.Pred.Map.singleton p1 ([], []) in
+      (* 1. #180 decoupled arms match Invariants.check_hidden_extrema_clauses. *)
+      let brs_ok = [outer_row; first_arm "n1<=5"; unrelated_arm] in
+      let native_res =
+        Checks.check_hidden_extrema_clauses q_decouple
+          ~owners:[1, b, []] ~brs:brs_ok sol_map residual in
+      let legacy_res =
+        Invariants.check_hidden_extrema_clauses q_decouple
+          ~owners:[1, b, []] ~brs:brs_ok [1, ([], [])] residual in
+      (match native_res, legacy_res with
+       | Some nr, Some lr ->
+         let st_n = NumLogic.satisfiable_exn nr
+         and st_l = NumLogic.satisfiable_exn lr in
+         assert_bool "native replacement implies legacy replacement"
+           (NumLogic.implies_cnj st_n lr);
+         assert_bool "legacy replacement implies native replacement"
+           (NumLogic.implies_cnj st_l nr)
+       | _ -> assert_failure "expected matching replacement from native and legacy checks");
+      (* 2. Widening first arm to n1 <= 6 refuses with hidden_extremum_msg. *)
+      let refused_wide =
+        try
+          ignore (Checks.check_hidden_extrema_clauses q_decouple
+                    ~owners:[1, b, []] ~brs:[outer_row; first_arm "n1<=6"; unrelated_arm]
+                    sol_map residual);
+          false
+        with Contradiction (Num_sort, msg, None, _) when msg = NumDefs.hidden_extremum_msg ->
+          true in
+      assert_bool "widened arm must refuse with hidden_extremum_msg" refused_wide;
+      (* 3. Alternating quantifiers ∀n1 ∃k ∀n2: k depends on n1, bounded by n1<=k<=max(n1, n2). *)
+      let q_alt = order_q [n1, 0; k, 1; n2, 2] [n1; n2] in
+      let res_alt = parse "n1<=k ∧ k<=max(n1, n2)" in
+      assert_equal None
+        (Checks.check_hidden_extrema_clauses q_alt ~owners:[1, b, []]
+           ~brs:[] sol_map res_alt);
+      (* 4. Row budget 0 exhausts QE when Fourier-Motzkin combines opposite bounds. *)
+      let res_budget = parse "0 <= k ∧ k <= max(n1, n2) ∧ n1 <= k" in
+      let brs_budget = [
+        parse "0 <= n1", parse "0 <= k ∧ k <= max(n1, n2)";
+        parse "0 <= n2", parse "n1 <= k ∧ k <= max(n1, n2)";
+      ] in
+      let budget_hit =
+        try
+          ignore (Checks.check_hidden_extrema_clauses ~row_budget:0 q_alt
+                    ~owners:[1, b, []] ~brs:brs_budget sol_map res_budget);
+          false
+        with Contradiction (Num_sort, msg, None, _)
+          when msg = SearchChecks.hidden_extremum_budget_msg -> true in
+      assert_bool "row_budget=0 must raise hidden_extremum_budget_msg" budget_hit);
+
+    "#349 PR2: export_precondition honors Strategy.without even with explicit Settings.default" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let source =
+        "external let need : ∀n,k[min(n, k) ≤ 0 ∧ 1 ≤ k]. Integer n → Bool = \"fun _ -> true\"\n" ^
+        "let rec f : ∀n[min(n, 2) ≤ 1 ∧ _]. Integer n → Bool = fun s ->\n" ^
+        "  let _ = if s <= -1 then f (s + 1) else if s <= 1 then True else False in need s\n" ^
+        "let at_boundary = f -1\n" in
+      let explicit_settings = { Settings.default with nodeadcode = false } in
+      let run_with_explicit_settings () =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let program =
+          Infer.normalize_program (InvarGenT.parse (Lexing.from_string source)) in
+        let solver =
+          InvarGenT.solve_checked_with ~search:InvarGenT.New_search
+            ~settings:explicit_settings [] in
+        InvarGenT.infer ~check:false ~solver program in
+      (* Enabled with explicit Settings.default: exports n <= 0 and marks reached. *)
+      let reached_en =
+        Strategy.without [] (fun () ->
+            ignore (run_with_explicit_settings ());
+            Strategy.reached ()) in
+      assert_bool "enabled export_precondition marked reached"
+        (List.memq Strategy.export_precondition reached_en);
+      (* Disabled with explicit Settings.default: refuses without marking reached. *)
+      Strategy.without ["export_precondition"] (fun () ->
+          let refused =
+            try
+              ignore (run_with_explicit_settings ());
+              false
+            with Contradiction (Num_sort, msg, None, _)
+              when msg = NumDefs.hidden_extremum_msg -> true in
+          assert_bool "disabled export_precondition must refuse with hidden_extremum_msg"
+            refused;
+          assert_bool "disabled export_precondition must stay unreached"
+            (not (List.memq Strategy.export_precondition (Strategy.reached ())))));
+
+    "#349 PR2: ReplayHelpers differential parity against Invariants" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      let parse s = Parser.formula Lexer.token (Lexing.from_string s) in
+      (* 1. opens_result_at_caller *)
+      let is_rec_exchi i = i = 2 in
+      let prem_caller = [PredVarB (2, TVar (VNam (Type_sort, "a")),
+                                   TVar (VNam (Type_sort, "b")), dummy_loc)] in
+      let prem_inner = PredVarU (1, TVar (VNam (Type_sort, "x")), dummy_loc) :: prem_caller in
+      let prem_plain = parse "0 <= n" in
+      List.iter (fun prem ->
+          assert_equal
+            (Invariants.opens_result_at_caller ~is_rec_exchi prem)
+            (ReplayHelpers.opens_result_at_caller ~is_rec_exchi prem))
+        [prem_caller; prem_inner; prem_plain];
+      assert_equal true (ReplayHelpers.opens_result_at_caller ~is_rec_exchi prem_caller);
+      assert_equal false (ReplayHelpers.opens_result_at_caller ~is_rec_exchi prem_inner);
+      (* 2. forced_call_guard *)
+      let n = VNam (Int_sort, "n") in
+      let q_fcg = { empty_q with uni_v = (fun v -> v = n) } in
+      let fcg_brs = [[], parse "0 <= n"; parse "1 <= n", parse "m = n"] in
+      let native_fcg = ReplayHelpers.forced_call_guard q_fcg fcg_brs
+      and legacy_fcg = Invariants.forced_call_guard q_fcg fcg_brs in
+      List.iter (fun g ->
+          assert_equal ~printer:string_of_bool (legacy_fcg g) (native_fcg g))
+        [[]; parse "0 <= n"; parse "1 <= n"; parse "1 <= n ∧ m <= 0"; parse "n <= -1"];
+      (* 3. call_input_samples: run each side in its own Terms.preserving_fresh_ids
+            scope and compare both ordered samples and the next fresh ID. *)
+      let f_var = VNam (Type_sort, "f")
+      and g_var = VNam (Type_sort, "g")
+      and h_var = VNam (Type_sort, "h") in
+      let arg_f = VNam (Type_sort, "af") and ret_f = VNam (Type_sort, "rf") in
+      let n_act = VNam (Int_sort, "na") in
+      let int_t v = TCons (integertype, [TVar v]) in
+      let def_br : Problem.raw_branch = {
+        is_nonrec = false;
+        prem = [PredVarU (1, TVar f_var, dummy_loc)];
+        concl = [Eqty (TVar f_var, Fun (TVar arg_f, TVar ret_f), dummy_loc)];
+      } in
+      let site_br1 : Problem.raw_branch = {
+        is_nonrec = true;
+        prem = [];
+        concl = [
+          Eqty (TVar g_var, Fun (int_t n_act, TCons (booltype, [])), dummy_loc);
+          PredVarU (1, TVar g_var, dummy_loc);
+        ];
+      } in
+      let site_br2 : Problem.raw_branch = {
+        is_nonrec = true;
+        prem = [];
+        concl = [
+          Eqty (TVar h_var, Fun (TCons (booltype, []), TCons (booltype, [])), dummy_loc);
+          PredVarU (1, TVar h_var, dummy_loc);
+        ];
+      } in
+      let raw_brs = [def_br; site_br1; site_br2] in
+      let tuple_brs = List.map (fun (br : Problem.raw_branch) ->
+          br.is_nonrec, br.prem, br.concl) raw_brs in
+      let native_samples, native_next_id =
+        Terms.preserving_fresh_ids (fun () ->
+            let q, _ = Quantifier.create empty_q in
+            let s = ReplayHelpers.call_input_samples q raw_brs [site_br1; site_br2] in
+            s, Terms.fresh_typ_var ()) in
+      let legacy_samples, legacy_next_id =
+        Terms.preserving_fresh_ids (fun () ->
+            let s = Invariants.For_tests.call_input_samples empty_q ~chiKs:[]
+                tuple_brs [List.nth tuple_brs 1; List.nth tuple_brs 2] in
+            s, Terms.fresh_typ_var ()) in
+      assert_equal ~msg:"expected two distinct call_input_samples"
+        ~printer:string_of_int 2 (List.length native_samples);
+      assert_bool "ordered samples are order-sensitive (reversing changes list)"
+        (native_samples <> List.rev native_samples);
+      assert_equal ~msg:"call_input_samples must match Invariants exactly"
+        legacy_samples native_samples;
+      assert_equal ~msg:"call_input_samples must advance fresh variable IDs identically"
+        legacy_next_id native_next_id;
+      (* 4. strengthen_guarded_callers preserves is_nonrec and matches Invariants *)
+      let guarded_caller : Problem.raw_branch = {
+        is_nonrec = false;
+        prem = parse "0 <= n";
+        concl = [PredVarU (1, TVar g_var, dummy_loc)];
+      } in
+      let unguarded_brs = [def_br; site_br1] in
+      assert_equal None
+        (ReplayHelpers.strengthen_guarded_callers ~is_chiK:(fun _ -> false) unguarded_brs);
+      let mixed_brs = [def_br; guarded_caller] in
+      let native_str =
+        ReplayHelpers.strengthen_guarded_callers ~is_chiK:(fun _ -> false) mixed_brs
+      and legacy_str =
+        Invariants.strengthen_guarded_callers ~is_chiK:(fun _ -> false)
+          (List.map (fun (br : Problem.raw_branch) -> br.is_nonrec, br.prem, br.concl) mixed_brs) in
+      (match native_str, legacy_str with
+       | Some ns, Some ls ->
+         let ns_tuples = List.map (fun (br : Problem.raw_branch) ->
+             br.is_nonrec, br.prem, br.concl) ns in
+         assert_equal ls ns_tuples;
+         assert_equal false (List.nth ns 1).is_nonrec;
+         assert_equal [] (List.nth ns 1).prem
+       | _ -> assert_failure "expected Some strengthened branches from both implementations"));
 ]

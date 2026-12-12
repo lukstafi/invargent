@@ -1,5 +1,5 @@
-(** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, {!Sort.HOST}, and
-    {!Sort.LEGACY} (#349).
+(** Main fixpoint search loop over {!Sort.S}, {!Sort.NUM}, and {!Sort.HOST}
+    (#349).
 
     The loop tests only {!Phase.val-facts} and never compares a pass number against
     a threshold. All phase transitions go through {!Phase.next} and
@@ -12,8 +12,7 @@
 module Make
     (L : sig val sorts : Sort.packed list end)
     (_ : Sort.NUM)
-    (Host : Sort.HOST)
-    (Legacy : Sort.LEGACY) : sig
+    (Host : Sort.HOST) : sig
   (** Complete immutable state of one pass of the fixpoint loop. *)
   type state = {
     phase : Phase.t;
@@ -93,10 +92,10 @@ module Make
   type checked
 
   (** Outcome when {!check} rejects a converged answer: either a refusal
-      failure or an export proposal from {!Sort.LEGACY.check_hidden_extrema}. *)
+      failure or an export proposal from {!SearchChecks.Make.check_hidden_extrema}. *)
   type refusal =
     | Refused of Problem.failure
-    | Proposed of Legacy.proposal
+    | Proposed of SearchChecks.export
 
   val prepare :
     settings:Settings.t ->
@@ -139,8 +138,10 @@ module Make
 
   (** Run post-convergence residual, hidden-extrema, negative-clause, and
       dead-arm checks on [converged]'s originating session without firing
-      [on_unreachable_arm] or building packages. *)
+      [on_unreachable_arm] or building packages. [allow_export] is evaluated
+      lazily only at the single-owner export branch. *)
   val check :
+    ?allow_export:(unit -> bool) ->
     can_export:bool -> converged -> (checked, refusal) result
 
   (** Predicate solution of a validated {!checked} result. *)

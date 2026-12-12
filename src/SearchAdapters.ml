@@ -805,74 +805,12 @@ end
 
 let sorts = Sort_list.sorts
 
-module Host = TermHost.Make (Sort_list) (struct
+module Phantom_family = struct
   let phantom_family name =
     Option.value ~default:[] (Hashtbl.find_opt Infer.phantom_enumeration name)
-end)
-
-let live_view (q : Quantifier.t) =
-  Invariants.make_q_view
-    ~op:q.op
-    ~positive_b:q.positive_b
-    ~is_chiK:q.is_chiK
-    ~add_b_vs_of:q.add_b_vs_of
-    ~b_vs:q.b_vs
-    ~b_qvs:q.b_qvs
-    ~b_renaming:q.b_renaming
-    ~add_bchi:q.add_bchi
-    ~chiK_anchor:q.chiK_anchor
-    ~get_recbvs:q.get_recbvs
-    ~param_renaming:q.param_renaming
-    ~find_b:q.find_b
-    ~find_b_of_v:q.find_b_of_v
-    ~find_chi:q.find_chi
-    ~allbvs:q.allbvs
-    ~allchi:q.allchi
-    ~negbs:q.negbs
-    ~recover_escaping:q.recover_escaping
-
-let raw_branches brs =
-  List.map (fun (br : Problem.raw_branch) ->
-      br.is_nonrec, br.prem, br.concl) brs
-
-let chi_subst_of_map m =
-  List.map (fun (p, ans) -> Problem.Pred.id p, ans)
-    (Problem.Pred.Map.bindings m)
-
-module Legacy : Sort.LEGACY with type proposal = Invariants.export = struct
-  type proposal = Invariants.export
-
-  let is_solver_limit = Invariants.is_solver_limit_with
-
-  let allow_fractional (brs : Problem.raw_branch list) =
-    let written_frac =
-      Aux.concat_map (fun (br : Problem.raw_branch) ->
-          Aux.map_some (function
-              | A (Num_atom ((NumDefs.Eq _ | NumDefs.Leq _) as a))
-                when not (NumDefs.is_integral_atom a) -> Some a
-              | _ -> None)
-            (br.prem @ br.concl))
-        brs in
-    if written_frac = [] then fun _ -> false
-    else fun a -> List.exists (NumDefs.eq_atom a) written_frac
-
-  let check_recursive_guards q chi_rec brs preds =
-    Invariants.check_recursive_guards (live_view q) chi_rec
-      (raw_branches brs) (List.map Problem.Pred.id preds)
-
-  let check_hidden_extrema q ~can_export ~written ~brs ~rol ~sol ~residual =
-    match
-      Invariants.check_hidden_extrema_live (live_view q) ~can_export ~written
-        ~brs:(raw_branches brs)
-        ~rol:(chi_subst_of_map rol)
-        ~sol:(chi_subst_of_map sol)
-        residual
-    with
-    | Invariants.Covered None -> Ok None
-    | Invariants.Covered (Some num_formula) ->
-      Ok (Some (NumS.formula_of_sort num_formula))
-    | Invariants.Export proposal -> Error proposal
 end
+
+module Host = TermHost.Make (Sort_list) (Phantom_family)
 
 let trace_joint_stop (stop : JointAbd.stop) =
   if Trace.enabled () then
@@ -918,4 +856,5 @@ let settings_of_globals () : Settings.t = {
   pure_lattice_bypass = !SearchConfig.pure_lattice_budget_bypass;
   nodeadcode = !Defs.nodeadcode;
   supplier_pass = (fun () -> Strategy.is_enabled Strategy.supplier_pass);
+  hidden_extremum_rows = max 20_000 !GuardBudget.search_max_rows;
 }

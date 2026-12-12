@@ -1,5 +1,5 @@
-(** Module signatures for non-term sorts, kept numeric primitives, the term
-    host, and legacy numeric checks (#349).
+(** Module signatures for non-term sorts, numeric primitives, and the term
+    host (#349).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)
@@ -239,28 +239,4 @@ module type HOST = sig
     (Terms.formula * Terms.formula) list ->
     (bool * Terms.formula * Terms.answer * Terms.formula list,
      exn * Defs.solver_flags) result
-end
-
-(** Legacy numeric checks kept outside {!HOST} so {!HOST} outlives them once
-    the numeric sort is rewritten. The two clause checks receive the live {!Quantifier.t} so
-    updates to [b_vs] and [b_renaming] stay visible to post-convergence checks. *)
-module type LEGACY = sig
-  type proposal
-
-  val is_solver_limit : Defs.solver_flags -> exn -> bool
-  val allow_fractional : Problem.raw_branch list -> NumDefs.atom -> bool
-
-  val check_recursive_guards :
-    Quantifier.t -> (int, unit) Hashtbl.t ->
-    Problem.raw_branch list -> Problem.Pred.t list -> unit
-
-  val check_hidden_extrema :
-    Quantifier.t ->
-    can_export:bool ->
-    written:Problem.written_contract option ->
-    brs:Problem.raw_branch list ->
-    rol:Terms.answer Problem.Pred.Map.t ->
-    sol:Terms.answer Problem.Pred.Map.t ->
-    residual:Terms.formula ->
-    (Terms.formula option, proposal) result
 end

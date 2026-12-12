@@ -48,15 +48,15 @@ let replace_abd_flags ~(base : solver_flags) ~(call : solver_flags) : solver_fla
 module Make
     (L : sig val sorts : Sort.packed list end)
     (_ : Sort.NUM)
-    (Host : Sort.HOST)
-    (Legacy : Sort.LEGACY) = struct
+    (Host : Sort.HOST) = struct
   module MS = Sorts.Make (L)
+  module Checks = SearchChecks.Make (L)
 
   let host_failure (exn, flags) =
     let sort = match exn with
       | NoAnswer (s, _, _, _) | Contradiction (s, _, _, _) -> s
       | _ -> Type_sort in
-    { sort; flags; exn; limit = Legacy.is_solver_limit flags exn }
+    { sort; flags; exn; limit = SearchChecks.is_solver_limit flags exn }
 
   type state = {
     phase : Phase.t;
@@ -152,7 +152,7 @@ module Make
 
   type refusal =
     | Refused of failure
-    | Proposed of Legacy.proposal
+    | Proposed of SearchChecks.export
 
   type step_outcome =
     | Step_converged of converged
@@ -254,7 +254,7 @@ module Make
               | PredVarB (i, _, _, _) -> is_rec_exchi i
               | _ -> false) prem) in
         { is_nonrec; prem; concl }) brs in
-    let allow_fractional = Legacy.allow_fractional branches in
+    let allow_fractional = SearchChecks.allow_fractional branches in
     let init_solution =
       List.fold_left (fun acc i ->
           let p = Quantifier.pred_of_id q i in
@@ -623,7 +623,7 @@ module Make
                 Ok (ans_res, more_discard, ans_sol)
               with
               | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
-                Error { sort; exn; flags; limit = Legacy.is_solver_limit flags exn } in
+                Error { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn } in
             match split_res with
             | Error f -> Step_backtrack f
             | Ok (ans_res, more_discard, ans_sol) ->
@@ -763,7 +763,7 @@ module Make
                 let exn = NoAnswer (sort, "unproved postcondition residual",
                                     None, formula_loc unproved) in
                 Step_backtrack
-                  { sort; exn; flags; limit = Legacy.is_solver_limit flags exn }
+                  { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
               | [] ->
                 let new_sbs, sol2_list =
                   List.split (List.map (fun (pred, (vs, ans)) ->
@@ -843,7 +843,7 @@ module Make
                   | None ->
                     if facts.check_recursive_guards && not finished1 &&
                        st.retry_proposal = None && Host.is_empty_discard st.discard then
-                      Legacy.check_recursive_guards q chi_rec branches
+                      SearchChecks.check_recursive_guards q chi_rec branches
                         (List.map fst (Pred.Map.bindings sol1));
                     let pure_progress, next_history =
                       if st.phase.rounds_left > 0 then false, st.seen_finite_states
@@ -908,11 +908,11 @@ module Make
                       }
       with
       | Sorts.Inconsistent_proposal (sort, exn) ->
-        Step_backtrack { sort; exn; flags; limit = Legacy.is_solver_limit flags exn }
+        Step_backtrack { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
       | (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
-        (* Exceptions from [Legacy.check_recursive_guards] or other unguarded
+        (* Exceptions from [SearchChecks.check_recursive_guards] or other unguarded
            steps skip enclosing [finish] frames, matching [Invariants.ml]. *)
-        Step_abort { sort; exn; flags; limit = Legacy.is_solver_limit flags exn } in
+        Step_abort { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn } in
 
     (* Termination argument (#349, mid-wave decision issuecomment-7554961187,
        rebased onto #339/#366):
@@ -1071,7 +1071,7 @@ module Make
     | Contradiction (sort, _, _, _) -> Some (sort, arm_loc)
     | Sort.Charge_limit -> None
 
-  let check ~can_export (conv : converged) : (checked, refusal) result =
+  let check ?allow_export ~can_export (conv : converged) : (checked, refusal) result =
     let s = conv.session in
     let { residual = ans_res; solution = { sol; rol }; _ } = conv in
     (* The fixpoint loop converged; post-convergence refusals must not
@@ -1083,8 +1083,10 @@ module Make
       let can_export =
         can_export && s.check_only = [] && conv.phase.rounds_left > 0 in
       match
-        Legacy.check_hidden_extrema s.q ~can_export ~written:s.written
-          ~brs:s.branches ~rol ~sol ~residual:ans_res
+        Checks.check_hidden_extrema s.q
+          ~row_budget:s.settings.hidden_extremum_rows ?allow_export
+          ~can_export ~written:s.written
+          ~brs:s.branches ~rol ~sol ans_res
       with
       | Error proposal -> Error (Proposed proposal)
       | Ok replacement ->
@@ -1115,7 +1117,7 @@ module Make
         Ok { converged = conv; residual_state }
     with (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = !settle_flags in
-      Error (Refused { sort; exn; flags; limit = Legacy.is_solver_limit flags exn })
+      Error (Refused { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn })
 
   let solution (c : checked) = c.converged.solution
 
@@ -1212,7 +1214,7 @@ module Make
       }
     with (NoAnswer (sort, _, _, _) | Contradiction (sort, _, _, _)) as exn ->
       let flags = Defs.empty_solver_flags in
-      Error { sort; exn; flags; limit = Legacy.is_solver_limit flags exn }
+      Error { sort; exn; flags; limit = SearchChecks.is_solver_limit flags exn }
 
   let default_check conv =
     match check ~can_export:false conv with
