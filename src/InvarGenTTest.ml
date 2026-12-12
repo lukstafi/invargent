@@ -4452,6 +4452,36 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_bool lro_out (contains lro_out "else branch: undecided under negation");
       assert_bool lro_out (not (contains lro_out "does not check under negation"));
       assert_bool lro_out (not (contains lro_out "suggest:"));
+      (* Under default flags with both bodies returning 0 (no body contradiction),
+         incomplete conditional/local-rec operand constraints must still report
+         arm reachability as Undecided rather than certifying Checks. *)
+      let cond_op_zero_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
+  if ? then need_pos x
+  else if 0 <= (if y <= 0 then clamp y else clamp y) then 0 else 0
+|hole} in
+      let status, coz_out, err, _ = run_hole_cli cond_op_zero_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool coz_out (contains coz_out "guard (if): 1 ≤ k");
+      assert_bool coz_out (contains coz_out "else branch: undecided under negation");
+      assert_bool coz_out (not (contains coz_out "checks under negation"));
+      assert_bool coz_out (not (contains coz_out "suggest:"));
+      let local_rec_zero_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let rec zero = fun z -> 0 in
+    if 0 <= zero x then 0 else 0
+|hole} in
+      let status, lrz_out, err, _ = run_hole_cli local_rec_zero_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool lrz_out (contains lrz_out "guard (if): 1 ≤ n");
+      assert_bool lrz_out (contains lrz_out "else branch: undecided under negation");
+      assert_bool lrz_out (not (contains lrz_out "checks under negation"));
+      assert_bool lrz_out (not (contains lrz_out "suggest:"));
       let dead_ord_contra = {hole|order P <= Q
 datatype Level : order
 external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"

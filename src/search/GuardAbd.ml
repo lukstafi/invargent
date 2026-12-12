@@ -352,7 +352,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let has_unrepresented_def ~strict ~dom ~prem ex_vars =
       not (VarSet.is_empty ex_vars)
       && List.exists (fun (prem2, concl2) ->
-          (not strict || not (prem_subset prem2 prem && prem_subset prem prem2))
+          (* Clauses at [prem] (for positive/arm checks) or strictly inside
+             [prem] run only after [prem] is entered and cannot restrict
+             entry reachability. *)
+          let runs_inside =
+            prem_subset prem prem2
+            && (strict || not (prem_subset prem2 prem)) in
+          not runs_inside
           && List.exists (fun a ->
               is_defining_atom a
               && not (List.mem a dom)
@@ -366,8 +372,13 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
        premise is already represented in [dom]; otherwise return [Feas_unknown]
        so a contradiction cannot report a definite failure without a certified
        witness. *)
-    let check_reach ~strict ~sb prem =
-      let dom = dom_facts ~strict prem in
+    let check_reach ~strict ?(extra_dom = []) ~sb prem =
+      let dom =
+        List.filter (function
+            | Eqty _ | A _ | RetType _ -> true
+            | CFalse _ | NotEx _ | PredVarU _ | PredVarB _ -> false)
+          extra_dom
+        @ dom_facts ~strict prem in
       let reach_all = extra_terms @ dom @ prem in
       if List.exists (function CFalse _ -> true | _ -> false) reach_all then
         Feas_unsat
@@ -435,25 +446,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         if !changed then fixpoint sb' else sb' in
       fixpoint VarMap.empty in
     let global_ex_sb = collect_ex_sb () in
-    let check_arm_feas ~extra_terms (arm_prem, arm_guard, _) =
-      let more = List.concat_map snd (List.filter (fun (prem2, _) ->
-          List.for_all (fun a -> List.mem a arm_prem) prem2) pos_brs) in
-      let arm_all = extra_terms @ more @ arm_prem @ arm_guard in
-      if List.exists (function CFalse _ -> true | _ -> false) arm_all then
-        Feas_unsat
-      else
-        match Terms.solve ~use_quants:false ~sb:global_ex_sb prob.q arm_all with
-        | exception Contradiction _ -> Feas_unsat
-        | arm_sep ->
-          if List.exists (function CFalse _ -> true | _ -> false) arm_sep.cnj_so
-             || Option.is_none (non_num_sat arm_sep) then
-            Feas_unsat
-          else
-            check_feasible ~max_rows arm_sep.cnj_num in
-    (* Evaluate reachability of each real-code arm under [extra_guard]. *)
+    (* Evaluate reachability of each real-code arm under [extra_guard] using
+       the same reachability completeness check as typing clauses. *)
     let arm_feas =
       if not prob.nodeadcode || prob.arms = [] then []
-      else List.map (check_arm_feas ~extra_terms) prob.arms in
+      else
+        List.map (fun (arm_prem, arm_guard, _) ->
+            check_reach ~strict:true ~extra_dom:arm_guard ~sb:global_ex_sb arm_prem)
+          prob.arms in
     let rec go clauses negs non_num_err unk_dead = function
       | [] ->
         { live_clauses = List.rev clauses;

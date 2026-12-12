@@ -2510,5 +2510,23 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ ->
          assert_failure "unresolved PredVarU operand definition must return Undecided, not Fails"
        | GuardAbd.Checks ->
-         assert_failure "unresolved PredVarU operand definition must not return Checks"));
+         assert_failure "unresolved PredVarU operand definition must not return Checks");
+      (* (f) Real-code arm reachability (ArmCheck) under nodeadcode uses the
+             same completeness check: a trivial arm guarded by a conditional
+             operand whose definitions do not dominate the arm must report
+             Undecided rather than certifying Checks. *)
+      let arm_non_dom =
+        make_prob (All (VarSet.singleton m,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([leq (lin m) (cst 0)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (cst 1) (lin m)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (lin xop) (cst (-1))], ArmCheck dummy_loc);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] arm_non_dom with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "ArmCheck with incomplete conditional operand must not certify Checks"
+       | GuardAbd.Fails _ ->
+         assert_failure "ArmCheck with incomplete conditional operand should report Undecided"));
 ]
