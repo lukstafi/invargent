@@ -729,15 +729,44 @@ let c3_abd_tests =
       let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
       let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
       let f = parse_num_formula in
-      let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
-                 true, [], f "1≤n ∧ i≤0", f "m≤0"] in
       let negatives = List.map (fun s ->
           let cell = f s in Sort.{cell; premise = cell; loc})
           ["1≤n ∧ 1≤m"; "n≤0"; "1≤i"] in
-      match run_n ~settings q call ~discard:[] ~negatives brs with
-      | Ok ((_, ans), _) ->
-        assert_equiv (formula_str ans) ans (f "m≤0 ∧ 1≤n ∧ i≤0")
+      (* At [0≤n] the first joint choice admits n = 1/2 only. The next
+         choice preserves an integer instance of the second arm. *)
+      List.iter (fun other ->
+          let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
+                     true, [], f other, f "m≤0"] in
+          match run_n ~settings q call ~discard:[] ~negatives brs with
+          | Ok ((_, ans), _) ->
+            assert_equiv (other ^ ": " ^ formula_str ans) ans (f "m≤0 ∧ 1≤n ∧ i≤0")
+          | Error (exn, _) -> raise exn) ["1≤n ∧ i≤0"; "0≤n ∧ i≤0"]);
+    "c3: a tautological premise cannot supply a negative guard (#605)" >:: (fun () ->
+      let bvs = VarSet.singleton n in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = SearchWiring.settings_of_globals () in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let cell = parse_num_formula "n≤n+1 ∧ 1≤n" in
+      match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise = cell; loc}] [] with
+      | Ok ((_, ans), _) -> assert_equiv (formula_str ans) ans (parse_num_formula "n≤0")
       | Error (exn, _) -> raise exn);
+    "c3: two lowered premise bounds survive a sibling equality (#605)" >:: (fun () ->
+      let bvs = vars_of_list [m; n] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let f = parse_num_formula in
+      let bindings = f "l1=1 ∧ k1=n ∧ l2=1 ∧ k2=m" in
+      let brs = [true, [], f "1≤n", f "m=n";
+                 true, [], f "n≤0", f "m=1"] in
+      let premise = f "l1≤k1 ∧ l2≤k2" in
+      let cell = bindings @ premise @ f "m=n" in
+      let check premise brs =
+        match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] brs with
+        | Ok ((_, ans), _) -> assert_equiv (formula_str ans) ans (f "n≤0")
+        | Error (exn, _) -> raise exn in
+      check premise ((true, [], [], bindings) :: brs);
+      check (bindings @ premise) brs);
     "c3: negative pivots can exceed source coefficients (#605)" >:: (fun () ->
       let bvs = vars_of_list [m; n; i] in
       let q = make_bvs_q ~bvs ~unis:[] in

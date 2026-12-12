@@ -443,28 +443,31 @@ module Make
                  with Contradiction _ -> None)
               verif_brs_num in
           let neg_keep_vs = VarSet.union bvs call.rigid_params in
-          (* A lowered guard can compare locals, as in [l ≤ k] under
-             [l = 1 ∧ k = n]. Follow enclosing bindings up to the parameters.
-             Following them through parameters would protect results too. *)
-          let premise_params premise =
-            let rec follow vs equations =
-              let locals = VarSet.diff vs neg_keep_vs in
-              let linked, rest = List.partition (fun vars ->
-                  not (VarSet.disjoint locals vars)) equations in
-              match linked with
-              | [] -> VarSet.inter vs neg_keep_vs
-              | _ -> follow (List.fold_left VarSet.union vs linked) rest in
-            let vs = NumDefs.fvs_formula premise in
-            if VarSet.subset vs neg_keep_vs then vs
+          (* Resolve lowered comparisons using premise and enclosing
+             equations in this cell. A sibling equation such as [m = n] must not identify
+             the inputs of two separate premise bounds. *)
+          let premise_bounds (g : formula Sort.negative) =
+            let premise = NumDefs.formula_inter g.premise g.cell in
+            let bounds = List.filter (function NumDefs.Leq _ -> true | _ -> false) premise in
+            if VarSet.subset (NumDefs.fvs_formula bounds) neg_keep_vs then bounds
             else
-              let bindings = List.filter_map (function
-                  | NumDefs.Eq _ as a -> Some (NumDefs.fvs_atom a)
-                  | _ -> None) (concluded_under ~strict:true premise) in
-              follow vs bindings in
+              let enclosing = concluded_under ~strict:true g.premise in
+              let bindings = List.filter (function
+                  | NumDefs.Eq _ as a -> not (VarSet.subset (NumDefs.fvs_atom a) neg_keep_vs)
+                  | _ -> false) (premise @ NumDefs.formula_inter enclosing g.cell) in
+              try
+                let _, sb, _ = NumSubst.separate_subst q ~keep:neg_keep_vs
+                    ~apply:false bindings in
+                List.map (NumDefs.nsubst_atom sb) bounds
+              with
+              | NumLogic.Projection_limit _ | Contradiction _ -> bounds
+              | Failure msg when msg = "int_of_big_int" -> bounds in
           let num_neg_cns = map_some
               (fun (g : formula Sort.negative) ->
                  let elimvs = VarSet.diff (NumDefs.fvs_formula g.cell) neg_keep_vs in
-                 let last = premise_params g.premise in
+                 let premise = premise_bounds g in
+                 let last = VarSet.inter neg_keep_vs
+                     (NumDefs.fvs_formula (g.premise @ premise)) in
                  let simplify last = snd (NumPrune.simplify env q ~last elimvs g.cell) in
                  try
                    let guard =
@@ -472,7 +475,7 @@ module Make
                      | Failure msg when msg = "int_of_big_int" && not (VarSet.is_empty last) ->
                        (* A different pivot can multiply two representable coefficients. *)
                        simplify VarSet.empty in
-                   Some (g, guard)
+                   Some ({g with premise}, guard)
                  with Contradiction _ -> None)
               negatives in
           let sorted_live cnj =
@@ -498,9 +501,7 @@ module Make
                 ~upward_of:call.upward_of
                 ~rigid_params:call.rigid_params
                 env q ~bvs ~verif_cns:verif_cns_num
-                (List.map (fun (g, guard, st) ->
-                     let premise = NumDefs.formula_inter g.Sort.premise g.cell in
-                     Sort.{cell = guard; premise; loc = g.loc}, st) live_neg) in
+                (List.map (fun (g, guard, st) -> {g with Sort.cell = guard}, st) live_neg) in
           let live_proposal =
             if live_raw = [] then []
             else

@@ -341,6 +341,16 @@ let negation_elim_pre_solved
         | [v] when is_rigid_uni v && not (VarSet.exists uni_v (fvs_w w)) ->
           VarMap.add v (expand_w w) acc
         | _ -> acc) rev_sb VarMap.empty in
+  (* A variable in [n ≤ n+1] cancels. Negating the resulting constant
+     would exclude every arm. Check scope on the remaining variables. *)
+  let kept = VarSet.union bvs rigid_params in
+  let premise_bound = function
+    | Leq _ as a when VarSet.subset (fvs_atom a) kept ->
+      (try match flatten ~cmp_v a with
+         | Leq_w ((_ :: _, _, _) as w) -> expand_atom_opt false w
+         | _ -> None
+       with Projection_limit _ -> None)
+    | _ -> None in
   let public = List.map
       (fun (Sort.{cell = cnj; premise; loc}, _) ->
          let rev_sb = revert cnj in
@@ -352,12 +362,9 @@ let negation_elim_pre_solved
          let atoms = NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj in
          (* Even among kept inputs, two bounds can be equivalent in the
             forbidden cell and exclude different live arms outside it. *)
-         let missing = List.filter (function
-             | Leq _ as a ->
-               let vs = fvs_atom a in
-               not (VarSet.is_empty vs) && VarSet.subset vs bvs &&
-               not (List.exists (eq_atom a) atoms)
-             | _ -> false) premise in
+         let missing = List.filter (fun a ->
+             cand_scope_ok [a] && not (List.exists (eq_atom a) atoms))
+             (List.filter_map premise_bound premise) in
          atoms @ missing, loc) neg_cns in
   let try_candidate ?key ((_, sel) as acc) d =
     if not (cand_scope_ok d) then acc
@@ -427,8 +434,8 @@ let negation_elim_pre_solved
     else if denominator = max_int then None
     else specialize live chosen (if denominator > max_int / 2 then max_int else 2 * denominator) in
   let fuel = ref env.knobs.abd_timeout_count in
-  let rec choose live states chosen = function
-    | [] -> specialize live chosen 1
+  let rec choose finish states chosen = function
+    | [] -> finish chosen
     | alternatives :: rest ->
       find_map (fun side ->
           if !fuel <= 0 then None else (
@@ -440,9 +447,14 @@ let negation_elim_pre_solved
                   | Left exn -> raise exn in
                 if implies_cnj next nonpositive then raise Not_found;
                 next in
-              choose live (List.map extend states) (List.rev_append side chosen) rest
+              choose finish (List.map extend states) (List.rev_append side chosen) rest
             with Terms.Contradiction _ | Not_found -> None)) alternatives in
-  let choose_for states = choose states states [] choices in
+  let choose_for ?(accept = fun _ -> true) states =
+    let finish chosen =
+      match specialize states chosen 1 with
+      | Some guard when accept guard -> Some guard
+      | _ -> None in
+    choose finish states [] choices in
   (* Independent picks may contradict each other. If no separator preserves
      all arms, spend the remaining choice fuel on a live witness. *)
   let fallback () =
@@ -450,14 +462,12 @@ let negation_elim_pre_solved
     else
       let charge = NumEnv.search_row_charge env "negation_elim.witness" in
       let witness state =
-        match choose_for [state] with
-        | Some guard ->
-          (* A rational gap between consecutive integers cannot witness a
-             live integer arm, even if it excludes every forbidden cell. *)
-          if satisfiable_sorted_charged ~charge ~on_limit:false
-               (formula_of_state state @ guard)
-          then Some guard else None
-        | None -> None in
+        (* Reject a gap between consecutive integers inside [choose], while
+           it can still try another side of the same forbidden cell. *)
+        let accept guard =
+          satisfiable_sorted_charged ~charge ~on_limit:false
+            (formula_of_state state @ guard) in
+        choose_for ~accept [state] in
       Option.value ~default:res (find_map witness live) in
   try match choose_for live with
     | Some formula -> formula
