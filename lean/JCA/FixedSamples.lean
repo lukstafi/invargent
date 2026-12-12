@@ -25,3 +25,4 @@ import JCA.FixedSamples.Quartic
 import JCA.FixedSamples.Examples
 import JCA.FixedSamples.Guard
 import JCA.FixedSamples.GuardRun
+import JCA.FixedSamples.GuardCost
