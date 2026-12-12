@@ -783,10 +783,12 @@ def annotations(source):
     return count
 
 
-def annotated_in_unannotated_tiers(rows=None, examples_dir=EXAMPLES):
+def annotated_in_unannotated_tiers(rows=None, examples_dir=None):
     """Return (program, tier, count) for dsolve/gadt rows with annotations."""
     if rows is None:
         rows = load_programs()
+    if examples_dir is None:
+        examples_dir = EXAMPLES
     offenders = []
     for name, tier, _flags, _tags, _note in rows:
         if not name:

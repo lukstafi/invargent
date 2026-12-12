@@ -47,6 +47,7 @@ import doctest
 import gc
 import glob
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -251,6 +252,24 @@ class ManifestAnnotationTest(unittest.TestCase):
                 [("planted_dsolve", "dsolve", 1), ("planted_gadt", "gadt", 1),
                  ("planted_local_dsolve", "dsolve", 1)],
             )
+
+    def test_annotated_in_unannotated_tiers_tracks_evaluate_examples(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-annot-examples-", dir=temp_parent()
+        ) as custom_examples:
+            with open(
+                os.path.join(custom_examples, "only_custom_annot.gadt"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write("let f : Int = 0\n")
+            rows = [["only_custom_annot", "dsolve", "", "", ""]]
+            # Patch evaluate.EXAMPLES alone (without passing examples_dir).
+            with mock.patch.object(evaluate, "EXAMPLES", custom_examples):
+                self.assertEqual(
+                    evaluate.annotated_in_unannotated_tiers(rows),
+                    [("only_custom_annot", "dsolve", 1)],
+                )
 
     def test_unknown_tier_and_missing_fixture_fail_closed(self):
         with tempfile.TemporaryDirectory(
@@ -5993,14 +6012,16 @@ class ParityTallyTest(unittest.TestCase):
         self.assertEqual(solver_lookalike["outcome"], "checker_refuted")
 
     @staticmethod
-    def write_fake_compiler(scratch):
+    def write_fake_compiler(scratch, *, fixed_signature=None):
         """Write a fake `invargent` whose behaviour `mode.txt` selects.
 
         It logs each argv to `calls.jsonl`. It rejects retired search flags
         (`-old_search`, `-new_search`) with exit 2 as the real binary does.
         It refutes `liquid_bsearch_simpler_exact` unless `-no_check` is given,
         and then writes the target signature, or in mode `no_answer` rejects,
-        or in mode `rerun_missing_gadti` exits 0 without writing it.
+        or in mode `rerun_missing_gadti` exits 0 without writing it. When
+        `fixed_signature` is set, accepting runs write that string instead of
+        reading `<examples>/<name>.gadti.target`.
         """
         calls_log = os.path.join(scratch, "calls.jsonl")
         mode_file = os.path.join(scratch, "mode.txt")
@@ -6059,9 +6080,13 @@ class ParityTallyTest(unittest.TestCase):
                     if name == "broader_guard" and mode == "before":
                         print("No answer in num: numerical abduction failed")
                         sys.exit(2)
-                    target_path = os.path.join({evaluate.EXAMPLES!r}, name + ".gadti.target")
-                    with open(target_path, encoding="utf-8") as f:
-                        sig = f.read()
+                    fixed_signature = {fixed_signature!r}
+                    if fixed_signature is not None:
+                        sig = fixed_signature
+                    else:
+                        target_path = os.path.join({evaluate.EXAMPLES!r}, name + ".gadti.target")
+                        with open(target_path, encoding="utf-8") as f:
+                            sig = f.read()
                     with open(name + ".gadti", "w", encoding="utf-8") as out:
                         out.write(sig)
                     sys.exit(0)
@@ -6447,6 +6472,117 @@ class ParityTallyTest(unittest.TestCase):
             )
             self.assertIn("verdict changed: new_outcome ('rejects' -> 'accepts')", mixed_verdict.stdout)
             self.assertIn("Pairs with input warnings or non-timing differences: 1.", mixed_verdict.stdout)
+
+    def test_run_fixture_pair_tracks_evaluate_examples(self):
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-compiler-", dir=temp_parent()
+        ) as scratch, tempfile.TemporaryDirectory(
+            prefix="invargent-parity-examples-", dir=temp_parent()
+        ) as custom_examples, tempfile.TemporaryDirectory(
+            prefix="invargent-parity-explicit-", dir=temp_parent()
+        ) as explicit_examples:
+            emitted_sig = "val demo : Int\n"
+            different_sig = "val demo : Bool\n"
+            compiler, _calls_log, mode_file = self.write_fake_compiler(
+                scratch, fixed_signature=emitted_sig
+            )
+            with open(mode_file, "w", encoding="utf-8") as f:
+                f.write("after")
+
+            custom_gadt = b"let only_custom = 1\n"
+            with open(os.path.join(custom_examples, "only_custom_parity.gadt"), "wb") as f:
+                f.write(custom_gadt)
+            with open(
+                os.path.join(custom_examples, "only_custom_parity.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(emitted_sig)
+
+            mismatch_gadt = b"let only_custom_mismatch = 2\n"
+            with open(os.path.join(custom_examples, "only_custom_mismatch.gadt"), "wb") as f:
+                f.write(mismatch_gadt)
+            with open(
+                os.path.join(custom_examples, "only_custom_mismatch.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(different_sig)
+
+            # Also shadow a fixture that exists in live examples/ so reading the
+            # unpatched default returns different bytes and a non-matching target.
+            shadow_gadt = b"let broader_guard = 42\n"
+            with open(os.path.join(custom_examples, "broader_guard.gadt"), "wb") as f:
+                f.write(shadow_gadt)
+            with open(
+                os.path.join(custom_examples, "broader_guard.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(emitted_sig)
+
+            explicit_gadt = b"let broader_guard = 99\n"
+            with open(os.path.join(explicit_examples, "broader_guard.gadt"), "wb") as f:
+                f.write(explicit_gadt)
+            with open(
+                os.path.join(explicit_examples, "broader_guard.gadti.target"),
+                "w",
+                encoding="utf-8",
+            ) as f:
+                f.write(different_sig)
+
+            def make_fixture(program):
+                return {
+                    "program": program,
+                    "in_suite": "active",
+                    "in_manifest": "1",
+                    "expected_rejection": "",
+                    "must_decide": "0",
+                    "flags": "",
+                }
+
+            # Patch evaluate.EXAMPLES alone (without mocking run_single or passing examples_dir).
+            with mock.patch.object(evaluate, "EXAMPLES", custom_examples):
+                row_custom = parity_tally.run_fixture_pair(
+                    make_fixture("only_custom_parity"),
+                    compiler=compiler,
+                    infer_timeout=10,
+                    check_timeout=1000,
+                )
+                row_mismatch = parity_tally.run_fixture_pair(
+                    make_fixture("only_custom_mismatch"),
+                    compiler=compiler,
+                    infer_timeout=10,
+                    check_timeout=1000,
+                )
+                row_shadow = parity_tally.run_fixture_pair(
+                    make_fixture("broader_guard"),
+                    compiler=compiler,
+                    infer_timeout=10,
+                    check_timeout=1000,
+                )
+                row_explicit = parity_tally.run_fixture_pair(
+                    make_fixture("broader_guard"),
+                    compiler=compiler,
+                    infer_timeout=10,
+                    check_timeout=1000,
+                    examples_dir=explicit_examples,
+                )
+
+            for row, expected_bytes, expected_match in (
+                (row_custom, custom_gadt, "yes"),
+                (row_mismatch, mismatch_gadt, "no"),
+                (row_shadow, shadow_gadt, "yes"),
+                (row_explicit, explicit_gadt, "no"),
+            ):
+                self.assertEqual(row["outcome"], "accepts", row)
+                self.assertEqual(row["new_outcome"], "accepts", row)
+                self.assertEqual(
+                    row["fixture_sha256"],
+                    hashlib.sha256(expected_bytes).hexdigest(),
+                    row,
+                )
+                self.assertEqual(row["new_target_match"], expected_match, row)
 
 
 class DoctestTest(unittest.TestCase):
@@ -7378,13 +7514,6 @@ class InvargentRevScopeTest(unittest.TestCase):
                     with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                          mock.patch.object(evaluate, "EXE", fake_exe), \
                          mock.patch.object(floor_division, "FLOOR", floor_dir), \
-                         mock.patch.object(
-                             floor_division, "baseline_source_path",
-                             side_effect=lambda name, examples_dir=None: os.path.join(
-                                 examples_dir or os.path.join(repo, "examples"),
-                                 name + ".gadt",
-                             ),
-                         ), \
                          mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
                          mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
                          mock.patch.object(floor_division, "run_one", return_value=fake_floor_res), \
@@ -7422,13 +7551,6 @@ class InvargentRevScopeTest(unittest.TestCase):
                     with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                          mock.patch.object(evaluate, "EXE", fake_exe), \
                          mock.patch.object(floor_division, "FLOOR", floor_dir), \
-                         mock.patch.object(
-                             floor_division, "baseline_source_path",
-                             side_effect=lambda name, examples_dir=None: os.path.join(
-                                 examples_dir or os.path.join(repo, "examples"),
-                                 name + ".gadt",
-                             ),
-                         ), \
                          mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
                          mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
                          mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
