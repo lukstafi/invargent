@@ -35,3 +35,6 @@ import JCA.Repeated.Growth
 import JCA.Repeated.Parity
 import JCA.Repeated.CM2
 import JCA.Repeated.CM2Reduction
+import JCA.Repeated.Equations
+import JCA.Repeated.Rigid
+import JCA.Repeated.SREU
