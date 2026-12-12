@@ -216,6 +216,7 @@ def main():
     env.pop("JCA_COMPILER_REVISION", None)
     env.pop("JCA_SAVE_PROGRAMS", None)
     env.pop("JCA_CHECK_TIMEOUT_MS", None)
+    env.pop(replay_support.COMPILER_TIMEOUT_VARIABLE, None)
     if revision:
         env["JCA_COMPILER_REVISION"] = revision
     if args.save_programs:

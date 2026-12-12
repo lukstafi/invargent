@@ -60,12 +60,15 @@ directory, each compiled program is copied there with its options, in either
 mode, for timing and bisection without the driver. When JCA_CHECK_TIMEOUT_MS
 is set (by replay-all.py `--check-timeout`), saved `.args` files prepend
 `-check_timeout <ms>` and compiler subprocess timeouts are raised to leave
-headroom for checker queries. `sorted_indices` and `index_names` probe
+headroom for checker queries. When JCA_COMPILER_TIMEOUT_S is set (by
+replay_controls.py `--stall-timeout`), `compiler_timeout` caps compiler
+subprocess timeouts at that many seconds. `sorted_indices` and `index_names` probe
 `-help` for `-num_is` once per compiler so drivers can emit either post-#158
 sorted index syntax or legacy pre-#158 syntax.
 """
 import ast
 import builtins
+import math
 import os
 from pathlib import Path
 import re
@@ -80,6 +83,7 @@ import types
 REVISION_VARIABLE = "JCA_COMPILER_REVISION"
 SAVE_VARIABLE = "JCA_SAVE_PROGRAMS"
 CHECK_TIMEOUT_VARIABLE = "JCA_CHECK_TIMEOUT_MS"
+COMPILER_TIMEOUT_VARIABLE = "JCA_COMPILER_TIMEOUT_S"
 SUMMARY_PREFIX = "replay:"
 
 DEFAULT_CHECK_TIMEOUT_MS = 10000
@@ -151,6 +155,16 @@ def _env_check_timeout_ms():
     return value
 
 
+def _env_compiler_timeout_s():
+    raw = os.environ.get(COMPILER_TIMEOUT_VARIABLE)
+    if raw is None or not raw.strip():
+        return None
+    value = float(raw)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{COMPILER_TIMEOUT_VARIABLE} must be positive and finite: {raw!r}")
+    return value
+
+
 def _effective_check_timeout_ms(args, *, default_ms=None):
     items = [str(a) for a in args]
     if "-no_check" in items:
@@ -169,15 +183,19 @@ def _effective_check_timeout_ms(args, *, default_ms=None):
 
 
 def compiler_timeout(base_timeout, extra=(), *, default_ms=None):
-    """Raise a compiler subprocess timeout (seconds) for the active checker timeout."""
+    """Scale a compiler subprocess timeout (seconds) for the active checker timeout and cap."""
     if base_timeout is None:
         return None
+    timeout = base_timeout
     timeout_ms = _effective_check_timeout_ms(extra, default_ms=default_ms)
-    if timeout_ms is None:
-        return base_timeout
-    headroom = (RLIMIT_ONLY_HEADROOM_S if timeout_ms <= 0
-                else (CHECKER_HEADROOM_MULTIPLIER * timeout_ms + 999) // 1000)
-    return max(base_timeout, BASE_COMPILER_TIMEOUT_S + headroom)
+    if timeout_ms is not None:
+        headroom = (RLIMIT_ONLY_HEADROOM_S if timeout_ms <= 0
+                    else (CHECKER_HEADROOM_MULTIPLIER * timeout_ms + 999) // 1000)
+        timeout = max(timeout, BASE_COMPILER_TIMEOUT_S + headroom)
+    cap_s = _env_compiler_timeout_s()
+    if cap_s is not None:
+        return min(timeout, cap_s)
+    return timeout
 
 
 def same_revision(expected, actual):
@@ -205,7 +223,7 @@ def guard(name, file, *, revision, compiler, options=()):
     actual = os.environ.get(REVISION_VARIABLE)
     save = os.environ.get(SAVE_VARIABLE)
     if not actual or same_revision(revision, actual):
-        if save or _env_check_timeout_ms() is not None:
+        if save or _env_check_timeout_ms() is not None or _env_compiler_timeout_s() is not None:
             saver = _Saver(Path(file), Path(save)) if save else None
             subprocess.run = _wrap_compiler_run(subprocess.run, saver)
         return
