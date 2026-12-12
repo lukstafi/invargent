@@ -1150,7 +1150,9 @@ and obs_kind =
 type obs_val =
   | Ov_none
   | Ov_unknown
-  | Ov_hole of int
+  (* Only a collection's single target gets an identity. Distinguishing
+     other holes would duplicate closure and call caches during discovery. *)
+  | Ov_hole of int option
   | Ov_exhausted
   | Ov_cns_ref of int * int * (bool list * bool) option
   | Ov_rec_def of rec_def
@@ -1183,7 +1185,8 @@ let obs_val_id = function
   | Ov_none -> 0
   | Ov_exhausted -> -1
   | Ov_unknown -> -2
-  | Ov_hole hid -> -3 - hid
+  | Ov_hole None -> -3
+  | Ov_hole (Some hid) -> -4 - hid
   | Ov_rec_def rd -> rd.rd_id
   | Ov_cns_ref (id, _, _)
   | Ov_cns_rec (id, _, _, _, _)
@@ -1643,9 +1646,9 @@ let run_obs_graph ?on_hole_obs recorded root =
       let seen = ref [] in
       let rec scan = function
         | Ov_none -> ()
-        | Ov_unknown ->
+        | Ov_unknown | Ov_hole None ->
           if not allow_unknown then set_unavail obs_ambiguous_msg
-        | Ov_hole hid ->
+        | Ov_hole (Some hid) ->
           if not allow_unknown && single_target <> Some hid then
             set_unavail obs_ambiguous_msg
         | Ov_exhausted -> set_unavail obs_exhausted_msg
@@ -1681,7 +1684,9 @@ let run_obs_graph ?on_hole_obs recorded root =
       | Oe_cns cns ->
         emit oe.oe_id cns;
         Ov_none, false
-      | Oe_hole h -> Ov_hole h.hole_id, false
+      | Oe_hole h ->
+        let target = if single_target = Some h.hole_id then single_target else None in
+        Ov_hole target, false
       | Oe_abort ->
         set_unavail obs_ambiguous_msg;
         Ov_unknown, true
@@ -1928,7 +1933,7 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Oe_hole h ->
       let lo, hi = allowed in
       if lo <= h.hole_id && h.hole_id <= hi then record_reached_hole h;
-      Ov_hole h.hole_id, false
+      Ov_hole None, false
     | Oe_abort -> Ov_unknown, true
     | Oe_seq (es, ret) ->
       with_tainted_cache allowed env oe (fun allowed ->

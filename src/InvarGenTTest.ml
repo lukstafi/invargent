@@ -2871,6 +2871,24 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
       check_rec_branch "branch result" "(0, let y = pos 0 in needs_bool y ?)");
   "#597: branch after a callback" >:: (fun () ->
       check_rec_branch "reverse taint" "let run = fun k -> (k ?, pos 0) in run (fun z -> nonneg z)");
+  "#597: discovery shares closures across distinct hole arguments" >:: (fun () ->
+      let buf = Buffer.create 1024 in
+      Buffer.add_string buf
+        "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+         let f = fun u -> let a = ? in let b = ? in\n\
+         let wrap = fun x k z -> let _ = x in k z in\n\
+         let g0 = fun k -> k 0 in\n";
+      for i = 1 to 12 do
+        Printf.bprintf buf "let g%d = fun k -> let _ = g%d (wrap a k) in g%d (wrap b k) in\n"
+          i (i - 1) (i - 1)
+      done;
+      Buffer.add_string buf "let _ = g12 (fun z -> z) in (fun _ -> positive ?) 0\n";
+      let rs, visits = run_hole_obs_test (Buffer.contents buf) in
+      assert_equal ~printer:string_of_int 3 (List.length rs);
+      let r = List.nth rs 2 in
+      assert_equal ~msg:(Format.asprintf "%a" Holes.pr_report r) Holes.Goal r.Holes.status;
+      assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires);
+      assert_bool (Printf.sprintf "expected shared calls, got %d visits" visits) (visits < 2000));
   "#597: a constrained local let rec capturing a known scalar" >:: (fun () ->
       let rs, _ = run_hole_obs_test
           "let g = fun u -> let b = True in\n\
