@@ -36,3 +36,10 @@ import JCA.Restricted.Lower
 import JCA.Restricted.Raise
 import JCA.Restricted.Narrow
 import JCA.Restricted.Focus
+import JCA.Restricted.Flat
+import JCA.Restricted.Outline
+import JCA.Restricted.Slice
+import JCA.Restricted.Align
+import JCA.Restricted.Decorate
+import JCA.Restricted.FlatSolver
+import JCA.Restricted.Diagonal
