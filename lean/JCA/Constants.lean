@@ -21,3 +21,4 @@ import JCA.Constants.UniversalColours
 import JCA.Constants.Copies
 import JCA.Constants.Solutions
 import JCA.Constants.Rank
+import JCA.Constants.Maxima
