@@ -139,3 +139,27 @@ val find_witness :
   hidden:Defs.var_name list ->
   LatticeDefs.formula ->
   (Defs.var_name * LatticeDefs.term) list option
+
+val state_vars : state -> Defs.VarSet.t
+
+val implies_projected :
+  ?find_witness:(LatticeDefs.poset ->
+    premise:LatticeDefs.formula ->
+    scope:Defs.VarSet.t ->
+    hidden:Defs.var_name list ->
+    LatticeDefs.formula ->
+    (Defs.var_name * LatticeDefs.term) list option) ->
+  LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
+  state -> state -> bool
+
+val specializes_rigid :
+  ?find_witness:(LatticeDefs.poset ->
+    premise:LatticeDefs.formula ->
+    scope:Defs.VarSet.t ->
+    hidden:Defs.var_name list ->
+    LatticeDefs.formula ->
+    (Defs.var_name * LatticeDefs.term) list option) ->
+  LatticeDefs.poset ->
+  is_rigid:(Defs.var_name -> bool) ->
+  can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
+  state -> LatticeDefs.formula -> state -> bool

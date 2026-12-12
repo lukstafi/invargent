@@ -5272,7 +5272,7 @@ class CheckerTimeoutTest(unittest.TestCase):
 
 class BudgetHintsTest(unittest.TestCase):
     def test_allowlist_matches_driver_source(self):
-        driver_src = read_text(os.path.join(ROOT, "src", "InvarGenT.ml"))
+        driver_src = read_text(os.path.join(ROOT, "src", "Driver.ml"))
         found = re.findall(
             r"Perhaps increase the (-[a-z][a-z0-9_]*) parameter", driver_src
         )

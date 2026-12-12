@@ -9,7 +9,7 @@ open Terms
 open Invargent_search
 
 module Make (S : sig val sorts : Sort.packed list end) = struct
-  module Host = TermHost.Make (S) (SearchAdapters.Phantom_family)
+  module Host = TermHost.Make (S) (SearchWiring.Phantom_family)
   module Search_impl = Search.Make (S) (Host)
 
   let preserving_reachable_assert ~get_round ~set_round ~is_limit orig retry =
@@ -72,7 +72,7 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
       ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
     let settings = match settings with
       | Some s -> s
-      | None -> SearchAdapters.settings_of_globals () in
+      | None -> SearchWiring.settings_of_globals () in
     SearchConfig.with_assertion_settings ~uses_pos_assertions (fun () ->
         let session =
           Search_impl.prepare ~settings ~check_only ~arms ?on_unreachable_arm
@@ -278,4 +278,4 @@ module Make (S : sig val sorts : Sort.packed list end) = struct
   end
 end
 
-include Make (SearchAdapters.Sort_list)
+include Make (SearchWiring.Native_sorts)
