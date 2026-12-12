@@ -14,3 +14,5 @@ import JCA.Programs.Core
 import JCA.Programs.Typing
 import JCA.Programs.Scheme
 import JCA.Programs.Controls
+import JCA.Programs.Payload
+import JCA.Programs.PayloadCore
