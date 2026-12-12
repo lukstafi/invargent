@@ -52,3 +52,4 @@ import InvarGenT.Multi.StageExamples
 import InvarGenT.Multi.Projection
 import InvarGenT.Multi.Sparse
 import InvarGenT.Multi.SparseCost
+import InvarGenT.Multi.Switches
