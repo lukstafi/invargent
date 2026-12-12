@@ -37,15 +37,35 @@ theorem repeat_colour (f : Port n → Bool × Fin n) :
   simp only [ys,List.length_append,List.length_ofFn,count] at h
   omega
 
+abbrev Labels (n : Nat) := Fin n → Port n → Nat
+
+/-- Only differences inside one group have to identify their
+    endpoints. An endpoint on its own need not identify the group. -/
+structure Fresh (w : Labels n) : Prop where
+  pos : ∀ i j, 0 < w i j
+  single : ∀ i {a b}, w i a = w i b → a = b
+  pair : ∀ {i x : Fin n} {a b u v : Port n}, a ≠ b →
+    w i a + w x v = w i b + w x u → i = x ∧ a = u ∧ b = v
+
+theorem fresh_tag (n : Nat) : Fresh (tag (n := n)) := by
+  refine ⟨fun _ _ => Nat.succ_pos _,?_,?_⟩
+  · intro i a b eq
+    exact (separate (inj (within i a) (within i b) (Nat.add_right_cancel eq))).2
+  · intro i x a b u v diff eq
+    have ne : index i a ≠ index i b := fun e => diff (separate e).2
+    unfold tag at eq
+    have aligned := sidon (within i a) (within i b) (within x u) (within x v) ne (by omega)
+    exact ⟨(separate aligned.1).1,(separate aligned.1).2,(separate aligned.2).2⟩
+
 /-- Every translated mark in one group occurs either at one of n
     auxiliary values, or in a translate of one of the n output groups.
     Two ports therefore agree on the same source of coverage. -/
-theorem cover (i : Fin n) (v : Int) (Z Y : Fin n → Int)
-    (all : ∀ j, (∃ x, v + tag i j = Z x) ∨
-      ∃ x u, v + tag i j = Y x + tag x u) :
+theorem Fresh.cover {w : Labels n} (fresh : Fresh w) (i : Fin n) (v : Int) (Z Y : Fin n → Int)
+    (all : ∀ j, (∃ x, v + w i j = Z x) ∨
+      ∃ x u, v + w i j = Y x + w x u) :
     v = Y i := by
   have may (j) : ∃ c : Bool × Fin n,
-      if c.1 then ∃ u, v + tag i j = Y c.2 + tag c.2 u else v + tag i j = Z c.2 := by
+      if c.1 then ∃ u, v + w i j = Y c.2 + w c.2 u else v + w i j = Z c.2 := by
     rcases all j with ⟨x,h⟩ | ⟨x,u,h⟩
     · exact ⟨(false,x),h⟩
     · exact ⟨(true,x),u,h⟩
@@ -54,18 +74,18 @@ theorem cover (i : Fin n) (v : Int) (Z Y : Fin n → Int)
   have r := ok a
   have t := ok b
   rw [eq] at r
-  have ne : index i a ≠ index i b := fun e => diff (separate e).2
   cases h : f b with
   | mk on x =>
     cases on <;> simp only [h,Bool.false_eq_true,if_false,if_true] at r t
-    · unfold tag at r t
-      exact (ne (inj (within i a) (within i b) (by omega))).elim
+    · exact (diff (fresh.single i (by omega))).elim
     · obtain ⟨u,left⟩ := r
-      obtain ⟨w,right⟩ := t
-      unfold tag at left right
-      have aligned := sidon (within i a) (within i b) (within x u) (within x w) ne (by omega)
-      rw [aligned.1] at left
-      rw [(separate aligned.1).1]
+      obtain ⟨d,right⟩ := t
+      obtain ⟨rfl,rfl,rfl⟩ := fresh.pair (x := x) (i := i) (u := u) (v := d) diff (by omega)
       omega
+
+theorem cover (i : Fin n) (v : Int) (Z Y : Fin n → Int)
+    (all : ∀ j, (∃ x, v + tag i j = Z x) ∨
+      ∃ x u, v + tag i j = Y x + tag x u) :
+    v = Y i := (fresh_tag n).cover i v Z Y all
 
 end JCA.Offsets
