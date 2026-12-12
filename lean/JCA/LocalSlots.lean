@@ -49,6 +49,9 @@ import JCA.LocalSlots.Merge
 import JCA.LocalSlots.Overlay
 import JCA.LocalSlots.NoExtension
 import JCA.LocalSlots.Conservativity
+import JCA.LocalSlots.Inhabited
+import JCA.LocalSlots.Prepared
+import JCA.LocalSlots.Singleton
 import JCA.LocalSlots.Compression
 import JCA.LocalSlots.UniformLinear
 import JCA.LocalSlots.Counting
