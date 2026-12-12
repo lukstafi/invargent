@@ -1,4 +1,5 @@
 import InvarGenT.Progress.Diagnose
+import InvarGenT.Progress.Replay
 
 namespace InvarGenT.Progress.Screen
 open Indexed View Runtime
@@ -80,7 +81,10 @@ theorem witnessed {V} {M : Machine V} {s : Scope} (mem : M.Storage s)
     (witness : c.verdict ds labels tag = .missed d ρ)
     (mode : Mode) (inv : Invariant) (ext : External) :
     HasAt mode inv ext M.heap (sample M d ρ) (.data tag [] [val ρ d.result]) ∧
-      ∀ δ, c.matrix.stuck M.heap M.calls δ (sample M d ρ) := by
+      (∀ δ, c.matrix.stuck M.heap M.calls δ (sample M d ρ)) ∧
+      ∀ fn saved e, M.heap fn = .closure saved
+          (.abs c.matrix.p c.matrix.m c.matrix.l c.matrix.r e) →
+        ∀ k ≥ c.matrix.cost, M.dispatch (M.run k) fn (sample M d ρ) = .unmatched := by
   obtain ⟨member,rfl,guard,ok,no⟩ := not_accepted witness
   obtain ⟨understood,ints⟩ := (Bool.and_eq_true ..).mp ok
   have known := reg d member
@@ -102,7 +106,9 @@ theorem witnessed {V} {M : Machine V} {s : Scope} (mem : M.Storage s)
     .block _ ρ known ⟨rfl,guard⟩ fun i => .stop ⟨_,typed i⟩
   have obs : Describes M.heap (HasAt mode inv ext M.heap) (sample M d ρ) (sketch d ρ) :=
     .block root seen fun i => .leaf (typed i)
-  exact ⟨root,Matrix.blocked mem c.depth legal obs (numeric understood) no⟩
+  exact ⟨root,Matrix.blocked mem c.depth legal obs (numeric understood) no,
+    fun _ _ _ atFn _ enough => Matrix.rejected mem c.depth legal obs (numeric understood) no
+      atFn enough⟩
 
 end Cases
 end InvarGenT.Progress.Screen
