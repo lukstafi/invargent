@@ -15,7 +15,7 @@ theorem project_holds (E : System rank n) (t : Inputs rank n) :
     Holds (project P E) t ↔ P.accepts t E := by
   simp only [project,Holds,List.forall_mem_map,projectEq,Plan.accepts]
 
-private theorem wins_of_projection {V : Bodies rank n} {I : Information (Fin n)}
+theorem wins_of_projection {V : Bodies rank n} {I : Information (Fin n)}
     {E : System rank n} (a : Tree rank) (scope : I.Scope V)
     (fixed : ∀ i, (V i).sub V = V i) (unifies : Unifies E V) : I.Wins E := by
   let G : System rank n := (names n).map fun i => ⟨hole i,V i⟩
