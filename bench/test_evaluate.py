@@ -6466,6 +6466,9 @@ class InvargentRevScopeTest(unittest.TestCase):
             k: v for k, v in os.environ.items()
             if not k.startswith("GIT_")
         }
+        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        git_env["GIT_CONFIG_SYSTEM"] = os.devnull
+        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
         with tempfile.TemporaryDirectory(
             prefix="invargent-rev-scope-", dir=temp_parent()
         ) as repo:
@@ -6553,6 +6556,57 @@ class InvargentRevScopeTest(unittest.TestCase):
                             os.remove(path)
                         self.assertEqual(evaluate.invargent_rev(), head)
 
+                # Custom --out inside bench/ (including glob metacharacters)
+                # excludes only the mode's own generated output filenames,
+                # leaving unrelated files in the same directory flagged.
+                for custom_rel in ("bench/run-a", "bench/run[1]"):
+                    with self.subTest(custom_out=custom_rel):
+                        custom_dir = os.path.join(repo, custom_rel)
+                        excludes = evaluate.output_artifact_paths(
+                            custom_dir, ("ablation.csv", "ablation.md"),
+                        )
+                        write_file(os.path.join(custom_rel, "ablation.csv"), "a\n")
+                        write_file(os.path.join(custom_rel, "ablation.md"), "b\n")
+                        try:
+                            self.assertEqual(evaluate.invargent_rev(), dirty)
+                            self.assertEqual(
+                                evaluate.invargent_rev(exclude_paths=excludes),
+                                head,
+                            )
+                            unrelated = write_file(
+                                os.path.join(custom_rel, "unrelated.py"), "x\n"
+                            )
+                            try:
+                                self.assertEqual(
+                                    evaluate.invargent_rev(exclude_paths=excludes),
+                                    dirty,
+                                )
+                            finally:
+                                os.remove(unrelated)
+                        finally:
+                            shutil.rmtree(custom_dir)
+                        self.assertEqual(evaluate.invargent_rev(), head)
+
+                # A symlink at an excluded output path must not exempt its target.
+                with self.subTest(symlink_exclude=True):
+                    custom_dir = os.path.join(repo, "bench", "run-link")
+                    os.makedirs(custom_dir)
+                    link_path = os.path.join(custom_dir, "ablation.csv")
+                    os.symlink(os.path.join(repo, "bench", "evaluate.py"), link_path)
+                    write_file("bench/evaluate.py", "v2\n")
+                    try:
+                        excludes = evaluate.output_artifact_paths(
+                            custom_dir, ("ablation.csv", "ablation.md"),
+                        )
+                        self.assertEqual(
+                            evaluate.invargent_rev(exclude_paths=excludes),
+                            dirty,
+                        )
+                    finally:
+                        shutil.rmtree(custom_dir)
+                        git("checkout", "--", "bench/evaluate.py")
+                    self.assertEqual(evaluate.invargent_rev(), head)
+
                 # Generated outputs in bench/results/, ignored artifacts under
                 # examples/, and unrelated docs leave the revision clean.
                 write_file("bench/results/ablation.csv", "updated\n")
@@ -6586,6 +6640,102 @@ class InvargentRevScopeTest(unittest.TestCase):
                 self.assertEqual(
                     evaluate.invargent_rev(), "deadbeef (uncommitted changes)"
                 )
+
+    def test_recheck_accepts_custom_out_inside_bench(self):
+        git_env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith("GIT_")
+        }
+        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        git_env["GIT_CONFIG_SYSTEM"] = os.devnull
+        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-recheck-custom-out-", dir=temp_parent()
+        ) as repo:
+            def git(*args):
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    env=git_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            def write_file(rel, content):
+                path = os.path.join(repo, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                return path
+
+            git("init")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            write_file("src/Main.ml", "()\n")
+            write_file("bench/evaluate.py", "# harness\n")
+            write_file("examples/demo.gadt", "let x = 1\n")
+            git("add", ".")
+            git("commit", "-m", "initial")
+            head = git("rev-parse", "HEAD")
+
+            fake_exe = os.path.join(repo, "_build", "invargent")
+            os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
+            with open(fake_exe, "wb") as f:
+                f.write(b"fake-bin")
+            bin_hash = evaluate.file_sha256(fake_exe)
+            box = evaluate.current_box()
+
+            custom_dir = os.path.join(repo, "bench", "run-a")
+            os.makedirs(custom_dir)
+            csv_path = os.path.join(custom_dir, "ablation.csv")
+            write_file("bench/run-a/ablation.md", "# Ablation\n")
+            with mock.patch.dict(os.environ, git_env, clear=True), \
+                 mock.patch.object(evaluate, "ROOT", repo), \
+                 mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
+                 mock.patch.object(evaluate, "EXE", fake_exe), \
+                 mock.patch.object(evaluate, "strategies", return_value=["strat_a"]):
+                _, fixture_hash = evaluate.read_fixture("demo")
+                with open(csv_path, "w", encoding="utf-8", newline="") as f:
+                    for line in (
+                        f"invargent: {head}",
+                        f"compiler_sha256: {bin_hash}",
+                        f"box: {box}",
+                        "strategies: strat_a",
+                        "ablation_flags: " + " ".join(evaluate.ABLATION_FLAGS),
+                        "ablation_mode: reached",
+                        "limit: InvarGenT 180 s per run, 1 runs in parallel",
+                    ):
+                        f.write(f"# {line}\n")
+                    w = csv.DictWriter(f, fieldnames=list(evaluate.ABLATION_REQUIRED_COLS))
+                    w.writeheader()
+                    w.writerow({
+                        "program": "demo",
+                        "tier": "sprint",
+                        "strategy": "none",
+                        "outcome": "accepts",
+                        "time": "0.01",
+                        "baseline": "accepts",
+                        "baseline_time": "0.01",
+                        "detail": "reached: strat_a",
+                        "budget_hints": "",
+                        "flags": "",
+                        "fixture_sha256": fixture_hash,
+                        "tags": "",
+                    })
+
+                by_name = {"demo": ("demo", "sprint", "", "", "")}
+                evaluate.verify_ablation_inputs(csv_path, by_name)
+
+                # An unrelated file in the same custom directory must still fail.
+                unrelated = write_file("bench/run-a/unrelated.py", "x = 1\n")
+                try:
+                    with self.assertRaises(SystemExit) as caught:
+                        evaluate.verify_ablation_inputs(csv_path, by_name)
+                    self.assertIn("compiler revision mismatch", str(caught.exception))
+                finally:
+                    os.remove(unrelated)
 
 
 class TestSetupSh(unittest.TestCase):

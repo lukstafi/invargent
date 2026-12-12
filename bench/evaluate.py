@@ -130,11 +130,12 @@ normalized LF newlines through `decode_output`, independent of locale, on
 both normal and timeout paths; `run_split` encodes `str` `stdin` as UTF-8.
 `invargent_rev` inspects `git status --porcelain --untracked-files=normal`
 over `dune`, `dune-project`, `src`, `bench`, and `examples` (excluding
-`bench/results`, the default output directory) as raw bytes so non-UTF-8
-filenames do not fail, uncommitted edits in compiler, harness, or corpus
-inputs mark the revision dirty, and a non-zero exit fails closed; edits
-inside `bench/results` or outside those paths (such as `doc/` or `jca/`) do
-not. Every output text file is written as UTF-8,
+`bench/results`, the default output directory, plus the active `--out`
+mode's own generated output filenames when `--out` lies inside the checkout)
+as raw bytes so non-UTF-8 filenames do not fail, uncommitted edits in
+compiler, harness, or corpus inputs mark the revision dirty, and a non-zero
+exit fails closed; edits inside `bench/results` or outside those paths (such
+as `doc/` or `jca/`) do not. Every output text file is written as UTF-8,
 while tracked input and artifact readers stay strict UTF-8.
 
 With --export-only, the script runs the manifest's compiler command once
@@ -1948,7 +1949,11 @@ def verify_ablation_inputs(path, by_name):
         missing_meta = [k for k in ABLATION_REQUIRED_META if not meta.get(k)]
         if missing_meta:
             errors.append("missing provenance header keys: %s" % ", ".join(missing_meta))
-    cur_rev = invargent_rev()
+    cur_rev = invargent_rev(
+        exclude_paths=output_artifact_paths(
+            os.path.dirname(path), ("ablation.csv", "ablation.md"),
+        ),
+    )
     if meta.get("invargent") and meta["invargent"] != cur_rev:
         errors.append("compiler revision mismatch: recorded %r, current %r"
                       % (meta["invargent"], cur_rev))
@@ -2179,24 +2184,50 @@ REV_STATUS_PATHSPECS = (
 )
 
 
-def invargent_rev():
+def output_artifact_paths(out_dir, filenames):
+    """Paths of the generated output files for one run under `out_dir`."""
+    return tuple(os.path.join(out_dir, name) for name in filenames)
+
+
+def _repo_relpath(path):
+    abs_path = os.path.abspath(path)
+    if os.path.islink(abs_path):
+        return None
+    root = os.path.realpath(ROOT)
+    parent = os.path.realpath(os.path.dirname(abs_path))
+    target = os.path.join(parent, os.path.basename(abs_path))
+    try:
+        rel = os.path.relpath(target, root)
+    except ValueError:
+        return None
+    if rel in (".", "..") or rel.startswith(".." + os.sep):
+        return None
+    return rel.replace(os.sep, "/")
+
+
+def invargent_rev(exclude_paths=()):
     """The commit string written to the header of results.md and ablation.md."""
+    pathspecs = list(REV_STATUS_PATHSPECS)
+    for path in exclude_paths:
+        rel = _repo_relpath(path)
+        if rel is not None:
+            pathspecs.append(":(literal,exclude)" + rel)
     git = lambda *a: subprocess.run(["git", *a], cwd=ROOT,
                                     capture_output=True)
     head = git("rev-parse", "HEAD")
     # Only whether status printed anything matters, so filenames stay raw bytes.
     status = git("status", "--porcelain", "--untracked-files=normal", "--",
-                 *REV_STATUS_PATHSPECS)
+                 *pathspecs)
     dirty = status.returncode != 0 or bool(status.stdout.strip())
     return decode_output(head.stdout.strip()) + (
         " (uncommitted changes)" if dirty else "")
 
 
-def header_matches_head(header):
+def header_matches_head(header, *, exclude_paths=()):
     """Whether the header's invargent commit matches the current checkout."""
     rev = next((l[len("invargent: "):].strip() for l in header
                 if l.startswith("invargent: ")), None)
-    return rev == invargent_rev()
+    return rev == invargent_rev(exclude_paths=exclude_paths)
 
 
 def render_ablation(out_dir, header):
@@ -2242,7 +2273,10 @@ def render_ablation(out_dir, header):
     recorded = recorded_strategies(header)
     if recorded is not None:
         names = recorded + [s for s in names if s not in recorded]
-    elif header_matches_head(header):
+    elif header_matches_head(
+        header,
+        exclude_paths=output_artifact_paths(out_dir, ("ablation.csv", "ablation.md")),
+    ):
         names = list(doc) + [s for s in names if s not in doc]
     else:
         print("Warning: ablation.csv has no recorded strategy list and comes "
@@ -2371,9 +2405,10 @@ def render_ablation(out_dir, header):
     print("Wrote %s/ablation.{csv,md}" % out_dir, file=sys.stderr)
 
 
-def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None):
+def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
+              exclude_paths=()):
     compiler = EXE if compiler is None else compiler
-    revision = invargent_rev() if revision is None else revision
+    revision = invargent_rev(exclude_paths=exclude_paths) if revision is None else revision
     if ocaml_version is None:
         ocaml_version = first_line(["ocamlfind", "ocamlopt", "-version"])
     cpu = "?"
@@ -3116,7 +3151,8 @@ def main():
                        stderr=subprocess.DEVNULL)
     if args.ablation or args.reached_only:
         # The CHC solvers' versions do not matter here; z3 is still recorded in tc.
-        tc = toolchain()
+        out_files = ("reached.csv",) if args.reached_only else ("ablation.csv", "ablation.md")
+        tc = toolchain(exclude_paths=output_artifact_paths(args.out, out_files))
         print("\n".join(tc), file=sys.stderr)
         if args.reached_only:
             reached_only(rows, args, tc)
@@ -3127,7 +3163,16 @@ def main():
         tc = toolchain(compiler=args.compiler, revision="unknown (supplied binary)",
                        ocaml_version="unknown (supplied binary)")
     else:
-        tc = toolchain(None if args.export_only else solvers)
+        if args.export_only:
+            out_files = ("export_only.csv",)
+        elif args.entry == "any":
+            out_files = ("entry_any.csv", "entry_any.md")
+        else:
+            out_files = ("results.csv", "results.md", "toolchain.txt")
+        tc = toolchain(
+            None if args.export_only else solvers,
+            exclude_paths=output_artifact_paths(args.out, out_files),
+        )
     print("\n".join(tc), file=sys.stderr)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
