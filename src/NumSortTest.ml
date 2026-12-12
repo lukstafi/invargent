@@ -2132,6 +2132,93 @@ let c4_validate_memo_tests =
             (Printf.sprintf "subsequent lookups after cutoff ran and missed (misses=%d, hits=%d)"
                c.misses_after_cutoff c.hits_after_cutoff)
             (c.misses_after_cutoff > 0 && c.hits_after_cutoff = 0)));
+
+    "#545: NumEnv.case_split and NumSort.abd preserve non-Rows Projection_limit causes" >:: (fun () ->
+      (* 1. NumEnv.case_split converts Rows exhaustion into case_split_limit_msg,
+            while letting Expansion, Enumeration, and Unbounded propagate with
+            their cause intact. *)
+      let w_var name = [[iv name], Num.num_of_int 1], Num.num_of_int 0, loc in
+      let optis = [w_var "a", w_var "b"; w_var "c", w_var "d"] in
+      let tight_env = {
+        NumEnv.default_env with
+        knobs = { NumEnv.default_knobs with search_max_rows = 1 };
+      } in
+      (match NumEnv.case_split tight_env "test.rows" ~cmp_v:compare
+               ~intro_cho_ineq:true optis [] with
+       | _ -> assert_failure "expected case_split to refuse Rows exhaustion"
+       | exception Terms.NoAnswer (Num_sort, msg, None, _) ->
+         assert_equal ~printer:Fun.id NumLogic.case_split_limit_msg msg
+       | exception exn ->
+         assert_failure ("expected NoAnswer(case_split_limit_msg), got " ^ Printexc.to_string exn));
+      List.iter (fun cause ->
+          let cmp_raise _ _ = raise (NumLogic.Projection_limit cause) in
+          match NumEnv.case_split NumEnv.default_env "test.cause"
+                  ~cmp_v:cmp_raise ~intro_cho_ineq:true optis [] with
+          | _ ->
+            assert_failure ("case_split must propagate " ^ NumDefs.solver_size_limit_msg cause)
+          | exception NumLogic.Projection_limit got ->
+            assert_equal ~printer:NumDefs.solver_size_limit_msg cause got
+          | exception exn ->
+            assert_failure
+              (Printf.sprintf "case_split must propagate Projection_limit(%s), got %s"
+                 (NumDefs.solver_size_limit_msg cause) (Printexc.to_string exn)))
+        [NumDefs.Expansion; NumDefs.Enumeration; NumDefs.Unbounded];
+      (* 2. NumSort.abd still converts Rows exhaustion into abd_projection_limit_msg
+            and debits projection_exhausted, while propagating Expansion (on a real
+            65x65 product) without converting it or debiting projection_exhausted. *)
+      let exhausted = ref 0 in
+      let guard = Some {
+          NumEnv.spend_work = (fun _ _ -> ());
+          separator_limit = ignore;
+          separator_skip = (fun () -> false);
+          projection_exhausted = (fun () -> incr exhausted);
+          push_probe = ignore;
+          pop_probe = ignore;
+        } in
+      let make_sort max_rows =
+        let env = {
+          NumEnv.default_env with
+          knobs = { NumEnv.default_knobs with search_max_rows = max_rows };
+          guard;
+        } in
+        (module NumSort.Make (NumLogic) (struct let env () = env end) : Sort.S
+          with type atom = NumDefs.atom) in
+      let settings = SearchAdapters.settings_of_globals () in
+      let (module Tight_sort) = make_sort 1 in
+      let rows_brs =
+        let optis3 =
+          List.init 3 (fun idx ->
+              let y = Lin (1, 1, iv (Printf.sprintf "y%d" idx)) in
+              Opti (y, Add [y; Lin (-1, 1, iv (Printf.sprintf "x%d" idx))], loc)) in
+        [false, [], optis3, [Leq (Cst (0, 1), Lin (1, 1, iv "x0"), loc)]] in
+      exhausted := 0;
+      let rows_call = mk_abd_call ~bvs:(VarSet.singleton (iv "x0")) () in
+      (match Tight_sort.abd ~settings empty_q rows_call ~discard:[] ~negatives:[] rows_brs with
+       | Error (Terms.NoAnswer (Num_sort, msg, None, _), _) ->
+         assert_equal ~printer:Fun.id NumLogic.abd_projection_limit_msg msg;
+         assert_bool "Rows exhaustion in required abd must debit projection_exhausted"
+           (!exhausted > 0)
+       | Ok _ -> assert_failure "expected Rows exhaustion in abd"
+       | Error (exn, _) ->
+         assert_failure ("expected abd_projection_limit_msg, got " ^ Printexc.to_string exn));
+      let (module Normal_sort) = make_sort 8_192 in
+      let xs = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "x%d" i)))
+      and ys = List.init 65 (fun j -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "y%d" j))) in
+      let prod65 = Mul [Add xs; Add ys] in
+      let exp_brs = [false, [], [], [Leq (Cst (0, 1), prod65, loc)]] in
+      let exp_bvs = NumDefs.fvs_term prod65 in
+      let exp_call = mk_abd_call ~bvs:exp_bvs () in
+      exhausted := 0;
+      match Normal_sort.abd ~settings empty_q exp_call ~discard:[] ~negatives:[] exp_brs with
+      | exception NumLogic.Projection_limit NumDefs.Expansion ->
+        assert_equal ~msg:"Expansion must not debit projection_exhausted"
+          ~printer:string_of_int 0 !exhausted
+      | Ok _ -> assert_failure "expected Expansion propagation from abd"
+      | Error (exn, _) ->
+        assert_failure ("expected Projection_limit Expansion to propagate, got Error("
+                        ^ Printexc.to_string exn ^ ")")
+      | exception exn ->
+        assert_failure ("expected Projection_limit Expansion, got " ^ Printexc.to_string exn));
   ]
 
 let tests =

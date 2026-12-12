@@ -265,7 +265,8 @@ module Make
            | Some answer -> answer | None -> give_up ())
     with
     | answer -> answer
-    | exception (NumLogic.Projection_limit _ | Prim.Projection_limit _) ->
+    | exception (NumLogic.Projection_limit NumDefs.Rows
+                 | Prim.Projection_limit NumDefs.Rows) ->
       if required then
         Option.iter (fun (b : NumEnv.guard_hooks) -> b.projection_exhausted ()) env.guard;
       let loc = List.fold_left (fun loc (_, _, prem, concl) ->

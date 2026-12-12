@@ -3580,4 +3580,85 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         match Checker.check_program (annotated ~normalize:true global_const_run) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    "#545: Checker converts NumDefs.Projection_limit Expansion into undecided Rejected naming the item" >:: (fun () ->
+        let make_prod p1 p2 n =
+          let vs1 = List.init n (Printf.sprintf "%s%d" p1)
+          and vs2 = List.init n (Printf.sprintf "%s%d" p2) in
+          String.concat ", " (vs1 @ vs2),
+          Printf.sprintf "(%s) * (%s)" (String.concat " + " vs1) (String.concat " + " vs2) in
+        let rat_vars, rat_prod = make_prod "x" "y" 65 in
+        let int_vars, int_prod = make_prod "n" "m" 65 in
+        let exp_msg = NumDefs.solver_size_limit_msg NumDefs.Expansion in
+        let assert_undecided label item_name expected_line f =
+          match f () with
+          | () -> assert_failure (label ^ ": expected Checker.Rejected (undecided)")
+          | exception Checker.Rejected { refuted; msg; loc } ->
+            assert_bool (label ^ ": expected refuted = false, got:\n" ^ msg) (not refuted);
+            assert_bool (label ^ ": expected [undecided] in:\n" ^ msg)
+              (contains msg "Checker: [undecided]");
+            assert_bool (label ^ ": expected expansion limit message in:\n" ^ msg)
+              (contains msg exp_msg);
+            assert_bool (label ^ ": expected item name " ^ item_name ^ " in:\n" ^ msg)
+              (contains msg item_name);
+            assert_equal ~msg:(label ^ ": line") ~printer:string_of_int
+              expected_line loc.Defs.beg_pos.Lexing.pos_lnum
+          | exception exn ->
+            assert_failure (label ^ ": expected Checker.Rejected, got " ^ Printexc.to_string exn) in
+        (* 1. gen_item path: build an annotated item directly (bypassing parser
+              check_source_sorts, as a library caller or inferred program does) so
+              Checker.gen_item -> check_scheme_sorts -> NumDefs.term_sort expands
+              a rational sum containing a 65x65 product. *)
+        let lc2 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 2 } } in
+        let x_vars = List.init 65 (fun i -> VNam (Num_sort, Printf.sprintf "x%d" i))
+        and y_vars = List.init 65 (fun j -> VNam (Num_sort, Printf.sprintf "y%d" j)) in
+        let prod_term =
+          NumDefs.Mul [
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) x_vars);
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) y_vars);
+          ] in
+        let sum_term = NumDefs.Add [prod_term; NumDefs.Cst (1, 1)] in
+        let int_sum_ty = TCons (integertype, [Alien (Num_term sum_term)]) in
+        let gen_items = [
+          ILetRecVal (None, "large_gen",
+                      Lam (None, [PVar ("v", lc2), [], Var ("v", lc2)], lc2),
+                      (x_vars @ y_vars, [], Fun (int_sum_ty, int_sum_ty)),
+                      [], no_choices, Written, lc2);
+        ] in
+        assert_undecided "gen_item (check_program)" "large_gen" 2
+          (fun () -> Checker.check_program gen_items);
+        assert_undecided "gen_item (check_candidate)" "large_gen" 2
+          (fun () -> Checker.with_session (fun s -> Checker.check_candidate s gen_items));
+        (* 2. Lin.of_term / Lin.add path: one_point_with simplifies Num prod = Num (0 + prod). *)
+        let lin_items = annotated (Printf.sprintf
+            "\nlet rec large_lin : ∀%s. Num (%s) → Num (0 + %s) = fun v -> v"
+            rat_vars rat_prod rat_prod) in
+        assert_undecided "Lin.of_term (check_program)" "large_lin" 2
+          (fun () -> Checker.check_program lin_items);
+        (* 3. Nonlinearity check path: two tied degree-2 summands force expansion in
+              Checker.query's atom_has_nonlinear / f_has_nonlinear. *)
+        let nl_items = annotated (Printf.sprintf
+            "\nlet rec large_nl : ∀%s[0 ≤ %s + %s]. () → () = fun () -> ()"
+            rat_vars rat_prod rat_prod) in
+        assert_undecided "nonlinearity check (check_program)" "large_nl" 2
+          (fun () -> Checker.check_program nl_items);
+        (* 4. Smt poly_of_term path: integer-only inequality with a single degree-2
+              product passes gen_item, one_point, and nonlinearity check, then hits
+              Smt.compared -> Smt.multiplier -> NumDefs.poly_of_term inside query. *)
+        let smt_items = annotated (Printf.sprintf
+            "\nlet rec large_smt : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
+            int_vars int_prod) in
+        assert_undecided "Smt.compared (check_program)" "large_smt" 2
+          (fun () -> Checker.check_program smt_items);
+        (* A query aborted on expansion limit must not leak a pushed solver frame. *)
+        let ok_items = annotated "let rec ok : ∀n[0 ≤ n]. Integer n → Integer n = fun v -> v" in
+        Checker.with_session (fun s ->
+            assert_undecided "Smt.compared (session)" "large_smt" 2
+              (fun () -> Checker.check_candidate s smt_items);
+            Checker.check_candidate s ok_items);
+        (* 5. Neighbouring 64x64 product fits the 4,096-monomial cap and still passes. *)
+        let ok_int_vars, ok_int_prod = make_prod "n" "m" 64 in
+        let ok_64 = annotated (Printf.sprintf
+            "\nlet rec ok_64 : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
+            ok_int_vars ok_int_prod) in
+        Checker.check_program ok_64);
   ]
