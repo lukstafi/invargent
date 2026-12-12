@@ -31,3 +31,7 @@ import InvarGenT.Multi.Blocker
 import InvarGenT.Multi.Sharp
 import InvarGenT.Multi.PinnedBlocker
 import InvarGenT.Multi.Freeze
+import InvarGenT.Multi.Budget
+import InvarGenT.Multi.Double
+import InvarGenT.Multi.Family
+import InvarGenT.Multi.Tight
