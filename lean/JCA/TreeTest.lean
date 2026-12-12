@@ -5,3 +5,4 @@ import JCA.TreeTest.Rules
 import JCA.TreeTest.Test
 import JCA.TreeTest.System
 import JCA.TreeTest.Sharing
+import JCA.TreeTest.Bundle
