@@ -1,0 +1,101 @@
+"""End-to-end guard probes and controls for the corpus tally."""
+
+import contextlib
+import io
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+import guard_holes as gh
+
+
+ROW = ["example", "sprint", "", "", ""]
+MAXIMUM = """let maximum : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
+  fun a b -> if(b) ≤ (a)then a else b
+""".encode()
+
+
+class GuardHoles(unittest.TestCase):
+    def test_source_ranges(self):
+        source = """(* if x <= y then ... *)
+external let id : ∀n. Integer n → Integer n = "fun x -> if x <= 0 then x else x"
+let f a b = if True then
+  if (if a <= b then a else a) <= b then a else a
+  else a
+let g a b = eif a <= b then a else b
+let h = function
+  | x when (* -> *) (0) <= x && x <= (5) -> 0
+  | _ -> 0
+let rec k x = x
+test (match 0 with _ when 0 <= 1 -> True | _ -> True)
+""".encode()
+        sites = gh.probe("baseline", ROW, source)
+        self.assertEqual([(kind, source[a:b]) for a, b, kind in sites], [
+            ("if", b"(if a <= b then a else a) <= b"),
+            ("if", b"a <= b"),
+            ("eif", b"a <= b"),
+            ("when", b"(0) <= x && x <= (5)"),
+            ("when", b"0 <= 1")])
+
+    def test_written_maximum(self):
+        site, = gh.probe("baseline", ROW, MAXIMUM)
+        self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("accepted", "b <= a"))
+
+    def test_clause_conjunction(self):
+        source = """external let need_band : ∀k[0 ≤ k ∧ k ≤ 5]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = function
+  | x when 0 <= x && x <= 5 -> need_band x
+  | _ -> 0
+""".encode()
+        site, = gh.probe("baseline", ROW, source)
+        self.assertEqual(gh.evaluate_site(ROW, source, site), ("index_only", None))
+
+    def test_flags_and_baseline(self):
+        source = """datatype Seed
+datacons Pick : ∀i[i<=0]. Integer i ⟶ Seed
+let only = function Pick n when 1 <= n -> True
+let at_zero = only (Pick 0)
+""".encode()
+        self.assertEqual(gh.probe("baseline", ROW, source), "inference_failed")
+        row = ["example", "sprint", "-allow_dead_code -full_annot", "", ""]
+        self.assertEqual(len(gh.probe("baseline", row, source)), 1)
+
+    def test_offers_are_checked(self):
+        original = gh.probe
+        checks = []
+
+        def refute(mode, row, source):
+            if mode == "check":
+                checks.append(source)
+                return "refuted"
+            return original(mode, row, source)
+
+        output = io.StringIO()
+        with patch.object(gh, "probe", refute), contextlib.redirect_stdout(output):
+            with patch.object(Path, "read_bytes", return_value=MAXIMUM):
+                gh.run([ROW], jobs=1)
+        self.assertEqual(checks, [MAXIMUM.replace("(b) ≤ (a)".encode(), b" b <= a ")])
+        self.assertIn("eligible=1 offered=1 accepted=0", output.getvalue())
+
+    def test_malformed_edits_fail_closed(self):
+        site, = gh.probe("baseline", ROW, MAXIMUM)
+        a, b, _ = site
+        report = gh.probe("report", ROW, MAXIMUM[:a] + b" ? " + MAXIMUM[b:])
+        guard = report["holes"][0]["guard"]
+        with patch.object(gh, "probe", return_value=report):
+            guard["condition"].append("n ≤ k")
+            with self.assertRaisesRegex(ValueError, "unexpected replacement"):
+                gh.evaluate_site(ROW, MAXIMUM, site)
+            guard["condition"].pop()
+            guard["replacement"]["start"]["offset"] -= 1
+            with self.assertRaisesRegex(ValueError, "unexpected replacement"):
+                gh.evaluate_site(ROW, MAXIMUM, site)
+            guard.update(replacement=None, else_status="undecided")
+            self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("undecided", None))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1].endswith(".exe"):
+        gh.PROBE = Path(sys.argv.pop()).resolve()
+    unittest.main()
