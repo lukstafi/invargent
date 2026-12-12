@@ -1086,14 +1086,10 @@ let clauses annot =
       loc_name, loc, lat,
       NumDefs.locate_size_limit loc_name loc (fun () ->
           Checker.obligations_of [label, f])) items in
-  let all_obligations = List.concat_map (fun (_, _, _, obs) -> obs) per_item in
   let ctors =
-    try Checker.collect_constructors ~lookup all_obligations
-    with NumDefs.Projection_limit _ as exn ->
-      List.iter (fun (loc_name, loc, _, obs) ->
-          NumDefs.locate_size_limit loc_name loc (fun () ->
-              ignore (Checker.collect_constructors ~lookup obs))) per_item;
-      raise exn in
+    Checker.collect_constructors_grouped ~lookup
+      (List.map (fun (loc_name, loc, _, obs) ->
+           NumDefs.locate_size_limit loc_name loc, obs) per_item) in
   let clauses = Smt.with_types ctors (fun () ->
       List.concat_map (fun (loc_name, loc, lat, obs) ->
           let k_clause = LatticeDefs.poset_const_count lat in
@@ -1124,12 +1120,8 @@ let export ~source annot =
   let export_ctors =
     if not needs_datatypes then []
     else
-      try Checker.collect_constructors ~lookup (List.map (fun c -> c.ob) cls)
-      with NumDefs.Projection_limit _ as exn ->
-        List.iter (fun c ->
-            NumDefs.locate_size_limit c.item c.loc (fun () ->
-                ignore (Checker.collect_constructors ~lookup [c.ob]))) cls;
-        raise exn in
+      Checker.collect_constructors_grouped ~lookup
+        (List.map (fun c -> NumDefs.locate_size_limit c.item c.loc, [c.ob]) cls) in
   let horn_scopes =
     List.filter_map (fun c ->
         let ks = LatticeDefs.poset_const_count c.lattice in

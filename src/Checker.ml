@@ -1490,8 +1490,10 @@ let typs_of_atom = function
   | Eqty (a, b, _) -> [a; b]
   | _ -> []
 
-(* The constructors of the type sort used in the obligations. *)
-let collect_constructors ?(lookup = index_sorts []) obligations =
+(* Collect type constructors across grouped obligations, wrapping each group
+   with its own [locate] handler so a [Projection_limit] names the offending
+   item in a single pass. *)
+let collect_constructors_grouped ?(lookup = index_sorts []) groups =
   let tbl = Hashtbl.create 32 in
   let rec typ = function
     | TVar _ | Alien _ -> ()
@@ -1513,9 +1515,16 @@ let collect_constructors ?(lookup = index_sorts []) obligations =
     | Conj fs -> List.iter f fs
     | Imp (p, g) -> List.iter atom p; f g
     | All (_, g) | Ex (_, g) | SatEx (_, g) -> f g in
-  List.iter (fun ob -> List.iter atom ob.prems; f ob.goal) obligations;
+  List.iter (fun (locate, obs) ->
+      locate (fun () ->
+          List.iter (fun ob -> List.iter atom ob.prems; f ob.goal) obs))
+    groups;
   Hashtbl.replace tbl (tuple, 0) [];
   Hashtbl.fold (fun (c, _) sorts acc -> (c, sorts) :: acc) tbl []
+
+(* The constructors of the type sort used in the obligations. *)
+let collect_constructors ?(lookup = index_sorts []) obligations =
+  collect_constructors_grouped ~lookup [(fun k -> k ()), obligations]
 
 type stats = { mutable queries : int; mutable obligations : int; mutable time : float;
                mutable quantified : int }
@@ -2211,24 +2220,27 @@ let check_retrying ~order ~lattice ~lookup ~budget ?(decl_summary = SmtDecls.emp
       stats.obligations <- stats.obligations + List.length all;
       (* Collect constructors before resetting the solver so an expansion limit
          cannot erase solver declarations while leaving [declared] stale. *)
+      let retry_groups =
+        List.map (fun (i, obs) ->
+            let x, f, _ = items.(i) in
+            (fun k ->
+               try k ()
+               with NumDefs.Projection_limit cause ->
+                 let loc, where = item_place ?item_loc:(item_loc_of i) x f in
+                 reject_size_limit ~where loc cause),
+            obs) per_item in
+      let deferred_groups =
+        List.map (fun ob ->
+            (fun k ->
+               try k ()
+               with NumDefs.Projection_limit cause ->
+                 let loc, where = match leaves_of ob.goal with
+                   | l :: _ -> atom_loc l.atom, where_of l
+                   | [] -> dummy_loc, "the program" in
+                 reject_size_limit ~where loc cause),
+            [ob]) deferred in
       let ctors =
-        try collect_constructors ~lookup (all @ deferred)
-        with NumDefs.Projection_limit cause ->
-          let loc, where =
-            List.find_map (fun (i, obs) ->
-                try ignore (collect_constructors ~lookup obs); None
-                with NumDefs.Projection_limit _ ->
-                  let x, f, _ = items.(i) in
-                  Some (item_place ?item_loc:(item_loc_of i) x f)) per_item
-            |> Option.value ~default:(
-                List.find_map (fun ob ->
-                    try ignore (collect_constructors ~lookup [ob]); None
-                    with NumDefs.Projection_limit _ ->
-                      match leaves_of ob.goal with
-                      | l :: _ -> Some (atom_loc l.atom, where_of l)
-                      | [] -> None) deferred
-                |> Option.value ~default:(dummy_loc, "the program")) in
-          reject_size_limit ~where loc cause in
+        collect_constructors_grouped ~lookup (retry_groups @ deferred_groups) in
       Smt.reset solver;
       Option.iter (fun r -> r := Some (order, lattice, ctors)) declared;
       Smt.with_types ctors @@ fun () ->
@@ -2318,16 +2330,15 @@ let check_items_in_solver ?(order = OrderDefs.empty_poset)
       Format.printf "@[<hv 2>Checker obligation:@ %a@]@\n%!" pr_obligation ob) obligations;
   stats.obligations <- stats.obligations + List.length obligations;
   let needed =
-    try collect_constructors ~lookup obligations
-    with NumDefs.Projection_limit cause ->
-      let loc, where =
-        List.mapi (fun i (item, obs) -> i, item, obs) (List.combine items per_item)
-        |> List.find_map (fun (i, (x, f), obs) ->
-            try ignore (collect_constructors ~lookup obs); None
-            with NumDefs.Projection_limit _ ->
-              Some (item_place ?item_loc:(item_loc_of i) x f))
-        |> Option.value ~default:(dummy_loc, "the program") in
-      reject_size_limit ~where loc cause in
+    collect_constructors_grouped ~lookup
+      (List.mapi (fun i ((x, f), obs) ->
+           (fun k ->
+              try k ()
+              with NumDefs.Projection_limit cause ->
+                let loc, where = item_place ?item_loc:(item_loc_of i) x f in
+                reject_size_limit ~where loc cause),
+           obs)
+         (List.combine items per_item)) in
   let ctors = match declared with
     | None ->
       Smt.declare solver (Smt.declare_types ~order ~lattice needed);
@@ -2424,7 +2435,8 @@ let check_program annot =
     let all_arr, complete = match !inv_cache with
       | Some pair -> pair
       | None ->
-        let invariants, complete = derive_invariants_status ~solver annot in
+        let invariants, complete =
+          derive_invariants_status ~locate_limit:reject_item_size_limit ~solver annot in
         if !verbose then List.iter (fun inv ->
             Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
             invariants;
@@ -2505,7 +2517,9 @@ let check_candidate session candidate_items =
             let invariants, complete = match session.invariants with
               | Some pair -> pair
               | None ->
-                let pair = derive_invariants_status ~solver session.declarations in
+                let pair =
+                  derive_invariants_status ~locate_limit:reject_item_size_limit
+                    ~solver session.declarations in
                 if !verbose then List.iter (fun inv ->
                     Format.printf "@[<hv 2>Checker invariant:@ %a@]@\n%!" pr_invariant inv)
                     (fst pair);
