@@ -58,7 +58,7 @@ def rowsRun : (rows : List (Sample rank n)) →
       · exact scan_mono (Nat.le_refl _)
           (graphCost_mono (by omega) (Nat.le_refl _) (Nat.le_refl _) (Nat.le_refl _)))
 
-def run (u : Mask n) (Q : Problem rank n w) (rows : List (Sample rank n)) :
+@[nospecialize] def run (u : Mask n) (Q : Problem rank n w) (rows : List (Sample rank n)) :
     DAG.Run (check u Q rows B)
       (work n w Q.assumptions.length Q.goals.length rows.length (mass rows) k r) :=
   ((B.freshRun arity u).conj (implicationRun arity B Q)).conj (rowsRun arity B rows)
