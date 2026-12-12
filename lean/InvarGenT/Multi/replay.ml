@@ -33,9 +33,13 @@ let req =
   let upper = Meet (Const "X", LVar h) in
   List.map (fun a -> le (Const a) lower) ["A"; "B"; "C"; "D"] @
   [le upper (Const "U"); le upper (Const "V"); le (LVar k) (Const "D")]
+let forced =
+  le (Meet (LVar h, LVar k))
+    (Join (Const "A", Join (Meet (Const "B", LVar k), Const "C"))) :: req
+
 let atom a = A (Lattice_atom a)
 
-let check name expected a b =
+let check req name expected a b =
   let subst = VarMap.(empty |> add h (a, dummy_loc) |> add k (b, dummy_loc)) in
   let state = LatticeLogic.satisfiable_exn p [] in
   let inferred = LatticeLogic.implies_cnj p state (List.map (lsubst_atom subst) req) in
@@ -49,17 +53,30 @@ let check name expected a b =
     name pr_term a pr_term b inferred checked;
   if inferred <> expected || checked <> expected then failwith name
 
-let read name =
+let read req name =
   let a = decode (read_line ()) in
   let b = decode (read_line ()) in
-  check name true a b
+  check req name true a b
+
+let try_forced cap =
+  let pool = ref 0 in
+  let result = LatticeLogic.find_witness p ~premise:[] ~scope:VarSet.empty
+      ~hidden:[h; k] ~pool_limit:cap ~on_pool_size:(fun n -> pool := n) forced in
+  Printf.printf "OCaml forced  cap=%d  pool=%d  found=%b\n%!" cap !pool (Option.is_some result);
+  match result with
+  | None -> ()
+  | Some terms -> check forced "OCaml forced" true (List.assoc h terms) (List.assoc k terms)
 
 let () =
   set_lattice p;
-  read "Lean low";
-  read "Lean high";
-  check "missing C" false (Join (Const "A", Const "B")) (Const "D");
-  check "missing V" false (Const "U") (Const "D");
-  match LatticeLogic.find_witness p ~premise:[] ~scope:VarSet.empty ~hidden:[h; k] req with
-  | None -> failwith "bounded search missed req2"
-  | Some terms -> check "OCaml" true (List.assoc h terms) (List.assoc k terms)
+  read req "Lean low";
+  read req "Lean high";
+  check req "missing C" false (Join (Const "A", Const "B")) (Const "D");
+  check req "missing V" false (Const "U") (Const "D");
+  (match LatticeLogic.find_witness p ~premise:[] ~scope:VarSet.empty ~hidden:[h; k] req with
+   | None -> failwith "bounded search missed req2"
+   | Some terms -> check req "OCaml" true (List.assoc h terms) (List.assoc k terms));
+  read forced "Lean forced";
+  check forced "old upper endpoint" false (Meet (Const "U", Const "V")) (Const "D");
+  try_forced LatticeLogic.default_witness_pool_limit;
+  if Array.length Sys.argv > 1 then try_forced (int_of_string Sys.argv.(1))

@@ -1,4 +1,5 @@
 import InvarGenT.Multi.Controls
+import InvarGenT.Multi.ForcedJoin
 
 /- Small closed data exchange for the OCaml regression. The reader
    accepts only the seven generator letters, 0, 1, & and |. -/
@@ -12,15 +13,16 @@ def word : Tree schema → String
   | .meet x y => "&" ++ word x ++ word y
   | .join x y => "|" ++ word x ++ word y
 
-def emit (d : Direction) : IO Unit := do
-  match joint.projected .finiteJoins d with
+def emit (result : Option (Terms schema)) : IO Unit := do
+  match result with
   | none => throw (IO.userError "Missing coupled solution")
   | some t =>
     IO.println (word (t 0))
     IO.println (word (t 1))
 
 def replay : IO Unit := do
-  emit .low
-  emit .high
+  emit (joint.projected .finiteJoins .low)
+  emit (joint.projected .finiteJoins .high)
+  emit (forced.solve .finiteJoins)
 
 end InvarGenT.Lattice.Multi.Coupled
