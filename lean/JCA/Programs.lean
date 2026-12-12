@@ -16,3 +16,5 @@ import JCA.Programs.Scheme
 import JCA.Programs.Controls
 import JCA.Programs.Payload
 import JCA.Programs.PayloadCore
+import JCA.Programs.Monadic
+import JCA.Programs.Extension
