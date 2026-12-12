@@ -132,3 +132,4 @@ import JCA.RationalWire.Binary
 import JCA.RationalWire.Source
 import JCA.RationalWire.Counts
 import JCA.RationalWire.Pack
+import JCA.RationalWire.Final
