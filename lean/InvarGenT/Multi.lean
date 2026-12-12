@@ -17,3 +17,5 @@ import InvarGenT.Multi.Graph
 import InvarGenT.Multi.Cover
 import InvarGenT.Multi.Plan
 import InvarGenT.Multi.Optimize
+import InvarGenT.Multi.Prime
+import InvarGenT.Multi.Coupled
