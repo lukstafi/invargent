@@ -11,3 +11,4 @@ import JCA.Unary.Bits
 import JCA.Unary.Certificate
 import JCA.Unary.Doubling
 import JCA.Unary.Produce
+import JCA.Unary.Replay
