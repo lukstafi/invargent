@@ -128,6 +128,11 @@ def _run_gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
 _APT_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 
 
+def _read_raw_utf8(path):
+    """Read UTF-8 bytes without universal-newline translation so bare CR survives."""
+    return Path(path).read_bytes().decode("utf-8")
+
+
 def _split_physical_lines(text):
     """Split only on physical LF/CRLF newlines (never Unicode line separators)."""
     lines = text.replace("\r\n", "\n").split("\n")
@@ -488,8 +493,8 @@ class GenNumbersCliTest(unittest.TestCase):
 
 class TexPackageListSyncTest(unittest.TestCase):
     def test_readme_and_paper_workflow_ubuntu_tex_packages_match(self):
-        readme_text = (ROOT / "README.md").read_text(encoding="utf-8")
-        workflow_text = (ROOT / ".github" / "workflows" / "paper.yml").read_text(encoding="utf-8")
+        readme_text = _read_raw_utf8(ROOT / "README.md")
+        workflow_text = _read_raw_utf8(ROOT / ".github" / "workflows" / "paper.yml")
         readme_pkgs = _parse_readme_apt_tex_packages(readme_text)
         workflow_pkgs = _parse_workflow_apt_tex_packages(workflow_text)
         self.assertEqual(readme_pkgs, workflow_pkgs)
@@ -513,6 +518,32 @@ class TexPackageListSyncTest(unittest.TestCase):
             _parse_readme_apt_tex_packages(sample_readme),
             _parse_workflow_apt_tex_packages(sample_workflow),
         )
+        # File-backed newline controls through the same raw UTF-8 reader:
+        # CRLF is accepted and bare CR fails closed.
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-tex-pkg-newlines-", dir=_temp_parent()
+        ) as tmp:
+            readme_crlf = Path(tmp) / "README.crlf.md"
+            readme_crlf.write_bytes(sample_readme.replace("\n", "\r\n").encode("utf-8"))
+            self.assertEqual(
+                _parse_readme_apt_tex_packages(_read_raw_utf8(readme_crlf)),
+                ["latexmk", "texlive-latex-base", "texlive-publishers"],
+            )
+            readme_cr = Path(tmp) / "README.cr.md"
+            readme_cr.write_bytes(sample_readme.replace("\n", "\r").encode("utf-8"))
+            with self.assertRaises(ValueError):
+                _parse_readme_apt_tex_packages(_read_raw_utf8(readme_cr))
+
+            workflow_crlf = Path(tmp) / "paper.crlf.yml"
+            workflow_crlf.write_bytes(sample_workflow.replace("\n", "\r\n").encode("utf-8"))
+            self.assertEqual(
+                _parse_workflow_apt_tex_packages(_read_raw_utf8(workflow_crlf)),
+                ["latexmk", "texlive-latex-base", "texlive-publishers"],
+            )
+            workflow_cr = Path(tmp) / "paper.cr.yml"
+            workflow_cr.write_bytes(sample_workflow.replace("\n", "\r").encode("utf-8"))
+            with self.assertRaises(ValueError):
+                _parse_workflow_apt_tex_packages(_read_raw_utf8(workflow_cr))
         # Positive control: ordinary indented continuation where indentation
         # (without trailing space before `\`) still separates the arguments.
         indented_readme = (
