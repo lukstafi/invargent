@@ -26,3 +26,4 @@ import JCA.OffsetRun.Halving
 import JCA.OffsetRun.Prime
 import JCA.OffsetRun.Search
 import JCA.OffsetRun.Cancellation
+import JCA.OffsetRun.Modular
