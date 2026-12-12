@@ -1,4 +1,4 @@
-import JCA.SampleDAG.Replay
+import JCA.SampleDAG.Classifier
 
 namespace JCA.SampleDAG.Controls
 open LinearExamples
@@ -96,8 +96,29 @@ example : ¬matchesRow distinct (encode (pair z z)).data := by decide
 def cycle : Scheme rank 2 6 2 := ⟨#v[.input 0,.node 2 #v[1,1]],#v[0,0]⟩
 example : ¬check early Q rows cycle := by decide
 
+def strict (s : DAG.Bits) := validate arity early Q rows s
+
+example : strict bits = (true,9005) := by decide
+example : strict (bits.take 5) = (false,189) := by decide
+example : execute arity early Q [] copy = (false,65) := by decide
+
+/-- A repeated blank can have a completion. The classifier still
+    rejects the row before looking at any bit of the candidate. -/
+def repeated := [encode (pair z z),encode (pair a a)]
+
+example : replay arity early Q repeated bits = (true,9669) := by decide
+example (s : DAG.Bits) : validate arity early Q repeated s = (false,18) := by rfl
+
+def fork (p q : Pattern rank String) : Pattern rank String := .node 2 (pair p q)
+
+example : (encode (pair (fork z (.hole "y")) a)).linear := by decide
+example : ¬(encode (pair (fork z z) a)).linear := by decide
+
 def empty : DAG.Problem rank 0 0 := ⟨#v[],[],[]⟩
 def tiny := replay arity #v[] empty []
+
+example : validate arity #v[] empty [encode (Fin.elim0 : Fin 0 → Pattern rank String)] [false] =
+    (true,173) := by decide
 
 example : (tiny [false]).1 := by decide
 example (x y : Bool) (tail : DAG.Bits) : tiny (x :: y :: tail) = (false,132) := by rfl
