@@ -1,7 +1,10 @@
-(* Static purity check for [invargent_search] (src/search/*.ml).
+(* Static purity check for [invargent_search] (src/search/*.ml) and the
+   stateless shared sort kernels ([OrderLogic], [LatticeLogic], [NumLogic],
+   [NumLinear], [NumQuery]).
 
    Scope and boundary (closed, syntactic parsetree check):
-   - Reads every [.ml] file passed on the command line (src/search/*.ml).
+   - Reads every [.ml] file passed on the command line (src/search/*.ml and
+     the stateless shared sort kernels).
    - Walks every module structure item across top-level modules, submodules,
      included/opened structures, and functor bodies (Pmod_structure,
      Pmod_functor, Pmod_constraint, Pstr_include, Pstr_open).
@@ -15,7 +18,7 @@
    - Rejects anywhere in the file (inside function bodies too):
        * any identifier referencing a global [Defs.*_flag] or
          [Defs.{save_solver_flags,restore_solver_flags,clear_solver_flags,
-         clear_abduction_flags}], qualified or unqualified;
+         clear_abduction_flags,clear_num_abd_flags}], qualified or unqualified;
        * any path that names the module [Trace] (#349: the search reports
          trace events through observers in [Settings.t]): value, constructor,
          field, type and class paths qualified by it, module expressions and
@@ -68,6 +71,7 @@ let forbidden_flag_names = [
   "restore_solver_flags";
   "clear_solver_flags";
   "clear_abduction_flags";
+  "clear_num_abd_flags";
 ]
 
 let forbidden_modules = [ "Trace" ]
@@ -300,6 +304,7 @@ let run_self_tests () =
   must_reject "opened struct ref" "open struct let cache = ref [] end";
   must_reject "global Defs flag read" "let f () = !Defs.deadcode_flag";
   must_reject "global Defs save_solver_flags" "let f () = Defs.save_solver_flags ()";
+  must_reject "global Defs clear_num_abd_flags" "let f () = Defs.clear_num_abd_flags ()";
   must_reject "Trace call" "let f () = Trace.solve_begin ()";
   must_reject "Trace constructor" "let k = Trace.Pre";
   must_reject "Trace type" "let f (k : Trace.answer_kind) = k";

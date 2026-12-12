@@ -485,4 +485,265 @@ let tests = "OrderS" >::: [
     assert_bool "does not constrain o_pkg without premise"
       (not (implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)])));
 
+  "implies_projected and specializes_rigid handle fresh vars and non-lattice crowns" >:: (fun () ->
+    let p = poset_exn [["Low"; "Mid"; "High"]] in
+    with_order p @@ fun () ->
+    let o1 = v "o1" and o2 = v "o2" and o_rig = v "o_rig" and o_app = v "o_app" in
+    let st1 = satisfiable_exn [leq (OVar o1) (c "Mid")] in
+    let st_eq = satisfiable_exn ~state:st1
+        [eq (OVar o1) (OVar o2); leq (OVar o2) (c "Mid")] in
+    let st_str = satisfiable_exn ~state:st1
+        [eq (OVar o1) (OVar o2); leq (OVar o2) (c "Low")] in
+    assert_bool "equivalent projected bound is implied"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st1 st_eq);
+    assert_bool "strictly stronger projected bound is not implied"
+      (not (implies_projected ~keep_vars:(VarSet.singleton o1) st1 st_str));
+    let is_rigid x = x = o_rig in
+    let can_elim r w = r = o_rig && w = o_app in
+    let cnj_poly = [eq (OVar o_rig) (OVar o_app)] in
+    let st_poly = satisfiable_exn cnj_poly in
+    let cnj_spec = [eq (OVar o_rig) (OVar o_app); leq (OVar o_app) (c "Mid")] in
+    let st_spec = satisfiable_exn cnj_spec in
+    assert_bool "eliminating local app var does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim empty_state cnj_poly st_poly));
+    assert_bool "pinned app var stays rejected as witness escape"
+      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false)
+         empty_state cnj_poly st_poly);
+    assert_bool "constraining local app var still specializes rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim empty_state cnj_spec st_spec);
+    (* Derived alias bound on visible o1 must not justify specializing rigid
+       o_rig when only o_rig <= Mid was requested, whereas an explicit o1 <= Mid
+       obligation may justify the derived bound on o_rig. *)
+    let st_alias = satisfiable_exn [eq (OVar o_rig) (OVar o1)] in
+    let cnj_via_rig = [leq (OVar o_rig) (c "Mid")] in
+    let st_via_rig = satisfiable_exn ~state:st_alias cnj_via_rig in
+    let cnj_via_vis = [leq (OVar o1) (c "Mid")] in
+    let st_via_vis = satisfiable_exn ~state:st_alias cnj_via_vis in
+    assert_bool "alias-derived bound cannot justify specializing rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_rig st_via_rig);
+    assert_bool "explicit non-rigid bound justifies derived bound on rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_vis st_via_vis));
+
+    (* Non-lattice crown poset: equated var, dominating-bound var, and
+       jointly witnessable multi-variable premises project cleanly while a
+       genuine unwitnessed crown stays conservative. *)
+    let crown = poset_exn [["P"; "R"]; ["P"; "S"]; ["Q"; "R"]; ["Q"; "S"]] in
+    with_order crown @@ fun () ->
+    let o3 = v "o3" and p_rig = v "p_rig" and p_app = v "p_app" in
+    let st_c1 = satisfiable_exn [leq (OVar o1) (c "R"); leq (OVar o1) (c "S")] in
+    let st_c_eq = satisfiable_exn ~state:st_c1
+        [eq (OVar o1) (OVar o2); leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
+    let st_c_dom = satisfiable_exn ~state:st_c1
+        [leq (OVar o1) (OVar o2); leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
+    let st_c_mid = satisfiable_exn ~state:st_c1
+        [leq (OVar o1) (OVar o2); leq (c "Q") (OVar o2);
+         leq (OVar o2) (c "R"); leq (OVar o2) (c "S")] in
+    assert_bool "equated var projects on non-lattice poset"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_eq);
+    assert_bool "dominating single lower bound projects on non-lattice poset"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_dom);
+    assert_bool "genuine crown stays conservative on non-lattice poset"
+      (not (implies_projected ~keep_vars:(VarSet.singleton o1) st_c1 st_c_mid));
+    (* Joint witness choice: o1 <= Q admits o2 = R, o3 = Top even though
+       max_lb(o3) = S is incomparable with R. *)
+    let st_q = satisfiable_exn [leq (OVar o1) (c "Q")] in
+    let st_q_pq = satisfiable_exn ~state:st_q
+        [leq (OVar o1) (OVar o2); leq (c "P") (OVar o2); leq (OVar o2) (c "R");
+         leq (OVar o2) (OVar o3); leq (c "S") (OVar o3)] in
+    assert_bool "joint witness (R, Top) projects on crown poset"
+      (implies_projected ~keep_vars:(VarSet.singleton o1) st_q st_q_pq);
+    (* Incoming crown witness p_rig justifies calling crown on o_rig, whereas
+       the same call without p_rig stays rejected. *)
+    let st_crown_prem = satisfiable_exn
+        [leq (OVar o_rig) (OVar p_rig); leq (c "Q") (OVar p_rig);
+         leq (OVar p_rig) (c "R"); leq (OVar p_rig) (c "S")] in
+    let cnj_crown =
+      [eq (OVar o_rig) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S")] in
+    let st_crown_ext = satisfiable_exn ~state:st_crown_prem cnj_crown in
+    let is_rigid_crown x = x = o_rig || x = p_rig in
+    let can_elim_crown _ w = w = o_app || w = p_app in
+    assert_bool "incoming crown witness justifies callee crown obligation"
+      (not (specializes_rigid ~is_rigid:is_rigid_crown ~can_elim:can_elim_crown
+              st_crown_prem cnj_crown st_crown_ext));
+    let st_no_witness = satisfiable_exn
+        [leq (OVar o_rig) (c "R"); leq (OVar o_rig) (c "S")] in
+    let st_no_witness_ext = satisfiable_exn ~state:st_no_witness cnj_crown in
+    assert_bool "missing crown witness still rejects callee crown obligation"
+      (specializes_rigid ~is_rigid:is_rigid_crown ~can_elim:can_elim_crown
+         st_no_witness cnj_crown st_no_witness_ext);
+    (* Crown obligation on visible o1 (o_rig <= o1) is independent of o_rig,
+       while the same crown obligation on o_rig stays rejected. *)
+    let st_le_vis = satisfiable_exn [leq (OVar o_rig) (OVar o1)] in
+    let cnj_crown_vis =
+      [eq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S")] in
+    let st_le_vis_ok = satisfiable_exn ~state:st_le_vis cnj_crown_vis in
+    let st_le_vis_bad = satisfiable_exn ~state:st_le_vis cnj_crown in
+    assert_bool "independent crown obligation on visible index does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
+              st_le_vis cnj_crown_vis st_le_vis_ok));
+    assert_bool "subsequent no-op step preserves previously admitted visible crown witness"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
+              st_le_vis_ok [leq (OVar o_rig) (OVar o1)] st_le_vis_ok));
+    (* Shared crown witness: o_rig <= p_app follows from o_rig <= o1 <= p_app,
+       while flipping to p_app <= o_rig stays rejected. *)
+    let o_app2 = v "o_app2" in
+    let can_elim_shared _ w = w = o_app || w = o_app2 || w = p_app in
+    let cnj_shared_ok =
+      [eq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S"); eq (OVar o_rig) (OVar o_app2);
+       leq (OVar o_app2) (OVar p_app)] in
+    let st_shared_ok = satisfiable_exn ~state:st_le_vis cnj_shared_ok in
+    let cnj_shared_bad =
+      [eq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S"); eq (OVar o_rig) (OVar o_app2);
+       leq (OVar p_app) (OVar o_app2)] in
+    let st_shared_bad = satisfiable_exn ~state:st_le_vis cnj_shared_bad in
+    assert_bool "shared crown witness on visible index justifies o_rig <= p_app"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_shared
+              st_le_vis cnj_shared_ok st_shared_ok));
+    assert_bool "shared crown witness still rejects p_app <= o_rig"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_shared
+         st_le_vis cnj_shared_bad st_shared_bad);
+    assert_bool "crown obligation on rigid witness under o_rig <= o1 stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_crown
+         st_le_vis cnj_crown st_le_vis_bad);
+    (* Prior st1 local alias: a copy of visible o1 stays visible across steps
+       while a copy of rigid o_rig stays rejected. *)
+    let o_copy = v "o_copy" in
+    let can_elim_copy _ w =
+      w = o_copy || w = o_app || w = o_app2 || w = p_app in
+    let st_copy_vis = satisfiable_exn
+        [leq (OVar o_rig) (OVar o1); eq (OVar o_copy) (OVar o1)] in
+    let st_copy_rig = satisfiable_exn
+        [leq (OVar o_rig) (OVar o1); eq (OVar o_copy) (OVar o_rig)] in
+    let cnj_crown_copy =
+      [eq (OVar o_copy) (OVar o_app); leq (OVar o_app) (OVar p_app);
+       leq (c "Q") (OVar p_app); leq (OVar p_app) (c "R");
+       leq (OVar p_app) (c "S")] in
+    let st_copy_vis_ext = satisfiable_exn ~state:st_copy_vis cnj_crown_copy in
+    let st_copy_rig_ext = satisfiable_exn ~state:st_copy_rig cnj_crown_copy in
+    assert_bool "prior local copy of visible index keeps visibility across steps"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+              st_copy_vis cnj_crown_copy st_copy_vis_ext));
+    assert_bool "prior local copy of rigid witness stays rejected across steps"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+         st_copy_rig cnj_crown_copy st_copy_rig_ext);
+    (* Exact closure projection on a chain (lattice order poset):
+       1. Witness depending on hidden inputs (w = max(o_rig, P) under o_rig <= p_rig).
+       2. Fixed witness once a visible obligation is imposed (p <= w, o_rig <= w, w <= Q). *)
+    let chain = poset_exn [["P"; "Q"]] in
+    with_order chain @@ fun () ->
+    let w_app = v "w_app" in
+    let is_rigid_both x = x = o_rig || x = p_rig in
+    let can_elim_chain _ w = w = o_app || w = p_app || w = w_app in
+    let st_chain_ok = satisfiable_exn
+        [leq (OVar o_rig) (OVar p_rig); leq (OVar o_rig) (c "Q");
+         leq (c "P") (OVar p_rig)] in
+    let st_chain_missing = satisfiable_exn
+        [leq (OVar o_rig) (c "Q"); leq (c "P") (OVar p_rig)] in
+    let cnj_chain_hidden =
+      [eq (OVar o_rig) (OVar o_app); eq (OVar p_rig) (OVar p_app);
+       leq (OVar o_app) (OVar w_app); leq (c "P") (OVar w_app);
+       leq (OVar w_app) (OVar p_app); leq (OVar w_app) (c "Q")] in
+    let st_chain_ok_ext = satisfiable_exn ~state:st_chain_ok cnj_chain_hidden in
+    let st_chain_missing_ext =
+      satisfiable_exn ~state:st_chain_missing cnj_chain_hidden in
+    assert_bool "chain closure projection admits witness depending on hidden inputs"
+      (not (specializes_rigid ~is_rigid:is_rigid_both ~can_elim:can_elim_chain
+              st_chain_ok cnj_chain_hidden st_chain_ok_ext));
+    assert_bool "chain closure projection rejects when o <= p premise is missing"
+      (specializes_rigid ~is_rigid:is_rigid_both ~can_elim:can_elim_chain
+         st_chain_missing cnj_chain_hidden st_chain_missing_ext);
+    let st_chain_vis = satisfiable_exn [leq (OVar o_rig) (c "Q")] in
+    let cnj_chain_vis =
+      [eq (OVar o_rig) (OVar o_app); eq (OVar o1) (OVar p_app);
+       leq (OVar p_app) (OVar w_app); leq (OVar o_app) (OVar w_app);
+       leq (OVar w_app) (c "Q")] in
+    let st_chain_vis_ext = satisfiable_exn ~state:st_chain_vis cnj_chain_vis in
+    let st_chain_vis_bad = satisfiable_exn cnj_chain_vis in
+    assert_bool "chain closure projection admits fixed witness once visible obligation holds"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+              st_chain_vis cnj_chain_vis st_chain_vis_ext));
+    assert_bool "chain closure projection rejects when hidden o <= Q premise is missing"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+         empty_state cnj_chain_vis st_chain_vis_bad);
+    (* Provenance preservation (PR #572 thread 4897295575): a visible consequence
+       derived through a rigid-equated fresh variable or through a rigid witness
+       cannot justify specializing that rigid witness. *)
+    let st_alias_pq = satisfiable_exn [eq (OVar o_rig) (OVar o1)] in
+    let cnj_prov_eq =
+      [eq (OVar o_rig) (OVar o_app); leq (OVar o1) (OVar o_app);
+       leq (OVar o_app) (c "P")] in
+    let st_prov_eq = satisfiable_exn ~state:st_alias_pq cnj_prov_eq in
+    assert_bool "consequence derived via rigid-equated fresh var stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+         st_alias_pq cnj_prov_eq st_prov_eq);
+    let cnj_prov_thru =
+      [leq (OVar o1) (OVar o_app); leq (OVar o_app) (OVar o_rig);
+       leq (OVar o_rig) (OVar p_app); leq (OVar p_app) (c "P")] in
+    let st_prov_thru = satisfiable_exn ~state:st_alias_pq cnj_prov_thru in
+    assert_bool "consequence routed through rigid witness stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+         st_alias_pq cnj_prov_thru st_prov_thru);
+    (* Unrelated prior local variable (PR #572 thread 4897295582): refining a
+       prior local disconnected from rigid witnesses does not specialize them. *)
+    let st_unrel = satisfiable_exn
+        [leq (OVar o_rig) (OVar o1); leq (OVar o_app) (c "P")] in
+    let cnj_unrel = [eq (OVar o_app) Bot] in
+    let st_unrel_ext = satisfiable_exn ~state:st_unrel cnj_unrel in
+    assert_bool "refining unrelated prior local does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_chain
+              st_unrel cnj_unrel st_unrel_ext)));
+
+  "#349: OrderLogic.find_witness and project_exists direct pinning" >:: (fun () ->
+    let chain = poset_exn [["Low"; "Mid"; "High"]] in
+    let a = v "a" and h1 = v "h1" and h2 = v "h2" in
+    (* Multi-variable witness returns assignments in the supplied [hidden] order
+       even when [h2] has a smaller domain than [h1], and substituting both
+       terms makes the premise entail the requirements. *)
+    let premise = [leq (c "Low") (OVar a)] in
+    let req = [leq (OVar h1) (OVar h2); eq (OVar h2) (c "Mid")] in
+    let scope = VarSet.singleton a in
+    let wit = OrderLogic.find_witness chain ~premise ~scope ~hidden:[h1; h2] req in
+    (match wit with
+     | Some [(w1, t1); (w2, t2)] ->
+       assert_equal h1 w1;
+       assert_equal h2 w2;
+       assert_equal (c "Mid") t2;
+       assert_bool "h1 witness stays within scope"
+         (VarSet.subset (fvs_term t1) scope);
+       let sb =
+         VarMap.add w1 (t1, dummy_loc) (VarMap.singleton w2 (t2, dummy_loc)) in
+       let inst = List.map (osubst_atom sb) req in
+       let prem_st = OrderLogic.satisfiable_exn chain premise in
+       assert_bool "premise entails substituted witness requirements"
+         (OrderLogic.implies_cnj chain prem_st inst)
+     | _ -> assert_failure "expected two-variable witness in supplied hidden order");
+    (* Bowtie poset: closure is consistent, but no single element lies between
+       {A, B} and {C, D}, so finite-model witness search rejects it. *)
+    let bowtie = poset_exn [["A"; "C"]; ["A"; "D"]; ["B"; "C"]; ["B"; "D"]] in
+    assert_equal None
+      (OrderLogic.find_witness bowtie ~premise:[] ~scope:VarSet.empty ~hidden:[h1]
+         [leq (c "A") (OVar h1); leq (c "B") (OVar h1);
+          leq (OVar h1) (c "C"); leq (OVar h1) (c "D")]);
+    (* Direct project_exists eliminates hidden variable h1 and is equivalent to
+       a <= High in both directions. *)
+    let expected = [leq (OVar a) (c "High")] in
+    let proj = OrderLogic.project_exists chain ~vars:(VarSet.singleton h1)
+        [leq (OVar a) (OVar h1); leq (OVar h1) (c "High")] in
+    assert_bool "projection drops h1"
+      (not (VarSet.mem h1 (fvs_formula proj)));
+    let st_proj = OrderLogic.satisfiable_exn chain proj in
+    let st_exp = OrderLogic.satisfiable_exn chain expected in
+    assert_bool "projection entails a <= High"
+      (OrderLogic.implies_cnj chain st_proj expected);
+    assert_bool "a <= High entails projection"
+      (OrderLogic.implies_cnj chain st_exp proj));
+
 ]

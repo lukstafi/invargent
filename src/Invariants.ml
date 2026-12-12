@@ -5,19 +5,19 @@
     @author Lukasz Stafiniak lukstafi (AT) gmail.com
     @since Mar 2013
 *)
-let early_postcond_abd = ref true(* false *)
+let early_postcond_abd = SearchConfig.early_postcond_abd
 (* Should be greater than the last disj_step. *)
-let timeout_count = ref 11
+let timeout_count = SearchConfig.iterations_timeout
 let timeout_flag = Defs.iter_timeout_flag
-let pure_lattice_budget_bypass = ref true
-let last_solve_pass = ref (-1)
+let pure_lattice_budget_bypass = SearchConfig.pure_lattice_budget_bypass
+let last_solve_pass = SearchConfig.last_solve_pass
 let unfinished_postcond_flag = Defs.unfinished_postcond_flag
-let use_prior_discards = ref (* false *)true
+let use_prior_discards = SearchConfig.use_prior_discards
 let use_solution_in_postcond = ref false (* true *)
-let same_with_assertions = ref false
+let same_with_assertions = SearchConfig.same_with_assertions
 let drop_crossparam_at_2 = ref true
 (* Captures where the repeat step is/are. *)
-let disj_step = [|1; 1; 2; 3; 4; 8|]
+let disj_step = SearchConfig.disj_step
 
 open Defs
 open Terms
@@ -457,7 +457,7 @@ let pure_lattice_progress ~seen ~dissoc_abdsj ~dropped_from_sol
   if List.exists (same_snap snap) !seen then false
   else (seen := snap :: !seen; true)
 
-let hidden_extremum_msg = Infer.hidden_extremum_msg
+let hidden_extremum_msg = NumDefs.hidden_extremum_msg
 let unreachable_arm_msg = Infer.unreachable_arm_msg
 
 let hidden_extremum_budget = 12
@@ -1760,7 +1760,7 @@ let converge q_ops ~occupied ~fresh ~initstep ?guard ~branches ~check_only ~reco
    Eqty (tdelta', res_tpar, lc_new)::res)
 
 
-let neg_constrns = ref true
+let neg_constrns = SearchConfig.neg_constrns
 
 type discard_entry =
   (var_name list * subst,
@@ -3479,16 +3479,7 @@ let solve_constraints check_only arms on_unreachable_arm written q_ops new_ex_ty
     Trace.solve_end "failed-after-convergence" !last_pass;
     Printexc.raise_with_backtrace exn bt
 
-let with_assertion_settings ~uses_pos_assertions run =
-  if not uses_pos_assertions || !same_with_assertions then run () else
-  let reward = !NumS.reward_constrn and prefer = !NumS.prefer_bound_to_local in
-  let restore () =
-    NumS.reward_constrn := reward;
-    NumS.prefer_bound_to_local := prefer in
-  NumS.reward_constrn := -1;
-  NumS.prefer_bound_to_local := true;
-  try let result = run () in restore (); result
-  with err -> restore (); raise err
+let with_assertion_settings = SearchConfig.with_assertion_settings
 
 let solve ?(check_only=[]) ?(arms=[]) ?on_unreachable_arm ?written ~uses_pos_assertions q_ops new_ex_types exty_res_chi brs =
   timeout_flag := false;

@@ -16,6 +16,7 @@ type cns_name =
 | CNam of string
 | Extype of int
 val tuple : cns_name
+val reserved_tuple_cns_msg : string
 val numtype : cns_name
 val integertype : cns_name
 val booltype : cns_name
@@ -535,6 +536,10 @@ type sigma =
     Hashtbl.t
 
 val sigma : sigma
+(** Clear all named ([CNam _]) bindings from [sigma], keeping [Extype _]
+    packages intact, and reinstall the built-in [True] and [False]
+    constructors. *)
+val reset_user_constructors : unit -> unit
 val ex_type_chi : (int, int) Hashtbl.t
 val all_ex_types : (int * lc) list ref
 
@@ -626,6 +631,8 @@ val constructor_parameters :
 val item_name_of_pat : pat -> string
 (** The name and location of a source item, as diagnostics report it. *)
 val struct_item_name_loc : struct_item -> string * Defs.loc
+(** The name and location of an annotated item, as diagnostics report it. *)
+val annot_item_name_loc : annot_item -> string * Defs.loc
 val check_source_sorts : struct_item list -> struct_item list
 val order_of_struct_items : struct_item list -> OrderDefs.poset
 val order_of_annot_items : annot_item list -> OrderDefs.poset

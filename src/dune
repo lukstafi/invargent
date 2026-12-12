@@ -14,7 +14,10 @@
   OrderClosure
   NumDefs
   NumLogic
+  NumLinear
+  NumQuery
   OrderDefs
+  OrderLogic
   LatticeDefs
   LatticeLogic
   Terms
@@ -36,6 +39,8 @@
  (wrapped false)
  (modules
   Strategy
+  SearchConfig
+  GuardBudget
   Joint
   OrderS
   LatticeS
@@ -150,5 +155,11 @@
  (modules CheckSearchPurity)
  (package invargent)
  (libraries compiler-libs.common)
- (deps (glob_files search/*.ml))
+ (deps
+  (glob_files search/*.ml)
+  OrderLogic.ml
+  LatticeLogic.ml
+  NumLogic.ml
+  NumLinear.ml
+  NumQuery.ml)
  (action (run %{test} %{deps})))

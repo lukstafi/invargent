@@ -44,6 +44,32 @@ val satisfiable_exn :
 val implies_atom : ?poset:OrderDefs.poset -> state -> OrderDefs.atom -> bool
 val implies_cnj : ?poset:OrderDefs.poset -> state -> OrderDefs.formula -> bool
 
+(** Underlying closure inequalities and free variables stored in a state. *)
+val state_formula : state -> OrderDefs.formula
+val state_vars : state -> Defs.VarSet.t
+
+(** Whether [st1] implies [st2] projected onto [keep_vars] (and constants).
+    On a non-lattice poset, verifies hidden variables jointly via
+    {!find_witness} over [keep_vars] and [state_vars st1]. *)
+val implies_projected :
+  ?poset:OrderDefs.poset -> keep_vars:Defs.VarSet.t ->
+  state -> state -> bool
+
+(** Whether extending [st1] with [cnj] to [st2] adds a constraint on a
+    variable [r] satisfying [is_rigid] after existentially projecting
+    variables [w] admitted by [can_elim r w]. Resolves prior [st1] local
+    aliases (preferring rigid representatives over visible ones), projects
+    fresh variables via closure edges between kept terms on lattice posets (or
+    fresh-equality substitution on non-lattice posets), checks whether [st1]
+    alone witnesses the new obligations, and otherwise partitions out atoms
+    free of rigid and unaliased prior local variables before verifying the
+    remainder by implication or {!find_witness}. *)
+val specializes_rigid :
+  ?poset:OrderDefs.poset ->
+  is_rigid:(Defs.var_name -> bool) ->
+  can_elim:(Defs.var_name -> Defs.var_name -> bool) ->
+  state -> OrderDefs.formula -> state -> bool
+
 (** Direct finite-domain search on a closed state (ignores the lattice fast
     path when [~force_search:true], for unit testing against brute force). *)
 val has_finite_model :

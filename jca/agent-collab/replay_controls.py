@@ -13,7 +13,7 @@ Modes (`--mode`):
 - `tamper`: run the real compiler and append an OCaml exit line to `<source>.ml`
   (`Sys.argv.(0) = "-stdin"` by default, or unconditional with `--tamper-on always`).
 - `stall`: run the real compiler so outputs are written, then block until killed by
-  the driver's subprocess timeout.
+  the driver's subprocess timeout (optionally capped via `--stall-timeout`).
 - `drop`: run the real compiler, remove `<source>.ml` (keeping `<source>.gadti`), and
   exit 0.
 
@@ -39,6 +39,7 @@ from dataclasses import dataclass
 import fcntl
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -190,12 +191,14 @@ class ControlResult:
     errors: list
     stdout: str
     stderr: str
+    stall_timeout: object = None
 
     def to_dict(self, *, include_output=False):
         data = {
             "label": self.label,
             "driver": self.driver,
             "mode": self.mode,
+            "stall_timeout": self.stall_timeout,
             "target": self.target,
             "revision": self.revision,
             "returncode": self.returncode,
@@ -588,6 +591,37 @@ def _run_wrapper(state_dir, argv):
             gadti_existed=gadti_path.exists(),
         )
         sys.exit(config["exit_code"])
+
+    if mode == "stall" and config.get("stall_timeout") is not None:
+        stall_timeout = config["stall_timeout"]
+        raw_ack = os.environ.get(replay_support.COMPILER_TIMEOUT_ACK_VARIABLE)
+        ack_ok = False
+        if raw_ack is not None:
+            try:
+                ack_s = float(raw_ack)
+            except ValueError:
+                ack_s = None
+            if ack_s is not None and math.isfinite(ack_s) and 0 < ack_s <= stall_timeout:
+                ack_ok = True
+        if not ack_ok:
+            reason = (
+                f"--stall-timeout {stall_timeout:g} s was not applied by "
+                f"replay_support.compiler_timeout before stall "
+                f"({replay_support.COMPILER_TIMEOUT_ACK_VARIABLE}={raw_ack!r})"
+            )
+            sys.stderr.write(f"replay_controls: {reason}\n")
+            sys.stderr.flush()
+            record_end(
+                injected=True,
+                injected_ok=False,
+                reason=reason,
+                compiler_returncode=None,
+                exit_code=config["exit_code"],
+                ml_path=str(ml_path),
+                ml_existed=ml_existed_before,
+                gadti_existed=gadti_path.exists(),
+            )
+            sys.exit(config["exit_code"])
 
     rc, launch_error = _run_child_tied_to_parent([compiler, *forwarded], status_dir=state_dir)
     if launch_error is not None:
@@ -1063,6 +1097,7 @@ def run_control(
     revision="injected",
     strict=False,
     check_timeout=None,
+    stall_timeout=None,
     timeout=1800,
     exit_code=1,
     tamper_on="stdin",
@@ -1078,6 +1113,16 @@ def run_control(
         raise ValueError(f"invalid mode {mode!r}; expected one of {MODES}")
     if tamper_on not in TAMPER_ON:
         raise ValueError(f"invalid tamper_on {tamper_on!r}; expected one of {TAMPER_ON}")
+    if stall_timeout is not None:
+        if mode != "stall":
+            raise ValueError("--stall-timeout can only be used with mode='stall'")
+        if isinstance(stall_timeout, bool) or not isinstance(stall_timeout, (int, float)):
+            raise ValueError(f"invalid stall_timeout {stall_timeout!r}; expected a positive number")
+        stall_timeout = float(stall_timeout)
+        if not math.isfinite(stall_timeout) or stall_timeout <= 0:
+            raise ValueError(
+                f"invalid stall_timeout {stall_timeout!r}; expected a positive finite number"
+            )
 
     driver_path = Path(driver_path).resolve(strict=True)
     compiler_path = _resolve_compiler(compiler)
@@ -1104,6 +1149,7 @@ def run_control(
             "mode": mode,
             "target": target.to_dict(),
             "check_timeout": check_timeout,
+            "stall_timeout": stall_timeout,
             "exit_code": exit_code,
             "tamper_on": tamper_on,
             "tamper_exit_code": tamper_exit_code,
@@ -1118,12 +1164,16 @@ def run_control(
         env.pop("JCA_COMPILER_REVISION", None)
         env.pop("JCA_SAVE_PROGRAMS", None)
         env.pop("JCA_CHECK_TIMEOUT_MS", None)
+        env.pop(replay_support.COMPILER_TIMEOUT_VARIABLE, None)
+        env.pop(replay_support.COMPILER_TIMEOUT_ACK_VARIABLE, None)
 
         effective_revision = None if strict else revision
         if effective_revision is not None:
             env["JCA_COMPILER_REVISION"] = effective_revision
         if check_timeout is not None:
             env["JCA_CHECK_TIMEOUT_MS"] = str(check_timeout)
+        if stall_timeout is not None:
+            env[replay_support.COMPILER_TIMEOUT_VARIABLE] = repr(stall_timeout)
 
         # Preserve caller PYTHONPATH (resolving relative entries before changing cwd)
         # so compiler and ocaml shims restore it cleanly without the audit directory.
@@ -1267,13 +1317,17 @@ def run_control(
         errors=errors,
         stdout=stdout,
         stderr=stderr,
+        stall_timeout=stall_timeout,
     )
 
 
 def format_result(result, *, show_output=False):
+    header_parts = [f"mode={result.mode}"]
+    if result.stall_timeout is not None:
+        header_parts.append(f"stall_timeout={result.stall_timeout:g} s")
+    header_parts.extend([f"rc={result.returncode}", f"{result.seconds:.1f} s"])
     lines = [
-        f"=== {result.label}: {result.driver} (mode={result.mode}, "
-        f"rc={result.returncode}, {result.seconds:.1f} s) ===",
+        f"=== {result.label}: {result.driver} ({', '.join(header_parts)}) ===",
     ]
     if result.mode != "none":
         t = result.target
@@ -1369,6 +1423,16 @@ def _nonzero_exit_code(raw):
         raise argparse.ArgumentTypeError("exit code must be an integer") from err
     if not (1 <= value <= 255):
         raise argparse.ArgumentTypeError("exit code must be between 1 and 255")
+    return value
+
+
+def _positive_timeout(raw):
+    try:
+        value = float(raw)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError("timeout must be a positive number") from err
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("timeout must be positive and finite")
     return value
 
 
@@ -1475,6 +1539,12 @@ def main(argv=None):
         help="prepend -check_timeout MS to every .gadt compile and export JCA_CHECK_TIMEOUT_MS",
     )
     parser.add_argument(
+        "--stall-timeout",
+        type=_positive_timeout,
+        metavar="SECONDS",
+        help="cap compiler subprocess timeouts in --mode stall via replay_support.compiler_timeout",
+    )
+    parser.add_argument(
         "--timeout",
         type=int,
         default=1800,
@@ -1510,6 +1580,8 @@ def main(argv=None):
 
     if args.check_timeout is not None and args.check_timeout < 0:
         parser.error("--check-timeout must be non-negative")
+    if args.stall_timeout is not None and args.mode != "stall":
+        parser.error("--stall-timeout can only be used with --mode stall")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     if args.mode == "none":
@@ -1548,6 +1620,7 @@ def main(argv=None):
         revision=args.revision,
         strict=args.strict,
         check_timeout=args.check_timeout,
+        stall_timeout=args.stall_timeout,
         timeout=args.timeout,
         exit_code=args.exit_code,
         tamper_on=args.tamper_on,

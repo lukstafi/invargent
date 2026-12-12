@@ -794,6 +794,13 @@ let check_and_run ?expect_output annot =
         assert_equal (Unix.WEXITED 0) (Unix.close_process_in ic);
         assert_equal ~printer:Fun.id expected output)
 
+let uses_for name annot =
+  List.concat_map (function
+      | Terms.ILetVal (_, _, _, _, _, ch, _, _)
+      | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
+        List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
+      | _ -> []) annot
+
 let contains = Aux.contains
 
 let assert_fixture_refuted name expected =
@@ -1609,6 +1616,41 @@ let assert_withheld_json ~expected_patterns ~reason_substr src =
         | _ -> assert_failure "expected string pattern") arms in
     assert_equal ~printer:(String.concat ", ") expected_patterns pats
   | _ -> assert_failure "expected arms array"
+
+let assert_available_split_cli ~expected_patterns ~fills src =
+  let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+  assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+  assert_equal ~printer:(String.concat ", ") [] produced;
+  assert_equal ~printer:Fun.id (incomplete_note 1) err;
+  let doc = decode_strict_utf8_json out in
+  let split = match jfield "holes" doc with
+    | `Arr [h] -> jfield "split" h
+    | _ -> assert_failure "expected one hole in JSON" in
+  assert_equal ~msg:"reason must be null" `Null (jfield "reason" split);
+  (match jfield "arms" split with
+   | `Arr arms ->
+     let pats = List.map (fun a ->
+         assert_equal ~msg:"open arm" (`Bool false) (jfield "assert_false" a);
+         match jfield "pattern" a with
+         | `Str p -> p
+         | _ -> assert_failure "expected string pattern") arms in
+     assert_equal ~printer:(String.concat ", ") expected_patterns pats
+   | _ -> assert_failure "expected arms array");
+  let rep = jfield "replacement" split in
+  let joffset pos = match jfield "offset" pos with
+    | `Num n -> int_of_string n
+    | _ -> assert_failure "expected numeric offset" in
+  let beg = joffset (jfield "start" rep) in
+  let end_ = joffset (jfield "end" rep) in
+  let rep_text = match jfield "text" rep with
+    | `Str s -> s
+    | _ -> assert_failure "expected string replacement text" in
+  let spliced =
+    String.sub src 0 beg ^ rep_text ^
+    String.sub src end_ (String.length src - end_) in
+  let filled =
+    List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
+  ignore (infer_source ~check:true filled)
 
 let run_hole_obs_test src =
   Terms.reset_state ();
@@ -3660,68 +3702,6 @@ let f : ∀n[0 ≤ n]. Bool → Integer n → Pos n = fun b x -> MkPos (match b 
            [] r.Holes.requires
        | _ -> assert_failure "expected one plain hole report"));
   "#432 split: declaration-point constructor schemes, shadowing, built-ins, and singleton Tuple" >:: (fun () ->
-      (* True : Shade declared AFTER f keeps declaration-point Bool arms but
-         withholds the replacement because inference resolves True in sigma. *)
-      let later_true_src = {hole|let f : Bool → Bool = fun b -> match b with ?
-datatype Shade
-datacons True : Shade
-|hole} in
-      assert_hole_report later_true_src {hole|File "<src>", line 1, characters 46-47:
-Hole in f : Bool → Bool
-  goal: Bool
-  b : Bool
-  split on Bool (replacement withheld: constructor True of Bool is redeclared later in the file, so inference would misresolve the edited pattern):
-    | True -> ?
-      goal: Bool
-      b : Bool
-    | False -> ?
-      goal: Bool
-      b : Bool
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole};
-      assert_withheld_json ~expected_patterns:["True"; "False"]
-        ~reason_substr:"redeclared later" later_true_src;
-      (* Earlier unary K : Bool ⟶ A poisons parser_unary_vals for multi-arg K on B:
-         keep declaration-point arm facts, withhold replacement. *)
-      let earlier_unary_src = {hole|datatype A
-datacons K : Bool ⟶ A
-datatype B
-datacons K : Bool * Bool ⟶ B
-let f : B → Bool = fun b -> match b with ?
-|hole} in
-      assert_hole_report earlier_unary_src {hole|File "<src>", line 5, characters 43-44:
-Hole in f : B → Bool
-  goal: Bool
-  b : B
-  split on B (replacement withheld: constructor K of B follows an earlier unary declaration of the same name, so the parser would read its pattern as a single tuple argument):
-    | K (x1, x2) -> ?
-      goal: Bool
-      b : B
-      x1 : Bool
-      x2 : Bool
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole};
-      assert_withheld_json ~expected_patterns:["K (x1, x2)"]
-        ~reason_substr:"earlier unary declaration" earlier_unary_src;
-      (* User constructor named Tuple collides with built-in tuple pattern syntax:
-         keep declaration-point arm facts, withhold replacement. *)
-      let user_tuple_src = {hole|datatype T
-datacons Tuple : T
-let f : T → Bool = fun t -> match t with ?
-|hole} in
-      assert_hole_report user_tuple_src {hole|File "<src>", line 3, characters 43-44:
-Hole in f : T → Bool
-  goal: Bool
-  t : T
-  split on T (replacement withheld: constructor Tuple of T collides with built-in tuple pattern syntax):
-    | () -> ?
-      goal: Bool
-      t : T
-InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
-|hole};
-      assert_withheld_json ~expected_patterns:["()"]
-        ~reason_substr:"built-in tuple pattern syntax" user_tuple_src;
-      (* Rebinding edits that DO remain valid must apply, infer, and check. *)
       let round_trip_edit ~fill_sub ~fill_by src =
         Terms.reset_state ();
         Infer.reset_state ();
@@ -3745,6 +3725,26 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         Infer.reset_state ();
         ignore (infer_program ~check:true
                   (InvarGenT.parse (Lexing.from_string filled))) in
+      (* User constructor named Tuple is refused at parse time (#540). *)
+      let user_tuple_src = {hole|datatype T
+datacons Tuple : T
+let f : T → Bool = fun t -> match t with ?
+|hole} in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      (match InvarGenT.parse (Lexing.from_string user_tuple_src) with
+       | _ -> assert_failure "expected datacons Tuple : T to be refused"
+       | exception Defs.Report_toplevel (msg, Some loc) ->
+         assert_equal ~printer:Fun.id
+           "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg;
+         assert_equal ~printer:string_of_int 2 loc.Defs.beg_pos.Lexing.pos_lnum;
+         assert_equal ~printer:string_of_int 9
+           (loc.Defs.beg_pos.Lexing.pos_cnum - loc.Defs.beg_pos.Lexing.pos_bol);
+         assert_equal ~printer:string_of_int 14
+           (loc.Defs.end_pos.Lexing.pos_cnum - loc.Defs.end_pos.Lexing.pos_bol)
+       | exception Defs.Report_toplevel (msg, None) ->
+         assert_failure ("expected located Tuple refusal, got: " ^ msg));
+      (* Rebinding edits that DO remain valid must apply, infer, and check. *)
       round_trip_edit ~fill_sub:"| K x1 -> ?" ~fill_by:"| K x1 -> x1" {hole|datatype A
 datacons K : Bool * Bool ⟶ A
 datatype B
@@ -3826,6 +3826,431 @@ Hole in h : (Bool) → Bool
   split on (Bool): singleton tuple type Tuple cannot be split
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#540: split on Bool with later True : Shade offers edit and round-trips" >:: (fun () ->
+      let later_true_src = {hole|let f : Bool → Bool = fun b -> match b with ?
+datatype Shade
+datacons True : Shade
+let g : Shade → Shade = fun s -> match s with | True -> True
+|hole} in
+      assert_hole_report later_true_src {hole|File "<src>", line 1, characters 46-47:
+Hole in f : Bool → Bool
+  goal: Bool
+  b : Bool
+  split on Bool:
+    | True -> ?
+      goal: Bool
+      b : Bool
+    | False -> ?
+      goal: Bool
+      b : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_available_split_cli ~expected_patterns:["True"; "False"]
+        ~fills:["| True -> ?", "| True -> False"; "| False -> ?", "| False -> True"]
+        later_true_src);
+  "#540: split on binary K after earlier unary K offers edit and round-trips" >:: (fun () ->
+      let earlier_unary_src = {hole|datatype A
+datacons K : Bool ⟶ A
+datatype B
+datacons K : Bool * Bool ⟶ B
+let f : B → Bool = fun b -> match b with ?
+|hole} in
+      assert_hole_report earlier_unary_src {hole|File "<src>", line 5, characters 43-44:
+Hole in f : B → Bool
+  goal: Bool
+  b : B
+  split on B:
+    | K (x1, x2) -> ?
+      goal: Bool
+      b : B
+      x1 : Bool
+      x2 : Bool
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      assert_available_split_cli ~expected_patterns:["K (x1, x2)"]
+        ~fills:["| K (x1, x2) -> ?", "| K (x1, x2) -> x1"]
+        earlier_unary_src);
+  "#540: pre-declaration constructor use fails in unchecked inference and mockup" >:: (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let forward_src = "let f = fun x -> match x with | Late -> True\ndatatype D\ndatacons Late : D\n" in
+      let forward_parsed = InvarGenT.parse (Lexing.from_string forward_src) in
+      (match infer_program ~check:false forward_parsed with
+       | _ -> assert_failure "expected pre-declaration constructor Late to fail inference"
+       | exception Defs.Report_toplevel (msg, Some loc) ->
+         assert_equal ~printer:Fun.id "Undefined constructor Late" msg;
+         assert_equal ~printer:string_of_int 1 loc.Defs.beg_pos.Lexing.pos_lnum
+       | exception Defs.Report_toplevel (msg, None) ->
+         assert_failure ("expected located undefined constructor error, got: " ^ msg));
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let forward_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string forward_src)) in
+      (match Infer.infer_prog_mockup forward_prog with
+       | _ -> assert_failure "expected infer_prog_mockup to refuse pre-declaration Late"
+       | exception Defs.Report_toplevel (msg, _) ->
+         assert_equal ~printer:Fun.id "Undefined constructor Late" msg));
+  "#540: declaration-scoped constructors replay, order witnesses, and OCaml export" >:: (fun () ->
+      (* 1. Replay of the same normalized shadowing program twice without reset_state
+         (respecting the selected search), mockup traversal, and OCaml export
+         preserving Bool vs Shade True. *)
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let shadow_src = {|
+let f : Bool → Bool = fun b -> match b with | True -> False | False -> True
+datatype Shade
+datacons True : Shade
+let g : Shade → Shade = fun s -> match s with | True -> True
+|} in
+      let shadow_prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string shadow_src)) in
+      let check_excluded check_only = selected_solve check_only in
+      let solver = check_excluded [] in
+      let _, shadow_annot = InvarGenT.infer ~check:true ~check_excluded ~solver shadow_prog in
+      ignore (InvarGenT.infer ~check:true ~check_excluded ~solver shadow_prog);
+      ignore (Infer.infer_prog_mockup shadow_prog);
+      let shadow_ml =
+        compile_exported_ml
+          ~run_suffix:"let () = assert (f true = false); assert (f false = true); assert (g True = True)"
+          shadow_annot in
+      assert_bool ("shadowed True must not be erased to assert false:\n" ^ shadow_ml)
+        (not (contains shadow_ml "assert false"));
+      (* 2. Order-indexed constructor shadowing: solved_index_witnesses must resolve
+         K in f from D's declaration (emitting witness p = A), not E's later K. *)
+      ignore (infer_source ~check:true {|
+order A <= B
+datatype D : order
+datacons K : ∀o, p[p <= A && o <= p]. D o
+let f : D A = K
+datatype E : order
+datacons K : ∀o[B <= o]. E o
+let g : E B = K
+|});
+      (* 3. Unary K followed by binary K and neighbouring tuple usage all infer,
+         check, and export executable OCaml for both sides of the shadow. *)
+      let _, arity_annot = infer_source ~check:true {|
+datatype A
+datacons K : Bool ⟶ A
+let mk_a : A = K True
+let get_a : A → Bool = fun a -> match a with | K x -> x
+datatype B
+datacons K : Bool * Bool ⟶ B
+let mk_b : B = K (True, False)
+let get_b : B → Bool = fun b -> match b with | K (x1, x2) -> x1
+let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
+|} in
+      let arity_ml =
+        compile_exported_ml
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (get_a mk_a = true); assert (get_b mk_b = true); assert (pair_fst (true, false) = true)"
+          arity_annot in
+      assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
+        (not (contains arity_ml "assert false"));
+      (* 4. Different multi-parameter datatypes declared upfront before
+         conflicting datacons K: both datatypes stay public closed variants,
+         local re-exports scope K per declaration for both ordinary code and
+         external let, and a client module compiled with warning 8 fatal can
+         select A's K by type, construct Unique, and exhaustively match B. *)
+      let _, upfront_annot = infer_source ~check:true {|
+datatype A : type * type
+datatype B : type * type
+datacons Unique : ∀a, b. a * b ⟶ A (a, b)
+datacons K : ∀a. a ⟶ A (a, Bool)
+external let ok_ext : Bool = "let _ = K true in true"
+let ok : Bool = let _ = K True in True
+let get_u : A (Bool, Bool) → Bool = fun a -> match a with | Unique (x, _) -> x | K x -> x
+datacons K : ∀a, b. a * b ⟶ B (a, b)
+external let ext_b : B (Bool, Bool) = "K (true, false)"
+let mk_b : B (Bool, Bool) = K (True, False)
+|} in
+      let upfront_ml =
+        compile_exported_ml
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (ok_ext = true); assert (ok = true); assert (ext_b = mk_b); assert (get_u (Unique (true, false)) = true)"
+          upfront_annot in
+      let client_dir = Filename.temp_dir "invargent_ext_client_" "" in
+      Fun.protect ~finally:(fun () ->
+          List.iter (fun f ->
+              let p = Filename.concat client_dir f in
+              if Sys.file_exists p then Sys.remove p)
+            ["lib.ml"; "lib.cmi"; "lib.cmo"; "client.ml"; "client.cmi"; "client.cmo"; "client.byte"];
+          Sys.rmdir client_dir) (fun () ->
+          let write_file name content =
+            let ch = open_out (Filename.concat client_dir name) in
+            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                output_string ch content) in
+          write_file "lib.ml" upfront_ml;
+          write_file "client.ml"
+            "let () =\n\
+             \  let u = Lib.Unique (true, false) in\n\
+             \  assert (Lib.get_u u = true);\n\
+             \  let early : (bool, bool) Lib.a = Lib.K true in\n\
+             \  assert (Lib.get_u early = true);\n\
+             \  let k = Lib.K (true, false) in\n\
+             \  assert (k = Lib.mk_b);\n\
+             \  let first (b : (bool, bool) Lib.b) =\n\
+             \    match b with Lib.K (x, _) -> x in\n\
+             \  assert (first k = true)\n";
+          let lib_ml = Filename.quote (Filename.concat client_dir "lib.ml") in
+          let client_ml = Filename.quote (Filename.concat client_dir "client.ml") in
+          let exe = Filename.quote (Filename.concat client_dir "client.byte") in
+          assert_equal ~msg:("cross-module ocamlc failed:\n" ^ upfront_ml) ~printer:string_of_int 0
+            (Sys.command (Printf.sprintf "ocamlc -I %s -w +8-25 -warn-error +8 -o %s %s %s"
+                            (Filename.quote client_dir) exe lib_ml client_ml));
+          assert_equal ~msg:"cross-module client failed" ~printer:string_of_int 0
+            (Sys.command exe));
+      (* 5. Same-datatype constructor shadowing (both differing arity and equal
+         arity) gives external let between declarations and ordinary code the
+         exact runtime constructor tag at each declaration point. *)
+      let _, same_dt_annot = infer_source ~check:true {|
+datatype T
+datacons K : T
+external let early : T = "K"
+let t0 : T = K
+datacons K : Bool ⟶ T
+let t1 : T = K True
+external let t2 : T = "K false"
+let f : T → Bool = fun t -> match t with | K x -> x | _ -> False
+datatype U
+datacons K : U
+external let u_early : U = "K"
+let u0 : U = K
+datacons K : U
+let u1 : U = K
+external let u_late : U = "K"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:
+                  "let () = assert (early = t0); assert (f early = false); \
+                   assert (f t0 = false); assert (f t1 = true); assert (f t2 = false); \
+                   assert (u_early = u0); assert (u_early <> u1); assert (u_late = u1)"
+                same_dt_annot);
+      (* 6. User-redeclared datatype Bool with True/False must not lower to OCaml
+         built-in true/false or if-then-else. *)
+      let _, user_bool_annot = infer_source ~check:true {|
+datatype Bool
+datacons True : Bool
+datacons False : Bool
+let x : Bool = True
+let flip : Bool → Bool = fun b -> match b with | True -> False | False -> True
+|} in
+      let user_bool_ml =
+        compile_exported_ml
+          ~run_suffix:"let () = assert (x = True); assert (flip True = False); assert (flip False = True)"
+          user_bool_annot in
+      assert_bool ("user Bool match must not lower to built-in if:\n" ^ user_bool_ml)
+        (not (contains user_bool_ml "if b then"));
+      (* 7. Constructor declarations preceding their datatype declarations
+         (both cross-datatype closed variants and same-datatype extensible
+         variants with a forward-referenced argument datatype) emit the
+         required type headers first while preserving declaration-point scope. *)
+      let _, cns_first_closed = infer_source ~check:true {|
+datacons K : A
+external let early_a : A = "K"
+datatype A
+datatype B
+external let still_a : A = "K"
+datacons K : B
+external let now_b : B = "K"
+let match_b : B → Bool = fun b -> match b with | K -> True
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (early_a = still_a); assert (match_b now_b = true)"
+                cns_first_closed);
+      let _, cns_first_ext = infer_source ~check:true {|
+datacons K : Helper ⟶ T
+datatype T
+datacons K : T
+datatype Helper
+datacons H : Helper
+let t0 : T = K
+external let ext_t : T = "K"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (t0 = ext_t)"
+                cns_first_ext);
+      (* 8. Forward constructors targeting a user-redeclared built-in type name
+         (Bool) and an external type whose expansion references an earlier
+         datatype both emit preceding type headers in source order. *)
+      let _, cns_first_bool = infer_source ~check:true {|
+datacons K : Bool
+datatype Bool
+datacons K : Bool
+let b0 : Bool = K
+external let ext_b : Bool = "K"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b0 = ext_b)"
+                cns_first_bool);
+      let _, cns_first_prim = infer_source ~check:true {|
+datacons K : A ⟶ T
+datatype A
+datacons H : A
+external type T = "K of a"
+let t0 : T = K H
+external let ext_t : T = "K H"
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (t0 = ext_t)"
+                cns_first_prim);
+      (* 9. Two distinct datatypes sharing two constructors (K, L) both stay
+         public closed variants even when a value definition observes the
+         interleaved state; clients retain typed access to A's K and exhaustive
+         matching on B under warning 8 fatal. *)
+      let _, two_shared_annot = infer_source ~check:true {|
+datatype A
+datatype B
+datacons K : A
+datacons L : A
+datacons K : B
+let mid : (B, A) = (K, L)
+datacons L : B
+|} in
+      let two_shared_ml =
+        compile_exported_ml
+          ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          two_shared_annot in
+      let two_dir = Filename.temp_dir "invargent_two_shared_" "" in
+      Fun.protect ~finally:(fun () ->
+          List.iter (fun f ->
+              let p = Filename.concat two_dir f in
+              if Sys.file_exists p then Sys.remove p)
+            ["lib.ml"; "lib.cmi"; "lib.cmo"; "client.ml"; "client.cmi"; "client.cmo"; "client.byte"];
+          Sys.rmdir two_dir) (fun () ->
+          let write_file name content =
+            let ch = open_out (Filename.concat two_dir name) in
+            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                output_string ch content) in
+          write_file "lib.ml" two_shared_ml;
+          write_file "client.ml"
+            "let () =\n\
+             \  let a : Lib.a = Lib.K in\n\
+             \  let f (b : Lib.b) = match b with Lib.K -> 1 | Lib.L -> 2 in\n\
+             \  let (bk, al) = Lib.mid in\n\
+             \  assert (f bk = 1);\n\
+             \  assert (al = (Lib.L : Lib.a));\n\
+             \  assert (a <> al)\n";
+          let lib_ml = Filename.quote (Filename.concat two_dir "lib.ml") in
+          let client_ml = Filename.quote (Filename.concat two_dir "client.ml") in
+          let exe = Filename.quote (Filename.concat two_dir "client.byte") in
+          assert_equal ~msg:("two-shared ocamlc failed:\n" ^ two_shared_ml) ~printer:string_of_int 0
+            (Sys.command (Printf.sprintf "ocamlc -I %s -w +8-25 -warn-error +8 -o %s %s %s"
+                            (Filename.quote two_dir) exe lib_ml client_ml));
+          assert_equal ~msg:"two-shared client failed" ~printer:string_of_int 0
+            (Sys.command exe));
+      (* 10. Embedded OCaml before the first datacons Some keeps Stdlib.Some
+         unshadowed, while later external lets see A's then B's Some. *)
+      let _, before_first_annot = infer_source ~check:true {|
+datatype A
+datatype B
+external let ok : Bool = "let _ = Some true in true"
+datacons Some : A
+external let ext_a : A = "Some"
+datacons Some : B
+external let ext_b : B = "Some"
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (ok = true); let _ : a = ext_a in let _ : b = ext_b in ()"
+                before_first_annot);
+      (* 11. Opening a datatype for an earlier constructor must not clobber an
+         active external-type constructor before its shadowing datacons. *)
+      let _, ext_owner_annot = infer_source ~check:true {|
+datatype A
+external type B = "Some of bool"
+datacons Some : Bool ⟶ B
+datacons K : A
+external let b : B = "let v = Some true in v"
+datacons Some : A
+external let a_some : A = "Some"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b = (Some true : b)); let _ : a = a_some in ()"
+                ext_owner_annot);
+      (* 12. Same preservation when the external type's constructor has no
+         InvarGenT datacons declaration at all (opaque external constructor X). *)
+      let _, opaque_ext_annot = infer_source ~check:true {|
+datatype A
+external type B = "X of bool"
+datacons K : A
+external let b : B = "let v = X true in v"
+datacons X : A
+external let a_x : A = "X"
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b = (X true : b)); let _ : a = a_x in ()"
+                opaque_ext_annot);
+      (* 13. An external type declared after datacons K : A shadows A's K for
+         subsequent external lets without later scope sync overwriting B's K. *)
+      let _, later_prim_annot = infer_source ~check:true {|
+datatype A
+datacons K : A
+external type B = "K of bool"
+external let b : B = "K true"
+datatype C
+datacons K : C
+external let c0 : C = "K"
+|} in
+      ignore (compile_exported_ml
+                ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (b = (K true : b)); let _ : c = c0 in ()"
+                later_prim_annot);
+      (* 14. A colliding datatype referencing a later external type keeps the
+         external type's constructors visible at top level. *)
+      let _, mutual_prim_annot = infer_source ~check:true {|
+datatype A
+datacons K : B ⟶ A
+external type B = "X"
+datacons X : B
+datatype C
+datacons K : C
+let b : B = X
+|} in
+      ignore (compile_exported_ml
+                ~run_suffix:"let () = assert (b = X)"
+                mutual_prim_annot));
+  "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
+      let rec has_arm_check = function
+        | Infer.ArmCheck _ -> true
+        | Infer.A _ -> false
+        | Infer.And cs -> List.exists has_arm_check cs
+        | Infer.Impl (_, c) | Infer.Ex (_, c) | Infer.All (_, c) -> has_arm_check c
+        | Infer.Or (_, ds, c) ->
+          has_arm_check c || List.exists (fun (_, d, _, _) -> has_arm_check d) ds in
+      let box_has_arm_check extra =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let src =
+          "datatype Box\ndatacons Wrap : Bool ⟶ Box\n\
+           let f : Box → Bool = fun b -> let Wrap x = b in x\n" ^ extra in
+        let prog = Infer.normalize_program (InvarGenT.parse (Lexing.from_string src)) in
+        let _, _, cn = Infer.infer_prog_mockup prog in
+        has_arm_check cn in
+      assert_bool "single unrefined constructor Box skips ArmCheck"
+        (not (box_has_arm_check ""));
+      assert_bool "later Other : Box keeps let Wrap x = b refutable with ArmCheck"
+        (box_has_arm_check "datacons Other : Box\n"));
+  "#540: programmatic Tuple constructor refused in unchecked inference and mockup" >:: (fun () ->
+      let tuple_prog = [
+        [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);
+        [], Terms.ValConstr (None, Terms.CNam "Tuple", [], [], [], Terms.CNam "T", [], Defs.dummy_loc);
+      ] in
+      let check_excluded check_only = selected_solve check_only in
+      let solver = check_excluded [] in
+      Terms.reset_state ();
+      Infer.reset_state ();
+      (match InvarGenT.infer ~check:false ~check_excluded ~solver tuple_prog with
+       | _ -> assert_failure "expected unchecked infer to refuse programmatic Tuple constructor"
+       | exception Defs.Report_toplevel (msg, _) ->
+         assert_equal ~printer:Fun.id
+           "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg);
+      Terms.reset_state ();
+      Infer.reset_state ();
+      (match Infer.infer_prog_mockup tuple_prog with
+       | _ -> assert_failure "expected infer_prog_mockup to refuse programmatic Tuple constructor"
+       | exception Defs.Report_toplevel (msg, _) ->
+         assert_equal ~printer:Fun.id
+           "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg));
   "#432 split: local let rec inferred precondition refutes arm inside its body only" >:: (fun () ->
       assert_hole_report {hole|datatype T : int
 datacons Z : T 0
@@ -9331,6 +9756,473 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
           [] live_return_mismatch;
         assert_cli_rejects_without_hint ~expect:"term abduction failed"
           ["-allow_dead_code"] live_return_mismatch);
+      "#544: dead-arm validation merges equivalent order and lattice compatibility groups" >:: (fun () ->
+        let ctors_9 decl_fn =
+          String.concat "\n" (List.init 9 (fun i -> decl_fn (i + 1))) ^ "\n" in
+        let arms_9 last_rhs =
+          String.concat "\n"
+            (List.init 8 (fun i -> Printf.sprintf "      | C%d -> True" (i + 1))) ^
+          Printf.sprintf "\n      | C9 -> %s" last_rhs in
+        let ord_eq_ok =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : L Low" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_eq_ok;
+        assert_cli_dead_arm_new_search ord_eq_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source ord_eq_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g C1)" annot));
+        let ord_bound_ok =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀o[o <= Mid]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_bound_ok;
+        assert_cli_dead_arm_new_search ord_bound_ok;
+        let ord_nonlat_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀o[o <= R && o <= S]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_nonlat_ok;
+        assert_cli_dead_arm_new_search ord_nonlat_ok;
+        let ord_nonlat_dom_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i ->
+              Printf.sprintf "datacons C%d : ∀o, p[o <= p && p <= R && p <= S]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_nonlat_dom_ok;
+        assert_cli_dead_arm_new_search ord_nonlat_dom_ok;
+        let ord_nonlat_joint_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i ->
+              Printf.sprintf
+                "datacons C%d : ∀o, p, q[o <= Q && o <= p && P <= p && p <= R && p <= q && S <= q]. L o" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint ord_nonlat_joint_ok;
+        assert_cli_dead_arm_new_search ord_nonlat_joint_ok;
+        let lat_eq_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : L P" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint lat_eq_ok;
+        assert_cli_dead_arm_new_search lat_eq_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source lat_eq_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g C1)" annot));
+        let lat_bound_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀e[e <= P]. L e" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint lat_bound_ok;
+        assert_cli_dead_arm_new_search lat_bound_ok;
+        let lat_comp_9_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i ->
+              Printf.sprintf
+                "datacons C%d : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. L e" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "True" ^ ")" in
+        assert_cli_dead_arm_hint lat_comp_9_ok;
+        assert_cli_dead_arm_new_search lat_comp_9_ok;
+        (* A mismatch in the 9th equivalent order or lattice arm, or behind a
+           less-specific order constructor, must stay rejected without hint. *)
+        let ord_9th_bad =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : L Low" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "\"bad\"" ^ ")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] ord_9th_bad;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] ord_9th_bad;
+        let lat_9th_bad =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype L : lattice\n" ^
+          ctors_9 (fun i -> Printf.sprintf "datacons C%d : ∀e[e <= P]. L e" i) ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with\n" ^ arms_9 "\"bad\"" ^ ")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch [] lat_9th_bad;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] lat_9th_bad;
+        let ord_less_specific_bad =
+          "order Low <= High\n" ^ tag_decls ^
+          "datatype L : order\n" ^
+          "datacons AnyL : ∀o. L o\n" ^
+          "datacons LowL : L Low\n" ^
+          "datacons HighL : L High\n" ^
+          "let g k = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match k with LowL -> True | AnyL -> True | HighL -> \"bad\")" in
+        assert_cli_rejects_without_hint ~expect:type_mismatch []
+          ord_less_specific_bad;
+        assert_cli_rejects_without_hint ~expect:type_mismatch
+          ["-allow_dead_code"] ord_less_specific_bad);
+      "#544: dead-arm validation projects fresh order and lattice application variables before witness check" >:: (fun () ->
+        let ord_header =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datacons MkLow : Level Low\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o. Level o ⟶ Hidden\n" ^
+          "external let consume : ∀o. Level o → Bool = \"fun _ -> true\"\n" ^
+          "external let id_level : ∀o. Level o → Level o = \"fun x -> x\"\n" ^
+          "external let same : ∀o. Level o → Level o → Bool = \"fun _ _ -> true\"\n" ^
+          "external let consume_low : Level Low → Bool = \"fun _ -> true\"\n" in
+        let ord_poly_ok =
+          ord_header ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> consume x)" in
+        assert_cli_dead_arm_hint ord_poly_ok;
+        assert_cli_dead_arm_new_search ord_poly_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source ord_poly_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml
+                      ~run_suffix:"let () = assert (g (Wrap MkLow))" annot));
+        let ord_premise_ok =
+          "order Low <= Mid <= High\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o[o <= Mid]. Level o ⟶ Hidden\n" ^
+          "external let consume_hi : ∀o[o <= High]. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> consume_hi x)" in
+        assert_cli_dead_arm_hint ord_premise_ok;
+        assert_cli_dead_arm_new_search ord_premise_ok;
+        let ord_unrelated_param_ok =
+          ord_header ^
+          "let g k h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> let _ = consume x in consume_low k)" in
+        assert_cli_dead_arm_hint ord_unrelated_param_ok;
+        assert_cli_dead_arm_new_search ord_unrelated_param_ok;
+        let ord_pkg_ok =
+          "order Low <= High\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datacons MkLow : Level Low\n" ^
+          "datacons MkHigh : Level High\n" ^
+          "let hide = efunction | True -> MkLow | False -> MkHigh\n" ^
+          "external let consume : ∀o. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> let x = hide True in consume x" in
+        assert_cli_dead_arm_hint ord_pkg_ok;
+        assert_cli_dead_arm_new_search ord_pkg_ok;
+        let lat_header =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datacons MkP : Cap P\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀e. Cap e ⟶ Hidden\n" ^
+          "external let consume : ∀e. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "external let id_cap : ∀e. Cap e → Cap e = \"fun x -> x\"\n" ^
+          "external let same : ∀e. Cap e → Cap e → Bool = \"fun _ _ -> true\"\n" ^
+          "external let join_cap : ∀e, f, g[g = e \\/ f]. Cap e → Cap f → Cap g = \"fun x _ -> x\"\n" ^
+          "external let consume_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" in
+        let lat_poly_ok =
+          lat_header ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> consume x)" in
+        assert_cli_dead_arm_hint lat_poly_ok;
+        assert_cli_dead_arm_new_search lat_poly_ok;
+        with_nodeadcode false (fun () ->
+            let gamma, annot = infer_source lat_poly_ok in
+            Checker.check_program annot;
+            assert_equal ~printer:(fun s -> s) "∀a. a → Bool"
+              (Terms.pr_to_str Terms.pr_typscheme (List.assoc "g" gamma));
+            ignore (compile_exported_ml
+                      ~run_suffix:"let () = assert (g (Wrap MkP))" annot));
+        let lat_join_ok =
+          lat_header ^
+          "let g h1 h2 = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match (h1, h2) with (Wrap x, Wrap y) -> consume (join_cap x y))" in
+        assert_cli_dead_arm_hint lat_join_ok;
+        assert_cli_dead_arm_new_search lat_join_ok;
+        (* When the constructor premise itself supplies the witness for a crown
+           or complement precondition, calling the polymorphic callee stays
+           admitted (paired with the missing-witness refusals below). *)
+        let ord_crown_witnessed_ok =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o ⟶ Hidden\n" ^
+          "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> crown x)" in
+        assert_cli_dead_arm_hint ord_crown_witnessed_ok;
+        assert_cli_dead_arm_new_search ord_crown_witnessed_ok;
+        let lat_comp_witnessed_ok =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e ⟶ Hidden\n" ^
+          "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "let g h = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match h with Wrap x -> need_comp x)" in
+        assert_cli_dead_arm_hint lat_comp_witnessed_ok;
+        assert_cli_dead_arm_new_search lat_comp_witnessed_ok;
+        (* An independent existential obligation on a visible index [y : Cap p]
+           or [y : Level p] does not specialize the hidden witness [e <= p] /
+           [o <= p], whereas applying the same callee to [x] stays rejected
+           below. *)
+        let lat_vis_comp_header =
+          "lattice P <= Q\n" ^ tag_decls ^
+          "datatype Cap : lattice\n" ^
+          "datatype Box : lattice\n" ^
+          "datacons MkBox : ∀e, f[e <= f]. Cap e * Cap f ⟶ Box f\n" ^
+          "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" in
+        let lat_vis_comp_ok =
+          lat_vis_comp_header ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> need_comp y)" in
+        assert_cli_dead_arm_hint lat_vis_comp_ok;
+        assert_cli_dead_arm_new_search lat_vis_comp_ok;
+        let lat_vis_comp_step_ok =
+          lat_vis_comp_header ^
+          "external let consume : ∀e. Cap e → Bool = \"fun _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let _ = need_comp y in (match True with True -> consume x))" in
+        assert_cli_dead_arm_hint lat_vis_comp_step_ok;
+        assert_cli_dead_arm_new_search lat_vis_comp_step_ok;
+        let lat_shared_witness_ok =
+          lat_vis_comp_header ^
+          "external let use_both : ∀e, f, g[f /\\ g = \\bot && f \\/ g = \\top && e /\\ g <= P]. Cap e → Cap f → Bool = \"fun _ _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> use_both x y)" in
+        assert_cli_dead_arm_hint lat_shared_witness_ok;
+        assert_cli_dead_arm_new_search lat_shared_witness_ok;
+        let lat_reuse_comp_step_ok =
+          lat_vis_comp_header ^
+          "external let make_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Cap f = \"fun x -> x\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let z = make_comp y in (match True with True -> need_comp z))" in
+        assert_cli_dead_arm_hint lat_reuse_comp_step_ok;
+        assert_cli_dead_arm_new_search lat_reuse_comp_step_ok;
+        let lat_copy_vis_step_ok =
+          lat_vis_comp_header ^
+          "external let copy : ∀e, g[g = e]. Cap e → Cap g = \"fun x -> x\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let z = copy y in (match True with True -> need_comp z))" in
+        assert_cli_dead_arm_hint lat_copy_vis_step_ok;
+        assert_cli_dead_arm_new_search lat_copy_vis_step_ok;
+        let ord_vis_crown_header =
+          "order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Box : order\n" ^
+          "datacons MkBox : ∀o, p[o <= p]. Level o * Level p ⟶ Box p\n" ^
+          "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" in
+        let ord_vis_crown_ok =
+          ord_vis_crown_header ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> crown y)" in
+        assert_cli_dead_arm_hint ord_vis_crown_ok;
+        assert_cli_dead_arm_new_search ord_vis_crown_ok;
+        let ord_vis_crown_step_ok =
+          ord_vis_crown_header ^
+          "external let consume : ∀o. Level o → Bool = \"fun _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let _ = crown y in (match True with True -> consume x))" in
+        assert_cli_dead_arm_hint ord_vis_crown_step_ok;
+        assert_cli_dead_arm_new_search ord_vis_crown_step_ok;
+        let ord_shared_witness_ok =
+          ord_vis_crown_header ^
+          "external let use_both : ∀o, p, q[p <= q && Q <= q && q <= R && q <= S && o <= q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> use_both x y)" in
+        assert_cli_dead_arm_hint ord_shared_witness_ok;
+        assert_cli_dead_arm_new_search ord_shared_witness_ok;
+        let ord_reuse_crown_step_ok =
+          ord_vis_crown_header ^
+          "external let make_crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Level p = \"fun x -> x\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let z = make_crown y in (match True with True -> crown z))" in
+        assert_cli_dead_arm_hint ord_reuse_crown_step_ok;
+        assert_cli_dead_arm_new_search ord_reuse_crown_step_ok;
+        let ord_copy_vis_step_ok =
+          ord_vis_crown_header ^
+          "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" ^
+          "let g box = match B with\n" ^
+          "  | B -> True\n" ^
+          "  | A -> (match box with MkBox (x, y) -> let z = copy y in (match True with True -> crown z))" in
+        assert_cli_dead_arm_hint ord_copy_vis_step_ok;
+        assert_cli_dead_arm_new_search ord_copy_vis_step_ok;
+        let ord_chain_hidden_ok =
+          "order P <= Q\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Hidden\n" ^
+          "datacons Wrap : ∀o, p[o <= p && o <= Q && P <= p]. Level o * Level p ⟶ Hidden\n" ^
+          "external let use : ∀o, p, q[o <= q && P <= q && q <= p && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+          "let g h = match B with B -> True | A -> (match h with Wrap (x, y) -> use x y)" in
+        assert_cli_dead_arm_hint ord_chain_hidden_ok;
+        assert_cli_dead_arm_new_search ord_chain_hidden_ok;
+        let ord_chain_vis_ok =
+          "order P <= Q\n" ^ tag_decls ^
+          "datatype Level : order\n" ^
+          "datatype Box : order\n" ^
+          "datacons MkBox : ∀o, p[o <= Q]. Level o * Level p ⟶ Box p\n" ^
+          "external let use : ∀o, p, q[p <= q && o <= q && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+          "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use x y)" in
+        assert_cli_dead_arm_hint ord_chain_vis_ok;
+        assert_cli_dead_arm_new_search ord_chain_vis_ok;
+        (* Rigid witness specialization, cross-witness equality, outer-scope
+           escape, and uneliminable lattice/non-lattice constraints must stay
+           rejected with a source location and no default hint. *)
+        let assert_witness_refusal =
+          assert_cli_dead_arm_located_refusal
+            ~expect:"cannot specialize opened existential witness" in
+        assert_witness_refusal
+          (ord_header ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_low x)");
+        assert_witness_refusal
+          ("order Low <= Mid <= High\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀o[o <= High]. Level o ⟶ Hidden\n" ^
+           "external let consume_mid : ∀o[o <= Mid]. Level o → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_mid x)");
+        assert_witness_refusal
+          ("order Low <= Mid <= High\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Box : order\n" ^
+           "datacons MkBox : ∀o, p[o = p]. Level o ⟶ Box p\n" ^
+           "external let consume_mid : ∀o[o <= Mid]. Level o → Bool = \"fun _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox x -> consume_mid x)");
+        assert_witness_refusal
+          (ord_header ^
+           "let g h1 h2 = match B with B -> True | A -> (match (h1, h2) with (Wrap x, Wrap y) -> same x y)");
+        assert_witness_refusal
+          (ord_header ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = id_level x in (match True with True -> consume_low y))");
+        assert_witness_refusal
+          (ord_header ^
+           "let g k h = match B with B -> True | A -> (match h with Wrap x -> same x k)");
+        assert_witness_refusal
+          (ord_header ^
+           "let g h = match B with B -> True | A -> let _ = (match h with Wrap x -> id_level x) in True");
+        assert_witness_refusal
+          ("order P <= R, P <= S, Q <= R, Q <= S\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀o[o <= R && o <= S]. Level o ⟶ Hidden\n" ^
+           "external let crown : ∀o, p[o <= p && Q <= p && p <= R && p <= S]. Level o → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> crown x)");
+        assert_witness_refusal
+          (lat_header ^
+           "external let consume_mono_p : Cap P → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_mono_p x)");
+        assert_witness_refusal
+          ("lattice P <= Q\n" ^ tag_decls ^
+           "datatype Cap : lattice\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀e[e <= Q]. Cap e ⟶ Hidden\n" ^
+           "external let consume_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> consume_p x)");
+        assert_witness_refusal
+          (lat_header ^
+           "let g h1 h2 = match B with B -> True | A -> (match (h1, h2) with (Wrap x, Wrap y) -> consume_p (join_cap x y))");
+        assert_witness_refusal
+          (lat_header ^
+           "external let need_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Bool = \"fun _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> need_comp x)");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> need_comp x)");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let _ = need_comp y in need_comp x)");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "external let use_bad : ∀e, f, g[f /\\ g = \\bot && f \\/ g = \\top && e \\/ g = \\top]. Cap e → Cap f → Bool = \"fun _ _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use_bad x y)");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "external let make_comp : ∀e, f[e /\\ f = \\bot && e \\/ f = \\top]. Cap e → Cap f = \"fun x -> x\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let z = make_comp y in (match True with True -> need_comp x))");
+        assert_witness_refusal
+          (lat_vis_comp_header ^
+           "external let copy : ∀e, g[g = e]. Cap e → Cap g = \"fun x -> x\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let z = copy x in (match True with True -> need_comp z))");
+        assert_witness_refusal
+          (ord_vis_crown_header ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> crown x)");
+        assert_witness_refusal
+          (ord_vis_crown_header ^
+           "external let use_bad : ∀o, p, q[p <= q && Q <= q && q <= R && q <= S && q <= o]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use_bad x y)");
+        assert_witness_refusal
+          (ord_vis_crown_header ^
+           "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> let z = copy x in (match True with True -> crown z))");
+        assert_witness_refusal
+          ("order P <= Q\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Hidden\n" ^
+           "datacons Wrap : ∀o, p[o <= Q && P <= p]. Level o * Level p ⟶ Hidden\n" ^
+           "external let use : ∀o, p, q[o <= q && P <= q && q <= p && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+           "let g h = match B with B -> True | A -> (match h with Wrap (x, y) -> use x y)");
+        assert_witness_refusal
+          ("order P <= Q\n" ^ tag_decls ^
+           "datatype Level : order\n" ^
+           "datatype Box : order\n" ^
+           "datacons MkBox : ∀o, p. Level o * Level p ⟶ Box p\n" ^
+           "external let use : ∀o, p, q[p <= q && o <= q && q <= Q]. Level o → Level p → Bool = \"fun _ _ -> true\"\n" ^
+           "let g box = match B with B -> True | A -> (match box with MkBox (x, y) -> use x y)");
+        assert_witness_refusal
+          (lat_header ^
+           "let g h = match B with B -> True | A -> (match h with Wrap x -> let y = id_cap x in (match True with True -> consume_p y))");
+        assert_witness_refusal
+          (lat_header ^
+           "let g k h = match B with B -> True | A -> (match h with Wrap x -> same x k)");
+        assert_witness_refusal
+          (lat_header ^
+           "let g h = match B with B -> True | A -> let _ = (match h with Wrap x -> id_cap x) in True"));
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
          "liquid_bsearch.existential.tested"]
@@ -11680,12 +12572,6 @@ external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
 let bad_wrap = function WrapJoin x -> consume x
 |});
       "#317: local let rec call witnesses for order and lattice schemes" >:: (fun () ->
-        let uses_for name annot =
-          List.concat_map (function
-              | Terms.ILetVal (_, _, _, _, _, ch, _, _)
-              | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
-                List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
-              | _ -> []) annot in
         let local_ord_src = {|
 order Low ≤ Mid ≤ High
 datatype Level : order
@@ -11731,6 +12617,11 @@ let rec outer_lat : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
         check_and_run annot_l;
         assert_equal ~msg:"expected 2 local let rec lattice call witnesses for h"
           ~printer:string_of_int 2 (List.length (uses_for "h" annot_l));
+        if selected_search () = InvarGenT.New_search then begin
+          let sig_l = Format.asprintf "%a" Terms.pr_signature annot_l in
+          assert_bool ("expected outer_lat at A ≤ e alone (#541), got:\n" ^ sig_l)
+            (contains sig_l "val outer_lat : ∀e[A ≤ e]. Cap e → Bool")
+        end;
         (* Unsatisfiable local let rec order call still fails closed. *)
         assert_rejects "unsatisfiable local let rec order call rejected" Order_abduction {|
 order Low ≤ High
@@ -11740,6 +12631,132 @@ let bad_local_bot =
   let rec h : ∀o, p[Low ≤ p ∧ p ≤ o]. Level o → Bool = fun _ -> True in
   h LBot
 |});
+      "#541: native lattice abduction preserves local existential joins and meets" >:: (fun () ->
+        let check_new_sig ~name ~expected src =
+          let sigs, annot = infer_source ~search:InvarGenT.New_search src in
+          check_and_run annot;
+          let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc name sigs) in
+          assert_bool
+            (Printf.sprintf "#541 %s: expected %s, got %s" name expected actual)
+            (equal_signature_tokens expected actual) in
+        let lat_head = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+external let need_a : ∀e[A ≤ e]. Cap e → Bool = "fun _ -> true"
+external let widen_ab : ∀e, f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = "fun _ -> CTop"
+external let force_top : Cap ⊤ → Bool = "fun _ -> true"
+external let same_cap : ∀e. Cap e → Cap e → Bool = "fun _ _ -> true"
+|} in
+        (* Inhabitation alone (h never called), rigid and flexible. *)
+        check_new_sig ~name:"outer_lat_nocall" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_nocall : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  True
+|});
+        check_new_sig ~name:"outer_lat_nocall" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_nocall : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  True
+|});
+        (* Result forced to Cap ⊤ still leaves outer_lat at A ≤ e alone. *)
+        check_new_sig ~name:"outer_lat_force_top" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_force_top : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  force_top (h x)
+|});
+        check_new_sig ~name:"outer_lat_force_top" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_force_top : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  force_top (h x)
+|});
+        (* Unannotated outer definition and unannotated direct call keep minimal bounds. *)
+        check_new_sig ~name:"outer_lat_unannot" ~expected:"∀e[A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_lat_unannot = fun x ->
+  let _ = need_a x in
+  let rec h = fun y -> widen_ab y in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"direct_widen_bare" ~expected:"∀e. Cap e → Bool"
+          (lat_head ^ {|
+let rec direct_widen_bare = fun x ->
+  let _ = widen_ab x in True
+|});
+        (* Dual meet: f <= e /\ f <= B witnessed by f = e meet B under e <= A alone. *)
+        let meet_head = {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CBot : Cap ⊥
+external let make_cap_below_ab : ∀e[e ≤ A ∧ e ≤ B]. Bool → Cap e = "fun _ -> CBot"
+|} in
+        check_new_sig ~name:"outer_meet" ~expected:"∀e[e ≤ A]. Cap e → Bool"
+          (meet_head ^ {|
+let rec outer_meet : ∀e[e ≤ A]. Cap e → Bool = fun x ->
+  let rec h : ∀f[f ≤ e ∧ f ≤ B]. Cap e → Cap f = fun _ -> make_cap_below_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_meet" ~expected:"∀e[e ≤ A]. Cap e → Bool"
+          (meet_head ^ {|
+let rec outer_meet : ∀e[e ≤ A ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[f ≤ e ∧ f ≤ B]. Cap e → Cap f = fun _ -> make_cap_below_ab True in
+  let _ = h x in True
+|});
+        (* Converse control: consuming h x at Cap e legitimately requires B ≤ e. *)
+        let outer_cap_e_rigid = lat_head ^ {|
+let rec outer_cap_e : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  same_cap x (h x)
+|} in
+        assert_rigid_refuses ~search:InvarGenT.New_search
+          ~expected_name:"outer_cap_e" ~expected_atom:"B ≤ e" outer_cap_e_rigid;
+        check_new_sig ~name:"outer_cap_e" ~expected:"∀e[B ≤ e ∧ A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
+let rec outer_cap_e : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  same_cap x (h x)
+|});
+        (* Upper-bounded join: f <= C with A <= C, B <= C requires e <= C, not B <= e. *)
+        let need_c_head = {|
+lattice A ≤ C, B ≤ C
+datatype Cap : lattice
+datacons CC : Cap C
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> CC"
+|} in
+        assert_rigid_refuses ~search:InvarGenT.New_search
+          ~expected_name:"outer_need_c" ~expected_atom:"e ≤ C"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
+let rec outer_need_c : ∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|});
+        (* Unsatisfiable local scheme still fails closed. *)
+        assert_rejected "unsatisfiable local lattice join rejected" Lattice_abduction (fun () ->
+            ignore (infer_source ~search:InvarGenT.New_search {|
+lattice A, B, C
+datatype Cap : lattice
+external let make_cap_ab : ∀e[A ≤ e ∧ B ≤ e]. Bool → Cap e = "fun _ -> Obj.magic 0"
+let rec outer_unsat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
+  let _ = h x in True
+|})));
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
@@ -12312,10 +13329,6 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |} in
-           assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
-             outer_lat_rigid;
-           (* Certify in-tree that [h]'s precondition has a single-term lattice
-              witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
            let poset =
              match LatticeDefs.build_poset [["A"; "Top"]; ["B"; "Top"]] with
              | Ok p -> p
@@ -12323,6 +13336,39 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
            let loc = Defs.dummy_loc in
            let ve = Defs.VNam (Defs.Lattice_sort, "e") in
            let vf = Defs.VNam (Defs.Lattice_sort, "f") in
+           (match selected_search () with
+            | InvarGenT.Old_search ->
+              assert_rigid_refuses ~expected_name:"outer_lat" ~expected_atom:"B ≤ e"
+                outer_lat_rigid
+            | InvarGenT.New_search ->
+              (* #541: native lattice abduction keeps local existential bounds
+                 instead of over-strengthening outer_lat with B ≤ e. *)
+              let sigs_ol, annot_ol = infer_source outer_lat_rigid in
+              check_and_run annot_ol;
+              let actual_ol =
+                Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer_lat" sigs_ol) in
+              assert_bool
+                ("expected outer_lat at ∀e[A ≤ e]. Cap e → Bool, got: " ^ actual_ol)
+                (equal_signature_tokens "∀e[A ≤ e]. Cap e → Bool" actual_ol);
+              (match uses_for "h" annot_ol with
+               | [(_, ([{ Terms.wdef = Terms.WEq (Terms.Alien (Terms.Lattice_term wt)); _ }], refs))] ->
+                 let sb =
+                   List.fold_left (fun acc (ph, r) ->
+                       match r with
+                       | Terms.WScope _ -> Defs.VarMap.add ph (LatticeDefs.LVar ve, loc) acc
+                       | Terms.WScheme _ | Terms.WOpened _ -> acc)
+                     Defs.VarMap.empty refs in
+                 let wt = LatticeDefs.lsubst_term sb wt in
+                 let expected_join = LatticeDefs.Join (LatticeDefs.LVar ve, LatticeDefs.Const "B") in
+                 assert_bool
+                   (Format.asprintf "expected h witness equivalent to e ⊔ B, got %a"
+                      LatticeDefs.pr_term wt)
+                   (LatticeLogic.equiv_formula poset
+                      [LatticeDefs.Eq (LatticeDefs.LVar vf, wt, loc)]
+                      [LatticeDefs.Eq (LatticeDefs.LVar vf, expected_join, loc)])
+               | _ -> assert_failure "expected single lattice call witness for h in outer_lat"));
+           (* Certify in-tree that [h]'s precondition has a single-term lattice
+              witness [f] under [A ≤ e] alone (no [B ≤ e] needed). *)
            let lleq a b = LatticeDefs.Leq (a, b, loc) in
            let prem = [lleq (LatticeDefs.Const "A") (LatticeDefs.LVar ve)] in
            let req = [

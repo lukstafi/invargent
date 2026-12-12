@@ -19,6 +19,8 @@ type cns_name =
 | Extype of int
 
 let tuple = CNam "Tuple"
+let reserved_tuple_cns_msg =
+  "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor"
 let numtype = CNam "Num"
 let integertype = CNam "Integer"
 let booltype = CNam "Bool"
@@ -1205,8 +1207,8 @@ let pattern_printers name =
 let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_str
 
 let export_cns bools = function
-  | CNam "True" -> (try List.assoc true bools with Not_found -> "true")
-  | CNam "False" -> (try List.assoc false bools with Not_found -> "false")
+  | CNam "True" -> (try List.assoc true bools with Not_found -> "True")
+  | CNam "False" -> (try List.assoc false bools with Not_found -> "False")
   | k -> cns_str k
 
 let pr_export_pat bools =
@@ -1240,9 +1242,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     ?(export_refutation=(fun _ -> None)) pr_ann ppf exp =
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
-  let pr_pat, pr_more_pat, pr_one_pat = match export_bool with
-    | None -> pr_pat, pr_more_pat, pr_one_pat
-    | Some bools -> pattern_printers (export_cns bools) in
+  let cns_name_of = match export_bool with
+    | Some bools -> export_cns bools
+    | None -> cns_str in
+  let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_name_of in
+  let bools_active = match export_bool with
+    | None -> true
+    | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
   let rec aux ppf = function
     | Var (s, _) -> fprintf ppf "%s" s
     | String (s, _) -> fprintf ppf "\"%s\"" s
@@ -1263,8 +1269,6 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | Cons (CNam "Tuple", exps, _) ->
       fprintf ppf "@[<2>(%a)@]"
         (pr_sep_list "," aux) exps
-    | Cons ((CNam "True" | CNam "False") as k, [], _) when export_bool <> None ->
-      pp_print_string ppf (export_cns (unsome export_bool) k)
     | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
       let kwd_beg, kwd_mid, kwd_end =
         try unsome export_progseq
@@ -1273,7 +1277,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         kwd_beg aux e1 kwd_mid aux e2 kwd_end
     | App (Lam (_, [PCons (CNam "True", [], _), [], e1;
                     PCons (CNam "False", [], _), [], e2], _),
-           cond, _) when export_if <> None ->
+           cond, _) when export_if <> None && bools_active ->
       let kwd_if, kwd_then, kwd_else =
         try unsome export_if
         with Not_found -> "if", "then", "else" in
@@ -1281,7 +1285,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         kwd_then aux e1 kwd_else aux e2
     | App (Lam (_, [PCons (CNam "False", [], _), [], e1;
                     PCons (CNam "True", [], _), [], e2], _),
-           cond, _) when export_if <> None ->
+           cond, _) when export_if <> None && bools_active ->
       let kwd_if, kwd_then, kwd_else =
         try unsome export_if
         with Not_found -> "if", "then", "else" in
@@ -1309,11 +1313,11 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         (pr_sep_list "&&" pr_guard_leq) ineqs
         kwd_then aux e1 kwd_else aux e2
     | Cons (x, [], _) ->
-      fprintf ppf "%s" (cns_str x)
+      fprintf ppf "%s" (cns_name_of x)
     | Cons (x, [exp], _) ->
-      fprintf ppf "@[<2>%s@ %a@]" (cns_str x) (pr_one_expr pr_ann) exp
+      fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
     | Cons (x, exps, _) ->
-      fprintf ppf "@[<2>%s@ (%a)@]" (cns_str x)
+      fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
         (pr_sep_list "," aux) exps
     | Lam (_, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in
@@ -1978,6 +1982,16 @@ let struct_item_name_loc = function
   | PrimTyp (_, tag, _, _, loc)
   | ValConstr (_, tag, _, _, _, _, _, loc) -> cns_str tag, loc
 
+let annot_item_name_loc = function
+  | ILetRecVal (_, x, _, _, _, _, _, loc)
+  | IPrimVal (_, x, _, _, loc) -> x, loc
+  | ILetVal (_, p, _, _, _, _, _, loc) -> item_name_of_pat p, loc
+  | IOrderDecl (_, _, loc) -> "order", loc
+  | ILatticeDecl (_, _, loc) -> "lattice", loc
+  | ITypConstr (_, tag, _, loc)
+  | IPrimTyp (_, tag, _, _, loc)
+  | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
+
 let check_source_sorts items =
   let lookup = index_sorts (List.filter_map (function
       | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
@@ -1988,6 +2002,8 @@ let check_source_sorts items =
       NumDefs.locate_size_limit name loc @@ fun () ->
       match item with
       | ValConstr (doc, name, vs, phi, args, cn, ps, loc) ->
+        if name = tuple then
+          raise (Report_toplevel (reserved_tuple_cns_msg, Some loc));
         let result = TCons (cn, List.map (fun v -> TVar v) ps) in
         check_scheme_sorts lookup loc (vs, phi, TCons (tuple, result :: args));
         let used = ref (VarSet.union (vars_of_list vs)
@@ -2000,7 +2016,12 @@ let check_source_sorts items =
           constructor_parameters lookup fresh cn (List.map (fun v -> TVar v) ps) loc in
         let vs = if eqs = [] then vs else VarSet.elements (add_vars params (vars_of_list vs)) in
         let phi = eqs @ phi in
-        Hashtbl.replace sigma name (vs, phi, args, cn, params);
+        (* Only existential packages stay in [sigma] after parsing so [pr_exty]
+           can print parsed schemes; named constructors install per declaration
+           during inference. *)
+        (match name with
+         | Extype _ -> Hashtbl.replace sigma name (vs, phi, args, cn, params)
+         | CNam _ -> ());
         ValConstr (doc, name, vs, phi, args, cn, params, loc)
       | PrimVal (_, _, sch, _, loc) as item ->
         check_scheme_sorts lookup loc sch;
@@ -2633,11 +2654,18 @@ let builtin_gamma = [
    builtin_progseq, ([a], [], Fun (ty_unit, Fun (va, va))));
 ]
 
+let reset_user_constructors () =
+  let named =
+    Hashtbl.fold (fun k _ acc -> match k with CNam _ -> k :: acc | Extype _ -> acc)
+      sigma [] in
+  List.iter (fun k -> while Hashtbl.mem sigma k do Hashtbl.remove sigma k done) named;
+  Hashtbl.replace sigma (CNam "True") ([], [], [], booltype, []);
+  Hashtbl.replace sigma (CNam "False") ([], [], [], booltype, [])
+
 let setup_builtins () =
-  Hashtbl.add parser_unary_typs "Num" ();
-  Hashtbl.add parser_unary_typs "Integer" ();
-  Hashtbl.add sigma (CNam "True") ([], [], [], booltype, []);
-  Hashtbl.add sigma (CNam "False") ([], [], [], booltype, [])
+  Hashtbl.replace parser_unary_typs "Num" ();
+  Hashtbl.replace parser_unary_typs "Integer" ();
+  reset_user_constructors ()
 
 let () = setup_builtins ()
 

@@ -139,6 +139,8 @@ module Make (T : TERM) = struct
 
   let poset st = st.poset
   let nodes st = st.nodes
+  let edges st =
+    Hashtbl.fold (fun (u, v) lc acc -> (u, v, lc) :: acc) st.edges []
 
   let edge_loc st u v =
     match Hashtbl.find_opt st.edges (u, v) with

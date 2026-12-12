@@ -77,6 +77,11 @@ let clear_abduction_flags () =
       iter_timeout = !iter_timeout_flag;
       unfinished_postcond = !unfinished_postcond_flag }
 
+let clear_num_abd_flags () =
+  num_abd_timeout_flag := false;
+  num_abd_candidates_flag := false;
+  num_abd_fail_flag := false
+
 let guess_from_postcond = ref true
 
 open Lexing

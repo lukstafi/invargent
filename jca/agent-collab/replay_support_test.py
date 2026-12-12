@@ -105,6 +105,9 @@ def replay(work, revision, before="", variable="0123456", compiler="compiler", t
     env = dict(os.environ, PYTHONPATH=str(HERE))
     env.pop("JCA_COMPILER_REVISION", None)
     env.pop("JCA_SAVE_PROGRAMS", None)
+    env.pop("JCA_CHECK_TIMEOUT_MS", None)
+    env.pop("JCA_COMPILER_TIMEOUT_S", None)
+    env.pop("JCA_COMPILER_TIMEOUT_APPLIED_S", None)
     if variable:
         env["JCA_COMPILER_REVISION"] = variable
     res = subprocess.run([sys.executable, driver, work / compiler, work], env=env,
@@ -208,6 +211,52 @@ assert result.returncode == 0, result
         (work / "inert").write_text(COMPILER)
         inert = replay(work, "abcdef0", compiler="inert")
         assert inert.returncode == 1 and "PermissionError" in inert.stderr, inert.stdout + inert.stderr
+
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import replay_support
+
+    saved_check = os.environ.pop(replay_support.CHECK_TIMEOUT_VARIABLE, None)
+    saved_cap = os.environ.pop(replay_support.COMPILER_TIMEOUT_VARIABLE, None)
+    try:
+        assert replay_support.compiler_timeout(None) is None
+        assert replay_support.compiler_timeout(180) == 180
+        os.environ[replay_support.CHECK_TIMEOUT_VARIABLE] = "60000"
+        assert replay_support.compiler_timeout(180) == 360
+
+        os.environ[replay_support.COMPILER_TIMEOUT_VARIABLE] = "2"
+        assert replay_support.compiler_timeout(None) == 2.0
+        assert replay_support.compiler_timeout(180) == 2.0
+        assert replay_support.compiler_timeout(1) == 2.0
+        assert replay_support.compiler_timeout(60, default_ms=10000) == 2.0
+        # Idempotent when a driver calls compiler_timeout before subprocess.run wraps it again.
+        assert replay_support.compiler_timeout(replay_support.compiler_timeout(60, default_ms=10000)) == 2.0
+
+        os.environ.pop(replay_support.CHECK_TIMEOUT_VARIABLE, None)
+        assert replay_support.compiler_timeout(180) == 2.0
+        assert replay_support.compiler_timeout(1) == 1
+        os.environ[replay_support.CHECK_TIMEOUT_VARIABLE] = "60000"
+
+        os.environ[replay_support.COMPILER_TIMEOUT_VARIABLE] = "   "
+        assert replay_support.compiler_timeout(180) == 360
+
+        for bad in ("0", "-1", "nan", "inf", "-inf", "abc"):
+            os.environ[replay_support.COMPILER_TIMEOUT_VARIABLE] = bad
+            try:
+                replay_support.compiler_timeout(180)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"expected ValueError for {bad!r}")
+    finally:
+        if saved_check is None:
+            os.environ.pop(replay_support.CHECK_TIMEOUT_VARIABLE, None)
+        else:
+            os.environ[replay_support.CHECK_TIMEOUT_VARIABLE] = saved_check
+        if saved_cap is None:
+            os.environ.pop(replay_support.COMPILER_TIMEOUT_VARIABLE, None)
+        else:
+            os.environ[replay_support.COMPILER_TIMEOUT_VARIABLE] = saved_cap
     print("Report mode records three programs, two differing, and keeps strict failures strict.")
 
 

@@ -18,10 +18,15 @@
     discards and per-attempt [local_visited] deduplication modulo
     {!LatticeLogic.equiv_formula}.
 
-    One difference from the old search is intended. A derived consequence is
-    checked against every maximal universal among its variables via
-    {!QuantScope.val-ownership}, so a tie under [Same_quant] or [Same_params] is
-    decided the same way whatever the names (#385).
+    Two differences from the old search are intended:
+    - A derived consequence is checked against every maximal universal among its
+      variables via {!QuantScope.val-ownership}, so a tie under [Same_quant] or
+      [Same_params] is decided the same way whatever the names (#385).
+    - During abduction, when a goal is a pure lower or upper bound on a local
+      existential whose pure join or meet witness stays in scope, equality-
+      preserving candidates without new extrema are tried before strict jumps
+      onto enclosing parameters, so local existential joins and meets are not
+      over-strengthened (#541).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

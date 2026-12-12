@@ -553,4 +553,201 @@ let tests = "LatticeS" >::: [
       (List.exists (eq_atom (leq (c "A") (LVar e2))) ans_np);
     assert_bool "avoided nonparam bound A <= f_np"
       (not (List.exists (eq_atom (leq (c "A") (LVar f_np))) ans_np)));
+
+  "implies_projected and specializes_rigid handle fresh vars and complements" >:: (fun () ->
+    let p = poset_exn [["P"; "Q"]] in
+    with_lattice p @@ fun () ->
+    let e1 = v "e1" and e2 = v "e2" and e_rig = v "e_rig"
+    and e_app = v "e_app" and f_app = v "f_app" in
+    let st1 = satisfiable_exn [leq (LVar e1) (c "P")] in
+    let st_eq = satisfiable_exn ~state:st1
+        [eq (LVar e1) (LVar e2); leq (LVar e2) (c "P")] in
+    let st_str = satisfiable_exn ~state:st1
+        [eq (LVar e1) (LVar e2); eq (LVar e2) Bot] in
+    let st_comp = satisfiable_exn ~state:st1
+        [eq (meet (LVar e1) (LVar e2)) Bot; eq (join (LVar e1) (LVar e2)) Top] in
+    assert_bool "equivalent projected bound is implied"
+      (implies_projected ~keep_vars:(VarSet.singleton e1) st1 st_eq);
+    assert_bool "strictly stronger projected bound is not implied"
+      (not (implies_projected ~keep_vars:(VarSet.singleton e1) st1 st_str));
+    assert_bool "uneliminable complement stays conservative"
+      (not (implies_projected ~keep_vars:(VarSet.singleton e1) st1 st_comp));
+    let is_rigid x = x = e_rig in
+    let can_elim r w = r = e_rig && (w = e_app || w = f_app) in
+    let cnj_poly = [eq (LVar e_rig) (LVar e_app)] in
+    let st_poly = satisfiable_exn cnj_poly in
+    let cnj_spec = [eq (LVar e_rig) (LVar e_app); leq (LVar e_app) (c "P")] in
+    let st_spec = satisfiable_exn cnj_spec in
+    let cnj_need_comp =
+      [eq (LVar e_rig) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top] in
+    let st_need_comp = satisfiable_exn cnj_need_comp in
+    assert_bool "eliminating local app var does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim empty_state cnj_poly st_poly));
+    assert_bool "pinned app var stays rejected as witness escape"
+      (specializes_rigid ~is_rigid ~can_elim:(fun _ _ -> false)
+         empty_state cnj_poly st_poly);
+    assert_bool "constraining local app var still specializes rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim empty_state cnj_spec st_spec);
+    assert_bool "uneliminable complement requirement still specializes rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim empty_state cnj_need_comp st_need_comp);
+    let st_alias = satisfiable_exn [eq (LVar e_rig) (LVar e1)] in
+    let cnj_via_rig = [leq (LVar e_rig) (c "P")] in
+    let st_via_rig = satisfiable_exn ~state:st_alias cnj_via_rig in
+    let cnj_via_vis = [leq (LVar e1) (c "P")] in
+    let st_via_vis = satisfiable_exn ~state:st_alias cnj_via_vis in
+    assert_bool "alias-derived bound cannot justify specializing rigid witness"
+      (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_rig st_via_rig);
+    assert_bool "explicit non-rigid bound justifies derived bound on rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_alias cnj_via_vis st_via_vis));
+    (* Retained alias specialization (PR #572 thread 4896788003): when
+       projection substitutes e_app := e1, the resulting e1 <= P is still
+       caught through the retained alias e1 = e_rig. *)
+    let st_ret_alias = satisfiable_exn
+        [eq (LVar e_app) (LVar e1); eq (LVar e_app) (LVar e_rig)] in
+    let cnj_ret_alias = [leq (LVar e_app) (c "P"); eq (LVar e_rig) (LVar e_app)] in
+    let st_ret_alias_ext = satisfiable_exn ~state:st_ret_alias cnj_ret_alias in
+    assert_bool "retained alias catches rigid specialization after projection"
+      (specializes_rigid ~is_rigid ~can_elim st_ret_alias cnj_ret_alias
+         st_ret_alias_ext);
+    (* Incoming complement witness f_rig justifies calling need_comp on e_rig,
+       and repeated complement premises project cleanly via find_witness. *)
+    let f_rig = v "f_rig" in
+    let st_comp_prem = satisfiable_exn
+        [eq (meet (LVar e_rig) (LVar f_rig)) Bot;
+         eq (join (LVar e_rig) (LVar f_rig)) Top] in
+    let st_comp_ext = satisfiable_exn ~state:st_comp_prem cnj_need_comp in
+    let is_rigid_comp x = x = e_rig || x = f_rig in
+    let can_elim_comp _ w = w = e_app || w = f_app in
+    assert_bool "incoming complement witness justifies callee complement obligation"
+      (not (specializes_rigid ~is_rigid:is_rigid_comp ~can_elim:can_elim_comp
+              st_comp_prem cnj_need_comp st_comp_ext));
+    assert_bool "repeated complement premise projects via incoming witness"
+      (implies_projected ~keep_vars:(VarSet.of_list [e_rig; f_rig])
+         st_comp_prem st_comp_ext);
+    (* Complement obligation on visible e1 (e_rig <= e1) is independent of
+       e_rig, while requiring a complement of e_rig itself stays rejected. *)
+    let st_le_vis = satisfiable_exn [leq (LVar e_rig) (LVar e1)] in
+    let cnj_comp_vis =
+      [eq (LVar e1) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top] in
+    let st_le_vis_ok = satisfiable_exn ~state:st_le_vis cnj_comp_vis in
+    let st_le_vis_bad = satisfiable_exn ~state:st_le_vis cnj_need_comp in
+    assert_bool "independent complement on visible index does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_comp_vis st_le_vis_ok));
+    assert_bool "subsequent no-op step preserves previously admitted visible complement witness"
+      (not (specializes_rigid ~is_rigid ~can_elim
+              st_le_vis_ok [leq (LVar e_rig) (LVar e1)] st_le_vis_ok));
+    (* Shared complement witness: e_rig /\ f_app <= P follows from e_rig <= e1
+       and e1 /\ f_app = Bot, while e_rig \/ f_app = Top stays rejected. *)
+    let e_app2 = v "e_app2" and f_app2 = v "f_app2" in
+    let can_elim_ext _ w = w = e_app || w = f_app || w = e_app2 || w = f_app2 in
+    let cnj_shared_ok =
+      [eq (LVar e1) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top;
+       eq (LVar e_rig) (LVar e_app2);
+       leq (meet (LVar e_app2) (LVar f_app)) (c "P")] in
+    let st_shared_ok = satisfiable_exn ~state:st_le_vis cnj_shared_ok in
+    let cnj_shared_bad =
+      [eq (LVar e1) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top;
+       eq (LVar e_rig) (LVar e_app2);
+       eq (join (LVar e_app2) (LVar f_app)) Top] in
+    let st_shared_bad = satisfiable_exn ~state:st_le_vis cnj_shared_bad in
+    assert_bool "shared complement witness justifies e_rig /\\ f_app <= P"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_ext
+              st_le_vis cnj_shared_ok st_shared_ok));
+    assert_bool "shared complement witness still rejects e_rig \\/ f_app = Top"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_ext
+         st_le_vis cnj_shared_bad st_shared_bad);
+    (* Reuse across body steps: st_le_vis_ok supplies e1 as complement of
+       f_app, so calling need_comp on f_app in a later step succeeds. *)
+    let cnj_reuse =
+      [eq (LVar f_app) (LVar e_app2);
+       eq (meet (LVar e_app2) (LVar f_app2)) Bot;
+       eq (join (LVar e_app2) (LVar f_app2)) Top] in
+    let st_reuse = satisfiable_exn ~state:st_le_vis_ok cnj_reuse in
+    assert_bool "reusing returned complement across body steps is witnessed by e1"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_ext
+              st_le_vis_ok cnj_reuse st_reuse));
+    assert_bool "complement on rigid witness under e_rig <= e1 stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim st_le_vis cnj_need_comp st_le_vis_bad);
+    (* Prior st1 local alias: a copy of visible e1 (or visible join e1 \/ e2)
+       keeps visibility across steps while a copy of rigid e_rig stays rejected. *)
+    let e_copy = v "e_copy" in
+    let can_elim_copy _ w =
+      w = e_copy || w = e_app || w = f_app || w = e_app2 || w = f_app2 in
+    let st_copy_vis = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); eq (LVar e_copy) (LVar e1)] in
+    let st_copy_join = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); eq (LVar e_copy) (join (LVar e1) (LVar e2))] in
+    let st_copy_rig = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); eq (LVar e_copy) (LVar e_rig)] in
+    let cnj_comp_copy =
+      [eq (LVar e_copy) (LVar e_app);
+       eq (meet (LVar e_app) (LVar f_app)) Bot;
+       eq (join (LVar e_app) (LVar f_app)) Top] in
+    let st_copy_vis_ext = satisfiable_exn ~state:st_copy_vis cnj_comp_copy in
+    let st_copy_join_ext = satisfiable_exn ~state:st_copy_join cnj_comp_copy in
+    let st_copy_rig_ext = satisfiable_exn ~state:st_copy_rig cnj_comp_copy in
+    assert_bool "prior local copy of visible index keeps visibility across steps"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+              st_copy_vis cnj_comp_copy st_copy_vis_ext));
+    assert_bool "prior local copy of visible join keeps visibility across steps"
+      (not (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+              st_copy_join cnj_comp_copy st_copy_join_ext));
+    assert_bool "prior local copy of rigid witness stays rejected across steps"
+      (specializes_rigid ~is_rigid ~can_elim:can_elim_copy
+         st_copy_rig cnj_comp_copy st_copy_rig_ext);
+    (* Unrelated prior local variable (PR #572 thread 4897295582) and
+       rigid-equated fresh variable (thread 4897295575). *)
+    let st_unrel = satisfiable_exn
+        [leq (LVar e_rig) (LVar e1); leq (LVar e_app) (c "P")] in
+    let cnj_unrel = [eq (LVar e_app) Bot] in
+    let st_unrel_ext = satisfiable_exn ~state:st_unrel cnj_unrel in
+    assert_bool "refining unrelated prior local does not specialize rigid witness"
+      (not (specializes_rigid ~is_rigid ~can_elim st_unrel cnj_unrel st_unrel_ext));
+    let cnj_prov_eq =
+      [eq (LVar e_rig) (LVar e_app); eq (LVar e1) (LVar e_app);
+       leq (LVar e_app) (c "P")] in
+    let st_prov_eq = satisfiable_exn ~state:st_alias cnj_prov_eq in
+    assert_bool "consequence derived via rigid-equated fresh var stays rejected"
+      (specializes_rigid ~is_rigid ~can_elim st_alias cnj_prov_eq st_prov_eq));
+
+  "#349: LatticeLogic.find_witness and SearchConfig.find_lattice_witness controls" >:: (fun () ->
+    let p6 = poset_exn [["A"]; ["B"]; ["C"]; ["D"]; ["E"]; ["F"]] in
+    let e = v "e" and h = v "h" in
+    (* Direct LatticeLogic.find_witness respects explicit pool_limit and callback. *)
+    let reported = ref (-1) in
+    assert_equal None
+      (LatticeLogic.find_witness ~pool_limit:12 ~search_steps:64
+         ~on_pool_size:(fun n -> reported := n)
+         p6 ~premise:[] ~scope:(VarSet.singleton e) ~hidden:[h]
+         [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
+    assert_equal ~printer:string_of_int 12 !reported;
+    (* SearchConfig.find_lattice_witness honors witness_pool_limit and resets
+       last_witness_pool_size to 0 on early unsatisfiable return. *)
+    let saved_limit = !SearchConfig.witness_pool_limit
+    and saved_size = !SearchConfig.last_witness_pool_size in
+    Fun.protect ~finally:(fun () ->
+        SearchConfig.witness_pool_limit := saved_limit;
+        SearchConfig.last_witness_pool_size := saved_size) (fun () ->
+        SearchConfig.witness_pool_limit := 16;
+        assert_equal None
+          (SearchConfig.find_lattice_witness ~poset:p6 ~premise:[]
+             ~scope:(VarSet.singleton e) ~hidden:[h]
+             [leq Top (join (LVar e) (LVar h)); leq (meet (LVar e) (LVar h)) Bot]);
+        assert_equal ~printer:string_of_int 16 !SearchConfig.last_witness_pool_size;
+        assert_equal ~printer:string_of_int 16 !LatticeS.last_witness_pool_size;
+        (* Early unsat resets last_witness_pool_size from 16 back to 0. *)
+        assert_equal None
+          (SearchConfig.find_lattice_witness ~poset:p6 ~premise:[]
+             ~scope:VarSet.empty ~hidden:[h]
+             [leq (c "A") (LVar h); leq (LVar h) (c "B")]);
+        assert_equal ~printer:string_of_int 0 !SearchConfig.last_witness_pool_size;
+        assert_equal ~printer:string_of_int 0 !LatticeS.last_witness_pool_size));
 ]

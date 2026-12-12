@@ -3580,4 +3580,143 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         match Checker.check_program (annotated ~normalize:true global_const_run) with
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
+    "#545: Checker converts NumDefs.Projection_limit Expansion into undecided Rejected naming the item" >:: (fun () ->
+        let make_prod p1 p2 n =
+          let vs1 = List.init n (Printf.sprintf "%s%d" p1)
+          and vs2 = List.init n (Printf.sprintf "%s%d" p2) in
+          String.concat ", " (vs1 @ vs2),
+          Printf.sprintf "(%s) * (%s)" (String.concat " + " vs1) (String.concat " + " vs2) in
+        let rat_vars, rat_prod = make_prod "x" "y" 65 in
+        let int_vars, int_prod = make_prod "n" "m" 65 in
+        let exp_msg = NumDefs.solver_size_limit_msg NumDefs.Expansion in
+        let assert_undecided label item_name expected_line f =
+          match f () with
+          | () -> assert_failure (label ^ ": expected Checker.Rejected (undecided)")
+          | exception Checker.Rejected { refuted; msg; loc } ->
+            assert_bool (label ^ ": expected refuted = false, got:\n" ^ msg) (not refuted);
+            assert_bool (label ^ ": expected [undecided] in:\n" ^ msg)
+              (contains msg "Checker: [undecided]");
+            assert_bool (label ^ ": expected expansion limit message in:\n" ^ msg)
+              (contains msg exp_msg);
+            assert_bool (label ^ ": expected item name " ^ item_name ^ " in:\n" ^ msg)
+              (contains msg item_name);
+            assert_equal ~msg:(label ^ ": line") ~printer:string_of_int
+              expected_line loc.Defs.beg_pos.Lexing.pos_lnum
+          | exception exn ->
+            assert_failure (label ^ ": expected Checker.Rejected, got " ^ Printexc.to_string exn) in
+        (* 1. gen_item path: build an annotated item directly (bypassing parser
+              check_source_sorts, as a library caller or inferred program does) so
+              Checker.gen_item -> check_scheme_sorts -> NumDefs.term_sort expands
+              a rational sum containing a 65x65 product. *)
+        let lc2 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 2 } } in
+        let x_vars = List.init 65 (fun i -> VNam (Num_sort, Printf.sprintf "x%d" i))
+        and y_vars = List.init 65 (fun j -> VNam (Num_sort, Printf.sprintf "y%d" j)) in
+        let prod_term =
+          NumDefs.Mul [
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) x_vars);
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) y_vars);
+          ] in
+        let sum_term = NumDefs.Add [prod_term; NumDefs.Cst (1, 1)] in
+        let int_sum_ty = TCons (integertype, [Alien (Num_term sum_term)]) in
+        let gen_items = [
+          ILetRecVal (None, "large_gen",
+                      Lam (None, [PVar ("v", lc2), [], Var ("v", lc2)], lc2),
+                      (x_vars @ y_vars, [], Fun (int_sum_ty, int_sum_ty)),
+                      [], no_choices, Written, lc2);
+        ] in
+        assert_undecided "gen_item (check_program)" "large_gen" 2
+          (fun () -> Checker.check_program gen_items);
+        assert_undecided "gen_item (check_candidate)" "large_gen" 2
+          (fun () -> Checker.with_session (fun s -> Checker.check_candidate s gen_items));
+        (* 2. Lin.of_term / Lin.add path: one_point_with simplifies Num prod = Num (0 + prod). *)
+        let lin_items = annotated (Printf.sprintf
+            "\nlet rec large_lin : ∀%s. Num (%s) → Num (0 + %s) = fun v -> v"
+            rat_vars rat_prod rat_prod) in
+        assert_undecided "Lin.of_term (check_program)" "large_lin" 2
+          (fun () -> Checker.check_program lin_items);
+        (* 3. Nonlinearity check path: two tied degree-2 summands force expansion in
+              Checker.query's atom_has_nonlinear / f_has_nonlinear. *)
+        let nl_items = annotated (Printf.sprintf
+            "\nlet rec large_nl : ∀%s[0 ≤ %s + %s]. () → () = fun () -> ()"
+            rat_vars rat_prod rat_prod) in
+        assert_undecided "nonlinearity check (check_program)" "large_nl" 2
+          (fun () -> Checker.check_program nl_items);
+        (* 4. Smt poly_of_term path: non-closed validity obligation (universally
+              quantified premise with assert false) passes gen_item, one_point, and
+              nonlinearity check, then hits Smt.atom -> Smt.compared -> NumDefs.poly_of_term
+              on the general validity path of query before Smt.push. *)
+        let smt_items = annotated (Printf.sprintf
+            "\nlet rec large_smt : ∀%s[0 ≤ %s]. () → () = fun () -> assert false"
+            int_vars int_prod) in
+        assert_undecided "Smt.compared (check_program)" "large_smt" 2
+          (fun () -> Checker.check_program smt_items);
+        (* A query aborted on expansion limit must keep push/pop balanced in the
+           solver transcript and leave the session reusable. *)
+        let ok_items = annotated "let rec ok : ∀n[0 ≤ n]. Integer n → Integer n = fun v -> v" in
+        let (), lines =
+          capture_solver_log (fun () ->
+              Checker.with_session (fun s ->
+                  assert_undecided "Smt.compared (session)" "large_smt" 2
+                    (fun () -> Checker.check_candidate s smt_items);
+                  Checker.check_candidate s ok_items)) in
+        let count_line target =
+          List.length (List.filter (fun l -> String.trim l = target) lines) in
+        let pushes = count_line "(push 1)" and pops = count_line "(pop 1)" in
+        assert_equal ~msg:"balanced push/pop in solver log after expansion limit"
+          ~printer:string_of_int pushes pops;
+        assert_bool "subsequent ok_items candidate ran at least one solver query" (pushes >= 1);
+        (* 5. Invariant-derivation path: a failing obligation triggers derive_invariants_status
+              on a datatype whose constructor compares two disjoint 46x46 (= 2,116-monomial)
+              integer products (#0 <= #1 -> 4,232 > 4,096). Both check_program and
+              check_candidate must report undecided Rejected naming the constructor, its
+              location, and the expansion cause rather than losing the cause on bad. *)
+        let make_int_prod_term p1 p2 n =
+          let vs1 = List.init n (fun i -> VNam (Int_sort, Printf.sprintf "%s%d" p1 i))
+          and vs2 = List.init n (fun j -> VNam (Int_sort, Printf.sprintf "%s%d" p2 j)) in
+          vs1 @ vs2,
+          NumDefs.Mul [
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs1);
+            NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs2);
+          ] in
+        let inv_vs1, inv_p1 = make_int_prod_term "n" "m" 46 in
+        let inv_vs2, inv_p2 = make_int_prod_term "k" "l" 46 in
+        let pair_cns = CNam "Pair" in
+        let inv_decls = [
+          ITypConstr (None, pair_cns, [Int_sort; Int_sort], dummy_loc);
+          (* An unsatisfiable guard discharges the single-index bounds in milliseconds
+             so derive_invariants_status reaches #0 <= #1 immediately. *)
+          IValConstr (None, CNam "MkPair", inv_vs1 @ inv_vs2,
+                      [A (Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc2)))],
+                      [], pair_cns,
+                      [Alien (Num_term inv_p1); Alien (Num_term inv_p2)],
+                      Written, lc2);
+        ] in
+        let bad_items = annotated "\n\nlet rec bad : () → () = fun () -> assert false" in
+        assert_undecided "derive_invariants (check_program)" "MkPair" 2
+          (fun () -> Checker.check_program (inv_decls @ bad_items));
+        assert_undecided "derive_invariants (check_candidate)" "MkPair" 2
+          (fun () ->
+             Checker.with_session ~declarations:inv_decls (fun s ->
+                 Checker.commit_items s inv_decls;
+                 Checker.check_candidate s bad_items));
+        (* 6. Neighbouring 64x64 product fits the 4,096-monomial cap and still passes. *)
+        let ok_int_vars, ok_int_prod = make_prod "n" "m" 64 in
+        let ok_64 = annotated (Printf.sprintf
+            "\nlet rec ok_64 : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
+            ok_int_vars ok_int_prod) in
+        Checker.check_program ok_64);
+    "#540: checker refuses programmatic IValConstr named Tuple" >:: (fun () ->
+        let lc = dummy_loc in
+        let prog = [
+          ITypConstr (None, CNam "T", [], lc);
+          IValConstr (None, CNam "Tuple", [], [], [], CNam "T", [], Written, lc);
+        ] in
+        match Checker.check_program prog with
+        | () -> assert_failure "expected Checker.check_program to refuse Tuple constructor"
+        | exception Checker.Rejected { refuted = true; msg; _ } ->
+          assert_bool ("expected Tuple refusal message, got: " ^ msg)
+            (Aux.contains msg
+               "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor")
+        | exception Checker.Rejected { refuted = false; msg; _ } ->
+          assert_failure ("expected refuted, got undecided: " ^ msg));
   ]
