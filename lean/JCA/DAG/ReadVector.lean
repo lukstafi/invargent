@@ -57,10 +57,8 @@ def vec (p : Reader A.read k) (pos : A.Positive) (n : Nat) :
     Reader (A.vec n).read (vecRate k) :=
   seq (β := Vector α n) (l := 1) (many p pos n)
     (fun xs t => if h : xs.length = n then some (⟨xs.toArray,by simpa using h⟩,t) else none)
-    (fun xs => by
-      by_cases h : xs.length = n
-      · simp only [dif_pos h]; exact success _
-      · simp only [dif_neg h]; exact failure)
+    (fun xs t => ⟨if h : xs.length = n then some (⟨xs.toArray,by simpa using h⟩,t) else none,
+      1,rfl,by split <;> simp [remaining],by split <;> simp [remaining,Nat.add_comm]⟩)
 
 theorem positive_index (n : Nat) : (Codec.index n).Positive := by
   intro i

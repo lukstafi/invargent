@@ -56,30 +56,24 @@ def mapped (p : Reader f k) (g : α → β) :
     rw [same,Nat.succ_mul,Nat.succ_mul]
     omega⟩
 
-def success (x : α) : Reader (fun s => some (x,s)) 1 := fun s =>
-  ⟨some (x,s),1,rfl,Nat.le_refl _,by simp [remaining,Nat.add_comm]⟩
+private def bump {a : Nat} {s : Bits} (next : ReadRun (Codec.tally (a+1)) 1 s) :
+    ReadRun (Codec.tally a) 1 (true::s) :=
+  ⟨next.parsed,next.ticks+1,next.correct,Nat.le.step next.suffix,by
+    have h := next.bound
+    simp only [List.length_cons,Nat.one_mul] at *
+    omega⟩
 
-def failure : Reader (α := α) (fun _ => none) 1 := fun _ =>
-  ⟨none,1,rfl,Nat.zero_le _,by simp [remaining]⟩
-
-def tally : (a : Nat) → Reader (Codec.tally a) 1
+def tally : (a : Nat) → (s : Bits) → ReadRun (Codec.tally a) 1 s
   | _, [] => ⟨none,1,rfl,Nat.zero_le _,by decide⟩
   | a, false::s => ⟨some (a,s),1,rfl,Nat.le_succ _,by simp [remaining]; omega⟩
-  | a, true::s =>
-    let next := tally (a+1) s
-    ⟨next.parsed,next.ticks+1,next.correct,Nat.le.step next.suffix,by
-      have h := next.bound
-      simp only [List.length_cons,Nat.one_mul] at *
-      omega⟩
+  | a, true::s => bump (tally (a+1) s)
 
 def nat : Reader Codec.nat.read 1 := tally 0
 
 def index (n : Nat) : Reader (Codec.index n).read 3 :=
   seq (β := Fin n) (l := 1) nat (fun i t => if h : i < n then some (⟨i,h⟩,t) else none)
-    (fun i => by
-      by_cases h : i < n
-      · simp only [dif_pos h]; exact success _
-      · simp only [dif_neg h]; exact failure)
+    (fun i t => ⟨if h : i < n then some (⟨i,h⟩,t) else none,1,rfl,
+      by split <;> simp [remaining],by split <;> simp [remaining,Nat.add_comm]⟩)
 
 end Reader
 end JCA.DAG

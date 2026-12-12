@@ -1,4 +1,4 @@
-import JCA.DAG.Language
+import JCA.DAG.MachineRun
 
 namespace JCA.DAG.Controls
 
@@ -71,5 +71,9 @@ def cyclic : Problem rank 2 3 :=
 def badSource := (instanceCodec rank).pack ⟨2,3,early,cyclic⟩
 
 example : machine rank 2 badSource bits = false := by decide
+
+example : execute arity source bits = (true,1887) := by decide
+example : execute arity source [] = (false,90) := by decide
+example : execute arity badSource bits = (false,3339) := by decide
 
 end JCA.DAG.Controls
