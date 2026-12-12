@@ -107,3 +107,4 @@ import InvarGenT.Shared.Returns
 import InvarGenT.Shared.License
 import InvarGenT.Shared.Run
 import InvarGenT.Shared.RunTyping
+import InvarGenT.Shared.Staged
