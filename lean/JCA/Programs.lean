@@ -37,3 +37,6 @@ import JCA.Programs.Premise
 import JCA.Programs.Replays
 import JCA.Programs.Example43
 import JCA.Programs.Alternatives
+import JCA.Programs.Slot
+import JCA.Programs.Rigidity
+import JCA.Programs.Principal
