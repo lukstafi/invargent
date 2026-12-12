@@ -64,3 +64,6 @@ import JCA.Repeated.Measure
 import JCA.Repeated.Linear
 import JCA.Repeated.Boundary
 import JCA.Repeated.One
+import JCA.Repeated.Parameter
+import JCA.Repeated.Literal
+import JCA.Repeated.Pinned
