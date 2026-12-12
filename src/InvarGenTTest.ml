@@ -3280,22 +3280,54 @@ let pair_fst : (Bool, Bool) → Bool = fun (x1, x2) -> x1
           arity_annot in
       assert_bool ("get_a must not be erased to assert false:\n" ^ arity_ml)
         (not (contains arity_ml "assert false"));
-      (* 4. Different datatypes declared upfront before conflicting datacons K:
-         extensible-variant export gives both ordinary code and external let
-         between declarations the exact declaration-point constructor. *)
+      (* 4. Different multi-parameter datatypes declared upfront before
+         conflicting datacons K: extensible-variant export uses valid wildcard
+         parameters, gives both ordinary code and external let between
+         declarations the exact declaration-point constructor, and keeps
+         non-colliding and final constructors exported to client modules. *)
       let _, upfront_annot = infer_source ~check:true {|
-datatype A : type
-datatype B
-datacons K : ∀a. a ⟶ A a
+datatype A : type * type
+datatype B : type * type
+datacons Unique : ∀a, b. a * b ⟶ A (a, b)
+datacons K : ∀a. a ⟶ A (a, Bool)
 external let ok_ext : Bool = "let _ = K true in true"
 let ok : Bool = let _ = K True in True
-datacons K : Bool * Bool ⟶ B
-external let ext_b : B = "K (true, false)"
-let mk_b : B = K (True, False)
+let get_u : A (Bool, Bool) → Bool = fun a -> match a with | Unique (x, _) -> x | K x -> x
+datacons K : ∀a, b. a * b ⟶ B (a, b)
+external let ext_b : B (Bool, Bool) = "K (true, false)"
+let mk_b : B (Bool, Bool) = K (True, False)
 |} in
-      ignore (compile_exported_ml
-                ~run_suffix:"let () = assert (ok_ext = true); assert (ok = true); assert (ext_b = mk_b)"
-                upfront_annot);
+      let upfront_ml =
+        compile_exported_ml
+          ~run_suffix:"let () = assert (ok_ext = true); assert (ok = true); assert (ext_b = mk_b); assert (get_u (Unique (true, false)) = true)"
+          upfront_annot in
+      let client_dir = Filename.temp_dir "invargent_ext_client_" "" in
+      Fun.protect ~finally:(fun () ->
+          List.iter (fun f ->
+              let p = Filename.concat client_dir f in
+              if Sys.file_exists p then Sys.remove p)
+            ["lib.ml"; "lib.cmi"; "lib.cmo"; "client.ml"; "client.cmi"; "client.cmo"; "client.byte"];
+          Sys.rmdir client_dir) (fun () ->
+          let write_file name content =
+            let ch = open_out (Filename.concat client_dir name) in
+            Fun.protect ~finally:(fun () -> close_out_noerr ch) (fun () ->
+                output_string ch content) in
+          write_file "lib.ml" upfront_ml;
+          write_file "client.ml"
+            "let () =\n\
+             \  let u = Lib.Unique (true, false) in\n\
+             \  assert (Lib.get_u u = true);\n\
+             \  let k = Lib.K (true, false) in\n\
+             \  assert (k = Lib.mk_b);\n\
+             \  (match k with Lib.K (x, y) -> assert (x && not y) | _ -> assert false)\n";
+          let lib_ml = Filename.quote (Filename.concat client_dir "lib.ml") in
+          let client_ml = Filename.quote (Filename.concat client_dir "client.ml") in
+          let exe = Filename.quote (Filename.concat client_dir "client.byte") in
+          assert_equal ~msg:("cross-module ocamlc failed:\n" ^ upfront_ml) ~printer:string_of_int 0
+            (Sys.command (Printf.sprintf "ocamlc -I %s -w -25 -o %s %s %s"
+                            (Filename.quote client_dir) exe lib_ml client_ml));
+          assert_equal ~msg:"cross-module client failed" ~printer:string_of_int 0
+            (Sys.command exe));
       (* 5. Same-datatype constructor shadowing (both differing arity and equal
          arity) gives external let between declarations and ordinary code the
          exact runtime constructor tag at each declaration point. *)

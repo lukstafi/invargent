@@ -832,7 +832,7 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     then
       fprintf ppf "@[<2>%s %a%a =@ ..@]@\n"
         (if CNames.is_empty defining then "type" else "and")
-        pr_ty_vars sorts pr_tycns c_n
+        pr_ty_wildcards sorts pr_tycns c_n
     else if cns=[] && builtin_type c_n
     then
       fprintf ppf "@[<2>(** %s %a%a = built-in *)@]@\n"
@@ -1009,10 +1009,23 @@ let rec pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining pro
     if CNames.mem c_n ctx.extensible_typs then (
       assert (CNames.is_empty defining);
       let sorts = Option.value ~default:[] (Hashtbl.find_opt ctx.type_sorts c_n) in
+      (* Keep non-colliding constructors and the final declaration of a
+         colliding name exported at top level; hide only earlier shadowed
+         declarations inside [open struct ... end] so OCaml accepts them
+         without duplicate-extension errors. *)
+      let shadowed_later =
+        List.exists
+          (function IValConstr (_, n, _, _, _, _, _, _, _) -> n = name | _ -> false)
+          prog in
       altsyn := true;
-      fprintf ppf "@[<2>open struct type %a%a +=@ %a end@]@\n"
-        pr_ty_wildcards sorts pr_tycns c_n
-        (pr_constr c_n) (docu, name, vs, phi, args, c_args);
+      if shadowed_later then
+        fprintf ppf "@[<2>open struct type %a%a +=@ %a end@]@\n"
+          pr_ty_wildcards sorts pr_tycns c_n
+          (pr_constr c_n) (docu, name, vs, phi, args, c_args)
+      else
+        fprintf ppf "@[<2>type %a%a +=@ %a@]@\n"
+          pr_ty_wildcards sorts pr_tycns c_n
+          (pr_constr c_n) (docu, name, vs, phi, args, c_args);
       altsyn := false);
     pr_struct_items ~funtys ~lettys ctx constrs env ppf defined defining prog
   | [] -> ()
