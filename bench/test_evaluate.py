@@ -746,6 +746,82 @@ class CompareTest(unittest.TestCase):
         self.assertNotEqual(bad_schema.returncode, 0)
         self.assertIn("strategy column", bad_schema.stderr)
 
+    def test_ablation_mode_header_reported_once(self):
+        body = (
+            "# ablation_flags: -no_check\n"
+            "# strategies: a\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail,time\n"
+            'p,none,,h1,accepts,"reached: a",0.10\n'
+            "p,a,,h1,same,,0.10\n"
+            'q,none,,h2,accepts,"reached: a",0.20\n'
+            "q,a,,h2,same,,0.20\n"
+        )
+        reached = "# ablation_mode: reached\n" + body
+        full = "# ablation_mode: full\n" + body
+
+        # Matching modes emit no mode warning and preserve summary lines.
+        for extra_args in ((), ("--ablation",)):
+            for mode_name, mode_csv in (("reached", reached), ("full", full)):
+                with self.subTest(case="matching", mode=mode_name, extra_args=extra_args):
+                    proc_same = self.compare(mode_csv, mode_csv, *extra_args)
+                    self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
+                    self.assertNotIn("Ablation mode changed:", proc_same.stdout)
+                    self.assertIn("No row differences.", proc_same.stdout)
+
+                    proc_time = self.compare(
+                        mode_csv, mode_csv.replace("0.10", "0.15"), *extra_args
+                    )
+                    self.assertEqual(proc_time.returncode, 0, proc_time.stderr)
+                    self.assertNotIn("Ablation mode changed:", proc_time.stdout)
+                    self.assertIn("Only timings changed.", proc_time.stdout)
+
+        # Mismatched modes report once and suppress both summary lines.
+        for extra_args in ((), ("--ablation",)):
+            with self.subTest(case="mismatch_identical", extra_args=extra_args):
+                proc_diff = self.compare(reached, full, *extra_args)
+                self.assertEqual(proc_diff.returncode, 0, proc_diff.stderr)
+                self.assertEqual(
+                    proc_diff.stdout.count("Ablation mode changed: 'reached' -> 'full'"),
+                    1,
+                )
+                self.assertIn(
+                    "Pairs with input warnings or non-timing differences: 0.",
+                    proc_diff.stdout,
+                )
+                self.assertNotIn("No row differences.", proc_diff.stdout)
+                self.assertNotIn("Only timings changed.", proc_diff.stdout)
+
+            with self.subTest(case="mismatch_timing", extra_args=extra_args):
+                proc_timing = self.compare(
+                    reached, full.replace("0.10", "0.15"), *extra_args
+                )
+                self.assertEqual(proc_timing.returncode, 0, proc_timing.stderr)
+                self.assertEqual(
+                    proc_timing.stdout.count("Ablation mode changed: 'reached' -> 'full'"),
+                    1,
+                )
+                self.assertIn("Pairs with timing differences: 2.", proc_timing.stdout)
+                self.assertNotIn("Only timings changed.", proc_timing.stdout)
+                self.assertNotIn("No row differences.", proc_timing.stdout)
+
+        # Missing # ablation_mode: on one side reports once and suppresses summary lines.
+        with self.subTest(case="missing_one_side"):
+            proc_legacy = self.compare(body, reached)
+            self.assertEqual(proc_legacy.returncode, 0, proc_legacy.stderr)
+            self.assertEqual(
+                proc_legacy.stdout.count("Ablation mode changed: None -> 'reached'"), 1
+            )
+            self.assertNotIn("No row differences.", proc_legacy.stdout)
+            self.assertNotIn("Only timings changed.", proc_legacy.stdout)
+
+        # Duplicate # ablation_mode: header fails closed.
+        with self.subTest(case="duplicate_header"):
+            dup = "# ablation_mode: reached\n# ablation_mode: full\n" + body
+            proc_dup = self.compare(reached, dup)
+            self.assertNotEqual(proc_dup.returncode, 0)
+            self.assertIn("duplicate provenance header key 'ablation_mode'", proc_dup.stderr)
+            self.assertEqual(proc_dup.stdout, "")
+
 
 class ResultsMarkdownTest(unittest.TestCase):
     def test_checker_answer_and_solver_verdicts(self):
