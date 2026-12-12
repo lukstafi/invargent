@@ -115,3 +115,4 @@ import JCA.Flow.Palette
 import JCA.Flow.Parser
 import JCA.Flow.Shared
 import JCA.Flow.Tape
+import JCA.Flow.Trace
