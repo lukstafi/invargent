@@ -1,2 +1,2 @@
-import JCA.RationalReplay.Forward
+import JCA.RationalReplay.Criterion
 import JCA.RationalReplay.Converse
