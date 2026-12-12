@@ -783,7 +783,9 @@ def main(argv=None):
         return 1
 
     revision = "unknown (external --compiler)" if args.compiler else None
-    tc = ev.toolchain(None, compiler=compiler, revision=revision)
+    exclude_paths = (args.out,) if args.out else ()
+    tc = ev.toolchain(None, compiler=compiler, revision=revision,
+                      exclude_paths=exclude_paths)
     searches = SEARCH_CHOICES[args.search]
     header_lines = tc + [
         f"scope: {args.scope}",

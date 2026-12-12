@@ -6461,7 +6461,8 @@ class ToolOutputDecodingTest(unittest.TestCase):
 class InvargentRevScopeTest(unittest.TestCase):
     """Tests for evaluate.invargent_rev() dirty-tree detection."""
 
-    def test_invargent_rev_checks_compiler_harness_and_corpus(self):
+    @contextlib.contextmanager
+    def _temp_git_repo(self, initial_files, *, prefix="invargent-rev-"):
         git_env = {
             k: v for k, v in os.environ.items()
             if not k.startswith("GIT_")
@@ -6469,9 +6470,7 @@ class InvargentRevScopeTest(unittest.TestCase):
         git_env["GIT_CONFIG_GLOBAL"] = os.devnull
         git_env["GIT_CONFIG_SYSTEM"] = os.devnull
         git_env["GIT_CONFIG_NOSYSTEM"] = "1"
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-rev-scope-", dir=temp_parent()
-        ) as repo:
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=temp_parent()) as repo:
             def git(*args):
                 proc = subprocess.run(
                     ["git", *args],
@@ -6493,132 +6492,198 @@ class InvargentRevScopeTest(unittest.TestCase):
             git("init")
             git("config", "user.email", "test@example.com")
             git("config", "user.name", "Test")
-            write_file(".gitignore", "/examples/*.ml\n")
-            for rel in (
-                "dune",
-                "dune-project",
-                "src/Main.ml",
-                "bench/evaluate.py",
-                "bench/programs.tsv",
-                "bench/results/ablation.csv",
-                "examples/a.gadt",
-                "doc/paper.tex",
-            ):
-                write_file(rel, "v1\n")
+            for rel, content in initial_files.items():
+                write_file(rel, content)
             git("add", ".")
             git("commit", "-m", "initial")
             head = git("rev-parse", "HEAD")
-            dirty = f"{head} (uncommitted changes)"
-
             with mock.patch.dict(os.environ, git_env, clear=True), \
                  mock.patch.object(evaluate, "ROOT", repo):
-                self.assertEqual(evaluate.invargent_rev(), head)
+                yield repo, head, git, write_file
 
-                for rel in (
-                    "src/Main.ml",
-                    "dune",
-                    "dune-project",
-                    "bench/evaluate.py",
-                    "bench/programs.tsv",
-                    "examples/a.gadt",
-                ):
-                    with self.subTest(modified=rel):
-                        write_file(rel, "v2\n")
-                        try:
-                            self.assertEqual(evaluate.invargent_rev(), dirty)
-                        finally:
-                            git("checkout", "--", rel)
-                        self.assertEqual(evaluate.invargent_rev(), head)
+    def test_invargent_rev_checks_compiler_harness_and_corpus(self):
+        initial = {
+            ".gitignore": "/examples/*.ml\n",
+            "dune": "v1\n",
+            "dune-project": "v1\n",
+            "src/Main.ml": "v1\n",
+            "bench/evaluate.py": "v1\n",
+            "bench/programs.tsv": "v1\n",
+            "bench/results/ablation.csv": "v1\n",
+            "examples/a.gadt": "v1\n",
+            "doc/paper.tex": "v1\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-rev-scope-") as (
+            repo, head, git, write_file
+        ):
+            dirty = f"{head} (uncommitted changes)"
+            self.assertEqual(evaluate.invargent_rev(), head)
 
-                # Staged edits in bench/ must also mark the revision dirty.
-                with self.subTest(staged="bench/programs.tsv"):
-                    write_file("bench/programs.tsv", "v2\n")
-                    git("add", "bench/programs.tsv")
+            for rel in (
+                "src/Main.ml",
+                "dune",
+                "dune-project",
+                "bench/evaluate.py",
+                "bench/programs.tsv",
+                "examples/a.gadt",
+            ):
+                with self.subTest(modified=rel):
+                    write_file(rel, "v2\n")
                     try:
                         self.assertEqual(evaluate.invargent_rev(), dirty)
                     finally:
-                        git("reset", "--hard", "HEAD")
+                        git("checkout", "--", rel)
                     self.assertEqual(evaluate.invargent_rev(), head)
 
-                # Untracked files in evaluated trees still mark dirty even
-                # when user git config hides untracked files by default.
-                git("config", "status.showUntrackedFiles", "no")
-                for rel in (
-                    "examples/a_exact.gadt",
-                    "bench/floor/a.existential.edit.gadt",
-                    "bench/results_extra.py",
-                ):
-                    with self.subTest(untracked=rel):
-                        path = write_file(rel, "extra\n")
-                        try:
-                            self.assertEqual(evaluate.invargent_rev(), dirty)
-                        finally:
-                            os.remove(path)
-                        self.assertEqual(evaluate.invargent_rev(), head)
+            # Staged edits in bench/ must also mark the revision dirty.
+            with self.subTest(staged="bench/programs.tsv"):
+                write_file("bench/programs.tsv", "v2\n")
+                git("add", "bench/programs.tsv")
+                try:
+                    self.assertEqual(evaluate.invargent_rev(), dirty)
+                finally:
+                    git("reset", "--hard", "HEAD")
+                self.assertEqual(evaluate.invargent_rev(), head)
 
-                # Custom --out inside bench/ (including glob metacharacters)
-                # excludes only the mode's own generated output filenames,
-                # leaving unrelated files in the same directory flagged.
-                for custom_rel in ("bench/run-a", "bench/run[1]"):
-                    with self.subTest(custom_out=custom_rel):
-                        custom_dir = os.path.join(repo, custom_rel)
-                        excludes = evaluate.output_artifact_paths(
-                            custom_dir, ("ablation.csv", "ablation.md"),
-                        )
-                        write_file(os.path.join(custom_rel, "ablation.csv"), "a\n")
-                        write_file(os.path.join(custom_rel, "ablation.md"), "b\n")
-                        try:
-                            self.assertEqual(evaluate.invargent_rev(), dirty)
-                            self.assertEqual(
-                                evaluate.invargent_rev(exclude_paths=excludes),
-                                head,
-                            )
-                            unrelated = write_file(
-                                os.path.join(custom_rel, "unrelated.py"), "x\n"
-                            )
-                            try:
-                                self.assertEqual(
-                                    evaluate.invargent_rev(exclude_paths=excludes),
-                                    dirty,
-                                )
-                            finally:
-                                os.remove(unrelated)
-                        finally:
-                            shutil.rmtree(custom_dir)
-                        self.assertEqual(evaluate.invargent_rev(), head)
-
-                # A symlink at an excluded output path must not exempt its target.
-                with self.subTest(symlink_exclude=True):
-                    custom_dir = os.path.join(repo, "bench", "run-link")
-                    os.makedirs(custom_dir)
-                    link_path = os.path.join(custom_dir, "ablation.csv")
-                    os.symlink(os.path.join(repo, "bench", "evaluate.py"), link_path)
-                    write_file("bench/evaluate.py", "v2\n")
+            # Untracked files in evaluated trees still mark dirty even
+            # when user git config hides untracked files by default.
+            git("config", "status.showUntrackedFiles", "no")
+            for rel in (
+                "examples/a_exact.gadt",
+                "bench/floor/a.existential.edit.gadt",
+                "bench/results_extra.py",
+            ):
+                with self.subTest(untracked=rel):
+                    path = write_file(rel, "extra\n")
                     try:
-                        excludes = evaluate.output_artifact_paths(
-                            custom_dir, ("ablation.csv", "ablation.md"),
-                        )
+                        self.assertEqual(evaluate.invargent_rev(), dirty)
+                    finally:
+                        os.remove(path)
+                    self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Custom --out inside bench/ (including glob metacharacters)
+            # excludes only the mode's own generated output filenames,
+            # leaving unrelated files in the same directory flagged.
+            for custom_rel in ("bench/run-a", "bench/run[1]"):
+                with self.subTest(custom_out=custom_rel):
+                    custom_dir = os.path.join(repo, custom_rel)
+                    excludes = evaluate.output_artifact_paths(
+                        custom_dir, ("ablation.csv", "ablation.md"),
+                    )
+                    write_file(os.path.join(custom_rel, "ablation.csv"), "a\n")
+                    write_file(os.path.join(custom_rel, "ablation.md"), "b\n")
+                    try:
+                        self.assertEqual(evaluate.invargent_rev(), dirty)
                         self.assertEqual(
                             evaluate.invargent_rev(exclude_paths=excludes),
-                            dirty,
+                            head,
                         )
+                        unrelated = write_file(
+                            os.path.join(custom_rel, "unrelated.py"), "x\n"
+                        )
+                        try:
+                            self.assertEqual(
+                                evaluate.invargent_rev(exclude_paths=excludes),
+                                dirty,
+                            )
+                        finally:
+                            os.remove(unrelated)
                     finally:
                         shutil.rmtree(custom_dir)
-                        git("checkout", "--", "bench/evaluate.py")
                     self.assertEqual(evaluate.invargent_rev(), head)
 
-                # Generated outputs in bench/results/, ignored artifacts under
-                # examples/, and unrelated docs leave the revision clean.
-                write_file("bench/results/ablation.csv", "updated\n")
-                extra_out = write_file("bench/results/export_only.csv", "new\n")
-                ignored_ml = write_file("examples/a.ml", "(* generated *)\n")
-                write_file("doc/paper.tex", "v2\n")
+            # Generated outputs in bench/results/, ignored artifacts under
+            # examples/, and unrelated docs leave the revision clean.
+            write_file("bench/results/ablation.csv", "updated\n")
+            extra_out = write_file("bench/results/export_only.csv", "new\n")
+            ignored_ml = write_file("examples/a.ml", "(* generated *)\n")
+            write_file("doc/paper.tex", "v2\n")
+            try:
+                self.assertEqual(evaluate.invargent_rev(), head)
+            finally:
+                os.remove(extra_out)
+                os.remove(ignored_ml)
+                git("checkout", "--", "bench/results/ablation.csv", "doc/paper.tex")
+
+    def test_invargent_rev_symlink_exclusions(self):
+        initial = {
+            "src/Main.ml": "v1\n",
+            "bench/evaluate.py": "v1\n",
+            "bench/subdir/keep": "v1\n",
+            "bench/run-a/ablation.csv": "tracked\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-rev-symlink-") as (
+            repo, _initial_head, git, write_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-rev-outside-", dir=temp_parent()
+        ) as outside:
+            # Commit a leaf symlink pointing at bench/evaluate.py and an in-repo
+            # symlink pointing outside, so neither link itself dirties git status.
+            link_dir = os.path.join(repo, "bench", "run-link")
+            os.makedirs(link_dir)
+            os.symlink(
+                os.path.join("..", "evaluate.py"),
+                os.path.join(link_dir, "ablation.csv"),
+            )
+            outside_sub = os.path.join(outside, "work", "subdir")
+            os.makedirs(outside_sub)
+            os.symlink(outside_sub, os.path.join(repo, "out-link"))
+            git("add", "bench/run-link/ablation.csv", "out-link")
+            git("commit", "-m", "add symlinks")
+            head = git("rev-parse", "HEAD")
+            dirty = f"{head} (uncommitted changes)"
+            self.assertEqual(evaluate.invargent_rev(), head)
+
+            # A committed leaf symlink at an excluded output path must not
+            # exempt edits to its target.
+            with self.subTest(case="committed-leaf-symlink"):
+                write_file("bench/evaluate.py", "v2\n")
                 try:
-                    self.assertEqual(evaluate.invargent_rev(), head)
+                    excludes = evaluate.output_artifact_paths(
+                        link_dir, ("ablation.csv", "ablation.md"),
+                    )
+                    self.assertEqual(
+                        evaluate.invargent_rev(exclude_paths=excludes), dirty
+                    )
                 finally:
-                    os.remove(extra_out)
-                    os.remove(ignored_ml)
-                    git("checkout", "--", "bench/results/ablation.csv", "doc/paper.tex")
+                    git("checkout", "--", "bench/evaluate.py")
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Outside symlink into checkout followed by `..` writes into
+            # checkout/bench/run-b, so those outputs must be excluded.
+            with self.subTest(case="outside-symlink-dotdot-into-checkout"):
+                in_link = os.path.join(outside, "in-link")
+                os.symlink(os.path.join(repo, "bench", "subdir"), in_link)
+                out_via_link = os.path.join(in_link, "..", "run-b")
+                excludes = evaluate.output_artifact_paths(
+                    out_via_link, ("ablation.csv", "ablation.md"),
+                )
+                write_file("bench/run-b/ablation.csv", "a\n")
+                write_file("bench/run-b/ablation.md", "b\n")
+                try:
+                    self.assertEqual(evaluate.invargent_rev(), dirty)
+                    self.assertEqual(
+                        evaluate.invargent_rev(exclude_paths=excludes), head
+                    )
+                finally:
+                    shutil.rmtree(os.path.join(repo, "bench", "run-b"))
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+            # In-checkout symlink pointing outside followed by `..` resolves
+            # outside the checkout, so it must not exempt checkout/bench/run-a.
+            with self.subTest(case="checkout-symlink-dotdot-outside"):
+                out_via_link = os.path.join(repo, "out-link", "..", "bench", "run-a")
+                excludes = evaluate.output_artifact_paths(
+                    out_via_link, ("ablation.csv", "ablation.md"),
+                )
+                write_file("bench/run-a/ablation.csv", "edited\n")
+                try:
+                    self.assertEqual(
+                        evaluate.invargent_rev(exclude_paths=excludes), dirty
+                    )
+                finally:
+                    git("checkout", "--", "bench/run-a/ablation.csv")
+                self.assertEqual(evaluate.invargent_rev(), head)
 
     def test_invargent_rev_fails_closed_on_git_status_error(self):
         with tempfile.TemporaryDirectory(
@@ -6642,44 +6707,17 @@ class InvargentRevScopeTest(unittest.TestCase):
                 )
 
     def test_recheck_accepts_custom_out_inside_bench(self):
-        git_env = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith("GIT_")
+        initial = {
+            "src/Main.ml": "()\n",
+            "bench/evaluate.py": "# harness\n",
+            "bench/subdir/keep": "v1\n",
+            "examples/demo.gadt": "let x = 1\n",
         }
-        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
-        git_env["GIT_CONFIG_SYSTEM"] = os.devnull
-        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-recheck-custom-out-", dir=temp_parent()
-        ) as repo:
-            def git(*args):
-                proc = subprocess.run(
-                    ["git", *args],
-                    cwd=repo,
-                    env=git_env,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                return proc.stdout.strip()
-
-            def write_file(rel, content):
-                path = os.path.join(repo, rel)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(content)
-                return path
-
-            git("init")
-            git("config", "user.email", "test@example.com")
-            git("config", "user.name", "Test")
-            write_file("src/Main.ml", "()\n")
-            write_file("bench/evaluate.py", "# harness\n")
-            write_file("examples/demo.gadt", "let x = 1\n")
-            git("add", ".")
-            git("commit", "-m", "initial")
-            head = git("rev-parse", "HEAD")
-
+        with self._temp_git_repo(initial, prefix="invargent-recheck-custom-out-") as (
+            repo, head, _git, write_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-recheck-link-", dir=temp_parent()
+        ) as outside:
             fake_exe = os.path.join(repo, "_build", "invargent")
             os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
             with open(fake_exe, "wb") as f:
@@ -6691,9 +6729,11 @@ class InvargentRevScopeTest(unittest.TestCase):
             os.makedirs(custom_dir)
             csv_path = os.path.join(custom_dir, "ablation.csv")
             write_file("bench/run-a/ablation.md", "# Ablation\n")
-            with mock.patch.dict(os.environ, git_env, clear=True), \
-                 mock.patch.object(evaluate, "ROOT", repo), \
-                 mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
+            in_link = os.path.join(outside, "in-link")
+            os.symlink(os.path.join(repo, "bench", "subdir"), in_link)
+            csv_via_link = os.path.join(in_link, "..", "run-a", "ablation.csv")
+
+            with mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
                  mock.patch.object(evaluate, "EXE", fake_exe), \
                  mock.patch.object(evaluate, "strategies", return_value=["strat_a"]):
                 _, fixture_hash = evaluate.read_fixture("demo")
@@ -6727,6 +6767,7 @@ class InvargentRevScopeTest(unittest.TestCase):
 
                 by_name = {"demo": ("demo", "sprint", "", "", "")}
                 evaluate.verify_ablation_inputs(csv_path, by_name)
+                evaluate.verify_ablation_inputs(csv_via_link, by_name)
 
                 # An unrelated file in the same custom directory must still fail.
                 unrelated = write_file("bench/run-a/unrelated.py", "x = 1\n")
@@ -6736,6 +6777,121 @@ class InvargentRevScopeTest(unittest.TestCase):
                     self.assertIn("compiler revision mismatch", str(caught.exception))
                 finally:
                     os.remove(unrelated)
+
+    def test_floor_division_and_parity_tally_exclude_own_outputs(self):
+        initial = {
+            "src/Main.ml": "()\n",
+            "bench/evaluate.py": "# harness\n",
+            "examples/demo.gadt": "let x = 1\n",
+        }
+        with self._temp_git_repo(initial, prefix="invargent-writers-out-") as (
+            repo, head, _git, write_file
+        ):
+            dirty = f"{head} (uncommitted changes)"
+            fake_exe = os.path.join(repo, "_build", "invargent")
+            os.makedirs(os.path.dirname(fake_exe), exist_ok=True)
+            with open(fake_exe, "wb") as f:
+                f.write(b"fake-bin")
+            examples_dir = os.path.join(repo, "examples")
+
+            # Consecutive floor_division.py runs into bench/run-floor stay clean;
+            # an unrelated file beside the outputs marks the header dirty.
+            with self.subTest(writer="floor_division"):
+                floor_out = os.path.join(repo, "bench", "run-floor")
+                floor_csv = os.path.join(floor_out, "floor_division.csv")
+                fake_floor_res = {
+                    "outcome": "accepts",
+                    "time": "0.01",
+                    "annotations": 0,
+                    "fixture_sha256": "0" * 64,
+                    "signature": ["val x : Int"],
+                    "message": "",
+                }
+                try:
+                    with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                         mock.patch.object(evaluate, "EXE", fake_exe), \
+                         mock.patch.object(floor_division, "FLOOR", os.path.join(repo, "bench", "floor")), \
+                         mock.patch.object(
+                             floor_division, "baseline_source_path",
+                             side_effect=lambda name: os.path.join(examples_dir, name + ".gadt"),
+                         ), \
+                         mock.patch.object(evaluate, "load_programs", return_value=[("demo", "dsolve", "", "", "")]), \
+                         mock.patch.object(evaluate, "dsolve_table", return_value={"demo": {}}), \
+                         mock.patch.object(floor_division, "run_one", return_value=fake_floor_res), \
+                         mock.patch.object(floor_division.shutil, "which", return_value="/usr/bin/z3"), \
+                         mock.patch.object(sys, "argv", ["floor_division.py", "--no-build", "--out", floor_out, "demo"]), \
+                         contextlib.redirect_stderr(io.StringIO()):
+                        floor_division.main()
+                        header1, _, _ = evaluate.read_csv_with_header(floor_csv)
+                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head)
+
+                        floor_division.main()
+                        header2, _, _ = evaluate.read_csv_with_header(floor_csv)
+                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
+
+                        unrelated = write_file("bench/run-floor/unrelated.py", "x = 1\n")
+                        try:
+                            floor_division.main()
+                            header3, _, _ = evaluate.read_csv_with_header(floor_csv)
+                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty)
+                        finally:
+                            os.remove(unrelated)
+                finally:
+                    if os.path.exists(floor_out):
+                        shutil.rmtree(floor_out)
+                self.assertEqual(evaluate.invargent_rev(), head)
+
+            # Consecutive parity_tally.py runs into bench/run-parity/parity.csv
+            # stay clean; an unrelated file beside the CSV marks it dirty.
+            with self.subTest(writer="parity_tally"):
+                parity_out = os.path.join(repo, "bench", "run-parity", "parity.csv")
+                fake_fixture = {
+                    "program": "demo",
+                    "scope": "bench",
+                    "tier": "sprint",
+                    "flags": "",
+                    "target": "examples/demo.gadti.target",
+                }
+                fake_pair = {col: "" for col in parity_tally.CSV_COLUMNS}
+                fake_pair.update({
+                    "program": "demo",
+                    "in_suite": "active",
+                    "in_manifest": "1",
+                    "outcome": "match_accept",
+                    "old_outcome": "accepts",
+                    "new_outcome": "accepts",
+                    "fixture_sha256": "0" * 64,
+                })
+                try:
+                    with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
+                         mock.patch.object(evaluate, "EXE", fake_exe), \
+                         mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                         mock.patch.object(parity_tally, "run_fixture_pair", return_value=fake_pair), \
+                         contextlib.redirect_stdout(io.StringIO()), \
+                         contextlib.redirect_stderr(io.StringIO()):
+                        rc1 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
+                        self.assertEqual(rc1, 0)
+                        header1, _, _ = evaluate.read_csv_with_header(parity_out)
+                        self.assertEqual(evaluate.parse_header_meta(header1)["invargent"], head)
+
+                        rc2 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
+                        self.assertEqual(rc2, 0)
+                        header2, _, _ = evaluate.read_csv_with_header(parity_out)
+                        self.assertEqual(evaluate.parse_header_meta(header2)["invargent"], head)
+
+                        unrelated = write_file("bench/run-parity/unrelated.py", "x = 1\n")
+                        try:
+                            rc3 = parity_tally.main(["--no-build", "--out", parity_out, "demo"])
+                            self.assertEqual(rc3, 0)
+                            header3, _, _ = evaluate.read_csv_with_header(parity_out)
+                            self.assertEqual(evaluate.parse_header_meta(header3)["invargent"], dirty)
+                        finally:
+                            os.remove(unrelated)
+                finally:
+                    parity_dir = os.path.dirname(parity_out)
+                    if os.path.exists(parity_dir):
+                        shutil.rmtree(parity_dir)
+                self.assertEqual(evaluate.invargent_rev(), head)
 
 
 class TestSetupSh(unittest.TestCase):

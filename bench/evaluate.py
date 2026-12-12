@@ -2190,12 +2190,16 @@ def output_artifact_paths(out_dir, filenames):
 
 
 def _repo_relpath(path):
-    abs_path = os.path.abspath(path)
-    if os.path.islink(abs_path):
+    parent_raw, name = os.path.split(path)
+    if name in ("", ".", ".."):
         return None
     root = os.path.realpath(ROOT)
-    parent = os.path.realpath(os.path.dirname(abs_path))
-    target = os.path.join(parent, os.path.basename(abs_path))
+    # Resolve the parent directory before joining `name` so a symlink followed
+    # by `..` resolves in OS traversal order while a leaf symlink is not followed.
+    parent = os.path.realpath(parent_raw or ".")
+    target = os.path.join(parent, name)
+    if os.path.islink(target):
+        return None
     try:
         rel = os.path.relpath(target, root)
     except ValueError:
