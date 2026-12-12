@@ -14773,6 +14773,24 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
             let bad_coupled_int =
               "external let need_pair : ∀n, k, j[2 * k + 1/2 ≤ j ∧ j ≤ 2 * k + 2/3]. Integer n → Bool = \"fun _ -> true\"\n\
                let bad : ∀n. Integer n → Bool = fun v -> need_pair v\n" in
+            let bad_coupled_cong =
+              "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 1]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
+            let ok_coupled_cong =
+              "external let need_cong : ∀n, k, j, l[2 * k = l + n ∧ 2 * j = l + n + 2]. Integer n → Bool = \"fun _ -> true\"\n\
+               let ok : ∀n. Integer n → Bool = fun v -> need_cong v\n" in
+            let bad_eq_bounded_ex =
+              "external let need_mod3 : ∀n, k, l[3 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n. Integer n → Bool = fun v -> need_mod3 v\n" in
+            let ok_eq_bounded_ex =
+              "external let need_mod2 : ∀n, k, l[2 * k = l + n ∧ 0 ≤ l ∧ l ≤ 1]. Integer n → Bool = \"fun _ -> true\"\n\
+               let ok : ∀n. Integer n → Bool = fun v -> need_mod2 v\n" in
+            let ok_opti_prem_even =
+              "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
+               let ok : ∀n[0 = min(n, 2 - n)]. Integer n → Bool = fun v -> need_even v\n" in
+            let bad_opti_prem_odd =
+              "external let need_even : ∀k. Integer (2 * k) → Bool = \"fun _ -> true\"\n\
+               let bad : ∀n[0 = min(n, 3 - n)]. Integer n → Bool = fun v -> need_even v\n" in
             let ok_num_ex_wide =
               "external let need_ex : ∀x, k, y[k = y + x ∧ 0 ≤ y ∧ y ≤ 1]. Num x → Bool = \"fun _ -> true\"\n\
                let ok : ∀x[1/5 ≤ x ∧ x ≤ 2/5]. Num x → Bool = fun v -> need_ex v\n" in
@@ -14814,6 +14832,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "ok_num_straddle", ok_num_straddle;
                 "ok_num_ex_absorb", ok_num_ex_absorb;
                 "ok_num_ex_wide", ok_num_ex_wide;
+                "ok_coupled_cong", ok_coupled_cong;
+                "ok_eq_bounded_ex", ok_eq_bounded_ex;
+                "ok_opti_prem_even", ok_opti_prem_even;
               ];
             List.iter (fun (label, src) ->
                 match infer_source ~search:InvarGenT.New_search ~check:false
@@ -14834,6 +14855,9 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
                 "bad_num_ex_bounded", bad_num_ex_bounded;
                 "bad_num_ex_ineq", bad_num_ex_ineq;
                 "bad_coupled_int", bad_coupled_int;
+                "bad_coupled_cong", bad_coupled_cong;
+                "bad_eq_bounded_ex", bad_eq_bounded_ex;
+                "bad_opti_prem_odd", bad_opti_prem_odd;
               ]);
           "scoped inhabitation refuses uninhabited cycles, aliases, nonlinear guards, and live-arm locals while allowing dead-arm locals" >:: (fun () ->
             let assert_refused_without_satisfied label src =
