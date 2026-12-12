@@ -16,3 +16,5 @@ import JCA.Repeated.Split
 import JCA.Repeated.Checks
 import JCA.Repeated.Trees
 import JCA.Repeated.Invariants
+import JCA.Repeated.Grammar
+import JCA.Repeated.Colors
