@@ -5071,7 +5071,13 @@ let rec recursive_answer_full ?(written=[]) ?(drop_implied_written=false) ?(rigi
             not (VarSet.is_empty (LatticeDefs.fvs_atom a))
             || not (LatticeLogic.implies_atom lposet non_ground_lat_state a)
           | _ -> true) phi) in
-  let sb = update_sb ~more_sb sb_res in
+  (* [nice_ans] can reuse a substituted input's name for the result. An
+     elimination under that name belongs after renaming and must not
+     overwrite the original input's binding in [sb_res] (#594). *)
+  let renamed = vars_of_list (varmap_codom nice_sb) in
+  let before_renaming = VarMap.filter (fun v _ ->
+      not (VarSet.mem v renamed && VarMap.mem v sb_res)) more_sb in
+  let sb = update_sb ~more_sb:before_renaming sb_res in
   let res, _ = result_type (add_vars vs (fvs_formula phi)) sb in
   let free = VarSet.elements (VarSet.union (fvs_formula phi) (fvs_typ res)) in
   let escaping,gvs = List.partition (fun v -> not (List.mem v vs) && q.uni_v v) free in
