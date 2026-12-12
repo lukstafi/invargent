@@ -53,11 +53,26 @@ theorem ledger_local (i : Fin M.length) (r : Counter.Edge (Block.Phase c.base))
 
 theorem ledger_step (h : Counter.Step (compile c M) x y)
     (before : Ledger c M initial n k x) :
-    ∃ m, n ≤ m ∧ Ledger c M initial m (k+1) y := by
+    Ledger c M initial (n + countEntry c M x) (k+1) y := by
   obtain ⟨e,mem,p⟩ := h
   obtain ⟨i,rfl | rfl | ⟨r,m,rfl⟩⟩ := (generated c M e).mp mem
-  · exact ⟨n+1,Nat.le_succ _,ledger_entry c M initial i p before⟩
-  · exact ⟨n,Nat.le_refl _,ledger_leave c M initial i p before⟩
-  · exact ⟨n,Nat.le_refl _,ledger_local c M initial i r m p before⟩
+  · have eq : countEntry c M x = 1 := by
+      unfold countEntry
+      rw [p.1]
+      rfl
+    rw [eq]
+    exact ledger_entry c M initial i p before
+  · have eq : countEntry c M x = 0 := by
+      unfold countEntry
+      rw [p.1]
+      rfl
+    rw [eq]
+    exact ledger_leave c M initial i p before
+  · have eq : countEntry c M x = 0 := by
+      unfold countEntry
+      rw [p.1]
+      rfl
+    rw [eq]
+    exact ledger_local c M initial i r m p before
 
 end JCA.Stacks

@@ -6,6 +6,12 @@ open Orient
 
 variable {Q A : Type} (c : Codec A) (M : List (Edge Q A)) (initial : Config Q A)
 
+/-- A program step enters a block exactly when it leaves a public state. -/
+def countEntry (x : Counter.Config (Control c M)) : Nat :=
+  match x.state with
+  | .main _ => 1
+  | .inside _ _ => 0
+
 /-- The ledger counts commands on entry. Inside a command it stores
     the charge at entry plus the difference of the two clock readings. -/
 def Open (n k : Nat) (i : Fin M.length) (p : Block.Phase c.base) (a b t : Nat) :=
