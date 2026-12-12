@@ -66,3 +66,4 @@ import InvarGenT.Symbolic.Attempt
 import InvarGenT.Symbolic.Pick
 import InvarGenT.Symbolic.Simplify
 import InvarGenT.Symbolic.Clean
+import InvarGenT.Symbolic.Pipeline
