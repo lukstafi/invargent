@@ -23,3 +23,4 @@ import InvarGenT.Closure.Families
 import InvarGenT.Closure.Example
 import InvarGenT.Symbolic.Language
 import InvarGenT.Symbolic.Groups
+import InvarGenT.Symbolic.Miniscope
