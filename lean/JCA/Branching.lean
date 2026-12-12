@@ -11,3 +11,4 @@ import JCA.Branching.Freeze
 import JCA.Branching.Example
 import JCA.Branching.Boundary
 import JCA.Branching.Match
+import JCA.Branching.Directed
