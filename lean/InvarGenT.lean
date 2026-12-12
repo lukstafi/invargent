@@ -73,3 +73,4 @@ import InvarGenT.Indexed.Types
 import InvarGenT.Indexed.Environment
 import InvarGenT.Indexed.Constructor
 import InvarGenT.Indexed.Facts
+import InvarGenT.Native
