@@ -41,3 +41,4 @@ import JCA.Nested.Inputs
 import JCA.Nested.Rigid
 import JCA.Nested.Chain
 import JCA.Nested.Crossing
+import JCA.Tiling
