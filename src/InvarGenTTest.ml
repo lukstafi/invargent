@@ -794,6 +794,13 @@ let check_and_run ?expect_output annot =
         assert_equal (Unix.WEXITED 0) (Unix.close_process_in ic);
         assert_equal ~printer:Fun.id expected output)
 
+let uses_for name annot =
+  List.concat_map (function
+      | Terms.ILetVal (_, _, _, _, _, ch, _, _)
+      | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
+        List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
+      | _ -> []) annot
+
 let contains = Aux.contains
 
 let assert_fixture_refuted name expected =
@@ -11320,12 +11327,6 @@ external let consume : ∀e. Cap (e ⊔ A) → Bool = "fun _ -> true"
 let bad_wrap = function WrapJoin x -> consume x
 |});
       "#317: local let rec call witnesses for order and lattice schemes" >:: (fun () ->
-        let uses_for name annot =
-          List.concat_map (function
-              | Terms.ILetVal (_, _, _, _, _, ch, _, _)
-              | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
-                List.filter (fun ((k, _), _) -> k = name) ch.Terms.uses
-              | _ -> []) annot in
         let local_ord_src = {|
 order Low ≤ Mid ≤ High
 datatype Level : order
@@ -11469,17 +11470,12 @@ let rec outer_cap_e : ∀e[A ≤ e]. Cap e → Bool = fun x ->
 |} in
         assert_rigid_refuses ~search:InvarGenT.New_search
           ~expected_name:"outer_cap_e" ~expected_atom:"B ≤ e" outer_cap_e_rigid;
-        let outer_cap_e_flex = lat_head ^ {|
+        check_new_sig ~name:"outer_cap_e" ~expected:"∀e[B ≤ e ∧ A ≤ e]. Cap e → Bool"
+          (lat_head ^ {|
 let rec outer_cap_e : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_ab True in
   same_cap x (h x)
-|} in
-        let sigs_ce, annot_ce =
-          infer_source ~search:InvarGenT.New_search outer_cap_e_flex in
-        check_and_run annot_ce;
-        let sig_ce = Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer_cap_e" sigs_ce) in
-        assert_bool ("expected A ≤ e and B ≤ e in:\n" ^ sig_ce)
-          (contains sig_ce "A ≤ e" && contains sig_ce "B ≤ e");
+|});
         (* Upper-bounded join: f <= C with A <= C, B <= C requires e <= C, not B <= e. *)
         let need_c_head = {|
 lattice A ≤ C, B ≤ C
@@ -11494,23 +11490,18 @@ let rec outer_need_c : ∀e[A ≤ e]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
 |});
-        let sigs_nc, annot_nc =
-          infer_source ~search:InvarGenT.New_search (need_c_head ^ {|
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
 let rec outer_need_c : ∀e[A ≤ e ∧ _]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
-|}) in
-        check_and_run annot_nc;
-        let sig_nc = Terms.pr_to_str Terms.pr_typscheme (List.assoc "outer_need_c" sigs_nc) in
-        assert_bool ("expected A ≤ e and e ≤ C without B ≤ e in:\n" ^ sig_nc)
-          (contains sig_nc "A ≤ e" && contains sig_nc "e ≤ C" && not (contains sig_nc "B ≤ e"));
-        let _, annot_nc_ok =
-          infer_source ~search:InvarGenT.New_search (need_c_head ^ {|
+|});
+        check_new_sig ~name:"outer_need_c" ~expected:"∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool"
+          (need_c_head ^ {|
 let rec outer_need_c : ∀e[A ≤ e ∧ e ≤ C]. Cap e → Bool = fun x ->
   let rec h : ∀f[e ≤ f ∧ B ≤ f ∧ f ≤ C]. Cap e → Cap f = fun _ -> make_cap_ab True in
   let _ = h x in True
-|}) in
-        check_and_run annot_nc_ok;
+|});
         (* Unsatisfiable local scheme still fails closed. *)
         assert_rejected "unsatisfiable local lattice join rejected" Lattice_abduction (fun () ->
             ignore (infer_source ~search:InvarGenT.New_search {|
@@ -12114,13 +12105,7 @@ let rec outer_lat : ∀e[A ≤ e]. Cap e → Bool = fun x ->
               assert_bool
                 ("expected outer_lat at ∀e[A ≤ e]. Cap e → Bool, got: " ^ actual_ol)
                 (equal_signature_tokens "∀e[A ≤ e]. Cap e → Bool" actual_ol);
-              let h_uses =
-                List.concat_map (function
-                    | Terms.ILetVal (_, _, _, _, _, ch, _, _)
-                    | Terms.ILetRecVal (_, _, _, _, _, ch, _, _) ->
-                      List.filter (fun ((k, _), _) -> k = "h") ch.Terms.uses
-                    | _ -> []) annot_ol in
-              (match h_uses with
+              (match uses_for "h" annot_ol with
                | [(_, ([{ Terms.wdef = Terms.WEq (Terms.Alien (Terms.Lattice_term wt)); _ }], refs))] ->
                  let sb =
                    List.fold_left (fun acc (ph, r) ->
