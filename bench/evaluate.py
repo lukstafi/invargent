@@ -1154,7 +1154,7 @@ def _smt_resolve_binders(expr):
     forms becomes its `_SmtBinder`, a quantifier or `let` becomes a tuple
     `(head, [(binder, sort or resolved rhs), ...], resolved body)`, and other
     lists stay lists. `free` holds the canonical key of every unbound token
-    and every token of a quantifier's sort. Simple symbols and their
+    and every token of a quantifier or `as` sort. Simple symbols and their
     `|...|`-quoted spellings share one key during binder resolution;
     non-simple quoted symbols and printed free symbols keep their original
     spelling. A `let` resolves its right-hand sides in the outer scope.
@@ -1206,6 +1206,10 @@ def _smt_resolve_binders(expr):
             bindings = [(_SmtBinder(), walk(rhs, env)) for _, rhs in pairs]
             return (head, bindings, scoped(env, [key for key, _ in pairs],
                                            [b for b, _ in bindings], body))
+        if head == "as" and len(node) == 3:
+            # The second operand of `(as ident sort)` is a sort expression,
+            # never a bound term variable.
+            return [head, walk(node[1], env), walk(node[2], {})]
         return [walk(sub, env) for sub in node]
 
     return walk(expr, {}), free

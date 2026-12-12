@@ -3558,6 +3558,20 @@ class EntryAnyControlsTest(unittest.TestCase):
             norm("(forall ((|x| _v0)) (= x 0))"),
             "(forall ((|_v1| _v0)) (= |_v1| 0))",
         )
+        # Sort operand of `(as ident sort)` is never captured by a term binder,
+        # and still reserves its symbol against fresh binder generation.
+        self.assertEqual(
+            norm("(forall ((S Int)) (= (as c |S|) c))"),
+            "(forall ((|_v0| Int)) (= (as c |S|) c))",
+        )
+        self.assertEqual(
+            norm("(forall ((|S| Int)) (= (as c S) c))"),
+            "(forall ((|_v0| Int)) (= (as c S) c))",
+        )
+        self.assertEqual(
+            norm("(forall ((x Int)) (= (as c |_v0|) c))"),
+            "(forall ((|_v1| Int)) (= (as c |_v0|) c))",
+        )
 
         # 6. File-level clauses_of agrees when binder and body quoting differ.
         with tempfile.TemporaryDirectory(
