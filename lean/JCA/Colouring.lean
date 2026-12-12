@@ -4,3 +4,4 @@ import JCA.Colouring.Pins
 import JCA.Colouring.PinsForward
 import JCA.Colouring.Readers
 import JCA.Colouring.Six
+import JCA.Colouring.SixForward
