@@ -263,20 +263,20 @@ let negation_elim_pre_solved
   let neg_cns, forbidden_states, hit_limit =
     let rec loop kept states hit = function
       | [] -> List.rev kept, List.rev states, hit
-      | (bad, loc, Some state) :: rest ->
-        loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
-      | (bad, loc, None) :: rest ->
+      | (g, Some state) :: rest ->
+        loop ((g, Some state) :: kept) (state :: states) hit rest
+      | (g, None) :: rest ->
         let outcome =
           try Some (satisfiable_charged
                       ~charge:(row_charge (Some separating_guard_max_rows))
-                      bad)
+                      g.Sort.cell)
           with Projection_limit _ -> None in
         match outcome with
         | Some (Left _) -> loop kept states hit rest
         | Some (Right state) ->
-          loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
+          loop ((g, Some state) :: kept) (state :: states) hit rest
         | None ->
-          loop (((bad, loc), None) :: kept) states true rest in
+          loop ((g, None) :: kept) states true rest in
     loop [] [] false neg_cns in
   if neg_cns = [] then [] else
   let contradicted state d =
@@ -284,7 +284,7 @@ let negation_elim_pre_solved
     | Right _ -> false
     | Left (Terms.Contradiction _) -> true
     | Left exn -> raise exn in
-  let validated_num d =
+  let validated_num live d =
     List.fold_left
       (fun count state -> if contradicted state d then count + 1 else count)
       0 live in
@@ -342,14 +342,23 @@ let negation_elim_pre_solved
           VarMap.add v (expand_w w) acc
         | _ -> acc) rev_sb VarMap.empty in
   let public = List.map
-      (fun ((cnj, loc), _) ->
+      (fun (Sort.{cell = cnj; premise; loc}, _) ->
          let rev_sb = revert cnj in
          let cnj = List.map (nsubst_atom rev_sb) cnj in
          let is_guard_atom a =
            let vs = fvs_atom a in
            VarSet.exists foreign_uni vs || not (rigid_anchored vs) in
          let guard_cnj, cnj = List.partition is_guard_atom cnj in
-         NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj, loc) neg_cns in
+         let atoms = NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj in
+         (* Even among kept inputs, two bounds can be equivalent in the
+            forbidden cell and exclude different live arms outside it. *)
+         let missing = List.filter (function
+             | Leq _ as a ->
+               let vs = fvs_atom a in
+               not (VarSet.is_empty vs) && VarSet.subset vs bvs &&
+               not (List.exists (eq_atom a) atoms)
+             | _ -> false) premise in
+         atoms @ missing, loc) neg_cns in
   let try_candidate ?key ((_, sel) as acc) d =
     if not (cand_scope_ok d) then acc
     else
@@ -397,29 +406,29 @@ let negation_elim_pre_solved
   (* A fixed unit gap can eliminate a live fractional instance, and two
      independently chosen sides can eliminate it only in conjunction.
      Retry with one strict separating alternative per forbidden branch. *)
-  let excludes formula = List.for_all (fun ((bad, _), state_opt) ->
+  let excludes formula = List.for_all (fun (Sort.{cell = bad; _}, state_opt) ->
       let sat = match state_opt with
         | Some state -> satisfiable ~state formula
         | None -> satisfiable (formula @ bad) in
       match sat with Left _ -> true | Right _ -> false) neg_cns in
-  if live = [] || (validated_num res = 0 && excludes res) then res else
+  if live = [] || (validated_num live res = 0 && excludes res) then res else
   let gap = Terms.fresh_num_var () in
   let epsilon = Lin (1, 1, gap) and zero = Cst (0, 1) in
   let positive loc a b = Leq (Add [b; epsilon], a, loc) in
   let nonpositive = [Leq (epsilon, zero, dummy_loc)] in
   let choices = List.map (fun (cnj, loc) ->
       concat_map (fun a -> atom_violations (fun _ -> positive loc) a) cnj) public in
-  let rec specialize chosen denominator =
+  let rec specialize live chosen denominator =
     let subst = VarMap.singleton gap (Cst (1, denominator)) in
     let formula = List.map (nsubst_atom subst) chosen in
     if not (cand_scope_ok formula) then None
-    else if validated_num formula = 0 then
+    else if validated_num live formula = 0 then
       (if excludes formula then Some formula else None)
     else if denominator = max_int then None
-    else specialize chosen (if denominator > max_int / 2 then max_int else 2 * denominator) in
+    else specialize live chosen (if denominator > max_int / 2 then max_int else 2 * denominator) in
   let fuel = ref env.knobs.abd_timeout_count in
-  let rec choose states chosen = function
-    | [] -> specialize chosen 1
+  let rec choose live states chosen = function
+    | [] -> specialize live chosen 1
     | alternatives :: rest ->
       find_map (fun side ->
           if !fuel <= 0 then None else (
@@ -431,29 +440,38 @@ let negation_elim_pre_solved
                   | Left exn -> raise exn in
                 if implies_cnj next nonpositive then raise Not_found;
                 next in
-              choose (List.map extend states) (List.rev_append side chosen) rest
+              choose live (List.map extend states) (List.rev_append side chosen) rest
             with Terms.Contradiction _ | Not_found -> None)) alternatives in
-  try match choose live [] choices with
+  let choose_for states = choose states states [] choices in
+  (* Independent picks may contradict each other. If no separator preserves
+     all arms, spend the remaining choice fuel on a live witness. *)
+  let fallback () =
+    if !fuel <= 0 || List.length public < 2 || is_right (satisfiable res) then res
+    else
+      match find_map (fun state -> choose_for [state]) live with
+      | Some guard -> guard
+      | None -> res in
+  try match choose_for live with
     | Some formula -> formula
     | None ->
       if hit_limit then (
         Option.iter (fun (budget : NumEnv.guard_hooks) -> budget.separator_limit ())
           env.guard;
-        res)
+        fallback ())
       else
         let variables = vars_of_map (fun (cnj, _) -> fvs_formula cnj) public in
-        let loc = List.fold_left (fun lc ((_, next), _) -> loc_union lc next) dummy_loc neg_cns in
+        let loc = List.fold_left (fun lc (g, _) -> loc_union lc g.Sort.loc) dummy_loc neg_cns in
         let accept forms =
           let chosen = List.map (fun w -> Leq (epsilon, w, loc)) forms in
           let has_margin state = match satisfiable ~state chosen with
             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
-          if List.for_all has_margin live then specialize chosen 1 else None in
+          if List.for_all has_margin live then specialize live chosen 1 else None in
         (match sparse_separating_guard env ~variables ~live ~forbidden_states
                  ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc with
-         | Some guard -> guard | None -> res)
+         | Some guard -> guard | None -> fallback ())
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
 
 let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in
   negation_elim_pre_solved ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns
-    (List.map (fun (cnj, loc) -> cnj, loc, None) neg_cns)
+    (List.map (fun (cell, loc) -> Sort.{cell; premise = []; loc}, None) neg_cns)

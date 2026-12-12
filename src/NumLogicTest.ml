@@ -45,7 +45,9 @@ let negation_elim ?upward_of ?rigid_params q ~bvs ~verif_cns bad =
 
 let negation_elim_pre_solved ?upward_of ?rigid_params q ~bvs ~verif_cns bad =
   Invargent_search.NumNeg.negation_elim_pre_solved ?upward_of ?rigid_params
-    (SearchWiring.num_env ()) q ~bvs ~verif_cns bad
+    (SearchWiring.num_env ()) q ~bvs ~verif_cns
+    (List.map (fun (cell, loc, st) ->
+         Invargent_search.Sort.{cell; premise = []; loc}, st) bad)
 
 let holds = SearchWiring.Native_num_sort.holds
 let abductive_holds = SearchWiring.Native_num_sort.abductive_holds

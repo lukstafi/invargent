@@ -723,6 +723,34 @@ let c3_abd_tests =
     Terms.preserving_fresh_ids (fun () ->
         N.abd ~settings q call ~discard ~negatives brs) in
   [
+    "c3: negative picks must be consistent together (#605)" >:: (fun () ->
+      let bvs = vars_of_list [m; n; i] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let f = parse_num_formula in
+      let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
+                 true, [], f "1≤n ∧ i≤0", f "m≤0"] in
+      let negatives = List.map (fun s ->
+          let cell = f s in Sort.{cell; premise = cell; loc})
+          ["1≤n ∧ 1≤m"; "n≤0"; "1≤i"] in
+      match run_n ~settings q call ~discard:[] ~negatives brs with
+      | Ok ((_, ans), _) ->
+        assert_equiv (formula_str ans) ans (f "m≤0 ∧ 1≤n ∧ i≤0")
+      | Error (exn, _) -> raise exn);
+    "c3: negative pivots can exceed source coefficients (#605)" >:: (fun () ->
+      let bvs = vars_of_list [m; n; i] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = SearchWiring.settings_of_globals () in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let premise = parse_num_formula "1≤n" in
+      let cell = premise @ parse_num_formula "i=3000000000 n ∧ m=3000000000 i" in
+      match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] [] with
+      | Ok ((_, ans), _) ->
+        assert_bool (formula_str ans) (Aux.is_right (NumLogic.satisfiable ans));
+        assert_bool "must exclude the original cell"
+          (not (Aux.is_right (NumLogic.satisfiable (ans @ cell))))
+      | Error (exn, _) -> raise exn);
     "c3: negative pivots keep the premise parameter (#605)" >:: (fun () ->
       let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
       let bvs = vars_of_list [m; n] in
@@ -747,7 +775,13 @@ let c3_abd_tests =
                 match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] brs with
                 | Ok ((_, ans), _) -> assert_equiv (formula_str ans) ans other
                 | Error (exn, _) -> raise exn) [true; false])
-          [premise @ equality; equality @ premise] in
+          [premise @ equality; equality @ premise];
+        let premise = premise @ parse_num_formula ("1 ≤ " ^ output) in
+        let cell = equality @ premise in
+        let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+        match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] brs with
+        | Ok ((_, ans), _) -> assert_equiv ("both protected: " ^ formula_str ans) ans other
+        | Error (exn, _) -> raise exn in
       check "n" "m";
       check "m" "n");
     "c3: native abd across linear, retries, negatives, discards, and refusal" >:: (fun () ->

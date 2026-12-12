@@ -462,10 +462,17 @@ module Make
                   | _ -> None) (concluded_under ~strict:true premise) in
               follow vs bindings in
           let num_neg_cns = map_some
-              (fun Sort.{cell = cnj; premise; loc = lc} ->
-                 let elimvs = VarSet.diff (NumDefs.fvs_formula cnj) neg_keep_vs in
-                 let last = premise_params premise in
-                 try Some (cnj, snd (NumPrune.simplify env q ~last elimvs cnj), lc)
+              (fun (g : formula Sort.negative) ->
+                 let elimvs = VarSet.diff (NumDefs.fvs_formula g.cell) neg_keep_vs in
+                 let last = premise_params g.premise in
+                 let simplify last = snd (NumPrune.simplify env q ~last elimvs g.cell) in
+                 try
+                   let guard =
+                     try simplify last with
+                     | Failure msg when msg = "int_of_big_int" && not (VarSet.is_empty last) ->
+                       (* A different pivot can multiply two representable coefficients. *)
+                       simplify VarSet.empty in
+                   Some (g, guard)
                  with Contradiction _ -> None)
               negatives in
           let sorted_live cnj =
@@ -473,15 +480,15 @@ module Make
           let live_neg, dead_neg =
             let rec partition live dead = function
               | [] -> List.rev live, List.rev dead
-              | (orig, guard, lc) :: rest ->
+              | (g, guard) :: rest ->
                 (match Prim.satisfiable (ans_num @ guard) with
-                 | Right st when sorted_live (ans_num @ orig) ->
+                 | Right st when sorted_live (ans_num @ g.Sort.cell) ->
                    let guard_st = if ans_num = [] then Some st else None in
-                   partition ((orig, guard, lc, guard_st) :: live) dead rest
+                   partition ((g, guard, guard_st) :: live) dead rest
                  | _ ->
-                   partition live ((orig, guard, lc) :: dead) rest) in
+                   partition live ((g, guard) :: dead) rest) in
             partition [] [] num_neg_cns in
-          let live_origs = List.map (fun (orig, _, _, _) -> orig) live_neg in
+          let live_origs = List.map (fun (g, _, _) -> g.Sort.cell) live_neg in
           let live_raw =
             if live_neg = [] then []
             else
@@ -491,7 +498,9 @@ module Make
                 ~upward_of:call.upward_of
                 ~rigid_params:call.rigid_params
                 env q ~bvs ~verif_cns:verif_cns_num
-                (List.map (fun (_, guard, lc, st) -> guard, lc, st) live_neg) in
+                (List.map (fun (g, guard, st) ->
+                     let premise = NumDefs.formula_inter g.Sort.premise g.cell in
+                     Sort.{cell = guard; premise; loc = g.loc}, st) live_neg) in
           let live_proposal =
             if live_raw = [] then []
             else
