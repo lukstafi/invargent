@@ -69,3 +69,5 @@ import JCA.Offsets.Reduction
 import JCA.BitRun
 import JCA.Offsets.Lower
 import JCA.Offsets.Double
+import JCA.Maximal
+import JCA.GroupRun
