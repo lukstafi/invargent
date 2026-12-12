@@ -2480,5 +2480,35 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | GuardAbd.Fails _ ->
          assert_failure "unestablished reachability with order contradiction must return Undecided"
        | GuardAbd.Checks ->
-         assert_failure "unestablished reachability with order contradiction must not return Checks"));
+         assert_failure "unestablished reachability with order contradiction must not return Checks");
+      (* (e) Non-dominating defining obligation or unresolved PredVarU on an
+             operand existential must downgrade reachability to Undecided
+             rather than reporting a contradiction as Fails. *)
+      let non_dom_op =
+        make_prob (All (VarSet.singleton m,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([leq (lin m) (cst 0)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (cst 1) (lin m)], A [leq (cst 0) (lin xop)]);
+                              Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] non_dom_op with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "non-dominating operand constraints must return Undecided, not Fails"
+       | GuardAbd.Checks ->
+         assert_failure "non-dominating operand constraints must not return Checks");
+      let pred_op =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [PredVarU (999999, TCons (integertype, [TVar xop]), dummy_loc)]);
+                              Impl ([leq (lin xop) (cst (-1))], A [leq (cst 1) (cst 0)]);
+                            ]))) in
+      (match GA.check_branches ~env ~extra_guard:[] pred_op with
+       | GuardAbd.Undecided _ -> ()
+       | GuardAbd.Fails _ ->
+         assert_failure "unresolved PredVarU operand definition must return Undecided, not Fails"
+       | GuardAbd.Checks ->
+         assert_failure "unresolved PredVarU operand definition must not return Checks"));
 ]

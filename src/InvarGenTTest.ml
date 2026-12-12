@@ -4425,6 +4425,33 @@ let f : ∀n. Integer n → Integer 0 = fun x ->
       assert_equal ~printer:Fun.id "" err;
       assert_bool lcl_out (contains lcl_out "else branch: does not check under negation");
       assert_bool lcl_out (not (contains lcl_out "suggest:"));
+      let cond_op_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let clamp : ∀n, k[k = max (n, 0)]. Integer n → Integer k = "fun x -> max x 0"
+let f : ∀n, m. Integer n → Integer m → Integer 0 = fun x y ->
+  if ? then need_pos x
+  else if 0 <= (if y <= 0 then clamp y else clamp y) then 0 else need_pos 0
+|hole} in
+      let status, cop_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] cond_op_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool cop_out (contains cop_out "guard (if): 1 ≤ k");
+      assert_bool cop_out (contains cop_out "else branch: undecided under negation");
+      assert_bool cop_out (not (contains cop_out "does not check under negation"));
+      assert_bool cop_out (not (contains cop_out "suggest:"));
+      let local_rec_op_else = {hole|external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+let f : ∀n. Integer n → Integer 0 = fun x ->
+  if ? then need_pos x
+  else
+    let rec zero = fun z -> 0 in
+    if 0 <= zero x then 0 else need_pos 0
+|hole} in
+      let status, lro_out, err, _ = run_hole_cli ~args:["-allow_dead_code"] local_rec_op_else in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:Fun.id "" err;
+      assert_bool lro_out (contains lro_out "guard (if): 1 ≤ n");
+      assert_bool lro_out (contains lro_out "else branch: undecided under negation");
+      assert_bool lro_out (not (contains lro_out "does not check under negation"));
+      assert_bool lro_out (not (contains lro_out "suggest:"));
       let dead_ord_contra = {hole|order P <= Q
 datatype Level : order
 external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"

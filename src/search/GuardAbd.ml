@@ -312,45 +312,82 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let pos_brs = List.filter (fun (_, concl) ->
         not (List.exists (function CFalse _ -> true | _ -> false) concl))
         prob.branches in
-    let branches = List.map (fun (prem, concl) ->
+    let branches_with_raw = List.map (fun (prem, concl) ->
         if List.exists (function CFalse _ -> true | _ -> false) concl then
           let more = List.concat_map snd (List.filter (fun (prem2, _) ->
               List.for_all (fun a -> List.mem a prem) prem2) pos_brs) in
-          more @ prem, concl
-        else prem, concl) prob.branches in
+          prem, (more @ prem, concl)
+        else prem, (prem, concl)) prob.branches in
+    let branches = List.map snd branches_with_raw in
     (* Propagate defining existential bindings (e.g. [Letin]/[pack_value]
        variables [ta0] and match-scrutinee indices) across branches whenever
        the defining branch's premise is a subset of every branch mentioning
        the variable. *)
     let prem_subset p1 p2 =
       List.for_all (fun a -> List.mem a p2) p1 in
-    let strict_dom_concls prem =
-      List.concat_map snd (List.filter (fun (prem2, _) ->
-          prem_subset prem2 prem && not (prem_subset prem prem2)) pos_brs) in
-    let dom_facts prem =
+    let is_defining_atom = function
+      | Eqty _ | A _ | RetType _ | PredVarU _ | PredVarB _ -> true
+      | CFalse _ | NotEx _ -> false in
+    let dom_facts ~strict prem =
+      let dom_concls =
+        List.concat_map snd (List.filter (fun (prem2, _) ->
+            prem_subset prem2 prem
+            && (not strict || not (prem_subset prem prem2))) pos_brs) in
       List.filter (function
           | Eqty _ | A _ | RetType _ -> true
           | CFalse _ | NotEx _ | PredVarU _ | PredVarB _ -> false)
-        (strict_dom_concls prem) in
-    (* Establish reachability of a branch premise using both its own guards and
-       strictly dominating positive clause conclusions (such as operand
-       definitions and extremum relations from enclosing calls like [clamp]). *)
-    let check_reach ~sb prem =
-      let dom = dom_facts prem in
-      if dom = [] then None
+        dom_concls in
+    let connected_ex_vars ~dom ~prem =
+      let is_ex v = not (prob.q.uni_v v) in
+      let init = VarSet.filter is_ex (fvs_formula (extra_terms @ prem)) in
+      if VarSet.is_empty init then VarSet.empty
       else
-        let reach_all = extra_terms @ dom @ prem in
-        if List.exists (function CFalse _ -> true | _ -> false) reach_all then
-          Some Feas_unsat
-        else
-          match Terms.solve ~use_quants:false ~sb prob.q reach_all with
-          | exception Contradiction _ -> Some Feas_unsat
-          | reach_sep ->
-            if List.exists (function CFalse _ -> true | _ -> false) reach_sep.cnj_so
-               || Option.is_none (non_num_sat reach_sep) then
-              Some Feas_unsat
-            else
-              Some (check_feasible ~max_rows reach_sep.cnj_num) in
+        let rec close vs =
+          let vs' = List.fold_left (fun acc a ->
+              let afvs = fvs_atom a in
+              if VarSet.is_empty (VarSet.inter acc afvs) then acc
+              else VarSet.union acc (VarSet.filter is_ex afvs)) vs dom in
+          if VarSet.cardinal vs' = VarSet.cardinal vs then vs else close vs' in
+        close init in
+    let has_unrepresented_def ~strict ~dom ~prem ex_vars =
+      not (VarSet.is_empty ex_vars)
+      && List.exists (fun (prem2, concl2) ->
+          (not strict || not (prem_subset prem2 prem && prem_subset prem prem2))
+          && List.exists (fun a ->
+              is_defining_atom a
+              && not (List.mem a dom)
+              && not (VarSet.is_empty (VarSet.inter ex_vars (fvs_atom a))))
+            concl2)
+        pos_brs in
+    (* Establish reachability of a branch premise using both its own guards and
+       dominating positive clause conclusions. The reduced premise can prove
+       unreachability ([Feas_unsat]), while certifying [Feas_sat] requires that
+       every defining obligation for existentials connected to the reachability
+       premise is already represented in [dom]; otherwise return [Feas_unknown]
+       so a contradiction cannot report a definite failure without a certified
+       witness. *)
+    let check_reach ~strict ~sb prem =
+      let dom = dom_facts ~strict prem in
+      let reach_all = extra_terms @ dom @ prem in
+      if List.exists (function CFalse _ -> true | _ -> false) reach_all then
+        Feas_unsat
+      else
+        match Terms.solve ~use_quants:false ~sb prob.q reach_all with
+        | exception Contradiction _ -> Feas_unsat
+        | reach_sep ->
+          if List.exists (function CFalse _ -> true | _ -> false) reach_sep.cnj_so
+             || Option.is_none (non_num_sat reach_sep) then
+            Feas_unsat
+          else
+            match check_feasible ~max_rows reach_sep.cnj_num with
+            | Feas_unsat -> Feas_unsat
+            | Feas_unknown _ as u -> u
+            | Feas_sat ->
+              let ex_vars = connected_ex_vars ~dom ~prem in
+              if has_unrepresented_def ~strict ~dom ~prem ex_vars then
+                Feas_unknown
+                  "branch reachability depends on incomplete operand constraints"
+              else Feas_sat in
     let branch_mentions v (prem, concl) =
       VarSet.mem v (fvs_formula prem) || VarSet.mem v (fvs_formula concl) in
     let sort_compatible v t =
@@ -366,7 +403,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         let changed = ref false in
         let sb' = List.fold_left (fun sb (prem, concl) ->
             if List.exists (function CFalse _ -> true | _ -> false) concl then sb
-            else if check_reach ~sb prem = Some Feas_unsat then sb
+            else if check_reach ~strict:true ~sb prem = Feas_unsat then sb
             else
               match Terms.solve ~use_quants:false ~sb prob.q (extra_terms @ prem) with
               | exception Contradiction _ -> sb
@@ -424,13 +461,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
           arm_feas;
           non_num_error = non_num_err;
           unknown_dead_reason = unk_dead }
-      | (prem, concl) :: rest ->
+      | (raw_prem, (prem, concl)) :: rest ->
         let is_cfalse =
           List.exists (function CFalse _ -> true | _ -> false) concl in
-        let reach_feas_opt =
-          if is_cfalse then None
-          else check_reach ~sb:global_ex_sb prem in
-        if reach_feas_opt = Some Feas_unsat then
+        let reach_feas =
+          check_reach ~strict:(not is_cfalse) ~sb:global_ex_sb raw_prem in
+        if reach_feas = Feas_unsat then
           go clauses negs non_num_err unk_dead rest
         else
         let prem_all = extra_terms @ prem in
@@ -447,10 +483,10 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               | None -> go clauses negs non_num_err unk_dead rest
               | Some prem_states ->
                 let own_feas = check_feasible ~max_rows prem_sep.cnj_num in
-                let prem_feas = match reach_feas_opt, own_feas with
-                  | Some Feas_unsat, _ | _, Feas_unsat -> Feas_unsat
-                  | Some (Feas_unknown r), _ | _, Feas_unknown r -> Feas_unknown r
-                  | (None | Some Feas_sat), Feas_sat -> Feas_sat in
+                let prem_feas = match reach_feas, own_feas with
+                  | Feas_unsat, _ | _, Feas_unsat -> Feas_unsat
+                  | Feas_unknown r, _ | _, Feas_unknown r -> Feas_unknown r
+                  | Feas_sat, Feas_sat -> Feas_sat in
                 match prem_feas with
                 | Feas_unsat -> go clauses negs non_num_err unk_dead rest
                 | Feas_sat | Feas_unknown _ ->
@@ -528,7 +564,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                             concl_sep;
                           } in
                           go (cl :: clauses) negs non_num_err unk_dead rest in
-    go [] [] None None branches
+    go [] [] None None branches_with_raw
 
   (* Only drop linear equalities/inequalities proved tautological; never drop
      extrema such as [0 = max (m, 0)] which still constrain [m <= 0]. *)
