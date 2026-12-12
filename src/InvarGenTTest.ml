@@ -2683,6 +2683,43 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             "external let nonneg : ∀n[0 ≤ n]. Integer n → Integer n = \"fun x -> x\"\n\
              let f = fun u -> let run = fun b k -> %s in (run True (fun z -> u), run False (fun z -> nonneg u))\n"
             (wrap_tuples d "(k ?, (let True = b in 0))"));
+      (* Nested tuples around an available per-arm Goal hole also scale linearly
+         because inner tuple attachments reuse the outer collection. *)
+      let assert_linear_goal_depths label max_step_delta expected_reqs mk_src =
+        let depths = [4; 8; 12; 16; 20] in
+        let counts = List.map (fun d ->
+            let reports, visits = run_obs_test (mk_src d) in
+            assert_equal ~msg:label ~printer:string_of_int 1 (List.length reports);
+            let r = List.hd reports in
+            assert_equal ~msg:(Printf.sprintf "%s (depth %d) status" label d)
+              Holes.Goal r.Holes.status;
+            assert_equal ~msg:(Printf.sprintf "%s (depth %d) requires" label d)
+              ~printer:(String.concat "; ") expected_reqs (Holes.atoms_str r.Holes.requires);
+            assert_bool (Printf.sprintf "%s: positive visits at depth %d" label d) (visits > 0);
+            visits) depths in
+        let rec deltas = function
+          | a :: (b :: _ as rest) -> (b - a) :: deltas rest
+          | _ -> [] in
+        let ds = deltas counts in
+        List.iter (fun delta ->
+            assert_bool
+              (Printf.sprintf "%s: non-linear visit increment %d (counts=%s)"
+                 label delta (String.concat "," (List.map string_of_int counts)))
+              (delta > 0 && delta <= max_step_delta))
+          ds;
+        let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
+        assert_bool
+          (Printf.sprintf "%s: growing visit increments first=%d last=%d (counts=%s)"
+             label first_d last_d (String.concat "," (List.map string_of_int counts)))
+          (last_d <= first_d + 20) in
+      assert_linear_goal_depths "nested tuples around Goal match arm" 120 [] (fun d ->
+          Printf.sprintf "let f = fun b -> %s\n"
+            (wrap_tuples d "(match b with True -> ? | False -> 0)"));
+      assert_linear_goal_depths "nested tuples around constrained match arm" 120 ["0 ≤ n"] (fun d ->
+          Printf.sprintf
+            "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+             let f = fun b -> %s\n"
+            (wrap_tuples d "(match b with True -> positive ? | False -> True)"));
       (* Two branching siblings: the first branching sibling still re-walks when
          a later sibling also branches. *)
       let two_branch_reports, _ = run_obs_test
@@ -2773,9 +2810,11 @@ let f_head_match = fun u b -> (match b with True -> (fun z -> positive z) | Fals
 let f_shadowed_arm = fun u b -> positive (match b with _ -> u | True -> ?)
 let f_guard_in_call = fun u -> positive (match u with x when ? <= 10 -> u | _ -> 0)
 let f_arm_abort = fun u b -> positive (match b with True -> (let _ = ? in runtime_failure "boom") | False -> u)
+let f_caller_dep_let = fun b -> ((fun k -> k) (fun z -> positive z)) (let True = b in ?)
+let f_caller_dep_match = fun u b -> ((fun k -> k) (fun z -> positive z)) (match b with True -> ? | False -> u)
 |hole} in
       let urs = run_reports unavail_src in
-      assert_equal ~printer:string_of_int 7 (List.length urs);
+      assert_equal ~printer:string_of_int 9 (List.length urs);
       List.iteri (fun i r ->
           assert_unavail (Printf.sprintf "soundness control %d" i) "unresolved branch" r)
         urs);
@@ -2844,6 +2883,7 @@ datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
 let f_local_let = fun u -> positive (let g = fun x -> ? in g 0)
 let f_outer_local = fun u -> let g = fun x -> ? in positive (g 0)
 let f_cached_local = fun u -> let g = fun x -> ? in let _ = g 0 in positive (g 0)
+let f_cached_chain = fun u -> let h2 = fun x -> ? in let h1 = fun x -> let _ = ? in h2 x in let _ = h1 0 in positive (h1 0)
 let f_passed_local = fun u -> positive ((fun k -> k 0) (fun x -> ?))
 let f_ctor_local = fun u -> Wrap (let g = fun x -> ? in g 0)
 let f_inline_lam = fun u -> positive ((fun x -> ?) 0)
@@ -2851,7 +2891,7 @@ let f_uninvoked_local = fun u -> positive (let g = fun x -> ? in 0)
 let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
 |hole} in
       let rs = run_reports src in
-      assert_equal ~printer:string_of_int 8 (List.length rs);
+      assert_equal ~printer:string_of_int 10 (List.length rs);
       List.iter (fun i ->
           let r = List.nth rs i in
           match r.Holes.status with
@@ -2861,15 +2901,15 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
             assert_failure
               (Printf.sprintf "case %d: expected Unavailable, got:\n%s"
                  i (Format.asprintf "%a" Holes.pr_report r)))
-        [0; 1; 2; 3; 4];
-      let r_inline = List.nth rs 5 in
+        [0; 1; 2; 3; 4; 5; 6];
+      let r_inline = List.nth rs 7 in
       assert_equal Holes.Goal r_inline.Holes.status;
       assert_equal ~printer:Fun.id "Integer n" (Holes.goal_str r_inline);
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r_inline.Holes.requires);
-      let r_uninvoked = List.nth rs 6 in
+      let r_uninvoked = List.nth rs 8 in
       assert_equal Holes.Goal r_uninvoked.Holes.status;
       assert_equal ~printer:(String.concat "; ") [] (Holes.atoms_str r_uninvoked.Holes.requires);
-      let r_tuple = List.nth rs 7 in
+      let r_tuple = List.nth rs 9 in
       assert_equal Holes.Goal r_tuple.Holes.status;
       assert_equal ~printer:Fun.id "Integer n" (Holes.goal_str r_tuple);
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r_tuple.Holes.requires));

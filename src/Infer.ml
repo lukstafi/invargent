@@ -1161,13 +1161,21 @@ let rec is_immediate_choice oe =
   | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) -> is_immediate_choice inner
   | _ -> false
 
+type reached_summary = {
+  rs_id : int;
+  mutable rs_direct : hole_observation list;
+  mutable rs_children : reached_summary list;
+}
+
 let run_obs_graph ?on_hole_obs recorded root =
   let visits = ref 0 in
   let lam_intern = Hashtbl.create 32 in
   let caller_dep_intern = Hashtbl.create 32 in
   let amb_intern = Hashtbl.create 16 in
   let next_val_id = ref 0 in
+  let next_summary_id = ref 0 in
   let attached_done = Hashtbl.create 32 in
+  let covered_attach = Hashtbl.create 32 in
   let has_holes (lo, hi) oe = oe.oe_lo <= oe.oe_hi && oe.oe_lo <= hi && lo <= oe.oe_hi in
   let intersect (lo1, hi1) (lo2, hi2) = (max lo1 lo2, min hi1 hi2) in
   let set_hole_unavailable msg h =
@@ -1233,28 +1241,34 @@ let run_obs_graph ?on_hole_obs recorded root =
     | Ov_lam (_, _, _, _, _, _, true) as v -> intern_ambiguous [v]
     | v -> v in
   let taint_caller_dep_opt env =
-    let seen = ref [] in
-    let changed = ref false in
-    let env' =
-      List.map (fun (x, v) ->
-          if List.mem x !seen then (x, v)
-          else begin
-            seen := x :: !seen;
-            match v with
-            | Ov_lam (_, _, _, _, _, _, true) ->
-              changed := true;
-              (x, intern_ambiguous [v])
-            | _ -> (x, v)
-          end)
-        env in
-    if !changed then Some env' else None in
+    if not (List.exists (function (_, Ov_lam (_, _, _, _, _, _, true)) -> true | _ -> false) env)
+    then None
+    else
+      let seen = Hashtbl.create 16 in
+      let changed = ref false in
+      let env' =
+        List.map (fun (x, v) ->
+            if Hashtbl.mem seen x then (x, v)
+            else begin
+              Hashtbl.add seen x ();
+              match v with
+              | Ov_lam (_, _, _, _, _, _, true) ->
+                changed := true;
+                (x, intern_ambiguous [v])
+              | _ -> (x, v)
+            end)
+          env in
+      if !changed then Some env' else None in
   let taint_caller_dep env =
     match taint_caller_dep_opt env with
     | Some env' -> env'
     | None -> env in
+  let env_key_for fvs env =
+    List.map (fun (x, id, _) -> (x, id)) (captured_obs_entries fvs env) in
   let collect_for_hole ~path env oe =
     let emitted = Hashtbl.create 32 in
     let atoms = ref [] in
+    let visited_attaches = ref [] in
     let active_cache = Hashtbl.create 32 in
     let steps = ref 0 in
     let unavailable = ref None in
@@ -1276,76 +1290,100 @@ let run_obs_graph ?on_hole_obs recorded root =
       match oe.oe_kind with
       | Oe_cns cns ->
         emit oe.oe_id cns;
-        Ov_none
-      | Oe_hole _ -> Ov_none
+        Ov_none, false
+      | Oe_hole _ -> Ov_none, false
       | Oe_abort ->
         set_unavail obs_ambiguous_msg;
-        Ov_none
+        Ov_none, true
       | Oe_seq (es, ret) ->
-        List.iter (fun e -> ignore (eval ~tail:false env e)) es;
-        (match ret with Some e -> eval ~tail env e | None -> Ov_none)
+        let env', branched =
+          List.fold_left (fun (env_cur, br) e ->
+              let _, b = eval ~tail:false env_cur e in
+              let env_cur = if b then taint_caller_dep env_cur else env_cur in
+              (env_cur, br || b))
+            (env, false) es in
+        (match ret with
+         | Some e ->
+           let res, b = eval ~tail env' e in
+           res, branched || b
+         | None -> Ov_none, branched)
       | Oe_var (x, cns_id_opt) ->
-        (match List.assoc_opt x env with
-         | Some Ov_none | None ->
-           (match cns_id_opt with
-            | Some cns_id -> Ov_cns_ref cns_id
-            | None -> Ov_none)
-         | Some v -> v)
+        let v = match List.assoc_opt x env with
+          | Some Ov_none | None ->
+            (match cns_id_opt with
+             | Some cns_id -> Ov_cns_ref cns_id
+             | None -> Ov_none)
+          | Some v -> v in
+        v, false
       | Oe_lam (eq, arms, shadowed_arms) ->
         emit oe.oe_id [eq];
-        intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env
+        intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env, false
       | Oe_let (whole, other, rhs, body, has_prem) ->
-        let v = eval ~tail:false env rhs in
+        let v, rhs_branched = eval ~tail:false env rhs in
         if has_prem then begin
           if has_refut_let oe.oe_id then
             let env' = taint_caller_dep env in
             let v' = taint_val_for_branch v in
-            eval ~tail (bind_obs_env env' whole other v') body
+            let res, _ = eval ~tail (bind_obs_env env' whole other v') body in
+            res, true
           else begin
             set_unavail obs_ambiguous_msg;
-            intern_ambiguous []
+            intern_ambiguous [], true
           end
-        end else
-          eval ~tail (bind_obs_env env whole other v) body
+        end else begin
+          let env' = bind_obs_env env whole other v in
+          let env' = if rhs_branched then taint_caller_dep env' else env' in
+          let res, body_branched = eval ~tail env' body in
+          res, rhs_branched || body_branched
+        end
       | Oe_letrec (x, rhs, body) ->
         let env' = (x, Ov_none) :: env in
-        ignore (eval ~tail:false env' rhs);
-        eval ~tail env' body
-      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+        let _, rhs_branched = eval ~tail:false env' rhs in
+        let env' = if rhs_branched then taint_caller_dep env' else env' in
+        let res, body_branched = eval ~tail env' body in
+        res, rhs_branched || body_branched
+      | Oe_attach (_, _, _, inner) ->
+        visited_attaches :=
+          (oe.oe_id, inner.oe_lo, inner.oe_hi, env_key_for inner.oe_fvs env) :: !visited_attaches;
+        eval ~tail env inner
+      | Oe_arg_scope (_, inner) ->
         eval ~tail env inner
       | Oe_app (e1, e2) ->
-        let v1 = eval ~tail:false env e1 in
-        let v2 = eval ~tail:false env e2 in
-        apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2
+        let v1, b1 = eval ~tail:false env e1 in
+        let env2 = if b1 then taint_caller_dep env else env in
+        let v2, b2 = eval ~tail:false env2 e2 in
+        let v1 = if b2 then taint_val_for_branch v1 else v1 in
+        let res, b3 = apply ~immediate_choice:(is_immediate_choice e1) ~tail v1 v2 in
+        res, b1 || b2 || b3
     and apply ~immediate_choice ~tail v1 v2 =
       match v1 with
-      | Ov_none -> Ov_none
+      | Ov_none -> Ov_none, false
       | Ov_exhausted ->
         set_unavail obs_exhausted_msg;
-        Ov_exhausted
+        Ov_exhausted, false
       | Ov_cns_ref cns_id as v ->
         if not (Hashtbl.mem emitted cns_id) then
           set_unavail obs_external_cb_msg;
-        v
+        v, false
       | Ov_ambiguous _ as v ->
         set_unavail obs_ambiguous_msg;
-        v
+        v, true
       | Ov_lam (v1_id, lam_oe_id, arms, shadowed_arms, cap_env, _, v1_caller_dep) ->
         let v2 = if immediate_choice then v2 else mark_caller_dep v2 in
         let key = (v1_id, obs_val_id v2, tail) in
         match Hashtbl.find_opt active_cache key with
-        | Some (res, unavail_opt) ->
+        | Some (res, br, unavail_opt) ->
           Option.iter set_unavail unavail_opt;
-          res
+          res, br
         | None ->
           incr steps;
           if !steps > obs_step_budget then begin
             set_unavail obs_exhausted_msg;
-            Ov_exhausted
+            Ov_exhausted, false
           end else begin
-            Hashtbl.replace active_cache key (Ov_none, None);
+            Hashtbl.replace active_cache key (Ov_none, false, None);
             let before_unavail = !unavailable in
-            let res =
+            let res, br =
               if is_straight_line_lam arms shadowed_arms then
                 let arm = List.hd arms in
                 eval ~tail (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
@@ -1355,7 +1393,8 @@ let run_obs_graph ?on_hole_obs recorded root =
                   let arm = List.nth arms idx in
                   let cap_env' = taint_caller_dep cap_env in
                   let v2' = taint_val_for_branch v2 in
-                  eval ~tail (bind_obs_env cap_env' arm.oa_whole arm.oa_other v2') arm.oa_body
+                  let r, _ = eval ~tail (bind_obs_env cap_env' arm.oa_whole arm.oa_other v2') arm.oa_body in
+                  r, true
                 | None ->
                   (match arms with
                    | arm0 :: _ when tail && not arm0.oa_has_prem && arm0.oa_guarded ->
@@ -1363,24 +1402,45 @@ let run_obs_graph ?on_hole_obs recorded root =
                      Option.iter (fun g -> ignore (eval ~tail:false env' g)) arm0.oa_first_guard
                    | _ ->
                      set_unavail obs_ambiguous_msg);
-                  intern_ambiguous (v2 :: List.map snd cap_env) in
+                  intern_ambiguous (v2 :: List.map snd cap_env), true in
             let res = if v1_caller_dep then mark_caller_dep res else res in
             let added_unavail = if before_unavail = None then !unavailable else None in
-            Hashtbl.replace active_cache key (res, added_unavail);
-            res
+            Hashtbl.replace active_cache key (res, br, added_unavail);
+            res, br
           end in
     ignore (eval ~tail:true env oe);
-    List.rev !atoms, !unavailable in
+    List.rev !atoms, !unavailable, !visited_attaches in
   let discover_cache = Hashtbl.create 32 in
   let visited_arms = Hashtbl.create 32 in
   let deferred_lams = ref [] in
   let d_steps = ref 0 in
-  let active_arg_frames : int list list ref = ref [] in
-  let hole_collectors : (int, hole_observation) Hashtbl.t list ref = ref [] in
+  let active_arg_frames : (int list * (int, unit) Hashtbl.t) list ref = ref [] in
+  let hole_collectors : reached_summary list ref = ref [] in
+  let check_hole_against_frames h =
+    if List.exists (fun (known, _) -> not (List.mem h.hole_id known)) !active_arg_frames then
+      set_hole_unavailable obs_indirect_target_msg h in
   let record_reached_hole h =
-    if List.exists (fun known -> not (List.mem h.hole_id known)) !active_arg_frames then
-      set_hole_unavailable obs_indirect_target_msg h;
-    List.iter (fun tbl -> Hashtbl.replace tbl h.hole_id h) !hole_collectors in
+    check_hole_against_frames h;
+    match !hole_collectors with
+    | top :: _ -> top.rs_direct <- h :: top.rs_direct
+    | [] -> () in
+  let record_reached_summary summary =
+    (match !hole_collectors with
+     | top :: _ -> top.rs_children <- summary :: top.rs_children
+     | [] -> ());
+    if !active_arg_frames <> [] then
+      List.iter (fun (known, checked) ->
+          let rec visit s =
+            if not (Hashtbl.mem checked s.rs_id) then begin
+              Hashtbl.add checked s.rs_id ();
+              List.iter (fun h ->
+                  if not (List.mem h.hole_id known) then
+                    set_hole_unavailable obs_indirect_target_msg h)
+                s.rs_direct;
+              List.iter visit s.rs_children
+            end in
+          visit summary)
+        !active_arg_frames in
   let rec walk allowed env oe =
     incr visits;
     match oe.oe_kind with
@@ -1468,22 +1528,34 @@ let run_obs_graph ?on_hole_obs recorded root =
       List.iter (set_hole_unavailable obs_ambiguous_msg) live_crossed;
       let run_attach path env_for_attach targets =
         if targets <> [] then begin
-          let env_key =
-            List.map (fun (x, id, _) -> (x, id))
-              (captured_obs_entries inner.oe_fvs env_for_attach) in
-          let akey = (oe.oe_id, path, env_key) in
-          let atoms, unavail =
-            match Hashtbl.find_opt attached_done akey with
-            | Some res -> res
-            | None ->
-              let res = collect_for_hole ~path env_for_attach inner in
-              Hashtbl.add attached_done akey res;
-              res in
-          List.iter (fun h ->
-              match unavail with
-              | Some msg -> set_hole_unavailable msg h
-              | None -> h.hole_requires := atoms @ !(h.hole_requires))
-            targets
+          let env_key = env_key_for inner.oe_fvs env_for_attach in
+          let targets =
+            List.filter (fun h ->
+                not (Hashtbl.mem covered_attach (oe.oe_id, env_key, h.hole_id)))
+              targets in
+          if targets <> [] then begin
+            let akey = (oe.oe_id, path, env_key) in
+            let atoms, unavail, visited_attaches =
+              match Hashtbl.find_opt attached_done akey with
+              | Some res -> res
+              | None ->
+                let res = collect_for_hole ~path env_for_attach inner in
+                Hashtbl.add attached_done akey res;
+                res in
+            if unavail = None then
+              List.iter (fun (inner_id, inner_lo, inner_hi, inner_env_key) ->
+                  if inner_id <> oe.oe_id then
+                    List.iter (fun h ->
+                        if inner_lo <= h.hole_id && h.hole_id <= inner_hi then
+                          Hashtbl.replace covered_attach (inner_id, inner_env_key, h.hole_id) ())
+                      targets)
+                visited_attaches;
+            List.iter (fun h ->
+                match unavail with
+                | Some msg -> set_hole_unavailable msg h
+                | None -> h.hole_requires := atoms @ !(h.hole_requires))
+              targets
+          end
         end in
       run_attach [] env (List.filter is_avail direct);
       let tainted_env = lazy (taint_caller_dep env) in
@@ -1495,7 +1567,7 @@ let run_obs_graph ?on_hole_obs recorded root =
       walk allowed env inner
     | Oe_arg_scope (known_ids, inner) ->
       let saved = !active_arg_frames in
-      active_arg_frames := known_ids :: saved;
+      active_arg_frames := (known_ids, Hashtbl.create 8) :: saved;
       Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
           walk allowed env inner)
     | Oe_app (e1, e2) ->
@@ -1527,8 +1599,8 @@ let run_obs_graph ?on_hole_obs recorded root =
       let eff_allowed = if any_holes then allowed else (1, 0) in
       let key = (v1_id, obs_val_id v2, eff_allowed) in
       match Hashtbl.find_opt discover_cache key with
-      | Some (res, br, reached) ->
-        List.iter record_reached_hole reached;
+      | Some (res, br, summary_opt) ->
+        Option.iter record_reached_summary summary_opt;
         res, br
       | None ->
         incr d_steps;
@@ -1539,10 +1611,14 @@ let run_obs_graph ?on_hole_obs recorded root =
           end;
           Ov_exhausted, false
         end else begin
-          Hashtbl.replace discover_cache key (Ov_none, false, []);
+          let summary_opt =
+            if any_holes then begin
+              incr next_summary_id;
+              Some { rs_id = !next_summary_id; rs_direct = []; rs_children = [] }
+            end else None in
+          Hashtbl.replace discover_cache key (Ov_none, false, summary_opt);
           let saved_collectors = !hole_collectors in
-          let reached_tbl = if any_holes then Some (Hashtbl.create 8) else None in
-          Option.iter (fun tbl -> hole_collectors := tbl :: saved_collectors) reached_tbl;
+          Option.iter (fun s -> hole_collectors := s :: saved_collectors) summary_opt;
           let res, br =
             Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
                 if is_straight_line_lam arms shadowed_arms then begin
@@ -1574,10 +1650,10 @@ let run_obs_graph ?on_hole_obs recorded root =
                     intern_ambiguous (v2 :: List.map snd cap_env), true
                 end) in
           let res = if v1_caller_dep then mark_caller_dep res else res in
-          let reached = match reached_tbl with
-            | Some tbl -> Hashtbl.fold (fun _ h acc -> h :: acc) tbl []
-            | None -> [] in
-          Hashtbl.replace discover_cache key (res, br, reached);
+          Hashtbl.replace discover_cache key (res, br, summary_opt);
+          (match summary_opt, !hole_collectors with
+           | Some s, top :: _ -> top.rs_children <- s :: top.rs_children
+           | _ -> ());
           res, br
         end
   and walk_sub allowed env sub =
