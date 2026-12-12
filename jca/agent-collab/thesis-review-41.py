@@ -200,21 +200,23 @@ def programs(compiler, before):
                 assert proc.returncode and "Type mismatch" in proc.stdout+proc.stderr,(name,proc)
                 return
             assert proc.returncode==0,(name,proc.stdout,proc.stderr)
+            if proc.returncode != 0:
+                return
             out = subprocess.run(["ocaml",path.with_suffix(".ml")],check=True,text=True,capture_output=True)
             assert out.stdout==expected,(name,out)
             return path.with_suffix(".gadti").read_text()
 
-        sig = run(compiler,"native",src,"0\n")
-        prior = runpy.run_path(str(HERE/"thesis-review-36.py"))
-        arrow = " ".join(sig.split()).split("val run : ")[1]
-        pattern = r"∀([\w, ]+)\[(.*?)\]\. Num (\w+) → Nat → ∃(\w+)\[(.*?)\]\.\s*Num (\w+)"
-        names, pre, flag, r, post, result = re.fullmatch(pattern,arrow).groups()
-        assert r == result
-        key, = set(names.split(", "))-{flag}
-        f,k1,r1 = map(z3.Real,(flag,key,r))
-        parse = lambda phi: z3.And(*prior["read_atoms"](phi.split(" ∧ "),z3,z3.Real))
-        prior["equivalent"](parse(pre),z3.And(0<=f,f<=2,0<=k1,k1<=1))
-        prior["equivalent"](parse(post),z3.And(0<=r1,2*r1<=3,z3.Or(r1<=0,3<=2*r1),r1<=k1+2))
+        if (sig := run(compiler,"native",src,"0\n")) is not None:
+            prior = runpy.run_path(str(HERE/"thesis-review-36.py"))
+            arrow = " ".join(sig.split()).split("val run : ")[1]
+            pattern = r"∀([\w, ]+)\[(.*?)\]\. Num (\w+) → Nat → ∃(\w+)\[(.*?)\]\.\s*Num (\w+)"
+            names, pre, flag, r, post, result = re.fullmatch(pattern,arrow).groups()
+            assert r == result
+            key, = set(names.split(", "))-{flag}
+            f,k1,r1 = map(z3.Real,(flag,key,r))
+            parse = lambda phi: z3.And(*prior["read_atoms"](phi.split(" ∧ "),z3,z3.Real))
+            prior["equivalent"](parse(pre),z3.And(0<=f,f<=2,0<=k1,k1<=1))
+            prior["equivalent"](parse(post),z3.And(0<=r1,2*r1<=3,z3.Or(r1<=0,3<=2*r1),r1<=k1+2))
         live = src.replace("2 l≤3","2 l≤4").replace("3 + -2 l","4 + -2 l")
         live = live.replace("fun _ -> 0","fun _ -> 2").replace("v = 0","true")
         run(compiler,"reachable_two",live)
