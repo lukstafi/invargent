@@ -51,3 +51,6 @@ import JCA.Restricted.Marker
 import JCA.Restricted.Unroll
 import JCA.Restricted.Tie
 import JCA.Restricted.Disjoint
+import JCA.Restricted.Skolem
+import JCA.Restricted.Play
+import JCA.Restricted.Exact
