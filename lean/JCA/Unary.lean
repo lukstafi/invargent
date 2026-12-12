@@ -12,3 +12,4 @@ import JCA.Unary.Certificate
 import JCA.Unary.Doubling
 import JCA.Unary.Produce
 import JCA.Unary.Replay
+import JCA.Unary.Arithmetic
