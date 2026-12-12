@@ -8,3 +8,4 @@ import JCA.Partition.Leaders
 import JCA.Partition.Reverse
 import JCA.Partition.Triples
 import JCA.Partition.Branching
+import JCA.Partition.Controls
