@@ -1,4 +1,4 @@
-import InvarGenT.Linear.Presburger
+import InvarGenT.Linear.Pipeline
 import InvarGenT.Linear.Maxima
 
 namespace InvarGenT.Linear.Presburger.Examples
@@ -37,5 +37,27 @@ theorem routed : Indexed.run solve 0 half := by decide
 theorem refused : Indexed.run solve 0 allEven = false := by decide
 
 theorem universal (ρ : Val) : Indexed.valid ρ half := Indexed.checked trusted routed ρ
+
+
+/-- The binder shadows a premise variable. Splitting must refuse it. -/
+def shadow : Indexed.F := .imp [eq n (num 0)]
+  (.all [0] (.atom (le n (plus n (num 1)))))
+
+/-- A pinned coordinate turns into a variable when a term is moved
+    across a change of world. Its product can leave the fragment. -/
+def pinned : Indexed.F :=
+  .ex [0] (.and (.atom (eq n (times (.const 0) m)))
+    (.satEx [] (.atom (eq n (num 0)))))
+
+theorem shadow_control :
+    Indexed.run solve 0 shadow = false ∧ verify 0 shadow := by decide
+
+theorem alias_control :
+    supported pinned ∧ supported (Symbolic.SortModel.prepare 1 pinned) = false ∧
+    Indexed.run solve 0 pinned ∧ Indexed.run solve 1 pinned = false ∧ verify 1 pinned := by
+  decide
+
+theorem pinned_valid (ρ : Val) : Indexed.valid ρ pinned :=
+  verify_sound alias_control.2.2.2.2 ρ
 
 end InvarGenT.Linear.Presburger.Examples
