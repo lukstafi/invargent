@@ -158,3 +158,4 @@ import JCA.StackLog.Write
 import JCA.StackLog.Table
 import JCA.StackLog.Rigid
 import JCA.StackLog.Uniform
+import JCA.Halting.Rigid
