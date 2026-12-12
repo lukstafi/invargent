@@ -169,16 +169,17 @@ open Pattern Counterexample
 /-- Reflection itself forces an interpretation to retain each argument.
     Otherwise two ground terms differing there would become equal. -/
 theorem keeps_of_reflection (F : Frames arity r)
-    (reflect : ∀ {I V : Type} (D C : I → Constraint arity V),
+    (reflect : ∀ D C : Bool → Constraint arity Name,
+      (∀ b, (D b).length = 1 ∧ (C b).length = 1) →
       HasAnswer (fun i => F.translate (D i)) (fun i => F.translate (C i)) → HasAnswer D C) :
     F.Keeps := by
   rintro (_|_) i
   · exact nomatch i
   apply Classical.byContradiction
   intro missing
-  let u : Fin (arity true) → Term Unit := fun _ => lift atom
-  let v : Fin (arity true) → Term Unit := fun j => if j = i then lift b else lift atom
-  let E : Unit → Constraint arity Unit := fun _ => [⟨node true u,node true v⟩]
+  let u : Fin (arity true) → Term Name := fun _ => lift atom
+  let v : Fin (arity true) → Term Name := fun j => if j = i then lift b else lift atom
+  let E : Bool → Constraint arity Name := fun _ => [⟨node true u,node true v⟩]
   have eq : F.term (node true u) = F.term (node true v) := by
     rw [Frames.term,Frames.term]
     apply congr_sub
@@ -189,8 +190,8 @@ theorem keeps_of_reflection (F : Frames arity r)
     refine ⟨Empty,[],fun _ => ⟨⟨fun _ => F.tree atom,⟨Empty.elim,?_⟩,?_⟩,fun _ _ h => h⟩⟩
     · intro _ h; cases h
     · simp [E,Holds,Frames.translate,Frames.eqn,eq]
-  obtain ⟨_,_,h⟩ := reflect E E ok
-  obtain ⟨g,_,sat⟩ := (h ()).1
+  obtain ⟨_,_,h⟩ := reflect E E (fun _ => ⟨rfl,rfl⟩) ok
+  obtain ⟨g,_,sat⟩ := (h false).1
   have same := sat ⟨node true u,node true v⟩ (.head [])
   have hit := congrFun (eq_of_heq (Tree.node.inj same).2) i
   exact a_ne_b (by simpa [u,v] using hit)
@@ -205,7 +206,7 @@ theorem literal_reflection (a : S) (zero : r a = 0) (unique : ∀ s, r s = 0 →
       ∃ s, r s = 2 := by
   constructor
   · rintro ⟨F,lit,reflect⟩
-    have keep := keeps_of_reflection F (fun D C => (reflect D C).mp)
+    have keep := keeps_of_reflection F (fun D C _ => (reflect D C).mp)
     apply Classical.byContradiction
     intro no
     have bad := Counterexample.obstruction F keep lit (fun s eq => no ⟨s,eq⟩)

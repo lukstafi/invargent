@@ -16,3 +16,4 @@ import JCA.Branching.Circuit
 import JCA.Branching.Leaves
 import JCA.Branching.Three
 import JCA.Branching.Combine
+import JCA.Branching.Obstruction
