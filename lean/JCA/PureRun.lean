@@ -14,3 +14,5 @@ import JCA.PureRun.Prefix
 import JCA.PureRun.Document
 import JCA.PureRun.Writer
 import JCA.PureRun.Flat
+import JCA.PureRun.Path
+import JCA.PureRun.Optimal
