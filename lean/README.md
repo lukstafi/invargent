@@ -120,6 +120,12 @@ invariant rounds and primitive results that meet their contracts.
   separately covers visits to subexpressions, even ones that never
   return. A guard can be visited before checking its inequality.
 
+[Retry.lean](InvarGenT/Retry.lean) supplies a complete example. An
+unrestricted Packet wrapper calls a primitive requiring a nonnegative
+index. Lean refutes the first check, validates the retry, constructs a
+trace reaching the call, applies the safety corollary there and exhibits
+the result of the test.
+
 The semantics uses mathematical integers and an immutable heap. It
 allows any matching arm with true guards. Recursive allocation covers
 closures, constructors, literals in fields and variable references.
