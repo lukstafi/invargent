@@ -71,3 +71,4 @@ import JCA.Offsets.Lower
 import JCA.Offsets.Double
 import JCA.Maximal
 import JCA.GroupRun
+import JCA.Offsets.Separation
