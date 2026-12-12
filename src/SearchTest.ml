@@ -2388,5 +2388,65 @@ let check_half : ∀x. Num x → Bool = fun x ->
                ~entry_prem:[leq (cst 0) (lin m)] cand_feas_prob with
        | GuardAbd.Failed msg ->
          assert_bool msg (not (Aux.contains msg "contradictory"))
-       | _ -> assert_failure "unsatisfiable candidate m <= -1 under 0 <= m must fail"));
+       | _ -> assert_failure "unsatisfiable candidate m <= -1 under 0 <= m must fail");
+      (* 14. Round-2 negation-disjunct shared-witness regressions:
+             (a) Numeric existential preceding guard variable across negation
+                 disjuncts: comparisons = [0 <= n; n <= 5],
+                 else = ∃kr:Num. ∀n:Int. (n <= -1 => kr = 0) ∧ (6 <= n => kr = 1)
+                 must fail, while a compatible shared witness (kr = 0 on both)
+                 must check. *)
+      let band_comps = [NumDefs.Leq (cst 0, lin n, dummy_loc);
+                        NumDefs.Leq (lin n, cst 5, dummy_loc)] in
+      let neg_shared_num_bad =
+        make_prob (Ex (VarSet.singleton kr,
+                       All (VarSet.singleton n,
+                            And [
+                              Impl ([leq (lin n) (cst (-1))], A [eq (lin kr) (cst 0)]);
+                              Impl ([leq (cst 6) (lin n)], A [eq (lin kr) (cst 1)]);
+                            ]))) in
+      (match GA.check_else_negation ~env ~comparisons:band_comps neg_shared_num_bad with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "∃kr ∀n. (n<=-1 => kr=0) ∧ (6<=n => kr=1) must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on incompatible shared witness across disjuncts, got Undecided: " ^ msg));
+      let neg_shared_num_ok =
+        make_prob (Ex (VarSet.singleton kr,
+                       All (VarSet.singleton n,
+                            And [
+                              Impl ([leq (lin n) (cst (-1))], A [eq (lin kr) (cst 0)]);
+                              Impl ([leq (cst 6) (lin n)], A [eq (lin kr) (cst 0)]);
+                            ]))) in
+      assert_equal GuardAbd.Checks
+        (GA.check_else_negation ~env ~comparisons:band_comps neg_shared_num_ok);
+      (* (b) Order existential preceding guard variable across negation disjuncts:
+             ∃o:Order. ∀n:Int. (n <= -1 => o = ⊥) ∧ (6 <= n => o = ⊤) must fail. *)
+      let neg_shared_ord_bad =
+        make_prob (Ex (VarSet.singleton ov,
+                       All (VarSet.singleton n,
+                            And [
+                              Impl ([leq (lin n) (cst (-1))],
+                                    A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Bot, dummy_loc)))]);
+                              Impl ([leq (cst 6) (lin n)],
+                                    A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar ov, OrderDefs.Top, dummy_loc)))]);
+                            ]))) in
+      (match GA.check_else_negation ~env ~comparisons:band_comps neg_shared_ord_bad with
+       | GuardAbd.Fails _ -> ()
+       | GuardAbd.Checks ->
+         assert_failure "∃o ∀n. (n<=-1 => o=⊥) ∧ (6<=n => o=⊤) must not certify Checks"
+       | GuardAbd.Undecided msg ->
+         assert_failure ("expected Fails on incompatible shared order witness across disjuncts, got Undecided: " ^ msg));
+      (* (c) Defining operand existential inside else still propagates across
+             both negation disjuncts so dead inner branches are dropped. *)
+      let xop = VNam (Int_sort, "xop") in
+      let neg_op_def =
+        make_prob (All (VarSet.singleton n,
+                        Ex (VarSet.singleton xop,
+                            And [
+                              Impl ([], A [eq (lin xop) (lin n)]);
+                              Impl ([leq (cst 0) (lin xop); leq (lin xop) (cst 5)],
+                                    A [CFalse dummy_loc]);
+                            ]))) in
+      assert_equal GuardAbd.Checks
+        (GA.check_else_negation ~env ~comparisons:band_comps neg_op_def));
 ]

@@ -343,6 +343,11 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
               match Terms.solve ~use_quants:false ~sb prob.q (extra_terms @ prem) with
               | exception Contradiction _ -> sb
               | prem_sep ->
+                if List.exists (function CFalse _ -> true | _ -> false) prem_sep.cnj_so
+                   || Option.is_none (non_num_sat prem_sep)
+                   || check_feasible ~max_rows prem_sep.cnj_num = Feas_unsat then
+                  sb
+                else
                 match Terms.solve ~use_quants:true ~sb:prem_sep.cnj_typ prob.q concl with
                 | exception Contradiction _ -> sb
                 | concl_sep ->
@@ -544,17 +549,28 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                 let prem_before_v =
                   VarSet.for_all (fun u ->
                       not (q.uni_v u) || q.cmp_v u v = Left_of) prem_vs in
+                let eq_term t1 t2 =
+                  NumDefs.eq_atom
+                    (NumDefs.Eq (t1, t2, dummy_loc))
+                    (NumDefs.Eq (t1, t1, dummy_loc)) in
+                let same_def_prems = List.filter_map (fun (cl1, nsb1) ->
+                    match VarMap.find_opt v nsb1 with
+                    | Some t1 when eq_term t t1
+                        && VarSet.for_all (fun u ->
+                            not (q.uni_v u) || q.cmp_v u v = Left_of)
+                          (NumDefs.fvs_formula cl1.prem_num) ->
+                      Some cl1.raw_prem
+                    | _ -> None) defs in
                 let dominates_or_agrees =
                   List.for_all (fun (cl2, nsb2) ->
                       let u2 = VarSet.union (NumDefs.fvs_formula cl2.prem_num)
                           (NumDefs.fvs_formula cl2.concl_num) in
                       not (VarSet.mem v u2)
-                      || List.for_all (fun a -> List.mem a cl2.raw_prem) cl.raw_prem
+                      || List.exists (fun p1 ->
+                          List.for_all (fun a -> List.mem a cl2.raw_prem) p1)
+                        same_def_prems
                       || (match VarMap.find_opt v nsb2 with
-                          | Some t2 ->
-                            NumDefs.eq_atom
-                              (NumDefs.Eq (t, t2, dummy_loc))
-                              (NumDefs.Eq (t, t, dummy_loc))
+                          | Some t2 -> eq_term t t2
                           | None -> false))
                     defs in
                 if rhs_in_scope && prem_before_v && dominates_or_agrees then
@@ -1008,25 +1024,59 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     else combine_verdicts v (combine_arm_feas_disjunction [arm_feas])
 
   let check_else_negation ~(env : NumEnv.t) ~comparisons else_prob =
-    let rec go acc arm_lists = function
-      | [] -> acc, List.rev arm_lists
-      | c :: rest ->
-        match NumDefs.int_complement c with
-        | None ->
-          go (combine_verdicts acc (Undecided "comparison has no integer complement"))
-            arm_lists rest
-        | Some neg_c ->
-          let v, arm_feas = check_branches_aux ~env ~extra_guard:[neg_c] else_prob in
-          let acc = combine_verdicts acc v in
-          let arm_lists = if arm_feas = [] then arm_lists else arm_feas :: arm_lists in
-          match acc with
-          | Fails _ -> acc, List.rev arm_lists
-          | _ -> go acc arm_lists rest in
-    let verdict, arm_lists = go Checks [] comparisons in
-    match verdict with
-    | Fails _ as f -> f
-    | _ when arm_lists = [] -> verdict
-    | _ -> combine_verdicts verdict (combine_arm_feas_disjunction arm_lists)
+    match comparisons with
+    | [] -> Checks
+    | [c] ->
+      (match NumDefs.int_complement c with
+       | None -> Undecided "comparison has no integer complement"
+       | Some neg_c -> check_branches ~env ~extra_guard:[neg_c] else_prob)
+    | _ ->
+      let neg_cs, has_missing =
+        List.fold_left (fun (ns, missing) c ->
+            match NumDefs.int_complement c with
+            | Some neg_c -> (neg_c :: ns), missing
+            | None -> ns, true)
+          ([], false) comparisons in
+      let neg_cs = List.rev neg_cs in
+      if neg_cs = [] then
+        Undecided "comparison has no integer complement"
+      else
+        (* Combine all negated conjuncts into one scoped problem under
+           [else_prob.prefix] so existential witnesses shared across
+           disjuncts are checked jointly rather than chosen independently
+           per disjunct. *)
+        let combined_branches =
+          List.concat_map (fun neg_c ->
+              let g = A (Num_atom neg_c) in
+              List.map (fun (prem, concl) -> g :: prem, concl)
+                else_prob.branches)
+            neg_cs in
+        let combined_prob =
+          { else_prob with branches = combined_branches; arms = [] } in
+        let typing_verdict, _ =
+          check_branches_aux ~env ~extra_guard:[] combined_prob in
+        let verdict =
+          if has_missing then
+            combine_verdicts typing_verdict
+              (Undecided "comparison has no integer complement")
+          else typing_verdict in
+        match verdict with
+        | Fails _ as f -> f
+        | _ when not else_prob.nodeadcode || else_prob.arms = [] -> verdict
+        | _ ->
+          let max_rows = env.knobs.search_max_rows in
+          let arm_lists =
+            List.map (fun neg_c ->
+                (prepare_problem ~max_rows ~extra_guard:[neg_c] else_prob).arm_feas)
+              neg_cs in
+          let arm_lists =
+            if has_missing then
+              let unk = List.map (fun _ ->
+                  Feas_unknown "comparison has no integer complement")
+                  else_prob.arms in
+              arm_lists @ [unk]
+            else arm_lists in
+          combine_verdicts verdict (combine_arm_feas_disjunction arm_lists)
 
   (* Integer complements of one forbidden cell's linear atoms over [guard_vars]. *)
   let cell_complements ~guard_vars cell =
