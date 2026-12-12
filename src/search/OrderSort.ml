@@ -7,150 +7,14 @@ open Defs
 open OrderDefs
 open Aux
 
-module Cl = OrderClosure.Make (struct
-    type t = OrderDefs.term
-    type poset = OrderDefs.poset
+module Cl = OrderLogic.Cl
 
-    let compare = Stdlib.compare
-    let bot = Bot
-    let top = Top
-    let is_const = poset_term_const_id
-    let const_leq = poset_leq_id
-    let const_of_id = poset_term_of_id
-    let const_count = poset_size
-    let describe t = Format.asprintf "%a" pr_term t
-  end)
-
-let order_of = function
-  | Terms.Alien (Terms.Order_term t) -> t
-  | Terms.TVar v when var_sort v = Order_sort -> OVar v
-  | _ -> assert false
-
-let typ_of_order = function
-  | OVar v -> Terms.TVar v
-  | (Bot | Top | Const _) as c -> Terms.Alien (Terms.Order_term c)
-
-let edges_of_formula cnj =
-  List.concat_map (function
-      | Leq (t1, t2, lc) -> [(t1, t2, lc)]
-      | Eq (t1, t2, lc) -> [(t1, t2, lc); (t2, t1, lc)]) cnj
-
-let atoms_of_eqs_leqs eqs leqs =
-  List.map (fun (u, v, lc) -> Eq (u, v, lc)) eqs
-  @ List.map (fun (u, v, lc) -> Leq (u, v, lc)) leqs
-
-let formula_loc cnj =
-  List.fold_left loc_union dummy_loc (List.map atom_loc cnj)
-
-let dedup_formula atoms =
-  let rec go acc = function
-    | [] -> List.rev acc
-    | a :: rest ->
-      if List.exists (eq_atom a) acc then go acc rest
-      else go (a :: acc) rest in
-  go [] atoms
-
-let count_true d =
-  Array.fold_left (fun c b -> if b then c + 1 else c) 0 d
-
-(* Total finite-domain search over the poset's elements (0 is the bottom, the
-   last is the top), with one variable per equivalence class, arc-consistency
-   propagation along implied edges, and smallest-domain-first branching. *)
-let search_finite_model poset cl =
-  let classes = Cl.equiv_classes cl in
-  let var_classes =
-    List.filter (List.exists (function OVar _ -> true | _ -> false)) classes in
-  let m = List.length var_classes in
-  if m = 0 then true else
-  let n = poset_size poset in
-  let reps = Array.of_list (List.map List.hd var_classes) in
-  let doms = Array.init m (fun i ->
-      let rep = reps.(i) in
-      Array.init n (fun e ->
-          let ok = ref true in
-          for c = 0 to n - 1 do
-            if !ok then (
-              let tc = poset_term_of_id poset c in
-              if Cl.implies_leq cl tc rep && not (poset_leq_id poset c e) then ok := false;
-              if !ok && Cl.implies_leq cl rep tc && not (poset_leq_id poset e c) then ok := false)
-          done;
-          !ok)) in
-  if Array.exists (fun d -> count_true d = 0) doms then false else
-  let out = Array.make m [] in
-  let inn = Array.make m [] in
-  let all_edges = ref [] in
-  for i = 0 to m - 1 do
-    for j = 0 to m - 1 do
-      if i <> j && Cl.implies_leq cl reps.(i) reps.(j) then (
-        out.(i) <- j :: out.(i);
-        inn.(j) <- i :: inn.(j);
-        all_edges := (i, j) :: !all_edges)
-    done
-  done;
-  (* Remove the values of [doms.(x)] with no partner in [doms.(y)]; [above]
-     says whether the partner must lie above. Returns the remaining count and
-     whether anything was removed. *)
-  let revise doms x y ~above =
-    let dx = doms.(x) and dy = doms.(y) in
-    let shrunk = ref false and count = ref 0 in
-    for a = 0 to n - 1 do
-      if dx.(a) then (
-        let sup = ref false in
-        for b = 0 to n - 1 do
-          if not !sup && dy.(b)
-             && (if above then poset_leq_id poset a b else poset_leq_id poset b a)
-          then sup := true
-        done;
-        if not !sup then (dx.(a) <- false; shrunk := true)
-        else incr count)
-    done;
-    !count, !shrunk in
-  let propagate doms =
-    let q = Queue.create () in
-    List.iter (fun e -> Queue.push e q) !all_edges;
-    let requeue k =
-      List.iter (fun l -> Queue.push (l, k) q) inn.(k);
-      List.iter (fun l -> Queue.push (k, l) q) out.(k) in
-    let ok = ref true in
-    while !ok && not (Queue.is_empty q) do
-      let i, j = Queue.pop q in
-      let count_i, shrunk_i = revise doms i j ~above:true in
-      if count_i = 0 then ok := false
-      else (
-        if shrunk_i then requeue i;
-        let count_j, shrunk_j = revise doms j i ~above:false in
-        if count_j = 0 then ok := false
-        else if shrunk_j then requeue j)
-    done;
-    !ok in
-  let rec solve doms =
-    if not (propagate doms) then false else
-    let best = ref (-1) and best_sz = ref (n + 1) in
-    for i = 0 to m - 1 do
-      let sz = count_true doms.(i) in
-      if sz > 1 && sz < !best_sz then (best := i; best_sz := sz)
-    done;
-    if !best = -1 then true else
-    let idx = !best in
-    let found = ref false in
-    for e = 0 to n - 1 do
-      if not !found && doms.(idx).(e) then (
-        let doms' = Array.map Array.copy doms in
-        let single = Array.make n false in
-        single.(e) <- true;
-        doms'.(idx) <- single;
-        if solve doms' then found := true)
-    done;
-    !found in
-  solve doms
-
-let model_exists ?(force_search = false) poset cl =
-  (not force_search && poset_is_lattice poset) || search_finite_model poset cl
-
-let has_finite_model ?(force_search = false) poset cnj =
-  match Cl.close poset (edges_of_formula cnj) with
-  | Error _ -> false
-  | Ok cl -> model_exists ~force_search poset cl
+let order_of = OrderLogic.order_of
+let edges_of_formula = OrderLogic.edges_of_formula
+let atoms_of_eqs_leqs = OrderLogic.atoms_of_eqs_leqs
+let formula_loc = OrderLogic.formula_loc
+let dedup_formula = OrderLogic.dedup_formula
+let has_finite_model = OrderLogic.has_finite_model
 
 module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
   let sort = Order_sort
@@ -162,11 +26,11 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
 
   (* [Empty] holds for any poset; a closure carries the poset it was built
      over. *)
-  type state =
+  type state = OrderLogic.state =
     | Empty
     | Closed of Cl.state
 
-  let empty_state = Empty
+  let empty_state = OrderLogic.empty_state
   let part sep = sep.Terms.cnj_ord
 
   let sort_formula =
@@ -180,7 +44,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
   let project f =
     of_homogeneous (List.filter (fun a -> handles_sort (Terms.atom_sort a)) f)
 
-  let formula_of_sort = List.map (fun a -> Terms.A (Terms.Order_atom a))
+  let formula_of_sort = OrderLogic.formula_of_sort
   let hvsubst_formula sb = List.map (hvsubst_atom sb)
 
   let has_finite_model = has_finite_model
@@ -192,18 +56,7 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
     | Empty -> P.poset ()
 
   let satisfiable ?charge_label:_ ?(state = Empty) cnj =
-    let poset = poset_of state in
-    if state = Empty && cnj = [] then Right Empty else
-    let base = match state with Empty -> None | Closed cl -> Some cl in
-    match Cl.close ?state:base poset (edges_of_formula cnj) with
-    | Error (msg, loc) ->
-      Left (Terms.Contradiction (Order_sort, msg, None, loc))
-    | Ok cl ->
-      if not (model_exists poset cl) then
-        Left (Terms.Contradiction
-                (Order_sort, "No declared order element satisfies constraints",
-                 None, formula_loc cnj))
-      else Right (Closed cl)
+    OrderLogic.satisfiable (poset_of state) ~state cnj
 
   let satisfiable_exn ?state cnj =
     match satisfiable ?state cnj with
@@ -213,14 +66,9 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
   let satisfiable_sorted f = is_right (satisfiable f)
 
   let implies_atom st a =
-    match st with
-    | Empty -> taut_atom ~poset:(P.poset ()) a
-    | Closed cl ->
-      match a with
-      | Leq (t1, t2, _) -> Cl.implies_leq cl t1 t2
-      | Eq (t1, t2, _) -> Cl.implies_eq cl t1 t2
+    OrderLogic.implies_atom (poset_of st) st a
 
-  let implies_cnj st cnj = List.for_all (implies_atom st) cnj
+  let implies_cnj st cnj = OrderLogic.implies_cnj (poset_of st) st cnj
 
   (* {2 Quantifier-scoped checks} *)
 
@@ -309,97 +157,8 @@ module Make (P : sig val poset : unit -> OrderDefs.poset end) = struct
 
   (* {2 Projection, simplification and substitution separation} *)
 
-  let separate_subst_full q ?(avoid = VarSet.empty) ?(keep_uni = false)
-      ?(no_csts = false) ?(keep = VarSet.empty) ?(bvs = VarSet.empty) ~apply cnj =
-    if cnj = [] then VarMap.empty, VarMap.empty, [] else
-    let poset = P.poset () in
-    match Cl.close poset (edges_of_formula cnj) with
-    | Error _ ->
-      (* Keep inconsistent constraints for the caller's satisfiability check. *)
-      VarMap.empty, VarMap.empty, cnj
-    | Ok cl ->
-      let can_elim_var v =
-        not (VarSet.mem v avoid) && not (VarSet.mem v keep) &&
-        (keep_uni || not (q.uni_v v)) in
-      let can_orient v rep =
-        can_elim_var v &&
-        match rep with
-        | Bot | Top | Const _ -> not no_csts
-        | OVar w ->
-          v <> w && q.cmp_v v w <> Left_of && (not (q.uni_v v) || q.uni_v w) in
-      (* Prefer variables that cannot be eliminated, then universals, then
-         [bvs], then the leftmost. *)
-      let rep_rank v =
-        (if can_elim_var v then 1 else 0),
-        (if q.uni_v v then 0 else 1),
-        (if VarSet.mem v bvs then 0 else 1) in
-      let better_var v1 v2 =
-        let c = compare (rep_rank v1) (rep_rank v2) in
-        if c <> 0 then c < 0
-        else match q.cmp_v v1 v2 with
-          | Left_of -> true
-          | Right_of -> false
-          | Same_params | Same_quant -> compare v1 v2 < 0 in
-      let n_consts = poset_size poset in
-      let find_eq_const t =
-        let rec go id =
-          if id >= n_consts then None
-          else
-            let c = poset_term_of_id poset id in
-            if Cl.implies_eq cl t c then Some c else go (id + 1) in
-        go 0 in
-      let sb, osb, kept_eqs = List.fold_left (fun (sb, osb, kept_eqs) cls ->
-          let vars = List.filter_map (function OVar v -> Some v | _ -> None) cls in
-          if vars = [] then sb, osb, kept_eqs else
-          let eq_const = find_eq_const (OVar (List.hd vars)) in
-          let best_var =
-            List.fold_left (fun acc v -> if better_var v acc then v else acc)
-              (List.hd vars) (List.tl vars) in
-          let rep = match eq_const with
-            | Some c when not no_csts -> c
-            | _ -> OVar best_var in
-          let sb, osb, kept_eqs = List.fold_left (fun (sb, osb, kept_eqs) v ->
-              let tv = OVar v in
-              if tv = rep then sb, osb, kept_eqs else
-              let lc = loc_union (Cl.edge_loc cl tv rep) (Cl.edge_loc cl rep tv) in
-              if can_orient v rep then
-                VarMap.add v (typ_of_order rep, lc) sb, VarMap.add v rep osb, kept_eqs
-              else sb, osb, Eq (tv, rep, lc) :: kept_eqs)
-              (sb, osb, kept_eqs) vars in
-          (* When [no_csts] kept the constant out of the substitution, keep its
-             equality on the representative. *)
-          match eq_const with
-          | Some c when no_csts ->
-            let lc = loc_union (Cl.edge_loc cl (OVar best_var) c)
-                (Cl.edge_loc cl c (OVar best_var)) in
-            sb, osb, Eq (OVar best_var, c, lc) :: kept_eqs
-          | _ -> sb, osb, kept_eqs)
-          (VarMap.empty, VarMap.empty, []) (Cl.equiv_classes cl) in
-      let residual =
-        if apply then
-          let osb_loc = VarMap.map (fun t -> t, dummy_loc) osb in
-          let applied = List.map (osubst_atom osb_loc) cnj in
-          let non_taut = List.filter (fun a -> not (taut_atom ~poset a)) applied in
-          dedup_formula (non_taut @ List.rev kept_eqs)
-        else
-          let is_eliminated_eq = function
-            | Eq (OVar v, t, _) | Eq (t, OVar v, _) ->
-              (match VarMap.find_opt v osb with
-               | Some rep -> Cl.implies_eq cl rep t
-               | None -> false)
-            | _ -> false in
-          let kept = List.filter (fun a ->
-              not (taut_atom ~poset a) && not (is_eliminated_eq a)) cnj in
-          (* Append only the kept equalities the remaining atoms do not
-             already imply, such as a forbidden equality from mutual [≤]. *)
-          let kept_cl = match Cl.close poset (edges_of_formula kept) with
-            | Ok st -> Some st | Error _ -> None in
-          let extra = List.filter (fun eq ->
-              match kept_cl with
-              | Some st -> not (implies_atom (Closed st) eq)
-              | None -> true) (List.rev kept_eqs) in
-          dedup_formula (kept @ extra) in
-      sb, osb, residual
+  let separate_subst_full q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply cnj =
+    OrderLogic.separate_subst (P.poset ()) q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply cnj
 
   let separate_subst q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f =
     let sb, _, rem = separate_subst_full q ?avoid ?keep_uni ?no_csts ?keep ?bvs ~apply f in

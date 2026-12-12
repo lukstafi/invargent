@@ -6,9 +6,9 @@
     @since Mar 2013
 *)
 
-let more_existential = ref false
+let more_existential = SearchConfig.more_existential
 let preserve_all_typ = ref false
-let drop_csts = ref true(* false *)
+let drop_csts = SearchConfig.drop_csts
 
 open Defs
 open Terms

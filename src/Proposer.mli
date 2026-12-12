@@ -4,7 +4,7 @@
     directly or reshapes the item problem for the driver to solve. One driver
     owns the typing environment [gamma], reusable cycle schemes, existential
     package rollback ([all_ex_types], [sigma], [extype_id]), solver mode
-    references ([NumS.affine_search], [NumS.joint_search], [NumS.guard_choice]),
+    references ({!affine_search}, {!joint_search}, {!guard_choice}),
     and candidate acceptance through {!Checker}.
 
     Released under the GNU General Public Licence (version 2 or
@@ -93,7 +93,7 @@ type ('p, 'a) strategy = {
 (** One stratum of strategies. [on_enter], when present, allocates fresh
     observation state for problems entering this layer; [on_escape], when
     present, may convert an escaping exception (such as [Key_refuted] or
-    [NumS.Guard_search_limit]) into a layer-level failure. *)
+    [NumDefs.Guard_search_limit]) into a layer-level failure. *)
 type ('p, 'a) layer = {
   strategies : ('p, 'a) strategy list;
   on_enter : ('p -> 'p) option;
@@ -106,9 +106,15 @@ val make_layer :
   ('p, 'a) strategy list ->
   ('p, 'a) layer
 
-(** The sole writer of {!NumS.affine_search}, {!NumS.joint_search}, and
-    {!NumS.guard_choice}, always restoring them on return or exception. *)
-val with_fits : NumS.fits -> (unit -> 'a) -> 'a
+(** Search modes read by numeric abduction. Only {!with_fits} writes the
+    current modes. *)
+val affine_search : NumDefs.search_mode ref
+val joint_search : NumDefs.search_mode ref
+val guard_choice : NumDefs.search_mode ref
+
+(** The sole writer of {!affine_search}, {!joint_search}, and
+    {!guard_choice}, always restoring them on return or exception. *)
+val with_fits : NumDefs.fits -> (unit -> 'a) -> 'a
 
 (** Abstract driver owning [gamma], [reusable_cycle_schemes], accepted items,
     strategy selection, and checker session. *)

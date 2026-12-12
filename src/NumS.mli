@@ -151,7 +151,7 @@ val case_split_limit_msg : string
     the work or required-projection limit leaves inference undecided; hitting
     the separator row-cap limit skips further affine separator searches for
     the item without aborting the guarded search. *)
-type guard_search_budget
+type guard_search_budget = GuardBudget.guard_search_budget
 exception Guard_search_limit of string
 val guard_search_limit_msg : string
 val guard_projection_limit_msg : string
@@ -166,7 +166,7 @@ type guard_work_kind = NumDefs.guard_work_kind =
   | Guard_candidate
   | Guard_candidate_prep
   | Guard_other_rows
-type guard_hooks = {
+type guard_hooks = GuardBudget.guard_hooks = {
   spend_work : guard_work_kind -> int -> unit;
   separator_limit : unit -> unit;
   separator_skip : unit -> bool;
@@ -363,7 +363,7 @@ val atom_violations :
 val cycle_alias : premise:NumDefs.formula -> hidden:Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> bool
 (** A definition of a hidden index: a linear term, or the absolute value
     of one. *)
-type opening_def = Opening_eq of NumDefs.term | Opening_abs of NumDefs.term
+type opening_def = NumLinear.opening_def = Opening_eq of NumDefs.term | Opening_abs of NumDefs.term
 (** The tight opening of the [hidden] indices of a formula under [premise],
     in dependency order, when it satisfies every row on the whole premise.
     Validation settles signs entailed by the premise and caps the number of
@@ -377,7 +377,7 @@ val instance_opening : ?lp_count:int ref -> premise:NumDefs.formula -> hidden:De
     distinct opening. Cells licensing the same opening may share its postcondition. *)
 val conditional_satisfiable :
   ?max_rows:int -> NumDefs.formula -> (NumDefs.formula * NumDefs.formula) list -> bool
-type common_result =
+type common_result = NumQuery.common_result =
   | Covered
   | Uncovered of { exact : bool; none_covered : bool }
 
@@ -405,7 +405,7 @@ val common_result_possible :
   keys:Defs.VarSet.t -> witnesses:Defs.VarSet.t ->
   admissions:NumDefs.formula list -> post:NumDefs.formula -> NumDefs.formula -> bool
 
-type quant_block =
+type quant_block = NumQuery.quant_block =
   | Forall of Defs.VarSet.t
   | Exists of Defs.VarSet.t
 
@@ -475,7 +475,7 @@ val negation_elim_pre_solved :
   verif_cns:(state Lazy.t * state) list ->
   (NumDefs.formula * Defs.loc * state option) list ->
   NumDefs.formula
-type residual_eq_kind =
+type residual_eq_kind = NumLogic.residual_eq_kind =
   | Nonlinear_eq
   | Held_int_eq of Defs.var_name
   | Linear_eq
@@ -532,9 +532,9 @@ val refutes_recursive_step :
 module Linear : sig
   type w = (Defs.var_name * Num.num) list * Num.num * Defs.loc
   type w_subst = w Defs.VarMap.t
-  type w_atom =
+  type w_atom = NumLinear.Linear.w_atom =
     | Eq_w of w | Leq_w of w | Opti_w of (w * w) | Subopti_w of (w * w)
-  module CombMap : Map.S with type key = (Defs.var_name * Num.num) list
+  module CombMap = NumLinear.Linear.CombMap
   val state_cmp_v : Defs.var_name -> Defs.var_name -> int
   val compare_comb : (Defs.var_name * Num.num) list -> (Defs.var_name * Num.num) list -> int
   val compare_w : cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w -> w -> int

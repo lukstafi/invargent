@@ -485,4 +485,36 @@ let tests = "OrderS" >::: [
     assert_bool "does not constrain o_pkg without premise"
       (not (implies_cnj st_param [leq (OVar o_param) (OVar o_pkg)])));
 
+  "#349: OrderLogic.find_witness and project_exists direct pinning" >:: (fun () ->
+    let chain = poset_exn [["Low"; "Mid"; "High"]] in
+    let a = v "a" and h1 = v "h1" and h2 = v "h2" in
+    (* Multi-variable witness returns assignments in the supplied [hidden] order
+       even when [h2] has a smaller domain than [h1]. *)
+    let wit = OrderLogic.find_witness chain
+        ~premise:[leq (c "Low") (OVar a)]
+        ~scope:(VarSet.singleton a)
+        ~hidden:[h1; h2]
+        [leq (OVar h1) (OVar h2); eq (OVar h2) (c "Mid")] in
+    (match wit with
+     | Some [(w1, _); (w2, t2)] ->
+       assert_equal h1 w1;
+       assert_equal h2 w2;
+       assert_equal (c "Mid") t2
+     | _ -> assert_failure "expected two-variable witness in supplied hidden order");
+    (* Bowtie poset: closure is consistent, but no single element lies between
+       {A, B} and {C, D}, so finite-model witness search rejects it. *)
+    let bowtie = poset_exn [["A"; "C"]; ["A"; "D"]; ["B"; "C"]; ["B"; "D"]] in
+    assert_equal None
+      (OrderLogic.find_witness bowtie ~premise:[] ~scope:VarSet.empty ~hidden:[h1]
+         [leq (c "A") (OVar h1); leq (c "B") (OVar h1);
+          leq (OVar h1) (c "C"); leq (OVar h1) (c "D")]);
+    (* Direct project_exists eliminates hidden variable h1 and retains a <= High. *)
+    let proj = OrderLogic.project_exists chain ~vars:(VarSet.singleton h1)
+        [leq (OVar a) (OVar h1); leq (OVar h1) (c "High")] in
+    let st = OrderLogic.satisfiable_exn chain proj in
+    assert_bool "projection entails a <= High"
+      (OrderLogic.implies_atom chain st (leq (OVar a) (c "High")));
+    assert_bool "projection drops h1"
+      (not (VarSet.mem h1 (fvs_formula proj))));
+
 ]

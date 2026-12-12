@@ -51,6 +51,7 @@ val save_solver_flags : unit -> solver_flags
 val restore_solver_flags : solver_flags -> unit
 val clear_solver_flags : unit -> unit
 val clear_abduction_flags : unit -> unit
+val clear_num_abd_flags : unit -> unit
 
 (** Source location for reporting parsing and inference problems. *)
 type span = Lexing.position * Lexing.position

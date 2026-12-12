@@ -805,3 +805,5 @@ exception Guard_search_limit of string
 let guard_search_limit_msg = "guarded numeric abduction exhausted its work limit"
 let guard_projection_limit_msg =
   "guarded numeric abduction reached repeated projection row limits"
+let hidden_extremum_msg =
+  "A min/max requirement constrains an index beyond its precondition or branch premise"

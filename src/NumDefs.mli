@@ -196,3 +196,4 @@ type guard_work_kind =
 exception Guard_search_limit of string
 val guard_search_limit_msg : string
 val guard_projection_limit_msg : string
+val hidden_extremum_msg : string
