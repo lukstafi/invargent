@@ -50,31 +50,21 @@ type linear_addend =
      constructors, [∀] binders, nonlinear [*] products, [Eqty]/order/lattice
      atoms, or [datacons] declarations (whose result indices [extract_datatyp]
      desugars). *)
-let check_signature_roundtrip ?filename label content =
-  let lident_of_token = function
-    | Parser.LIDENT_ABCRST s
-    | Parser.LIDENT_NUMERIC s
-    | Parser.LIDENT_RESERVED s
-    | Parser.LIDENT_OPQ s
-    | Parser.LIDENT_EFGH s -> Some s
-    | _ -> None in
-  let strip_val_header docu kind item_name tokens =
-    let tokens = match docu, tokens with
-      | Some doc, Parser.DOCUCOMMENT d :: rest when d = doc -> Some rest
-      | None, tokens -> Some tokens
-      | Some _, _ -> None in
-    match tokens with
-    | None -> None
-    | Some tokens ->
-      (match kind, tokens with
-       | Aux.Left _, Parser.EXTERNAL :: name_tok :: Parser.COLON :: rest
-         when lident_of_token name_tok = Some item_name -> Some rest
-       | Aux.Right _, Parser.EXTERNAL :: Parser.LIDENT_RESERVED "val"
-                      :: name_tok :: Parser.COLON :: rest
-         when lident_of_token name_tok = Some item_name -> Some rest
-       | Aux.Right _, Parser.LIDENT_RESERVED "val" :: name_tok :: Parser.COLON :: rest
-         when lident_of_token name_tok = Some item_name -> Some rest
-       | _ -> None) in
+let lident_of_token = function
+  | Parser.LIDENT_ABCRST s
+  | Parser.LIDENT_NUMERIC s
+  | Parser.LIDENT_RESERVED s
+  | Parser.LIDENT_OPQ s
+  | Parser.LIDENT_EFGH s -> Some s
+  | _ -> None
+
+(* Fail-closed token canonicalizer for [check_signature_roundtrip] (#546).
+   Normalizes only:
+   1. Order of comma-separated binders in [∃v1, ..., vk] headers.
+   2. Order of addends in flat linear [+] sums bounded by delimiter tokens.
+   3. Pivot choice in flat linear [Opti]/[Subopti] guard atoms
+      ([v ≤ max (a1, a2)], [min (a1, a2) ≤ v], [v = min/max (a1, a2)]). *)
+let canonicalize_scheme_tokens tokens =
   let take_linear_addend = function
     | Parser.LPAREN :: Parser.INT n :: Parser.SLASH :: Parser.INT d
       :: Parser.RPAREN :: Parser.LIDENT_NUMERIC v :: rest
@@ -276,6 +266,26 @@ let check_signature_roundtrip ?filename label content =
           emitted @ canonicalize_tokens (Some last) after
         | _ -> tok :: canonicalize_tokens (Some tok) rest
       else tok :: canonicalize_tokens (Some tok) rest in
+  canonicalize_tokens None tokens
+
+let check_signature_roundtrip ?filename label content =
+  let strip_val_header docu kind item_name tokens =
+    let tokens = match docu, tokens with
+      | Some doc, Parser.DOCUCOMMENT d :: rest when d = doc -> Some rest
+      | None, tokens -> Some tokens
+      | Some _, _ -> None in
+    match tokens with
+    | None -> None
+    | Some tokens ->
+      (match kind, tokens with
+       | Aux.Left _, Parser.EXTERNAL :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | Aux.Right _, Parser.EXTERNAL :: Parser.LIDENT_RESERVED "val"
+                      :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | Aux.Right _, Parser.LIDENT_RESERVED "val" :: name_tok :: Parser.COLON :: rest
+         when lident_of_token name_tok = Some item_name -> Some rest
+       | _ -> None) in
   Terms.reset_state ();
   Fun.protect ~finally:Terms.reset_state (fun () ->
       let lexbuf = Lexing.from_string content in
@@ -297,9 +307,9 @@ let check_signature_roundtrip ?filename label content =
                            label item_name raw)
                  | Some target_tokens ->
                    let reprinted = Terms.pr_to_str Terms.pr_typscheme sch in
-                   let target_canon = canonicalize_tokens None target_tokens in
+                   let target_canon = canonicalize_scheme_tokens target_tokens in
                    let reprinted_canon =
-                     canonicalize_tokens None (signature_tokens reprinted) in
+                     canonicalize_scheme_tokens (signature_tokens reprinted) in
                    if target_canon = reprinted_canon then None
                    else
                      Some (Printf.sprintf
@@ -3775,7 +3785,26 @@ let tests =
            external raw : ∀i, k, n[i + k + 1 ≤ n]. Integer (n + k + i) → T n\n\
            external val prim : ∀i, k, n[i = max (2 k + n, k + n + 19)]. Integer i → Bool\n\
            (** val doc *)\n\
-           val f : ∀i, k, n. Integer i → ∃n, k[0 ≤ n ∧ n ≤ k ∧ i ≤ max (2 k + n, k + n + 19)]. (Integer n, Integer k)");
+           val f : ∀i, k, n. Integer i → ∃n, k[0 ≤ n ∧ n ≤ k ∧ i ≤ max (2 k + n, k + n + 19)]. (Integer n, Integer k)";
+        (* Extremum canonicalization equates equivalent pivots and distinguishes
+           different constants and Opti vs Subopti (#546). *)
+        let canon s = canonicalize_scheme_tokens (signature_tokens s) in
+        let sub_i = "[i ≤ max (2 k + n, k + n + 19)]" in
+        let sub_n = "[min (-2 k + i, -k + i + -19) ≤ n]" in
+        let sub_n_20 = "[min (-2 k + i, -k + i + -20) ≤ n]" in
+        assert_equal ~msg:"skew_floor Subopti pivots compare equal"
+          (canon sub_i) (canon sub_n);
+        assert_bool "Subopti rejects constant change 19 -> 20 across pivots"
+          (canon sub_i <> canon sub_n_20);
+        let opt_i = "[i = max (2 k + n, k + n + 19)]" in
+        let opt_n = "[n = min (i + -2 k, i + -k + -19)]" in
+        let opt_n_20 = "[n = min (i + -2 k, i + -k + -20)]" in
+        assert_equal ~msg:"Opti pivots compare equal"
+          (canon opt_i) (canon opt_n);
+        assert_bool "Opti rejects constant change 19 -> 20 across pivots"
+          (canon opt_i <> canon opt_n_20);
+        assert_bool "Subopti and Opti stay distinct"
+          (canon sub_i <> canon opt_i));
       "the JCA notes' copies of the fixtures differ only where listed" >:: (fun () ->
         assert_equal ~printer:(String.concat ", ")
           ~msg:"copies in jca/agent-collab that differ from examples/"
