@@ -366,7 +366,8 @@ let product_tests =
   let sum n v = Add (List.init n (fun i -> lin (v i))) in
   let xs = sum 65 x and ys = sum 65 y in
   let product = Mul [xs; ys] in
-  let a = lin (x 200) and b = lin (x 201) in
+  (* The solver pivots on z, then a, b and c, before the sums' variables. *)
+  let z = lin (x 203) and a = lin (x 202) and b = lin (x 201) and c = lin (x 200) in
   let zero = Cst (0, 1) and one = Cst (1, 1) in
   let eq t u = Eq (t, u, dummy_loc) in
   let flat t = flatten_term ~cmp_v:compare dummy_loc t in
@@ -377,6 +378,23 @@ let product_tests =
     assert_equal ~printer:string_of_int n (List.length ms);
     assert_bool "expected plain monomials" (List.for_all (function
         | V _, _ -> true | _ -> false) ms) in
+  let ws = sum 65 (fun i -> x (i - 100)) in
+  let distribution label lhs rhs more =
+    label >:: (fun () ->
+      let goal = eq z (Mul (a :: b :: more)) in
+      let tail = List.map (fun t -> if t = b then rhs else t) more in
+      let check state =
+        assert_bool "lost the original product" (implies_cnj state [goal]);
+        assert_bool "lost the substituted product"
+          (implies_cnj state [eq z (Mul (lhs :: rhs :: tail))]);
+        if List.mem c more then
+          let state = satisfiable_exn ~state [eq c ws] in
+          assert_bool "lost the third factor"
+            (implies_cnj state [eq z (Mul [lhs; rhs; ws]); goal]) in
+      let facts = [goal; eq a lhs; eq b rhs] in
+      check (List.fold_left (fun state fact -> satisfiable_exn ~state [fact])
+               empty_state facts);
+      check (satisfiable_exn facts)) in
   [
     "preserve source-order cancellation and the old expansion boundary" >:: (fun () ->
       expanded 4096 (flat (Mul [sum 64 x; sum 64 y]));
@@ -449,15 +467,38 @@ let product_tests =
       assert_bool "incremental solve touches product on RHS"
         (implies_cnj (satisfiable_exn ~state zeros) [eq a zero]));
 
-    "incremental distribution keeps the original equation" >:: (fun () ->
-      let z = lin (x 202) in
-      let goal = [eq z (Mul [a; b])] in
-      let state = satisfiable_exn goal in
-      let state = satisfiable_exn ~state [eq a xs] in
-      let state = satisfiable_exn ~state [eq b ys] in
-      assert_bool "successive substitutions lost z = a*b" (implies_cnj state goal);
-      assert_bool "successive substitutions disagree with z = X*Y"
-        (implies_cnj state [eq z product]));
+    distribution "incremental distribution keeps the original equation" xs ys [];
+    distribution "incremental distribution of a compact RHS" (sum 2 x) (Mul [ys; ws]) [];
+    distribution "incremental distribution of a repeated variable" (sum 2 x) ys [b];
+    distribution "incremental distribution with a common monomial" xs ys [c];
+
+    "extract a repeated common monomial including a constant quotient" >:: (fun () ->
+      let g = Mul [c; c] in
+      let terms = List.init 65 (fun i -> Mul [g; lin (x i)]) in
+      let distributed = Mul [Add (g :: terms); ys] in
+      assert_equal (compact (flat (Mul [g; Add [xs; one]; ys])))
+        (compact (flat distributed)));
+
+    "repivoting spends the substitution budget" >:: (fun () ->
+      let facts = [eq b (NumDefs.diff c xs); eq a (Mul [c; c])] in
+      let run n =
+        separate_subst_charged ~charge:(row_charge (Some n)) empty_q
+          ~bvs:(VarSet.singleton (x 201)) ~apply:true facts in
+      assert_raises (Projection_limit Rows) (fun () -> ignore (run 1));
+      let _, sb, _ = run 8192 in
+      assert_bool "repivoted the linear variable" (VarMap.mem (x 200) sb));
+
+    "squaring a compact product doubles its retained terms" >:: (fun () ->
+      let square row = mul_w ~cmp_v:compare row row in
+      let rec check count row =
+        match compact row with
+        | P (_, fs), _ ->
+          assert_equal count (List.length fs);
+          if count = 32 then
+            assert_raises (Projection_limit Expansion) (fun () -> ignore (square row))
+          else check (count * 2) (square row)
+        | _ -> assert_failure "expected compact square" in
+      check 2 (flat product));
 
     "substitution spends the row budget on retained terms" >:: (fun () ->
       let state = satisfiable_exn [eq a xs; eq b ys] in
@@ -472,7 +513,7 @@ let product_tests =
       let row = flat (Mul [first; ys]) in
       (* Each of 65 terms contributes 78 distinct monomials after squaring. *)
       let rhs = flat (sum 12 y) in
-      let sb = MonMap.singleton (Coord.of_var (x 200)) rhs in
+      let sb = MonMap.singleton (Coord.of_var (x 202)) rhs in
       (* The 53rd expansion crosses 4,096 terms. A delayed size check
          would instead hit the row budget on the 54th square. *)
       let charge = row_charge (Some 7700) in

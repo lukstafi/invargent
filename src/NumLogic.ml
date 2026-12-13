@@ -453,6 +453,20 @@ let primitive_factor (ms, c, _) =
   let poly = List.fold_left (fun acc -> function
       | V m, k -> NumDefs.MonMap.add m k acc
       | P _, _ -> raise (Projection_limit Expansion)) NumDefs.MonMap.empty ms in
+  (* After distributing [(x+y)*u], the two terms still share [u].
+     Pull out their multiset intersection before choosing the leading sign.
+     A term equal to the common monomial becomes a constant. *)
+  let common =
+    if c <>/ !/0 then [] else
+    NumDefs.MonMap.fold (fun m _ g -> inter_merge compare (fun v _ -> v) g m)
+      poly (fst (NumDefs.MonMap.min_binding poly)) in
+  let poly, c =
+    if common = [] then poly, c else
+    NumDefs.MonMap.fold (fun m k (acc, c) ->
+        match sorted_diff m common with
+        | [] -> acc, k
+        | rest -> NumDefs.MonMap.add rest k acc, c)
+      poly (NumDefs.MonMap.empty, c) in
   let content = poly_content (poly, c) in
   let scale = if snd (NumDefs.MonMap.min_binding poly) </ !/0
     then minus_num content else content in
@@ -460,8 +474,8 @@ let primitive_factor (ms, c, _) =
     match source_fraction_opt (k // scale) with
     | Some (i, 1) -> i
     | _ -> raise (Projection_limit Expansion) in
-  scale, (List.map (fun (m, k) -> m, integer k) (NumDefs.MonMap.bindings poly),
-          integer c)
+  common, scale,
+  (List.map (fun (m, k) -> m, integer k) (NumDefs.MonMap.bindings poly), integer c)
 
 let disjoint_factors rows =
   let rec loop seen = function
@@ -513,8 +527,9 @@ let product_w ?(charge=ignore) ~cmp_v loc rows =
             | [], c, _ -> m, k */ c
             | [V n, a], _, _ -> Mon.mul m n, k */ a
             | _ -> assert false) ([], !/1) mono in
-        let scale, fs = List.fold_left (fun (k, fs) w ->
-            let a, f = primitive_factor w in k */ a, f :: fs) (scale, []) sums in
+        let m, scale, fs = List.fold_left (fun (m, k, fs) w ->
+            let g, a, f = primitive_factor w in
+            Mon.mul m g, k */ a, f :: fs) (m, scale, []) sums in
         let size = product_size m fs in
         let compare_factor x y =
           let c = Int.compare (factor_size x) (factor_size y) in
@@ -739,37 +754,46 @@ let rename_w ~cmp_v sb (ms, c, loc) =
         List.rev_append terms acc, c +/ d) ([], c) ms in
   norm_w ~cmp_v (ms, c, loc)
 
-(* Solving [a = X] before [b = Y] distributes [a*b] into terms [x_i*b].
-   Regroup the terms sharing [b] if the next distribution would exceed
-   the cap. Exact composite bindings still take precedence, and a cofactor
-   containing another substitution variable needs the ordinary path. *)
+(* Solving [a = X] first distributes [a*b*b] into terms [x_i*b*b].
+   Group by the complete substituted monomial, including multiplicities.
+   An exact composite binding still takes precedence. *)
 let shared_factors eqs vars =
   let collect groups (key, k) =
     match key with
     | P _ -> groups
+    | V _ when Coord.is_nonlin key && MonMap.mem key eqs -> groups
     | V vs ->
       match List.partition (fun v -> MonMap.mem (V [v]) eqs) vs with
-      | [v], rest when rest = [] || not (MonMap.mem key eqs) ->
-        VarMap.update v (function
+      | [], _ -> groups
+      | matched, rest ->
+        NumDefs.MonMap.update matched (function
             | None -> Some [key, rest, k]
-            | Some entries -> Some ((key, rest, k) :: entries)) groups
-      | _ -> groups in
+            | Some entries -> Some ((key, rest, k) :: entries)) groups in
+  (* A compact product occupies one coordinate but distributing it would
+     separate the cofactor's terms permanently. For ordinary rows compare
+     the Cartesian size to the remaining budget without multiplying it out. *)
+  let rec regroup budget = function
+    | [] -> false
+    | ([P _, _], c, _) :: _ when c =/ !/0 -> true
+    | w :: rest ->
+      let n = w_size w in
+      if n = 1 then regroup budget rest
+      else n > 0 && (n > budget || regroup (budget / n) rest) in
   if not (List.exists (function V (_ :: _ :: _), _ -> true | _ -> false) vars)
   then [], vars
   else
-    let groups = List.fold_left collect VarMap.empty vars in
-    let products, removed = VarMap.fold (fun v entries (ps, removed as acc) ->
+    let groups = List.fold_left collect NumDefs.MonMap.empty vars in
+    let products, removed = NumDefs.MonMap.fold (fun matched entries (ps, removed as acc) ->
         let n = List.length entries in
         if n < 2 then acc else
-        let rhs = MonMap.find (V [v]) eqs in
-        let size = w_size rhs in
-        if size <= 1 || size <= max_poly_monomials / n then acc else
+        let factors = List.map (fun v -> MonMap.find (V [v]) eqs) matched in
+        if not (regroup (max_poly_monomials / n) factors) then acc else
         let ms, c, removed =
           List.fold_left (fun (ms, c, removed) (key, rest, k) ->
               let removed = MonMap.add key () removed in
               if rest = [] then ms, k, removed else (V rest, k) :: ms, c, removed)
             ([], !/0, removed) entries in
-        (rhs, ms, c) :: ps, removed)
+        (factors, ms, c) :: ps, removed)
         groups ([], MonMap.empty) in
     if products = [] then [], vars else
       products, List.filter (fun (key, _) -> not (MonMap.mem key removed)) vars
@@ -824,9 +848,9 @@ let subst_general ?charge ~cmp_v eqs (vars, cst, loc) =
        | None ->
          loop (mk :: untouched_rev) touched_acc changed rest) in
   let products, vars = shared_factors eqs vars in
-  let initial = List.fold_left (fun acc (rhs, ms, c) ->
+  let initial = List.fold_left (fun acc (factors, ms, c) ->
       let cofactor = norm_w ~cmp_v (ms, c, loc) in
-      combine acc (reduce (product_w ?charge ~cmp_v loc [cofactor; rhs])))
+      combine acc (reduce (product_w ?charge ~cmp_v loc (cofactor :: factors))))
       ([], !/0, loc) products in
   loop [] initial (products <> []) vars
 
@@ -1145,7 +1169,7 @@ let subsort_w v w =
 (* Prefer a single variable on a positive side, e.g. [height = child+1].
    A change of pivot is a row operation on the whole solved system.
    Only degree-1 variable pivots enter the substitution. *)
-let repivot_subst ~cmp_v ~can_subst ~keep ~bvs eqs =
+let repivot_subst ?charge ~cmp_v ~can_subst ~keep ~bvs eqs =
   let change_pivot pivot (vars, cst, loc) current =
     (* Equal names already have the representative selected by the solver.
        Flipping an alias can rename a repeated result index on every pass. *)
@@ -1167,7 +1191,7 @@ let repivot_subst ~cmp_v ~can_subst ~keep ~bvs eqs =
       (* Never repivot an integer variable onto a rational or fractional term:
          substituting that binding would corrupt every other integer row. *)
       if not (subsort_w v rhs) then current else
-      let others = VarMap.map (subst_one ~cmp_v (V [v], rhs))
+      let others = VarMap.map (subst_one ?charge ~cmp_v (V [v], rhs))
           (VarMap.remove pivot current) in
       VarMap.add v rhs others in
     let vars, cst, _ = norm_by_lcd equation in
@@ -2842,7 +2866,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     List.partition (fun (v, _) -> not (VarSet.mem v keep)) rows in
   let can_subst v =
     not (VarSet.mem v avoid) && (keep_uni || not (q.uni_v v)) in
-  let eqs = repivot_subst ~cmp_v ~can_subst ~keep ~bvs (varmap_of_assoc eqs) in
+  let eqs = repivot_subst ?charge ~cmp_v ~can_subst ~keep ~bvs (varmap_of_assoc eqs) in
   let eqs_ok, held = VarMap.partition subsort_w eqs in
   let eqs_ok, excluded_ok = VarMap.partition (fun v _ -> can_subst v) eqs_ok in
   let held_sorted =

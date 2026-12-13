@@ -351,6 +351,7 @@ val integer_w : (mon * Num.num) list * Num.num * 'a -> bool
 val subsort_w :
   Defs.var_name -> (mon * Num.num) list * Num.num * 'a -> bool
 val repivot_subst :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
   can_subst:(Defs.VarMap.key -> bool) ->
   keep:Defs.VarSet.t ->
