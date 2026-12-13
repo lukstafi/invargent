@@ -918,7 +918,7 @@ numbers (or other sorts to come in the future).
   of the program.
 
   \item[\tmverbatim{-term\_abduction\_fail}] Limit on backtracking steps in
-  term joint abduction (default 4). Joint abduction combines results for all
+  term joint abduction (default 10). Joint abduction combines results for all
   branches of the constraints.
 
   \item[\tmverbatim{-no\_alien\_prem}] Do not include alien (e.g. numerical)
@@ -976,16 +976,16 @@ numbers (or other sorts to come in the future).
   check without a verdict.
 
   \item[\tmverbatim{-num\_abduction\_fail}] Limit on backtracking steps in
-  numerical joint abduction (default 10).
+  numerical joint abduction (default 20).
 
   \item[\tmverbatim{-affine\_penalty}] How much to penalize an abduction
-  candidate inequality for containing a constant term (default 4). Too small a
+  candidate inequality for containing a constant term (default 3). Too small a
   value may lead to divergence, e.g. in some examples abduction will pick an
   answer $a + 1$, which in the following step will force an answer $a + 2$,
   then $a + 3$, etc.
 
   \item[\tmverbatim{-reward\_constrn}] How much to reward introducing a
-  constraint on so-far unconstrained varialbe, or penalize if negative
+  constraint on a so-far unconstrained variable, or penalize if negative
   (default 2).
 
   \item[\tmverbatim{-complexity\_penalty}] How much to penalize an abduction
@@ -1045,7 +1045,7 @@ numbers (or other sorts to come in the future).
   inequalities over integer indices. After clearing denominators, the search
   can drop an inequality whose violation cannot exceed one.
 
-  \item[\tmverbatim{-disjelim\_rotations}] Disjunction elimination: check
+  \item[\tmverbatim{-postcond\_rotations}] Disjunction elimination: check
   coefficients from $1 / N$ (default 3). Numerical disjunction elimination is
   performed by approximately finding the convex hull of the polytopes
   corresponding to disjuncts. A step in an exact algorithm involves rotating a
@@ -1056,14 +1056,14 @@ numbers (or other sorts to come in the future).
 
   \item[\tmverbatim{-postcond\_opti\_limit}] Limit the number of atoms $x =
   \min (a, b)$, $x = \max (a, b)$ in (intermediate and final) postconditions
-  (default 4). Unfortunately, inference time is exponential in the number of
+  (default 5). Unfortunately, inference time is exponential in the number of
   atoms of this form. The final postconditions usually have few of these
   atoms, but a greater number is sometimes needed in the intermediate steps of
   the main loop.
 
   \item[\tmverbatim{-postcond\_subopti\_limit}] Limit the number of atoms
   $\min (a, b) \leqslant x$, $x \leqslant \max (a, b)$ in (intermediate and
-  final) postconditions (default 4). Unfortunately, inference time is
+  final) postconditions (default 5). Unfortunately, inference time is
   exponential in the number of atoms of this form. The final postconditions
   usually have few of these atoms, but a greater number is sometimes needed in
   the intermediate steps of the main loop.

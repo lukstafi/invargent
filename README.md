@@ -50,6 +50,7 @@ dune build @install     # build only the executable (without ounit2)
 dune test               # run the tests, one worker process per processor
 dune install            # optionally, install invargent into the current opam switch
 dune build @pdf         # build doc/invargent-manual.pdf and check the frozen design document
+dune build @manual-check # replay the manual's CLI transcripts and check numeric defaults against -help
 dune build @paper       # rebuild doc/icfp27/paper.pdf and its numbers from bench/results (needs Python 3 and the TeX packages below)
 dune build @paper-check # check the same build in a sandbox without updating the draft files
 dune build @doc-private # build the API documentation and module index into _build/default/_doc/_html with odoc warnings fatal
@@ -57,6 +58,8 @@ dune clean              # remove the build directory
 ```
 
 Edit the [manual](doc/invargent-manual.tex) in LaTeX. `dune build @pdf` runs LuaLaTeX through `latexmk` so readers can copy the Unicode symbols in code examples. The advisory `Paper check` workflow uploads `invargent-manual.pdf` as the `invargent-manual` artifact. The [design document](doc/invargent.pdf) describes the 2015 solver with amendments from December 2026 on orders, lattices, written type schemes and the iteration schedule. `@pdf` checks [its source](doc/invargent.tex) with pdfLaTeX in a sandbox and leaves the archived PDF in place.
+
+The opt-in `@manual-check` uses Python 3, OCaml, Z3 and a `timeout` command with `-k` support on your path.
 
 The paper's two aliases run pdfLaTeX through `latexmk`. Together with `@pdf`, they need these packages on top of TeX Live's `scheme-basic`:
 

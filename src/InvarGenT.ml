@@ -339,8 +339,8 @@ let cli_options () =
     "<penalty> How much to penalize an abduction candidate inequality for \
      containing a constant term (default 3)";
     "-reward_constrn", Arg.Set_int SearchConfig.reward_constrn,
-    "<reward> How much to reward introducing a constraint on so-far \
-     unconstrained varialbe, or penalize if negative (default 2)";
+    "<reward> How much to reward introducing a constraint on a so-far \
+     unconstrained variable, or penalize if negative (default 2)";
     "-complexity_penalty", Arg.Set_float SearchConfig.complexity_penalty,
     (Printf.sprintf
        "<coefficient> How much to penalize for complexity; the coefficient of either \
