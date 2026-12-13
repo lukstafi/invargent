@@ -293,9 +293,9 @@ let prune_redund (env : NumEnv.t) ?(allow_weakening = false) ~cmp_v ~cmp_w
   let ineqn =
     if cands = [] then []
     else
-      let cap = binary_extrema_cap env.knobs.search_max_rows in
-      let split_optis = dedup_extrema ~cmp_v ~cap (g_optis @ optis)
-      and split_suboptis = dedup_extrema ~cmp_v ~cap (g_suboptis @ suboptis) in
+      (* The guard reaches this split without passing through the solver. *)
+      let split_optis = dedup_extrema (g_optis @ optis)
+      and split_suboptis = dedup_extrema (g_suboptis @ suboptis) in
       let opti_subopti =
         NumEnv.case_split env "prune_redund.atoms" ~cmp_v ~intro_cho_ineq:true
           split_optis split_suboptis in
@@ -322,9 +322,6 @@ let prune_redund (env : NumEnv.t) ?(allow_weakening = false) ~cmp_v ~cmp_w
     try
       let eqs, ineqs, opts, subs =
         solve ~charge ~cnj:(guard @ source) ~cmp_v ~cmp_w uni_v in
-      let cap = binary_extrema_cap env.knobs.search_max_rows in
-      let opts = dedup_extrema ~cmp_v ~cap opts
-      and subs = dedup_extrema ~cmp_v ~cap subs in
       implies ~charge ~cmp_v ~cmp_w uni_v eqs ineqs opts subs eqn ineqn opt sub
     with
     | Terms.Contradiction _ -> true

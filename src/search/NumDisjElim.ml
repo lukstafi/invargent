@@ -173,9 +173,6 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                let holds w =
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
-           let cap = binary_extrema_cap knobs.search_max_rows in
-           let split_optis = dedup_extrema ~cmp_v ~cap optis
-           and split_suboptis = dedup_extrema ~cmp_v ~cap suboptis in
            let regions = map_some
              (fun opti_subopti ->
                 try
@@ -209,7 +206,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                       dummy_loc opti_subopti in
                   raise (Terms.NoAnswer (Num_sort, case_split_limit_msg, None, loc)))
              (NumEnv.case_split env "disjelim.choices" ~cmp_v ~intro_cho_ineq:true
-                split_optis split_suboptis) in
+                optis suboptis) in
            if regions = [] then None else Some (regions, optis, suboptis)
          with Terms.Contradiction _ -> None)
       brs) in

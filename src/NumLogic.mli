@@ -563,16 +563,7 @@ val choice_arm_picks_cost : 'a list list -> int option
 val choice_expansion_cost : 'a list list -> int option
 val charge_choice_arms :
   cost:('a -> int option) -> charge:(int -> unit) -> 'a -> unit
-val binary_extrema_cap : int -> int
-val dedup_extrema :
-  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  cap:int ->
-  (((mon * Num.num) list * Num.num * Defs.loc) *
-   ((mon * Num.num) list * Num.num * Defs.loc))
-  list ->
-  (((mon * Num.num) list * Num.num * Defs.loc) *
-   ((mon * Num.num) list * Num.num * Defs.loc))
-  list
+val dedup_extrema : (w * w) list -> (w * w) list
 val choices :
   cost:(w_atom list list list -> int option) ->
   charge:(int -> unit) ->

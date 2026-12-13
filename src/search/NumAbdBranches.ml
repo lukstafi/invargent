@@ -310,9 +310,6 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
            let eqn, ineqn, optis, suboptis = split_flatten ~cmp_v concl in
            let concl = List.map (subst_w ~cmp_v d_eqs) eqn, ineqn, optis, suboptis in
            let contr_exc = ref None in
-           let cap = binary_extrema_cap knobs.search_max_rows in
-           let split_optis = dedup_extrema ~cmp_v ~cap d_optis
-           and split_suboptis = dedup_extrema ~cmp_v ~cap d_suboptis in
            let res = map_some
                (fun opti_subopti ->
                   let o_eqn, o_ineqn, _, _ = split_formula opti_subopti in
@@ -332,7 +329,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                     None)
                (choices ~cost:choice_arm_picks_cost
                   ~charge:(NumEnv.search_row_charge env "abd_branches.choices")
-                  ~cmp_v ~intro_cho_ineq:true split_optis split_suboptis) in
+                  ~cmp_v ~intro_cho_ineq:true d_optis d_suboptis) in
            if ctx.nodeadcode && res = [] && !contr_exc <> None
            then (ctx.flags.deadcode <- true; raise (unsome !contr_exc))
            else res

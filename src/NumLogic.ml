@@ -123,6 +123,40 @@ let compare_w (vars1, cst1, _) (vars2, cst2, _) =
   else compare_comb vars1 vars2
 
 module WSet = Set.Make (struct type t = w let compare = compare_w end)
+module WPairMap = Map.Make (struct
+    type t = w * w
+    let compare (a1, b1) (a2, b2) =
+      let c = compare_w a1 a2 in
+      if c <> 0 then c else compare_w b1 b2
+  end)
+
+(* Order only the keys. The first pair supplies the arm order and source
+   spans, while duplicate pairs can contribute more calls to a diagnostic. *)
+let dedup_extrema = function
+  | [] | [_] as pairs -> pairs
+  | pairs ->
+    let merge_guards ((mons, cst, loc) as arm) (_, _, other_loc) =
+      if other_loc.call_guards = [] then arm
+      else
+        let call_guards = (loc_union loc other_loc).call_guards in
+        if call_guards = loc.call_guards then arm
+        else mons, cst, { loc with call_guards } in
+    let rec keep seen acc = function
+      | [] -> List.rev_map (!) acc
+      | ((a, b) as pair) :: rest ->
+        let key = if compare_w a b <= 0 then pair else b, a in
+        match WPairMap.find_opt key seen with
+        | None ->
+          let retained = ref pair in
+          keep (WPairMap.add key retained seen) (retained :: acc) rest
+        | Some retained ->
+          let first, second = !retained in
+          let a, b = if compare_w first a = 0 then a, b else b, a in
+          let first' = merge_guards first a and second' = merge_guards second b in
+          if first' != first || second' != second then retained := first', second';
+          keep seen acc rest in
+    keep WPairMap.empty [] pairs
+
 let add_to_wset l ws = List.fold_right WSet.add l ws
 let wset_of_list l = List.fold_right WSet.add l WSet.empty
 let wset_of_map f l =
@@ -1568,6 +1602,8 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       | _ -> true) suboptis in
   let ineqs, implicits = proj ineqs (more_implicits @ !eqs_implicits)
       (keep_one_nonredund ~index:affine_empty (round_rows (more_ineqn @ ineqn))) in
+  (* Substitution can make previously distinct extrema coincide. *)
+  let optis = dedup_extrema optis and suboptis = dedup_extrema suboptis in
   
   (solved_eqs, ineqs, optis, suboptis), eqn0, ineqn0, WSet.elements (wset_of_list implicits),
   !quant_viol_cnj, (optis1, more_ineqn)
@@ -1875,32 +1911,6 @@ let charge_choice_arms ~cost ~charge arms =
   | Some 0 -> ()
   | Some amount -> charge amount
   | None -> charge (-1)
-
-(* Smallest number of binary extrema whose cumulative expansion exceeds [limit]. *)
-let binary_extrema_cap limit =
-  let rec go n prod total =
-    if prod > max_int / 2 then n + 1
-    else
-      let next = prod * 2 in
-      if next > max_int - total || total + next > limit then n + 1
-      else go (n + 1) next (total + next) in
-  go 0 1 0
-
-(* Remove structurally identical extrema (including swapped arms) while
-   preserving order. Once [cap] unique extrema are collected, append the
-   remaining tail unchanged so no atom is silently dropped while avoiding
-   quadratic pair scanning on oversized inputs. *)
-let dedup_extrema ~cmp_v ~cap pairs =
-  let same (a1, b1) (a2, b2) =
-    (equal_w ~cmp_v a1 a2 && equal_w ~cmp_v b1 b2) ||
-    (equal_w ~cmp_v a1 b2 && equal_w ~cmp_v b1 a2) in
-  let rec go count seen acc = function
-    | [] -> List.rev acc
-    | p :: rest when count >= cap -> List.rev_append acc (p :: rest)
-    | p :: rest ->
-      if List.exists (same p) seen then go count seen acc rest
-      else go (count + 1) (p :: seen) (p :: acc) rest in
-  go 0 [] [] pairs
 
 let choices ~cost ~charge ~cmp_v ~intro_cho_ineq optis suboptis =
   let arms = choice_arms ~cmp_v ~intro_cho_ineq optis suboptis in
