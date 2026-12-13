@@ -1292,6 +1292,17 @@ let tests = "NumLogic" >::: [
       ("mixed negation_elim must not mention variable i from the unsat guard: " ^
        Format.asprintf "%a" pr_formula mixed_ans)
       (not (VarSet.mem i (fvs_formula mixed_ans))));
+  "negation_elim orders rows by the refined pivot order (#322)" >:: (fun () ->
+    let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n") in
+    let q = make_q ~unis:[i; n] [i; n] in
+    let cmp_v, cmp_w =
+      Invargent_search.NumNeg.negation_order q ~bvs:(VarSet.singleton n) in
+    let row v = flatten_term ~cmp_v dummy_loc (Lin (1, 1, v)) in
+    let ri = row i and rn = row n in
+    assert_bool "the quantifier order puts the n row first"
+      (order_rows (make_cmp q) rn ri < 0);
+    assert_bool "only i is outside bvs, so it pivots first" (cmp_v i n < 0);
+    assert_bool "the i row must precede the n row" (cmp_w ri rn < 0));
   "negation_elim_pre_solved ranks refutations before broken arms (#605)" >:: (fun () ->
     let arm premise conclusion =
       let prem = numeric_formula premise in

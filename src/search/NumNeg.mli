@@ -25,6 +25,12 @@ val sparse_separating_guard :
   accept:(NumDefs.term list -> 'a option) ->
   Defs.loc -> 'a option
 
+(** Eliminate universals outside [bvs] first. Order rows by their leading
+    monomials under the same variable order. *)
+val negation_order :
+  Defs.quant_ops -> bvs:Defs.VarSet.t ->
+  (Defs.var_name -> Defs.var_name -> int) * (NumLogic.w -> NumLogic.w -> int)
+
 (** The optional state solves the simplified [cell]. Each [premise]
     bound must hold in the original forbidden branch. Equivalent bounds
     inside that branch can exclude different live arms. *)
