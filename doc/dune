@@ -12,6 +12,22 @@
  (action
   (run python3 -B -W error::ResourceWarning test_check_api_index.py)))
 
+(rule
+ (alias manual-check)
+ (deps
+  (universe)
+  (sandbox always)
+  ../examples/avl_tree.gadt
+  ../examples/binary_upper_bound.gadt
+  ../examples/flatten_septs.gadt
+  ../examples/liquid_bsearch2_harder4_annotated_inplace.gadt
+  ../examples/liquid_simplex_step_3a.gadt
+  ../examples/non_pointwise_leq.gadt
+  ../examples/pointwise_zip2_harder.gadt)
+ (action
+  (run python3 -B %{dep:verify-tutorial.py} %{dep:invargent-manual.tex}
+   %{exe:../src/Main.exe})))
+
 ; No targets, so @all still works without TeX. Rebuild on request so a
 ; deleted manual reappears. The frozen design PDF stays as checked in.
 (rule
