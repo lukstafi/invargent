@@ -86,7 +86,7 @@ let aggregate_result_caps (env : NumEnv.t) ~cmp_v ~uni_v ~result_indices ~param_
     let bounds = map_some (fun (vars, _, _ as row) ->
         if w_has_nonlinear row || not (VarSet.subset (VarSet.remove v (fvs_w row)) param_bvs) then None
         else try
-          let a = List.assoc [v] vars in
+          let a = List.assoc (Coord.of_var v) vars in
           Some (mult (minus_num (!/1 // abs_num a)) row)
         with Not_found -> None) faces in
     match bounds with
@@ -109,15 +109,15 @@ let aggregate_result_caps (env : NumEnv.t) ~cmp_v ~uni_v ~result_indices ~param_
     let last a b = match a = value, b = value with
       | true, false -> 1 | false, true -> -1 | _ -> cmp_v a b in
     let maximum direction =
-      let definition = diff ~cmp_v:last ([[value], !/1], !/0, dummy_loc) (norm_w ~cmp_v:last direction) in
+      let definition = diff ~cmp_v:last ([Coord.of_var value, !/1], !/0, dummy_loc) (norm_w ~cmp_v:last direction) in
       let upper (eqs, ineqs) = match subst_w ~cmp_v eqs direction with
         | [], c, _ -> c
         | _ ->
           let solved, bounds, _, _ = solve ~eqn:(definition :: unsubst eqs)
               ~ineqn:(unsolve ineqs) ~cmp_v:last ~cmp_w:(order_rows last) uni_v in
-          if MonMap.mem [value] solved then
-            match MonMap.find [value] solved with [], c, _ -> c | _ -> raise Not_found
-          else fst (CombMap.find [] (snd (MonMap.find [value] bounds))) in
+          if MonMap.mem (Coord.of_var value) solved then
+            match MonMap.find (Coord.of_var value) solved with [], c, _ -> c | _ -> raise Not_found
+          else fst (CombMap.find [] (snd (MonMap.find (Coord.of_var value) bounds))) in
       try match List.map upper polytopes with
         | [] -> None | u :: us -> Some (List.fold_left max_num u us)
       with Not_found -> None in
@@ -693,9 +693,9 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
       concat_map (fun (vars, _, lc as face) -> match vars with
         | [] | [_] -> []
         | _ -> concat_map (function
-            | [v], k when VarSet.mem v target_vs ->
+            | V [v], k when VarSet.mem v target_vs ->
               map_some (fun (sign, c) ->
-                if sign_num k = sign then Some (([[v], k], abs_num k */ c, lc), face)
+                if sign_num k = sign then Some (([Coord.of_var v, k], abs_num k */ c, lc), face)
                 else None) thresholds
             | _ -> []) vars) affine_faces in
   (* A bound deferred by the face search can also occur verbatim in a

@@ -188,7 +188,7 @@ module Make
         | exn ->
           keep_split_failure (); raise exn in
     match
-      (try run NumEnv.Direct (fun _ -> NumDefs.MonMap.empty)
+      (try run NumEnv.Direct (fun _ -> NumLogic.MonMap.empty)
        with Suspect _ as first ->
          let exhausted = ref false in
          let first_flags = NumEnv.save_flags ctx in
@@ -236,13 +236,13 @@ module Make
                      NumLogic.satisfiable_case_charged
                        ~charge:(NumEnv.search_row_charge env "abd.retry_constants")
                        (fun _ _ -> true) cnj in
-                   Some (NumDefs.MonMap.filter (fun m (vs, _, _) ->
-                       match NumDefs.Mon.as_var m with
+                   Some (NumLogic.MonMap.filter (fun m (vs, _, _) ->
+                       match NumLogic.Coord.as_var m with
                        | Some v -> vs = [] && VarSet.mem v vars
                        | None -> false) eqs))) in
          let global = match constants used given with
            | None -> give_up () | Some fixed -> fixed in
-         let result = if NumDefs.MonMap.is_empty global then None else
+         let result = if NumLogic.MonMap.is_empty global then None else
              retry NumEnv.Const_global (fun _ -> global) in
          match result with
          | Some answer -> answer
@@ -255,8 +255,8 @@ module Make
                if supplied = [] then None else
                  match constants (NumDefs.fvs_formula d) (given @ d @ supplied) with
                  | Some fixed
-                   when not (NumDefs.MonMap.for_all
-                               (fun m _ -> NumDefs.MonMap.mem m global) fixed) ->
+                   when not (NumLogic.MonMap.for_all
+                               (fun m _ -> NumLogic.MonMap.mem m global) fixed) ->
                    Some (d, fixed)
                  | _ -> None) (Lazy.force guards) in
            if local = [] then give_up ();

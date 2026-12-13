@@ -1582,7 +1582,7 @@ let c4_validate_memo_tests =
       (* 1. NumEnv.case_split converts Rows exhaustion into case_split_limit_msg,
             while letting Expansion, Enumeration, and Unbounded propagate with
             their cause intact. *)
-      let w_var name = [[iv name], Num.num_of_int 1], Num.num_of_int 0, loc in
+      let w_var name = [NumLogic.Coord.of_var (iv name), Num.num_of_int 1], Num.num_of_int 0, loc in
       let optis = [w_var "a", w_var "b"; w_var "c", w_var "d"] in
       let tight_env = {
         NumEnv.default_env with
@@ -1610,7 +1610,7 @@ let c4_validate_memo_tests =
         [NumDefs.Expansion; NumDefs.Enumeration; NumDefs.Unbounded];
       (* 2. NumSort.abd still converts Rows exhaustion into abd_projection_limit_msg
             and debits projection_exhausted, while propagating Expansion (on a real
-            65x65 product) without converting it or debiting projection_exhausted. *)
+            nested product) without converting it or debiting projection_exhausted. *)
       let exhausted = ref 0 in
       let guard = Some {
           NumEnv.spend_work = (fun _ _ -> ());
@@ -1650,8 +1650,9 @@ let c4_validate_memo_tests =
       let xs = List.init 65 (fun i -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "x%d" i)))
       and ys = List.init 65 (fun j -> Lin (1, 1, VNam (Num_sort, Printf.sprintf "y%d" j))) in
       let prod65 = Mul [Add xs; Add ys] in
-      let exp_brs = [false, [], [], [Leq (Cst (0, 1), prod65, loc)]] in
-      let exp_bvs = NumDefs.fvs_term prod65 in
+      let nested = Mul [Add (prod65 :: xs); Add ys] in
+      let exp_brs = [false, [], [], [Leq (Cst (0, 1), nested, loc)]] in
+      let exp_bvs = NumDefs.fvs_term nested in
       let exp_call = mk_abd_call ~bvs:exp_bvs () in
       exhausted := 0;
       match Normal_sort.abd ~settings empty_q exp_call ~discard:[] ~negatives:[] exp_brs with

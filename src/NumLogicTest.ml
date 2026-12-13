@@ -360,6 +360,212 @@ let quadratic_cycle () =
       | [Eq (_, term, _)] -> term | _ -> assert false) terms in
   [v "i"; v "j"], numeric_formula "0≤j", [field ["i + -1"; "j + -2 i + 1"]]
 
+let product_tests =
+  let x i = VId (Num_sort, i) and y i = VId (Num_sort, 100 + i) in
+  let lin v = Lin (1, 1, v) in
+  let sum n v = Add (List.init n (fun i -> lin (v i))) in
+  let xs = sum 65 x and ys = sum 65 y in
+  let product = Mul [xs; ys] in
+  (* The solver pivots on z, then a, b and c, before the sums' variables. *)
+  let z = lin (x 203) and a = lin (x 202) and b = lin (x 201) and c = lin (x 200) in
+  let zero = Cst (0, 1) and one = Cst (1, 1) in
+  let eq t u = Eq (t, u, dummy_loc) in
+  let flat t = flatten_term ~cmp_v:compare dummy_loc t in
+  let compact = function
+    | [(P _ as m), k], c, _ when Num.sign_num c = 0 -> m, k
+    | w -> assert_failure (Format.asprintf "expected a single product in %a" pr_w w) in
+  let expanded n (ms, _, _) =
+    assert_equal ~printer:string_of_int n (List.length ms);
+    assert_bool "expected plain monomials" (List.for_all (function
+        | V _, _ -> true | _ -> false) ms) in
+  let ws = sum 65 (fun i -> x (i - 100)) in
+  let distribution label lhs rhs more =
+    label >:: (fun () ->
+      let goal = eq z (Mul (a :: b :: more)) in
+      let tail = List.map (fun t -> if t = b then rhs else t) more in
+      let check state =
+        assert_bool "lost the original product" (implies_cnj state [goal]);
+        assert_bool "lost the substituted product"
+          (implies_cnj state [eq z (Mul (lhs :: rhs :: tail))]);
+        if List.mem c more then
+          let state = satisfiable_exn ~state [eq c ws] in
+          assert_bool "lost the third factor"
+            (implies_cnj state [eq z (Mul [lhs; rhs; ws]); goal]) in
+      let facts = [goal; eq a lhs; eq b rhs] in
+      check (List.fold_left (fun state fact -> satisfiable_exn ~state [fact])
+               empty_state facts);
+      check (satisfiable_exn facts)) in
+  [
+    "preserve source-order cancellation and the old expansion boundary" >:: (fun () ->
+      expanded 4096 (flat (Mul [sum 64 x; sum 64 y]));
+      let plus = Add [a; b] and minus = Add [a; scale_term (-1) 1 b] in
+      let zs = sum 64 x and ws = sum 32 y in
+      let check factors =
+        let t = Mul factors in
+        let w = flat t in
+        expanded 4096 w;
+        assert_bool "agrees with expanded polynomial"
+          (NumDefs.MonMap.equal Num.eq_num (fst (poly_of_term t))
+             (fst (poly_of_term (expand_w w)))) in
+      check [plus; minus; zs; ws];
+      check [minus; plus; ws; zs];
+      let canonical = flat (Mul [plus; minus; zs; ws]) in
+      assert_equal canonical (flat (Mul [zs; ws; plus; minus])));
+
+    "canonical keys, state round trip and cancellation" >:: (fun () ->
+      let other = Mul [Add [Mul [scale_term (-2) 1 ys; scale_term (-1) 2 xs]]] in
+      let row = flat other in
+      let m, k = compact row in
+      assert_equal (compact (flat product)) (m, k);
+      assert_equal row (flat (expand_w row));
+      let changed = Mul [Add [xs; lin (x 0)]; ys] in
+      let n, _ = compact (flat changed) in
+      assert_equal 2 (Coord.degree m);
+      assert_bool "same variables and degree do not imply equality"
+        (cmp_mon compare m n <> 0 && Coord.compare m n <> 0);
+      assert_equal 2 (WSet.cardinal (wset_of_list [row; flat product; flat changed]));
+      let state = satisfiable_exn [eq a product] in
+      assert_bool "nonlinear state" (state_has_nonlinear state);
+      let rekeyed = rekey_state ~cmp_v:compare ~cmp_w:(order_rows compare) state in
+      let restored = satisfiable_exn (formula_of_state rekeyed) in
+      let shared = satisfiable_exn ~state:restored [eq b other] in
+      assert_bool "cancel shared product" (implies_cnj shared [eq a b]);
+      let shifted = [eq b (Add [product; one]); eq a b] in
+      List.iter (function
+          | Aux.Left (Terms.Contradiction (Num_sort, _, _, _)) -> ()
+          | _ -> assert_failure "expected the residual numeric contradiction 0 = 1")
+        [satisfiable ~state:restored shifted; satisfiable (eq a product :: shifted)];
+      let extrema = MonMap.empty, MonMap.empty, [row, flat a], [flat b, row] in
+      assert_equal ([], [], [row, flat a], [flat b, row])
+        (split_flatten ~cmp_v:compare (formula_of_state extrema));
+      let cube = Mul [a; ys; xs] in
+      let mon, _ = compact (flat cube) in
+      assert_equal 3 (Coord.degree mon);
+      assert_equal (flat cube) (flat (Mul [product; a]));
+      assert_equal (flat cube) (flat (expand_w (flat cube))));
+
+    "factor substitutions, renaming and incremental pivots" >:: (fun () ->
+      let row = flat product in
+      let kill n = monmap_of_assoc (List.init n (fun i -> Coord.of_var (x i), flat zero)) in
+      assert_bool "zero factor" (zero_p (subst_w ~cmp_v:compare (kill 65) row));
+      let small = subst_w ~cmp_v:compare (kill 64) row in
+      expanded 65 small;
+      assert_bool "shrunk factor distributes"
+        (equal_w ~cmp_v:compare small (flat (Mul [lin (x 64); ys])));
+      let changed = subst_one ~cmp_v:compare (Coord.of_var (x 0), flat b) row in
+      let renamed = rename_w ~cmp_v:compare (VarMap.singleton (x 0) (x 201)) row in
+      assert_equal (compact changed) (compact renamed);
+      assert_bool "new support"
+        (not (VarSet.mem (x 0) (fvs_w changed)) && VarSet.mem (x 201) (fvs_w changed));
+      let cancel = Add [xs; scale_term (-1) 1 (lin (x 201))] in
+      let subst = VarMap.singleton (x 0) (x 201) in
+      let reduced = rename_w ~cmp_v:compare subst (flat (Mul [cancel; ys])) in
+      assert_bool "non-injective renaming cancels within a factor"
+        (equal_w ~cmp_v:compare reduced (flat (Mul [sum 64 (fun i -> x (i+1)); ys])));
+      let state = satisfiable_exn [eq a product] in
+      let zeros = List.init 65 (fun i -> eq (lin (x i)) zero) in
+      assert_bool "incremental solve touches product on RHS"
+        (implies_cnj (satisfiable_exn ~state zeros) [eq a zero]));
+
+    distribution "incremental distribution keeps the original equation" xs ys [];
+    distribution "incremental distribution of a compact RHS" (sum 2 x) (Mul [ys; ws]) [];
+    distribution "incremental distribution of a repeated variable" (sum 2 x) ys [b];
+    distribution "incremental distribution with a common monomial" xs ys [c];
+
+    "extract a repeated common monomial including a constant quotient" >:: (fun () ->
+      let g = Mul [c; c] in
+      let terms = List.init 65 (fun i -> Mul [g; lin (x i)]) in
+      let distributed = Mul [Add (g :: terms); ys] in
+      assert_equal (compact (flat (Mul [g; Add [xs; one]; ys])))
+        (compact (flat distributed)));
+
+    "repivoting spends the substitution budget" >:: (fun () ->
+      let facts = [eq b (NumDefs.diff c xs); eq a (Mul [c; c])] in
+      let run n =
+        separate_subst_charged ~charge:(row_charge (Some n)) empty_q
+          ~bvs:(VarSet.singleton (x 201)) ~apply:true facts in
+      assert_raises (Projection_limit Rows) (fun () -> ignore (run 1));
+      let _, sb, _ = run 8192 in
+      assert_bool "repivoted the linear variable" (VarMap.mem (x 200) sb));
+
+    "squaring a compact product doubles its retained terms" >:: (fun () ->
+      let square row = mul_w ~cmp_v:compare row row in
+      let rec check count row =
+        match compact row with
+        | P (_, fs), _ ->
+          assert_equal count (List.length fs);
+          if count = 32 then
+            assert_raises (Projection_limit Expansion) (fun () -> ignore (square row))
+          else check (count * 2) (square row)
+        | _ -> assert_failure "expected compact square" in
+      check 2 (flat product));
+
+    "substitution spends the row budget on retained terms" >:: (fun () ->
+      let state = satisfiable_exn [eq a xs; eq b ys] in
+      let check state t =
+        assert_raises (Projection_limit Rows) (fun () ->
+            ignore (satisfiable ~max_rows:1 ~state [eq t zero])) in
+      check empty_state product;
+      check state (Mul [a; b]));
+
+    "stop substituting as soon as one factor exceeds its budget" >:: (fun () ->
+      let first = Add [Mul [a; a; xs]; one] in
+      let row = flat (Mul [first; ys]) in
+      (* Each of 65 terms contributes 78 distinct monomials after squaring. *)
+      let rhs = flat (sum 12 y) in
+      let sb = MonMap.singleton (Coord.of_var (x 202)) rhs in
+      (* The 53rd expansion crosses 4,096 terms. A delayed size check
+         would instead hit the row budget on the 54th square. *)
+      let charge = row_charge (Some 7700) in
+      assert_raises (Projection_limit Expansion) (fun () ->
+          ignore (subst_w ~charge ~cmp_v:compare sb row)));
+
+    "scope, exact projection and residual classification" >:: (fun () ->
+      let u = y 17 in
+      let q = {empty_q with uni_v = ((=) u)} in
+      let first v w =
+        let c = compare (w = u) (v = u) in if c = 0 then compare v w else c in
+      List.iter (fun size ->
+          let goal = [eq a (Mul [sum size x; sum size y])] in
+          ignore (holds ~cmp_v:(fun v w -> first w v) q VarSet.empty empty_state goal);
+          (match holds ~cmp_v:first q VarSet.empty empty_state goal with
+           | exception Terms.Contradiction (Num_sort, "Quantifier violation (numeric equation)", _, _) -> ()
+           | _ -> assert_failure "missed universal in the second factor");
+          let _, held = abductive_holds ~cmp_v:first q ~bvs:(VarSet.singleton u) empty_state goal in
+          assert_bool "held equation mentions the universal" (VarSet.mem u (fvs_formula held)))
+        [64; 65];
+      let goal = [eq product one] in
+      assert_raises Nonlinear_elimination (fun () ->
+          ignore (project_exists ~vars:(VarSet.singleton u) goal));
+      let sb, _, residual, classified = separate_subst_classified empty_q ~apply:true goal in
+      assert_bool "no variable pivot" (VarMap.is_empty sb);
+      assert_bool "retained nonlinear equation"
+        (match classified with [Nonlinear_eq, _] -> true | _ -> false);
+      assert_bool "retained the original product" (implies_cnj (satisfiable_exn residual) goal));
+
+    "primitive content controls integrality" >:: (fun () ->
+      let left = sum 65 (fun i -> VId (Int_sort, i)) in
+      let right = sum 65 (fun i -> VId (Int_sort, i + 100)) in
+      let half = scale_term 1 2 left in
+      List.iter (fun t ->
+          let w = flat t in
+          ignore (compact w);
+          assert_equal ~printer:string_of_bool (term_sort t = Int_sort) (integer_w w);
+          assert_equal (integer_w w) (subsort_w (VId (Int_sort, 0)) w))
+        [Mul [left; right]; Mul [half; right]; Mul [half; scale_term 2 1 right];
+         Mul [left; ys]; Mul [left; left]]);
+
+    "bound the retained factors and reject recursive sums" >:: (fun () ->
+      let first = Add [Mul [sum 63 x; sum 64 y]; a] in
+      ignore (compact (flat (Mul [first; sum 63 x])));
+      let huge = Add [Mul [sum 64 x; sum 64 y]; a] in
+      let overflow = Add [Mul [Cst (max_int, 1); Lin (2, 1, x 0)]; sum 65 y] in
+      List.iter (fun t ->
+          assert_raises (Projection_limit Expansion) (fun () -> ignore (flat t)))
+        [Mul [first; sum 64 x]; Mul [huge; Add [b; one]];
+         Mul [Add [product; a]; Add [b; one]]; Mul [overflow; xs]]);
+  ]
+
 let tests = "NumLogic" >::: [
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
     let v = VNam (Int_sort, "i") and m = max_int in
@@ -3801,34 +4007,37 @@ let tests = "NumLogic" >::: [
   "#603: flatten a long sum without merging each prefix" >:: (fun () ->
     let n = 256 in
     let v i = VId (Int_sort, i) in
+    let key i = Coord.of_var (v i) in
     let terms = List.init n (fun i -> Lin (1, 1, v i)) in
     let comparisons = ref 0 in
     let cmp_v x y = incr comparisons; compare x y in
     let row = flatten_term ~cmp_v dummy_loc
         (Add (terms @ [Add [Lin (-1, 1, v 0); Cst (3, 1)]])) in
-    assert_equal (List.init (n-1) (fun i -> [v (i+1)], !/1), !/3, dummy_loc) row;
+    assert_equal (List.init (n-1) (fun i -> key (i+1), !/1), !/3, dummy_loc) row;
     assert_bool (Printf.sprintf "used %d variable comparisons" !comparisons)
       (!comparisons < 16 * n));
 
   "#603: a disjoint substitution shares the equation map" >:: (fun () ->
     let v i = VId (Int_sort, i) in
-    let eqs = MonMap.singleton [v 0] ([[v 1], !/1], !/0, dummy_loc) in
-    let sb = MonMap.singleton [v 2] ([], !/0, dummy_loc) in
+    let key i = Coord.of_var (v i) in
+    let eqs = MonMap.singleton (key 0) ([key 1, !/1], !/0, dummy_loc) in
+    let sb = MonMap.singleton (key 2) ([], !/0, dummy_loc) in
     let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
     assert_bool "untouched equations were rebuilt" (kept == eqs);
     assert_equal [] popped);
 
   "#603: colliding variable bits leave unrelated rows alone" >:: (fun () ->
     let v i = VId (Num_sort, i) in
-    let x = [v 1] and y = [v (1 + Sys.int_size)] in
-    let eqs = MonMap.singleton [v 0] ([y, !/1], !/0, dummy_loc) in
+    let key i = Coord.of_var (v i) in
+    let x = (key 1) and y = (key (1 + Sys.int_size)) in
+    let eqs = MonMap.singleton (key 0) ([y, !/1], !/0, dummy_loc) in
     let sb = MonMap.singleton x ([], !/5, dummy_loc) in
     let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
     assert_bool "a collision rewrote the map" (kept == eqs);
     assert_equal [] popped);
 
   "#603: fractional substitutions keep coefficients and the source span" >:: (fun () ->
-    let v i = [VId (Num_sort, i)] in
+    let v i = Coord.of_var (VId (Num_sort, i)) in
     let loc = at_guard_use dummy_loc dummy_loc in
     let x = v 0 and y = v 1 and z = v 2 in
     let half = Num.(!/1 // !/2) in
@@ -3847,38 +4056,42 @@ let tests = "NumLogic" >::: [
 
   "#603: pivots, factors and exact products pop in map order" >:: (fun () ->
     let v i = VId (Int_sort, i) in
+    let key i = Coord.of_var (v i) in
     let const i = [], !/i, dummy_loc in
-    let product i j = [v i; v j] in
+    let product i j = Coord.of_vars [v i; v j] in
     let row m = [m, !/1], !/0, dummy_loc in
     let last = Sys.int_size in
     let eqs = monmap_of_assoc
         ((product 300 300, const 9) ::
-         ([v 0], row (product 200 200)) ::
-         ([v 1], row (product 200 201)) ::
-         List.init last (fun i -> [v (i+2)], const (i+2))) in
+         (key 0, row (product 200 200)) ::
+         (key 1, row (product 200 201)) ::
+         List.init last (fun i -> key (i+2), const (i+2))) in
     let sb = monmap_of_assoc
-        [[v 200], const 2; product 200 201, const 7; [v 300], const 1;
-         [v (last-1)], const 0; [v last], const 0] in
+        [key 200, const 2; product 200 201, const 7; key 300, const 1;
+         key (last-1), const 0; key last, const 0] in
     let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
     assert_equal [const 8; const last; const (last-1)] popped;
-    assert_equal (const 4) (MonMap.find [v 0] kept);
-    assert_equal (const 7) (MonMap.find [v 1] kept);
+    assert_equal (const 4) (MonMap.find (key 0) kept);
+    assert_equal (const 7) (MonMap.find (key 1) kept);
     assert_equal last (MonMap.cardinal kept);
-    assert_equal (const (last+1)) (MonMap.find [v (last+1)] kept));
+    assert_equal (const (last+1)) (MonMap.find (key (last+1)) kept));
 
   "#603: a shared RHS updates a dense set of rows" >:: (fun () ->
     let v i = VId (Num_sort, i) in
+    let key i = Coord.of_var (v i) in
     let n = 2 * Sys.int_size in
     let eqs = monmap_of_assoc (List.init n (fun i ->
-        [v i], ([[v (n + i mod 2)], !/1], !/0, dummy_loc))) in
-    let sb = MonMap.singleton [v (n+1)] ([], !/5, dummy_loc) in
+        key i, ([key (n + i mod 2), !/1], !/0, dummy_loc))) in
+    let sb = MonMap.singleton (key (n+1)) ([], !/5, dummy_loc) in
     let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
     assert_equal [] popped;
     for i = 0 to n-1 do
-      let expected = if i mod 2 = 0 then MonMap.find [v i] eqs
+      let expected = if i mod 2 = 0 then MonMap.find (key i) eqs
         else [], !/5, dummy_loc in
-      assert_equal expected (MonMap.find [v i] kept)
+      assert_equal expected (MonMap.find (key i) kept)
     done);
+
+  "#600" >::: product_tests;
 
   "#149: polynomial substitution, cancellation, and whole-row re-solving" >:: (fun () ->
     (* Variable substitution distributes through products. *)
@@ -3930,19 +4143,19 @@ let tests = "NumLogic" >::: [
     let st_red = satisfiable_exn (numeric_formula "m * l = 1 ∧ m * i = 0 ∧ l = k + i") in
     assert_bool "m*l = 1 ∧ m*i = 0 ∧ l = k + i implies m*k = 1"
       (implies_cnj st_red (numeric_formula "m * k = 1"));
-    (* Exponential binomial expansion hits the cap before allocating huge polynomials. *)
+    (* Disjoint binomials charge 60 retained terms and skip Cartesian expansion. *)
     let rec mk_binomials idx acc =
       if idx = 0 then acc else
       let v = VNam (Int_sort, "n" ^ string_of_int idx) in
       mk_binomials (idx - 1) (NumDefs.Add [NumDefs.Lin (1, 1, v); NumDefs.Cst (1, 1)] :: acc) in
     let blowup = NumDefs.Mul (mk_binomials 30 []) in
     (match satisfiable ~max_rows:1 [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
-     | _ -> assert_failure "expected the row limit on 30-binomial expansion with max_rows=1"
+     | _ -> assert_failure "expected the row limit on 30-binomial storage with max_rows=1"
      | exception Projection_limit Rows -> ());
-    (* Without a row budget, the monomial cap is the limit reached. *)
-    (match satisfiable [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
-     | _ -> assert_failure "expected the expansion limit on uncapped 30-binomial expansion"
-     | exception Projection_limit Expansion -> ());
+    (match flatten_term ~cmp_v:compare dummy_loc blowup with
+     | [P ([], fs), _], _, _ -> assert_equal 30 (List.length fs)
+     | _ -> assert_failure "expected one coordinate with 30 factors");
+    ignore (satisfiable_exn [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)]);
     (match NumDefs.poly_of_term blowup with
      | _ -> assert_failure "expected the expansion limit on 30-binomial poly_of_term"
      | exception Projection_limit Expansion -> ()));

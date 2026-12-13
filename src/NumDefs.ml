@@ -222,19 +222,18 @@ let diff_poly t1 t2 =
 
 let is_zero_poly (mons, cst) = MonMap.is_empty mons && Num.sign_num cst = 0
 
-(* The factors of a product, each expanded on its own. [None] stands for
-   the zero polynomial. A sum expands its summands in full, because their
-   monomials can cancel. *)
-let rec poly_factors fs = function
+let rec fold_product f acc = function
   | Mul terms ->
     List.fold_left (fun acc t ->
-        match acc with
-        | None -> None
-        | Some fs -> poly_factors fs t) (Some fs) terms
-  | Add [t] -> poly_factors fs t
-  | t ->
+        Option.bind acc (fun a -> fold_product f a t)) (Some acc) terms
+  | Add [t] -> fold_product f acc t
+  | t -> f acc t
+
+(* Each factor expands on its own. A sum expands its summands in full,
+   because their monomials can cancel. *)
+let poly_factors = fold_product (fun fs t ->
     let p = poly_of_term t in
-    if is_zero_poly p then None else Some (p :: fs)
+    if is_zero_poly p then None else Some (p :: fs))
 
 (* The total degree of a polynomial, or -1 for zero. *)
 let poly_degree (mons, _ as p) =

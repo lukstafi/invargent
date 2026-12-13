@@ -561,23 +561,23 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
     let cand_vs = lazy (
       fvs_sep_w_formula (unsubst eqs, unsolve ineqs, optis, suboptis)) in
     let eqs_has_nonlin = lazy (
-      MonMap.exists (fun m rhs -> Mon.is_nonlin m || w_has_nonlinear rhs) eqs) in
+      MonMap.exists (fun m rhs -> Coord.is_nonlin m || w_has_nonlinear rhs) eqs) in
     let non_eq_state = lazy (
       if MonMap.is_empty ineqs && optis = [] && suboptis = [] then
         VarSet.empty, false
       else
         let vs =
           MonMap.fold (fun m (wl, wr) acc ->
-              let acc = VarSet.union (Mon.vars m) acc in
+              let acc = VarSet.union (Coord.vars m) acc in
               let add_af af a =
                 CombMap.fold (fun mons _ a ->
                     List.fold_left (fun a (m', _) ->
-                        VarSet.union (Mon.vars m') a) a mons) af a in
+                        VarSet.union (Coord.vars m') a) a mons) af a in
               add_af wr (add_af wl acc))
             ineqs VarSet.empty in
         let vs = List.fold_left (fun acc p -> VarSet.union (fvs_2w p) acc) vs optis in
         let vs = List.fold_left (fun acc p -> VarSet.union (fvs_2w p) acc) vs suboptis in
-        let hits_key = VarSet.exists (fun v -> MonMap.mem [v] eqs) vs in
+        let hits_key = VarSet.exists (fun v -> MonMap.mem (Coord.of_var v) eqs) vs in
         vs, hits_key) in
     let prem_check_eqs br_prem_vs br_prem_nonlin =
       let full_check () =
@@ -592,7 +592,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
           try
             let rel_eqs =
               VarSet.fold (fun v acc ->
-                  let key = [v] in
+                  let key = Coord.of_var v in
                   match MonMap.find_opt key eqs with
                   | None -> acc
                   | Some (rhs, _, _ as w) ->
@@ -600,7 +600,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                       List.fold_left (fun s (m, k) ->
                           if MonMap.mem m eqs then raise Unreduced;
                           match m with
-                          | [u] when k <>/ !/0 &&
+                          | V [u] when k <>/ !/0 &&
                                      not (VarSet.mem u br_prem_vs) &&
                                      not (VarSet.mem u non_eq_vs) ->
                             VarSet.add u s
@@ -944,7 +944,7 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       and br_vs = vars_of_map fvs_w (d_eqn @ d_ineqn @ c_eqn @ c_ineqn) in
       let int_rhs (vs, c, _) =
         is_integer_num c &&
-        List.for_all (fun (m, k) -> Mon.degree m <= 1 && is_integer_num k) vs in
+        List.for_all (fun (m, k) -> Coord.degree m <= 1 && is_integer_num k) vs in
       let check_branch (_, _, j_prem_vs, j_prem_nonlin, _, _, brs_n, _,
                         (_, _, (jd_eqn, jd_ineqn), _)) =
         if brs_n <> 1 || j_prem_nonlin then false
@@ -964,10 +964,10 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
                 ~cmp_v:elim_cmp_v ~cmp_w:elim_cmp_w (fun _ -> false) in
             let exact_witness =
               VarSet.for_all (fun h ->
-                  match MonMap.find_opt [h] p_eqs with
+                  match MonMap.find_opt (Coord.of_var h) p_eqs with
                   | Some rhs -> int_rhs rhs
                   | None ->
-                    match MonMap.find_opt [h] p_ineqs with
+                    match MonMap.find_opt (Coord.of_var h) p_ineqs with
                     | None -> true
                     | Some (wl, wr) -> CombMap.is_empty wl || CombMap.is_empty wr)
                 p_hidden in

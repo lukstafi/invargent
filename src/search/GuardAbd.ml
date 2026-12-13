@@ -981,12 +981,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
                     let k_unit = ref false in
                     Num.is_integer_num cst
                     && List.for_all (function
-                        | [v], c when v = k ->
+                        | NumLogic.V [v], c when v = k ->
                           if Num.eq_num (Num.abs_num c) (Num.num_of_int 1) then (
                             k_unit := true;
                             true)
                           else false
-                        | [v], c ->
+                        | NumLogic.V [v], c ->
                           Num.is_integer_num c
                           && var_sort v = Int_sort
                           && VarSet.mem v certified

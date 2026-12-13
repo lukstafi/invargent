@@ -66,6 +66,10 @@ val poly_of_term : term -> poly
 val add_poly : poly -> poly -> poly
 val scale_poly : Num.num -> poly -> poly
 val mul_poly : poly -> poly -> poly
+(** Visit the leaves of nested products in source order, stopping at [None]. *)
+val fold_product : ('a -> term -> 'a option) -> 'a -> term -> 'a option
+(** Greatest rational that divides a nonzero polynomial to integer coefficients. *)
+val poly_content : poly -> Num.num
 val integer_poly : poly -> bool
 val is_nonlinear_poly : poly -> bool
 (** Exact nonlinearity check. A product's degree is read from its factors

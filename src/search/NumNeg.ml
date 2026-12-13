@@ -81,7 +81,7 @@ let separating_guard_of_states (env : NumEnv.t) ~variables ~live ~forbidden_stat
       let assign values v =
         VarMap.add v (nearest_in_interval (coordinate_interval eqs bounds values v) (!/0)) values in
       let values = List.fold_left assign VarMap.empty names in
-      let vs = List.map (fun (v, a) -> [v], VarMap.find a values) (varmap_to_assoc normal) in
+      let vs = List.map (fun (v, a) -> Coord.of_var v, VarMap.find a values) (varmap_to_assoc normal) in
       expand_w (norm_w ~cmp_v:compare (vs, VarMap.find offset values, loc)) in
     (* All projected rows are homogeneous. A common rescaling turns finitely
        many strict violations into weak inequalities with unit margins. *)
@@ -154,7 +154,7 @@ let separating_guard_of_states (env : NumEnv.t) ~variables ~live ~forbidden_stat
         | [] -> accept (List.map model states)
         | cells :: rest ->
           let at_point point =
-            let vs = VarMap.fold (fun v a xs -> ([a], VarMap.find v point) :: xs) normal [[offset], !/1] in
+            let vs = VarMap.fold (fun v a xs -> (Coord.of_var a, VarMap.find v point) :: xs) normal [Coord.of_var offset, !/1] in
             let face = Leq (Cst (1, 1), expand_w (norm_w ~cmp_v:compare (vs, !/0, loc)), loc) in
             try fit grid (List.map (fun st -> satisfiable_exn ~state:st [face]) states) rest
             with Terms.Contradiction _ -> None in
@@ -177,7 +177,7 @@ let separating_guard_of_states (env : NumEnv.t) ~variables ~live ~forbidden_stat
               | Some form -> form | None -> raise Not_found) forbidden_cones in
           match accept faces with Some _ as guard -> guard | None ->
           let degrees cells = List.fold_left (fun n (eqs, _) ->
-              max n (VarSet.fold (fun v count -> if MonMap.mem [v] eqs then count else count + 1)
+              max n (VarSet.fold (fun v count -> if MonMap.mem (Coord.of_var v) eqs then count else count + 1)
                        variables 0)) 0 cells in
           (* Any point retained in a smaller live region also witnesses a
              containing one. Apply this only after private indices are projected. *)
@@ -338,8 +338,8 @@ let negation_elim_pre_solved
       solve ~cnj ~cmp_v ~cmp_w q.uni_v in
     MonMap.fold (fun m w acc ->
         match m with
-        | [v] when foreign_uni v -> VarMap.add v (expand_w w) acc
-        | [v] when is_rigid_uni v && not (VarSet.exists uni_v (fvs_w w)) ->
+        | V [v] when foreign_uni v -> VarMap.add v (expand_w w) acc
+        | V [v] when is_rigid_uni v && not (VarSet.exists uni_v (fvs_w w)) ->
           VarMap.add v (expand_w w) acc
         | _ -> acc) rev_sb VarMap.empty in
   (* A variable in [n ≤ n+1] cancels. Negating the resulting constant

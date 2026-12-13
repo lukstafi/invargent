@@ -16,11 +16,11 @@ open NumLogic
 let conditional_key ~scope ~key ~result ~admission ~post ~bands ~required loc =
   let cmp_v = compare and zero = Cst (0,1) in
   let has_in_composite v vs =
-    List.exists (fun (m, _) -> Mon.degree m >= 2 && Mon.has_var v m) vs in
+    List.exists (fun (m, _) -> Coord.degree m >= 2 && Coord.has_var v m) vs in
   let coeff v (vs,_,_) =
     if has_in_composite v vs then !/0
-    else Option.value (List.assoc_opt [v] vs) ~default:!/0 in
-  let without v (vs,c,lc) = List.remove_assoc [v] vs,c,lc in
+    else Option.value (List.assoc_opt (Coord.of_var v) vs) ~default:!/0 in
+  let without v (vs,c,lc) = List.remove_assoc (Coord.of_var v) vs,c,lc in
   let upper phi =
     let rows = concat_map (function
         | Leq_w w -> [w]
@@ -157,10 +157,10 @@ let integer_observation_possible ~slack ~result vars facts =
   let hidden = VarSet.remove slack (VarSet.remove result vars) in
   let tighten bounds (vs,c,lc as w) =
     if w_has_nonlinear w then raise Nonlinear_elimination;
-    let strict = try List.assoc [slack] vs >/ !/0 with Not_found -> false in
-    let row = List.remove_assoc [slack] vs,c,lc in
+    let strict = try List.assoc (Coord.of_var slack) vs >/ !/0 with Not_found -> false in
+    let row = List.remove_assoc (Coord.of_var slack) vs,c,lc in
     let vs,c,_ = if strict then norm_by_lcd row else row in
-    let a = try List.assoc [result] vs with Not_found -> !/0 in
+    let a = try List.assoc (Coord.of_var result) vs with Not_found -> !/0 in
     (* After clearing denominators a*r+c is integral. *)
     let upper = if strict then minus_num c -/ !/1 else minus_num c in
     match intersect_integer_bound bounds (a,upper) with
@@ -189,8 +189,8 @@ let integer_tuple_possible ~max_rows ~slack ~coordinates vars facts =
   let hidden = VarSet.diff vars visible in
   let rounded (vs,c,lc as w) =
     if w_has_nonlinear w then raise Nonlinear_elimination;
-    let strict = try List.assoc [slack] vs >/ !/0 with Not_found -> false in
-    expand_w (round_integer_row ~strict (List.remove_assoc [slack] vs,c,lc)) in
+    let strict = try List.assoc (Coord.of_var slack) vs >/ !/0 with Not_found -> false in
+    expand_w (round_integer_row ~strict (List.remove_assoc (Coord.of_var slack) vs,c,lc)) in
   let leq w = Leq (rounded w,Cst (0,1),dummy_loc) in
   let neg w = mult !/(-1) w in
   let sides = function
@@ -263,8 +263,8 @@ let check_common_result ~project ~realized ~keys ~witnesses ~admissions ~posts p
   let positive_near_zero lc a b =
     match flatten ~cmp_v:compare (Leq (a,b,lc)) with
     | Leq_w (vs,c,lc) ->
-      let slope = try List.assoc [d] vs with Not_found -> !/0 in
-      let bound = expand_w (List.remove_assoc [d] vs,c,lc) in
+      let slope = try List.assoc (Coord.of_var d) vs with Not_found -> !/0 in
+      let bound = expand_w (List.remove_assoc (Coord.of_var d) vs,c,lc) in
       Leq ((if slope >/ !/0 then zero else gap),bound,lc)
     | _ -> assert false in
   let complements positive = concat_map (atom_violations positive) in
@@ -366,9 +366,9 @@ let decode_cell d phi =
     | (Leq (_, _, _) as atom) :: rest ->
       (match flatten ~cmp_v:compare atom with
        | Leq_w (vs, c, lc) ->
-         let slope = match List.assoc_opt [d] vs with Some s -> s | None -> !/0 in
+         let slope = match List.assoc_opt (Coord.of_var d) vs with Some s -> s | None -> !/0 in
          assert (slope >=/ !/0);
-         let vs = List.remove_assoc [d] vs in
+         let vs = List.remove_assoc (Coord.of_var d) vs in
          if slope =/ !/0 then
            if vs = [] then
              if c >/ !/0 then None else aux closed strict rest
@@ -700,13 +700,13 @@ let residual_premise_guards ~protected phi =
     | [] -> List.rev acc
     | Eq_w (vars, _, _ as w) :: rest ->
       (match List.find_opt (function
-           | [v], _ ->
+           | V [v], _ ->
              not (VarSet.mem v protected) &&
-             not (List.exists (fun (m, _) -> Mon.degree m >= 2 && Mon.has_var v m) vars)
+             not (List.exists (fun (m, _) -> Coord.degree m >= 2 && Coord.has_var v m) vars)
            | _ -> false) vars with
-       | Some ([v], _) ->
-         let _, rhs = extract_v_subst [v] w in
-         let sb = MonMap.singleton [v] (norm_w ~cmp_v rhs) in
+       | Some (V [v], _) ->
+         let _, rhs = extract_v_subst (Coord.of_var v) w in
+         let sb = MonMap.singleton (Coord.of_var v) (norm_w ~cmp_v rhs) in
          let subst = subst_w_formula ~cmp_v sb in
          eliminate [] (subst (List.rev_append acc rest))
        | _ -> eliminate (Eq_w w :: acc) rest)
@@ -839,8 +839,8 @@ let integral_intervals ~charge hidden phi =
       | [] -> true
       | [v] ->
         (match flatten ~charge ~cmp_v:compare a with
-         | Leq_w ((ms, _, _) as w) when List.mem_assoc [v] ms && not (w_has_nonlinear w) ->
-           integer_w (snd (extract_v_subst [v] w))
+         | Leq_w ((ms, _, _) as w) when List.mem_assoc (Coord.of_var v) ms && not (w_has_nonlinear w) ->
+           integer_w (snd (extract_v_subst (Coord.of_var v) w))
          | _ -> false)
       | _ -> false) phi
 
