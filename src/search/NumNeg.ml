@@ -244,6 +244,15 @@ let sparse_separating_guard env ~variables ~live ~forbidden_states ~fuel ~accept
         | guard -> guard in
     of_size 1
 
+let nonparam_uni q ~bvs v = q.uni_v v && not (VarSet.mem v bvs)
+
+let negation_order q ~bvs =
+  let base_cmp = make_cmp q in
+  let cmp_v v1 v2 =
+    let c1 = nonparam_uni q ~bvs v1 and c2 = nonparam_uni q ~bvs v2 in
+    if c1 = c2 then base_cmp v1 v2 else if c1 then -1 else 1 in
+  cmp_v, order_rows cmp_v
+
 let negation_elim_pre_solved
     ?(satisfiable = fun ?state f -> NumLogic.satisfiable ?state f)
     ?(implies_cnj = fun st f -> NumLogic.implies_cnj st f)
@@ -304,16 +313,8 @@ let negation_elim_pre_solved
   let better (b1, r1, s1) (b2, r2, s2) =
     (* A refuted arm still admits the input but contradicts the result. *)
     r1 < r2 || (r1 = r2 && (b1 < b2 || (b1 = b2 && s1 > s2))) in
-  let cmp_v = make_cmp q in
-  let cmp_w = order_rows cmp_v in
-  let cmp_v v1 v2 =
-    let c1 = q.uni_v v1 && not (VarSet.mem v1 bvs)
-    and c2 = q.uni_v v2 && not (VarSet.mem v2 bvs) in
-    if c1 && c2 then cmp_v v1 v2
-    else if c1 then -1
-    else if c2 then 1
-    else cmp_v v1 v2 in
-  let uni_v v = q.uni_v v && not (VarSet.mem v bvs) in
+  let cmp_v, cmp_w = negation_order q ~bvs in
+  let uni_v = nonparam_uni q ~bvs in
   let is_rigid_uni v = uni_v v && VarSet.mem v rigid_params in
   let foreign_uni v = uni_v v && not (VarSet.mem v rigid_params) in
   (* An outer rigid parameter may appear in a candidate guard only alongside a
