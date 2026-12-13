@@ -223,15 +223,19 @@ val flatten_formula :
 val rename_w :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) -> Terms.hvsubst -> w -> w
 val subst_mon_by_vars :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.loc ->
   ((mon * Num.num) list * Num.num * Defs.loc) MonMap.t ->
   mon -> (mon * Num.num) list * Num.num * Defs.loc
 val subst_w_opt :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w -> w option
 val subst_w :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w -> w
 val subst_2w :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w * w -> w * w
 val subst_if_qv :
   uni_v:(Defs.VarSet.elt -> bool) ->
@@ -254,12 +258,15 @@ val displaced :
   check_keys:bool ->
   is_key:('a -> bool) -> 'b -> ('a * 'c) list * 'd * 'e -> bool
 val apply_sb_to_eqs :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   sb:w_subst -> w MonMap.t -> w MonMap.t * w list
 val subst_one :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   MonMap.key * w -> w -> w
 val apply_one_sb :
+  ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   MonMap.key * w ->
   (MonMap.key * ((mon * Num.num) list * Num.num * Defs.loc)) list ->

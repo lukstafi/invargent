@@ -390,7 +390,9 @@ let product_tests =
           (NumDefs.MonMap.equal Num.eq_num (fst (poly_of_term t))
              (fst (poly_of_term (expand_w w)))) in
       check [plus; minus; zs; ws];
-      check [minus; plus; ws; zs]);
+      check [minus; plus; ws; zs];
+      let canonical = flat (Mul [plus; minus; zs; ws]) in
+      assert_equal canonical (flat (Mul [zs; ws; plus; minus])));
 
     "canonical keys, state round trip and cancellation" >:: (fun () ->
       let other = Mul [Add [Mul [scale_term (-2) 1 ys; scale_term (-1) 2 xs]]] in
@@ -446,6 +448,36 @@ let product_tests =
       let zeros = List.init 65 (fun i -> eq (lin (x i)) zero) in
       assert_bool "incremental solve touches product on RHS"
         (implies_cnj (satisfiable_exn ~state zeros) [eq a zero]));
+
+    "incremental distribution keeps the original equation" >:: (fun () ->
+      let z = lin (x 202) in
+      let goal = [eq z (Mul [a; b])] in
+      let state = satisfiable_exn goal in
+      let state = satisfiable_exn ~state [eq a xs] in
+      let state = satisfiable_exn ~state [eq b ys] in
+      assert_bool "successive substitutions lost z = a*b" (implies_cnj state goal);
+      assert_bool "successive substitutions disagree with z = X*Y"
+        (implies_cnj state [eq z product]));
+
+    "substitution spends the row budget on retained terms" >:: (fun () ->
+      let state = satisfiable_exn [eq a xs; eq b ys] in
+      let check state t =
+        assert_raises (Projection_limit Rows) (fun () ->
+            ignore (satisfiable ~max_rows:1 ~state [eq t zero])) in
+      check empty_state product;
+      check state (Mul [a; b]));
+
+    "stop substituting as soon as one factor exceeds its budget" >:: (fun () ->
+      let first = Add [Mul [a; a; xs]; one] in
+      let row = flat (Mul [first; ys]) in
+      (* Each of 65 terms contributes 78 distinct monomials after squaring. *)
+      let rhs = flat (sum 12 y) in
+      let sb = MonMap.singleton (Coord.of_var (x 200)) rhs in
+      (* The 53rd expansion crosses 4,096 terms. A delayed size check
+         would instead hit the row budget on the 54th square. *)
+      let charge = row_charge (Some 7700) in
+      assert_raises (Projection_limit Expansion) (fun () ->
+          ignore (subst_w ~charge ~cmp_v:compare sb row)));
 
     "scope, exact projection and residual classification" >:: (fun () ->
       let u = y 17 in

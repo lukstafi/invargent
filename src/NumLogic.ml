@@ -516,7 +516,10 @@ let product_w ?(charge=ignore) ~cmp_v loc rows =
         let scale, fs = List.fold_left (fun (k, fs) w ->
             let a, f = primitive_factor w in k */ a, f :: fs) (scale, []) sums in
         let size = product_size m fs in
-        let fs = List.sort Stdlib.compare fs in
+        let compare_factor x y =
+          let c = Int.compare (factor_size x) (factor_size y) in
+          if c = 0 then Stdlib.compare x y else c in
+        let fs = List.sort compare_factor fs in
         (* Printing uses this order. If it expands, keep that expansion
            now so a round trip cannot change the key. *)
         let ordered () =
@@ -644,6 +647,17 @@ let w_atom_loc = function
   | Opti_w ((_, _, lc1), (_, _, lc2))
   | Subopti_w ((_, _, lc1), (_, _, lc2)) -> loc_union lc1 lc2
 
+let add_term resize acc (m, k) =
+  MonMap.update m (function
+      | None -> resize 1; Some k
+      | Some prev ->
+        let k = prev +/ k in
+        if k =/ !/0 then (resize (-1); None) else Some k) acc
+
+let row_of_sum ~cmp_v loc mons cst =
+  List.sort (fun (m, _) (n, _) -> cmp_mon cmp_v m n) (MonMap.bindings mons),
+  cst, loc
+
 let rec flatten_term ?(charge=ignore) ~cmp_v loc = function
   | Cst (j, k) -> [], !/j // !/k, loc
   | Lin (0, _, _) -> [], !/0, loc
@@ -651,20 +665,13 @@ let rec flatten_term ?(charge=ignore) ~cmp_v loc = function
   | Add sum ->
     (* Cancel terms as they arrive, then sort the survivors once in
        solver order. Product construction shares the caller's row budget. *)
-    let add acc (m, k) =
-      MonMap.update m (function
-          | None -> Some k
-          | Some prev ->
-            let k = prev +/ k in
-            if k =/ !/0 then None else Some k) acc in
     let rec collect (mons, cst as acc) = function
       | Add ts -> List.fold_left collect acc ts
       | t ->
         let ms, c, _ = flatten_term ~charge ~cmp_v loc t in
-        List.fold_left add mons ms, cst +/ c in
+        List.fold_left (add_term ignore) mons ms, cst +/ c in
     let mons, cst = List.fold_left collect (MonMap.empty, !/0) sum in
-    List.sort (fun (m, _) (n, _) -> cmp_mon cmp_v m n) (MonMap.bindings mons),
-    cst, loc
+    row_of_sum ~cmp_v loc mons cst
   | Mul _ as product ->
     match fold_product (fun acc t ->
         match flatten_term ~charge ~cmp_v loc t with
@@ -688,21 +695,37 @@ let flatten ?(charge=ignore) ~cmp_v a : w_atom =
 
 let flatten_formula ?(charge=ignore) ~cmp_v cnj = List.map (flatten ~charge ~cmp_v) cnj
 
-let subst_mon_by_vars ~cmp_v loc eqs key =
+let subst_mon_by_vars ?(charge=ignore) ~cmp_v loc eqs key =
   let variable v =
     match MonMap.find_opt (V [v]) eqs with
     | Some w -> w
     | None -> [V [v], !/1], !/0, loc in
   let mon m = List.map variable m in
   let factor (ts, c) =
+    (* Bound the live support while accumulating. A single substituted
+       term can already contain a full budget of monomials. *)
+    let size = ref 0 in
+    let resize delta =
+      size := !size + delta;
+      if !size > max_poly_monomials then raise (Projection_limit Expansion) in
     let ms, d = List.fold_left (fun (acc, d) (m, k) ->
-        let terms, b, _ = mult !/k (product_w ~cmp_v loc (mon m)) in
-        List.rev_append terms acc, d +/ b) ([], !/c) ts in
-    norm_w ~cmp_v (ms, d, loc) in
+        let terms, b, _ = mult !/k (product_w ~charge ~cmp_v loc (mon m)) in
+        List.fold_left (add_term resize) acc terms, d +/ b) (MonMap.empty, !/c) ts in
+    row_of_sum ~cmp_v loc ms d in
   let rows = match key with
     | V m -> mon m
-    | P (m, fs) -> mon m @ List.map factor fs in
-  product_w ~cmp_v loc rows
+    | P (m, fs) ->
+      let rec factors n = function
+        | [] -> []
+        | f :: rest ->
+          let w = factor f in
+          let size = w_size w in
+          if size = 0 then [w]
+          else if size = 1 then w :: factors n rest
+          else if size > max_poly_monomials - n then raise (Projection_limit Expansion)
+          else w :: factors (n + size) rest in
+      mon m @ factors 0 fs in
+  product_w ~charge ~cmp_v loc rows
 
 (* Renaming can merge terms, change the sign of the leading coefficient,
    or even zero a factor. Apply it simultaneously, once per variable. *)
@@ -716,27 +739,61 @@ let rename_w ~cmp_v sb (ms, c, loc) =
         List.rev_append terms acc, c +/ d) ([], c) ms in
   norm_w ~cmp_v (ms, c, loc)
 
-(* Single-pass substitution returning [None] when [eqs] touches no monomial
+(* Solving [a = X] before [b = Y] distributes [a*b] into terms [x_i*b].
+   Regroup the terms sharing [b] if the next distribution would exceed
+   the cap. Exact composite bindings still take precedence, and a cofactor
+   containing another substitution variable needs the ordinary path. *)
+let shared_factors eqs vars =
+  let collect groups (key, k) =
+    match key with
+    | P _ -> groups
+    | V vs ->
+      match List.partition (fun v -> MonMap.mem (V [v]) eqs) vs with
+      | [v], rest when rest = [] || not (MonMap.mem key eqs) ->
+        VarMap.update v (function
+            | None -> Some [key, rest, k]
+            | Some entries -> Some ((key, rest, k) :: entries)) groups
+      | _ -> groups in
+  if not (List.exists (function V (_ :: _ :: _), _ -> true | _ -> false) vars)
+  then [], vars
+  else
+    let groups = List.fold_left collect VarMap.empty vars in
+    let products, removed = VarMap.fold (fun v entries (ps, removed as acc) ->
+        let n = List.length entries in
+        if n < 2 then acc else
+        let rhs = MonMap.find (V [v]) eqs in
+        let size = w_size rhs in
+        if size <= 1 || size <= max_poly_monomials / n then acc else
+        let ms, c, removed =
+          List.fold_left (fun (ms, c, removed) (key, rest, k) ->
+              let removed = MonMap.add key () removed in
+              if rest = [] then ms, k, removed else (V rest, k) :: ms, c, removed)
+            ([], !/0, removed) entries in
+        (rhs, ms, c) :: ps, removed)
+        groups ([], MonMap.empty) in
+    if products = [] then [], vars else
+      products, List.filter (fun (key, _) -> not (MonMap.mem key removed)) vars
+
+(* Substitution returning [None] when [eqs] touches no monomial
    in [vars]. Because [cmp_v] is a strict total order, untouched terms stay
    in their normalized [cmp_mon cmp_v] order and merge once with the
    substituted terms instead of folding [sum_w] over every entry. *)
-let subst_general ~cmp_v eqs (vars, cst, loc) =
+let subst_general ?charge ~cmp_v eqs (vars, cst, loc) =
   let apply_exact (m, k) =
     match MonMap.find_opt m eqs with
     | Some w_m -> mult k w_m
     | None -> [m, k], !/0, loc in
+  let reduce (prod_mons, prod_cst, _ as w) =
+    if not (List.exists (fun (u, _) -> MonMap.mem u eqs) prod_mons)
+    then w
+    else List.fold_left (fun acc pmk -> sum_w ~cmp_v acc (apply_exact pmk))
+        ([], prod_cst, loc) prod_mons in
   let expand_entry (m, k) =
     match MonMap.find_opt m eqs with
     | Some w_m -> Some (mult k w_m)
     | None ->
-      if Coord.is_nonlin m && List.exists (fun v -> MonMap.mem (V [v]) eqs) (Coord.var_list m) then
-        let prod_mons, prod_cst, _ = subst_mon_by_vars ~cmp_v loc eqs m in
-        let expanded =
-          if not (List.exists (fun (u, _) -> MonMap.mem u eqs) prod_mons)
-          then prod_mons, prod_cst, loc
-          else List.fold_left (fun acc pmk -> sum_w ~cmp_v acc (apply_exact pmk))
-              ([], prod_cst, loc) prod_mons in
-        Some (mult k expanded)
+      if Coord.is_nonlin m && List.exists (fun v -> MonMap.mem (V [v]) eqs) (Coord.var_list m)
+      then Some (mult k (reduce (subst_mon_by_vars ?charge ~cmp_v loc eqs m)))
       else None in
   (* The result keeps the original location. Two constants need
      neither a monomial merge nor a new span. *)
@@ -766,9 +823,14 @@ let subst_general ~cmp_v eqs (vars, cst, loc) =
          loop untouched_rev touched_acc true rest
        | None ->
          loop (mk :: untouched_rev) touched_acc changed rest) in
-  loop [] ([], !/0, loc) false vars
+  let products, vars = shared_factors eqs vars in
+  let initial = List.fold_left (fun acc (rhs, ms, c) ->
+      let cofactor = norm_w ~cmp_v (ms, c, loc) in
+      combine acc (reduce (product_w ?charge ~cmp_v loc [cofactor; rhs])))
+      ([], !/0, loc) products in
+  loop [] initial (products <> []) vars
 
-let subst_w_opt ~cmp_v (eqs : w_subst) ((vars, cst, loc) as row : w) : w option =
+let subst_w_opt ?charge ~cmp_v (eqs : w_subst) ((vars, cst, loc) as row : w) : w option =
   if MonMap.is_empty eqs || vars = [] then None else
   match vars with
   | [(V [_] as m), k] ->
@@ -777,15 +839,15 @@ let subst_w_opt ~cmp_v (eqs : w_subst) ((vars, cst, loc) as row : w) : w option 
      | Some w ->
        let vs, c, _ = mult k w in
        Some (vs, add_const c cst, loc))
-  | _ -> subst_general ~cmp_v eqs row
+  | _ -> subst_general ?charge ~cmp_v eqs row
 
-let subst_w ~cmp_v (eqs : w_subst) (w : w) : w =
-  match subst_w_opt ~cmp_v eqs w with
+let subst_w ?charge ~cmp_v (eqs : w_subst) (w : w) : w =
+  match subst_w_opt ?charge ~cmp_v eqs w with
   | None -> w
   | Some w' -> w'
 
-let subst_2w ~cmp_v (eqs : w_subst) (w1, w2) =
-  subst_w ~cmp_v eqs w1, subst_w ~cmp_v eqs w2
+let subst_2w ?charge ~cmp_v (eqs : w_subst) (w1, w2) =
+  subst_w ?charge ~cmp_v eqs w1, subst_w ?charge ~cmp_v eqs w2
 
 let subst_if_qv ~uni_v ~bvs ~cmp_v (eqs : w_subst) (vars, _, _ as w) =
   if vars=[] then w
@@ -824,7 +886,7 @@ let displaced ~cmp_m ~check_keys ~is_key m (mons, _, _) =
 (* Reconstruct and pop an equation in [eqs] whenever [sb] touches its key [m]
    or displaces its pivot / introduces an active key of [eqs]. Because [cmp_v]
    is transitive, re-pivoting cannot cycle. *)
-let apply_sb_to_eqs ~cmp_v ~sb eqs =
+let apply_sb_to_eqs ?charge ~cmp_v ~sb eqs =
   if MonMap.is_empty sb || MonMap.is_empty eqs then eqs, [] else
   let cmp_m = cmp_mon cmp_v in
   (* [solve_aux] and [solve_get_eqn] maintain reduced linear equations:
@@ -848,12 +910,12 @@ let apply_sb_to_eqs ~cmp_v ~sb eqs =
         if may_touch m && sb_touches_mon sb m then (
           changed := true;
           let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
-          let sub = subst_w ~cmp_v sb full in
+          let sub = subst_w ?charge ~cmp_v sb full in
           if not (zero_p sub) then popped := sub :: !popped;
           None)
         else if not (List.exists (fun (m', _) -> may_touch m') mons) then Some rhs
         else
-          match subst_w_opt ~cmp_v sb rhs with
+          match subst_w_opt ?charge ~cmp_v sb rhs with
           | None -> Some rhs
           | Some rhs' ->
             changed := true;
@@ -866,13 +928,13 @@ let apply_sb_to_eqs ~cmp_v ~sb eqs =
       eqs in
   (if !changed then kept else eqs), !popped
 
-let subst_one ~cmp_v (m, w) arg =
+let subst_one ?charge ~cmp_v (m, w) arg =
   let sb = MonMap.singleton m w in
-  match subst_w_opt ~cmp_v sb arg with
+  match subst_w_opt ?charge ~cmp_v sb arg with
   | None -> arg
   | Some w' -> w'
 
-let apply_one_sb ~cmp_v (m_sb, w_sb) acc =
+let apply_one_sb ?charge ~cmp_v (m_sb, w_sb) acc =
   let cmp_m = cmp_mon cmp_v in
   let sb = MonMap.singleton m_sb w_sb in
   let acc_touches m' =
@@ -882,11 +944,11 @@ let apply_one_sb ~cmp_v (m_sb, w_sb) acc =
     List.fold_left (fun (kept, popped) (m, (_, _, rhs_loc as rhs)) ->
         if sb_touches_mon sb m then
           let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
-          let sub = subst_w ~cmp_v sb full in
+          let sub = subst_w ?charge ~cmp_v sb full in
           if zero_p sub then kept, popped
           else kept, sub :: popped
         else
-          match subst_w_opt ~cmp_v sb rhs with
+          match subst_w_opt ?charge ~cmp_v sb rhs with
           | None -> (m, rhs) :: kept, popped
           | Some rhs' ->
             if displaced ~cmp_m ~check_keys:true ~is_key:acc_touches m rhs' then
@@ -1555,7 +1617,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let eqs, eqs'_popped =
     if MonMap.is_empty eqs' then eqs, []
     else
-      let kept, popped = apply_sb_to_eqs ~cmp_v ~sb:eqs' eqs in
+      let kept, popped = apply_sb_to_eqs ~charge ~cmp_v ~sb:eqs' eqs in
       monmap_merge kept eqs', popped in
   (* A substitution can round both sides of an old pivot inward. Pair
      the updated sides, including bounds from a rational premise state. *)
@@ -1578,11 +1640,11 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
             let m_w =
               match MonMap.find_opt m sb with
               | Some w_m -> w_m
-              | None -> subst_w ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
+              | None -> subst_w ~charge ~cmp_v sb ([m, !/1], !/0, dummy_loc) in
             let from_l = affine_map_to_list (fun lhs ->
-                diff ~cmp_v (subst_w ~cmp_v sb lhs) m_w) wl in
+                diff ~cmp_v (subst_w ~charge ~cmp_v sb lhs) m_w) wl in
             let from_r = affine_map_to_list (fun rhs ->
-                diff ~cmp_v m_w (subst_w ~cmp_v sb rhs)) wr in
+                diff ~cmp_v m_w (subst_w ~charge ~cmp_v sb rhs)) wr in
             popped := from_l @ from_r @ !popped;
             None)
           else
@@ -1592,7 +1654,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
             let sub_side ~is_lhs ohs af popped =
               CombMap.fold (fun mons (cst, lc) (acc_af, acc_pop) ->
                   let w = mons, cst, lc in
-                  match subst_w_opt ~cmp_v sb w with
+                  match subst_w_opt ~charge ~cmp_v sb w with
                   | None -> affine_add ~is_lhs w acc_af, acc_pop
                   | Some w' ->
                     if not (needs_pop w w') then (
@@ -1629,11 +1691,11 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   assert (not strict || eqn = []);
   let eqn =
     if MonMap.is_empty eqs then eqn
-    else List.map (subst_w ~cmp_v eqs) eqn in
+    else List.map (subst_w ~charge ~cmp_v eqs) eqn in
   let ineqn0 =
     if MonMap.is_empty eqs then ineqn0
-    else List.map (subst_w ~cmp_v eqs) ineqn0 in
-  let optis1 = List.map (subst_w ~cmp_v eqs) (flat2 optis) in
+    else List.map (subst_w ~charge ~cmp_v eqs) ineqn0 in
+  let optis1 = List.map (subst_w ~charge ~cmp_v eqs) (flat2 optis) in
   let ineqn = ineqn0 @ optis1 in
   let eqn = List.map
     (fun (vars, cst, loc) ->
@@ -1643,16 +1705,16 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let reduce_popped acc popped =
     if popped = [] || acc = [] then popped else
     let acc_sb = monmap_of_assoc acc in
-    List.map (subst_w ~cmp_v acc_sb) popped in
+    List.map (subst_w ~charge ~cmp_v acc_sb) popped in
   let rec elim acc = function
     | [] -> List.rev acc
     | ((m, k)::vars, cst, loc as w)::eqn
         when storeable && quant_viol uni_v cmp_v ~storeable bvs m vars ->
       quant_viol_cnj := Eq_w w :: !quant_viol_cnj;
       let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
-      let acc, popped = apply_one_sb ~cmp_v w_sb acc in
+      let acc, popped = apply_one_sb ~charge ~cmp_v w_sb acc in
       let popped = reduce_popped acc popped in
-      let eqn = List.map (subst_one ~cmp_v w_sb) eqn in
+      let eqn = List.map (subst_one ~charge ~cmp_v w_sb) eqn in
       let eqn = if popped = [] && Coord.degree m > 1 then eqn else List.sort cmp_w (popped @ eqn) in
       elim (w_sb::acc) eqn
     | ((m, k)::vars, cst, loc)::eqn
@@ -1661,9 +1723,9 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       fail_row "Quantifier violation (numeric equation)" ((m,k)::vars,cst,loc)
     | ((m, k)::vars, cst, loc)::eqn ->
       let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
-      let acc, popped = apply_one_sb ~cmp_v w_sb acc in
+      let acc, popped = apply_one_sb ~charge ~cmp_v w_sb acc in
       let popped = reduce_popped acc popped in
-      let eqn = List.map (subst_one ~cmp_v w_sb) eqn in
+      let eqn = List.map (subst_one ~charge ~cmp_v w_sb) eqn in
       let eqn = if popped = [] && Coord.degree m > 1 then eqn else List.sort cmp_w (popped @ eqn) in
       elim (w_sb::acc) eqn
     | ([], cst, loc)::eqn when cst =/ !/0 -> elim acc eqn
@@ -1676,10 +1738,10 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let eqn0 = eqn in
   let eqn = monmap_of_assoc (elim [] eqn) in
   let ineqn = if MonMap.is_empty eqn then ineqn
-    else List.map (subst_w ~cmp_v eqn) ineqn in
+    else List.map (subst_w ~charge ~cmp_v eqn) ineqn in
   let eqs, eqs_popped =
     if MonMap.is_empty eqn then eqs, []
-    else apply_sb_to_eqs ~cmp_v ~sb:eqn eqs in
+    else apply_sb_to_eqs ~charge ~cmp_v ~sb:eqn eqs in
   eqs_implicits := eqs_popped @ !eqs_implicits;
   (* inequalities [left <= m] and [m <= right] *)
   let ineqs, more_ineqn = apply_sb_to_ineqs ~eqs eqn ineqs in
@@ -1768,8 +1830,8 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       handle_proj m k vars cst loc ineqn in
   let solved_eqs = monmap_merge eqn eqs in
   let propagate holds prefer_first (m, n) =
-    let m_vars, m_cst, _ as m = subst_w ~cmp_v solved_eqs m
-    and n_vars, n_cst, _ as n = subst_w ~cmp_v solved_eqs n in
+    let m_vars, m_cst, _ as m = subst_w ~charge ~cmp_v solved_eqs m
+    and n_vars, n_cst, _ as n = subst_w ~charge ~cmp_v solved_eqs n in
     if m_vars = [] && holds m_cst || n_vars = [] && holds n_cst then None
     else if m_vars = [] then Some (Right n)
     else if n_vars = [] then Some (Right m)
@@ -1988,15 +2050,15 @@ let implies_case ?(round_int=false) ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn 
     List.fold_left (fun sb (m, (lower, upper)) ->
       if CombMap.is_empty lower || CombMap.is_empty upper then sb
       else
-        let forms bounds = List.map (subst_w ~cmp_v sb) (affine_to_ineqn bounds) in
+        let forms bounds = List.map (subst_w ?charge ~cmp_v sb) (affine_to_ineqn bounds) in
         let lows = wset_of_list (forms lower) in
         try MonMap.add m (List.find (fun w -> WSet.mem w lows) (forms upper)) sb
         with Not_found -> sb) MonMap.empty bounds) in
   let zero w =
-    match subst_w ~cmp_v eqs w with
+    match subst_w ?charge ~cmp_v eqs w with
     | [], cst, _ -> cst =/ !/0
     | w ->
-      let w = subst_w ~cmp_v (Lazy.force implicit_eqs) w in
+      let w = subst_w ?charge ~cmp_v (Lazy.force implicit_eqs) w in
       zero_p w || (round_int && integer_row w &&
                    nonpositive w && nonpositive (opposite w)) in
   List.for_all zero c_eqn
@@ -2439,7 +2501,7 @@ let project_exists_charged ~charge ?round_int ?(exact=true) ~vars phi =
       | (exact_ext,pair)::rest ->
         (* An earlier arm may have determined the last private coordinate.
            The residual extremum can then travel intact with this cell. *)
-        let pair = subst_2w ~cmp_v eqs pair in
+        let pair = subst_2w ~charge ~cmp_v eqs pair in
         if independent pair then
           let atom = if exact_ext then expand_opti pair else expand_subopti pair in
           visit eqs bounds (atom::public) cells rest
@@ -2787,7 +2849,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     List.sort (fun (v1, _) (v2, _) -> cmp_v v2 v1) (varmap_to_assoc held) in
   let retained_held, recovered, _ =
     List.fold_left (fun (kept_rows, rec_sb, pivot_sb) (v, w) ->
-        let (vars', cst', loc' as w') = subst_w ~cmp_v pivot_sb w in
+        let (vars', cst', loc' as w') = subst_w ?charge ~cmp_v pivot_sb w in
         if integer_w w' && can_subst v then
           kept_rows, VarMap.add v w' rec_sb, pivot_sb
         else
@@ -2805,7 +2867,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
               let _, rhs_m = extract_v_subst m row in
               let rhs_m = norm_w ~cmp_v rhs_m in
               MonMap.add m rhs_m
-                (MonMap.map (subst_one ~cmp_v (m, rhs_m)) pivot_sb) in
+                (MonMap.map (subst_one ?charge ~cmp_v (m, rhs_m)) pivot_sb) in
           (v, w) :: kept_rows, rec_sb, pivot_sb)
       ([], VarMap.empty, MonMap.empty) held_sorted in
   (* Later pivots can shrink oversized coefficients, so check range only when
@@ -2850,7 +2912,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
         kind, atom) retained in
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
       if List.for_all (fun v -> not (VarMap.mem v eqs)) (Coord.var_list m) then
-        let w' = subst_w ~cmp_v eqs_mon w in
+        let w' = subst_w ?charge ~cmp_v eqs_mon w in
         let fits_w' = row_fits_int w' in
         let atom = expand_binding ~fits_int:fits_w' m lc w' in
         if not classify then Some (Linear_eq, atom)
@@ -2873,7 +2935,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
       else
         let row =
           norm_w ~cmp_v
-            (subst_w ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
+            (subst_w ?charge ~cmp_v eqs_mon (diff ~cmp_v ([m, !/1], !/0, lc) w)) in
         if zero_p row then None
         else
           let integral = norm_by_lcd row in
@@ -2899,9 +2961,9 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     sb, more @ List.filter (function Eq _ -> false | _ -> true) cnj, more_classified
   else
     let _, ineqn, optis, suboptis = split_flatten ?charge ~cmp_v cnj in
-    let ineqn = List.map (norm_by_lcd % subst_w ~cmp_v eqs_mon) ineqn in
-    let optis = List.map (subst_2w ~cmp_v eqs_mon) optis in
-    let suboptis = List.map (subst_2w ~cmp_v eqs_mon) suboptis in
+    let ineqn = List.map (norm_by_lcd % subst_w ?charge ~cmp_v eqs_mon) ineqn in
+    let optis = List.map (subst_2w ?charge ~cmp_v eqs_mon) optis in
+    let suboptis = List.map (subst_2w ?charge ~cmp_v eqs_mon) suboptis in
     let ineqn = List.filter
         (function [], cst, _ when cst <=/ !/0 -> false | _ -> true)
         ineqn in
