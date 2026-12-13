@@ -3322,6 +3322,40 @@ let tests = "NumLogic" >::: [
     assert_bool "the uncapped check refutes the side"
       (not (Aux.is_right (satisfiable ~state side))));
 
+  "#328: abd_branches bounds guard implication across branches" >:: (fun () ->
+    (* Each ordered pair of upper bounds costs a strict projection row.
+       Splitting one premise takes the same 512 branches to 513 cases.
+       The last branch also requires an independent bound on z. *)
+    let run premise =
+      let bounds = List.init 510 (fun i ->
+          Printf.sprintf "x <= %d" i, "y <= 0") in
+      let budget = GuardBudget.make_guard_search_budget () in
+      let ans = GuardBudget.with_guard_search_budget budget
+          (row_test_abduction (bounds @ [premise, "y <= 0"; "", "z <= 0"])) in
+      let expected = numeric_formula "y <= 0 ∧ z <= 0" in
+      assert_bool "all goals survive the cap"
+        (implies_cnj (satisfiable_exn ans) expected &&
+         implies_cnj (satisfiable_exn expected) ans);
+      match snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)) with
+      | [line] -> Scanf.sscanf line "TRACE guard_work used=%d " Fun.id
+      | _ -> assert_failure "expected a guard work summary" in
+    let at_limit = run "x <= 510"
+    and over_limit = run "x <= 510 ∧ w = min(0, w1)" in
+    assert_bool (Printf.sprintf "expected pairwise work at 512, got %d" at_limit)
+      (at_limit >= 511 * 510);
+    assert_bool (Printf.sprintf "expected bounded work at 513, got %d" over_limit)
+      (over_limit < 10 * 513));
+
+  "#328: guards prune impossible arms above the cap" >:: (fun () ->
+    let bounds = List.init 510 (fun i ->
+        Printf.sprintf "x <= %d" i, "x <= 513") in
+    List.iter (fun guard ->
+        let ans = row_test_abduction
+            (bounds @ ["0 = min(i, 1 + -i)", "i <= 0"; guard, "i <= 0"]) () in
+        assert_equal ~msg:guard ~printer:(Terms.pr_to_str pr_formula)
+          (numeric_formula "i <= 0") ans)
+      [""; "i <= 1"]);
+
   "row limit stops the discarded-case replay" >:: (fun () ->
     (* The answer makes the first premise dead. The final replay still
        has to establish that fact before returning the answer. *)

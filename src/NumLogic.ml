@@ -1779,10 +1779,9 @@ let case_split_limit_msg =
   "numeric extremum case split exhausted its projection row limit"
 
 (* Total extremum arm choices held in [product arms] ([k * 2^k] for [k] binary
-   extrema), or [None] on [int] overflow. Used at [abd_branches] so the
-   downstream quadratic [guard_implies] pass stays bounded (at most 512 cases
-   under the default 8,192 limit) while keeping accepted 9-extremum fixtures
-   such as [opposite_result_bands] (4,608 <= 8,192) within budget. *)
+   extrema), or [None] on [int] overflow. At [abd_branches] this limits
+   each branch to 512 cases under the default 8,192 limit. Nine extrema
+   as in [opposite_result_bands] cost 4,608 picks. *)
 let choice_arm_picks_cost arms =
   let rec go k prod = function
     | [] ->
