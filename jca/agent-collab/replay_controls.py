@@ -5,6 +5,12 @@ an InvarGenT executable, logs Python writes to `.ml` files through a `sitecustom
 audit hook, counts `ocaml` runs through a PATH shim, and can compare the current
 worktree against a git base revision extracted with `git archive` in one command.
 
+OCaml attribution follows direct Python subprocess argv launches in the same thread.
+A script probe (`ocaml [-noinit] FILE.ml`) matches the latest compile attempt for that
+output path, even if the compile failed or an injection removed the output. For a
+stdin probe the harness records the thread's latest compile attempt as a hint.
+It leaves stdin contents, shell calls, and alternate compilers untracked.
+
 Modes (`--mode`):
 - `none`: observe compiles, `ocaml` runs, and writable `.ml` opens without injecting.
 - `reject`: refuse the targeted compile before invoking the real compiler.
@@ -67,15 +73,22 @@ _PROGRAM_ROW_RE = re.compile(r"^  (same|differs)\s+([0-9]+(?:\.[0-9]+)?) s  (.*)
 _UNFINISHED_PREFIX = "            then left unfinished: "
 _DETAIL_PREFIX = "            "
 
-_SITECUSTOMIZE_SOURCE = '''"""Audit hook installed by replay_controls.py to log Python writes to `.ml` files."""
+_SITECUSTOMIZE_SOURCE = '''"""Observe the replay driver's writes and compile/probe launches."""
 import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import sys
+import threading
+import uuid
 
 _AUDIT_DIR = os.path.realpath(os.path.dirname(__file__))
 _LOG_PATH = os.environ.get("JCA_CONTROL_AUDIT_LOG")
+_COMPILER_WRAPPER = os.environ.get("JCA_CONTROL_COMPILER_WRAPPER")
+_COMPILE_TOKEN = "JCA_CONTROL_COMPILE_TOKEN"
+_PREVIOUS_TOKEN = "JCA_CONTROL_PREVIOUS_TOKEN"
+_launch = threading.local()
 _WRITE_FLAGS = (
     getattr(os, "O_WRONLY", 0)
     | getattr(os, "O_RDWR", 0)
@@ -147,8 +160,35 @@ def _audit(event, args):
             })
 
 
+class _TrackedPopen(subprocess.Popen):
+    def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None,
+                 stderr=None, preexec_fn=None, close_fds=True, shell=False, cwd=None,
+                 env=None, *rest, **kwargs):
+        argv = args if isinstance(args, (tuple, list)) else ()
+        command = (_path_str(argv[0]) or "") if argv else ""
+        direct = not shell and executable is None
+        previous = getattr(_launch, "compile_token", "")
+        token = ""
+        if os.path.basename(command) == "ocaml":
+            if direct:
+                env = dict(os.environ if env is None else env)
+                env[_COMPILE_TOKEN] = previous
+        elif any((_path_str(arg) or "").endswith(".gadt") for arg in argv[1:]):
+            _launch.compile_token = ""
+            workdir = _path_str(cwd) or os.getcwd()
+            if direct and os.path.realpath(os.path.join(workdir, command)) == _COMPILER_WRAPPER:
+                token = uuid.uuid4().hex
+                env = dict(os.environ if env is None else env)
+                env.update({_COMPILE_TOKEN: token, _PREVIOUS_TOKEN: previous})
+        super().__init__(args, bufsize, executable, stdin, stdout, stderr, preexec_fn,
+                         close_fds, shell, cwd, env, *rest, **kwargs)
+        if token:
+            _launch.compile_token = token
+
+
 if _LOG_PATH:
     sys.addaudithook(_audit)
+    subprocess.Popen = _TrackedPopen
 
 # Chain to any downstream sitecustomize so the host environment's own hook still runs.
 _downstream = [p for p in sys.path if os.path.realpath(p) != _AUDIT_DIR]
@@ -177,6 +217,7 @@ class Target:
 class ControlResult:
     label: str
     driver: str
+    compiler: str
     mode: str
     target: dict
     revision: object
@@ -197,6 +238,7 @@ class ControlResult:
         data = {
             "label": self.label,
             "driver": self.driver,
+            "compiler": self.compiler,
             "mode": self.mode,
             "stall_timeout": self.stall_timeout,
             "target": self.target,
@@ -471,6 +513,8 @@ def _run_wrapper(state_dir, argv):
     state_dir = Path(state_dir)
     config = json.loads((state_dir / "config.json").read_text(encoding="utf-8"))
     compiler = config["compiler"]
+    token = os.environ.pop("JCA_CONTROL_COMPILE_TOKEN", "")
+    previous = os.environ.pop("JCA_CONTROL_PREVIOUS_TOKEN", "")
     source = replay_support._program_file([compiler, *argv])
     if source is None:
         try:
@@ -486,6 +530,7 @@ def _run_wrapper(state_dir, argv):
             sys.exit(126)
 
     driver_options = [arg for arg in argv if Path(arg) != source]
+    ml_path = _ml_output_path(source, driver_options)
     target = config["target"]
     mode = config["mode"]
     program_ok = _matches_program(source, target["program"])
@@ -521,6 +566,9 @@ def _run_wrapper(state_dir, argv):
             _append_jsonl(log_path, {
                 "kind": "start",
                 "compile_index": compile_index,
+                "compile_token": token,
+                "previous_token": previous,
+                "output_path": None if "-no_ml" in driver_options else os.path.realpath(ml_path),
                 "program": source.stem,
                 "filename": source.name,
                 "options": driver_options,
@@ -545,7 +593,6 @@ def _run_wrapper(state_dir, argv):
     if config["check_timeout"] is not None:
         forwarded = ["-check_timeout", str(config["check_timeout"]), *forwarded]
 
-    ml_path = _ml_output_path(source, driver_options)
     gadti_path = source.with_suffix(".gadti")
     ml_stat_before = _file_stat(ml_path)
     ml_existed_before = ml_stat_before is not None
@@ -825,6 +872,9 @@ def _run_ocaml_shim(state_dir, argv):
     state_dir = Path(state_dir)
     config = json.loads((state_dir / "config.json").read_text(encoding="utf-8"))
     real_ocaml = config["real_ocaml"]
+    token = os.environ.pop("JCA_CONTROL_COMPILE_TOKEN", "")
+    probe = next((arg for arg in argv if arg != "-noinit"), "")
+    script = os.path.realpath(probe) if probe.endswith(".ml") and not probe.startswith("-") else None
     lock_path = state_dir / "ocaml.lock"
     seq_path = state_dir / "ocaml_seq.txt"
     log_path = state_dir / "ocaml.jsonl"
@@ -839,6 +889,8 @@ def _run_ocaml_shim(state_dir, argv):
                 "id": call_id,
                 "argv": list(argv),
                 "stdin": "-stdin" in argv,
+                "compile_token": token,
+                "script_path": script,
             })
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
@@ -886,6 +938,33 @@ def _merge_ocaml_runs(log_path):
             if key != "kind":
                 entry[key] = value
     return [merged[call_id] for call_id in sorted(merged)]
+
+
+def _attribute_ocaml_runs(compiles, ocaml_runs, compiler):
+    # A file probe can refer back to a compile before the most recent one on its thread.
+    launches = {}
+    for compile in compiles:
+        token = compile.pop("compile_token")
+        previous = compile.pop("previous_token")
+        path = compile.pop("output_path")
+        if token:
+            launches[token] = (compile["compile_index"], previous, path)
+
+    for run in ocaml_runs:
+        token = run.pop("compile_token")
+        script = run.pop("script_path")
+        uses_stdin = run["stdin"] and script is None
+        compile_index = None
+        attribution = None
+        while (uses_stdin or script is not None) and token in launches:
+            index, token, output = launches[token]
+            if uses_stdin or output == script:
+                compile_index = index
+                attribution = "latest-compile" if uses_stdin else "output-path"
+                break
+        run["compile_index"] = compile_index
+        run["compiler"] = compiler if compile_index is not None else None
+        run["attribution"] = attribution
 
 
 def parse_report(stdout):
@@ -1192,6 +1271,7 @@ def run_control(
 
         env["PYTHONPATH"] = os.pathsep.join([str(audit_dir), str(import_root), *clean_entries])
         env["JCA_CONTROL_AUDIT_LOG"] = str(audit_log)
+        env["JCA_CONTROL_COMPILER_WRAPPER"] = str(wrapper_path.resolve())
 
         if real_ocaml:
             _write_shim(bin_dir / "ocaml", "--_ocaml-shim", state_dir)
@@ -1265,6 +1345,7 @@ def run_control(
 
         compiles = _merge_compiles(state_dir / "compiles.jsonl")
         ocaml_runs = _merge_ocaml_runs(state_dir / "ocaml.jsonl")
+        _attribute_ocaml_runs(compiles, ocaml_runs, str(compiler_path))
         ml_writes = _read_jsonl(audit_log)
         launch_errors = _read_jsonl(state_dir / "launch_errors.jsonl")
 
@@ -1309,6 +1390,7 @@ def run_control(
     return ControlResult(
         label=label,
         driver=driver_path.name,
+        compiler=str(compiler_path),
         mode=mode,
         target=target.to_dict(),
         revision=effective_revision,
@@ -1334,6 +1416,7 @@ def format_result(result, *, show_output=False):
     header_parts.extend([f"rc={result.returncode}", f"{result.seconds:.1f} s"])
     lines = [
         f"=== {result.label}: {result.driver} ({', '.join(header_parts)}) ===",
+        f"Compiler: {result.compiler}",
     ]
     if result.mode != "none":
         t = result.target
@@ -1369,7 +1452,14 @@ def format_result(result, *, show_output=False):
         args_display = " ".join(
             Path(a).name if a.endswith(".ml") else a for a in run.get("argv", ())
         )
-        lines.append(f"  #{run['id']} ocaml {args_display} -> rc={run.get('returncode')}")
+        origin = run["compile_index"]
+        if run["attribution"] == "latest-compile":
+            attribution = f"latest compile #{origin} on thread"
+        elif run["attribution"] == "output-path":
+            attribution = f"compile #{origin} by output path"
+        else:
+            attribution = "unattributed"
+        lines.append(f"  #{run['id']} ocaml {args_display} -> rc={run.get('returncode')} ({attribution})")
 
     lines.append(f"Python writable .ml opens: {len(result.ml_writes)}")
     for write in result.ml_writes:
