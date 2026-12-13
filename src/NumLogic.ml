@@ -123,24 +123,39 @@ let compare_w (vars1, cst1, _) (vars2, cst2, _) =
   else compare_comb vars1 vars2
 
 module WSet = Set.Make (struct type t = w let compare = compare_w end)
-module WPairSet = Set.Make (struct
+module WPairMap = Map.Make (struct
     type t = w * w
     let compare (a1, b1) (a2, b2) =
       let c = compare_w a1 a2 in
       if c <> 0 then c else compare_w b1 b2
   end)
 
-(* Order only the keys. Retain the first pair's arm order and locations. *)
+(* Order only the keys. The first pair supplies the arm order and source
+   spans, while duplicate pairs can contribute more calls to a diagnostic. *)
 let dedup_extrema = function
   | [] | [_] as pairs -> pairs
   | pairs ->
+    let merge_guards ((mons, cst, loc) as arm) (_, _, other_loc) =
+      if other_loc.call_guards = [] then arm
+      else
+        let call_guards = (loc_union loc other_loc).call_guards in
+        if call_guards = loc.call_guards then arm
+        else mons, cst, { loc with call_guards } in
     let rec keep seen acc = function
-      | [] -> List.rev acc
+      | [] -> List.rev_map (!) acc
       | ((a, b) as pair) :: rest ->
         let key = if compare_w a b <= 0 then pair else b, a in
-        if WPairSet.mem key seen then keep seen acc rest
-        else keep (WPairSet.add key seen) (pair :: acc) rest in
-    keep WPairSet.empty [] pairs
+        match WPairMap.find_opt key seen with
+        | None ->
+          let retained = ref pair in
+          keep (WPairMap.add key retained seen) (retained :: acc) rest
+        | Some retained ->
+          let first, second = !retained in
+          let a, b = if compare_w first a = 0 then a, b else b, a in
+          let first' = merge_guards first a and second' = merge_guards second b in
+          if first' != first || second' != second then retained := first', second';
+          keep seen acc rest in
+    keep WPairMap.empty [] pairs
 
 let add_to_wset l ws = List.fold_right WSet.add l ws
 let wset_of_list l = List.fold_right WSet.add l WSet.empty

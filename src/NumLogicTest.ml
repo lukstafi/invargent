@@ -2816,6 +2816,21 @@ let tests = "NumLogic" >::: [
     check (fun pair -> Opti_w pair) optis kept_optis;
     check (fun pair -> Subopti_w pair) suboptis kept_suboptis);
 
+  "#327: a refuted duplicate extremum reports both guard calls" >:: (fun () ->
+    let call start =
+      let pos pos_cnum = { Lexing.dummy_pos with pos_cnum } in
+      make_loc (pos start) (pos (start + 1)) in
+    let guard call text =
+      List.map (fun atom ->
+          replace_loc_atom (at_guard_use call (atom_loc atom)) atom)
+        (numeric_formula text) in
+    let cnj = numeric_formula "1 <= x ∧ 1 <= y" @
+      guard (call 10) "min(x, y) <= 0" @ guard (call 20) "min(y, x) <= 0" in
+    match satisfiable_exn cnj with
+    | _ -> assert_failure "both arms of the guard are impossible"
+    | exception Terms.Contradiction (Num_sort, "Incompatible numeric alternatives", _, loc) ->
+      assert_equal ~printer:string_of_int 2 (List.length (guard_calls loc)));
+
   "#607: a forced Opti equality guards the same branch as an explicit one" >:: (fun () ->
     with_nodeadcode true (fun () ->
         let unis = fvs_formula (numeric_formula "n = m ∧ m = j") in
