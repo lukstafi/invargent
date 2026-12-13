@@ -92,6 +92,7 @@ val find_witness :
   OrderDefs.formula ->
   (Defs.var_name * OrderDefs.term) list option
 
+(** Return the state's closure edges as inequalities, including derived edges. *)
 val state_formula : state -> OrderDefs.formula
 val state_vars : state -> Defs.VarSet.t
 
@@ -99,9 +100,20 @@ val implies_projected :
   ?poset:OrderDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
-(** Does the body step constrain an opened witness beyond the incoming
-    facts and its obligations on visible terms? A prior local linked to a
-    rigid only through a kept visible term can itself be refined. *)
+(** Return whether the body step constrains an opened rigid witness beyond
+    the incoming state and the body's visible obligations.
+
+    For each rigid, [can_elim] identifies its local variables. Substitute
+    incoming equal aliases, then walk the incoming links from the rigids to
+    find restricted locals. Ignore closure shortcuts through a kept visible
+    variable unless it aliases a rigid. Replace fresh locals that the body
+    equates to restricted variables before projecting the fresh locals.
+
+    First check for witnesses under the incoming facts alone. If that fails,
+    add the body's visible obligations and check again. On a poset that is
+    a lattice, projection reduces these checks to entailment. Otherwise a
+    witness shared by visible and restricted obligations may need to be
+    chosen again under the visible consequences. *)
 val specializes_rigid :
   ?poset:OrderDefs.poset ->
   is_rigid:(Defs.var_name -> bool) ->

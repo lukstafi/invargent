@@ -507,6 +507,8 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
           else
             List.filter (fun a -> not (implies_atom poset st1 a))
               (List.map (osubst_atom osb) atoms) in
+      (* Projecting a fresh alias must leave its obligations on the
+         restricted variable that the body equates it to. *)
       let subst_fresh_rigid ~is_fresh_ex ~is_restricted atoms =
         let rest_in_atoms =
           List.map (fun v -> OVar v)
@@ -596,6 +598,9 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
           let cnj_sub = project_fresh ~is_fresh_ex cnj_rig in
           let fresh_in_sub =
             VarSet.elements (VarSet.filter is_fresh_ex (fvs_formula cnj_sub)) in
+          (* First ask whether the incoming state already supports the step.
+             Otherwise give the step its visible obligations and check again.
+             On a lattice, closure projects away the fresh locals exactly. *)
           if witnessed st1 ~hidden:fresh_in_sub cnj_sub then false
           else if poset_is_lattice poset then
             let non_rig =
