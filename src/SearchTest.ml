@@ -1032,53 +1032,36 @@ let check_half : ∀x. Num x → Bool = fun x ->
       assert_bool "retry at rounds_left=0 allowed with allow_finite_retry"
         (Option.is_some (Phase.retry ~allow_finite_retry:true p0 ~after_failure:p0)));
 
-  "#339: liquid_simplex_step_4 stops at budget across pass 8 retry" >:: (fun () ->
+  "#339: liquid_simplex_step_4 charges each pass 8 retry and return to pass 9" >:: (fun () ->
       let src = input_file (TestFixtures.example_path "liquid_simplex_step_4" ^ ".gadt") in
       let saved_flags = Defs.save_solver_flags () in
-      let starts_with prefix s =
-        let n = String.length prefix in
-        String.length s >= n && String.sub s 0 n = prefix in
+      let check budget expected =
+        (* Count entries independently so a retry that resets the phase
+           counter fails on the spot, even if the search would loop. *)
+        let entries = ref 0 and visits = ref [] in
+        let on_pass ~pass_count ~restart:_ ~retry ~supplier:_ pass =
+          incr entries;
+          if !entries > budget + 1 then
+            assert_failure (Printf.sprintf "budget %d admitted entry %d (pass %d)"
+                              budget !entries pass);
+          assert_equal ~msg:"phase entries" ~printer:string_of_int !entries pass_count;
+          if pass >= 8 || retry then visits := (pass, retry) :: !visits in
+        let settings = { (SearchWiring.settings_of_globals ()) with budget; on_pass } in
+        match infer_source_with ~settings ~check:false src with
+        | exception Terms.NoAnswer (_, "Answers do not converge", _, _) ->
+          assert_bool "iteration timeout flag must be set" !Defs.iter_timeout_flag;
+          assert_equal ~printer:string_of_int (budget + 1) !entries;
+          assert_equal ~msg:"widening passes"
+            ~printer:(fun xs -> String.concat ", " (List.map (fun (pass, retry) ->
+                string_of_int pass ^ (if retry then " retry" else "")) xs))
+            expected (List.rev !visits)
+        | _ -> assert_failure "expected iteration timeout" in
       Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
+          (* Each item replay would start a fresh search with its own budget. *)
           Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
-              let check ~limit ~expect_retry ~expect_timeout_pass =
-                let saved_to = !SearchConfig.iterations_timeout in
-                let flag, trace =
-                  Fun.protect
-                    ~finally:(fun () -> SearchConfig.iterations_timeout := saved_to)
-                    (fun () ->
-                       SearchConfig.iterations_timeout := limit;
-                       Trace.capture (fun () ->
-                           let got_timeout =
-                             try
-                               ignore (infer_source_with ~check:false src);
-                               false
-                             with Terms.NoAnswer (_, "Answers do not converge", _, _) ->
-                               true in
-                           assert_bool
-                             (Printf.sprintf
-                                "liquid_simplex_step_4 must stop with \
-                                 Answers do not converge at limit=%d" limit)
-                             got_timeout;
-                           !Defs.iter_timeout_flag)) in
-                let passes = List.filter (starts_with "TRACE pass ") trace in
-                assert_bool "iteration timeout flag must be set" flag;
-                assert_equal ~msg:"retry presence" ~printer:string_of_bool
-                  expect_retry
-                  (List.exists (starts_with "TRACE pass 8 retry ") passes);
-                assert_bool
-                  (Printf.sprintf "expected TRACE solve timeout pass=%d, got:\n%s"
-                     expect_timeout_pass (String.concat "\n" trace))
-                  (List.exists
-                     (starts_with
-                        (Printf.sprintf "TRACE solve timeout pass=%d "
-                           expect_timeout_pass))
-                     trace);
-                assert_bool
-                  (Printf.sprintf "expected at most %d passes, got %d"
-                     (limit + 1) (List.length passes))
-                  (List.length passes <= limit + 1) in
-              check ~limit:9 ~expect_retry:false ~expect_timeout_pass:9;
-              check ~limit:10 ~expect_retry:true ~expect_timeout_pass:8)));
+              let first = [8, false; 9, false; 8, true; 9, false] in
+              check 11 first;
+              check 13 (first @ [8, true; 9, false]))));
 
   "Phase.resume matches old re-entry at pass+1 across converged passes, restarts, and supplier states" >:: (fun () ->
       let settings = Settings.default in
