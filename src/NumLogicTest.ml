@@ -2798,6 +2798,24 @@ let tests = "NumLogic" >::: [
     assert_bool "z is forced on the second pass while the Opti stays live"
       (List.for_all (fun w -> List.exists (equal_w ~cmp_v w) bounds) expected));
 
+  "#327: solve keeps the first copy of each remaining extremum" >:: (fun () ->
+    let x = VNam (Num_sort, "x") and x1 = VNam (Num_sort, "x1") in
+    let cmp_v = make_cmp (make_q ~unis:[] [x; x1]) in
+    let cmp_w = order_rows cmp_v in
+    let _, _, optis, suboptis = split_flatten ~cmp_v (numeric_formula
+        "0 = max(x, y) ∧ 0 = max(z, w) ∧ min(x, y) <= 0 ∧ min(z, w) <= 0") in
+    let cnj = numeric_formula
+        "x1 = x ∧ 0 = max(y, x1) ∧ min(y, x1) <= 0 ∧
+         0 = max(x, y) ∧ min(x, y) <= 0" in
+    let _, _, kept_optis, kept_suboptis =
+      solve ~cmp_v ~cmp_w q.uni_v ~optis ~suboptis ~cnj in
+    let check wrap expected kept =
+      let print pairs =
+        Format.asprintf "%a" pr_w_formula (List.map wrap pairs) in
+      assert_equal ~printer:print expected kept in
+    check (fun pair -> Opti_w pair) optis kept_optis;
+    check (fun pair -> Subopti_w pair) suboptis kept_suboptis);
+
   "#607: a forced Opti equality guards the same branch as an explicit one" >:: (fun () ->
     with_nodeadcode true (fun () ->
         let unis = fvs_formula (numeric_formula "n = m ∧ m = j") in
