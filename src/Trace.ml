@@ -114,7 +114,7 @@ let solve_end outcome iter_no =
     else
       emit (Printf.sprintf "TRACE solve %s t=%.3fs" outcome (elapsed ()))
 
-(** Reports the largest iteration budget counter reached by [f], including
+(** Reports the most actual loop entries in one attempt by [f], including
     passes from attempts that raise. A fixture can start several searches. *)
 let with_max_pass_count report f =
   let saved_observer = !pass_observer in

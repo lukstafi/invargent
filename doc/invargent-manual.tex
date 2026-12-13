@@ -918,9 +918,15 @@ numbers (or other sorts to come in the future).
   \item[\tmverbatim{-no\_alien\_prem}] Do not include alien (e.g. numerical)
   premise information in term abduction.
 
-  \item[\tmverbatim{-convergence\_step}] The iteration at which to start
-  widening numerical postconditions (default 8). Keep common atoms and old
+  \item[\tmverbatim{-convergence\_step}] Set the first scheduled widening
+  iteration and disable early jumps. Widening keeps common atoms and old
   inequalities implied by the new numeric constraints.
+
+  By default the search can jump to iteration 8 when a pass reproduces
+  its invariants and postconditions but leaves a caller demand open.
+  The trace skips the intervening iteration numbers.
+  The budget still pays for them. A restart during widening gives
+  strengthening a longer window without early jumps.
 
   \item[\tmverbatim{-early\_postcond\_abd}] Include postconditions from
   recursive calls in abduction from the start. We do not derive requirements

@@ -104,13 +104,14 @@ let model_advance m ~postcond_restarted ~request_supplier =
 
 let phase_events : Phase.events = {
   input_atoms = 0; output_atoms = 0;
+  ready_to_widen = false;
   postcond_restarted = false;
   request_supplier = false;
   pure_finite_progress = false;
   prologue_finished = false;
 }
 
-let advance_phase settings ph ev = Option.map fst (Phase.next settings ph ev)
+let advance_phase settings ph ev = Option.map (fun tr -> tr.Phase.next_phase) (Phase.next settings ph ev)
 
 let advance_to settings pass =
   let rec go ph =
@@ -503,6 +504,44 @@ let tests = "Search" >::: [
       assert_bool "changing widen_after must diverge from default disj_step model"
         diverged);
 
+  "Phase.next charges skipped rounds and keeps the last retry frame" >:: (fun () ->
+      let settings = Settings.default in
+      let ready = { phase_events with ready_to_widen = true } in
+      List.iter (fun pass ->
+          let ph = advance_to settings pass in
+          let { Phase.next_phase; retry_phase; refilled } =
+            Option.get (Phase.next settings ph ready) in
+          let at n entries = { (advance_to settings n) with entries } in
+          assert_equal (at 8 (ph.entries + 1)) next_phase;
+          assert_equal (at 7 ph.entries) retry_phase;
+          assert_bool "a jump grants no credit" (not refilled);
+          let failed = Phase.observe_input next_phase 4 in
+          let retry = Option.get (Phase.retry ~allow_finite_retry:false
+                                    retry_phase ~after_failure:failed) in
+          assert_equal (7, ph.entries + 2, Some 4, 2)
+            (retry.elapsed, retry.entries, retry.measure.least_atoms, retry.measure.rounds_left);
+          assert_bool "resumed in widening"
+            (Phase.facts (Option.get (Phase.resume settings next_phase))).widen)
+        [4; 5; 6; 7]);
+
+  "Phase.next keeps pending work and a fresh restart window" >:: (fun () ->
+      let settings = { Settings.default with budget = 24 } in
+      let unchanged settings ph ev =
+        assert_equal (Phase.next settings ph ev)
+          (Phase.next settings ph { ev with ready_to_widen = true }) in
+      List.iter (fun pass -> unchanged settings (advance_to settings pass) phase_events)
+        [0; 1; 2; 3; 8];
+      List.iter (fun s -> unchanged s (advance_to s 4) phase_events)
+        [{ settings with budget = 7 }; { settings with before_forcing = 4 };
+         { settings with sort_negatives_after = 6 }; { settings with widen_on_event = false }];
+      let restart = { phase_events with postcond_restarted = true } in
+      unchanged settings (advance_to settings 4) restart;
+      let advance ph ev = Option.get (advance_phase settings ph ev) in
+      let p9 = advance (advance_to settings 8) restart in
+      let p10 = advance p9 phase_events in
+      List.iter (fun ph -> unchanged settings ph phase_events)
+        [p9; p10; advance p10 phase_events]);
+
   "Phase.next spends exactly settings.budget advances without a drop" >:: (fun () ->
       List.iter (fun budget ->
           let settings = { Settings.default with budget } in
@@ -580,7 +619,7 @@ let tests = "Search" >::: [
       let failed = Phase.observe_input p8 2 in
       let retry = Option.get (Phase.retry ~allow_finite_retry:false p8 ~after_failure:failed) in
       let ev = { phase_events with input_atoms = 5; output_atoms = 3 } in
-      let next, refilled = Option.get (Phase.next settings retry ev) in
+      let { Phase.next_phase = next; refilled; _ } = Option.get (Phase.next settings retry ev) in
       assert_bool "a drop above the failed input earns nothing" (not refilled);
       assert_equal (Some 2, 1) (next.measure.least_atoms, next.measure.rounds_left));
 
@@ -590,7 +629,7 @@ let tests = "Search" >::: [
       let ev = { phase_events with input_atoms = 2; output_atoms = 2 } in
       let p9 = Option.get (advance_phase settings p8 ev) in
       let check output_atoms =
-        let next, refilled = Option.get (Phase.next settings p9
+        let { Phase.next_phase = next; refilled; _ } = Option.get (Phase.next settings p9
             { ev with output_atoms; pure_finite_progress = true }) in
         assert_equal 0 next.measure.rounds_left;
         refilled in
@@ -614,11 +653,14 @@ let tests = "Search" >::: [
       (* The postcondition loses its fifth atom on pass 9. The next pass
          checks the fixpoint with the one transition earned by that drop. *)
       let src = input_file (TestFixtures.example_path "double_rate_supplier" ^ ".gadt") in
-      let settings = { (SearchWiring.settings_of_globals ()) with budget = 9 } in
-      let entries = ref 0 in
-      Trace.with_max_pass_count (fun n -> entries := n)
-        (fun () -> ignore (infer_source_with ~settings src));
-      assert_equal ~printer:string_of_int 11 !entries);
+      let check widen_on_event expected =
+        let settings = { (SearchWiring.settings_of_globals ()) with budget = 9; widen_on_event } in
+        let entries = ref 0 in
+        Trace.with_max_pass_count (fun n -> entries := n)
+          (fun () -> ignore (infer_source_with ~settings src));
+        assert_equal ~printer:string_of_int expected !entries in
+      check false 11;
+      check true 8);
 
   "Abort skips enclosing finish frames while Backtrack cuts and retries" >:: (fun () ->
       let cut_calls = ref 0 in
@@ -823,18 +865,22 @@ let rec id = function Z -> Z | S x -> S (id x)
     run_new_search_fixture "eval";
   "Search fixture: existential postcondition (avl_tree)" >::
     run_new_search_fixture "avl_tree";
-  "Search fixture: widening pass (capped_climb)" >:: (fun () ->
-      let (), lines = Trace.capture (run_new_search_fixture "capped_climb") in
-      let reached_widening =
-        List.exists (fun line ->
-            String.length line >= 12 &&
-            String.sub line 0 11 = "TRACE pass " &&
-            let rest = String.sub line 11 (String.length line - 11) in
-            match String.split_on_char ' ' rest with
-            | n :: _ -> (match int_of_string_opt n with Some k -> k >= 8 | None -> false)
-            | [] -> false) lines in
-      assert_bool "expected capped_climb to reach widening (pass >= 8)"
-        reached_widening);
+  "Search jumps on a stalled demand and waits for a moving bound" >:: (fun () ->
+      let passes lines =
+        List.filter_map (fun line ->
+            match String.split_on_char ' ' line with
+            | "TRACE" :: "pass" :: n :: _ -> int_of_string_opt n
+            | _ -> None) lines in
+      let check name expected =
+        let (), lines = Trace.capture (run_new_search_fixture name) in
+        assert_equal ~msg:name expected (passes lines) in
+      check "capped_climb" (List.init 10 Fun.id);
+      check "redundant_supplier" [0; 1; 2; 3; 4; 8; 9];
+      let src = input_file (TestFixtures.example_path "redundant_supplier" ^ ".gadt") in
+      let status, out = InvarGenTTest.run_invargent_cli_on_source
+          ["-trace"; "-no_ml"; "-no_verif"; "-convergence_step"; "8"] src in
+      assert_equal ~msg:out (Unix.WEXITED 0) status;
+      assert_equal (List.init 10 Fun.id) (passes (String.split_on_char '\n' out)));
   "Search fixture: order sort (order_security)" >::
     run_new_search_fixture "order_security";
   "Search fixture: lattice sort (lattice_guard)" >::

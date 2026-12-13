@@ -2,8 +2,9 @@
 
     The loop tests only {!Phase.val-facts} and never compares a pass number against
     a threshold. All phase transitions go through {!Phase.next} and
-    {!Phase.retry}. No top-level reference or mutable state exists in this
-    module.
+    {!Phase.retry}. A jump to widening advances the scheduled pass number
+    while the entry count records only passes executed. No top-level
+    reference or mutable state exists in this module.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

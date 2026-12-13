@@ -268,7 +268,7 @@ let cli_options () =
   and full_annot = ref false
   and holes_json = ref false in
   let set_convergence_step i =
-    SearchConfig.disj_step.(5) <- i in
+    SearchConfig.convergence_step := Some i in
   let with_integer_ref ((_, spec, _) as option) =
     option, (match spec with Arg.Set_int target -> Some target | _ -> None) in
   let nonnegative_int name target error help =
@@ -310,10 +310,10 @@ let cli_options () =
     "-no_alien_prem", Arg.Set SearchConfig.no_alien_prem,
     " Do not include alien (e.g. numerical) premise info in term abduction";
     "-convergence_step", Arg.Int set_convergence_step,
-    "<iteration> First iteration for widening numeric postconditions. After a postcondition \
-     restart past this threshold, allow a longer window before widening. Keep \
-     common atoms and old inequalities implied by the new numeric constraints \
-     (default 8)";
+    "<iteration> Fix the widening schedule. By default the search can jump to \
+     iteration 8 when the same answers leave a caller demand open. \
+     Skipped rounds count toward the budget. \
+     A restart past the threshold gives strengthening a longer window";
     "-early_postcond_abd", Arg.Set SearchConfig.early_postcond_abd,
     " Include postconditions from recursive calls in abduction from the start";
     "-num_abduction_rotations", Arg.Set_int SearchConfig.num_abd_rotations,

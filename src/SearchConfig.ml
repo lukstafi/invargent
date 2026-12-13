@@ -34,6 +34,7 @@ let use_prior_discards = ref true
 let same_with_assertions = ref false
 let neg_constrns = ref true
 let disj_step = [|1; 1; 2; 3; 4; 8|]
+let convergence_step = ref None
 let last_solve_pass = ref (-1)
 
 (* Numeric abduction and generalization parameters *)
