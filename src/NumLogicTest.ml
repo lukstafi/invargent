@@ -360,6 +360,139 @@ let quadratic_cycle () =
       | [Eq (_, term, _)] -> term | _ -> assert false) terms in
   [v "i"; v "j"], numeric_formula "0≤j", [field ["i + -1"; "j + -2 i + 1"]]
 
+let product_tests =
+  let x i = VId (Num_sort, i) and y i = VId (Num_sort, 100 + i) in
+  let lin v = Lin (1, 1, v) in
+  let sum n v = Add (List.init n (fun i -> lin (v i))) in
+  let xs = sum 65 x and ys = sum 65 y in
+  let product = Mul [xs; ys] in
+  let a = lin (x 200) and b = lin (x 201) in
+  let zero = Cst (0, 1) and one = Cst (1, 1) in
+  let eq t u = Eq (t, u, dummy_loc) in
+  let flat t = flatten_term ~cmp_v:compare dummy_loc t in
+  let compact = function
+    | [(P _ as m), k], c, _ when Num.sign_num c = 0 -> m, k
+    | w -> assert_failure (Format.asprintf "expected a single product in %a" pr_w w) in
+  let expanded n (ms, _, _) =
+    assert_equal ~printer:string_of_int n (List.length ms);
+    assert_bool "expected plain monomials" (List.for_all (function
+        | V _, _ -> true | _ -> false) ms) in
+  [
+    "preserve source-order cancellation and the old expansion boundary" >:: (fun () ->
+      expanded 4096 (flat (Mul [sum 64 x; sum 64 y]));
+      let plus = Add [a; b] and minus = Add [a; scale_term (-1) 1 b] in
+      let zs = sum 64 x and ws = sum 32 y in
+      let check factors =
+        let t = Mul factors in
+        let w = flat t in
+        expanded 4096 w;
+        assert_bool "agrees with expanded polynomial"
+          (NumDefs.MonMap.equal Num.eq_num (fst (poly_of_term t))
+             (fst (poly_of_term (expand_w w)))) in
+      check [plus; minus; zs; ws];
+      check [minus; plus; ws; zs]);
+
+    "canonical keys, state round trip and cancellation" >:: (fun () ->
+      let other = Mul [Add [Mul [scale_term (-2) 1 ys; scale_term (-1) 2 xs]]] in
+      let row = flat other in
+      let m, k = compact row in
+      assert_equal (compact (flat product)) (m, k);
+      assert_equal row (flat (expand_w row));
+      let changed = Mul [Add [xs; lin (x 0)]; ys] in
+      let n, _ = compact (flat changed) in
+      assert_equal 2 (Coord.degree m);
+      assert_bool "same variables and degree do not imply equality"
+        (cmp_mon compare m n <> 0 && Coord.compare m n <> 0);
+      assert_equal 2 (WSet.cardinal (wset_of_list [row; flat product; flat changed]));
+      let state = satisfiable_exn [eq a product] in
+      assert_bool "nonlinear state" (state_has_nonlinear state);
+      let rekeyed = rekey_state ~cmp_v:compare ~cmp_w:(order_rows compare) state in
+      let restored = satisfiable_exn (formula_of_state rekeyed) in
+      let shared = satisfiable_exn ~state:restored [eq b other] in
+      assert_bool "cancel shared product" (implies_cnj shared [eq a b]);
+      let shifted = [eq b (Add [product; one]); eq a b] in
+      List.iter (function
+          | Aux.Left (Terms.Contradiction (Num_sort, _, _, _)) -> ()
+          | _ -> assert_failure "expected the residual numeric contradiction 0 = 1")
+        [satisfiable ~state:restored shifted; satisfiable (eq a product :: shifted)];
+      let extrema = MonMap.empty, MonMap.empty, [row, flat a], [flat b, row] in
+      assert_equal ([], [], [row, flat a], [flat b, row])
+        (split_flatten ~cmp_v:compare (formula_of_state extrema));
+      let cube = Mul [a; ys; xs] in
+      let mon, _ = compact (flat cube) in
+      assert_equal 3 (Coord.degree mon);
+      assert_equal (flat cube) (flat (Mul [product; a]));
+      assert_equal (flat cube) (flat (expand_w (flat cube))));
+
+    "factor substitutions, renaming and incremental pivots" >:: (fun () ->
+      let row = flat product in
+      let kill n = monmap_of_assoc (List.init n (fun i -> Coord.of_var (x i), flat zero)) in
+      assert_bool "zero factor" (zero_p (subst_w ~cmp_v:compare (kill 65) row));
+      let small = subst_w ~cmp_v:compare (kill 64) row in
+      expanded 65 small;
+      assert_bool "shrunk factor distributes"
+        (equal_w ~cmp_v:compare small (flat (Mul [lin (x 64); ys])));
+      let changed = subst_one ~cmp_v:compare (Coord.of_var (x 0), flat b) row in
+      let renamed = rename_w ~cmp_v:compare (VarMap.singleton (x 0) (x 201)) row in
+      assert_equal (compact changed) (compact renamed);
+      assert_bool "new support"
+        (not (VarSet.mem (x 0) (fvs_w changed)) && VarSet.mem (x 201) (fvs_w changed));
+      let cancel = Add [xs; scale_term (-1) 1 (lin (x 201))] in
+      let subst = VarMap.singleton (x 0) (x 201) in
+      let reduced = rename_w ~cmp_v:compare subst (flat (Mul [cancel; ys])) in
+      assert_bool "non-injective renaming cancels within a factor"
+        (equal_w ~cmp_v:compare reduced (flat (Mul [sum 64 (fun i -> x (i+1)); ys])));
+      let state = satisfiable_exn [eq a product] in
+      let zeros = List.init 65 (fun i -> eq (lin (x i)) zero) in
+      assert_bool "incremental solve touches product on RHS"
+        (implies_cnj (satisfiable_exn ~state zeros) [eq a zero]));
+
+    "scope, exact projection and residual classification" >:: (fun () ->
+      let u = y 17 in
+      let q = {empty_q with uni_v = ((=) u)} in
+      let first v w =
+        let c = compare (w = u) (v = u) in if c = 0 then compare v w else c in
+      List.iter (fun size ->
+          let goal = [eq a (Mul [sum size x; sum size y])] in
+          ignore (holds ~cmp_v:(fun v w -> first w v) q VarSet.empty empty_state goal);
+          (match holds ~cmp_v:first q VarSet.empty empty_state goal with
+           | exception Terms.Contradiction (Num_sort, "Quantifier violation (numeric equation)", _, _) -> ()
+           | _ -> assert_failure "missed universal in the second factor");
+          let _, held = abductive_holds ~cmp_v:first q ~bvs:(VarSet.singleton u) empty_state goal in
+          assert_bool "held equation mentions the universal" (VarSet.mem u (fvs_formula held)))
+        [64; 65];
+      let goal = [eq product one] in
+      assert_raises Nonlinear_elimination (fun () ->
+          ignore (project_exists ~vars:(VarSet.singleton u) goal));
+      let sb, _, residual, classified = separate_subst_classified empty_q ~apply:true goal in
+      assert_bool "no variable pivot" (VarMap.is_empty sb);
+      assert_bool "retained nonlinear equation"
+        (match classified with [Nonlinear_eq, _] -> true | _ -> false);
+      assert_bool "retained the original product" (implies_cnj (satisfiable_exn residual) goal));
+
+    "primitive content controls integrality" >:: (fun () ->
+      let left = sum 65 (fun i -> VId (Int_sort, i)) in
+      let right = sum 65 (fun i -> VId (Int_sort, i + 100)) in
+      let half = scale_term 1 2 left in
+      List.iter (fun t ->
+          let w = flat t in
+          ignore (compact w);
+          assert_equal ~printer:string_of_bool (term_sort t = Int_sort) (integer_w w);
+          assert_equal (integer_w w) (subsort_w (VId (Int_sort, 0)) w))
+        [Mul [left; right]; Mul [half; right]; Mul [half; scale_term 2 1 right];
+         Mul [left; ys]; Mul [left; left]]);
+
+    "bound the retained factors and reject recursive sums" >:: (fun () ->
+      let first = Add [Mul [sum 63 x; sum 64 y]; a] in
+      ignore (compact (flat (Mul [first; sum 63 x])));
+      let huge = Add [Mul [sum 64 x; sum 64 y]; a] in
+      let overflow = Add [Mul [Cst (max_int, 1); Lin (2, 1, x 0)]; sum 65 y] in
+      List.iter (fun t ->
+          assert_raises (Projection_limit Expansion) (fun () -> ignore (flat t)))
+        [Mul [first; sum 64 x]; Mul [huge; Add [b; one]];
+         Mul [Add [product; a]; Add [b; one]]; Mul [overflow; xs]]);
+  ]
+
 let tests = "NumLogic" >::: [
   "large source fractions cancel before conversion back to an index" >:: (fun () ->
     let v = VNam (Int_sort, "i") and m = max_int in
@@ -3884,6 +4017,8 @@ let tests = "NumLogic" >::: [
         else [], !/5, dummy_loc in
       assert_equal expected (MonMap.find (key i) kept)
     done);
+
+  "#600" >::: product_tests;
 
   "#149: polynomial substitution, cancellation, and whole-row re-solving" >:: (fun () ->
     (* Variable substitution distributes through products. *)

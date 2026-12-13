@@ -76,7 +76,9 @@ let product_terms m fs = List.map variable m @ List.map factor_term fs
 module Coord = struct
   type t = mon
   let of_var v = V [v]
-  let of_vars vs = V (List.sort compare vs)
+  let of_vars = function
+    | [] -> invalid_arg "Coord.of_vars"
+    | vs -> V (List.sort compare vs)
   let as_var = function V m -> Mon.as_var m | P _ -> None
   let var_list = function
     | V m -> m
@@ -648,7 +650,7 @@ let rec flatten_term ?(charge=ignore) ~cmp_v loc = function
   | Lin (j, k, v) -> [V [v], !/j // !/k], !/0, loc
   | Add sum ->
     (* Cancel terms as they arrive, then sort the survivors once in
-       solver order. Products still expand in source order under [charge]. *)
+       solver order. Product construction shares the caller's row budget. *)
     let add acc (m, k) =
       MonMap.update m (function
           | None -> Some k
@@ -693,9 +695,10 @@ let subst_mon_by_vars ~cmp_v loc eqs key =
     | None -> [V [v], !/1], !/0, loc in
   let mon m = List.map variable m in
   let factor (ts, c) =
-    List.fold_left (fun acc (m, k) ->
-        let w = product_w ~cmp_v loc (mon m) in
-        sum_w ~cmp_v acc (mult !/k w)) ([], !/c, loc) ts in
+    let ms, d = List.fold_left (fun (acc, d) (m, k) ->
+        let terms, b, _ = mult !/k (product_w ~cmp_v loc (mon m)) in
+        List.rev_append terms acc, d +/ b) ([], !/c) ts in
+    norm_w ~cmp_v (ms, d, loc) in
   let rows = match key with
     | V m -> mon m
     | P (m, fs) -> mon m @ List.map factor fs in
@@ -729,8 +732,10 @@ let subst_general ~cmp_v eqs (vars, cst, loc) =
       if Coord.is_nonlin m && List.exists (fun v -> MonMap.mem (V [v]) eqs) (Coord.var_list m) then
         let prod_mons, prod_cst, _ = subst_mon_by_vars ~cmp_v loc eqs m in
         let expanded =
-          List.fold_left (fun acc pmk -> sum_w ~cmp_v acc (apply_exact pmk))
-            ([], prod_cst, loc) prod_mons in
+          if not (List.exists (fun (u, _) -> MonMap.mem u eqs) prod_mons)
+          then prod_mons, prod_cst, loc
+          else List.fold_left (fun acc pmk -> sum_w ~cmp_v acc (apply_exact pmk))
+              ([], prod_cst, loc) prod_mons in
         Some (mult k expanded)
       else None in
   (* The result keeps the original location. Two constants need
