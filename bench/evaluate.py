@@ -9,9 +9,10 @@ malformed row widths):
 1. InvarGenT infers the types, the checker of #16 checks them, and the
    constraint is exported as constrained Horn clauses (-horn). Recorded:
    whether the program is accepted, the time, whether the inferred
-   signature is the expected one (the reference .gadti.target), how many type
-   annotations the source has, and the SHA-256 of the completed .gadti after
-   collapsing whitespace. For a failed or timed-out run, only the exact line
+   signature is the expected one, the basename of the reference .gadti.target
+   read for that verdict, how many type annotations the source has, and the
+   SHA-256 of the completed .gadti after collapsing whitespace. For a failed
+   or timed-out run, only the exact line
    "InvarGenT: Generated file <program>.gadti" confirms export completion.
    The reference defaults to the program's own target. Only programs in
    ANNOTATED_REFERENCES use a sibling's target, which must exist for an
@@ -1509,6 +1510,7 @@ def evaluate(row, args, solvers):
                 res["expected_type"] = "no target"
             else:
                 expected = read_text(target, newline="")
+                res["reference_target"] = os.path.basename(target)
                 res["expected_type"] = ("yes" if signature is not None and
                                         signature_tokens(signature) ==
                                         signature_tokens(expected) else "no")
@@ -2636,7 +2638,7 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
 
 ANSWER_CHECK_FIELDS = ("answer_solves", "answer_solves_int",
                        "any_answer_solves", "any_answer_solves_int")
-COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type",
+COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type", "reference_target",
            "signature_sha256", "annotations", "predicates", "rules", "queries",
            "existential", "quantified", "answer_solves", "answer_solves_time",
            "answer_solves_int", "answer_solves_int_time",

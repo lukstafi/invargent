@@ -53,6 +53,8 @@ The report compares each definite verdict with the prediction for its arithmetic
 
 An original program qualifies when inference and `Checker.check_program` both accept it under its manifest flags. Each numeric `if`, `eif` or `when` in a definition or test counts once. A conjunction occupies one source range. The parser copies operands to express the complement of a comparison, so the driver visits only the original operands. It skips Boolean conditions.
 
+Each site row gives the fixture name (`program`), the start and exclusive end byte offsets in the original source (`start`, `end`), the guard `kind`, its `outcome`, the proposed replacement text (`edit`), and `unavailable_reason`. An original-program row has `kind` set to `baseline`, the original verdict in `outcome`, and empty offsets, edit, and reason.
+
 The driver replaces one guard at a time with `?`. It splices the report's single-comparison edit at the reported byte offsets and checks the whole program again. Acceptance means the edited program typechecks. An unwritten scheme may change, and the edit may change what the program computes.
 
 An index-only report gives a condition without a source edit. A failed `else` check has its own row outcome. An undecided guard, `else` check or edited program counts as undecided, as does a process timeout at a site. The totals list unreached holes, unsolved definitions and unavailable reports separately. A solver startup or communication error stops the run.
@@ -112,6 +114,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters; for `killed`, `signal N`. Blank for other outcomes.
 - `budget_hints`: in `results.csv`, `export_only.csv`, and `ablation.csv`, the `-…` budget parameters a non-checker rejecting run asked to raise, comma-separated in emission order (deduplicated). Blank for other outcomes or when no budget hint was printed.
 - `expected type`: the signature matches the reference `.gadti.target` in printed tokens. For `liquid_simplex_step_3` and `non_pointwise_fd_comp_harder`, the reference is the `_annotated` sibling's target. Every other program uses its own target.
+- `reference_target`: the basename of the `.gadti.target` read for the `expected_type` verdict in new `results.csv` rows. The cell is blank when evaluation reads no target, including for rejected runs and accepted runs with no target file.
 - `signature_sha256`: the SHA-256 of the run's completed `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when there is no completed signature. The digest can be present on a rejected row if OCaml verification fails after signature export.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
@@ -138,7 +141,7 @@ python3 -B bench/compare.py bench/results/pre_witness.csv bench/results/results.
 
 The comparison pairs rows by `program` and, where present, by the recorded `variant` or ablation `strategy`. A named variant has its own row key. The report shows unpaired rows and columns unique to each file, then compares the shared columns. It marks differences in recorded limits, search mode and ablation mode, and flags pairs whose `fixture_sha256`, normalized `flags` or ablation-wide flags differ or are unavailable. For ablation's `all` variant, it also compares the recorded set of disabled strategies. Changed verdicts and other non-timing fields show both values. If the schemas, row keys and recorded non-timing inputs and values agree, the report says whether only timings changed. A completed comparison exits successfully even when it finds differences. Malformed CSV and ambiguous keys cause an error.
 
-`signature_sha256` lets the comparison report different inferred types even when both rows miss their target. When one CSV predates the column, the report lists it among the columns unique to the other file.
+`signature_sha256` lets the comparison report different inferred types even when both rows miss their target. When both CSVs record `reference_target`, the comparison reports a changed basename as an input change alongside any `expected_type` verdict change. When one CSV predates either column, the report lists it among the columns unique to the other file.
 
 For two `ablation.csv` tables, `--ablation` makes the diff strategy-aware:
 
@@ -165,7 +168,7 @@ Passing `--out PATH` writes one row per fixture keyed by `program` with `flags`,
 
 To collect suite pass counts, set `INVARGENT_PASS_COUNTS` to a fresh absolute path in a writable scratch directory. The suite appends a record for each golden example or registered `bench/floor` fixture it infers, even if inference raises. A record names the search (`new`), the fixture, the suite case's label, the iteration budget that case set, and the count. The count is the maximum number of loop entries in one search attempt, including retries charged to the iteration budget.
 
-Pass the count file to `parity_tally.py` with `--suite-pass-counts PATH` (repeatable). The CSV's `new_suite_max_pass_count` column takes the maximum over records for each example. The `_max_pass_case` and `_max_pass_budget` columns name the case that produced that maximum and the budget it ran under. When two cases reach the same maximum, the one with the smaller budget is kept. The `_pass_headroom` column is that budget minus the count. A negative value means the search entered more passes than its budget. An empty cell means the supplied files had no record for that example. The tally refuses count files written before records carried a case and budget. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
+Pass the count file to `parity_tally.py` with `--suite-pass-counts PATH` (repeatable). The CSV's `new_suite_max_pass_count` column takes the maximum over records for each example. The `_max_pass_case` and `_max_pass_budget` columns name the case that produced that maximum and the budget it ran under. When two cases reach the same maximum, the one with the smaller budget is kept. `new_suite_pass_headroom` subtracts executed loop entries from that case's initial budget. An entry at zero credit or an earned widening refill can make headroom negative. Skipped strengthening rounds spend budget without adding entries, so headroom does not measure remaining credit. An empty cell means the supplied files had no record for that example. The tally refuses count files written before records carried a case and budget. The `bench/floor` counts stay in the count files, since the CLI tally's fixture list comes from `examples/`.
 
 From the repository root with the build tools and z3 on `PATH`, collect counts for `broader_guard` and compare against the archived parity baseline:
 
@@ -180,7 +183,24 @@ scratch=$(mktemp -d) &&
   python3 -B bench/compare.py bench/results/parity.csv "$scratch/parity.csv"
 ```
 
-Compare a fresh tally against `bench/results/parity.csv` (never against itself) to check for regressions against the archived baseline; a single-fixture run like `broader_guard` above reports the remaining committed rows as unpaired, while a full `--scope all` rerun pairs all 285 rows. Each count comes from the budget set by its suite case. The CSV's `flags` column describes the tally's separate CLI run, so read the headroom from the `_pass_headroom` column.
+Compare a fresh tally against `bench/results/parity.csv` to check for regressions against the archived baseline. A single-fixture run like `broader_guard` reports the remaining committed rows as unpaired. A full `--scope all` rerun covers the current union of suite and manifest fixtures, so it pairs the rows that the union shares with the archive. The CSV's `flags` column describes the tally's separate CLI run, so read the headroom from the `_pass_headroom` column.
+
+From the repository root, list the `examples/*.gadt` files outside that union without running inference.
+
+```bash
+dune build src/CheckProgramFlags.exe && python3 -B - <<'PY'
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "bench")
+from parity_tally import load_fixtures
+
+covered = {row["program"] for row in load_fixtures()}
+for path in sorted(Path("examples").glob("*.gadt")):
+    if path.stem not in covered:
+        print(path)
+PY
+```
 
 ### Archived parity table (`0fbaf58c`)
 
@@ -284,7 +304,7 @@ The search falls back on proposal strategies when its first attempt fails. `inva
 
 - **What runs.** InvarGenT alone, with `-no_check`, on every program of `programs.tsv` with its flags there. The question is what the search infers, and the checker's verdicts depend on the machine's load.
 - **What is compared.** First the default run of each program. Then each strategy off in turn, `-no_cycles` on programs tagged `cyclic` or reaching a cyclic strategy (`no_cycles` in the CSV and report; all programs under `--ablation-full`), and every strategy off at once. A run is compared with the default run of the same program, not with the `.gadti.target`: the verdict (accepts, rejects or timeout), and for an accepted program its signature. In `ablation.csv`, `budget_hints` lists the `-…` budget parameters a rejecting run asked to raise, in emission order; it is blank when no budget hint was printed.
-- **Which runs are needed.** Item-level switches are consulted by the driver of `Proposer` only when a strategy applies, and the remaining solver-internal switches are read at their own sites by `Strategy.on`. The search is deterministic for a given program and flags: its budgets count steps, not seconds. So a strategy that the default run never consulted cannot change that run, and a program is run only with the strategies its default run reached (`invargent -reached`). A program whose default run times out has no verdict to compare with, so it is not ablated, and the table lists it apart. `--ablation-full` runs every strategy on every program; on the `dsolve` tier it gives the same table.
+- **Which runs are needed.** The driver of `Proposer` consults item-level switches when a strategy applies. At solver sites, `Strategy.on` records reach and queries selection in one call. Sites that query selection with `Strategy.is_enabled` record reach separately with `Strategy.mark` when the strategy has work to do. The search is deterministic for a given program and flags, with budgets counted in steps. The per-strategy runs use the default run's reach marks (`invargent -reached`) to select which strategies to disable. A program whose default run times out has no verdict to compare with, so the table lists it apart. `--ablation-full` runs every strategy on every program. On the `dsolve` tier it gives the same table.
 - **Load.** The search counts steps, so a verdict reached before the limit does not depend on the machine. The time limit is wall-clock, so a `timeout` does. A run that differs from the default is run a second time, alone, and a cell whose two runs disagree is marked unstable. `python3 bench/evaluate.py --recheck` runs every cell that timed out again, one at a time, and the table records both outcomes. The header gives the load average at the start and the end of the run. Only verdicts and types are claimed; the times are not comparable across rows, nor with `results.md`.
 - **For a decision**, regenerate the table on a quiet machine: `python3 bench/evaluate.py --ablation --jobs 4 && python3 bench/evaluate.py --recheck`. `--recheck` verifies the recorded compiler revision, binary hash (`compiler_sha256`), `box` (stripping any trailing `.local`), strategy registry, `ablation_flags`, `ablation_mode`, timeout limit, and every recorded program's `flags`, `tags` and `fixture_sha256` against the live checkout before running any program or writing any file, and refuses on a mismatch or missing provenance. `python3 bench/evaluate.py --ablation-render` rebuilds `ablation.md` from `ablation.csv`.
 
