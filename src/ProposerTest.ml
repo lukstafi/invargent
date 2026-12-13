@@ -221,6 +221,25 @@ let tests = "Proposer" >::: [
         assert_equal (Some alt_sch) (Hashtbl.find_opt sigma ex1);
         assert_equal None (Hashtbl.find_opt sigma (Extype 3)));
 
+    "package rollback restores stacked bindings and leaves named constructors alone" >:: (fun () ->
+        Terms.reset_state ();
+        let package = Extype 1 and marker = CNam "Mark" in
+        let scheme ty = [], [], [TCons (ty, [])], package, [] in
+        let older = scheme booltype and newer = scheme stringtype in
+        extype_id := 1;
+        all_ex_types := [1, dummy_loc; 1, dummy_loc];
+        Hashtbl.add sigma package older;
+        Hashtbl.add sigma package newer;
+        let saved = Proposer.save () in
+        Hashtbl.remove sigma package;
+        Hashtbl.replace sigma package newer;
+        let constructor = [], [], [], CNam "Marker", [] in
+        Hashtbl.add sigma marker constructor;
+        Proposer.restore saved;
+        assert_equal ~msg:"restore each package stack once, newest first"
+          [newer; older] (Hashtbl.find_all sigma package);
+        assert_equal [constructor] (Hashtbl.find_all sigma marker));
+
     "with_fits restores all three mode references after normal return and exception" >:: (fun () ->
         let modes = NumDefs.{ affine = Recover; joint = Observe (ref Unseen); guard = Recover } in
         let inside = Proposer.with_fits modes (fun () ->
