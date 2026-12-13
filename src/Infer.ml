@@ -6702,7 +6702,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | LetVal (_, _, e, w_opt, _) ->
         w_opt <> None || has_written_local e
       | _ -> false in
-    let infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi
+    let infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi ~diagnostic_retry
         ~on_written_schemes ~on_holes source remaining =
       let make_base_problem =
         make_base_problem ~driver ~reusable_cycle_schemes ~rigid_without_chi in
@@ -6773,9 +6773,9 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           Proposer.item ~selected driver ~finish ~leaf ~layers p)
         else Proposer.item driver ~finish:finish_answer ~leaf ~layers p in
       if Trace.any_enabled () then (match snd source with
-        | LetRecVal (_, x, _, _, _, _) -> Trace.item x
-        | LetVal (_, PVar (x, _), _, _, _) -> Trace.item x
-        | LetVal (_, p, _, _, _) -> Trace.item (item_name_of_pat p)
+        | LetRecVal (_, x, _, _, _, _)
+        | LetVal (_, PVar (x, _), _, _, _) -> Trace.item ~diagnostic_retry x
+        | LetVal (_, p, _, _, _) -> Trace.item ~diagnostic_retry (item_name_of_pat p)
         | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ());
       match source with
       | _, OrderDecl (docu, chains, lc) ->
@@ -7476,7 +7476,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let reusable_cycle_schemes = Proposer.reusable_cycle_schemes active_driver in
       let infer () =
         infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
-          ~on_written_schemes ~on_holes source rest;
+          ~diagnostic_retry:false ~on_written_schemes ~on_holes source rest;
         true in
       if not (item_has_rigid_written source) then infer ()
       else
@@ -7498,7 +7498,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
               try
                 infer_one ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
-                  ~rigid_without_chi:false
+                  ~rigid_without_chi:false ~diagnostic_retry:true
                   ~on_written_schemes ~on_holes source rest;
                 true
               with NoAnswer _ | Contradiction _ | Report_toplevel _
@@ -7534,7 +7534,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                            () in
                        try
                          infer_one ~driver:diag_driver ~reusable_cycle_schemes
-                           ~rigid_without_chi:false
+                           ~rigid_without_chi:false ~diagnostic_retry:true
                            ~on_written_schemes:(fun vs -> diag_verdicts := !diag_verdicts @ vs)
                            ~on_holes:None source rest;
                          true

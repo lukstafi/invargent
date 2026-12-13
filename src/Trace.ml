@@ -94,9 +94,10 @@ let capture ?(search=true) ?(answers=false) f =
 
 let elapsed () = Sys.time () -. !solve_start
 
-let item name =
+let item ~diagnostic_retry name =
   if any_enabled () then
-    emit (Printf.sprintf "TRACE item %s" name)
+    let suffix = if diagnostic_retry then " diagnostic_retry=flexible" else "" in
+    emit (Printf.sprintf "TRACE item %s%s" name suffix)
 
 let solve_begin () =
   if any_enabled () then (
@@ -136,7 +137,8 @@ let pass ~pass_count ~restart ~retry ~supplier iter_no =
       | _ -> " " ^ String.concat " " tags in
     current_pass_tags := tag_str;
     if enabled () then
-      emit (Printf.sprintf "TRACE pass %d%s t=%.3fs" iter_no tag_str (elapsed ())))
+      emit (Printf.sprintf "TRACE pass %d%s pass_count=%d t=%.3fs"
+              iter_no tag_str pass_count (elapsed ())))
 
 type split_mode = Unsplit | Split | Unsplit_fallback
 type retry_mode = Direct | Const_global | Const_local

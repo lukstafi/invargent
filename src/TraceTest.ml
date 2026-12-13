@@ -105,6 +105,16 @@ let tests = "Trace" >::: [
         assert_bool "default -trace must not emit TRACE answer lines"
           (not (List.exists (starts_with "TRACE answer ") lines)));
 
+    "pass count advances when the retry moves the pass index back" >:: (fun () ->
+        let (), lines = Trace.capture (fun () ->
+            Trace.pass ~pass_count:10 ~restart:false ~retry:false ~supplier:false 9;
+            Trace.pass ~pass_count:11 ~restart:true ~retry:true ~supplier:true 8) in
+        List.iter (fun line -> assert_bool line (has_time line)) lines;
+        assert_equal ~printer:(String.concat "\n")
+          ["TRACE pass 9 pass_count=10";
+           "TRACE pass 8 restart retry supplier pass_count=11"]
+          (List.map (fun line -> String.sub line 0 (String.rindex line ' ')) lines));
+
     "split attempt is recorded when witness-equation split answers" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "crossing_caps_annotated") in
         assert_has_line ~msg:"expected attempt=split"
@@ -458,6 +468,49 @@ let bad : ∀n. Integer n → Bool = fun n -> let k = any n in eq_zero k
         let _, (_, _, _, sep_lim2, _, _, _, _, stops2) = parse_guard_work sep_lines in
         assert_equal ~printer:string_of_int 4 sep_lim2;
         assert_equal ~printer:string_of_int 0 stops2);
+
+    "answers-only trace labels flexible diagnostic re-solves" >:: (fun () ->
+        let source = {|
+lattice A, B
+datatype Cap : lattice
+external let need_a : ∀e[A ≤ e]. Cap e → Bool = "fun _ -> true"
+let rec outer : ∀e[e ≤ A]. Cap e → Cap e = fun x ->
+  let rec inner : ∀f[f ≤ e]. Cap f → Cap f = fun y -> let _ = need_a y in y in x
+|} in
+        let primary = "TRACE item outer" in
+        let diagnostic = "TRACE item outer diagnostic_retry=flexible" in
+        let is_item = starts_with "TRACE item " in
+        let check_trace expected_headers lines =
+          assert_equal ~printer:(String.concat "\n") expected_headers
+            (List.filter is_item lines);
+          let retry_answers =
+            match List.drop_while ((<>) diagnostic) lines with
+            | _ :: rest -> List.take_while (fun line -> not (is_item line)) rest
+            | [] -> assert_failure "expected diagnostic item header" in
+          assert_has_line ~msg:"expected a predicate answer under the diagnostic header"
+            (starts_with "TRACE answer ") retry_answers;
+          List.iter (fun line ->
+              assert_bool ("unexpected answers-only trace line: " ^ line)
+                (is_item line || starts_with "TRACE answer " line)) lines in
+        let _, lines = Trace.capture ~search:false ~answers:true (fun () ->
+            match InvarGenTTest.infer_source source with
+            | exception Defs.Report_toplevel (msg, _) ->
+              assert_bool msg (InvarGenTTest.contains msg "f = A");
+              assert_bool msg (InvarGenTTest.contains msg "e = A")
+            | _ -> assert_failure "expected rigid contract refusal") in
+        check_trace [primary; diagnostic] lines;
+        let holes = ref [] in
+        let _, lines = Trace.capture ~search:false ~answers:true (fun () ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let program =
+              InvarGenT.parse (Lexing.from_string (source ^ "let later = fun x -> ?\n")) in
+            let on_holes reports = holes := List.map (fun r -> r.Holes.item) reports in
+            match InvarGenTTest.infer_program ~on_holes ~on_written_schemes:ignore program with
+            | exception (Terms.NoAnswer _ | Terms.Contradiction _) -> ()
+            | _ -> assert_failure "expected deferred rigid refusal") in
+        assert_equal ~printer:(String.concat "\n") ["later"] !holes;
+        check_trace [primary; diagnostic; "TRACE item later"] lines);
 
     "per-pass answer trace prints proposed preconditions and postconditions" >:: (fun () ->
         let strip_time line =
