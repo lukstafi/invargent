@@ -6,6 +6,8 @@ conjunction, including in tests), never Boolean conditions or text in strings
 and comments. Only a located single-comparison replacement in the compiler's
 own hole report goes back through inference and Checker.check_program. No
 scheme is inserted and no inferred signature or runtime behaviour is compared.
+For an unavailable hole report, the JSON goal field supplies an opaque
+explanation. The driver groups equal strings without interpreting their prose.
 """
 
 import argparse
@@ -44,7 +46,7 @@ def evaluate_site(row, source, site):
     masked = source[:start] + b" ? " + source[end:]
     report = probe("report", row, masked)
     if report == "timeout":
-        return report, None
+        return report, None, None
     if not isinstance(report, dict):
         raise ValueError(f"{row[0]}: expected a hole report at {site}, got {report!r}")
     hole, = report["holes"]
@@ -55,25 +57,32 @@ def evaluate_site(row, source, site):
 
     if offsets(hole) != span:
         raise ValueError(f"{row[0]}: report misses the mask at {site}")
-    if hole["status"] != "goal":
-        return hole["status"], None
+    status = hole["status"]
+    if status == "unavailable":
+        reason = hole["goal"]
+        if not isinstance(reason, str) or not reason:
+            raise ValueError(f"{row[0]}: missing unavailable explanation at {site}")
+        return status, None, reason
+    if status != "goal":
+        return status, None, None
     guard = hole["guard"]
     if guard["kind"] != kind:
         raise ValueError(f"{row[0]}: wrong guard kind at {site}")
     edit = guard["replacement"]
     if edit is None:
         if guard["else_status"] == "undecided":
-            return "undecided", None
+            return "undecided", None, None
         if guard["else_status"] == "fails":
-            return "else_failed", None
-        return ("index_only" if guard["status"] == "ok" else guard["status"]), None
+            return "else_failed", None, None
+        outcome = "index_only" if guard["status"] == "ok" else guard["status"]
+        return outcome, None, None
     if (guard["status"] != "ok" or len(guard["condition"]) != 1
             or offsets(edit) != span or not edit["text"]
             or guard["else_status"] != (None if kind == "when" else "checks")):
         raise ValueError(f"{row[0]}: unexpected replacement at {site}: {guard}")
     a, b = offsets(edit)
     edited = masked[:a] + edit["text"].encode() + masked[b:]
-    return probe("check", row, edited), edit["text"]
+    return probe("check", row, edited), edit["text"], None
 
 
 def evaluate_fixture(row):
@@ -89,19 +98,24 @@ def run(rows, jobs):
         raise ValueError("duplicate program name")
     baselines = collections.Counter()
     outcomes = collections.Counter()
+    unavailable_reasons = collections.Counter()
     offered = 0
-    print("program\tstart\tend\tkind\toutcome\tedit")
+    print("program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason")
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for row, (baseline, results) in zip(rows, pool.map(evaluate_fixture, rows)):
             baselines[baseline] += 1
-            print(row[0], "", "", "baseline", baseline, "", sep="\t")
-            for site, outcome, edit in results:
+            print(row[0], "", "", "baseline", baseline, "", "", sep="\t")
+            for site, outcome, edit, reason in results:
                 outcomes[outcome] += 1
                 offered += edit is not None
-                print(row[0], *site, outcome, edit or "", sep="\t")
+                if reason is not None:
+                    unavailable_reasons[reason] += 1
+                print(row[0], *site, outcome, edit or "",
+                      json.dumps(reason) if reason is not None else "", sep="\t")
             sys.stdout.flush()
     print("# baselines", json.dumps(baselines, sort_keys=True))
     print("# sites", json.dumps(outcomes, sort_keys=True))
+    print("# unavailable reasons", json.dumps(unavailable_reasons, sort_keys=True))
     print(f"# eligible={sum(outcomes.values())} offered={offered} "
           f"accepted={outcomes['accepted']} index_only={outcomes['index_only']} "
           f"undecided={outcomes['undecided'] + outcomes['timeout']}")
