@@ -1402,9 +1402,9 @@ let w_transitive_cl edge_l =
 (* Transitive-closure table for [disjelim_aux]. Keeps the legacy [Hashtbl]
    key order when every variable coefficient fits in [int], and switches to
    exact [Num] keys when any coefficient exceeds [max_int] or equals [min_int].
-   [find_opt] returns the exact closure offset. When a row cannot fit in
-   one term, [fold] offers a weaker representable offset if one exists and
-   leaves the exact offset otherwise. *)
+   [find_opt] returns the exact closure offset. [fold] offers candidate
+   extremum arms. If neither the offset itself nor the normalized row fits,
+   [fold] uses the tightest representable weaker offset when one exists. *)
 module type SideTable = sig
   type key
   type t

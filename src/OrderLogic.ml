@@ -574,9 +574,10 @@ let specializes_rigid ?poset ~is_rigid ~can_elim st1 cnj st2 =
             if not (VarSet.exists (fun v -> is_local_ex v && VarSet.mem v st1_vars)
                       (fvs_formula cnj_norm)) then rigid_vars
             else
-              (* The closure of o ≤ p ≤ q also contains o ≤ q. Ignore
-                 shortcuts through a kept p unless p aliases a rigid.
-                 Tests on variable pairs use the existing closure. *)
+              (* Walk from the rigids through prior locals. The closure of
+                 o ≤ p ≤ q also contains o ≤ q. Ignore that shortcut if p
+                 is kept and does not alias a rigid. Test paths through p
+                 in the existing closure. *)
               let visible =
                 VarSet.filter (fun v ->
                     not (is_local_ex v || is_rigid v) &&
