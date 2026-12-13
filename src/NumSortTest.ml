@@ -1582,7 +1582,7 @@ let c4_validate_memo_tests =
       (* 1. NumEnv.case_split converts Rows exhaustion into case_split_limit_msg,
             while letting Expansion, Enumeration, and Unbounded propagate with
             their cause intact. *)
-      let w_var name = [[iv name], Num.num_of_int 1], Num.num_of_int 0, loc in
+      let w_var name = [NumLogic.Coord.of_var (iv name), Num.num_of_int 1], Num.num_of_int 0, loc in
       let optis = [w_var "a", w_var "b"; w_var "c", w_var "d"] in
       let tight_env = {
         NumEnv.default_env with

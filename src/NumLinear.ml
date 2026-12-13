@@ -21,10 +21,10 @@ module CycleLinear = struct
     | Eq_w of w | Leq_w of w | Opti_w of (w * w) | Subopti_w of (w * w)
 
   let lin_of_w (mons, c, lc) : lin_w =
-    List.map (function [v], k -> v, k | _ -> raise Not_found) mons, c, lc
+    List.map (function V [v], k -> v, k | _ -> raise Not_found) mons, c, lc
 
   let w_of_lin (vs, c, lc) : (mon * num) list * num * loc =
-    List.map (fun (v, k) -> [v], k) vs, c, lc
+    List.map (fun (v, k) -> Coord.of_var v, k) vs, c, lc
 
   let compare_comb vars1 vars2 =
     let rec loop = function
@@ -58,7 +58,7 @@ module CycleLinear = struct
     | [], cst, _ -> Num.compare_num cst !/0
     | (_, k)::_, _, _ -> Num.compare_num k !/0
   let subst_w ~cmp_v sb w =
-    let sb = VarMap.fold (fun v rhs acc -> MonMap.add [v] (w_of_lin rhs) acc) sb MonMap.empty in
+    let sb = VarMap.fold (fun v rhs acc -> MonMap.add (Coord.of_var v) (w_of_lin rhs) acc) sb MonMap.empty in
     lin_of_w (subst_w ~cmp_v sb (w_of_lin w))
   let flatten ~cmp_v a =
     match flatten ~cmp_v a with

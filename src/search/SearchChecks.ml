@@ -281,7 +281,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
        reasoning alone. *)
     let check_int_divisibility ~lin_prem ~lin_concl ~extra_concl =
       let eqs, ineqs, _, _ =
-        if lin_concl = [] then NumDefs.MonMap.empty, NumDefs.MonMap.empty, [], []
+        if lin_concl = [] then NumLogic.MonMap.empty, NumLogic.MonMap.empty, [], []
         else
           try
             NumLogic.solve ~round_int:true ~charge ~cnj:(lin_prem @ lin_concl)
@@ -290,17 +290,17 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
             raise (NoAnswer (Num_sort, "Residual numeric constraint exceeded projection limit",
                              None, Terms.formula_loc (NumLogic.formula_of_sort lin_concl))) in
       let all_int_lin mons =
-        List.for_all (function ([v], _) -> var_sort v = Int_sort | _ -> false) mons in
+        List.for_all (function (NumLogic.V [v], _) -> var_sort v = Int_sort | _ -> false) mons in
       let all_int_uni mons =
         List.for_all (function
-            | ([v], _) -> is_uni v && var_sort v = Int_sort
+            | (NumLogic.V [v], _) -> is_uni v && var_sort v = Int_sort
             | _ -> false)
           mons in
       let is_exact_int_w (mons, _, _ as w) =
         all_int_lin mons
         && Num.eq_num (NumLogic.denom_w w) (Num.Int 1)
         && List.for_all (function
-            | ([v], c) -> is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
+            | (NumLogic.V [v], c) -> is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
             | _ -> false) mons in
       let fail_unsupported lc =
         raise (NoAnswer (Num_sort,
@@ -317,7 +317,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
           try
             let d_rhs = NumLogic.expand_w d_w in
             let q_v = fresh_var Int_sort and r_v = fresh_var Int_sort in
-            let d_q = NumLogic.expand_mon_term d [q_v] in
+            let d_q = NumLogic.expand_mon_term d (NumLogic.Coord.of_var q_v) in
             let max_r_t = NumLogic.expand_w ([], max_r, lc) in
             let ce =
               NumDefs.Eq (d_rhs, NumDefs.add d_q (NumDefs.Lin (1, 1, r_v)), lc)
@@ -333,16 +333,16 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
       let same_mons_list m1 m2 =
         List.length m1 = List.length m2
         && List.for_all2 (fun (a, ca) (b, cb) -> a = b && Num.eq_num ca cb) m1 m2 in
-      NumDefs.MonMap.iter (fun m (mons, cst, lc) ->
-          match NumDefs.Mon.as_var m with
+      NumLogic.MonMap.iter (fun m (mons, cst, lc) ->
+          match NumLogic.Coord.as_var m with
           | Some k when not (is_uni k) && var_sort k = Int_sort ->
-            if not (List.for_all (function ([_], _) -> true | _ -> false) mons) then
+            if not (List.for_all (function (NumLogic.V [_], _) -> true | _ -> false) mons) then
               fail_unsupported lc;
             let uni_mons, ex_mons =
-              List.partition (function ([v], _) -> is_uni v | _ -> false) mons in
+              List.partition (function (NumLogic.V [v], _) -> is_uni v | _ -> false) mons in
             if not (all_int_uni uni_mons)
                || not (List.for_all (function
-                   | ([v], c) -> var_sort v = Int_sort && Num.is_integer_num c
+                   | (NumLogic.V [v], c) -> var_sort v = Int_sort && Num.is_integer_num c
                    | _ -> false) ex_mons)
             then
               fail_unsupported lc;
@@ -354,8 +354,8 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
               check_congruence ~d ~max_r ~d_w lc
           | _ -> ())
         eqs;
-      NumDefs.MonMap.iter (fun m (wl, wr) ->
-          match NumDefs.Mon.as_var m with
+      NumLogic.MonMap.iter (fun m (wl, wr) ->
+          match NumLogic.Coord.as_var m with
           | Some k when not (is_uni k) && var_sort k = Int_sort ->
             NumLogic.CombMap.iter (fun mons_l (cst_l, lc_l) ->
                 NumLogic.CombMap.iter (fun mons_r (cst_r, _lc_r) ->
@@ -400,8 +400,8 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
            containing both an existential [Num_sort] and an existential
            [Int_sort] variable. *)
         let ex_eqs =
-          NumDefs.MonMap.filter (fun m _ ->
-              match NumDefs.Mon.as_var m with
+          NumLogic.MonMap.filter (fun m _ ->
+              match NumLogic.Coord.as_var m with
               | Some v -> not (is_uni v)
               | None -> false)
             eqs in
@@ -410,10 +410,10 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
         let ex_num_in_vs vs =
           VarSet.exists (fun v -> not (is_uni v) && var_sort v = Num_sort) vs in
         let uni_pinned =
-          NumDefs.MonMap.fold (fun m (mons, _, _) acc ->
-              match NumDefs.Mon.as_var m with
+          NumLogic.MonMap.fold (fun m (mons, _, _) acc ->
+              match NumLogic.Coord.as_var m with
               | Some v when not (is_uni v)
-                         && List.for_all (function ([u], _) -> is_uni u | _ -> false) mons ->
+                         && List.for_all (function (NumLogic.V [u], _) -> is_uni u | _ -> false) mons ->
                 VarSet.add v acc
               | _ -> acc)
             eqs VarSet.empty in
@@ -438,24 +438,24 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
         let coupled_ineq_unsupported k =
           let bad_bound (mons, cst) =
             let exs =
-              List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons in
+              List.filter (function (NumLogic.V [v], _) -> not (is_uni v) | _ -> false) mons in
             if exs = [] then false
             else
               not (Num.is_integer_num cst)
               || List.length exs > 1
               || not (List.for_all (function
-                  | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
+                  | (NumLogic.V [v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
                     is_uni v || Num.eq_num (Num.abs_num c) (Num.Int 1)
                   | _ -> false) mons) in
           let side_bad side =
             NumLogic.CombMap.exists (fun mons (cst, _) -> bad_bound (mons, cst)) side in
           let side_mentions_k_bad side =
             NumLogic.CombMap.exists (fun mons (cst, _) ->
-                List.exists (function ([v], _) -> v = k | _ -> false) mons
+                List.exists (function (NumLogic.V [v], _) -> v = k | _ -> false) mons
                 && bad_bound (mons, cst))
               side in
-          NumDefs.MonMap.exists (fun m (wl, wr) ->
-              match NumDefs.Mon.as_var m with
+          NumLogic.MonMap.exists (fun m (wl, wr) ->
+              match NumLogic.Coord.as_var m with
               | Some v when v = k -> side_bad wl || side_bad wr
               | Some v when not (is_uni v) ->
                 side_mentions_k_bad wl || side_mentions_k_bad wr
@@ -464,12 +464,12 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
         let unit_int_arm (mons, cst, _) =
           Num.is_integer_num cst
           && List.for_all (function
-              | ([v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
+              | (NumLogic.V [v], c) when var_sort v = Int_sort && Num.is_integer_num c ->
                 is_uni v || (Num.eq_num (Num.abs_num c) (Num.Int 1)
                              && not (coupled_ineq_unsupported v))
               | _ -> false) mons
           && List.length
-               (List.filter (function ([v], _) -> not (is_uni v) | _ -> false) mons) <= 1 in
+               (List.filter (function (NumLogic.V [v], _) -> not (is_uni v) | _ -> false) mons) <= 1 in
         List.iter (fun a ->
             let lc = Terms.formula_loc (NumLogic.formula_of_sort [a]) in
             let comp = expand_ex_comp (ex_vars_of_atom a) in
@@ -477,7 +477,7 @@ let check_rigid_branches (q : Quantifier.t) ~max_rows ~brs ~rol ~sol residual =
               fail_unsupported lc;
             if NumDefs.is_nonlinear_atom a then (
               if ex_int_in_vs
-                   (VarSet.filter (fun v -> not (NumDefs.MonMap.mem [v] ex_eqs))
+                   (VarSet.filter (fun v -> not (NumLogic.MonMap.mem (NumLogic.Coord.of_var v) ex_eqs))
                       (NumDefs.fvs_atom a))
               then fail_unsupported lc)
             else

@@ -160,15 +160,15 @@ let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ?(rigid_params = VarSet.empty) eqn =
   let eqn = List.map (norm_w ~cmp_v) eqn in
   let rev_sb, _, _, _ = solve ~eqn ~cmp_v ~cmp_w uni_v in
   MonMap.filter (fun m (vars, _, _) ->
-      let m_tier = List.fold_left (fun acc v -> min acc (tier v)) 2 m in
+      let m_tier = List.fold_left (fun acc v -> min acc (tier v)) 2 (Coord.var_list m) in
       m_tier < 2 &&
       not (List.exists (fun (m', _) ->
-          List.exists (fun v' -> tier v' <= m_tier) m') vars)) rev_sb
+          List.exists (fun v' -> tier v' <= m_tier) (Coord.var_list m')) vars)) rev_sb
 
 let revert_cst ~cmp_v qcmp_v uni_v eqn =
   let c_eqn, eqn = partition_map
       (function
-        | [[v], coef], cst, lc -> Left (cst // coef, (v, lc))
+        | [V [v], coef], cst, lc -> Left (cst // coef, (v, lc))
         | eq -> Right eq)
       eqn in
   let c_eqn = collect ~cmp_k:Num.compare_num c_eqn in
@@ -177,14 +177,14 @@ let revert_cst ~cmp_v qcmp_v uni_v eqn =
     concat_map
       (fun (cst, vars) ->
          let ov, olc = maximum ~leq vars in
-         let o = [[ov], !/1] in
+         let o = [Coord.of_var ov, !/1] in
          map_some
            (fun (cv, lc) ->
               if cv = ov then None
               else
                 let vs =
-                  if cmp_v cv ov < 0 then [[cv], !/(-1); [ov], !/1]
-                  else [[ov], !/1; [cv], !/(-1)] in
+                  if cmp_v cv ov < 0 then [Coord.of_var cv, !/(-1); Coord.of_var ov, !/1]
+                  else [Coord.of_var ov, !/1; Coord.of_var cv, !/(-1)] in
                 Some (vs, !/0, lc))
            vars
          @ [(o, cst, olc)]) c_eqn in
@@ -275,7 +275,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
   let prem_vars = vars_of_map fvs_w d_ineqn in
   let down_v, skip_uplevel =
     match vars with
-    | [[v], _; [v2], _] -> Some v, upward_of v2 v &&
+    | [V [v], _; V [v2], _] -> Some v, upward_of v2 v &&
                           (not knobs.only_off_by_1 || cst =/ !/1)
     | (m, _) :: _ -> Some (mon_min_var cmp_v m), false
     | _ -> assert false in
@@ -300,9 +300,9 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
         | [] -> 0
         | (m, _) :: tl ->
           let v = mon_min_var cmp_v m in
-          let tl_vs = concat_map (fun (m2, k2) -> List.map (fun v2 -> v2, k2) m2) tl in
+          let tl_vs = concat_map (fun (m2, k2) -> List.map (fun v2 -> v2, k2) (Coord.var_list m2)) tl in
           if List.for_all (fun (v2, _) -> qcmp_v v v2 = Same_params) tl_vs
-             && List.for_all (fun v2 -> qcmp_v v v2 = Same_params) m
+             && List.for_all (fun v2 -> qcmp_v v v2 = Same_params) (Coord.var_list m)
           then reward_locality
           else
             let v_orig =
@@ -369,7 +369,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
         (fun acc (m, k) ->
            try
              let lhs, rhs = Hashtbl.find bh_ineqs m in
-             if List.exists (fun v -> VarSet.mem v score_bvs) m &&
+             if List.exists (fun v -> VarSet.mem v score_bvs) (Coord.var_list m) &&
                 (k >/ !/0 && CombMap.is_empty rhs ||
                  k </ !/0 && CombMap.is_empty lhs)
              then acc + knobs.reward_constrn
@@ -419,7 +419,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
                 List.tl score_ineqn = [] then
                let nonlocal_pair =
                  match vars with
-                 | ([v], _) :: ([v2], _) :: [] -> upward_of v2 v
+                 | (V [v], _) :: (V [v2], _) :: [] -> upward_of v2 v
                  | _ -> false in
                if nonlocal_pair then special_source_bonus else 0
              else 0 in
@@ -429,7 +429,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
            let uplevel_score =
              if knobs.prefer_bound_to_outer && skip_uplevel
              then match down_v, vars with
-               | Some down_v, [[v], _; _] ->
+               | Some down_v, [V [v], _; _] ->
                  if upward_of v down_v then ~- uplevel_penalty else 0
                | _, [] -> ~- uplevel_penalty
                | _ -> 0
@@ -449,7 +449,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
              if no_prem_penalty_derived_only && prem_abduced = None
              then 0
              else if
-               List.exists (fun (m, _) -> List.exists (fun v -> VarSet.mem v prem_vars) m) vars
+               List.exists (fun (m, _) -> List.exists (fun v -> VarSet.mem v prem_vars) (Coord.var_list m)) vars
              then 0 else ~- no_prem_var_penalty in
            let bound_vs_local =
              if knobs.prefer_bound_to_local then special_bonus () else 0 in
@@ -477,7 +477,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
       (List.sort (fun (x, _) (y, _) -> compare y x) cands)
 
 let rename_w ~cmp_v sb (vars, cst, lc) =
-  norm_w ~cmp_v (List.map (fun (m, k) -> Mon.hvsubst sb m, k) vars, cst, lc)
+  norm_w ~cmp_v (List.map (fun (m, k) -> Coord.hvsubst sb m, k) vars, cst, lc)
 
 let rename_w_atom ~cmp_v sb = function
   | Eq_w w -> Eq_w (rename_w ~cmp_v sb w)
@@ -606,21 +606,21 @@ let project_rows (env : NumEnv.t) ~cmp_v ~rank ~eqn ~ineqn =
 let projected_goal_bounds (env : NumEnv.t) ~cmp_v ~hidden ~eqn ~ineqn ((_, _, loc) as goal) =
   let margin = Terms.fresh_num_var () in
   let rank v = if v = margin then 1 else if hidden v then 0 else 2 in
-  let below = diff ~cmp_v ([[margin], !/1], !/0, loc) goal in
+  let below = diff ~cmp_v ([Coord.of_var margin, !/1], !/0, loc) goal in
   let bounds = project_rows env ~cmp_v ~rank ~eqn ~ineqn:(below :: ineqn) in
-  try let _, upper = MonMap.find [margin] bounds in
+  try let _, upper = MonMap.find (Coord.of_var margin) bounds in
     List.map (norm_w ~cmp_v) (affine_to_ineqn upper)
   with Not_found -> []
 
 let projected_subopti_bounds (env : NumEnv.t) ~spend_first ~cmp_v ~elim ~eqn ~ineqn (g1, g2) =
   let d = Terms.fresh_num_var () in
   let rank v = if v = d then 2 else if elim v then 0 else 1 in
-  let strict (_, _, lc as g) = diff ~cmp_v ([[d], !/1], !/0, lc) g in
+  let strict (_, _, lc as g) = diff ~cmp_v ([Coord.of_var d, !/1], !/0, lc) g in
   match project_rows env ~cmp_v ~rank ~eqn ~ineqn:(strict g1 :: strict g2 :: ineqn) with
   | exception Terms.Contradiction _ -> `Taut
   | bounds ->
     let has_elim vs =
-      List.exists (fun (m, _) -> List.exists (fun v -> v <> d && elim v) m) vs in
+      List.exists (fun (m, _) -> List.exists (fun v -> v <> d && elim v) (Coord.var_list m)) vs in
     let unit_head = function
       | ((_, k) :: _, _, _) as w when abs_num k <>/ !/1 ->
         mult (!/1 // abs_num k) w
@@ -631,9 +631,9 @@ let projected_subopti_bounds (env : NumEnv.t) ~spend_first ~cmp_v ~elim ~eqn ~in
         spend_first ();
         if has_elim vs then collect acc rest
         else
-          match List.assoc_opt [d] vs with
+          match List.assoc_opt (Coord.of_var d) vs with
           | Some slope when slope >/ !/0 ->
-            let vs' = List.remove_assoc [d] vs in
+            let vs' = List.remove_assoc (Coord.of_var d) vs in
             if vs' = [] then
               if cst >=/ !/0 then None
               else collect acc rest
@@ -690,11 +690,11 @@ let try_projected_subopti (env : NumEnv.t) ~spend_first ~cmp_v ~qcmp_v ~uni_v ~b
 let complete_hidden_witness_bounds ~spend_first ~cmp_v ~hidden_witness
     ~d_ineqs d_ineqs0 =
   let is_linear_bound (vars, _, _) =
-    List.for_all (fun (m, _) -> Mon.degree m = 1) vars in
+    List.for_all (fun (m, _) -> Coord.degree m = 1) vars in
   let norm_row w = norm_by_gcd (norm_by_lcd (norm_w ~cmp_v w)) in
   let has_scaled_hidden_witness (vars, _, _) =
     List.exists (function
-        | [v], coef -> hidden_witness v && abs_num coef >/ !/1
+        | V [v], coef -> hidden_witness v && abs_num coef >/ !/1
         | _ -> false) vars in
   let d_rows = unsolve d_ineqs0 in
   let witness_seeds =
@@ -710,7 +710,7 @@ let complete_hidden_witness_bounds ~spend_first ~cmp_v ~hidden_witness
     List.iter (fun ((vars, cst, lc) as w) ->
         let vs = fvs_w w in
         List.iter (function
-            | ([u] as m), coef when not (hidden_witness u) ->
+            | (V [u] as m), coef when not (hidden_witness u) ->
               (match Hashtbl.find_opt d_ineqs m with
                | None -> ()
                | Some (lhs, rhs) ->

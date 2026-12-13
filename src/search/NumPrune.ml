@@ -133,7 +133,7 @@ let strict_sat ~cmp_v ~cmp_w (ineqs : ineqs) ~strict:ineq ineqn =
 let sorted_strict_sat (env : NumEnv.t) ~cmp_v ~cmp_w ineqs
     ~strict:((vars, _, _) as row) ineqn =
   let row =
-    if env.knobs.strong_int_pruning && List.for_all (fun (m, _) -> Mon.is_int m) vars then
+    if env.knobs.strong_int_pruning && List.for_all (fun (m, _) -> Coord.is_int m) vars then
       let vars, cst, loc = norm_by_lcd row in
       vars, cst +/ !/1, loc
     else row in
@@ -357,7 +357,7 @@ let simplify env q ?(keepvs = VarSet.empty) ?localvs ?(guard = [])
   let eqs, ineqs, optis, suboptis = solve ~cnj ~cmp_v ~cmp_w q.uni_v in
   let eqs =
     MonMap.filter (fun m _ ->
-        match Mon.as_var m with
+        match Coord.as_var m with
         | Some v -> VarSet.mem v keepvs || not (VarSet.mem v elimvs)
         | None -> true) eqs in
   let ans = ans_to_num_formula (eqs, ineqs, optis, suboptis) in

@@ -26,23 +26,37 @@ exception Projection_limit of NumDefs.size_limit
 exception Nonlinear_elimination
 val solver_size_limit_msg : NumDefs.size_limit -> string
 val ( !/ ) : int -> Num.num
-type mon = NumDefs.Mon.t
+type mon = private V of NumDefs.Mon.t
+module Coord : sig
+  val of_var : Defs.var_name -> mon
+  val of_vars : Defs.var_name list -> mon
+  val as_var : mon -> Defs.var_name option
+  val var_list : mon -> Defs.var_name list
+  val vars : mon -> Defs.VarSet.t
+  val has_var : Defs.var_name -> mon -> bool
+  val degree : mon -> int
+  val is_nonlin : mon -> bool
+  val is_int : mon -> bool
+  val compare : mon -> mon -> int
+  val hvsubst : Defs.var_name Defs.VarMap.t -> mon -> mon
+end
+module MonMap : Map.S with type key = mon
 type w = (mon * Num.num) list * Num.num * Defs.loc
-type w_subst = w NumDefs.MonMap.t
-val mon_min_var : ('a -> 'a -> int) -> 'a list -> 'a
-val cmp_mon : ('a -> 'a -> int) -> 'a list -> 'a list -> int
-val monmap_to_assoc : 'a NumDefs.MonMap.t -> (NumDefs.MonMap.key * 'a) list
-val monmap_of_assoc : (NumDefs.MonMap.key * 'a) list -> 'a NumDefs.MonMap.t
+type w_subst = w MonMap.t
+val mon_min_var : (Defs.var_name -> Defs.var_name -> int) -> mon -> Defs.var_name
+val cmp_mon : (Defs.var_name -> Defs.var_name -> int) -> mon -> mon -> int
+val monmap_to_assoc : 'a MonMap.t -> (MonMap.key * 'a) list
+val monmap_of_assoc : (MonMap.key * 'a) list -> 'a MonMap.t
 val monmap_merge :
-  'a NumDefs.MonMap.t -> 'a NumDefs.MonMap.t -> 'a NumDefs.MonMap.t
+  'a MonMap.t -> 'a MonMap.t -> 'a MonMap.t
 val concat_monmap :
-  (NumDefs.MonMap.key -> 'a -> 'b list) -> 'a NumDefs.MonMap.t -> 'b list
-val mon_has_any : Defs.VarSet.t -> Defs.VarSet.elt list -> bool
-val mon_all_in : Defs.VarSet.t -> Defs.VarSet.elt list -> bool
-val w_has_nonlinear : (NumDefs.Mon.t * 'a) list * 'b * 'c -> bool
+  (MonMap.key -> 'a -> 'b list) -> 'a MonMap.t -> 'b list
+val mon_has_any : Defs.VarSet.t -> mon -> bool
+val mon_all_in : Defs.VarSet.t -> mon -> bool
+val w_has_nonlinear : (mon * 'a) list * 'b * 'c -> bool
 val w_size : ('a * Num.num) list * Num.num * 'b -> int
 val compare_comb :
-  (NumDefs.Mon.t * Num.num) list -> (NumDefs.Mon.t * Num.num) list -> int
+  (mon * Num.num) list -> (mon * Num.num) list -> int
 module WSet : Set.S with type elt = w
 val add_to_wset : WSet.elt list -> WSet.t -> WSet.t
 val wset_of_list : WSet.elt list -> WSet.t
@@ -86,26 +100,26 @@ val add_to_affine :
   (Num.num * 'a) CombMap.t -> (Num.num * 'a) CombMap.t
 val affine_exists :
   (CombMap.key * 'a * 'b -> bool) -> ('a * 'b) CombMap.t -> bool
-type ineqs = (affine * affine) NumDefs.MonMap.t
+type ineqs = (affine * affine) MonMap.t
 type optis = (w * w) list
 type suboptis = (w * w) list
-val pr_vnum : Format.formatter -> NumDefs.Mon.t * Num.num -> unit
+val pr_vnum : Format.formatter -> mon * Num.num -> unit
 val pr_w : Format.formatter -> w -> unit
-val pr_sw : Format.formatter -> NumDefs.Mon.t * w -> unit
-val pr_w_subst : Format.formatter -> w NumDefs.MonMap.t -> unit
+val pr_sw : Format.formatter -> mon * w -> unit
+val pr_w_subst : Format.formatter -> w MonMap.t -> unit
 val pr_ineqs : Format.formatter -> ineqs -> unit
 val pr_hineqs :
   Format.formatter ->
-  (NumDefs.Mon.t,
+  (mon,
    (Num.num * Defs.loc) CombMap.t * (Num.num * Defs.loc) CombMap.t)
   Hashtbl.t -> unit
 val pr_opti : Format.formatter -> w * w -> unit
 val pr_optis : Format.formatter -> optis -> unit
 val pr_subopti : Format.formatter -> w * w -> unit
 val pr_suboptis : Format.formatter -> suboptis -> unit
-val pr_ans : Format.formatter -> w NumDefs.MonMap.t * ineqs -> unit
+val pr_ans : Format.formatter -> w MonMap.t * ineqs -> unit
 val pr_state :
-  Format.formatter -> w NumDefs.MonMap.t * ineqs * optis * suboptis -> unit
+  Format.formatter -> w MonMap.t * ineqs * optis * suboptis -> unit
 val pr_eq : Format.formatter -> w -> unit
 val pr_ineq : Format.formatter -> w -> unit
 val pr_eqn : Format.formatter -> w list -> unit
@@ -133,14 +147,14 @@ val sum_w :
   (mon * Num.num) list * Num.num * Defs.loc ->
   (mon * Num.num) list * Num.num * Defs.loc
 val norm_w :
-  cmp_v:('a -> 'a -> int) ->
-  ('a list * Num.num) list * 'b * 'c -> ('a list * Num.num) list * 'b * 'c
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  (mon * Num.num) list * 'b * 'c -> (mon * Num.num) list * 'b * 'c
 val mul_w :
   ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc ->
-  (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc ->
-  (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc
 val diff :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   (mon * Num.num) list * Num.num * Defs.loc ->
@@ -150,18 +164,18 @@ val norm_by_gcd :
   ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
 val norm_by_lcd :
   ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
-val integer_row : (NumDefs.Mon.t * 'a) list * 'b * 'c -> bool
+val integer_row : (mon * 'a) list * 'b * 'c -> bool
 val round_integer_row :
   strict:bool ->
   ('a * Num.num) list * Num.num * 'b -> ('a * Num.num) list * Num.num * 'b
 val round_closed_row :
-  (NumDefs.Mon.t * Num.num) list * Num.num * 'a ->
-  (NumDefs.Mon.t * Num.num) list * Num.num * 'a
+  (mon * Num.num) list * Num.num * 'a ->
+  (mon * Num.num) list * Num.num * 'a
 val round_bound :
   is_lhs:bool ->
-  NumDefs.Mon.t ->
-  (NumDefs.Mon.t * Num.num) list * Num.num * 'a ->
-  (NumDefs.Mon.t * Num.num) list * Num.num * 'a
+  mon ->
+  (mon * Num.num) list * Num.num * 'a ->
+  (mon * Num.num) list * Num.num * 'a
 val zero_p : 'a list * Num.num * 'b -> bool
 val taut_w : bool -> 'a list * Num.num * 'b -> bool
 val contr_w : bool -> 'a list * Num.num * 'b -> bool
@@ -185,15 +199,15 @@ val nonq_cmp_w :
 val equation_of_binding :
   'a -> ('a * Num.num) list * 'b * 'c -> ('a * Num.num) list * 'b * 'c
 val unsubst :
-  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) NumDefs.MonMap.t ->
-  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) list
+  ((MonMap.key * Num.num) list * 'a * 'b) MonMap.t ->
+  ((MonMap.key * Num.num) list * 'a * 'b) list
 val unsolve : ineqs -> w list
 val w_atom_loc : w_atom -> Defs.loc
 val flatten_term :
   ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.loc ->
-  NumDefs.term -> (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc
+  NumDefs.term -> (mon * Num.num) list * Num.num * Defs.loc
 val flatten :
   ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) -> NumDefs.atom -> w_atom
@@ -204,8 +218,8 @@ val flatten_formula :
 val subst_mon_by_vars :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.loc ->
-  ((NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t ->
-  Defs.var_name list -> (NumDefs.Mon.t * Num.num) list * Num.num * Defs.loc
+  ((mon * Num.num) list * Num.num * Defs.loc) MonMap.t ->
+  mon -> (mon * Num.num) list * Num.num * Defs.loc
 val subst_w_opt :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) -> w_subst -> w -> w option
 val subst_w :
@@ -227,22 +241,22 @@ val subst_if_qv_2w :
 val subst_ineqs :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   w_subst -> ('a * (WSet.t * WSet.t)) list -> ('a * (WSet.t * WSet.t)) list
-val sb_touches_mon : 'a NumDefs.MonMap.t -> NumDefs.MonMap.key -> bool
+val sb_touches_mon : 'a MonMap.t -> MonMap.key -> bool
 val displaced :
   cmp_m:('a -> 'b -> int) ->
   check_keys:bool ->
   is_key:('a -> bool) -> 'b -> ('a * 'c) list * 'd * 'e -> bool
 val apply_sb_to_eqs :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  sb:w_subst -> w NumDefs.MonMap.t -> w NumDefs.MonMap.t * w list
+  sb:w_subst -> w MonMap.t -> w MonMap.t * w list
 val subst_one :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  NumDefs.MonMap.key * w -> w -> w
+  MonMap.key * w -> w -> w
 val apply_one_sb :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  NumDefs.MonMap.key * w ->
-  (NumDefs.MonMap.key * ((mon * Num.num) list * Num.num * Defs.loc)) list ->
-  (NumDefs.MonMap.key * w) list * w list
+  MonMap.key * w ->
+  (MonMap.key * ((mon * Num.num) list * Num.num * Defs.loc)) list ->
+  (MonMap.key * w) list * w list
 val subst_w_atom :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   w_subst -> w_atom -> w_atom
@@ -267,30 +281,30 @@ val can_expand_pair :
   bool
 val denom_of_num : Num.num -> Big_int.big_int
 val denom_w : ('a * Num.num) list * Num.num * 'b -> Num.num
-val expand_mon_term : Num.num -> Defs.var_name list -> NumDefs.term
+val expand_mon_term : Num.num -> mon -> NumDefs.term
 val expand_w :
-  (Defs.var_name list * Num.num) list * Num.num * 'a -> NumDefs.term
+  (mon * Num.num) list * Num.num * 'a -> NumDefs.term
 val split_signed_vars :
-  (Defs.var_name list * Num.num) list ->
+  (mon * Num.num) list ->
   NumDefs.term list * NumDefs.term list
 val expand_sides_cst :
-  (Defs.var_name list * Num.num) list * 'a * 'b ->
+  (mon * Num.num) list * 'a * 'b ->
   NumDefs.term * NumDefs.term * 'a * 'b
 val unexpand_sides_cst :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   (NumDefs.term * NumDefs.term) * Num.num * Defs.loc ->
   (mon * Num.num) list * Num.num * Defs.loc
 val canon_comb :
-  (NumDefs.Mon.t * Num.num) list -> (NumDefs.Mon.t * Num.num) list
+  (mon * Num.num) list -> (mon * Num.num) list
 val split_sides_w :
-  (NumDefs.Mon.t * Num.num) list * 'a * 'b ->
-  (NumDefs.Mon.t * Num.num) list * (NumDefs.Mon.t * Num.num) list * 'a * 'b
+  (mon * Num.num) list * 'a * 'b ->
+  (mon * Num.num) list * (mon * Num.num) list * 'a * 'b
 val unsplit_sides_w :
-  cmp_v:('a -> 'a -> int) ->
-  (('a list * Num.num) list * ('a list * Num.num) list) * 'b * 'c ->
-  ('a list * Num.num) list * 'b * 'c
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  ((mon * Num.num) list * (mon * Num.num) list) * 'b * 'c ->
+  (mon * Num.num) list * 'b * 'c
 val expand_sides :
-  (Defs.var_name list * Num.num) list * Num.num * 'a ->
+  (mon * Num.num) list * Num.num * 'a ->
   NumDefs.term * NumDefs.term
 val expand_cst : Num.num -> NumDefs.term
 val unexpand_sides :
@@ -299,29 +313,29 @@ val unexpand_sides :
   (mon * Num.num) list * Num.num * Defs.loc
 val expand_atom_row :
   bool ->
-  (Defs.var_name list * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+  (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 val expand_atom :
   bool ->
-  (Defs.var_name list * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
+  (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 val expand_atom_opt :
   bool ->
-  (Defs.var_name list * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc ->
   NumDefs.atom option
 val fail_row :
-  string -> (Defs.var_name list * Num.num) list * Num.num * Terms.lc -> 'a
+  string -> (mon * Num.num) list * Num.num * Terms.lc -> 'a
 val expand_opti :
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) -> NumDefs.atom
+  ((mon * Num.num) list * Num.num * Defs.loc) *
+  ((mon * Num.num) list * Num.num * Defs.loc) -> NumDefs.atom
 val expand_subopti :
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) -> NumDefs.atom
+  ((mon * Num.num) list * Num.num * Defs.loc) *
+  ((mon * Num.num) list * Num.num * Defs.loc) -> NumDefs.atom
 val extract_v_subst :
   'a ->
   ('a * Num.num) list * Num.num * 'b ->
   'a * (('a * Num.num) list * Num.num * 'b)
-val integer_w : (NumDefs.Mon.t * Num.num) list * Num.num * 'a -> bool
+val integer_w : (mon * Num.num) list * Num.num * 'a -> bool
 val subsort_w :
-  Defs.var_name -> (NumDefs.Mon.t * Num.num) list * Num.num * 'a -> bool
+  Defs.var_name -> (mon * Num.num) list * Num.num * 'a -> bool
 val repivot_subst :
   cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
   can_subst:(Defs.VarMap.key -> bool) ->
@@ -329,43 +343,43 @@ val repivot_subst :
   bvs:Defs.VarSet.t -> w Defs.VarMap.t -> w Defs.VarMap.t
 val expand_formula : w_atom list -> NumDefs.atom list
 val ans_to_num_formula :
-  ((NumDefs.MonMap.key * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t *
+  ((MonMap.key * Num.num) list * Num.num * Defs.loc) MonMap.t *
   ineqs *
-  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
   list *
-  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
   list -> NumDefs.atom list
 val eqineq_to_num_formula_representable :
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list *
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list ->
+  ((mon * Num.num) list * Num.num * Defs.loc) list *
+  ((mon * Num.num) list * Num.num * Defs.loc) list ->
   NumDefs.atom list
 val cnj_to_num_formula :
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list *
-  ((Defs.var_name list * Num.num) list * Num.num * Defs.loc) list *
-  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  ((mon * Num.num) list * Num.num * Defs.loc) list *
+  ((mon * Num.num) list * Num.num * Defs.loc) list *
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
   list *
-  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-   ((Defs.var_name list * Num.num) list * Num.num * Defs.loc))
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * Defs.loc))
   list -> NumDefs.atom list
 val cnj_to_w_formula :
   w list * w list * (w * w) list * (w * w) list -> w_atom list
 val num_to_formula : NumDefs.atom list -> Terms.atom list
 val eqn_of_eqs :
-  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) NumDefs.MonMap.t ->
-  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) list
+  ((MonMap.key * Num.num) list * 'a * 'b) MonMap.t ->
+  ((MonMap.key * Num.num) list * 'a * 'b) list
 val eqineq_loc_union :
   ('a * 'b * Defs.loc) list * ('a * 'b * Defs.loc) list -> Defs.loc
 val un_ans :
-  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) NumDefs.MonMap.t * ineqs ->
-  ((NumDefs.MonMap.key * Num.num) list * 'a * 'b) list * w list
+  ((MonMap.key * Num.num) list * 'a * 'b) MonMap.t * ineqs ->
+  ((MonMap.key * Num.num) list * 'a * 'b) list * w list
 val clean_ws :
   Defs.VarSet.t ->
   bool ->
-  ((Defs.VarSet.elt list * 'a) list * Num.num * 'b) list ->
-  ((Defs.VarSet.elt list * 'a) list * Num.num * 'b) list
+  ((mon * 'a) list * Num.num * 'b) list ->
+  ((mon * 'a) list * Num.num * 'b) list
 val clean_ws' :
   bool -> ('a list * Num.num * 'b) list -> ('a list * Num.num * 'b) list
 val taut_ineq : 'a list * Num.num * 'b -> bool
@@ -418,7 +432,7 @@ val merge_one_nonredund :
 val no_scope_viol :
   cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> Defs.var_scope) ->
   upward_of:(Defs.VarSet.elt -> Defs.VarSet.elt -> bool) ->
-  bvs:Defs.VarSet.t -> (Defs.VarSet.elt list * 'a) list * 'b * 'c -> bool
+  bvs:Defs.VarSet.t -> (mon * 'a) list * 'b * 'c -> bool
 val no_scope_viol_atom :
   cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> Defs.var_scope) ->
   upward_of:(Defs.VarSet.elt -> Defs.VarSet.elt -> bool) ->
@@ -428,7 +442,7 @@ val quant_viol :
   (Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
   storeable:bool ->
   Defs.VarSet.t ->
-  Defs.VarSet.elt list -> (Defs.VarSet.elt list * 'a) list -> bool
+  mon -> (mon * 'a) list -> bool
 val split_formula :
   w_atom list -> w list * w list * (w * w) list * (w * w) list
 val split_flatten :
@@ -436,11 +450,11 @@ val split_flatten :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   NumDefs.atom list -> w list * w list * (w * w) list * (w * w) list
 val direct_opti :
-  ((NumDefs.Mon.t * Num.num) list * 'a * 'b) *
-  ((NumDefs.Mon.t * Num.num) list * 'c * 'd) ->
+  ((mon * Num.num) list * 'a * 'b) *
+  ((mon * Num.num) list * 'c * 'd) ->
   (Defs.VarSet.elt * Defs.VarSet.t * bool *
-   ((NumDefs.Mon.t * Num.num) list * 'a * 'b) *
-   ((NumDefs.Mon.t * Num.num) list * 'c * 'd))
+   ((mon * Num.num) list * 'a * 'b) *
+   ((mon * Num.num) list * 'c * 'd))
   option
 val trans_wset :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
@@ -498,10 +512,10 @@ val solve :
   cmp_v:(Defs.VarSet.elt -> Defs.VarSet.elt -> int) ->
   cmp_w:(w -> w -> int) ->
   (Defs.VarSet.elt -> bool) -> w_subst * ineqs * (w * w) list * (w * w) list
-val fvs_w : (NumDefs.Mon.t * 'a) list * 'b * 'c -> Defs.VarSet.t
+val fvs_w : (mon * 'a) list * 'b * 'c -> Defs.VarSet.t
 val fvs_2w :
-  ((NumDefs.Mon.t * 'a) list * 'b * 'c) *
-  ((NumDefs.Mon.t * 'd) list * 'e * 'f) -> Defs.VarSet.t
+  ((mon * 'a) list * 'b * 'c) *
+  ((mon * 'd) list * 'e * 'f) -> Defs.VarSet.t
 val fvs_w_atom : w_atom -> Defs.VarSet.t
 val fvs_w_formula : w_atom list -> Defs.VarSet.t
 val varset_intersects : Defs.VarSet.t -> Defs.VarSet.t -> bool
@@ -513,7 +527,7 @@ type eq_component = {
 }
 val eq_component_root : eq_component -> eq_component
 val eq_components :
-  ((NumDefs.MonMap.key * 'd) list * 'e * 'f) NumDefs.MonMap.t ->
+  ((MonMap.key * 'd) list * 'e * 'f) MonMap.t ->
   (Defs.var_name, eq_component) Hashtbl.t option
 val close_vs_with_components :
   (Defs.VarSet.elt, eq_component) Hashtbl.t option ->
@@ -600,8 +614,8 @@ val implies_ineq :
          CombMap.key * Num.num * Terms.lc -> int) ->
   ineqs -> CombMap.key * Num.num * Terms.lc -> bool
 val order_rows :
-  ('a -> 'a -> int) ->
-  ('a list * 'b) list * 'c * 'd -> ('a list * 'e) list * 'f * 'g -> int
+  (Defs.var_name -> Defs.var_name -> int) ->
+  (mon * 'b) list * 'c * 'd -> (mon * 'e) list * 'f * 'g -> int
 val make_cmp_with_clone :
   ?within:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.quant_ops ->
@@ -611,42 +625,42 @@ val make_cmp :
   ?within:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.quant_ops -> Defs.var_name -> Defs.var_name -> int
 val expand_eqineqs :
-  ((NumDefs.MonMap.key * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t ->
+  ((MonMap.key * Num.num) list * Num.num * Defs.loc) MonMap.t ->
   ineqs -> NumDefs.atom list
 type state = w_subst * ineqs * optis * suboptis
 val empty_state :
-  'a NumDefs.MonMap.t * 'b NumDefs.MonMap.t * 'c list * 'd list
+  'a MonMap.t * 'b MonMap.t * 'c list * 'd list
 val state_has_nonlinear :
-  ((NumDefs.Mon.t * 'a) list * 'b * 'c) NumDefs.MonMap.t *
-  (('d * 'e) CombMap.t * ('f * 'g) CombMap.t) NumDefs.MonMap.t *
-  (((NumDefs.Mon.t * 'h) list * 'i * 'j) *
-   ((NumDefs.Mon.t * 'k) list * 'l * 'm))
+  ((mon * 'a) list * 'b * 'c) MonMap.t *
+  (('d * 'e) CombMap.t * ('f * 'g) CombMap.t) MonMap.t *
+  (((mon * 'h) list * 'i * 'j) *
+   ((mon * 'k) list * 'l * 'm))
   list *
-  (((NumDefs.Mon.t * 'n) list * 'o * 'p) *
-   ((NumDefs.Mon.t * 'q) list * 'r * 's))
+  (((mon * 'n) list * 'o * 'p) *
+   ((mon * 'q) list * 'r * 's))
   list -> bool
 val formula_of_state :
-  ((NumDefs.MonMap.key * Num.num) list * Num.num * Defs.loc) NumDefs.MonMap.t *
+  ((MonMap.key * Num.num) list * Num.num * Defs.loc) MonMap.t *
   ineqs *
-  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-   ((Defs.var_name list * Num.num) list * Num.num * 'a))
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * 'a))
   list *
-  (((Defs.var_name list * Num.num) list * Num.num * Defs.loc) *
-   ((Defs.var_name list * Num.num) list * Num.num * 'b))
+  (((mon * Num.num) list * Num.num * Defs.loc) *
+   ((mon * Num.num) list * Num.num * 'b))
   list -> NumDefs.atom list
 val state_cmp_v : 'a -> 'a -> int
 val state_cmp_w :
-  (Defs.VarSet.elt list * Num.num) list * Num.num * Defs.loc ->
-  (Defs.VarSet.elt list * Num.num) list * Num.num * Defs.loc -> int
+  (mon * Num.num) list * Num.num * Defs.loc ->
+  (mon * Num.num) list * Num.num * Defs.loc -> int
 val state_ordered :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
-  ((Defs.var_name list * 'a) list * 'b * 'c) NumDefs.MonMap.t *
-  ('d CombMap.t * 'e CombMap.t) NumDefs.MonMap.t *
-  (((Defs.var_name list * 'f) list * 'g * 'h) *
-   ((Defs.var_name list * 'i) list * 'j * 'k))
+  ((mon * 'a) list * 'b * 'c) MonMap.t *
+  ('d CombMap.t * 'e CombMap.t) MonMap.t *
+  (((mon * 'f) list * 'g * 'h) *
+   ((mon * 'i) list * 'j * 'k))
   list *
-  (((Defs.var_name list * 'l) list * 'm * 'n) *
-   ((Defs.var_name list * 'o) list * 'p * 'q))
+  (((mon * 'l) list * 'm * 'n) *
+   ((mon * 'o) list * 'p * 'q))
   list -> bool
 val rekey_state :
   ?charge:(int -> unit) ->
@@ -714,12 +728,12 @@ val atom_violations :
   (Defs.loc -> NumDefs.term -> NumDefs.term -> 'a) ->
   NumDefs.atom -> 'a list list
 val integer_equalities_possible :
-  ((NumDefs.Mon.t * Num.num) list * Num.num * 'a) NumDefs.MonMap.t -> bool
+  ((mon * Num.num) list * Num.num * 'a) MonMap.t -> bool
 val bounded_integer_cover_points : int
 val fvs_affine : 'a CombMap.t -> Defs.VarSet.t -> Defs.VarSet.t
 val fvs_linear_state :
-  ((NumDefs.Mon.t * 'a) list * 'b * 'c) NumDefs.MonMap.t ->
-  ('d CombMap.t * 'e CombMap.t) NumDefs.MonMap.t -> Defs.VarSet.t
+  ((mon * 'a) list * 'b * 'c) MonMap.t ->
+  ('d CombMap.t * 'e CombMap.t) MonMap.t -> Defs.VarSet.t
 val bounded_integer_cell_possible :
   ?on_limit:bool -> charge:(int -> unit) -> budget:int ref -> w_subst -> ineqs -> bool
 val satisfiable_sorted_charged :
@@ -733,11 +747,11 @@ val affine_validity :
   Defs.loc ->
   ((Defs.var_name * Num.num) list * Num.num) Defs.VarMap.t ->
   (Defs.var_name * Num.num) list ->
-  ((NumDefs.Mon.t * Num.num) list * Num.num * 'a) NumDefs.MonMap.t ->
+  ((mon * Num.num) list * Num.num * 'a) MonMap.t ->
   ineqs -> NumDefs.atom list
 val coordinate_interval :
-  ((Defs.VarMap.key list * Num.num) list * Num.num * 'a) NumDefs.MonMap.t ->
-  ((Num.num * 'b) CombMap.t * (Num.num * 'c) CombMap.t) NumDefs.MonMap.t ->
+  ((mon * Num.num) list * Num.num * 'a) MonMap.t ->
+  ((Num.num * 'b) CombMap.t * (Num.num * 'c) CombMap.t) MonMap.t ->
   Num.num Defs.VarMap.t -> Defs.var_name -> Num.num option * Num.num option
 val nearest_in_interval :
   Num.num option * Num.num option -> Num.num -> Num.num
