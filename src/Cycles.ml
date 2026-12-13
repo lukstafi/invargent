@@ -210,7 +210,7 @@ let linear_cycle_check ?pivot ?make_charge ~guard maps cell_rows loc =
     | None -> pivot, ignore
     | Some mk ->
       let charge = mk () in
-      Some (fun () -> Option.iter (fun p -> p ()) pivot; charge 1),
+      Some (fun n -> Option.iter (fun p -> p n) pivot; charge n),
       (fun () -> charge 1) in
   let parents = List.filter (fun rs ->
       let pivot, _ = budget () in cycle_point ?pivot rs<>None) cell_rows in
@@ -254,7 +254,7 @@ let quadratic_cycle_limit sb g =
    retained rows form an inductive domain containing every possible typing. *)
 let word_cycle_guard ~params ~guard ~fields loc =
   let cmp_v = state_cmp_v and fuel = ref !GuardBudget.abd_timeout_count in
-  let spend () = decr fuel; if !fuel < 0 then raise Not_found in
+  let spend n = if n > !fuel then raise Not_found else fuel := !fuel - n in
   try
     let maps = cycle_maps params fields loc and initial = cycle_rows guard in
     let rec close rows frontier = match frontier with
@@ -266,7 +266,7 @@ let word_cycle_guard ~params ~guard ~fields loc =
       | _ ->
         let pull (rows,next) row =
           List.fold_left (fun (rows,next) sb ->
-              spend ();
+              spend 1;
               let image = subst_w ~cmp_v sb row in
               if cycle_entails ~pivot:spend rows loc image then rows,next
               else image::rows,image::next) (rows,next) maps in
@@ -276,7 +276,7 @@ let word_cycle_guard ~params ~guard ~fields loc =
     (try close initial initial with Not_found ->
        fuel := !GuardBudget.abd_timeout_count;
        let add rows row = List.fold_left (fun rows sb ->
-           spend ();
+           spend 1;
            match quadratic_cycle_limit sb row with
            | Some limit when not (cycle_entails ~pivot:spend (initial @ rows) loc limit) -> limit::rows
            | _ -> rows) rows maps in

@@ -54,9 +54,13 @@ module Linear : sig
   val implies_cnj_charged :
     charge:(int -> unit) -> ?round_int:bool -> NumLogic.state -> NumDefs.formula -> bool
   val cycle_rows : NumDefs.formula -> w list
-  val cycle_point : ?pivot:(unit -> unit) -> w list -> Num.num Defs.VarMap.t option
+
+  (** Before each substitution, [pivot] receives the number of previously
+      accepted rows, with a minimum charge of one for an empty prefix. *)
+  val cycle_point : ?pivot:(int -> unit) -> w list -> Num.num Defs.VarMap.t option
+
   val normalize_cycle_row : w -> w
-  val cycle_entails : ?pivot:(unit -> unit) -> w list -> Defs.loc -> w -> bool
+  val cycle_entails : ?pivot:(int -> unit) -> w list -> Defs.loc -> w -> bool
   val cycle_bound : Defs.var_name -> w -> Num.num * w
   val cycle_abs : Defs.var_name -> Defs.VarSet.t -> w list -> w * w list
   val cycle_coefficient : Defs.var_name -> (Defs.var_name * Num.num) list -> Num.num

@@ -293,10 +293,12 @@ let sorted_result_possible ?alternatives ~keys ~witnesses ~admissions ~post pre 
   | Covered -> false
   | Uncovered _ -> true
 
-let with_search_rows limit f =
-  let saved = !search_max_rows in
-  search_max_rows := limit;
-  Fun.protect ~finally:(fun () -> search_max_rows := saved) f
+let with_ref r v f =
+  let saved = !r in
+  r := v;
+  Fun.protect ~finally:(fun () -> r := saved) f
+
+let with_search_rows limit f = with_ref search_max_rows limit f
 
 let with_nodeadcode flag f =
   let saved_nodeadcode = !nodeadcode and saved_deadcode = !deadcode_flag in
@@ -3450,6 +3452,23 @@ let tests = "NumLogic" >::: [
     assert_row_stop ~check:"replay_cycle.implies" ~used:0 ~limit:0 lines;
     assert_bool "one row establishes the implication" (with_search_rows 1 run));
 
+  "cyclic replay charges the whole prefix before each pivot (#608)" >:: (fun () ->
+    let x = VNam (Num_sort, "x") in
+    (* The solver visits the lower bounds in increasing order. Each
+       forces a pivot, with zero, one and two earlier rows respectively. *)
+    let domain = numeric_formula "3 <= x ∧ 2 <= x ∧ 1 <= x" in
+    let run () = Cycles.replay_cycle ~params:[x] ~guard:[] ~fields:[] domain dummy_loc in
+    let proved, lines = with_search_rows 3 (fun () -> Trace.capture run) in
+    assert_bool "the last pivot needs two rows" (not proved);
+    assert_row_stop ~check:"replay_cycle.implies" ~used:2 ~limit:3 lines;
+    assert_bool "four rows cover all three pivots" (with_search_rows 4 run);
+    (* With no fields, word closure checks feasibility twice, once
+       before replay and once when selecting replay's parent cells. *)
+    let close () = Cycles.word_cycle_guard ~params:[x] ~guard:domain ~fields:[] dummy_loc in
+    assert_equal Cycles.Outside_directions (with_ref abd_timeout_count 7 close);
+    assert_bool "eight steps cover both feasibility checks"
+      (match with_ref abd_timeout_count 8 close with Cycles.Cycle_guard _ -> true | _ -> false));
+
   "switched-axis rational cyclic replay stays within a tight row budget (#336)" >:: (fun () ->
     let params = List.map (fun n -> VNam (Num_sort, n)) ["x"; "y"; "z"; "w"] in
     let field terms = List.map (fun s -> match numeric_formula ("x1=" ^ s) with
@@ -3475,7 +3494,7 @@ let tests = "NumLogic" >::: [
     ] in
     let domain = numeric_formula (String.concat " ∧ " domain_rows) in
     let run () = Cycles.replay_cycle ~params ~guard ~fields domain dummy_loc in
-    let pinned_budget = 586 in
+    let pinned_budget = 1461 in
     let proved, lines = with_search_rows pinned_budget (fun () -> Trace.capture run) in
     assert_bool "switched-axis replay succeeds within the pinned budget" proved;
     assert_equal ~printer:string_of_int 0
@@ -4516,10 +4535,6 @@ let tests = "NumLogic" >::: [
        branch attempt when optional completion on a scaled witness would
        exhaust either limit. *)
     let q_tight = make_q ~unis:[vn; vm] [vn; vm] in
-    let with_ref r v f =
-      let saved = !r in
-      r := v;
-      Fun.protect ~finally:(fun () -> r := saved) f in
     let ans_cand0 =
       with_ref abd_candidates_count 0 (fun () ->
           run_with_discard q_tight ~bvs:(VarSet.singleton vn)
