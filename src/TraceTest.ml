@@ -105,6 +105,16 @@ let tests = "Trace" >::: [
         assert_bool "default -trace must not emit TRACE answer lines"
           (not (List.exists (starts_with "TRACE answer ") lines)));
 
+    "pass count advances when the retry moves the pass index back" >:: (fun () ->
+        let (), lines = Trace.capture (fun () ->
+            Trace.pass ~pass_count:10 ~restart:false ~retry:false ~supplier:false 9;
+            Trace.pass ~pass_count:11 ~restart:true ~retry:true ~supplier:true 8) in
+        List.iter (fun line -> assert_bool line (has_time line)) lines;
+        assert_equal ~printer:(String.concat "\n")
+          ["TRACE pass 9 pass_count=10";
+           "TRACE pass 8 restart retry supplier pass_count=11"]
+          (List.map (fun line -> String.sub line 0 (String.rindex line ' ')) lines));
+
     "split attempt is recorded when witness-equation split answers" >:: (fun () ->
         let _, lines = Trace.capture (fun () -> infer_fixture "crossing_caps_annotated") in
         assert_has_line ~msg:"expected attempt=split"

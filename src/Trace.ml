@@ -136,7 +136,8 @@ let pass ~pass_count ~restart ~retry ~supplier iter_no =
       | _ -> " " ^ String.concat " " tags in
     current_pass_tags := tag_str;
     if enabled () then
-      emit (Printf.sprintf "TRACE pass %d%s t=%.3fs" iter_no tag_str (elapsed ())))
+      emit (Printf.sprintf "TRACE pass %d%s pass_count=%d t=%.3fs"
+              iter_no tag_str pass_count (elapsed ())))
 
 type split_mode = Unsplit | Split | Unsplit_fallback
 type retry_mode = Direct | Const_global | Const_local
