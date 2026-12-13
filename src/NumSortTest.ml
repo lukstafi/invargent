@@ -258,7 +258,7 @@ let wrapper_and_routing_tests =
       } in
       let settings = SearchWiring.settings_of_globals () in
       (match Routed.abd ~settings empty_q call ~discard:[]
-               ~negatives:[parse_num_formula "i <= 0", loc]
+               ~negatives:[Sort.{cell = parse_num_formula "i <= 0"; premise = []; loc}]
                [true, [], parse_num_formula "1 <= i", parse_num_formula "1 <= i"] with
        | Ok _ -> ()
        | Error (e, _) -> assert_failure ("Routed.abd failed: " ^ Printexc.to_string e));
@@ -692,7 +692,8 @@ let run_installed_num_abd ~settings q call ~discard ~negatives brs =
   | Some (Sort.Sort (module S)) ->
     let to_s f = S.sort_formula (NumLogic.formula_of_sort f) in
     let discard = List.map to_s discard in
-    let negatives = List.map (fun (f, lc) -> to_s f, lc) negatives in
+    let negatives = List.map (fun Sort.{cell; premise; loc} ->
+        Sort.{cell = to_s cell; premise = to_s premise; loc}) negatives in
     let brs =
       List.map (fun (nr, chi, prem, concl) -> nr, chi, to_s prem, to_s concl) brs in
     match S.abd ~settings q call ~discard ~negatives brs with
@@ -719,6 +720,119 @@ let c3_abd_tests =
     Terms.preserving_fresh_ids (fun () ->
         N.abd ~settings q call ~discard ~negatives brs) in
   [
+    "c3: negative picks must be consistent together (#605)" >:: (fun () ->
+      let bvs = vars_of_list [m; n; i] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let f = parse_num_formula in
+      let negatives = List.map (fun s ->
+          let cell = f s in Sort.{cell; premise = cell; loc})
+          ["1≤n ∧ 1≤m"; "n≤0"; "1≤i"] in
+      (* At [0≤n] the first joint choice admits n = 1/2 only. The next
+         choice preserves an integer instance of the second arm. *)
+      List.iter (fun other ->
+          let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
+                     true, [], f other, f "m≤0"] in
+          match run_n ~settings q call ~discard:[] ~negatives brs with
+          | Ok ((_, ans), _) ->
+            assert_equiv (other ^ ": " ^ formula_str ans) ans (f "m≤0 ∧ 1≤n ∧ i≤0")
+          | Error (exn, _) -> raise exn) ["1≤n ∧ i≤0"; "0≤n ∧ i≤0"]);
+    "c3: retry smaller gaps for an integer witness on the same side (#605)" >:: (fun () ->
+      let bvs = vars_of_list [m; n; i] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let f = parse_num_formula in
+      let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
+                 true, [], f "0≤n ∧ 2 n≤3 ∧ i≤0", f "m≤0"] in
+      (* A unit gap above 1/2 leaves only n = 3/2 in the second arm.
+         Halving it admits n = 1. Above 3/4 the gap must shrink further. *)
+      List.iter (fun lower ->
+          let negatives = List.map (fun s ->
+              let cell = f s in Sort.{cell; premise = cell; loc})
+              ["1≤n ∧ 1≤m"; lower; "1≤i"] in
+          match run_n ~settings q call ~discard:[] ~negatives brs with
+          | Ok ((_, ans), _) ->
+            let msg = lower ^ ": " ^ formula_str ans in
+            assert_bool (msg ^ " lost the integer witness")
+              (Aux.is_right (NumLogic.satisfiable (ans @ f "n=1 ∧ m=0 ∧ i=0")));
+            List.iter (fun g ->
+                assert_bool (msg ^ " admits " ^ formula_str g.Sort.cell)
+                  (not (Aux.is_right (NumLogic.satisfiable (ans @ g.cell))))) negatives
+          | Error (exn, _) -> raise exn) ["2 n≤1"; "4 n≤3"]);
+    "c3: a tautological premise cannot supply a negative guard (#605)" >:: (fun () ->
+      let bvs = VarSet.singleton n in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = SearchWiring.settings_of_globals () in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let cell = parse_num_formula "n≤n+1 ∧ 1≤n" in
+      match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise = cell; loc}] [] with
+      | Ok ((_, ans), _) -> assert_equiv (formula_str ans) ans (parse_num_formula "n≤0")
+      | Error (exn, _) -> raise exn);
+    "c3: two lowered premise bounds survive a sibling equality (#605)" >:: (fun () ->
+      let bvs = vars_of_list [m; n] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let f = parse_num_formula in
+      let bindings = f "l1=1 ∧ k1=n ∧ l2=1 ∧ k2=m" in
+      let brs = [true, [], f "1≤n", f "m=n";
+                 true, [], f "n≤0", f "m=1"] in
+      let premise = f "l1≤k1 ∧ l2≤k2" in
+      let cell = bindings @ premise @ f "m=n" in
+      let check premise brs =
+        match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] brs with
+        | Ok ((_, ans), _) -> assert_equiv (formula_str ans) ans (f "n≤0")
+        | Error (exn, _) -> raise exn in
+      check premise ((true, [], [], bindings) :: brs);
+      check (bindings @ premise) brs);
+    "c3: negative pivots can exceed source coefficients (#605)" >:: (fun () ->
+      let bvs = vars_of_list [m; n; i] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let settings = SearchWiring.settings_of_globals () in
+      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+      let premise = parse_num_formula "1≤n" in
+      let cell = premise @ parse_num_formula "i=3000000000 n ∧ m=3000000000 i" in
+      match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] [] with
+      | Ok ((_, ans), _) ->
+        assert_bool (formula_str ans) (Aux.is_right (NumLogic.satisfiable ans));
+        assert_bool "must exclude the original cell"
+          (not (Aux.is_right (NumLogic.satisfiable (ans @ cell))))
+      | Error (exn, _) -> raise exn);
+    "c3: negative pivots keep the premise parameter (#605)" >:: (fun () ->
+      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
+      let bvs = vars_of_list [m; n] in
+      let q = make_bvs_q ~bvs ~unis:[] in
+      let check input output =
+        let premise = parse_num_formula ("1 ≤ " ^ input)
+        and equality = parse_num_formula (output ^ " = " ^ input)
+        and other = parse_num_formula (input ^ " ≤ 0")
+        and result = parse_num_formula (output ^ " = 1") in
+        let brs = [true, [], premise, equality; true, [], other, result] in
+        let last = fvs_formula premise in
+        List.iter (fun cell ->
+            let _, guard = NumPrune.simplify (SearchWiring.num_env ()) q
+                ~last VarSet.empty cell in
+            assert_bool ("lost the premise in " ^ formula_str guard)
+              (List.exists (function
+                   | Leq _ as a -> VarSet.equal (fvs_atom a) last
+                   | _ -> false) guard);
+            List.iter (fun neg_before_abd ->
+                let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true
+                    ~neg_before_abd () in
+                match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] brs with
+                | Ok ((_, ans), _) -> assert_equiv (formula_str ans) ans other
+                | Error (exn, _) -> raise exn) [true; false])
+          [premise @ equality; equality @ premise];
+        let premise = premise @ parse_num_formula ("1 ≤ " ^ output) in
+        let cell = equality @ premise in
+        let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+        match run_n ~settings q call ~discard:[] ~negatives:[Sort.{cell; premise; loc}] brs with
+        | Ok ((_, ans), _) -> assert_equiv ("both protected: " ^ formula_str ans) ans other
+        | Error (exn, _) -> raise exn in
+      check "n" "m";
+      check "m" "n");
     "c3: native abd across linear, retries, negatives, discards, and refusal" >:: (fun () ->
       let settings = SearchWiring.settings_of_globals () in
       let bvs = vars_of_list [n; m; i; j] in
@@ -746,7 +860,7 @@ let c3_abd_tests =
       let neg_call ~neg_before_abd =
         mk_abd_call ~bvs:(vars_of_list [n]) ~any_negatives:true ~neg_before_abd () in
       let neg_brs = [true, [], parse_num_formula "1 <= n", parse_num_formula "1 <= n"] in
-      let negs = [parse_num_formula "n <= 0", loc] in
+      let negs = [Sort.{cell = parse_num_formula "n <= 0"; premise = []; loc}] in
       List.iter (fun neg_before_abd ->
           let ans =
             assert_ok (Printf.sprintf "neg_before_abd=%b" neg_before_abd)

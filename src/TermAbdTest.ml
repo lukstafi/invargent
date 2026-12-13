@@ -58,7 +58,7 @@ let test_simple lhs_m rhs_m ?(validation=[]) skip res =
 
 let num_of phi = Aux.map_some (function A (Num_atom a) -> Some a | _ -> None) phi
 
-let run_host_abd ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
+let run_host_abd ?premise ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
     q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
   let settings = SearchWiring.settings_of_globals () in
   let call : Sort.abd_call = {
@@ -84,12 +84,14 @@ let run_host_abd ?(iter_no=0) ?(discard=SearchWiring.Host.no_discard)
         prem;
         concl;
       }) brs in
+  let negs = List.map (fun (cell, loc) ->
+      Sort.{cell; premise = Option.value ~default:cell premise; loc}) negs in
   SearchWiring.Host.abd
     ~settings
     ~sort_negatives:true ~call_inputs:[] q call ~discard inputs negs
 
-let host_abd_exn ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
-  match run_host_abd ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs with
+let host_abd_exn ?premise ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs =
+  match run_host_abd ?premise ?iter_no ?discard q ~bvs ~xbvs ~upward_of ~nonparam_vars brs negs with
   | Ok (res, flags) -> res, flags
   | Error (exn, _) -> raise exn
 
@@ -469,11 +471,11 @@ let tests = "TermAbd" >::: [
     let saved_nodeadcode = !Defs.nodeadcode in
     Defs.nodeadcode := false;
     Fun.protect ~finally:(fun () -> Defs.nodeadcode := saved_nodeadcode) (fun () ->
-        let check label q_case brs neg =
+        let check label q_case brs premise neg =
           Terms.reset_state ();
           Infer.reset_state ();
           let (_, _, (_, answer)), _ =
-            host_abd_exn q_case ~bvs ~xbvs:[] ~upward_of:q_case.upward_of ~nonparam_vars:VarSet.empty
+            host_abd_exn ~premise q_case ~bvs ~xbvs:[] ~upward_of:q_case.upward_of ~nonparam_vars:VarSet.empty
               brs [neg, dummy_loc] in
           let ans_num = num_of answer in
           let msg = label ^ ": got " ^ pr_to_str pr_formula answer in
@@ -487,7 +489,7 @@ let tests = "TermAbd" >::: [
         check "direct premises" q
           [true, [], p_formula "1 ≤ n", p_formula "m = n";
            true, [], p_formula "n ≤ 0", p_formula "m = 1"]
-          (p_formula "1 ≤ n ∧ m = n");
+          (p_formula "1 ≤ n") (p_formula "1 ≤ n ∧ m = n");
         (* Local guard variables bound by an enclosing unconditional branch,
            matching Infer's lowering of [if 1 <= n]. *)
         let q_enc =
@@ -500,7 +502,7 @@ let tests = "TermAbd" >::: [
           [true, [], [], p_formula "k = n ∧ l = 1 ∧ i = k + 1 ∧ j = 1";
            true, [], p_formula "l ≤ k", p_formula "m = k";
            true, [], p_formula "i ≤ j", p_formula "m = 1"]
-          (p_formula "k = n ∧ l = 1 ∧ i = k + 1 ∧ j = 1 ∧ l ≤ k ∧ m = k")));
+          (p_formula "l ≤ k") (p_formula "k = n ∧ l = 1 ∧ i = k + 1 ∧ j = 1 ∧ l ≤ k ∧ m = k")));
 
   "simple abduction: eval" >::
     (fun () ->

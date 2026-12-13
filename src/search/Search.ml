@@ -82,7 +82,7 @@ module Make
     upward_of : Defs.var_name -> Defs.var_name -> bool;
     tpar_vs : (Defs.var_name, unit) Hashtbl.t;
     neg_cns : (Terms.formula * Defs.loc) list;
-    search_negatives : (Terms.formula * Defs.loc) list;
+    search_negatives : (Terms.formula * Terms.formula * Defs.loc) list;
     chi_rec : (int, unit) Hashtbl.t;
     exty_of_chi : (int, int) Hashtbl.t;
     is_rec_exchi : int -> bool;
@@ -190,18 +190,17 @@ module Make
         (fun (_, concl) ->
            List.exists (function CFalse _ -> true | _ -> false) concl)
         brs in
-    let neg_brs = List.map (fun (prem, concl) ->
+    let negatives = List.map (fun (prem, concl) ->
         let more = concat_map snd
             (List.filter (fun (prem2, _) -> list_diff prem2 prem = []) brs) in
-        more @ prem, concl) raw_neg_brs in
-    let neg_cns = List.map (fun (prem, concl) ->
         let loc =
           match List.find (function CFalse _ -> true | _ -> false) concl with
           | CFalse loc -> loc
           | _ -> assert false in
-        prem, loc) neg_brs in
+        more, prem, loc) raw_neg_brs in
+    let neg_cns = List.map (fun (more, prem, loc) -> more @ prem, loc) negatives in
     let search_negatives =
-      List.filter (fun (_, loc) -> not (List.mem loc check_only)) neg_cns in
+      List.filter (fun (_, _, loc) -> not (List.mem loc check_only)) negatives in
     let chi_rec = Hashtbl.create 2 in
     List.iter (fun (prem, concl) ->
         List.iter (function
@@ -569,9 +568,11 @@ module Make
           Step_abort { f with flags = merge_flags flags f.flags }
         | Ok pc ->
           let sol1 = pc.sol in
-          let neg_cns1 = List.map (fun (prem, loc) ->
-              Quantifier.sb_formula_pred q false pc.g_rol sol1 prem, loc)
-              search_negatives in
+          let subst = Quantifier.sb_formula_pred q false pc.g_rol sol1 in
+          let neg_cns1 = List.map (fun (more, prem, loc) ->
+              let more = subst more in
+              let premise = subst prem in
+              Sort.{cell = more @ premise; premise; loc}) search_negatives in
           let bvs = Quantifier.bparams ~include_postconds q in
           let recbvs = q.get_recbvs () in
           let nonparam_vars =
@@ -631,7 +632,8 @@ module Make
             let split_res =
               try
                 if settings.check_negatives && facts.check_negatives then
-                  List.iter (MS.check_neg_clause q ans) neg_cns1;
+                  List.iter (fun Sort.{cell; loc; _} ->
+                      MS.check_neg_clause q ans (cell, loc)) neg_cns1;
                 let ans_res, more_discard, ans_sol =
                   MS.split ~rigid_params:s.rigid_params include_postconds ~avs:vs ans ~bvs q in
                 Ok (ans_res, more_discard, ans_sol)

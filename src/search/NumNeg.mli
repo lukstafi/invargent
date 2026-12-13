@@ -25,6 +25,9 @@ val sparse_separating_guard :
   accept:(NumDefs.term list -> 'a option) ->
   Defs.loc -> 'a option
 
+(** The optional state solves the simplified [cell]. Each [premise]
+    bound must hold in the original forbidden branch. Equivalent bounds
+    inside that branch can exclude different live arms. *)
 val negation_elim_pre_solved :
   ?satisfiable:(?state:NumLogic.state -> NumDefs.formula -> (exn, NumLogic.state) Aux.choice) ->
   ?implies_cnj:(NumLogic.state -> NumDefs.formula -> bool) ->
@@ -34,7 +37,7 @@ val negation_elim_pre_solved :
   Defs.quant_ops ->
   bvs:Defs.VarSet.t ->
   verif_cns:(NumLogic.state Lazy.t * NumLogic.state) list ->
-  (NumDefs.formula * Defs.loc * NumLogic.state option) list ->
+  (NumDefs.formula Sort.negative * NumLogic.state option) list ->
   NumDefs.formula
 
 val negation_elim :

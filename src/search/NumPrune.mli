@@ -47,12 +47,15 @@ val prune_redundant :
   initstep:bool ->
   NumDefs.formula -> NumDefs.formula
 
+(** Variables in [last] pivot only after the other variables. [keepvs]
+    controls which equations survive after the pivots have been chosen. *)
 val simplify :
   NumEnv.t ->
   Defs.quant_ops ->
   ?keepvs:Defs.VarSet.t ->
   ?localvs:Defs.VarSet.t ->
   ?guard:NumDefs.formula ->
+  ?last:Defs.VarSet.t ->
   Defs.VarSet.t -> NumDefs.formula ->
   Defs.var_name list * NumDefs.formula
 

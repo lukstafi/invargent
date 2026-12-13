@@ -263,20 +263,20 @@ let negation_elim_pre_solved
   let neg_cns, forbidden_states, hit_limit =
     let rec loop kept states hit = function
       | [] -> List.rev kept, List.rev states, hit
-      | (bad, loc, Some state) :: rest ->
-        loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
-      | (bad, loc, None) :: rest ->
+      | (g, Some state) :: rest ->
+        loop ((g, Some state) :: kept) (state :: states) hit rest
+      | (g, None) :: rest ->
         let outcome =
           try Some (satisfiable_charged
                       ~charge:(row_charge (Some separating_guard_max_rows))
-                      bad)
+                      g.Sort.cell)
           with Projection_limit _ -> None in
         match outcome with
         | Some (Left _) -> loop kept states hit rest
         | Some (Right state) ->
-          loop (((bad, loc), Some state) :: kept) (state :: states) hit rest
+          loop ((g, Some state) :: kept) (state :: states) hit rest
         | None ->
-          loop (((bad, loc), None) :: kept) states true rest in
+          loop ((g, None) :: kept) states true rest in
     loop [] [] false neg_cns in
   if neg_cns = [] then [] else
   let contradicted state d =
@@ -284,7 +284,7 @@ let negation_elim_pre_solved
     | Right _ -> false
     | Left (Terms.Contradiction _) -> true
     | Left exn -> raise exn in
-  let validated_num d =
+  let validated_num live d =
     List.fold_left
       (fun count state -> if contradicted state d then count + 1 else count)
       0 live in
@@ -302,9 +302,8 @@ let negation_elim_pre_solved
         (0, 0) verif_cns in
     broken, refuted, formula_size d in
   let better (b1, r1, s1) (b2, r2, s2) =
-    b1 < b2 || (b1 = b2 && (r1 < r2 || (r1 = r2 && s1 > s2))) in
-  let strictly_better_br (b1, r1, _) (b2, r2, _) =
-    b1 < b2 || (b1 = b2 && r1 < r2) in
+    (* A refuted arm still admits the input but contradicts the result. *)
+    r1 < r2 || (r1 = r2 && (b1 < b2 || (b1 = b2 && s1 > s2))) in
   let cmp_v = make_cmp q in
   let cmp_w = order_rows cmp_v in
   let cmp_v v1 v2 =
@@ -342,79 +341,45 @@ let negation_elim_pre_solved
         | [v] when is_rigid_uni v && not (VarSet.exists uni_v (fvs_w w)) ->
           VarMap.add v (expand_w w) acc
         | _ -> acc) rev_sb VarMap.empty in
+  (* A variable in [n ≤ n+1] cancels. Negating the resulting constant
+     would exclude every arm. Check scope on the remaining variables. *)
+  let kept = VarSet.union bvs rigid_params in
+  let premise_bound = function
+    | Leq _ as a when VarSet.subset (fvs_atom a) kept ->
+      (try match flatten ~cmp_v a with
+         | Leq_w ((_ :: _, _, _) as w) -> expand_atom_opt false w
+         | _ -> None
+       with Projection_limit _ -> None)
+    | _ -> None in
   let public = List.map
-      (fun ((cnj, loc), _) ->
+      (fun (Sort.{cell = cnj; premise; loc}, _) ->
          let rev_sb = revert cnj in
          let cnj = List.map (nsubst_atom rev_sb) cnj in
          let is_guard_atom a =
            let vs = fvs_atom a in
            VarSet.exists foreign_uni vs || not (rigid_anchored vs) in
          let guard_cnj, cnj = List.partition is_guard_atom cnj in
-         NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj, loc) neg_cns in
-  let try_candidate ?(cmp = better) ?key ((_, sel) as acc) d =
+         let atoms = NumPrune.prune_redund env ~cmp_v ~cmp_w guard_cnj cnj in
+         (* Even among kept inputs, two bounds can be equivalent in the
+            forbidden cell and exclude different live arms outside it. *)
+         let missing = List.filter (fun a ->
+             cand_scope_ok [a] && not (List.exists (eq_atom a) atoms))
+             (List.filter_map premise_bound premise) in
+         atoms @ missing, loc) neg_cns in
+  let try_candidate ?key ((_, sel) as acc) d =
     if not (cand_scope_ok d) then acc
     else
       let key = match key with Some k -> k | None -> score d in
-      if cmp key sel then (d, key) else acc in
-  let try_leq ?cmp loc acc lhs rhs =
+      if better key sel then (d, key) else acc in
+  let try_leq loc acc lhs rhs =
     let w = NumDefs.diff lhs rhs in
     let k = denom w in
     match NumDefs.scale_term_big_int (Big_int.minus_big_int k) w with
     | None -> acc
-    | Some lhs -> try_candidate ?cmp acc [Leq (lhs, Cst (-1, 1), loc)] in
-  let try_rewritten_leqs loc cnj acc =
-    let eq_rows = map_some (function
-        | Eq (lhs, rhs, lc) ->
-          let vars, _, _ as row =
-            diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs) in
-          if vars <> [] && List.for_all (fun (m, _) -> List.length m = 1) vars
-          then Some row else None
-        | _ -> None) cnj in
-    if eq_rows = [] then acc
-    else
-      let seen = Hashtbl.create 16 in
-      let leq_rows = map_some (function
-          | Leq (lhs, rhs, lc) ->
-            let row =
-              diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs) in
-            (match expand_atom_opt false row with
-             | Some (Leq (l, r, _)) -> Hashtbl.replace seen (l, r) ()
-             | _ -> ());
-            Some row
-          | _ -> None) cnj in
-      let budget = ref env.knobs.abd_timeout_count in
-      let best = ref acc in
-      let exception Rewrite_done in
-      let stop () =
-        !budget <= 0 ||
-        match !best with _, (0, _, _) -> true | _ -> false in
-      (try
-         List.iter (fun (eq_vars, _, _ as eq_w) ->
-             List.iter (fun (ineq_vars, _, _ as ineq_w) ->
-                 List.iter (fun (m, c_eq) ->
-                     if stop () then raise Rewrite_done;
-                     match m with
-                     | [_] when c_eq <>/ !/0 ->
-                       (match List.assoc_opt m ineq_vars with
-                        | Some c_in when c_in <>/ !/0 ->
-                          decr budget;
-                          let elim_w =
-                            sum_w ~cmp_v ineq_w (mult (minus_num (c_in // c_eq)) eq_w) in
-                          let elim_vars, _, _ = elim_w in
-                          if elim_vars <> [] then
-                            (match expand_atom_opt false elim_w with
-                             | Some (Leq (lhs, rhs, _))
-                               when not (Hashtbl.mem seen (lhs, rhs)) ->
-                               Hashtbl.add seen (lhs, rhs) ();
-                               best := try_leq ~cmp:strictly_better_br loc !best lhs rhs
-                             | _ -> ())
-                        | _ -> ())
-                     | _ -> ()) eq_vars) leq_rows) eq_rows
-       with Rewrite_done -> ());
-      !best in
+    | Some lhs -> try_candidate acc [Leq (lhs, Cst (-1, 1), loc)] in
   let n_live = List.length live in
   let res = concat_map (fun (cnj, loc) ->
-      let acc = List.fold_left
+      let d, _ = List.fold_left
           (fun acc c ->
              match c with
              | Leq (lhs, rhs, _) -> try_leq loc acc lhs rhs
@@ -444,37 +409,49 @@ let negation_elim_pre_solved
                      Leq (lhs2, Cst (-1, 1), loc)]
                 | _ -> acc))
           ([], (n_live, n_live, 0)) cnj in
-      let d, _ =
-        match acc with
-        | _, (0, _, _) -> acc
-        | _ -> try_rewritten_leqs loc cnj acc in
       d) public in
   (* A fixed unit gap can eliminate a live fractional instance, and two
      independently chosen sides can eliminate it only in conjunction.
      Retry with one strict separating alternative per forbidden branch. *)
-  let excludes formula = List.for_all (fun ((bad, _), state_opt) ->
+  let excludes formula = List.for_all (fun (Sort.{cell = bad; _}, state_opt) ->
       let sat = match state_opt with
         | Some state -> satisfiable ~state formula
         | None -> satisfiable (formula @ bad) in
       match sat with Left _ -> true | Right _ -> false) neg_cns in
-  if live = [] || (validated_num res = 0 && excludes res) then res else
+  if live = [] || (validated_num live res = 0 && excludes res) then res else
   let gap = Terms.fresh_num_var () in
   let epsilon = Lin (1, 1, gap) and zero = Cst (0, 1) in
   let positive loc a b = Leq (Add [b; epsilon], a, loc) in
   let nonpositive = [Leq (epsilon, zero, dummy_loc)] in
   let choices = List.map (fun (cnj, loc) ->
       concat_map (fun a -> atom_violations (fun _ -> positive loc) a) cnj) public in
-  let rec specialize chosen denominator =
-    let subst = VarMap.singleton gap (Cst (1, denominator)) in
-    let formula = List.map (nsubst_atom subst) chosen in
-    if not (cand_scope_ok formula) then None
-    else if validated_num formula = 0 then
-      (if excludes formula then Some formula else None)
-    else if denominator = max_int then None
-    else specialize chosen (if denominator > max_int / 2 then max_int else 2 * denominator) in
   let fuel = ref env.knobs.abd_timeout_count in
-  let rec choose states chosen = function
-    | [] -> specialize chosen 1
+  (* On integer inputs the difference between the two sides is a multiple
+     of 1/d, where d clears their denominators. Once the gap is at most
+     1/d for every row, shrinking it cannot admit another integer point. *)
+  let smaller_gap_can_help chosen formula denominator =
+    VarSet.exists (fun v -> var_sort v <> Int_sort) (fvs_formula formula) ||
+    List.exists (function
+        | Leq (a, b, _) ->
+          Big_int.lt_big_int (Big_int.big_int_of_int denominator)
+            (lcm_big_int (denom a) (denom b))
+        | _ -> true) chosen in
+  let specialize ?(accept = fun _ -> true) live chosen =
+    let rec step denominator =
+      let subst = VarMap.singleton gap (Cst (1, denominator)) in
+      let formula = List.map (nsubst_atom subst) chosen in
+      let retry () =
+        if denominator = max_int then None
+        else step (if denominator > max_int / 2 then max_int else 2 * denominator) in
+      if not (cand_scope_ok formula) then None
+      else if validated_num live formula <> 0 then retry ()
+      else if not (excludes formula) then None
+      else if accept formula then Some formula
+      else if !fuel <= 0 || not (smaller_gap_can_help chosen formula denominator) then None
+      else (decr fuel; retry ()) in
+    step 1 in
+  let rec choose finish states chosen = function
+    | [] -> finish chosen
     | alternatives :: rest ->
       find_map (fun side ->
           if !fuel <= 0 then None else (
@@ -486,29 +463,45 @@ let negation_elim_pre_solved
                   | Left exn -> raise exn in
                 if implies_cnj next nonpositive then raise Not_found;
                 next in
-              choose (List.map extend states) (List.rev_append side chosen) rest
+              choose finish (List.map extend states) (List.rev_append side chosen) rest
             with Terms.Contradiction _ | Not_found -> None)) alternatives in
-  try match choose live [] choices with
+  let choose_for ?accept states =
+    choose (specialize ?accept states) states [] choices in
+  (* Independent picks may contradict each other. If no separator preserves
+     all arms, spend the remaining choice fuel on a live witness. *)
+  let fallback () =
+    if !fuel <= 0 || List.length public < 2 || is_right (satisfiable res) then res
+    else
+      let charge = NumEnv.search_row_charge env "negation_elim.witness" in
+      let witness state =
+        (* Reject a gap between consecutive integers inside [choose], while
+           it can still try another side of the same forbidden cell. *)
+        let accept guard =
+          satisfiable_sorted_charged ~charge ~on_limit:false
+            (formula_of_state state @ guard) in
+        choose_for ~accept [state] in
+      Option.value ~default:res (find_map witness live) in
+  try match choose_for live with
     | Some formula -> formula
     | None ->
       if hit_limit then (
         Option.iter (fun (budget : NumEnv.guard_hooks) -> budget.separator_limit ())
           env.guard;
-        res)
+        fallback ())
       else
         let variables = vars_of_map (fun (cnj, _) -> fvs_formula cnj) public in
-        let loc = List.fold_left (fun lc ((_, next), _) -> loc_union lc next) dummy_loc neg_cns in
+        let loc = List.fold_left (fun lc (g, _) -> loc_union lc g.Sort.loc) dummy_loc neg_cns in
         let accept forms =
           let chosen = List.map (fun w -> Leq (epsilon, w, loc)) forms in
           let has_margin state = match satisfiable ~state chosen with
             | Left _ -> false | Right next -> not (implies_cnj next nonpositive) in
-          if List.for_all has_margin live then specialize chosen 1 else None in
+          if List.for_all has_margin live then specialize live chosen else None in
         (match sparse_separating_guard env ~variables ~live ~forbidden_states
                  ~fuel:(ref env.knobs.abd_timeout_count) ~accept loc with
-         | Some guard -> guard | None -> res)
+         | Some guard -> guard | None -> fallback ())
   with Not_found -> res | Failure msg when msg = "int_of_big_int" -> res
 
 let negation_elim ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns neg_cns =
   let verif_cns = List.map (fun st -> Lazy.from_val st, st) verif_cns in
   negation_elim_pre_solved ?satisfiable ?implies_cnj ?upward_of ?rigid_params env q ~bvs ~verif_cns
-    (List.map (fun (cnj, loc) -> cnj, loc, None) neg_cns)
+    (List.map (fun (cell, loc) -> Sort.{cell; premise = []; loc}, None) neg_cns)
