@@ -94,9 +94,10 @@ let capture ?(search=true) ?(answers=false) f =
 
 let elapsed () = Sys.time () -. !solve_start
 
-let item name =
+let item ~diagnostic_retry name =
   if any_enabled () then
-    emit (Printf.sprintf "TRACE item %s" name)
+    let suffix = if diagnostic_retry then " diagnostic_retry=flexible" else "" in
+    emit (Printf.sprintf "TRACE item %s%s" name suffix)
 
 let solve_begin () =
   if any_enabled () then (
