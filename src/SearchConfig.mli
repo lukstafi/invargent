@@ -38,6 +38,7 @@ val use_prior_discards : bool ref
 val same_with_assertions : bool ref
 val neg_constrns : bool ref
 val disj_step : int array
+val convergence_step : int option ref
 val last_solve_pass : int ref
 
 (** {2 Numeric abduction and generalization parameters} *)

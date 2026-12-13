@@ -11,7 +11,8 @@
 type answer_kind = Pre | Post
 
 (** Schedule and loop settings. The defaults match the old search's
-    [disj_step = [|1; 1; 2; 3; 4; 8|]] and [timeout_count = 11]. *)
+    [disj_step = [|1; 1; 2; 3; 4; 8|]] and [timeout_count = 11], with early
+    jumps to widening enabled. *)
 type t = {
   term_abd_steps : int;
   (** Candidate-search step limit for one term branch ([-term_abduction_timeout]). *)
@@ -58,8 +59,11 @@ type t = {
   (** Strengthening rounds during which disjunction elimination guesses. *)
   before_forcing : int;
   (** Strengthening rounds before postcondition-forced abduction turns on. *)
+  widen_on_event : bool;
+  (** Allow the first strengthening window to end on a search event. *)
   widen_after : int;
-  (** Total rounds before widening starts (matches [disj_step.(5)], default 8). *)
+  (** Scheduled widening boundary (default 8). An explicit [-convergence_step]
+      selects the fixed schedule. *)
   budget : int;
   (** Initial round budget (default 11). A new low in postcondition atoms
       during widening restores [budget - widen_after] rounds before charging

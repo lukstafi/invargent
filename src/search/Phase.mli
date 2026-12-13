@@ -29,7 +29,7 @@ type stage =
   (** Prologue pass 2: generalize postconditions over non-recursive branches only. *)
   | Strengthening of {
       slack : int;
-      (** Rounds remaining until widening starts (may be [<= 0] on the single
+      (** Scheduled rounds until widening (may be [<= 0] on the single
           settling pass immediately following a base-only pass). *)
       after_initial : bool;
       (** True on the single pass right after [Nonrecursive_branches] or
@@ -65,7 +65,7 @@ type t = {
   supplier : supplier_state;
   measure : measure;
   elapsed : int;
-  (** Pass index of the current stage (0 for [No_postconditions], incrementing
+  (** Scheduled pass index of the current stage (0 for [No_postconditions], incrementing
       on each advance via {!next} and preserved on {!retry}). Used inside
       {!next} to size a doubled restart window and by the loop for tracing and
       the legacy abduction adapter; never compared against a threshold by the
@@ -102,6 +102,8 @@ type events = {
   output_atoms : int;
   (** Total postcondition atoms before and after the pass. Only widening
       observes these counts. *)
+  ready_to_widen : bool;
+  (** The same answers leave a caller demand open. *)
   postcond_restarted : bool;
   request_supplier : bool;
   pure_finite_progress : bool;
@@ -116,12 +118,21 @@ val facts : t -> facts
     advances. Passes that fail or converge can return before [next]. *)
 val observe_input : t -> int -> t
 
+type transition = {
+  next_phase : t;
+  retry_phase : t;
+  refilled : bool;
+}
+
 (** A widening output below the prior minimum and the current input restores
     the widening allowance ([budget - widen_after], floored at zero) before
     spending one round. At exhaustion only fresh finite progress or a finished
     unretried [Nonrecursive_branches] pass can advance without credit.
-    The boolean reports a refill, even when the advance spent its last round. *)
-val next : Settings.t -> t -> events -> (t * bool) option
+    [refilled] reports a refill even when the advance spent its last round.
+    Before the first widening observation, [ready_to_widen] can skip the
+    remaining strengthening passes with unchanged heuristics. Charge the
+    omitted rounds and leave [retry_phase] at the last of them. *)
+val next : Settings.t -> t -> events -> transition option
 
 (** Transition for retrying the current stage after a deeper pass failed with
     [after_failure]. Spends one round from [after_failure.measure], keeping

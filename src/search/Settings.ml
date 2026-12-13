@@ -26,6 +26,7 @@ type t = {
   sort_negatives_after : int;
   guessing : int;
   before_forcing : int;
+  widen_on_event : bool;
   widen_after : int;
   budget : int;
   early_postcond_abd : bool;
@@ -58,6 +59,7 @@ let default = {
   sort_negatives_after = 1;
   guessing = 2;
   before_forcing = 1;
+  widen_on_event = true;
   widen_after = 8;
   budget = 11;
   early_postcond_abd = true;

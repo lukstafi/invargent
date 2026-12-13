@@ -160,6 +160,7 @@ module Make
     | Step_advance_no_cut of state
     | Step_continue of {
         next : state;
+        retry_phase : Phase.t;
         cuts : formula;
         retry_proposal : answer Pred.Map.t;
         residual_for_retry : formula;
@@ -819,9 +820,9 @@ module Make
                 let finished1 = facts.postconditions && map_subformula sol2 sol1 in
                 let finished2 = map_subformula rol2 rol1 in
                 let finished3 = map_subformula rol1 rol2 in
-                let finished =
-                  not pc.dissoc_abdsj && not flags.unfinished_postcond &&
-                  not dropped && finished1 && finished2 && finished3 in
+                let reproduced =
+                  not pc.dissoc_abdsj && not dropped && finished1 && finished2 && finished3 in
+                let finished = reproduced && not flags.unfinished_postcond in
                 if not facts.initial && finished then
                   Step_converged {
                     session = s;
@@ -838,13 +839,14 @@ module Make
                       Phase.next settings st.phase {
                         input_atoms; output_atoms;
                         postcond_restarted = !postcond_restarted;
+                        ready_to_widen = false;
                         request_supplier = false;
                         pure_finite_progress = false;
                         prologue_finished = true;
                       }
                     else None in
                   match prologue_advance with
-                  | Some (next_phase, _) ->
+                  | Some { next_phase; _ } ->
                     let next_discard =
                       if settings.use_prior_discards then st.discard
                       else Host.no_discard in
@@ -873,13 +875,17 @@ module Make
                           ~dropped_from_sol:dropped
                           ~rol1 ~rol2 ~sol1 ~sol2
                           ~sort_discards:(fun s -> Host.sort_discards s st.discard) in
+                    let stalled = reproduced && flags.unfinished_postcond in
                     let request_supplier =
-                      facts.can_try_supplier &&
-                      flags.unfinished_postcond &&
-                      finished1 && finished2 && finished3 &&
-                      not pc.dissoc_abdsj && not dropped &&
-                      settings.supplier_pass () in
+                      facts.can_try_supplier && stalled && settings.supplier_pass () in
+                    (* A moving bound may still settle. Require the same
+                       answers in both directions, with no one-pass inputs. *)
+                    let ready_to_widen =
+                      settings.widen_on_event && stalled && not facts.widen &&
+                      st.retry_proposal = None && st.call_inputs = [] &&
+                      map_subformula sol1 sol2 in
                     let events : Phase.events = {
+                      ready_to_widen;
                       input_atoms; output_atoms;
                       postcond_restarted = !postcond_restarted;
                       request_supplier;
@@ -899,7 +905,7 @@ module Make
                           (!unfinished_postcond @ unfinished1 @ unfinished2 @ unfinished3) in
                       let loc = if loc = dummy_loc then formula_loc ans_res else loc in
                       Step_abort (Problem.not_converging ~flags loc)
-                    | Some (next_phase, refilled) ->
+                    | Some { next_phase; retry_phase; refilled } ->
                       (* Snapshots compare finite projections only. A numeric
                          drop can make an old projection worth visiting again. *)
                       let next_history =
@@ -924,6 +930,7 @@ module Make
                           seen_finite_states = next_history;
                           call_inputs = [];
                         };
+                        retry_phase;
                         cuts = more_discard;
                         retry_proposal = pc.g_rol;
                         residual_for_retry = ans_res;
@@ -944,6 +951,7 @@ module Make
        A restart keeps the minimum. A retry takes both components from the
        failing descent, even when it returns to an earlier phase.
 
+       An early jump charges even the strengthening rounds it skips.
        For initial budget B, first input n and allowance A, this gives at
        most B + 1 + n * A entries, plus the unretried prologue exemption
        and finite-domain steps. At zero credit the latter require a fresh
@@ -957,7 +965,7 @@ module Make
       | Step_backtrack f -> Backtrack (f, descent_of st)
       | Step_abort f -> Abort (f, descent_of st)
       | Step_advance_no_cut next_st -> run_loop next_st
-      | Step_continue { next; cuts; retry_proposal; residual_for_retry;
+      | Step_continue { next; retry_phase; cuts; retry_proposal; residual_for_retry;
                         pure_finite_only } ->
         match run_loop next with
         | Run_ok _ as res -> res
@@ -972,7 +980,7 @@ module Make
               MS.has_new_finite_discard ~sort:cut_sort
                 ~prev:(Host.sort_discards cut_sort st.discard)
                 ~next:(Host.sort_discards cut_sort next_discard) in
-            match Phase.retry ~allow_finite_retry st.phase ~after_failure:d.d_phase with
+            match Phase.retry ~allow_finite_retry retry_phase ~after_failure:d.d_phase with
             | None ->
               let loc = match orig_f.exn with
                 | NoAnswer (_, _, _, lc) | Contradiction (_, _, _, lc)

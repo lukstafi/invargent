@@ -65,6 +65,7 @@ type facts = {
 type events = {
   input_atoms : int;
   output_atoms : int;
+  ready_to_widen : bool;
   postcond_restarted : bool;
   request_supplier : bool;
   pure_finite_progress : bool;
@@ -229,7 +230,39 @@ let tick_counters st =
   st.entries + 1,
   max 0 (st.before_sort_negatives - 1)
 
+type transition = {
+  next_phase : t;
+  retry_phase : t;
+  refilled : bool;
+}
+
+(* A retry after a jump must return to the last strengthening pass.
+   Charge the intervening rounds, but count only actual loop entries.
+   Keep the fresh window after a widening restart intact. *)
+let last_strengthening st =
+  match st.stage with
+  | Strengthening { slack; after_initial = false }
+    when slack > 1 && st.measure.least_atoms = None &&
+         st.measure.rounds_left >= slack && slack <= max_int - st.elapsed ->
+    let skip = slack - 1 in
+    let last = {
+      st with
+      stage = Strengthening { slack = 1; after_initial = false };
+      elapsed = st.elapsed + skip;
+      before_sort_negatives = max 0 (st.before_sort_negatives - skip);
+      measure = { st.measure with rounds_left = st.measure.rounds_left - skip };
+    } in
+    (* Once forcing has started and guessing has stopped, only the
+       negative-guard countdown can still change the work of a pass. *)
+    let f = facts st in
+    if f.forcing && not f.guess && f.sort_negatives = (facts last).sort_negatives
+    then last else st
+  | _ -> st
+
 let next (settings : Settings.t) st events =
+  let st =
+    if settings.widen_on_event && events.ready_to_widen && not events.postcond_restarted
+    then last_strengthening st else st in
   let measure, refilled = observe settings st events in
   let can_continue =
     measure.rounds_left > 0
@@ -274,8 +307,9 @@ let next (settings : Settings.t) st events =
           heuristics
         else
           Widening { slack = slack - 1 }, heuristics in
-    Some ({ before_sort_negatives; stage; heuristics; supplier;
-            measure = spend measure; elapsed; entries }, refilled)
+    let next_phase = { before_sort_negatives; stage; heuristics; supplier;
+                       measure = spend measure; elapsed; entries } in
+    Some { next_phase; retry_phase = st; refilled }
 
 let retry ~allow_finite_retry st ~after_failure =
   if after_failure.measure.rounds_left <= 0 && not allow_finite_retry then None
