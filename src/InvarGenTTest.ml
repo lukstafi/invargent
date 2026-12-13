@@ -6053,12 +6053,9 @@ test (let p = run 3 (S (S Z)) in observe p)
             Fun.protect ~finally:(fun () -> SearchConfig.num_abd_candidates_count := saved)
               (fun () ->
                  SearchConfig.num_abd_candidates_count := 32;
-                 assert_rejects "shared equation cannot rescue a subsumed dead arm"
-                   Num_deadcode overlap_eq_dead_prog;
-                 assert_bool "unrelated rotations do not exhaust the candidate budget"
-                   (not !Defs.num_abd_candidates_flag));
-            assert_bool "subsumed-premise dead code with shared equation does not trip num timeout"
-              (not !Defs.num_abd_timeout_flag);
+                 assert_num_reject Num_deadcode
+                   "shared equation cannot rescue a subsumed dead arm"
+                   overlap_eq_dead_prog);
             (* Low (n <= 0 /\ n = m) does not imply High (0 <= n /\ n = m):
                min(n+1, 1-n) <= 0 keeps both arms live, so a step timeout on
                the shared parameter equation n = m must stay reported. *)

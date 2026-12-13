@@ -413,10 +413,12 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
               | _ -> ()));
           if not !passes then
             match a0 with
-            (* A rotation can change even a syntactically disjoint bound
-               through aliases. Stop only if the original branch forces
-               a dead arm for every choice of equations (#320). *)
-            | Leq_w _ when c_eqn0 <> [] && d_eqn' <> [] &&
+            (* Aliases can connect disjoint rows. Only a proof on the
+               original branch rules out every rotation (#320). Under a
+               shared guard budget an inconclusive proof could spend the
+               work needed for the next rotation, so wait for timeout. *)
+            | Leq_w _ when Option.is_none env.guard &&
+                           c_eqn0 <> [] && d_eqn' <> [] &&
                            ctx.flags.deadcode && Lazy.force no_live_answer ->
               raise No_live_answer
             | _ ->
