@@ -114,6 +114,7 @@ ends evaluation with exit 1 before it writes any tables.
 - `detail`: for `checker rejects`, the checker headline; for `rejects`, the last non-empty diagnostic line before trailing hints (`Perhaps`, `To allow`, `To skip`), capped at 160 characters; for `killed`, `signal N`. Blank for other outcomes.
 - `budget_hints`: in `results.csv`, `export_only.csv`, and `ablation.csv`, the `-…` budget parameters a non-checker rejecting run asked to raise, comma-separated in emission order (deduplicated). Blank for other outcomes or when no budget hint was printed.
 - `expected type`: the signature matches the reference `.gadti.target` in printed tokens. For `liquid_simplex_step_3` and `non_pointwise_fd_comp_harder`, the reference is the `_annotated` sibling's target. Every other program uses its own target.
+- `reference_target`: the basename of the `.gadti.target` read for the `expected_type` verdict in new `results.csv` rows. The cell is blank when evaluation reads no target, including for rejected runs and accepted runs with no target file.
 - `signature_sha256`: the SHA-256 of the run's completed `.gadti` after whitespace normalization, using the same hash as `--reached-only`. The cell is blank when there is no completed signature. The digest can be present on a rejected row if OCaml verification fails after signature export.
 - `annotations`: type annotations on definitions in the source. The claim is none.
 - `source_lines`, `existential_markers`, `assertion_hints`: nonblank lines, uses of `efunction`, `ematch` and `eif`, and uses of `assert num` and `assert type` in the evaluated source. The keyword counts skip comments and strings.
@@ -140,7 +141,7 @@ python3 -B bench/compare.py bench/results/pre_witness.csv bench/results/results.
 
 The comparison pairs rows by `program` and, where present, by the recorded `variant` or ablation `strategy`. A named variant has its own row key. The report shows unpaired rows and columns unique to each file, then compares the shared columns. It marks differences in recorded limits, search mode and ablation mode, and flags pairs whose `fixture_sha256`, normalized `flags` or ablation-wide flags differ or are unavailable. For ablation's `all` variant, it also compares the recorded set of disabled strategies. Changed verdicts and other non-timing fields show both values. If the schemas, row keys and recorded non-timing inputs and values agree, the report says whether only timings changed. A completed comparison exits successfully even when it finds differences. Malformed CSV and ambiguous keys cause an error.
 
-`signature_sha256` lets the comparison report different inferred types even when both rows miss their target. When one CSV predates the column, the report lists it among the columns unique to the other file.
+`signature_sha256` lets the comparison report different inferred types even when both rows miss their target. When both CSVs record `reference_target`, the comparison reports a changed basename as an input change alongside any `expected_type` verdict change. When one CSV predates either column, the report lists it among the columns unique to the other file.
 
 For two `ablation.csv` tables, `--ablation` makes the diff strategy-aware:
 

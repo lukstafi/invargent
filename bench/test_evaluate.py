@@ -427,6 +427,24 @@ class CompareTest(unittest.TestCase):
         self.assertIn("Rerun-only columns: signature_sha256", proc.stdout)
         self.assertIn("non-timing differences: 0.", proc.stdout)
 
+    def test_reference_target_difference_and_legacy_results(self):
+        header = "program,flags,fixture_sha256,signature_sha256,expected_type"
+        row = f"p,,{'a' * 64},{'b' * 64}"
+        before = f"{header},reference_target\n{row},no,p.gadti.target\n"
+        after = f"{header},reference_target\n{row},yes,p_annotated.gadti.target\n"
+
+        proc = self.compare(before, after)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("input changed: reference_target "
+                      "('p.gadti.target' -> 'p_annotated.gadti.target')", proc.stdout)
+        self.assertIn("verdict changed: expected_type ('no' -> 'yes')", proc.stdout)
+        self.assertNotIn("field changed: signature_sha256", proc.stdout)
+
+        proc = self.compare(f"{header}\n{row},yes\n", after)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Rerun-only columns: reference_target", proc.stdout)
+        self.assertIn("non-timing differences: 0.", proc.stdout)
+
     def test_recognized_timings_and_effective_flags(self):
         baseline = (
             "# ablation_flags: -no_check\n# strategies: joint_retry, affine_retry\n"
@@ -991,6 +1009,8 @@ class ResultsSignatureTest(unittest.TestCase):
         outcomes = {
             "broader_guard": (0, "", signature),
             "liquid_bcopy": (0, "", None),
+            "liquid_simplex_step_3": (0, "", signature),
+            "erased_interval": (0, "", signature),
             "fixed_orbit": (2, "InvarGenT: Generated file fixed_orbit.gadti\n"
                             "Generated OCaml failed verification", signature),
             "moving_floor": (None, "InvarGenT: Generated file moving_floor.gadti.partial\n",
@@ -1017,12 +1037,20 @@ class ResultsSignatureTest(unittest.TestCase):
 
         self.assertEqual(rows["broader_guard"]["invargent"], "accepts")
         self.assertEqual(rows["broader_guard"]["expected_type"], "no")
+        self.assertEqual(rows["broader_guard"]["reference_target"], "broader_guard.gadti.target")
         self.assertEqual(rows["broader_guard"]["signature_sha256"], digest)
         self.assertEqual(rows["liquid_bcopy"]["invargent"], "accepts")
+        self.assertEqual(rows["liquid_bcopy"]["reference_target"], "liquid_bcopy.gadti.target")
         self.assertEqual(rows["liquid_bcopy"]["signature_sha256"], "")
+        self.assertEqual(rows["liquid_simplex_step_3"]["reference_target"],
+                         "liquid_simplex_step_3_annotated.gadti.target")
+        self.assertEqual(rows["erased_interval"]["expected_type"], "no target")
+        self.assertEqual(rows["erased_interval"]["reference_target"], "")
         self.assertEqual(rows["fixed_orbit"]["invargent"], "rejects")
+        self.assertEqual(rows["fixed_orbit"]["reference_target"], "")
         self.assertEqual(rows["fixed_orbit"]["signature_sha256"], digest)
         self.assertEqual(rows["moving_floor"]["invargent"], "timeout")
+        self.assertEqual(rows["moving_floor"]["reference_target"], "")
         self.assertEqual(rows["moving_floor"]["signature_sha256"], "")
 
 
