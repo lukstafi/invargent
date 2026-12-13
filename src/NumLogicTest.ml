@@ -4310,6 +4310,93 @@ let tests = "NumLogic" >::: [
       (implies_cnj (satisfiable_exn ans) goal &&
        implies_cnj (satisfiable_exn goal) ans));
 
+  "hidden-witness fallback" >::: (
+    let open Invargent_search in
+    let i = VNam (Int_sort, "i") and n = VNam (Int_sort, "n")
+    and m = VNam (Int_sort, "m") in
+    let q = make_q ~same_params:[[i; n]] ~unis:[i; n; m] [i; n; m] in
+    let cmp_v = make_cmp q in
+    let rows s = split_flatten ~cmp_v (numeric_formula s) in
+    let attempt ?(skip=0) ?(validate=fun _ _ -> ()) env prem goal =
+      let ctx = NumEnv.new_ctx ~nodeadcode:false env in
+      let _, ineqn, _, _ = rows prem in
+      NumAbdSimple.abd_simple ctx ~deadcode_unsat:(fun _ -> false)
+        ~round_int:false ~samples:[] ~shared_br_vars:VarSet.empty
+        ~qcmp_v:q.cmp_v ~cmp_w:(order_rows cmp_v) ~orig_ren:(Hashtbl.create 0)
+        ~upward_of:q.upward_of cmp_v q.uni_v ~bvs:(vars_of_list [i; n])
+        ~xbvs:[] ~nonparam_vars:VarSet.empty ~branch_source_extrema:[]
+        ~discard:[] ~validation:[] ~validate skip
+        (empty_state, [], [], Ints.empty) (0, ([], ([], ineqn), rows goal)) in
+    let answer result =
+      match result with
+      | JointAbd.Solved ((st, _, _, _), _) -> formula_of_state st
+      | JointAbd.Unsolved -> assert_failure "base premise left unsolved"
+      | JointAbd.Out_of_budget -> assert_failure "base premise out of budget" in
+    let check ?skip prem goal =
+      let run () = attempt ?skip (SearchWiring.num_env ()) prem goal in
+      let base = answer (Strategy.without ["hidden_witness_bounds"] run) in
+      let actual, reached = TestFixtures.reached_during run in
+      assert_bool "a completed premise was tried"
+        (List.memq Strategy.hidden_witness_bounds reached);
+      assert_equal ~printer:(Terms.pr_to_str pr_formula) base (answer actual) in
+    [
+      "derived rows" >:: (fun () ->
+        let check prem expected =
+          let _, ineqn, _, _ = rows prem in
+          let _, bounds, _, _ =
+            solve ~cmp_v ~cmp_w:(order_rows cmp_v) q.uni_v ~ineqn in
+          let derived = NumCands.complete_hidden_witness_bounds
+              ~spend_first:ignore ~cmp_v ~hidden_witness:((=) m)
+              ~d_ineqs:(NumCands.complete_ineqs ~cmp_v bounds) bounds in
+          let _, wanted, _, _ = rows expected in
+          List.iter (fun row ->
+              assert_bool (Format.asprintf "missing %a" pr_ineq row)
+                (List.exists (equal_w ~cmp_v row) derived)) wanted in
+        check "n ≤ i ∧ 2 m ≤ i + n ∧ i + n ≤ 2 m + 1" "m ≤ i ∧ n ≤ m";
+        check "0 ≤ n ∧ 2 m ≤ n ∧ n ≤ 2 m + 1" "0 ≤ m");
+      "failed preparation contributes to a later guard stop" >:: (fun () ->
+        let budget = make_guard_search_budget () in
+        let (), reached = TestFixtures.reached_during (fun () ->
+            with_guard_search_budget budget (fun () ->
+                let env = SearchWiring.num_env () in
+                let guard = Option.get env.guard in
+                let knobs = {env.knobs with abd_candidates_count = 1} in
+                (* The first pair spends the last unit. The second hits the
+                   local candidate limit. The base needs no candidates. *)
+                guard.spend_work Guard_other_rows (!guard_abduction_work - 1);
+                let result = attempt {env with knobs}
+                    "0 ≤ n ∧ n ≤ 2 m + 1 ∧ 0 ≤ i ∧ i ≤ 2 m + 1" "0 ≤ 0" in
+                assert_equal [] (answer result);
+                assert_bool "no premise was proposed"
+                  (not (List.memq Strategy.hidden_witness_bounds (Strategy.reached ())));
+                match guard.spend_work Guard_other_rows 1 with
+                | () -> assert_failure "refunded a failed probe"
+                | exception Guard_search_limit _ -> ())) in
+        assert_bool "later refusal attributes the probe"
+          (guard_budget_intervened budget && List.memq Strategy.hidden_witness_bounds reached));
+      "a step timeout is inconclusive" >:: (fun () ->
+        let env = SearchWiring.num_env () in
+        let knobs = {env.knobs with abd_timeout_count = 1} in
+        (* Completion proves the goal but needs one more step to return.
+           The base candidate 1 ≤ n fails validation against n = 0. *)
+        let validate _ st =
+          ignore (satisfiable_exn ~state:st (numeric_formula "n = 0")) in
+        let run () = attempt ~validate {env with knobs}
+            "0 ≤ n ∧ n ≤ 2 m + 1" "0 ≤ m" in
+        assert_equal ~msg:"base refusal" JointAbd.Unsolved
+          (Strategy.without ["hidden_witness_bounds"] run);
+        assert_equal ~msg:"completed premise timed out" JointAbd.Out_of_budget
+          (Strategy.without [] run));
+      "contradiction with the goal" >:: (fun () ->
+        (* The base admits n = i = 1 and m = 1/2. Completion adds 1 ≤ m,
+           which contradicts the goal only when the two are solved together. *)
+        check "1 ≤ n ∧ n ≤ 2 m ∧ 2 m ≤ i" "i ≤ 1");
+      "unsolved after skipping a solution" >:: (fun () ->
+        (* Completion proves the goal outright. The base has two answers,
+           1 ≤ i and 1 ≤ n, so the original skip must survive the retry. *)
+        check ~skip:1 "0 ≤ n ∧ n ≤ 2 m + 1 ∧ i ≤ 2 m + 1" "0 ≤ m");
+    ]);
+
   "hidden-witness premise completion derives inductive bounds and rounds integer witnesses" >:: (fun () ->
     let int_v s = VNam (Int_sort, s) and num_v s = VNam (Num_sort, s) in
     let vi = int_v "i" and vl = int_v "l" and vn = int_v "n" and vm = int_v "m" in

@@ -138,6 +138,15 @@ val try_projected_subopti :
   try_trans_a:(NumLogic.w_atom -> unit) ->
   NumLogic.w * NumLogic.w -> bool
 
+(** Additional linear bounds obtained by rounding scaled hidden witnesses
+    and eliminating visible variables using the index from {!complete_ineqs}. *)
+val complete_hidden_witness_bounds :
+  spend_first:(unit -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  hidden_witness:(Defs.var_name -> bool) ->
+  d_ineqs:(NumLogic.mon, NumLogic.affine * NumLogic.affine) Hashtbl.t ->
+  NumLogic.ineqs -> NumLogic.w list
+
 val joint_sample_rotations :
   NumEnv.t ->
   spend_first:(unit -> unit) ->
