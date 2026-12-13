@@ -73,6 +73,8 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
   and spend_candidate = charge_guard Guard_candidate spend_candidate in
   let exception Result of
       w_subst * ineqs * optis * suboptis * optis * suboptis * t_validation in
+  let exception No_live_answer in
+  let no_live_answer = lazy (ctx.nodeadcode && deadcode_unsat br_init) in
   let d_eqn' = List.map (subst_w ~cmp_v eqs_i) d_eqn
   and c_eqn' = List.map (subst_w ~cmp_v eqs_i) c_eqn in
   let d_ineqn' = List.map (subst_w ~cmp_v eqs_i) d_ineqn
@@ -410,8 +412,16 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
                     src_optis0 src_suboptis0 c0eqn c0ineqn c0optis c0suboptis)
               | _ -> ()));
           if not !passes then
-            raise (Terms.Contradiction
-                     (Num_sort, no_pass_msg, None, dummy_loc)) in
+            match a0 with
+            (* A rotation can change even a syntactically disjoint bound
+               through aliases. Stop only if the original branch forces
+               a dead arm for every choice of equations (#320). *)
+            | Leq_w _ when c_eqn0 <> [] && d_eqn' <> [] &&
+                           ctx.flags.deadcode && Lazy.force no_live_answer ->
+              raise No_live_answer
+            | _ ->
+              raise (Terms.Contradiction
+                       (Num_sort, no_pass_msg, None, dummy_loc)) in
       try
         let goal_vs =
           fvs_sep_w_formula (c_eqn0, c_ineqn0, c_optis0, c_suboptis0) in
@@ -551,7 +561,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
          | _ -> ());
         run_premise base_premise
   with
-  | Terms.Contradiction _ ->
+  | No_live_answer | Terms.Contradiction _ ->
     ctx.flags.deadcode <- saved_deadcode || ctx.flags.deadcode;
     JointAbd.Unsolved
   | NumEnv.Candidates_exhausted ->
@@ -562,7 +572,7 @@ let abd_simple (ctx : NumEnv.ctx) ~deadcode_unsat ~round_int ~samples
   | Timeout ->
     let hit_deadcode = ctx.flags.deadcode in
     ctx.flags.deadcode <- saved_deadcode || hit_deadcode;
-    if not (ctx.nodeadcode && hit_deadcode && deadcode_unsat br_init) then (
+    if not (hit_deadcode && Lazy.force no_live_answer) then (
       ctx.flags.num_timeout <- true;
       JointAbd.Out_of_budget)
     else
