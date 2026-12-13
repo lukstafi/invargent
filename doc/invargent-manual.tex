@@ -790,42 +790,48 @@ source code files.
 
 \section{Solver Parameters and CLI}
 
-The default settings of InvarGenT parameters should be sufficient for most
-cases. For example, after downloading InvarGenT source code and changing
-current directory to \tmverbatim{invargent}, we can enter, assuming a
-Unix-like shell:
+Build the executable from the InvarGenT source directory with Dune,
+OCaml 5.5, and the OCaml \tmverbatim{num} package. Keep Z3 on your path
+for the checker. Start with a fresh copy of the examples. The shell
+transcripts use \tmverbatim{[...]} for omitted output and wrap long lines.
 \begin{code}
-$ make main
-$ ./invargent examples/binary_upper_bound.gadt
+$ dune build @install
+$ export PATH="$PWD/_build/install/default/bin:$PATH"
+$ invargent examples/binary_upper_bound.gadt
+InvarGenT: Generated file examples/binary_upper_bound.gadti
+InvarGenT: Generated file examples/binary_upper_bound.ml
+[...]
 \end{code}
 To get the inferred types printed on standard output, use the
 \tmverbatim{-inform} option:
 \begin{code}
-$ ./invargent -inform examples/avl_tree.gadt
+$ invargent -inform examples/avl_tree.gadt
+val compare : ∀a. a → a → LinOrder
+val height : ∀n, a. Avl (a, n) → Integer n
+[...]
 \end{code}
-Below we demonstrate what happens with insufficiently high parameter setting.
-Consider this example:
+Increasing the term abduction limit for \tmverbatim{flatten\_septs.gadt}
+lets inference reach numerical abduction. Raising the coefficient bound
+then lets it infer that the result has seven times as many elements as
+the input has tuples.
 \begin{code}
-$ ./invargent -inform examples/flatten_septs.gadt
-File "examples/flatten_septs.gadt", line 8, characters 6-104:
+$ invargent -inform examples/flatten_septs.gadt
+File "examples/flatten_septs.gadt", lines 8-9, characters 6-58:
 No answer in type: term abduction failed
 
 Perhaps increase the -term_abduction_timeout parameter.
 Perhaps increase the -term_abduction_fail parameter.
-$ ./invargent -inform -term_abduction_timeout 3000 examples/flatten_septs.gadt
-File "examples/flatten_septs.gadt", line 3, characters 26-261:
+$ invargent -inform -term_abduction_timeout 3000 examples/flatten_septs.gadt
+File "examples/flatten_septs.gadt", lines 3-9, characters 26-58:
 No answer in num: numerical abduction failed
 
-Perhaps do not pass the -no_dead_code flag.
-Perhaps increase the -num_abduction_timeout parameter.
-Perhaps increase the -num_abduction_fail parameter.
-$ ./invargent -inform -term_abduction_timeout 3000 -num_abduction_rotations 4 \
+To allow unreachable branches, try -allow_dead_code.
+$ invargent -inform -term_abduction_timeout 3000 -num_abduction_rotations 4 \
   examples/flatten_septs.gadt
-val flatten_septs :
-  ∀n, a. List ((a, a, a, a, a, a, a), n) → List (a, 7 n)
+val flatten_septs : ∀n, a. List ((a, a, a, a, a, a, a), n) → List (a, 7 n)
 InvarGenT: Generated file examples/flatten_septs.gadti
 InvarGenT: Generated file examples/flatten_septs.ml
-InvarGenT: Command "ocamlc -w -25 -c examples/flatten_septs.ml" exited with code 0
+InvarGenT: Command "ocamlc -w -25 -c 'examples/flatten_septs.ml'" exited with code 0
 \end{code}
 The \tmverbatim{Perhaps increase} suggestions are generated only when the
 corresponding limit has actually been exceeded. Remember however that the
@@ -951,15 +957,23 @@ numbers (or other sorts to come in the future).
   shortcoming.
 
   \item[\tmverbatim{-num\_abduction\_timeout}] Limit on numerical simple
-  abduction steps (default 1000).
+  abduction steps (default 1000). Cyclic word closure uses the same setting
+  for a separate budget. It builds a domain by pulling guard inequalities
+  back through recursive fields. Each pullback costs one step. In its
+  linear feasibility and implication checks, a pivot costs one step per
+  previously accepted row it substitutes into, with a minimum of one.
 
   \item[\tmverbatim{-num\_abduction\_candidates}] Limit on candidate work in
   each first simple numeric abduction search (default 100000). Candidate
   generation, scoring and validation draw from the same limit.
 
   \item[\tmverbatim{-num\_search\_rows}] Limit on the rows one numeric
-  abduction projection or cyclic replay implication may derive (default 8192).
-  The check stops if it exhausts the limit.
+  abduction projection or cyclic replay check may use (default 8192).
+  Replay checks a supplied domain against the constructor guard and its
+  recursive fields. Linear replay gives each feasibility or implication
+  check a fresh row budget. It counts each goal row it checks and applies
+  the same pivot charge as word closure. Running out of rows ends the
+  check without a verdict.
 
   \item[\tmverbatim{-num\_abduction\_fail}] Limit on backtracking steps in
   numerical joint abduction (default 10).
@@ -1146,27 +1160,20 @@ numbers (or other sorts to come in the future).
   diagnosis has no wall-clock budget. The solver's resource limit
   (\tmverbatim{-check\_rlimit}) alone bounds each query.
 \end{description}
-Let us have a look at tests from the \tmverbatim{examples} direcotory that
-need a non-default parameter setting. The program
-\tmverbatim{examples/flatten\_septs.gadt} has already been shown above. It is
-the only example that needs the \tmverbatim{-term\_abduction\_timeout} and
-\tmverbatim{-num\_abduction\_rotations} settings. The need for
-\tmverbatim{-num\_abduction\_rotations} comes from having an equation with
-large coefficient in the answer. The need for
-\tmverbatim{-term\_abduction\_timeout} comes from having bigger type shapes to
-handle during term, i.e. type shape, abduction.
+Some programs in the \tmverbatim{examples} directory converge with
+\tmverbatim{-prefer\_guess}.
 \begin{code}
-$ ./invargent -inform examples/non_pointwise_leq.gadt
-File "examples/non_pointwise_leq.gadt", line 12, characters 14-60:
+$ invargent -inform examples/non_pointwise_leq.gadt
+File "examples/non_pointwise_leq.gadt", lines 12-14, characters 14-23:
 No answer in type: Answers do not converge
 
-Perhaps increase the -iterations_timeout parameter or try the
--more_existential option or -prefer_guess option.
-$ ./invargent -inform -prefer_guess examples/non_pointwise_leq.gadt
+Perhaps increase the -iterations_timeout parameter or try one of the options:
+  -more_existential, -prefer_guess, -prefer_bound_to_local.
+$ invargent -inform -prefer_guess examples/non_pointwise_leq.gadt
 val leq : ∀a. Nat a → NatLeq (a, a)
 InvarGenT: Generated file examples/non_pointwise_leq.gadti
 InvarGenT: Generated file examples/non_pointwise_leq.ml
-InvarGenT: Command "ocamlc -w -25 -c examples/non_pointwise_leq.ml" exited with code 0
+InvarGenT: Command "ocamlc -w -25 -c 'examples/non_pointwise_leq.ml'" exited with code 0
 \end{code}
 \begingroup\raggedright
 Other examples that need the \tmverbatim{-prefer\_guess} option:
@@ -1176,54 +1183,44 @@ Other examples that need the \tmverbatim{-prefer\_guess} option:
 \tmverbatim{non\_pointwise\_zip1.gadt} is inferred with default settings.\par
 \endgroup
 
-The response from the system does not always include an option which would
-make the inference succeed.
+The next diagnostic suggests \tmverbatim{-prefer\_bound\_to\_local}.
+Inference succeeds when we combine it with \tmverbatim{-only\_off\_by\_1}.
 \begin{code}
-$ ./invargent -inform examples/liquid_simplex_step_3a.gadt
-File "examples/liquid_simplex_step_3a.gadt", line 7, characters 49-1651:
+$ invargent -inform examples/liquid_simplex_step_3a.gadt
+[...]
+File "examples/liquid_simplex_step_3a.gadt", line 51, characters 2-18:
 No answer in type: Answers do not converge
+File "examples/liquid_simplex_step_3a.gadt", line 7, characters 49-56:
+Note: Callee guard originates here.
 
-Perhaps do not pass the -no_dead_code flag.
 Perhaps increase the -iterations_timeout parameter or try one of the options:
--more_existential, -prefer_guess, -prefer_bound_to_local.
-Perhaps some definition is used with requirements on
-its inferred postcondition not warranted by the definition.
-$ ./invargent -inform -prefer_bound_to_local -only_off_by_1 \
-examples/liquid_simplex_step_3a.gadt
-val main_step3_test : ∀k, n[1 ≤ n ∧ 3 ≤ k]. Matrix (n, k) → Float
+  -more_existential, -prefer_guess, -prefer_bound_to_local.
+[...]
+$ invargent -inform -prefer_bound_to_local -only_off_by_1 \
+  examples/liquid_simplex_step_3a.gadt
+[...]
+val main_step3_test : ∀k, n[3 ≤ k ∧ 1 ≤ n]. Matrix (n, k) → Float
 InvarGenT: Generated file examples/liquid_simplex_step_3a.gadti
 InvarGenT: Generated file examples/liquid_simplex_step_3a.ml
-File "examples/liquid_simplex_step_3a.ml", line 43, characters 8-9:
-Warning 26: unused variable m.
-InvarGenT: Command "ocamlc -w -25 -c examples/liquid_simplex_step_3a.ml" exited with code 0
+[...]
 \end{code}
 The other examples that need the \tmverbatim{-prefer\_bound\_to\_local}
 option, but not the \tmverbatim{-{\nobreak}only\_off\_by\_1} option:
 \tmverbatim{liquid\_simplex\_step\_6a\_2.gadt},
 \tmverbatim{liquid\_tower\_harder.gadt}.
 \begin{code}
-$ ./invargent -inform examples/pointwise_zip2_harder.gadt
-val zip2 : ∀a, b. Zip2 (a, b) → a → b
-InvarGenT: Generated file examples/pointwise_zip2_harder.gadti
-InvarGenT: Generated file examples/pointwise_zip2_harder.ml
-File "examples/pointwise_zip2_harder.ml", line 19, characters 21-32:
-Error: This kind of expression is not allowed as right-hand side of `let rec'
-InvarGenT: Command "ocamlc -w -25 -c examples/pointwise_zip2_harder.ml" exited with code 2
-InvarGenT: Regenerated file examples/pointwise_zip2_harder.ml
-File "examples/pointwise_zip2_harder.ml", line 21, characters 21-32:
-Error: This kind of expression is not allowed as right-hand side of `let rec'
-InvarGenT: Command "ocamlc -w -25 -c examples/pointwise_zip2_harder.ml" exited with code 2
-$ ./invargent -inform -no_ml examples/pointwise_zip2_harder.gadt
-val zip2 : ∀a, b. Zip2 (a, b) → a → b
-InvarGenT: Generated file examples/pointwise_zip2_harder.gadti
+$ invargent -inform examples/pointwise_zip2_harder.gadt
+File "examples/pointwise_zip2_harder.gadt", lines 19-20, characters 2-4:
+The right-hand side of let rec z2 is not a value: a function,
+  a constructor applied to values, or another variable
+$ invargent -inform -no_ml examples/pointwise_zip2_harder.gadt
+File "examples/pointwise_zip2_harder.gadt", lines 19-20, characters 2-4:
+The right-hand side of let rec z2 is not a value: a function,
+  a constructor applied to values, or another variable
 \end{code}
-The example \tmverbatim{pointwise\_zip2\_harder.gadt} is not compatible with
-the pass-by-value semantics. We can avoid the complaint of the OCaml compiler
-by passing either the \tmverbatim{-no\_ml} flag or the \tmverbatim{-no\_verif}
-flag. More interestingly, we can notice that the file
-\tmverbatim{pointwise\_zip2\_harder.ml} is generated twice. This happens
-because InvarGenT, noticing the failure, generates an OCaml source with more
-type information, as if the \tmverbatim{-full\_annot} option was used.
+InvarGenT rejects the recursive binding before export because evaluating
+its right-hand side would require the value of \tmverbatim{z2} before the
+binding exists. The same source check runs with \tmverbatim{-no\_ml}.
 
 The examples \tmverbatim{liquid\_fft\_simpler.gadt} and
 \tmverbatim{liquid\_fft\_full\_asserted.gadt} contain assertions, but are
@@ -1308,14 +1305,14 @@ This happens because the second argument \tmverbatim{fd2} is not expanded when
 \tmverbatim{fd1} is equal to \tmverbatim{FDI}. Type inference cannot carry out
 the different reasoning steps leading to the more general type.
 
-In the example \tmverbatim{liquid\_bsearch2\_harder4.gadt} it turns out to be
-too hard to infer the full postcondition.
+Inference fails to converge on the binary search in
+\tmverbatim{liquid\_bsearch2\_harder4.gadt}.
 \begin{code}
 datatype Array : type * int
 external let array_make :
   ∀n, a [0≤n]. Integer n → a → Array (a, n) = "fun a b -> Array.make a b"
 external let array_get :
-∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
+  ∀n, k, a [0≤k ∧ k+1≤n]. Array (a, n) → Integer k → a = "fun a b -> Array.get a b"
 external let array_length :
   ∀n, a [0≤n]. Array (a, n) → Integer n = "fun a -> Array.length a"
 datatype LinOrder
@@ -1323,10 +1320,11 @@ datacons LE : LinOrder
 datacons GT : LinOrder
 datacons EQ : LinOrder
 external let compare : ∀a. a → a → LinOrder =
-  "fun a b -> let c = Pervasives.compare a b in
+  "fun a b -> let c = Stdlib.compare a b in
               if c < 0 then LE else if c > 0 then GT else EQ"
 external let equal : ∀a. a → a → Bool = "fun a b -> a = b"
-external let div2 : ∀n. Integer (2 n) → Integer n = "fun x -> x / 2"
+external let div2 : ∀n. Integer n → ∃k[2 k ≤ n ∧ n ≤ 2 k + 1]. Integer k =
+  "fun x -> if x < 0 && x mod 2 <> 0 then x / 2 - 1 else x / 2"
 
 let bsearch key vec =
   let rec look key vec lo hi =
@@ -1340,11 +1338,13 @@ let bsearch key vec =
     else -1 in
   look key vec 0 (array_length vec + (-1))
 \end{code}
-We get the result type \tmverbatim{$\exists$n[0 $\leqslant$ n + 1].Integer n}
-instead of \tmverbatim{$\exists$k[k $\leqslant$ n $\wedge$ 0 $\leqslant$ k +
-1].Integer k}. The inference of the intended type succeeds after we introduce
-an appropriate assertion, e.g. \tmverbatim{assert num -1 <= hi}. Alternatively, we could include a use case for \tmverbatim{bsearch}
-where the full postcondition is required.
+For an array of length $n$, the intended result is an index from $0$ to
+$n-1$, or $-1$ when the key is absent. The example
+\tmverbatim{liquid\_bsearch2\_harder4\_annotated\_inplace.gadt} writes the
+bounds on \tmverbatim{look} and uses \tmverbatim{efunction} to package
+the result of \tmverbatim{bsearch}. Its inferred result type is
+\tmverbatim{$\exists$k[0 $\leqslant$ k + 1 $\wedge$ k + 1 $\leqslant$
+n].Integer k}.
 
 \begingroup\raggedright
 Examples \tmverbatim{liquid\_simplex\_step\_3.gadt},
