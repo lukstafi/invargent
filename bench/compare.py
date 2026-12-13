@@ -7,7 +7,8 @@ names must be unique and each row must have a unique key.
 Only time, infer_time, baseline_time and the known solver and answer-check
 time columns are treated as timings. Other shared fields, including
 signature_sha256, are compared as written, with whitespace normalization
-for flags. A shared reference_target column is compared as a recorded input.
+for flags. Shared reference_target and reference_sha256 columns are compared
+as recorded inputs.
 Run metadata identifies the inputs, compares recorded run limits, search
 mode and ablation mode once, and supplies ablation-wide flags (required when
 either table has a strategy or reached column). When both tables record
@@ -17,8 +18,8 @@ run by both tables, while still comparing fixture inputs, mode-independent
 columns, and any common search's columns. When either side omits `# search:`
 or records an unknown mode, all shared columns stay compared.
 It cannot recover unrecorded effective options, fixture hashes or reference
-targets. The command reads no live fixtures, target files, logs or rendered
-reports.
+provenance. The command reads no live fixtures, target files, logs or
+rendered reports.
 
 With --ablation (for CSVs carrying a strategy column):
 - reports changes in the `# strategies:` header once (strategies added and
@@ -249,7 +250,7 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
             print(f"{label} columns: {', '.join(sorted(fields))}")
 
     common_fields = left_fields & right_fields
-    inputs = INPUTS | ({"reference_target"} & common_fields)
+    inputs = INPUTS | ({"reference_target", "reference_sha256"} & common_fields)
     shared = sorted(common_fields - KEYS - inputs - skipped_search_fields)
     paired = changed = timing = unpaired = 0
     for key in sorted(left_rows.keys() | right_rows.keys()):
