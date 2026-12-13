@@ -467,9 +467,6 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       match venv.on_validate with
       | None -> ()
       | Some observe -> observe { NumEnv.kind; hit; rows; guarded } in
-    (* Each premise substitutes into the same candidate. A conclusion
-       that runs on a changed map automatically bypasses this index. *)
-    let solve = solve ~eq_index:(index_eqs eqs) in
     let solve_validated kind ~ei_hash ~eqn_hash ~charge
         ~eqs ~ineqs ~optis ~suboptis ~eqn ~ineqn =
       if guarded || not !cache_active then

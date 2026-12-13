@@ -232,13 +232,7 @@ val displaced :
   cmp_m:('a -> 'b -> int) ->
   check_keys:bool ->
   is_key:('a -> bool) -> 'b -> ('a * 'c) list * 'd * 'e -> bool
-
-(** A lazy reverse index for repeated solves on the same equation map.
-    A solve on any other map ignores the index. *)
-type eq_index
-val index_eqs : w_subst -> eq_index
 val apply_sb_to_eqs :
-  ?eq_index:eq_index ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   sb:w_subst -> w NumDefs.MonMap.t -> w NumDefs.MonMap.t * w list
 val subst_one :
@@ -470,7 +464,6 @@ type num_solution = w_subst * ineqs * optis * suboptis
     state, input equations and inequalities after substitution, implicit
     equations, quantifier violations and bounds supplied by extrema. *)
 val solve_get_eqn :
-  ?eq_index:eq_index ->
   use_quants:quant_viol_response ->
   ?round_int:bool ->
   ?strict:bool ->
@@ -490,7 +483,6 @@ val solve_get_eqn :
   (w_subst * ineqs * (w * w) list * (w * w) list) * w list * w list *
   w list * w_atom list * w list
 val solve :
-  ?eq_index:eq_index ->
   ?round_int:bool ->
   ?strict:bool ->
   ?charge:(int -> unit) ->
