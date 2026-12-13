@@ -7896,11 +7896,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
             let guard = if flex then "[_]" else "" in
             Printf.sprintf "let rec large : ∀%s%s. Num (%s) → Num (%s) = fun v -> v"
               (String.concat ", " (xs @ ys)) guard product product in
-          (* Both 3,600 and 4,096 monomials fit the numeric solver's expansion
-             limit; at 64x64, [NumDefs.is_nonlinear_diff] strips the linear
-             interface variable before checking the residual equation so the
-             4,097-monomial difference does not exceed the cap. Flexible [_]
-             exercises the χ-backed numeric path; rigid keeps the written scheme. *)
+          (* 60 and 64 expand. At 65 the flexible scheme must cancel a
+             factored product, while the rigid one keeps its written type. *)
           List.iter (fun n ->
               let schemes_f, annot_f = infer_source (source ~flex:true n) in
               assert_equal ~msg:(Printf.sprintf "%dx%d flex" n n)
@@ -7909,13 +7906,18 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
               check_and_run annot_f;
               let _, annot_r = infer_source (source n) in
               check_and_run annot_r)
-            [60; 64];
-          (* Type abduction classifies the 4,225-monomial product from its
-             factors. On a flexible [_] scheme, the numeric solver still expands
-             it across validation, abduction, quantifier splitting and
-             [separate_subst] and reaches its monomial cap, reported at the
-             definition by name. *)
-          match infer_source (source ~flex:true 65) with
+            [60; 64; 65];
+          (* The first factor has 63 * 64 + 1 terms. The other adds 64. *)
+          let xs = List.init 63 (Printf.sprintf "x%d")
+          and ys = List.init 64 (Printf.sprintf "y%d")
+          and ws = List.init 64 (Printf.sprintf "w%d") in
+          let sum = String.concat " + " in
+          let product = Printf.sprintf "((%s) * (%s) + z) * (%s)"
+              (sum xs) (sum ys) (sum ws) in
+          let oversized = Printf.sprintf
+              "let rec large : ∀%s[_]. Num (%s) → Num (%s) = fun v -> v"
+              (String.concat ", " ("z" :: xs @ ys @ ws)) product product in
+          match infer_source oversized with
           | exception Defs.Report_toplevel (msg, Some loc)
             when msg = "numerical solving exceeded its expansion limit of 4096 \
                         monomials in the definition of large" ->
@@ -7923,7 +7925,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
           | exception Defs.Report_toplevel (msg, _) ->
             assert_failure ("expected the solver's expansion limit at the definition, got: " ^ msg)
           | _ -> assert_failure "expected the solver's expansion limit at the definition");
-        "#497: monomial expansion cap reports one typed Expansion cause from NumDefs and NumS" >:: (fun () ->
+        "#497: monomial expansion cap reports one typed Expansion cause from NumDefs and NumLogic" >:: (fun () ->
           let xs = List.init 65 (Printf.sprintf "x%d")
           and ys = List.init 65 (Printf.sprintf "y%d") in
           let vars = String.concat ", " (xs @ ys) in
@@ -7952,7 +7954,8 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
              oversized constructor guard at the constructor, and -holes_json
              still reports the unsolved hole on stdout and the error on stderr. *)
           let guard_vars = List.init 13 (fun i -> Printf.sprintf "n%d" (i + 1)) in
-          let guard_prod = String.concat " * " (List.map (Printf.sprintf "(%s + 1)") guard_vars) in
+          let binomials = String.concat " * " (List.map (Printf.sprintf "(%s + 1)") guard_vars) in
+          let guard_prod = Printf.sprintf "(%s + 1) * (n + 1)" binomials in
           let pack_src =
             "datatype Box : int\n" ^
             Printf.sprintf "datacons Pack : ∀n, %s[0 ≤ %s]. Box n\n"

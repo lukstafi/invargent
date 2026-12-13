@@ -3935,19 +3935,19 @@ let tests = "NumLogic" >::: [
     let st_red = satisfiable_exn (numeric_formula "m * l = 1 ∧ m * i = 0 ∧ l = k + i") in
     assert_bool "m*l = 1 ∧ m*i = 0 ∧ l = k + i implies m*k = 1"
       (implies_cnj st_red (numeric_formula "m * k = 1"));
-    (* Exponential binomial expansion hits the cap before allocating huge polynomials. *)
+    (* Disjoint binomials charge 60 retained terms and skip Cartesian expansion. *)
     let rec mk_binomials idx acc =
       if idx = 0 then acc else
       let v = VNam (Int_sort, "n" ^ string_of_int idx) in
       mk_binomials (idx - 1) (NumDefs.Add [NumDefs.Lin (1, 1, v); NumDefs.Cst (1, 1)] :: acc) in
     let blowup = NumDefs.Mul (mk_binomials 30 []) in
     (match satisfiable ~max_rows:1 [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
-     | _ -> assert_failure "expected the row limit on 30-binomial expansion with max_rows=1"
+     | _ -> assert_failure "expected the row limit on 30-binomial storage with max_rows=1"
      | exception Projection_limit Rows -> ());
-    (* Without a row budget, the monomial cap is the limit reached. *)
-    (match satisfiable [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)] with
-     | _ -> assert_failure "expected the expansion limit on uncapped 30-binomial expansion"
-     | exception Projection_limit Expansion -> ());
+    (match flatten_term ~cmp_v:compare dummy_loc blowup with
+     | [P ([], fs), _], _, _ -> assert_equal 30 (List.length fs)
+     | _ -> assert_failure "expected one coordinate with 30 factors");
+    ignore (satisfiable_exn [NumDefs.Eq (blowup, NumDefs.Cst (0, 1), dummy_loc)]);
     (match NumDefs.poly_of_term blowup with
      | _ -> assert_failure "expected the expansion limit on 30-binomial poly_of_term"
      | exception Projection_limit Expansion -> ()));

@@ -26,7 +26,13 @@ exception Projection_limit of NumDefs.size_limit
 exception Nonlinear_elimination
 val solver_size_limit_msg : NumDefs.size_limit -> string
 val ( !/ ) : int -> Num.num
-type mon = private V of NumDefs.Mon.t
+(** A primitive factor has sorted nonzero terms, positive leading coefficient
+    and unit content. Its constant is stored separately. *)
+type factor = (NumDefs.Mon.t * int) list * int
+(** [P (m, fs)] multiplies the monomial [m] by the factors [fs]. The row
+    coefficient carries their signed content. A retained product has at most
+    [NumDefs.max_poly_monomials] terms across its factors and multiplier. *)
+type mon = private V of NumDefs.Mon.t | P of NumDefs.Mon.t * factor list
 module Coord : sig
   val of_var : Defs.var_name -> mon
   val of_vars : Defs.var_name list -> mon
@@ -38,7 +44,6 @@ module Coord : sig
   val is_nonlin : mon -> bool
   val is_int : mon -> bool
   val compare : mon -> mon -> int
-  val hvsubst : Defs.var_name Defs.VarMap.t -> mon -> mon
 end
 module MonMap : Map.S with type key = mon
 type w = (mon * Num.num) list * Num.num * Defs.loc
@@ -215,6 +220,8 @@ val flatten_formula :
   ?charge:(int -> unit) ->
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   NumDefs.atom list -> w_atom list
+val rename_w :
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) -> Terms.hvsubst -> w -> w
 val subst_mon_by_vars :
   cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
   Defs.loc ->

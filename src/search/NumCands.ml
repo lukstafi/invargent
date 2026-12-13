@@ -476,8 +476,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
     List.map snd
       (List.sort (fun (x, _) (y, _) -> compare y x) cands)
 
-let rename_w ~cmp_v sb (vars, cst, lc) =
-  norm_w ~cmp_v (List.map (fun (m, k) -> Coord.hvsubst sb m, k) vars, cst, lc)
+let rename_w = NumLogic.rename_w
 
 let rename_w_atom ~cmp_v sb = function
   | Eq_w w -> Eq_w (rename_w ~cmp_v sb w)
