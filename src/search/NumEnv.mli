@@ -9,7 +9,7 @@
     higher), NO WARRANTY of correctness etc. *)
 
 (** Live numeric tuning knobs reachable from CLI options, tests, or
-    [Invariants.with_assertion_settings]. Unexported, unmutated internal
+    [SearchConfig.with_assertion_settings]. Unexported, unmutated internal
     constants stay fixed inside their using modules. *)
 type knobs = {
   abd_rotations : int;

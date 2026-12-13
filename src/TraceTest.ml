@@ -126,7 +126,7 @@ let tests = "Trace" >::: [
           is_source_row lines);
 
     "witness preference is quiet when the source inequality already leads" >:: (fun () ->
-        (* This input reaches the witness-sharing arm of [NumS.abd_simple]
+        (* This input reaches the witness-sharing arm of [NumAbdSimple.abd_simple]
            with the source candidate already first. Widen the witness-order
            guard to fire on a source head too, and this test fails. The
            emitted source and displaced rows are then the same inequality,

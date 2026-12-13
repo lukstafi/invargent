@@ -1,5 +1,5 @@
-(** Stateless row algebra and Fourier-Motzkin elimination kernel shared by
-    [NumS] and [Invargent_search] (#349).
+(** Stateless row algebra and Fourier-Motzkin elimination kernel for
+    [Invargent_search] (#349).
 
     Every function here takes its row-budget charge callback explicitly and
     touches no global reference, diagnostic flag, strategy switch, or trace
@@ -31,7 +31,9 @@ val ( !/ ) : int -> Num.num
 type factor = (NumDefs.Mon.t * int) list * int
 (** [P (m, fs)] multiplies the monomial [m] by the factors [fs]. The row
     coefficient carries their signed content. A retained product has at most
-    [NumDefs.max_poly_monomials] terms across its factors and multiplier. *)
+    [NumDefs.max_poly_monomials] terms across its factors and multiplier.
+    A nonempty multiplier counts as one term. Each nonzero factor constant
+    counts as one term. *)
 type mon = private V of NumDefs.Mon.t | P of NumDefs.Mon.t * factor list
 module Coord : sig
   val of_var : Defs.var_name -> mon
@@ -282,6 +284,9 @@ val num_fits_int : Num.num -> bool
 val row_fits_int : ('a * Num.num) list * Num.num * 'b -> bool
 val row_vars_fit_sides : ('a * Num.num) list * 'b * 'c -> bool
 val row_fits_sides : ('a * Num.num) list * Num.num * 'b -> bool
+
+(** Test whether a normalized comparison row fits the source coefficient
+    bounds with its constant on either side. *)
 val can_expand_w : ('a * Num.num) list * Num.num * 'b -> bool
 val orient_expandable_eq :
   ('a * Num.num) list * Num.num * 'b ->
@@ -290,6 +295,9 @@ val expandable_row :
   equ:bool ->
   ('a * Num.num) list * Num.num * 'b ->
   (('a * Num.num) list * Num.num * 'b) option
+
+(** Test whether each arm fits the source coefficient bounds as a standalone
+    term after normalization. *)
 val can_expand_pair :
   (('a * Num.num) list * Num.num * 'b) * (('c * Num.num) list * Num.num * 'd) ->
   bool
@@ -592,6 +600,11 @@ val choice_arm_picks_cost : 'a list list -> int option
 val choice_expansion_cost : 'a list list -> int option
 val charge_choice_arms :
   cost:('a -> int option) -> charge:(int -> unit) -> 'a -> unit
+
+(** The arms must use a common monomial order. For each duplicate pair,
+    merge its guard calls into the matching arms of the first pair, even when
+    the duplicate swaps the arms. The first pair keeps its arm order and
+    source spans. *)
 val dedup_extrema : (w * w) list -> (w * w) list
 val choices :
   cost:(w_atom list list list -> int option) ->

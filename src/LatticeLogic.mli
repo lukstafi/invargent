@@ -1,7 +1,7 @@
 (** Stateless decision kernel and equality-orientation helper for the
     open-world distributive lattice sort (#349).
 
-    Shared by [LatticeS], [LatticeSort], and [Infer] inside [invargent_shared].
+    Shared by [LatticeSort] and [Infer] inside [invargent_shared].
     Every entry point takes the declared generator poset explicitly and
     allocates no top-level mutable state.
 
@@ -62,7 +62,7 @@ val equiv_formula :
   LatticeDefs.poset -> ?guard:LatticeDefs.formula ->
   LatticeDefs.formula -> LatticeDefs.formula -> bool
 
-(** Underlying inequalities stored in a state. *)
+(** Return the decomposed input edges stored in the state as inequalities. *)
 val state_formula : state -> LatticeDefs.formula
 
 (** Merge mutual inequalities into equalities (oriented by [?bvs] and [?q])
@@ -156,9 +156,19 @@ val implies_projected :
   LatticeDefs.poset -> keep_vars:Defs.VarSet.t ->
   state -> state -> bool
 
-(** Does the body step constrain an opened witness beyond the incoming
-    facts and its obligations on visible terms? A prior local linked to a
-    rigid only through a kept visible term can itself be refined. *)
+(** Return whether the body step constrains an opened rigid witness beyond
+    the incoming state and the body's visible obligations.
+
+    For each rigid, [can_elim] identifies its local variables. Substitute
+    incoming equal aliases, then walk the decomposed incoming edges from the
+    rigids and their visible aliases to find restricted locals. An obligation
+    on a visible alias itself stays visible. Replace fresh locals that the
+    body equates to restricted variables before projecting the fresh locals.
+
+    First check for witnesses under the incoming facts alone. If that fails,
+    add the body's visible obligations and check the remaining obligations.
+    Fresh locals shared with the visible obligations are kept in the second
+    check. With no hidden locals left, a witness check is entailment. *)
 val specializes_rigid :
   ?find_witness:(LatticeDefs.poset ->
     premise:LatticeDefs.formula ->

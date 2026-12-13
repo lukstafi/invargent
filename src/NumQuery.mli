@@ -1,7 +1,7 @@
 (** Stateless numeric query, projection, witness, and guard-refutation
     procedures over {!NumLogic} (#349).
 
-    Shared by [Infer], [Contract], [Cycles], [Invargent_search], and [NumS]
+    Shared by [Infer], [Contract], [Cycles], and [Invargent_search]
     inside [invargent_shared]. Every entry point takes its row limits
     explicitly and allocates no top-level mutable state.
 

@@ -40,7 +40,7 @@ let with_selection enabled f =
   active_enabled := Some enabled;
   Fun.protect ~finally:(fun () -> active_enabled := saved) f
 
-(* The search modes and retries of NumS. *)
+(* Numeric search modes and item retries. *)
 let affine_retry = define "affine_retry"
     "replay a failed item with affine fits (layer 3 of Infer.solve_item_layers)"
 let joint_retry = define "joint_retry"
@@ -68,7 +68,7 @@ let value_patterns = define "value_patterns"
 let exclude_bands = define "exclude_bands"
     "call proposal: open a call's result outside the observed guard bands"
 
-(* Whole-search retries and iteration passes of Invariants.solve. *)
+(* Whole-search retries in [SearchReplays] and passes of [Search.Make.run]. *)
 let call_inputs = define "call_inputs"
     "retry the search with samples of the inputs at result openings"
 let guardless_callers = define "guardless_callers"
@@ -80,7 +80,7 @@ let supplier_pass = define "supplier_pass"
 let recover_caller = define "recover_caller"
     "solver: recover forced caller bounds after the widening jump"
 
-(* Abduction-internal retries of NumS. *)
+(* Numeric abduction retries. *)
 let unsplit_retry = define "unsplit_retry"
     "abduction: retry from unsplit branches when witness-equation split fails"
 let fixed_for_retry = define "fixed_for_retry"

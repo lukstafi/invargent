@@ -441,7 +441,7 @@ let tests = "OrderLogic" >::: [
      | [] -> assert_failure "expected non-empty ranked candidates");
     assert_equal ~msg:"upper jump scored once" ~printer:string_of_int 1 !upper_checks;
     assert_equal ~msg:"lower jump scored once" ~printer:string_of_int 1 !lower_checks;
-    (* End-to-end OrderS.abd on the same rotating-call branch shape. *)
+    (* End-to-end [OrderSort.abd] on the same rotating-call branch shape. *)
     with_order p @@ fun () ->
     let q_ord = make_q ~uni_v:(fun x -> x = o1 || x = o2) () in
     let _, ans = abd q_ord ~bvs ~xbvs:[] ~upward_of:(fun _ _ -> true)

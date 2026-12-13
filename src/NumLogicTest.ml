@@ -4229,7 +4229,7 @@ let tests = "NumLogic" >::: [
          (numeric_formula "n2 ≤ max(k, 3)"));
     (* Reversed order: inner witness k after pattern index n keeps k <= 5 and
        the unresolved extremum n <= max(k, 3) so k may still vary with n
-       (checked downstream by Invariants.check_hidden_extrema). *)
+       (checked downstream by [SearchChecks.Make.check_hidden_extrema]). *)
     let q_inner = make_q ~unis:[v "n"] [v "n"; v "k"] in
     let ans_inner = run_abd q_inner ~bvs:VarSet.empty
         ["", "k ≤ 5"; "n ≤ 5", "n ≤ max(k, 3)"] in

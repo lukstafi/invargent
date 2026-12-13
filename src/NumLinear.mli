@@ -1,6 +1,6 @@
 (** Stateless linear polytope and opening helpers over {!NumLogic} (#349).
 
-    Shared by [Cycles], [Infer], [Contract], and [NumS] inside
+    Shared by [Cycles], [Infer], and [Contract] inside
     [invargent_shared]. Every entry point takes its budget explicitly and
     allocates no top-level mutable state.
 
@@ -26,7 +26,7 @@ val cycle_alias :
   budget:int -> premise:NumDefs.formula -> hidden:Defs.VarSet.t ->
   NumDefs.formula -> Defs.loc -> bool
 
-(** Linear-form and polytope helpers exported for [Cycles] and [NumS]. *)
+(** Linear-form and polytope helpers exported for [Cycles]. *)
 module Linear : sig
   type w = (Defs.var_name * Num.num) list * Num.num * Defs.loc
   type w_subst = w Defs.VarMap.t

@@ -1176,6 +1176,8 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
           else
             List.filter (fun a -> not (implies_atom poset st1 a))
               (List.map (lsubst_atom lsb) atoms) in
+      (* Projecting a fresh alias must leave its obligations on the
+         restricted variable that the body equates it to. *)
       let subst_fresh_rigid ~is_fresh_ex ~is_restricted atoms =
         let avs = fvs_formula atoms in
         let fresh_in_atoms = VarSet.filter is_fresh_ex avs in
@@ -1207,7 +1209,8 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
             if not (VarSet.exists (fun v -> is_local_ex v && VarSet.mem v st1_vars)
                       (fvs_formula cnj_norm)) then VarSet.empty
             else
-              (* The lattice state retains the decomposed input edges. *)
+              (* Walk the decomposed input edges from rigid sources so
+                 transitive consequences through kept terms add no links. *)
               OrderClosure.restricted_vars ~rigid:(Lazy.force rigid_sources)
                 ~is_local:is_local_ex ~fvs:fvs_atom st1_atoms in
           let is_restricted v =
@@ -1217,6 +1220,9 @@ let specializes_rigid ?(find_witness = fun poset ~premise ~scope ~hidden req ->
           let cnj_surv, cnj_proj =
             if VarSet.is_empty cnj_elim then [], cnj_rig
             else project_exists poset ~vars:cnj_elim cnj_rig in
+          (* First ask whether the incoming state already supports the step.
+             The second check can assume the visible obligations. A local that
+             occurs in those obligations stays fixed for the second check. *)
           if witnessed st1 ~hidden:cnj_surv cnj_proj then false
           else
             let vis_atoms, rem_atoms =

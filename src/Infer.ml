@@ -8853,8 +8853,8 @@ let simplify preserve q brs =
     | _ -> false in                         (* FIXME: check other sorts? *)
   let nonred_pr_atom a = not (redundant_atom true a) in
   let nonred_atom a = not (redundant_atom false a) in
-  (* FIXME: should we identify the same nonrecursive_branch branches as
-     Invariants.solve? *)
+  (* FIXME: should branch merging and invariant search use the same
+     classification of nonrecursive branches? *)
   let is_nonrec prem concl =
     not (List.exists (function
         | PredVarU (i, _, _) -> Hashtbl.mem chi_rec i
@@ -8877,7 +8877,7 @@ let simplify preserve q brs =
         unify ~use_quants:false q cnj1 in
       let {cnj_typ=c2_ty; cnj_num=c2_num; cnj_ord=c2_ord; cnj_lat=c2_lat; cnj_so=c2_so} =
         unify ~use_quants:false q cnj2 in
-      (* TODO: use [Terms.subformula], [NumS.equivalent] etc. instead? *)
+      (* TODO: use entailment to compare branch premises? *)
       let c1_ty = List.map
           (fun (v,(t,_)) -> v,t) (varmap_to_assoc c1_ty)
       and c2_ty = List.map

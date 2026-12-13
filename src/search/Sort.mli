@@ -36,8 +36,8 @@ type abd_call = {
   neg_before_abd : bool;
 }
 
-(** Uniform interface for a non-term constraint sort ([OrderS], [LatticeS],
-    [NumS]).
+(** Uniform interface for a non-term constraint sort ([OrderSort],
+    [LatticeSort], [NumSort]).
 
     Declares the twelve canonical operations decided in #349
     ([state], [satisfiable], [implies_cnj], [holds], [abductive_holds],
@@ -186,8 +186,7 @@ type solver_state = {
   sorts : sort_state list;
 }
 
-(** Signature for the three kept numeric primitives, matched directly by [NumS]
-    as it stands with no wrapper. *)
+(** Signature for the numeric primitives [NumSort.Make] takes from [NumLogic]. *)
 module type NUM = sig
   type state
   val empty_state : state

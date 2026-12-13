@@ -6203,7 +6203,7 @@ test (let p = run 3 (S (S Z)) in observe p)
             let gamma, annot = infer_source subopti_bad2 in
             Checker.check_program annot;
             assert_bool "subopti_bad2 infers f when B may be dead" (List.mem_assoc "f" gamma)));
-      "lookup audit: Invariants.matchup_vars registers negative-only predicate variable" >:: (fun () ->
+      "lookup audit: Quantifier.matchup_vars registers negative-only predicate variable" >:: (fun () ->
         assert_rejects "top-level assert false" Reachable_assert "let f = assert false";
         (* A dead [let rec g = assert false] was accepted under
            -allow_dead_code and erased on export. It binds no value (#261). *)
@@ -6212,10 +6212,10 @@ test (let p = run 3 (S (S Z)) in observe p)
               (Source "right-hand side of let rec g is not a value")
               "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
                let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0"));
-      "lookup audit: Invariants.solve registers chiK_anchor from negative branch" >:: (fun () ->
+      "lookup audit: Search.Make.prepare registers chiK_anchor from negative branch" >:: (fun () ->
         assert_rejects "efunction paired with assert false" Reachable_assert
           "let f = (efunction | x -> 0, assert false)");
-      "lookup audit: Invariants.solve keeps predicates without a negative branch" >:: (fun () ->
+      "lookup audit: Search.Make.prepare keeps predicates without a negative branch" >:: (fun () ->
         let gamma, annot = infer_source
             "let f = efunction | x -> runtime_failure \"boom\"\nlet g = let y = 1 in y" in
         Checker.check_program annot;
@@ -9077,7 +9077,7 @@ let (a, b) : ∀k[k = 0]. (Integer k, Integer k) = make True
         ~description:"#334: shared allowance of two needs affine_retry's three-coordinate projection"
         "shared_result_allowance_2";
       (* The golden test above pins the three-coordinate face from
-         [NumS.aggregate_result_caps]. *)
+         [NumDisjElim.aggregate_result_caps]. *)
       "#334: shared_result_allowance_2 reaches affine_retry and fails without affine recovery" >:: (fun () ->
         let source = input_file (example_path "shared_result_allowance_2" ^ ".gadt") in
         let ((sigs, _), trace), reached =
@@ -12088,7 +12088,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                 (not !Defs.term_abd_fail_flag);
               let _, annot = infer_source rec_ok in
               check_and_run annot));
-        "Invariants call_inputs fallback restores original flags when producers fail" >:: (fun () ->
+        "SearchReplays call_inputs fallback restores original flags when producers fail" >:: (fun () ->
           let producers_only =
             "datatype Positive : int\n\
              datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
@@ -12123,7 +12123,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  (not default_flags.Defs.deadcode);
                assert_bool "ordinary term failure keeps term_timeout clear"
                  (not default_flags.Defs.term_timeout)));
-        "Invariants guardless_callers fallback restores original flags" >:: (fun () ->
+        "SearchReplays guardless_callers fallback restores original flags" >:: (fun () ->
           let source =
             "datatype Positive : int\n\
              datacons Pos : ∀n [0 ≤ n]. Integer n ⟶ Positive n\n\
@@ -12187,7 +12187,7 @@ let check_half : ∀x. Num x → Bool = fun x ->
                  (not flags.Defs.num_timeout);
                assert_bool "guardless_callers retry's deadcode must not leak"
                  (not flags.Defs.deadcode)));
-        "Invariants export_precondition fallback restores flags when replay hits dead code" >:: (fun () ->
+        "SearchReplays export_precondition fallback restores flags when replay hits dead code" >:: (fun () ->
           let source =
             need_min ^
             "let rec f : ∀n[min(n, 2) ≤ 1 ∧ _]. Integer n → Bool = fun s ->\n\
@@ -12744,8 +12744,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
            let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
            let saved_flags = Defs.save_solver_flags () in
            Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
-               (* Skip item-level replays so this pins one [Invariants.solve]
-                  call in a few seconds; each replay runs a fresh [start]. *)
+               (* Each item-level replay opens a new search session. Skip
+                  those replays to pin the limit within one session. *)
                Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
                    let check ~limit ~expect_retry ~expect_timeout_pass =
                      let flag, trace =
@@ -13436,7 +13436,7 @@ let opened_hidden_lat = fun b -> let c = pick_cap b in use_hidden_lat c
            "val opened_rigid_lat : Bool → Bool";
            "val opened_hidden_lat : Bool → Bool"];
 
-        (* Coupled 2-variable hidden lattice witness via [LatticeS.find_witness]. *)
+        (* Coupled 2-variable hidden lattice witness via [LatticeLogic.find_witness]. *)
         let coupled_lat_src = {|
 lattice A ≤ U, A ≤ V, B ≤ U, B ≤ V, C ≤ U, C ≤ V, D, X
 external let need_mix : ∀e, f[A ≤ e ⊔ f ⊔ X ∧ B ≤ e ⊔ f ⊔ X ∧ C ≤ e ⊔ f ⊔ X ∧ D ≤ e ⊔ f ⊔ X ∧ X ⊓ e ≤ U ∧ X ⊓ e ≤ V ∧ f ≤ D]. Bool → Bool = "fun b -> b"

@@ -36,14 +36,14 @@
     its switch when its gated retry begins:
 
     - {!affine_retry} ([Infer.solve_item_layers], layer 3): replays the failed
-      item with [fits.affine = NumS.Recover] after [Observe] recorded an
+      item with [fits.affine = NumDefs.Recover] after [Observe] recorded an
       affine-fit opportunity. No separate proposal exists before the replay.
     - {!joint_retry} ([Infer.solve_item_layers], layer 5): replays the failed
-      item with [fits.joint = NumS.Recover] and [fits.affine = NumS.Recover]
+      item with [fits.joint = NumDefs.Recover] and [fits.affine = NumDefs.Recover]
       after [Observe] recorded a joint-fit opportunity. No separate proposal
       exists before the replay.
     - {!combined_guards} ([Infer.infer_prog], layer 7): replays an accepted
-      item tentatively with [fits.guard = NumS.Recover] after [Observe]
+      item tentatively with [fits.guard = NumDefs.Recover] after [Observe]
       recorded a combined-guard opportunity. Whether a strictly broader guard
       exists is known only after the replay runs.
     - {!complement_proofs} ([Infer.solve_item_layers], layer 4): replays the
@@ -54,10 +54,10 @@
       failed item under [Probe_boundaries] after [Prove_complements] recorded
       an ambiguous comparison. [remaining_comparison] needs the
       constraint-generation context built during that replay.
-    - {!unsplit_retry} ([NumS.abd]): replays a failed split abduction
-      ([!split = true]) from the original unsplit branches. The unsplit search
-      is itself the retry, with no pre-retry proposal.
-    - {!keep_discarded_retry} ([NumS.abd_branches]): replays abduction with
+    - {!unsplit_retry} ([NumSort.Make.run_abd_core]): replays a failed split
+      abduction ([!split = true]) from the original unsplit branches. The
+      unsplit search is itself the retry, with no pre-retry proposal.
+    - {!keep_discarded_retry} ([NumAbdBranches.abd_branches]): replays abduction with
       [discard_dead = false] when [check_discarded] raises [Contradiction].
       The retry search is itself the proposal.
 
@@ -71,21 +71,21 @@
       [Check_assertion_goals]
       intervened (a work charge was refused, a required-projection stop fired,
       or a subsequent separator check was skipped), including when
-      [NumS.strict_deadcode_unsat] catches [Guard_search_limit] locally or when
-      candidate checking later aborts with [Undecided]. A fourth separator
-      row-cap hit with no subsequent skipped check does not count as an
-      intervention.
-    - {!hidden_witness_bounds} ([NumS.abd_simple]): marks reach if its
+      [strict_deadcode_unsat] in [NumAbdBranches.abd_branches] catches
+      [Guard_search_limit] locally or when candidate checking later aborts with
+      [Undecided]. A fourth separator row-cap hit with no subsequent skipped
+      check does not count as an intervention.
+    - {!hidden_witness_bounds} ([NumAbdSimple.abd_simple]): marks reach if its
       monotonic probe has a work charge refused (including its first positive
       charge, with no prior successful debit) or debits the active guard budget
       and a later charge is refused ([Guard_search_limit]), even when witness
       completion itself returned [None].
-    - {!fixed_for_retry} ([NumS.abd]): marks reach if constant discovery has a
-      work charge refused (including its first positive charge, with no prior
-      successful debit) or debits the active guard budget and a later charge is
-      refused ([Guard_search_limit]), even when no global or local constants
-      were found.
-    - {!recover_caller} ([NumS.abd_branches]): marks reach if
+    - {!fixed_for_retry} ([NumSort.Make.run_abd_core]): marks reach if constant
+      discovery has a work charge refused (including its first positive charge,
+      with no prior successful debit) or debits the active guard budget and a
+      later charge is refused ([Guard_search_limit]), even when no global or
+      local constants were found.
+    - {!recover_caller} ([NumAbdBranches.abd_branches]): marks reach if
       [recover_caller_bound] raises [Projection_limit], has a work charge
       refused (including its first positive charge, with no prior successful
       debit), or debits the active guard budget and a later charge is refused
@@ -125,7 +125,7 @@ val on : t -> bool
     and {!on}, restoring the previous selection on return or exception. *)
 val with_selection : (t -> bool) -> (unit -> 'a) -> 'a
 
-(** {1 Search modes and retries of [NumS]} *)
+(** {1 Numeric search modes and item retries} *)
 
 val affine_retry : t
 val joint_retry : t
@@ -144,7 +144,7 @@ val boundary_probes : t
 val value_patterns : t
 val exclude_bands : t
 
-(** {1 Whole-search retries and solver passes of [Invariants.solve]} *)
+(** {1 Whole-search retries in [SearchReplays] and passes of [Search.Make.run]} *)
 
 val call_inputs : t
 val guardless_callers : t
@@ -152,7 +152,7 @@ val export_precondition : t
 val supplier_pass : t
 val recover_caller : t
 
-(** {1 Abduction-internal retries of [NumS]} *)
+(** {1 Numeric abduction retries} *)
 
 val unsplit_retry : t
 val fixed_for_retry : t

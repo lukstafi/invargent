@@ -1,5 +1,5 @@
-(** Stateless row algebra and Fourier-Motzkin elimination kernel shared by
-    [NumS] and [Invargent_search] (#349).
+(** Stateless row algebra and Fourier-Motzkin elimination kernel for
+    [Invargent_search] (#349).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013 *)
@@ -919,8 +919,9 @@ let apply_sb_to_eqs ?charge ~cmp_v ~sb eqs =
   let sb_rhs_hits_eqs = lazy (
     MonMap.exists (fun _ (mons, _, _) ->
         List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb) in
-  (* Filter before the exact lookups. A collision costs an extra lookup.
-     A product can match either as a whole or through a single factor. *)
+  (* The dirty-variable mask skips substitution work on unaffected rows while
+     keeping ordered map traversal. Collisions conservatively admit extra
+     exact lookups. A product can match as a whole or through a single factor. *)
   let bit = function
     | VId (_, i) -> 1 lsl ((i land max_int) mod Sys.int_size)
     | VNam (_, s) -> 1 lsl (Hashtbl.hash s mod Sys.int_size) in
@@ -1400,7 +1401,10 @@ let w_transitive_cl edge_l =
 
 (* Transitive-closure table for [disjelim_aux]. Keeps the legacy [Hashtbl]
    key order when every variable coefficient fits in [int], and switches to
-   exact [Num] keys when any coefficient exceeds [max_int] or equals [min_int]. *)
+   exact [Num] keys when any coefficient exceeds [max_int] or equals [min_int].
+   [find_opt] returns the exact closure offset. [fold] offers candidate
+   extremum arms. If neither the offset itself nor the normalized row fits,
+   [fold] uses the tightest representable weaker offset when one exists. *)
 module type SideTable = sig
   type key
   type t
@@ -1418,8 +1422,6 @@ let pr_transitive_cl (type k t)
     edges [] in
   pr_ineqn ppf ineqn
 
-(* Keep closure offsets exact for lookup. The fold offers rows that can
-   become extremum arms, so weaken offsets that cannot fit in one term. *)
 let fold_side_bound unsplit ~cmp_v f k (cst, lc as entry) acc =
   let entry =
     if num_fits_int cst || can_expand_term (unsplit ~cmp_v (k, cst, lc)) then
