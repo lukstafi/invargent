@@ -77,16 +77,17 @@ let f : ∀n. Integer n → Integer 0 = function
             for (a, _, _), reason in zip(steps, reasons)
         ]
         output = io.StringIO()
-        with (patch.object(gh, "probe", side_effect=[steps, *reports]),
-              patch.object(Path, "read_bytes", return_value=b"abc"),
-              contextlib.redirect_stdout(output)):
-            gh.run([ROW], jobs=1)
+        with patch.object(gh, "probe", side_effect=[steps, *reports]), contextlib.redirect_stdout(output):
+            with patch.object(Path, "read_bytes", return_value=b"abc"):
+                gh.run([ROW], jobs=1)
         header, baseline, *sites, _, _, tally, _ = output.getvalue().splitlines()
         self.assertEqual(header.split("\t")[-1], "unavailable_reason")
         self.assertEqual(baseline.split("\t")[-1], "")
         self.assertEqual(
             [json.loads(site.split("\t")[-1]) for site in sites], reasons)
-        self.assertEqual(json.loads(tally.removeprefix("# unavailable reasons ")),
+        prefix = "# unavailable reasons "
+        self.assertTrue(tally.startswith(prefix))
+        self.assertEqual(json.loads(tally[len(prefix):]),
                          {reasons[0]: 2, reasons[1]: 1})
 
     def test_flags_and_baseline(self):
