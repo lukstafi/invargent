@@ -119,7 +119,7 @@ val restricted_vars :
     ([consts_above]/[consts_below] with [exact_weak_bonus] for exact
     non-constant goal endpoints), term size, and term comparison.
 
-    Shared by [OrderS] and [LatticeS] so both sorts apply one ranking. *)
+    Shared by [OrderSort] and [LatticeSort] so both sorts apply one ranking. *)
 val rank_goal_candidates :
   ?normalize:('t -> 't) ->
   bvs:Defs.VarSet.t ->

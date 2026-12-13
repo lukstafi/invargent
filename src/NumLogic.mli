@@ -1,5 +1,5 @@
-(** Stateless row algebra and Fourier-Motzkin elimination kernel shared by
-    [NumS] and [Invargent_search] (#349).
+(** Stateless row algebra and Fourier-Motzkin elimination kernel for
+    [Invargent_search] (#349).
 
     Every function here takes its row-budget charge callback explicitly and
     touches no global reference, diagnostic flag, strategy switch, or trace

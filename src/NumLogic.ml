@@ -1,5 +1,5 @@
-(** Stateless row algebra and Fourier-Motzkin elimination kernel shared by
-    [NumS] and [Invargent_search] (#349).
+(** Stateless row algebra and Fourier-Motzkin elimination kernel for
+    [Invargent_search] (#349).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013 *)

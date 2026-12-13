@@ -1,7 +1,7 @@
 (** Stateless decision kernel and equality-orientation helper for the
     open-world distributive lattice sort (#349).
 
-    Shared by [LatticeS], [LatticeSort], and [Infer] inside [invargent_shared].
+    Shared by [LatticeSort] and [Infer] inside [invargent_shared].
     Every entry point takes the declared generator poset explicitly and
     allocates no top-level mutable state.
 

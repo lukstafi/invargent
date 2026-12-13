@@ -1,6 +1,6 @@
 (** Stateless closed-world finite partial-order decision kernel (#349).
 
-    Shared by [OrderS], [OrderSort], [Infer], and [Contract] inside
+    Shared by [OrderSort], [Infer], and [Contract] inside
     [invargent_shared]. Every entry point takes the declared poset explicitly
     and allocates no top-level mutable state.
 

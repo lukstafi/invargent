@@ -1,8 +1,7 @@
 (** Runtime ownership for guarded-search work budgets and row/fuel limits (#349).
 
     One active budget spans the guarded replays of an item, shared across
-    [Infer], [Cycles], the native numeric sort (through {!active_guard_hooks}),
-    and the legacy [NumS] solver during coexistence.
+    [Infer], [Cycles], and the native numeric sort (through {!active_guard_hooks}).
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. (C) Lukasz Stafiniak 2013–2026
