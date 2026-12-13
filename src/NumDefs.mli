@@ -152,6 +152,10 @@ val flatten :
   term -> (int * int * Defs.var_name) list * (int * int)
 val direct_opti :
   term -> term -> (Defs.var_name * bool * term * term) option
+
+(** Recover zero-arm inequalities with {!opti_leq_sides} before filtering
+    with this predicate. It flags the undirected [Opti] equations as
+    discardable, including those with a zero arm. *)
 val taut_atom_or_undir_opti : atom -> bool
 (** Equation between a variable and a constant. *)
 val equal_to_cst : atom -> bool
