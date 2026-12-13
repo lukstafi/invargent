@@ -6047,8 +6047,16 @@ test (let p = run 3 (S (S Z)) in observe p)
               replace_all live_disjunctive_prog
                 ~sub:"datacons High : ∀n, m [0 ≤ n ∧ n = m]. Integer n ⟶ Choice (n, m)"
                 ~by:"datacons High : ∀n, m [n ≤ 10 ∧ n = m]. Integer n ⟶ Choice (n, m)" in
-            assert_rejects "subsumed-premise dead code with shared equation clears timeout via strict_deadcode_unsat"
-              Num_deadcode overlap_eq_dead_prog;
+            (* The first 1 ≤ n kills Low. The budget covers that attempt,
+               but not rotating the arithmetic aliases after it (#320). *)
+            let saved = !SearchConfig.num_abd_candidates_count in
+            Fun.protect ~finally:(fun () -> SearchConfig.num_abd_candidates_count := saved)
+              (fun () ->
+                 SearchConfig.num_abd_candidates_count := 32;
+                 assert_rejects "shared equation cannot rescue a subsumed dead arm"
+                   Num_deadcode overlap_eq_dead_prog;
+                 assert_bool "unrelated rotations do not exhaust the candidate budget"
+                   (not !Defs.num_abd_candidates_flag));
             assert_bool "subsumed-premise dead code with shared equation does not trip num timeout"
               (not !Defs.num_abd_timeout_flag);
             (* Low (n <= 0 /\ n = m) does not imply High (0 <= n /\ n = m):
