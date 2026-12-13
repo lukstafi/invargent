@@ -70,25 +70,38 @@ let f : ∀n. Integer n → Integer 0 = function
 
     def test_unavailable_explanations(self):
         reasons = ['one\tline\n"with quotes"', "another reason", 'one\tline\n"with quotes"']
-        steps = [[0, 1, "if"], [1, 2, "when"], [2, 3, "eif"]]
+        steps = [[0, 1, "if"], [1, 2, "when"], [2, 3, "eif"], [3, 4, "if"]]
         reports = [
-            {"holes": [{"status": "unavailable", "goal": reason,
+            {"holes": [{"status": "unsolved" if reason is None else "unavailable",
+                        "goal": reason,
                         "start": {"offset": a + 1}, "end": {"offset": a + 2}}]}
-            for (a, _, _), reason in zip(steps, reasons)
+            for (a, _, _), reason in zip(steps, [*reasons, None])
         ]
         output = io.StringIO()
         with patch.object(gh, "probe", side_effect=[steps, *reports]), contextlib.redirect_stdout(output):
-            with patch.object(Path, "read_bytes", return_value=b"abc"):
+            with patch.object(Path, "read_bytes", return_value=b"abcd"):
                 gh.run([ROW], jobs=1)
-        header, baseline, *sites, _, _, tally, _ = output.getvalue().splitlines()
-        self.assertEqual(header.split("\t")[-1], "unavailable_reason")
-        self.assertEqual(baseline.split("\t")[-1], "")
-        self.assertEqual(
-            [json.loads(site.split("\t")[-1]) for site in sites], reasons)
+        *rows, _, _, tally, _ = output.getvalue().splitlines()
+        header, baseline, *sites = [row.split("\t") for row in rows]
+        self.assertEqual(len(header), 7)
+        self.assertEqual(header[-1], "unavailable_reason")
+        self.assertEqual([len(row) for row in [baseline, *sites]], [len(header)] * 5)
+        self.assertEqual(baseline[-2:], ["", ""])
+        self.assertEqual([json.loads(site[-1]) for site in sites[:-1]], reasons)
+        self.assertEqual(sites[-1][4:], ["unsolved", "", ""])
         prefix = "# unavailable reasons "
         self.assertTrue(tally.startswith(prefix))
         self.assertEqual(json.loads(tally[len(prefix):]),
                          {reasons[0]: 2, reasons[1]: 1})
+
+    def test_unavailable_explanation_required(self):
+        for reason in (None, ""):
+            with self.subTest(reason=reason):
+                report = {"holes": [{"status": "unavailable", "goal": reason,
+                                     "start": {"offset": 1}, "end": {"offset": 2}}]}
+                with patch.object(gh, "probe", return_value=report):
+                    with self.assertRaisesRegex(ValueError, "missing unavailable explanation"):
+                        gh.evaluate_site(ROW, b"a", [0, 1, "if"])
 
     def test_flags_and_baseline(self):
         source = """datatype Seed
