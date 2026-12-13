@@ -3765,6 +3765,88 @@ let tests = "NumLogic" >::: [
         assert_failure (Printexc.to_string exn) *)
     );
 
+  "#603: flatten a long sum without merging each prefix" >:: (fun () ->
+    let n = 256 in
+    let v i = VId (Int_sort, i) in
+    let terms = List.init n (fun i -> Lin (1, 1, v i)) in
+    let comparisons = ref 0 in
+    let cmp_v x y = incr comparisons; compare x y in
+    let row = flatten_term ~cmp_v dummy_loc
+        (Add (terms @ [Add [Lin (-1, 1, v 0); Cst (3, 1)]])) in
+    assert_equal (List.init (n-1) (fun i -> [v (i+1)], !/1), !/3, dummy_loc) row;
+    assert_bool (Printf.sprintf "used %d variable comparisons" !comparisons)
+      (!comparisons < 16 * n));
+
+  "#603: a disjoint substitution shares the equation map" >:: (fun () ->
+    let v i = VId (Int_sort, i) in
+    let eqs = MonMap.singleton [v 0] ([[v 1], !/1], !/0, dummy_loc) in
+    let sb = MonMap.singleton [v 2] ([], !/0, dummy_loc) in
+    let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
+    assert_bool "untouched equations were rebuilt" (kept == eqs);
+    assert_equal [] popped);
+
+  "#603: colliding variable bits leave unrelated rows alone" >:: (fun () ->
+    let v i = VId (Num_sort, i) in
+    let x = [v 1] and y = [v (1 + Sys.int_size)] in
+    let eqs = MonMap.singleton [v 0] ([y, !/1], !/0, dummy_loc) in
+    let sb = MonMap.singleton x ([], !/5, dummy_loc) in
+    let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
+    assert_bool "a collision rewrote the map" (kept == eqs);
+    assert_equal [] popped);
+
+  "#603: fractional substitutions keep coefficients and the source span" >:: (fun () ->
+    let v i = [VId (Num_sort, i)] in
+    let loc = at_guard_use dummy_loc dummy_loc in
+    let x = v 0 and y = v 1 and z = v 2 in
+    let half = Num.(!/1 // !/2) in
+    let values = [!/0; !/1; !/(-1); half; !/min_int; Num.(!/max_int */ !/2)] in
+    List.iter (fun k ->
+        List.iter (fun c ->
+            let sb = MonMap.singleton x ([z, !/(-1)], c, dummy_loc) in
+            let check vars =
+              let ms, d, lc = subst_w ~cmp_v:compare sb (vars, !/0, loc) in
+              assert_equal loc lc;
+              assert_equal ~cmp:Num.eq_num Num.(k */ c) d;
+              assert_equal ~cmp:Num.eq_num Num.(k */ !/(-1)) (List.assoc z ms) in
+            check [x, k];
+            check [x, k; y, !/1]) values)
+      [!/1; !/(-1); half; !/min_int]);
+
+  "#603: pivots, factors and exact products pop in map order" >:: (fun () ->
+    let v i = VId (Int_sort, i) in
+    let const i = [], !/i, dummy_loc in
+    let product i j = [v i; v j] in
+    let row m = [m, !/1], !/0, dummy_loc in
+    let last = Sys.int_size in
+    let eqs = monmap_of_assoc
+        ((product 300 300, const 9) ::
+         ([v 0], row (product 200 200)) ::
+         ([v 1], row (product 200 201)) ::
+         List.init last (fun i -> [v (i+2)], const (i+2))) in
+    let sb = monmap_of_assoc
+        [[v 200], const 2; product 200 201, const 7; [v 300], const 1;
+         [v (last-1)], const 0; [v last], const 0] in
+    let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
+    assert_equal [const 8; const last; const (last-1)] popped;
+    assert_equal (const 4) (MonMap.find [v 0] kept);
+    assert_equal (const 7) (MonMap.find [v 1] kept);
+    assert_equal last (MonMap.cardinal kept);
+    assert_equal (const (last+1)) (MonMap.find [v (last+1)] kept));
+
+  "#603: a shared RHS updates a dense set of rows" >:: (fun () ->
+    let v i = VId (Num_sort, i) in
+    let n = 2 * Sys.int_size in
+    let eqs = monmap_of_assoc (List.init n (fun i ->
+        [v i], ([[v (n + i mod 2)], !/1], !/0, dummy_loc))) in
+    let sb = MonMap.singleton [v (n+1)] ([], !/5, dummy_loc) in
+    let kept, popped = apply_sb_to_eqs ~cmp_v:compare ~sb eqs in
+    assert_equal [] popped;
+    for i = 0 to n-1 do
+      let expected = if i mod 2 = 0 then MonMap.find [v i] eqs
+        else [], !/5, dummy_loc in
+      assert_equal expected (MonMap.find [v i] kept)
+    done);
+
   "#149: polynomial substitution, cancellation, and whole-row re-solving" >:: (fun () ->
     (* Variable substitution distributes through products. *)
     let st = satisfiable_exn (numeric_formula "n = k + 1 ∧ l = n * m") in

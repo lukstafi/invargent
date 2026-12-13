@@ -276,12 +276,27 @@ let pr_w_formula ppf atoms =
   pr_sep_list " ∧" pr_w_atom ppf atoms
 
 
+(* A substituted row often has a zero constant or unit coefficients.
+   Sending these products through [Num] normalizes a ratio at each use. *)
+let scale_coeff c k =
+  match c, k with
+  | Int 0, _ | _, Int 0 -> Int 0
+  | Int 1, _ -> k
+  | _, Int 1 -> c
+  | Int (-1), _ -> minus_num k
+  | _, Int (-1) -> minus_num c
+  | _ -> c */ k
+
+let add_const a b =
+  match a, b with
+  | Int 0, _ -> b
+  | _, Int 0 -> a
+  | _ -> a +/ b
+
 let mult c (vars, cst, loc as w) =
-  if c =/ !/1 then w
-  else if c =/ !/(-1) then
-    List.map (fun (v, k) -> v, minus_num k) vars, minus_num cst, loc
-  else
-    List.map (fun (v, k) -> v, c */ k) vars, c */ cst, loc
+  match c with
+  | Int 1 -> w
+  | _ -> List.map (fun (v, k) -> v, scale_coeff c k) vars, scale_coeff c cst, loc
 
 let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
   let loc = loc_union loc1 loc2 in
@@ -299,7 +314,7 @@ let sum_w ~cmp_v (vars1, cst1, loc1 as w1) (vars2, cst2, loc2 as w2) =
       vars1 vars2 in
   let vars =
     List.filter (fun (_,k) -> k <>/ !/0) vars in
-  vars, cst1 +/ cst2, loc
+  vars, add_const cst1 cst2, loc
 
 let norm_w ~cmp_v (vars, cst, loc) =
   let cmp_m = cmp_mon cmp_v in
@@ -443,8 +458,22 @@ let rec flatten_term ?(charge=ignore) ~cmp_v loc = function
   | Lin (0, _, _) -> [], !/0, loc
   | Lin (j, k, v) -> [[v], !/j // !/k], !/0, loc
   | Add sum ->
-    List.fold_left (fun acc t -> sum_w ~cmp_v acc (flatten_term ~charge ~cmp_v loc t))
-      ([], !/0, loc) sum
+    (* Cancel terms as they arrive, then sort the survivors once in
+       solver order. Products still expand in source order under [charge]. *)
+    let add acc (m, k) =
+      MonMap.update m (function
+          | None -> Some k
+          | Some prev ->
+            let k = prev +/ k in
+            if k =/ !/0 then None else Some k) acc in
+    let rec collect (mons, cst as acc) = function
+      | Add ts -> List.fold_left collect acc ts
+      | t ->
+        let ms, c, _ = flatten_term ~charge ~cmp_v loc t in
+        List.fold_left add mons ms, cst +/ c in
+    let mons, cst = List.fold_left collect (MonMap.empty, !/0) sum in
+    List.sort (fun (m, _) (n, _) -> cmp_mon cmp_v m n) (MonMap.bindings mons),
+    cst, loc
   | Mul factors ->
     List.fold_left (fun acc t -> mul_w ~charge ~cmp_v acc (flatten_term ~charge ~cmp_v loc t))
       ([], !/1, loc) factors
@@ -477,8 +506,7 @@ let subst_mon_by_vars ~cmp_v loc eqs m =
    in [vars]. Because [cmp_v] is a strict total order, untouched terms stay
    in their normalized [cmp_mon cmp_v] order and merge once with the
    substituted terms instead of folding [sum_w] over every entry. *)
-let subst_w_opt ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w option =
-  if MonMap.is_empty eqs || vars = [] then None else
+let subst_general ~cmp_v eqs (vars, cst, loc) =
   let apply_exact (m, k) =
     match MonMap.find_opt m eqs with
     | Some w_m -> mult k w_m
@@ -494,16 +522,22 @@ let subst_w_opt ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w option =
             ([], prod_cst, loc) prod_mons in
         Some (mult k expanded)
       else None in
+  (* The result keeps the original location. Two constants need
+     neither a monomial merge nor a new span. *)
+  let combine acc term =
+    match acc, term with
+    | ([], c, _), ([], d, _) -> [], add_const c d, loc
+    | _ -> sum_w ~cmp_v acc term in
   let rec loop untouched_rev touched_acc changed = function
     | [] ->
       if not changed then None
       else if untouched_rev = [] then
         let res_vars, res_cst, _ = touched_acc in
-        Some (res_vars, res_cst +/ cst, loc)
+        Some (res_vars, add_const res_cst cst, loc)
       else
         let touched_vars, touched_cst, _ = touched_acc in
         if touched_vars = [] then
-          Some (List.rev untouched_rev, touched_cst +/ cst, loc)
+          Some (List.rev untouched_rev, add_const touched_cst cst, loc)
         else
           let res_vars, res_cst, _ =
             sum_w ~cmp_v (List.rev untouched_rev, cst, loc) touched_acc in
@@ -512,11 +546,22 @@ let subst_w_opt ~cmp_v (eqs : w_subst) (vars, cst, loc : w) : w option =
       (match expand_entry mk with
        | Some term ->
          let touched_acc =
-           if changed then sum_w ~cmp_v touched_acc term else term in
+           if changed then combine touched_acc term else term in
          loop untouched_rev touched_acc true rest
        | None ->
          loop (mk :: untouched_rev) touched_acc changed rest) in
   loop [] ([], !/0, loc) false vars
+
+let subst_w_opt ~cmp_v (eqs : w_subst) ((vars, cst, loc) as row : w) : w option =
+  if MonMap.is_empty eqs || vars = [] then None else
+  match vars with
+  | [([_] as m), k] ->
+    (match MonMap.find_opt m eqs with
+     | None -> None
+     | Some w ->
+       let vs, c, _ = mult k w in
+       Some (vs, add_const c cst, loc))
+  | _ -> subst_general ~cmp_v eqs row
 
 let subst_w ~cmp_v (eqs : w_subst) (w : w) : w =
   match subst_w_opt ~cmp_v eqs w with
@@ -569,29 +614,41 @@ let apply_sb_to_eqs ~cmp_v ~sb eqs =
   (* [solve_aux] and [solve_get_eqn] maintain reduced linear equations:
      no right-hand side in [eqs] mentions a key of [eqs]. Substitution can
      therefore introduce a key only through a right-hand side of [sb]. *)
-  let sb_rhs_hits_eqs =
+  let sb_rhs_hits_eqs = lazy (
     MonMap.exists (fun _ (mons, _, _) ->
-        List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb in
-  let popped = ref [] in
+        List.exists (fun (m', _) -> sb_touches_mon eqs m') mons) sb) in
+  (* Filter before the exact lookups. A collision costs an extra lookup.
+     A product can match either as a whole or through a single factor. *)
+  let bit = function
+    | VId (_, i) -> 1 lsl ((i land max_int) mod Sys.int_size)
+    | VNam (_, s) -> 1 lsl (Hashtbl.hash s mod Sys.int_size) in
+  let dirty = MonMap.fold (fun m _ mask ->
+      List.fold_left (fun mask v -> mask lor bit v) mask m) sb 0 in
+  let hit v = bit v land dirty <> 0 in
+  let may_touch = function [v] -> hit v | m -> List.exists hit m in
+  let popped = ref [] and changed = ref false in
   let kept =
-    MonMap.filter_map (fun m (_, _, rhs_loc as rhs) ->
-        if sb_touches_mon sb m then (
+    MonMap.filter_map (fun m (mons, _, rhs_loc as rhs) ->
+        if may_touch m && sb_touches_mon sb m then (
+          changed := true;
           let full = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs in
           let sub = subst_w ~cmp_v sb full in
           if not (zero_p sub) then popped := sub :: !popped;
           None)
+        else if not (List.exists (fun (m', _) -> may_touch m') mons) then Some rhs
         else
           match subst_w_opt ~cmp_v sb rhs with
           | None -> Some rhs
           | Some rhs' ->
-            if displaced ~cmp_m ~check_keys:(sb_rhs_hits_eqs || w_has_nonlinear rhs)
+            changed := true;
+            if displaced ~cmp_m ~check_keys:(Lazy.force sb_rhs_hits_eqs || w_has_nonlinear rhs)
                 ~is_key:(sb_touches_mon eqs) m rhs' then (
               let sub = sum_w ~cmp_v ([m, !/(-1)], !/0, rhs_loc) rhs' in
               if not (zero_p sub) then popped := sub :: !popped;
               None)
             else Some rhs')
       eqs in
-  kept, !popped
+  (if !changed then kept else eqs), !popped
 
 let subst_one ~cmp_v (m, w) arg =
   let sb = MonMap.singleton m w in
