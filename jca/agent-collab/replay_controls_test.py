@@ -463,6 +463,47 @@ with TemporaryDirectory() as tmp:
     assert len(differing) == 1 and any("no OCaml export" in d for d in differing[0]["differences"]), differing
 
 
+def test_ocaml_attribution(work, compiler):
+    driver = work / "attribution_driver.py"
+    driver.write_text('''"""Run file and stdin probes against successive exports of the same path."""
+import replay_support
+replay_support.guard(__name__, __file__, revision="abcdef0", compiler="positional")
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def check_ocaml(args, **kwargs):
+    subprocess.run(["ocaml", "-noinit", *args], check=True, capture_output=True,
+                   text=True, timeout=15, **kwargs)
+
+
+with TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    check_ocaml(["-stdin"], input="let () = ()\\n")
+    for name in ("alpha", "alpha", "beta"):
+        source = work / f"{name}.gadt"
+        source.write_text("ok\\n", encoding="utf-8")
+        export = work / f"{name}_export.ml"
+        subprocess.run([sys.argv[1], "-overwrite_ml", "-ml_file", export, source],
+                       check=True, capture_output=True, timeout=10)
+        check_ocaml([export.name], cwd=work)
+        check_ocaml(["-stdin"], input=export.read_text(encoding="utf-8"))
+    check_ocaml(["alpha_export.ml"], cwd=work)
+''', encoding="utf-8")
+    res = run_cli(["--compiler", str(compiler), "--json", str(driver)])
+    assert res.returncode == 0, res.stdout + res.stderr
+    data = json.loads(res.stdout)
+    runs = data["ocaml_runs"]
+    assert all(run["returncode"] == 0 for run in runs), runs
+    assert [(run["stdin"], run["compile_index"]) for run in runs] == [
+        (True, None), (False, 1), (True, 1), (False, 2), (True, 2),
+        (False, 3), (True, 3), (False, 2),
+    ], runs
+    assert [run["compiler"] for run in runs] == [None] + [str(compiler.resolve())] * 7, runs
+
+
 def test_fail_closed_errors(work, compiler, fixed_driver):
     # Missed target (nonexistent program) -> exit 2 with observed compiles named.
     res = run_cli([
@@ -677,11 +718,13 @@ print("fixture=" + fixture)
     # passing a repository-relative driver path from repo root.
     driver.write_text(FIXED_DRIVER, encoding="utf-8")
     log_dir = work / "logs"
+    compiler_alias = work / "compiler_alias"
+    compiler_alias.symlink_to(compiler)
     res = subprocess.run(
         [
             sys.executable,
             str(collab / "replay_controls.py"),
-            "--compiler", str(compiler),
+            "--compiler", str(compiler_alias),
             "--mode", "reject",
             "--program", "alpha",
             "--option", "-overwrite_ml",
@@ -698,6 +741,11 @@ print("fixture=" + fixture)
     base_data, wt_data = json.loads(res.stdout)
     assert base_data["label"].startswith("base:"), base_data["label"]
     assert wt_data["label"] == "worktree", wt_data["label"]
+    for data, indexes in ((base_data, [3, 2]), (wt_data, [3, 3])):
+        assert data["compiler"] == str(compiler.resolve()), data
+        assert [(run["compile_index"], run["compiler"]) for run in data["ocaml_runs"]] == [
+            (index, data["compiler"]) for index in indexes
+        ], data["ocaml_runs"]
 
     # Base: appends to alpha.ml after beta compiled, charging a spurious ocaml failure to beta.
     assert len(base_data["ml_writes"]) == 1 and base_data["ml_writes"][0]["mode"] == "a", base_data["ml_writes"]
@@ -2087,6 +2135,7 @@ def main():
         fixed_driver.write_text(FIXED_DRIVER, encoding="utf-8")
 
         test_modes_and_targeting(work, compiler, fixed_driver)
+        test_ocaml_attribution(work, compiler)
         test_fail_closed_errors(work, compiler, fixed_driver)
         test_audit_hook(work, compiler)
         test_check_timeout_and_strict(work, compiler, fixed_driver)
@@ -2099,7 +2148,7 @@ def main():
 
     print(
         "Injected-failure controls pass on all six modes, option targeting, "
-        "fail-closed misses, .ml write auditing, ocaml counting, and git-archive base comparisons."
+        "fail-closed misses, .ml write auditing, ocaml attribution, and git-archive base comparisons."
     )
 
 
