@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -40,7 +41,7 @@ test (match 0 with _ when 0 <= 1 -> True | _ -> True)
 
     def test_written_maximum(self):
         site, = gh.probe("baseline", ROW, MAXIMUM)
-        self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("accepted", "b <= a"))
+        self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("accepted", "b <= a", None))
 
     def test_only_complete_programs_need_the_solver(self):
         row = ["example", "sprint", "-check_solver missing-guard-solver", "", ""]
@@ -65,7 +66,28 @@ let f : ∀n. Integer n → Integer 0 = function
   | _ -> 0
 """.encode()
         site, = gh.probe("baseline", ROW, source)
-        self.assertEqual(gh.evaluate_site(ROW, source, site), ("index_only", None))
+        self.assertEqual(gh.evaluate_site(ROW, source, site), ("index_only", None, None))
+
+    def test_unavailable_explanations(self):
+        reasons = ['one\tline\n"with quotes"', "another reason", 'one\tline\n"with quotes"']
+        steps = [[0, 1, "if"], [1, 2, "when"], [2, 3, "eif"]]
+        reports = [
+            {"holes": [{"status": "unavailable", "goal": reason,
+                        "start": {"offset": a + 1}, "end": {"offset": a + 2}}]}
+            for (a, _, _), reason in zip(steps, reasons)
+        ]
+        output = io.StringIO()
+        with (patch.object(gh, "probe", side_effect=[steps, *reports]),
+              patch.object(Path, "read_bytes", return_value=b"abc"),
+              contextlib.redirect_stdout(output)):
+            gh.run([ROW], jobs=1)
+        header, baseline, *sites, _, _, tally, _ = output.getvalue().splitlines()
+        self.assertEqual(header.split("\t")[-1], "unavailable_reason")
+        self.assertEqual(baseline.split("\t")[-1], "")
+        self.assertEqual(
+            [json.loads(site.split("\t")[-1]) for site in sites], reasons)
+        self.assertEqual(json.loads(tally.removeprefix("# unavailable reasons ")),
+                         {reasons[0]: 2, reasons[1]: 1})
 
     def test_flags_and_baseline(self):
         source = """datatype Seed
@@ -108,7 +130,7 @@ let at_zero = only (Pick 0)
             with self.assertRaisesRegex(ValueError, "unexpected replacement"):
                 gh.evaluate_site(ROW, MAXIMUM, site)
             guard.update(replacement=None, else_status="undecided")
-            self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("undecided", None))
+            self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("undecided", None, None))
 
 
 if __name__ == "__main__":
