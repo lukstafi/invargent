@@ -39,6 +39,7 @@ Permanent constraint generation, strategy controls, contracts, and cyclic-value 
 - {{:../invargent_infer@c32d1b4d57ae/GuardBudget/index.html}[GuardBudget]} — Guarded-search work budget, active hooks, and row/fuel limits shared across searches.
 - {{:../invargent_infer@c32d1b4d57ae/Proposer/index.html}[Proposer]} — Proposer interface and single strategy driver.
 - {{:../invargent_infer@c32d1b4d57ae/Contract/index.html}[Contract]} — Rigid written-scheme checking, counterexample-certified entailment, and refusal reports.
+- {{:../invargent_infer@c32d1b4d57ae/HoleObs/index.html}[HoleObs]} — Replay of call and constructor requirements for typed holes.
 - {{:../invargent_infer@c32d1b4d57ae/Infer/index.html}[Infer]} — Constraint generation, normalization, and per-item inference driver.
 - {{:../invargent_infer@c32d1b4d57ae/Cycles/index.html}[Cycles]} — Cyclic-value invariant strategies and numeric cycle guards.
 

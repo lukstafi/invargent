@@ -43,6 +43,7 @@
   GuardBudget
   Proposer
   Contract
+  HoleObs
   Infer
   Cycles)
  (libraries invargent_shared num))
