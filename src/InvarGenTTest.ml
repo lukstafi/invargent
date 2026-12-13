@@ -6212,10 +6212,10 @@ test (let p = run 3 (S (S Z)) in observe p)
               (Source "right-hand side of let rec g is not a value")
               "datatype Tag : num\ndatacons A : Tag (0)\ndatacons B : Tag (1)\n\
                let f = match A with\n  | B -> let rec g = assert false in 0\n  | A -> 0"));
-      "lookup audit: Search.Make.solve registers chiK_anchor from negative branch" >:: (fun () ->
+      "lookup audit: Search.Make.prepare registers chiK_anchor from negative branch" >:: (fun () ->
         assert_rejects "efunction paired with assert false" Reachable_assert
           "let f = (efunction | x -> 0, assert false)");
-      "lookup audit: Search.Make.solve keeps predicates without a negative branch" >:: (fun () ->
+      "lookup audit: Search.Make.prepare keeps predicates without a negative branch" >:: (fun () ->
         let gamma, annot = infer_source
             "let f = efunction | x -> runtime_failure \"boom\"\nlet g = let y = 1 in y" in
         Checker.check_program annot;
@@ -12744,8 +12744,8 @@ let check_half : ∀x. Num x → Bool = fun x ->
            let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
            let saved_flags = Defs.save_solver_flags () in
            Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
-               (* Skip item-level replays so this pins one [Search.Make.solve]
-                  call in a few seconds; each replay runs a fresh [start]. *)
+               (* Each item-level replay opens a new search session. Skip
+                  those replays to pin the limit within one session. *)
                Strategy.without ["affine_retry"; "joint_retry"] (fun () ->
                    let check ~limit ~expect_retry ~expect_timeout_pass =
                      let flag, trace =

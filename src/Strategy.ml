@@ -68,7 +68,7 @@ let value_patterns = define "value_patterns"
 let exclude_bands = define "exclude_bands"
     "call proposal: open a call's result outside the observed guard bands"
 
-(* Whole-search retries in [SearchReplays] and passes of [Search.Make.solve]. *)
+(* Whole-search retries in [SearchReplays] and passes of [Search.Make.run]. *)
 let call_inputs = define "call_inputs"
     "retry the search with samples of the inputs at result openings"
 let guardless_callers = define "guardless_callers"

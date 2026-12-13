@@ -54,9 +54,9 @@
       failed item under [Probe_boundaries] after [Prove_complements] recorded
       an ambiguous comparison. [remaining_comparison] needs the
       constraint-generation context built during that replay.
-    - {!unsplit_retry} ([NumSort.abd]): replays a failed split abduction
-      ([!split = true]) from the original unsplit branches. The unsplit search
-      is itself the retry, with no pre-retry proposal.
+    - {!unsplit_retry} ([NumSort.Make.run_abd_core]): replays a failed split
+      abduction ([!split = true]) from the original unsplit branches. The
+      unsplit search is itself the retry, with no pre-retry proposal.
     - {!keep_discarded_retry} ([NumAbdBranches.abd_branches]): replays abduction with
       [discard_dead = false] when [check_discarded] raises [Contradiction].
       The retry search is itself the proposal.
@@ -71,20 +71,20 @@
       [Check_assertion_goals]
       intervened (a work charge was refused, a required-projection stop fired,
       or a subsequent separator check was skipped), including when
-      [NumAbdBranches.strict_deadcode_unsat] catches [Guard_search_limit] locally or when
-      candidate checking later aborts with [Undecided]. A fourth separator
-      row-cap hit with no subsequent skipped check does not count as an
-      intervention.
+      [strict_deadcode_unsat] in [NumAbdBranches.abd_branches] catches
+      [Guard_search_limit] locally or when candidate checking later aborts with
+      [Undecided]. A fourth separator row-cap hit with no subsequent skipped
+      check does not count as an intervention.
     - {!hidden_witness_bounds} ([NumAbdSimple.abd_simple]): marks reach if its
       monotonic probe has a work charge refused (including its first positive
       charge, with no prior successful debit) or debits the active guard budget
       and a later charge is refused ([Guard_search_limit]), even when witness
       completion itself returned [None].
-    - {!fixed_for_retry} ([NumSort.abd]): marks reach if constant discovery has a
-      work charge refused (including its first positive charge, with no prior
-      successful debit) or debits the active guard budget and a later charge is
-      refused ([Guard_search_limit]), even when no global or local constants
-      were found.
+    - {!fixed_for_retry} ([NumSort.Make.run_abd_core]): marks reach if constant
+      discovery has a work charge refused (including its first positive charge,
+      with no prior successful debit) or debits the active guard budget and a
+      later charge is refused ([Guard_search_limit]), even when no global or
+      local constants were found.
     - {!recover_caller} ([NumAbdBranches.abd_branches]): marks reach if
       [recover_caller_bound] raises [Projection_limit], has a work charge
       refused (including its first positive charge, with no prior successful
@@ -144,7 +144,7 @@ val boundary_probes : t
 val value_patterns : t
 val exclude_bands : t
 
-(** {1 Whole-search retries in [SearchReplays] and passes of [Search.Make.solve]} *)
+(** {1 Whole-search retries in [SearchReplays] and passes of [Search.Make.run]} *)
 
 val call_inputs : t
 val guardless_callers : t
