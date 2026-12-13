@@ -430,8 +430,10 @@ class CompareTest(unittest.TestCase):
     def test_reference_target_difference_and_legacy_results(self):
         header = "program,flags,fixture_sha256,signature_sha256,expected_type"
         row = f"p,,{'a' * 64},{'b' * 64}"
-        before = f"{header},reference_target\n{row},no,p.gadti.target\n"
-        after = f"{header},reference_target\n{row},yes,p_annotated.gadti.target\n"
+        ref_header = f"{header},reference_target,reference_sha256"
+        digest = "c" * 64
+        before = f"{ref_header}\n{row},no,p.gadti.target,{digest}\n"
+        after = f"{ref_header}\n{row},yes,p_annotated.gadti.target,{digest}\n"
 
         proc = self.compare(before, after)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -442,8 +444,29 @@ class CompareTest(unittest.TestCase):
 
         proc = self.compare(f"{header}\n{row},yes\n", after)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("Rerun-only columns: reference_target", proc.stdout)
+        self.assertIn("Rerun-only columns: reference_sha256, reference_target", proc.stdout)
         self.assertIn("non-timing differences: 0.", proc.stdout)
+
+    def test_reference_target_only_difference(self):
+        header = ("program,flags,fixture_sha256,signature_sha256,expected_type,"
+                  "reference_sha256,reference_target")
+        row = f"p,,{'a' * 64},{'b' * 64},yes,{'c' * 64}"
+        proc = self.compare(f"{header}\n{row},p.gadti.target\n",
+                            f"{header}\n{row},p_annotated.gadti.target\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("input changed: reference_target "
+                      "('p.gadti.target' -> 'p_annotated.gadti.target')", proc.stdout)
+
+    def test_reference_sha256_only_difference(self):
+        header = ("program,flags,fixture_sha256,signature_sha256,expected_type,"
+                  "reference_target,reference_sha256")
+        row = f"p,,{'a' * 64},{'b' * 64},no,p.gadti.target"
+        before, after = "c" * 64, "d" * 64
+        proc = self.compare(f"{header}\n{row},{before}\n",
+                            f"{header}\n{row},{after}\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"input changed: reference_sha256 ({before!r} -> {after!r})",
+                      proc.stdout)
 
     def test_recognized_timings_and_effective_flags(self):
         baseline = (
@@ -1003,7 +1026,7 @@ class ResultsMarkdownTest(unittest.TestCase):
 
 
 class ResultsSignatureTest(unittest.TestCase):
-    def test_results_csv_records_normalized_inferred_signature(self):
+    def test_results_csv_records_normalized_inferred_signature_and_reference_provenance(self):
         signature = b" \nval f :\n\tInteger  0\n"
         digest = evaluate.signature_sha256("val f : Integer 0")
         outcomes = {
@@ -1052,6 +1075,13 @@ class ResultsSignatureTest(unittest.TestCase):
         self.assertEqual(rows["moving_floor"]["invargent"], "timeout")
         self.assertEqual(rows["moving_floor"]["reference_target"], "")
         self.assertEqual(rows["moving_floor"]["signature_sha256"], "")
+
+        for name, row in rows.items():
+            with self.subTest(program=name):
+                target = row["reference_target"]
+                path = Path(evaluate.EXAMPLES) / target
+                expected = hashlib.sha256(path.read_bytes()).hexdigest() if target else ""
+                self.assertEqual(row["reference_sha256"], expected)
 
 
 class ToolchainTest(unittest.TestCase):

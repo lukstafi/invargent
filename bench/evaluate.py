@@ -1509,8 +1509,11 @@ def evaluate(row, args, solvers):
             if reference is None and not os.path.exists(target):
                 res["expected_type"] = "no target"
             else:
-                expected = read_text(target, newline="")
+                with open(target, "rb") as f:
+                    reference_bytes = f.read()
+                expected = reference_bytes.decode("utf-8")
                 res["reference_target"] = os.path.basename(target)
+                res["reference_sha256"] = hashlib.sha256(reference_bytes).hexdigest()
                 res["expected_type"] = ("yes" if signature is not None and
                                         signature_tokens(signature) ==
                                         signature_tokens(expected) else "no")
@@ -2639,7 +2642,7 @@ def toolchain(solvers=None, *, compiler=None, revision=None, ocaml_version=None,
 ANSWER_CHECK_FIELDS = ("answer_solves", "answer_solves_int",
                        "any_answer_solves", "any_answer_solves_int")
 COLUMNS = ["program", "tier", "invargent", "infer_time", "expected_type", "reference_target",
-           "signature_sha256", "annotations", "predicates", "rules", "queries",
+           "reference_sha256", "signature_sha256", "annotations", "predicates", "rules", "queries",
            "existential", "quantified", "answer_solves", "answer_solves_time",
            "answer_solves_int", "answer_solves_int_time",
            "dsolve_annotation_lines", "liquidhaskell_annotation_lines"]
