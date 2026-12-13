@@ -47,11 +47,9 @@ The other outcomes are a refusal by the value restriction~(\S\ref{sec:types}), a
 \paragraph{Toolchain}
 The benchmark driver builds the tool, runs the programs and solvers, and writes the data for the tables.
 The results here are from commit \texttt{\NResultsCommit} on \NResultsDate, on an \NResultsMachine{} machine, with Z3 \NZthreeVersion{}, Eldarica \NEldaricaVersion{} and Golem \NGolemVersion.
-A second-machine run at the same commit \texttt{2bccc11} on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every non-timing field across all 1,195 paired rows of the four tables.
-That agreement covers every verdict, normalized signature digest, Horn export count, and CHC solver outcome across the 250 manifest programs, every outcome and signature across the 61 floor-division rows, every solver verdict, entry-clause comparison, answer check, and prediction across the 126 unconstrained-entry problems, and all 758 ablation rows (250 default runs and 508 non-default cells).
-The expected-type checks also agree at that revision.
-The two comparisons against annotated siblings reported below were made afterward.
-Manifest runs taking at least 1\,s take a median 1.04 times as long on Linux (0.88--1.12$\times$).
+A second-machine run at the same commit on an AMD Ryzen AI Max+ 395 running Ubuntu Linux (x86\_64, 32 cores) reproduces every non-timing field across all 1,177 paired rows of the four tables.
+That agreement covers every verdict, expected-type check, normalized signature digest, Horn export count, and CHC solver outcome across the 250 manifest programs, every outcome and signature across the 61 floor-division rows, every solver verdict, entry-clause comparison, answer check, and prediction across the 126 unconstrained-entry problems, and all 740 ablation rows (250 default runs and 490 non-default cells).
+Manifest runs taking at least 1\,s on the Mac take a median 1.01 times as long on Linux (0.87--1.12$\times$).
 
 \subsection{Q1: Coverage}
 
