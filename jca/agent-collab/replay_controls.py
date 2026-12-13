@@ -6,11 +6,10 @@ audit hook, counts `ocaml` runs through a PATH shim, and can compare the current
 worktree against a git base revision extracted with `git archive` in one command.
 
 OCaml attribution follows direct Python subprocess argv launches in the same thread.
-A script probe (`ocaml [-noinit] FILE.ml`) is linked to the latest compile attempt
-for that output path. A stdin probe (`ocaml [-noinit] -stdin`) is linked to the
-thread's latest compile attempt. The link describes the driver's check, even if the
-compile failed or an injection removed the output. The harness does not inspect
-stdin contents or infer links across threads, shell calls, or alternate compilers.
+A script probe (`ocaml [-noinit] FILE.ml`) matches the latest compile attempt for that
+output path, even if the compile failed or an injection removed the output. For a
+stdin probe the harness records the thread's latest compile attempt as a hint.
+It leaves stdin contents, shell calls, and alternate compilers untracked.
 
 Modes (`--mode`):
 - `none`: observe compiles, `ocaml` runs, and writable `.ml` opens without injecting.
@@ -162,31 +161,29 @@ def _audit(event, args):
 
 
 class _TrackedPopen(subprocess.Popen):
-    def __init__(self, args, *rest, **kwargs):
-        if (rest or kwargs.get("shell") or kwargs.get("executable")
-                or not isinstance(args, (tuple, list)) or not args):
-            super().__init__(args, *rest, **kwargs)
-            return
-        executable = _path_str(args[0]) or ""
+    def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None,
+                 stderr=None, preexec_fn=None, close_fds=True, shell=False, cwd=None,
+                 env=None, *rest, **kwargs):
+        argv = args if isinstance(args, (tuple, list)) else ()
+        command = (_path_str(argv[0]) or "") if argv else ""
+        direct = not shell and executable is None
         previous = getattr(_launch, "compile_token", "")
-        if os.path.basename(executable) == "ocaml":
-            env = dict(os.environ if kwargs.get("env") is None else kwargs["env"])
-            env[_COMPILE_TOKEN] = previous
-            kwargs["env"] = env
-        elif any((_path_str(arg) or "").endswith(".gadt") for arg in args[1:]):
-            cwd = _path_str(kwargs.get("cwd")) or os.getcwd()
-            if os.path.realpath(os.path.join(cwd, executable)) != _COMPILER_WRAPPER:
-                _launch.compile_token = ""
-                super().__init__(args, **kwargs)
-                return
-            token = uuid.uuid4().hex
-            env = dict(os.environ if kwargs.get("env") is None else kwargs["env"])
-            env.update({_COMPILE_TOKEN: token, _PREVIOUS_TOKEN: previous})
-            kwargs["env"] = env
-            super().__init__(args, **kwargs)
+        token = ""
+        if os.path.basename(command) == "ocaml":
+            if direct:
+                env = dict(os.environ if env is None else env)
+                env[_COMPILE_TOKEN] = previous
+        elif any((_path_str(arg) or "").endswith(".gadt") for arg in argv[1:]):
+            _launch.compile_token = ""
+            workdir = _path_str(cwd) or os.getcwd()
+            if direct and os.path.realpath(os.path.join(workdir, command)) == _COMPILER_WRAPPER:
+                token = uuid.uuid4().hex
+                env = dict(os.environ if env is None else env)
+                env.update({_COMPILE_TOKEN: token, _PREVIOUS_TOKEN: previous})
+        super().__init__(args, bufsize, executable, stdin, stdout, stderr, preexec_fn,
+                         close_fds, shell, cwd, env, *rest, **kwargs)
+        if token:
             _launch.compile_token = token
-            return
-        super().__init__(args, **kwargs)
 
 
 if _LOG_PATH:
@@ -877,7 +874,7 @@ def _run_ocaml_shim(state_dir, argv):
     real_ocaml = config["real_ocaml"]
     token = os.environ.pop("JCA_CONTROL_COMPILE_TOKEN", "")
     probe = next((arg for arg in argv if arg != "-noinit"), "")
-    script = os.path.realpath(probe) if probe.endswith(".ml") else None
+    script = os.path.realpath(probe) if probe.endswith(".ml") and not probe.startswith("-") else None
     lock_path = state_dir / "ocaml.lock"
     seq_path = state_dir / "ocaml_seq.txt"
     log_path = state_dir / "ocaml.jsonl"
@@ -891,7 +888,7 @@ def _run_ocaml_shim(state_dir, argv):
                 "kind": "start",
                 "id": call_id,
                 "argv": list(argv),
-                "stdin": probe == "-stdin",
+                "stdin": "-stdin" in argv,
                 "compile_token": token,
                 "script_path": script,
             })
@@ -956,14 +953,18 @@ def _attribute_ocaml_runs(compiles, ocaml_runs, compiler):
     for run in ocaml_runs:
         token = run.pop("compile_token")
         script = run.pop("script_path")
+        uses_stdin = run["stdin"] and script is None
         compile_index = None
-        while (run["stdin"] or script is not None) and token in launches:
+        attribution = None
+        while (uses_stdin or script is not None) and token in launches:
             index, token, output = launches[token]
-            if run["stdin"] or (script is not None and output == script):
+            if uses_stdin or output == script:
                 compile_index = index
+                attribution = "latest-compile" if uses_stdin else "output-path"
                 break
         run["compile_index"] = compile_index
         run["compiler"] = compiler if compile_index is not None else None
+        run["attribution"] = attribution
 
 
 def parse_report(stdout):
@@ -1452,7 +1453,12 @@ def format_result(result, *, show_output=False):
             Path(a).name if a.endswith(".ml") else a for a in run.get("argv", ())
         )
         origin = run["compile_index"]
-        attribution = f"compile #{origin}" if origin is not None else "unattributed"
+        if run["attribution"] == "latest-compile":
+            attribution = f"latest compile #{origin} on thread"
+        elif run["attribution"] == "output-path":
+            attribution = f"compile #{origin} by output path"
+        else:
+            attribution = "unattributed"
         lines.append(f"  #{run['id']} ocaml {args_display} -> rc={run.get('returncode')} ({attribution})")
 
     lines.append(f"Python writable .ml opens: {len(result.ml_writes)}")

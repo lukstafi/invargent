@@ -486,11 +486,16 @@ with TemporaryDirectory() as tmp:
         source = work / f"{name}.gadt"
         source.write_text("ok\\n", encoding="utf-8")
         export = work / f"{name}_export.ml"
-        subprocess.run([sys.argv[1], "-overwrite_ml", "-ml_file", export, source],
-                       check=True, capture_output=True, timeout=10)
+        command = [sys.argv[1], "-overwrite_ml", "-ml_file", export, source]
+        if name == "beta":
+            with subprocess.Popen(command, 0) as proc:
+                assert proc.wait(timeout=10) == 0
+        else:
+            subprocess.run(command, check=True, capture_output=True, timeout=10)
         check_ocaml([export.name], cwd=work)
-        check_ocaml(["-stdin"], input=export.read_text(encoding="utf-8"))
+        check_ocaml(["-I", str(work), "-stdin"], input=export.read_text(encoding="utf-8"))
     check_ocaml(["alpha_export.ml"], cwd=work)
+    check_ocaml(["-stdin"], input=(work / "alpha_export.ml").read_text(encoding="utf-8"))
 ''', encoding="utf-8")
     res = run_cli(["--compiler", str(compiler), "--json", str(driver)])
     assert res.returncode == 0, res.stdout + res.stderr
@@ -499,9 +504,10 @@ with TemporaryDirectory() as tmp:
     assert all(run["returncode"] == 0 for run in runs), runs
     assert [(run["stdin"], run["compile_index"]) for run in runs] == [
         (True, None), (False, 1), (True, 1), (False, 2), (True, 2),
-        (False, 3), (True, 3), (False, 2),
+        (False, 3), (True, 3), (False, 2), (True, 3),
     ], runs
-    assert [run["compiler"] for run in runs] == [None] + [str(compiler.resolve())] * 7, runs
+    assert [run["attribution"] for run in runs] == [None] + ["output-path", "latest-compile"] * 4, runs
+    assert [run["compiler"] for run in runs] == [None] + [str(compiler.resolve())] * 8, runs
 
 
 def test_fail_closed_errors(work, compiler, fixed_driver):
