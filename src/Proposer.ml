@@ -24,10 +24,11 @@ type 'p failure = {
 type snapshot = {
   all_ex_types : (int * Defs.loc) list;
   extype_id : int;
-  sigma_ex :
+  include_constructors : bool;
+  sigma_stacks :
     (Terms.cns_name *
      (Defs.var_name list * Terms.formula * Terms.typ list *
-      Terms.cns_name * Defs.var_name list)) list;
+      Terms.cns_name * Defs.var_name list) list) list;
 }
 
 type checked_candidate = {
@@ -92,26 +93,33 @@ let with_fits (fits : NumDefs.fits) f =
         guard_choice := prev_guard)
     f
 
-let save () =
+let save ?(include_constructors = false) () =
   let all_ex_types = !Terms.all_ex_types in
-  let sigma_ex = List.filter_map (fun (i, _) ->
-      let tag = Terms.Extype i in
-      Option.map (fun sch -> tag, sch) (Hashtbl.find_opt Terms.sigma tag))
-      all_ex_types in
-  { all_ex_types; extype_id = !Terms.extype_id; sigma_ex }
+  (* An expanded guard can register the same package more than once.
+     Save its stack once, oldest first for replay with [Hashtbl.add]. *)
+  let names =
+    if include_constructors then Terms.CNames.of_seq (Hashtbl.to_seq_keys Terms.sigma)
+    else List.fold_left (fun names (id, _) ->
+        Terms.CNames.add (Terms.Extype id) names) Terms.CNames.empty all_ex_types in
+  let sigma_stacks = Terms.CNames.fold (fun name stacks ->
+      (name, List.rev (Hashtbl.find_all Terms.sigma name)) :: stacks) names [] in
+  { all_ex_types; extype_id = !Terms.extype_id; include_constructors; sigma_stacks }
 
 let restore snap =
-  for id = snap.extype_id + 1 to !Terms.extype_id do
-    Hashtbl.remove Terms.sigma (Terms.Extype id)
-  done;
-  if !Terms.all_ex_types != snap.all_ex_types then (
-    let keep_ids = Hashtbl.create (List.length snap.all_ex_types) in
-    List.iter (fun (i, _) -> Hashtbl.replace keep_ids i ()) snap.all_ex_types;
-    List.iter (fun (i, _) ->
-        if not (Hashtbl.mem keep_ids i) then Hashtbl.remove Terms.sigma (Terms.Extype i))
-      !Terms.all_ex_types;
-    Terms.all_ex_types := snap.all_ex_types);
-  List.iter (fun (tag, sch) -> Hashtbl.replace Terms.sigma tag sch) snap.sigma_ex;
+  if snap.include_constructors then Hashtbl.clear Terms.sigma
+  else (
+    let clear name =
+      while Hashtbl.mem Terms.sigma name do Hashtbl.remove Terms.sigma name done in
+    List.iter (fun (name, _) -> clear name) snap.sigma_stacks;
+    (* A failed attempt can allocate an id before registering its package. *)
+    for id = snap.extype_id + 1 to !Terms.extype_id do
+      clear (Terms.Extype id)
+    done;
+    if !Terms.all_ex_types != snap.all_ex_types then
+      List.iter (fun (id, _) -> clear (Terms.Extype id)) !Terms.all_ex_types);
+  List.iter (fun (name, stack) ->
+      List.iter (Hashtbl.add Terms.sigma name) stack) snap.sigma_stacks;
+  Terms.all_ex_types := snap.all_ex_types;
   Terms.extype_id := snap.extype_id
 
 type driver = {

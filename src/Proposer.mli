@@ -42,10 +42,12 @@ type 'p failure = {
     [extype_id]). Owned by the driver. *)
 type snapshot
 
-(** Snapshot current existential-package registrations and [sigma] entries. *)
-val save : unit -> snapshot
+(** Save the binding stack of each registered package in [sigma].
+    [~include_constructors:true] saves the whole table for a hole
+    continuation that can introduce named constructors. *)
+val save : ?include_constructors:bool -> unit -> snapshot
 
-(** Roll back existential-package registrations and [sigma] entries to [snap]. *)
+(** Restore package registrations, the fresh id and the saved scope of [sigma]. *)
 val restore : snapshot -> unit
 
 (** Abstract handle to a tentative answer paired with the state snapshot left

@@ -7442,12 +7442,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       match !hole_diag_driver with
       | Some d -> d
       | None ->
-        (* [Hashtbl.fold] visits duplicate-key bindings newest-to-oldest, so
-           prepending into a list yields oldest-to-newest order; replaying with
-           [Hashtbl.add] restores every key's complete binding stack verbatim. *)
-        let saved_sigma = Hashtbl.fold (fun k v acc -> (k, v) :: acc) sigma [] in
         hole_saved_state :=
-          Some (Proposer.save (), saved_sigma,
+          Some (Proposer.save ~include_constructors:true (),
                 LatticeDefs.current_lattice (), Defs.save_solver_flags (),
                 !Defs.deadcode_flag, !uses_pos_assertions);
         let d = Proposer.create
@@ -7568,10 +7564,8 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       ~finally:(fun () ->
           match !hole_saved_state with
           | None -> ()
-          | Some (pkgs, saved_sigma, saved_lat, flags, dc, up) ->
-            Proposer.restore pkgs;
-            Hashtbl.clear sigma;
-            List.iter (fun (k, v) -> Hashtbl.add sigma k v) saved_sigma;
+          | Some (saved, saved_lat, flags, dc, up) ->
+            Proposer.restore saved;
             LatticeDefs.set_lattice saved_lat;
             Defs.restore_solver_flags flags;
             Defs.deadcode_flag := dc;
