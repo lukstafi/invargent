@@ -10,9 +10,9 @@ malformed row widths):
    constraint is exported as constrained Horn clauses (-horn). Recorded:
    whether the program is accepted, the time, whether the inferred
    signature is the expected one, the basename of the reference .gadti.target
-   read for that verdict, how many type annotations the source has, and the
-   SHA-256 of the completed .gadti after collapsing whitespace. For a failed
-   or timed-out run, only the exact line
+   and the SHA-256 of the bytes read for that verdict, how many type
+   annotations the source has, and the SHA-256 of the completed .gadti after
+   collapsing whitespace. For a failed or timed-out run, only the exact line
    "InvarGenT: Generated file <program>.gadti" confirms export completion.
    The reference defaults to the program's own target. Only programs in
    ANNOTATED_REFERENCES use a sibling's target, which must exist for an
