@@ -182,14 +182,47 @@ PCSat reads existential heads and returns no model for the checker. The evaluati
 
 \paragraph{Without the root preconditions}
 The entry clauses hand the solver the part of our answer that \S\ref{sec:horn} argues a satisfiability solver cannot produce.
-\pending{Export with entries from every input (\texttt{-horn\_entry any}) and report how many of the \NAllChc{} problems become unsatisfiable. That number is the count of programs whose roots need a precondition, and it measures what the entry clauses contribute.}
+To measure what those clauses contribute, we re-export the \NEntryAnyAllProblems{} ordinary CHC problems with at least one predicate under \texttt{-horn\_entry any}, which starts every root from all inputs, and run all \NEntryAnySolvers{} solver configurations (\NEntryAnySolverNames) with a \NEntryAnyChcTimeoutSec{}\,s limit per solver.
+Removing the inferred root preconditions changes the entry clauses, up to bound-variable renaming, on \NEntryAnyAllDiffer{} problems: \NEntryAnyDsolveDiffer{} in DSolve (including \NEntryAnyMainDiffer{} of the \NEntryAnyMainProblems{} ordinary CHC whole DSolve benchmarks), \NEntryAnyGadtDiffer{} in GADT, and \NEntryAnySprintDiffer{} in Sprint.
+Under \texttt{-horn\_entry any}, at least one configuration reports \textsf{unsat} on \NEntryAnyAllUnsatSome{} problems, and every configuration reports \textsf{unsat} on \NEntryAnyAllUnsatAll{} (\NEntryAnyDsolveUnsatAll{} DSolve, \NEntryAnyGadtUnsatAll{} GADT, and \NEntryAnySprintUnsatAll{} Sprint, including \NEntryAnyMainUnsatAll{} of the \NEntryAnyMainProblems{} ordinary CHC whole DSolve benchmarks).
+
+An \textsf{unsat} report differs from a checked solution: it comes with no certificate that \tool verifies.
+Two cross-checks still anchor the reports on these problems.
+First, for \NEntryAnyUnsatConfirmed{} of the \NEntryAnyAllUnsatSome{} problems with an \textsf{unsat} report under \texttt{any}, a checked solution satisfies the default clauses on a reading where a solver reports \textsf{unsat} under \texttt{any}.
+Second, on the default index sorts, \tool's own answer solves the default clauses and fails only at entry clauses under \texttt{any} on \NEntryAnyAllAnswerStops{} problems.
+By contrast, \NEntryAnyAllSatChecked{} problems have a solution under \texttt{any} from at least one solver that passes \tool's check (\NEntryAnySolverSatBreakdown), while every configuration leaves \NEntryAnyAllUndecided{} undecided (\NEntryAnyUndecidedList).
 
 \subsection{Q5: Which strategies matter}
 \label{sec:ablation}
 
 \S\ref{sec:strategies} said that the search has more than twenty proposal strategies and that we would not defend them one by one.
 An ablation tells which of them a reader needs to believe in.
-\pending{Give each strategy a switch. For each program, rerun with each strategy that its default run reached switched off, and with all of them off, with the checker off so that only the search is measured. Report, per strategy, the programs that reach it and the programs whose outcome changes; and per tier, the number of programs accepted with every strategy off. The search is deterministic for fixed input and options, which this experiment checks first. Expected finding, to be confirmed or refuted: the DSolve and GADT tiers depend on the main loop and the abduction retries, and the remaining strategies matter only in the Sprint tier.}
+We assign each of the \NAblationStrategies{} proposal strategies and internal retries a switch (\texttt{-disable}), alongside \texttt{-no\_cycles} for the cyclic-value plugin and \texttt{-disable all} to switch every strategy off at once.
+Each of the \NAblationAllPrograms{} manifest programs runs first with defaults and \texttt{-no\_check} under a \NAblationTimeoutSec{}\,s wall-clock limit, recording which strategies the search reaches.
+Running without the checker isolates the search from solver load sensitivity.
+Every program whose default run finishes is then rerun with each reached strategy disabled in turn, with \texttt{-no\_cycles} where cyclic strategies apply, and with \texttt{-disable all}, comparing its verdict and normalized signature against its default run.
+Every cell that differs from the default run is rerun alone to check determinism: across \NAblationNondefaultCells{} non-default cells, \NAblationUnstableSummary{} and the number of killed cells is \NAblationKilledCells{}.
+Default runs record \NAblationAllDefaultTimeout{} timeouts and \NAblationAllDefaultKilled{} killed runs, so \NAblationAllAblated{} programs enter the ablation.
+
+Across all \NAblationAllAblated{} ablated programs, \NAblationAllUnchanged{} keep the same verdict and signature in every ablation cell, and \NAblationAllChanged{} change in at least one cell: \NAblationDsolveChanged{} of \NAblationDsolveAblated{} in DSolve, \NAblationGadtChanged{} of \NAblationGadtAblated{} in GADT, and \NAblationSprintChanged{} of \NAblationSprintAblated{} in Sprint.
+With every strategy switched off (\texttt{-disable all}), the search still accepts \NAblationAllAllOffAccepted{} of the \NAblationAllDefaultAccepted{} default-accepted programs (\NAblationAllAllOffSameAccepted{} with the same signature and \NAblationAllAllOffOtherType{} with another signature): \NAblationDsolveAllOffAccepted{} of \NAblationDsolveDefaultAccepted{} in DSolve (\NAblationDsolveAllOffSameAccepted{} unchanged and \NAblationDsolveAllOffOtherType{} with another signature), \NAblationGadtAllOffAccepted{} of \NAblationGadtDefaultAccepted{} in GADT, and \NAblationSprintAllOffAccepted{} of \NAblationSprintDefaultAccepted{} in Sprint.
+Among the \NAblationMainPrograms{} whole DSolve benchmarks, \NAblationMainUnchanged{} stay unchanged across every ablation, with \NAblationMainChanged{} changed (\NAblationMainChangedList).
+
+The per-strategy rows test the hypothesis that DSolve and GADT depend only on the main loop and numeric-abduction retries, leaving the remaining strategies to the Sprint tier.
+That prediction is too narrow: DSolve also depends on \texttt{hidden\_\allowbreak witness\_\allowbreak bounds}, which completes and rounds scaled linear premise bounds on hidden witnesses rather than retrying a failed abduction.
+A weaker tier boundary holds: every individually disabled strategy that changes a DSolve or GADT program lives inside numeric abduction.
+The \NAblationNonAbductionStrategies{} strategies outside numeric abduction change \NAblationNonAbductionOutsideSprintChanged{} DSolve or GADT programs.
+Only \NAblationStrategiesOutsideSprint{} of the \NAblationStrategies{} strategies change any program outside Sprint, both inside numeric abduction.
+First, \texttt{hidden\_\allowbreak witness\_\allowbreak bounds} is reached by \NAblationHwbReached{} programs and changes \NAblationHwbChanged{} (\NAblationHwbDsolveChanged{} in DSolve).
+In DSolve, disabling it turns \NAblationHwbDsolveRejects{} to rejection, \NAblationHwbDsolveTimeout{} to a \NAblationTimeoutSec{}\,s timeout (including \NAblationHwbDsolveTimeoutFromRejects{} whose default run already rejects), and \NAblationHwbDsolveOtherType{} to a different signature.
+Second, \texttt{fixed\_\allowbreak for\_\allowbreak retry} is reached by \NAblationFixedForReached{} programs and changes \NAblationFixedForChanged{} (\NAblationFixedForChangedList{}, \NAblationFixedForGadtChanged{} in GADT), with \NAblationFixedForGadtTimeout{} hitting the \NAblationTimeoutSec{}\,s timeout in GADT when disabled alone (\NAblationGadtAllOffTimeout{} in GADT under \texttt{-disable all}).
+The other two abduction retries, \texttt{unsplit\_\allowbreak retry} (\NAblationUnsplitReached{} reached, \NAblationUnsplitChanged{} changed) and \texttt{keep\_\allowbreak discarded\_\allowbreak retry} (\NAblationKeepDiscardedReached{} reached, \NAblationKeepDiscardedChanged{} changed), change \NAblationUnsplitSprintChanged{} and \NAblationKeepDiscardedSprintChanged{} in Sprint.
+Of the \NAblationStrategies{} strategies, \NAblationStrategiesReached{} are reached (\NAblationStrategiesUnreached{} unreached) and \NAblationStrategiesChanged{} change at least one program (\NAblationStrategiesUnneeded{} reached but unneeded), while \NAblationOnlyAllOff{} programs (\NAblationOnlyAllOffList) change only under \texttt{-disable all}, where strategies cover for one another.
+Within Sprint, the largest clusters are the guard-erasure family (\texttt{guard\_\allowbreak erasure}, reaching \NAblationGuardErasureReached{} and changing \NAblationGuardErasureChanged{} programs, together with its nested comparison and band strategies), \texttt{recover\_\allowbreak caller} (\NAblationRecoverCallerReached{} reached, \NAblationRecoverCallerChanged{} changed), \texttt{call\_\allowbreak inputs} (\NAblationCallInputsReached{} reached, \NAblationCallInputsChanged{} changed), and the cyclic-value plugin (\texttt{-no\_cycles}, tested on \NAblationNoCyclesTested{} and changing \NAblationNoCyclesChanged{}).
+
+The ablation counts are scoped to the \NAblationTimeoutSec{}\,s per-program wall-clock limit and to runs without the checker.
+Across the \NAblationNondefaultCells{} non-default cells, \NAblationTimeoutSummary{} \NAblationHwbTimeout{} under \texttt{hidden\_\allowbreak witness\_\allowbreak bounds}, \NAblationAllAllOffTimeout{} under \texttt{-disable all}, and \NAblationOtherTimeoutCells{} in other single-strategy cells (\NAblationOtherTimeoutList).
+\NAblationTimeoutCaveat{}
 
 \subsection{Threats to validity}
 \label{sec:threats}
