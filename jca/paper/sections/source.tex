@@ -446,8 +446,46 @@ with alien subterms alone---unconditional shape branches in 47, of which 6 are
 pure type-only single-case matches, and existential packages or recursive
 calls).
 
-\pending{E2, certificate search. Run the strategy search of
-\cref{prop:certificate} on the one-implication instances found in E1.}
+We ran certificate search and verification over all 189 exported records on the
+same pinned manifest (\code{bench/results/certificate\_search/}), comparing the
+strategy criterion of \cref{sec:one} with Lean's executable decision procedure
+(\code{JCA.Decision.Syntax.Problem.solve}) and shared-graph verifier
+(\code{JCA.DAG.check} and \code{JCA.DAG.Family.verify}). All 12 records in
+E1's one-implication scope (1 direct strict and 11 after stripping a single
+outermost non-recursive predicate anchor, with every omitted instantiation stub
+confirmed via \code{ShapeProbe} to bind a fresh existential variable under the
+same predicate) have empty equation premises and purely existential ($\exists^*$)
+effective prefixes (63 coordinates and 54 conclusion equations across 10
+programs). On this fragment \cref{lem:strategy} reduces certificate search to
+unifying the conclusion equations and grounding residual variables consistently.
+All 12 yield checked witnesses validated independently against the original
+equations, accepted by \code{JCA.DAG.check} directly on E1's term graph, and
+matched by \code{Problem.solve}, with shared strategy graphs of $1$ to $6$ nodes
+against the \cref{prop:certificate} bounds $K$ of $15\,929$ to
+$344\,885\,694$ (using the graph table size $m$ and full-signature maximum arity
+$r$, up to $r = 4$). One anchor-stripped item
+(\code{diverging\_result::item1:diverge::def}) admits a checked finite-tree
+certificate even though InvarGenT rejects the program afterwards under the ML
+value restriction, which lies outside the first-order constraint language.
+Six further pure type-only single-case matches (five \code{snd} definitions and
+\code{non\_outsidein\_rx::item3:rx::cond2}, which keep E1's
+\code{requires\_translation} tag) have non-empty pattern-match premises over an
+$\exists^*\forall^*$ prefix in the three-block input-only fragment of
+\code{Two.blocks\_iff} and an unconditional shape branch mentioning only initial
+data. Checked directly as two-row families on E1's shared term graph via
+\code{JCA.DAG.Family.verify} (which implies \code{HasPrefixAnswer} through
+\code{Family.certificate} and \code{Common.ordinary}), all 6 yield checked
+5-node witnesses matched by \code{Problem.solve} on the folded constraints.
+The remaining 171 records are excluded (163 with multi-sort or alien terms,
+including both component exports, and 8 pure-type items with recursive predicate
+conclusions, \code{assert false} branches, or existential packages), leaving 0
+corpus-level negative verdicts and 0 budget stops. Separate synthetic controls
+outside the corpus totals exercise impossible projections (\code{Demo.early}
+rejected with \code{.no} against \code{Demo.late} accepted), generator expansion
+(\code{Demo.proper}), output-testing search (\code{Demo.testsOutput}), two-row
+premise borrowing (\code{Controls.borrow} passing pooled \code{check} yet
+failing \code{Family.verify}), corrupted witnesses, malformed inputs, and an
+output-testing budget timeout recorded as undecided rather than negative.
 
 \Cref{cor:typing} does not say that an inference tool is faulty. It says
 that no procedure finds a type whenever one exists and reports failure

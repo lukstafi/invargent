@@ -1,0 +1,74 @@
+{
+  "controls": {
+    "failed": [],
+    "passed": 17,
+    "total": 17
+  },
+  "e1_eligibility_counts": {
+    "eligible_after_anchor_strip": 11,
+    "eligible_direct_strict": 1,
+    "requires_translation": 177
+  },
+  "e2_qualification_counts": {
+    "anchor_stripped": 11,
+    "direct_strict": 1,
+    "excluded": 171,
+    "two_row_data_shape": 6
+  },
+  "e2_search_schema_version": 1,
+  "exclusion_reason_counts": {
+    "alien_atom": 157,
+    "alien_subterm": 104,
+    "component_scope_not_standalone": 2,
+    "empty_conclusion_branch": 31,
+    "negative_cfalse_branch": 6,
+    "non_type_equality": 2,
+    "non_type_sort_vars": 157,
+    "package_or_extype_obligation": 30,
+    "postcond_predvarb": 2,
+    "recursive_or_so_pred_concl": 20,
+    "rettype_atom": 2,
+    "unconditional_shape_branch": 41
+  },
+  "manifest_programs_reconciled": 250,
+  "one_implication_certificate_stats": {
+    "K_max": 344885694,
+    "K_min": 15929,
+    "all_lean_dag_checked": true,
+    "all_within_K": true,
+    "count": 12,
+    "distinct_programs": 10,
+    "k_max": 6,
+    "k_min": 1,
+    "total_conclusion_equations": 54,
+    "total_coordinates": 63
+  },
+  "total_records": 189,
+  "two_row_family_stats": {
+    "all_lean_family_verified": true,
+    "count": 6,
+    "distinct_programs": 6,
+    "k_max": 5,
+    "k_min": 5
+  },
+  "verdicts": {
+    "excluded": 171,
+    "limit": 0,
+    "negative": 0,
+    "witness": 18
+  },
+  "verdicts_by_qualification": {
+    "anchor_stripped": {
+      "witness": 11
+    },
+    "direct_strict": {
+      "witness": 1
+    },
+    "excluded": {
+      "excluded": 171
+    },
+    "two_row_data_shape": {
+      "witness": 6
+    }
+  }
+}

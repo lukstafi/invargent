@@ -1,0 +1,203 @@
+[
+  {
+    "category": "positive",
+    "certificate_bound_K": 20908,
+    "expected": "witness(k=2,K=20908); swapped_roots rejected",
+    "k_strategy_nodes": 2,
+    "lean_replay": {
+      "dag_check": true,
+      "family_verify": null,
+      "solve_kind": "answer"
+    },
+    "name": "direct_positive_y",
+    "passed": true,
+    "swapped_roots_lean_dag_check": false,
+    "swapped_roots_python_ok": false,
+    "verdict": "witness"
+  },
+  {
+    "category": "positive_and_corruption",
+    "corrupted_lean_dag_check": false,
+    "corrupted_python_ok": false,
+    "expected": "witness; corrupted free-var occurrence rejected",
+    "lean_replay": {
+      "dag_check": true,
+      "family_verify": null,
+      "solve_kind": "answer"
+    },
+    "name": "residual_grounding_of_array",
+    "passed": true,
+    "verdict": "witness"
+  },
+  {
+    "category": "translation_invariant",
+    "expected": "solver_to_local=[1,0,2] (non-identity), witness validated",
+    "lean_replay": {
+      "dag_check": true,
+      "family_verify": null,
+      "solve_kind": "answer"
+    },
+    "name": "binder_permutation_non_identity",
+    "passed": true,
+    "solver_to_local": [
+      1,
+      0,
+      2
+    ],
+    "verdict": "witness"
+  },
+  {
+    "category": "impossible_projection",
+    "expected": "negative (Lean .no) and late-var candidate rejected",
+    "late_ref_lean_dag_check": false,
+    "late_ref_python_ok": false,
+    "lean_replay": {
+      "solve_kind": "negative"
+    },
+    "name": "projection_early_negative",
+    "passed": true,
+    "verdict": "negative"
+  },
+  {
+    "category": "positive",
+    "expected": "witness (y = v) via Lean Problem.solve + JCA.DAG.check",
+    "lean_replay": {
+      "dag_check": true,
+      "family_verify": null,
+      "solve_kind": "answer"
+    },
+    "name": "projection_late_positive",
+    "passed": true,
+    "verdict": "witness"
+  },
+  {
+    "category": "positive",
+    "expected": "witness (y=h, z=f(r,a)) via Lean Problem.solve + JCA.DAG.check",
+    "lean_replay": {
+      "dag_check": true,
+      "family_verify": null,
+      "solve_kind": "answer"
+    },
+    "name": "generator_expansion_proper",
+    "passed": true,
+    "verdict": "witness"
+  },
+  {
+    "category": "positive",
+    "expected": "witness (y=f(h,h)) via Lean Problem.solve + JCA.DAG.check",
+    "lean_replay": {
+      "dag_check": true,
+      "family_verify": null,
+      "solve_kind": "answer"
+    },
+    "name": "output_testing_positive",
+    "passed": true,
+    "verdict": "witness"
+  },
+  {
+    "category": "negative",
+    "expected": "negative (Lean .no)",
+    "lean_replay": {
+      "solve_kind": "negative"
+    },
+    "name": "occurs_clash_negative",
+    "passed": true,
+    "verdict": "negative"
+  },
+  {
+    "category": "negative",
+    "expected": "negative (Lean .no)",
+    "lean_replay": {
+      "solve_kind": "negative"
+    },
+    "name": "clashing_premise_negative",
+    "passed": true,
+    "verdict": "negative"
+  },
+  {
+    "category": "negative_and_entailment",
+    "expected": "negative (Lean .no); unentailed d=a candidate rejected",
+    "lean_replay": {
+      "solve_kind": "negative"
+    },
+    "name": "expose_free_input_negative",
+    "passed": true,
+    "unentailed_lean_dag_check": false,
+    "unentailed_python_ok": false,
+    "verdict": "negative"
+  },
+  {
+    "category": "two_row_family_control",
+    "expected": "pooled check true, Family.verify false, Python validator false",
+    "lean_family_verify": false,
+    "lean_pooled_check": true,
+    "name": "two_row_borrow_negative",
+    "passed": true,
+    "python_ok": false
+  },
+  {
+    "category": "unsupported_input",
+    "exclusion_reasons": [
+      "unconditional_shape_branch",
+      "negative_cfalse_branch",
+      "empty_conclusion_branch"
+    ],
+    "expected": "excluded containing negative_cfalse_branch",
+    "name": "unsupported_corpus_distinct",
+    "passed": true,
+    "record_id": "compare_term_indices::item9:distinct::cond3",
+    "verdict": "excluded"
+  },
+  {
+    "category": "unsupported_input",
+    "exclusion_reasons": [
+      "recursive_or_so_pred_concl"
+    ],
+    "expected": "excluded containing recursive_or_so_pred_concl",
+    "name": "unsupported_corpus_loop",
+    "passed": true,
+    "record_id": "diverging_result::item0:loop::def",
+    "verdict": "excluded"
+  },
+  {
+    "category": "unsupported_input",
+    "exclusion_reasons": [
+      "alien_subterm"
+    ],
+    "expected": "excluded containing alien_subterm",
+    "name": "unsupported_corpus_alien_subterm",
+    "passed": true,
+    "record_id": "constructor_value_bounds::item7:checked::def",
+    "verdict": "excluded"
+  },
+  {
+    "category": "unsupported_input",
+    "exclusion_reasons": [
+      "non_type_sort_vars",
+      "alien_subterm",
+      "alien_atom",
+      "component_scope_not_standalone"
+    ],
+    "expected": "excluded containing component_scope_not_standalone",
+    "name": "unsupported_corpus_component",
+    "passed": true,
+    "record_id": "impossible_maximum::item3:safe::comp2",
+    "verdict": "excluded"
+  },
+  {
+    "category": "unsupported_input",
+    "expected": "Lean Problem.solve == .invalid",
+    "name": "malformed_missing_constant_invalid",
+    "passed": true,
+    "verdict": "invalid"
+  },
+  {
+    "budget_seconds": 1.0,
+    "category": "budget_limit",
+    "expected": "limit (undecided) under 1.0s timeout, never negative",
+    "limit_stage": "lean_stdin",
+    "name": "budget_stop_output_testing",
+    "passed": true,
+    "verdict": "limit"
+  }
+]

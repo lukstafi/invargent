@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""Unit, reconciliation, stub-check, validation, and negative-control tests for FSCD E2 (#689)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BENCH_DIR = Path(__file__).resolve().parent
+ROOT = BENCH_DIR.parent
+if str(BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCH_DIR))
+
+import certificate_search as e2  # noqa: E402
+import constraint_shapes as cs  # noqa: E402
+
+PROBE_BIN = Path(os.environ.get("SHAPE_PROBE_BIN", str(cs.DEFAULT_PROBE_BIN)))
+RUN_LEAN_REPLAY = os.environ.get("E2_LEAN_REPLAY", "0") == "1"
+
+
+def _load_e1_records() -> tuple[list[dict], dict[str, dict]]:
+    e1 = e2.load_and_reconcile_e1(verify_pin=False)
+    recs = e1["records"]
+    return recs, {r["id"]: r for r in recs}
+
+
+class ArtifactReconciliationTests(unittest.TestCase):
+    def test_committed_artifacts_reconcile_with_e1_and_manifest(self) -> None:
+        e1 = e2.load_and_reconcile_e1(verify_pin=False)
+        recs = e1["records"]
+        self.assertEqual(len(recs), 189)
+        self.assertEqual(len(e1["manifest_rows"]), 250)
+
+        out_dir = e2.DEFAULT_OUT_DIR
+        summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+        provenance = json.loads((out_dir / "provenance.json").read_text(encoding="utf-8"))
+        controls = json.loads((out_dir / "controls.json").read_text(encoding="utf-8"))
+        results = [
+            json.loads(line)
+            for line in (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+        # Exact 1-to-1 ordered reconciliation with E1.
+        self.assertEqual(len(results), 189)
+        self.assertEqual([r["id"] for r in results], [r["id"] for r in recs])
+
+        # Reconcile both E1 (1/11/177) and E2 (1/11/6/171) partitions.
+        self.assertEqual(
+            summary["e1_eligibility_counts"],
+            {
+                "eligible_after_anchor_strip": 11,
+                "eligible_direct_strict": 1,
+                "requires_translation": 177,
+            },
+        )
+        self.assertEqual(
+            summary["e2_qualification_counts"],
+            {
+                "anchor_stripped": 11,
+                "direct_strict": 1,
+                "excluded": 171,
+                "two_row_data_shape": 6,
+            },
+        )
+        self.assertEqual(
+            summary["verdicts"],
+            {"excluded": 171, "limit": 0, "negative": 0, "witness": 18},
+        )
+        self.assertEqual(sum(summary["verdicts"].values()), 189)
+        self.assertEqual(summary["manifest_programs_reconciled"], 250)
+
+        # Certificate stats and Lean replay flags.
+        one_stats = summary["one_implication_certificate_stats"]
+        self.assertEqual(one_stats["count"], 12)
+        self.assertEqual(one_stats["total_coordinates"], 63)
+        self.assertEqual(one_stats["total_conclusion_equations"], 54)
+        self.assertEqual(one_stats["distinct_programs"], 10)
+        self.assertTrue(one_stats["all_within_K"])
+        self.assertTrue(one_stats["all_lean_dag_checked"])
+
+        two_stats = summary["two_row_family_stats"]
+        self.assertEqual(two_stats["count"], 6)
+        self.assertTrue(two_stats["all_lean_family_verified"])
+
+        # Provenance pins.
+        self.assertEqual(provenance["e1_jsonl_sha256"], e2.PINNED_E1_JSONL_SHA256)
+        self.assertEqual(provenance["manifest_sha256"], e1["manifest_sha256"])
+        self.assertTrue(provenance["stubs_verified"])
+        self.assertEqual(provenance["stubs_verified_count"], 17)
+        self.assertTrue(provenance["lean_replayed"])
+
+        # All controls recorded and passed.
+        self.assertGreaterEqual(len(controls), 17)
+        self.assertTrue(all(c["passed"] for c in controls))
+
+    def test_disk_replay_validates_all_18_saved_witnesses(self) -> None:
+        res = e2.replay_saved_results(use_lean=RUN_LEAN_REPLAY)
+        self.assertEqual(res["rows_checked"], 189)
+        self.assertEqual(res["witnesses_replayed"], 18)
+
+
+class QualificationAndTranslationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.recs, self.by_id = _load_e1_records()
+
+    def test_direct_positive_y_exact_bounds_and_root_swap_rejection(self) -> None:
+        tr = e2.classify_and_translate(self.by_id["toplevel_pattern_hidden::item10:y::def"])
+        self.assertTrue(tr["qualified"])
+        self.assertEqual(tr["qualification"], "direct_strict")
+        self.assertEqual((tr["n_vars"], tr["m_dag_nodes"], tr["r_max_arity"]), (2, 4, 2))
+        bodies = e2.propose_unify_and_ground(tr)
+        self.assertIsNotNone(bodies)
+        nodes, roots = e2.intern_strategy_dag(bodies)
+        val = e2.validate_witness_original(tr, nodes, roots)
+        self.assertTrue(val["ok"])
+        self.assertEqual(val["k_strategy_nodes"], 2)
+        self.assertEqual(val["certificate_bound_K"], 20908)
+
+        # Negative control: swap roots -> must fail validation.
+        swapped = [roots[1], roots[0]]
+        bad = e2.validate_witness_original(tr, nodes, swapped)
+        self.assertFalse(bad["ok"])
+
+    def test_residual_grounding_of_array_and_corruption_rejection(self) -> None:
+        tr = e2.classify_and_translate(self.by_id["compact_array::item11:of_array::def"])
+        self.assertTrue(tr["qualified"])
+        self.assertEqual(tr["qualification"], "anchor_stripped")
+        bodies = e2.propose_unify_and_ground(tr)
+        self.assertIsNotNone(bodies)
+        nodes, roots = e2.intern_strategy_dag(bodies)
+        val = e2.validate_witness_original(tr, nodes, roots)
+        self.assertTrue(val["ok"])
+
+        # Corrupt free element coordinate (solver var 3) to a distinct constant.
+        corrupt = list(bodies)
+        corrupt[3] = ("app", 2, ())
+        cnodes, croots = e2.intern_strategy_dag(corrupt)
+        self.assertFalse(e2.validate_witness_original(tr, cnodes, croots)["ok"])
+
+    def test_non_identity_binder_permutation(self) -> None:
+        rec = e2.make_permuted_binder_e1_record()
+        tr = e2.classify_and_translate(rec)
+        self.assertTrue(tr["qualified"])
+        self.assertEqual(tr["qualification"], "anchor_stripped")
+        self.assertEqual(tr["solver_to_local"], [1, 0, 2])
+        self.assertEqual(tr["local_to_solver"], {1: 0, 0: 1, 2: 2})
+        bodies = e2.propose_unify_and_ground(tr)
+        self.assertIsNotNone(bodies)
+        # Solver 0 (local 1) must be F(A, B), solver 1 (local 0) = A, solver 2 (local 2) = B.
+        self.assertEqual(bodies[0], ("app", 2, (("app", 0, ()), ("app", 1, ()))))
+        self.assertEqual(bodies[1], ("app", 0, ()))
+        self.assertEqual(bodies[2], ("app", 1, ()))
+        nodes, roots = e2.intern_strategy_dag(bodies)
+        self.assertTrue(e2.validate_witness_original(tr, nodes, roots)["ok"])
+
+    def test_two_row_data_shape_and_original_branch_corruption(self) -> None:
+        tr = e2.classify_and_translate(self.by_id["non_outsidein_rx::item3:rx::cond2"])
+        self.assertTrue(tr["qualified"])
+        self.assertEqual(tr["qualification"], "two_row_data_shape")
+        self.assertEqual(tr["e1_eligibility"], "requires_translation")
+        self.assertTrue(tr["is_family"])
+        self.assertEqual(len(tr["rows_exprs"]), 2)
+        bodies = e2.propose_unify_and_ground(tr)
+        self.assertIsNotNone(bodies)
+        nodes, roots = e2.intern_strategy_dag(bodies)
+        val = e2.validate_witness_original(tr, nodes, roots)
+        self.assertTrue(val["ok"])
+        self.assertNotIn("certificate_bound_K", val)
+
+        # Corrupt t1 (anchor coordinate 0, used only in unconditional shape branch row 0)
+        # while keeping conditional branch row 1 satisfied -> validator must reject!
+        corrupt = list(bodies)
+        corrupt[0] = ("app", tr["first_nullary_sid"], ())
+        cnodes, croots = e2.intern_strategy_dag(corrupt)
+        bad = e2.validate_witness_original(tr, cnodes, croots)
+        self.assertFalse(bad["ok"])
+
+    def test_full_signature_max_arity_preserved(self) -> None:
+        tr = e2.classify_and_translate(self.by_id["unreachable_payload::item22:saved::def"])
+        self.assertTrue(tr["qualified"])
+        self.assertEqual(tr["r_max_arity"], 4)
+        _, _, K = e2.certificate_bound(tr["n_vars"], tr["m_dag_nodes"], tr["r_max_arity"])
+        self.assertEqual(K, 52779)
+
+    def test_fail_closed_mutations_and_unsupported_inputs(self) -> None:
+        base = self.by_id["compact_array::item10:of_bytes::def"]
+        self.assertTrue(e2.classify_and_translate(base)["qualified"])
+
+        # 1. Duplicate effective binder.
+        m1 = copy.deepcopy(base)
+        m1["instance_prefix_effective"][0]["vars"].append(0)
+        self.assertFalse(e2.classify_and_translate(m1)["qualified"])
+
+        # 2. Omitted effective binder.
+        m2 = copy.deepcopy(base)
+        m2["instance_prefix_effective"][0]["vars"] = [0, 1, 2]
+        self.assertFalse(e2.classify_and_translate(m2)["qualified"])
+
+        # 3. Altered anchor position (anchor moved after inner exists).
+        m3 = copy.deepcopy(base)
+        m3["full_prefix_blocks"] = [
+            {"quant": "exists", "vars": [2]},
+            {"quant": "exists", "vars": [3]},
+            {"quant": "forall", "vars": [1]},
+            {"quant": "exists", "vars": [5]},
+        ]
+        self.assertFalse(e2.classify_and_translate(m3)["qualified"])
+
+        # 4. Arity mismatch in term_graph.
+        m4 = copy.deepcopy(base)
+        for nd in m4["term_graph"]:
+            if nd["k"] == "app" and nd["args"]:
+                nd["args"].pop()
+                break
+        self.assertFalse(e2.classify_and_translate(m4)["qualified"])
+
+        # 5. Missing nullary constant.
+        m5 = copy.deepcopy(self.by_id["toplevel_pattern_hidden::item10:y::def"])
+        for s in m5["signature"]:
+            if s["arity"] == 0:
+                s["arity"] = 1
+        self.assertFalse(e2.classify_and_translate(m5)["qualified"])
+
+        # 6. Cyclic DAG node.
+        m6 = copy.deepcopy(base)
+        m6["term_graph"][-1]["args"][0] = m6["term_graph"][-1]["id"]
+        self.assertFalse(e2.classify_and_translate(m6)["qualified"])
+
+        # 7. Written signature flag on anchor_stripped row.
+        for flag in ("item_has_written", "item_has_rigid_written", "solver_has_written_arg"):
+            m7 = copy.deepcopy(base)
+            m7[flag] = True
+            tr7 = e2.classify_and_translate(m7)
+            self.assertFalse(tr7["qualified"])
+            self.assertIn("written_signature_present", tr7["exclusion_reasons"])
+
+        # 8. Non-data variable in unconditional shape branch (universal var in C0).
+        rx = copy.deepcopy(self.by_id["non_outsidein_rx::item3:rx::cond2"])
+        # Replace an endpoint of C0 with universal variable t6 (local 4).
+        t6_node = next(
+            nd["id"] for nd in rx["term_graph"] if nd["k"] == "var" and nd["var"] == 4
+        )
+        rx["unconditional_shape_branches"][0]["conclusion_equations"][0]["rhs"] = t6_node
+        tr_rx = e2.classify_and_translate(rx)
+        self.assertFalse(tr_rx["qualified"])
+        self.assertIn("non_data_unconditional_shape_branch", tr_rx["exclusion_reasons"])
+
+        # 9. Non-data output (existential after forall) in unconditional shape branch.
+        rx2 = copy.deepcopy(self.by_id["non_outsidein_rx::item3:rx::cond2"])
+        # Move local 3 (t5, used in C0) after forall t6 (local 4) in full/raw/eff prefixes.
+        rx2["full_prefix_blocks"] = [
+            {"quant": "forall", "vars": [rx2["vars"][0]["orig_id"]]},
+            {"quant": "exists", "vars": [rx2["vars"][1]["orig_id"], rx2["vars"][2]["orig_id"]]},
+            {"quant": "forall", "vars": [rx2["vars"][4]["orig_id"]]},
+            {"quant": "exists", "vars": [rx2["vars"][3]["orig_id"]]},
+        ]
+        rx2["instance_prefix_raw"] = [
+            {"quant": "forall", "vars": [0]},
+            {"quant": "exists", "vars": [1, 2]},
+            {"quant": "forall", "vars": [4]},
+            {"quant": "exists", "vars": [3]},
+        ]
+        rx2["instance_prefix_effective"] = [
+            {"quant": "exists", "vars": [0, 1, 2]},
+            {"quant": "forall", "vars": [4]},
+            {"quant": "exists", "vars": [3]},
+        ]
+        tr_rx2 = e2.classify_and_translate(rx2)
+        self.assertFalse(tr_rx2["qualified"])
+        self.assertIn("non_data_unconditional_shape_branch", tr_rx2["exclusion_reasons"])
+
+        # 10. Real corpus exclusions.
+        for rid, reason in [
+            ("compare_term_indices::item9:distinct::cond3", "negative_cfalse_branch"),
+            ("diverging_result::item0:loop::def", "recursive_or_so_pred_concl"),
+            ("constructor_value_bounds::item7:checked::def", "alien_subterm"),
+            ("impossible_maximum::item3:safe::comp2", "component_scope_not_standalone"),
+        ]:
+            tr_u = e2.classify_and_translate(self.by_id[rid])
+            self.assertFalse(tr_u["qualified"])
+            self.assertIn(reason, tr_u["exclusion_reasons"])
+
+    def test_duplicate_e1_id_and_manifest_hash_mismatch_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test_e2_fail_") as td:
+            tmp = Path(td)
+            e1_copy = tmp / "e1"
+            shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy)
+
+            # Duplicate ID must raise ValueError.
+            jsonl = e1_copy / "e2_one_implication.jsonl"
+            lines = jsonl.read_text(encoding="utf-8").splitlines()
+            jsonl.write_text("\n".join(lines + [lines[0]]) + "\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                e2.load_and_reconcile_e1(
+                    e1_dir=e1_copy, expected_jsonl_sha256=None
+                )
+
+            # Tampered manifest hash must raise ValueError.
+            shutil.rmtree(e1_copy)
+            shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy)
+            prov_p = e1_copy / "provenance.json"
+            prov = json.loads(prov_p.read_text(encoding="utf-8"))
+            prov["manifest_sha256"] = "0" * 64
+            prov_p.write_text(json.dumps(prov), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                e2.load_and_reconcile_e1(e1_dir=e1_copy)
+
+
+class ValidatorAndParserNegativeControls(unittest.TestCase):
+    def test_scope_consistency_entailment_and_borrow_rejections(self) -> None:
+        a_c = ("app", 0, ())
+        f_app = lambda x, y: ("app", 1, (x, y))
+
+        # Late universal reference in Demo.early -> scope error.
+        early_tr = e2.make_synthetic_translated(
+            cid="early",
+            arities=[0, 2],
+            universal=[True, False, True],
+            rows_exprs=[([(("var", 0), f_app(("var", 2), a_c))], [(("var", 1), ("var", 2))])],
+        )
+        nodes, roots = e2.intern_strategy_dag([("var", 0), ("var", 2), ("var", 2)])
+        self.assertFalse(e2.validate_witness_original(early_tr, nodes, roots)["ok"])
+
+        # Universal mapped to constant -> scope error.
+        nodes_u, roots_u = e2.intern_strategy_dag([a_c, a_c, ("var", 2)])
+        self.assertFalse(e2.validate_witness_original(early_tr, nodes_u, roots_u)["ok"])
+
+        # Consistency failure (clashing premise D[B]).
+        clash_tr = e2.make_synthetic_translated(
+            cid="clash",
+            arities=[0, 2],
+            universal=[True, False],
+            rows_exprs=[([(("var", 1), f_app(a_c, a_c))], [(("var", 0), a_c)])],
+        )
+        cn, cr = e2.intern_strategy_dag([("var", 0), a_c])
+        self.assertFalse(e2.validate_witness_original(clash_tr, cn, cr)["ok"])
+
+        # Entailment failure (empty premise, conclusion unifiable but not entailed).
+        exp_tr = e2.make_synthetic_translated(
+            cid="expose",
+            arities=[0, 2],
+            universal=[False, True],
+            rows_exprs=[([], [(("var", 0), ("var", 1))])],
+        )
+        en, er = e2.intern_strategy_dag([a_c, ("var", 1)])
+        self.assertFalse(e2.validate_witness_original(exp_tr, en, er)["ok"])
+
+        # Two-row borrow control: fails separate-row check.
+        borrow_tr = e2.make_synthetic_translated(
+            cid="borrow",
+            arities=[0, 2],
+            universal=[True],
+            rows_exprs=[([(("var", 0), a_c)], []), ([], [(("var", 0), a_c)])],
+            is_family=True,
+        )
+        bn, br = e2.intern_strategy_dag([("var", 0)])
+        self.assertFalse(e2.validate_witness_original(borrow_tr, bn, br)["ok"])
+
+    def test_parse_lean_solve_repr_and_decode(self) -> None:
+        self.assertEqual(
+            e2.parse_lean_solve_repr("JCA.Decision.Syntax.Result.no"),
+            ("negative", None),
+        )
+        self.assertEqual(
+            e2.parse_lean_solve_repr("JCA.Decision.Syntax.Result.invalid"),
+            ("invalid", None),
+        )
+        kind, eqs = e2.parse_lean_solve_repr(
+            "JCA.Decision.Syntax.Result.answer [(JCA.Decision.Syntax.Expr.var 1, "
+            "JCA.Decision.Syntax.Expr.app 1 [JCA.Decision.Syntax.Expr.var 0, "
+            "JCA.Decision.Syntax.Expr.var 0])]"
+        )
+        self.assertEqual(kind, "answer")
+        bodies = e2.decode_lean_answer_to_bodies([True, False], eqs)
+        self.assertEqual(bodies, [("var", 0), ("app", 1, (("var", 0), ("var", 0)))])
+
+    def test_subprocess_timeout_returns_limit_never_negative(self) -> None:
+        # Exercise the exact Popen/process-group timeout path cleanly without requiring Lean.
+        orig_popen = subprocess.Popen
+
+        def fake_popen(cmd, **kwargs):
+            return orig_popen([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+
+        subprocess.Popen = fake_popen  # type: ignore[assignment]
+        try:
+            res = e2.run_lean_script("#eval 0", lean_dir=BENCH_DIR, timeout_s=0.1)
+        finally:
+            subprocess.Popen = orig_popen  # type: ignore[assignment]
+        self.assertEqual(res["status"], "limit")
+        self.assertEqual(res["stage"], "lean_stdin")
+
+
+class StubVerificationTests(unittest.TestCase):
+    def test_stub_verifier_negative_controls(self) -> None:
+        _, by_id = _load_e1_records()
+        rec = by_id["compact_array::item10:of_bytes::def"]
+        good_attempt = {
+            "prefix": [
+                {"quant": "forall", "vars": [1]},
+                {"quant": "exists", "vars": [2, 3, 4, 5]},
+            ],
+            "pre_simplify_branches": [
+                {
+                    "index": 0,
+                    "prem": [],
+                    "concl": [{"k": "pred_u", "id": 1, "arg": {"k": "var", "v": 4}}],
+                },
+                {
+                    "index": 1,
+                    "prem": [{"k": "pred_u", "id": 1, "arg": {"k": "var", "v": 1}}],
+                    "concl": [
+                        {
+                            "k": "eqty",
+                            "lhs": {"k": "var", "v": 2},
+                            "rhs": {"k": "var", "v": 3},
+                            "lhs_sort": "type",
+                            "rhs_sort": "type",
+                        }
+                    ],
+                },
+            ],
+        }
+        self.assertTrue(
+            e2.verify_item_omitted_stubs(
+                rec=rec, attempt=good_attempt, expected_pred_u_id=1
+            )["ok"]
+        )
+
+        # Negative control 1: different pred_u ID in stub -> must fail.
+        wrong_id = copy.deepcopy(good_attempt)
+        wrong_id["pre_simplify_branches"][0]["concl"][0]["id"] = 999
+        r1 = e2.verify_item_omitted_stubs(
+            rec=rec, attempt=wrong_id, expected_pred_u_id=1
+        )
+        self.assertFalse(r1["ok"])
+        self.assertTrue(any("pred_u id" in e for e in r1["errors"]))
+
+        # Negative control 2: non-variable argument in stub -> must fail.
+        non_var = copy.deepcopy(good_attempt)
+        non_var["pre_simplify_branches"][0]["concl"][0]["arg"] = {
+            "k": "cons",
+            "name": "Bool",
+            "args": [],
+        }
+        r2 = e2.verify_item_omitted_stubs(
+            rec=rec, attempt=non_var, expected_pred_u_id=1
+        )
+        self.assertFalse(r2["ok"])
+        self.assertTrue(any("non-variable" in e for e in r2["errors"]))
+
+        # Negative control 3: stub variable is not fresh (reused in non-stub branch).
+        non_fresh = copy.deepcopy(good_attempt)
+        non_fresh["pre_simplify_branches"][0]["concl"][0]["arg"] = {"k": "var", "v": 2}
+        r3 = e2.verify_item_omitted_stubs(
+            rec=rec, attempt=non_fresh, expected_pred_u_id=1
+        )
+        self.assertFalse(r3["ok"])
+        self.assertTrue(any("not fresh" in e for e in r3["errors"]))
+
+    def test_live_shape_probe_verifies_all_17_omitted_stubs(self) -> None:
+        if not PROBE_BIN.is_file():
+            self.skipTest(f"ShapeProbe binary not found at {PROBE_BIN}")
+        e1 = e2.load_and_reconcile_e1(verify_pin=False)
+        anchored = [
+            rec
+            for rec in e1["records"]
+            if (tr := e2.classify_and_translate(rec))["qualified"]
+            and tr["anchor_pred_u_id"] is not None
+        ]
+        self.assertEqual(len(anchored), 17)
+        res = e2.probe_and_verify_stubs(
+            target_records=anchored,
+            manifest_by_program=e1["manifest_by_program"],
+            probe_bin=PROBE_BIN,
+            corpus_rev=e1["e1_provenance"]["corpus_rev"],
+        )
+        self.assertEqual(len(res), 17)
+        for rid, info in res.items():
+            self.assertTrue(info["ok"], f"stub verification failed for {rid}: {info}")
+            self.assertTrue(info["regenerated_record_exact_match"])
+
+
+class LiveControlsTests(unittest.TestCase):
+    def test_controls_suite(self) -> None:
+        _, by_id = _load_e1_records()
+        ctrls = e2.run_controls(
+            e1_records_by_id=by_id,
+            use_lean=RUN_LEAN_REPLAY,
+            budget_timeout_s=1.0,
+        )
+        for c in ctrls:
+            self.assertTrue(c["passed"], f"control failed: {c}")
+
+
+def main() -> int:
+    global PROBE_BIN
+    argv = [sys.argv[0]]
+    extra = sys.argv[1:]
+    if extra and not extra[0].startswith("-"):
+        PROBE_BIN = Path(extra[0]).resolve()
+        extra = extra[1:]
+    argv.extend(extra)
+    runner = unittest.main(argv=argv, exit=False, verbosity=2)
+    return 0 if runner.result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
