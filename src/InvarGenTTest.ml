@@ -11457,13 +11457,21 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
             assert_cli_dead_arm_hint (deep_ok ord_copy "copy x");
             assert_cli_dead_arm_hint (deep_ok lat_copy "copy_cap x");
             assert_cli_dead_arm_hint (deep_ok num_copy "add_zero x");
-            (* Pin bounded numeric obligation count under a tight row cap
-               (doubling across 12 levels would exceed 32 rows immediately). *)
+            (* Pin bounded numeric inequality obligation count under a tight
+               row cap: [m <= k && k <= 10] stays uneliminated across
+               [separate_subst_charged] and multiplies pairs in
+               [project_exists_charged], so doubling across 12 levels exceeds
+               32 rows immediately. *)
+            let num_lift =
+              tag_decls ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀n[0 ≤ n ∧ n ≤ 10]. Integer n ⟶ Hidden\n" ^
+              "external let lift_num : ∀m, k[m ≤ k ∧ k ≤ 10]. Integer m → Integer k = \"fun x -> x\"\n" in
             let saved_rows = !GuardBudget.search_max_rows in
             Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved_rows) (fun () ->
                 GuardBudget.search_max_rows := 32;
                 with_nodeadcode false (fun () ->
-                    let _, annot = infer_source (deep_ok num_copy "add_zero x") in
+                    let _, annot = infer_source (deep_ok num_lift "lift_num x") in
                     Checker.check_program annot)));
         ]);
       floor_test
