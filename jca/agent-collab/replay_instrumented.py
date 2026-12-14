@@ -1215,6 +1215,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Select at least one action: --check-patches, --build, --run, --negative-controls, or --current-compiler")
     if args.timeout is not None and args.timeout <= 0:
         parser.error("--timeout must be a positive integer")
+    current_compiler = None
+    if args.current_compiler:
+        try:
+            current_compiler = validate_executable_file(args.current_compiler)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
 
     def cap_for(default_sec: int) -> int:
         return default_sec if args.timeout is None else args.timeout
@@ -1500,13 +1506,9 @@ def main(argv: list[str] | None = None) -> int:
             for entry in negs:
                 print(f"[NEG]   {entry['name']:36s}: {entry['status']}", flush=True)
 
-    if args.current_compiler:
-        try:
-            validate_executable_file(args.current_compiler)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
+    if current_compiler is not None:
         cur_report = run_current_compiler_comparison(
-            args.current_compiler,
+            current_compiler,
             per_driver_timeout=cap_for(300),
         )
         report["current_compiler_comparison"] = cur_report

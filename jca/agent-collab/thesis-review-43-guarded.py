@@ -26,7 +26,6 @@ legal = REV43["legal"]
 admits = REV43["admits"]
 cap = REV43["cap"]
 prove = REV43["prove"]
-PARSE_NUM = runpy.run_path(str(HERE / "thesis-review-28.py"))["numeric_constraints"]
 
 
 def replace_once(text, old, new):
@@ -228,22 +227,6 @@ def build_variants():
     return variants
 
 
-def parse_printed_atoms(atoms):
-    """Parse current InvarGenT printed numeric atoms, including `min (a, b) ≤ c`."""
-    out = []
-    for raw in atoms:
-        atom = raw.strip()
-        m = re.fullmatch(r"min \((.+), (.+)\) ≤ (.+)", atom)
-        if m:
-            left, right, rhs = m.groups()
-            left_c = PARSE_NUM([f"{left} ≤ {rhs}"], z3, z3.Real)[0]
-            right_c = PARSE_NUM([f"{right} ≤ {rhs}"], z3, z3.Real)[0]
-            out.append(z3.Or(left_c, right_c))
-        else:
-            out.extend(PARSE_NUM([atom], z3, z3.Real))
-    return out
-
-
 def check_exported_scheme(signature, *, expect_adm, expect_pkg, single_key_alias=False):
     text = " ".join(signature.split()).split("val run : ")[1]
     pattern = (
@@ -258,8 +241,9 @@ def check_exported_scheme(signature, *, expect_adm, expect_pkg, single_key_alias
     assert pay_name == res_name and pay_name not in public, match.groups()
     x = z3.Real(inp_name)
     r = z3.Real(pay_name)
-    parsed_pre = z3.And(*parse_printed_atoms(pre.split(" ∧ ")))
-    parsed_post = z3.And(*parse_printed_atoms(post.split(" ∧ ")))
+    parse = replay_support.parse_printed_numeric_atoms
+    parsed_pre = z3.And(*parse(pre.split(" ∧ "), z3, z3.Real))
+    parsed_post = z3.And(*parse(post.split(" ∧ "), z3, z3.Real))
     if single_key_alias and len(public) == 1:
         # When admission equates x = i, the printed signature substitutes x -> i.
         prove(parsed_pre == legal(x))

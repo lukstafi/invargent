@@ -1,4 +1,4 @@
-"""Check replay-all.py's up-front Python environment check.
+"""Check replay-all.py's Python environment check and numeric driver selection.
 
 Uses temporary modules on PYTHONPATH so every case runs deterministically under
 any Python 3 interpreter, whether or not the real packages are installed.
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 
@@ -54,6 +55,63 @@ def reported_modules(stderr):
     first = stderr.splitlines()[0]
     _, tail = first.split(": ", 1)
     return tail
+
+
+def test_numeric_driver_selection(replay_all):
+    reviews = {"thesis-review-41.py", "thesis-review-43.py", "thesis-review-44.py"}
+    neighbor = "thesis-review-43-guarded.py"
+    wanted = (reviews | {neighbor}).__contains__
+    compiler = Path("/fake/invargent")
+    oracle = Path("/fake/NativeOracle.exe")
+    for compiler_arg in (None, compiler):
+        default, skipped_default = replay_all.plan_python_checks(compiler_arg, wanted)
+        opted_in, skipped = replay_all.plan_python_checks(compiler_arg, wanted, numeric_driver=oracle)
+        assert skipped == skipped_default, skipped
+        assert reviews <= dict(default).keys(), default
+        assert all("--driver" not in command for _, command in default), default
+        assert opted_in == [
+            (name, command + ["--driver", str(oracle)] if name in reviews else command)
+            for name, command in default
+        ], opted_in
+
+    with TemporaryDirectory() as tmp:
+        non_exec = Path(tmp) / "NativeOracle.exe"
+        non_exec.touch()
+        res = run_replay(["--numeric-driver", str(non_exec), "--only", "^thesis-review-41[.]py$"], {})
+    assert res.returncode == 2, res
+    assert "--numeric-driver is not an executable" in res.stderr, res.stderr
+    assert res.stdout == "", res.stdout
+
+
+def test_numeric_driver_assertions_under_optimized_launcher():
+    # Stage a replay that uses assertions like Review 44. Stub imports keep
+    # this CLI control runnable in CI without the JCA Python environment.
+    with TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        for source in (REPLAY_ALL, HERE / "replay_support.py"):
+            shutil.copyfile(source, stage / source.name)
+        for module in ("z3", "sympy", "mpmath"):
+            (stage / f"{module}.py").touch()
+        (stage / "thesis-review-44.py").write_text(
+            "import argparse, subprocess\n"
+            "parser = argparse.ArgumentParser()\n"
+            "parser.add_argument('--driver', required=True)\n"
+            "args = parser.parse_args()\n"
+            "out = subprocess.check_output([args.driver], text=True)\n"
+            "assert out.splitlines() == ['sat unsat'], 'unexpected numeric answers'\n",
+            encoding="utf-8",
+        )
+        oracle = stage / "empty-oracle"
+        oracle.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        oracle.chmod(0o755)
+        res = replay_test_support.run_python(
+            [stage / REPLAY_ALL.name, "--numeric-driver", oracle, "--only", r"^thesis-review-44\.py$"],
+            cwd=stage,
+            env=dict(os.environ, PYTHONOPTIMIZE="1"),
+            label="optimized replay-all.py",
+        )
+    assert res.returncode == 1, res
+    assert "AssertionError: unexpected numeric answers" in res.stdout, res.stdout
 
 
 def main():
@@ -182,6 +240,8 @@ def main():
         pinned.add(re.split(r"[=<>!~; ]", line, maxsplit=1)[0])
     declared = {pkg for _, pkg in replay_all.REQUIRED_MODULES}
     assert pinned == declared, f"requirements.txt {pinned} != REQUIRED_MODULES {declared}"
+    test_numeric_driver_selection(replay_all)
+    test_numeric_driver_assertions_under_optimized_launcher()
 
     # Negative control: a child that leaks an open file exits 0, yet run_replay
     # fails on the ResourceWarning line emitted by the finalizer.
