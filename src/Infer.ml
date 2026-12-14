@@ -8048,40 +8048,43 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
     let relations =
       VarMap.fold (fun v (t, _) acc -> VarSet.add v (fvs_typ t) :: acc)
         st_base.sb (List.map NumDefs.fvs_atom (numeric st_base)) in
-    let rec close_equiv cur =
-      let next =
-        List.fold_left (fun acc vs ->
-            if VarSet.is_empty (VarSet.inter acc vs) then acc
-            else VarSet.union acc vs)
-          cur relations in
-      if VarSet.cardinal next = VarSet.cardinal cur then cur
-      else close_equiv next in
+    let close_rels rels cur =
+      let rec loop cur =
+        let next =
+          List.fold_left (fun acc vs ->
+              if VarSet.is_empty (VarSet.inter acc vs) then acc
+              else VarSet.union acc vs)
+            cur rels in
+        if VarSet.cardinal next = VarSet.cardinal cur then cur
+        else loop next in
+      loop cur in
+    let close_equiv = close_rels relations in
     let base_vs = close_equiv (fvs_formula body_atoms) in
     let compat_outer =
       List.filter_map (fun (b_prem, b_concl) ->
           match extend_state ~check_body:false st b_prem with
           | st_prem ->
             let body = strip_ret ret_vars b_concl in
-            let body_vs = close_equiv (fvs_formula body) in
-            (* Include premise variables (such as local [let] opening aliases
-               [b0 = a0]) so a variable split between a sibling conclusion and
-               an opening premise stays visible in [live_shared_vs] and
-               [dep_vs]. *)
-            let all_vs = VarSet.union body_vs (close_equiv (fvs_formula b_prem)) in
-            Some (st_prem, body, body_vs, all_vs)
+            (* Preserve each premise atom as an individual relation and close
+               the conclusion over only the premise relations it reaches, so
+               local [let] aliases used by [body] stay connected while unused
+               enclosing openings never link independent branches. *)
+            let prem_rels = List.map fvs_atom b_prem in
+            let b_vs = close_rels (prem_rels @ relations) (fvs_formula body) in
+            Some (st_prem, body, b_vs)
           | exception Contradiction _ -> None)
         outer_live in
     let rec expand_deps dep_vs =
       let next =
-        List.fold_left (fun acc (_, _, _, b_all_vs) ->
-            if VarSet.is_empty (VarSet.inter acc b_all_vs) then acc
-            else VarSet.union acc b_all_vs)
+        List.fold_left (fun acc (_, _, b_vs) ->
+            if VarSet.is_empty (VarSet.inter acc b_vs) then acc
+            else VarSet.union acc b_vs)
           dep_vs compat_outer in
       if VarSet.cardinal next = VarSet.cardinal dep_vs then dep_vs
       else expand_deps next in
     let _, live_shared_vs =
-      List.fold_left (fun (seen, shared) (_, _, _, b_all_vs) ->
-          VarSet.union seen b_all_vs, VarSet.union shared (VarSet.inter seen b_all_vs))
+      List.fold_left (fun (seen, shared) (_, _, b_vs) ->
+          VarSet.union seen b_vs, VarSet.union shared (VarSet.inter seen b_vs))
         (VarSet.empty, VarSet.empty) compat_outer in
     let shared_vs =
       List.fold_left VarSet.union (VarSet.union base_vs live_shared_vs) relations in
@@ -8104,7 +8107,7 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
       is_subsumable spec_b
       && let _, _, diff_b = spec_b in
          List.for_all (fun (v, t_b) -> List.assoc_opt v diff_a = Some t_b) diff_b in
-    List.iter (fun (st_prem, body, b_vs, _) ->
+    List.iter (fun (st_prem, body, b_vs) ->
         let sb_prem = st_prem.sb in
         let touches_dep = not (VarSet.is_empty (VarSet.inter dep_vs b_vs)) in
         let st_body, body_has_sort =

@@ -10756,6 +10756,29 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           "  let _ = (match t with A -> le_zero x1 | B -> True) in\n" ^
           arm in
         assert_cli_dead_arm_hint gadt_agreeing;
+        (* Unused enclosing [let] openings and unused local [let] bindings in
+           an agreeing branch must not link independent branches into [dep_vs]. *)
+        let unused_outer_let_numeric =
+          tag_decls ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "let g t =\n" ^
+          "  let y = True in\n" ^
+          "  let _ = (match t with True -> le_zero 0 | False -> le_zero 0) in\n" ^
+          "  match B with B -> True | A -> y" in
+        assert_cli_dead_arm_hint unused_outer_let_numeric;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source unused_outer_let_numeric in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true)" annot));
+        let agreeing_unused_let =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> (let unused = True in True)) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint agreeing_unused_let;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source agreeing_unused_let in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
         let refuse = assert_cli_dead_arm_located_refusal ~expect:"multiple enclosing branches" in
         refuse (header ^ both ^ arm);
         refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")");
@@ -11433,7 +11456,15 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
             refuse_esc (deep_esc num_copy "add_zero x");
             assert_cli_dead_arm_hint (deep_ok ord_copy "copy x");
             assert_cli_dead_arm_hint (deep_ok lat_copy "copy_cap x");
-            assert_cli_dead_arm_hint (deep_ok num_copy "add_zero x"));
+            assert_cli_dead_arm_hint (deep_ok num_copy "add_zero x");
+            (* Pin bounded numeric obligation count under a tight row cap
+               (doubling across 12 levels would exceed 32 rows immediately). *)
+            let saved_rows = !GuardBudget.search_max_rows in
+            Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved_rows) (fun () ->
+                GuardBudget.search_max_rows := 32;
+                with_nodeadcode false (fun () ->
+                    let _, annot = infer_source (deep_ok num_copy "add_zero x") in
+                    Checker.check_program annot)));
         ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
