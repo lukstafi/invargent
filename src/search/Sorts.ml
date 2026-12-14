@@ -130,7 +130,7 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     with Contradiction _ -> ()
 
   let separate_sep_subst ?(avoid = VarSet.empty) ?keep ?bvs
-      ?(keep_uni = false) ~apply q sep =
+      ?(keep_uni = false) ?(keep_on_overflow = false) ~apply q sep =
     let filter sb =
       if keep_uni && VarSet.is_empty avoid then sb
       else
@@ -140,8 +140,12 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let sb_ty = filter sep.cnj_typ in
     let more_sb, rem_parts =
       List.fold_right (fun (Sort.Sort (module S)) (sb_acc, rem_acc) ->
+          let part = S.part sep in
           let sb_s, rem_s =
-            S.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply (S.part sep) in
+            try
+              S.separate_subst q ~avoid ?keep ~keep_uni ?bvs ~apply part
+            with Failure msg when keep_on_overflow && msg = "int_of_big_int" ->
+              VarMap.empty, part in
           let sb_s = filter sb_s in
           varmap_merge sb_s sb_acc,
           S.formula_of_sort rem_s @ rem_acc)
@@ -149,8 +153,9 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
     let sb = update_sb ~more_sb sb_ty in
     sb, rem_parts @ subst_formula more_sb sep.cnj_so
 
-  let separate_subst ?avoid ?keep ?bvs ?(keep_uni = false) ~apply q phi =
-    separate_sep_subst ?avoid ?keep ?bvs ~keep_uni ~apply q
+  let separate_subst ?avoid ?keep ?bvs ?(keep_uni = false)
+      ?(keep_on_overflow = false) ~apply q phi =
+    separate_sep_subst ?avoid ?keep ?bvs ~keep_uni ~keep_on_overflow ~apply q
       (Terms.solve ~use_quants:false q phi)
 
   let strat (q : Quantifier.t) bvs b ans =
