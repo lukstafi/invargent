@@ -6,7 +6,7 @@
     "60000"
   ],
   "corpus_rev": "0014e1ea1de61a409e738308fa549aa640d03e7c",
-  "extractor_rev": "e393b519f63e3a790c441c5d5a18e0984d076280",
+  "extractor_rev": "534df82a915f8303b95c03e07bddc1fc231cf3bd",
   "historical_rev": "decaa1eb21e2e58736cba3973faf25fd3ffe192c",
   "manifest_git_blob": "0f955283812cc1c72067a1a6f2e664537963f3d8",
   "manifest_path": "bench/programs.tsv",

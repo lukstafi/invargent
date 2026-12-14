@@ -11,7 +11,7 @@ python3 -B bench/test_constraint_shapes.py
 ```
 
 - **Corpus revision**: `0014e1ea1de61a409e738308fa549aa640d03e7c`
-- **Extractor revision**: `e393b519f63e3a790c441c5d5a18e0984d076280` (see `provenance.json`)
+- **Extractor revision**: `534df82a915f8303b95c03e07bddc1fc231cf3bd` (see `provenance.json`)
 - **Manifest**: `bench/programs.tsv` (Git blob `0f955283812cc1c72067a1a6f2e664537963f3d8`, SHA-256 `e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114`)
 - **Common flags**: `-no_verif -no_ml -check_timeout 60000` plus each row's manifest flags in column order, with a 180 s per-program timeout (matching `bench/evaluate.py`).
 - **Compiler parity**: all 250 manifest rows ran under both `Main.exe` and `ShapeProbe.exe` on identical fixture bytes and flags; all 250 achieved `exact_match` (exit status, outcome category, checker verdict, and `.gadti` contents).
@@ -61,7 +61,7 @@ Because 23 of the 244 historical files have no documented historical manifest fl
   - Effective `JCAQP` prefix (moving outermost `bvs` anchors to leading `∃` and projecting onto counted positive branches): 0–64 alternations (284 definitions at $\le 2$ alternations, 223 at $\ge 3$; max 10 in `gadt`, 11 in `sprint`, 64 in `dsolve` from sequential `let`/loop existential openings in `liquid_fft*`).
 - **E2 one-implication export (`e2_one_implication.jsonl`, 189 records)**:
   - By scope: 140 whole single-branch definitions (`definition`), 2 single-branch connected components (`component`, `standalone_typability_not_implied = true`), and 47 single-conditional-branch definitions carrying separate unconditional shape equations (`one_conditional_with_shape`).
-  - By eligibility against `def:jcaqp` / `prop:certificate` / `lean/JCA/Decision/`: 1 `eligible_direct_strict` (`toplevel_pattern_hidden::item10:y::def`), 11 `eligible_after_anchor_strip`, and 177 `requires_translation` (dominated by multi-sort/alien constraints: 156 `alien_atom` / `non_type_sort_vars`, 102 `alien_subterm`; plus 47 `unconditional_shape_branch` including 6 pure type-only single-case matches, 31 `empty_conclusion_branch`, 30 `package_or_extype_obligation`, 20 `recursive_or_so_pred_concl`, 6 `negative_cfalse_branch`, 2 `postcond_predvarb`, 2 `rettype_atom`, 1 `non_type_equality`).
+  - By eligibility against `def:jcaqp` / `prop:certificate` / `lean/JCA/Decision/`: 1 `eligible_direct_strict` (`toplevel_pattern_hidden::item10:y::def`), 11 `eligible_after_anchor_strip`, and 177 `requires_translation` (dominated by multi-sort/alien constraints: 156 `alien_atom` / `non_type_sort_vars`, 103 `alien_subterm`; plus 47 `unconditional_shape_branch` including 6 pure type-only single-case matches, 31 `empty_conclusion_branch`, 30 `package_or_extype_obligation`, 20 `recursive_or_so_pred_concl`, 6 `negative_cfalse_branch`, 2 `postcond_predvarb`, 2 `rettype_atom`, 1 `non_type_equality`).
 
 ## Hand-checked examples
 
@@ -78,4 +78,4 @@ All four examples are pinned by automated assertions in `bench/test_constraint_s
 - `summary.json`: corpus-wide totals, exact distributions, E2 eligibility breakdown, and provenance.
 - `historical_comparison.json`: exact Git-object comparison between `decaa1eb` and `0014e1ea`, including full sorted name lists and changed flag pairs.
 - `provenance.json`: pinned revisions, manifest blob and SHA-256, flags, toolchain versions, parity mismatch list (empty), and regeneration command.
-- `e2_one_implication.jsonl`: one JSON object per exported instance (`e2_schema_version = 1`) with deterministic `id`, `scope`, `vars` (preserving `VNam`/`VId`, sort, quantifier, and outer-anchor flag), `full_prefix_blocks`, `instance_prefix_raw`, `instance_prefix_effective`, ranked `signature` (built-ins, `->/2`, declared datatypes, arity-indexed `Tuple/k`, `Extype`), bottom-up `term_graph`, `premise_equations`, `conclusion_equations`, `unconditional_shape_equations`, `non_equation_atoms`, `eligibility`, `unsupported_reasons_strict`, and `unsupported_reasons_after_anchor_strip`.
+- `e2_one_implication.jsonl`: one JSON object per exported instance (`e2_schema_version = 1`) with deterministic `id`, `scope`, `vars` (preserving `VNam`/`VId`, sort, quantifier, and outer-anchor flag), `full_prefix_blocks`, `instance_prefix_raw`, `instance_prefix_effective`, ranked `signature` (built-ins, `->/2`, declared datatypes, arity-indexed `Tuple/k`, `Extype`), bottom-up `term_graph`, `premise_equations`, `conclusion_equations`, `unconditional_shape_equations`, `negative_branches` (preserving `CFalse` branch obligations), `non_equation_atoms` (with all nested terms and variables remapped to instance-local node/var IDs), `eligibility`, `unsupported_reasons_strict`, and `unsupported_reasons_after_anchor_strip`.
