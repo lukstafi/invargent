@@ -446,6 +446,7 @@ let must_decide = [
   "liquid_gauss_harder_annotated_inplace";
   "separate_subst_min_int";
   "disjelim_min_int_rhs";
+  "disjelim_min_int_monomial";
 ]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
@@ -12911,6 +12912,9 @@ let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
       run_example
         ~around:skip_non_63_bit_fixture
         "disjelim_min_int_rhs";
+      run_example
+        ~around:skip_non_63_bit_fixture
+        "disjelim_min_int_monomial";
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
            let ms = string_of_int max_int in

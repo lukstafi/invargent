@@ -286,7 +286,7 @@ val row_vars_fit_sides : ('a * Num.num) list * 'b * 'c -> bool
 val row_fits_sides : ('a * Num.num) list * Num.num * 'b -> bool
 
 (** Test whether a normalized comparison row fits the source coefficient
-    bounds with its constant on either side. *)
+    bounds with each monomial and constant placed on either side. *)
 val can_expand_w : ('a * Num.num) list * Num.num * 'b -> bool
 val orient_expandable_eq :
   ('a * Num.num) list * Num.num * 'b ->
