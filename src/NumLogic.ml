@@ -644,17 +644,15 @@ let unsubst sb =
   MonMap.fold (fun m rhs acc -> equation_of_binding m rhs :: acc) sb []
 
 (* FIXME: no need to sort the variables? *)
-let unsolve (ineqs : ineqs) : w list = concat_monmap
-  (fun m (left, right) ->
-    let left = affine_to_ineqn left
-    and right = affine_to_ineqn right in
-    List.map (fun (vars, cst, loc) -> (m, !/(-1))::vars, cst, loc)
-      left @
-      List.map (fun rhs ->
-          let vars, cst, loc = mult !/(-1) rhs in
-          (m, !/1)::vars, cst, loc)
-        right)
-  ineqs
+let unsolve_key m (left, right) =
+  let left = affine_to_ineqn left
+  and right = affine_to_ineqn right in
+  List.map (fun (vars, cst, loc) -> (m, !/(-1))::vars, cst, loc) left @
+  List.map (fun rhs ->
+      let vars, cst, loc = mult !/(-1) rhs in
+      (m, !/1)::vars, cst, loc) right
+
+let unsolve (ineqs : ineqs) : w list = concat_monmap unsolve_key ineqs
 
 let w_atom_loc = function
   | Eq_w (_, _, loc)
@@ -1632,7 +1630,15 @@ let trans_affine ?(charge=ignore) ~cmp_v (ineqs : ineqs) ~is_lhs wn =
 type quant_viol_response =
     Store_viol of VarSet.t | Fail_viol of VarSet.t | Ignore_viol
 
+type proj_reducer =
+  cmp_m:(mon -> mon -> int) ->
+  ineqs ->
+  w list ->
+  w list ->
+  w list * w list
+
 let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
+    ?reduce_pending
     ~eqs ~ineqs ~eqs' ~optis ~suboptis ~eqn ~ineqn ~cnj ~cnj'
     ~cmp_v ~cmp_w uni_v =
   let round_int = round_int && not strict in
@@ -1811,8 +1817,16 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
           fail_row "Failed numeric inequality" ([m,!/(-1)],cst,loc)
         | _ -> true)
         (round_rows more_ineqn) in
+      let more_ineqn = List.sort cmp_w more_ineqn in
+      let more_ineqn, ineqn =
+        match reduce_pending with
+        | Some reduce
+          when more_ineqn <> [] && not strict && not round_int &&
+               not use_quants ->
+          reduce ~cmp_m:(cmp_mon cmp_v) ineqs more_ineqn ineqn
+        | _ -> more_ineqn, ineqn in
       let ineqn =
-        merge_one_nonredund ~cmp_w (List.sort cmp_w more_ineqn) ineqn in
+        merge_one_nonredund ~cmp_w more_ineqn ineqn in
       let trans_affine ~is_lhs rows =
         let bounds = trans_affine ~is_lhs rows in
         if round_int then
@@ -1887,6 +1901,7 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
 type num_solution = w_subst * ineqs * optis * suboptis
 
 let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
+    ?reduce_pending
     ?(eqs=MonMap.empty) ?(ineqs=MonMap.empty) ?(eqs'=MonMap.empty)
     ?(optis=[]) ?(suboptis=[]) ?(eqn=[]) ?(ineqn=[]) ?(cnj=[]) ?(cnj'=[])
     ~cmp_v ~cmp_w uni_v =
@@ -1909,7 +1924,8 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     else (
       all_implicit := implicits @ !all_implicit;
       loop (Some bounds)
-        (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~optis ~suboptis
+        (solve_aux ~use_quants ~round_int ?strict ~charge ?reduce_pending
+           ~eqs ~ineqs ~optis ~suboptis
            ~eqn:implicits
            ~eqs':MonMap.empty
            ~ineqn:[] ~cnj:[] ~cnj':[] ~cmp_v ~cmp_w uni_v)) in
@@ -1920,15 +1936,17 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
   else
     let res, bounds =
       loop None
-        (solve_aux ~use_quants ~round_int ?strict ~charge ~eqs ~ineqs ~eqs' ~optis ~suboptis
+        (solve_aux ~use_quants ~round_int ?strict ~charge ?reduce_pending
+           ~eqs ~ineqs ~eqs' ~optis ~suboptis
            ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
     res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj, bounds
 
-let solve ?round_int ?strict ?charge
+let solve ?round_int ?strict ?charge ?reduce_pending
     ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
     ~cmp_v ~cmp_w uni_v =
   let res, _, _, _, _, _ =
     solve_get_eqn ~use_quants:Ignore_viol ?round_int ?strict ?charge
+      ?reduce_pending
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
   res

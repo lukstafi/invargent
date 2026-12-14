@@ -26,6 +26,7 @@ roots = [
   "«thesis-review-35»",
   "«thesis-review-36»",
   "«thesis-review-39»",
+  "«thesis-review-40»",
 ]
 
 [[lean_lib]]
