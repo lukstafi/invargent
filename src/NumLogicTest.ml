@@ -1788,6 +1788,87 @@ let tests = "NumLogic" >::: [
           (guard_budget_intervened first_refusal);
         assert_bool "first-charge refusal must mark fixed_for_retry reached"
           (List.memq Strategy.fixed_for_retry reached_first)));
+  "#694: solved-form constant extraction preserves entailment under disjunction" >:: (fun () ->
+    let i = VNam (Int_sort, "i") and k = VNam (Int_sort, "k") in
+    let k_eq_0 = numeric_formula "k = 0" in
+    let box = "0 ≤ i ∧ i ≤ 1 ∧ 0 ≤ k ∧ k ≤ 4" in
+    let const_binding v eqs =
+      match MonMap.find_opt (Coord.of_var v) eqs with
+      | Some ([], c, _) -> Some c
+      | _ -> None in
+    let is_const v n eqs =
+      match const_binding v eqs with
+      | Some c -> Num.eq_num c (Num.num_of_int n)
+      | None -> false in
+    let collect_arm_eqs st =
+      let arms = ref [] in
+      (* Returning false asks [state_has_case] to visit every feasible arm. *)
+      let _ = state_has_case (fun arm_eqs _ -> arms := arm_eqs :: !arms; false) st in
+      List.rev !arms in
+    (* 1. Conjunction: opposing bounds force k = 0 in outer eqs. *)
+    let (eqs_conj, _, _, _) as st_conj = satisfiable_exn (numeric_formula (box ^ " ∧ k ≤ 0")) in
+    assert_bool "conjunction must bind k = 0" (is_const k 0 eqs_conj);
+    assert_bool "conjunction must entail k = 0" (implies_cnj st_conj k_eq_0);
+    (* 2. Inconsistent arm (constant-refuted, direct and two-pass implicit equality). *)
+    List.iter (fun (label, extra) ->
+        let (eqs, _, _, _) as st =
+          satisfiable_exn (numeric_formula (box ^ " ∧ " ^ extra)) in
+        assert_bool (label ^ ": outer eqs must bind k = 0") (is_const k 0 eqs);
+        assert_bool (label ^ ": outer eqs must bind i = 0") (is_const i 0 eqs);
+        assert_bool (label ^ ": premise must entail k = 0") (implies_cnj st k_eq_0))
+      ["direct flag zero", "i = 0 ∧ min(k, 1 + -i) ≤ 0";
+       "two-pass implicit flag zero", "i ≤ 0 ∧ min(k, 1 + -i) ≤ 0"];
+    (* 3. Inconsistent arm without pinning i: semantically entailed, safely omitted from outer eqs. *)
+    List.iter (fun (label, src) ->
+        let (eqs, _, _, _) as st = satisfiable_exn (numeric_formula src) in
+        assert_bool (label ^ ": premise must entail k = 0") (implies_cnj st k_eq_0);
+        assert_bool (label ^ ": outer eqs omits k when i is unpinned")
+          (const_binding k eqs = None))
+      ["half-bound flag", box ^ " ∧ 2 i ≤ 1 ∧ min(k, 1 + -i) ≤ 0";
+       "nonpos flag without lower bound", "i ≤ 0 ∧ 0 ≤ k ∧ k ≤ 4 ∧ min(k, 1 + -i) ≤ 0"];
+    (* 4. Shared binding across both live disjuncts: identical arms resolve via propagate;
+       disjoint live arms both force k = 0 while outer eqs stays safely incomplete. *)
+    let (eqs_eq_arms, _, _, _) as st_eq_arms =
+      satisfiable_exn (numeric_formula (box ^ " ∧ min(k, k) ≤ 0")) in
+    assert_bool "identical live arms must bind k = 0" (is_const k 0 eqs_eq_arms);
+    assert_bool "identical live arms must entail k = 0" (implies_cnj st_eq_arms k_eq_0);
+    let (eqs_shared, _, _, _) as st_shared =
+      satisfiable_exn (numeric_formula (box ^ " ∧ min(k + i, k + 1 + -i) ≤ 0")) in
+    assert_bool "disjoint shared live arms must entail k = 0" (implies_cnj st_shared k_eq_0);
+    assert_bool "disjoint shared live arms leave k absent from outer eqs"
+      (const_binding k eqs_shared = None);
+    let shared_arms = collect_arm_eqs st_shared in
+    assert_equal ~msg:"disjoint shared live arms must have 2 feasible cases"
+      ~printer:string_of_int 2 (List.length shared_arms);
+    assert_bool "every feasible arm of shared case must bind k = 0"
+      (List.for_all (is_const k 0) shared_arms);
+    assert_bool "one shared arm binds i = 0" (List.exists (is_const i 0) shared_arms);
+    assert_bool "other shared arm binds i = 1" (List.exists (is_const i 1) shared_arms);
+    (* 5. One-arm negative control (both arm orders): arm-local eqs binds k = 0 in one
+       feasible branch, while the other binds i = 1 with k free; returned outer eqs
+       must bind neither and implies_cnj must refute k = 0. *)
+    List.iter (fun (label, disj) ->
+        let (eqs_one, _, _, _) as st_one =
+          satisfiable_exn (numeric_formula (box ^ " ∧ " ^ disj)) in
+        assert_bool (label ^ ": outer eqs must not bind k") (const_binding k eqs_one = None);
+        assert_bool (label ^ ": outer eqs must not bind i") (const_binding i eqs_one = None);
+        assert_bool (label ^ ": premise must not entail k = 0") (not (implies_cnj st_one k_eq_0));
+        let arm_eqs = collect_arm_eqs st_one in
+        assert_equal ~msg:(label ^ ": expected 2 feasible arms")
+          ~printer:string_of_int 2 (List.length arm_eqs);
+        assert_bool (label ^ ": one feasible arm binds k = 0 (unsound if exported globally)")
+          (List.exists (is_const k 0) arm_eqs);
+        assert_bool (label ^ ": other feasible arm binds i = 1 with k unbound")
+          (List.exists (fun e -> is_const i 1 e && const_binding k e = None) arm_eqs))
+      ["one-arm LR", "min(k, 1 + -i) ≤ 0";
+       "one-arm RL", "min(1 + -i, k) ≤ 0"];
+    (* 6. Entire premise inconsistent: satisfiable_exn rejects instead of returning vacuous eqs. *)
+    let raised_contr =
+      try
+        ignore (satisfiable_exn (numeric_formula (box ^ " ∧ i = 0 ∧ min(k, 1 + -i) ≤ 0 ∧ 1 ≤ k")));
+        false
+      with Terms.Contradiction _ -> true in
+    assert_bool "inconsistent premise must raise Contradiction" raised_contr);
   "#472: locally caught Guard_search_limit in strict_deadcode_unsat records budget intervention" >:: (fun () ->
     let m = VNam (Int_sort, "m") and j = VNam (Int_sort, "j")
     and l = VNam (Int_sort, "l")

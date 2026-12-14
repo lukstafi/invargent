@@ -120,3 +120,4 @@ import InvarGenT.Shared.Chain
 import InvarGenT.Shared.AffineMenu
 import InvarGenT.Multi
 import InvarGenT.Progress
+import InvarGenT.GuardCut
