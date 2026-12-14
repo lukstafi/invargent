@@ -1028,6 +1028,14 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(proc_mode.returncode, 1, proc_mode.stderr)
         self.assertIn("Ablation mode changed: 'reached' -> 'single-pass'", proc_mode.stdout)
 
+        # Unavailable input provenance fails closed under --fail-on-diff (exits 0 by default).
+        no_inputs = "program,verdict,time\np,accepts,0.10\n"
+        self.assertEqual(self.compare(no_inputs, no_inputs).returncode, 0)
+        proc_unknown = self.compare(no_inputs, no_inputs, "--fail-on-diff")
+        self.assertEqual(proc_unknown.returncode, 1, proc_unknown.stderr)
+        self.assertIn("input unknown: fixture_sha256", proc_unknown.stdout)
+        self.assertIn("input unknown: flags", proc_unknown.stdout)
+
 
 class ResultsMarkdownTest(unittest.TestCase):
     def test_checker_answer_and_solver_verdicts(self):
@@ -7206,7 +7214,7 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("tool error on base fixture(s):", both_err.stderr)
             self.assertIn("tool error on head fixture(s):", both_err.stderr)
 
-            # 8. CLI validation conflicts for compare mode.
+            # 8. CLI validation conflicts and output/build aliasing guards for compare mode.
             file_out = os.path.join(scratch, "not-a-dir.csv")
             with open(file_out, "w", encoding="utf-8") as f:
                 f.write("")
@@ -7222,6 +7230,29 @@ class ParityTallyTest(unittest.TestCase):
                     )
                     self.assertNotEqual(bad.returncode, 0)
                     self.assertIn(msg, bad.stderr)
+
+            # Aliased base.csv / head.csv destinations (symlink to non-existent base.csv) are refused.
+            alias_dir = os.path.join(scratch, "alias-out")
+            os.makedirs(alias_dir)
+            os.symlink("base.csv", os.path.join(alias_dir, "head.csv"))
+            alias_proc = run_cmp("exact_ws_diff", out_dir=alias_dir)
+            self.assertEqual(alias_proc.returncode, 1)
+            self.assertIn("same destination", alias_proc.stderr)
+            self.assertFalse(os.path.exists(os.path.join(alias_dir, "base.csv")))
+
+            # --base-compiler pointing to worktree _build / EXE without --no-build is refused before dune build.
+            build_link = os.path.join(scratch, "exe-link")
+            os.symlink(evaluate.EXE, build_link)
+            for bc_path in (evaluate.EXE, build_link):
+                with self.subTest(base_compiler_build_alias=bc_path):
+                    err_buf = io.StringIO()
+                    with mock.patch.object(
+                        parity_tally.subprocess, "run",
+                        side_effect=AssertionError("must not invoke dune build"),
+                    ), contextlib.redirect_stderr(err_buf):
+                        rc_bc = parity_tally.main(["--base-compiler", bc_path, "broader_guard"])
+                    self.assertEqual(rc_bc, 1)
+                    self.assertIn("worktree build output", err_buf.getvalue())
 
         # 9. End-to-end --compare-base REV using git archive in a temp git repository.
         with tempfile.TemporaryDirectory(
@@ -7334,9 +7365,10 @@ class ParityTallyTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(cmp_out, "base.csv")))
             self.assertTrue(os.path.exists(os.path.join(cmp_out, "head.csv")))
 
-            # Change head compiler output + add a new example -> exits 1 naming both rows.
+            # Change head compiler output + add a new example + remove an old unlisted example.
             write_repo_file("src/version.txt", "v2\n")
             write_repo_file("examples/brand_new.gadt", "let b = 3\n")
+            os.remove(os.path.join(repo, "examples", "extra_unlisted.gadt"))
             rc_diff, out_diff, err_diff = run_in_repo([
                 "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
             ])
@@ -7344,6 +7376,34 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("alpha", out_diff)
             self.assertIn("field changed: new_exact_signature_sha256", out_diff)
             self.assertIn("Rerun only: brand_new", out_diff)
+            self.assertIn("Baseline only: extra_unlisted", out_diff)
+
+            # Positional selection accepts added or removed fixtures present on only one side,
+            # while still failing closed on a name absent from both revisions.
+            rc_added, out_added, err_added = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                "alpha", "brand_new",
+            ])
+            self.assertEqual(rc_added, 1, out_added + err_added)
+            self.assertIn("Paired rows: 1. Unpaired rows: 1.", out_added)
+            self.assertIn("Rerun only: brand_new", out_added)
+            self.assertIn("alpha", out_added)
+
+            rc_removed, out_removed, err_removed = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                "alpha", "extra_unlisted",
+            ])
+            self.assertEqual(rc_removed, 1, out_removed + err_removed)
+            self.assertIn("Paired rows: 1. Unpaired rows: 1.", out_removed)
+            self.assertIn("Baseline only: extra_unlisted", out_removed)
+            self.assertIn("alpha", out_removed)
+
+            rc_ghost, _, err_ghost = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                "alpha", "not_on_either_side",
+            ])
+            self.assertEqual(rc_ghost, 1)
+            self.assertIn("unknown fixture(s) for scope 'examples': not_on_either_side", err_ghost)
 
             # Invalid base revision fails closed.
             rc_bad, _, err_bad = run_in_repo([

@@ -37,11 +37,13 @@ With --ablation (for CSVs carrying a strategy column):
 Non-`none` `detail` text, live fixtures, `programs.tsv` and rendered reports
 are deliberately outside this mode's parsing.
 
-With --fail-on-diff, exits 1 when any non-timing field, recorded input,
-row membership, column schema, or compared run metadata (`limit`, `limits`,
-`search`, `ablation_mode`, or `--ablation` `strategies`) differs, and exits 0
-when rows agree or differ only in timings. Without --fail-on-diff, a completed
-comparison exits 0.
+With --fail-on-diff, exits 1 when any non-timing field, recorded input
+(including unavailable input warnings such as missing `flags`,
+`fixture_sha256`, or `ablation_flags`), row membership, column schema, or
+compared run metadata (`limit`, `limits`, `search`, `ablation_mode`, or
+`--ablation` `strategies`) differs or cannot be verified, and exits 0 only when
+rows and recorded inputs agree or differ solely in timings. Without
+`--fail-on-diff`, a completed comparison exits 0.
 """
 import argparse
 import csv
@@ -350,8 +352,8 @@ def main(argv=None):
                     metavar="NAMES",
                     help="comma-separated strategies to set aside (requires --ablation)")
     ap.add_argument("--fail-on-diff", action="store_true",
-                    help="exit 1 when any non-timing field, input, row set, "
-                         "schema, or compared metadata differs")
+                    help="exit 1 when any non-timing field, recorded or unavailable "
+                         "input, row set, schema, or compared metadata differs")
     ap.add_argument("baseline")
     ap.add_argument("rerun")
     args = ap.parse_args(argv)

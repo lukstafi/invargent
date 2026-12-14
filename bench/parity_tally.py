@@ -881,7 +881,50 @@ def _check_missing_examples(selected, examples_dir):
         )
 
 
-def _run_compare_mode(args, head_compiler, head_selected):
+def _check_base_compiler_build_collision(base_compiler_path):
+    """Refuse a `--base-compiler` path that `dune build` in the worktree could overwrite."""
+    build_dir = os.path.join(ev.ROOT, "_build")
+    real_base = os.path.realpath(base_compiler_path)
+    real_build = os.path.realpath(build_dir)
+    real_exe = os.path.realpath(ev.EXE)
+    if (
+        real_base == real_exe
+        or real_base == real_build
+        or real_base.startswith(real_build + os.sep)
+    ):
+        return (
+            f"--base-compiler {base_compiler_path} lies inside or aliases the "
+            f"worktree build output ({ev.EXE}); copy the baseline binary outside "
+            f"_build/ or pass --no-build"
+        )
+    collision = ev.find_output_collision(
+        ev.EXE, inputs=(base_compiler_path,), protected_dirs=(),
+    )
+    if collision is not None:
+        return (
+            f"--base-compiler {base_compiler_path} aliases {ev.EXE} ({collision}); "
+            f"copy the baseline binary outside _build/ or pass --no-build"
+        )
+    return None
+
+
+def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs=()):
+    """Verify `base.csv` and `head.csv` under `out_dir` neither alias inputs nor each other."""
+    out_base = os.path.join(out_dir, "base.csv")
+    out_head = os.path.join(out_dir, "head.csv")
+    if os.path.realpath(out_base) == os.path.realpath(out_head):
+        return f"--out {out_dir}: base.csv and head.csv resolve to the same destination"
+    for candidate, other in ((out_base, out_head), (out_head, out_base)):
+        collision = find_out_input_collision(
+            candidate, selected, (), head_compiler,
+            extra_inputs=tuple(extra_inputs) + (other,),
+        )
+        if collision is not None:
+            return f"--out {out_dir} ({candidate}) aliases {collision}"
+    return None
+
+
+def _run_compare_mode(args, head_compiler, head_scoped):
     """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
     base_compiler_arg = os.path.abspath(args.base_compiler) if args.base_compiler else None
     if base_compiler_arg is not None:
@@ -905,19 +948,12 @@ def _run_compare_mode(args, head_compiler, head_selected):
 
     extra_inputs = (base_compiler_arg,) if base_compiler_arg else ()
     if args.out:
-        out_base = os.path.join(args.out, "base.csv")
-        out_head = os.path.join(args.out, "head.csv")
-        for out_path in (out_base, out_head):
-            collision = find_out_input_collision(
-                out_path, head_selected, (), head_compiler,
-                extra_inputs=extra_inputs,
-            )
-            if collision is not None:
-                print(
-                    f"error: --out {args.out} ({out_path}) aliases tally input {collision}",
-                    file=sys.stderr,
-                )
-                return 1
+        out_err = _check_compare_output_pair(
+            args.out, head_scoped, head_compiler, extra_inputs=extra_inputs,
+        )
+        if out_err is not None:
+            print(f"error: {out_err}", file=sys.stderr)
+            return 1
 
     with tempfile.TemporaryDirectory(prefix="invargent-compare-base-") as tmp_dir:
         out_dir = args.out if args.out else os.path.join(tmp_dir, "csv")
@@ -940,11 +976,28 @@ def _run_compare_mode(args, head_compiler, head_selected):
                     suite_path=os.path.join(base_src, "src", "InvarGenTTest.ml"),
                     manifest_path=os.path.join(base_src, "bench", "programs.tsv"),
                 )
-                base_selected = select_fixtures(
-                    base_all, scope=args.scope, programs=args.programs,
-                    examples_dir=base_examples,
+                base_scoped = select_fixtures(
+                    base_all, scope=args.scope, examples_dir=base_examples,
                 )
+                if args.programs:
+                    base_by_name = {f["program"]: f for f in base_scoped}
+                    head_by_name = {f["program"]: f for f in head_scoped}
+                    unknown = [
+                        p for p in args.programs
+                        if p not in base_by_name and p not in head_by_name
+                    ]
+                    if unknown:
+                        raise ValueError(
+                            f"unknown fixture(s) for scope {args.scope!r}: {', '.join(unknown)}"
+                        )
+                    dedup = list(dict.fromkeys(args.programs))
+                    base_selected = [base_by_name[p] for p in dedup if p in base_by_name]
+                    head_selected = [head_by_name[p] for p in dedup if p in head_by_name]
+                else:
+                    base_selected = base_scoped
+                    head_selected = head_scoped
                 _check_missing_examples(base_selected, base_examples)
+                _check_missing_examples(head_selected, ev.EXAMPLES)
             except (OSError, ValueError, RuntimeError) as e:
                 print(f"error: {e}", file=sys.stderr)
                 return 1
@@ -952,7 +1005,8 @@ def _run_compare_mode(args, head_compiler, head_selected):
         else:
             base_compiler = base_compiler_arg
             base_examples = ev.EXAMPLES
-            base_selected = head_selected
+            base_selected = head_scoped
+            head_selected = head_scoped
             base_revision = "unknown (external --base-compiler)"
 
         limits = limits_header(args.infer_timeout, args.check_timeout)
@@ -1104,6 +1158,11 @@ def main(argv=None):
             ap.error(f"--out must be a file path, not a directory: {args.out}")
 
     compiler = os.path.abspath(args.compiler) if args.compiler else ev.EXE
+    if args.base_compiler and not args.no_build and not args.compiler:
+        build_err = _check_base_compiler_build_collision(os.path.abspath(args.base_compiler))
+        if build_err is not None:
+            print(f"error: {build_err}", file=sys.stderr)
+            return 1
     if not args.no_build:
         targets = ["src/CheckProgramFlags.exe"]
         if not args.compiler:
@@ -1125,17 +1184,23 @@ def main(argv=None):
 
     try:
         all_fixtures = load_fixtures()
-        selected = select_fixtures(all_fixtures, scope=args.scope, programs=args.programs)
+        if args.compare_base is not None:
+            # Validate positional names against the union of base and head scopes
+            # inside _run_compare_mode so added or removed fixtures compare as unpaired.
+            selected = select_fixtures(all_fixtures, scope=args.scope)
+        else:
+            selected = select_fixtures(all_fixtures, scope=args.scope, programs=args.programs)
         pass_counts = load_suite_pass_counts(args.suite_pass_counts)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
-    try:
-        _check_missing_examples(selected, ev.EXAMPLES)
-    except RuntimeError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+    if args.compare_base is None:
+        try:
+            _check_missing_examples(selected, ev.EXAMPLES)
+        except RuntimeError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
 
     if args.compiler or args.no_build:
         try:
