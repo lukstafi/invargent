@@ -3640,16 +3640,16 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
   r : Avl (a, n)
   split on Avl (a, k):
     | Empty -> assert false
-    | Node (x1, x2, x3, x4) -> ?
+    | Node (avl_1, x_1, avl_2, integer_1) -> ?
       goal: ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i)
       given: i + 1 = k ∧ k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n ∧ i=max (j, m) ∧ j ≤ m + 2 ∧ m ≤ j + 2 ∧ 0 ≤ m ∧ 0 ≤ j
       l : Avl (a, k)
       x : a
       r : Avl (a, n)
-      x1 : Avl (a, j)
-      x2 : a
-      x3 : Avl (a, m)
-      x4 : Integer (i + 1)
+      avl_1 : Avl (a, j)
+      x_1 : a
+      avl_2 : Avl (a, m)
+      integer_1 : Integer (i + 1)
   in scope:
     singleton : ∀a. a → Avl (a, 1)
     create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (n + 1, k + 1)].Avl (a, i)
@@ -3680,7 +3680,7 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
   ll : Avl (a, i)
   split on Avl (a, j):
     | Empty -> assert false
-    | Node (x1, x2, x3, x4) -> ?
+    | Node (avl_1, x_1, avl_2, integer_1) -> ?
       goal: ∃i[i ≤ k + 1 ∧ n + 2 ≤ i ∧ k ≤ i].Avl (a, i)
       given: m + 1 = j ∧ k=max (i + 1, j + 1) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ i + 1 ≤ j ∧ m=max (n1, k1) ∧ n1 ≤ k1 + 2 ∧ k1 ≤ n1 + 2 ∧ 0 ≤ k1 ∧ 0 ≤ n1
       l : Avl (a, k)
@@ -3689,10 +3689,10 @@ Hole in rotr : ∀k, n, a[k ≤ n + 3 ∧ n + 1 ≤ k ∧ 0 ≤ n]. Avl (a, k) �
       lr : Avl (a, j)
       lx : a
       ll : Avl (a, i)
-      x1 : Avl (a, n1)
-      x2 : a
-      x3 : Avl (a, k1)
-      x4 : Integer (m + 1)
+      avl_1 : Avl (a, n1)
+      x_1 : a
+      avl_2 : Avl (a, k1)
+      integer_1 : Integer (m + 1)
   in scope:
     singleton : ∀a. a → Avl (a, 1)
     create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]. Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i)
@@ -3712,14 +3712,14 @@ Hole in height : ∀n, a. Avl (a, n) → Integer n
       goal: Integer n
       given: 0 = n
       t : Avl (a, n)
-    | Node (x1, x2, x3, x4) -> ?
+    | Node (avl_1, x_1, avl_2, integer_1) -> ?
       goal: Integer n
       given: k + 1 = n ∧ k=max (i, j) ∧ i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ j ∧ 0 ≤ i
       t : Avl (a, n)
-      x1 : Avl (a, i)
-      x2 : a
-      x3 : Avl (a, j)
-      x4 : Integer (k + 1)
+      avl_1 : Avl (a, i)
+      x_1 : a
+      avl_2 : Avl (a, j)
+      integer_1 : Integer (k + 1)
   in scope:
     compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
@@ -3739,12 +3739,12 @@ Hole in f : ∀a. Integer 0 → a
   y : T n
   split on T n:
     | A _ -> assert false
-    | B x1 -> ?
+    | B integer_1 -> ?
       goal: any type
       given: k = n ∧ 1 ≤ n ∧ 1 ≤ k
       x : Integer 0
       y : T n
-      x1 : Integer k
+      integer_1 : Integer k
   in scope:
     produce : Integer 0 → ∃k[1 ≤ k].T k
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
@@ -3753,7 +3753,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
       assert_equal ~printer:(String.concat ", ") [] produced;
       assert_equal ~printer:Fun.id (incomplete_note 1) err;
-      assert_equal ~printer:Fun.id {hole|{"file": "<src>", "holes": [{"start": {"line": 5, "col": 44, "offset": 224}, "end": {"line": 5, "col": 45, "offset": 225}, "item": "f", "scheme": "∀a. Integer 0 → a", "status": "goal", "goal": "a", "any_type": true, "given": ["1 ≤ n"], "requires": [], "variables": [{"name": "x", "type": "Integer 0", "local": true}, {"name": "y", "type": "T n", "local": true}, {"name": "produce", "type": "Integer 0 → ∃k[1 ≤ k].T k", "local": false}], "split": {"scrutinee": "T n", "reason": null, "arms": [{"pattern": "A _", "assert_false": true}, {"pattern": "B x1", "assert_false": false, "status": "goal", "goal": "a", "any_type": true, "given": ["k = n", "1 ≤ n", "1 ≤ k"], "requires": [], "variables": [{"name": "x", "type": "Integer 0", "local": true}, {"name": "y", "type": "T n", "local": true}, {"name": "x1", "type": "Integer k", "local": true}]}], "replacement": {"start": {"line": 5, "col": 31, "offset": 211}, "end": {"line": 5, "col": 45, "offset": 225}, "text": "(match y with | A _ -> assert false\n| B x1 -> ?)"}}}]}
+      assert_equal ~printer:Fun.id {hole|{"file": "<src>", "holes": [{"start": {"line": 5, "col": 44, "offset": 224}, "end": {"line": 5, "col": 45, "offset": 225}, "item": "f", "scheme": "∀a. Integer 0 → a", "status": "goal", "goal": "a", "any_type": true, "given": ["1 ≤ n"], "requires": [], "variables": [{"name": "x", "type": "Integer 0", "local": true}, {"name": "y", "type": "T n", "local": true}, {"name": "produce", "type": "Integer 0 → ∃k[1 ≤ k].T k", "local": false}], "split": {"scrutinee": "T n", "reason": null, "arms": [{"pattern": "A _", "assert_false": true}, {"pattern": "B integer_1", "assert_false": false, "status": "goal", "goal": "a", "any_type": true, "given": ["k = n", "1 ≤ n", "1 ≤ k"], "requires": [], "variables": [{"name": "x", "type": "Integer 0", "local": true}, {"name": "y", "type": "T n", "local": true}, {"name": "integer_1", "type": "Integer k", "local": true}]}], "replacement": {"start": {"line": 5, "col": 31, "offset": 211}, "end": {"line": 5, "col": 45, "offset": 225}, "text": "(match y with | A _ -> assert false\n| B integer_1 -> ?)"}}}]}
 |hole} out);
   "#432 split: type-indexed GADT refutes clash and polymorphic eval refines goal" >:: (fun () ->
       assert_hole_report {hole|datatype Expr : type
@@ -3767,23 +3767,23 @@ Hole in eval_bool : Expr Bool → Bool
   e : Expr Bool
   split on Expr Bool:
     | EInt _ -> assert false
-    | EBool x1 -> ?
+    | EBool bool_1 -> ?
       goal: Bool
       e : Expr Bool
-      x1 : Bool
+      bool_1 : Bool
 File "<src>", line 5, characters 54-55:
 Hole in eval : ∀a. Expr a → a
   goal: a
   e : Expr a
   split on Expr a:
-    | EInt x1 -> ?
+    | EInt integer_1 -> ?
       goal: Integer 0
       e : Expr (Integer 0)
-      x1 : Integer 0
-    | EBool x1 -> ?
+      integer_1 : Integer 0
+    | EBool bool_1 -> ?
       goal: Bool
       e : Expr Bool
-      x1 : Bool
+      bool_1 : Bool
   in scope:
     eval_bool : Expr Bool → Bool
 InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and no file was written.
@@ -3853,12 +3853,12 @@ Hole in g : ∀n[1 ≤ n]. Bool → T n → Bool
   t : T n
   split on T n:
     | Z -> assert false
-    | Pos x1 -> ?
+    | Pos integer_1 -> ?
       goal: Bool
       given: k = n ∧ 1 ≤ k
       b : Bool
       t : T n
-      x1 : Integer k
+      integer_1 : Integer k
   in scope:
     g : ∀n[1 ≤ n]. Bool → T n → Bool
     any_t : ∀k. () → T k
@@ -3872,11 +3872,11 @@ Hole in g : ∀n[1 ≤ n]. Bool → T n → Bool
       goal: Bool
       given: 0 = k
       u : T k
-    | Pos x1 -> ?
+    | Pos integer_1 -> ?
       goal: Bool
       given: i = k ∧ 1 ≤ i
       u : T k
-      x1 : Integer i
+      integer_1 : Integer i
   in scope:
     g : ∀n[1 ≤ n]. Bool → T n → Bool
     any_t : ∀k. () → T k
@@ -3885,7 +3885,7 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
 |hole});
   "#432 split: call scrutinee, Bool, Tuple with collision avoidance, and constructor requires" >:: (fun () ->
       let source = avl_before "let create" ^ {hole|let cmp = fun x y -> match compare x y with ?
-let tup : ∀a, b. (a, b) → a = fun x1 -> match x1 with ?
+let tup : ∀a, b. (a, b) → a = fun x_1 -> match x_1 with ?
 let unit_split : () → Bool = fun u -> match u with ?
 let create :
    ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
@@ -3915,16 +3915,16 @@ Hole in cmp : ∀a, b. b → b → a
   in scope:
     height : ∀n, a. Avl (a, n) → Integer n
     compare : ∀a. a → a → LinOrder
-File "<src>", line 23, characters 58-59:
+File "<src>", line 23, characters 60-61:
 Hole in tup : ∀a, b. (a, b) → a
   goal: a
-  x1 : (a, b)
+  x_1 : (a, b)
   split on (a, b):
-    | (x2, x3) -> ?
+    | (x_2, x_3) -> ?
       goal: a
-      x1 : (a, b)
-      x2 : a
-      x3 : b
+      x_1 : (a, b)
+      x_2 : a
+      x_3 : b
   in scope:
     cmp : ∀a, b. b → b → a
     height : ∀n, a. Avl (a, n) → Integer n
@@ -4133,8 +4133,8 @@ external let produce : Integer 0 → ∃k[1 ≤ k]. T k = "fun _ -> B 1"
 let f x = let y = produce x in match y with ?
 |hole} in
       let pkg_spliced = apply_split pkg_src in
-      let pkg_filled = replace_once ~sub:"| B x1 -> ?"
-          ~by:"| B x1 -> if 1 <= x1 then True else assert false" pkg_spliced in
+      let pkg_filled = replace_once ~sub:"| B integer_1 -> ?"
+          ~by:"| B integer_1 -> if 1 <= integer_1 then True else assert false" pkg_spliced in
       let _, pkg_annot = infer_source pkg_filled in
       check_and_run pkg_annot;
       (* 2. Written rotr with comment inside scrutinee preserved. *)
@@ -4150,16 +4150,16 @@ let f x = let y = produce x in match y with ?
       assert_bool ("Empty arm missing:\n" ^ rotr_spliced)
         (contains rotr_spliced "| Empty -> assert false");
       let rotr_filled = replace_once
-          ~sub:"| Node (x1, x2, x3, x4) -> ?"
-          ~by:{hole|| Node (x1, x2, x3, x4) ->
-      eif height x3 <= height x1 then
-        let r' = create x3 x r in
-        create x1 x2 r'
+          ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?"
+          ~by:{hole|| Node (avl_1, x_1, avl_2, integer_1) ->
+      eif height avl_2 <= height avl_1 then
+        let r' = create avl_2 x r in
+        create avl_1 x_1 r'
       else
-        ematch x3 with
+        ematch avl_2 with
         | Empty -> assert false
         | Node (lrl, lrx, lrr, _) ->
-          let l' = create x1 x2 lrl in
+          let l' = create avl_1 x_1 lrl in
           let r' = create lrr x r in
           create l' lrx r'|hole}
           rotr_spliced in
@@ -4435,15 +4435,15 @@ Hole in f : B → Bool
   goal: Bool
   b : B
   split on B:
-    | K (x1, x2) -> ?
+    | K (bool_1, bool_2) -> ?
       goal: Bool
       b : B
-      x1 : Bool
-      x2 : Bool
+      bool_1 : Bool
+      bool_2 : Bool
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole};
-      assert_available_split_cli ~expected_patterns:["K (x1, x2)"]
-        ~fills:["| K (x1, x2) -> ?", "| K (x1, x2) -> x1"]
+      assert_available_split_cli ~expected_patterns:["K (bool_1, bool_2)"]
+        ~fills:["| K (bool_1, bool_2) -> ?", "| K (bool_1, bool_2) -> bool_1"]
         earlier_unary_src);
   "#540: pre-declaration constructor use fails in unchecked inference and mockup" >:: (fun () ->
       Terms.reset_state ();
@@ -5218,13 +5218,13 @@ Hole in outer : ∀a. () → a
   t : T n
   split on T n:
     | Z -> assert false
-    | Pos x1 -> ?
+    | Pos integer_1 -> ?
       goal: Bool
       given: k = n ∧ 1 ≤ k
       g : ∀i[1 ≤ i]. Bool → T i → Bool
       b : Bool
       t : T n
-      x1 : Integer k
+      integer_1 : Integer k
   in scope:
     any_t : ∀k. () → T k
     need_pos : ∀k[1 ≤ k]. T k → Bool
@@ -5240,12 +5240,12 @@ Hole in outer : ∀a. () → a
       given: 0 = n ∧ 1 ≤ 1
       g : ∀k[1 ≤ k]. Bool → T k → Bool
       u : T n
-    | Pos x1 -> ?
+    | Pos integer_1 -> ?
       goal: any type
       given: k = n ∧ 1 ≤ 1 ∧ 1 ≤ k
       g : ∀i[1 ≤ i]. Bool → T i → Bool
       u : T n
-      x1 : Integer k
+      integer_1 : Integer k
   in scope:
     any_t : ∀k. () → T k
     need_pos : ∀k[1 ≤ k]. T k → Bool
@@ -5302,13 +5302,13 @@ Hole in height : ∀n, a. Avl (a, n) → Integer n
     | Empty -> ?
       goal: Integer n
       given: 0 = n
-    | Node (x1, x2, x3, x4) -> ?
+    | Node (avl_1, x_1, avl_2, integer_1) -> ?
       goal: Integer n
       given: k + 1 = n ∧ k=max (i, j) ∧ i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ j ∧ 0 ≤ i
-      x1 : Avl (a, i)
-      x2 : a
-      x3 : Avl (a, j)
-      x4 : Integer (k + 1)
+      avl_1 : Avl (a, i)
+      x_1 : a
+      avl_2 : Avl (a, j)
+      integer_1 : Integer (k + 1)
   in scope:
     compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
@@ -5320,9 +5320,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~msg:"replacement spans function ?" ~printer:Fun.id
         "function ?" (String.sub source beg (end_ - beg));
       assert_equal ~msg:"replacement text" ~printer:Fun.id
-        "(function | Empty -> ?\n| Node (x1, x2, x3, x4) -> ?)" rep_text;
+        "(function | Empty -> ?\n| Node (avl_1, x_1, avl_2, integer_1) -> ?)" rep_text;
       assert_equal ~printer:(fun xs -> String.concat ", " (List.map fst xs))
-        ["Empty", false; "Node (x1, x2, x3, x4)", false] arms;
+        ["Empty", false; "Node (avl_1, x_1, avl_2, integer_1)", false] arms;
       (* Unfilled splice reparses to two ordinary fill holes and zero split requests. *)
       Terms.reset_state ();
       let reparsed = InvarGenT.parse (Lexing.from_string spliced) in
@@ -5333,7 +5333,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~msg:"unfilled splice fill holes" ~printer:string_of_int 2 fill_count;
       assert_equal ~msg:"unfilled splice split requests" ~printer:string_of_int 0 split_count;
       let filled =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?" ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> integer_1"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" spliced) in
       let sigs, annot = infer_source ~check:true filled in
       let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "height" sigs) in
@@ -5345,14 +5345,14 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status;
       (* Semantic negative control 1: wrong Node body 0 is rejected by numeric abduction. *)
       let wrong_node =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> 0"
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?" ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> 0"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" spliced) in
       assert_rejected "wrong Node fill 0" Num_abduction
         (fun () -> ignore (infer_source ~check:true wrong_node));
       (* Semantic negative control 2: spurious assert false in unrestricted Empty arm
          violates the rigid written contract (needs [1 ≤ n]). *)
       let wrong_empty =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?" ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> integer_1"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> assert false" spliced) in
       assert_rejected "spurious assert false in unrestricted Empty arm"
         (Source "The written type of height is a contract, and the inferred type needs more:\n  1 ≤ n")
@@ -5384,7 +5384,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
        | _ -> assert_failure "expected refuted Empty and open Node for min_binding");
       let _, _, pos_arms, _, pos_spliced = decode_and_splice_split_cli pos_fn_src in
       assert_equal ~msg:"pos function arms"
-        ["Empty", true; "Node (x1, x2, x3, x4)", false] pos_arms;
+        ["Empty", true; "Node (avl_1, x_1, avl_2, integer_1)", false] pos_arms;
       assert_bool ("Empty assert false missing:\n" ^ pos_spliced)
         (contains pos_spliced "| Empty -> assert false");
       Terms.reset_state ();
@@ -5394,7 +5394,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~msg:"pos function unfilled split count" ~printer:string_of_int 0
         (List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Cases _ -> true | _ -> false)) pos_parsed));
       let pos_filled =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x2"
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?" ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> x_1"
           pos_spliced in
       let pos_sigs, pos_annot = infer_source ~check:true pos_filled in
       assert_bool "pos function signature"
@@ -5408,9 +5408,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         ~fn_src:ex_fn_src ~match_src:ex_m_src ();
       let _, _, ex_arms, _, ex_spliced = decode_and_splice_split_cli ex_fn_src in
       assert_equal ~msg:"height_ex arms"
-        ["Empty", false; "Node (x1, x2, x3, x4)", false] ex_arms;
+        ["Empty", false; "Node (avl_1, x_1, avl_2, integer_1)", false] ex_arms;
       let ex_filled =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?" ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> integer_1"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" ex_spliced) in
       let ex_sigs, ex_annot = infer_source ~check:true ex_filled in
       assert_bool "height_ex signature"
@@ -5426,7 +5426,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         ~fn_src:pos_ex_fn_src ~match_src:pos_ex_m_src ();
       let _, _, pos_ex_arms, _, pos_ex_spliced = decode_and_splice_split_cli pos_ex_fn_src in
       assert_equal ~msg:"pos efunction arms"
-        ["Empty", true; "Node (x1, x2, x3, x4)", false] pos_ex_arms;
+        ["Empty", true; "Node (avl_1, x_1, avl_2, integer_1)", false] pos_ex_arms;
       assert_bool ("Empty assert false missing:\n" ^ pos_ex_spliced)
         (contains pos_ex_spliced "| Empty -> assert false");
       Terms.reset_state ();
@@ -5436,8 +5436,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~msg:"pos efunction unfilled split count" ~printer:string_of_int 0
         (List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Cases _ -> true | _ -> false)) pos_ex_parsed));
       let pos_ex_filled =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?"
-          ~by:"| Node (x1, x2, x3, x4) -> Node (x1, x2, x3, x4)" pos_ex_spliced in
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?"
+          ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> Node (avl_1, x_1, avl_2, integer_1)" pos_ex_spliced in
       let pos_ex_sigs, pos_ex_annot = infer_source ~check:true pos_ex_filled in
       assert_bool "pos efunction signature"
         (signature_tokens "∀n, a[1 ≤ n]. Avl (a, n) → ∃k[1 ≤ k ∧ k = n].Avl (a, k)"
@@ -5560,7 +5560,7 @@ datacons Y : Outer
       let _, _, _, (_, _, c_rep), c_spliced = decode_and_splice_split_cli comment_fn in
       assert_bool ("comment lost:\n" ^ c_rep) (contains c_rep "(* tree *)");
       let c_filled =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?" ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> integer_1"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" c_spliced) in
       ignore (infer_source ~check:true c_filled);
       let comment_efn = avl_hdr ^
@@ -5568,7 +5568,7 @@ datacons Y : Outer
       let _, _, _, (_, _, ce_rep), ce_spliced = decode_and_splice_split_cli comment_efn in
       assert_bool ("comment lost:\n" ^ ce_rep) (contains ce_rep "(* tree *)");
       let ce_filled =
-        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+        replace_once ~sub:"| Node (avl_1, x_1, avl_2, integer_1) -> ?" ~by:"| Node (avl_1, x_1, avl_2, integer_1) -> integer_1"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" ce_spliced) in
       ignore (infer_source ~check:true ce_filled);
       (* 4. Immediately applied (function ?) arg: replacement excludes arg and checks after fill. *)
@@ -5627,17 +5627,17 @@ Hole in height : ∀n, a. Avl (a, n) → Integer n
       r : Avl (a, j)
       x : a
       left : Avl (a, i)
-    | Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?
+    | Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> ?
       goal: Integer n
       given: m + 1 = i ∧ k + 1 = n ∧ k=max (i, j) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ m=max (l, n1) ∧ l ≤ n1 + 2 ∧ n1 ≤ l + 2 ∧ 0 ≤ n1 ∧ 0 ≤ l
       h : Integer (k + 1)
       r : Avl (a, j)
       x : a
       left : Avl (a, i)
-      x1 : Avl (a, l)
-      x2 : a
-      x3 : Avl (a, n1)
-      x4 : Integer (m + 1)
+      avl_1 : Avl (a, l)
+      x_1 : a
+      avl_2 : Avl (a, n1)
+      integer_1 : Integer (m + 1)
   in scope:
     compare : ∀a. a → a → LinOrder
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
@@ -5654,11 +5654,11 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         (String.sub height_src end_ (String.length height_src - end_))
         (String.sub spliced (beg + String.length rep_text) (String.length height_src - end_));
       assert_equal ~msg:"replacement text" ~printer:Fun.id
-        "Node ((Empty as left), x, r, h) -> ?\n| Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
+        "Node ((Empty as left), x, r, h) -> ?\n| Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> ?"
         rep_text;
       assert_equal ~printer:(fun xs -> String.concat ", " (List.map fst xs))
         ["Node ((Empty as left), x, r, h)", false;
-         "Node ((Node (x1, x2, x3, x4) as left), x, r, h)", false] arms;
+         "Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h)", false] arms;
       Terms.reset_state ();
       let reparsed = InvarGenT.parse (Lexing.from_string spliced) in
       let fill_count =
@@ -5668,8 +5668,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~msg:"unfilled splice fill holes" ~printer:string_of_int 2 fill_count;
       assert_equal ~msg:"unfilled splice field-split requests" ~printer:string_of_int 0 field_count;
       let filled =
-        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
-          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> h"
+        replace_once ~sub:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> ?"
+          ~by:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> h"
           (replace_once ~sub:"Node ((Empty as left), x, r, h) -> ?"
              ~by:"Node ((Empty as left), x, r, h) -> h" spliced) in
       let sigs, annot = infer_source ~check:true filled in
@@ -5681,15 +5681,15 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status;
       (* Negative controls on height: wrong fill and spurious assert false. *)
       let wrong_fill =
-        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
-          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> 0"
+        replace_once ~sub:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> ?"
+          ~by:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> 0"
           (replace_once ~sub:"Node ((Empty as left), x, r, h) -> ?"
              ~by:"Node ((Empty as left), x, r, h) -> h" spliced) in
       assert_rejected "wrong inner Node fill 0" Num_abduction
         (fun () -> ignore (infer_source ~check:true wrong_fill));
       let spurious_af =
-        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
-          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> h"
+        replace_once ~sub:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> ?"
+          ~by:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h) -> h"
           (replace_once ~sub:"Node ((Empty as left), x, r, h) -> ?"
              ~by:"Node ((Empty as left), x, r, h) -> assert false" spliced) in
       assert_rejected "spurious assert false in reachable inner Empty arm"
@@ -5702,8 +5702,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          \  | Node (left, x, r, _) -> ?[left]\n" in
       let _, _, _, _, min_spliced = decode_and_splice_split_cli min_src in
       let min_filled =
-        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) -> ?"
-          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) -> min_binding left"
+        replace_once ~sub:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, _) -> ?"
+          ~by:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, _) -> min_binding left"
           (replace_once ~sub:"Node ((Empty as left), x, r, _) -> ?"
              ~by:"Node ((Empty as left), x, r, _) -> x" min_spliced) in
       let min_sigs, min_annot = infer_source ~check:true min_filled in
@@ -5717,8 +5717,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          \  | Node (left, x, r, _) -> ?[left]\n" in
       let _, _, _, _, rem_spliced = decode_and_splice_split_cli rem_src in
       let rem_filled =
-        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) -> ?"
-          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) ->\n\
+        replace_once ~sub:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, _) -> ?"
+          ~by:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, _) ->\n\
               \    let l' = remove_min_binding left in\n\
               \    eif height r <= height l' + 2 then create l' x r else rotl l' x r"
           (replace_once ~sub:"Node ((Empty as left), x, r, _) -> ?"
@@ -5769,9 +5769,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       let _, _, box_tup_arms, (_, _, box_tup_rep), box_tup_spliced =
         decode_and_splice_split_cli box_tup_src in
       assert_equal ~printer:(fun xs -> String.concat ", " (List.map fst xs))
-        ["Box ((x1, x2) as p)", false] box_tup_arms;
-      assert_equal ~printer:Fun.id "Box ((x1, x2) as p) -> ?" box_tup_rep;
-      let box_tup_filled = replace_once ~sub:"-> ?" ~by:"-> x1" box_tup_spliced in
+        ["Box ((x_1, x_2) as p)", false] box_tup_arms;
+      assert_equal ~printer:Fun.id "Box ((x_1, x_2) as p) -> ?" box_tup_rep;
+      let box_tup_filled = replace_once ~sub:"-> ?" ~by:"-> x_1" box_tup_spliced in
       let _, box_tup_annot = infer_source ~check:true box_tup_filled in
       check_and_run box_tup_annot;
       let box_avl_src = avl_before "let height" ^ box_hdr ^
@@ -5779,10 +5779,10 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       let _, _, _, (_, _, box_avl_rep), box_avl_spliced =
         decode_and_splice_split_cli box_avl_src in
       assert_equal ~printer:Fun.id
-        "Box (Empty as left) -> ?\n| Box (Node (x1, x2, x3, x4) as left) -> ?" box_avl_rep;
+        "Box (Empty as left) -> ?\n| Box (Node (avl_1, x_1, avl_2, integer_1) as left) -> ?" box_avl_rep;
       let box_avl_filled =
-        replace_once ~sub:"Box (Node (x1, x2, x3, x4) as left) -> ?"
-          ~by:"Box (Node (x1, x2, x3, x4) as left) -> x4"
+        replace_once ~sub:"Box (Node (avl_1, x_1, avl_2, integer_1) as left) -> ?"
+          ~by:"Box (Node (avl_1, x_1, avl_2, integer_1) as left) -> integer_1"
           (replace_once ~sub:"Box (Empty as left) -> ?"
              ~by:"Box (Empty as left) -> 0" box_avl_spliced) in
       let _, box_avl_annot = infer_source ~check:true box_avl_filled in
@@ -5818,12 +5818,12 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       let _, _, avl_ref_arms, _, avl_ref_spliced = decode_and_splice_split_cli avl_refute_src in
       assert_equal ~msg:"Node (left, x, Empty, h) under 2<=n refutes Empty"
         ["Node ((Empty as left), x, Empty, h)", true;
-         "Node ((Node (x1, x2, x3, x4) as left), x, Empty, h)", false] avl_ref_arms;
+         "Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, Empty, h)", false] avl_ref_arms;
       assert_bool "surrounding Empty arm kept" (contains avl_ref_spliced "  | Empty -> assert false\n");
       assert_bool "surrounding Node arm kept" (contains avl_ref_spliced "\n  | Node (l, x, Node (_, _, _, _), h) -> x\n");
       let avl_ref_filled =
-        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) -> ?"
-          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) -> x2" avl_ref_spliced in
+        replace_once ~sub:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, Empty, h) -> ?"
+          ~by:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, Empty, h) -> x_1" avl_ref_spliced in
       let _, avl_ref_annot = infer_source ~check:true avl_ref_filled in
       check_and_run avl_ref_annot;
       (* 5. Inconclusive refutation under zero-row reporting budget stays Open. *)
@@ -5855,30 +5855,30 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                   match a with Holes.Impossible -> true | Holes.Open _ -> false) arms
             | _ -> assert_failure "expected one field-split report") in
       assert_equal ~msg:"normal budget refutes Bad via projection 1 <= m <= n <= 0"
-        ["Bad _", true; "Good x1", false] (run_budget ~report_rows:8192);
+        ["Bad _", true; "Good integer_1", false] (run_budget ~report_rows:8192);
       assert_equal ~msg:"zero-row budget leaves Bad open when projection is inconclusive"
-        ["Bad x1", false; "Good x1", false] (run_budget ~report_rows:0));
+        ["Bad integer_1", false; "Good integer_1", false] (run_budget ~report_rows:0));
   "#679: name-capture avoidance, guard order preservation, observable runtime trace, and negative controls" >:: (fun () ->
-      (* 1. Enclosing [x1] in guard + overlapping earlier/later arms + observable runtime trace. *)
+      (* 1. Enclosing [integer_1] in guard + overlapping earlier/later arms + observable runtime trace. *)
       let guard_trace_src =
         "datatype Box : int\n\
          datacons Zero : Box 0\n\
          datacons Wrap : ∀k[0 ≤ k]. Integer k * Integer k ⟶ Box (k + 1)\n\
          external let obs : ∀k. String → Integer k → Integer k =\n\
          \  \"fun tag n -> Printf.printf \\\"%s:%d;\\\" tag n; n\"\n\
-         let f : ∀n, m, i[0 ≤ m ∧ 0 ≤ i]. Integer m → (Box n, Integer i) → ∃j[0 ≤ j]. Integer j = fun x1 p ->\n\
+         let f : ∀n, m, i[0 ≤ m ∧ 0 ≤ i]. Integer m → (Box n, Integer i) → ∃j[0 ≤ j]. Integer j = fun integer_1 p ->\n\
          \  ematch p with\n\
          \  | (Zero, y) when obs \"g1\" y <= 0 -> 1\n\
-         \  | (b, y) when obs \"g2\" x1 <= y -> ?[b]\n\
-         \  | (Wrap (_, _), y) when obs \"g3\" y <= x1 -> 3\n\
+         \  | (b, y) when obs \"g2\" integer_1 <= y -> ?[b]\n\
+         \  | (Wrap (_, _), y) when obs \"g3\" y <= integer_1 -> 3\n\
          \  | (_, y) -> 4\n" in
       let _, _, trace_arms, (_, _, trace_rep), trace_spliced =
         decode_and_splice_split_cli guard_trace_src in
-      assert_equal ~msg:"fresh binders skip outer x1"
-        ["((Zero as b), y)", false; "((Wrap (x2, x3) as b), y)", false] trace_arms;
+      assert_equal ~msg:"fresh binders skip outer integer_1"
+        ["((Zero as b), y)", false; "((Wrap (integer_2, integer_3) as b), y)", false] trace_arms;
       assert_bool ("guard must be copied onto both expanded arms:\n" ^ trace_rep)
-        (contains trace_rep "((Zero as b), y) when obs \"g2\" x1 <= y -> ?"
-         && contains trace_rep "((Wrap (x2, x3) as b), y) when obs \"g2\" x1 <= y -> ?");
+        (contains trace_rep "((Zero as b), y) when obs \"g2\" integer_1 <= y -> ?"
+         && contains trace_rep "((Wrap (integer_2, integer_3) as b), y) when obs \"g2\" integer_1 <= y -> ?");
       let driver =
         "\nlet r1 = f 10 (Zero, 0)\n\
          let r2 = f 10 (Zero, 5)\n\
@@ -5889,37 +5889,37 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          let _ = let v3 = r3 in let _ = obs \"res3\" v3 in ()\n\
          let _ = let v4 = r4 in let _ = obs \"res4\" v4 in ()\n" in
       let trace_filled =
-        replace_once ~sub:"((Wrap (x2, x3) as b), y) when obs \"g2\" x1 <= y -> ?"
-          ~by:"((Wrap (x2, x3) as b), y) when obs \"g2\" x1 <= y -> 21"
-          (replace_once ~sub:"((Zero as b), y) when obs \"g2\" x1 <= y -> ?"
-             ~by:"((Zero as b), y) when obs \"g2\" x1 <= y -> 20" trace_spliced) ^ driver in
+        replace_once ~sub:"((Wrap (integer_2, integer_3) as b), y) when obs \"g2\" integer_1 <= y -> ?"
+          ~by:"((Wrap (integer_2, integer_3) as b), y) when obs \"g2\" integer_1 <= y -> 21"
+          (replace_once ~sub:"((Zero as b), y) when obs \"g2\" integer_1 <= y -> ?"
+             ~by:"((Zero as b), y) when obs \"g2\" integer_1 <= y -> 20" trace_spliced) ^ driver in
       let _, trace_annot = infer_source ~check:true trace_filled in
       let expected_trace =
         "g1:0;g1:5;g2:10;g2:10;g3:5;g2:2;res1:1;res2:4;res3:3;res4:21;" in
       check_and_run ~expect_output:expected_trace trace_annot;
-      (* Name-capture negative control: binding x1 in Wrap silently captures outer x1
+      (* Name-capture negative control: binding integer_1 in Wrap silently captures outer integer_1
          even while passing typechecking and z3, altering which guard runs and the result. *)
       let captured =
-        replace_once ~sub:"Wrap (x2, x3)" ~by:"Wrap (x1, x2)" trace_filled in
+        replace_once ~sub:"Wrap (integer_2, integer_3)" ~by:"Wrap (integer_1, integer_2)" trace_filled in
       let _, cap_annot = infer_source ~check:true captured in
       let captured_trace =
         "g1:0;g1:5;g2:10;g2:1;g2:100;g3:5;res1:1;res2:4;res3:21;res4:4;" in
       check_and_run ~expect_output:captured_trace cap_annot;
       assert_bool "naive capture alters guard sequence and result" (captured_trace <> expected_trace);
-      (* 2. Sibling x1 avoidance. *)
+      (* 2. Sibling avl_1 and x_1 avoidance. *)
       let sib_src = avl_before "let height" ^
         "let f : ∀a, n[1 ≤ n]. Avl (a, n) → a = function\n\
          \  | Empty -> assert false\n\
-         \  | Node (left, x1, r, h) -> ?[left]\n" in
+         \  | Node (left, x_1, avl_1, h) -> ?[left]\n" in
       let _, _, sib_arms, _, sib_spliced = decode_and_splice_split_cli sib_src in
-      assert_equal ~msg:"fresh binders skip sibling x1"
-        ["Node ((Empty as left), x1, r, h)", false;
-         "Node ((Node (x2, x3, x4, x5) as left), x1, r, h)", false] sib_arms;
+      assert_equal ~msg:"fresh binders skip sibling avl_1 and x_1"
+        ["Node ((Empty as left), x_1, avl_1, h)", false;
+         "Node ((Node (avl_2, x_2, avl_3, integer_1) as left), x_1, avl_1, h)", false] sib_arms;
       let sib_filled =
-        replace_once ~sub:"Node ((Node (x2, x3, x4, x5) as left), x1, r, h) -> ?"
-          ~by:"Node ((Node (x2, x3, x4, x5) as left), x1, r, h) -> x1"
-          (replace_once ~sub:"Node ((Empty as left), x1, r, h) -> ?"
-             ~by:"Node ((Empty as left), x1, r, h) -> x1" sib_spliced) in
+        replace_once ~sub:"Node ((Node (avl_2, x_2, avl_3, integer_1) as left), x_1, avl_1, h) -> ?"
+          ~by:"Node ((Node (avl_2, x_2, avl_3, integer_1) as left), x_1, avl_1, h) -> x_1"
+          (replace_once ~sub:"Node ((Empty as left), x_1, avl_1, h) -> ?"
+             ~by:"Node ((Empty as left), x_1, avl_1, h) -> x_1" sib_spliced) in
       let _, sib_annot = infer_source ~check:true sib_filled in
       check_and_run sib_annot;
       (* 3. Guarded refutation preserves when guard on refuted arm; dropping it fails. *)
@@ -5935,12 +5935,12 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         decode_and_splice_split_cli guarded_ref_src in
       assert_equal ~msg:"guarded Node refutes Empty under 2 <= h"
         ["Node ((Empty as left), x, Empty, h)", true;
-         "Node ((Node (x1, x2, x3, x4) as left), x, Empty, h)", false] gref_arms;
+         "Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, Empty, h)", false] gref_arms;
       assert_bool ("refuted arm must keep when 2 <= h:\n" ^ gref_rep)
         (contains gref_rep "Node ((Empty as left), x, Empty, h) when 2 <= h -> assert false");
       let gref_filled =
-        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) when 2 <= h -> ?"
-          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) when 2 <= h -> x2"
+        replace_once ~sub:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, Empty, h) when 2 <= h -> ?"
+          ~by:"Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, Empty, h) when 2 <= h -> x_1"
           gref_spliced ^
         "\nlet t1 = Node (Empty, \"arm3\", Empty, 1)\n\
          let t2 = Node (Node (Empty, \"arm2b\", Empty, 1), \"outer\", Empty, 2)\n\
@@ -5988,7 +5988,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       let _, _, _, (_, _, grouped_rep), grouped_spliced =
         decode_and_splice_split_cli grouped_src in
       assert_equal ~printer:Fun.id
-        "(Node ((Empty as left), x, r, h)) -> ?\n| (Node ((Node (x1, x2, x3, x4) as left), x, r, h)) -> ?"
+        "(Node ((Empty as left), x, r, h)) -> ?\n| (Node ((Node (avl_1, x_1, avl_2, integer_1) as left), x, r, h)) -> ?"
         grouped_rep;
       let grouped_filled =
         replace_once ~sub:"-> ?" ~by:"-> h"
@@ -6273,6 +6273,262 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         "let f : (Bool, Bool) → Bool = function | (b, x) -> ?[b]\n";
       assert_split_refusals ~expected_arm:"((True as b), x) -> ?" ~label:"efunction ?[b]"
         "let f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> ?[b]\n");
+  "#680: Holes.binder_stem_of_typ and Holes.fresh_split_binders unit tests" >:: (fun () ->
+      let open Terms in
+      let ty_c name args = TCons (CNam name, args) in
+      let ty_a = TVar (Defs.VNam (Defs.Type_sort, "a")) in
+      let ty_vid = TVar (Defs.VId (Defs.Type_sort, 42)) in
+      let ty_ext1 = TCons (Extype 1, []) in
+      let ty_ext99 = TCons (Extype 99, []) in
+      let ty_alien = Alien (Num_term (NumDefs.Cst (0, 1))) in
+      let ty_unit = ty_c "Tuple" [] in
+      let ty_pair = ty_c "Tuple" [ty_c "Bool" []; ty_a] in
+      let ty_fn = Fun (ty_a, ty_c "Bool" []) in
+      List.iter (fun (expected, ty) ->
+          assert_equal ~msg:expected ~printer:Fun.id expected (Holes.binder_stem_of_typ ty))
+        [ "avl", ty_c "Avl" [ty_a];
+          "avl", ty_c "AVL" [ty_a];
+          "cpu", ty_c "CPU" [];
+          "llist", ty_c "LList" [ty_a];
+          "compact_array", ty_c "Compact_array" [ty_a];
+          "min01", ty_c "Min01" [];
+          "a'", ty_c "A'" [];
+          "integer", ty_c "Integer" [];
+          "int", ty_c "Int" [];
+          "num", ty_c "Num" [];
+          "bool", ty_c "Bool" [];
+          "string", ty_c "String" [];
+          "unit", ty_unit;
+          "tuple", ty_pair;
+          "fn", ty_fn;
+          "x", ty_a;
+          "x", ty_vid;
+          "x", ty_ext1;
+          "x", ty_alien;
+          "x", ty_c "" [];
+          "x", ty_c "9bad" [];
+          "x", ty_c "Bad-Name" [];
+          "x", ty_c "_under" [];
+        ];
+      let show_list = String.concat ", " in
+      let avl_fields = [ty_c "Avl" [ty_a]; ty_a; ty_c "Avl" [ty_a]; ty_c "Integer" []] in
+      assert_equal ~msg:"AVL Node fields" ~printer:show_list
+        ["avl_1"; "x_1"; "avl_2"; "integer_1"]
+        (Holes.fresh_split_binders ~used:Aux.Strings.empty avl_fields);
+      let used = Aux.Strings.of_list ["avl_1"; "integer_1"; "x_2"] in
+      assert_equal ~msg:"occupied ordinals skipped without advancing unrelated stems" ~printer:show_list
+        ["avl_2"; "x_1"; "avl_3"; "integer_2"; "x_3"]
+        (Holes.fresh_split_binders ~used (avl_fields @ [ty_vid]));
+      assert_equal ~msg:"keywords, acronyms, digits, primes, unit, tuple, fn" ~printer:show_list
+        ["match_1"; "order_1"; "val_1"; "runtime_failure_1"; "min01_1"; "min01_2"; "a'_1"; "unit_1"; "tuple_1"; "fn_1"]
+        (Holes.fresh_split_binders ~used:Aux.Strings.empty
+           [ty_c "Match" []; ty_c "Order" []; ty_c "Val" []; ty_c "Runtime_failure" [];
+            ty_c "Min01" []; ty_c "Min01" []; ty_c "A'" []; ty_unit; ty_pair; ty_fn]);
+      assert_equal ~msg:"independent of internal VId and Extype ids" ~printer:show_list
+        (Holes.fresh_split_binders ~used:Aux.Strings.empty [ty_ext1; ty_vid])
+        (Holes.fresh_split_binders ~used:Aux.Strings.empty
+           [ty_ext99; TVar (Defs.VId (Defs.Type_sort, 7))]));
+  "#680: type-directed split binders for instantiated, polymorphic, existential, mixed, and keyword fields" >:: (fun () ->
+      let avl_hdr = avl_before "let height" in
+      let arm_var_names arm_json =
+        match jfield "variables" arm_json with
+        | `Arr vs ->
+          List.map (fun v -> match jfield "name" v with
+              | `Str n -> n
+              | _ -> assert_failure "expected string variable name") vs
+        | _ -> assert_failure "expected variables array" in
+      (* 1. Polymorphic Box a vs concrete Box Bool distinguishes declared and instantiated field types. *)
+      let box_hdr = "datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" in
+      let _, box_poly_split, box_poly_arms, _, _ =
+        decode_and_splice_split_cli (box_hdr ^ "let f : ∀a. Box a → a = function ?\n") in
+      assert_equal ~msg:"Box a pattern" ["Box x_1", false] box_poly_arms;
+      (match jfield "arms" box_poly_split with
+       | `Arr [a] -> assert_equal ~msg:"Box a variables" ~printer:(String.concat ", ") ["x_1"] (arm_var_names a)
+       | _ -> assert_failure "expected 1 arm for Box a");
+      let _, box_bool_split, box_bool_arms, _, box_bool_spliced =
+        decode_and_splice_split_cli (box_hdr ^ "let f : Box Bool → Bool = function ?\n") in
+      assert_equal ~msg:"Box Bool pattern" ["Box bool_1", false] box_bool_arms;
+      (match jfield "arms" box_bool_split with
+       | `Arr [a] -> assert_equal ~msg:"Box Bool variables" ~printer:(String.concat ", ") ["bool_1"] (arm_var_names a)
+       | _ -> assert_failure "expected 1 arm for Box Bool");
+      let box_bool_filled = replace_once ~sub:"| Box bool_1 -> ?" ~by:"| Box bool_1 -> bool_1" box_bool_spliced in
+      check_and_run (snd (infer_source ~check:true box_bool_filled));
+      (* Concrete payload in Avl (Bool, n) names payload bool_1 while subtrees stay avl_1, avl_2. *)
+      let _, _, avl_bool_arms, _, _ =
+        decode_and_splice_split_cli
+          (avl_hdr ^ "let f : ∀n. Avl (Bool, n) → Integer n = function ?\n") in
+      assert_equal ~msg:"Avl (Bool, n) arms"
+        ["Empty", false; "Node (avl_1, bool_1, avl_2, integer_1)", false] avl_bool_arms;
+      (* 2. Unknown / existential payload and existential package tuple fields fall back to x_1, x_2. *)
+      let dyn_src =
+        "datatype Dyn\n\
+         datacons Pack : ∀a. a ⟶ Dyn\n\
+         let f : Dyn → Bool = function ?\n" in
+      let _, _, dyn_arms, _, _ = decode_and_splice_split_cli dyn_src in
+      assert_equal ~msg:"existential payload fallback" ["Pack x_1", false] dyn_arms;
+      let ex_tup_src = avl_hdr ^
+        "let f : ∀a. (∃k[0 ≤ k]. Avl (a, k), Bool) → Bool = function ?\n" in
+      let _, _, ex_tup_arms, _, ex_tup_spliced = decode_and_splice_split_cli ex_tup_src in
+      assert_equal ~msg:"existential package + Bool tuple" ["(x_1, bool_1)", false] ex_tup_arms;
+      let ex_tup_filled = replace_once ~sub:"| (x_1, bool_1) -> ?" ~by:"| (x_1, bool_1) -> bool_1" ex_tup_spliced in
+      check_and_run (snd (infer_source ~check:true ex_tup_filled));
+      let ex_pair_src = avl_hdr ^
+        "let f : ∀a. (∃k[0 ≤ k]. Avl (a, k), ∃m[0 ≤ m]. Avl (a, m)) → Bool = function ?\n" in
+      let _, _, ex_pair_arms, _, _ = decode_and_splice_split_cli ex_pair_src in
+      assert_equal ~msg:"two existential packages fallback" ["(x_1, x_2)", false] ex_pair_arms;
+      (* 3. Function, unit, tuple, and polymorphic payload fields in one constructor. *)
+      let mix_src =
+        "datatype Mix : type * type\n\
+         datacons Mix : ∀a, b. (a → b) * () * (a, b) * a ⟶ Mix (a, b)\n\
+         let f : ∀a, b. Mix (a, b) → b = function ?\n" in
+      let _, _, mix_arms, _, mix_spliced = decode_and_splice_split_cli mix_src in
+      assert_equal ~msg:"mixed fn/unit/tuple/poly fields"
+        ["Mix (fn_1, unit_1, tuple_1, x_1)", false] mix_arms;
+      let mix_filled =
+        replace_once ~sub:"| Mix (fn_1, unit_1, tuple_1, x_1) -> ?"
+          ~by:"| Mix (fn_1, unit_1, tuple_1, x_1) -> fn_1 x_1" mix_spliced in
+      check_and_run (snd (infer_source ~check:true mix_filled));
+      (* 4. Keyword-named types: InvarGenT-only keywords (Order, Test, Int) parse, check, and run
+            in OCaml; Match/Val parse and check in InvarGenT; negative controls prove bare
+            InvarGenT keywords fail parsing and bare OCaml keywords fail ocaml. *)
+      let kw_run_src =
+        "datatype Order\n\
+         datacons MkOrder : Order\n\
+         datatype Test\n\
+         datacons MkTest : Test\n\
+         datatype KwRun\n\
+         datacons KwRun : Order * Test * Int ⟶ KwRun\n\
+         let f : KwRun → Order = function ?\n" in
+      let _, _, kw_run_arms, _, kw_run_spliced = decode_and_splice_split_cli kw_run_src in
+      assert_equal ~msg:"InvarGenT keyword stems get _1 suffix"
+        ["KwRun (order_1, test_1, int_1)", false] kw_run_arms;
+      let kw_run_filled =
+        replace_once ~sub:"| KwRun (order_1, test_1, int_1) -> ?"
+          ~by:"| KwRun (order_1, test_1, int_1) -> order_1" kw_run_spliced in
+      let _, kw_run_annot = infer_source ~check:true kw_run_filled in
+      check_and_run kw_run_annot;
+      let bare_order_src = replace_once ~sub:"order_1" ~by:"order" kw_run_filled in
+      (Terms.reset_state ();
+       match InvarGenT.parse (Lexing.from_string bare_order_src) with
+       | _ -> assert_failure "negative control: bare InvarGenT keyword 'order' must fail parsing"
+       | exception Defs.Report_toplevel _ -> ());
+      let bare_int_src = replace_once ~sub:"int_1" ~by:"int" kw_run_filled in
+      (Terms.reset_state ();
+       match InvarGenT.parse (Lexing.from_string bare_int_src) with
+       | _ -> assert_failure "negative control: bare InvarGenT keyword 'int' must fail parsing"
+       | exception Defs.Report_toplevel _ -> ());
+      let bare_ocaml_kw_src =
+        replace_once ~sub:"order_1" ~by:"val"
+          (replace_once ~sub:"order_1" ~by:"val" kw_run_filled) in
+      let _, bare_ocaml_annot = infer_source ~check:true bare_ocaml_kw_src in
+      let ml, ch = Filename.open_temp_file "invargent_kw_neg_" ".ml" in
+      Fun.protect ~finally:(fun () -> close_out_noerr ch; Sys.remove ml) (fun () ->
+          Format.fprintf (Format.formatter_of_out_channel ch) "%a@.%!"
+            (OCaml.pr_ml ~funtys:false ~lettys:false) bare_ocaml_annot;
+          close_out ch;
+          let rc = Sys.command ("ocaml -noinit " ^ Filename.quote ml ^ " >/dev/null 2>&1") in
+          assert_bool "negative control: bare OCaml keyword 'val' must fail ocaml" (rc <> 0));
+      let kw_match_src =
+        "datatype Match\n\
+         datacons MkMatch : Match\n\
+         datatype Val\n\
+         datacons MkVal : Val\n\
+         datatype KwWrap\n\
+         datacons KwWrap : Match * Val ⟶ KwWrap\n\
+         let f : KwWrap → Val = function ?\n" in
+      let _, _, kw_match_arms, _, kw_match_spliced = decode_and_splice_split_cli kw_match_src in
+      assert_equal ~msg:"Match and Val datatype stems get _1 suffix"
+        ["KwWrap (match_1, val_1)", false] kw_match_arms;
+      let kw_match_filled =
+        replace_once ~sub:"| KwWrap (match_1, val_1) -> ?"
+          ~by:"| KwWrap (match_1, val_1) -> val_1" kw_match_spliced in
+      ignore (infer_source ~check:true kw_match_filled);
+      let bare_match_src = replace_once ~sub:"match_1" ~by:"match" kw_match_filled in
+      (Terms.reset_state ();
+       match InvarGenT.parse (Lexing.from_string bare_match_src) with
+       | _ -> assert_failure "negative control: bare keyword 'match' must fail parsing"
+       | exception Defs.Report_toplevel _ -> ()));
+  "#680: shadowing avoidance (local, outer def, as-pattern), JSON/text consistency, and determinism" >:: (fun () ->
+      let avl_hdr = avl_before "let height" in
+      let arm_local_names arm_json =
+        match jfield "variables" arm_json with
+        | `Arr vs ->
+          List.filter_map (fun v ->
+              match jfield "local" v, jfield "name" v with
+              | `Bool true, `Str n -> Some n
+              | _ -> None) vs
+        | _ -> assert_failure "expected variables array" in
+      (* 1. Existing locals matching preferred stems skip occupied ordinals without advancing x_1. *)
+      let shadow_src = avl_hdr ^
+        "let f : ∀a, n. Avl (a, n) → Integer n → Avl (a, n) → Integer n =\n\
+         \  fun avl_1 integer_1 t -> match t with ?\n" in
+      let _, shadow_split, shadow_arms, (_, _, shadow_rep), shadow_spliced =
+        decode_and_splice_split_cli shadow_src in
+      assert_equal ~msg:"shadowed local stems"
+        ["Empty", false; "Node (avl_2, x_1, avl_3, integer_2)", false] shadow_arms;
+      assert_bool ("replacement must use shifted binders:\n" ^ shadow_rep)
+        (contains shadow_rep "| Node (avl_2, x_1, avl_3, integer_2) -> ?");
+      (match jfield "arms" shadow_split with
+       | `Arr [_; node_arm] ->
+         assert_equal ~msg:"JSON arm locals match pattern binders in order"
+           ~printer:(String.concat ", ")
+           ["avl_1"; "integer_1"; "t"; "avl_2"; "x_1"; "avl_3"; "integer_2"]
+           (arm_local_names node_arm)
+       | _ -> assert_failure "expected 2 arms for shadowed AVL split");
+      let st_t1, text_1, err_t1, _ = run_hole_cli shadow_src in
+      let st_t2, text_2, err_t2, _ = run_hole_cli shadow_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_t1;
+      assert_equal ~printer:pr_process_status st_t1 st_t2;
+      assert_equal ~msg:"repeated CLI text run must be byte-identical" ~printer:Fun.id text_1 text_2;
+      assert_equal ~msg:"repeated CLI text stderr must be identical" ~printer:Fun.id err_t1 err_t2;
+      assert_bool ("text report must list pattern and bindings consistently:\n" ^ text_1)
+        (contains text_1 "| Node (avl_2, x_1, avl_3, integer_2) -> ?"
+         && contains text_1 "avl_2 : Avl (a, "
+         && contains text_1 "x_1 : a"
+         && contains text_1 "avl_3 : Avl (a, "
+         && contains text_1 "integer_2 : Integer (");
+      let st_j1, json_1, err_j1, _ = run_hole_cli ~args:["-holes_json"] shadow_src in
+      let st_j2, json_2, err_j2, _ = run_hole_cli ~args:["-holes_json"] shadow_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_j1;
+      assert_equal ~printer:pr_process_status st_j1 st_j2;
+      assert_equal ~msg:"repeated CLI JSON run must be byte-identical" ~printer:Fun.id json_1 json_2;
+      assert_equal ~msg:"repeated CLI JSON stderr must be identical" ~printer:Fun.id err_j1 err_j2;
+      let shadow_filled =
+        replace_once ~sub:"| Node (avl_2, x_1, avl_3, integer_2) -> ?"
+          ~by:"| Node (avl_2, x_1, avl_3, integer_2) -> integer_2"
+          (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" shadow_spliced) in
+      let shadow_sigs, shadow_annot = infer_source ~check:true shadow_filled in
+      assert_bool "scheme index names preserved after fill"
+        (signature_tokens "∀n, a. Avl (a, n) → Integer n → Avl (a, n) → Integer n"
+         = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "f" shadow_sigs)));
+      check_and_run shadow_annot;
+      (* 2. Earlier top-level definition occupying bool_1 is skipped. *)
+      let outer_def_src =
+        "let bool_1 = True\n\
+         let f : (Bool, Bool) → Bool = function ?\n" in
+      let _, _, outer_def_arms, _, outer_def_spliced = decode_and_splice_split_cli outer_def_src in
+      assert_equal ~msg:"earlier top-level bool_1 skipped"
+        ["(bool_2, bool_3)", false] outer_def_arms;
+      let outer_def_filled =
+        replace_once ~sub:"| (bool_2, bool_3) -> ?"
+          ~by:"| (bool_2, bool_3) -> bool_1" outer_def_spliced in
+      check_and_run (snd (infer_source ~check:true outer_def_filled));
+      (* 3. Enclosing as-pattern binder avl_1 in ?[left] is skipped. *)
+      let as_src = avl_hdr ^
+        "let height : ∀a, n. Avl (a, n) → Integer n = function\n\
+         \  | Empty -> 0\n\
+         \  | (Node (left, x, r, h) as avl_1) -> ?[left]\n" in
+      let _, _, as_arms, _, as_spliced = decode_and_splice_split_cli as_src in
+      assert_equal ~msg:"enclosing as-pattern avl_1 skipped"
+        ["Node ((Empty as left), x, r, h) as avl_1", false;
+         "Node ((Node (avl_2, x_1, avl_3, integer_1) as left), x, r, h) as avl_1", false]
+        as_arms;
+      let as_filled =
+        replace_once ~sub:"(Node ((Node (avl_2, x_1, avl_3, integer_1) as left), x, r, h) as avl_1) -> ?"
+          ~by:"(Node ((Node (avl_2, x_1, avl_3, integer_1) as left), x, r, h) as avl_1) -> h"
+          (replace_once ~sub:"(Node ((Empty as left), x, r, h) as avl_1) -> ?"
+             ~by:"(Node ((Empty as left), x, r, h) as avl_1) -> h" as_spliced) in
+      check_and_run (snd (infer_source ~check:true as_filled)));
   "#432 guard: written maximum if ? pins text, JSON, splice round-trip, and ocaml execution" >:: (fun () ->
       let src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if ? then a else b
