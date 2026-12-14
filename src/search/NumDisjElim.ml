@@ -176,7 +176,8 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
            let dropped_after = VarSet.diff param_bvs preserved in
-           let allow_premise_key m = not (mon_has_any dropped_after m) in
+           let allow_premise_row w =
+             VarSet.disjoint (fvs_w w) dropped_after in
            let regions = map_some
              (fun opti_subopti ->
                 try
@@ -188,8 +189,8 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                     | [] -> ignore
                     | _ -> NumEnv.traced_row_charge env "disjelim.region" in
                   (* Prune LP-redundant pending rows per split region, excluding
-                     keys in [param_bvs \ preserved] that [MonMap.filter] below
-                     discards without projecting out. *)
+                     rows that mention [param_bvs \ preserved] so [MonMap.filter]
+                     below cannot discard a consequence relied on during pruning. *)
                   let reduce_pending = match opti_subopti with
                     | [] -> None
                     | _ ->
@@ -197,7 +198,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                               ~mode:NumLinear.Lp_with_ineqs
                               ~pivot_budget:disjelim_lp_pivot_budget
                               ~min_batch:disjelim_lp_min_batch
-                              ~allow_premise_key ()) in
+                              ~allow_premise_row ()) in
                   let eqs, ineqs, _, _ =
                     solve ~charge ?reduce_pending ~eqs ~ineqs
                       ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in

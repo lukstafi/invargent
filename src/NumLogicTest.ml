@@ -4667,24 +4667,45 @@ let tests = "NumLogic" >::: [
         let r_strat = NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:10_000 () in
         let new_yz, _ = r_strat ~cmp_m ineqs_only_x (rows_of "y ≤ z") [] in
         assert_equal ~printer:string_of_int 1 (List.length new_yz);
-        (* allow_premise_key: excluding y prevents ineqs[y] from pruning x <= z. *)
-        let _, ineqs_xz, _, _ =
-          solve ~cnj:(numeric_formula "x ≤ y ∧ y ≤ z") ~cmp_v ~cmp_w (fun _ -> false) in
-        let r_excl =
+        (* allow_premise_row: excluding rows mentioning dropped parameter w3
+           prevents 2 w3 <= x and x <= w3 (both keyed by x) from pruning x <= 0. *)
+        let vp = v "w3" in
+        let allow_no_p w = not (VarSet.mem vp (fvs_w w)) in
+        let cmp_hxp a b =
+          let r = function
+            | u when u = vx -> 0
+            | u when u = vy -> 1
+            | u when u = vp -> 2
+            | _ -> 3 in
+          let c = compare (r a) (r b) in
+          if c <> 0 then c else compare a b in
+        let cmp_m_hxp = cmp_mon cmp_hxp and cmp_w_hxp = order_rows cmp_hxp in
+        let rows_hxp s =
+          let _, leqs, _, _ = split_flatten ~cmp_v:cmp_hxp (numeric_formula s) in
+          List.sort cmp_w_hxp leqs in
+        let _, ineqs_hxp, _, _ =
+          solve ~cnj:(numeric_formula "2 w3 ≤ x ∧ x ≤ w3")
+            ~cmp_v:cmp_hxp ~cmp_w:cmp_w_hxp (fun _ -> false) in
+        let ineqs_only_h = MonMap.filter (fun m _ -> m = Coord.of_var vx) ineqs_hxp in
+        let r_no_p =
           NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:10_000
-            ~allow_premise_key:(fun m -> m <> Coord.of_var vy) () in
-        (* Strip x <= z from ineqs_xz[x] if trans_affine added it, leaving x <= y at x and y <= z at y. *)
-        let ineqs_chain =
-          MonMap.mapi (fun m (wl, wr) ->
-              if m = Coord.of_var vx then
-                wl, CombMap.filter (fun mons _ -> mons = [Coord.of_var vy, !/1]) wr
-              else wl, wr) ineqs_xz in
-        let new_excl, _ = r_excl ~cmp_m ineqs_chain (rows_of "x ≤ z") [] in
-        assert_equal ~printer:string_of_int 1 (List.length new_excl);
-        let r_allow =
+            ~allow_premise_row:allow_no_p () in
+        let kept_h0, _ = r_no_p ~cmp_m:cmp_m_hxp ineqs_only_h (rows_hxp "x ≤ 0") [] in
+        assert_equal ~printer:string_of_int 1 (List.length kept_h0);
+        let r_with_p =
           NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:10_000 () in
-        let new_allow, _ = r_allow ~cmp_m ineqs_chain (rows_of "x ≤ z") [] in
-        assert_equal ~printer:string_of_int 0 (List.length new_allow));
+        let pruned_h0, _ = r_with_p ~cmp_m:cmp_m_hxp ineqs_only_h (rows_hxp "x ≤ 0") [] in
+        assert_equal ~printer:string_of_int 0 (List.length pruned_h0);
+        (* Unexportable premise must not prune an exportable bound. *)
+        let huge = Num.num_of_int max_int in
+        let huge_sq = Num.(huge */ huge) in
+        let unexportable_row = [Coord.of_var vx, !/1; Coord.of_var vz, Num.(!/(-1) // huge_sq)], !/0, dummy_loc in
+        assert_bool "constructed premise is unexportable" (not (can_expand_w unexportable_row));
+        let r_exp =
+          NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:10_000 () in
+        let kept_x0, _ =
+          r_exp ~cmp_m MonMap.empty (rows_of "x ≤ 0") (unexportable_row :: rows_of "z ≤ 0") in
+        assert_equal ~printer:string_of_int 1 (List.length kept_x0));
 
       "#29: LP pending-row reducer cuts downstream projection pairings under tight row limit" >:: (fun () ->
         let v name = VNam (Num_sort, name) in
@@ -4791,12 +4812,23 @@ let tests = "NumLogic" >::: [
           (try ignore (solve ~reduce_pending:(mk_reducer ()) ~cnj:contra_cnj
                          ~cmp_v ~cmp_w (fun _ -> false)); false
            with Terms.Contradiction _ -> true);
-        (* Fuel exhaustion retains unresolved candidates conservatively. *)
+        (* Fuel exhaustion retains unresolved candidates and bypasses later calls. *)
         let low_stats = NumLinear.make_lp_reduce_stats () in
         let r_low = mk_reducer ~pivot_budget:1 ~stats:low_stats () in
         let new_low, _ = r_low ~cmp_m MonMap.empty (rows_of "w1 + w2 ≤ 2 y") (rows_of "w1 ≤ y ∧ w2 ≤ y") in
         assert_equal ~printer:string_of_int 1 (List.length new_low);
         assert_bool "exhaustion recorded" (low_stats.budget_exhausted > 0);
+        let calls_after_exhaust = low_stats.calls in
+        let new_low2, _ = r_low ~cmp_m MonMap.empty (rows_of "w1 + w2 ≤ 2 y") (rows_of "w1 ≤ y ∧ w2 ≤ y") in
+        assert_equal ~printer:string_of_int 1 (List.length new_low2);
+        assert_equal ~printer:string_of_int calls_after_exhaust low_stats.calls;
+        (* Scale variable never aliases an input VId equal to the next fresh ID. *)
+        let next_fresh = Terms.preserving_fresh_ids (fun () -> Terms.fresh_num_var ()) in
+        let row_ge0 = [Coord.of_var next_fresh, !/(-1)], !/0, dummy_loc in
+        let row_le1 = [Coord.of_var next_fresh, !/1], !/(-1), dummy_loc in
+        let kept_fresh, _ =
+          (mk_reducer ()) ~cmp_m:(cmp_mon compare) MonMap.empty [row_le1] [row_ge0] in
+        assert_equal ~printer:string_of_int 1 (List.length kept_fresh);
         (* strict:true and round_int:true bypass reduce_pending. *)
         let strict_stats = NumLinear.make_lp_reduce_stats () in
         let eqs0, ineqs0, _, _ =
