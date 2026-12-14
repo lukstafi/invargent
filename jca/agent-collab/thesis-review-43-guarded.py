@@ -275,16 +275,19 @@ def check_exported_scheme(signature, *, expect_adm, expect_pkg, single_key_alias
 def check_compiler(compiler):
     """Run bounded end-to-end compiler checks using ordinary invargent CLI flags."""
     variants = build_variants()
+    # Honor replay-all's --check-timeout (JCA_CHECK_TIMEOUT_MS) when present,
+    # keeping deterministic resource-limit-only checking (0) for direct runs.
+    check_timeout_ms = os.environ.get("JCA_CHECK_TIMEOUT_MS") or "0"
     r43_flags = [
         "-iterations_timeout", "4",
         "-num_abduction_timeout", "40",
-        "-check_timeout", "0",
+        "-check_timeout", check_timeout_ms,
         "-check_rlimit", "1000000",
         "-full_annot",
         "-trace", "-trace_answers", "-reached",
     ]
     def_flags = [
-        "-check_timeout", "0",
+        "-check_timeout", check_timeout_ms,
         "-check_rlimit", "1000000",
         "-full_annot",
         "-trace", "-trace_answers", "-reached",
@@ -292,21 +295,28 @@ def check_compiler(compiler):
 
     with TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
+        run_seq = [0]
 
         def compile_case(name, flags, *, base_timeout=90, ml=False):
+            run_seq[0] += 1
             path = tmp_path / f"{name}.gadt"
             path.write_text(variants[name], encoding="utf-8")
-            extra = ["-overwrite_ml"] if ml else ["-no_ml"]
+            check_log = tmp_path / f"{name}_{run_seq[0]}.smt2"
+            extra = ["-check_log", str(check_log), "-overwrite_ml" if ml else "-no_ml"]
             cmd = [str(compiler), *flags, *extra, str(path)]
             timeout = replay_support.compiler_timeout(base_timeout, [*flags, *extra])
             proc = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
-            return proc, path
+            return proc, path, check_log
+
+        def checker_ran(check_log):
+            return check_log.exists() and bool(check_log.read_text(encoding="utf-8").strip())
 
         # 1. Historical Boolean arm fails at Type_mismatch before induction.
-        proc, _ = compile_case("hist_bool", r43_flags)
+        proc, _, check_log = compile_case("hist_bool", r43_flags)
         assert proc.returncode != 0 and "Type mismatch" in proc.stdout, proc
+        assert not checker_ran(check_log), "hist_bool unexpectedly invoked Checker"
 
-        # 2. Accepted inductive controls: check scheme and OCaml execution.
+        # 2. Accepted inductive controls: check scheme, Checker activity, and OCaml execution.
         accepted_specs = [
             ("C_ind", "0\n1\n", lambda x, k: z3.And(legal(x), admits(x, k)),
              lambda x, k, r: cap(k, r)),
@@ -323,27 +333,37 @@ def check_compiler(compiler):
             ("neighbor_reachable_num", "1\n", None, None),
         ]
         for name, expected_out, exp_adm, exp_pkg in accepted_specs:
-            proc, path = compile_case(name, r43_flags, ml=True)
+            proc, path, check_log = compile_case(name, r43_flags, ml=True)
             assert proc.returncode == 0, (name, proc.stdout, proc.stderr[-500:])
-            runtime = subprocess.check_output(["ocaml", "-noinit", str(path.with_suffix(".ml"))], text=True)
+            if proc.returncode != 0:
+                continue
+            ml_path = path.with_suffix(".ml")
+            gadti_path = path.with_suffix(".gadti")
+            assert ml_path.exists() and gadti_path.exists(), (name, ml_path.exists(), gadti_path.exists())
+            if not (ml_path.exists() and gadti_path.exists()):
+                continue
+            # Positive control: accepted runs emit a non-empty SMT checker log.
+            assert checker_ran(check_log), (name, "expected non-empty -check_log")
+            runtime = subprocess.check_output(["ocaml", "-noinit", str(ml_path)], text=True)
             assert runtime == expected_out, (name, runtime, expected_out)
             if exp_adm is not None:
                 check_exported_scheme(
-                    path.with_suffix(".gadti").read_text(encoding="utf-8"),
+                    gadti_path.read_text(encoding="utf-8"),
                     expect_adm=exp_adm,
                     expect_pkg=exp_pkg,
                     single_key_alias=(name == "min_single_C"),
                 )
 
         # 3. Reachable guard fails definitely via call-key admission.
-        proc, _ = compile_case("neighbor_reachable_assert", r43_flags)
+        proc, _, check_log = compile_case("neighbor_reachable_assert", r43_flags)
         assert proc.returncode != 0, proc
         assert "No admitted call key avoids every guarded band" in proc.stdout, proc.stdout
         assert "diagnostic_retry=flexible" not in proc.stderr, proc.stderr
+        assert not checker_ran(check_log), "neighbor_reachable_assert unexpectedly invoked Checker"
 
         # 4. Non-inductive guarded packages under review-43 bounds fail in inference
         #    (numerical abduction failed after rigid + diagnostic flexible passes)
-        #    without reaching Checker.
+        #    with zero SMT checker sessions.
         for name, expect_hints in [
             ("B_ge0", True),
             ("B_ge_neg1", True),
@@ -351,11 +371,11 @@ def check_compiler(compiler):
             ("min_tri_B", False),
             ("min_single_B", True),
         ]:
-            proc, _ = compile_case(name, r43_flags, base_timeout=90)
+            proc, _, check_log = compile_case(name, r43_flags, base_timeout=90)
             assert proc.returncode != 0, (name, proc.stdout)
             assert "No answer in num: numerical abduction failed" in proc.stdout, (name, proc.stdout)
             assert "TRACE item run diagnostic_retry=flexible" in proc.stderr, (name, proc.stderr[-400:])
-            assert "Checker:" not in proc.stdout, (name, proc.stdout)
+            assert not checker_ran(check_log), (name, "unexpectedly invoked Checker during inference")
             if expect_hints:
                 assert "-num_abduction_timeout" in proc.stdout, (name, proc.stdout)
                 assert "-num_abduction_fail" in proc.stdout, (name, proc.stdout)
@@ -363,14 +383,16 @@ def check_compiler(compiler):
         # 5. Under default bounds (-num_abduction_timeout 1000), guarded variants with
         #    tests hit Guard_search_limit (-guard_abduction_work 8000000) in the rigid pass
         #    and skip diagnostic_retry=flexible, while C_ind still accepts.
-        proc, _ = compile_case("C_ind", def_flags, base_timeout=60)
+        proc, _, check_log = compile_case("C_ind", def_flags, base_timeout=60)
         assert proc.returncode == 0, ("def C_ind", proc.stdout, proc.stderr[-400:])
+        assert checker_ran(check_log), "def C_ind expected non-empty -check_log"
         for name in ("B_ge0", "B_ge_neg1", "min_full_B", "min_tri_B"):
-            proc, _ = compile_case(name, def_flags, base_timeout=60)
+            proc, _, check_log = compile_case(name, def_flags, base_timeout=60)
             assert proc.returncode != 0, (name, proc.stdout)
             assert "guarded numeric abduction exhausted its work limit" in proc.stdout, (name, proc.stdout)
             assert "TRACE num_limit check=guarded_abduction.work" in proc.stderr, (name, proc.stderr[-400:])
             assert "diagnostic_retry=flexible" not in proc.stderr, (name, proc.stderr[-400:])
+            assert not checker_ran(check_log), (name, "default-bound failure unexpectedly invoked Checker")
 
     print(
         "Verified review 43 guarded compiler variants (historical Type_mismatch, 7 accepted "
@@ -434,21 +456,37 @@ def run_shape_probe(probe_exe, *, timeout_s=90):
                 text=True, start_new_session=True,
             )
             timed_out = False
+            def terminate_group():
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    return proc.communicate()
+                try:
+                    return proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    return proc.communicate()
+
             try:
                 stdout, stderr = proc.communicate(timeout=bound_s)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    stdout, stderr = proc.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    stdout, stderr = proc.communicate()
+                stdout, stderr = terminate_group()
+            except BaseException:
+                terminate_group()
+                raise
 
             shape = json.loads(shape_out.read_text(encoding="utf-8")) if shape_out.exists() else {}
             outcome = shape.get("compiler_outcome", {})
             items = shape.get("items", [])
             it = items[0] if items else {}
+            if outcome.get("status") == "infer_failed":
+                assert outcome.get("checker_obligations") == 0 and outcome.get("checker_queries") == 0, (
+                    regime, name, outcome
+                )
             diag_lines = [
                 strip_times(l) for l in stderr.splitlines()
                 if l.startswith("TRACE guard_work") or l.startswith("TRACE num_limit")
