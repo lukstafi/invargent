@@ -1,33 +1,27 @@
-(* Compare the flags column with direct [test_case] and [run_example]
-   applications in the [tests] binding of InvarGenTTest.ml, and validate the
-   tags column of bench/programs.tsv against a closed allowlist.
+(* Compare fixture flags with [bench/programs.tsv]. Read only the literal
+   [fixtures] list in [FixtureRegistry.ml]. Each entry must directly apply
+   [fixture] to one literal program name and the labelled options below.
+   [~case_name] distinguishes cases that share a program, and [~todo_reason]
+   marks a case as todo. Both take string literals. Computed entries and
+   unknown options fail closed.
+
    Recognised manifest columns (5, tab-separated): name, tier, flags, tags,
-   note. Recognised tags (comma-separated, no whitespace or duplicates):
-   "cyclic". Any other column count, empty tag segment, duplicate tag, or
-   unknown tag fails closed.
-   Division controls stay outside the manifest: [<base>_exact] declares
-   exact division and [<base>_existential_floor] declares floor division
-   with an existential result. A row named like a control is rejected. Each
-   control must pair with an existing [<base>] row in bench/programs.tsv and
-   use the same compiler flags as that row (an unpaired control or a flag
-   mismatch fails closed).
-   Fixture names, compiler options, and [~todo_reason] must be literals in
-   both modes. Pass a fixture's compiler options as arguments because the
-   check cannot see settings changed around a call. This includes calls
-   under [todo].
-   Label descriptions, signature comparators, callbacks (including
-   [around]), OCaml output selection, and [expect_exn] belong to the
-   suite. Inline programs, calls in other bindings, and the table's
-   notes and tiers are outside the comparison.
-   With [--list <source> <table>], runs the same check, also reads literal
-   [expected_rejections] and [must_decide] bindings from [<source>], and
-   prints a tab-separated listing of every fixture in [<source>] or [<table>]
-   (program, in_suite, in_manifest, flags, expected_rejection, must_decide).
-   In [--list] mode, a case with [~todo_reason] is marked todo.
-   A [todo] call marks the rest of a sequence ([todo ...; ...]) or the body
-   of a [let] binding inside [tests]. Bare [todo] values are refused.
-   Conditional and indirect [todo] calls are outside the scan. Plain check
-   mode leaves [todo] expressions untouched. *)
+   note. Recognised tags: "cyclic". Extra or missing columns and unknown,
+   empty, repeated or non-literal tag spellings fail closed. The comparison
+   reads neither the contents of fixture programs nor suite code, tiers,
+   and notes.
+
+   Division controls stay outside the manifest. [<base>_exact] declares
+   exact division, and [<base>_existential_floor] declares floor division
+   with an existential result. Each control must pair with an existing
+   [<base>] row and use its compiler flags.
+
+   [--list] also reads the literal [expected_rejections] and [must_decide]
+   lists in the registry. An expected rejection must name a nonempty issue
+   because the listing reserves the empty field for fixtures with no expected
+   rejection. It prints the union of fixture and manifest names
+   with their suite status, manifest membership, flags, expected-rejection
+   issue, and required-verdict bit. *)
 open Asttypes
 open Parsetree
 
@@ -83,19 +77,27 @@ let fixture loc args =
       | _ -> None) args in
   let name =
     match positional with
-    | {pexp_desc = Pexp_constant {pconst_desc = Pconst_string (name, _, _); _}; _}
-      :: _ -> name
-    | _ -> refuse loc "expected a literal fixture name" in
+    | [expr] -> string_literal expr
+    | _ -> refuse loc "expected one literal fixture name" in
+  let labels = List.filter_map (function Labelled label, _ -> Some label | _ -> None) args in
+  if List.length labels <> List.length (List.sort_uniq String.compare labels) then
+    refuse loc "duplicate labelled fixture option";
+  let case_name =
+    match List.assoc_opt (Labelled "case_name") args with
+    | Some expr -> string_literal expr
+    | None -> name in
+  let is_todo =
+    match List.assoc_opt (Labelled "todo_reason") args with
+    | Some expr -> ignore (string_literal expr); true
+    | None -> false in
   let annotation label default =
     match List.assoc_opt (Labelled label) args with
     | Some expr -> bool expr
     | None -> default in
   let annotated = annotation "full_annot" (annotation "test_annot" false) in
   let flags = List.concat_map (function
-      | Labelled ("full_annot" | "test_annot" | "cmp_sig" | "do_ml" | "after"
-                 | "expect_exn" | "description" | "around"), _
+      | Labelled ("full_annot" | "test_annot" | "case_name" | "todo_reason"), _
       | Nolabel, _ -> []
-      | Labelled "todo_reason", e -> ignore (string_literal e); []
       | Labelled "drop_assert_false", e -> switch "-keep_assert_false" false e
       | Labelled "richer_answers", e -> switch "-richer_answers" true e
       | Labelled "more_general_num", e -> switch "-more_general_num" true e
@@ -114,12 +116,7 @@ let fixture loc args =
       | (Labelled label | Optional label), e ->
         refuse e.pexp_loc ("unsupported fixture option " ^ label))
       args in
-  name, (annotated, List.sort compare flags)
-
-let is_todo_call expr =
-  match expr.pexp_desc with
-  | Pexp_apply ({pexp_desc = Pexp_ident {txt = Lident "todo"; _}; _}, _) -> true
-  | _ -> false
+  case_name, name, (annotated, is_todo, List.sort compare flags)
 
 let parse_source path =
   In_channel.with_open_text path (fun input ->
@@ -127,90 +124,51 @@ let parse_source path =
       Location.init lexbuf path;
       Parse.implementation lexbuf)
 
-let read_fixtures ~check_todo path ast =
+let find_binding path ast name =
+  let bindings =
+    List.concat_map (fun item ->
+        match item.pstr_desc with
+        | Pstr_value (_, bindings) -> bindings
+        | _ -> []) ast in
+  match List.filter (fun b -> binding_name b.pvb_pat = Some name) bindings with
+  | [binding] -> binding.pvb_expr
+  | [] -> failwith ("missing " ^ name ^ " binding in " ^ path)
+  | _ :: duplicate :: _ -> refuse duplicate.pvb_loc ("duplicate " ^ name ^ " binding")
+
+let read_fixtures path ast =
+  let read_entry expr =
+    match expr.pexp_desc with
+    | Pexp_apply ({pexp_desc = Pexp_ident {txt = Lident "fixture"; _}; _}, args) ->
+      fixture expr.pexp_loc args
+    | _ -> refuse expr.pexp_loc "expected a direct fixture application" in
   let fixtures = Hashtbl.create 256 in
-  let make_iterator under_todo on_todo =
-    {Ast_iterator.default_iterator with expr = (fun self expr ->
-         match expr.pexp_desc with
-         | Pexp_sequence (e1, e2) ->
-           self.expr self e1;
-           let next = if under_todo || is_todo_call e1 then on_todo () else self in
-           next.expr next e2
-         | Pexp_let (_, bindings, body) ->
-           List.iter (fun b -> self.expr self b.pvb_expr) bindings;
-           let next =
-             if under_todo || List.exists (fun b -> is_todo_call b.pvb_expr) bindings
-             then on_todo () else self in
-           next.expr next body
-         | Pexp_apply ({pexp_desc = Pexp_ident {txt = Lident ("test_case" | "run_example"); _};
-                        _}, args) ->
-           let name, (annotated, flags) = fixture expr.pexp_loc args in
-           let is_todo = under_todo || List.mem_assoc (Labelled "todo_reason") args in
-           Hashtbl.add fixtures name (annotated, is_todo, flags);
-           List.iter (fun (_, arg) -> self.expr self arg) args
-         | Pexp_ident {txt = Lident ("test_case" | "run_example"); _} ->
-           refuse expr.pexp_loc "apply the fixture helper directly"
-         | Pexp_apply ({pexp_desc = Pexp_ident {txt = Lident "todo"; _}; _}, args)
-           when check_todo ->
-           List.iter (fun (_, arg) -> self.expr self arg) args
-         | Pexp_ident {txt = Lident "todo"; _} when check_todo ->
-           refuse expr.pexp_loc "apply todo directly before a fixture call"
-         | _ -> Ast_iterator.default_iterator.expr self expr)} in
-  let rec iter_todo =
-    lazy (make_iterator true (fun () -> Lazy.force iter_todo)) in
-  let iter_active = make_iterator false (fun () -> Lazy.force iter_todo) in
-  List.iter (fun item ->
-      match item.pstr_desc with
-      | Pstr_value (_, bindings) ->
-        List.iter (fun binding ->
-            match binding_name binding.pvb_pat with
-            | Some "tests" -> iter_active.expr iter_active binding.pvb_expr
-            | _ -> ()) bindings
-      | _ -> ()) ast;
+  let cases = Hashtbl.create 256 in
+  find_binding path ast "fixtures" |> read_list_expr read_entry
+  |> List.iter (fun (case_name, name, config) ->
+      if Hashtbl.mem cases case_name then failwith ("duplicate fixture case: " ^ case_name);
+      Hashtbl.add cases case_name ();
+      Hashtbl.add fixtures name config);
   if Hashtbl.length fixtures = 0 then failwith ("no fixture calls in " ^ path);
   fixtures
 
 let read_suite_lists path ast fixtures =
-  let expected_rejections = ref None in
-  let must_decide = ref None in
-  List.iter (fun item ->
-      match item.pstr_desc with
-      | Pstr_value (_, bindings) ->
-        List.iter (fun binding ->
-            match binding_name binding.pvb_pat with
-            | Some "expected_rejections" ->
-              if Option.is_some !expected_rejections then
-                refuse binding.pvb_loc "duplicate expected_rejections binding";
-              expected_rejections :=
-                Some (read_list_expr read_string_pair binding.pvb_expr)
-            | Some "must_decide" ->
-              if Option.is_some !must_decide then
-                refuse binding.pvb_loc "duplicate must_decide binding";
-              must_decide :=
-                Some (read_list_expr string_literal binding.pvb_expr)
-            | _ -> ()) bindings
-      | _ -> ()) ast;
-  let er_list =
-    match !expected_rejections with
-    | Some xs -> xs
-    | None -> failwith ("missing expected_rejections binding in " ^ path) in
-  let md_list =
-    match !must_decide with
-    | Some xs -> xs
-    | None -> failwith ("missing must_decide binding in " ^ path) in
+  let er_list = find_binding path ast "expected_rejections" |> read_list_expr read_string_pair in
+  let md_list = find_binding path ast "must_decide" |> read_list_expr string_literal in
   let er_tbl = Hashtbl.create 32 in
   List.iter (fun (name, issue) ->
       if Hashtbl.mem er_tbl name then
         failwith ("duplicate expected_rejections entry " ^ name);
       if not (Hashtbl.mem fixtures name) then
-        failwith ("expected_rejections entry not in tests: " ^ name);
+        failwith ("expected_rejections entry not in fixtures: " ^ name);
+      if issue = "" then
+        failwith ("empty expected_rejections issue for " ^ name);
       Hashtbl.replace er_tbl name issue) er_list;
   let md_tbl = Hashtbl.create 32 in
   List.iter (fun name ->
       if Hashtbl.mem md_tbl name then
         failwith ("duplicate must_decide entry " ^ name);
       if not (Hashtbl.mem fixtures name) then
-        failwith ("must_decide entry not in tests: " ^ name);
+        failwith ("must_decide entry not in fixtures: " ^ name);
       Hashtbl.replace md_tbl name ()) md_list;
   er_tbl, md_tbl
 
@@ -250,10 +208,10 @@ let () =
     | [| _; source; table |] when source <> "--list" -> false, source, table
     | [| _; "--list"; source; table |] -> true, source, table
     | _ ->
-      Printf.eprintf "Usage: %s [--list] <InvarGenTTest.ml> <programs.tsv>\n" Sys.argv.(0);
+      Printf.eprintf "Usage: %s [--list] <FixtureRegistry.ml> <programs.tsv>\n" Sys.argv.(0);
       exit 2 in
   let ast = parse_source source in
-  let fixtures = read_fixtures ~check_todo:list_mode source ast in
+  let fixtures = read_fixtures source ast in
   let rows = Hashtbl.create 256 in
   let failures = ref 0 in
   let report format = Printf.ksprintf (fun message ->

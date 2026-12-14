@@ -27,7 +27,7 @@ verified by running and what you verified by reading.
   to `<name>.gadti.target` and compare generated OCaml text to `<name>.ml.target` where the test
   pins that text. See `src/InvarGenTTest.ml` and `src/CheckerTest.ml`. Add each new case next to
   the cases it extends and expect to rebase.
-  `src/InvarGenTTest.ml` holds the checker's **expected-rejection list**. Each entry records the
+  `src/FixtureRegistry.ml` holds the checker's **expected-rejection list**. Each entry records the
   issue for a fixture the checker has refuted. A fix that makes the checker accept one removes
   its entry in the same PR.
 - A soundness fix is shown by the issue's reproduction: the program is now rejected for the
@@ -45,7 +45,7 @@ verified by running and what you verified by reading.
   `minix-amd-linux` (Ubuntu x86_64, 32 cores), opam switch `fleet-5.5.1`
   (`~/.opam/fleet-5.5.1/bin/dune`) and z3 in `~/.local/bin`. Rerun `moving_interval_guard` and
   `moving_native_menu` before changing the pin or the default `-check_rlimit`. Both use z3's
-  resource limit alone. See `must_decide` and `expected_rejections` in `src/InvarGenTTest.ml` for
+  resource limit alone. See `must_decide` and `expected_rejections` in `src/FixtureRegistry.ml` for
   the required verdicts. Install nothing into the switch; a missing tool is a report to the
   coordinator.
 - `dune build` compiles both `_build/install/default/bin/invargent` and the test executables

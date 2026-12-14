@@ -105,6 +105,7 @@
   OrderSortTest
   LatticeSortTest
   NumSortTest
+  FixtureRegistry
   InvarGenTTest
   CheckerTest
   HornTest
@@ -135,8 +136,8 @@
  (modules CheckProgramFlags)
  (package invargent)
  (libraries compiler-libs.common invargent_test_manifest)
- (deps InvarGenTTest.ml ../bench/programs.tsv)
- (action (run %{test} InvarGenTTest.ml ../bench/programs.tsv)))
+ (deps FixtureRegistry.ml ../bench/programs.tsv)
+ (action (run %{test} FixtureRegistry.ml ../bench/programs.tsv)))
 
 (test
  (name CheckCyclicTags)

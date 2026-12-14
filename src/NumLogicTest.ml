@@ -4751,6 +4751,7 @@ let tests = "NumLogic" >::: [
     let suboptis k =
       List.init k (fun i ->
           Subopti (Lin (1, 1, mk_var "x" i), Lin (1, 1, mk_var "y" i), dummy_loc)) in
+    (* Omitting [used] requires the trace to report exactly zero rows spent. *)
     let assert_limit ?expected_loc ?(used=0) ~expected_msg ~check ~limit f =
       let outcome, lines =
         with_search_rows limit (fun () ->

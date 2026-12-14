@@ -2,9 +2,12 @@
 """Tally the fixture corpus under the native search.
 
 Reads the live fixture list, per-fixture compiler flags, `expected_rejections`,
-and `must_decide` from `src/InvarGenTTest.ml` and `bench/programs.tsv` through
-`src/CheckProgramFlags.exe --list`, failing closed on any flag mismatch, unknown
-tag, or malformed suite definition. With `--scope examples`, unions that listing
+and `must_decide` from `src/FixtureRegistry.ml` and `bench/programs.tsv` through
+`src/CheckProgramFlags.exe --list`. The exporter reads literal fixture entries
+and verdict lists, and refuses malformed entries, flag mismatches and unknown
+tags. It skips inline tests and fixture source bodies. The CSV header records
+the registry path and SHA-256 of the complete listing before scope selection.
+With `--scope examples`, unions that listing
 with every `examples/*.gadt` file on disk so listed fixtures retain their
 `CheckProgramFlags` flags and metadata while unlisted examples run with default
 empty flags (`in_suite=none`, `in_manifest=0`).
@@ -114,7 +117,8 @@ if BENCH_DIR not in sys.path:
 import evaluate as ev  # noqa: E402
 
 CHECK_FLAGS_EXE = os.path.join(ev.ROOT, "_build", "default", "src", "CheckProgramFlags.exe")
-SUITE_SOURCE = os.path.join(ev.ROOT, "src", "InvarGenTTest.ml")
+FIXTURE_REGISTRY_PATH = os.path.join("src", "FixtureRegistry.ml")
+FIXTURE_REGISTRY = os.path.join(ev.ROOT, FIXTURE_REGISTRY_PATH)
 MANIFEST_PATH = os.path.join(ev.ROOT, "bench", "programs.tsv")
 
 LISTING_HEADER = [
@@ -362,16 +366,12 @@ def parse_fixture_listing(text):
     return fixtures
 
 
-def load_fixtures(
-    check_flags_exe=None,
-    suite_path=None,
-    manifest_path=None,
-):
-    """Invoke `CheckProgramFlags.exe --list` and return parsed fixture rows."""
+def read_fixture_listing(check_flags_exe=None, registry_path=None, manifest_path=None):
+    """Return parsed fixture rows and the digest of the listing that supplied them."""
     if check_flags_exe is None:
         check_flags_exe = CHECK_FLAGS_EXE
-    if suite_path is None:
-        suite_path = SUITE_SOURCE
+    if registry_path is None:
+        registry_path = FIXTURE_REGISTRY
     if manifest_path is None:
         manifest_path = MANIFEST_PATH
     if not os.path.exists(check_flags_exe):
@@ -379,7 +379,7 @@ def load_fixtures(
             f"{check_flags_exe} is missing; build it with `dune build src/CheckProgramFlags.exe`"
         )
     proc = subprocess.run(
-        [check_flags_exe, "--list", suite_path, manifest_path],
+        [check_flags_exe, "--list", registry_path, manifest_path],
         cwd=ev.ROOT,
         capture_output=True,
         timeout=30,
@@ -389,7 +389,17 @@ def load_fixtures(
     if proc.returncode != 0:
         msg = (stderr or stdout).strip()
         raise RuntimeError(f"CheckProgramFlags --list failed (exit {proc.returncode}): {msg}")
-    return parse_fixture_listing(stdout)
+    return parse_fixture_listing(stdout), hashlib.sha256(proc.stdout).hexdigest()
+
+
+def load_fixtures(check_flags_exe=None, suite_path=None, manifest_path=None):
+    """Return parsed fixture rows from the registry or an archived suite source."""
+    rows, _ = read_fixture_listing(check_flags_exe, suite_path, manifest_path)
+    return rows
+
+
+def fixture_listing_header(registry, digest):
+    return [f"fixture_registry: {registry}", f"fixture_listing_sha256: {digest}"]
 
 
 def load_all_example_fixtures(fixtures, *, examples_dir=None):
@@ -765,7 +775,7 @@ def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
         inputs.append(os.path.join(examples_dir, name + ".gadt"))
         inputs.append(os.path.join(examples_dir, name + ".gadti.target"))
     inputs.extend([
-        os.path.join(ev.ROOT, "src", "InvarGenTTest.ml"),
+        FIXTURE_REGISTRY,
         os.path.join(ev.ROOT, "bench", "programs.tsv"),
         os.path.join(ev.ROOT, "dune"),
         os.path.join(ev.ROOT, "dune-project"),
@@ -927,7 +937,7 @@ def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs
     return None
 
 
-def _run_compare_mode(args, head_compiler, head_scoped):
+def _run_compare_mode(args, head_compiler, head_scoped, head_listing_header):
     """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
     base_compiler_arg = os.path.realpath(args.base_compiler) if args.base_compiler else None
     if base_compiler_arg is not None:
@@ -974,11 +984,15 @@ def _run_compare_mode(args, head_compiler, head_scoped):
                     raise RuntimeError(f"base compiler executable not found: {base_compiler}")
                 check_single_search_compiler(base_compiler)
                 base_examples = os.path.join(base_src, "examples")
-                base_all = load_fixtures(
+                base_registry = FIXTURE_REGISTRY_PATH
+                if not os.path.exists(os.path.join(base_src, base_registry)):
+                    base_registry = os.path.join("src", "InvarGenTTest.ml")
+                base_all, base_digest = read_fixture_listing(
                     check_flags_exe=base_check_flags,
-                    suite_path=os.path.join(base_src, "src", "InvarGenTTest.ml"),
+                    registry_path=os.path.join(base_src, base_registry),
                     manifest_path=os.path.join(base_src, "bench", "programs.tsv"),
                 )
+                base_listing_header = fixture_listing_header(base_registry, base_digest)
                 base_scoped = select_fixtures(
                     base_all, scope=args.scope, examples_dir=base_examples,
                 )
@@ -1011,16 +1025,17 @@ def _run_compare_mode(args, head_compiler, head_scoped):
             base_selected = head_scoped
             head_selected = head_scoped
             base_revision = "unknown (external --base-compiler)"
+            base_listing_header = head_listing_header
 
         limits = limits_header(args.infer_timeout, args.check_timeout)
         base_tc = ev.toolchain(None, compiler=base_compiler, revision=base_revision,
                                exclude_paths=exclude_paths)
-        base_header = base_tc + [f"scope: {args.scope}", "search: new", limits]
+        base_header = base_tc + base_listing_header + [f"scope: {args.scope}", "search: new", limits]
 
         head_revision = "unknown (external --compiler)" if args.compiler else None
         head_tc = ev.toolchain(None, compiler=head_compiler, revision=head_revision,
                                exclude_paths=exclude_paths)
-        head_header = head_tc + [f"scope: {args.scope}", "search: new", limits]
+        head_header = head_tc + head_listing_header + [f"scope: {args.scope}", "search: new", limits]
 
         try:
             base_rows = run_tally(
@@ -1186,7 +1201,8 @@ def main(argv=None):
         return 1
 
     try:
-        all_fixtures = load_fixtures()
+        all_fixtures, listing_digest = read_fixture_listing()
+        listing_header = fixture_listing_header(FIXTURE_REGISTRY_PATH, listing_digest)
         if args.compare_base is not None:
             # Validate positional names against the union of base and head scopes
             # inside _run_compare_mode so added or removed fixtures compare as unpaired.
@@ -1213,7 +1229,7 @@ def main(argv=None):
             return 1
 
     if compare_mode:
-        return _run_compare_mode(args, compiler, selected)
+        return _run_compare_mode(args, compiler, selected, listing_header)
 
     if args.out:
         collision = find_out_input_collision(
@@ -1230,7 +1246,7 @@ def main(argv=None):
     exclude_paths = (args.out,) if args.out else ()
     tc = ev.toolchain(None, compiler=compiler, revision=revision,
                       exclude_paths=exclude_paths)
-    header_lines = tc + [
+    header_lines = tc + listing_header + [
         f"scope: {args.scope}",
         "search: new",
         limits_header(args.infer_timeout, args.check_timeout),

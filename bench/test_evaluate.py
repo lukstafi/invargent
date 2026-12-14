@@ -5008,9 +5008,9 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 )
 
             ok_ml = (
-                'let tests = [\n'
-                '  test_case ~test_annot:true "prog" ();\n'
-                '  test_case ~test_annot:true "prog_exact" ();\n'
+                'let fixtures = [\n'
+                '  fixture ~test_annot:true "prog";\n'
+                '  fixture ~test_annot:true "prog_exact";\n'
                 ']\n'
             )
             ok_tsv = "prog\tdsolve\t-full_annot\t\t\n"
@@ -5018,9 +5018,9 @@ class FloorDivisionControlsTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
 
             unpaired_ml = (
-                'let tests = [\n'
-                '  test_case "prog" ();\n'
-                '  test_case "orphan_exact" ();\n'
+                'let fixtures = [\n'
+                '  fixture "prog";\n'
+                '  fixture "orphan_exact";\n'
                 ']\n'
             )
             res_unpaired = run_check(unpaired_ml, "prog\tdsolve\t\t\t\n")
@@ -5028,9 +5028,9 @@ class FloorDivisionControlsTest(unittest.TestCase):
             self.assertIn("exact control has no matching row orphan", res_unpaired.stderr)
 
             mismatch_ml = (
-                'let tests = [\n'
-                '  test_case ~test_annot:true "prog" ();\n'
-                '  test_case "prog_exact" ();\n'
+                'let fixtures = [\n'
+                '  fixture ~test_annot:true "prog";\n'
+                '  fixture "prog_exact";\n'
                 ']\n'
             )
             res_mismatch = run_check(mismatch_ml, ok_tsv)
@@ -5050,16 +5050,16 @@ class FloorDivisionControlsTest(unittest.TestCase):
 
             # An existential floor control follows the same three rules.
             floor_ml = (
-                'let tests = [\n'
-                '  test_case ~test_annot:true "prog" ();\n'
-                '  test_case ~test_annot:true "prog_existential_floor" ();\n'
+                'let fixtures = [\n'
+                '  fixture ~test_annot:true "prog";\n'
+                '  fixture ~test_annot:true "prog_existential_floor";\n'
                 ']\n'
             )
             self.assertEqual(run_check(floor_ml, ok_tsv).returncode, 0)
             res_floor_unpaired = run_check(
-                'let tests = [\n'
-                '  test_case "prog" ();\n'
-                '  test_case "orphan_existential_floor" ();\n'
+                'let fixtures = [\n'
+                '  fixture "prog";\n'
+                '  fixture "orphan_existential_floor";\n'
                 ']\n',
                 "prog\tdsolve\t\t\t\n",
             )
@@ -5069,9 +5069,9 @@ class FloorDivisionControlsTest(unittest.TestCase):
                 res_floor_unpaired.stderr,
             )
             res_floor_mismatch = run_check(
-                'let tests = [\n'
-                '  test_case ~test_annot:true "prog" ();\n'
-                '  test_case "prog_existential_floor" ();\n'
+                'let fixtures = [\n'
+                '  fixture ~test_annot:true "prog";\n'
+                '  fixture "prog_existential_floor";\n'
                 ']\n',
                 ok_tsv,
             )
@@ -6210,7 +6210,7 @@ class ParityTallyTest(unittest.TestCase):
             flags.chmod(0o755)
             with mock.patch.multiple(
                 parity_tally, CHECK_FLAGS_EXE=str(flags),
-                SUITE_SOURCE=str(suite), MANIFEST_PATH=str(manifest),
+                FIXTURE_REGISTRY=str(suite), MANIFEST_PATH=str(manifest),
             ):
                 rows = parity_tally.load_fixtures()
             self.assertEqual(len(rows), 1, "expected the patched fixture listing")
@@ -6303,12 +6303,12 @@ class ParityTallyTest(unittest.TestCase):
                 '  "prog_exact", "#147";\n'
                 ']\n'
                 'let must_decide = ["prog_md"]\n'
-                'let tests = [\n'
-                '  test_case ~prefer_guess:true "prog" ();\n'
-                '  test_case ~test_annot:true ~prefer_guess:true "prog" ();\n'
-                '  test_case ~prefer_guess:true "prog_exact" ();\n'
-                '  run_example "prog_md";\n'
-                '  (fun () -> todo "known"; test_case "prog_todo" ());\n'
+                'let fixtures = [\n'
+                '  fixture ~prefer_guess:true "prog";\n'
+                '  fixture ~case_name:"prog_annotated" ~test_annot:true ~prefer_guess:true "prog";\n'
+                '  fixture ~prefer_guess:true "prog_exact";\n'
+                '  fixture "prog_md";\n'
+                '  fixture ~todo_reason:"known" "prog_todo";\n'
                 ']\n'
             )
             ok_tsv = (
@@ -6350,29 +6350,37 @@ class ParityTallyTest(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("missing expected_rejections", bad.stderr)
 
-            # Negative control: expected_rejections entry absent from tests fails.
+            # Negative control: expected_rejections entry absent from the registry fails.
             dangling = ok_ml.replace('"prog_exact", "#147"', '"ghost_exact", "#147"')
             bad2 = run_list(dangling, ok_tsv)
             self.assertNotEqual(bad2.returncode, 0)
-            self.assertIn("not in tests", bad2.stderr)
+            self.assertIn("not in fixtures", bad2.stderr)
 
-            # Bare `todo` fails closed in --list mode while plain check mode stays unchanged.
-            bare_todo = ok_ml.replace('todo "known"; ', 'let _ = todo in ')
-            with open(ml, "w", encoding="utf-8") as f:
-                f.write(bare_todo)
-            with open(tsv, "w", encoding="utf-8") as f:
-                f.write(ok_tsv)
-            plain_ok = subprocess.run(
-                [CHECK_FLAGS_EXE, ml, tsv],
-                cwd=ROOT, capture_output=True, text=True, timeout=30,
-            )
-            self.assertEqual(plain_ok.returncode, 0, plain_ok.stderr)
-            list_bad = subprocess.run(
-                [CHECK_FLAGS_EXE, "--list", ml, tsv],
-                cwd=ROOT, capture_output=True, text=True, timeout=30,
-            )
-            self.assertNotEqual(list_bad.returncode, 0)
-            self.assertIn("apply todo directly", list_bad.stderr)
+            for malformed, message in (
+                (ok_ml.replace('"prog_exact", "#147"', '"prog_exact", ""'),
+                 "empty expected_rejections issue for prog_exact"),
+                (ok_ml.replace('~todo_reason:"known"', '~todo_reason:reason'),
+                 "expected a string literal"),
+                (ok_ml.replace('fixture "prog_md"', 'make_fixture "prog_md"'),
+                 "expected a direct fixture application"),
+                (ok_ml.replace('~case_name:"prog_annotated" ', ''),
+                 "duplicate fixture case: prog"),
+            ):
+                with self.subTest(message=message):
+                    refused = run_list(malformed, ok_tsv)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(message, refused.stderr)
+
+            def digest(registry):
+                Path(ml).write_text(registry, encoding="utf-8")
+                Path(tsv).write_text(ok_tsv, encoding="utf-8")
+                _, listing_digest = parity_tally.read_fixture_listing(CHECK_FLAGS_EXE, ml, tsv)
+                return listing_digest
+
+            original_digest = digest(ok_ml)
+            self.assertEqual(original_digest, hashlib.sha256(res.stdout.encode("utf-8")).hexdigest())
+            self.assertEqual(original_digest, digest(ok_ml + 'let unrelated = "changed"\n'))
+            self.assertNotEqual(original_digest, digest(ok_ml.replace('"#147"', '"#148"')))
 
     def test_classify_run_and_pair_on_canned_cli_outputs(self):
         target = "val f : ∀n[0 ≤ n]. Integer n → Integer n\n"
@@ -7431,6 +7439,7 @@ class ParityTallyTest(unittest.TestCase):
         ), tempfile.TemporaryDirectory(
             prefix="invargent-compare-base-aux-", dir=temp_parent()
         ) as aux_tmp:
+            write_repo_file("src/FixtureRegistry.ml", "(* head registry *)\n")
             fake_bin_dir = os.path.join(aux_tmp, "fake-bin")
             os.makedirs(fake_bin_dir)
 
@@ -7446,15 +7455,24 @@ class ParityTallyTest(unittest.TestCase):
                     "build_dir = os.path.join(root, '_build')\n"
                     "if '--root' in args:\n"
                     "    root = args[args.index('--root') + 1]\n"
+                    "root = os.path.realpath(root)\n"
                     "if '--build-dir' in args:\n"
                     "    build_dir = args[args.index('--build-dir') + 1]\n"
                     "out_src = os.path.join(build_dir, 'default', 'src')\n"
                     "os.makedirs(out_src, exist_ok=True)\n"
                     "ver = open(os.path.join(root, 'src', 'version.txt'), encoding='utf-8').read().strip()\n"
                     "cf = os.path.join(out_src, 'CheckProgramFlags.exe')\n"
+                    "registry = os.path.join(root, 'src', 'FixtureRegistry.ml')\n"
+                    "if not os.path.isfile(registry):\n"
+                    "    registry = os.path.join(root, 'src', 'InvarGenTTest.ml')\n"
+                    "expected = ['--list', registry, os.path.join(root, 'bench', 'programs.tsv')]\n"
                     "with open(cf, 'w', encoding='utf-8') as out:\n"
                     "    out.write(\n"
                     f"        '#!{sys.executable}\\n'\n"
+                    "        'import os, sys\\n'\n"
+                    "        'actual = sys.argv[1:2] + [os.path.realpath(path) for path in sys.argv[2:]]\\n'\n"
+                    "        'if actual != ' + repr(expected) + ':\\n'\n"
+                    "        '    sys.exit(f\"unexpected exporter arguments {sys.argv[1:]!r}\")\\n'\n"
                     "        'print(\"program\\\\tin_suite\\\\tin_manifest\\\\tflags\\\\texpected_rejection\\\\tmust_decide\")\\n'\n"
                     "        'print(\"alpha\\\\tactive\\\\t1\\\\t\\\\t\\\\t0\")\\n'\n"
                     "    )\n"
@@ -7487,7 +7505,7 @@ class ParityTallyTest(unittest.TestCase):
                      mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
                      mock.patch.object(evaluate, "EXE", os.path.join(repo, "_build", "default", "src", "Main.exe")), \
                      mock.patch.object(parity_tally, "CHECK_FLAGS_EXE", os.path.join(repo, "_build", "default", "src", "CheckProgramFlags.exe")), \
-                     mock.patch.object(parity_tally, "SUITE_SOURCE", os.path.join(repo, "src", "InvarGenTTest.ml")), \
+                     mock.patch.object(parity_tally, "FIXTURE_REGISTRY", os.path.join(repo, "src", "FixtureRegistry.ml")), \
                      mock.patch.object(parity_tally, "MANIFEST_PATH", os.path.join(repo, "bench", "programs.tsv")), \
                      contextlib.redirect_stdout(out_buf), \
                      contextlib.redirect_stderr(err_buf):
@@ -7502,8 +7520,17 @@ class ParityTallyTest(unittest.TestCase):
             self.assertEqual(rc_same, 0, out_same + err_same)
             self.assertIn("Paired rows: 2. Unpaired rows: 0.", out_same)
             self.assertIn("No row differences.", out_same)
-            self.assertTrue(os.path.exists(os.path.join(cmp_out, "base.csv")))
-            self.assertTrue(os.path.exists(os.path.join(cmp_out, "head.csv")))
+            base_csv = read_text(os.path.join(cmp_out, "base.csv"))
+            head_csv = read_text(os.path.join(cmp_out, "head.csv"))
+            listing = (
+                b"program\tin_suite\tin_manifest\tflags\texpected_rejection\tmust_decide\n"
+                b"alpha\tactive\t1\t\t\t0\n"
+            )
+            digest_line = "# fixture_listing_sha256: " + hashlib.sha256(listing).hexdigest()
+            self.assertIn(digest_line, base_csv.splitlines())
+            self.assertIn(digest_line, head_csv.splitlines())
+            self.assertIn("# fixture_registry: src/InvarGenTTest.ml", base_csv.splitlines())
+            self.assertIn("# fixture_registry: src/FixtureRegistry.ml", head_csv.splitlines())
 
             # Change head compiler output + add a new example + remove an old unlisted example.
             write_repo_file("src/version.txt", "v2\n")
@@ -8534,7 +8561,7 @@ class InvargentRevScopeTest(unittest.TestCase):
                 try:
                     with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                          mock.patch.object(evaluate, "EXE", fake_exe), \
-                         mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                         mock.patch.object(parity_tally, "read_fixture_listing", return_value=([fake_fixture], "digest")), \
                          mock.patch.object(parity_tally, "run_fixture_pair", return_value=fake_pair), \
                          contextlib.redirect_stdout(io.StringIO()), \
                          contextlib.redirect_stderr(io.StringIO()):
@@ -8686,7 +8713,7 @@ class InvargentRevScopeTest(unittest.TestCase):
 
             with mock.patch.object(evaluate, "EXAMPLES", examples_dir), \
                  mock.patch.object(evaluate, "EXE", fake_exe), \
-                 mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                 mock.patch.object(parity_tally, "read_fixture_listing", return_value=([fake_fixture], "digest")), \
                  mock.patch.object(evaluate, "toolchain", side_effect=AssertionError("must not compute header")), \
                  mock.patch.object(parity_tally, "run_fixture_pair", side_effect=AssertionError("must not run compiler")):
                 for label, argv, preserved_path, expected_content in singly_linked_cases:
@@ -8789,7 +8816,7 @@ class InvargentRevScopeTest(unittest.TestCase):
             main_out = os.path.join(link, "..", "run-b", "parity.csv")
             with mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
                  mock.patch.object(evaluate, "EXE", fake_exe), \
-                 mock.patch.object(parity_tally, "load_fixtures", return_value=[fake_fixture]), \
+                 mock.patch.object(parity_tally, "read_fixture_listing", return_value=([fake_fixture], "digest")), \
                  mock.patch.object(parity_tally, "run_fixture_pair", return_value=fake_pair), \
                  contextlib.redirect_stdout(io.StringIO()), \
                  contextlib.redirect_stderr(io.StringIO()):
