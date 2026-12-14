@@ -1,0 +1,72 @@
+% Standalone build wrapper for the designated-parameter proof material.
+% Build:  latexmk -pdf designated-proofs.tex
+% The body lives in sections/designated.tex and is not \input by
+% jca-finite-trees.tex so the author can place it either in an appendix or in
+% a companion paper.
+\IfFileExists{lipics-v2021.cls}{%
+  \documentclass[a4paper,UKenglish,cleveref,autoref,thm-restate]{lipics-v2021}
+}{%
+  \documentclass[a4paper,10pt]{article}
+  \input{lipics-fallback}
+}
+
+\usepackage{booktabs}
+\usepackage{mathtools}
+\usepackage{enumitem}
+
+\bibliographystyle{plainurl}
+
+% --- notation (matching jca-finite-trees.tex) -----------------------------
+\newcommand{\TS}{\mathcal{T}(\Sigma)}
+\newcommand{\Tof}[1]{\mathcal{T}(#1)}
+\newcommand{\Inst}{\operatorname{Inst}}
+\newcommand{\mgu}{\operatorname{mgu}}
+\newcommand{\Jca}{\textsc{Jca}}
+\newcommand{\Jcaqp}{\textsc{Jcaqp}}
+\newcommand{\Sreu}{\textsc{Sreu}}
+\newcommand{\imp}{\Rightarrow}
+\newcommand{\nil}{\mathsf{nil}}
+\newcommand{\cons}{\mathsf{cons}}
+\newcommand{\tup}[1]{\bar{#1}}
+\newcommand{\cls}[1]{[#1]}
+\newcommand{\NP}{\textsf{NP}}
+\newcommand{\PTIME}{\textsf{P}}
+\newcommand{\PSPACE}{\textsf{PSPACE}}
+\newcommand{\NEXP}{\textsf{NEXP}}
+\newcommand{\Sone}{\Sigma^0_1}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% Reference helper: standalone prints the descriptive label; when
+% sections/designated.tex is \input into jca-finite-trees.tex, redefine
+% \mainref to \cref{#1}.
+\newcommand{\mainref}[2]{#2}
+
+\title{Designated Parameters in Joint Constraint Abduction over Finite Trees}
+\titlerunning{Designated Parameters in \Jcaqp{}}
+\author{{\L}ukasz Stafiniak}{}{}{}{}
+\authorrunning{{\L}. Stafiniak}
+\Copyright{{\L}. Stafiniak}
+\ccsdesc[500]{Theory of computation~Equational logic and rewriting}
+\ccsdesc[500]{Theory of computation~Type theory}
+\keywords{constraint abduction, designated parameters, finite trees,
+  quantifier prefixes, undecidability, complexity}
+\supplement{Mechanized components live in \code{lean/JCA/Designated/} of
+  \url{https://github.com/lukstafi/invargent}.}
+\nolinenumbers
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Self-contained definitions, separating examples, complexity proofs, and
+mechanization map for the designated-parameter variants of \Jcaqp{} over
+finite trees summarized in \code{sections/conclusion.tex} of
+\code{jca-finite-trees.tex}.
+\end{abstract}
+
+\input{sections/designated}
+
+\bibliography{references}
+
+\end{document}

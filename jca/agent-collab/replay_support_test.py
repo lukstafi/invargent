@@ -7,11 +7,13 @@ helper that raises, as the drivers' `compile_and_run` helpers do.
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import replay_test_support
 
 COMPILER = """#!/usr/bin/env python3
 import sys
@@ -99,25 +101,22 @@ print("nested return finished")
 '''
 
 
-def replay(work, revision, before="", variable="0123456", compiler="compiler", template=DRIVER):
+def replay(work, revision, before="", variable="0123456", compiler="compiler", template=DRIVER, env=None):
     driver = work / "driver.py"
     driver.write_text(template.format(revision=revision, before=before))
-    env = dict(os.environ, PYTHONPATH=str(HERE))
-    env.pop("JCA_COMPILER_REVISION", None)
-    env.pop("JCA_SAVE_PROGRAMS", None)
-    env.pop("JCA_CHECK_TIMEOUT_MS", None)
-    env.pop("JCA_COMPILER_TIMEOUT_S", None)
-    env.pop("JCA_COMPILER_TIMEOUT_APPLIED_S", None)
+    child_env = dict(os.environ if env is None else env, PYTHONPATH=str(HERE))
+    child_env.pop("JCA_COMPILER_REVISION", None)
+    child_env.pop("JCA_SAVE_PROGRAMS", None)
+    child_env.pop("JCA_CHECK_TIMEOUT_MS", None)
+    child_env.pop("JCA_COMPILER_TIMEOUT_S", None)
+    child_env.pop("JCA_COMPILER_TIMEOUT_APPLIED_S", None)
     if variable:
-        env["JCA_COMPILER_REVISION"] = variable
-    res = subprocess.run([sys.executable, driver, work / compiler, work], env=env,
-                         text=True, capture_output=True)
-    # A file finalizer can raise without changing the child's exit status.
-    assert not any(
-        line.startswith("ResourceWarning: unclosed file ")
-        for line in res.stderr.splitlines()
-    ), res.stderr
-    return res
+        child_env["JCA_COMPILER_REVISION"] = variable
+    return replay_test_support.run_python(
+        [driver, work / compiler, work],
+        env=child_env,
+        label="replay_support driver",
+    )
 
 
 def main():
@@ -211,6 +210,30 @@ assert result.returncode == 0, result
         (work / "inert").write_text(COMPILER)
         inert = replay(work, "abcdef0", compiler="inert")
         assert inert.returncode == 1 and "PermissionError" in inert.stderr, inert.stdout + inert.stderr
+
+        # Negative control: a child that leaks an open file exits 0, yet replay()
+        # sets error::ResourceWarning itself and fails on the finalizer warning.
+        clean_template = DRIVER_PREAMBLE + "\nwith open(__file__, encoding='utf-8'):\n    pass\n"
+        leaking_template = DRIVER_PREAMBLE + "\nleaked = open(__file__, encoding='utf-8')\ndel leaked\n"
+        custom_env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+        custom_env_before = dict(custom_env)
+        clean = replay(work, "abcdef0", template=clean_template, env=custom_env)
+        assert clean.returncode == 0, clean.stdout + clean.stderr
+        assert custom_env == custom_env_before, "replay() mutated caller env"
+        for label, call_env in (
+            ("default env", None),
+            ("env without PYTHONWARNINGS", custom_env),
+            (
+                "env ignoring ResourceWarning",
+                dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
+            ),
+        ):
+            try:
+                replay(work, "abcdef0", template=leaking_template, env=call_env)
+            except AssertionError as exc:
+                assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
+            else:
+                raise AssertionError(f"replay() did not fail on a leaking child ({label})")
 
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))

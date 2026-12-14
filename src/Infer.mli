@@ -95,7 +95,7 @@ val solved_index_witnesses :
   e:Terms.texpr ->
   ?tests:Terms.texpr list ->
   unit ->
-  ((string * Defs.loc) * (Terms.witness list * Terms.wrefs)) list
+  Terms.choices
 
 (** Source datatype and constructor declarations converted into the exact
     annotated items used by {!Checker.open_session}. *)
@@ -255,6 +255,7 @@ val normalize :
     unreachable arms it preserves type shapes and discharges index constraints. *)
 val normalize_with_arms :
   ?allow_dead:bool -> ?rigid_inhabs:rigid_inhab list ref ->
+  ?dead_arm_obl_max:int ref ->
   Defs.quant_ops -> cnstrnt ->
   (int, int) Hashtbl.t * branch list * arm_premise list
 
