@@ -51,7 +51,9 @@ let run line = match String.split_on_char '\t' line with
       match NumQuery.common_result_check ~max_rows:8192
               ~keys ~witnesses ~admissions ~post int_pre with
       | NumQuery.Covered -> false
-      | NumQuery.Uncovered _ -> true in
+      | NumQuery.Uncovered { exact = true; _ } -> true
+      | NumQuery.Uncovered { exact = false; _ } ->
+        failwith "inexact common_result_check result" in
     let verdict b = if b then "sat" else "unsat" in
     Printf.printf "%s %s\n" (verdict rat) (verdict int_ok)
   | _ -> failwith "expected an observation, premise and package"
