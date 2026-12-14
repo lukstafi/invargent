@@ -1261,6 +1261,8 @@ with TemporaryDirectory() as tmp:
     # per-argv MAX_ARG_STRLEN limit) succeeds without pipe-buffer deadlock across both readers.
     big_msg = "Exec format error: " + ("x" * (128 * 1024))
 
+    big_stderr_path = work / "big_status.stderr"
+
     def _big_status_supervisor(
         cmd, *, cwd=None, env=None, text=False, stdout=None, stderr=None, status_dir=None
     ):
@@ -1274,16 +1276,28 @@ with TemporaryDirectory() as tmp:
             "Path(sys.argv[1]).write_text(json.dumps({'kind': 'launch_error', 'message': msg}), encoding='utf-8'); "
             "sys.exit(126)"
         )
-        proc = subprocess.Popen(
-            replay_test_support.python_command(["-c", writer_code, status_path]),
-            cwd=cwd, env=replay_test_support.resource_warning_env(env),
-            text=text, stdout=stdout, stderr=stderr, start_new_session=True,
-        )
+        if stderr is None:
+            with open(big_stderr_path, "w", encoding="utf-8") as stderr_file:
+                proc = subprocess.Popen(
+                    replay_test_support.python_command(["-c", writer_code, status_path]),
+                    cwd=cwd, env=replay_test_support.resource_warning_env(env),
+                    text=text, stdout=stdout, stderr=stderr_file, start_new_session=True,
+                )
+        else:
+            proc = subprocess.Popen(
+                replay_test_support.python_command(["-c", writer_code, status_path]),
+                cwd=cwd, env=replay_test_support.resource_warning_env(env),
+                text=text, stdout=stdout, stderr=stderr, start_new_session=True,
+            )
         return proc, life_w, status_path
 
     try:
         replay_controls._popen_supervised = _big_status_supervisor
         rc_big, err_big = replay_controls._run_child_tied_to_parent(["ignored"])
+        replay_test_support.assert_no_unclosed_file_warning(
+            big_stderr_path.read_text(encoding="utf-8"),
+            label="replay_controls._run_child_tied_to_parent",
+        )
         assert rc_big is None and err_big == big_msg, (rc_big, len(err_big or ""))
         res_big = run_control_checked(
             launch_driver, compiler, mode="none", strict=True, timeout=5,
