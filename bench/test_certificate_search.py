@@ -97,14 +97,65 @@ class ArtifactReconciliationTests(unittest.TestCase):
         self.assertEqual(provenance["stubs_verified_count"], 17)
         self.assertTrue(provenance["lean_replayed"])
 
-        # All controls recorded and passed.
+        # All controls recorded and passed (0 skipped, 0 failed in committed Lean run).
         self.assertGreaterEqual(len(controls), 17)
-        self.assertTrue(all(c["passed"] for c in controls))
+        self.assertEqual(summary["controls"]["skipped"], 0)
+        self.assertEqual(summary["controls"]["failed"], [])
+        self.assertEqual(summary["controls"]["executed"], len(controls))
+        self.assertTrue(all(c["status"] == "passed" and c["passed"] is True for c in controls))
 
     def test_disk_replay_validates_all_18_saved_witnesses(self) -> None:
         res = e2.replay_saved_results(use_lean=RUN_LEAN_REPLAY)
         self.assertEqual(res["rows_checked"], 189)
         self.assertEqual(res["witnesses_replayed"], 18)
+
+    def test_disk_replay_rejects_inconsistent_and_unknown_verdicts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test_e2_replay_bad_") as td:
+            out_copy = Path(td) / "out"
+            shutil.copytree(
+                e2.DEFAULT_OUT_DIR, out_copy, copy_function=shutil.copyfile
+            )
+            rpath = out_copy / "results.jsonl"
+            orig_rows = [
+                json.loads(line)
+                for line in rpath.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            excl_idx = next(
+                i for i, r in enumerate(orig_rows) if r["verdict"] == "excluded"
+            )
+
+            # 1. Unknown verdict string -> must raise ValueError.
+            bad1 = copy.deepcopy(orig_rows)
+            bad1[excl_idx]["verdict"] = "bogus"
+            rpath.write_text(
+                "".join(e2.canonical_json(r) + "\n" for r in bad1), encoding="utf-8"
+            )
+            with self.assertRaises(ValueError):
+                e2.replay_saved_results(out_dir=out_copy, use_lean=False)
+
+            # 2. Unqualified row marked negative -> must raise ValueError.
+            bad2 = copy.deepcopy(orig_rows)
+            bad2[excl_idx]["verdict"] = "negative"
+            bad2[excl_idx]["decisive_check"] = "JCA.Decision.Syntax.Problem.solve == .no"
+            rpath.write_text(
+                "".join(e2.canonical_json(r) + "\n" for r in bad2), encoding="utf-8"
+            )
+            with self.assertRaises(ValueError):
+                e2.replay_saved_results(out_dir=out_copy, use_lean=False)
+
+            # 3. Qualified row marked negative without decisive_check -> must raise ValueError.
+            wit_idx = next(
+                i for i, r in enumerate(orig_rows) if r["verdict"] == "witness"
+            )
+            bad3 = copy.deepcopy(orig_rows)
+            bad3[wit_idx]["verdict"] = "negative"
+            bad3[wit_idx].pop("witness", None)
+            rpath.write_text(
+                "".join(e2.canonical_json(r) + "\n" for r in bad3), encoding="utf-8"
+            )
+            with self.assertRaises(ValueError):
+                e2.replay_saved_results(out_dir=out_copy, use_lean=False)
 
 
 class QualificationAndTranslationTests(unittest.TestCase):
@@ -292,7 +343,7 @@ class QualificationAndTranslationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="test_e2_fail_") as td:
             tmp = Path(td)
             e1_copy = tmp / "e1"
-            shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy)
+            shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy, copy_function=shutil.copyfile)
 
             # Duplicate ID must raise ValueError.
             jsonl = e1_copy / "e2_one_implication.jsonl"
@@ -305,7 +356,7 @@ class QualificationAndTranslationTests(unittest.TestCase):
 
             # Tampered manifest hash must raise ValueError.
             shutil.rmtree(e1_copy)
-            shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy)
+            shutil.copytree(e2.DEFAULT_E1_DIR, e1_copy, copy_function=shutil.copyfile)
             prov_p = e1_copy / "provenance.json"
             prov = json.loads(prov_p.read_text(encoding="utf-8"))
             prov["manifest_sha256"] = "0" * 64
@@ -496,8 +547,22 @@ class LiveControlsTests(unittest.TestCase):
             use_lean=RUN_LEAN_REPLAY,
             budget_timeout_s=1.0,
         )
-        for c in ctrls:
-            self.assertTrue(c["passed"], f"control failed: {c}")
+        if RUN_LEAN_REPLAY:
+            for c in ctrls:
+                self.assertEqual(c["status"], "passed", f"control failed: {c}")
+                self.assertTrue(c["passed"], f"control failed: {c}")
+        else:
+            # Without Lean, Lean-dependent controls must be explicitly marked skipped
+            # (never reported as passed), while pure-Python controls must pass.
+            skipped = [c for c in ctrls if c["status"] == "skipped"]
+            executed = [c for c in ctrls if c["status"] != "skipped"]
+            self.assertGreater(len(skipped), 0)
+            self.assertGreater(len(executed), 0)
+            for c in skipped:
+                self.assertIsNone(c["passed"])
+            for c in executed:
+                self.assertEqual(c["status"], "passed", f"control failed: {c}")
+                self.assertTrue(c["passed"], f"control failed: {c}")
 
 
 def main() -> int:

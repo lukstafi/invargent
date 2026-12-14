@@ -1,7 +1,9 @@
 {
+  "allow_unpinned": false,
   "budget_policy": {
     "budget_control_timeout_seconds": 1.0,
     "instance_timeout_seconds": 30.0,
+    "scope": "per_instance_shared_across_solve_and_replay",
     "timeout_verdict": "limit"
   },
   "corpus_rev": "0014e1ea1de61a409e738308fa549aa640d03e7c",
@@ -11,7 +13,8 @@
   "manifest_git_blob": "0f955283812cc1c72067a1a6f2e664537963f3d8",
   "manifest_path": "bench/programs.tsv",
   "manifest_sha256": "e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114",
-  "regeneration_command": "dune build src/ShapeProbe.exe && (cd lean && lake build) && python3 bench/certificate_search.py --verify-stubs --lean-replay --instance-timeout 30",
+  "pin_verified": true,
+  "regeneration_command": "dune build src/ShapeProbe.exe && (cd lean && lake build) && python3 bench/certificate_search.py --verify-pin --verify-stubs --lean-replay --instance-timeout 30",
   "stubs_verified": true,
   "stubs_verified_count": 17,
   "toolchain": {

@@ -69,6 +69,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from typing import Any
 
 BENCH_DIR = Path(__file__).resolve().parent
@@ -81,7 +82,7 @@ import evaluate  # noqa: E402
 
 DEFAULT_E1_DIR = BENCH_DIR / "results" / "constraint_shapes"
 DEFAULT_OUT_DIR = BENCH_DIR / "results" / "certificate_search"
-DEFAULT_LEAN_DIR = ROOT / "lean"
+DEFAULT_LEAN_DIR = cs.git_repo_root(ROOT) / "lean"
 PINNED_E1_JSONL_SHA256 = (
     "5d1b64087c70fa21d08a552aefdc1222eef6d5033d204e8de12edd348f79be08"
 )
@@ -1661,7 +1662,9 @@ def solve_and_replay_translated(
             },
         }
 
-    # Unsettled by Python: ask Lean Problem.solve first.
+    # Unsettled by Python: ask Lean Problem.solve first, sharing one per-instance
+    # wall-clock deadline across solve and DAG/Family replay.
+    deadline = time.monotonic() + timeout_s
     script_solve = generate_lean_script(tr, run_solve=True)
     lres = run_lean_script(script_solve, lean_dir=lean_dir, timeout_s=timeout_s)
     if lres["status"] == "limit":
@@ -1704,10 +1707,24 @@ def solve_and_replay_translated(
         raise RuntimeError(
             f"{tr['id']}: Python original-eq validator rejected Lean .answer: {py_val['errors']}"
         )
+    remaining_s = deadline - time.monotonic()
+    if remaining_s <= 0:
+        return {
+            "verdict": "limit",
+            "limit_stage": "lean_dag_replay",
+            "budget_seconds": timeout_s,
+            "proposal_source": "lean_problem_solve",
+            "python_validation": py_val,
+            "lean_replay": {
+                "status": "limit",
+                "stage": "lean_dag_replay",
+                "budget_seconds": timeout_s,
+            },
+        }
     script_check = generate_lean_script(
         tr, plan_nodes=plan_nodes, plan_roots=plan_roots, run_solve=False
     )
-    lchk = run_lean_script(script_check, lean_dir=lean_dir, timeout_s=timeout_s)
+    lchk = run_lean_script(script_check, lean_dir=lean_dir, timeout_s=remaining_s)
     if lchk["status"] == "limit":
         return {
             "verdict": "limit",
@@ -2075,34 +2092,52 @@ def run_controls(
     y_res = solve_and_replay_translated(
         y_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
     )
-    swapped_roots = [y_res["plan_roots"][1], y_res["plan_roots"][0]]
-    y_swap_py = validate_witness_original(y_tr, y_res["plan_nodes"], swapped_roots)
+    y_swap_py = None
     y_swap_lean = None
-    if use_lean:
-        sc = generate_lean_script(
-            y_tr, plan_nodes=y_res["plan_nodes"], plan_roots=swapped_roots, run_solve=False
+    y_k = None
+    y_K = None
+    y_ok = False
+    if y_res["verdict"] == "witness":
+        y_k = y_res["python_validation"]["k_strategy_nodes"]
+        y_K = y_res["python_validation"]["certificate_bound_K"]
+        swapped_roots = [y_res["plan_roots"][1], y_res["plan_roots"][0]]
+        y_swap_py = validate_witness_original(y_tr, y_res["plan_nodes"], swapped_roots)
+        if use_lean:
+            sc = generate_lean_script(
+                y_tr,
+                plan_nodes=y_res["plan_nodes"],
+                plan_roots=swapped_roots,
+                run_solve=False,
+            )
+            y_swap_lean = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
+        y_ok = (
+            y_k == 2
+            and y_K == 20908
+            and not y_swap_py["ok"]
+            and (
+                not use_lean
+                or (
+                    y_swap_lean is not None
+                    and y_swap_lean.get("status") == "ok"
+                    and y_swap_lean.get("dag_check") is False
+                )
+            )
         )
-        y_swap_lean = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
     controls.append(
         {
             "name": "direct_positive_y",
             "category": "positive",
+            "status": "passed" if y_ok else "failed",
             "expected": "witness(k=2,K=20908); swapped_roots rejected",
             "verdict": y_res["verdict"],
-            "k_strategy_nodes": y_res["python_validation"]["k_strategy_nodes"],
-            "certificate_bound_K": y_res["python_validation"]["certificate_bound_K"],
+            "k_strategy_nodes": y_k,
+            "certificate_bound_K": y_K,
             "lean_replay": y_res["lean_replay"],
-            "swapped_roots_python_ok": y_swap_py["ok"],
+            "swapped_roots_python_ok": y_swap_py["ok"] if y_swap_py is not None else None,
             "swapped_roots_lean_dag_check": (
                 y_swap_lean.get("dag_check") if y_swap_lean else None
             ),
-            "passed": (
-                y_res["verdict"] == "witness"
-                and y_res["python_validation"]["k_strategy_nodes"] == 2
-                and y_res["python_validation"]["certificate_bound_K"] == 20908
-                and not y_swap_py["ok"]
-                and (not use_lean or y_swap_lean.get("dag_check") is False)
-            ),
+            "passed": y_ok,
         }
     )
 
@@ -2112,31 +2147,42 @@ def run_controls(
     oa_res = solve_and_replay_translated(
         oa_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
     )
-    # Corrupt coordinate 3 (free element variable t11) to a different nullary symbol (Char=2 vs Bool=0).
-    corrupt_bodies = list(oa_res["bodies"])
-    corrupt_bodies[3] = ("app", 2, ())
-    c_nodes, c_roots = intern_strategy_dag(corrupt_bodies)
-    oa_corrupt_py = validate_witness_original(oa_tr, c_nodes, c_roots)
+    oa_corrupt_py = None
     oa_corrupt_lean = None
-    if use_lean:
-        sc = generate_lean_script(oa_tr, plan_nodes=c_nodes, plan_roots=c_roots, run_solve=False)
-        oa_corrupt_lean = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
+    oa_ok = False
+    if oa_res["verdict"] == "witness":
+        corrupt_bodies = list(oa_res["bodies"])
+        corrupt_bodies[3] = ("app", 2, ())
+        c_nodes, c_roots = intern_strategy_dag(corrupt_bodies)
+        oa_corrupt_py = validate_witness_original(oa_tr, c_nodes, c_roots)
+        if use_lean:
+            sc = generate_lean_script(
+                oa_tr, plan_nodes=c_nodes, plan_roots=c_roots, run_solve=False
+            )
+            oa_corrupt_lean = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
+        oa_ok = not oa_corrupt_py["ok"] and (
+            not use_lean
+            or (
+                oa_corrupt_lean is not None
+                and oa_corrupt_lean.get("status") == "ok"
+                and oa_corrupt_lean.get("dag_check") is False
+            )
+        )
     controls.append(
         {
             "name": "residual_grounding_of_array",
             "category": "positive_and_corruption",
+            "status": "passed" if oa_ok else "failed",
             "expected": "witness; corrupted free-var occurrence rejected",
             "verdict": oa_res["verdict"],
             "lean_replay": oa_res["lean_replay"],
-            "corrupted_python_ok": oa_corrupt_py["ok"],
+            "corrupted_python_ok": (
+                oa_corrupt_py["ok"] if oa_corrupt_py is not None else None
+            ),
             "corrupted_lean_dag_check": (
                 oa_corrupt_lean.get("dag_check") if oa_corrupt_lean else None
             ),
-            "passed": (
-                oa_res["verdict"] == "witness"
-                and not oa_corrupt_py["ok"]
-                and (not use_lean or oa_corrupt_lean.get("dag_check") is False)
-            ),
+            "passed": oa_ok,
         }
     )
 
@@ -2146,19 +2192,21 @@ def run_controls(
     perm_res = solve_and_replay_translated(
         perm_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
     )
+    perm_ok = (
+        perm_tr["qualified"]
+        and perm_tr["solver_to_local"] == [1, 0, 2]
+        and perm_res["verdict"] == "witness"
+    )
     controls.append(
         {
             "name": "binder_permutation_non_identity",
             "category": "translation_invariant",
+            "status": "passed" if perm_ok else "failed",
             "expected": "solver_to_local=[1,0,2] (non-identity), witness validated",
             "solver_to_local": perm_tr["solver_to_local"],
             "verdict": perm_res["verdict"],
             "lean_replay": perm_res["lean_replay"],
-            "passed": (
-                perm_tr["qualified"]
-                and perm_tr["solver_to_local"] == [1, 0, 2]
-                and perm_res["verdict"] == "witness"
-            ),
+            "passed": perm_ok,
         }
     )
 
@@ -2173,152 +2221,159 @@ def run_controls(
     # Illegal candidate: y := v (mentions later universal 2).
     illegal_nodes, illegal_roots = intern_strategy_dag([("var", 0), ("var", 2), ("var", 2)])
     early_bad_py = validate_witness_original(early_tr, illegal_nodes, illegal_roots)
-    early_bad_lean = None
     if use_lean:
         sc = generate_lean_script(
             early_tr, plan_nodes=illegal_nodes, plan_roots=illegal_roots, run_solve=False
         )
         early_bad_lean = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
-    early_res = solve_and_replay_translated(
-        early_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
-    )
-    controls.append(
-        {
-            "name": "projection_early_negative",
-            "category": "impossible_projection",
-            "expected": "negative (Lean .no) and late-var candidate rejected",
-            "verdict": early_res["verdict"],
-            "lean_replay": early_res["lean_replay"],
-            "late_ref_python_ok": early_bad_py["ok"],
-            "late_ref_lean_dag_check": (
-                early_bad_lean.get("dag_check") if early_bad_lean else None
+        early_res = solve_and_replay_translated(
+            early_tr, use_lean=True, lean_dir=lean_dir, timeout_s=timeout_s
+        )
+        early_ok = (
+            not early_bad_py["ok"]
+            and early_res["verdict"] == "negative"
+            and early_bad_lean.get("status") == "ok"
+            and early_bad_lean.get("dag_check") is False
+        )
+        controls.append(
+            {
+                "name": "projection_early_negative",
+                "category": "impossible_projection",
+                "status": "passed" if early_ok else "failed",
+                "expected": "negative (Lean .no) and late-var candidate rejected",
+                "verdict": early_res["verdict"],
+                "lean_replay": early_res["lean_replay"],
+                "late_ref_python_ok": early_bad_py["ok"],
+                "late_ref_lean_dag_check": early_bad_lean.get("dag_check"),
+                "passed": early_ok,
+            }
+        )
+    else:
+        controls.append(
+            {
+                "name": "projection_early_negative",
+                "category": "impossible_projection",
+                "status": "skipped",
+                "skip_reason": "requires --lean-replay for Problem.solve .no verdict",
+                "expected": "negative (Lean .no) and late-var candidate rejected",
+                "verdict": None,
+                "lean_replay": None,
+                "late_ref_python_ok": early_bad_py["ok"],
+                "late_ref_lean_dag_check": None,
+                "passed": None,
+            }
+        )
+
+    # Lean-solved controls: execute only under --lean-replay; record explicitly as skipped otherwise.
+    lean_only_specs = [
+        (
+            "projection_late_positive",
+            "positive",
+            "witness (y = v) via Lean Problem.solve + JCA.DAG.check",
+            "witness",
+            make_synthetic_translated(
+                cid="control::late_projection",
+                arities=[0, 2],
+                universal=[True, True, False],
+                rows_exprs=[
+                    ([(("var", 0), f_app(("var", 1), a_c))], [(("var", 2), ("var", 1))])
+                ],
+                sym_names=["a", "f"],
             ),
-            "passed": (
-                not early_bad_py["ok"]
-                and (
-                    not use_lean
-                    or (
-                        early_res["verdict"] == "negative"
-                        and early_bad_lean.get("dag_check") is False
+        ),
+        (
+            "generator_expansion_proper",
+            "positive",
+            "witness (y=h, z=f(r,a)) via Lean Problem.solve + JCA.DAG.check",
+            "witness",
+            make_synthetic_translated(
+                cid="control::proper_subterm",
+                arities=[0, 2],
+                universal=[True, False, True, False],
+                rows_exprs=[
+                    (
+                        [(("var", 0), f_app(("var", 2), f_app(("var", 2), a_c)))],
+                        [(("var", 1), f_app(("var", 2), ("var", 3)))],
                     )
-                )
+                ],
+                sym_names=["a", "f"],
             ),
-        }
-    )
-
-    late_tr = make_synthetic_translated(
-        cid="control::late_projection",
-        arities=[0, 2],
-        universal=[True, True, False],
-        rows_exprs=[([( ("var", 0), f_app(("var", 1), a_c) )], [( ("var", 2), ("var", 1) )])],
-        sym_names=["a", "f"],
-    )
-    late_res = solve_and_replay_translated(
-        late_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
-    )
-    controls.append(
-        {
-            "name": "projection_late_positive",
-            "category": "positive",
-            "expected": "witness (y = v) via Lean Problem.solve + JCA.DAG.check",
-            "verdict": late_res["verdict"],
-            "lean_replay": late_res["lean_replay"],
-            "passed": (not use_lean) or (late_res["verdict"] == "witness"),
-        }
-    )
-
-    # 5. Demo.proper (generator expansion) & Demo.testsOutput (output-testing search).
-    proper_tr = make_synthetic_translated(
-        cid="control::proper_subterm",
-        arities=[0, 2],
-        universal=[True, False, True, False],
-        rows_exprs=[
-            (
-                [(("var", 0), f_app(("var", 2), f_app(("var", 2), a_c)))],
-                [(("var", 1), f_app(("var", 2), ("var", 3)))],
+        ),
+        (
+            "output_testing_positive",
+            "positive",
+            "witness (y=f(h,h)) via Lean Problem.solve + JCA.DAG.check",
+            "witness",
+            make_synthetic_translated(
+                cid="control::tests_output",
+                arities=[0, 2],
+                universal=[True, False],
+                rows_exprs=[([(("var", 1), f_app(a_c, a_c))], [(("var", 0), a_c)])],
+                sym_names=["a", "f"],
+            ),
+        ),
+        (
+            "occurs_clash_negative",
+            "negative",
+            "negative (Lean .no)",
+            "negative",
+            make_synthetic_translated(
+                cid="control::occurs_clash",
+                arities=[0, 2],
+                universal=[True, False],
+                rows_exprs=[
+                    (
+                        [(("var", 1), f_app(a_c, a_c))],
+                        [(("var", 0), f_app(("var", 0), a_c))],
+                    )
+                ],
+                sym_names=["a", "f"],
+            ),
+        ),
+        (
+            "clashing_premise_negative",
+            "negative",
+            "negative (Lean .no)",
+            "negative",
+            make_synthetic_translated(
+                cid="control::clashing_premise",
+                arities=[0, 2],
+                universal=[True, False],
+                rows_exprs=[([(a_c, f_app(a_c, a_c))], [(("var", 1), a_c)])],
+                sym_names=["a", "f"],
+            ),
+        ),
+    ]
+    for cname, cat, exp_desc, exp_verdict, spec_tr in lean_only_specs:
+        if use_lean:
+            res = solve_and_replay_translated(
+                spec_tr, use_lean=True, lean_dir=lean_dir, timeout_s=timeout_s
             )
-        ],
-        sym_names=["a", "f"],
-    )
-    proper_res = solve_and_replay_translated(
-        proper_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
-    )
-    controls.append(
-        {
-            "name": "generator_expansion_proper",
-            "category": "positive",
-            "expected": "witness (y=h, z=f(r,a)) via Lean Problem.solve + JCA.DAG.check",
-            "verdict": proper_res["verdict"],
-            "lean_replay": proper_res["lean_replay"],
-            "passed": (not use_lean) or (proper_res["verdict"] == "witness"),
-        }
-    )
-
-    tests_out_tr = make_synthetic_translated(
-        cid="control::tests_output",
-        arities=[0, 2],
-        universal=[True, False],
-        rows_exprs=[([( ("var", 1), f_app(a_c, a_c) )], [( ("var", 0), a_c )])],
-        sym_names=["a", "f"],
-    )
-    tests_out_res = solve_and_replay_translated(
-        tests_out_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
-    )
-    controls.append(
-        {
-            "name": "output_testing_positive",
-            "category": "positive",
-            "expected": "witness (y=f(h,h)) via Lean Problem.solve + JCA.DAG.check",
-            "verdict": tests_out_res["verdict"],
-            "lean_replay": tests_out_res["lean_replay"],
-            "passed": (not use_lean) or (tests_out_res["verdict"] == "witness"),
-        }
-    )
-
-    # 6. Consistency / relevance / data-purity negatives.
-    occurs_tr = make_synthetic_translated(
-        cid="control::occurs_clash",
-        arities=[0, 2],
-        universal=[True, False],
-        rows_exprs=[
-            ([(("var", 1), f_app(a_c, a_c))], [(("var", 0), f_app(("var", 0), a_c))])
-        ],
-        sym_names=["a", "f"],
-    )
-    occurs_res = solve_and_replay_translated(
-        occurs_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
-    )
-    controls.append(
-        {
-            "name": "occurs_clash_negative",
-            "category": "negative",
-            "expected": "negative (Lean .no)",
-            "verdict": occurs_res["verdict"],
-            "lean_replay": occurs_res["lean_replay"],
-            "passed": (not use_lean) or (occurs_res["verdict"] == "negative"),
-        }
-    )
-
-    clash_prem_tr = make_synthetic_translated(
-        cid="control::clashing_premise",
-        arities=[0, 2],
-        universal=[True, False],
-        rows_exprs=[([(a_c, f_app(a_c, a_c))], [(("var", 1), a_c)])],
-        sym_names=["a", "f"],
-    )
-    clash_prem_res = solve_and_replay_translated(
-        clash_prem_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
-    )
-    controls.append(
-        {
-            "name": "clashing_premise_negative",
-            "category": "negative",
-            "expected": "negative (Lean .no)",
-            "verdict": clash_prem_res["verdict"],
-            "lean_replay": clash_prem_res["lean_replay"],
-            "passed": (not use_lean) or (clash_prem_res["verdict"] == "negative"),
-        }
-    )
+            ok = res["verdict"] == exp_verdict
+            controls.append(
+                {
+                    "name": cname,
+                    "category": cat,
+                    "status": "passed" if ok else "failed",
+                    "expected": exp_desc,
+                    "verdict": res["verdict"],
+                    "lean_replay": res["lean_replay"],
+                    "passed": ok,
+                }
+            )
+        else:
+            controls.append(
+                {
+                    "name": cname,
+                    "category": cat,
+                    "status": "skipped",
+                    "skip_reason": "requires --lean-replay for Lean Problem.solve",
+                    "expected": exp_desc,
+                    "verdict": None,
+                    "lean_replay": None,
+                    "passed": None,
+                }
+            )
 
     expose_tr = make_synthetic_translated(
         cid="control::expose_free_input",
@@ -2327,41 +2382,51 @@ def run_controls(
         rows_exprs=[([], [(("var", 0), ("var", 1))])],
         sym_names=["a", "f"],
     )
-    expose_res = solve_and_replay_translated(
-        expose_tr, use_lean=use_lean, lean_dir=lean_dir, timeout_s=timeout_s
-    )
     # Candidate d=a has unifiable conclusion (h=a) under empty premise, yet fails entailment!
     unent_nodes, unent_roots = intern_strategy_dag([a_c, ("var", 1)])
     unent_py = validate_witness_original(expose_tr, unent_nodes, unent_roots)
-    unent_lean = None
     if use_lean:
+        expose_res = solve_and_replay_translated(
+            expose_tr, use_lean=True, lean_dir=lean_dir, timeout_s=timeout_s
+        )
         sc = generate_lean_script(
             expose_tr, plan_nodes=unent_nodes, plan_roots=unent_roots, run_solve=False
         )
         unent_lean = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
-    controls.append(
-        {
-            "name": "expose_free_input_negative",
-            "category": "negative_and_entailment",
-            "expected": "negative (Lean .no); unentailed d=a candidate rejected",
-            "verdict": expose_res["verdict"],
-            "lean_replay": expose_res["lean_replay"],
-            "unentailed_python_ok": unent_py["ok"],
-            "unentailed_lean_dag_check": (
-                unent_lean.get("dag_check") if unent_lean else None
-            ),
-            "passed": (
-                not unent_py["ok"]
-                and (
-                    not use_lean
-                    or (
-                        expose_res["verdict"] == "negative"
-                        and unent_lean.get("dag_check") is False
-                    )
-                )
-            ),
-        }
-    )
+        exp_ok = (
+            not unent_py["ok"]
+            and expose_res["verdict"] == "negative"
+            and unent_lean.get("status") == "ok"
+            and unent_lean.get("dag_check") is False
+        )
+        controls.append(
+            {
+                "name": "expose_free_input_negative",
+                "category": "negative_and_entailment",
+                "status": "passed" if exp_ok else "failed",
+                "expected": "negative (Lean .no); unentailed d=a candidate rejected",
+                "verdict": expose_res["verdict"],
+                "lean_replay": expose_res["lean_replay"],
+                "unentailed_python_ok": unent_py["ok"],
+                "unentailed_lean_dag_check": unent_lean.get("dag_check"),
+                "passed": exp_ok,
+            }
+        )
+    else:
+        controls.append(
+            {
+                "name": "expose_free_input_negative",
+                "category": "negative_and_entailment",
+                "status": "skipped",
+                "skip_reason": "requires --lean-replay for Problem.solve .no verdict",
+                "expected": "negative (Lean .no); unentailed d=a candidate rejected",
+                "verdict": None,
+                "lean_replay": None,
+                "unentailed_python_ok": unent_py["ok"],
+                "unentailed_lean_dag_check": None,
+                "passed": None,
+            }
+        )
 
     # 7. JCA.DAG.Controls.borrow two-row family negative control.
     borrow_tr = make_synthetic_translated(
@@ -2387,10 +2452,20 @@ def run_controls(
             check_pooled_also=True,
         )
         borrow_lean = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
+    borrow_ok = not borrow_py["ok"] and (
+        not use_lean
+        or (
+            borrow_lean is not None
+            and borrow_lean.get("status") == "ok"
+            and borrow_lean.get("pooled_check") is True
+            and borrow_lean.get("family_verify") is False
+        )
+    )
     controls.append(
         {
             "name": "two_row_borrow_negative",
             "category": "two_row_family_control",
+            "status": "passed" if borrow_ok else "failed",
             "expected": "pooled check true, Family.verify false, Python validator false",
             "python_ok": borrow_py["ok"],
             "lean_family_verify": (
@@ -2399,16 +2474,7 @@ def run_controls(
             "lean_pooled_check": (
                 borrow_lean.get("pooled_check") if borrow_lean else None
             ),
-            "passed": (
-                not borrow_py["ok"]
-                and (
-                    not use_lean
-                    or (
-                        borrow_lean.get("pooled_check") is True
-                        and borrow_lean.get("family_verify") is False
-                    )
-                )
-            ),
+            "passed": borrow_ok,
         }
     )
 
@@ -2436,18 +2502,20 @@ def run_controls(
         ),
     ]:
         utr = classify_and_translate(e1_records_by_id[rid])
+        u_ok = (
+            not utr["qualified"]
+            and expected_reason in utr.get("exclusion_reasons", [])
+        )
         controls.append(
             {
                 "name": cname,
                 "category": "unsupported_input",
+                "status": "passed" if u_ok else "failed",
                 "record_id": rid,
                 "expected": f"excluded containing {expected_reason}",
                 "verdict": "excluded" if not utr["qualified"] else "unexpected_qualified",
                 "exclusion_reasons": utr.get("exclusion_reasons", []),
-                "passed": (
-                    not utr["qualified"]
-                    and expected_reason in utr.get("exclusion_reasons", [])
-                ),
+                "passed": u_ok,
             }
         )
 
@@ -2462,22 +2530,31 @@ def run_controls(
             ]
         ) + "\n"
         mres = run_lean_script(malformed_script, lean_dir=lean_dir, timeout_s=timeout_s)
+        m_ok = mres["status"] == "ok" and mres.get("solve_kind") == "invalid"
         controls.append(
             {
                 "name": "malformed_missing_constant_invalid",
                 "category": "unsupported_input",
+                "status": "passed" if m_ok else "failed",
                 "expected": "Lean Problem.solve == .invalid",
                 "verdict": mres.get("solve_kind"),
-                "passed": mres["status"] == "ok" and mres.get("solve_kind") == "invalid",
+                "passed": m_ok,
+            }
+        )
+    else:
+        controls.append(
+            {
+                "name": "malformed_missing_constant_invalid",
+                "category": "unsupported_input",
+                "status": "skipped",
+                "skip_reason": "requires --lean-replay for Lean Problem.solve",
+                "expected": "Lean Problem.solve == .invalid",
+                "verdict": None,
+                "passed": None,
             }
         )
 
     # 10. Budget-stop undecided control:
-    # Output-testing, jointly unifiable, unanswerable:
-    #   forall u, exists y, forall v. (u = f(v, a) /\ y = y => y = v)
-    # Premise mentions output y -> Active.inputTest is false -> Decision.one runs;
-    # D ++ C unifies via {u -> f(v,a), y -> v} -> enters exhaustive height search up to
-    # depthBound 3 6 = 48 over {a/0, f/2}, while unsolvable by cannot_project.
     budget_tr = make_synthetic_translated(
         cid="control::budget_stop_output_testing",
         arities=[0, 2],
@@ -2494,15 +2571,31 @@ def run_controls(
         b_res = solve_and_replay_translated(
             budget_tr, use_lean=True, lean_dir=lean_dir, timeout_s=budget_timeout_s
         )
+        b_ok = b_res["verdict"] == "limit"
         controls.append(
             {
                 "name": "budget_stop_output_testing",
                 "category": "budget_limit",
+                "status": "passed" if b_ok else "failed",
                 "expected": f"limit (undecided) under {budget_timeout_s}s timeout, never negative",
                 "verdict": b_res["verdict"],
                 "limit_stage": b_res.get("limit_stage"),
                 "budget_seconds": budget_timeout_s,
-                "passed": b_res["verdict"] == "limit",
+                "passed": b_ok,
+            }
+        )
+    else:
+        controls.append(
+            {
+                "name": "budget_stop_output_testing",
+                "category": "budget_limit",
+                "status": "skipped",
+                "skip_reason": "requires --lean-replay for Lean subprocess timeout",
+                "expected": f"limit (undecided) under {budget_timeout_s}s timeout, never negative",
+                "verdict": None,
+                "limit_stage": None,
+                "budget_seconds": budget_timeout_s,
+                "passed": None,
             }
         )
 
@@ -2523,14 +2616,20 @@ def replay_saved_results(
     use_lean: bool = False,
     lean_dir: Path = DEFAULT_LEAN_DIR,
     timeout_s: float = 30.0,
+    verify_pin: bool = False,
+    expected_jsonl_sha256: str | None = PINNED_E1_JSONL_SHA256,
+    verify_stubs: bool = False,
+    probe_bin: Path = cs.DEFAULT_PROBE_BIN,
 ) -> dict[str, Any]:
-    """Read saved results.jsonl back from disk, verify 1-to-1 E1 reconciliation, and
-    re-validate every saved witness against original E1 equations (and Lean DAG/Family)."""
+    """Read saved results.jsonl back from disk, verify 1-to-1 E1 reconciliation,
+    enforce the strict four-way verdict partition, validate every saved witness and
+    verdict-specific evidence, and reconcile against summary.json."""
     e1 = load_and_reconcile_e1(
         e1_dir=e1_dir,
         manifest_path=manifest_path,
         examples_dir=examples_dir,
-        verify_pin=False,
+        verify_pin=verify_pin,
+        expected_jsonl_sha256=expected_jsonl_sha256,
     )
     e1_records = e1["records"]
     saved_path = out_dir / "results.jsonl"
@@ -2546,17 +2645,62 @@ def replay_saved_results(
     if [r["id"] for r in saved_rows] != [r["id"] for r in e1_records]:
         raise ValueError("results.jsonl ID sequence diverges from E1 JSONL order")
 
+    translated_list = [classify_and_translate(rec) for rec in e1_records]
+
+    stubs_checked = 0
+    if verify_stubs:
+        anchored_records = [
+            rec
+            for rec, tr in zip(e1_records, translated_list)
+            if tr["qualified"] and tr["anchor_pred_u_id"] is not None
+        ]
+        stub_checks = probe_and_verify_stubs(
+            target_records=anchored_records,
+            manifest_by_program=e1["manifest_by_program"],
+            probe_bin=probe_bin,
+            corpus_rev=e1["e1_provenance"]["corpus_rev"],
+        )
+        failed_stubs = {k: v for k, v in stub_checks.items() if not v["ok"]}
+        if failed_stubs:
+            raise ValueError(f"disk replay stub verification failed: {failed_stubs}")
+        stubs_checked = len(stub_checks)
+
+    valid_verdicts = {"witness", "negative", "limit", "excluded"}
     replayed = 0
-    for rec, row in zip(e1_records, saved_rows):
-        tr = classify_and_translate(rec)
-        if row["e2_qualification"] != tr["qualification"]:
+    verdict_counts: Counter[str] = Counter()
+    qual_counts: Counter[str] = Counter()
+    for rec, tr, row in zip(e1_records, translated_list, saved_rows):
+        verdict = row.get("verdict")
+        if verdict not in valid_verdicts:
             raise ValueError(
-                f"{rec['id']}: saved qualification {row['e2_qualification']!r} != {tr['qualification']!r}"
+                f"{rec['id']}: unknown saved verdict {verdict!r} (expected one of {sorted(valid_verdicts)})"
             )
-        if row["e1_eligibility"] != rec["eligibility"]:
+        if row.get("e2_qualification") != tr["qualification"]:
+            raise ValueError(
+                f"{rec['id']}: saved qualification {row.get('e2_qualification')!r} != {tr['qualification']!r}"
+            )
+        if row.get("e1_eligibility") != rec["eligibility"]:
             raise ValueError(f"{rec['id']}: saved e1_eligibility mismatch")
-        if row["verdict"] == "witness":
-            w = row["witness"]
+
+        verdict_counts[verdict] += 1
+        qual_counts[tr["qualification"]] += 1
+
+        if not tr["qualified"]:
+            if verdict != "excluded":
+                raise ValueError(
+                    f"{rec['id']}: unqualified record has non-excluded verdict {verdict!r}"
+                )
+            if not isinstance(row.get("exclusion_reasons"), list) or not row["exclusion_reasons"]:
+                raise ValueError(f"{rec['id']}: excluded row lacks exclusion_reasons")
+            continue
+
+        # Qualified record cannot be excluded.
+        if verdict == "excluded":
+            raise ValueError(f"{rec['id']}: saved excluded but classifier qualified it")
+        if verdict == "witness":
+            w = row.get("witness")
+            if not isinstance(w, dict):
+                raise ValueError(f"{rec['id']}: witness verdict lacks witness payload")
             py_val = validate_witness_original(tr, w["plan_nodes"], w["plan_roots"])
             if not py_val["ok"]:
                 raise ValueError(
@@ -2580,13 +2724,47 @@ def replay_saved_results(
                         f"{rec['id']}: disk replay Lean check failed: {lres}"
                     )
             replayed += 1
-        elif row["verdict"] == "excluded":
-            if tr["qualified"]:
-                raise ValueError(f"{rec['id']}: saved excluded but classifier qualified it")
+        elif verdict == "negative":
+            if row.get("decisive_check") != "JCA.Decision.Syntax.Problem.solve == .no":
+                raise ValueError(
+                    f"{rec['id']}: negative verdict lacks Lean Problem.solve == .no decisive_check"
+                )
+            if use_lean:
+                sc = generate_lean_script(tr, run_solve=True)
+                lres = run_lean_script(sc, lean_dir=lean_dir, timeout_s=timeout_s)
+                if lres["status"] != "ok" or lres.get("solve_kind") != "negative":
+                    raise ValueError(
+                        f"{rec['id']}: disk replay Lean negative verification failed: {lres}"
+                    )
+        elif verdict == "limit":
+            lim = row.get("limit")
+            if not isinstance(lim, dict) or not lim.get("stage") or lim.get("budget_seconds") is None:
+                raise ValueError(f"{rec['id']}: limit verdict lacks stage/budget_seconds")
+
+    # Reconcile saved verdict and qualification totals with summary.json when present.
+    summary_path = out_dir / "summary.json"
+    if summary_path.is_file():
+        saved_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        expected_verdicts = {
+            k: verdict_counts.get(k, 0) for k in ("excluded", "limit", "negative", "witness")
+        }
+        if saved_summary.get("verdicts") != expected_verdicts:
+            raise ValueError(
+                f"summary.json verdicts {saved_summary.get('verdicts')} != replayed {expected_verdicts}"
+            )
+        if saved_summary.get("e2_qualification_counts") != dict(sorted(qual_counts.items())):
+            raise ValueError(
+                f"summary.json e2_qualification_counts {saved_summary.get('e2_qualification_counts')} "
+                f"!= replayed {dict(sorted(qual_counts.items()))}"
+            )
+
     return {
         "rows_checked": len(saved_rows),
         "witnesses_replayed": replayed,
+        "verdict_counts": dict(sorted(verdict_counts.items())),
         "lean_replayed": use_lean,
+        "stubs_verified": verify_stubs,
+        "stubs_checked": stubs_checked,
     }
 
 
@@ -2594,8 +2772,26 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
     vc = summary["verdicts"]
     e1c = summary["e1_eligibility_counts"]
     e2c = summary["e2_qualification_counts"]
+    vbq = summary["verdicts_by_qualification"]
     one_imp = summary["one_implication_certificate_stats"]
     two_row = summary["two_row_family_stats"]
+    ctrl_sum = summary["controls"]
+
+    lean_note = (
+        f"confirmed by both `JCA.Decision.Syntax.Problem.solve` and `JCA.DAG.check` on E1's original `term_graph`"
+        if provenance["lean_replayed"] and one_imp["all_lean_dag_checked"]
+        else "validated in Python (Lean replay not run in this invocation)"
+    )
+    two_lean_note = (
+        "verified by `JCA.DAG.Family.verify` directly on E1's shared two-row graph and confirmed by `Problem.solve` on the folded problem"
+        if provenance["lean_replayed"] and two_row["all_lean_family_verified"]
+        else "validated in Python against both original branches (Lean replay not run in this invocation)"
+    )
+    stub_note = (
+        f"`ShapeProbe.exe` confirmed all {provenance['stubs_verified_count']} omitted instantiation stubs use the exact same `pred_u` ID applied to a fresh existential variable (`src/Infer.ml` `constr_gen_letrec`, corroborated by `revert_uni` in `src/search/TermAbd.ml`)."
+        if provenance["stubs_verified"]
+        else "Omitted instantiation-stub verification via `ShapeProbe.exe` was not enabled in this invocation (`--verify-stubs`)."
+    )
 
     lines = [
         "# Certificate search over the E1 one-implication export (FSCD E2)",
@@ -2607,18 +2803,16 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         "## Regeneration and provenance",
         "",
         "```sh",
-        "dune build src/ShapeProbe.exe",
-        "cd lean && lake build && cd ..",
-        "python3 bench/certificate_search.py --verify-stubs --lean-replay --instance-timeout 30",
+        provenance["regeneration_command"],
         "python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe",
         "```",
         "",
         f"- **Corpus revision**: `{provenance['corpus_rev']}`",
         f"- **Manifest**: `bench/programs.tsv` (Git blob `{provenance['manifest_git_blob']}`, SHA-256 `{provenance['manifest_sha256']}`)",
         f"- **E1 JSONL**: `bench/results/constraint_shapes/e2_one_implication.jsonl` (SHA-256 `{provenance['e1_jsonl_sha256']}`)",
-        f"- **Lean toolchain**: `{provenance['toolchain']['lean']}`",
+        f"- **Lean toolchain**: `{provenance['toolchain']['lean'] or 'not run'}`",
         f"- **Python**: `{provenance['toolchain']['python']}`",
-        f"- **Per-instance Lean timeout**: `{provenance['budget_policy']['instance_timeout_seconds']} s` (a budget stop yields `limit`, never `negative`).",
+        f"- **Per-instance Lean timeout**: `{provenance['budget_policy']['instance_timeout_seconds']} s` (shared across solve and replay; a budget stop yields `limit`, never `negative`).",
         "",
         "## Comparison of `one.tex` with `lean/JCA/Decision/` and `lean/JCA/DAG/`",
         "",
@@ -2631,22 +2825,29 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
         "",
         "| E1 eligibility | E1 count | E2 qualification | Checked witness | Justified negative | Limit (undecided) | Excluded |",
         "|---|---:|---|---:|---:|---:|---:|",
-        f"| `eligible_direct_strict` | {e1c.get('eligible_direct_strict', 0)} | `direct_strict` (`prop:certificate`) | {summary['verdicts_by_qualification'].get('direct_strict', {}).get('witness', 0)} | {summary['verdicts_by_qualification'].get('direct_strict', {}).get('negative', 0)} | {summary['verdicts_by_qualification'].get('direct_strict', {}).get('limit', 0)} | 0 |",
-        f"| `eligible_after_anchor_strip` | {e1c.get('eligible_after_anchor_strip', 0)} | `anchor_stripped` (`prop:certificate`) | {summary['verdicts_by_qualification'].get('anchor_stripped', {}).get('witness', 0)} | {summary['verdicts_by_qualification'].get('anchor_stripped', {}).get('negative', 0)} | {summary['verdicts_by_qualification'].get('anchor_stripped', {}).get('limit', 0)} | 0 |",
-        f"| `requires_translation` | {e1c.get('requires_translation', 0)} | `two_row_data_shape` (`Family.verify`) | {summary['verdicts_by_qualification'].get('two_row_data_shape', {}).get('witness', 0)} | {summary['verdicts_by_qualification'].get('two_row_data_shape', {}).get('negative', 0)} | {summary['verdicts_by_qualification'].get('two_row_data_shape', {}).get('limit', 0)} | 0 |",
+        f"| `eligible_direct_strict` | {e1c.get('eligible_direct_strict', 0)} | `direct_strict` (`prop:certificate`) | {vbq.get('direct_strict', {}).get('witness', 0)} | {vbq.get('direct_strict', {}).get('negative', 0)} | {vbq.get('direct_strict', {}).get('limit', 0)} | 0 |",
+        f"| `eligible_after_anchor_strip` | {e1c.get('eligible_after_anchor_strip', 0)} | `anchor_stripped` (`prop:certificate`) | {vbq.get('anchor_stripped', {}).get('witness', 0)} | {vbq.get('anchor_stripped', {}).get('negative', 0)} | {vbq.get('anchor_stripped', {}).get('limit', 0)} | 0 |",
+        f"| `requires_translation` | {e1c.get('requires_translation', 0)} | `two_row_data_shape` (`Family.verify`) | {vbq.get('two_row_data_shape', {}).get('witness', 0)} | {vbq.get('two_row_data_shape', {}).get('negative', 0)} | {vbq.get('two_row_data_shape', {}).get('limit', 0)} | 0 |",
         f"| `requires_translation` (other) | (incl. above) | `excluded` | 0 | 0 | 0 | {e2c.get('excluded', 0)} |",
         f"| **Total** | **{summary['total_records']}** | | **{vc.get('witness', 0)}** | **{vc.get('negative', 0)}** | **{vc.get('limit', 0)}** | **{vc.get('excluded', 0)}** |",
         "",
         "### Key findings",
         "",
-        f"- **Twelve one-implication rows (`direct_strict`: 1, `anchor_stripped`: 11):** All 12 have empty equation premises and purely existential ($\\exists^*$) effective prefixes (63 coordinates, 54 conclusion equations across 10 programs). Unifying the conclusion equations and grounding residuals yields checked witnesses on all 12, confirmed by both `JCA.Decision.Syntax.Problem.solve` and `JCA.DAG.check` on E1's original `term_graph`, with shared strategy DAG sizes `k` in `{one_imp['k_min']}..{one_imp['k_max']}` versus `prop:certificate` bounds `K` in `{one_imp['K_min']}..{one_imp['K_max']}` (all `k <= K`).",
-        f"- **Six two-row data-shape single-case matches (`two_row_data_shape`: 6):** Five copies of `snd` plus `non_outsidein_rx::item3:rx::cond2` are the only qualifying corpus rows with non-empty pattern-match premises and universal variables ($\\exists^*\\forall^*$, inside the three-block input-only fragment of `Two.blocks_iff`). All 6 have checked witnesses verified by `JCA.DAG.Family.verify` directly on E1's shared two-row graph (`k` in `{two_row['k_min']}..{two_row['k_max']}`) and confirmed by `Problem.solve` on the folded problem.",
-        "- **Anchor-strip semantics and omitted stubs:** On all 17 anchored rows (11 `anchor_stripped` + 6 `two_row_data_shape`), `ShapeProbe.exe` confirms that the single omitted instantiation stub uses the exact same `pred_u` ID applied to a fresh existential variable (`src/Infer.ml` `constr_gen_letrec`, corroborated by `revert_uni` in `src/search/TermAbd.ml`). Note that `diverging_result::item1:diverge::def` has a valid JCAQP certificate even though InvarGenT rejects the program post-solve by the ML value restriction, which lies outside the first-order constraint language.",
-        f"- **171 excluded rows:** 163 multi-sort/alien records (157 `alien_atom`/`non_type_sort_vars`, 6 `alien_subterm` without `alien_atom`, 2 `non_type_equality`, including both `component` records) plus 8 pure-type records with non-JCAQP obligations (2 recursive `PredVarU` conclusions, 2 negative `CFalse` + empty-conclusion branches, 4 `Extype` existential packages).",
+        f"- **One-implication rows (`direct_strict`: {e2c.get('direct_strict', 0)}, `anchor_stripped`: {e2c.get('anchor_stripped', 0)}):** "
+        f"{one_imp['count']} checked witnesses ({one_imp['total_coordinates']} coordinates, {one_imp['total_conclusion_equations']} conclusion equations across {one_imp['distinct_programs']} programs), "
+        f"all empty-premise $\\exists^*$ instances solved by unifying the conclusion equations and grounding residuals, {lean_note}, "
+        f"with shared strategy DAG sizes `k` in `{one_imp['k_min']}..{one_imp['k_max']}` versus `prop:certificate` bounds `K` in `{one_imp['K_min']}..{one_imp['K_max']}` (`all_within_K = {one_imp['all_within_K']}`).",
+        f"- **Two-row data-shape single-case matches (`two_row_data_shape`: {e2c.get('two_row_data_shape', 0)}):** "
+        f"{two_row['count']} checked witnesses across {two_row['distinct_programs']} programs (five copies of `snd` plus `non_outsidein_rx::item3:rx::cond2`, the only qualifying corpus rows with non-empty pattern-match premises and universal variables in the $\\exists^*\\forall^*$ fragment of `Two.blocks_iff`), "
+        f"{two_lean_note} (`k` in `{two_row['k_min']}..{two_row['k_max']}`).",
+        f"- **Anchor-strip semantics and omitted stubs:** {stub_note} Note that `diverging_result::item1:diverge::def` has a valid JCAQP certificate even though InvarGenT rejects the program post-solve by the ML value restriction, which lies outside the first-order constraint language.",
+        f"- **Excluded rows ({e2c.get('excluded', 0)}):** 163 multi-sort/alien records (157 `alien_atom`/`non_type_sort_vars`, 6 `alien_subterm` without `alien_atom`, 2 `non_type_equality`, including both `component` records) plus 8 pure-type records with non-JCAQP obligations (2 recursive `PredVarU` conclusions, 2 negative `CFalse` + empty-conclusion branches, 4 `Extype` existential packages).",
         "",
         "## Controls (separate from corpus totals)",
         "",
-        f"All {len(controls)} controls in [`controls.json`](controls.json) passed (positive, residual-grounding corruption, non-identity binder permutation, impossible projection `Demo.early` vs `Demo.late`, generator expansion `Demo.proper`, output-testing `Demo.testsOutput`, occurs-check and premise clashes, free-input exposure / unentailed candidate rejection, `Controls.borrow` two-row pooling vs `Family.verify`, real-corpus unsupported inputs, malformed `.invalid` input, and output-testing subprocess budget-stop `limit`).",
+        f"Executed {ctrl_sum['executed']} of {ctrl_sum['total']} controls in [`controls.json`](controls.json): "
+        f"{ctrl_sum['passed']} passed, {len(ctrl_sum['failed'])} failed, {ctrl_sum['skipped']} skipped "
+        "(covering positive, residual-grounding corruption, non-identity binder permutation, impossible projection `Demo.early` vs `Demo.late`, generator expansion `Demo.proper`, output-testing `Demo.testsOutput`, occurs-check and premise clashes, free-input exposure / unentailed candidate rejection, `Controls.borrow` two-row pooling vs `Family.verify`, real-corpus unsupported inputs, malformed `.invalid` input, and output-testing subprocess budget-stop `limit`).",
         "",
     ]
     return "\n".join(lines)
@@ -2655,6 +2856,28 @@ def render_readme(summary: dict, provenance: dict, controls: list[dict]) -> str:
 # ---------------------------------------------------------------------------
 # Main CLI
 # ---------------------------------------------------------------------------
+
+
+def _build_regen_command(args: argparse.Namespace) -> str:
+    parts: list[str] = []
+    if args.verify_stubs:
+        parts.append("dune build src/ShapeProbe.exe")
+    if args.lean_replay:
+        parts.append("(cd lean && lake build)")
+    cmd = ["python3", "bench/certificate_search.py"]
+    if args.verify_pin:
+        cmd.append("--verify-pin")
+    if args.allow_unpinned:
+        cmd.append("--allow-unpinned")
+    if args.verify_stubs:
+        cmd.append("--verify-stubs")
+    if args.lean_replay:
+        cmd.append("--lean-replay")
+    cmd.extend(["--instance-timeout", f"{args.instance_timeout:g}"])
+    if args.budget_control_timeout != 1.0:
+        cmd.extend(["--budget-control-timeout", f"{args.budget_control_timeout:g}"])
+    parts.append(" ".join(cmd))
+    return " && ".join(parts)
 
 
 def run_all(args: argparse.Namespace) -> dict[str, Any]:
@@ -2674,6 +2897,12 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
             use_lean=args.lean_replay,
             lean_dir=lean_dir,
             timeout_s=args.instance_timeout,
+            verify_pin=args.verify_pin,
+            expected_jsonl_sha256=(
+                None if args.allow_unpinned else PINNED_E1_JSONL_SHA256
+            ),
+            verify_stubs=args.verify_stubs,
+            probe_bin=probe_bin,
         )
         print(json.dumps(res, indent=2, sort_keys=True))
         return res
@@ -2731,9 +2960,11 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         timeout_s=args.instance_timeout,
         budget_timeout_s=args.budget_control_timeout,
     )
-    failed_controls = [c["name"] for c in controls if not c["passed"]]
+    failed_controls = [c["name"] for c in controls if c.get("status") == "failed"]
     if failed_controls:
         raise RuntimeError(f"control(s) failed: {failed_controls}")
+    executed_controls = [c for c in controls if c.get("status") != "skipped"]
+    skipped_controls = [c for c in controls if c.get("status") == "skipped"]
 
     # Build summary reconciling both E1 (1/11/177) and E2 (1/11/6/171).
     verdict_counts = dict(sorted(Counter(r["verdict"] for r in result_rows).items()))
@@ -2814,11 +3045,13 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
                 ),
                 default=0,
             ),
-            "all_within_K": all(
+            "all_within_K": bool(one_imp_rows)
+            and all(
                 r["witness"]["prop_certificate_bounds"]["within_bound"]
                 for r in one_imp_rows
             ),
-            "all_lean_dag_checked": all(
+            "all_lean_dag_checked": bool(one_imp_rows)
+            and all(
                 r["lean_replay"] is not None
                 and r["lean_replay"].get("dag_check") is True
                 for r in one_imp_rows
@@ -2833,7 +3066,8 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
             "k_max": max(
                 (r["witness"]["k_strategy_nodes"] for r in two_row_rows), default=0
             ),
-            "all_lean_family_verified": all(
+            "all_lean_family_verified": bool(two_row_rows)
+            and all(
                 r["lean_replay"] is not None
                 and r["lean_replay"].get("family_verify") is True
                 for r in two_row_rows
@@ -2841,7 +3075,9 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         },
         "controls": {
             "total": len(controls),
-            "passed": sum(1 for c in controls if c["passed"]),
+            "executed": len(executed_controls),
+            "passed": sum(1 for c in executed_controls if c.get("status") == "passed"),
+            "skipped": len(skipped_controls),
             "failed": failed_controls,
         },
     }
@@ -2853,23 +3089,22 @@ def run_all(args: argparse.Namespace) -> dict[str, Any]:
         "manifest_sha256": e1["manifest_sha256"],
         "e1_jsonl_path": "bench/results/constraint_shapes/e2_one_implication.jsonl",
         "e1_jsonl_sha256": e1["e1_jsonl_sha256"],
+        "pin_verified": args.verify_pin,
+        "allow_unpinned": args.allow_unpinned,
         "stubs_verified": args.verify_stubs,
         "stubs_verified_count": len(stub_checks),
         "lean_replayed": args.lean_replay,
         "budget_policy": {
             "instance_timeout_seconds": args.instance_timeout,
             "budget_control_timeout_seconds": args.budget_control_timeout,
+            "scope": "per_instance_shared_across_solve_and_replay",
             "timeout_verdict": "limit",
         },
         "toolchain": {
             "python": sys.version.split()[0],
             "lean": lean_version_string(lean_dir) if args.lean_replay else None,
         },
-        "regeneration_command": (
-            "dune build src/ShapeProbe.exe && (cd lean && lake build) && "
-            "python3 bench/certificate_search.py --verify-stubs --lean-replay "
-            "--instance-timeout 30"
-        ),
+        "regeneration_command": _build_regen_command(args),
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)

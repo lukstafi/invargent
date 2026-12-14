@@ -11,6 +11,7 @@
     },
     "name": "direct_positive_y",
     "passed": true,
+    "status": "passed",
     "swapped_roots_lean_dag_check": false,
     "swapped_roots_python_ok": false,
     "verdict": "witness"
@@ -27,6 +28,7 @@
     },
     "name": "residual_grounding_of_array",
     "passed": true,
+    "status": "passed",
     "verdict": "witness"
   },
   {
@@ -44,6 +46,7 @@
       0,
       2
     ],
+    "status": "passed",
     "verdict": "witness"
   },
   {
@@ -56,6 +59,7 @@
     },
     "name": "projection_early_negative",
     "passed": true,
+    "status": "passed",
     "verdict": "negative"
   },
   {
@@ -68,6 +72,7 @@
     },
     "name": "projection_late_positive",
     "passed": true,
+    "status": "passed",
     "verdict": "witness"
   },
   {
@@ -80,6 +85,7 @@
     },
     "name": "generator_expansion_proper",
     "passed": true,
+    "status": "passed",
     "verdict": "witness"
   },
   {
@@ -92,6 +98,7 @@
     },
     "name": "output_testing_positive",
     "passed": true,
+    "status": "passed",
     "verdict": "witness"
   },
   {
@@ -102,6 +109,7 @@
     },
     "name": "occurs_clash_negative",
     "passed": true,
+    "status": "passed",
     "verdict": "negative"
   },
   {
@@ -112,6 +120,7 @@
     },
     "name": "clashing_premise_negative",
     "passed": true,
+    "status": "passed",
     "verdict": "negative"
   },
   {
@@ -122,6 +131,7 @@
     },
     "name": "expose_free_input_negative",
     "passed": true,
+    "status": "passed",
     "unentailed_lean_dag_check": false,
     "unentailed_python_ok": false,
     "verdict": "negative"
@@ -133,7 +143,8 @@
     "lean_pooled_check": true,
     "name": "two_row_borrow_negative",
     "passed": true,
-    "python_ok": false
+    "python_ok": false,
+    "status": "passed"
   },
   {
     "category": "unsupported_input",
@@ -146,6 +157,7 @@
     "name": "unsupported_corpus_distinct",
     "passed": true,
     "record_id": "compare_term_indices::item9:distinct::cond3",
+    "status": "passed",
     "verdict": "excluded"
   },
   {
@@ -157,6 +169,7 @@
     "name": "unsupported_corpus_loop",
     "passed": true,
     "record_id": "diverging_result::item0:loop::def",
+    "status": "passed",
     "verdict": "excluded"
   },
   {
@@ -168,6 +181,7 @@
     "name": "unsupported_corpus_alien_subterm",
     "passed": true,
     "record_id": "constructor_value_bounds::item7:checked::def",
+    "status": "passed",
     "verdict": "excluded"
   },
   {
@@ -182,6 +196,7 @@
     "name": "unsupported_corpus_component",
     "passed": true,
     "record_id": "impossible_maximum::item3:safe::comp2",
+    "status": "passed",
     "verdict": "excluded"
   },
   {
@@ -189,6 +204,7 @@
     "expected": "Lean Problem.solve == .invalid",
     "name": "malformed_missing_constant_invalid",
     "passed": true,
+    "status": "passed",
     "verdict": "invalid"
   },
   {
@@ -198,6 +214,7 @@
     "limit_stage": "lean_stdin",
     "name": "budget_stop_output_testing",
     "passed": true,
+    "status": "passed",
     "verdict": "limit"
   }
 ]

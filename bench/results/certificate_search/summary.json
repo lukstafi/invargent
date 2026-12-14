@@ -1,7 +1,9 @@
 {
   "controls": {
+    "executed": 17,
     "failed": [],
     "passed": 17,
+    "skipped": 0,
     "total": 17
   },
   "e1_eligibility_counts": {
