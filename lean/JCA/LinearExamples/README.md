@@ -60,7 +60,7 @@ in one witness to D. The relation can shrink. The witness still belongs
 to it and each example can still be completed.
 
 The next two steps adapt the
-[FSCD appendix](../../../jca/paper/sections/appendix.tex#L340)
+[FSCD appendix](../../../jca/paper/sections/appendix.tex#L575)
 and the [shared graph proof](../Certificate/README.md).
 [Retain](Retain.lean) protects the inspected terms together with the
 instantiated syntax of D and C. [Marks](Marks.lean) includes immediate

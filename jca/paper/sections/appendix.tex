@@ -48,71 +48,99 @@ All steps are polynomial, and each term of an original goal is copied once.
 
 \subsection{Macros and their parser}
 
-Number the symbols to be encoded $0,\ldots,N-1$. Let $g = f(a,a)$,
+Number the $S$ symbols to be encoded $0,\ldots,S-1$. Let $g = f(a,a)$,
 $t_0 = f(a,g)$ and $t_{i+1} = f(t_i,g)$. Argument lists are
 $L() = a$ and $L(u,\tup w) = f(f(g,u),L(\tup w))$. The \emph{macro} of
 symbol $i$ applied to $\tup u$ is $f(t_i,L(\tup u))$.
 
-A bottom-up automaton has states $0, G, E, L, T_0,\ldots,T_{N-1}$. The
+A bottom-up automaton has states $0, G, E, L, T_0,\ldots,T_{S-1}$. The
 constant $a$ and every variable have state $0$. The state of $f(l,r)$ is $G$
 if both children have state $0$. It is $E$ if $l$ has state $G$, and $L$ if
 $l$ has state $E$. It is $T_0$ if $l$ has state $0$ and $r$ has state $G$,
-and $T_{i+1}$ if $l$ has state $T_i$, $r$ has state $G$ and $i+1 < N$. In
+and $T_{i+1}$ if $l$ has state $T_i$, $r$ has state $G$ and $i+1 < S$. In
 all other cases it is $0$. So $g$ has state $G$, the tag $t_i$ has state
-$T_i$, a list cell has state $L$ and its head $f(g,u)$ has state $E$. Every
-macro has state $0$, whatever the states of its arguments.
+$T_i$ for $i < S$, a list cell has state $L$ and its head $f(g,u)$ has state
+$E$. Every macro of a symbol $i < S$ has state $0$, whatever the states of
+its arguments (\code{OneConstant.macro\_opaque} in \code{round-17-proof.lean}).
 
-The \emph{parser} reads the root of a tree as symbol $i$ with arguments
-$\tup u$ if the left child has state $T_i$ and the right child consists of
-exactly the declared number of nodes of state $L$ whose left children have
-state $E$, followed by a remainder of state $0$. The arguments are the right
-children of those left children.
+The \emph{parser} reads the root of a tree as symbol $i$ (of declared arity
+$r$) with arguments $w_1,\ldots,w_r$ if the left child has state $T_i$ and
+the right child consists of $r$ nodes of state $L$ whose left children have
+state $E$, followed by a remainder of state $0$; the arguments are the right
+children of those left children. Otherwise the parse fails.
 
 \begin{lemma}[substitution]\label{lem:parser}
 Let $u$ be a tree over $f$, $a$ and variables, and let $\sigma$ replace
 variables by trees of state $0$. Every node of $u$ has the same state in $u$
-and in $u\sigma$. If the root of $u$ is not a variable, then $u$ parses as
-symbol $i$ with arguments $\tup u$ if and only if $u\sigma$ parses as symbol
-$i$ with arguments $\tup u\sigma$.
+and in $u\sigma$. If the root of $u$ is not a variable, then for every symbol
+$i$ of declared arity $r$, $u\sigma$ fails to parse as symbol $i$ if and
+only if $u$ does; when $u$ parses as symbol $i$ with arguments $\tup w$,
+$u\sigma$ parses as symbol $i$ with arguments $\tup w\sigma$
+(\code{OneConstant.parse\_sub} in \code{round-17-proof.lean}).
 \end{lemma}
 
 \begin{proof}
-States are computed bottom-up and $\sigma$ preserves the state of every
-leaf. The parser decides by states, and it descends only into nodes of
-state $L$ or $E$, which are not variables.
+States are computed bottom-up, and $\sigma$ preserves the state of every
+leaf. The parser inspects states and descends only into nodes of state $L$
+or $E$, which cannot be variables.
 \end{proof}
 
 \subsection{Templates, the editable leaf and markers}
 
-List the distinct hypotheses of both chains as $l_j \doteq r_j$ for
-$1 \le j < m$. The symbols to encode are unary \emph{wrappers}
-$W_1,\ldots,W_m$ and the symbols of $\Sigma_0$ and all $C_i$. The constant
-$N$ is encoded by $a$, and a variable by itself. A term $g(\tup u)$ is
-encoded as
+Let $m \ge 1$ be one more than the number of distinct ground hypotheses
+across both chains, and list those hypotheses as $l_j \doteq r_j$ for
+$1 \le j < m$. When there are no hypotheses, $m = 1$ and the wrapper $W_1$
+still exists for terminal uses. The $S$ symbols to encode are the $m$ unary
+\emph{wrappers} $W_1,\ldots,W_m$ together with every symbol of $\Sigma_0$
+and every binary list constructor $C_i$. Assign tag $k \in \{0,\ldots,m-1\}$
+to $W_{k+1}$ (arity $1$), and assign pairwise distinct tags in
+$\{m,\ldots,S-1\}$ to the symbols of $\Sigma_0 \cup \{C_i\}$ (with
+$\operatorname{arity}(C_i) = 2$), so $m \le S$ (\code{Layout} in
+\code{lean/JCA/Decoder.lean}).
+
+The list terminator $N$ is encoded by the bare constant $a$, and each
+variable by itself. Every symbol $g \in \Sigma_0 \cup \{C_i\}$---including
+every constant of $\Sigma_0$, which is a $0$-ary macro
+$f(t_{\mathrm{tag}(g)},a)$---is encoded under all $m$ wrappers:
 \[
   e(g(\tup u)) = W_1(W_2(\cdots W_m(g(e(\tup u)))\cdots)),
 \]
-where each symbol stands for its macro. For a term $u$ with a symbol at its
-root, $u^{[j]}$ is $e(u)$ without its first $j$ wrappers. The wrappers
-select a \emph{mode}: the midpoint of hypothesis $j$ is $W_1\cdots W_j(a)$,
-and a rewrite step with hypothesis $j$ becomes the two half-steps
+where each symbol stands for its macro. For a term $u$ with a symbol of
+$\Sigma_0 \cup \{C_i\}$ at its root and $0 \le j \le m$, write $u^{[j]}$ for
+$e(u)$ with its first $j$ wrappers removed; when $j < m$, its outermost
+macro is $W_{j+1}$ (tag $j$, arity $1$). The wrappers select a \emph{mode}:
+the midpoint of hypothesis $j$ is $W_1\cdots W_j(a)$, and a rewrite step
+with hypothesis $j$ becomes the two half-steps
 \[
   e(l_j) \;\longleftrightarrow\; W_1\cdots W_j(a) \;\longleftrightarrow\;
   e(r_j).
 \]
 
-Every tree $c$ with a macro at its root has the constant $a$ at the path
-left, right, left, inside its tag. Write $c[u]$ for $c$ with that one leaf
-replaced by $u$. For a tuple $\tup c$ of protected coordinates and a ground
-identifier $v$, the \emph{marker} is
-$M_v(\tup c) = f(a, f(g, f(v, \mathit{pack}(\tup c))))$, where
-$\mathit{pack}$ is a list of the coordinates. A marker has state $0$ and
-does not parse, because its left child is not a tag. The tree $c[M_v(\tup
-c)]$ has state $0$ and parses exactly as $c$ does: replacing the leaf turns
-$g$ inside the tag into a tree that still has state $G$.
+Every tree $c = f(t_r, L(\tup w))$ with a macro of tag $r < S$ at its root
+has $t_r = f(s_r, f(a,a))$ (with $s_0 = a$ and $s_{r+1} = t_r$), so the
+constant $a$ sits at the path left, right, left inside its tag. Write $c[u]$
+for $c$ with that single leaf replaced by $u$. For a tuple $\tup c$ of
+protected coordinates and a ground binary identifier $v$, the \emph{marker}
+is $M_v(\tup c) = f(a, f(g, f(v, L(\tup c))))$. Because $f(g,\cdot)$ has
+state $E$, the marker has state $0$ (\code{marked\_opaque} in
+\code{round-25-marker.lean}); its left child is $a$ (state $0 \neq T_r$), so
+it never parses (\code{marked\_unreadable}). For any tree $u$ of state $0$,
+replacing the editable leaf turns $g = f(a,a)$ into $f(u,a)$, which still
+has state $G$. Hence $c[u]$ has state $0$ (\code{patch\_opaque}) and parses
+identically to $c$ (\code{patch\_parse}).
 
-Each \emph{use} of a template $c$ has its own identifier $v$ and two slots
-$q,p'$ with the following values.
+Each rigid equation $i$ has two hypothesis \emph{uses} for each $j$ with
+$(l_j \doteq r_j) \in E_i$---one with template $c = l_j^{[j]}$ and one with
+$c = r_j^{[j]}$ (both with expected mode $j$ and outermost wrapper
+$W_{j+1}$)---and one \emph{terminal} use with template $c = e(C_i(t_i,N))$
+(expected mode $0$ and outermost wrapper $W_1$; \code{Problem.Use} in
+\code{lean/JCA/Agreement.lean}). Each use receives its own ground binary
+identifier $v$, distinct from the identifier of every other owner,
+hypothesis side, or terminal use (\code{Index.identifier} in
+\code{lean/JCA/Instance/Plan.lean}); this identifier $v$ is distinct from
+the macro tags $0,\ldots,S-1$. Each use has two slots $q,p'$ sharing that
+identifier $v$, with the following values (\code{Problem.Slot} in
+\code{lean/JCA/Agreement.lean}).
 \begin{center}
 \begin{tabular}{@{}lll@{}}
 \toprule
@@ -124,101 +152,308 @@ $p'$ & $a$ & $c[M_v(\tup c_i)]$ \\
 \end{tabular}
 \end{center}
 The two \emph{bodies} $c[q]$ and $p'$ evaluate to $c$ and $a$ in the
-checking row and to the same tree in the other row. For each hypothesis $j$
-of $E_i$ there is one use with $c = l_j^{[j]}$ and one with
-$c = r_j^{[j]}$. Placed under the first $j$ wrappers, their bodies give the
-two half-steps. For the end of the list of $i$ there is one use with
-$c = e(C_i(t_i,N))$, whose bodies give $e(C_i(t_i,N))$ and $a$.
+checking row and to the same tree $c[M_v(\tup c_i)]$ in the other row.
+Placed under the first $j$ wrappers, the bodies of the two uses of
+hypothesis $j$ give the two half-steps. The bodies of the terminal use of
+$i$ give $e(C_i(t_i,N))$ and $a$.
 
 The premise of row $\rho$ equates every slot to its value in that row. The
 conclusion equates $Y_i$ to the encoding of $C_i(s_i,Z_i)$ for
 $i \in G_\rho$ and to $Z_i$ for the other $i$. Lists built with $f$ pack
 each side into one equation. The instance has polynomial size: tags and
 wrappers are polynomial, each template is copied once per use, and the
-protected coordinates are variables.
+protected coordinates are variables (\code{Index.Input.circuit} in
+\code{lean/JCA/Instance/Circuit.lean} bounds the shared-DAG gate count).
 
 \subsection{From a solution to an answer}
 
-As in the proof of \cref{prop:ranked}. Encode the solution and the
+As in the proof of \cref{prop:ranked}: encode the solution and the
 conversions, split each step into half-steps, and write $P_{Y_i}$ and
-$P_{Z_i}$ as lists of half-step bodies that end in the two bodies of the end
-use. To fill a row, set all its checking slots to $a$ and then evaluate the
-markers of the other group in the order of its chain.
+$P_{Z_i}$ as lists of half-step bodies ending in the two bodies of the
+terminal use (\code{Problem.Solves.lists} in \code{lean/JCA/Moves.lean},
+\code{Problem.binary\_iff} in \code{lean/JCA/Construction.lean}). To fill a
+row, set all its checking slots to $a$ and then evaluate the markers of the
+other group in increasing stage order.
 
 \subsection{From an answer to a solution}
 
-\emph{Slots.} Every slot has the value $a$ in one witness and a compound
-value in the other, so its term is a parameter. Slots are pairwise distinct.
-Two markers differ in their identifiers. A marker has left child $a$ and a
-patched template has a compound left child. Two patched templates display
-their markers, with the identifiers, at the same path. Slots of different
-groups are separated by the row in which one is $a$ and the other is
-compound. Every value in the other row contains each protected coordinate as
-a proper subterm, so \cref{lem:slots} holds.
+\emph{Slots.} Let $P$ be a tuple pattern presenting an answer
+(\cref{lem:pattern}), with consistency witnesses $\theta_1$ for $D_1$ and
+$\theta_2$ for $D_2$. Keep $\theta_1$ and $\theta_2$ distinct throughout:
+once $R$ has at least one rigid equation, no single ground assignment
+satisfies both $D_1$ and $D_2$, because every slot equals $a$ in one row and
+a compound term in the other (\code{Index.incompatible} in
+\code{lean/JCA/Instance/Witness.lean}), and $\theta_1,\theta_2$ may differ
+on the data and on every non-slot parameter. Every slot of $i \in G_\rho$
+has value $a$ under $\theta_\rho$ and a marker or patched template (an
+$f$-node) under $\theta_{\rho'}$, so its term in $P$ is a bare parameter
+(\code{Answer.parameter} in \code{lean/JCA/Rows.lean}). Distinct slots
+$s \neq t$ receive distinct parameters (\code{Answer.scoped}): taking
+$i \in G_\rho$ to be the owner of $s$, compare $P_s\theta_{\rho'}$ and
+$P_t\theta_{\rho'}$ at the single witness $\theta_{\rho'}$. If $t$ belongs
+to $G_{\rho'}$, then $P_t\theta_{\rho'} = a \neq P_s\theta_{\rho'}$. If $t$
+belongs to $G_\rho$, then both values are compound: a marker ($q$) has left
+child $a$ whereas a patched template ($p'$) has a compound left child; two
+markers differ at their identifiers $v$; and two patched templates display
+their markers at path left, right, left, so they differ at their identifiers
+too. For any slot $s$ of $i \in G_\rho$ and any protected coordinate $c$ of
+$i$---a datum, a proof coordinate of $G_{\rho'}$, or a proof coordinate of
+an equation strictly preceding $i$ in $G_\rho$ (\code{Problem.Protects})---the
+value $P_s\theta_{\rho'}$ contains $P_c\theta_{\rho'}$ as a proper subterm
+inside $L(\tup c_i)$. Comparing tree sizes under $\theta_{\rho'}$ excludes
+the parameter of $s$ from $P_c$, so \cref{lem:slots} holds.
 
-\emph{Replay.} As before: ground the remaining parameters, obtain common
-data $d'$, and build one instance per row.
+\emph{Replay.} Freeze every parameter of $P$ that is not a slot parameter to
+the binary constant $a$, yielding a pattern $P'$ over the slot parameters
+alone. Every instance of $P'$ is an instance of $P$, so $P'$ inherits
+relevance. Because every slot is excluded from every datum, the data
+coordinates of $P'$ evaluate to one common ground binary tuple $d'$
+(\code{Scoped.common} in \code{lean/JCA/Replay.lean}), taken from neither
+$\theta_1$ nor $\theta_2$. For each $i \in G_\rho$, \cref{lem:slots}
+excludes from $P'_{Y_i}$ and $P'_{Z_i}$ every slot of $G_{\rho'}$ and every
+slot of an equation strictly after $i$ in $G_\rho$. Both proof bodies
+therefore mention only \emph{available} slots, whose owners $h$ satisfy
+$\operatorname{group}(h) = \operatorname{group}(i)$ and
+$\operatorname{stage}(h) \le \operatorname{stage}(i)$
+(\code{Problem.Available}, \code{Scoped.readback}).
 
-\emph{Decoder.} The decoder $\Delta_k$ maps a ground binary tree to a term
-over $\Sigma_0$, $N$ and the $C_i$, in a mode $k \in \{0,\ldots,m\}$. In
-mode $k < m$, a tree that parses as $W_{k+1}(w)$ is decoded as
-$\Delta_{k+1}(w)$. In mode $m$, a tree that parses as a symbol $g$ applied
-to $\tup w$ is decoded as $g$ applied to $\Delta_0(\tup w)$. Every other
-tree is decoded as the \emph{default} of the mode, which is $r_k$ for
-$1 \le k < m$ and $N$ for $k \in \{0,m\}$. The recursion is on proper
-subtrees. For a term $u$ over $\Sigma_0$ and the $C_i$ we have
-$\Delta_0(e(u)[d']) = u[\Delta_0(d')]$. Let $d$ be $\Delta_0(d')$ followed
-by the projection $\pi$ of \cref{prop:ranked}, which removes $N$ and the
-$C_i$.
+Consistency is reconstructed for $P'$ separately in each row $\rho \in \{1,2\}$
+(\code{Scoped.witness}). Set every slot of the checking group $G_\rho$ to
+$a$; this fixes every proof coordinate of $G_\rho$, since those coordinates
+mention only slots of $G_\rho$. Then evaluate the slots of $G_{\rho'}$ in
+increasing stage order: the protected coordinates $\tup c_h$ of
+$h \in G_{\rho'}$ consist of $d'$, the proof coordinates of $G_\rho$, and
+the proof coordinates of equations in $G_{\rho'}$ at strictly earlier stages
+($\operatorname{stage}(h') < \operatorname{stage}(h)$, \code{Scoped.lower}),
+each depending only on slots already fixed. The resulting ground instance
+$\sigma_\rho$ of $P'$ satisfies $D_\rho$ and therefore satisfies $C_\rho$ by
+relevance. Note that in $\sigma_{\rho'}$, the marker payload $L(\tup c_h)$
+of a slot of $h \in G_\rho$ depends on the other slots of $\sigma_{\rho'}$.
+
+\emph{Decoder and interpretation.} The decoder $\Delta_k$ maps a ground
+binary tree to a term over $\Sigma_0$, $N$ and the $C_i$, in a mode
+$k \in \{0,\ldots,m\}$. In mode $k < m$, a tree that parses as $W_{k+1}(w)$
+(tag $k$, arity $1$) is decoded as $\Delta_{k+1}(w)$. In mode $m$, a tree
+that parses as a symbol $g \in \Sigma_0 \cup \{C_i\}$ applied to $\tup w$
+(unique because tags are pairwise distinct and at least $m$) is decoded as
+$g(\Delta_0(\tup w))$. Every other tree is decoded as the \emph{default} of
+mode $k$, which is $r_k$ for $1 \le k < m$ and $N$ for $k \in \{0,m\}$. The
+recursion descends only into parsed arguments, which are strict subtrees.
+
+Fix a constant $c_0 \in \Sigma_0$ (which every signature contains by
+\cref{sec:prelim} and \cref{rem:veanes-signature}, matching
+\code{base : Ground L} in \code{lean/JCA/Quotient.lean}). Set
+$\widehat d = \Delta_0(d')$, and let $d = \pi(\widehat d)$ be its image
+(a ground tuple over $\Sigma_0$) under the projection $\pi$ of
+\cref{prop:ranked}, which commutes with $\Sigma_0$, sends
+$C_j(u,v) \mapsto \pi(v)$, and sends $N \mapsto c_0$. For a fixed $i$, write
+$V_{i,k}(u)$ for the value of $\Delta_k(u)$ in the counting algebra
+$\mathfrak A_i$ of \cref{prop:ranked}, whose first component is
+$\cls{\pi(\cdot)}_{E_i}$. Three facts follow by structural induction
+(corresponding to \code{Hom.decode} in \code{Decoder.lean},
+\code{Model.first}, \code{Model.head\_value}, \code{Model.ground\_value} in
+\code{Counting.lean}, and \code{Problem.quotient\_model},
+\code{Problem.project\_goal} in \code{Quotient.lean}):
+\begin{enumerate}
+\item \emph{Defaults:} $V_{i,k}(a) = (\cls{r_k}_{E_i}, 0)$ for
+  $1 \le k < m$, and $V_{i,k}(a) = (\cls{c_0}_{E_i}, 0)$ for $k \in \{0,m\}$.
+\item \emph{Encoded source terms:} for every term $s$ over $\Sigma_0$ and
+  variables $\tup x$, $\Delta_0(e(s)[d']) = s[\widehat d]$, so the first
+  component of $V_{i,0}(e(s)[d'])$ is
+  $\cls{\pi(s[\widehat d])}_{E_i} = \cls{s[\pi(\widehat d)]}_{E_i} =
+  \cls{s[d]}_{E_i}$, even when $s$ is a variable and $d'$ contains malformed
+  macros. For every ground $\Sigma_0$-term $s$ and $0 \le j \le m$,
+  unwrapping $W_{j+1},\ldots,W_m$ gives $\Delta_j(s^{[j]}) = s$, so
+  $V_{i,j}(s^{[j]}) = (\cls{s}_{E_i}, 0)$ because every ground
+  $\Sigma_0$-term has its root in $\Sigma_0$ (counter $0$).
+\item \emph{Correspondence with Lean's algebra-valued decoder:}
+  \code{decode} in \code{lean/JCA/Decoder.lean} evaluates binary trees
+  directly in an algebra (scanning symbols for all $k \ge m$, which agrees
+  with $k = m$ on every mode reachable from $0$). First, induction on the
+  size of $u$ shows that
+  \code{decode L}\allowbreak{} \code{(R.sourceModel base).project u k}
+  equals $\pi(\Delta_k(u))$ for every $u$ and $k \in \{0,\ldots,m\}$:
+  defaults agree ($\pi(r_k) = r_k$ for $1 \le k < m$ and
+  $\pi(N) = c_0 = \code{base}$ for $k \in \{0,m\}$), wrappers recurse in
+  mode $k + 1$, source constructors commute with $\pi$, and list
+  constructors $C_j$ return the projected tail. Instantiating this identity
+  at each datum $d'_x$ in mode $0$ yields
+  \code{R.data base d'} $= \pi(\Delta_0(d')) = d$, so
+  \code{Problem.project\_goal} identifies Lean's counter target
+  \code{Model.goal L (R.classes base i) d' (R.rhs i)} with
+  $\cls{t_i[d]}_{E_i}$ (including for malformed $d'$). With identical
+  counter targets established on both sides, a second induction on the size
+  of $u$ along the failure, wrapper ($k < m$) and symbol ($k = m$) cases
+  shows that $V_{i,k}(u)$ equals
+  \code{decode L}\allowbreak{} \code{(R.counter}\allowbreak{} \code{(R.classes base i) i d') u k}. In
+  \code{lean/JCA/}\allowbreak\code{Agreement.lean}, \code{Problem.}\allowbreak\code{Interprets} constrains only
+  hypotheses $k \in E_i$: its \code{right} field equates the interpreted
+  $r_k$ to the mode-$k$ default, and its \code{rules} field equates $l_k$ to
+  $r_k$ in the quotient; hypotheses outside $E_i$ are unconstrained.
+\end{enumerate}
 
 \begin{lemma}[agreement in every mode]\label{lem:allmodes}
-Fix $i$, and let $p$ be a slot of a use that belongs to $i$ or to a rigid
-equation before $i$ in its group. For every mode $k$, the two values of $p$
-decode in mode $k$ to terms with the same value in the algebra
-$\mathfrak A_i$ of \cref{prop:ranked}.
+Fix $i$, common raw data $d'$, and a slot $p$ of a use owned by some $h$
+with $\operatorname{group}(h) = \operatorname{group}(i)$ and
+$\operatorname{stage}(h) \le \operatorname{stage}(i)$. For any ground binary
+identifier $v$ and payload $\tup c$, and for every mode
+$k \in \{0,\ldots,m\}$, the checking-row value $a$ and the other-row value
+of $p$---$M_v(\tup c)$ for a $q$-slot, or $c[M_v(\tup c)]$ for a $p'$-slot
+with template $c$ at $d'$---have the same value under $V_{i,k}$
+(\code{Problem.template\_expected}, \code{Problem.agreement} in
+\code{lean/JCA/Agreement.lean}).
 \end{lemma}
 
 \begin{proof}
-For a slot $q$ the values $a$ and $M_v(\tup c)$ do not parse, so both decode
-to the default in every mode. For a slot $p'$ of a hypothesis use with
-$c = l_j^{[j]}$, the patched value parses as $c$ does. Its first wrapper is
-$W_{j+1}$. In a mode other than $j$ this wrapper is not the expected one,
-and the value decodes to the default, as $a$ does. In mode $j$ it decodes to
-$l_j$ and $a$ decodes to the default $r_j$, and $l_j \equiv_{E_i} r_j$
-because the hypothesis belongs to $E_i$. The case $c = r_j^{[j]}$ is the
-same with $r_j$ on both sides. For the end use of some $j'$ the patched
-value decodes to the default in every mode except $0$, where it decodes to
-$C_{j'}(t_{j'}[d],N)$ against $N$. These have the same value in
-$\mathfrak A_i$ by the computation in the proof of \cref{prop:ranked}.
+For a $q$-slot, neither $a$ nor $M_v(\tup c)$ parses in any mode $k$, so
+both evaluate to the mode-$k$ default under $V_{i,k}$.
+
+Now let $p$ be a $p'$-slot with template $c$ at $d'$ and expected mode
+$k_0$: $k_0 = j$ for a hypothesis use $c \in \{l_j^{[j]}, r_j^{[j]}\}$
+($1 \le j < m$), and $k_0 = 0$ for the terminal use
+$c = e(C_h(t_h,N))[d']$. Because $M_v(\tup c)$ has state $0$,
+$c[M_v(\tup c)]$ parses identically to $c$ in every mode
+(\code{decode\_patch}), so $V_{i,k}(c[M_v(\tup c)]) = V_{i,k}(c)$. The
+outermost macro of $c$ is the wrapper $W_{k_0+1}$ of tag $k_0 < m$ (note
+$0 < m$ even when there are no hypotheses).
+
+\emph{Wrong mode ($k \neq k_0$).} If $k < m$, mode $k$ expects tag
+$k \neq k_0$. If $k = m$, mode $m$ expects a ranked symbol tag at least
+$m > k_0$. In both cases $c$ fails to parse (\code{wrong\_mode}), so
+$V_{i,k}(c) = V_{i,k}(a)$, the mode-$k$ default.
+
+\emph{Expected mode ($k = k_0$).} There are three template kinds
+(\code{Problem.template\_expected}):
+\begin{itemize}
+\item \emph{Left hypothesis use ($c = l_j^{[j]}$, $k = j$).} By fact~(2),
+  $V_{i,j}(l_j^{[j]}) = (\cls{l_j}_{E_i}, 0)$, whereas fact~(1) gives
+  $V_{i,j}(a) = (\cls{r_j}_{E_i}, 0)$. Because $\operatorname{group}(h) =
+  \operatorname{group}(i)$ and $\operatorname{stage}(h) \le
+  \operatorname{stage}(i)$, the two-chain property gives $E_h \subseteq E_i$
+  (\code{Problem.chain}), so $(l_j \doteq r_j) \in E_i$ and
+  $\cls{l_j}_{E_i} = \cls{r_j}_{E_i}$ (\code{Interprets.rules} and
+  \code{Interprets.right}).
+\item \emph{Right hypothesis use ($c = r_j^{[j]}$, $k = j$).} By facts~(1)
+  and~(2), $V_{i,j}(r_j^{[j]}) = (\cls{r_j}_{E_i}, 0) = V_{i,j}(a)$
+  (\code{Interprets.right}; availability again places $j \in E_i$).
+\item \emph{Terminal use ($c = e(C_h(t_h,N))[d']$, $k = 0$).} Unwrapping
+  $W_1,\ldots,W_m$ reaches $C_h$ (arity $2$) with arguments $e(t_h)[d']$ and
+  $a$, so $\Delta_0(c) = C_h(t_h[\widehat d], N)$, against
+  $\Delta_0(a) = N$ with $V_{i,0}(a) = (\cls{c_0}_{E_i}, 0)$. If $h \neq i$,
+  then $C_h^{\mathfrak A_i}$ returns its second argument's first component
+  and resets the counter to $0$, giving $(\cls{c_0}_{E_i}, 0) = V_{i,0}(a)$.
+  If $h = i$, then by fact~(2) the first component of
+  $V_{i,0}(e(t_i)[d'])$ is $\cls{t_i[d]}_{E_i}$, so the counter increment
+  $[\cls{t_i[d]}_{E_i} \neq \cls{t_i[d]}_{E_i}]$ is $0$ and
+  $C_i^{\mathfrak A_i}$ yields $(\cls{c_0}_{E_i}, 0 + 0) = V_{i,0}(a)$
+  (\code{Model.end\_value}).
+\end{itemize}
 \end{proof}
+
+In the terminal case, $\Delta_0(c)$ has head $t_h[\widehat d]$ rather than
+$t_h[d]$: if $t_h = x$ and $d'_x = a$, then
+$t_h[\widehat d] = N \neq c_0 = t_h[d]$, yet both have first component
+$\cls{c_0}_{E_i}$ in $\mathfrak A_i$. The terminal equality in mode $0$ holds
+for every $h$: group membership $\operatorname{group}(h) = \operatorname{group}(i)$
+fixes the row values ($a$ in row $\rho$, marker or patched template in row
+$\rho'$, \code{Plan.value}), while the stage bound restricts which slots occur in $P'_{Y_i}, P'_{Z_i}$.
 
 \begin{lemma}[lifting]\label{lem:lifting}
-Let $\sigma,\sigma'$ replace slot parameters by trees of state $0$ such
-that, for every slot and every mode, the two values decode to terms with the
-same value in $\mathfrak A_i$. Then for every tree $u$ over $f$, $a$ and
-slot parameters, and every mode $k$, the trees $u\sigma$ and $u\sigma'$
-decode in mode $k$ to terms with the same value in $\mathfrak A_i$.
+Let $X$ be a set of slot parameters, and let $\sigma,\tau$ replace each
+$x \in X$ by trees of state $0$ such that $V_{i,k}(\sigma(x)) =
+V_{i,k}(\tau(x))$ for every $x \in X$ and every mode
+$k \in \{0,\ldots,m\}$. Then $V_{i,k}(u\sigma) = V_{i,k}(u\tau)$ for every
+tree $u$ over $f$, $a$ and $X$, and every mode $k \in \{0,\ldots,m\}$
+(\code{all\_modes}, \code{interpret\_context} in
+\code{round-25-marker.lean}; \code{Problem.lift\_agreement} in
+\code{lean/JCA/Agreement.lean}).
 \end{lemma}
 
 \begin{proof}
-By induction on $u$. At a slot the claim is the assumption. Otherwise, by
-\cref{lem:parser} the trees $u$, $u\sigma$ and $u\sigma'$ parse in the same
-way, so the same case of the decoder applies to $u\sigma$ and $u\sigma'$.
-If it is a default, both results are the same term. Otherwise the results
-are the same symbol applied to the decodings of $\tup w\sigma$ and
-$\tup w\sigma'$ in the modes that the decoder prescribes, and the induction
-hypothesis applies to the arguments $\tup w$ of $u$.
+By strong induction on the size of $u$, simultaneously for all
+$k \in \{0,\ldots,m\}$. At a slot parameter $x \in X$ the claim is the
+assumption. Otherwise the root of $u$ is not a variable, so by
+\cref{lem:parser} the trees $u\sigma$ and $u\tau$ parse in the same way as
+$u$ in mode $k$.
+\begin{itemize}
+\item If $u$ fails to parse in mode $k$, then $\Delta_k(u\sigma)$ and
+  $\Delta_k(u\tau)$ are both the mode-$k$ default, so
+  $V_{i,k}(u\sigma) = V_{i,k}(u\tau)$.
+\item If $k < m$ and $u$ parses as $W_{k+1}(w)$, then $u\sigma$ parses as
+  $W_{k+1}(w\sigma)$ and $u\tau$ as $W_{k+1}(w\tau)$, with $w$ a strict
+  subtree of $u$. By the induction hypothesis at mode $k+1$,
+  $V_{i,k}(u\sigma) = V_{i,k+1}(w\sigma) = V_{i,k+1}(w\tau) =
+  V_{i,k}(u\tau)$.
+\item If $k = m$ and $u$ parses as $g(\tup w)$ for a unique
+  $g \in \Sigma_0 \cup \{C_\ell\}$, then $u\sigma$ parses as
+  $g(\tup w\sigma)$ and $u\tau$ as $g(\tup w\tau)$, with each $w_s$ a strict
+  subtree of $u$. By the induction hypothesis at mode $0$,
+  $V_{i,0}(w_s\sigma) = V_{i,0}(w_s\tau)$ for every $s$, and applying
+  $g^{\mathfrak A_i}$ gives $V_{i,m}(u\sigma) = V_{i,m}(u\tau)$.
+\end{itemize}
 \end{proof}
 
-The lifting lemma is where agreement in every mode is needed. A body can
-place a slot under wrappers that put the decoder in any mode, and the slot's
-two values must agree there too.
+Mode-$0$ agreement alone is insufficient, and unrestricted slots need not
+agree. A body can place a slot under wrappers $W_1\cdots W_k$ that shift the
+decoder from mode $0$ into mode $k$. Consider two stages in one group over distinct constants
+$c_1,c_2 \in \Sigma_0$, with $E_0 = \emptyset$ at stage $0$ and
+$E_1 = \{c_1 \doteq c_2\}$ at stage $1$ ($m = 2$). For stage~$1$'s
+hypothesis, the decoder produces the following terms across modes:
+\begin{center}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Raw value & Mode $0$ & Mode $1$ & Mode $2$ \\
+\midrule
+$a$ or marker $M_v(\tup c)$ & $N$ & $c_2$ & $N$ \\
+Patched left template $c_1^{[1]}[M_v(\tup c)]$ & $N$ & $c_1$ & $N$ \\
+Patched right template $c_2^{[1]}[M_v(\tup c)]$ & $N$ & $c_2$ & $N$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Stage~$1$'s patched left slot $p'$ is unavailable to stage~$0$
+($\operatorname{stage}(1) > \operatorname{stage}(0)$). In mode $0$ alone,
+$p'$ agrees with $a$ (both decode to $N$). In mode $1$, however, $p'$
+decodes to $c_1$ against $c_2$, which have distinct classes in
+$\mathfrak A_0$. Placing $p'$ inside the wrapper body $W_1(p')$ shifts mode
+$0$ to mode $1$ and breaks agreement already at mode $0$:
+$V_{0,0}(W_1(p')) = (\cls{c_1}_\emptyset, 0) \neq (\cls{c_2}_\emptyset, 0) =
+V_{0,0}(W_1(a))$ (\code{laterSlot\_}\allowbreak\code{unavailable}, \code{laterSlot\_}\allowbreak\code{mode0},
+\code{laterSlot\_}\allowbreak\code{mode1\_ne}, \code{laterSlot\_}\allowbreak\code{wrapped\_}\allowbreak\code{mode0\_ne} in
+\code{lean/JCA/}\allowbreak\code{Instance/}\allowbreak\code{Control.lean}). A slot from the opposite group
+$G_{\rho'}$ presents the same value pair (with rows swapped), so the decoder
+cannot distinguish it from an in-group slot; what excludes both later-stage
+and cross-group slots from $P'_{Y_i}$ and $P'_{Z_i}$ is \cref{lem:slots} via
+the protected coordinates (\code{Problem.Protects}, \code{Scoped.readback}).
 
-Apply \cref{lem:lifting} to the terms of $Y_i$ and $Z_i$ and the two
-replayed rows. Their decodings in mode $0$ have the same values in
-$\mathfrak A_i$ in both rows. The conclusion of the proof of
-\cref{prop:ranked} then applies word for word, and gives
-$s_id \equiv_{E_i} t_id$ for every $i$.
+\emph{Converse.} Fix $i \in G_\rho$, and write $\sigma = \sigma_\rho$ for
+the checking replay and $\tau = \sigma_{\rho'}$ for the opposite replay.
+Every slot occurring in $P'_{Y_i}$ or $P'_{Z_i}$ is available to $i$,
+evaluates under $\sigma$ to $a$ (state $0$), and evaluates under $\tau$ to a
+marker or patched template (state $0$, \code{Problem.Slot.opaque}). By
+\cref{lem:allmodes} and \cref{lem:lifting} applied at mode $0$,
+\[
+  V_{i,0}(P'_{Y_i}\sigma)
+  = V_{i,0}(P'_{Y_i}\tau)
+  = V_{i,0}(P'_{Z_i}\tau)
+  = V_{i,0}(P'_{Z_i}\sigma),
+\]
+where the middle equality is $C_{\rho'}$ at $\tau$. By $C_\rho$ at $\sigma$,
+$P'_{Y_i}\sigma$ equals the encoded cell of $C_i(s_i, Z_i)$ at $\sigma$, so
+decoding in mode $0$ (\code{decode\_cell}) yields
+$\Delta_0(P'_{Y_i}\sigma) = C_i(s_i[\widehat d], \Delta_0(P'_{Z_i}\sigma))$.
+Writing $V_{i,0}(P'_{Z_i}\sigma) = (w, n)$ and applying fact~(2) to the head
+(first component $\cls{s_i[d]}_{E_i}$), the definition of
+$C_i^{\mathfrak A_i}$ gives
+\[
+  \bigl(w,\; n + [\,\cls{s_i[d]}_{E_i} \neq \cls{t_i[d]}_{E_i}\,]\bigr)
+  = (w, n).
+\]
+Comparing second components yields $s_i[d] \equiv_{E_i} t_i[d]$
+(\code{Problem.}\allowbreak\code{replay} in \code{lean/JCA/}\allowbreak\code{Agreement.lean}). Because
+$d = \pi(\Delta_0(d'))$ does not depend on $i$, $d$ solves every rigid
+equation of $R$ over $\Sigma_0$ (\code{Problem.}\allowbreak\code{recover} in
+\code{lean/JCA/}\allowbreak\code{Quotient.lean}, \code{Answer.}\allowbreak\code{solution} in
+\code{lean/JCA/}\allowbreak\code{Replay.lean}).
 
 \section{Interpolation over one binary symbol:
   \texorpdfstring{\cref{thm:three-block-two}}{the three-block theorem}}
@@ -1291,18 +1526,35 @@ Tiling compiler, transfer, promise, and diagonal
   \code{lean/JCA} (full tiling map in \code{lean/JCA/Tiling/README.md}).}\label{tab:one-mech}
 \end{table}
 
-The following are proved only on paper: the end-to-end equivalences of
-\cref{prop:ranked,prop:binary}, the agreement of slots in every mode
-(\cref{lem:allmodes}), the two-chain lemma beyond the colour argument, the
-signature transfer of \cref{app:lower}, the complexity bounds, and
-\cref{prop:translation}. For \cref{sec:one}, the external complexity premises
-are linear-time unification~\cite{PatersonWegman78} and log-space
-\PTIME-hardness of unification~\cite{DworkKM84}; Turing-machine simulation of
-the unit-cost \code{JCA.DAG} meter, running-time bounds for
-\code{Decision.Active.two}, and log-space realization of the reductions remain
-outside Lean. For \cref{cor:compatible}, \NEXP-hardness of exponential torus
+The following are proved only on paper: the end-to-end equivalence of
+\cref{prop:ranked}, the bridge from Appendix~B's syntactic decoder
+$\Delta_k$ to Lean's algebra-valued decoder in \cref{lem:allmodes}, the
+two-chain lemma beyond the colour argument, the signature transfer of
+\cref{app:lower}, the complexity bounds, and \cref{prop:translation}. For
+\cref{sec:one}, the external complexity premises are linear-time
+unification~\cite{PatersonWegman78} and log-space \PTIME-hardness of
+unification~\cite{DworkKM84}; Turing-machine simulation of the unit-cost
+\code{JCA.DAG} meter, running-time bounds for \code{Decision.Active.two},
+and log-space realization of the reductions remain outside Lean. For
+\cref{cor:compatible}, \NEXP-hardness of exponential torus
 tiling~\cite{Tobies00}, polynomial-time execution of \code{Torus.run}, and
-\NEXP{} membership remain outside Lean. Separately, \code{lean/JCA/}
+\NEXP{} membership remain outside Lean. For \cref{prop:binary} and
+\cref{app:binary}, \code{lean/JCA/} mechanizes the algebra-valued decoder,
+all-mode agreement, lifting and replay (\code{Agreement.lean}:
+\code{Problem.}\allowbreak\code{agreement}, \code{lift\_}\allowbreak\code{agreement}, \code{replay}), quotient
+recovery (\code{Quotient.lean}: \code{Problem.}\allowbreak\code{recover}), distinct-witness
+slot isolation and stage-order replay (\code{Rows.lean}:
+\code{Answer.}\allowbreak\code{scoped}; \code{Replay.lean}: \code{Answer.}\allowbreak\code{solution};
+\code{Instance/}\allowbreak\code{Witness.lean}: \code{Index.}\allowbreak\code{incompatible};
+\code{Instance/}\allowbreak\code{Control.lean}: \code{laterSlot\_}\allowbreak\code{wrapped\_}\allowbreak\code{mode0\_ne}), and the
+equivalence at tuple-pattern (\code{Construction.lean}:
+\code{Problem.}\allowbreak\code{binary\_iff}), packed-pattern (\code{Instance/}\allowbreak\code{Reduction.lean}:
+\code{Index.}\allowbreak\code{reduce\_iff}), and $\{f/2,a/0\}$ equational-answer
+(\code{BinarySignature.lean}: \code{Index.}\allowbreak\code{reduction}, \code{one\_}\allowbreak\code{equation})
+semantics together with a polynomial shared-DAG gate bound
+(\code{Instance/}\allowbreak\code{Circuit.lean}: \code{Index.Input.}\allowbreak\code{circuit}); the syntactic
+$\Delta_k$-to-algebra bridge and polynomial-time execution of the reduction
+remain on paper. Separately, \code{lean/JCA/}
 mechanizes the pinned-input rigid-equation theorem
 (\code{Repeated/Veanes.lean}: \code{TapeMachine.veanes}, \code{pinned}),
 the directed counting-algebra converse (\code{Repeated/Counter.lean},
