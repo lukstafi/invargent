@@ -1260,6 +1260,65 @@ with TemporaryDirectory() as tmp:
     assert len(data_rel["ocaml_runs"]) == 4 and all(r["returncode"] == 0 for r in data_rel["ocaml_runs"])
 
 
+def test_high_fd_supervisor(work):
+    import resource
+
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+    soft, hard = limit
+    if hard != resource.RLIM_INFINITY and hard <= 1100:
+        print(f"Skipped high-descriptor supervisor control (hard RLIMIT_NOFILE {hard})")
+        return
+    raise_limit = soft != resource.RLIM_INFINITY and soft <= 1100
+    if raise_limit:
+        target = 2048 if hard == resource.RLIM_INFINITY else min(hard, 2048)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    try:
+        for leak in (False, True):
+            code = "import sys; sys.exit(42)"
+            if leak:
+                code = "import os; leaked = open(os.devnull); del leaked; " + code
+            status_path = work / "high_fd_status.json"
+            status_path.write_bytes(b"")
+            life_r, life_w = os.pipe()
+            high_life_r = proc = None
+            try:
+                high_life_r = fcntl.fcntl(life_r, fcntl.F_DUPFD, 1050)
+                proc = replay_test_support.popen_python(
+                    [
+                        REPLAY_CONTROLS,
+                        "--_supervise", high_life_r, status_path, "--",
+                        *replay_test_support.python_command(["-c", code]),
+                    ],
+                    start_new_session=True,
+                    pass_fds=(high_life_r,),
+                )
+                try:
+                    replay_test_support.finish_popen(
+                        proc, timeout=10, label="replay_controls.py --_supervise"
+                    )
+                except AssertionError as exc:
+                    assert leak and replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), exc
+                else:
+                    assert not leak, "high-descriptor supervisor did not detect the injected leak"
+                proc_rc = proc.returncode
+                raw = replay_controls._read_status_file(status_path)
+                rc, err = replay_controls._decode_supervisor_status(raw, proc_rc)
+                assert rc == 42 and err is None, (rc, err, proc_rc)
+            finally:
+                try:
+                    replay_test_support.cleanup_popen(proc, kill_group=True, timeout=5.0)
+                finally:
+                    os.close(life_r)
+                    os.close(life_w)
+                    if high_life_r is not None:
+                        os.close(high_life_r)
+                    replay_controls._unlink_quiet(status_path)
+    finally:
+        if raise_limit:
+            resource.setrlimit(resource.RLIMIT_NOFILE, limit)
+    print("High-descriptor supervisor control detected the injected leak.")
+
+
 def test_signed_status_and_launch_errors(work, compiler):
     # 1. Distinguish compiler signal death (-9) from ordinary exit(137), in both JSON and driver.
     obs_path = work / "status_observed.json"
@@ -1487,47 +1546,8 @@ with TemporaryDirectory() as tmp:
     assert res_big.timed_out is False and res_big.returncode is None, res_big
     assert any(big_msg in e for e in res_big.errors), res_big.errors
 
-    # 6. Supervisor uses selectors (no 1024-fd select() limit) when descriptors >= 1024 are used.
-    import resource as _resource
-    soft_nofile, _ = _resource.getrlimit(_resource.RLIMIT_NOFILE)
-    if soft_nofile > 1100:
-        life_r, life_w = os.pipe()
-        status_path = work / "high_fd_status.json"
-        status_path.write_bytes(b"")
-        high_life_r = None
-        proc = None
-        try:
-            high_life_r = fcntl.fcntl(life_r, fcntl.F_DUPFD, 1050)
-            os.close(life_r)
-            life_r = None
-            os.set_inheritable(high_life_r, True)
-            proc = replay_test_support.popen_python(
-                [
-                    REPLAY_CONTROLS,
-                    "--_supervise", high_life_r, status_path, "--",
-                    *replay_test_support.python_command(["-c", "import sys; sys.exit(42)"]),
-                ],
-                start_new_session=True,
-                pass_fds=(high_life_r,),
-            )
-            os.close(high_life_r)
-            high_life_r = None
-            replay_test_support.finish_popen(
-                proc, timeout=10, label="replay_controls.py --_supervise"
-            )
-            proc_rc = proc.returncode
-            raw = replay_controls._read_status_file(status_path)
-            rc_high, err_high = replay_controls._decode_supervisor_status(raw, proc_rc)
-            assert rc_high == 42 and err_high is None, (rc_high, err_high, proc_rc)
-        finally:
-            replay_test_support.cleanup_popen(proc, kill_group=True, timeout=5.0)
-            for fd in (life_r, high_life_r, life_w):
-                if fd is not None:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-            replay_controls._unlink_quiet(status_path)
+    # 6. Exercise the lifetime pipe above select()'s descriptor limit.
+    test_high_fd_supervisor(work)
 
     # 7. Refused thread creation cannot break supervision or orphan a lock-holding child,
     # and any post-Popen exception in run_control or _run_supervisor cleans up its group.
