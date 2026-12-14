@@ -1932,6 +1932,113 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                       `Str "rotr", `Str "unreached"]
           (List.map (fun h -> jfield "item" h, jfield "status" h) holes)
       | _ -> assert_failure "expected a JSON array of holes");
+  "#655: discarded runtime_failure continuation does not taint independent holes" >:: (fun () ->
+      let run_skipped source =
+        let run args =
+          let status, out, err, produced = run_hole_cli ~args source in
+          assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_equal ~printer:(String.concat ", ") [] produced;
+          let diagnostic = if args = [] then out else err in
+          assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
+          out in
+        let text = run [] in
+        let doc = decode_strict_utf8_json (run ["-holes_json"]) in
+        match jfield "holes" doc with
+        | `Arr holes -> text, holes
+        | _ -> assert_failure "expected a JSON array of holes" in
+      let check_independent source =
+        let text, holes = run_skipped source in
+        assert_bool text (contains text "Hole in f\n  goal: unsolved");
+        assert_bool text (contains text "Hole in g : ∀a, b. a → b\n  goal: String");
+        assert_bool text (contains text "Hole in g\n  goal: unreached");
+        assert_bool text (contains text "Hole in h : ∀a, b. b → a\n  goal: any type");
+        assert_equal
+          [`Str "f", `Str "unsolved", `Null, `Bool false;
+           `Str "g", `Str "goal", `Str "String", `Bool false;
+           `Str "g", `Str "unreached", `Null, `Bool false;
+           `Str "h", `Str "goal", `Str "a", `Bool true]
+          (List.map (fun h ->
+               jfield "item" h, jfield "status" h, jfield "goal" h, jfield "any_type" h) holes);
+        match jfield "variables" (List.nth holes 3) with
+        | `Arr vars ->
+          assert_bool "later caller h sees committed g in scope"
+            (List.exists (fun v ->
+                 jfield "name" v = `Str "g" && jfield "type" v = `Str "∀a, b. a → b") vars)
+        | _ -> assert_failure "expected a JSON array of variables" in
+      check_independent
+        (skipped_rigid_f ^
+         "let g = fun x -> let _ = runtime_failure ? in f ?\n\
+          let h = fun y -> let _ = g y in ?\n");
+      check_independent
+        (skipped_rigid_f ^
+         "let g = fun x -> let _ = runtime_failure ? in ?\n\
+          let h = fun y -> let _ = g y in ?\n");
+      (* Real dependency in the failure argument itself keeps g and its caller unsolved. *)
+      let arg_text, arg_holes =
+        run_skipped
+          (skipped_rigid_f ^
+           "let g = fun x -> let _ = runtime_failure (f ?) in ?\n\
+            let h = fun y -> let _ = g y in ?\n") in
+      assert_bool arg_text (contains arg_text "Hole in g\n  goal: unsolved");
+      assert_bool arg_text (contains arg_text "Hole in h\n  goal: unsolved");
+      assert_equal
+        [`Str "f", `Str "unsolved";
+         `Str "g", `Str "unsolved";
+         `Str "g", `Str "unsolved";
+         `Str "h", `Str "unsolved"]
+        (List.map (fun h -> jfield "item" h, jfield "status" h) arg_holes));
+  "#655: discarded assert false continuation and nested let controls" >:: (fun () ->
+      let run_json source =
+        let status, out, err, produced = run_hole_cli ~args:["-holes_json"] source in
+        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_equal ~printer:(String.concat ", ") [] produced;
+        assert_bool err (contains err "Could not witness satisfiability");
+        match jfield "holes" (decode_strict_utf8_json out) with
+        | `Arr holes -> holes
+        | _ -> assert_failure "expected a JSON array of holes" in
+      let af_holes =
+        run_json
+          (skipped_rigid_f ^
+           "let g = fun x -> if x <= 0 then (let _ = assert false in f ?) else ?\n\
+            let h = fun y -> g ?\n") in
+      assert_equal
+        [`Str "f", `Str "unsolved", `Null, `Bool false;
+         `Str "g", `Str "unreached", `Null, `Bool false;
+         `Str "g", `Str "goal", `Str "a", `Bool true;
+         `Str "h", `Str "goal", `Str "Integer n", `Bool false]
+        (List.map (fun h ->
+             jfield "item" h, jfield "status" h, jfield "goal" h, jfield "any_type" h) af_holes);
+      assert_equal (`Arr [`Str "1 ≤ n"]) (jfield "requires" (List.nth af_holes 3));
+      (* A discarded continuation nested inside a failure argument also stays independent. *)
+      let nested_rf_holes =
+        run_json
+          (skipped_rigid_f ^
+           "let g = fun x -> let _ = runtime_failure (let _ = runtime_failure ? in f ?) in ?\n\
+            let h = fun y -> let _ = g y in ?\n") in
+      assert_equal
+        [`Str "f", `Str "unsolved", `Null, `Bool false;
+         `Str "g", `Str "goal", `Str "String", `Bool false;
+         `Str "g", `Str "unreached", `Null, `Bool false;
+         `Str "g", `Str "unreached", `Null, `Bool false;
+         `Str "h", `Str "goal", `Str "a", `Bool true]
+        (List.map (fun h ->
+             jfield "item" h, jfield "status" h, jfield "goal" h, jfield "any_type" h)
+           nested_rf_holes);
+      (* Outer lets over nested aborting lets are not discarded by constraint generation;
+         they must stay unsolved rather than raising Undefined variable f. *)
+      List.iter (fun rhs ->
+          let holes =
+            run_json
+              (skipped_rigid_f ^
+               "let g = fun x -> " ^ rhs ^ "\n\
+                let h = fun y -> let _ = g y in ?\n") in
+          assert_equal
+            [`Str "f", `Str "unsolved";
+             `Str "g", `Str "unsolved";
+             `Str "h", `Str "unsolved"]
+            (List.map (fun h -> jfield "item" h, jfield "status" h) holes))
+        ["let _ = (let _ = assert false in 0) in f ?";
+         "let _ = (let _ = runtime_failure \"boom\" in 0) in f ?"]);
   "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
       let status, out, err, produced = run_hole_cli ~args:["-holes_json"] hole_bad in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
@@ -15009,6 +15116,21 @@ let restored = fun y -> (a, ?)
             | exception Defs.Report_toplevel (msg, _) ->
               assert_equal ~printer:Fun.id "Undefined variable missing" msg
             | _ -> assert_failure "expected an independent lookup error");
+          "#655: discarded continuations in body and test clauses drop unavailable dependencies" >:: (fun () ->
+            let goals = goals_after_skip (skipped_rigid_f ^ {hole|let g_rf = fun x -> let _ = runtime_failure ? in f ?
+let h_rf = fun y -> let _ = g_rf y in ?
+let g_arg = fun x -> let _ = runtime_failure (f ?) in ?
+let h_arg = fun y -> let _ = g_arg y in ?
+let g_af = fun x -> if x <= 0 then (let _ = assert false in f ?) else ?
+let h_af = fun y -> g_af ?
+let rec g_test = fun x -> x test (let _ = runtime_failure ? in f ?)
+let h_test = fun y -> let _ = g_test y in ?
+let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
+|hole}) in
+            assert_equal ~printer:(String.concat ", ")
+              ["g_rf"; "h_rf"; "g_af"; "h_af"; "g_test"; "h_test"; "g_shadow"]
+              (List.map (fun r -> r.Holes.item) goals);
+            assert_equal ~printer:Fun.id "String" (Holes.goal_str (List.hd goals)));
           "hole observer and diagnostic retry preserve refusal and sigma package entries" >:: (fun () ->
             (* Finding 4: non-raising [on_holes] + [on_written_schemes] must
                never turn a rigid refusal into a successful inference result,
