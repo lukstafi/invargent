@@ -58,6 +58,27 @@ let init_types = cnames_of_list
     [tuple; numtype; integertype; CNam "Int"; CNam "Float"; CNam "Bytes"; CNam "Char";
      booltype; stringtype; CNam "Array"]
 
+(* Array has no fixed index signature in source programs (both [Array : type]
+   and [Array : type * int] are used, and the OCaml export omits a constructorless
+   [datatype Array]), so allow one [datatype]/[type = ..] declaration for it while
+   still refusing [external type Array] and any second declaration. *)
+let check_type_name ?(prim=false) declared name loc =
+  let refuse msg = raise (Report_toplevel (msg, Some loc)) in
+  match name with
+  | Extype _ -> ()
+  | CNam n ->
+    match Hashtbl.find_opt declared name with
+    | Some (first, _) ->
+      let where = if first = dummy_loc then "" else Format.asprintf " at %a" pr_loc_span first in
+      refuse (Printf.sprintf "Cannot declare type %s: %s is already declared%s" n n where)
+    | None ->
+      if CNames.mem name init_types && (prim || name <> CNam "Array") then
+        refuse (Printf.sprintf "Cannot declare type %s: %s is a built-in type" n n)
+
+let declare_type ?(prim=false) declared name loc data =
+  check_type_name ~prim declared name loc;
+  Hashtbl.replace declared name (loc, data)
+
 type lc = loc
 
 type pat =
@@ -2051,9 +2072,14 @@ let annot_item_name_loc = function
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
 let check_source_sorts items =
+  let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
   let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+      | TypConstr (_, name, sorts, loc) ->
+        declare_type ~prim:false declared_types name loc ();
+        Some (name, sorts)
+      | PrimTyp (_, name, sorts, _, loc) ->
+        declare_type ~prim:true declared_types name loc ();
         Some (name, sorts)
       | _ -> None) items) in
   List.map (fun item ->
@@ -2697,8 +2723,7 @@ let preserving_fresh_ids f =
   Fun.protect ~finally:(fun () -> fresh_var_id := saved) f
 
 let parser_more_items = ref []
-let parser_unary_typs =
-  Hashtbl.create 15
+let parser_typ_constrs = Hashtbl.create 15
 let parser_val_constrs = Hashtbl.create 31
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
@@ -2720,8 +2745,6 @@ let reset_user_constructors () =
   Hashtbl.replace sigma (CNam "False") ([], [], [], booltype, [])
 
 let setup_builtins () =
-  Hashtbl.replace parser_unary_typs "Num" ();
-  Hashtbl.replace parser_unary_typs "Integer" ();
   reset_user_constructors ()
 
 let () = setup_builtins ()
@@ -2731,7 +2754,7 @@ let reset_state () =
   predvar_id := 0; Hashtbl.clear sigma; Hashtbl.clear ex_type_chi;
   fresh_var_id := 0;
   parser_more_items := [];
-  Hashtbl.clear parser_unary_typs;
+  Hashtbl.clear parser_typ_constrs;
   Hashtbl.clear parser_val_constrs;
   Hashtbl.clear registered_notex_vars;
   parser_last_typ := 0;

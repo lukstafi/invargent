@@ -3686,8 +3686,7 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole}));
   "#432 split: unsplittable types, primitive with constructor, later constructor, and empty datatype" >:: (fun () ->
-      let source = {hole|datatype Integer : int
-datacons NZero : Integer 0
+      let source = {hole|datacons NZero : Integer 0
 let f_int : Integer 0 → Bool = fun x -> match x with ?
 external type Ext = "int"
 datacons MkExt : Ext
@@ -3700,19 +3699,19 @@ datatype Void
 let f_void : Void → Bool = fun v -> match v with ?
 let f_free = fun x -> match x with ?
 |hole} in
-      assert_hole_report source {hole|File "<src>", line 3, characters 55-56:
+      assert_hole_report source {hole|File "<src>", line 2, characters 55-56:
 Hole in f_int : Integer 0 → Bool
   goal: Bool
   x : Integer 0
   split on Integer 0: primitive type Integer cannot be split
-File "<src>", line 6, characters 49-50:
+File "<src>", line 5, characters 49-50:
 Hole in f_ext : Ext → Bool
   goal: Bool
   x : Ext
   split on Ext: primitive type Ext cannot be split
   in scope:
     f_int : Integer 0 → Bool
-File "<src>", line 9, characters 55-56:
+File "<src>", line 8, characters 55-56:
 Hole in f_cargo : Cargo 0 → Bool
   goal: Bool
   c : Cargo 0
@@ -3720,7 +3719,7 @@ Hole in f_cargo : Cargo 0 → Bool
   in scope:
     f_ext : Ext → Bool
     f_int : Integer 0 → Bool
-File "<src>", line 12, characters 51-52:
+File "<src>", line 11, characters 51-52:
 Hole in f_void : Void → Bool
   goal: Bool
   v : Void
@@ -3729,7 +3728,7 @@ Hole in f_void : Void → Bool
     f_cargo : Cargo 0 → Bool
     f_ext : Ext → Bool
     f_int : Integer 0 → Bool
-File "<src>", line 13, characters 35-36:
+File "<src>", line 12, characters 35-36:
 Hole in f_free : ∀a, b. b → a
   goal: any type
   x : b
@@ -4234,8 +4233,7 @@ datacons K : U
 let u1 : U = K
 external let u_late : U = "K"
 |};
-      refuse ~line:2 "True" {|datatype Bool
-datacons True : Bool
+      refuse ~line:1 "True" {|datacons True : Bool
 datacons False : Bool
 let x : Bool = True
 let flip : Bool → Bool = fun b -> match b with | True -> False | False -> True
@@ -4257,8 +4255,7 @@ datacons H : Helper
 let t0 : T = K
 external let ext_t : T = "K"
 |};
-      refuse ~first:1 ~line:3 "K" {|datacons K : Bool
-datatype Bool
+      refuse ~first:1 ~line:2 "K" {|datacons K : Bool
 datacons K : Bool
 let b0 : Bool = K
 external let ext_b : Bool = "K"
@@ -4511,6 +4508,78 @@ external let b : B = "let v = X true in v"
       Infer.reset_state ();
       let prog = List.map (fun item -> [], item) TestFixtures.duplicate_program in
       TestFixtures.assert_duplicate_program (fun () -> Infer.infer_prog_mockup prog));
+  "#660: CLI refuses repeated datatype and built-in Bool before writing files" >:: (fun () ->
+      let check_cli ?args source expected_loc expected_msg =
+        let status, out, _, files = run_hole_cli ?args source in
+        assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_equal ~printer:(String.concat ", ") [] files;
+        assert_bool out (contains out expected_loc);
+        assert_bool out (contains out expected_msg) in
+      let dup_a = "datatype A\ndatacons K : A\ndatatype A\nlet x : A = K\n" in
+      let user_bool = "datatype Bool\ndatacons Light : Bool\nlet x : Bool = True\n" in
+      List.iter (fun args ->
+          check_cli ~args dup_a
+            "File \"<src>\", line 3, characters 9-10:"
+            "Cannot declare type A: A is already declared at line 1, characters 9-10";
+          check_cli ~args user_bool
+            "File \"<src>\", line 1, characters 9-13:"
+            "Cannot declare type Bool: Bool is a built-in type")
+        [[]; ["-no_ml"]]);
+  "#660: forward declarations, single Array and distinct neighbors compile and run" >:: (fun () ->
+      let run source run_suffix =
+        let _, annot = infer_source ~check:true source in
+        ignore (compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8" ~run_suffix annot) in
+      TestFixtures.assert_type_refused ~line:1 "Bool" {|datatype Bool
+datacons True : Bool
+datacons False : Bool
+let x : Bool = True
+|};
+      TestFixtures.assert_type_refused ~line:2 "Bool" {|datacons K : Bool
+datatype Bool
+datacons K : Bool
+|};
+      run {|datacons K : A
+datatype A
+let x : A = K
+|} "let () = assert (x = K)";
+      run {|datacons K : ∀n[0 ≤ n]. Integer n ⟶ A n
+datatype A : int
+let x : A 0 = K 0
+|} "let () = assert (x = K 0)";
+      run {|datatype A
+datacons K : A
+datatype B
+let x : A = K
+|} "let () = assert (x = K)";
+      run {|datatype Lamp
+datacons Light : Lamp
+let x : Bool = True
+let y : Lamp = Light
+|} "let () = assert x; assert (y = Light)";
+      run {|datatype Array : type * int
+external let array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n) = "fun n v -> Array.make n v"
+external let array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n = "fun a -> Array.length a"
+let n : Integer 3 = array_length (array_make 3 True)
+|} "let () = assert (n = 3)");
+  "#660: unchecked inference and mockup refuse duplicate and built-in types" >:: (fun () ->
+      let run_infer items =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let prog = List.map (fun item -> [], item) items in
+        ignore (InvarGenT.infer ~check:false ~check_excluded:(fun xs -> selected_solve xs) prog) in
+      let run_mockup items =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let prog = List.map (fun item -> [], item) items in
+        ignore (Infer.infer_prog_mockup prog) in
+      List.iter (fun run ->
+          TestFixtures.assert_duplicate_type_program (fun () ->
+              run TestFixtures.duplicate_type_program);
+          TestFixtures.assert_builtin_type_program "Bool" (fun () ->
+              run TestFixtures.builtin_bool_program);
+          TestFixtures.assert_builtin_type_program "Array" (fun () ->
+              run TestFixtures.external_array_program))
+        [run_infer; run_mockup]);
   "#540: programmatic Tuple constructor refused in unchecked inference and mockup" >:: (fun () ->
       let tuple_prog = [
         [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);

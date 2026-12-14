@@ -2076,6 +2076,7 @@ type check_state = {
   has_order_decl : bool;
   lattice : LatticeDefs.poset;
   sort_decls : (cns_name * sort list) list;
+  types : (cns_name, loc * unit) Hashtbl.t;
   constructors : (cns_name, constructor) Hashtbl.t;
   env : (string * typ_scheme) list;
 }
@@ -2085,6 +2086,7 @@ let empty_state () = {
   has_order_decl = false;
   lattice = LatticeDefs.empty_poset;
   sort_decls = [];
+  types = Hashtbl.create 32;
   constructors = builtin_constructors ();
   env = builtin_gamma;
 }
@@ -2104,9 +2106,16 @@ let extend_state ?(locate_limit = reject_item_size_limit) ?invariants ?values st
             (OrderDefs.poset_elements p);
           p, true
         | _ -> order, has_decl) (st.order, st.has_order_decl) annot in
+  let types = Hashtbl.copy st.types in
   let sort_decls =
     List.fold_left (fun acc -> function
-        | ITypConstr (_, name, sorts, _) | IPrimTyp (_, name, sorts, _, _) ->
+        | ITypConstr (_, name, sorts, loc) ->
+          (try declare_type ~prim:false types name loc ()
+           with Report_toplevel (msg, _) -> reject msg loc);
+          (name, sorts) :: acc
+        | IPrimTyp (_, name, sorts, _, loc) ->
+          (try declare_type ~prim:true types name loc ()
+           with Report_toplevel (msg, _) -> reject msg loc);
           (name, sorts) :: acc
         | _ -> acc) st.sort_decls annot in
   let lookup = index_sorts (List.rev sort_decls) in
@@ -2129,7 +2138,7 @@ let extend_state ?(locate_limit = reject_item_size_limit) ?invariants ?values st
         lattice, env,
         List.rev_append (List.map (fun (x, f) -> x, f, !assumed, lattice, item_loc) fs) acc)
       (st.lattice, st.env, []) annot in
-  {order; has_order_decl; lattice; sort_decls; constructors; env}, lookup, List.rev rev_items
+  {order; has_order_decl; lattice; sort_decls; types; constructors; env}, lookup, List.rev rev_items
 
 let generate_with_lattice_located ?(locate_limit = reject_item_size_limit) ?invariants ?values annot =
   let _, _, items = extend_state ~locate_limit ?invariants ?values (empty_state ()) annot in

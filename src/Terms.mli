@@ -29,6 +29,10 @@ val cnames_of_list : cns_name list -> CNames.t
 val add_cnames : cns_name list -> CNames.t -> CNames.t
 
 val init_types : CNames.t
+val check_type_name :
+  ?prim:bool -> (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> unit
+val declare_type :
+  ?prim:bool -> (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> 'a -> unit
 
 type lc = Defs.loc
 
@@ -636,7 +640,7 @@ val pr_exception : Format.formatter -> exn -> unit
 val pr_to_str : (Format.formatter -> 'a -> unit) -> 'a -> string
 
 val parser_more_items : struct_item list ref
-val parser_unary_typs : (string, unit) Hashtbl.t
+val parser_typ_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_val_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_last_typ : int ref
 val parser_last_num : int ref
