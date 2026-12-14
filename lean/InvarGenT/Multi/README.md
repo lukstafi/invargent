@@ -1,5 +1,7 @@
 # Simultaneous lattice witnesses
 
+Import modules as `InvarGenT.Multi.*` (for example, `import InvarGenT.Multi.Size`) to use declarations in `InvarGenT.Lattice.Multi`.
+
 Can one tuple of terms meet every required comparison in every model of
 a premise? Each hidden index can have a different list of visible names.
 [Task.solve](Solve.lean) decides the question. It returns terms on success.
