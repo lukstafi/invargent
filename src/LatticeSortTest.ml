@@ -914,6 +914,43 @@ let tests = "LatticeSort" >::: [
                 ~printer:pr_formula [] more)
             [("e1", "f1", "g1", "h1"); ("h1", "f1", "g1", "e1")];
 
+          (* Distinct existential blocks (forall e20. exists v1. forall u. exists v2):
+             earlier v1 need not depend on later v2 as long as v2 witnesses the
+             compound and v1 carries no foreign restriction. *)
+          List.iter (fun (n1, n2) ->
+              let v1 = v n1 and v2 = v n2 and u_mid = v "e_mid" in
+              let rank_blk x =
+                if x = e20 then 0
+                else if x = v1 then 1
+                else if x = u_mid then 2
+                else if x = v2 then 3
+                else 4 in
+              let q_blk = make_q
+                  ~uni_v:(fun x -> x = e20 || x = u_mid)
+                  ~upward_of:(fun a b -> rank_blk a < rank_blk b && (a = e20 || a = u_mid))
+                  ~cmp_v:(fun a b ->
+                      let ra = rank_blk a and rb = rank_blk b in
+                      if ra < rb then Left_of
+                      else if ra > rb then Right_of
+                      else Same_quant) () in
+              let join_eq = eq (LVar e20) (join (LVar v1) (LVar v2)) in
+              let ans_j = run_local q_blk [
+                  (true, [], [], [join_eq]);
+                  (true, [], [join_eq], [leq (LVar v1) (c "A")]);
+                ] in
+              let _, more_j = N.abductive_holds q_blk ~bvs N.empty_state ans_j in
+              assert_equal ~msg:(Printf.sprintf "distinct-block join (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more_j;
+              let meet_eq = eq (LVar e20) (meet (LVar v1) (LVar v2)) in
+              let ans_m = run_local q_blk [
+                  (true, [], [], [meet_eq]);
+                  (true, [], [meet_eq], [leq (c "A") (LVar v1)]);
+                ] in
+              let _, more_m = N.abductive_holds q_blk ~bvs N.empty_state ans_m in
+              assert_equal ~msg:(Printf.sprintf "distinct-block meet (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more_m)
+            [("e1", "g1"); ("h1", "g1")];
+
           (* Foreign-universal controls: constrained local existentials fall back to bvs. *)
           let f = v "f" and u_for = v "e_u" in
           let q_for = make_q

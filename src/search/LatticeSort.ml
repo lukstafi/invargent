@@ -461,18 +461,16 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       let _, _, uppers =
         LatticeLogic.split_edges_on_var poset f (Lazy.force all_edges) in
       List.for_all (fun (lhs, rhs, _) -> lhs = Top && term_in_scope f rhs) uppers in
-    let check_join_var f =
+    let clear_join_var f =
       is_local_ex f && not (has_var_term f a) &&
-      term_in_scope f a && term_in_scope f b &&
       let lhs_edges =
         List.filter (fun (s, _, _) -> has_var_term f s) (Lazy.force all_edges) in
       let _, _, uppers = LatticeLogic.split_edges_on_var poset f lhs_edges in
       List.for_all (fun (lhs, rhs, _) ->
           term_in_scope f rhs && free_of_foreign rhs &&
           (lhs = Top || (term_in_scope f lhs && free_of_foreign lhs))) uppers in
-    let check_meet_var f =
+    let clear_meet_var f =
       is_local_ex f && not (has_var_term f b) &&
-      term_in_scope f a && term_in_scope f b &&
       let rhs_edges =
         List.filter (fun (_, t, _) -> has_var_term f t) (Lazy.force all_edges) in
       let _, lowers, _ = LatticeLogic.split_edges_on_var poset f rhs_edges in
@@ -480,24 +478,22 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
           term_in_scope f lhs && free_of_foreign lhs &&
           (rhs = Bot || (term_in_scope f rhs && free_of_foreign rhs))) lowers in
     (* Conservatively promote a compound join or meet goal only when at least
-       one variable in the compound term is an eligible local witness and every
-       other variable in it is either an eligible local witness or a fixed
-       in-scope parameter [bvs] (outside [nonparam_vars]). Requiring every
-       variable of the compound to be clear prevents any nested or
-       distributively equivalent disjunction from hiding a foreign restriction,
-       even when an eligible sibling carries its own in-scope bound. *)
+       one local existential in [t] is clear of foreign restrictions and has all
+       of [a] and [b] in scope, while every other variable in [t] is either a
+       clear local existential (possibly from an earlier existential block) or a
+       fixed in-scope parameter [bvs] (outside [nonparam_vars]). *)
     let is_param_bound v = VarSet.mem v bvs && not (VarSet.mem v nonparam_vars) in
-    let compound_witnessable ~eligible t =
+    let compound_witnessable ~clear t =
       let vs = fvs_term t in
-      VarSet.exists eligible vs &&
-      VarSet.for_all (fun v -> is_param_bound v || eligible v) vs in
+      VarSet.exists (fun f -> clear f && term_in_scope f a && term_in_scope f b) vs &&
+      VarSet.for_all (fun v -> is_param_bound v || clear v) vs in
     (match b with
      | LVar f -> check_lower f
-     | Join _ -> compound_witnessable ~eligible:check_join_var b
+     | Join _ -> compound_witnessable ~clear:clear_join_var b
      | _ -> false)
     || (match a with
      | LVar f -> check_upper f
-     | Meet _ -> compound_witnessable ~eligible:check_meet_var a
+     | Meet _ -> compound_witnessable ~clear:clear_meet_var a
      | _ -> false)
 
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =
