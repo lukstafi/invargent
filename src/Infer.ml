@@ -7745,7 +7745,7 @@ let make_entry_clash q ~next_arm_id ~own_prem parent_clash entry_guard =
           if unifies [clash] then None else Some (id, clash, entry_guard)
         | exception Contradiction _ -> None
 
-let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_brs =
+let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_brs =
   (* Validate each discharged dead arm as a unit after all [let] disjuncts
      have settled. Refuse unresolved local recursive
      calls and body obligations that specialize or escape universal
@@ -8173,6 +8173,13 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
         st_entry uncond_opens in
     let st_uncond =
       extend_state ~check_body:true st_assume uncond_body in
+    Option.iter (fun r ->
+        let count =
+          List.length st_uncond.obligations
+          + List.length st_uncond.ord_obligations
+          + List.length st_uncond.lat_obligations in
+        if count > !r then r := count)
+      dead_arm_obl_max;
     let sb_entry = st_entry.sb in
     (* [outer_facts] and [outer_obls] carry only non-sort equations; sort
        assumptions and obligations are carried once via [st_entry] so nested
@@ -8333,7 +8340,7 @@ let check_dead_arms q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_br
 
 (* FIXME: needs a rewrite or better description. *)
 let normalize_with_arms_inner ~allow_dead ~run_triggers ~project
-    ?(keep_notex=false) ~dead_hint q cn =
+    ?(keep_notex=false) ?dead_arm_obl_max ~dead_hint q cn =
   let unify ?sb cnj = solve ~use_quants:false ?sb q cnj in
   (* Accumulate every equality in [atoms] that stays consistent with [sb],
      decomposing matching type constructors and arrows so a clash in one field
@@ -8914,20 +8921,22 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project
   let brs, dsj_brs, (arms, inhabs) = loop (prepare_brs sol0) in
   assert (dsj_brs = []);
   if allow_dead && !dead_arm_brs <> [] then
-    check_dead_arms q ~bvs:!visible_bvs ~ordinary_let_bvs:!ordinary_let_bvs
+    check_dead_arms ?dead_arm_obl_max q ~bvs:!visible_bvs
+      ~ordinary_let_bvs:!ordinary_let_bvs
       ~chi_rec ~live_arm_brs:!live_arm_brs ~dead_arm_brs:!dead_arm_brs;
   (*[* Format.printf "normalize: done@\n%!"; *]*)
   let arms = List.map (fun (steps, prem, guard, lc) ->
       project steps prem, guard, lc) arms in
   exty_res_chi, brs, arms, inhabs
 
-let normalize_with_arms ?(allow_dead=not !nodeadcode) ?rigid_inhabs q cn =
+let normalize_with_arms ?(allow_dead=not !nodeadcode) ?rigid_inhabs
+    ?dead_arm_obl_max q cn =
   let project _ prem = prem in
   let dead_hint = ref false in
   try
     let exty_res_chi, brs, arms, inhabs =
       normalize_with_arms_inner ~project ~allow_dead
-        ~run_triggers:true ~dead_hint q cn in
+        ~run_triggers:true ?dead_arm_obl_max ~dead_hint q cn in
     Option.iter (fun r -> r := inhabs) rigid_inhabs;
     exty_res_chi, brs, arms
   with Contradiction _ as e ->

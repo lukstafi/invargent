@@ -876,6 +876,75 @@ let tests = "Infer" >::: [
                            Eqty (TVar y, str_t, loc)]);
                 ]) in
           assert_multi "live-shared z mismatch" cn);
+      "nested dead arms keep inherited obligation count constant" >:: (fun () ->
+          let s = tv "s" in
+          let clash = Eqty (TVar s, str_t, loc) in
+          let rec nest depth body =
+            if depth <= 0 then [], body
+            else
+              let si = tv ("s" ^ string_of_int depth) in
+              let vs, inner = nest (depth - 1) body in
+              si :: vs,
+              And [
+                A [Eqty (TVar si, bool_t, loc)];
+                Impl ([Eqty (TVar si, str_t, loc)], inner);
+              ] in
+          let measure_obls cn =
+            let peak = ref 0 in
+            let q, cn = prenexize cn in
+            ignore (normalize_with_arms ~allow_dead:true ~dead_arm_obl_max:peak q cn);
+            !peak in
+          let check_const label mk =
+            let shallow = measure_obls (mk 2) in
+            let deep = measure_obls (mk 12) in
+            assert_bool (label ^ ": expected positive obligation count") (shallow > 0);
+            assert_equal ~msg:(label ^ ": obligation count grew with nesting")
+              ~printer:string_of_int shallow deep in
+          (* Numeric obligation inside outer dead arm, inherited through nested dead arms. *)
+          let n = iv "n" and k = iv "k" in
+          check_const "numeric" (fun d ->
+              let svs, inner = nest d (A [Eqty (bool_t, bool_t, loc)]) in
+              Ex (VarSet.of_list (s :: n :: k :: svs),
+                  And [
+                    A [Eqty (TVar s, bool_t, loc)];
+                    Impl ([clash],
+                          And [
+                            A [eq (lin k) (lin n)];
+                            inner;
+                          ]);
+                  ]));
+          (* Order obligation inside outer dead arm, inherited through nested dead arms. *)
+          let ord_poset = match OrderDefs.build_poset [["P"; "Q"]] with
+            | Ok p -> p | Error msg -> assert_failure msg in
+          let o1 = VNam (Order_sort, "o1") and o2 = VNam (Order_sort, "o2") in
+          OrderDefs.with_order ord_poset (fun () ->
+              check_const "order" (fun d ->
+                  let svs, inner = nest d (A [Eqty (bool_t, bool_t, loc)]) in
+                  Ex (VarSet.of_list (s :: o1 :: o2 :: svs),
+                      And [
+                        A [Eqty (TVar s, bool_t, loc)];
+                        Impl ([clash],
+                              And [
+                                A [Terms.A (Order_atom (OrderDefs.Eq (OrderDefs.OVar o2, OrderDefs.OVar o1, loc)))];
+                                inner;
+                              ]);
+                      ])));
+          (* Lattice obligation inside outer dead arm, inherited through nested dead arms. *)
+          let lat_poset = match LatticeDefs.extend_poset LatticeDefs.empty_poset [["P"; "Q"]] with
+            | Ok p -> p | Error msg -> assert_failure msg in
+          let e1 = VNam (Lattice_sort, "e1") and e2 = VNam (Lattice_sort, "e2") in
+          LatticeDefs.with_lattice lat_poset (fun () ->
+              check_const "lattice" (fun d ->
+                  let svs, inner = nest d (A [Eqty (bool_t, bool_t, loc)]) in
+                  Ex (VarSet.of_list (s :: e1 :: e2 :: svs),
+                      And [
+                        A [Eqty (TVar s, bool_t, loc)];
+                        Impl ([clash],
+                              And [
+                                A [Terms.A (Lattice_atom (LatticeDefs.Eq (LatticeDefs.LVar e2, LatticeDefs.LVar e1, loc)))];
+                                inner;
+                              ]);
+                      ]))));
     ]);
 
   (* FIXME: write some very simple test -- verifiable by reading. *)
