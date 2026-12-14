@@ -71,3 +71,36 @@ module Linear : sig
   val project_cycle_rows : ?reduce:bool -> Defs.var_name list -> w list -> Defs.loc -> w list
   val project_cycle_domain : ?preserve_int:bool -> Defs.VarSet.t -> NumDefs.formula -> Defs.loc -> w list
 end
+
+(** Prototype LP redundancy reduction modes for {!NumLogic.solve_aux} pending rows (#29). *)
+type lp_reduce_mode =
+  | Scale_only
+  | Lp_pending
+  | Lp_with_ineqs
+
+type lp_reduce_stats = {
+  mutable calls : int;
+  mutable lp_queries : int;
+  mutable pivots : int;
+  mutable scale_dropped : int;
+  mutable witness_hits : int;
+  mutable lp_dropped_new : int;
+  mutable lp_dropped_old : int;
+  mutable budget_exhausted : int;
+}
+
+val make_lp_reduce_stats : unit -> lp_reduce_stats
+
+(** Build a pure per-region pending-row reducer for {!NumLogic.solve}.
+    When [allow_premise_key] returns [false] for a leading monomial [m],
+    stored and pending rows at level [m] are not propagated downward as
+    premises for smaller levels (preserving soundness when a caller filters
+    out keys after projection without eliminating them). *)
+val make_pending_reducer :
+  mode:lp_reduce_mode ->
+  pivot_budget:int ->
+  ?min_batch:int ->
+  ?allow_premise_key:(NumLogic.mon -> bool) ->
+  ?stats:lp_reduce_stats ->
+  unit ->
+  NumLogic.proj_reducer

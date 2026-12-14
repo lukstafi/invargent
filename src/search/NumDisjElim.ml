@@ -16,6 +16,8 @@ let preserve_only_target = false
 let excuse_case_by_common = false
 let abductive_disjelim = false
 let primary_only_target = true
+let disjelim_lp_pivot_budget = 200_000
+let disjelim_lp_min_batch = 4
 
 let w_complexity2 bvs (vars, cst, _) =
   let open Big_int in
@@ -173,6 +175,8 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                let holds w =
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
+           let dropped_after = VarSet.diff param_bvs preserved in
+           let allow_premise_key m = not (mon_has_any dropped_after m) in
            let regions = map_some
              (fun opti_subopti ->
                 try
@@ -183,12 +187,23 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                   let charge = match opti_subopti with
                     | [] -> ignore
                     | _ -> NumEnv.traced_row_charge env "disjelim.region" in
+                  (* Prune LP-redundant pending rows per split region, excluding
+                     keys in [param_bvs \ preserved] that [MonMap.filter] below
+                     discards without projecting out. *)
+                  let reduce_pending = match opti_subopti with
+                    | [] -> None
+                    | _ ->
+                      Some (NumLinear.make_pending_reducer
+                              ~mode:NumLinear.Lp_with_ineqs
+                              ~pivot_budget:disjelim_lp_pivot_budget
+                              ~min_batch:disjelim_lp_min_batch
+                              ~allow_premise_key ()) in
                   let eqs, ineqs, _, _ =
-                    solve ~charge ~eqs ~ineqs ~eqn:o_eqn ~ineqn:o_ineqn
-                      ~cmp_v ~cmp_w q.uni_v in
+                    solve ~charge ?reduce_pending ~eqs ~ineqs
+                      ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in
                   let cnj' = subst_w_formula ~cmp_v eqs prem in
                   let p_eqs, p_ineqs, p_optis, p_suboptis =
-                    solve ~charge ~cnj' ~cmp_v ~cmp_w q.uni_v in
+                    solve ~charge ?reduce_pending ~cnj' ~cmp_v ~cmp_w q.uni_v in
                   (* Simplify downto preserved variables. *)
                   let eqs = MonMap.filter
                       (fun m _ -> mon_all_in preserved m) eqs in

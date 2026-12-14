@@ -4622,6 +4622,208 @@ let tests = "NumLogic" >::: [
           ~used:6 ~limit:6 (run prem);
         ignore (assert_no_limit ~check ~limit:7 (run prem)));
 
+      "#29: LP pending-row reducer drops multi-row implications and respects stratification" >:: (fun () ->
+        let v name = VNam (Num_sort, name) in
+        let vx = v "x" and vy = v "y" and vw1 = v "w1" and vw2 = v "w2" and vz = v "z" in
+        let rank_of = function
+          | a when a = vx -> 0
+          | a when a = vy -> 1
+          | a when a = vw1 -> 2
+          | a when a = vw2 -> 3
+          | a when a = vz -> 4
+          | _ -> 5 in
+        let cmp_v a b =
+          let c = compare (rank_of a) (rank_of b) in
+          if c <> 0 then c else compare a b in
+        let cmp_m = cmp_mon cmp_v in
+        let cmp_w = order_rows cmp_v in
+        let rows_of s =
+          let _, leqs, _, _ = split_flatten ~cmp_v (numeric_formula s) in
+          List.sort cmp_w leqs in
+        let cand = rows_of "w1 + w2 ≤ 2 y" in
+        let prems = rows_of "w1 ≤ y ∧ w2 ≤ y" in
+        (* Scale-only single-row dominance keeps multi-row consequence. *)
+        let r_scale = NumLinear.make_pending_reducer ~mode:NumLinear.Scale_only ~pivot_budget:10_000 () in
+        let new_s, _ = r_scale ~cmp_m MonMap.empty cand prems in
+        assert_equal ~printer:string_of_int 1 (List.length new_s);
+        (* LP modes drop w1 + w2 <= 2 y given w1 <= y and w2 <= y. *)
+        List.iter (fun mode ->
+            let stats = NumLinear.make_lp_reduce_stats () in
+            let r = NumLinear.make_pending_reducer ~mode ~pivot_budget:10_000 ~stats () in
+            let new', old' = r ~cmp_m MonMap.empty cand prems in
+            assert_equal ~printer:string_of_int 0 (List.length new');
+            assert_equal ~printer:string_of_int 2 (List.length old');
+            assert_bool "LP recorded dropped incoming row" (stats.lp_dropped_new = 1);
+            (* Dropping either premise makes w1 + w2 <= 2 y survive. *)
+            let new_w1, _ = r ~cmp_m MonMap.empty cand (rows_of "w1 ≤ y") in
+            let new_w2, _ = r ~cmp_m MonMap.empty cand (rows_of "w2 ≤ y") in
+            assert_equal ~printer:string_of_int 1 (List.length new_w1);
+            assert_equal ~printer:string_of_int 1 (List.length new_w2))
+          [NumLinear.Lp_pending; NumLinear.Lp_with_ineqs];
+        (* Stratification: bounds stored under x < y must never prune y <= z. *)
+        let _, ineqs_xy, _, _ =
+          solve ~cnj:(numeric_formula "y ≤ x ∧ x ≤ z") ~cmp_v ~cmp_w (fun _ -> false) in
+        let ineqs_only_x = MonMap.filter (fun m _ -> m = Coord.of_var vx) ineqs_xy in
+        let r_strat = NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:10_000 () in
+        let new_yz, _ = r_strat ~cmp_m ineqs_only_x (rows_of "y ≤ z") [] in
+        assert_equal ~printer:string_of_int 1 (List.length new_yz);
+        (* allow_premise_key: excluding y prevents ineqs[y] from pruning x <= z. *)
+        let _, ineqs_xz, _, _ =
+          solve ~cnj:(numeric_formula "x ≤ y ∧ y ≤ z") ~cmp_v ~cmp_w (fun _ -> false) in
+        let r_excl =
+          NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:10_000
+            ~allow_premise_key:(fun m -> m <> Coord.of_var vy) () in
+        (* Strip x <= z from ineqs_xz[x] if trans_affine added it, leaving x <= y at x and y <= z at y. *)
+        let ineqs_chain =
+          MonMap.mapi (fun m (wl, wr) ->
+              if m = Coord.of_var vx then
+                wl, CombMap.filter (fun mons _ -> mons = [Coord.of_var vy, !/1]) wr
+              else wl, wr) ineqs_xz in
+        let new_excl, _ = r_excl ~cmp_m ineqs_chain (rows_of "x ≤ z") [] in
+        assert_equal ~printer:string_of_int 1 (List.length new_excl);
+        let r_allow =
+          NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs ~pivot_budget:10_000 () in
+        let new_allow, _ = r_allow ~cmp_m ineqs_chain (rows_of "x ≤ z") [] in
+        assert_equal ~printer:string_of_int 0 (List.length new_allow));
+
+      "#29: LP pending-row reducer cuts downstream projection pairings under tight row limit" >:: (fun () ->
+        let v name = VNam (Num_sort, name) in
+        let vx = v "x" and vy = v "y" and vw1 = v "w1" and vw2 = v "w2"
+        and vz1 = v "z1" and vz2 = v "z2" and vz3 = v "z3" in
+        let rank_of = function
+          | a when a = vx -> 0
+          | a when a = vy -> 1
+          | a when a = vw1 -> 2
+          | a when a = vw2 -> 3
+          | a when a = vz1 -> 4
+          | a when a = vz2 -> 5
+          | a when a = vz3 -> 6
+          | _ -> 7 in
+        let cmp_v a b =
+          let c = compare (rank_of a) (rank_of b) in
+          if c <> 0 then c else compare a b in
+        let cmp_w = order_rows cmp_v in
+        let cnj =
+          numeric_formula "w1 + w2 ≤ 2 x ∧ x ≤ y ∧ w1 ≤ y ∧ w2 ≤ y ∧ y ≤ z1 ∧ y ≤ z2 ∧ y ≤ z3" in
+        let count_solve ?reduce_pending ?limit () =
+          let used = ref 0 in
+          let charge =
+            match limit with
+            | None -> fun n -> used := !used + n
+            | Some lim ->
+              let ch = row_charge (Some lim) in
+              fun n -> used := !used + n; ch n in
+          let sol = solve ~charge ?reduce_pending ~cnj ~cmp_v ~cmp_w (fun _ -> false) in
+          !used, sol in
+        let base_rows, base_sol = count_solve () in
+        List.iter (fun mode ->
+            let reducer () =
+              NumLinear.make_pending_reducer ~mode ~pivot_budget:10_000 () in
+            let lp_rows, lp_sol = count_solve ~reduce_pending:(reducer ()) () in
+            assert_bool
+              (Printf.sprintf "expected LP rows (%d) < baseline rows (%d)" lp_rows base_rows)
+              (lp_rows < base_rows);
+            (* Negative control: baseline exhausts [lp_rows], while LP succeeds. *)
+            assert_raises (Projection_limit Rows) (fun () ->
+                ignore (count_solve ~limit:lp_rows ()));
+            ignore (count_solve ~reduce_pending:(reducer ()) ~limit:lp_rows ());
+            (* Mutual implication of solved polyhedra. *)
+            let f_base = ans_to_num_formula base_sol in
+            let f_lp = ans_to_num_formula lp_sol in
+            assert_bool "baseline implies LP result"
+              (implies_cnj (satisfiable_exn f_base) f_lp);
+            assert_bool "LP result implies baseline"
+              (implies_cnj (satisfiable_exn f_lp) f_base))
+          [NumLinear.Lp_pending; NumLinear.Lp_with_ineqs]);
+
+      "#29: LP pending-row reducer soundness, boundaries, fuel fallback, and fresh IDs" >:: (fun () ->
+        let v name = VNam (Num_sort, name) in
+        let vx = v "x" and vy = v "y" and vw1 = v "w1" and vw2 = v "w2" and vz = v "z" in
+        let rank_of = function
+          | a when a = vx -> 0
+          | a when a = vy -> 1
+          | a when a = vw1 -> 2
+          | a when a = vw2 -> 3
+          | a when a = vz -> 4
+          | _ -> 5 in
+        let cmp_v a b =
+          let c = compare (rank_of a) (rank_of b) in
+          if c <> 0 then c else compare a b in
+        let cmp_m = cmp_mon cmp_v in
+        let cmp_w = order_rows cmp_v in
+        let rows_of s =
+          let _, leqs, _, _ = split_flatten ~cmp_v (numeric_formula s) in
+          List.sort cmp_w leqs in
+        let mk_reducer ?(pivot_budget = 10_000) ?stats () =
+          NumLinear.make_pending_reducer ~mode:NumLinear.Lp_with_ineqs
+            ~pivot_budget ?stats () in
+        (* Positive scalar duplicates and strictly tighter incoming row. *)
+        let r = mk_reducer () in
+        let new1, old1 = r ~cmp_m MonMap.empty (rows_of "2 w1 ≤ 2 y") (rows_of "w1 ≤ y") in
+        assert_equal ~printer:string_of_int 0 (List.length new1);
+        assert_equal ~printer:string_of_int 1 (List.length old1);
+        let new2, old2 = r ~cmp_m MonMap.empty (rows_of "2 w1 + 4 ≤ 2 y") (rows_of "w1 + 1 ≤ y") in
+        assert_equal ~printer:string_of_int 1 (List.length new2);
+        assert_equal ~printer:string_of_int 0 (List.length old2);
+        (* Back-pruning: incoming strong premises drop weaker pending row. *)
+        let new3, old3 = r ~cmp_m MonMap.empty (rows_of "w1 ≤ y ∧ w2 ≤ y") (rows_of "w1 + w2 ≤ 2 y") in
+        assert_equal ~printer:string_of_int 2 (List.length new3);
+        assert_equal ~printer:string_of_int 0 (List.length old3);
+        (* Implicit equalities survive LP reduction. *)
+        let eq_cnj = numeric_formula "x ≤ y ∧ y ≤ z ∧ z ≤ x" in
+        let eqs_lp, _, _, _ =
+          solve ~reduce_pending:(mk_reducer ()) ~cnj:eq_cnj ~cmp_v ~cmp_w (fun _ -> false) in
+        assert_equal ~printer:string_of_int 2 (MonMap.cardinal eqs_lp);
+        (* Fractional coefficients and unbounded directions stay equivalent. *)
+        let frac_cnj = numeric_formula "(1/3) x + (1/2) y ≤ 1 ∧ w1 ≤ x ∧ y ≤ w2 ∧ w1 + w2 ≤ 2 z" in
+        let base_sol = solve ~cnj:frac_cnj ~cmp_v ~cmp_w (fun _ -> false) in
+        let lp_sol =
+          solve ~reduce_pending:(mk_reducer ()) ~cnj:frac_cnj ~cmp_v ~cmp_w (fun _ -> false) in
+        assert_bool "base implies lp (fractional/unbounded)"
+          (implies_cnj (satisfiable_exn (ans_to_num_formula base_sol))
+             (ans_to_num_formula lp_sol));
+        assert_bool "lp implies base (fractional/unbounded)"
+          (implies_cnj (satisfiable_exn (ans_to_num_formula lp_sol))
+             (ans_to_num_formula base_sol));
+        (* Contradictory system still raises Contradiction. *)
+        let contra_cnj = numeric_formula "w1 ≤ y ∧ w2 ≤ y ∧ 2 y + 1 ≤ w1 + w2" in
+        assert_bool "contradiction still raised"
+          (try ignore (solve ~reduce_pending:(mk_reducer ()) ~cnj:contra_cnj
+                         ~cmp_v ~cmp_w (fun _ -> false)); false
+           with Terms.Contradiction _ -> true);
+        (* Fuel exhaustion retains unresolved candidates conservatively. *)
+        let low_stats = NumLinear.make_lp_reduce_stats () in
+        let r_low = mk_reducer ~pivot_budget:1 ~stats:low_stats () in
+        let new_low, _ = r_low ~cmp_m MonMap.empty (rows_of "w1 + w2 ≤ 2 y") (rows_of "w1 ≤ y ∧ w2 ≤ y") in
+        assert_equal ~printer:string_of_int 1 (List.length new_low);
+        assert_bool "exhaustion recorded" (low_stats.budget_exhausted > 0);
+        (* strict:true and round_int:true bypass reduce_pending. *)
+        let strict_stats = NumLinear.make_lp_reduce_stats () in
+        let eqs0, ineqs0, _, _ =
+          solve ~cnj:(numeric_formula "x ≤ 0") ~cmp_v ~cmp_w (fun _ -> false) in
+        assert_bool "strict mode still refutes x <= 0 and -x < 0"
+          (try ignore (solve ~strict:true ~reduce_pending:(mk_reducer ~stats:strict_stats ())
+                         ~eqs:eqs0 ~ineqs:ineqs0 ~ineqn:(rows_of "0 ≤ x")
+                         ~cmp_v ~cmp_w (fun _ -> false)); false
+           with Terms.Contradiction _ -> true);
+        assert_equal ~printer:string_of_int 0 strict_stats.calls;
+        let round_stats = NumLinear.make_lp_reduce_stats () in
+        ignore (solve ~round_int:true ~reduce_pending:(mk_reducer ~stats:round_stats ())
+                  ~cnj:(numeric_formula "2 n ≤ 1 ∧ m ≤ n ∧ n ≤ k")
+                  ~cmp_v ~cmp_w (fun _ -> false));
+        assert_equal ~printer:string_of_int 0 round_stats.calls;
+        (* Nonlinear rows pass through untouched. *)
+        let nonlin = rows_of "x * y ≤ 0" in
+        let new_nl, old_nl =
+          (mk_reducer ()) ~cmp_m MonMap.empty nonlin (rows_of "x ≤ 0 ∧ y ≤ 0") in
+        assert_equal ~printer:string_of_int 1 (List.length new_nl);
+        assert_equal ~printer:string_of_int 2 (List.length old_nl);
+        (* Fresh identifier counter is preserved across LP calls. *)
+        let before = Terms.preserving_fresh_ids (fun () -> Terms.fresh_num_var ()) in
+        ignore ((mk_reducer ()) ~cmp_m MonMap.empty (rows_of "w1 + w2 ≤ 2 y") (rows_of "w1 ≤ y ∧ w2 ≤ y"));
+        let after = Terms.preserving_fresh_ids (fun () -> Terms.fresh_num_var ()) in
+        assert_equal before after);
+
       "zero extrema charge nothing even when search_max_rows is zero" >:: (fun () ->
         let vx = mk_var "x" 0 in
         let linear = [Leq (Lin (1, 1, vx), Cst (5, 1), dummy_loc)] in

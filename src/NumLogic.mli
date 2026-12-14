@@ -497,6 +497,13 @@ type quant_viol_response =
   | Ignore_viol
 type num_solution = w_subst * ineqs * optis * suboptis
 
+type proj_reducer =
+  cmp_m:(mon -> mon -> int) ->
+  ineqs ->
+  w list ->
+  w list ->
+  w list * w list
+
 (** Solve through the last implicit equality. The results are the solved
     state, input equations and inequalities after substitution, implicit
     equations, quantifier violations and bounds supplied by extrema. *)
@@ -505,6 +512,7 @@ val solve_get_eqn :
   ?round_int:bool ->
   ?strict:bool ->
   ?charge:(int -> unit) ->
+  ?reduce_pending:proj_reducer ->
   ?eqs:w_subst ->
   ?ineqs:ineqs ->
   ?eqs':w_subst ->
@@ -523,6 +531,7 @@ val solve :
   ?round_int:bool ->
   ?strict:bool ->
   ?charge:(int -> unit) ->
+  ?reduce_pending:proj_reducer ->
   ?eqs:w_subst ->
   ?ineqs:ineqs ->
   ?eqs':w_subst ->

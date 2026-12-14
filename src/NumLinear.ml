@@ -583,3 +583,299 @@ module Linear = struct
   let project_cycle_domain ?preserve_int hidden domain loc =
     project_cycle_domain ?preserve_int hidden domain loc
 end
+
+type lp_reduce_mode =
+  | Scale_only
+  | Lp_pending
+  | Lp_with_ineqs
+
+type lp_reduce_stats = {
+  mutable calls : int;
+  mutable lp_queries : int;
+  mutable pivots : int;
+  mutable scale_dropped : int;
+  mutable witness_hits : int;
+  mutable lp_dropped_new : int;
+  mutable lp_dropped_old : int;
+  mutable budget_exhausted : int;
+}
+
+let make_lp_reduce_stats () = {
+  calls = 0;
+  lp_queries = 0;
+  pivots = 0;
+  scale_dropped = 0;
+  witness_hits = 0;
+  lp_dropped_new = 0;
+  lp_dropped_old = 0;
+  budget_exhausted = 0;
+}
+
+exception Lp_budget_exhausted
+
+type tagged_lin = {
+  idx : int;
+  is_new : bool;
+  lin : CycleLinear.w;
+  norm_vs : (var_name * num) list;
+  norm_c : num;
+}
+
+let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
+    ?(allow_premise_key = fun _ -> true) ?stats () =
+  let budget = ref pivot_budget in
+  let stats = match stats with Some s -> s | None -> make_lp_reduce_stats () in
+  let lp_count = ref 0 in
+  let pivot n =
+    stats.pivots <- stats.pivots + n;
+    budget := !budget - n;
+    if !budget <= 0 then raise Lp_budget_exhausted in
+  let lead_mon (mons, _, _) =
+    match mons with (m, _) :: _ -> Some m | [] -> None in
+  let to_tagged ~is_new idx w =
+    match lead_mon w with
+    | None -> None
+    | Some m ->
+      try
+        let lin = CycleLinear.norm_w ~cmp_v:state_cmp_v (CycleLinear.lin_of_w w) in
+        match lin with
+        | [], _, _ -> None
+        | _ ->
+          let norm_vs, norm_c, _ = normalize_cycle_row lin in
+          Some (m, { idx; is_new; lin; norm_vs; norm_c })
+      with Not_found -> None in
+  let ineqs_lin_by_mon ineqs =
+    MonMap.fold (fun m (wl, wr) acc ->
+        if not (allow_premise_key m) then acc else
+        match Coord.as_var m with
+        | None -> acc
+        | Some v ->
+          let add_side ~is_lhs af rows =
+            CombMap.fold (fun mons (cst, lc) rows ->
+                try
+                  let vs, c, lc = CycleLinear.lin_of_w (mons, cst, lc) in
+                  let row =
+                    if is_lhs then
+                      CycleLinear.norm_w ~cmp_v:state_cmp_v ((v, !/(-1)) :: vs, c, lc)
+                    else
+                      let vs', c', lc' = CycleLinear.mult !/(-1) (vs, c, lc) in
+                      CycleLinear.norm_w ~cmp_v:state_cmp_v ((v, !/1) :: vs', c', lc') in
+                  match row with [], _, _ -> rows | _ -> row :: rows
+                with Not_found -> rows) af rows in
+          let rows = add_side ~is_lhs:true wl (add_side ~is_lhs:false wr []) in
+          if rows = [] then acc else MonMap.add m rows acc)
+      ineqs MonMap.empty in
+  fun ~cmp_m ineqs more_ineqn ineqn ->
+    if more_ineqn = [] ||
+       List.length more_ineqn + List.length ineqn < min_batch
+    then more_ineqn, ineqn
+    else (
+      stats.calls <- stats.calls + 1;
+      let n_new = List.length more_ineqn in
+      let n_old = List.length ineqn in
+      let keep_new = Array.make n_new true in
+      let keep_old = Array.make n_old true in
+      let new_by_m = ref MonMap.empty in
+      let old_by_m = ref MonMap.empty in
+      let add_group tbl m item =
+        let prev = try MonMap.find m !tbl with Not_found -> [] in
+        tbl := MonMap.add m (item :: prev) !tbl in
+      List.iteri (fun i w ->
+          match to_tagged ~is_new:true i w with
+          | None -> ()
+          | Some (m, item) -> add_group new_by_m m item) more_ineqn;
+      List.iteri (fun i w ->
+          match to_tagged ~is_new:false i w with
+          | None -> ()
+          | Some (m, item) -> add_group old_by_m m item) ineqn;
+      let ineqs_by_m =
+        if mode = Lp_with_ineqs then ineqs_lin_by_mon ineqs else MonMap.empty in
+      (* Collect all distinct levels and sort descending in cmp_m. *)
+      let all_keys =
+        let add_keys tbl acc =
+          MonMap.fold (fun m _ acc -> MonMap.add m () acc) tbl acc in
+        let merged =
+          add_keys !new_by_m (add_keys !old_by_m (add_keys ineqs_by_m MonMap.empty)) in
+        MonMap.fold (fun m _ acc -> m :: acc) merged [] in
+      let levels_desc = List.sort (fun a b -> cmp_m b a) all_keys in
+      let ctx_lin = ref [] in
+      let ctx_changed = ref false in
+      let drop_item item =
+        if item.is_new then keep_new.(item.idx) <- false
+        else keep_old.(item.idx) <- false in
+      let tier0_dedup fixed_rows old_items new_items =
+        let open CycleLinear in
+        let fixed_idx =
+          List.fold_left (fun idx row ->
+              let nvs, nc, _ = normalize_cycle_row row in
+              match CombMap.find_opt nvs idx with
+              | Some c when c >=/ nc -> idx
+              | _ -> CombMap.add nvs nc idx)
+            CombMap.empty fixed_rows in
+        (* Best constant per direction among surviving old rows. *)
+        let old_best = ref CombMap.empty in
+        List.iter (fun item ->
+            match CombMap.find_opt item.norm_vs fixed_idx with
+            | Some fc when fc >=/ item.norm_c ->
+              drop_item item;
+              stats.scale_dropped <- stats.scale_dropped + 1
+            | _ ->
+              match CombMap.find_opt item.norm_vs !old_best with
+              | Some prev when prev.norm_c >=/ item.norm_c ->
+                drop_item item;
+                stats.scale_dropped <- stats.scale_dropped + 1
+              | Some prev ->
+                drop_item prev;
+                stats.scale_dropped <- stats.scale_dropped + 1;
+                old_best := CombMap.add item.norm_vs item !old_best
+              | None ->
+                old_best := CombMap.add item.norm_vs item !old_best)
+          old_items;
+        let new_best = ref CombMap.empty in
+        List.iter (fun item ->
+            match CombMap.find_opt item.norm_vs fixed_idx with
+            | Some fc when fc >=/ item.norm_c ->
+              drop_item item;
+              stats.scale_dropped <- stats.scale_dropped + 1
+            | _ ->
+              match CombMap.find_opt item.norm_vs !old_best with
+              | Some prev when prev.norm_c >=/ item.norm_c ->
+                drop_item item;
+                stats.scale_dropped <- stats.scale_dropped + 1
+              | Some prev ->
+                (* New row strictly tightens an existing pending row. *)
+                drop_item prev;
+                stats.scale_dropped <- stats.scale_dropped + 1;
+                old_best := CombMap.remove item.norm_vs !old_best;
+                new_best := CombMap.add item.norm_vs item !new_best
+              | None ->
+                match CombMap.find_opt item.norm_vs !new_best with
+                | Some prev when prev.norm_c >=/ item.norm_c ->
+                  drop_item item;
+                  stats.scale_dropped <- stats.scale_dropped + 1
+                | Some prev ->
+                  drop_item prev;
+                  stats.scale_dropped <- stats.scale_dropped + 1;
+                  new_best := CombMap.add item.norm_vs item !new_best
+                | None ->
+                  new_best := CombMap.add item.norm_vs item !new_best)
+          new_items;
+        let old_surv =
+          List.filter (fun item -> keep_old.(item.idx)) old_items in
+        let new_surv =
+          List.filter (fun item -> keep_new.(item.idx)) new_items in
+        old_surv, new_surv in
+      let lp_filter_batch premises items =
+        if items = [] || premises = [] || !budget <= 0 then items
+        else
+          Terms.preserving_fresh_ids (fun () ->
+              let before_lp = !lp_count in
+              let res =
+                try
+                  match cycle_point ~pivot premises with
+                  | None -> items
+                  | Some base_pt ->
+                    let ce_check =
+                      cycle_entails_counterexample ~lp_count ~pivot premises dummy_loc in
+                    let witnesses = ref [base_pt] in
+                    let witness_count = ref 1 in
+                    let rec loop acc = function
+                      | [] -> List.rev acc
+                      | item :: rest ->
+                        if List.exists (fun pt -> eval_w pt item.lin >/ !/0) !witnesses then (
+                          stats.witness_hits <- stats.witness_hits + 1;
+                          loop (item :: acc) rest)
+                        else
+                          match ce_check item.lin with
+                          | None ->
+                            drop_item item;
+                            stats.lp_dropped_new <- stats.lp_dropped_new + 1;
+                            loop acc rest
+                          | Some ce ->
+                            if !witness_count < 32 then (
+                              let pt = witness_point base_pt ce item.lin in
+                              witnesses := pt :: !witnesses;
+                              incr witness_count);
+                            loop (item :: acc) rest in
+                    loop [] items
+                with Lp_budget_exhausted ->
+                  stats.budget_exhausted <- stats.budget_exhausted + 1;
+                  List.filter (fun item ->
+                      if item.is_new then keep_new.(item.idx) else keep_old.(item.idx))
+                    items in
+              stats.lp_queries <- stats.lp_queries + (!lp_count - before_lp);
+              res) in
+      let lp_prune_subset fixed_rows items =
+        if items = [] || !budget <= 0 then items
+        else
+          Terms.preserving_fresh_ids (fun () ->
+              let before_lp = !lp_count in
+              let res =
+                let rec take kept = function
+                  | [] -> List.rev kept
+                  | item :: rest ->
+                    let others =
+                      fixed_rows @
+                      List.rev_map (fun x -> x.lin) kept @
+                      List.map (fun x -> x.lin) rest in
+                    if others = [] then take (item :: kept) rest
+                    else
+                      try
+                        let ce =
+                          cycle_entails_counterexample ~lp_count ~pivot others dummy_loc item.lin in
+                        match ce with
+                        | None ->
+                          drop_item item;
+                          if item.is_new then
+                            stats.lp_dropped_new <- stats.lp_dropped_new + 1
+                          else
+                            stats.lp_dropped_old <- stats.lp_dropped_old + 1;
+                          take kept rest
+                        | Some _ -> take (item :: kept) rest
+                      with Lp_budget_exhausted ->
+                        stats.budget_exhausted <- stats.budget_exhausted + 1;
+                        List.rev_append kept (item :: rest) in
+                take [] items in
+              stats.lp_queries <- stats.lp_queries + (!lp_count - before_lp);
+              res) in
+      List.iter (fun m ->
+          let ineqs_L = try MonMap.find m ineqs_by_m with Not_found -> [] in
+          let old_L =
+            List.rev (try MonMap.find m !old_by_m with Not_found -> []) in
+          let new_L =
+            List.rev (try MonMap.find m !new_by_m with Not_found -> []) in
+          let fixed_L = ineqs_L @ !ctx_lin in
+          let old_surv, new_surv = tier0_dedup ineqs_L old_L new_L in
+          let old_surv, new_surv =
+            if mode = Scale_only || (new_surv = [] && not !ctx_changed) then
+              old_surv, new_surv
+            else
+              let old_lin = List.map (fun x -> x.lin) old_surv in
+              let premises = fixed_L @ old_lin in
+              let new_surv = lp_filter_batch premises new_surv in
+              if new_surv = [] && not !ctx_changed then old_surv, []
+              else
+                (* If multiple new rows survived, prune mutual redundancy among
+                   them first; a singleton survivor is already non-redundant
+                   against [fixed_L @ old_lin]. Then back-prune [old_surv]. *)
+                let new_surv' =
+                  match new_surv with
+                  | [] | [_] -> new_surv
+                  | _ -> lp_prune_subset (fixed_L @ old_lin) new_surv in
+                let new_lin' = List.map (fun x -> x.lin) new_surv' in
+                let old_surv' = lp_prune_subset (fixed_L @ new_lin') old_surv in
+                old_surv', new_surv' in
+          if allow_premise_key m then (
+            if new_surv <> [] then ctx_changed := true;
+            let added =
+              ineqs_L @
+              List.map (fun x -> x.lin) new_surv @
+              List.map (fun x -> x.lin) old_surv in
+            ctx_lin := List.rev_append added !ctx_lin))
+        levels_desc;
+      let filter_arr keep rows =
+        let rec loop i acc = function
+          | [] -> List.rev acc
+          | x :: xs -> loop (i + 1) (if keep.(i) then x :: acc else acc) xs in
+        loop 0 [] rows in
+      filter_arr keep_new more_ineqn, filter_arr keep_old ineqn)
