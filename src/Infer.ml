@@ -1126,6 +1126,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | Lam (_, [One _, [], Hole (Cases _, _)], _)
     | ExLam (_, [One _, [], Hole (Cases _, _)], _) -> true
     | _ -> false in
+  let builtin_progseq_scheme = List.assoc builtin_progseq builtin_gamma in
+  let is_unshadowed_progseq gamma fn =
+    fn = builtin_progseq
+    && (try List.assoc builtin_progseq gamma == builtin_progseq_scheme
+        with Not_found -> false) in
   let next_oe_id = ref 0 in
   let next_hole_id = ref 0 in
   let oe_empty = { oe_id = 0; oe_fvs = []; oe_lo = max_int; oe_hi = 0; oe_kind = Oe_cns [] } in
@@ -1159,7 +1164,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let fvs = merge_fvs (List.map arm_fvs (arms @ shadowed_arms)) in
           let all_oes = List.concat_map arm_oes (arms @ shadowed_arms) in
           fvs, merge_range all_oes
-        | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+        | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
           inner.oe_fvs, (inner.oe_lo, inner.oe_hi) in
       { oe_id = !next_oe_id; oe_fvs; oe_lo; oe_hi; oe_kind }
     end in
@@ -1181,13 +1186,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         List.fold_left (fun acc arm ->
             List.fold_left collect_all_holes acc (arm_oes arm))
           acc (arms @ shadowed_arms)
-      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
         collect_all_holes acc inner in
   let rec unwrap_lam prefix oe =
     match oe.oe_kind with
     | Oe_lam (_, arms, shadowed_arms) -> Some (prefix, oe.oe_id, arms, shadowed_arms)
     | Oe_seq (es, Some ret) -> unwrap_lam (es @ prefix) ret
-    | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) -> unwrap_lam prefix inner
+    | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) -> unwrap_lam prefix inner
     | _ -> None in
   let add_per_arm path h per_arm =
     let rec insert = function
@@ -1207,7 +1212,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         Option.fold ~none:acc ~some:(split_arg_holes path acc) ret
       | Oe_bag es ->
         List.fold_left (split_arg_holes path) (direct, per_arm, crossed) es
-      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
         split_arg_holes path (direct, per_arm, crossed) inner
       | Oe_let (_, _, rhs, body, has_prem) ->
         let acc = split_arg_holes path (direct, per_arm, crossed) rhs in
@@ -1264,13 +1269,22 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let acc = List.fold_left add_id [] direct in
     let acc = List.fold_left (fun a (_, hs) -> List.fold_left add_id a hs) acc per_arm in
     List.fold_left add_id acc crossed in
-  let wrap_arg_scope known_ids arg =
+  let wrap_arg_scope ?(scope_kind = Ordinary_scope) known_ids arg =
     match arg.oe_kind with
     | Oe_cns _ | Oe_abort | Oe_hole _ -> arg
-    | _ -> mk_oe (Oe_arg_scope (known_ids, arg)) in
+    | _ -> mk_oe (Oe_arg_scope (known_ids, scope_kind, arg)) in
   let wrap_attach_parts direct per_arm crossed oe =
     if direct = [] && per_arm = [] && crossed = [] then oe
-    else mk_oe (Oe_attach (direct, per_arm, crossed, oe)) in
+    else begin
+      (* Any hole syntactically attached to an [App] or [Cons] cannot bypass a
+         sequencing frame, since an enclosing partial application could still
+         drop its requirements. *)
+      let disqualify h = h.hole_seq_eligible := false in
+      List.iter disqualify direct;
+      List.iter (fun (_, hs) -> List.iter disqualify hs) per_arm;
+      List.iter disqualify crossed;
+      mk_oe (Oe_attach (direct, per_arm, crossed, oe))
+    end in
   let wrap_attach arg_oes oe =
     let direct, per_arm, crossed = split_arg_list arg_oes in
     wrap_attach_parts direct per_arm crossed oe in
@@ -1480,6 +1494,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
+            hole_seq_eligible = ref true;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1488,6 +1503,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | App (e1, e2, loc) ->
       let a = fresh_typ_var () in
       let ta = TVar a in
+      let is_progseq =
+        not in_app_spine
+        && match e1 with
+        | App (Var (f, _), _, _) -> is_unshadowed_progseq gamma f
+        | _ -> false in
       (*[* Format.printf "constr_gen_expr: App=@\n%a@\n%!"
         pr_uexpr e; *]*)
       let ((cn1, e1), oe1), ((cn2, e2), oe2) =
@@ -1511,19 +1531,35 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let fn = aux_in scope ?operator ~call ~in_app_spine:e1_in_spine
               gamma (Fun (ta, t)) e1 in
           fn, aux gamma ta e2 in
-      let oe = mk_oe (Oe_app (oe1, oe2)) in
       let oe =
         if holes <> None && not in_app_spine then
-          let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
-          let known_ids = known_target_ids direct per_arm crossed in
-          let rec wrap_spine_args e =
-            match e.oe_kind with
-            | Oe_app (f, a) ->
-              { e with oe_kind = Oe_app (wrap_spine_args f, wrap_arg_scope known_ids a) }
-            | _ -> e in
-          let oe = wrap_spine_args oe in
-          wrap_attach_parts direct per_arm crossed oe
-        else oe in
+          let finish_app oe direct per_arm crossed =
+            let known_ids = known_target_ids direct per_arm crossed in
+            let rec wrap_spine_args e =
+              match e.oe_kind with
+              | Oe_app (f, a) ->
+                { e with oe_kind = Oe_app (wrap_spine_args f, wrap_arg_scope known_ids a) }
+              | _ -> e in
+            wrap_attach_parts direct per_arm crossed (wrap_spine_args oe) in
+          match is_progseq, oe1.oe_kind with
+          | true, Oe_app (head, a1) ->
+            let direct, per_arm, crossed = split_arg_list [a1; oe2] in
+            if direct = [] && per_arm = [] && crossed = [] then
+              (* Non-operator saturated unshadowed [e1; e2] with no syntactic
+                 targets carries no precondition; lowering to [Oe_seq] avoids
+                 treating [builtin_progseq] as an opaque callee while keeping
+                 [Oe_arg_scope] frames ([Seq_discard_scope] on [a1],
+                 [Seq_tail_scope] on [oe2]) that allow only eligible unattached
+                 guard holes in unused-result position. *)
+              mk_oe (Oe_seq ([head; wrap_arg_scope ~scope_kind:Seq_discard_scope [] a1],
+                             Some (wrap_arg_scope ~scope_kind:Seq_tail_scope [] oe2)))
+            else
+              finish_app (mk_oe (Oe_app (oe1, oe2))) direct per_arm crossed
+          | _ ->
+            let oe = mk_oe (Oe_app (oe1, oe2)) in
+            let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
+            finish_app oe direct per_arm crossed
+        else mk_oe (Oe_app (oe1, oe2)) in
       let notex =
         (* Let a split request on an existential scrutinee reach [hole_reports]
            so it can explain that the package must be opened with [let] first;
@@ -1580,6 +1616,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
+            hole_seq_eligible = ref false;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1913,6 +1950,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
+            hole_seq_eligible = ref true;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)

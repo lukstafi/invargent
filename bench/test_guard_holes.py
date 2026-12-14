@@ -43,6 +43,27 @@ test (match 0 with _ when 0 <= 1 -> True | _ -> True)
         site, = gh.probe("baseline", ROW, MAXIMUM)
         self.assertEqual(gh.evaluate_site(ROW, MAXIMUM, site), ("accepted", "b <= a", None))
 
+    def test_sequenced_local_closure_recovery_and_refusal(self):
+        hdr = 'external let need_pos : ∀k[1 ≤ k]. Integer k → () = "fun _ -> ()"\n'
+        recovered = (hdr + """let f : ∀n. Integer n → Integer 0 = fun x ->
+  ();
+  let rec g : ∀k. Integer k → () = fun k ->
+    if 1 <= k then need_pos k else () in
+  g x; 0
+""").encode()
+        site, = gh.probe("baseline", ROW, recovered)
+        self.assertEqual(gh.evaluate_site(ROW, recovered, site), ("accepted", "1 <= k", None))
+
+        refused = (hdr + """let f : ∀n, a. Integer n → (() → a) → a = fun x k ->
+  let g = fun () -> if 1 <= x then need_pos x else () in
+  k (g ())
+""").encode()
+        refused_site, = gh.probe("baseline", ROW, refused)
+        self.assertEqual(
+            gh.evaluate_site(ROW, refused, refused_site),
+            ("unavailable", None, "hole requirement depends on an invoked local closure"),
+        )
+
     def test_written_avl_create_accessor(self):
         source = """datatype Avl : type * int
 datacons Empty : ∀a. Avl (a, 0)
