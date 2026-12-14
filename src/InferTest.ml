@@ -857,6 +857,25 @@ let tests = "Infer" >::: [
           run (mk []);
           assert_multi "two inner siblings"
             (mk [Impl ([Eqty (TVar p_s2, bool_t, loc)], A [le (lin k2) (cst 0)])]));
+      "live-only shared variable prevents subsumption of disagreeing branches" >:: (fun () ->
+          let s = tv "s" and r = tv "r" and w = tv "w" in
+          let x = tv "x" and y = tv "y" and z = tv "z" in
+          let p1 = tv "p1" and p2 = tv "p2" in
+          let clash = Eqty (TVar s, str_t, loc) in
+          let cn =
+            Ex (VarSet.of_list [s; r; w; x; y; z; p1; p2],
+                And [
+                  A [Eqty (TVar s, bool_t, loc)];
+                  Impl ([Eqty (TVar p1, bool_t, loc)],
+                        A [Eqty (TVar r, bool_t, loc); Eqty (TVar z, TVar x, loc)]);
+                  Impl ([Eqty (TVar p2, bool_t, loc)],
+                        A [Eqty (TVar r, bool_t, loc); Eqty (TVar z, TVar y, loc)]);
+                  Impl ([clash],
+                        A [Eqty (TVar r, TVar w, loc);
+                           Eqty (TVar x, bool_t, loc);
+                           Eqty (TVar y, str_t, loc)]);
+                ]) in
+          assert_multi "live-shared z mismatch" cn);
     ]);
 
   (* FIXME: write some very simple test -- verifiable by reading. *)

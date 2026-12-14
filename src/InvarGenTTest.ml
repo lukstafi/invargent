@@ -11336,6 +11336,54 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
              assert_cli_dead_arm_located_refusal
                ~expect:"cannot specialize opened existential witness"
                (program lat_hidden_lift "let z = lift_cap x in use_p z")));
+          "#658: deferred escape of local let result into outer parameter" >:: (fun () ->
+            let ord_copy =
+              chain ^ tag_decls ^
+              "datatype Level : order\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀o. Level o ⟶ Hidden\n" ^
+              "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" in
+            let refuse_esc src =
+              assert_cli_dead_arm_located_refusal
+                ~expect:"cannot specialize opened existential witness" src in
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match True with True -> f z)");
+            let lat_copy =
+              "lattice P <= Q\n" ^ tag_decls ^
+              "datatype Cap : lattice\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀e. Cap e ⟶ Hidden\n" ^
+              "external let copy_cap : ∀e, g[g = e]. Cap e → Cap g = \"fun x -> x\"\n" in
+            refuse_esc
+              (lat_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy_cap x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            let num_copy =
+              tag_decls ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ Hidden\n" ^
+              "external let add_zero : ∀m, k[k = m]. Integer m → Integer k = \"fun x -> x\"\n" in
+            refuse_esc
+              (num_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = add_zero x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            (* Passing a visible index's raised result to [f] stays admitted. *)
+            let visible_nested_ok =
+              levels ^
+              "let g f box = match B with B -> True\n" ^
+              "  | A -> (match box with MkBox (x, y) -> let z = raise_level y in\n" ^
+              "            match B with B -> True | A -> f z)" in
+            assert_cli_dead_arm_hint visible_nested_ok);
         ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
