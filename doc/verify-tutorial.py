@@ -55,14 +55,15 @@ def run(args, cwd):
     )
 
 
-def require_run(args, cwd, expected_status, matches, expected_output):
+def require_run(args, cwd, expected_status, matches, expected_output, *, location=None):
     result = run(args, cwd)
     command = shlex.join(str(arg) for arg in args)
+    prefix = f"{location}: " if location else ""
     if result.returncode in (124, 137):
-        raise SystemExit(f"{command} did not finish in 600 s (exit {result.returncode}).")
+        raise SystemExit(f"{prefix}{command} did not finish in 600 s (exit {result.returncode}).")
     if result.returncode != expected_status or not matches(result.stdout):
         raise SystemExit(
-            f"{command} exited {result.returncode} "
+            f"{prefix}{command} exited {result.returncode} "
             f"(expected {expected_status}).\n"
             f"Expected output: {expected_output}\nActual output:\n{result.stdout}"
         )
@@ -105,16 +106,27 @@ def check_defaults(manual, invargent):
     print(f"Matched {count} numeric defaults against invargent -help.", flush=True)
 
 
+def extract_code_blocks(manual):
+    return [
+        (manual.count("\n", 0, match.start(1)) + 1, match.group(1))
+        for match in re.finditer(r"(?ms)^\\begin\{code\}\n(.*?)^\\end\{code\}", manual)
+    ]
+
+
 def decode_transcripts(blocks):
-    for block in blocks:
+    for block_line, block in blocks:
         if not block.startswith("$ "):
             continue
-        for entry in re.split(r"(?m)^\$ ", block)[1:]:
+        matches = list(re.finditer(r"(?m)^\$ ", block))
+        for i, match in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(block)
+            entry_line = block_line + block.count("\n", 0, match.start())
+            entry = block[match.end():end]
             command, _, output = entry.partition("\n")
             while command.endswith("\\") and output:
                 continuation, _, output = output.partition("\n")
                 command = command[:-1] + " " + continuation
-            yield command, output.strip()
+            yield entry_line, command, output.strip()
 
 
 def check_excerpt(expected, actual):
@@ -127,16 +139,36 @@ def check_excerpt(expected, actual):
     return any(chunks) and re.fullmatch(pattern, " ".join(actual.split())) is not None
 
 
-def check_transcripts(blocks, invargent, examples, scratch):
+def check_transcripts(blocks, invargent, examples, scratch, *, source_name="manual"):
     commands = list(decode_transcripts(blocks))
-    if commands[:len(SETUP)] != SETUP:
-        raise SystemExit("Expected the documented Dune build and PATH setup.")
+    for i, expected_setup in enumerate(SETUP):
+        if i >= len(commands):
+            raise SystemExit(
+                f"{source_name}: Missing documented setup transcript: {expected_setup[0]}"
+            )
+        line, cmd, out = commands[i]
+        if (cmd, out) != expected_setup:
+            raise SystemExit(
+                f"{source_name}:{line}: Expected documented setup transcript "
+                f"{expected_setup[0]!r} with empty output, got {cmd!r}."
+            )
     pending = TRANSCRIPT_STATUSES.copy()
-    for index, (command, expected) in enumerate(commands[len(SETUP):]):
-        program, *args = shlex.split(command)
+    for index, (line, command, expected) in enumerate(commands[len(SETUP):]):
+        location = f"{source_name}:{line}"
+        try:
+            tokens = shlex.split(command)
+        except ValueError as err:
+            raise SystemExit(
+                f"{location}: Malformed transcript command ({err}): {command}"
+            ) from None
+        if not tokens:
+            raise SystemExit(f"{location}: Empty transcript command.")
+        program, *args = tokens
         key = tuple(args)
         if program != "invargent" or key not in pending or not expected:
-            raise SystemExit(f"Unrecognized, repeated or missing-output transcript: {command}")
+            raise SystemExit(
+                f"{location}: Unrecognized, repeated or missing-output transcript: {command}"
+            )
         fixture = Path(args[-1])
         cwd = scratch / f"transcript-{index}"
         (cwd / fixture.parent).mkdir(parents=True)
@@ -144,15 +176,16 @@ def check_transcripts(blocks, invargent, examples, scratch):
         require_run(
             [invargent, *args], cwd, pending.pop(key),
             lambda output: check_excerpt(expected, output), expected,
+            location=location,
         )
     if pending:
         missing = "\n".join(shlex.join(args) for args in pending)
-        raise SystemExit(f"Missing invargent transcripts:\n{missing}")
+        raise SystemExit(f"{source_name}: Missing invargent transcripts:\n{missing}")
     print(f"Matched {len(TRANSCRIPT_STATUSES)} CLI transcripts.", flush=True)
 
 
 def check_bsearch(blocks, invargent, examples, cwd):
-    programs = [block for block in blocks if re.search(r"(?m)^let bsearch key vec =", block)]
+    programs = [block for _, block in blocks if re.search(r"(?m)^let bsearch key vec =", block)]
     if len(programs) != 1:
         raise SystemExit("Expected one displayed binary search program.")
     program = programs[0]
@@ -190,10 +223,10 @@ def main():
     manual = manual_path.read_text(encoding="utf-8")
     examples = manual_path.parent.parent / "examples"
     check_defaults(manual, invargent)
-    blocks = re.findall(r"(?ms)^\\begin\{code\}\n(.*?)^\\end\{code\}", manual)
+    blocks = extract_code_blocks(manual)
     with tempfile.TemporaryDirectory(prefix="invargent-manual-") as directory:
         scratch = Path(directory)
-        check_transcripts(blocks, invargent, examples, scratch)
+        check_transcripts(blocks, invargent, examples, scratch, source_name=manual_path.name)
         bsearch = scratch / "bsearch"
         bsearch.mkdir()
         check_bsearch(blocks, invargent, examples, bsearch)

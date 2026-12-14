@@ -68,6 +68,7 @@ sorted index syntax or legacy pre-#158 syntax.
 """
 import ast
 import builtins
+import contextlib
 import math
 import os
 from pathlib import Path
@@ -97,6 +98,26 @@ RLIMIT_ONLY_HEADROOM_S = 300
 
 _replay = None
 _sorted_indices_cache = {}
+_probe_source = threading.local()
+
+
+@contextlib.contextmanager
+def probe_source(path):
+    """Declare the exported `.ml` file a nested `ocaml -stdin` probe reads."""
+    raw = os.fsdecode(os.fspath(path))
+    if not raw:
+        raise ValueError("probe_source path must be non-empty")
+    previous = getattr(_probe_source, "path", None)
+    _probe_source.path = raw
+    try:
+        yield
+    finally:
+        _probe_source.path = previous
+
+
+def current_probe_source():
+    """Return the thread's declared `.ml` source path for `ocaml -stdin`, or None."""
+    return getattr(_probe_source, "path", None)
 
 
 def skip(cases, reason):

@@ -169,7 +169,14 @@ let at_zero = only (Pick 0)
             with patch.object(Path, "read_bytes", return_value=MAXIMUM):
                 gh.run([ROW], jobs=1)
         self.assertEqual(checks, [MAXIMUM.replace("(b) ≤ (a)".encode(), b" b <= a ")])
-        self.assertIn("eligible=1 offered=1 accepted=0", output.getvalue())
+        *rows, _, _, tally, summary = output.getvalue().splitlines()
+        header, baseline, site = [row.split("\t") for row in rows]
+        self.assertEqual(header[-1], "unavailable_reason")
+        self.assertEqual(len(site), len(header))
+        self.assertEqual(baseline[-2:], ["", ""])
+        self.assertEqual(site[4:], ["refuted", "b <= a", ""])
+        self.assertEqual(tally, "# unavailable reasons {}")
+        self.assertIn("eligible=1 offered=1 accepted=0", summary)
 
     def test_malformed_edits_fail_closed(self):
         site, = gh.probe("baseline", ROW, MAXIMUM)

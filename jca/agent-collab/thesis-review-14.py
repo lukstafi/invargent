@@ -79,7 +79,8 @@ def main():
             return
         # Invoke the emitted function directly to observe the bad depth.
         # The typed client above cannot enter it on this input.
-        ml = (out / "float_crossing.ml").read_text()
+        ml_path = out / "float_crossing.ml"
+        ml = ml_path.read_text()
         ml += """
 let rec depth n = if n = 0 then Z else S (depth (n-1))
 let () =
@@ -89,7 +90,8 @@ let () =
   assert (try ignore (climb (-1.5) 1.5 0. 0. (depth 9)); false
           with Assert_failure _ -> true)
 """
-        subprocess.run(["ocaml", "-stdin"], input=ml, text=True, check=True, timeout=30)
+        with replay_support.probe_source(ml_path):
+            subprocess.run(["ocaml", "-stdin"], input=ml, text=True, check=True, timeout=30)
         print("Both endpoints executed at depth 30. The midpoint first failed at depth 9.")
 
 
