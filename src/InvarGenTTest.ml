@@ -1913,15 +1913,17 @@ let assert_hole_unavail label substr r =
       (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
          label substr (Format.asprintf "%a" (Holes.pr_report ?source:None) r))
 
+let assert_hole_goal_req label expected_goal expected_reqs r =
+  assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
+  Option.iter (fun g ->
+      assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
+    expected_goal;
+  assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
+    (Holes.atoms_str r.Holes.requires)
+
 let assert_hole_goal_reqs rs cases =
   List.iter (fun (label, idx, expected_goal, expected_reqs) ->
-      let r = List.nth rs idx in
-      assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
-      Option.iter (fun g ->
-          assert_equal ~msg:(label ^ " goal") ~printer:Fun.id g (Holes.goal_str r))
-        expected_goal;
-      assert_equal ~msg:(label ^ " requires") ~printer:(String.concat "; ") expected_reqs
-        (Holes.atoms_str r.Holes.requires))
+      assert_hole_goal_req label expected_goal expected_reqs (List.nth rs idx))
     cases
 
 let rec series_deltas = function
@@ -3703,148 +3705,209 @@ let f_tuple_local = fun u -> let g = fun x -> positive ? in (g 0, g 0)
           "f_tuple_local", 17, Some "Integer n", ["0 ≤ n"];
         ]);
   "#675: sequencing frames retain ordinary expression-hole refusals and keep guard-hole boundaries" >:: (fun () ->
-      let src = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
+      let declarations = {hole|external let positive : ∀n[0 ≤ n]. Integer n → Bool = "fun _ -> true"
 external let positive_unit : ∀n[0 ≤ n]. Integer n → () = "fun _ -> ()"
 datatype W : int
 datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ W n
-let f_unseq_curried_pos = fun u -> ((fun x y -> positive x) ?) 0
-let f_seq_local_closure = fun u -> let g = fun () -> ? in g (); ()
-let f_seq_letrec_nested = fun u -> (); (); let rec g = fun () -> ? in g (); 0
-let f_seq_inside_pos = fun u -> let g = fun x -> ? in positive ((); g 0)
-let f_seq_discard_inside_pos = fun u -> let g = fun x -> ? in positive (g 0; 1)
-let f_seq_inside_wrap = fun u -> let g = fun x -> ? in Wrap ((); g 0)
-let f_seq_overapp_closure = fun u -> let g = fun x -> ? in ((); positive) (g 0)
-let f_seq_caller_k = fun k -> let g = fun () -> ? in k (g ()); ()
-let f_seq_call_pos_cb = fun u -> let call_pos = fun k -> positive_unit (k 0); () in call_pos (fun x -> ?)
-let f_seq_cached_then_pos = fun u -> let rec g = fun x -> ? in g 0; positive (g 0)
-let f_seq_shadowed = fun u -> let builtin_progseq = fun _ y -> positive y in let g = fun x -> ? in (); g 0
-let f_seq_partial = fun u -> let seq_u = builtin_progseq () in let g = fun x -> ? in seq_u (g 0)
-let f_seq_curried_let_closure = fun u -> ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) 0
-let f_seq_outer_let_curried_closure = fun u -> (let t = () in ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p)) 0
-let f_seq_outer_letrec_curried_closure = fun u -> (let rec r = fun x -> x in ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p)) 0
-let f_seq_outer_match_curried_closure = fun b -> (match b with True -> ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) | False -> (fun y -> True)) 0
-let f_seq_outer_lam_curried_closure = fun u -> ((fun x y -> ((); let p = (let g = fun z -> ? in g 0) in fun w -> positive p)) 0 1) 2
-let f_seq_let_fn_curried_closure = fun u -> let fn = ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) in fn 0
-let f_seq_closure_curried_pos = fun u -> let g = fun z -> (fun x y -> positive x) ? in (); g 0 1
-let f_seq_closure_curried_opaque = fun k -> let g = fun z -> (fun x y -> y x) ? in (); g 0 k
-let f_seq_closure_let_callee = fun u -> let g = fun z -> ? in let p = ((); g 0) in p 1
-let f_seq_guard_curried_pos = fun u -> let g = fun z -> (fun x y -> positive x) (if ? then 0 else 1) in (); g 0 1
-let f_seq_guard_curried_opaque = fun k -> let g = fun z -> (fun x y -> y x) (if ? then () else ()) in (); g 0 k
-let f_seq_guard_cached_curried_pos = fun u -> let g = fun z -> (fun x y -> positive x) (if ? then 0 else 1) in let _ = g 0 in (); g 0 1
-let f_seq_guard_let_pos = fun u -> let g = fun z -> let p = if ? then 0 else 1 in fun y -> positive p in (); g 0 1
-let f_seq_guard_let_wrap = fun u -> let g = fun z -> let p = if ? then 0 else 1 in fun y -> Wrap p in (); g 0 1
-let f_seq_guard_let_opaque = fun k -> let g = fun z -> let p = if ? then () else () in fun y -> y p in (); g 0 k
-let f_seq_guard_fn_callee = fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in (); g 0 1
-let f_seq_guard_fn_e1_callee = fun u -> let g = fun z -> if ? then (fun y -> ()) else (fun y -> ()) in g 0 1; ()
-let f_seq_guard_let_outer_pos = fun u -> let g = fun z -> if ? then 0 else 1 in let p = ((); g 0) in positive p
-let f_seq_guard_cached_unused_then_used = fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let _ = g 0 in (); g 0 1
-let f_seq_guard_cached_inner_used = fun u -> let h = fun () -> if ? then 0 else 1 in let g = fun () -> let p = h () in () in let _ = g () in (); g ()
-let f_seq_guard_assert_leq = fun x -> let g = fun () -> if ? then 1 else 0 in (); assert num g () <= x; ()
-let f_seq_guard_num_add = fun x -> let g = fun () -> if ? then 1 else 0 in (); let _ = g () + x in ()
-let f_seq_guard_discover_cache_internal_seq = fun u -> let g = fun z -> if ? then 0 else 1 in let h = fun x -> ((); g 0) in let _ = h 0 in let p = h 0 in positive p
-let f_seq_guard_tainted_cache_internal_seq = fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let h = fun x -> ((); g 0) in let _ = h u in h 0 1
-let f_seq_guard_second_call_pos = fun u -> let g = fun z -> if ? then 0 else 1 in let _ = ((); g 0) in let p = g 0 in positive p
-let f_seq_guard_consumed_first_wrap = fun u -> let g = fun z -> if ? then 0 else 1 in let p = g 0 in let _ = ((); g 0) in Wrap p
-let f_seq_guard_second_call_opaque = fun k -> let g = fun z -> if ? then () else () in let _ = ((); g 0) in let p = g 0 in k p
-let f_seq_guard_second_call_fn = fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let _ = ((); g 0) in g 0 1
-let f_seq_opaque_cb = fun k -> let g = fun () -> ? in g (); k g
-let f_seq_guard_opaque_cb = fun k -> let g = fun () -> if ? then () else () in g (); k g
-let f_seq_branch_cb = fun b -> let call_br = fun k -> (match b with True -> () | False -> ()); k () in call_br (fun () -> ?)
-let f_seq_abort_in_pos = fun u -> positive ((runtime_failure "boom"); ?)
-let f_seq_abort_standalone = fun u -> (runtime_failure "boom"); ?
-let f_seq_callee_in_pos = fun u -> positive (((); ?) 0)
-let f_seq_callee_standalone = fun u -> ((); ?) 0
-let f_seq_overapp_direct = fun u -> ((); positive) ?
-let f_seq_curried_pos = fun u -> ((); (fun x y -> positive x) ?) 0
-let f_seq_curried_opaque = fun k -> ((); (fun x y -> y x) ?) k
-let f_unseq_curried_opaque = fun k -> ((fun x y -> y x) ?) k
-let f_seq_curried_let_body = fun u -> ((); let t = () in (fun x y -> positive x) ?) 0
-let f_seq_curried_let_alias = fun k -> ((); let p = (fun x y -> y x) ? in p) k
-let f_seq_outer_let_pos = fun u -> (let t = () in ((); (fun x y -> positive x) ?)) 0
-let f_seq_outer_let_opaque = fun k -> (let p = ((); (fun x y -> y x) ?) in p) k
-let f_seq_outer_let_callee = fun u -> let p = ((); ?) in p 0
-let f_seq_ret_closure_pos = fun u -> let g = fun z -> if ? then 0 else 1 in let h = ((); g) in let p = h 0 in positive p
-let f_seq_ret_captured_wrap = fun u -> let g = fun z -> if ? then 0 else 1 in let h = ((); fun x -> g x) in let p = h 0 in Wrap p
-let f_seq_ret_closure_opaque = fun k -> let g = fun z -> if ? then () else () in let h = ((); g) in let p = h 0 in k p
-let f_seq_ret_curried_fn = fun u -> let g = fun z y -> if ? then (fun w -> w) else (fun w -> w) in let h = ((); g 0) in h 1 2
-let f_seq_ret_cached_ord_pos = fun u -> let g = fun z -> ? in let h = fun x -> ((); g) in let _ = h 0 in let k = h 0 in let p = k 0 in positive p
-let f_seq_ret_ho_wrapper_pos = fun u -> let g = fun z -> if ? then 0 else 1 in let m = ((); fun cb -> cb 0) in let p = m g in positive p
 |hole} in
-      let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 62 (List.length rs);
-      assert_hole_goal_reqs rs
-        [
-          "f_unseq_curried_pos", 0, Some "Integer n", ["0 ≤ n"];
-        ];
-      List.iter (fun (label, idx) ->
-          assert_hole_unavail label "invoked local closure" (List.nth rs idx))
-        [
-          "f_seq_local_closure", 1;
-          "f_seq_letrec_nested", 2;
-          "f_seq_inside_pos", 3;
-          "f_seq_discard_inside_pos", 4;
-          "f_seq_inside_wrap", 5;
-          "f_seq_overapp_closure", 6;
-          "f_seq_caller_k", 7;
-          "f_seq_call_pos_cb", 8;
-          "f_seq_cached_then_pos", 9;
-          "f_seq_shadowed", 10;
-          "f_seq_partial", 11;
-          "f_seq_curried_let_closure", 12;
-          "f_seq_outer_let_curried_closure", 13;
-          "f_seq_outer_letrec_curried_closure", 14;
-          "f_seq_outer_match_curried_closure", 15;
-          "f_seq_outer_lam_curried_closure", 16;
-          "f_seq_let_fn_curried_closure", 17;
-          "f_seq_closure_curried_pos", 18;
-          "f_seq_closure_curried_opaque", 19;
-          "f_seq_closure_let_callee", 20;
-          "f_seq_guard_curried_pos", 21;
-          "f_seq_guard_curried_opaque", 22;
-          "f_seq_guard_cached_curried_pos", 23;
-          "f_seq_guard_let_pos", 24;
-          "f_seq_guard_let_wrap", 25;
-          "f_seq_guard_let_opaque", 26;
-          "f_seq_guard_fn_callee", 27;
-          "f_seq_guard_fn_e1_callee", 28;
-          "f_seq_guard_let_outer_pos", 29;
-          "f_seq_guard_cached_unused_then_used", 30;
-          "f_seq_guard_cached_inner_used", 31;
-          "f_seq_guard_assert_leq", 32;
-          "f_seq_guard_num_add", 33;
-          "f_seq_guard_discover_cache_internal_seq", 34;
-          "f_seq_guard_tainted_cache_internal_seq", 35;
-          "f_seq_guard_second_call_pos", 36;
-          "f_seq_guard_consumed_first_wrap", 37;
-          "f_seq_guard_second_call_opaque", 38;
-          "f_seq_guard_second_call_fn", 39;
-          "f_seq_opaque_cb", 40;
-          "f_seq_guard_opaque_cb", 41;
-        ];
-      List.iter (fun (label, idx) ->
-          assert_hole_unavail label "unresolved branch" (List.nth rs idx))
-        [
-          "f_seq_branch_cb", 42;
-          "f_seq_abort_in_pos", 43;
-          "f_seq_abort_standalone", 44;
-          "f_seq_callee_in_pos", 45;
-          "f_seq_callee_standalone", 46;
-          "f_seq_overapp_direct", 47;
-          "f_seq_curried_pos", 48;
-          "f_seq_curried_opaque", 49;
-          "f_unseq_curried_opaque", 50;
-          "f_seq_curried_let_body", 51;
-          "f_seq_curried_let_alias", 52;
-          "f_seq_outer_let_pos", 53;
-          "f_seq_outer_let_opaque", 54;
-          "f_seq_outer_let_callee", 55;
-          "f_seq_ret_closure_pos", 56;
-          "f_seq_ret_captured_wrap", 57;
-          "f_seq_ret_closure_opaque", 58;
-          "f_seq_ret_curried_fn", 59;
-          "f_seq_ret_cached_ord_pos", 60;
-          "f_seq_ret_ho_wrapper_pos", 61;
-        ]);
+      let local_closure = `Unavailable "invoked local closure" in
+      let unresolved_branch = `Unavailable "unresolved branch" in
+      let cases = [
+        "f_unseq_curried_pos",
+        {|fun u -> ((fun x y -> positive x) ?) 0|},
+        `Goal (Some "Integer n", ["0 ≤ n"]);
+        "f_seq_local_closure",
+        {|fun u -> let g = fun () -> ? in g (); ()|},
+        local_closure;
+        "f_seq_letrec_nested",
+        {|fun u -> (); (); let rec g = fun () -> ? in g (); 0|},
+        local_closure;
+        "f_seq_inside_pos",
+        {|fun u -> let g = fun x -> ? in positive ((); g 0)|},
+        local_closure;
+        "f_seq_discard_inside_pos",
+        {|fun u -> let g = fun x -> ? in positive (g 0; 1)|},
+        local_closure;
+        "f_seq_inside_wrap",
+        {|fun u -> let g = fun x -> ? in Wrap ((); g 0)|},
+        local_closure;
+        "f_seq_overapp_closure",
+        {|fun u -> let g = fun x -> ? in ((); positive) (g 0)|},
+        local_closure;
+        "f_seq_caller_k",
+        {|fun k -> let g = fun () -> ? in k (g ()); ()|},
+        local_closure;
+        "f_seq_call_pos_cb",
+        {|fun u -> let call_pos = fun k -> positive_unit (k 0); () in call_pos (fun x -> ?)|},
+        local_closure;
+        "f_seq_cached_then_pos",
+        {|fun u -> let rec g = fun x -> ? in g 0; positive (g 0)|},
+        local_closure;
+        "f_seq_shadowed",
+        {|fun u -> let builtin_progseq = fun _ y -> positive y in let g = fun x -> ? in (); g 0|},
+        local_closure;
+        "f_seq_partial",
+        {|fun u -> let seq_u = builtin_progseq () in let g = fun x -> ? in seq_u (g 0)|},
+        local_closure;
+        "f_seq_curried_let_closure",
+        {|fun u -> ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) 0|},
+        local_closure;
+        "f_seq_outer_let_curried_closure",
+        {|fun u -> (let t = () in ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p)) 0|},
+        local_closure;
+        "f_seq_outer_letrec_curried_closure",
+        {|fun u -> (let rec r = fun x -> x in ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p)) 0|},
+        local_closure;
+        "f_seq_outer_match_curried_closure",
+        {|fun b -> (match b with True -> ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) | False -> (fun y -> True)) 0|},
+        local_closure;
+        "f_seq_outer_lam_curried_closure",
+        {|fun u -> ((fun x y -> ((); let p = (let g = fun z -> ? in g 0) in fun w -> positive p)) 0 1) 2|},
+        local_closure;
+        "f_seq_let_fn_curried_closure",
+        {|fun u -> let fn = ((); let p = (let g = fun x -> ? in g 0) in fun y -> positive p) in fn 0|},
+        local_closure;
+        "f_seq_closure_curried_pos",
+        {|fun u -> let g = fun z -> (fun x y -> positive x) ? in (); g 0 1|},
+        local_closure;
+        "f_seq_closure_curried_opaque",
+        {|fun k -> let g = fun z -> (fun x y -> y x) ? in (); g 0 k|},
+        local_closure;
+        "f_seq_closure_let_callee",
+        {|fun u -> let g = fun z -> ? in let p = ((); g 0) in p 1|},
+        local_closure;
+        "f_seq_guard_curried_pos",
+        {|fun u -> let g = fun z -> (fun x y -> positive x) (if ? then 0 else 1) in (); g 0 1|},
+        local_closure;
+        "f_seq_guard_curried_opaque",
+        {|fun k -> let g = fun z -> (fun x y -> y x) (if ? then () else ()) in (); g 0 k|},
+        local_closure;
+        "f_seq_guard_cached_curried_pos",
+        {|fun u -> let g = fun z -> (fun x y -> positive x) (if ? then 0 else 1) in let _ = g 0 in (); g 0 1|},
+        local_closure;
+        "f_seq_guard_let_pos",
+        {|fun u -> let g = fun z -> let p = if ? then 0 else 1 in fun y -> positive p in (); g 0 1|},
+        local_closure;
+        "f_seq_guard_let_wrap",
+        {|fun u -> let g = fun z -> let p = if ? then 0 else 1 in fun y -> Wrap p in (); g 0 1|},
+        local_closure;
+        "f_seq_guard_let_opaque",
+        {|fun k -> let g = fun z -> let p = if ? then () else () in fun y -> y p in (); g 0 k|},
+        local_closure;
+        "f_seq_guard_fn_callee",
+        {|fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in (); g 0 1|},
+        local_closure;
+        "f_seq_guard_fn_e1_callee",
+        {|fun u -> let g = fun z -> if ? then (fun y -> ()) else (fun y -> ()) in g 0 1; ()|},
+        local_closure;
+        "f_seq_guard_let_outer_pos",
+        {|fun u -> let g = fun z -> if ? then 0 else 1 in let p = ((); g 0) in positive p|},
+        local_closure;
+        "f_seq_guard_cached_unused_then_used",
+        {|fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let _ = g 0 in (); g 0 1|},
+        local_closure;
+        "f_seq_guard_cached_inner_used",
+        {|fun u -> let h = fun () -> if ? then 0 else 1 in let g = fun () -> let p = h () in () in let _ = g () in (); g ()|},
+        local_closure;
+        "f_seq_guard_assert_leq",
+        {|fun x -> let g = fun () -> if ? then 1 else 0 in (); assert num g () <= x; ()|},
+        local_closure;
+        "f_seq_guard_num_add",
+        {|fun x -> let g = fun () -> if ? then 1 else 0 in (); let _ = g () + x in ()|},
+        local_closure;
+        "f_seq_guard_discover_cache_internal_seq",
+        {|fun u -> let g = fun z -> if ? then 0 else 1 in let h = fun x -> ((); g 0) in let _ = h 0 in let p = h 0 in positive p|},
+        local_closure;
+        "f_seq_guard_tainted_cache_internal_seq",
+        {|fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let h = fun x -> ((); g 0) in let _ = h u in h 0 1|},
+        local_closure;
+        "f_seq_guard_second_call_pos",
+        {|fun u -> let g = fun z -> if ? then 0 else 1 in let _ = ((); g 0) in let p = g 0 in positive p|},
+        local_closure;
+        "f_seq_guard_consumed_first_wrap",
+        {|fun u -> let g = fun z -> if ? then 0 else 1 in let p = g 0 in let _ = ((); g 0) in Wrap p|},
+        local_closure;
+        "f_seq_guard_second_call_opaque",
+        {|fun k -> let g = fun z -> if ? then () else () in let _ = ((); g 0) in let p = g 0 in k p|},
+        local_closure;
+        "f_seq_guard_second_call_fn",
+        {|fun u -> let g = fun z -> if ? then (fun y -> y) else (fun y -> y) in let _ = ((); g 0) in g 0 1|},
+        local_closure;
+        "f_seq_opaque_cb",
+        {|fun k -> let g = fun () -> ? in g (); k g|},
+        local_closure;
+        "f_seq_guard_opaque_cb",
+        {|fun k -> let g = fun () -> if ? then () else () in g (); k g|},
+        local_closure;
+        "f_seq_branch_cb",
+        {|fun b -> let call_br = fun k -> (match b with True -> () | False -> ()); k () in call_br (fun () -> ?)|},
+        unresolved_branch;
+        "f_seq_abort_in_pos",
+        {|fun u -> positive ((runtime_failure "boom"); ?)|},
+        unresolved_branch;
+        "f_seq_abort_standalone",
+        {|fun u -> (runtime_failure "boom"); ?|},
+        unresolved_branch;
+        "f_seq_callee_in_pos",
+        {|fun u -> positive (((); ?) 0)|},
+        unresolved_branch;
+        "f_seq_callee_standalone",
+        {|fun u -> ((); ?) 0|},
+        unresolved_branch;
+        "f_seq_overapp_direct",
+        {|fun u -> ((); positive) ?|},
+        unresolved_branch;
+        "f_seq_curried_pos",
+        {|fun u -> ((); (fun x y -> positive x) ?) 0|},
+        unresolved_branch;
+        "f_seq_curried_opaque",
+        {|fun k -> ((); (fun x y -> y x) ?) k|},
+        unresolved_branch;
+        "f_unseq_curried_opaque",
+        {|fun k -> ((fun x y -> y x) ?) k|},
+        unresolved_branch;
+        "f_seq_curried_let_body",
+        {|fun u -> ((); let t = () in (fun x y -> positive x) ?) 0|},
+        unresolved_branch;
+        "f_seq_curried_let_alias",
+        {|fun k -> ((); let p = (fun x y -> y x) ? in p) k|},
+        unresolved_branch;
+        "f_seq_outer_let_pos",
+        {|fun u -> (let t = () in ((); (fun x y -> positive x) ?)) 0|},
+        unresolved_branch;
+        "f_seq_outer_let_opaque",
+        {|fun k -> (let p = ((); (fun x y -> y x) ?) in p) k|},
+        unresolved_branch;
+        "f_seq_outer_let_callee",
+        {|fun u -> let p = ((); ?) in p 0|},
+        unresolved_branch;
+        "f_seq_ret_closure_pos",
+        {|fun u -> let g = fun z -> if ? then 0 else 1 in let h = ((); g) in let p = h 0 in positive p|},
+        unresolved_branch;
+        "f_seq_ret_captured_wrap",
+        {|fun u -> let g = fun z -> if ? then 0 else 1 in let h = ((); fun x -> g x) in let p = h 0 in Wrap p|},
+        unresolved_branch;
+        "f_seq_ret_closure_opaque",
+        {|fun k -> let g = fun z -> if ? then () else () in let h = ((); g) in let p = h 0 in k p|},
+        unresolved_branch;
+        "f_seq_ret_curried_fn",
+        {|fun u -> let g = fun z y -> if ? then (fun w -> w) else (fun w -> w) in let h = ((); g 0) in h 1 2|},
+        unresolved_branch;
+        "f_seq_ret_cached_ord_pos",
+        {|fun u -> let g = fun z -> ? in let h = fun x -> ((); g) in let _ = h 0 in let k = h 0 in let p = k 0 in positive p|},
+        unresolved_branch;
+        "f_seq_ret_ho_wrapper_pos",
+        {|fun u -> let g = fun z -> if ? then 0 else 1 in let m = ((); fun cb -> cb 0) in let p = m g in positive p|},
+        unresolved_branch;
+      ] in
+      let snippets = List.map (fun (label, body, _) -> "let " ^ label ^ " = " ^ body ^ "\n") cases in
+      let rs, _ = run_hole_obs_test (declarations ^ String.concat "" snippets) in
+      assert_equal ~printer:string_of_int (List.length cases) (List.length rs);
+      List.iter2 (fun (label, _, expected) report ->
+          match expected with
+          | `Goal (goal, requires) -> assert_hole_goal_req label goal requires report
+          | `Unavailable reason -> assert_hole_unavail label reason report)
+        cases rs);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :
    ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
