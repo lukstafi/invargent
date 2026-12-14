@@ -212,10 +212,13 @@ for the upper bounds.
 
 \emph{(1) Three-block prefixes.} For membership in \PTIME, compute an
 idempotent most general unifier $\mu$ of $D$ on shared graphs; reject if $D$
-is not unifiable. Any residual variable occurring in $\mu$ on the initial
-data is fixed once the data are chosen. Every other residual variable is an
-unbound input that stays free; regard these free inputs as rigid constants
-$\tup r$. Substitute $\mu$ into $C$, treat every output as an unknown, and
+is not unifiable. Consider the residual variables occurring in $\mu$ on the
+initial data and inputs (because $D$ mentions no outputs, $\mu$ leaves every
+output unbound and introduces no output into the image of any datum or
+input). Any residual occurring in $\mu$ on an initial datum is fixed once
+the data are chosen. Every other such residual is an unbound input
+(including any input absent from $D$) that stays free; regard these free
+inputs as rigid constants $\tup r$. Substitute $\mu$ into $C$, treat every output as an unknown, and
 unify with $\tup r$ rigid (equivalently, compute an ordinary most general
 unifier $\nu$ of $D \land C$ and verify that every letter of $\tup r$ maps
 to a distinct residual variable not shared with any data coordinate). Reject

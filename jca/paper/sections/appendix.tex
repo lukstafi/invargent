@@ -418,9 +418,18 @@ necessary: equal compressed values at two omitted subtrees with different
 scopes can require distinct expressions (for example, if $f(x_0) \in \mathit{keep}$
 so $f(x_0) \in \mathit{marks}$, and omitted subtrees $f(x_1)$ and $f(x_2)$
 both evaluate to $f(x_0)$ under $\mu$, then the first must read $x_1$ and
-the second $x_2$). By induction on $t$, $\operatorname{change}$ never
-introduces variables outside $t$ (preserving quantifier scopes) and obeys
-the reconstruction identity
+the second $x_2$). For any permission set $A$ containing every variable of
+$t$, induction on $t$ shows
+$(\operatorname{decode}_A(\operatorname{shrink}(t\mu)))\nu = \operatorname{shrink}(t\mu)$:
+at a variable $x \in A$, the generator $x$ itself gives
+$\nu(x) = \operatorname{shrink}(\mu(x))$; at a constructor whose value
+$t\mu$ lies in $\mathit{marks}$, either an available generator matches the
+whole value or the induction hypothesis applies to each child; and at an
+unmarked constructor, $\operatorname{shrink}(t\mu) = z$ is rebuilt directly
+without any variable. Applying this with $A = A_t$ at each omitted subtree,
+induction on $t$ shows that $\operatorname{change}$ never introduces
+variables outside $t$ (preserving quantifier scopes) and obeys the
+reconstruction identity
 \[
   (\operatorname{change}(t))\nu = \operatorname{shrink}(t\mu), \qquad
   \nu(x) = \operatorname{shrink}(\mu(x)).
@@ -767,6 +776,7 @@ Inspection and sharing (\cref{prop:certificate})
     \code{Inspect.lean}: \code{inspected}, \code{Rebuild.determined},
     \code{Rebuild.transfer}.
     \code{Generators/Spec.lean}: \code{Rebuild}, \code{rebuildBound}.
+    \code{Generators/Decode.lean}: \code{generated}.
     \code{Generators/Graph.lean}: \code{site\_count}, \code{local\_length},
     \code{graph\_bound}.
     \code{Generators/Controls.lean}: \code{distinct\_placeholders}.
@@ -783,7 +793,8 @@ Unary encoding and saturation verifier (\cref{thm:one})
     \code{MachineRun.lean}: \code{polynomial\_verifier}.
     \code{Degree.lean}: \code{input\_degree}, \code{explicit\_bounds}. \\
 Input-only criteria and reduction (\cref{prop:three-block})
-  & \code{Decision/Active.lean}: \code{Source}, \code{Pinned}, \code{Rigid}.
+  & \code{Decision/Active.lean}: \code{Source}, \code{Pinned}, \code{Rigid},
+    \code{residual}.
     \code{Frame.lean}: \code{frame\_iff}.
     \code{Canonical.lean}: \code{canonical}.
     \code{FastCases.lean}: \code{ThreeBlock}, \code{canonical\_makes}.
