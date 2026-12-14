@@ -5370,6 +5370,36 @@ let f : ∀a, b, k, n. Box (a, k) → Box (b, n) → Integer 0 = fun l r ->
       assert_bool mf_spliced (contains mf_spliced "if size l <= size r then");
       let _, mf_annot = infer_source mf_spliced in
       check_and_run mf_annot;
+      (* 1b. Polymorphic projection unbox : ∀a. Box a → a on Box (Integer k)
+             resolves after parameter unification, splices, and checks. *)
+      let poly_unbox_src = {hole|datatype Wrap : type
+datacons Wrap : ∀a. a ⟶ Wrap a
+external let need_le : ∀k, n[k ≤ n]. Wrap (Integer k) → Wrap (Integer n) → Integer 0 = "fun _ _ -> 0"
+let unbox = function Wrap x -> x
+let f : ∀k, n. Wrap (Integer k) → Wrap (Integer n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      let pu_spliced = apply_guard poly_unbox_src in
+      assert_bool pu_spliced (contains pu_spliced "if unbox l <= unbox r then");
+      let _, pu_annot = infer_source pu_spliced in
+      check_and_run pu_annot;
+      (* 1c. Budget exhaustion on a second candidate withholds rather than
+             claiming the first candidate is unique. *)
+      let budget_amb_src = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let size1 = function Box k -> k
+let size2 : ∀n[1 ≤ n + 10 ∧ 2 ≤ n + 11 ∧ 3 ≤ n + 12 ∧ 4 ≤ n + 13]. Box n → Integer n = function Box k -> k
+let size3 : ∀n[100 ≤ n ∧ 101 ≤ n ∧ 102 ≤ n ∧ 103 ≤ n]. Box n → Integer n = function Box k -> k
+let f : ∀k[0 ≤ k]. Box k → Integer 0 = fun b ->
+  if ? then need_pos_box b else 0
+|hole} in
+      let _, b_out, _, _ = run_hole_cli ~args:["-num_search_rows"; "4"] budget_amb_src in
+      assert_bool b_out (contains b_out "guard (if): 1 ≤ k");
+      assert_bool b_out
+        (contains b_out
+           "edit withheld: accessor uniqueness could not be verified for index k (size1 b; inconclusive: size2 b)");
+      assert_bool b_out (not (contains b_out "suggest:"));
       (* 2. Written numeric precondition: met vs. unmet (even when the abduced
             guard itself would imply 1 <= k). *)
       let box_pre = {hole|datatype Box : int

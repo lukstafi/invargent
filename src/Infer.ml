@@ -3418,16 +3418,16 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     let entry_st = lazy (
       let charge = NumLogic.row_charge (Some !GuardBudget.search_max_rows) in
       try match NumLogic.satisfiable_charged ~charge entry_num with
-        | Right st -> Some st
-        | Left _ -> None
-      with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None) in
+        | Right st -> `Sat st
+        | Left _ -> `Unsat
+      with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive) in
     let find_binding_name v =
       match List.find_opt (fun (_, bv) -> bv = v) direct_bindings with
       | Some (name, _) -> Some name
       | None ->
         match Lazy.force entry_st with
-        | None -> None
-        | Some st ->
+        | `Unsat | `Inconclusive -> None
+        | `Sat st ->
           let charge = NumLogic.row_charge (Some !GuardBudget.search_max_rows) in
           List.find_map (fun (name, bv) ->
               let eq = NumDefs.Eq (NumDefs.Lin (1, 1, bv), NumDefs.Lin (1, 1, v), dummy_loc) in
@@ -3453,11 +3453,11 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
           let f_vs_set = vars_of_list f_vs' in
           match f_ty' with
           | Fun (param_ty, ret_ty) ->
-            (match param_ty, norm_num_typ ret_ty with
-             | TVar _, _ -> `No_match
-             | _, TCons (c, [ret_arg]) when c = integertype ->
+            (match param_ty with
+             | TVar _ -> `No_match
+             | _ ->
                let ret_has_fvs =
-                 not (VarSet.is_empty (VarSet.inter (fvs_typ ret_arg) f_vs_set)) in
+                 not (VarSet.is_empty (VarSet.inter (fvs_typ ret_ty) f_vs_set)) in
                if not ret_has_fvs then `No_match
                else
                  let q_match = {
@@ -3482,37 +3482,42 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                             ~keep_uni:false ~apply:true sep1.cnj_lat in
                    if rem_ord <> [] || rem_lat <> [] then `No_match
                    else
-                     let phi_num = numeric_admission (subst_formula sep1.cnj_typ f_phi') in
-                     let all_num = sep1.cnj_num @ phi_num in
-                     let sb_num_typ, _, rem_num =
-                       NumLogic.separate_subst_charged ~charge:accessor_charge q_match
-                         ~no_csts:true ~keep_uni:false ~apply:true all_num in
-                     let inst_ret = subst_typ sb_num_typ (subst_typ sep1.cnj_typ ret_ty) in
-                     (match direct_int_var_of_typ inst_ret with
-                      | Some w when w = v ->
-                        let has_uninst =
-                          List.exists (fun a ->
-                              not (VarSet.is_empty (VarSet.inter (NumDefs.fvs_atom a) f_vs_set)))
-                            rem_num in
-                        if has_uninst then `Unmet_precond
-                        else if rem_num = [] then `Ok
-                        else
-                          (match Lazy.force entry_st with
-                           | None -> `Unmet_precond
-                           | Some st ->
-                             if NumLogic.implies_cnj_charged ~charge:accessor_charge st rem_num
-                             then `Ok
-                             else `Unmet_precond)
-                      | _ -> `No_match)
-             | _ -> `No_match)
+                     let ret_after_typ = norm_num_typ (subst_typ sep1.cnj_typ ret_ty) in
+                     (match ret_after_typ with
+                      | TCons (c, [_]) when c = integertype ->
+                        let phi_num = numeric_admission (subst_formula sep1.cnj_typ f_phi') in
+                        let all_num = sep1.cnj_num @ phi_num in
+                        let sb_num_typ, _, rem_num =
+                          NumLogic.separate_subst_charged ~charge:accessor_charge q_match
+                            ~no_csts:true ~keep_uni:false ~apply:true all_num in
+                        let inst_ret = subst_typ sb_num_typ ret_after_typ in
+                        (match direct_int_var_of_typ inst_ret with
+                         | Some w when w = v ->
+                           let has_uninst =
+                             List.exists (fun a ->
+                                 not (VarSet.is_empty (VarSet.inter (NumDefs.fvs_atom a) f_vs_set)))
+                               rem_num in
+                           if has_uninst then `Unmet_precond
+                           else if rem_num = [] then `Ok
+                           else
+                             (match Lazy.force entry_st with
+                              | `Unsat -> `Unmet_precond
+                              | `Inconclusive -> `Inconclusive
+                              | `Sat st ->
+                                if NumLogic.implies_cnj_charged ~charge:accessor_charge st rem_num
+                                then `Ok
+                                else `Unmet_precond)
+                         | _ -> `No_match)
+                      | _ -> `No_match))
           | _ -> `No_match
         with
-        | Contradiction _ | Not_found
-        | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `No_match
-        | Failure msg when msg = "int_of_big_int" -> `No_match in
+        | Contradiction _ | Not_found -> `No_match
+        | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive
+        | Failure msg when msg = "int_of_big_int" -> `Inconclusive in
     let find_accessor_call v =
       let eligible = ref [] in
       let unmet_precond = ref [] in
+      let inconclusive = ref [] in
       let candidates = Lazy.force accessor_candidates in
       if candidates <> [] then
         Terms.preserving_fresh_ids (fun () ->
@@ -3526,22 +3531,34 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                       let call = f_name ^ " " ^ x_name in
                       if not (List.mem call !unmet_precond) then
                         unmet_precond := call :: !unmet_precond
+                    | `Inconclusive ->
+                      let call = f_name ^ " " ^ x_name in
+                      if not (List.mem call !inconclusive) then
+                        inconclusive := call :: !inconclusive
                     | `No_match -> ())
                   carriers_raw)
               candidates);
-      match List.sort String.compare !eligible with
-      | [call] -> Ok call
-      | _ :: _ :: _ as calls ->
+      match List.sort String.compare !eligible, List.sort String.compare !inconclusive with
+      | [call], [] -> Ok call
+      | [call], inc ->
+        Error (Format.asprintf "accessor uniqueness could not be verified for index %a (%s; inconclusive: %s)"
+                 pr_ty (display_index v) call (String.concat ", " inc))
+      | (_ :: _ :: _ as calls), _ ->
         Error (Format.asprintf "ambiguous accessor for index %a: %s"
                  pr_ty (display_index v) (String.concat ", " calls))
-      | [] ->
+      | [], inc ->
         match List.sort String.compare !unmet_precond with
         | _ :: _ as calls ->
           Error (Format.asprintf "accessor precondition not satisfied for index %a (%s)"
                    pr_ty (display_index v) (String.concat ", " calls))
         | [] ->
-          Error (Format.asprintf "index %a is not directly bound as an Integer variable in scope"
-                   pr_ty (display_index v)) in
+          match inc with
+          | _ :: _ ->
+            Error (Format.asprintf "accessor precondition could not be decided for index %a (%s)"
+                     pr_ty (display_index v) (String.concat ", " inc))
+          | [] ->
+            Error (Format.asprintf "index %a is not directly bound as an Integer variable in scope"
+                     pr_ty (display_index v)) in
     let resolve_index v =
       match find_binding_name v with
       | Some name -> Ok name
