@@ -56,6 +56,18 @@ class GuardReportComparison(unittest.TestCase):
         self.assertIn("example [1,4): edit changed ('b <= a' -> 'b < a')", proc.stdout)
         self.assertIn("example [5,8): edit changed ('' -> '0 <= b')", proc.stdout)
 
+    def test_edit_only_change(self):
+        before = HEADER + BASELINE + SITE
+        proc = self.compare(before, before.replace("b <= a", "b < a"))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout, "example [1,4): edit changed ('b <= a' -> 'b < a')\n")
+
+    def test_outcome_only_regression(self):
+        before = HEADER + BASELINE + SITE
+        proc = self.compare(before, HEADER + BASELINE + SITE.replace("accepted", "refuted"))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout, "example [1,4): outcome changed ('accepted' -> 'refuted')\n")
+
     def test_unpaired_sites(self):
         before = HEADER + BASELINE + SITE
         proc = self.compare(before, before.replace("\t1\t4\t", "\t2\t5\t"))
