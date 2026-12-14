@@ -5,7 +5,7 @@ date: 2026-12-14
 
 InvarGenT rejects a program for several distinct reasons, and a negative test that accepts any `"No answer"` diagnostic conflates them. Earlier replays of [review 61](thesis-review-61.html) and [review 62](thesis-review-62.html) hid two range overflows behind that check: review 61's `scale 1` and `Scaled One` hit OCaml's 63-bit literal bound, and review 62's third-guard negative caller hit the same bound inside fallback iteration. A later replay of review 61 against the independent SMT checker also turned the deeper folded-cycle benchmarks into `Checker: [undecided]` verdicts.
 
-This companion note leaves the historical reviews intact, pins the stage each affected case reaches at revision `f4d1f419` (OCaml 5.5.1, Z3 5.4.1), and supplies in-range positive and negative controls for every affected claim. All experiments run through [thesis-review-61-62-controls.py](thesis-review-61-62-controls.py), which compares exact rational analysis, inference (`-no_check`), and independent checking (`-check_timeout 60000`, default `-check_rlimit 1000000`) under the same base flags. No wall-clock timings are cited as measurements.
+This companion note leaves the historical reviews intact, pins the stage each affected case reaches at revision `0af1b2d3` (OCaml 5.5.1, Z3 5.4.1), and supplies in-range positive and negative controls for every affected claim. All experiments run through [thesis-review-61-62-controls.py](thesis-review-61-62-controls.py), which compares exact rational analysis, inference (`-no_check`), and independent checking (`-check_timeout 60000`, default `-check_rlimit 1000000`) under the same base flags. No wall-clock timings are cited as measurements.
 
 ## Closed classification boundary {#boundary}
 
@@ -17,7 +17,8 @@ This companion note leaves the historical reviews intact, pins the stage each af
 | `refuted` | Non-zero exit containing `No answer in num: numerical abduction failed`, `is a contract, and the inferred type needs more:`, or `Contradiction:`, and neither `out_of_range` nor `Checker: [undecided]` | Mathematical or contract rejection inside the solver's representable arithmetic. |
 | `undecided` | Non-zero exit containing `Checker: [undecided]` without `[the solver timed out:` | The independent SMT checker reached its resource limit (`rlimit`) or stopped inconclusively without refuting the obligation. |
 | `out_of_range` | Non-zero exit containing `Numeric inference exceeded the source coefficient range` | Exact `Big_int`/`Num` arithmetic produced a rational whose numerator or denominator overflowed OCaml's signed 63-bit `int` during source export or iteration. |
-| `timed_out` | Non-zero exit containing both `Checker: [undecided]` and `[the solver timed out:`, or a bounded subprocess timeout (under `--include-inference-timeout`) | A wall-clock cap ended the solver query or the inference search. |
+| `timed_out` | Non-zero exit containing both `Checker: [undecided]` and `[the solver timed out:` | The independent solver query ended on its wall-clock `-check_timeout` cap. |
+| `subprocess_timed_out` | Bounded subprocess expiration (allowed only under `--include-inference-timeout`; fails loudly elsewhere) | A wall-clock subprocess cap ended an inference search; kept distinct from `timed_out` so a stalled compiler never passes a solver-timeout control. |
 | `value_restriction` | Non-zero exit containing `is not a value, so its type cannot be generalized over` | An unexportable constant left an uneliminated index variable on a non-value binding at the exact `2^62` cliff. |
 
 ## Claim 1: Review 61 arithmetic overflow (`scale` and `Scaled`) {#overflow}
@@ -96,6 +97,7 @@ This transformation preserves every geometric property of Review 62's example:
 | `O3` ($r = 5/4$) unannot safe `(-21/8, 0, 1)` + ray `(-13/8 x, 0, x+1)` | `typable` ($N = 3$) | `accepted` | `accepted` | In-range safe control (3 guards, 2 folds; Z3 + OCaml verified) |
 | `O3` ($r = 5/4$) unannot near-miss `(-63/32, -9/8, 1)` | `typable` ($N = 2$) | `accepted` | `accepted` | In-range safe control on `wrong`'s exact ray |
 | `O3` ($r = 5/4$) unannot `wrong` `(-49/24, -7/6, 1)` | guard failure at depth 2 | `refuted` | `refuted` | In-range unannotated refutation (no overflow) |
+| `O3` ($r = 5/4$) annotated safe `(-21/8, 0, 1)` + ray `(-13/8 x, 0, x+1)` | `typable` ($N = 3$) | `accepted` | `accepted` | In-range annotated compatible control |
 | `O3` ($r = 5/4$) annotated `wrong` `(-49/24, -7/6, 1)` | guard failure at depth 2 | `refuted` | `refuted` | In-range annotated refutation against the 3-guard, 2-fold scheme |
 | `O9` ($r = 65/64$, stress) unannot safe `(-51/25, 0, 1)` | `typable` ($N = 3$) | `accepted` | `accepted` | Original stress safe control (3 guards, 4 folds) |
 | `O9` ($r = 65/64$, stress) unannot safe + `-no_cycles` | `typable` ($N = 3$) | `out_of_range` | `out_of_range` | Smoking-gun control: safe caller overflows fallback |
@@ -135,7 +137,7 @@ Review 61's slowly rotating family `family(n)` uses $h = 2^{-n}$, rotation $(c, 
 | `family(4, 8, 12, 18)` written & unannot (stress) | valid (`FoldedCycle`) | `accepted` | `undecided` (`-check_timeout 60000`, `--full-stress`) | Original stress cases ($2^{10}$–$2^{32}$ branches) |
 | `family(4, 8, 12, 18)` re-entry from `-no_check` (stress) | valid (all rows matched) | `accepted` | not run (same depth as unannot) | Re-entry verified algebraically |
 | `family(12)` written | valid (`FoldedCycle`) | `accepted` | `timed_out` (`-check_timeout 2000 -check_rlimit 0`) | Pure solver timeout control |
-| `family(2)` written depth 4 (too shallow) | invalid ($\delta > r - 1$) | `timed_out` (15 s cap) | `timed_out` (15 s cap, `--include-inference-timeout`) | Inference wall-clock timeout control |
+| `family(2)` written depth 4 (too shallow) | invalid ($\delta > r - 1$) | `subprocess_timed_out` (15 s cap) | `subprocess_timed_out` (15 s cap, `--include-inference-timeout`) | Inference wall-clock timeout control |
 | Partial caller `(10, 0, z)` rigid / flexible `_` | needs `9 ≤ z` / valid | `refuted` / `accepted` | `refuted` / `accepted` (`-check_timeout 60000`) | Rigid contract refusal vs flexible strengthening |
 
 ## Formal-result audit of the Lean files {#lean}

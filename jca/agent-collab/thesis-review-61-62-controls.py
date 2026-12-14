@@ -5,9 +5,12 @@ Closed diagnostic classification boundary (fail-closed):
 - ``accepted``: compiler exit status 0 and a generated ``.gadti`` file.
 - ``out_of_range``: non-zero exit whose output contains
   ``Numeric inference exceeded the source coefficient range``.
-- ``timed_out``: either a subprocess wall-clock timeout (only when
-  ``--include-inference-timeout`` is selected) or a non-zero exit whose output
-  contains both ``Checker: [undecided]`` and ``[the solver timed out:``.
+- ``timed_out``: non-zero exit whose output contains both
+  ``Checker: [undecided]`` and ``[the solver timed out:``.
+- ``subprocess_timed_out``: subprocess wall-clock expiration (accepted only on
+  explicit ``allow_subprocess_timeout=True`` calls under
+  ``--include-inference-timeout``; raises ``AssertionError`` elsewhere so a
+  stalled compiler cannot masquerade as a solver timeout).
 - ``undecided``: non-zero exit whose output contains ``Checker: [undecided]``
   without ``[the solver timed out:`` (for example Z3 ``rlimit`` cancellation).
 - ``refuted``: non-zero exit whose output contains
@@ -20,7 +23,7 @@ Any other compiler output raises ``AssertionError`` instead of falling into a
 catch-all rejection bucket.
 """
 import replay_support
-replay_support.guard(__name__, __file__, revision="f4d1f41", compiler="--compiler")
+replay_support.guard(__name__, __file__, revision="0af1b2d", compiler="--compiler")
 import argparse
 from fractions import Fraction as F
 from pathlib import Path
@@ -69,6 +72,7 @@ OUTCOME_CLASSES = (
     "undecided",
     "out_of_range",
     "timed_out",
+    "subprocess_timed_out",
     "value_restriction",
 )
 
@@ -385,21 +389,26 @@ def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), 
         z_slope = -row[pz] / scale
         const = -row.get(None, F(0)) / scale
         if const == 0:
+            assert set(row) == {cur_x, cur_y, pz}, row
             cone_H = z_slope
         elif const == 1:
+            assert set(row) == {cur_x, cur_y, pz, None}, row
             future_L = z_slope
         else:
             raise AssertionError(f"Unexpected cap constant {const} in {row}")
     assert cone_H is not None and future_L is not None, (cone_H, future_L)
+    assert cone_H > 0 and future_L > 0, (cone_H, future_L)
     assert future_L == rate
     assert len(seen_priv) == 2 * depth + 2
 
     # 6. Verify FoldedCycle.child_caps and FoldedCycle.caller_caps hypotheses.
     delta = F(1, 2 * 4**depth)
     cx, cy, ct = caller
+    assert ct >= 0
     r2_caller = cx * cx + cy * cy
     assert delta <= rate - 1
     assert delta * cone_H <= future_L * (rate - 1)
+    assert cone_H * ct >= 0 and 1 + future_L * ct >= 0
     assert (1 + delta) ** 2 * r2_caller <= (cone_H * ct) ** 2
     assert (1 + delta) ** 2 * r2_caller <= (1 + future_L * ct) ** 2
     c_rot, s_rot = field_cs
@@ -407,7 +416,8 @@ def verify_exported_folded_scheme(sch_text, field_cs, rate, caller=(F(2), F(0), 
     return depth, cone_H, future_L
 
 
-def run_compiler(exe, folder, source, extra_flags, *, ml=False, timeout=None):
+def run_compiler(exe, folder, source, extra_flags, *, ml=False, timeout=None,
+                 allow_subprocess_timeout=False):
     """Run invargent on source and return (outcome, returncode, output, gadti, ml_text)."""
     p = Path(folder) / "prog.gadt"
     p.write_text(source, encoding="utf-8")
@@ -432,7 +442,11 @@ def run_compiler(exe, folder, source, extra_flags, *, ml=False, timeout=None):
             timeout=effective_timeout,
         )
     except subprocess.TimeoutExpired:
-        return "timed_out", -9, f"subprocess timed out after {effective_timeout}s", "", ""
+        if not allow_subprocess_timeout:
+            raise AssertionError(
+                f"Unexpected compiler subprocess timeout after {effective_timeout}s for flags {cmd_flags}"
+            )
+        return "subprocess_timed_out", -9, f"subprocess timed out after {effective_timeout}s", "", ""
     output = (res.stdout + res.stderr).strip()
     gadti_path = p.with_suffix(".gadti")
     ml_path = p.with_suffix(".ml")
@@ -676,6 +690,17 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
         note="in-range unannotated refutation",
     )
     check_pair(
+        "R62-3rd-guard", "O3 r=5/4 annot safe (-21/8,0,1) + ray",
+        node_source(
+            O3_FIELD,
+            f"let root : Node (-21/8,0,1) = alias\nlet ray : ∀{px}[0≤{px}]. Node (-13/8 {px},0,{px}+1) = alias",
+            names,
+            annotated_scheme=o3_scheme,
+        ),
+        "typable (N=3)", "accepted", "accepted",
+        note="in-range annotated compatible control",
+    )
+    check_pair(
         "R62-3rd-guard", "O3 r=5/4 annot wrong (-49/24,-7/6,1)",
         node_source(O3_FIELD, "let wrong : Node (-49/24,-7/6,1) = alias", names, annotated_scheme=o3_scheme),
         "guard failure at depth 2", "refuted", "refuted",
@@ -896,10 +921,14 @@ def replay_compiler(exe, *, full_stress=False, include_inference_timeout=False):
     if include_inference_timeout:
         w2_shallow = R59["folded_source"](cs2, rate2, 1, 4, True, names=names)
         with TemporaryDirectory() as folder:
-            t_inf, _, _, _, _ = run_compiler(exe, folder, w2_shallow, ["-no_check"], timeout=15)
-            assert t_inf == "timed_out", t_inf
-            t_chk, _, _, _, _ = run_compiler(exe, folder, w2_shallow, list(DEFAULT_CHECK_FLAGS), timeout=15)
-            assert t_chk == "timed_out", t_chk
+            t_inf, _, _, _, _ = run_compiler(
+                exe, folder, w2_shallow, ["-no_check"], timeout=15, allow_subprocess_timeout=True
+            )
+            assert t_inf == "subprocess_timed_out", t_inf
+            t_chk, _, _, _, _ = run_compiler(
+                exe, folder, w2_shallow, list(DEFAULT_CHECK_FLAGS), timeout=15, allow_subprocess_timeout=True
+            )
+            assert t_chk == "subprocess_timed_out", t_chk
             record("R61-folds", "family n=2 written depth 4 (15s cap)", "too shallow (delta > r-1)", t_inf, t_chk, "inference wall-clock timeout")
 
     # Summary table.
