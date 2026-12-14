@@ -11,7 +11,7 @@ python3 -B bench/test_constraint_shapes.py
 ```
 
 - **Corpus revision**: `0014e1ea1de61a409e738308fa549aa640d03e7c`
-- **Extractor revision**: `047a3b025219d261a249983a22bd9a62583862fb` (see `provenance.json`)
+- **Extractor revision**: `e393b519f63e3a790c441c5d5a18e0984d076280` (see `provenance.json`)
 - **Manifest**: `bench/programs.tsv` (Git blob `0f955283812cc1c72067a1a6f2e664537963f3d8`, SHA-256 `e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114`)
 - **Common flags**: `-no_verif -no_ml -check_timeout 60000` plus each row's manifest flags in column order, with a 180 s per-program timeout (matching `bench/evaluate.py`).
 - **Compiler parity**: all 250 manifest rows ran under both `Main.exe` and `ShapeProbe.exe` on identical fixture bytes and flags; all 250 achieved `exact_match` (exit status, outcome category, checker verdict, and `.gadti` contents).
