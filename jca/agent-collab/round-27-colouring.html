@@ -473,12 +473,15 @@ variable cannot unify with its constructor-headed conclusion partner.
 Hence <span class="math inline">\(\mu\)</span> grounds every <span
 class="math inline">\(h \in H\)</span> to <span
 class="math inline">\(v_h = \theta(h) = g(h) \in \{G|_p : p \in
-P(h)\}\)</span> while satisfying <span class="math inline">\(C\)</span>.
-For each distinct ground value <span class="math inline">\(v\)</span>,
-let <span class="math inline">\(H_v = \{h \in H : v_h = v\}\)</span>.
-Every occurrence of a variable in <span
-class="math inline">\(H_v\)</span> inside <span
-class="math inline">\(B_y\)</span> or <span
+P(h)\}\)</span> while unifying <span class="math inline">\(C[B]\)</span>
+(and <span class="math inline">\(g\)</span> satisfies <span
+class="math inline">\(D \land C\)</span>, so <span
+class="math inline">\((v_h)_{h \in H}\)</span> is consistent with <span
+class="math inline">\(D \land C\)</span>). For each distinct ground
+value <span class="math inline">\(v\)</span>, let <span
+class="math inline">\(H_v = \{h \in H : v_h = v\}\)</span>. Every
+occurrence of a variable in <span class="math inline">\(H_v\)</span>
+inside <span class="math inline">\(B_y\)</span> or <span
 class="math inline">\(B_z\)</span> must sit at a position <span
 class="math inline">\(p \in P\)</span> with <span
 class="math inline">\(G|_p = v\)</span>, and no variable outside <span
