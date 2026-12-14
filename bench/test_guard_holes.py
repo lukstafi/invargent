@@ -4,7 +4,9 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +17,91 @@ ROW = ["example", "sprint", "", "", ""]
 MAXIMUM = """let maximum : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if(b) ≤ (a)then a else b
 """.encode()
+HEADER = "program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason\n"
+BASELINE = "example\t\t\tbaseline\taccepted\t\t\n"
+SITE = "example\t1\t4\tif\taccepted\tb <= a\t\n"
+
+
+class GuardReportComparison(unittest.TestCase):
+    def compare(self, before, after):
+        with tempfile.TemporaryDirectory() as directory:
+            base, head = (Path(directory, name) for name in ("base.tsv", "head.tsv"))
+            base.write_text(before, encoding="utf-8")
+            head.write_text(after, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, "-B", gh.__file__, "--compare", base, head],
+                capture_output=True, text=True, timeout=15,
+            )
+
+    def test_equal_reports_with_wrappers_and_reordered_rows(self):
+        other = 'example\t5\t8\twhen\tunavailable\t\t"unknown prerequisite"\n'
+        before = "EXECUTION SLOT macbook-pro: acquired\n" + HEADER + BASELINE + SITE + other
+        after = HEADER + BASELINE + other.replace("prerequisite", "cause") + SITE
+        after += "# sites {}\nEXECUTION LEG minix-amd-linux: done\nexit=0\n"
+        proc = self.compare(before.replace("\n", "\r\n"), after)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("No baseline, edit or outcome differences.", proc.stdout)
+
+    def test_baseline_offer_and_outcome_changes(self):
+        no_offer = "example\t5\t8\twhen\tindex_only\t\t\n"
+        before = HEADER + BASELINE + SITE + no_offer + "other\t\t\tbaseline\taccepted\t\t\n"
+        after = before.replace("other\t\t\tbaseline\taccepted", "other\t\t\tbaseline\trefuted")
+        after = after.replace("accepted\tb <= a", "refuted\tb < a")
+        after = after.replace("index_only\t\t", "accepted\t0 <= b\t")
+        proc = self.compare(before, after)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("other baseline: baseline verdict changed ('accepted' -> 'refuted')",
+                      proc.stdout)
+        self.assertIn("example [1,4): outcome changed ('accepted' -> 'refuted')", proc.stdout)
+        self.assertIn("example [1,4): edit changed ('b <= a' -> 'b < a')", proc.stdout)
+        self.assertIn("example [5,8): edit changed ('' -> '0 <= b')", proc.stdout)
+
+    def test_edit_only_change(self):
+        before = HEADER + BASELINE + SITE
+        proc = self.compare(before, before.replace("b <= a", "b < a"))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout, "example [1,4): edit changed ('b <= a' -> 'b < a')\n")
+
+    def test_outcome_only_regression(self):
+        before = HEADER + BASELINE + SITE
+        proc = self.compare(before, HEADER + BASELINE + SITE.replace("accepted", "refuted"))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(proc.stdout, "example [1,4): outcome changed ('accepted' -> 'refuted')\n")
+
+    def test_unpaired_sites(self):
+        before = HEADER + BASELINE + SITE
+        proc = self.compare(before, before.replace("\t1\t4\t", "\t2\t5\t"))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("Base only: example [1,4)", proc.stdout)
+        self.assertIn("Head only: example [2,5)", proc.stdout)
+
+    def test_failed_reports_do_not_agree(self):
+        partial = HEADER + BASELINE + SITE + "exit=1\n"
+        proc = self.compare(partial, partial)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("failed guard report (exit=1)", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_invalid_reports(self):
+        before = HEADER + BASELINE + SITE
+        cases = (
+            (before + SITE, "duplicate key for example [1,4)"),
+            (before + BASELINE, "duplicate key for example baseline"),
+            (before.replace("\tif\t", "\teif\t"), "kind mismatch"),
+            (before.replace("\tif\t", "\telse\t"), "unknown guard kind"),
+            (before.replace("\t1\t4\t", "\t4\t1\t"), "invalid guard byte range"),
+            (before.replace("b <= a\t", "b <= a"), "expected 7 columns, got 6"),
+            (before.replace("unavailable_reason", "reason"), "expected seven-column"),
+            (BASELINE.replace("\t", " "), "missing guard report header"),
+            (HEADER, "guard report has no rows"),
+            (before + "# sites {}\n" + SITE, "unexpected content after guard report footer"),
+        )
+        for after, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                proc = self.compare(before, after)
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn(diagnostic, proc.stderr)
+                self.assertEqual(proc.stdout, "")
 
 
 class GuardHoles(unittest.TestCase):

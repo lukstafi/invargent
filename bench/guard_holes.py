@@ -8,6 +8,14 @@ own hole report goes back through inference and Checker.check_program. No
 scheme is inserted and no inferred signature or runtime behaviour is compared.
 For an unavailable hole report, the JSON goal field supplies an opaque
 explanation. The driver groups equal strings without interpreting their prose.
+
+--compare reads the seven-column TSV emitted below. Before the exact header it
+skips non-TSV preamble lines. After the header it reads rows, blank lines and
+trailing footers marked by #, EXECUTION SLOT, EXECUTION HOLD, EXECUTION LEG
+or exit=N. A recorded nonzero exit invalidates the report. It compares
+baseline verdicts, edit strings and site outcomes by byte range. Unavailable
+explanations and footer totals are opaque. It opens no fixtures and runs no
+compiler. Exit 1 means a difference, and exit 2 means invalid input.
 """
 
 import argparse
@@ -15,6 +23,7 @@ import collections
 import concurrent.futures
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -22,6 +31,94 @@ import evaluate as ev
 
 
 PROBE = Path(ev.ROOT) / "_build/default/src/GuardProbe.exe"
+REPORT_HEADER = "program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason"
+SITE_KINDS = {"if", "eif", "when"}
+FOOTER_PREFIXES = ("#", "EXECUTION SLOT ", "EXECUTION HOLD ", "EXECUTION LEG ")
+
+
+def read_report(path):
+    rows = {}
+    header = footer = False
+    with open(path, encoding="utf-8") as report:
+        for lineno, line in enumerate(report, 1):
+            line = line.rstrip("\n")
+            where = f"{path}:{lineno}"
+            if not header:
+                if line == REPORT_HEADER:
+                    header = True
+                elif "\t" in line:
+                    raise ValueError(f"{where}: expected seven-column guard report header")
+                continue
+            if not line:
+                continue
+            status = re.fullmatch(r"exit=([0-9]+)", line)
+            if status is not None and int(status[1]) != 0:
+                raise ValueError(f"{where}: failed guard report ({line})")
+            if status is not None or ("\t" not in line and line.startswith(FOOTER_PREFIXES)):
+                footer = True
+                continue
+            if footer:
+                raise ValueError(f"{where}: unexpected content after guard report footer")
+            fields = line.split("\t")
+            if len(fields) != 7:
+                raise ValueError(f"{where}: expected 7 columns, got {len(fields)}")
+            program, start, end, kind, outcome, edit, reason = fields
+            if not program.strip() or not outcome.strip():
+                raise ValueError(f"{where}: empty program or outcome")
+            if kind == "baseline":
+                if start or end or edit or reason:
+                    raise ValueError(f"{where}: baseline must have empty offsets, edit and reason")
+                key = program, None, None
+            else:
+                if kind not in SITE_KINDS:
+                    raise ValueError(f"{where}: unknown guard kind {kind!r}")
+                if not (re.fullmatch(r"[0-9]+", start) and re.fullmatch(r"[0-9]+", end)
+                        and int(start) < int(end)):
+                    raise ValueError(f"{where}: invalid guard byte range ({start!r}, {end!r})")
+                key = program, int(start), int(end)
+            if key in rows:
+                raise ValueError(f"{where}: duplicate key for {site_label(key)}")
+            rows[key] = kind, outcome, edit
+    if not header:
+        raise ValueError(f"{path}: missing guard report header")
+    if not rows:
+        raise ValueError(f"{path}: guard report has no rows")
+    return rows
+
+
+def site_label(key):
+    program, start, end = key
+    return f"{program} baseline" if start is None else f"{program} [{start},{end})"
+
+
+def compare_reports(base, head):
+    keys = sorted(base.keys() | head.keys(),
+                  key=lambda key: (key[0], -1 if key[1] is None else key[1], key[2]))
+    for key in keys:
+        if key in base and key in head and base[key][0] != head[key][0]:
+            raise ValueError(f"kind mismatch for {site_label(key)} "
+                             f"({base[key][0]!r} -> {head[key][0]!r})")
+
+    changed = False
+    for key in keys:
+        label = site_label(key)
+        if key not in head or key not in base:
+            side = "Base" if key in base else "Head"
+            print(f"{side} only: {label}")
+            changed = True
+            continue
+        kind, old_outcome, old_edit = base[key]
+        _, new_outcome, new_edit = head[key]
+        if old_outcome != new_outcome:
+            field = "baseline verdict" if kind == "baseline" else "outcome"
+            print(f"{label}: {field} changed ({old_outcome!r} -> {new_outcome!r})")
+            changed = True
+        if old_edit != new_edit:
+            print(f"{label}: edit changed ({old_edit!r} -> {new_edit!r})")
+            changed = True
+    if not changed:
+        print("No baseline, edit or outcome differences.")
+    return changed
 
 
 def probe(mode, row, source):
@@ -100,7 +197,7 @@ def run(rows, jobs):
     outcomes = collections.Counter()
     unavailable_reasons = collections.Counter()
     offered = 0
-    print("program\tstart\tend\tkind\toutcome\tedit\tunavailable_reason")
+    print(REPORT_HEADER)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for row, (baseline, results) in zip(rows, pool.map(evaluate_fixture, rows)):
             baselines[baseline] += 1
@@ -121,11 +218,25 @@ def run(rows, jobs):
           f"undecided={outcomes['undecided'] + outcomes['timeout']}")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("programs", nargs="*")
-    parser.add_argument("--jobs", type=int, default=2)
-    args = parser.parse_args()
+    parser.add_argument("--jobs", type=int, help="parallel probes (default: 2)")
+    parser.add_argument("--compare", nargs=2, metavar=("BASE", "HEAD"),
+                        help="compare two saved guard-hole TSV reports")
+    args = parser.parse_args(argv)
+    if args.compare:
+        if args.programs or args.jobs is not None:
+            parser.error("--compare takes only two saved reports")
+        try:
+            return int(compare_reports(*(read_report(path) for path in args.compare)))
+        except (OSError, ValueError) as e:
+            parser.error(str(e))
     selection = ev.select_programs(ev.load_programs(), args.programs)
     subprocess.run(["dune", "build", "src/GuardProbe.exe"], cwd=ev.ROOT, check=True)
-    run(selection, args.jobs)
+    run(selection, 2 if args.jobs is None else args.jobs)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -781,6 +781,67 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
         self.assertIn("No row differences.", proc_same.stdout)
 
+    def test_reached_sets_across_table_formats(self):
+        ablation = (
+            "# ablation_mode: reached\n"
+            "program,tier,strategy,outcome,time,baseline,baseline_time,detail,"
+            "budget_hints,flags,fixture_sha256,tags\n"
+            'p,sprint,none,accepts,1,accepts,1,"reached: joint_retry,affine_retry",,,hp,\n'
+            'p,sprint,joint_retry,same,1,accepts,1,"ignored detail",,,hp,\n'
+            "q,sprint,none,timeout,3,timeout,3,reached: unknown,,,hq,\n"
+            "r,sprint,none,accepts,1,accepts,1,reached: ,,,hr,\n"
+        )
+        reached = (
+            "program,tier,verdict,time,reached,signature_sha256,detail,flags,fixture_sha256,tags\n"
+            'p,sprint,accepts,2,"affine_retry,joint_retry",sig,,,hp,\n'
+            "q,sprint,timeout,3,unknown,,,,hq,\n"
+            "r,sprint,accepts,1,,sig,,,hr,\n"
+        )
+        flags = ("--reached-sets", "--fail-on-diff")
+        for base, head in ((ablation, reached), (reached, ablation)):
+            proc = self.compare(base, head, *flags)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Paired programs: 3. Unpaired programs: 0. Changed reached sets: 0.",
+                          proc.stdout)
+
+        changed = reached.replace("joint_retry", "branch_packages")
+        changed = changed.replace(",unknown,", ",,")
+        changed = changed.replace("\nr,", "\ns,")
+        proc = self.compare(ablation, changed, *flags)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("p: reached changed: gained branch_packages; lost joint_retry", proc.stdout)
+        self.assertIn("q: reached changed: unknown -> empty set", proc.stdout)
+        self.assertIn("Baseline only: r", proc.stdout)
+        self.assertIn("Rerun only: s", proc.stdout)
+        self.assertEqual(self.compare(ablation, changed, "--reached-sets").returncode, 0)
+
+    def test_reached_sets_refuses_invalid_evidence(self):
+        ablation = "program,strategy,detail\np,none,reached: \n"
+        reached = "program,reached\np,\n"
+        cases = (
+            (ablation, ablation, "requires one reached-only CSV and one ablation CSV"),
+            (ablation, "program,verdict\np,accepts\n", "expected reached-only CSV or ablation"),
+            (ablation, reached + "p,unknown\n", "duplicate row key: p"),
+            (ablation, 'program,reached\np,"unknown,a"\n', "malformed reached set"),
+            (ablation.replace("reached: ", "unsolved"), reached, "malformed reached set"),
+            (ablation.replace("reached: ", '"reached: a,,b"'), reached,
+             "malformed reached set"),
+        )
+        for before, after, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                proc = self.compare(before, after, "--reached-sets")
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn(diagnostic, proc.stderr)
+
+    def test_reached_sets_requires_each_ablation_default(self):
+        ablation = ("program,strategy,detail\np,none,reached: \n"
+                    "q,joint_retry,ignored detail\n")
+        reached = "program,reached\np,\n"
+        proc = self.compare(ablation, reached, "--reached-sets", "--fail-on-diff")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("missing ablation none rows for q", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
     def test_ablation_reports_strategy_metadata_change_once(self):
         baseline = (
             "# ablation_flags: -no_check\n"

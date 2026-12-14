@@ -61,6 +61,8 @@ An index-only report gives a condition without a source edit. A failed `else` ch
 
 An `unavailable` site's `unavailable_reason` column carries the hole report's explanation as a JSON string. The field is empty on other rows. The `# unavailable reasons` line counts sites by exact explanation.
 
+Save two runs as TSV and pass them to `python3 -B bench/guard_holes.py --compare base.tsv head.tsv`. The comparison pairs rows by program and byte offsets, using empty offsets for baseline rows. It reports changes in baseline verdicts, edit text and site outcomes, as well as rows unique to either report. Exit 0 means agreement, exit 1 means a difference, and exit 2 means invalid input such as a duplicate key or conflicting guard kinds.
+
 On `minix-amd-linux`, after #675 allowed unattached guard holes in unused-result position through non-operator saturated unshadowed `;` sequencing frames (on base `00fcde94`), 237 of 250 originals passed. Inference failed on 12 and one was untranslated. Of the 237, 114 had a numeric guard. Relative to #668's recount at `ed198cef` (`8a4d241a`), `liquid_bsearch2_harder4` moved from `inference_failed` to `accepted` (already at base `00fcde94`), adding one `eif` site (`failed`). On the 287 shared sites, #675 changed 55, all from the 58-site invoked-local-closure group: 48 to `failed`, 4 to `no_guard_needed`, 1 to `undecided`, and 2 to `unresolved branch`.
 
 | Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
@@ -362,7 +364,15 @@ python3 -B bench/evaluate.py --reached-only --out /path/to/scratch/run \
   --tier sprint --jobs 4 fixed_orbit broader_guard
 ```
 
-`--reached-only` runs only the default pass of `--ablation` (`-no_check -no_verif -no_ml -reached`) over the selected programs, honouring positional program names, `--tier`, `--jobs`, and `--infer-timeout`. It prints per-strategy reached counts to stderr and writes `reached.csv` to `--out` with each program's tier, verdict, elapsed time, sorted comma-separated reached strategies (`unknown` if the run timed out or was killed before printing them), normalized signature SHA-256, rejection detail, normalized flags, `fixture_sha256`, and tags. It skips the per-strategy, `-no_cycles`, and `-disable all` runs and leaves `ablation.{csv,md}` alone. `reached.csv` is not one of the committed tables under `bench/results/`, so pass `--out` to a scratch directory when running it in a checkout. To compare verdicts, reached sets, and signature hashes across two revisions, write each run to its own `--out` directory and pass both `reached.csv` files to `bench/compare.py`.
+`--reached-only` runs only the default pass of `--ablation` (`-no_check -no_verif -no_ml -reached`) over the selected programs, honouring positional program names, `--tier`, `--jobs`, and `--infer-timeout`. It prints per-strategy reached counts to stderr and writes `reached.csv` to `--out` with each program's tier, verdict, elapsed time, comma-separated reached strategies, normalized signature SHA-256, rejection detail, normalized flags, `fixture_sha256`, and tags. It skips the per-strategy, `-no_cycles`, and `-disable all` runs and leaves `ablation.{csv,md}` alone. `reached.csv` is not one of the committed tables under `bench/results/`, so pass `--out` to a scratch directory when running it in a checkout. To compare verdicts, reached sets, and signature hashes across two revisions, write each run to its own `--out` directory and pass both `reached.csv` files to `bench/compare.py`.
+
+`reached.csv` writes strategy names in alphabetical order. The `none` rows in `ablation.csv` keep the compiler's registry order in their `reached: ` detail cells. Compare the two formats by program with the same fixture selection:
+
+```bash
+python3 -B bench/compare.py --reached-sets --fail-on-diff old/ablation.csv new/reached.csv
+```
+
+The command reports gained and lost strategies, transitions to or from `unknown`, and programs present on only one side. An empty list records that the run reached no strategies. The value `unknown` means the compiler emitted no reach report. This mode compares reach and program membership. Use the full benchmark comparison to check verdicts and recorded inputs.
 
 From the repository root, select `cyclic` as a whole tag in the fourth, comma-separated column of each non-comment manifest row. Run `--reached-only` only after the selector succeeds and finds at least one program.
 

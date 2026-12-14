@@ -37,13 +37,22 @@ With --ablation (for CSVs carrying a strategy column):
 Non-`none` `detail` text, live fixtures, `programs.tsv` and rendered reports
 are deliberately outside this mode's parsing.
 
-With --fail-on-diff, exits 1 when any non-timing field, recorded input
+With --reached-sets, pair one reached-only CSV with one ablation CSV by
+program, in either argument order. Read the reached-only `reached` column
+and ablation `none` rows' `reached: ` detail cells as sets. This mode compares
+only program membership and recorded reach. Each ablation program must have
+a `none` row. Other row cells and run metadata
+do not contribute to its verdict. An empty cell means an empty reached set,
+`unknown` means no recorded set, and malformed reach cells are errors.
+
+Outside --reached-sets, --fail-on-diff exits 1 when any non-timing field, recorded input
 (including unavailable input warnings such as missing `flags`,
 `fixture_sha256`, or `ablation_flags`), row membership, column schema, or
 compared run metadata (`limit`, `limits`, `search`, `ablation_mode`, or
 `--ablation` `strategies`) differs or cannot be verified, and exits 0 only when
-rows and recorded inputs agree or differ solely in timings. Without
-`--fail-on-diff`, a completed comparison exits 0.
+rows and recorded inputs agree or differ solely in timings. With
+`--reached-sets --fail-on-diff`, a changed set or unpaired program exits 1.
+Without `--fail-on-diff`, a completed comparison exits 0.
 """
 import argparse
 import csv
@@ -163,6 +172,65 @@ def format_filtered_reached(kind, val, raw, ignored_strategies):
         kept = [s for s in val if s not in ignored_strategies]
         return "reached: " + ",".join(kept)
     return raw
+
+
+def reached_delta(old, new):
+    gained = sorted(new - old)
+    lost = sorted(old - new)
+    parts = []
+    if gained:
+        parts.append("gained " + ", ".join(gained))
+    if lost:
+        parts.append("lost " + ", ".join(lost))
+    return "; ".join(parts)
+
+
+def read_reached_sets(run):
+    fields, rows, _ = run
+    ablation = {"strategy", "detail"} <= fields and "reached" not in fields
+    reached_only = "reached" in fields and not fields & {"strategy", "variant"}
+    if not (ablation or reached_only):
+        raise ValueError("expected reached-only CSV or ablation CSV with detail")
+    sets = {}
+    for (program, variant), row in rows.items():
+        if ablation and variant != "none":
+            continue
+        detail = row["detail"] if ablation else "reached: " + row["reached"]
+        kind, names = parse_reached_detail(detail)
+        if kind == "raw" or (kind == "set" and "unknown" in names):
+            raise ValueError(f"{program}: malformed reached set {detail!r}")
+        sets[program] = None if kind == "unknown" else set(names)
+    if ablation:
+        missing = sorted({program for program, _ in rows} - sets.keys())
+        if missing:
+            raise ValueError("missing ablation none rows for " + ", ".join(missing))
+    return ablation, sets
+
+
+def format_reached_set(names):
+    if names is None:
+        return "unknown"
+    return ", ".join(sorted(names)) if names else "empty set"
+
+
+def show_reached_changes(before, after):
+    changed = unpaired = 0
+    for program in sorted(before.keys() | after.keys()):
+        if program not in before or program not in after:
+            side = "Baseline" if program in before else "Rerun"
+            print(f"{side} only: {program}")
+            unpaired += 1
+            continue
+        old, new = before[program], after[program]
+        if old == new:
+            continue
+        delta = (reached_delta(old, new) if old is not None and new is not None
+                 else f"{format_reached_set(old)} -> {format_reached_set(new)}")
+        print(f"{program}: reached changed: {delta}")
+        changed += 1
+    print(f"Paired programs: {len(before.keys() & after.keys())}. "
+          f"Unpaired programs: {unpaired}. Changed reached sets: {changed}.")
+    return bool(changed or unpaired)
 
 
 def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset()):
@@ -305,15 +373,9 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
                 if old_kind == "set" and new_kind == "set":
                     old_eff = set(old_val) - ignored_strategies
                     new_eff = set(new_val) - ignored_strategies
-                    gained = sorted(new_eff - old_eff)
-                    lost = sorted(old_eff - new_eff)
-                    if gained or lost:
-                        parts = []
-                        if gained:
-                            parts.append("gained " + ", ".join(gained))
-                        if lost:
-                            parts.append("lost " + ", ".join(lost))
-                        problems.append("reached changed: " + "; ".join(parts))
+                    delta = reached_delta(old_eff, new_eff)
+                    if delta:
+                        problems.append("reached changed: " + delta)
                     continue
                 old = format_filtered_reached(old_kind, old_val, old, ignored_strategies)
                 new = format_filtered_reached(new_kind, new_val, new, ignored_strategies)
@@ -346,8 +408,11 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--ablation", action="store_true",
-                    help="strategy-aware diff for ablation.csv tables")
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument("--ablation", action="store_true",
+                       help="strategy-aware diff for ablation.csv tables")
+    modes.add_argument("--reached-sets", action="store_true",
+                       help="compare reached-only and ablation default-run reach by program")
     ap.add_argument("--ignore-strategies", action="append", default=[],
                     metavar="NAMES",
                     help="comma-separated strategies to set aside (requires --ablation)")
@@ -363,17 +428,25 @@ def main(argv=None):
         ignored = parse_ignored_strategies(args.ignore_strategies)
     except ValueError as e:
         ap.error(str(e))
-    runs = []
+    runs, reached = [], []
     for path in (args.baseline, args.rerun):
         try:
-            runs.append(read_run(path))
+            run = read_run(path)
+            runs.append(run)
+            if args.reached_sets:
+                reached.append(read_reached_sets(run))
         except (OSError, ValueError, csv.Error) as e:
             ap.error(f"{path}: {e}")
     if args.ablation and any("strategy" not in run[0] for run in runs):
         ap.error("--ablation requires CSVs with a strategy column")
+    if args.reached_sets and reached[0][0] == reached[1][0]:
+        ap.error("--reached-sets requires one reached-only CSV and one ablation CSV")
     describe_run("Baseline", args.baseline, runs[0][2])
     describe_run("Rerun", args.rerun, runs[1][2])
-    has_diff = show_changes(*runs, ablation=args.ablation, ignored_strategies=ignored)
+    if args.reached_sets:
+        has_diff = show_reached_changes(reached[0][1], reached[1][1])
+    else:
+        has_diff = show_changes(*runs, ablation=args.ablation, ignored_strategies=ignored)
     return 1 if args.fail_on_diff and has_diff else 0
 
 
