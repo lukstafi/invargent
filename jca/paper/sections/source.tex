@@ -271,9 +271,9 @@ unannotated declarations takes under 0.1\,s as well), and the compiler
 reaches item entry (\code{TRACE item pick}, after lexing, parsing, and
 program normalization) in under 0.2\,s.
 At this revision the annotated program is accepted in roughly 5\,min
-with 7.5--10.5\,GiB peak resident memory (both with the SMT checker and
-with \code{-no\_check}) and about 609\,GiB of cumulative OCaml
-allocation.
+with multi-gigabyte peak resident memory (roughly 6.5--10.5\,GiB across
+checked and \code{-no\_check} runs) and over 600\,GiB of cumulative
+OCaml allocation (609\,GiB checked, 603\,GiB with \code{-no\_check}).
 By contrast, the smaller annotated control for the empty word (29\,566
 tree nodes from 771 shared subterms) finishes in under a minute at about
 1\,GiB peak resident memory and 68.5\,GiB allocated, and unannotated
