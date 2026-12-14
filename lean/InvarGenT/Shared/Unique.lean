@@ -1,29 +1,6 @@
 import InvarGenT.Shared.Evaluate
 
 namespace InvarGenT.Runtime.Shared
-namespace Family
-
-variable {K W V : Type} (f : Family K W) {inv : Invariant} {mode : Mode}
-    {ext : External} {h : Heap V}
-
-/-- The package is the unique constructor producing this public type.
-    Other constructors of unrelated families may occur in the heap. -/
-def Exclusive (h : Heap V) :=
-  ∀ v k fields, h v = .block k fields → ∀ a j, k.result a = f.ty j → k = f.ctor
-
-theorem contents {v j} (only : f.Exclusive h) (value : HasAt mode inv ext h v (f.ty j)) :
-    ∃ fields r, h v = .block f.ctor fields ∧ h (fields ⟨0,Nat.zero_lt_succ 0⟩) = .integer r := by
-  have frame := value.observe
-  generalize shape : h v = nd at frame
-  generalize eq : f.ty j = t at frame
-  cases frame with
-  | @block k fields a b _ children =>
-    obtain rfl := only v k fields shape a j eq.symm
-    exact ⟨fields,b.1,rfl,(children _).integer⟩
-  | _ => contradiction
-
-end Family
-
 namespace Run
 
 theorem staged_unique {V : Type} {h : Heap V} {δ : Store V} {calls : Calls V}
@@ -41,10 +18,9 @@ theorem staged_unique {V : Type} {h : Heap V} {δ : Store V} {calls : Calls V}
     subst n
     exact staged_program weak emptyEnv domain (numeral_typed _)
   have accurate : AccurateAt .shared weak ext h := fun _ _ _ => trivial
-  obtain ⟨fields,r,node,num⟩ := staged.family.contents only
-    (trace.preserves accurate contract models (all _ first))
-  have eq := excludes width (staged.family.licensed_return first (schedule width)
-    accurate contract models all (r := r) ⟨v,fields,trace,node,num⟩)
+  obtain ⟨fields,r,node,num,common⟩ :=
+    staged.family.terminating accurate contract models all ⟨_,first⟩ only trace
+  have eq := excludes width (staged.family.licensed_common first (schedule width) common)
   exact ⟨fields,node,eq ▸ num⟩
 
 end Run

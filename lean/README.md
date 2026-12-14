@@ -21,7 +21,7 @@ every safe declaration in the new modules, including definitions,
 private helpers and compiler-generated lemmas. It allows only `propext`, `Classical.choice`
 and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
-It also imports the shared-opening results of thesis reviews 33, 35 and 39.
+It also imports the shared-opening results of thesis reviews 33, 34, 35, 36 and 39.
 
 ## Where to start
 
@@ -208,9 +208,17 @@ arbitrary hidden payload at a fixed type.
 
 ### Several typings of a single result
 
-The [shared-opening extension](InvarGenT/Shared/README.md) adds a rule
-to the core. One call can check at several instances. Each instance may
-use different private witnesses for the same observed integer.
+The [shared-opening companion note and extension](InvarGenT/Shared/README.md)
+states the revised shared-result lemma for the current integer and rational
+sorts, maps thesis reviews 33–41 to their exact core results, and records
+the transfer boundary to the OCaml compiler.
+[Family.terminating](InvarGenT/Shared/Returns.lean) recovers a unique
+returned integer and `Common` postcondition from one terminating evaluation
+under constructor exclusivity, [Mixed.lean](InvarGenT/Shared/Mixed.lean)
+encodes mixed integer and rational public keys over `Rational.Axis.Q`, and
+[Controls.lean](InvarGenT/Shared/Controls.lean) proves the review 34/36
+bridges, overflow-free and checked native bridges, independent-calls,
+non-exclusive, empty-domain, and false-`max` controls.
 Lean derives the recursive scheme of the staged example, refutes the
 ordinary derivation and follows the circular control to a failed
 assertion. A separate decision procedure characterizes safety of a
