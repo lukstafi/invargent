@@ -302,6 +302,11 @@ register_page \
   "$collab_dir/round-49-ground-edges.html" \
   "JCA Round 49: Ground Hypotheses Need No Wrapper"
 
+register_page \
+  "$collab_dir/round-50-sources-audit.md" \
+  "$collab_dir/round-50-sources-audit.html" \
+  "JCA Round 50: Source audit, signature assumptions, two rigid equations, and the thesis numeric sort"
+
 # Build all review files
 register_page \
   "$collab_dir/thesis-review-1.md" \
@@ -514,6 +519,11 @@ register_page \
   "When does a recursive guard have a finite certificate?"
 
 register_page \
+  "$collab_dir/thesis-review-41-denominator.md" \
+  "$collab_dir/thesis-review-41-denominator.html" \
+  "Detecting missing denominator clearing in review 41's native-payload check"
+
+register_page \
   "$collab_dir/thesis-review-42.md" \
   "$collab_dir/thesis-review-42.html" \
   "Which inputs must survive an induction jump?"
@@ -624,6 +634,11 @@ register_page \
   "Which whole caller families have a polyhedral recursive typing?"
 
 register_page \
+  "$collab_dir/thesis-review-61-62-controls.md" \
+  "$collab_dir/thesis-review-61-62-controls.html" \
+  "Reviews 61 and 62: separating coefficient limits, undecided checks, and refutations"
+
+register_page \
   "$collab_dir/thesis-review-63.md" \
   "$collab_dir/thesis-review-63.html" \
   "What if a recursive field preserves, contracts, or reverses slack?"
@@ -634,9 +649,19 @@ register_page \
   "When does one recursive typing cover every typable caller?"
 
 register_page \
+  "$collab_dir/thesis-review-63-64-completion.md" \
+  "$collab_dir/thesis-review-63-64-completion.html" \
+  "Completing Reviews 63–64: Gain Classification, Neutral Saturation, and Certified Greatest-Type Tests"
+
+register_page \
   "$collab_dir/thesis-review-65.md" \
   "$collab_dir/thesis-review-65.html" \
   "Can one affine recursive field type a whole caller family?"
+
+register_page \
+  "$collab_dir/thesis-review-65-polyhedron.md" \
+  "$collab_dir/thesis-review-65-polyhedron.html" \
+  "Constructing and independently checking Review 65 polyhedra"
 
 register_page \
   "$collab_dir/thesis-review-66.md" \

@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="dcterms.date" content="2026-12-14">
+  <meta property="og:title" content="Constructing and independently checking Review 65 polyhedra">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/thesis-review-65-polyhedron.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>Constructing and independently checking Review 65
+polyhedra</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <style type="text/css">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    color: #aaaaaa;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+code span.at { color: #7d9029; } /* Attribute */
+code span.bn { color: #40a070; } /* BaseN */
+code span.bu { color: #008000; } /* BuiltIn */
+code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #4070a0; } /* Char */
+code span.cn { color: #880000; } /* Constant */
+code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+code span.dt { color: #902000; } /* DataType */
+code span.dv { color: #40a070; } /* DecVal */
+code span.er { color: #ff0000; font-weight: bold; } /* Error */
+code span.ex { } /* Extension */
+code span.fl { color: #40a070; } /* Float */
+code span.fu { color: #06287e; } /* Function */
+code span.im { color: #008000; font-weight: bold; } /* Import */
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+code span.op { color: #666666; } /* Operator */
+code span.ot { color: #007020; } /* Other */
+code span.pp { color: #bc7a00; } /* Preprocessor */
+code span.sc { color: #4070a0; } /* SpecialChar */
+code span.ss { color: #bb6688; } /* SpecialString */
+code span.st { color: #4070a0; } /* String */
+code span.va { color: #19177c; } /* Variable */
+code span.vs { color: #4070a0; } /* VerbatimString */
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script defer=""
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+  type="text/javascript"></script>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<header>
+<h1 class="title">Constructing and independently checking Review 65
+polyhedra</h1>
+<p class="byline">2026-12-14</p>
+</header>
+<nav id="TOC">
+<ul>
+<li><a href="#homogenization" id="toc-homogenization">1. Homogenization,
+rays, and lineality</a></li>
+<li><a href="#certificates" id="toc-certificates">2. Two certificate
+forms and their proofs</a>
+<ul>
+<li><a href="#shared-slack-public-polyhedra-graph-specialization"
+id="toc-shared-slack-public-polyhedra-graph-specialization">2.1
+Shared-slack public polyhedra (graph specialization)</a></li>
+<li><a
+href="#general-tier-03-scalar-realization-and-synchronized-span-lift"
+id="toc-general-tier-03-scalar-realization-and-synchronized-span-lift">2.2
+General Tier 0–3 scalar realization and synchronized-span lift</a></li>
+</ul></li>
+<li><a href="#checker" id="toc-checker">3. Independent exact
+checker</a></li>
+<li><a href="#families" id="toc-families">4. Published concrete families
+and certificates</a>
+<ul>
+<li><a
+href="#flagship-unbounded-damped-rotation-family-and-two-field-extension"
+id="toc-flagship-unbounded-damped-rotation-family-and-two-field-extension">4.1
+Flagship unbounded damped-rotation family and two-field
+extension</a></li>
+<li><a href="#lineality-family-without-vertices"
+id="toc-lineality-family-without-vertices">4.2 Lineality family without
+vertices</a></li>
+<li><a href="#late-quadratic-contact-square_99-and-review-66"
+id="toc-late-quadratic-contact-square_99-and-review-66">4.3 Late
+quadratic contact (<code>square_99</code>) and Review 66</a></li>
+</ul></li>
+<li><a href="#ledger" id="toc-ledger">5. Comparison with
+<code>thesis-review-65.py</code>, uncertified positives, and the
+increasing-margin obstruction</a>
+<ul>
+<li><a
+href="#separating-the-increasing-margin-obstruction-from-uncertified-positives"
+id="toc-separating-the-increasing-margin-obstruction-from-uncertified-positives">Separating
+the increasing-margin obstruction from uncertified positives</a></li>
+</ul></li>
+<li><a href="#perturbations" id="toc-perturbations">6. Isolated
+perturbations and negative controls</a></li>
+<li><a href="#rerun" id="toc-rerun">7. Rerunning the checks</a></li>
+</ul>
+</nav>
+<p><a href="thesis-review-65.md">Review 65</a> reduces single-field
+rational polyhedral caller coverage to the existence of a nonnegative
+rational realization for each guard–generator slack sequence <span
+class="math inline">\(s^{ij}_n = b_i F^n v_j\)</span>. Its replay (<a
+href="thesis-review-65.py">thesis-review-65.py</a>) runs the scalar
+spectral and tail test alone, so a positive verdict never produces a
+polyhedron or checks caller inclusion, field closure, or guards. This
+companion note and its standalone script (<a
+href="thesis-review-65-polyhedron.py">thesis-review-65-polyhedron.py</a>)
+keep the historical review files (<code>thesis-review-65.md</code>,
+<code>thesis-review-65.html</code>, <code>thesis-review-65.py</code>)
+untouched, construct explicit rational polyhedra and lifted witness
+systems, verify every certificate with a separate exact
+<code>QF_LRA</code> and rational-arithmetic checker, and test isolated
+perturbations on both public faces and lifted witnesses.</p>
+<section id="homogenization" class="level2">
+<h2>1. Homogenization, rays, and lineality</h2>
+<p>Fix public dimension <span class="math inline">\(d \ge 1\)</span> and
+homogenized coordinates <span class="math inline">\(\tilde{x} = (x,
+\lambda) \in \mathbb{Q}^{d+1}\)</span> (<span class="math inline">\(D =
+d + 1\)</span>). Each affine recursive field <span
+class="math inline">\(f_\ell(x) = L_\ell x + c_\ell\)</span> (<span
+class="math inline">\(\ell = 0, \dots, k - 1\)</span>) homogenizes to a
+rational <span class="math inline">\(D \times D\)</span> matrix <span
+class="math inline">\(F_\ell\)</span> whose last row is <span
+class="math inline">\((0, \dots, 0, 1)\)</span>, so <span
+class="math inline">\(F_\ell(x, 1) = (f_\ell(x), 1)\)</span> and <span
+class="math inline">\(F_\ell(w, 0) = (L_\ell w, 0)\)</span>. Each closed
+rational affine guard <span class="math inline">\(a_i x + \beta_i \ge
+0\)</span> (<span class="math inline">\(i = 0, \dots, I - 1\)</span>)
+becomes a homogeneous row <span class="math inline">\(b_i = (a_i,
+\beta_i) \in \mathbb{Q}^{1 \times D}\)</span>.</p>
+<p>A nonempty closed rational polyhedral caller family <span
+class="math inline">\(C \subseteq \mathbb{Q}^d\)</span> admits a finite
+Minkowski–Weyl representation <span class="math display">\[
+C = \operatorname{conv}\{p_0, \dots, p_{r-1}\} +
+\operatorname{cone}\{w_0, \dots, w_{s-1}\}, \qquad r \ge 1,
+\]</span> where each free lineality direction <span
+class="math inline">\(l\)</span> of <span
+class="math inline">\(C\)</span> appears with both signs <span
+class="math inline">\(+l\)</span> and <span
+class="math inline">\(-l\)</span> among the <span
+class="math inline">\(w_m\)</span> and base points <span
+class="math inline">\(p_j\)</span> are chosen modulo the lineality
+space. Its homogenization cone is <span class="math inline">\(K(C) =
+\operatorname{cone}(V) \subseteq \mathbb{Q}^D\)</span>, where the
+columns of <span class="math inline">\(V\)</span> are the bases <span
+class="math inline">\((p_j, 1)\)</span> at height <span
+class="math inline">\(\lambda = 1\)</span> and the directions <span
+class="math inline">\((w_m, 0)\)</span> at height <span
+class="math inline">\(\lambda = 0\)</span>. Because <span
+class="math inline">\(r \ge 1\)</span>, the affine slice recovers <span
+class="math inline">\(C\)</span> exactly: <span
+class="math inline">\(K(C) \cap \{\lambda = 1\} = C \times
+\{1\}\)</span>, and <span class="math inline">\(K(C) \cap \{\lambda =
+0\} = \operatorname{rec}(C) \times \{0\}\)</span>.</p>
+<p><strong>Proposition 1 (Cone-to-affine transfer).</strong> Let <span
+class="math inline">\(\tilde{P} \subseteq \mathbb{Q}^D\)</span> be a
+closed rational polyhedral cone satisfying <span class="math inline">\(V
+\subseteq \tilde{P}\)</span>, <span
+class="math inline">\(F_\ell(\tilde{P}) \subseteq \tilde{P}\)</span> for
+every <span class="math inline">\(\ell\)</span>, and <span
+class="math inline">\(b_i \tilde{x} \ge 0\)</span> for every <span
+class="math inline">\(\tilde{x} \in \tilde{P}\)</span> and every <span
+class="math inline">\(i\)</span>. Set <span class="math inline">\(P :=
+\{x \in \mathbb{Q}^d : (x, 1) \in \tilde{P}\}\)</span>. Then:</p>
+<ol type="1">
+<li><span class="math inline">\(C \subseteq P\)</span> (so <span
+class="math inline">\(P\)</span> is nonempty) and <span
+class="math inline">\(\operatorname{rec}(C) \subseteq
+\operatorname{rec}(P)\)</span>.</li>
+<li><span class="math inline">\(f_\ell(P) \subseteq P\)</span> and <span
+class="math inline">\(L_\ell(\operatorname{rec}(P)) \subseteq
+\operatorname{rec}(P)\)</span> for every <span
+class="math inline">\(\ell\)</span>.</li>
+<li><span class="math inline">\(b_i(x, 1) \ge 0\)</span> for every <span
+class="math inline">\(x \in P\)</span>, and <span
+class="math inline">\(b_i(w, 0) \ge 0\)</span> for every <span
+class="math inline">\(w \in \operatorname{rec}(P)\)</span> and every
+<span class="math inline">\(i\)</span>.</li>
+<li><span class="math inline">\(\operatorname{rec}(P) = \{w \in
+\mathbb{Q}^d : (w, 0) \in \tilde{P}\}\)</span>.</li>
+</ol>
+<p><em>Proof.</em> Every <span class="math inline">\(x \in C\)</span>
+writes as <span class="math inline">\(\sum_j \lambda_j p_j + \sum_m
+\mu_m w_m\)</span> with <span class="math inline">\(\lambda_j, \mu_m \ge
+0\)</span> and <span class="math inline">\(\sum_j \lambda_j =
+1\)</span>. Then <span class="math inline">\((x, 1) = \sum_j \lambda_j
+(p_j, 1) + \sum_m \mu_m (w_m, 0) \in \tilde{P}\)</span>, giving <span
+class="math inline">\(x \in P\)</span>. For (4), if <span
+class="math inline">\((w, 0) \in \tilde{P}\)</span> and <span
+class="math inline">\(x_0 \in P\)</span>, then <span
+class="math inline">\((x_0 + t w, 1) = (x_0, 1) + t(w, 0) \in
+\tilde{P}\)</span> for every <span class="math inline">\(t \ge
+0\)</span>, so <span class="math inline">\(w \in
+\operatorname{rec}(P)\)</span>. Conversely, if <span
+class="math inline">\(w \in \operatorname{rec}(P)\)</span> and <span
+class="math inline">\(x_0 \in P\)</span>, then <span
+class="math inline">\((w + x_0/t, 1/t) = t^{-1}(x_0 + t w, 1) \in
+\tilde{P}\)</span> for every <span class="math inline">\(t &gt;
+0\)</span>; because <span class="math inline">\(\tilde{P}\)</span> is
+closed, taking <span class="math inline">\(t \to \infty\)</span> yields
+<span class="math inline">\((w, 0) \in \tilde{P}\)</span>. Now (2) and
+(3) follow immediately from <span class="math inline">\(F_\ell(x, 1) =
+(f_\ell(x), 1)\)</span>, <span class="math inline">\(F_\ell(w, 0) =
+(L_\ell w, 0)\)</span>, and <span class="math inline">\(b_i \tilde{x}
+\ge 0\)</span> on <span class="math inline">\(\tilde{P}\)</span>. <span
+class="math inline">\(\square\)</span></p>
+<p>In pure-cone problems from <code>thesis-review-65.py</code> (such as
+<code>flip</code>, where the last coordinate is a changing public
+variable rather than an invariant constant <span
+class="math inline">\(1\)</span>), no height-1 slice is imposed; the
+checker verifies cone inclusions directly on <span
+class="math inline">\(\mathbb{Q}^D\)</span>.</p>
+</section>
+<section id="certificates" class="level2">
+<h2>2. Two certificate forms and their proofs</h2>
+<section id="shared-slack-public-polyhedra-graph-specialization"
+class="level3">
+<h3>2.1 Shared-slack public polyhedra (graph specialization)</h3>
+<p>Let <span class="math inline">\(B \in \mathbb{Q}^{I \times
+D}\)</span> have rows <span class="math inline">\(b_i\)</span> and <span
+class="math inline">\(V \in \mathbb{Q}^{D \times J}\)</span> have
+columns <span class="math inline">\(v_j\)</span> (bases and rays). A
+<strong>shared-slack public certificate</strong> consists of a rational
+matrix <span class="math inline">\(H \in \mathbb{Q}^{m \times
+D}\)</span> (possibly signed) together with entrywise nonnegative
+rational matrices <span class="math inline">\(A_\ell \in \mathbb{Q}_{\ge
+0}^{m \times m}\)</span> (one per field <span
+class="math inline">\(F_\ell\)</span>), <span class="math inline">\(D
+\in \mathbb{Q}_{\ge 0}^{I \times m}\)</span>, and <span
+class="math inline">\(U \in \mathbb{Q}_{\ge 0}^{m \times J}\)</span>
+satisfying <span class="math display">\[
+H F_\ell = A_\ell H \quad (\text{for each } \ell), \qquad B = D H,
+\qquad U = H V.
+\]</span> Set <span class="math inline">\(\tilde{P} := \{\tilde{x} \in
+\mathbb{Q}^D : H \tilde{x} \ge 0\}\)</span>.</p>
+<p><strong>Proposition 2 (Graph certificate soundness).</strong> Under
+the identities and sign conditions above:</p>
+<ol type="1">
+<li><span class="math inline">\(\tilde{P}\)</span> contains <span
+class="math inline">\(K(C)\)</span>, satisfies <span
+class="math inline">\(F_\ell(\tilde{P}) \subseteq \tilde{P}\)</span> for
+every <span class="math inline">\(\ell\)</span>, and satisfies <span
+class="math inline">\(b_i \tilde{x} \ge 0\)</span> on <span
+class="math inline">\(\tilde{P}\)</span> for every <span
+class="math inline">\(i\)</span>.</li>
+<li>For every word <span class="math inline">\(w = \ell_1 \cdots
+\ell_t\)</span>, guard <span class="math inline">\(i\)</span>, and
+caller generator <span class="math inline">\(j\)</span>, <span
+class="math inline">\(b_i F_w v_j = D_i A_w U_j\)</span>, where <span
+class="math inline">\(A_w = A_{\ell_1} \cdots A_{\ell_t}\)</span>.</li>
+</ol>
+<p><em>Proof.</em> Every generator satisfies <span
+class="math inline">\(H v_j = U_j \ge 0\)</span>, so <span
+class="math inline">\(V \subseteq \tilde{P}\)</span>. If <span
+class="math inline">\(H \tilde{x} \ge 0\)</span>, then <span
+class="math inline">\(H(F_\ell \tilde{x}) = A_\ell(H \tilde{x}) \ge
+0\)</span> because <span class="math inline">\(A_\ell \ge 0\)</span>,
+and <span class="math inline">\(B \tilde{x} = D(H \tilde{x}) \ge
+0\)</span> because <span class="math inline">\(D \ge 0\)</span>. For
+(2), induction on word length gives <span class="math inline">\(H F_w =
+A_w H\)</span>, hence <span class="math inline">\(B F_w V = D H F_w V =
+D A_w H V = D A_w U\)</span>. <span
+class="math inline">\(\square\)</span></p>
+<p>Notice how this specializes Review 65’s realization subspace <span
+class="math inline">\(S_{ij} = \operatorname{span}\{(F_w v_j, A_w
+u_{ij})\}\)</span>. The graph <span class="math inline">\(\Gamma_H =
+\{(\tilde{x}, H\tilde{x}) : \tilde{x} \in \mathbb{Q}^D\}\)</span> is
+<span class="math inline">\((F_\ell \oplus A_\ell)\)</span>-invariant
+and contains every synchronized span <span
+class="math inline">\(S_{ij}\)</span>. Containment of <span
+class="math inline">\(S_{ij}\)</span> alone would not transfer <span
+class="math inline">\(b_i \tilde{x} = D_i h\)</span> to points outside
+<span class="math inline">\(S_{ij}\)</span>; here <span
+class="math inline">\(B = D H\)</span> and <span class="math inline">\(H
+F_\ell = A_\ell H\)</span> hold identically on the entire graph <span
+class="math inline">\(\Gamma_H\)</span>, so intersecting <span
+class="math inline">\(\Gamma_H\)</span> with <span
+class="math inline">\(h \ge 0\)</span> projects directly to <span
+class="math inline">\(H \tilde{x} \ge 0\)</span> with no elimination
+step.</p>
+</section>
+<section
+id="general-tier-03-scalar-realization-and-synchronized-span-lift"
+class="level3">
+<h3>2.2 General Tier 0–3 scalar realization and synchronized-span
+lift</h3>
+<p>For arbitrary single-field instances without a hand-supplied <span
+class="math inline">\(H\)</span>,
+<code>thesis-review-65-polyhedron.py</code> synthesizes a nonnegative
+rational realization <span class="math inline">\((a_{ij}, A_{ij},
+u_{ij})\)</span> of each <span class="math inline">\(s^{ij}_n = b_i F^n
+v_j\)</span> and builds Review 65’s lifted cone <span
+class="math inline">\(\mathcal{L}\)</span> directly.</p>
+<p><strong>Step 1: Residue interleaving.</strong> If
+<code>period(poly)</code> returns <span class="math inline">\(p &gt;
+1\)</span>, split <span class="math inline">\(s_n\)</span> into <span
+class="math inline">\(p\)</span> subsequences <span
+class="math inline">\(s^{(r)}_k = s_{p k + r}\)</span> (<span
+class="math inline">\(0 \le r &lt; p\)</span>) generated by <span
+class="math inline">\((F^p, b_i, F^r v_j)\)</span>. Given a nonnegative
+realization <span class="math inline">\((a^{(r)}, A^{(r)},
+u^{(r)})\)</span> of dimension <span class="math inline">\(m_r\)</span>
+for each nonzero residue, form a <span
+class="math inline">\(p\)</span>-block ring of dimension <span
+class="math inline">\(p m_r\)</span> that maps block <span
+class="math inline">\(t \to t + 1\)</span> by <span
+class="math inline">\(I_{m_r}\)</span> for <span class="math inline">\(0
+\le t &lt; p - 1\)</span> and block <span class="math inline">\(p - 1
+\to 0\)</span> by <span class="math inline">\(A^{(r)}\)</span>,
+initialized with <span class="math inline">\(u^{(r)}\)</span> in block
+<span class="math inline">\(0\)</span> and read by <span
+class="math inline">\(a^{(r)}\)</span> in block <span
+class="math inline">\(r\)</span>. At step <span class="math inline">\(n
+= p k + q\)</span> (<span class="math inline">\(0 \le q &lt;
+p\)</span>), only block <span class="math inline">\(q\)</span> is
+nonzero and holds <span class="math inline">\((A^{(r)})^k
+u^{(r)}\)</span>, so the block outputs <span class="math inline">\(s_{p
+k + r}\)</span> when <span class="math inline">\(q = r\)</span> and
+<span class="math inline">\(0\)</span> otherwise. Summing these rings
+directly across <span class="math inline">\(r\)</span> gives an exact
+nonnegative rational realization of <span
+class="math inline">\(s_n\)</span>.</p>
+<p><strong>Step 2: Delay chain.</strong> Given a nonnegative prefix
+<span class="math inline">\(t_0, \dots, t_{N-1} \ge 0\)</span> and a
+nonnegative realization <span class="math inline">\((a_{\text{tail}},
+A_{\text{tail}}, u_{\text{tail}})\)</span> of <span
+class="math inline">\(t_{N+k}\)</span>, prepend <span
+class="math inline">\(N\)</span> shift states <span
+class="math inline">\(e_0 \to e_1 \to \dots \to e_{N-1} \to
+u_{\text{tail}}\)</span> with initial vector <span
+class="math inline">\(e_0\)</span> and output row <span
+class="math inline">\((t_0, \dots, t_{N-1},
+a_{\text{tail}})\)</span>.</p>
+<p><strong>Step 3: Non-splitting residue tiers (closed scope).</strong>
+Let <span class="math inline">\(p(X)\)</span> be the reduced minimal
+polynomial of <span class="math inline">\(t_k\)</span> from the Hankel
+matrix, with initial terms <span class="math inline">\(t_0, \dots,
+t_{d-1} \ge 0\)</span>.</p>
+<ul>
+<li><em>Tier 0 (zero sequence)</em>: <span class="math inline">\(d =
+0\)</span> or all <span class="math inline">\(t_k = 0\)</span> yields
+dimension <span class="math inline">\(0\)</span>.</li>
+<li><em>Tier 1 (finite support)</em>: <span class="math inline">\(p(X) =
+X^d\)</span> yields the <span class="math inline">\(d\)</span>-state
+nilpotent shift matrix with output row <span class="math inline">\((t_0,
+\dots, t_{d-1})\)</span>.</li>
+<li><em>Tier 3a (nonnegative companion recurrence)</em>: when <span
+class="math inline">\(p(X) = X^d - \sum_{j=0}^{d-1} c_j X^j\)</span> has
+all <span class="math inline">\(c_j \ge 0\)</span>, its <span
+class="math inline">\(d \times d\)</span> companion matrix <span
+class="math inline">\(A \ge 0\)</span> with <span
+class="math inline">\(u = (t_0, \dots, t_{d-1})^T\)</span> and <span
+class="math inline">\(a = e_0^T\)</span> realizes <span
+class="math inline">\(t_k\)</span> directly. This covers irrational
+dominant roots such as Fibonacci regardless of coordinate basis.</li>
+<li><em>Tier 2 (unique rational positive dominant root <span
+class="math inline">\(\rho \in \mathbb{Q}_{&gt;0}\)</span>)</em>: let
+<span class="math inline">\(\rho\)</span> have multiplicity <span
+class="math inline">\(h \ge 1\)</span> and monic Schur-stable cofactor
+<span class="math inline">\(q(X)\)</span> of degree <span
+class="math inline">\(d_e\)</span>. Write <span
+class="math inline">\(t_k / \rho^k = P(k) + e_k\)</span> with <span
+class="math inline">\(P(k) = \sum_{j=0}^{h-1} c_j \binom{k}{j}\)</span>,
+<span class="math inline">\(c_{h-1} &gt; 0\)</span>, and <span
+class="math inline">\(q(E) e_k = 0\)</span>.
+<ul>
+<li>When <span class="math inline">\(d_e = 0\)</span>, advance <span
+class="math inline">\(N\)</span> until <span class="math inline">\(P(N +
+m)\)</span> has nonnegative binomial coefficients <span
+class="math inline">\((d_0, \dots, d_{h-1})\)</span> (guaranteed since
+<span class="math inline">\(c_{h-1} &gt; 0\)</span>). The <span
+class="math inline">\(h \times h\)</span> Pascal/Jordan matrix <span
+class="math inline">\(J_h\)</span> (1s on diagonal and superdiagonal)
+maps <span class="math inline">\(e_{h-1}\)</span> to <span
+class="math inline">\((\binom{m}{h-1}, \dots, \binom{m}{0})^T\)</span>,
+so <span class="math inline">\((\,(d_{h-1}, \dots, d_0),\; \rho J_h,\;
+\rho^N e_{h-1}\,)\)</span> realizes <span
+class="math inline">\(t_{N+m}\)</span>.</li>
+<li>When <span class="math inline">\(d_e &gt; 0\)</span>, let <span
+class="math inline">\(T \in \mathbb{Q}^{d_e \times d_e}\)</span> be the
+companion matrix of <span class="math inline">\(q\)</span>. Because
+<span class="math inline">\(q\)</span> is Schur-stable, its spectral
+radius satisfies <span class="math inline">\(\sigma(T) &lt; 1\)</span>,
+so there exists a smallest <span class="math inline">\(M \ge 1\)</span>
+with <span class="math inline">\(\|T^M\|_\infty \le 1\)</span>. Split
+<span class="math inline">\(T^M = T^+ - T^-\)</span> into entrywise
+nonnegative matrices and set <span class="math inline">\(r := \mathbf{1}
+- (T^+ + T^-)\mathbf{1} \ge 0\)</span>. For any vector <span
+class="math inline">\(z \in \mathbb{Q}^{d_e}\)</span> with <span
+class="math inline">\(\|z\|_\infty \le 1\)</span>, define <span
+class="math inline">\(z^+ := \mathbf{1} + z \ge 0\)</span> and <span
+class="math inline">\(z^- := \mathbf{1} - z \ge 0\)</span>. Direct
+expansion gives <span class="math display">\[
+r + T^+ z^+ + T^- z^- = \mathbf{1} + (T^+ - T^-) z = \mathbf{1} + T^M z,
+\]</span> <span class="math display">\[
+r + T^- z^+ + T^+ z^- = \mathbf{1} - (T^+ - T^-) z = \mathbf{1} - T^M z.
+\]</span> Advance <span class="math inline">\(N\)</span> until, for
+every sub-residue <span class="math inline">\(q_0 \in \{0, \dots, M -
+1\}\)</span>, the window bound <span
+class="math inline">\(\varepsilon_{q_0} = \|(e_{N+q_0}, \dots,
+e_{N+q_0+d_e-1})\|_\infty\)</span> satisfies <span
+class="math inline">\(d_0 \ge \varepsilon_{q_0}\)</span> and <span
+class="math inline">\(d_1, \dots, d_{h-1} \ge 0\)</span>, where <span
+class="math inline">\((d_0, \dots, d_{h-1})\)</span> are the exact
+binomial coefficients of <span class="math inline">\(m \mapsto P(N + q_0
++ M m)\)</span>. Termination is guaranteed because <span
+class="math inline">\(c_{h-1} &gt; 0\)</span> implies <span
+class="math inline">\(d_j \to +\infty\)</span> for <span
+class="math inline">\(j &lt; h - 1\)</span> (and <span
+class="math inline">\(d_0 = c_0 &gt; 0\)</span> when <span
+class="math inline">\(h = 1\)</span>) while <span
+class="math inline">\(\varepsilon_{q_0} \to 0\)</span>. Whenever <span
+class="math inline">\(\varepsilon_{q_0} &gt; 0\)</span>, the nonnegative
+block matrix <span class="math display">\[
+B_{q_0} = \begin{pmatrix} J_h &amp; 0 &amp; 0 \\ r e_{h-1}^T &amp; T^+
+&amp; T^- \\ r e_{h-1}^T &amp; T^- &amp; T^+ \end{pmatrix} \ge 0, \qquad
+u_{q_0} = \rho^{N+q_0} \begin{pmatrix} e_{h-1} \\ \mathbf{1} + z_0 \\
+\mathbf{1} - z_0 \end{pmatrix} \ge 0
+\]</span> with <span class="math inline">\(z_0 = e_{\text{win}}(N+q_0) /
+\varepsilon_{q_0}\)</span>, scaled by <span
+class="math inline">\(\rho^M\)</span>, and output row <span
+class="math inline">\((d_{h-1}, \dots, d_1, d_0 - \varepsilon_{q_0},
+\varepsilon_{q_0}, 0, \dots, 0) \ge 0\)</span> outputs <span
+class="math inline">\(\rho^{N+q_0+Mm}((P(N+q_0+Mm) - \varepsilon_{q_0})
++ \varepsilon_{q_0}(1 + (T^{Mm} z_0)_0)) = t_{N+q_0+Mm}\)</span> for
+every <span class="math inline">\(m \ge 0\)</span>. Interleaving the
+<span class="math inline">\(M\)</span> sub-residues and prepending the
+<span class="math inline">\(N\)</span>-step delay chain gives a
+nonnegative rational realization of <span
+class="math inline">\(t_k\)</span>.</li>
+</ul></li>
+<li><em>Tier 3b (entrywise nonnegative input)</em>: if an
+irrational-dominant residue fails Tier 3a but <span
+class="math inline">\((b, F, v)\)</span> is already entrywise
+nonnegative, return <span class="math inline">\((b, F, v)\)</span>
+directly.</li>
+<li><em>Out of scope (<code>UncertifiedPositive</code>)</em>: if a
+sequence has an irrational dominant root <span
+class="math inline">\(\rho \notin \mathbb{Q}\)</span>, its reduced
+recurrence has a negative coefficient, and <span
+class="math inline">\((b, F, v)\)</span> is not entrywise nonnegative,
+<code>synthesize_scalar_realization</code> still checks the
+<code>period(poly)</code> residue split whenever
+<code>period(poly) &gt; 1</code> (since a power <span
+class="math inline">\(F^p\)</span> and its shifted generators <span
+class="math inline">\(F^r v\)</span> can become entrywise nonnegative,
+as in <code>split_nonneg_square_tier3b</code> below). Only if a
+surviving residue remains outside Tiers 0–3 does the constructor decline
+and report <code>Uncertified</code>, after scanning all remaining
+residues and guard–generator pairs so any negative verdict takes
+precedence.</li>
+</ul>
+<p><strong>Step 4: Algebraic sequence-equality check and lifted cone
+<span class="math inline">\(\mathcal{L}\)</span>.</strong> Before
+accepting any synthesized <span class="math inline">\((a_{ij}, A_{ij},
+u_{ij})\)</span>, the script computes a rational basis of the
+finite-dimensional synchronized Krylov span <span
+class="math inline">\(S_{ij} = \operatorname{span}\{(F^n v_j, A_{ij}^n
+u_{ij}) : n \ge 0\}\)</span> and verifies <span
+class="math inline">\(b_i \tilde{x} = a_{ij} h\)</span> on every basis
+vector, proving <span class="math inline">\(a_{ij} A_{ij}^n u_{ij} = b_i
+F^n v_j\)</span> for all <span class="math inline">\(n \ge 0\)</span>.
+Computing the exact left nullspace <span
+class="math inline">\(N_{ij}(\tilde{x}_j, h_{ij}) = 0\)</span> of each
+<span class="math inline">\(S_{ij}\)</span>, the script assembles Review
+65’s lifted cone <span class="math display">\[
+\mathcal{L} = \Big\{(\tilde{x}, \tilde{x}_0, \dots, \tilde{x}_{J-1},
+(h_{ij})_{i,j}) : \tilde{x} = \sum_{j=0}^{J-1} \tilde{x}_j,\; \forall
+i,j.\; N_{ij}(\tilde{x}_j, h_{ij}) = 0 \land h_{ij} \ge 0\Big\},
+\]</span> omitting the <span class="math inline">\(\tilde{x}_0\)</span>
+copy when <span class="math inline">\(J = 1\)</span>. Caller generator
+<span class="math inline">\(v_k\)</span> opens to <span
+class="math inline">\(\tilde{x}_k = v_k\)</span>, <span
+class="math inline">\(\tilde{x}_{j \ne k} = 0\)</span>, <span
+class="math inline">\(h_{ik} = u_{ik}\)</span>, <span
+class="math inline">\(h_{i, j \ne k} = 0\)</span>; each field updates
+<span class="math inline">\((\tilde{x}_j, h_{ij}) \mapsto (F
+\tilde{x}_j, A_{ij} h_{ij})\)</span>. By linearity and nonnegativity of
+<span class="math inline">\(a_{ij}, A_{ij}, u_{ij}\)</span>, <span
+class="math inline">\(\pi_{\tilde{x}}(\mathcal{L})\)</span> satisfies
+Proposition 1.</p>
+<p><strong>External theorem boundary.</strong> Propositions 1 and 2 and
+Steps 1–4 rely only on elementary rational linear algebra and
+finite-dimensional Krylov subspaces. The external theorem of Soittola
+(cited in Review 65 §decision) enters only to interpret the historical
+scalar test’s <em>negative</em> verdicts (ruling out any rational
+polyhedral typing) and to guarantee that an <em>uncertified
+positive</em> scalar instance still possesses some rational polyhedral
+typing outside Tiers 0–3.</p>
+</section>
+</section>
+<section id="checker" class="level2">
+<h2>3. Independent exact checker</h2>
+<p><code>check_public_certificate</code> and
+<code>check_lifted_certificate</code> in
+<code>thesis-review-65-polyhedron.py</code> depend only on
+<code>fractions.Fraction</code> and <code>z3.SolverFor("QF_LRA")</code>
+(plus exact <code>z3.SolverFor("LRA")</code> quantifier elimination when
+checking exact <span class="math inline">\(H(C) = V(C)\)</span> caller
+equivalence). They never import or call <code>covers</code>,
+<code>recurrence</code>, <code>analyse</code>, or any constructor. Both
+checkers normalize every problem and certificate coefficient through
+<code>to_fraction</code> at entry, rejecting <code>float</code> and
+<code>bool</code> with <code>TypeError</code>. Every Z3 query treats
+<code>unknown</code> as a runtime failure.</p>
+<p>For a public certificate <span class="math inline">\(H \tilde{x} \ge
+0\)</span>:</p>
+<ol type="1">
+<li><strong>Nonemptiness</strong>: <code>sat</code> of <span
+class="math inline">\(H \tilde{x} \ge 0\)</span> at <span
+class="math inline">\(\lambda = 1\)</span> (affine) or unconstrained
+(cone).</li>
+<li><strong>Caller inclusion and H/V equivalence</strong>:
+<code>unsat</code> of a convex combination of bases plus a nonnegative
+combination of rays violating any row of <span
+class="math inline">\(H\)</span> (plus direct <code>unsat</code> against
+<code>caller_hrep</code> when supplied). Whenever
+<code>caller_hrep</code> is supplied,
+<code>_check_caller_hv_equivalence</code> also verifies <span
+class="math inline">\(V(C) \subseteq H(C)\)</span> in exact
+<code>Fraction</code> arithmetic and <span class="math inline">\(H(C)
+\subseteq V(C)\)</span> at both <span class="math inline">\(\lambda =
+1\)</span> and <span class="math inline">\(\lambda = 0\)</span> via
+exact <code>LRA</code> quantifier elimination.</li>
+<li><strong>Recession inclusion</strong> (when rays or <span
+class="math inline">\(\pm\)</span>lineality directions are present):
+<code>unsat</code> of a nonnegative combination of rays at <span
+class="math inline">\(\lambda = 0\)</span> violating any row of <span
+class="math inline">\(H\)</span> (plus <code>caller_hrep</code> at <span
+class="math inline">\(\lambda = 0\)</span> when supplied).</li>
+<li><strong>Field closure (per field <span
+class="math inline">\(F_\ell\)</span>)</strong>: child coordinates are
+formed directly as <span class="math inline">\(F_\ell
+\tilde{x}\)</span>, never from <span
+class="math inline">\(A_\ell\)</span>; checks <code>unsat</code> of
+<span class="math inline">\(H \tilde{x} \ge 0 \land \neg(H F_\ell
+\tilde{x} \ge 0)\)</span> separately at <span
+class="math inline">\(\lambda = 1\)</span> and <span
+class="math inline">\(\lambda = 0\)</span> (affine) or on the cone.</li>
+<li><strong>Guards (per guard <span
+class="math inline">\(b_i\)</span>)</strong>: <code>unsat</code> of
+<span class="math inline">\(H \tilde{x} \ge 0 \land b_i \tilde{x} &lt;
+0\)</span> separately at <span class="math inline">\(\lambda =
+1\)</span> and <span class="math inline">\(\lambda = 0\)</span> (affine)
+or on the cone.</li>
+<li><strong>Witness identities</strong> (optional):
+pure-<code>Fraction</code> check of <span class="math inline">\(A_\ell,
+D, U \ge 0\)</span>, <span class="math inline">\(H F_\ell = A_\ell
+H\)</span>, <span class="math inline">\(B = D H\)</span>, and <span
+class="math inline">\(U = H V\)</span>.</li>
+</ol>
+<p>For a lifted certificate <span
+class="math inline">\(\mathcal{L}\)</span>,
+<code>check_lifted_certificate</code> verifies every generator witness
+<span class="math inline">\((v_j, w^{(j)}) \in \mathcal{L}\)</span> in
+exact <code>Fraction</code> arithmetic (separating bases and rays),
+checks exact <span class="math inline">\(V(C) = H(C)\)</span>
+equivalence whenever <code>caller_hrep</code> is supplied (so generator
+inclusion plus convexity of <span
+class="math inline">\(\mathcal{L}\)</span> covers every point and
+direction in <code>caller_hrep</code>), checks nonemptiness in
+<code>QF_LRA</code>, and verifies field closure <span
+class="math inline">\((\tilde{x}, w) \in \mathcal{L} \Rightarrow (F_\ell
+\tilde{x}, M_\ell w) \in \mathcal{L}\)</span> and every guard <span
+class="math inline">\((\tilde{x}, w) \in \mathcal{L} \Rightarrow b_i
+\tilde{x} \ge 0\)</span> in <code>QF_LRA</code> at both <span
+class="math inline">\(\lambda = 1\)</span> and <span
+class="math inline">\(\lambda = 0\)</span>. Both checkers evaluate every
+obligation even when one fails so isolated mutations display both the
+failed obligation and the intact ones.</p>
+</section>
+<section id="families" class="level2">
+<h2>4. Published concrete families and certificates</h2>
+<section
+id="flagship-unbounded-damped-rotation-family-and-two-field-extension"
+class="level3">
+<h3>4.1 Flagship unbounded damped-rotation family and two-field
+extension</h3>
+<p>In homogeneous coordinates <span class="math inline">\((x, y, t,
+\lambda)^T\)</span>, take Review 65’s damped rotation with drift and its
+opposite orientation: <span class="math display">\[
+F_0 = \begin{pmatrix}
+3/10 &amp; -2/5 &amp; 0 &amp; 0 \\
+2/5 &amp; 3/10 &amp; 0 &amp; 0 \\
+0 &amp; 0 &amp; 1 &amp; 1 \\
+0 &amp; 0 &amp; 0 &amp; 1
+\end{pmatrix}, \qquad
+F_1 = \begin{pmatrix}
+3/10 &amp; 2/5 &amp; 0 &amp; 0 \\
+-2/5 &amp; 3/10 &amp; 0 &amp; 0 \\
+0 &amp; 0 &amp; 1 &amp; 1 \\
+0 &amp; 0 &amp; 0 &amp; 1
+\end{pmatrix}.
+\]</span> Impose the two closed guards <span class="math inline">\(t - x
+\ge 0\)</span> and <span class="math inline">\(t + x \ge 0\)</span>,
+i.e., <span class="math inline">\(B = \begin{pmatrix} -1 &amp; 0 &amp; 1
+&amp; 0 \\ 1 &amp; 0 &amp; 1 &amp; 0 \end{pmatrix}\)</span>, and specify
+the unbounded ray family <span class="math display">\[
+C = \{(1, 0, 2) + s(1, 0, 1) : s \ge 0\} = \{(x, y, t) : y = 0,\; t - x
+= 1,\; x \ge 1\},
+\]</span> with homogeneous generators <span class="math inline">\(v =
+(1, 0, 2, 1)^T\)</span> and <span class="math inline">\(r = (1, 0, 1,
+0)^T\)</span>. Note that the recession ray <span
+class="math inline">\(r\)</span> has <strong>zero initial slack</strong>
+on guard <span class="math inline">\(t - x \ge 0\)</span> (<span
+class="math inline">\(s_0 = 0\)</span>) and positive damped-oscillating
+slack <span class="math inline">\(s_n = 1 - (1/2)^n \cos(n\theta) \ge
+1/2\)</span> for <span class="math inline">\(n \ge 1\)</span>.</p>
+<p>The 5-row public box <span class="math inline">\(H \tilde{x} \ge
+0\)</span> with slacks <span class="math inline">\((p_+, p_-, q_+, q_-,
+\lambda)^T = (t + x, t - x, t + y, t - y, \lambda)^T\)</span> satisfies
+<span class="math inline">\(H F_0 = A_0 H\)</span>, <span
+class="math inline">\(H F_1 = A_1 H\)</span>, <span
+class="math inline">\(B = D H\)</span>, and <span
+class="math inline">\(U = H V\)</span> with <span
+class="math display">\[
+H = \begin{pmatrix}
+1 &amp; 0 &amp; 1 &amp; 0 \\
+-1 &amp; 0 &amp; 1 &amp; 0 \\
+0 &amp; 1 &amp; 1 &amp; 0 \\
+0 &amp; -1 &amp; 1 &amp; 0 \\
+0 &amp; 0 &amp; 0 &amp; 1
+\end{pmatrix}, \qquad
+D = \begin{pmatrix}
+0 &amp; 1 &amp; 0 &amp; 0 &amp; 0 \\
+1 &amp; 0 &amp; 0 &amp; 0 &amp; 0
+\end{pmatrix}, \qquad
+U = \begin{pmatrix}
+3 &amp; 2 \\
+1 &amp; 0 \\
+2 &amp; 1 \\
+2 &amp; 1 \\
+1 &amp; 0
+\end{pmatrix},
+\]</span> <span class="math display">\[
+A_0 = \begin{pmatrix}
+9/20 &amp; 3/20 &amp; 0 &amp; 2/5 &amp; 1 \\
+3/20 &amp; 9/20 &amp; 2/5 &amp; 0 &amp; 1 \\
+11/20 &amp; 3/20 &amp; 3/10 &amp; 0 &amp; 1 \\
+3/20 &amp; 11/20 &amp; 0 &amp; 3/10 &amp; 1 \\
+0 &amp; 0 &amp; 0 &amp; 0 &amp; 1
+\end{pmatrix}, \qquad
+A_1 = \begin{pmatrix}
+9/20 &amp; 3/20 &amp; 2/5 &amp; 0 &amp; 1 \\
+3/20 &amp; 9/20 &amp; 0 &amp; 2/5 &amp; 1 \\
+3/20 &amp; 11/20 &amp; 3/10 &amp; 0 &amp; 1 \\
+11/20 &amp; 3/20 &amp; 0 &amp; 3/10 &amp; 1 \\
+0 &amp; 0 &amp; 0 &amp; 0 &amp; 1
+\end{pmatrix}.
+\]</span> Each row of <span class="math inline">\(A_0\)</span> splits
+the unused <span class="math inline">\(t\)</span> weight <span
+class="math inline">\(1 - 3/10 - 2/5 = 3/10\)</span> equally as <span
+class="math inline">\(\frac{3}{20}(p_+ + p_-)\)</span>, so <span
+class="math inline">\(p&#39;_+ = \frac{3}{10} p_+ + \frac{2}{5} q_- +
+\frac{3}{20}(p_+ + p_-) + \lambda = \frac{9}{20} p_+ + \frac{3}{20} p_-
++ \frac{2}{5} q_- + \lambda\)</span>, and analogously for the remaining
+rows.</p>
+<p>On the single-field instance <span class="math inline">\((F_0, B,
+V)\)</span>, the scalar test <code>covers</code> returns
+<code>True</code>, the 5-row public box passes all <code>QF_LRA</code>
+and pure-<code>Fraction</code> checks, and the general Tier 2
+synthesizer independently constructs a 30-auxiliary lifted cone (28
+linear equalities; realization dimensions <span class="math inline">\(6,
+6, 5, 5\)</span> for the four guard–generator pairs) that also passes
+<code>check_lifted_certificate</code>. The two certificates represent
+<strong>distinct valid typings</strong>:
+<code>check_projection_inclusion</code> finds <span
+class="math inline">\((x, y, t, \lambda) = (1, 5/2, 2, 1)\)</span> in
+the synthesized lifted cone and outside the 5-row box (<span
+class="math inline">\(t - y = -1/2 &lt; 0\)</span>). That point is still
+safe under <span class="math inline">\(F_0\)</span> because no guard
+constrains <span class="math inline">\(y\)</span> directly (<span
+class="math inline">\(x&#39; = (3 - 10)/10 = -7/10 \in [-3,
+3]\)</span>).</p>
+<p>On the two-field instance <span class="math inline">\(((F_0, F_1), B,
+V)\)</span>, separate single-field <code>covers</code> calls return
+<code>[True, True]</code> (necessary, not sufficient for a common
+typing), and <code>check_public_certificate</code> independently
+verifies joint closure under both <span
+class="math inline">\(F_0\)</span> and <span
+class="math inline">\(F_1\)</span> with the same 5-row box.</p>
+</section>
+<section id="lineality-family-without-vertices" class="level3">
+<h3>4.2 Lineality family without vertices</h3>
+<p>Take the undamped rotation with drift <span class="math inline">\(F =
+\operatorname{diag}(\mathrm{rot}, \mathrm{drift})\)</span>, guard <span
+class="math inline">\(t \ge 0\)</span> (<span class="math inline">\(b =
+(0, 0, 1, 0)\)</span>), and caller half-space <span
+class="math inline">\(C = \{(x, y, t) : t \ge 2\}\)</span> with free
+rotating plane <span class="math inline">\((x, y) \in
+\mathbb{Q}^2\)</span>. Here <span class="math inline">\(C\)</span> has
+no vertices; we supply base <span class="math inline">\((1, 0, 2,
+1)^T\)</span> modulo the lineality space, both signs of the two
+lineality basis vectors <span class="math inline">\(\pm(1, 0, 0,
+0)^T\)</span> and <span class="math inline">\(\pm(0, 1, 0,
+0)^T\)</span>, and the recession ray <span class="math inline">\((0, 0,
+1, 0)^T\)</span>. Both the 2-row public certificate <span
+class="math inline">\(H = \begin{pmatrix} 0 &amp; 0 &amp; 1 &amp; 0 \\ 0
+&amp; 0 &amp; 0 &amp; 1 \end{pmatrix}\)</span> (<span
+class="math inline">\(A = \begin{pmatrix} 1 &amp; 1 \\ 0 &amp; 1
+\end{pmatrix}\)</span>, <span class="math inline">\(D = (1, 0)\)</span>,
+<span class="math inline">\(U = \begin{pmatrix} 2 &amp; 0 &amp; 0 &amp;
+0 &amp; 0 &amp; 1 \\ 1 &amp; 0 &amp; 0 &amp; 0 &amp; 0 &amp; 0
+\end{pmatrix}\)</span>) and the automatically synthesized 27-auxiliary
+lifted cone (18 equalities; four <code>tier0-zero</code> lineality
+realizations, one <code>tier2-rational-poly</code> base, one
+<code>tier3-nonneg-companion</code> ray) pass the independent checker,
+and the lifted cone projects inside <span class="math inline">\(t \ge
+0\)</span>.</p>
+</section>
+<section id="late-quadratic-contact-square_99-and-review-66"
+class="level3">
+<h3>4.3 Late quadratic contact (<code>square_99</code>) and Review
+66</h3>
+<p>For <code>square_99</code> (<span class="math inline">\(F =
+\begin{pmatrix} 1 &amp; 1 &amp; 0 \\ 0 &amp; 1 &amp; 1 \\ 0 &amp; 0
+&amp; 1 \end{pmatrix}\)</span>, <span class="math inline">\(b = (1, 0,
+0)\)</span>, <span class="math inline">\(v = (99^2, 1 - 2\cdot 99,
+2)^T\)</span>, slack <span class="math inline">\((n - 99)^2\)</span>),
+our Tier 2 synthesizer builds a 102-state nonnegative realization
+(99-step delay chain into the 3-state Pascal/Jordan block) whose lifted
+cone passes <code>check_lifted_certificate</code>. We also cross-check
+the 102-row public shared-slack certificate <span
+class="math inline">\(L_k = x + k y + \binom{k}{2} z\)</span> (<span
+class="math inline">\(0 \le k \le 99\)</span>) together with <span
+class="math inline">\(y + 99 z\)</span> and <span
+class="math inline">\(z\)</span>, where <span class="math inline">\(L_k
+\mapsto L_{k+1}\)</span> (<span class="math inline">\(k &lt;
+99\)</span>), <span class="math inline">\(L_{99} \mapsto L_{99} + (y +
+99 z)\)</span>, <span class="math inline">\((y + 99 z) \mapsto (y + 99
+z) + z\)</span>, and <span class="math inline">\(z \mapsto z\)</span>.
+This exhibits an explicit linear-in-<span
+class="math inline">\(N\)</span> single-affine-update realization at
+<span class="math inline">\(N = 99\)</span>, consistent with <a
+href="thesis-review-66.md#size">Review 66</a> (§size and §affine), where
+a single affine update requires dimension <span
+class="math inline">\(&gt; \sqrt{N/2}\)</span> and public facets require
+<span class="math inline">\(\ge \lceil (N + 1) / 2 \rceil = 50\)</span>
+facets.</p>
+</section>
+</section>
+<section id="ledger" class="level2">
+<h2>5. Comparison with <code>thesis-review-65.py</code>, uncertified
+positives, and the increasing-margin obstruction</h2>
+<p>Loading <code>thesis-review-65.py</code> unchanged and executing
+<code>examples()</code> under a temporary wrapper around
+<code>covers</code> records all 16 historical calls verbatim (requiring
+Python assertions to be enabled). Every one of the 9 historical
+positives falls inside Tiers 0–3 and passes the independent exact
+checker.</p>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+<col style="width: 14%" />
+</colgroup>
+<thead>
+<tr>
+<th>Case</th>
+<th>Source</th>
+<th>Mode</th>
+<th><code>covers</code></th>
+<th>Classification</th>
+<th>Constructor tier / detail</th>
+<th>Independent check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>increasing_margin</code></td>
+<td>historical</td>
+<td>affine</td>
+<td><code>False</code></td>
+<td>safe, untypable</td>
+<td><span class="math inline">\(s_n = n + 2 - \cos(n\theta) \ge n +
+1\)</span>; peripheral roots of infinite order</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><code>halved_rotation</code></td>
+<td>historical</td>
+<td>affine</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier2-signed-doubling(d=6)</code>; lifted aux 6, eqs 6</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>caller_cancellation</code></td>
+<td>historical</td>
+<td>affine</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier2-rational-poly(d=2)</code>; lifted aux 2, eqs 4</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>guard_cancellation</code></td>
+<td>historical</td>
+<td>affine</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier2-rational-poly(d=2)</code>; lifted aux 2, eqs 2</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>unhalved_ray_failure</code></td>
+<td>historical</td>
+<td>affine</td>
+<td><code>False</code></td>
+<td>safe, untypable</td>
+<td>ray <span class="math inline">\((1,0,1,0)\)</span> has <span
+class="math inline">\(s_n = 1 - \cos(n\theta) \ge 0\)</span>; peripheral
+roots of infinite order</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><code>negative_ray_guard_failure</code></td>
+<td>historical</td>
+<td>affine</td>
+<td><code>False</code></td>
+<td>unsafe negative</td>
+<td>guard 1 on ray <span class="math inline">\((-1,0,0,0) = -1\)</span>
+at <span class="math inline">\(n = 0\)</span></td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><code>flip_positive</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>split(p=4):tier2-signed-doubling+tier3-nonneg-companion(d=32)</code>;
+lifted aux 32, eqs 27</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>flip_negative</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>False</code></td>
+<td>unsafe negative</td>
+<td>guard 0 <span class="math inline">\(= -1/2\)</span> at <span
+class="math inline">\(n = 1\)</span></td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><code>masked_buried_poles</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>False</code></td>
+<td>safe, untypable</td>
+<td><span class="math inline">\(s_n \ge 1\)</span> for all <span
+class="math inline">\(n\)</span>; odd residue exposes <span
+class="math inline">\(1, e^{\pm i\theta}\)</span></td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><code>third_periodic</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier3-nonneg-companion(d=3)</code>; lifted aux 3, eqs 3</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>shift_positive</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier1-finite-support(d=3)</code>; lifted aux 3, eqs 3</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>shift_negative</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>False</code></td>
+<td>unsafe negative</td>
+<td>guard 0 <span class="math inline">\(= -2\)</span> at <span
+class="math inline">\(n = 2\)</span></td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><code>square_99_minus_1</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>False</code></td>
+<td>unsafe negative</td>
+<td>guard 0 <span class="math inline">\(= -1\)</span> at <span
+class="math inline">\(n = 99\)</span></td>
+<td>n/a</td>
+</tr>
+<tr>
+<td><code>square_99</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier2-rational-poly(d=102)</code>; lifted aux 102, eqs 3 (+
+102-row public box)</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>fibonacci</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier3-nonneg-companion(d=2)</code>; lifted aux 2, eqs 2</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>complex_repeated_transient</code></td>
+<td>historical</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>tier2-signed-doubling(d=360)</code>; lifted aux 360, eqs
+330</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>flagship_damped_rotation_ray</code></td>
+<td>new family</td>
+<td>affine</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td>5-row public box + lifted aux 30, eqs 28 (<code>tier2</code> dims 6,
+6, 5, 5)</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>two_field_damped_rotations</code></td>
+<td>new family</td>
+<td>affine</td>
+<td><code>[True, True]</code> per field</td>
+<td>certified positive (2-field)</td>
+<td>5-row shared-slack public box (<span class="math inline">\(A_0, A_1
+\ge 0\)</span>)</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>lineality_free_rotation_plane</code></td>
+<td>new family</td>
+<td>affine</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td>2-row public + lifted aux 27, eqs 18 (<code>tier0</code>,
+<code>tier2</code>, <code>tier3</code>)</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>split_nonneg_square_tier3b</code></td>
+<td>new family</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td>certified positive</td>
+<td><code>split(p=2):tier3-nonneg-input(d=12)</code>; lifted aux 12, eqs
+9</td>
+<td>pass</td>
+</tr>
+<tr>
+<td><code>irrational_dominant_negative_recurrence</code></td>
+<td>scope boundary</td>
+<td>cone</td>
+<td><code>True</code></td>
+<td><strong>uncertified positive</strong></td>
+<td>minimal poly <span class="math inline">\(X^3 - \frac{5}{2}X^2 +
+\frac{1}{2}\)</span>, <span class="math inline">\(\rho =
+1+\sqrt{2}\)</span>, negative coeff <span
+class="math inline">\(-1/2\)</span></td>
+<td>uncertified</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>split_nonneg_square_tier3b</code> control takes <span
+class="math inline">\(F = \begin{pmatrix} 2 &amp; 1 &amp; 1 \\ 1 &amp; 2
+&amp; 1 \\ 1 &amp; 1 &amp; -1 \end{pmatrix}\)</span>, <span
+class="math inline">\(b = e_1^T\)</span>, and <span
+class="math inline">\(v = e_1\)</span>, whose direct minimal polynomial
+<span class="math inline">\((X - 1)(X^2 - 2X - 5)\)</span> has
+irrational dominant root <span class="math inline">\(1 +
+\sqrt{6}\)</span>, a negative recurrence coefficient, and a negative
+entry in <span class="math inline">\(F\)</span>. Splitting at
+<code>period(poly) = 2</code> gives <span class="math inline">\(F^2 =
+\begin{pmatrix} 6 &amp; 5 &amp; 2 \\ 5 &amp; 6 &amp; 2 \\ 2 &amp; 2
+&amp; 3 \end{pmatrix} \ge 0\)</span> and <span class="math inline">\(F v
+= (2, 1, 1)^T \ge 0\)</span>, so both period-2 residues certify via Tier
+3b and interleave into a 12-auxiliary lifted cone that passes
+<code>check_lifted_certificate</code>.</p>
+<section
+id="separating-the-increasing-margin-obstruction-from-uncertified-positives"
+class="level3">
+<h3>Separating the increasing-margin obstruction from uncertified
+positives</h3>
+<p>Four outcomes must stay distinct:</p>
+<ol type="1">
+<li><strong>Certified positive</strong> (13 cases above: all 9
+historical positives plus the 4 new families): an explicit rational
+polyhedron or lifted cone passes the independent exact checker.
+<code>run_all</code> asserts the exact set of 9 certified historical
+positives and the single expected uncertified case as a regression
+check.</li>
+<li><strong>Uncertified positive</strong>
+(<code>irrational_dominant_negative_recurrence</code>): take the
+companion system of <span class="math inline">\(p(X) = (X^2 - 2X - 1)(X
+- 1/2) = X^3 - \frac{5}{2} X^2 + \frac{1}{2}\)</span> with <span
+class="math inline">\(b = (1, 0, 0)\)</span> and <span
+class="math inline">\(v = (5, 5, 8)^T\)</span>. Its sequence is <span
+class="math inline">\(s_n = \mathrm{Pell}_n + 4 \cdot (1/2)^n &gt;
+0\)</span> (starting <span class="math inline">\(5, 5, 8, 35/2,
+\dots\)</span>), where all three roots <span class="math inline">\(1 +
+\sqrt{2}\)</span>, <span class="math inline">\(1 - \sqrt{2}\)</span>,
+and <span class="math inline">\(1/2\)</span> are active. Because <span
+class="math inline">\(\rho = 1 + \sqrt{2}\)</span> is the unique
+dominant root and <span class="math inline">\(s_n &gt; 0\)</span> for
+all <span class="math inline">\(n\)</span>, <code>covers</code> returns
+<code>True</code> and Soittola’s theorem guarantees a rational
+polyhedral typing exists. Our constructor reports
+<code>Uncertified</code> solely because <span class="math inline">\(\rho
+\notin \mathbb{Q}\)</span> and the reduced recurrence <span
+class="math inline">\(s_{n+3} = \frac{5}{2} s_{n+2} - \frac{1}{2}
+s_n\)</span> has a negative coefficient <span
+class="math inline">\(-1/2\)</span>, placing it outside Tiers 0–3.</li>
+<li><strong>Unsafe negative</strong>
+(<code>negative_ray_guard_failure</code>, <code>flip_negative</code>,
+<code>shift_negative</code>, <code>square_99_minus_1</code>): some
+finite unfolding directly violates a guard (<span
+class="math inline">\(s_{n^*} &lt; 0\)</span>), so no safe typing of any
+kind exists.</li>
+<li><strong>Safe-but-untypable negative</strong>
+(<code>increasing_margin</code>, <code>unhalved_ray_failure</code>,
+<code>masked_buried_poles</code>): every unfolding satisfies the guards
+(for <code>increasing_margin</code>, <span class="math inline">\(s_n = n
++ 2 - \cos(n\theta) \ge n + 1 \ge 1\)</span> for all <span
+class="math inline">\(n \ge 0\)</span>, also verified directly through
+<span class="math inline">\(n = 50\)</span> in the script), yet
+<strong>no</strong> rational polyhedral typing exists at all. As Review
+65 §margin proves, <span class="math inline">\(e^{\pm i\theta}\)</span>
+share the dominant modulus <span class="math inline">\(1\)</span> with
+<span class="math inline">\(1\)</span> and have infinite phase order
+because <span class="math inline">\(2 \cos\theta = 6/5 \in \mathbb{Q}
+\setminus \mathbb{Z}\)</span> is not an algebraic integer; no residue
+split can remove them. This obstruction is a theorem about nonexistence,
+not an inability of a witness constructor.</li>
+</ol>
+</section>
+</section>
+<section id="perturbations" class="level2">
+<h2>6. Isolated perturbations and negative controls</h2>
+<p>We apply 8 perturbations to the certified flagship and two-field
+certificates (4 on public faces, 1 on shared-slack witness algebra
+alone, and 3 on the Review 65 lifted certificate). On every public-face
+mutation, the public <code>QF_LRA</code> checker runs without witness
+matrices, proving genuine mathematical implication failure. Every
+mutation fails <strong>only</strong> on its intended obligation(s),
+leaves every remaining obligation passing, and returns an exact rational
+counterexample:</p>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>Perturbation</th>
+<th>Target</th>
+<th>Exact change</th>
+<th>Failed obligation(s)</th>
+<th>Exact rational counterexample</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>public_delete_t_minus_y</code></td>
+<td>public face</td>
+<td>Drop <span class="math inline">\(t - y \ge 0\)</span> from flagship
+5-row box</td>
+<td><code>field_closure[0]</code></td>
+<td><span class="math inline">\((0, 5, 0, 1) \mapsto (-2, 3/2, 1,
+1)\)</span>; row 0 (<span class="math inline">\(t&#39; +
+x&#39;\)</span>) <span class="math inline">\(= -1\)</span></td>
+</tr>
+<tr>
+<td><code>public_add_4t_minus_5x</code></td>
+<td>public face (ray)</td>
+<td>Add <span class="math inline">\(4t - 5x \ge 0\)</span> (base <span
+class="math inline">\((1,0,2,1)\)</span> passes; ray fails)</td>
+<td><code>caller_inclusion</code>, <code>recession_inclusion</code></td>
+<td>point <span class="math inline">\((9/2, 0, 11/2, 1)\)</span> (<span
+class="math inline">\(v + \frac{7}{2} r\)</span>) and ray <span
+class="math inline">\((1/2, 0, 1/2, 0)\)</span> give slack <span
+class="math inline">\(-1/2\)</span></td>
+</tr>
+<tr>
+<td><code>public_replace_guard_5t_plus_4x</code></td>
+<td>public face</td>
+<td>Replace <span class="math inline">\(t + x \ge 0\)</span> by <span
+class="math inline">\(5t + 4x \ge 0\)</span></td>
+<td><code>guard[1]</code></td>
+<td><span class="math inline">\((-5, 0, 4, 1)\)</span> satisfies the
+widened box; guard <span class="math inline">\(t + x = -1\)</span></td>
+</tr>
+<tr>
+<td><code>public_two_field_asymmetric_box</code></td>
+<td>public face (2nd field)</td>
+<td>Replace <span class="math inline">\(t + x, t + y \ge 0\)</span> by
+<span class="math inline">\(3t + 5x, 2t + 5y \ge 0\)</span></td>
+<td><code>field_closure[1]</code> (<span
+class="math inline">\(F_0\)</span> closure holds)</td>
+<td><span class="math inline">\((5, -2, 5, 1) \xrightarrow{F_1} (7/10,
+-13/5, 6, 1)\)</span>; row 2 (<span class="math inline">\(2t&#39; +
+5y&#39;\)</span>) <span class="math inline">\(= -1\)</span></td>
+</tr>
+<tr>
+<td><code>public_corrupt_shared_slack_A_only</code></td>
+<td>witness algebra</td>
+<td>Add <span class="math inline">\(1\)</span> to <span
+class="math inline">\(A_0[0, 0]\)</span> with <span
+class="math inline">\(H\)</span> unchanged</td>
+<td><code>witness_identities</code> (all <code>QF_LRA</code> checks
+pass)</td>
+<td><code>H * F[0] != A[0] * H</code></td>
+</tr>
+<tr>
+<td><code>lifted_perturb_caller_witness</code></td>
+<td>lifted witness</td>
+<td>Subtract <span class="math inline">\(1\)</span> from coordinate 8 of
+base witness <span class="math inline">\(w^{(0)}\)</span></td>
+<td><code>caller_inclusion</code></td>
+<td>generator <span class="math inline">\((1, 0, 2, 1)\)</span> violates
+equality 4 and <span class="math inline">\(w_8 = -1 &lt; 0\)</span></td>
+</tr>
+<tr>
+<td><code>lifted_perturb_child_update</code></td>
+<td>lifted witness</td>
+<td>Add <span class="math inline">\(1\)</span> to diagonal entry <span
+class="math inline">\(M_0[8, 8]\)</span></td>
+<td><code>field_closure[0]</code></td>
+<td><span class="math inline">\((1, 13/4, 9/4, 1) \mapsto (-1, 11/8,
+13/4, 1)\)</span> with base-only opening (<span
+class="math inline">\(\tilde{x}_0 = (1, 13/4, 9/4, 1)\)</span>, <span
+class="math inline">\(\tilde{x}_1 = 0\)</span>, active <span
+class="math inline">\(w_8 = 1/4\)</span>, nonzero <span
+class="math inline">\(w_{9,11,12,14,15,16,19}\)</span>); mutated <span
+class="math inline">\(w&#39;_8 = 3/2 \ne 5/4\)</span> violates equality
+4</td>
+</tr>
+<tr>
+<td><code>lifted_drop_subspace_equalities</code></td>
+<td>lifted subspace</td>
+<td>Drop synchronized-span equalities <span
+class="math inline">\(N_{ij}\)</span> (keep sum + <span
+class="math inline">\(h \ge 0\)</span>)</td>
+<td><code>guard[0]</code>, <code>guard[1]</code></td>
+<td><span class="math inline">\((1/2, 0, 0, 1)\)</span> gives <span
+class="math inline">\(t - x = -1/2\)</span>; <span
+class="math inline">\((-1, 0, 0, 1)\)</span> gives <span
+class="math inline">\(t + x = -1\)</span></td>
+</tr>
+</tbody>
+</table>
+<p>For <code>lifted_perturb_child_update</code>, the public point alone
+does not pin down the failure: <span class="math inline">\((1, 13/4,
+9/4, 1)\)</span> also admits an alternative split with <span
+class="math inline">\(\tilde{x}_0 = (1, 13/4, 2, 1)\)</span> and ray
+part <span class="math inline">\(\tilde{x}_1 = (0, 0, 1/4, 0)\)</span>,
+which sets <span class="math inline">\(w_8 = t_0 - 2\lambda_0 =
+0\)</span> and leaves the mutated entry <span
+class="math inline">\(M_0[8, 8]\)</span> inert.
+<code>check_lifted_certificate</code> therefore records the full
+<code>parent_witness</code> and <code>child_witness</code> vectors (as
+well as <code>nonzero_parent_witness_coords</code>) on every lifted
+closure counterexample, and <code>run_perturbations</code> verifies in
+exact <code>Fraction</code> arithmetic that the reported
+<code>(point, parent_witness)</code> satisfies all parent equalities and
+nonnegativity constraints with <span class="math inline">\(w_8 &gt;
+0\)</span> while its mutated child violates the reported child
+equality.</p>
+<p>In addition, <code>run_all</code> enforces four boundary controls:
+(i) <code>to_fraction</code>, <code>check_public_certificate</code>, and
+<code>check_lifted_certificate</code> all reject floating-point inputs
+(and <code>to_fraction</code> rejects <code>bool</code>) with
+<code>TypeError</code>; (ii) appending a negative guard <span
+class="math inline">\((-1, 0, 0)\)</span> after the out-of-scope guard
+returns <code>None</code> rather than <code>UncertifiedPositive</code>,
+ensuring negative verdicts take precedence across all pairs and split
+residues; (iii) <code>check_lifted_certificate</code> rejects a
+mismatched <code>caller_hrep</code> (<code>x &gt;= -1</code> with base
+<code>x = 0</code> and lift <code>x = 0</code>) on
+<code>caller_hv_consistent</code>; and (iv) flagship public and lifted
+certificates round-trip through JSON serialization and pass the
+independent checkers on the deserialized payloads.</p>
+</section>
+<section id="rerun" class="level2">
+<h2>7. Rerunning the checks</h2>
+<p>Using the JCA Python environment pinned by
+<code>jca/agent-collab/requirements.txt</code> (<code>z3-solver</code>,
+<code>sympy</code>, <code>mpmath</code>):</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-65-polyhedron.py</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-65-polyhedron.py <span class="at">--dump</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="dt">\</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">--only</span> <span class="st">&#39;^thesis-review-65(-polyhedron)?\.py$&#39;</span></span></code></pre></div>
+<p><code>--dump</code> emits a deterministic JSON document containing
+the complete serialized <code>problem</code> and
+<code>certificate</code> payloads for every certified public polyhedron
+(<code>public_certificates</code>: flagship, two-field, lineality,
+<code>square_99</code>) and every synthesized lifted cone
+(<code>lifted_certificates</code>: all 9 historical positives plus
+flagship, lineality, and <code>split_nonneg_square_tier3b</code>),
+together with the 21-case comparison ledger, uncertified positive cases,
+and every perturbation counterexample (including full parent and child
+witnesses for lifted counterexamples).</p>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>

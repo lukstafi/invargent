@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="dcterms.date" content="2026-12-14">
+  <meta property="og:title" content="Detecting missing denominator clearing in review 41&#x27;s native-payload check">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/thesis-review-41-denominator.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>Detecting missing denominator clearing in review 41's
+native-payload check</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <style type="text/css">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    color: #aaaaaa;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+code span.at { color: #7d9029; } /* Attribute */
+code span.bn { color: #40a070; } /* BaseN */
+code span.bu { color: #008000; } /* BuiltIn */
+code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #4070a0; } /* Char */
+code span.cn { color: #880000; } /* Constant */
+code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+code span.dt { color: #902000; } /* DataType */
+code span.dv { color: #40a070; } /* DecVal */
+code span.er { color: #ff0000; font-weight: bold; } /* Error */
+code span.ex { } /* Extension */
+code span.fl { color: #40a070; } /* Float */
+code span.fu { color: #06287e; } /* Function */
+code span.im { color: #008000; font-weight: bold; } /* Import */
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+code span.op { color: #666666; } /* Operator */
+code span.ot { color: #007020; } /* Other */
+code span.pp { color: #bc7a00; } /* Preprocessor */
+code span.sc { color: #4070a0; } /* SpecialChar */
+code span.ss { color: #bb6688; } /* SpecialString */
+code span.st { color: #4070a0; } /* String */
+code span.va { color: #19177c; } /* Variable */
+code span.vs { color: #4070a0; } /* VerbatimString */
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script defer=""
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+  type="text/javascript"></script>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<header>
+<h1 class="title">Detecting missing denominator clearing in review 41’s
+native-payload check</h1>
+<p class="byline">2026-12-14</p>
+</header>
+<nav id="TOC">
+<ul>
+<li><a href="#exact-effect-of-omitting-denominator-clearing"
+id="toc-exact-effect-of-omitting-denominator-clearing">Exact effect of
+omitting denominator clearing</a>
+<ul>
+<li><a href="#integer-open-endpoints-and-the-threshold-a-1"
+id="toc-integer-open-endpoints-and-the-threshold-a-1">Integer open
+endpoints and the threshold <span class="math inline">\(|a| &lt;
+1\)</span></a></li>
+<li><a href="#separating-the-variable-row-from-slack-only-constant-rows"
+id="toc-separating-the-variable-row-from-slack-only-constant-rows">Separating
+the variable row from slack-only constant rows</a></li>
+</ul></li>
+<li><a href="#extended-replay-and-independent-derivations"
+id="toc-extended-replay-and-independent-derivations">Extended replay and
+independent derivations</a>
+<ul>
+<li><a href="#current-revision-driver-and-unit-tests"
+id="toc-current-revision-driver-and-unit-tests">Current-revision driver
+and unit tests</a></li>
+</ul></li>
+<li><a href="#revisions-and-reproduction-commands"
+id="toc-revisions-and-reproduction-commands">Revisions and reproduction
+commands</a>
+<ul>
+<li><a
+href="#historical-revision-581f479fcb63301ed47bd89a109b259359c9ed83"
+id="toc-historical-revision-581f479fcb63301ed47bd89a109b259359c9ed83">1.
+Historical revision
+<code>581f479fcb63301ed47bd89a109b259359c9ed83</code></a></li>
+<li><a href="#current-base-d0cacd65efc5f1abc2b37908990a14a32b23cfaa"
+id="toc-current-base-d0cacd65efc5f1abc2b37908990a14a32b23cfaa">2.
+Current base
+<code>d0cacd65efc5f1abc2b37908990a14a32b23cfaa</code></a></li>
+</ul></li>
+</ul>
+</nav>
+<p>Review 41 checks whether an uncovered guard region still contains an
+integer value of a designated observed payload
+(<code>jca/agent-collab/thesis-review-41.md#native</code>). In the
+compiler at revision
+<code>581f479fcb63301ed47bd89a109b259359c9ed83</code>
+(<code>src/NumS.ml</code>, <code>integer_observation_possible</code>),
+and in the current compiler at
+<code>d0cacd65efc5f1abc2b37908990a14a32b23cfaa</code>
+(<code>src/NumQuery.ml:156-179</code>), each projected strict inequality
+has the form <span class="math inline">\(a p + b d + c \le 0\)</span>
+with <span class="math inline">\(b &gt; 0\)</span> at infinitesimal
+positive slack <span class="math inline">\(d = 0^+\)</span>, meaning
+<span class="math inline">\(a p + c &lt; 0\)</span> for an integer <span
+class="math inline">\(p\)</span>. Before subtracting <span
+class="math inline">\(1\)</span> to round a strict inequality to a weak
+one, <code>tighten</code> clears the rational denominators of <span
+class="math inline">\((a, c)\)</span> by a positive integer multiple via
+<code>norm_by_lcd</code>:</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> vs,c,_ = <span class="kw">if</span> strict <span class="kw">then</span> norm_by_lcd row <span class="kw">else</span> row <span class="kw">in</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> a = <span class="kw">try</span> <span class="dt">List</span>.assoc (Coord.of_var <span class="dt">result</span>) vs <span class="kw">with</span> <span class="dt">Not_found</span> -&gt; !/<span class="dv">0</span> <span class="kw">in</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> upper = <span class="kw">if</span> strict <span class="kw">then</span> minus_num c -/ !/<span class="dv">1</span> <span class="kw">else</span> minus_num c <span class="kw">in</span></span></code></pre></div>
+<p>Review 41 noted that its 244 boundary cases never exercised
+<code>norm_by_lcd</code>, because every projected strict row in those
+boundary cases already arrived with integer coefficients
+(<code>jca/agent-collab/thesis-review-41.md:59</code>). Removing
+<code>norm_by_lcd</code> (<code>let vs,c,_ = row in</code>) leaves all
+244 boundary cases and all 44 compact-family checks producing the same
+printed <code>(rational, integer)</code> verdicts, on both
+<code>581f479</code> and <code>d0cacd65</code>. Unlike the 244 boundary
+cases, the compact family can still send fractional strict rows into
+<code>integer_observation_possible</code>—for example, at
+<code>den = 3</code> with <code>midpoints[:-1]</code> (<span
+class="math inline">\(i = 1/3\)</span>, <span class="math inline">\(k =
+1/4\)</span>), the refutation cell gives <span
+class="math inline">\(-1/12 &lt; p &lt; 7/12\)</span>, and on
+<code>d0cacd65</code> after <span class="math inline">\(p = 1\)</span>
+escapes, <code>check_common_result</code> invokes <code>realized</code>
+on that refutation cell while computing <code>none_covered</code>
+(<code>src/NumQuery.ml:304-309</code>). Because the two-column driver
+prints only <code>Covered</code> versus <code>Uncovered</code> and
+discards <code>none_covered</code>, its printed verdicts on all 44
+compact-family checks still agree even when a fractional strict row
+enters that calculation. This companion note characterizes when omitting
+<code>norm_by_lcd</code> loses integer witnesses and when it flips the
+overall verdict, isolates the variable-row failure from slack-only
+constant rows, and documents the extended replay in
+<code>jca/agent-collab/thesis-review-41.py</code>, the current-revision
+driver
+<code>jca/agent-collab/thesis-review-41-numeric-current.ml</code>, and
+the unit tests in <code>src/NumLogicTest.ml</code>. The historical
+review files (<code>thesis-review-41.md</code>,
+<code>thesis-review-41.html</code>, <code>thesis-review-41.lean</code>,
+and <code>thesis-review-41-numeric.ml</code>) remain untouched.</p>
+<section id="exact-effect-of-omitting-denominator-clearing"
+class="level2">
+<h2>Exact effect of omitting denominator clearing</h2>
+<p>Let a projected strict row after dropping the slack variable <span
+class="math inline">\(d\)</span> be <span class="math inline">\(a p + c
+&lt; 0\)</span>, with <span class="math inline">\(a, c \in
+\mathbb{Q}\)</span> and <span class="math inline">\(p \in
+\mathbb{Z}\)</span>. Write <span class="math inline">\(D =
+\operatorname{lcm}(\operatorname{den}(a), \operatorname{den}(c)) \in
+\mathbb{Z}_{&gt;0}\)</span>, where <span
+class="math inline">\(\operatorname{den}(q)\)</span> is the positive
+denominator of <span class="math inline">\(q\)</span> in lowest terms.
+Then <span class="math inline">\(D a, D c \in \mathbb{Z}\)</span>.</p>
+<ol type="1">
+<li><strong>With <code>norm_by_lcd</code> (reference).</strong>
+Multiplying by <span class="math inline">\(D &gt; 0\)</span> turns <span
+class="math inline">\(a p + c &lt; 0\)</span> into <span
+class="math inline">\((D a) p + (D c) &lt; 0\)</span>. Because <span
+class="math inline">\(D a\)</span>, <span class="math inline">\(D
+c\)</span>, and <span class="math inline">\(p\)</span> are integers, the
+strict inequality holds if and only if <span class="math inline">\((D a)
+p + (D c) \le -1\)</span>, equivalently <span class="math display">\[a p
++ c \le -\frac{1}{D}.\]</span> Passing <span class="math inline">\((D a,
+-D c - 1)\)</span> to <code>intersect_integer_bound</code>
+(<code>src/NumLogic.ml:2469-2473</code>) gives the exact integer
+constraint:
+<ul>
+<li>for <span class="math inline">\(a &gt; 0\)</span>, <span
+class="math inline">\(p \le \lfloor (-D c - 1)/(D a) \rfloor = \lceil
+-c/a \rceil - 1\)</span>;</li>
+<li>for <span class="math inline">\(a &lt; 0\)</span>, <span
+class="math inline">\(p \ge \lceil (-D c - 1)/(D a) \rceil = \lfloor
+-c/a \rfloor + 1\)</span>;</li>
+<li>for <span class="math inline">\(a = 0\)</span>, feasible if and only
+if <span class="math inline">\(D c \le -1\)</span>, i.e., <span
+class="math inline">\(c &lt; 0\)</span>.</li>
+</ul></li>
+<li><strong>Without <code>norm_by_lcd</code> (mutant).</strong>
+Subtracting <span class="math inline">\(1\)</span> directly from <span
+class="math inline">\(-c\)</span> passes <span class="math inline">\((a,
+-c - 1)\)</span> to <code>intersect_integer_bound</code>, enforcing
+<span class="math display">\[a p + c \le -1.\]</span> Because <span
+class="math inline">\(D \ge 1\)</span>, we always have <span
+class="math inline">\(-1 \le -1/D &lt; 0\)</span>. Every integer <span
+class="math inline">\(p\)</span> satisfying the mutant’s bound therefore
+satisfies the exact bound; the mutant can never return <code>sat</code>
+on an <code>unsat</code> guard. Instead, omitting
+<code>norm_by_lcd</code> over-tightens the row whenever <span
+class="math inline">\(D &gt; 1\)</span>, so that single row loses every
+integer <span class="math inline">\(p\)</span> in the strip <span
+class="math display">\[-1 &lt; a p + c &lt; 0.\]</span> Losing an
+integer in that strip flips the overall integer verdict from
+<code>sat</code> (<code>Uncovered</code>) to <code>unsat</code>
+(<code>Covered</code>) if and only if the reference has at least one
+feasible integer and <strong>every</strong> uncovered cell loses all of
+its integer witnesses under the over-tightened rows. When another
+integer survives outside the strip—as in the distance-2 controls
+<code>[-2, 0)</code> (losing <span class="math inline">\(p = -1\)</span>
+while retaining <span class="math inline">\(p = -2\)</span>) and
+<code>(0, 2]</code> (losing <span class="math inline">\(p = 1\)</span>
+while retaining <span class="math inline">\(p = 2\)</span>)—the overall
+verdict stays <code>sat</code>. In the numeric queries
+(<code>NumS.common_result_possible ~integer_result</code> at
+<code>581f479</code>, and <code>NumQuery.common_result_check</code> at
+<code>d0cacd65</code>; <code>NumQuery.common_result_possible</code> at
+<code>src/NumQuery.ml:321-325</code> is rational-only), flipping
+<code>sat</code> to <code>unsat</code> establishes false coverage of an
+inhabited integer guard. Concluding that a compiled program reaches and
+unsafely erases a guarded arm requires the additional soundness premises
+stated in <code>jca/agent-collab/thesis-review-41.md:53</code> (a
+terminating execution satisfying the package at every admitted rational
+key, with a runtime integer payload).</li>
+</ol>
+<section id="integer-open-endpoints-and-the-threshold-a-1"
+class="level3">
+<h3>Integer open endpoints and the threshold <span
+class="math inline">\(|a| &lt; 1\)</span></h3>
+<p>Suppose <span class="math inline">\(a \ne 0\)</span> and the open
+endpoint <span class="math inline">\(p_0 = -c/a\)</span> is an integer.
+Write <span class="math inline">\(|a| = u/v\)</span> with <span
+class="math inline">\(u, v \in \mathbb{Z}_{&gt;0}\)</span> and <span
+class="math inline">\(\gcd(u, v) = 1\)</span>, so <span
+class="math inline">\(c = -a p_0\)</span>. - <strong>Upper orientation
+(<span class="math inline">\(a = u/v &gt; 0\)</span>, constraint <span
+class="math inline">\(p &lt; p_0\)</span>).</strong> The reference bound
+is <span class="math inline">\(p \le p_0 - 1\)</span>. The mutant
+enforces <span class="math inline">\((u/v)(p - p_0) \le -1\)</span>,
+i.e., <span class="math display">\[p \le \left\lfloor p_0 - \frac{v}{u}
+\right\rfloor = p_0 - \left\lceil \frac{v}{u} \right\rceil.\]</span> If
+<span class="math inline">\(u \ge v\)</span> (so <span
+class="math inline">\(a \ge 1\)</span>), then <span
+class="math inline">\(\lceil v/u \rceil = 1\)</span> and the mutant
+agrees with the reference. If <span class="math inline">\(v &gt;
+u\)</span> (so <span class="math inline">\(0 &lt; a &lt; 1\)</span>),
+then <span class="math inline">\(\lceil v/u \rceil \ge 2\)</span> and
+the mutant falsely excludes every integer <span class="math inline">\(p
+\in \{p_0 - \lceil v/u \rceil + 1, \dots, p_0 - 1\}\)</span>. -
+<strong>Lower orientation (<span class="math inline">\(a = -u/v &lt;
+0\)</span>, constraint <span class="math inline">\(p &gt;
+p_0\)</span>).</strong> The reference bound is <span
+class="math inline">\(p \ge p_0 + 1\)</span>. The mutant enforces <span
+class="math inline">\(-(u/v)(p - p_0) \le -1\)</span>, i.e., <span
+class="math display">\[p \ge \left\lceil p_0 + \frac{v}{u} \right\rceil
+= p_0 + \left\lceil \frac{v}{u} \right\rceil.\]</span> For <span
+class="math inline">\(0 &lt; |a| &lt; 1\)</span>, the mutant falsely
+excludes every integer <span class="math inline">\(p \in \{p_0 + 1,
+\dots, p_0 + \lceil v/u \rceil - 1\}\)</span>.</p>
+</section>
+<section id="separating-the-variable-row-from-slack-only-constant-rows"
+class="level3">
+<h3>Separating the variable row from slack-only constant rows</h3>
+<p>In an uncovered region of
+<code>NumS.common_result_possible ~integer_result</code>
+(<code>581f479</code>) or <code>NumQuery.common_result_check</code>
+(<code>d0cacd65</code>), each strict inequality enters from
+<code>escape</code> with slack coefficient <span
+class="math inline">\(1\)</span>, and <code>solve</code> stores bounds
+solved for their leading variable (<code>unsolve</code>,
+<code>src/NumLogic.ml:647-657</code>). Because <code>norm_by_gcd</code>
+(<code>src/NumLogic.ml:554-569</code>) returns a row unchanged whenever
+its leading coefficient is <span class="math inline">\(\pm 1\)</span>,
+any row whose leading variable is the slack <span
+class="math inline">\(d\)</span> keeps its fractional payload
+coefficient <span class="math inline">\(a\)</span> and constant <span
+class="math inline">\(c\)</span> intact into <code>tighten</code>.</p>
+<p>Why review 41’s 244 boundary cases missed the mutation follows
+directly. Each boundary case wrote <code>k = 0 ∧ 2 i = a</code> (or
+<code>b</code>) with <code>i = l</code>, so <code>escape</code> produced
+<span class="math inline">\(2 l + d \le a\)</span> or <span
+class="math inline">\(a + d \le 2 l\)</span>. Eliminating <span
+class="math inline">\(l\)</span> against <code>value = l</code> yielded
+<span class="math inline">\(d + 2 p - a \le 0\)</span> (<span
+class="math inline">\(a_{\text{coeff}} = 2\)</span>), and eliminating
+against <code>value = 2 l</code> yielded <span class="math inline">\(d +
+p - a \le 0\)</span> (<span class="math inline">\(a_{\text{coeff}} =
+1\)</span>). In every case both coefficients were already integers, so
+<code>norm_by_lcd</code> was a no-op.</p>
+<p>When a strict row <span class="math inline">\(a p + d + c \le
+0\)</span> (<span class="math inline">\(a &gt; 0\)</span>, open endpoint
+<span class="math inline">\(p_0 = -c/a\)</span>) is paired with a closed
+lower bound <span class="math inline">\(L \le p\)</span>,
+Fourier–Motzkin elimination on the hidden coordinates also produces the
+slack-only constant row <span class="math inline">\(0 \cdot p + d -
+d_{\max} \le 0\)</span> with <span class="math display">\[d_{\max} = a
+(p_0 - L).\]</span> Without <code>norm_by_lcd</code>,
+<code>tighten</code> rejects that constant row on its own whenever <span
+class="math inline">\(d_{\max} &lt; 1\)</span> (since
+<code>upper = d_max - 1 &lt; 0</code>). In particular, on <span
+class="math inline">\([-1, 0)\)</span> with <span
+class="math inline">\(a = 1/2\)</span>, we have <span
+class="math inline">\(d_{\max} = 1/2 &lt; 1\)</span>, so the mutant
+fails on both the constant row <span class="math inline">\(0 \cdot p -
+1/2 &lt; 0\)</span> and the variable row <span
+class="math inline">\((1/2) p &lt; 0\)</span>.</p>
+<p>To isolate the variable row so that every constant slack row passes
+the mutant unchanged, we need <span class="math inline">\(d_{\max} \ge
+1\)</span> while keeping the unique feasible integer at <span
+class="math inline">\(p_0 - 1\)</span> (requiring <span
+class="math inline">\(p_0 - 2 &lt; L \le p_0 - 1\)</span>) and <span
+class="math inline">\(a &lt; 1\)</span>. Together these inequalities
+force <span class="math inline">\(a &gt; 1/2\)</span>, whose simplest
+rational (smallest positive denominator) is <span
+class="math inline">\(a = 2/3\)</span>, paired with <span
+class="math inline">\(p_0 - L = 3/2\)</span>. Taking <span
+class="math inline">\(p_0 = 0\)</span> and <span class="math inline">\(L
+= -3/2\)</span> gives <span class="math display">\[d_{\max} =
+\frac{2}{3} \cdot \frac{3}{2} = 1,\]</span> so the eliminated slack-only
+row is <span class="math inline">\(0 \cdot p + d - 1 \le 0\)</span>
+(integer constant <span class="math inline">\(-1\)</span>, unaffected by
+<code>norm_by_lcd</code>). Direct instrumentation of
+<code>tighten</code> on both <code>581f479</code> and
+<code>d0cacd65</code> confirmed that the only non-integer strict row
+reaching <code>tighten</code> on this input is
+<code>(a = 2/3, c = 0)</code> (upper) and <code>(a = -2/3, c = 0)</code>
+(lower).</p>
+<p>The same construction isolates a fractional constant alone (<span
+class="math inline">\(a = \pm 1, c = -1/2\)</span>, catching a partial
+mutant that clears only <span class="math inline">\(a\)</span>): on
+<span class="math inline">\([-1/2, 1/2)\)</span> with <span
+class="math inline">\(p &lt; 1/2\)</span>, the unique integer is <span
+class="math inline">\(p = 0\)</span> and <span
+class="math inline">\(d_{\max} = 1 \cdot (1/2 - (-1/2)) =
+1\)</span>.</p>
+</section>
+</section>
+<section id="extended-replay-and-independent-derivations"
+class="level2">
+<h2>Extended replay and independent derivations</h2>
+<p><code>jca/agent-collab/thesis-review-41.py</code> now defines
+<code>denominator_clearing_cases()</code>, verified independently in Z3
+(<code>verify_denominator_clearing_spec()</code>, which runs even
+without <code>--driver</code>) via quantifier elimination of <span
+class="math inline">\(k\)</span> on the original admission and
+postcondition formulas. All 31 cases share postcondition
+<code>k ≤ -1</code> and baseline admission <code>k = -1</code>,
+organized into four two-orientation families:</p>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr>
+<th>Family</th>
+<th>Strict row (both orientations)</th>
+<th>Targeted strict cases (ref <span class="math inline">\(\to\)</span>
+mut)</th>
+<th>Controls (ref <span class="math inline">\(=\)</span> mut)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Isolated variable row (<span class="math inline">\(d_{\max} =
+1\)</span>, <span class="math inline">\(p_0 = 0\)</span>)</td>
+<td><span class="math inline">\(\pm\frac{2}{3} p &lt; 0\)</span>
+(<code>value = 3 l</code>, refute <code>2 i = 0</code>)</td>
+<td><span class="math inline">\([-3/2, 0)\)</span> and <span
+class="math inline">\((0, 3/2]\)</span> (<code>sat sat</code> <span
+class="math inline">\(\to\)</span> <code>sat unsat</code>)</td>
+<td>Closed <span class="math inline">\([-3/2, 0]\)</span>, <span
+class="math inline">\([0, 3/2]\)</span>, <span
+class="math inline">\(\{0\}\)</span> (<code>sat sat</code>); strict
+<span class="math inline">\(\{0\}\)</span> (<code>unsat unsat</code>);
+open-both <span class="math inline">\((-1, 0)\)</span>, <span
+class="math inline">\((0, 1)\)</span> (<code>sat unsat</code>);
+distance-2 <span class="math inline">\([-2, 0)\)</span>, <span
+class="math inline">\((0, 2]\)</span> (<code>sat sat</code>)</td>
+</tr>
+<tr>
+<td>2. Minimal denominator 2 (integer-only input, <span
+class="math inline">\(p_0 = 0\)</span>)</td>
+<td><span class="math inline">\(\pm\frac{1}{2} p &lt; 0\)</span>
+(<code>value = 2 l</code>, refute <code>i = 0</code>)</td>
+<td><span class="math inline">\([-1, 0)\)</span> and <span
+class="math inline">\((0, 1]\)</span> (<code>sat sat</code> <span
+class="math inline">\(\to\)</span> <code>sat unsat</code>)</td>
+<td>Closed <span class="math inline">\([-1, 0]\)</span>, <span
+class="math inline">\([0, 1]\)</span> (<code>sat sat</code>); open-both
+<span class="math inline">\((-1, 0)\)</span>, <span
+class="math inline">\((0, 1)\)</span> (<code>sat unsat</code>);
+distance-2 <span class="math inline">\([-2, 0)\)</span>, <span
+class="math inline">\((0, 2]\)</span> (<code>sat sat</code>)</td>
+</tr>
+<tr>
+<td>3. Nonzero integer endpoint (<span class="math inline">\(p_0 =
+1\)</span>, both <span class="math inline">\(a, c\)</span>
+fractional)</td>
+<td><span class="math inline">\(\frac{1}{2} p - \frac{1}{2} &lt;
+0\)</span> and <span class="math inline">\(-\frac{1}{2} p + \frac{1}{2}
+&lt; 0\)</span> (<code>value = 2 l</code>, refute
+<code>i = 1/2</code>)</td>
+<td><span class="math inline">\([0, 1)\)</span> and <span
+class="math inline">\((1, 2]\)</span> (<code>sat sat</code> <span
+class="math inline">\(\to\)</span> <code>sat unsat</code>)</td>
+<td>Strict <span class="math inline">\(\{1\}\)</span>
+(<code>unsat unsat</code>); closed <span
+class="math inline">\(\{1\}\)</span> (<code>sat sat</code>); distance-2
+<span class="math inline">\([-1, 1)\)</span>, <span
+class="math inline">\((1, 3]\)</span> (<code>sat sat</code>)</td>
+</tr>
+<tr>
+<td>4. Isolated constant denominator (<span
+class="math inline">\(d_{\max} = 1\)</span>, <span
+class="math inline">\(p_0 = \pm\frac{1}{2}\)</span>)</td>
+<td><span class="math inline">\(p - \frac{1}{2} &lt; 0\)</span> and
+<span class="math inline">\(-p - \frac{1}{2} &lt; 0\)</span>
+(<code>value = l</code>, refute <code>i = ±1/2</code>)</td>
+<td><span class="math inline">\([-1/2, 1/2)\)</span> and <span
+class="math inline">\((-1/2, 1/2]\)</span> (<code>sat sat</code> <span
+class="math inline">\(\to\)</span> <code>sat unsat</code>)</td>
+<td>Closed <span class="math inline">\([-1/2, 1/2]\)</span>
+(<code>sat sat</code>); strict <span
+class="math inline">\(\{1/2\}\)</span> (<code>unsat unsat</code>);
+closed <span class="math inline">\(\{1/2\}\)</span>
+(<code>sat unsat</code>); distance-2 <span class="math inline">\([-3/2,
+1/2)\)</span>, <span class="math inline">\((-1/2, 3/2]\)</span>
+(<code>sat sat</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Each distance-2 control keeps the open endpoint inside
+<code>pre</code> so <code>escape</code> still generates the exact same
+fractional strict row, while widening the opposite bound so a feasible
+integer (<span class="math inline">\(p = -2, 2, -1, 3, -1, 1\)</span>)
+survives even the mutant’s shifted bound.</p>
+<section id="current-revision-driver-and-unit-tests" class="level3">
+<h3>Current-revision driver and unit tests</h3>
+<p><code>jca/agent-collab/thesis-review-41-numeric.ml</code> targets
+<code>581f479</code>’s
+<code>NumS.common_result_possible ~integer_result</code> API and remains
+intact for historical replays of reviews 41, 43, and 44. On current
+<code>master</code>, <code>NumS</code> has been split into
+<code>NumLogic</code> and <code>NumQuery</code>, and single-integer
+observation checking lives in <code>NumQuery.common_result_check</code>
+(<code>src/NumQuery.ml:156-179</code>, reached through
+<code>sorted_point_possible</code>).
+<code>jca/agent-collab/thesis-review-41-numeric-current.ml</code>
+implements the same tab-separated wire protocol against
+<code>invargent_shared</code>: it casts all parsed variables to
+<code>Num_sort</code> for the rational query, then equates one named
+<code>Int_sort</code> coordinate (<code>VNam (Int_sort, "_obs")</code>,
+matching the <code>VNam (Int_sort, _)</code> sort of source-program
+<code>Integer</code> indices) to the observed term for
+<code>NumQuery.common_result_check</code>.</p>
+<p>A note on variable ordering in <code>src/NumQuery.ml</code>:
+<code>state_cmp_v</code> (<code>src/NumLogic.ml:2398</code>) reverses
+<code>compare</code>, and <code>Defs.sort</code> orders
+<code>Int_sort &lt; Num_sort</code> (<code>src/Defs.ml:134</code>). With
+a named <code>Int_sort</code> coordinate
+(<code>VNam (Int_sort, _)</code>), <code>state_cmp_v</code> places the
+fresh slack <code>VId (Num_sort, _)</code> before all named
+<code>Num_sort</code> coordinates and before the named
+<code>Int_sort</code> observation, so <code>state</code> eliminates
+rational intermediaries in terms of the observation and sends the
+<code>d</code>-leading fractional strict row straight into
+<code>project_exists</code>’s <code>shared</code> list, matching
+<code>581f479</code> (where both <code>d</code> and <code>result</code>
+were <code>VId (Num_sort, _)</code> with <code>d &lt; result</code>).
+With an unnamed <code>VId (Int_sort, _)</code> coordinate,
+<code>project_exists</code> solves the projected variable row for
+<code>result</code> (unit coefficient <span class="math inline">\(\pm
+1\)</span>), turning an integer-endpoint variable row into integer
+coefficients while leaving non-integer endpoint rows (Family 4) and
+sub-unit slack bounds (<span class="math inline">\(d_{\max} &lt;
+1\)</span>) fractional.</p>
+<p><code>src/NumLogicTest.ml</code> now also pins these four families
+directly on <code>NumQuery.common_result_check</code>
+(<code>integer_observation_possible clears positive denominators before rounding (#696)</code>).
+Separately, the pre-existing test
+<code>observations and witnesses keep their numeric sorts</code>
+(<code>src/NumLogicTest.ml:1411</code>,
+<code>doubling the rational observation retains the midpoint</code>,
+added with #147) also fails when <code>norm_by_lcd</code> is removed
+from <code>src/NumQuery.ml:162</code>, though it couples both endpoints
+of <span class="math inline">\((0, 1)\)</span> and the slack bound <span
+class="math inline">\(d \le 1/2\)</span> in a single case rather than
+isolating each orientation and <span class="math inline">\(d_{\max} =
+1\)</span>.</p>
+</section>
+</section>
+<section id="revisions-and-reproduction-commands" class="level2">
+<h2>Revisions and reproduction commands</h2>
+<p>Every scratch mutant is built outside the repository (kept out of
+shipped code) by replacing the single line</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> vs,c,_ = <span class="kw">if</span> strict <span class="kw">then</span> norm_by_lcd row <span class="kw">else</span> row <span class="kw">in</span></span></code></pre></div>
+<p>with <code>let vs,c,_ = row in</code> (in <code>src/NumS.ml</code> at
+<code>581f479</code>, and in <code>src/NumQuery.ml:162</code> at
+<code>d0cacd65</code>).</p>
+<section
+id="historical-revision-581f479fcb63301ed47bd89a109b259359c9ed83"
+class="level3">
+<h3>1. Historical revision
+<code>581f479fcb63301ed47bd89a109b259359c9ed83</code></h3>
+<p>Export <code>581f479</code> into a scratch directory, apply the
+mechanical OCaml 5 compatibility substitutions documented in
+<code>README.md</code> (<code>Pervasives.</code> <span
+class="math inline">\(\to\)</span> <code>Stdlib.</code>,
+<code>Array.create</code> <span class="math inline">\(\to\)</span>
+<code>Array.make</code>,
+<code>String.capitalize</code>/<code>uncapitalize</code> <span
+class="math inline">\(\to\)</span> <code>_ascii</code>,
+<code>nonrec</code> <span class="math inline">\(\to\)</span>
+<code>nonrecursive_branch</code>), copy
+<code>jca/agent-collab/thesis-review-41-numeric.ml</code> to
+<code>src/NativeOracle.ml</code>, and build reference and mutant
+copies:</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">ocamlbuild</span> <span class="at">-r</span> <span class="at">-use-ocamlfind</span> <span class="at">-pkg</span> num src/NativeOracle.native</span></code></pre></div>
+<p>Run the extended replay with both drivers:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-41.py <span class="dt">\</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-581f479/NativeOracle.native&quot;</span> <span class="dt">\</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--mutant-driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-581f479-mutant/NativeOracle.native&quot;</span></span></code></pre></div>
+<p>Observed results on <code>minix-amd-linux</code> (exit 0): - 9 finite
+covers constructed and rechecked; - 31 denominator-clearing cases
+verified independently in Z3 (8 mutant-sensitive, 23 controls); - 244
+boundary problems and 44 compact-family checks passed on reference
+<code>581f479</code>; - mutant <code>581f479</code> also passed all 244
+boundary problems and all 44 compact-family checks; - 31
+denominator-clearing checks passed on reference <code>581f479</code>; -
+mutant <code>581f479</code> disagreed on all 8 targeted strict rows
+(<code>sat unsat</code> instead of <code>sat sat</code>) and passed all
+23 controls.</p>
+<p>Passing the mutant alone as <code>--driver</code> passed all 244
+boundary problems and all 44 compact-family checks, then failed on the
+first denominator-clearing case (<code>3 l</code>,
+<code>i=l ∧ -1≤2 l ∧ l≤0</code>, <code>k≤ -1</code>, <code>k= -1</code>,
+<code>k=0 ∧ 2 i=0</code>: got <code>sat unsat</code>, expected
+<code>sat sat</code>, exit 1).</p>
+</section>
+<section id="current-base-d0cacd65efc5f1abc2b37908990a14a32b23cfaa"
+class="level3">
+<h3>2. Current base
+<code>d0cacd65efc5f1abc2b37908990a14a32b23cfaa</code></h3>
+<p>Export <code>HEAD</code> into reference and mutant scratch
+directories, copy
+<code>jca/agent-collab/thesis-review-41-numeric-current.ml</code> to
+<code>src/NativeOracle.ml</code>, append the executable stanza
+<code>(executable (name NativeOracle) (modules NativeOracle) (libraries invargent_shared num))</code>
+to <code>src/dune</code>, remove <code>norm_by_lcd</code> in the
+mutant’s <code>src/NumQuery.ml:162</code>, build
+<code>dune build src/NativeOracle.exe</code> in both, and run:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-41.py <span class="dt">\</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-head-ref/_build/default/src/NativeOracle.exe&quot;</span> <span class="dt">\</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--mutant-driver</span> <span class="st">&quot;</span><span class="va">$SCRATCH</span><span class="st">/rev-head-mutant/_build/default/src/NativeOracle.exe&quot;</span></span></code></pre></div>
+<p>Observed results on <code>minix-amd-linux</code> (exit 0): identical
+to <code>581f479</code> across all 244 boundary problems (both ref and
+mutant), all 44 compact-family checks (both ref and mutant), and all 31
+denominator-clearing checks (8 disagreements on targeted strict rows, 23
+passing controls). Passing the mutant alone as <code>--driver</code>
+likewise passed all 244 boundary problems and all 44 compact-family
+checks, then failed on the first denominator-clearing case (exit 1). The
+same reference executable also passed
+<code>thesis-review-43.py --driver</code> (92 finite-menu and 80 guard
+checks) and <code>thesis-review-44.py --driver</code> (48 guards).</p>
+<p>To run the unit test directly in the repository:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">env</span> OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 <span class="dt">\</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>  dune exec src/Tests.exe <span class="at">--</span> <span class="at">-only-name</span> <span class="st">&#39;clears positive denominators&#39;</span></span></code></pre></div>
+<p>On the reference tree the test passes (exit 0); on the scratch mutant
+with <code>norm_by_lcd</code> removed from
+<code>src/NumQuery.ml:162</code>, it fails on
+<code>isolated upper strict [-3/2, 0)</code> (exit 1).</p>
+</section>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>

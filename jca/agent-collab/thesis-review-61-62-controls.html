@@ -1,0 +1,1184 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="dcterms.date" content="2026-12-14">
+  <meta property="og:title" content="Reviews 61 and 62: separating coefficient limits, undecided checks, and refutations">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/thesis-review-61-62-controls.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>Reviews 61 and 62: separating coefficient limits, undecided
+checks, and refutations</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <style type="text/css">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    color: #aaaaaa;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+code span.at { color: #7d9029; } /* Attribute */
+code span.bn { color: #40a070; } /* BaseN */
+code span.bu { color: #008000; } /* BuiltIn */
+code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #4070a0; } /* Char */
+code span.cn { color: #880000; } /* Constant */
+code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+code span.dt { color: #902000; } /* DataType */
+code span.dv { color: #40a070; } /* DecVal */
+code span.er { color: #ff0000; font-weight: bold; } /* Error */
+code span.ex { } /* Extension */
+code span.fl { color: #40a070; } /* Float */
+code span.fu { color: #06287e; } /* Function */
+code span.im { color: #008000; font-weight: bold; } /* Import */
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+code span.op { color: #666666; } /* Operator */
+code span.ot { color: #007020; } /* Other */
+code span.pp { color: #bc7a00; } /* Preprocessor */
+code span.sc { color: #4070a0; } /* SpecialChar */
+code span.ss { color: #bb6688; } /* SpecialString */
+code span.st { color: #4070a0; } /* String */
+code span.va { color: #19177c; } /* Variable */
+code span.vs { color: #4070a0; } /* VerbatimString */
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script defer=""
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+  type="text/javascript"></script>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<header>
+<h1 class="title">Reviews 61 and 62: separating coefficient limits,
+undecided checks, and refutations</h1>
+<p class="byline">2026-12-14</p>
+</header>
+<nav id="TOC">
+<ul>
+<li><a href="#boundary" id="toc-boundary">Closed classification
+boundary</a></li>
+<li><a href="#overflow" id="toc-overflow">Claim 1: Review 61 arithmetic
+overflow (<code>scale</code> and <code>Scaled</code>)</a>
+<ul>
+<li><a href="#stage-reached-today-at-m-262---1"
+id="toc-stage-reached-today-at-m-262---1">Stage reached today at <span
+class="math inline">\(M = 2^{62} - 1\)</span></a></li>
+<li><a
+href="#exact-in-range-rescaling-m-261---1-and-the-one-unit-cliff-m_textcross-261"
+id="toc-exact-in-range-rescaling-m-261---1-and-the-one-unit-cliff-m_textcross-261">Exact
+in-range rescaling (<span class="math inline">\(M&#39; = 2^{61} -
+1\)</span>) and the one-unit cliff (<span
+class="math inline">\(M_{\text{cross}} = 2^{61}\)</span>)</a></li>
+</ul></li>
+<li><a href="#third-guard" id="toc-third-guard">Claim 2: Review 62
+third-guard failure under an infinite-order non-Euclidean isometry</a>
+<ul>
+<li><a
+href="#why-the-original-unannotated-rejection-is-an-overflow-not-a-refutation"
+id="toc-why-the-original-unannotated-rejection-is-an-overflow-not-a-refutation">Why
+the original unannotated rejection is an overflow, not a
+refutation</a></li>
+<li><a
+href="#smaller-denominator-group-generator-o_3-preserving-the-exact-geometry"
+id="toc-smaller-denominator-group-generator-o_3-preserving-the-exact-geometry">Smaller-denominator
+group generator <span class="math inline">\(O_3\)</span> preserving the
+exact geometry</a></li>
+</ul></li>
+<li><a href="#folds" id="toc-folds">Claim 3: Review 61 slowly rotating
+fold family and undecided checks</a>
+<ul>
+<li><a
+href="#stage-reached-today-and-isolation-of-the-smallest-remaining-obstacle"
+id="toc-stage-reached-today-and-isolation-of-the-smallest-remaining-obstacle">Stage
+reached today and isolation of the smallest remaining obstacle</a></li>
+</ul></li>
+<li><a href="#lean" id="toc-lean">Formal-result audit of the Lean
+files</a></li>
+<li><a href="#replay" id="toc-replay">Running the replay</a></li>
+</ul>
+</nav>
+<p>InvarGenT rejects a program for several distinct reasons, and a
+negative test that accepts any <code>"No answer"</code> diagnostic
+conflates them. Earlier replays of <a
+href="thesis-review-61.html">review 61</a> and <a
+href="thesis-review-62.html">review 62</a> hid two range overflows
+behind that check: review 61’s <code>scale 1</code> and
+<code>Scaled One</code> hit OCaml’s 63-bit literal bound, and review
+62’s third-guard negative caller hit the same bound inside fallback
+iteration. A later replay of review 61 against the independent SMT
+checker also turned the deeper folded-cycle benchmarks into
+<code>Checker: [undecided]</code> verdicts.</p>
+<p>This companion note leaves the historical reviews intact, pins the
+stage each affected case reaches at revision <code>0af1b2d3</code>
+(OCaml 5.5.1, Z3 5.4.1), and supplies in-range positive and negative
+controls for every affected claim. All experiments run through <a
+href="thesis-review-61-62-controls.py">thesis-review-61-62-controls.py</a>,
+which compares exact rational analysis, inference
+(<code>-no_check</code>), and independent checking
+(<code>-check_timeout 60000</code>, default
+<code>-check_rlimit 1000000</code>) under the same base flags. No
+wall-clock timings are cited as measurements.</p>
+<section id="boundary" class="level2">
+<h2>Closed classification boundary</h2>
+<p><code>thesis-review-61-62-controls.py</code> classifies every
+compiler exit through a closed, fail-closed allowlist. Unrecognised
+diagnostics raise <code>AssertionError</code> instead of falling into a
+generic rejection bucket, and range failures never count as evidence
+against existence.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Outcome class</th>
+<th>Compiler exit and diagnostic matched</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>accepted</code></td>
+<td>Exit <code>0</code> with a generated <code>.gadti</code> file</td>
+<td>Inference and (unless <code>-no_check</code>) the independent
+checker accepted the program.</td>
+</tr>
+<tr>
+<td><code>budget_exhausted</code></td>
+<td>Non-zero exit containing any
+<code>Perhaps increase the &lt;flag&gt; parameter</code> hint from
+<code>bench/evaluate.py</code>’s closed <code>BUDGET_HINT_FLAGS</code>
+allowlist (an unrecognised <code>Perhaps increase</code> line raises
+<code>AssertionError</code>)</td>
+<td>Numeric step, candidate, row, backtracking, or iteration budget
+exhaustion; checked before <code>refuted</code> so search exhaustion
+never passes as a refutation.</td>
+</tr>
+<tr>
+<td><code>dead_code</code></td>
+<td>Non-zero exit containing
+<code>To allow unreachable branches, try -allow_dead_code.</code></td>
+<td>Dead-arm rejection; checked before <code>refuted</code>.</td>
+</tr>
+<tr>
+<td><code>refuted</code></td>
+<td>Non-zero exit containing
+<code>No answer in num: numerical abduction failed</code>,
+<code>is a contract, and the inferred type needs more:</code>, or
+<code>Contradiction in</code>, with none of <code>out_of_range</code>,
+<code>Checker: [undecided]</code>, <code>budget_exhausted</code>, or
+<code>dead_code</code> present</td>
+<td>Compiler search or rigid-contract rejection without hitting a range,
+budget, dead-code, or checker-undecided limit. Mathematical
+impossibility itself is established separately by exact arithmetic,
+<code>decide</code>, Z3, or a linear witness.</td>
+</tr>
+<tr>
+<td><code>undecided</code></td>
+<td>Non-zero exit containing <code>Checker: [undecided]</code> without
+<code>[the solver timed out:</code></td>
+<td>The independent SMT checker reached its resource limit
+(<code>rlimit</code>) or stopped inconclusively without refuting the
+obligation.</td>
+</tr>
+<tr>
+<td><code>out_of_range</code></td>
+<td>Non-zero exit containing
+<code>Numeric inference exceeded the source coefficient range</code></td>
+<td>Exact <code>Big_int</code>/<code>Num</code> arithmetic produced a
+rational whose numerator or denominator overflowed OCaml’s signed 63-bit
+<code>int</code> during source export or iteration.</td>
+</tr>
+<tr>
+<td><code>timed_out</code></td>
+<td>Non-zero exit containing both <code>Checker: [undecided]</code> and
+<code>[the solver timed out:</code></td>
+<td>The independent solver query ended on its wall-clock
+<code>-check_timeout</code> cap.</td>
+</tr>
+<tr>
+<td><code>subprocess_timed_out</code></td>
+<td>Bounded subprocess expiration (allowed only under
+<code>--include-inference-timeout</code>; fails loudly elsewhere)</td>
+<td>A wall-clock subprocess cap ended an inference search; kept distinct
+from <code>timed_out</code> so a stalled compiler never passes a
+solver-timeout control.</td>
+</tr>
+<tr>
+<td><code>value_restriction</code></td>
+<td>Non-zero exit containing
+<code>is not a value, so its type cannot be generalized over</code></td>
+<td>An unexportable constant left an uneliminated index variable on a
+non-value binding at the exact <code>2^62</code> cliff.</td>
+</tr>
+</tbody>
+</table>
+<p>Two discriminating controls verify the separation inside
+<code>classify</code>: a compatible GADT compiled with
+<code>-num_abduction_candidates 0</code> emits
+<code>No answer in num: numerical abduction failed</code> alongside
+<code>Perhaps increase the -num_abduction_candidates parameter.</code>
+and classifies as <code>budget_exhausted</code>; an unreachable match
+arm without <code>-allow_dead_code</code> emits
+<code>To allow unreachable branches, try -allow_dead_code.</code> and
+classifies as <code>dead_code</code>.</p>
+</section>
+<section id="overflow" class="level2">
+<h2>Claim 1: Review 61 arithmetic overflow (<code>scale</code> and
+<code>Scaled</code>)</h2>
+<p>Review 61 introduced two tests for signed-integer wraparound with
+<span class="math inline">\(M = 2^{62} - 1 =
+4611686018427387903\)</span> (OCaml’s 64-bit <code>max_int</code>): an
+external function
+<code>scale : ∀i. Integer i → Integer (M i + M i)</code> and a
+constructor <code>Scaled : ∀x. Input x ⟶ Output (M x + M x)</code>. On
+an older build, <code>M + M</code> wrapped to <code>-2</code>. On
+revision <code>836ea83</code>, both
+<code>let wrong : Num (-2) = scale 1</code> and the unannotated control
+<code>let plain = scale 1</code> failed with
+<code>Numeric inference exceeded the source coefficient range</code>,
+leaving no positive witness at <span class="math inline">\(i =
+1\)</span>.</p>
+<section id="stage-reached-today-at-m-262---1" class="level3">
+<h3>Stage reached today at <span class="math inline">\(M = 2^{62} -
+1\)</span></h3>
+<p>Today, the two declarations diverge:</p>
+<ul>
+<li><strong><code>scale</code> (<code>Integer</code>, <code>int</code>
+sort).</strong> <code>let wrong : Integer (-2) = scale 1</code> now
+fails cleanly with
+<code>No answer in num: numerical abduction failed</code>
+(<code>refuted</code>) because abduction solves <span
+class="math inline">\(2M = -2\)</span> in exact arbitrary-precision
+arithmetic. Keeping the unevaluated sum in the annotation,
+<code>let ok : Integer (M + M) = scale 1</code>, is
+<code>accepted</code> by both inference and the independent Z3 checker,
+giving a compatible control at <span class="math inline">\(i =
+1\)</span> on <span class="math inline">\(M\)</span> itself. The
+unannotated binding <code>let plain = scale 1</code> still fails as
+<code>out_of_range</code> because exporting
+<code>Integer 9223372036854775806</code> overflows
+<code>int_of_big_int</code>.</li>
+<li><strong><code>Scaled</code> (<code>Output</code>, <code>num</code>
+sort).</strong> All three calls at <code>One</code> — unannotated
+<code>let plain = Scaled One</code>, sum-annotated
+<code>let ok : Output (M + M) = Scaled One</code>, and negative
+<code>let wrong : Output (-2) = Scaled One</code> — still fail as
+<code>out_of_range</code>
+(<code>Numeric inference exceeded the source coefficient range</code>).
+Only <code>Scaled Origin</code> at <span class="math inline">\(x =
+0\)</span> succeeds. On the original <code>M</code>, <code>Scaled</code>
+still cannot separate a refutation from a coefficient overflow.</li>
+</ul>
+</section>
+<section
+id="exact-in-range-rescaling-m-261---1-and-the-one-unit-cliff-m_textcross-261"
+class="level3">
+<h3>Exact in-range rescaling (<span class="math inline">\(M&#39; =
+2^{61} - 1\)</span>) and the one-unit cliff (<span
+class="math inline">\(M_{\text{cross}} = 2^{61}\)</span>)</h3>
+<p>Replace <span class="math inline">\(M = 2^{62} - 1\)</span> by <span
+class="math inline">\(M&#39; = \lfloor M / 2 \rfloor = 2^{61} - 1 =
+2305843009213693951\)</span>. The linear map <span
+class="math inline">\(x \mapsto M&#39;x + M&#39;x = 2M&#39;x\)</span> is
+the exact scaling of <span class="math inline">\(x \mapsto Mx + Mx =
+2Mx\)</span> by the positive rational <span
+class="math inline">\(M&#39;/M\)</span>. That scaling preserves
+linearity, injectivity, positivity, and non-equality with <span
+class="math inline">\(-2\)</span> at <span class="math inline">\(x =
+1\)</span>, while making <span class="math inline">\(2M&#39; = 2^{62} -
+2 = M - 1\)</span> the largest even integer inside OCaml’s signed 63-bit
+literal range <span class="math inline">\([-2^{62}, 2^{62} -
+1]\)</span>.</p>
+<p>Stepping up by one to <span class="math inline">\(M_{\text{cross}} =
+2^{61} = 2305843009213693952\)</span> pins the exact overflow boundary.
+Here <span class="math inline">\(2M_{\text{cross}} = 2^{62} = M + 1 =
+-\mathrm{min\_int}\)</span>: the negative coefficient <span
+class="math inline">\(-2^{62} = \mathrm{min\_int}\)</span> fits in a
+signed 63-bit <code>int</code>, whereas <span
+class="math inline">\(+2^{62}\)</span> and <span
+class="math inline">\(-2^{62} - 2\)</span> do not. Consequently, on
+<code>Scaled One</code> at <span
+class="math inline">\(M_{\text{cross}}\)</span>,
+<code>let plain = Scaled One</code> exports
+<code>∀x[x + -4611686018427387904 = 0]. Output x</code> and passes,
+while <code>let wrong : Output (-2) = Scaled One</code> overflows on
+<span class="math inline">\(-2^{62} - 2 &lt; \mathrm{min\_int}\)</span>
+and fails as <code>out_of_range</code>. On <code>scale 1</code> at <span
+class="math inline">\(M_{\text{cross}}\)</span>,
+<code>let plain = scale 1</code> cannot normalize <span
+class="math inline">\(+2^{62}\)</span> to an <code>int</code> literal,
+leaves an uneliminated variable, and hits the value restriction, while
+<code>ok_sum</code> is <code>accepted</code> and <code>wrong (-2)</code>
+is <code>refuted</code>.</p>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>Case</th>
+<th>Analysis</th>
+<th><code>-no_check</code></th>
+<th><code>-check_timeout 60000</code></th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>scale</code> at <span class="math inline">\(M&#39;\)</span>:
+<code>plain</code> / <code>ok (2M')</code></td>
+<td>valid (<span class="math inline">\(2M&#39; = M - 1\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>In-range positive controls (<code>plain</code> uses faithful OCaml
+<code>M'*x + M'*x</code> and asserts
+<code>4611686018427387902</code>)</td>
+</tr>
+<tr>
+<td><code>scale</code> at <span class="math inline">\(M&#39;\)</span>:
+<code>wrong (-2)</code></td>
+<td>invalid (<span class="math inline">\(2M&#39; \neq -2\)</span>)</td>
+<td><code>refuted</code></td>
+<td><code>refuted</code></td>
+<td>In-range genuine refutation</td>
+</tr>
+<tr>
+<td><code>Scaled</code> at <span class="math inline">\(M&#39;\)</span>:
+<code>plain</code> / <code>ok (2M')</code></td>
+<td>valid (<span class="math inline">\(2M&#39; = M - 1\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>In-range positive controls (OCaml runs)</td>
+</tr>
+<tr>
+<td><code>Scaled</code> at <span class="math inline">\(M&#39;\)</span>:
+<code>wrong (-2)</code></td>
+<td>invalid (<span class="math inline">\(2M&#39; \neq -2\)</span>)</td>
+<td><code>refuted</code></td>
+<td><code>refuted</code></td>
+<td>In-range genuine refutation</td>
+</tr>
+<tr>
+<td><code>scale</code> at <span
+class="math inline">\(M_{\text{cross}}\)</span>: <code>plain</code></td>
+<td>valid (<span class="math inline">\(2^{62} &gt; M\)</span>)</td>
+<td><code>value_restriction</code></td>
+<td><code>value_restriction</code></td>
+<td>Exact cliff (<span class="math inline">\(+2^{62}\)</span>
+unexportable)</td>
+</tr>
+<tr>
+<td><code>scale</code> at <span
+class="math inline">\(M_{\text{cross}}\)</span>:
+<code>ok (M_c+M_c)</code> / <code>wrong (-2)</code></td>
+<td>valid / invalid</td>
+<td><code>accepted</code> / <code>refuted</code></td>
+<td><code>accepted</code> / <code>refuted</code></td>
+<td>Exact cliff sum control and refutation</td>
+</tr>
+<tr>
+<td><code>Scaled</code> at <span
+class="math inline">\(M_{\text{cross}}\)</span>: <code>plain</code> /
+<code>ok (M_c+M_c)</code></td>
+<td>valid (<span class="math inline">\(-2^{62} =
+\mathrm{min\_int}\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>Exact cliff: <code>-2^62</code> fits in <code>min_int</code></td>
+</tr>
+<tr>
+<td><code>Scaled</code> at <span
+class="math inline">\(M_{\text{cross}}\)</span>:
+<code>wrong (-2)</code></td>
+<td>invalid (<span class="math inline">\(2^{62} \neq -2\)</span>)</td>
+<td><code>out_of_range</code></td>
+<td><code>out_of_range</code></td>
+<td>Exact cliff: <span class="math inline">\(-2^{62} - 2 &lt;
+\mathrm{min\_int}\)</span></td>
+</tr>
+<tr>
+<td><code>scale</code> at <span class="math inline">\(M\)</span>
+(stress): <code>plain</code></td>
+<td>valid (<span class="math inline">\(2M &gt; M\)</span>)</td>
+<td><code>out_of_range</code></td>
+<td><code>out_of_range</code></td>
+<td>Original stress overflow</td>
+</tr>
+<tr>
+<td><code>scale</code> at <span class="math inline">\(M\)</span>
+(stress): <code>ok (M+M)</code> / <code>scale 0</code></td>
+<td>valid</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>Compatible controls on <span class="math inline">\(M\)</span></td>
+</tr>
+<tr>
+<td><code>scale</code> at <span class="math inline">\(M\)</span>
+(stress): <code>wrong (-2)</code></td>
+<td>invalid (<span class="math inline">\(2M \neq -2\)</span>)</td>
+<td><code>refuted</code></td>
+<td><code>refuted</code></td>
+<td>Original stress (refuted today)</td>
+</tr>
+<tr>
+<td><code>Scaled</code> at <span class="math inline">\(M\)</span>
+(stress): <code>plain</code> / <code>ok (M+M)</code> /
+<code>wrong (-2)</code></td>
+<td>valid / valid / invalid</td>
+<td><code>out_of_range</code></td>
+<td><code>out_of_range</code></td>
+<td>Original stress: blind range failure</td>
+</tr>
+<tr>
+<td><code>Scaled</code> at <span class="math inline">\(M\)</span>
+(stress): <code>Scaled Origin</code></td>
+<td>valid (<span class="math inline">\(0\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>Original stress control at <span class="math inline">\(x =
+0\)</span></td>
+</tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="third-guard" class="level2">
+<h2>Claim 2: Review 62 third-guard failure under an infinite-order
+non-Euclidean isometry</h2>
+<p>Review 62 tested the weighted rotation <span class="math display">\[
+O_9 = \begin{pmatrix} 7/9 &amp; -8/9 \\ 4/9 &amp; 7/9 \end{pmatrix},
+\qquad r = \frac{65}{64},
+\]</span> preserving <span class="math inline">\(Q =
+\operatorname{diag}(1, 2)\)</span> (that is, <span
+class="math inline">\(x^2 + 2y^2\)</span>), with guard <span
+class="math inline">\(x \le 1 + z\)</span>. For the safe caller <span
+class="math inline">\((-51/25, 0, 1)\)</span> and ray <span
+class="math inline">\((-26s/25, 0, s + 1)\)</span>, InvarGenT
+synthesizes three explicit word guards and four private folds. For the
+unsafe ground caller <span class="math inline">\((289/675, -952/675, 1)
+= (O_9^{-2}(51/25, 0), 1)\)</span>, the first two guards hold and the
+third fails (<span class="math inline">\(51/25 = 2.04 &gt; 1 + (65/64)^2
+= 8321/4096 \approx 2.0315\)</span>).</p>
+<section
+id="why-the-original-unannotated-rejection-is-an-overflow-not-a-refutation"
+class="level3">
+<h3>Why the original unannotated rejection is an overflow, not a
+refutation</h3>
+<p>Running the unannotated program with
+<code>wrong : Node (289/675, -952/675, 1) = alias</code> fails on line 3
+(<code>let rec node = Step node</code>) with
+<code>No answer in num: Numeric inference exceeded the source coefficient range</code>.
+Tracing inference (<code>-trace</code>) reveals why:</p>
+<ol type="1">
+<li>Because <code>O_9</code> has infinite order,
+<code>exact_planar_cycle_guard</code> cannot emit a finite-facet
+greatest domain independently of callers.</li>
+<li><code>folded_caller_guard</code> checks the caller family, sees
+<code>wrong</code> violate the depth-2 pulled-back guard, and declines
+to propose a folded scheme (<code>None</code>).</li>
+<li>Ordinary fixed-point iteration then unfolds <code>Step</code> on
+<code>node</code>. Normalizing each pulled-back guard to keep the slack
+coefficient of <span class="math inline">\(z\)</span> equal to <span
+class="math inline">\(1\)</span> multiplies the <span
+class="math inline">\((x, y)\)</span> row by <span
+class="math inline">\(O_9^T / r\)</span> at each pass, where <span
+class="math inline">\(O_9\)</span> has denominator <span
+class="math inline">\(9\)</span> and <span class="math inline">\(r =
+65/64\)</span> has numerator <span class="math inline">\(65\)</span>.
+Thus pass <span class="math inline">\(k\)</span> produces an <span
+class="math inline">\(x\)</span>-coefficient with exact denominator
+<span class="math inline">\((9 \cdot 65)^{k-1} = 585^{k-1}\)</span>.
+Under <code>-trace -trace_answers</code>, pass 7 prints
+<code>(8320004487380992/8016138130528125) y ≤ (21643817673293824/40080690652640625) x + z + (68719476736/75418890625)</code>,
+whose <span class="math inline">\(x\)</span>-denominator is <span
+class="math inline">\(585^6 = 40{,}080{,}690{,}652{,}640{,}625 \le
+2^{62} - 1\)</span>. At pass 8, the next normalized <span
+class="math inline">\(x\)</span>-denominator reaches <span
+class="math inline">\(585^7 = 23{,}447{,}204{,}031{,}794{,}765{,}625
+&gt; 2^{62} - 1\)</span> (the first crossing), raising
+<code>int_of_big_int</code> and failing on line 3.</li>
+</ol>
+<p>A direct control confirms this mechanism: running the
+<strong>safe</strong> caller <code>(-51/25, 0, 1)</code> on the exact
+same <code>O_9</code> program with <code>-no_cycles</code> produces the
+identical line-3 diagnostic
+<code>Numeric inference exceeded the source coefficient range</code>.
+The line-3 range failure proves only that fallback iteration overflowed
+when <code>Cycles</code> did not propose a scheme; it does not prove
+that the caller has no typing.</p>
+<p>By contrast, Review 62’s other two negative controls —
+<code>Square (2, 0)</code> outside the annotated unit square and
+<code>Node (2, 2, 1)</code> on the order-6 hexagonal field — already
+refute cleanly in range (<code>numerical abduction failed</code>). On
+the hexagonal field, <code>exact_planar_cycle_guard</code> succeeds on
+<code>node</code> without consulting callers, so <code>wrong</code> is
+rejected directly against the exact seven-inequality domain.</p>
+</section>
+<section
+id="smaller-denominator-group-generator-o_3-preserving-the-exact-geometry"
+class="level3">
+<h3>Smaller-denominator group generator <span
+class="math inline">\(O_3\)</span> preserving the exact geometry</h3>
+<p>Replace <span class="math inline">\((O_9, 65/64, 51/25)\)</span> with
+<span class="math display">\[
+O_3 = \begin{pmatrix} 1/3 &amp; -4/3 \\ 2/3 &amp; 1/3 \end{pmatrix},
+\qquad r = \frac{5}{4}, \qquad a = \frac{21}{8}.
+\]</span> This transformation preserves every geometric property of
+Review 62’s example:</p>
+<ol type="1">
+<li><strong>Same non-Euclidean rational metric.</strong> Direct
+multiplication gives <span class="math inline">\(O_3^T Q O_3 =
+Q\)</span> for <span class="math inline">\(Q = \operatorname{diag}(1,
+2)\)</span>, which is not rationally isometric to <span
+class="math inline">\(U^2 + V^2\)</span> because <span
+class="math inline">\(\sqrt{2} \notin \mathbb{Q}\)</span>. Moreover,
+<span class="math inline">\(-O_3^2 = O_9^{-1}\)</span>, so <span
+class="math inline">\(O_3\)</span> is a smaller-denominator generator in
+the exact same rational orthogonal group <span
+class="math inline">\(\mathrm{SO}(Q, \mathbb{Q})\)</span>.</li>
+<li><strong>Same infinite-order class.</strong> <span
+class="math inline">\(\det O_3 = 1\)</span> and <span
+class="math inline">\(\operatorname{tr} O_3 = 2/3 \notin
+\mathbb{Z}\)</span>. Any finite-order matrix in <span
+class="math inline">\(\mathrm{GL}_2(\mathbb{Q})\)</span> has eigenvalues
+that are roots of unity and therefore integer trace in <span
+class="math inline">\(\{-2, -1, 0, 1, 2\}\)</span>, so <span
+class="math inline">\(O_3\)</span> has infinite order and admits no
+finite-facet public greatest inductive domain.</li>
+<li><strong>Same three-guard prefix regime (<span
+class="math inline">\(N = 3\)</span>).</strong> <span
+class="math inline">\(1 + r^2 = 41/16 &lt; 21/8 &lt; 189/64 = 1 +
+r^3\)</span>. Every point of radius <span class="math inline">\(a =
+21/8\)</span> at <span class="math inline">\(z = 1\)</span> lies
+strictly outside both the one-step cap <span class="math inline">\(1 +
+r\)</span> and the two-step cap <span class="math inline">\(1 +
+r^2\)</span>, and strictly inside the three-step cap <span
+class="math inline">\(1 + r^3\)</span>.</li>
+<li><strong>Same third-guard failure at the same radius.</strong> Set
+<span class="math inline">\(p_{\text{bad}} = (O_3^{-2}(21/8, 0), 1) =
+(-49/24, -7/6, 1)\)</span> and <span class="math inline">\(p_{\text{ok}}
+= (-21/8, 0, 1)\)</span>. Both have <span
+class="math inline">\(Q\)</span>-radius <span
+class="math inline">\(21/8\)</span>. At <span
+class="math inline">\(p_{\text{bad}}\)</span>:
+<ul>
+<li>depth 0: <span class="math inline">\(x_0 = -49/24 \le 2\)</span>
+(guard 0 passes);</li>
+<li>depth 1: <span class="math inline">\(O_3(p_{\text{bad}}) = (7/8,
+-7/4, 5/4)\)</span>, <span class="math inline">\(x_1 = 7/8 \le
+9/4\)</span> (guard 1 passes);</li>
+<li>depth 2: <span class="math inline">\(O_3^2(p_{\text{bad}}) = (21/8,
+0, 25/16)\)</span>, <span class="math inline">\(x_2 = 21/8 = 42/16 &gt;
+41/16 = 1 + r^2\)</span> (guard 2 fails). Both <code>plan_folds</code>
+and Review 62’s <code>decide</code> confirm
+<code>('guard failure', (0, 0))</code> for <span
+class="math inline">\(p_{\text{bad}}\)</span> and
+<code>('typable', None)</code> for <span
+class="math inline">\(p_{\text{ok}}\)</span>, for the symbolic ray
+<code>(-13/8 x, 0, x + 1)</code> (<span class="math inline">\(r^2 =
+25/16 &lt; 13/8 &lt; 125/64 = r^3\)</span>, horizon <span
+class="math inline">\(N = 3\)</span>), and for the near-miss caller
+<span class="math inline">\(p_{\text{near}} = (O_3^{-2}(81/32, 0), 1) =
+(-63/32, -9/8, 1)\)</span> along <span
+class="math inline">\(p_{\text{bad}}\)</span>’s exact direction (radius
+<span class="math inline">\(81/32 \in (1+r, 1+r^2)\)</span>, horizon
+<span class="math inline">\(N = 2\)</span>).</li>
+</ul></li>
+<li><strong>In-range fallback arithmetic and observed trace.</strong>
+Under exact guard pullback normalized to <span
+class="math inline">\(z\)</span>-coefficient <span
+class="math inline">\(1\)</span>, <span
+class="math inline">\(O_3\)</span> (denominator <span
+class="math inline">\(3\)</span>) and <span class="math inline">\(r =
+5/4\)</span> (numerator <span class="math inline">\(5\)</span>) produce
+<span class="math inline">\((x, y)\)</span> denominators dividing <span
+class="math inline">\((3 \cdot 5)^{k-1} = 15^{k-1}\)</span> (<span
+class="math inline">\(15^8 = 2{,}562{,}890{,}625 \ll 2^{62} -
+1\)</span>), keeping exact pullback arithmetic well inside signed 63-bit
+range. That bound alone does not force convergence to a smaller domain.
+Inspecting <code>-trace -trace_answers</code> on unannotated
+<code>O3</code> with <code>wrong</code> (<code>o3_trace.log</code>)
+shows what the compiler actually does once
+<code>folded_caller_guard</code> declines: pass 1 abduces
+<code>x167 ≤ x169 + 1</code>, pass 2 drops the constant intercept to the
+homogeneous bound <code>0 ≤ (8/3) x167 + (16/3) x168 + x169</code>,
+passes 3–7 tighten the homogeneous cone with small denominators
+(<code>3</code> through <code>3905</code>), pass 8 collapses to
+<code>∃x169. δ = (Node (0, 0, x169)) ∧ 0 ≤ x169</code>, and pass 9
+repeats it (<code>TRACE solve converged pass=9</code>). Next,
+<code>alias</code> converges at pass 2 to the same
+<code>Node (0, 0, x214) ∧ 0 ≤ x214</code>, and
+<code>TRACE item wrong</code> fails at pass 1 with
+<code>No answer in num: numerical abduction failed</code> (classified as
+<code>refuted</code>, with no budget or dead-code hint).</li>
+</ol>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>Case</th>
+<th>Analysis</th>
+<th><code>-no_check</code></th>
+<th><code>-check_timeout 60000</code></th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>O3</code> (<span class="math inline">\(r = 5/4\)</span>)
+unannot safe <code>(-21/8, 0, 1)</code> + ray
+<code>(-13/8 x, 0, x+1)</code></td>
+<td><code>typable</code> (<span class="math inline">\(N =
+3\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>In-range safe control (3 guards, 2 folds; Z3 + OCaml verified)</td>
+</tr>
+<tr>
+<td><code>O3</code> (<span class="math inline">\(r = 5/4\)</span>)
+unannot near-miss <code>(-63/32, -9/8, 1)</code></td>
+<td><code>typable</code> (<span class="math inline">\(N =
+2\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>In-range safe control on <code>wrong</code>’s exact ray</td>
+</tr>
+<tr>
+<td><code>O3</code> (<span class="math inline">\(r = 5/4\)</span>)
+unannot <code>wrong</code> <code>(-49/24, -7/6, 1)</code></td>
+<td>guard failure at depth 2</td>
+<td><code>refuted</code></td>
+<td><code>refuted</code></td>
+<td>In-range unannotated refutation (no overflow)</td>
+</tr>
+<tr>
+<td><code>O3</code> (<span class="math inline">\(r = 5/4\)</span>)
+annotated safe <code>(-21/8, 0, 1)</code> + ray
+<code>(-13/8 x, 0, x+1)</code></td>
+<td><code>typable</code> (<span class="math inline">\(N =
+3\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>In-range annotated compatible control</td>
+</tr>
+<tr>
+<td><code>O3</code> (<span class="math inline">\(r = 5/4\)</span>)
+annotated <code>wrong</code> <code>(-49/24, -7/6, 1)</code></td>
+<td>guard failure at depth 2</td>
+<td><code>refuted</code></td>
+<td><code>refuted</code></td>
+<td>In-range annotated refutation against the 3-guard, 2-fold
+scheme</td>
+</tr>
+<tr>
+<td><code>O9</code> (<span class="math inline">\(r = 65/64\)</span>,
+stress) unannot safe <code>(-51/25, 0, 1)</code></td>
+<td><code>typable</code> (<span class="math inline">\(N =
+3\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>Original stress safe control (3 guards, 4 folds)</td>
+</tr>
+<tr>
+<td><code>O9</code> (<span class="math inline">\(r = 65/64\)</span>,
+stress) unannot safe + <code>-no_cycles</code></td>
+<td><code>typable</code> (<span class="math inline">\(N =
+3\)</span>)</td>
+<td><code>out_of_range</code></td>
+<td><code>out_of_range</code></td>
+<td>Smoking-gun control: safe caller overflows fallback</td>
+</tr>
+<tr>
+<td><code>O9</code> (<span class="math inline">\(r = 65/64\)</span>,
+stress) unannot <code>wrong</code>
+<code>(289/675, -952/675, 1)</code></td>
+<td>guard failure at depth 2</td>
+<td><code>out_of_range</code></td>
+<td><code>out_of_range</code></td>
+<td>Original stress: fallback overflows at pass 8</td>
+</tr>
+<tr>
+<td><code>O9</code> (<span class="math inline">\(r = 65/64\)</span>,
+stress) annotated safe <code>(-51/25, 0, 1)</code></td>
+<td><code>typable</code> (<span class="math inline">\(N =
+3\)</span>)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code></td>
+<td>Original stress annotated compatible control</td>
+</tr>
+<tr>
+<td><code>O9</code> (<span class="math inline">\(r = 65/64\)</span>,
+stress) annotated <code>wrong</code>
+<code>(289/675, -952/675, 1)</code></td>
+<td>guard failure at depth 2</td>
+<td><code>refuted</code></td>
+<td><code>refuted</code></td>
+<td>Original stress annotated refutation</td>
+</tr>
+<tr>
+<td><code>Square</code> box / <code>outside (2, 0)</code></td>
+<td><code>typable</code> / outside <span
+class="math inline">\([0,1]^2\)</span></td>
+<td><code>accepted</code> / <code>refuted</code></td>
+<td><code>accepted</code> / <code>refuted</code></td>
+<td>Existing Review 62 in-range control pair</td>
+</tr>
+<tr>
+<td><code>Hexagon</code> <code>edge (1, 0, 0)</code> /
+<code>wrong (2, 2, 1)</code></td>
+<td><code>typable</code> / depth-5 failure</td>
+<td><code>accepted</code> / <code>refuted</code></td>
+<td><code>accepted</code> / <code>refuted</code></td>
+<td>Existing Review 62 exact-domain control pair</td>
+</tr>
+</tbody>
+</table>
+<p>Note one nuance on the unannotated <code>O3</code> refutation: as the
+<code>-trace -trace_answers</code> excerpt above shows, once
+<code>folded_caller_guard</code> declines on <code>wrong</code>,
+ordinary numeric abduction widens/tightens <code>node</code>
+homogeneously from pass 2 onward and converges at pass 9 to
+<code>∀x[0 ≤ x]. Node (0, 0, x)</code>, which excludes
+<code>(-21/8, 0, 1)</code> as well as <code>wrong</code>. The annotated
+<code>O3</code> and annotated <code>O9</code> pairs close that gap by
+fixing the inferred folded scheme and confirming that it accepts the
+safe caller while refuting <code>wrong</code>, and Z3 independently
+proves that <code>wrong</code> has no private witness in the exported
+<code>O3</code> scheme.</p>
+</section>
+</section>
+<section id="folds" class="level2">
+<h2>Claim 3: Review 61 slowly rotating fold family and undecided
+checks</h2>
+<p>Review 61’s slowly rotating family <code>family(n)</code> uses <span
+class="math inline">\(h = 2^{-n}\)</span>, rotation <span
+class="math inline">\((c, s) = ((1-h^2)/(1+h^2), 2h/(1+h^2))\)</span>,
+slack gain <span class="math inline">\(r = 1 + h^3/16\)</span>, and
+boundary caller <span class="math inline">\((2, 0, 1)\)</span> at <span
+class="math inline">\(n \in \{2, 3, 4, 8, 12, 18\}\)</span>. At revision
+<code>50b2a4e</code>, the compiler had no independent SMT checker;
+inference verified its own folded schemes via <code>Cycles.ml</code>’s
+<span class="math inline">\(O(m)\)</span> rational algebra check. Today,
+<code>Checker.ml</code> translates each tight piecewise-linear child
+witness (<code>|cY - sX| = Y'</code>) into a binary disjunction
+<code>(or ...)</code> inside a quantifier-free <code>Real</code> query
+(<code>QF_LRA</code>). A depth-<span class="math inline">\(m\)</span>
+fold chain introduces <span class="math inline">\(m + 2\)</span>
+absolute-value disjunctions, giving <span
+class="math inline">\(2^{m+2}\)</span> syntactic sign assignments as a
+candidate structural explanation for the growing SMT cost.</p>
+<section
+id="stage-reached-today-and-isolation-of-the-smallest-remaining-obstacle"
+class="level3">
+<h3>Stage reached today and isolation of the smallest remaining
+obstacle</h3>
+<ul>
+<li><strong>Inference (<code>-no_check</code>) and algebraic
+verification.</strong> Every member <span class="math inline">\(n \in
+\{2, 3, 4, 8, 12, 18\}\)</span> — written, unannotated, and re-entry
+annotated from the <code>-no_check</code> export — is
+<code>accepted</code> by <code>-no_check</code>. Moreover,
+<code>verify_exported_folded_scheme</code> in <a
+href="thesis-review-61-62-controls.py">thesis-review-61-62-controls.py</a>
+verifies the actual exported <code>.gadti</code> of all three variants
+(the written single-cap <code>1 ≤ z</code> form with rotated initial
+bounds, and the unannotated and re-entry two-cap <code>0 ≤ z</code>
+forms with unrotated bounds), matching every inequality and equality row
+with zero unaccounted rows and checking all rational hypotheses of
+<code>FoldedCycle</code> (<code>c_j^2 + s_j^2 = 1</code>, wedge
+propagation, terminal cap bound, and child/caller cap
+inequalities).</li>
+<li><strong>Independent checking (<code>-check_timeout 60000</code>,
+default <code>-check_rlimit 1000000</code>).</strong>
+<ul>
+<li>At <span class="math inline">\(n = 2\)</span> (written depth 5,
+inferred depth 6, re-entry depth 6) and <span class="math inline">\(n =
+3\)</span> written (depth 7, single cap), Z3 discharges the obligation
+inside the default <code>10,000,000</code> solver rlimit
+(<code>10 × -check_rlimit</code>) and returns
+<code>accepted</code>.</li>
+<li>At <span class="math inline">\(n = 3\)</span> unannotated and its
+re-entry annotated check (inferred depth 7, two terminal caps), Z3 stops
+with <code>(:reason-unknown "canceled")</code> well before 60 s
+(<code>Checker: [undecided]</code>). <strong>Raising
+<code>-check_rlimit</code> from <code>1000000</code> to
+<code>5000000</code> flips both <code>n = 3</code> unannotated and
+<code>n = 3</code> re-entry from <code>undecided</code> to
+<code>accepted</code>.</strong> That directly isolates the
+resource-limit cutoff on <span class="math inline">\(n = 3\)</span>
+without attributing it to an unmeasured Z3 search trace; the <span
+class="math inline">\(m + 2\)</span> absolute-value disjunctions remain
+a candidate explanation for why larger depths exhaust the limit.</li>
+<li>At <span class="math inline">\(n \in \{4, 8, 12, 18\}\)</span>
+(depths 8–30), both written and unannotated checks return
+<code>undecided</code> at <code>-check_timeout 60000</code> under
+<code>--full-stress</code>.</li>
+</ul></li>
+<li><strong>In-range positive, refuted, out-of-range, and timed-out
+controls.</strong>
+<ul>
+<li>At <span class="math inline">\(n = 2\)</span>, written depth 5
+accepts <code>(2, 0, 1)</code> and genuinely refutes both an uncovered
+caller <code>(3, 0, 1)</code> and a non-closing field
+<code>(10, 0, 1)</code>. On unannotated <span class="math inline">\(n =
+2\)</span>, <code>(3, 0, 1)</code> hits <code>out_of_range</code> during
+fallback iteration. The smaller-denominator Euclidean rotation <span
+class="math inline">\(((3/5, -4/5), (4/5, 3/5))\)</span> with <span
+class="math inline">\(r = 2\)</span> (denominator 5) keeps fallback
+iteration in range: unannotated <code>(2, 0, 1)</code> is
+<code>accepted</code> and unannotated <code>(3, 0, 1)</code> is
+<code>refuted</code>.</li>
+<li>On Review 61’s partial caller (<code>Probe (10, 0, z)</code> with
+<code>[1/7 ≤ z]</code>), the rigid contract is <code>refuted</code>
+(<code>needs more: 9 ≤ z</code>), whereas adding <code>_</code>
+(<code>[1/7 ≤ z ∧ _]</code>) is <code>accepted</code> with
+<code>9 ≤ x ∧ (1/7) ≤ x</code>.</li>
+<li>Running <span class="math inline">\(n = 12\)</span> written with
+<code>-check_timeout 2000 -check_rlimit 0</code> gives a clean solver
+<code>timed_out</code> verdict
+(<code>[the solver timed out: canceled; see -check_timeout]</code>).</li>
+<li>For <span class="math inline">\(n = 2\)</span> written at depth 4,
+failure of the sufficient bound <span class="math inline">\(\delta \le r
+- 1\)</span> alone does not prove invalidity, so
+<code>verify_n2_depth4_infeasible</code> establishes infeasibility
+directly by an exact nonnegative linear combination: at caller
+<code>(2, 0, 1)</code>, combining the initial lower bounds <span
+class="math inline">\(X_0 \ge 30/17\)</span> and <span
+class="math inline">\(Y_0 \ge 16/17\)</span> with <span
+class="math inline">\(Y_j \ge s_j X_{j-1} - c_j Y_{j-1}\)</span> for
+<span class="math inline">\(j = 1, 2, 3\)</span> and <span
+class="math inline">\(Y_4 \ge c_4 Y_3 - s_4 X_3\)</span> yields <span
+class="math inline">\(X_4 + Y_4/16 \ge 3869581/1931098 &gt; 2049/1024 =
+1 + 1025/1024\)</span> with strictly positive multipliers on every
+lower-bound slack (excluding relaxed openings as well as tight ones).
+Running that infeasible written certificate under a 15 s cap
+(<code>--include-inference-timeout</code>) yields
+<code>subprocess_timed_out</code> while rigid fallback searches over its
+10 private variables.</li>
+</ul></li>
+</ul>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>Case</th>
+<th>Analysis</th>
+<th><code>-no_check</code></th>
+<th>Checked (flags)</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Euclidean <span class="math inline">\((3/5, r=2)\)</span> unannot
+safe <code>(2, 0, 1)</code> / bad <code>(3, 0, 1)</code></td>
+<td><code>typable</code> / depth-0 failure</td>
+<td><code>accepted</code> / <code>refuted</code></td>
+<td><code>accepted</code> / <code>refuted</code>
+(<code>-check_timeout 60000</code>)</td>
+<td>In-range unannotated control pair</td>
+</tr>
+<tr>
+<td><code>family(2)</code> written (d=5) / unannot (d=6) / re-entry
+(d=6)</td>
+<td>valid (<code>FoldedCycle</code>, all 3 exports verified)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code> (<code>-check_timeout 60000</code>)</td>
+<td>In-range accepted controls</td>
+</tr>
+<tr>
+<td><code>family(2)</code> written bad caller <code>(3, 0, 1)</code> /
+bad field <code>(10, 0, 1)</code></td>
+<td>invalid</td>
+<td><code>refuted</code></td>
+<td><code>refuted</code> (<code>-check_timeout 60000</code>)</td>
+<td>In-range written refutations</td>
+</tr>
+<tr>
+<td><code>family(2)</code> unannot bad caller
+<code>(3, 0, 1)</code></td>
+<td>depth-0 failure</td>
+<td><code>out_of_range</code></td>
+<td><code>out_of_range</code> (<code>-check_timeout 60000</code>)</td>
+<td>Fallback overflow</td>
+</tr>
+<tr>
+<td><code>family(3)</code> written (d=7, 1 cap)</td>
+<td>valid (<code>FoldedCycle</code>, export verified)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code> (<code>-check_timeout 60000</code>)</td>
+<td>Largest case accepted at default 1M rlimit</td>
+</tr>
+<tr>
+<td><code>family(3)</code> unannot &amp; re-entry (d=7, 2 caps)</td>
+<td>valid (<code>FoldedCycle</code>, exports verified)</td>
+<td><code>accepted</code></td>
+<td><code>undecided</code> (<code>-check_timeout 60000</code>, 1M
+rlimit)</td>
+<td>Threshold <code>undecided</code> case</td>
+</tr>
+<tr>
+<td><code>family(3)</code> unannot &amp; re-entry (d=7, 2 caps)</td>
+<td>valid (<code>FoldedCycle</code>, exports verified)</td>
+<td><code>accepted</code></td>
+<td><code>accepted</code>
+(<code>-check_timeout 60000 -check_rlimit 5000000</code>)</td>
+<td>Obstacle isolation: 5M rlimit decides <code>unsat</code></td>
+</tr>
+<tr>
+<td><code>family(4, 8, 12, 18)</code> written &amp; unannot
+(stress)</td>
+<td>valid (<code>FoldedCycle</code>, exports verified)</td>
+<td><code>accepted</code></td>
+<td><code>undecided</code> (<code>-check_timeout 60000</code>,
+<code>--full-stress</code>)</td>
+<td>Original stress cases</td>
+</tr>
+<tr>
+<td><code>family(4, 8, 12, 18)</code> re-entry from
+<code>-no_check</code> (stress)</td>
+<td>valid (export verified)</td>
+<td><code>accepted</code></td>
+<td>not run (same depth as unannot)</td>
+<td>Re-entry verified algebraically</td>
+</tr>
+<tr>
+<td><code>family(12)</code> written</td>
+<td>valid (<code>FoldedCycle</code>)</td>
+<td><code>accepted</code></td>
+<td><code>timed_out</code>
+(<code>-check_timeout 2000 -check_rlimit 0</code>)</td>
+<td>Pure solver timeout control</td>
+</tr>
+<tr>
+<td><code>family(2)</code> written depth 4</td>
+<td>infeasible (exact nonnegative combination: <span
+class="math inline">\(3869581/1931098 &gt; 2049/1024\)</span>)</td>
+<td><code>subprocess_timed_out</code> (15 s cap)</td>
+<td><code>subprocess_timed_out</code> (15 s cap,
+<code>--include-inference-timeout</code>)</td>
+<td>Inference wall-clock timeout control</td>
+</tr>
+<tr>
+<td>Partial caller <code>(10, 0, z)</code> rigid / flexible
+<code>_</code></td>
+<td>needs <code>9 ≤ z</code> / valid</td>
+<td><code>refuted</code> / <code>accepted</code></td>
+<td><code>refuted</code> / <code>accepted</code>
+(<code>-check_timeout 60000</code>)</td>
+<td>Rigid contract refusal vs flexible strengthening</td>
+</tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="lean" class="level2">
+<h2>Formal-result audit of the Lean files</h2>
+<p>The Lean files of the historical reviews were inspected by reading
+(<code>minix-amd-linux</code> has no Lean toolchain; no Lean file was
+modified). Every citation above matches their exact statements and
+records their hypotheses and scope boundaries:</p>
+<ul>
+<li><strong><code>jca/agent-collab/thesis-review-61.lean</code>
+(<code>namespace FoldedCycle</code>, over <code>ℝ</code>).</strong>
+<ul>
+<li><code>tight_length</code>: given <code>c^2 + D*s^2 = 1</code>,
+proves <code>(c*x + D*s*y)^2 + D*|c*y - s*x|^2 = x^2 + D*y^2</code>.
+<code>relaxed_length</code>: given <code>0 ≤ D</code>,
+<code>c^2 + D*s^2 = 1</code>, <code>-(c*y - s*x) ≤ z</code>, and
+<code>c*y - s*x ≤ z</code>, proves
+<code>x^2 + D*y^2 ≤ (c*x + D*s*y)^2 + D*z^2</code>.</li>
+<li><code>tight_wedge</code>: requires <code>0 ≤ c</code>,
+<code>0 ≤ b</code>, <code>0 ≤ s</code>, <code>0 ≤ y</code>, and
+<code>(c*c - b*s)*y ≤ 2*c*s*x</code> (with <code>b = D*s</code>) to
+prove <code>c*|c*y - s*x| ≤ s*(c*x + b*y)</code>.
+<code>propagate_wedge</code>: requires <code>0 ≤ c</code>,
+<code>0 ≤ s</code>, <code>0 ≤ x</code>, <code>0 ≤ y</code>,
+<code>y ≤ k*x</code>, and <code>k*(c*c - b*s) ≤ 2*c*s</code> to prove
+<code>(c*c - b*s)*y ≤ 2*c*s*x</code>. In our examples, every stage uses
+<code>a_j = 2^{-j}</code>, <code>D &gt; 0</code>, and
+<code>c_j, s_j &gt; 0</code>, while the initial absolute-value bounds
+enforce <code>x_0, y_0 ≥ 0</code>, preserving <code>x_j, y_j ≥ 0</code>
+inductively.</li>
+<li><code>cap_bounds</code>: requires <code>0 ≤ y</code> and
+<code>(D - a^2)*y ≤ 2*a*x</code> to prove
+<code>x^2 + D*y^2 ≤ (x + a*y)^2 ∧ D*(x + a*y)^2 ≤ (D + a^2)*(x^2 + D*y^2)</code>.</li>
+<li><code>child_caps</code>: requires <code>0 ≤ d</code>,
+<code>0 ≤ t</code>, <code>0 ≤ R</code>, <code>R ≤ H*t</code>,
+<code>R ≤ 1 + L*t</code>, <code>d ≤ r - 1</code>, and
+<code>d*H ≤ L*(r - 1)</code> to prove
+<code>(1 + d)*R ≤ H*(r*t) ∧ (1 + d)*R ≤ 1 + L*(r*t)</code> for arbitrary
+<code>L</code>.</li>
+<li><code>caller_caps</code> (<code>0 ≤ d</code>, <code>0 ≤ t</code>,
+<code>R ≤ h*t</code>, <code>R ≤ 1 + t</code>,
+<code>(1 + d)*h ≤ H</code>, <code>d*h ≤ r - 1</code>) and
+<code>finite_precision</code> (<code>0 &lt; D</code>,
+<code>0 &lt; h</code>, <code>h &lt; H</code>, <code>1 &lt; r</code>) are
+stated for the one-step horizon <span class="math inline">\(L =
+r\)</span>; general horizon <span class="math inline">\(L = r^N\)</span>
+combines <code>child_caps</code> with <code>child_prefix</code> (given
+<code>earlier : ∀ w, w.length &lt; N → guard (follow field w p)</code>
+and
+<code>frontier : ∀ w, w.length = N → guard (follow field w p)</code>)
+and the separate caller bound <code>(1 + d)*R ≤ 1 + r^N*t</code>.</li>
+<li><strong>Bridging steps outside Lean:</strong>
+<code>FoldedCycle</code> works over <code>ℝ</code> rather than
+<code>ℚ</code> (rational inequalities embed into <code>ℝ</code>), and
+passing from <code>D*(x + a*y)^2 ≤ (D + a^2)*R^2</code> to
+<code>x + a*y ≤ (1 + a^2/(2*D))*R</code> uses
+<code>(1 + δ)^2 = 1 + 2δ + δ^2 ≥ 1 + 2δ</code> for
+<code>δ = a^2/(2*D) ≥ 0</code>.</li>
+</ul></li>
+<li><strong><code>jca/agent-collab/thesis-review-62.lean</code>
+(<code>namespace RequiredFields</code>, over
+<code>ℚ</code>-modules).</strong>
+<ul>
+<li><code>hull_safe</code> (<code>∀ x ∈ seeds, guard x ≤ 0</code>) and
+<code>hull_inductive</code>
+(<code>∀ e x, x ∈ seeds → Generated seeds (field e x)</code>) lift
+safety and field closure to the rational conic hull
+<code>Generated seeds</code>.</li>
+<li><code>caller_certificate</code> requires all seven hypotheses:
+<code>0 &lt; N</code>, seed closure
+(<code>∀ e x, x ∈ seed → field e x ∈ seed</code>), orbit closure
+(<code>∀ e x, x ∈ orbit → field e x ∈ orbit</code>), horizon entry
+(<code>∀ v ∈ positive, ∀ w, w.length = N → follow field v w ∈ seed</code>),
+seed safety (<code>∀ x ∈ seed, guard x ≤ 0</code>), orbit safety
+(<code>∀ x ∈ orbit, guard x ≤ 0</code>), and early-prefix safety
+(<code>∀ v ∈ positive, ∀ w, w.length &lt; N → guard (follow field v w) ≤ 0</code>).
+Following <a
+href="thesis-review-62.html#witnesses">thesis-review-62.md</a>,
+<code>seed</code> is instantiated not as the finite set of inner-box
+corner images itself — since every field multiplies slack by <span
+class="math inline">\(r_e &gt; 1\)</span>, a corner image of maximal
+slack maps outside any finite positive-slack set — but as the
+<strong>rational cone generated by those finitely many corner
+images</strong> under words of length <span class="math inline">\(&lt;
+m\)</span> (where <span class="math inline">\(r_{\min}^m \ge K\)</span>
+maps the inner box into itself). That infinite cone satisfies
+<code>seed_step</code>: any corner image of depth <span
+class="math inline">\(&lt; m - 1\)</span> maps to a corner image of
+depth <span class="math inline">\(&lt; m\)</span>, any corner image of
+depth <span class="math inline">\(m - 1\)</span> maps into the inner box
+and thus into the nonnegative span of the depth-<span
+class="math inline">\(0\)</span> box corners, and linearity closes the
+entire cone under every <code>field e</code>. For each positive-slack
+caller generator <code>v</code>, repeated fields keep measured norm
+bounded while multiplying slack by <span
+class="math inline">\(r_{\min}^N\)</span>, so for sufficiently large
+<span class="math inline">\(N\)</span> every length-<span
+class="math inline">\(N\)</span> word enters the inner box and therefore
+<code>seed</code>, discharging <code>horizon</code>. Polyhedrality of
+the resulting certificate is external to the Lean theorem: because
+<code>seed</code> is finitely generated (by the depth-<span
+class="math inline">\(&lt; m\)</span> corner images), <code>orbit</code>
+is empty (at positive slack) or finite (from the finite residue graph),
+and the depth-<span class="math inline">\(&lt; N\)</span> prefix of the
+finite caller generator list <code>positive</code> is finite, the conic
+hull <code>Generated</code> of their union is generated by a finite set
+of rational vectors.</li>
+<li><code>follow_representative</code> requires both the base-case
+identity <code>rep root v = v</code> and all edge equations
+<code>∀ e s, field e (rep s v) = rep (next e s) v</code> to conclude
+<code>∀ w, ∃ s, follow field v w = rep s v</code>. Finiteness of the
+residue state type <code>S</code> is external to the Lean theorem (from
+the finiteness of <span
+class="math inline">\(\mathrm{GL}_k(\mathbb{F}_\ell)\)</span>); in our
+examples, <code>rep root = I</code>, discharging
+<code>rep root v = v</code> identically.</li>
+<li><strong>Unformalized steps in Review 62:</strong> the necessity
+direction (compact closure of the isometry semigroup, centroid argument
+on the moving subspace, bounded zero-slack slice implying a finite
+vertex permutation), Minkowski’s torsion-free congruence kernel lemma at
+an odd prime <span class="math inline">\(\ell\)</span> (citing Serre),
+and affine frame recovery / Cholesky positive-definiteness remain prose
+and Python checks in <a
+href="thesis-review-62.html">thesis-review-62.md</a> and <a
+href="thesis-review-62.py">thesis-review-62.py</a>.</li>
+</ul></li>
+</ul>
+</section>
+<section id="replay" class="level2">
+<h2>Running the replay</h2>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Standalone exact arithmetic, O3/O9 geometry, and FoldedCycle algebraic checks:</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/thesis-review-61-62-controls.py</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Default compiler suite (in-range pairs, M_cross cliff, O9 controls, n=2/n=3 threshold, solver timeout):</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/thesis-review-61-62-controls.py <span class="at">--compiler</span> _build/install/default/bin/invargent</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="co"># Full stress suite (adds 60s checked runs for n=4, 8, 12, 18 and the 15s n=2 depth-4 inference timeout):</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> jca/agent-collab/thesis-review-61-62-controls.py <span class="at">--compiler</span> _build/install/default/bin/invargent <span class="at">--full-stress</span> <span class="at">--include-inference-timeout</span></span></code></pre></div>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>
