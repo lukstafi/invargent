@@ -6264,7 +6264,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         hidden_vars in
     groups @ isolated in
 
-  let search_guarded ~step_limit ?(reorder=false) ~atom_fvs ~formula_fvs
+  let search_guarded ~step_limit ?(reorder=false) ?(seed_assignments=[]) ~atom_fvs ~formula_fvs
       ~subst_atom ~sat ~implies ~candidates ~premise ~uncond ~branches comp_vars =
     let comp_set = vars_of_list comp_vars in
     let base_st = match sat premise with
@@ -6334,9 +6334,21 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
             | Some _ as ans -> ans
             | None -> try_cands rest in
         try_cands candidates in
+    let check_seed defs =
+      let sb = List.fold_left (fun acc (v, t) ->
+          if VarSet.mem v comp_set then VarMap.add v (t, dummy_loc) acc else acc)
+          VarMap.empty defs in
+      if List.for_all (fun v -> VarMap.mem v sb) comp_vars
+         && check_partial comp_set sb
+      then Some sb
+      else None in
+    let found =
+      match List.find_map check_seed seed_assignments with
+      | Some _ as ans -> ans
+      | None -> go 0 VarSet.empty VarMap.empty in
     Option.map (fun sb ->
         List.map (fun v -> v, fst (VarMap.find v sb)) comp_vars)
-      (go 0 VarSet.empty VarMap.empty) in
+      found in
 
   let uses = ref [] in
   let definitions = ref [] in
@@ -6568,8 +6580,8 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               let const_terms =
                 LatticeDefs.Bot :: LatticeDefs.Top
                 :: List.init k (fun i -> LatticeDefs.Const (LatticeDefs.poset_name_of_id poset (i + 1))) in
-              let run_search ~reorder candidates =
-                search_guarded ~step_limit:4096 ~reorder
+              let run_search ?(step_limit=4096) ?(seed_assignments=[]) ~reorder candidates =
+                search_guarded ~step_limit ~reorder ~seed_assignments
                   ~atom_fvs:LatticeDefs.fvs_atom
                   ~formula_fvs:LatticeDefs.fvs_formula
                   ~subst_atom:LatticeDefs.lsubst_atom
@@ -6577,55 +6589,56 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                   ~implies:(LatticeLogic.implies_cnj poset)
                   ~candidates
                   ~premise:comp_prem ~uncond:comp_req ~branches:comp_branches comp_vars in
-              let from_uncond = match SearchConfig.find_lattice_witness ~poset ~premise:comp_prem
-                                        ~scope:search_scope ~hidden:comp_vars comp_req with
-                | Some defs -> List.map snd defs
-                | None -> [] in
-              let from_static_b1 =
-                match List.find_opt (fun (bp, _) ->
-                    VarSet.is_empty (VarSet.inter comp_set (LatticeDefs.fvs_formula bp)))
-                    comp_branches with
-                | Some (bp1, br1) ->
-                  (match SearchConfig.find_lattice_witness ~poset ~premise:(bp1 @ comp_prem)
-                           ~scope:search_scope ~hidden:comp_vars (comp_req @ br1) with
-                   | Some defs -> List.map snd defs
-                   | None -> [])
-                | None -> [] in
-              (* Stage 1 preserves the original variable order and candidate
-                 pool so pruning never loses a previously found witness. *)
+              let from_uncond_defs = SearchConfig.find_lattice_witness ~poset ~premise:comp_prem
+                  ~scope:search_scope ~hidden:comp_vars comp_req in
+              let from_b1_defs = match comp_branches with
+                | (bp1, br1) :: _ ->
+                  SearchConfig.find_lattice_witness ~poset ~premise:(bp1 @ comp_prem)
+                    ~scope:search_scope ~hidden:comp_vars (comp_req @ br1)
+                | [] -> None in
+              let terms_of = function Some defs -> List.map snd defs | None -> [] in
+              (* Stage 1 matches the base variable order and first-branch
+                 candidate pool with substituted-premise validation and
+                 monotone partial pruning. Stages 2-3 are bounded 4,096-step
+                 fallbacks for complete branch-solver assignments,
+                 dynamic-premise reordering, multi-branch solving, and scoped
+                 subterm seeds; components needing more than 4,096 steps per
+                 stage exhaust and leave the existential unwitnessed. *)
               let orig_candidates =
                 List.sort_uniq Stdlib.compare
-                  (scope_terms @ from_uncond @ from_static_b1 @ const_terms) in
+                  (scope_terms @ terms_of from_uncond_defs @ terms_of from_b1_defs @ const_terms) in
               match run_search ~reorder:false orig_candidates with
               | Some _ as ans -> ans
               | None ->
                 let scope_and_comp = VarSet.union comp_set search_scope in
-                let extra_solved = List.concat_map (fun (bp, br) ->
+                let extra_solved_defs = List.filter_map (fun (bp, br) ->
                     let static_bp = List.filter (fun a ->
                         VarSet.is_empty (VarSet.inter comp_set (LatticeDefs.fvs_atom a))) bp in
                     let br_prem = static_bp @ comp_prem in
                     let full_req = comp_req @ br in
                     match SearchConfig.find_lattice_witness ~poset ~premise:br_prem
                             ~scope:search_scope ~hidden:comp_vars full_req with
-                    | Some defs -> List.map snd defs
+                    | Some _ as ans -> ans
                     | None ->
                       let scoped_req = List.filter (fun a ->
                           VarSet.subset (LatticeDefs.fvs_atom a) scope_and_comp) full_req in
-                      if scoped_req = [] || List.length scoped_req = List.length full_req then []
+                      if scoped_req = [] || List.length scoped_req = List.length full_req then None
                       else
-                        match SearchConfig.find_lattice_witness ~poset ~premise:br_prem
-                                ~scope:search_scope ~hidden:comp_vars scoped_req with
-                        | Some defs -> List.map snd defs
-                        | None -> []) comp_branches in
+                        SearchConfig.find_lattice_witness ~poset ~premise:br_prem
+                          ~scope:search_scope ~hidden:comp_vars scoped_req) comp_branches in
+                let seed_assignments =
+                  Option.to_list from_uncond_defs @ Option.to_list from_b1_defs @ extra_solved_defs in
+                let extra_solved = List.concat_map (List.map snd) extra_solved_defs in
                 let has_dyn_bp = List.exists (fun (bp, _) ->
                     not (VarSet.is_empty (VarSet.inter comp_set (LatticeDefs.fvs_formula bp))))
                     comp_branches in
                 let solved_candidates =
                   List.sort_uniq Stdlib.compare (orig_candidates @ extra_solved) in
                 let stage2 =
-                  if not has_dyn_bp && List.length solved_candidates = List.length orig_candidates
-                  then None
-                  else run_search ~reorder:true solved_candidates in
+                  if not has_dyn_bp && List.length solved_candidates = List.length orig_candidates then
+                    if seed_assignments = [] then None
+                    else run_search ~step_limit:0 ~seed_assignments ~reorder:false []
+                  else run_search ~seed_assignments ~reorder:true solved_candidates in
                 match stage2 with
                 | Some _ as ans -> ans
                 | None ->
