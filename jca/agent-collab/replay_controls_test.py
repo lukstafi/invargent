@@ -2185,6 +2185,162 @@ def test_run_cli_leak_check(work, compiler):
             os.environ["PYTHONWARNINGS"] = saved_pw
 
 
+def test_review_52_verification(work):
+    """Verify thesis-review-52.py's verification() on current, historical, and broken exports."""
+    fake = work / "review52_compiler"
+    fake.write_text('''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+mode = os.environ["REVIEW52_FAKE_MODE"]
+trace = Path(os.environ["REVIEW52_FAKE_TRACE"])
+args = sys.argv[1:]
+overwrite = "-overwrite_ml" in args
+target = Path(args[args.index("-ml_file") + 1])
+source = Path(args[-1])
+failed = target.with_name(target.name + ".failed")
+default_ml = source.with_suffix(".ml")
+default_failed = default_ml.with_name(default_ml.name + ".failed")
+gadti = source.with_suffix(".gadti")
+
+with open(trace, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"target": str(target), "overwrite": overwrite}) + "\\n")
+
+gadti.write_text("val bad : Bool\\n", encoding="utf-8")
+
+if overwrite:
+    body = "let () = exit 3\\n" if mode == "recovered_tamper" else "let () = ()\\n"
+    target.write_text(body, encoding="utf-8")
+    if mode == "recovered_stray_default_failed":
+        default_failed.write_text("(* stray *)\\n", encoding="utf-8")
+    regen_path = f"{target}.other" if mode == "recovered_regen_prefix" else target
+    print(f"InvarGenT: Regenerated file {regen_path}")
+    sys.exit(0)
+
+if target.exists():
+    if mode == "protected_overwrites":
+        target.write_text("(* clobbered *)\\n", encoding="utf-8")
+        print(f"InvarGenT: File {target} not generated or verified, use option -overwrite_ml")
+        sys.exit(0)
+    if mode == "protected_silent_zero":
+        sys.exit(0)
+    if mode in ("historical", "false_success_protected_historical"):
+        print(f"InvarGenT: File {target} not generated, use option -overwrite_ml")
+        sys.exit(0 if mode == "false_success_protected_historical" else 2)
+    print(f"InvarGenT: File {target} not generated or verified, use option -overwrite_ml")
+    sys.exit(0)
+
+# Initial failing export (`bad`).
+if mode == "wrong_path_regen_name":
+    regen_path = default_ml
+elif mode == "wrong_path_regen_prefix":
+    regen_path = failed
+else:
+    regen_path = target
+print(f"InvarGenT: Regenerated file {regen_path}")
+bad_code = "(* wrong *)\\n" if mode == "wrong_contents" else "type num = float\\ntype integer = int\\nlet bad : bool = 0\\n"
+if mode in ("historical", "intermediate", "false_success_protected_historical"):
+    target.write_text(bad_code, encoding="utf-8")
+    sys.exit(2)
+if mode == "missing_artifact_historical":
+    sys.exit(2)
+if mode == "wrong_path_could_not_move":
+    target.write_text(bad_code, encoding="utf-8")
+    print(
+        f"InvarGenT: Wrote interface {gadti}, but OCaml export {target} did not compile. "
+        f"Could not move {target} to {failed} (denied) and left {target} in place."
+    )
+    sys.exit(2)
+if mode == "wrong_path_default":
+    default_failed.write_text(bad_code, encoding="utf-8")
+    print(
+        f"InvarGenT: Wrote interface {gadti}, but OCaml export {target} did not compile. "
+        f"Moved the failed export to {default_failed}."
+    )
+    sys.exit(2)
+if mode == "wrong_path_unreported_move":
+    failed.write_text(bad_code, encoding="utf-8")
+    sys.exit(2)
+
+# Current-style displaced export and its negative controls.
+if mode != "missing_artifact_moved":
+    failed.write_text(bad_code, encoding="utf-8")
+if mode == "wrong_path_both_files":
+    target.write_text(bad_code, encoding="utf-8")
+if mode == "wrong_path_stray_default":
+    default_failed.write_text(bad_code, encoding="utf-8")
+print(
+    f"InvarGenT: Wrote interface {gadti}, but OCaml export {target} did not compile. "
+    f"Moved the failed export to {failed}."
+)
+sys.exit(0 if mode == "false_success_bad" else 2)
+''', encoding="utf-8")
+    fake.chmod(0o755)
+
+    runner = work / "run_review52_verification.py"
+    runner.write_text(f'''import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+sys.path.insert(0, {str(HERE)!r})
+ns = runpy.run_path({str(HERE / "thesis-review-52.py")!r})
+verification = ns["verification"]
+fake = Path({str(fake)!r})
+trace = Path({str(work / "review52_trace.jsonl")!r})
+
+for mode in ("current", "historical", "intermediate"):
+    trace.write_text("", encoding="utf-8")
+    os.environ["REVIEW52_FAKE_MODE"] = mode
+    os.environ["REVIEW52_FAKE_TRACE"] = str(trace)
+    verification(fake)
+    calls = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line]
+    assert len(calls) == 3, (mode, calls)
+    assert all(" " in c["target"] for c in calls), (mode, calls)
+
+expected_failures = (
+    ("missing_artifact_moved", AssertionError, 1),
+    ("missing_artifact_historical", AssertionError, 1),
+    ("wrong_path_regen_name", AssertionError, 1),
+    ("wrong_path_regen_prefix", AssertionError, 1),
+    ("wrong_path_default", AssertionError, 1),
+    ("wrong_path_stray_default", AssertionError, 1),
+    ("wrong_path_both_files", AssertionError, 1),
+    ("wrong_path_unreported_move", AssertionError, 1),
+    ("wrong_path_could_not_move", AssertionError, 1),
+    ("false_success_bad", AssertionError, 1),
+    ("wrong_contents", AssertionError, 1),
+    ("false_success_protected_historical", AssertionError, 2),
+    ("protected_overwrites", AssertionError, 2),
+    ("protected_silent_zero", AssertionError, 2),
+    ("recovered_regen_prefix", AssertionError, 3),
+    ("recovered_stray_default_failed", AssertionError, 3),
+    ("recovered_tamper", subprocess.CalledProcessError, 3),
+)
+for mode, exc_type, expected_calls in expected_failures:
+    trace.write_text("", encoding="utf-8")
+    os.environ["REVIEW52_FAKE_MODE"] = mode
+    os.environ["REVIEW52_FAKE_TRACE"] = str(trace)
+    try:
+        verification(fake)
+    except exc_type:
+        calls = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line]
+        assert len(calls) == expected_calls, (mode, len(calls), expected_calls, calls)
+    else:
+        raise AssertionError(f"verification() accepted broken mode {{mode!r}}")
+''', encoding="utf-8")
+
+    res = replay_test_support.run_python([runner], label="review52 verification test")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.stdout.count(
+        "Verified target paths with spaces, OCaml failure status, and preservation of existing output."
+    ) == 3, res.stdout
+
+
 def test_replay_all_registration():
     spec = importlib.util.spec_from_file_location("replay_all_check", REPLAY_ALL)
     mod = importlib.util.module_from_spec(spec)
@@ -2217,6 +2373,7 @@ def main():
         test_signed_status_and_launch_errors(work, compiler)
         test_stall_timeout(work, compiler, fixed_driver)
         test_run_cli_leak_check(work, compiler)
+        test_review_52_verification(work)
         test_replay_all_registration()
 
     print(
