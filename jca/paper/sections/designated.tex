@@ -650,11 +650,17 @@ in $M$ together with the $\le 2n$ equation sides of $E$: at most
 $s = \mathrm{siteCount}(r, M_{\max}, 2n) = M_{\max} r + 2n$ sites. Applying
 \cref{lem:des-frontier} to two comparable substitutions $(\mu_1, \mu_2)$ (with
 $\mu_1(x)[\mu_2] = \mu_2(x)$ for all $x$) defines a term transformer
-\code{change} that preserves every node of $M$ (fixing $W$ identically) and
-repairs each site $t \notin M$ by decoding $\mathrm{first}(t\mu_1)$ from the
-new first-stage inputs $\mathrm{first}(\mu_1(i))$ over $\mathrm{vars}(t)$
-(\code{Rebuild.lean}). Collecting $M$, the $n$ variables, and one decoded
-table per site yields a closed DAG for $\mathrm{change}(E)$ of size at most
+\code{change} that keeps the root constructor of every constructor node
+$g(\tup t) \in M$ while transforming its children recursively,
+$\mathrm{change}(g(\tup t)) = g(\mathrm{change}(\tup t))$
+(\code{Frontier.change\_node} in \code{Rebuild.lean}; because $W \subseteq M$
+is closed under immediate children, induction fixes every $t \in W$ pointwise,
+$\mathrm{change}(t) = t$, \code{DAG.preserved}), and repairs each site
+$t \notin M$ by decoding $\mathrm{first}(t\mu_1)$ from the new first-stage
+inputs $\mathrm{first}(\mu_1(i))$ over $\mathrm{vars}(t)$. Collecting
+$\mathrm{change}(M)$ (\code{M.map change} in \code{Tables.lean}), the $n$
+variables, and one decoded table per site yields a closed DAG for
+$\mathrm{change}(E)$ of size at most
 \[
   \mathrm{certificateBound}(n, m, r) = M_{\max} + n + s\bigl(p + p(M_{\max} + n + 1)\bigr),
   \qquad p = 2n + s,
@@ -670,14 +676,26 @@ Let $R$ be either the first-stage rebuild (when $\mu_1 = \mu_{E \land D}$,
 with $\nu_R(x) = \mathrm{first}(\mu_1(x))$) or the second-stage rebuild (when
 $\mu_2 = \mu_{E \land D}$, with $\nu_R(x) = \mathrm{shrink}(z, \mathit{later}, \mu_2(x))$);
 in both cases $R$ obeys the reconstruction identity
-$(\mathrm{change}(t))\nu_R = \mathrm{shrink}_R(t\mu_{E \land D})$, fixes
-every node of $M$ (including $W$), and satisfies \code{Restrict} and
-\code{Full}. Ordinary consistency is witnessed by $\theta_0(x) = (\nu_R(x))\eta$,
-since $\mu_{E \land D}$ unifies $E \land D$. For ordinary relevance, let
-$\theta$ be \emph{any} ground valuation satisfying $\mathrm{change}(E) \land D$.
-Because every constructor inspected along the pivot walks of $E \land D$ lies
-in $M$ and is preserved by \code{change}, replaying the walks in order forces
-each redirected pointer equation $\theta(x) = (\mathrm{change}(h_x))\theta$
+$(\mathrm{change}(t))\nu_R = \mathrm{shrink}_R(t\mu_{E \land D})$, satisfies
+$\mathrm{change}(g(\tup t)) = g(\mathrm{change}(\tup t))$ for every
+constructor node $g(\tup t) \in M$ (fixing the child-closed set $W$
+pointwise), and satisfies \code{Restrict} and \code{Full}. Ordinary
+consistency is witnessed by $\theta_0(x) = (\nu_R(x))\eta$, since
+$\mu_{E \land D}$ unifies $E \land D$. For ordinary relevance, let $\theta$
+be \emph{any} ground valuation satisfying $\mathrm{change}(E) \land D$ (hence
+satisfying $\mathrm{change}(E \land D)$ because $\mathrm{change}$ fixes $D$
+pointwise). Walk the recorded pivots of $E \land D$ in order, maintaining
+$\theta(x) = (\mathrm{change}(h_x))\theta$ for the current pointer table $h$:
+at each step, following a pointer preserves evaluated equality by the current
+invariant; at each descent through matching inspected constructors
+$g(\tup a), g(\tup b) \in M$, \code{change\_node} gives
+$g(\mathrm{change}(\tup a))\theta = g(\mathrm{change}(\tup b))\theta$, so
+constructor injectivity passes evaluated equality to the selected child pair
+$(\mathrm{change}(a_i))\theta = (\mathrm{change}(b_i))\theta$; and at the walk
+endpoint where an unbound variable $x$ meets a raw representative $t$, the
+resulting equality $\theta(x) = (\mathrm{change}(t))\theta$ justifies
+redirecting every alias of $x$ in $h$ to $t$. Thus the final pointer table
+satisfies $\theta(x) = (\mathrm{change}(h_x))\theta$ for all $x$
 (\code{Follows}, the \code{force} conclusion of \code{DAG.inspections}). We
 then prove $(\nu_R(x))\theta = \theta(x)$ for every $x$ by well-founded
 induction on the \emph{original} pre-compression ground size $|\eta(x)|$
