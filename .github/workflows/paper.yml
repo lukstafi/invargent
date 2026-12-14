@@ -1,6 +1,6 @@
 name: Paper check
 
-# Advisory build of the manual, design document and ICFP 2027 draft on Ubuntu. Listed in
+# Advisory build of the manual, design document and ICFP and FSCD 2027 drafts on Ubuntu. Listed in
 # .github/ship-pr-advisory-checks so failures stay visible without blocking
 # merges. Triggered on pull_request (when documentation inputs change) and
 # workflow_dispatch rather than push, so base-branch CI checks never wait on or
@@ -11,6 +11,7 @@ on:
       - 'dune-project'
       - 'dune'
       - 'doc/**'
+      - 'jca/paper/**'
       - 'bench/results/**'
       - 'bench/dsolve.tsv'
       - 'bench/liquidhaskell.tsv'
@@ -50,7 +51,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             latexmk texlive-latex-base texlive-latex-recommended \
             texlive-latex-extra texlive-fonts-extra texlive-science texlive-pictures \
-            texlive-plain-generic texlive-publishers texlive-luatex lmodern
+            texlive-plain-generic texlive-publishers texlive-luatex lmodern texlive-bibtex-extra
 
       - name: Build the manual and check the frozen design document
         run: dune build @pdf
@@ -73,6 +74,24 @@ jobs:
         env:
           PYTHONWARNINGS: "error::ResourceWarning"
         run: python3 -B doc/icfp27/test_build_paper.py
+
+      - name: Build the FSCD draft
+        working-directory: jca/paper
+        run: |
+          latexmk -pdf -g -interaction=nonstopmode -halt-on-error \
+            -outdir="$RUNNER_TEMP/jca-finite-trees" jca-finite-trees.tex
+
+      - name: Build the standalone designated proofs
+        working-directory: jca/paper
+        run: |
+          latexmk -pdf -g -interaction=nonstopmode -halt-on-error \
+            -outdir="$RUNNER_TEMP/designated-proofs" designated-proofs.tex
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jca-finite-trees
+          path: ${{ runner.temp }}/jca-finite-trees/jca-finite-trees.pdf
+          if-no-files-found: error
 
       - name: Check that the build leaves no untracked files
         run: |

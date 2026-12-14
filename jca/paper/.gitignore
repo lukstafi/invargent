@@ -1,4 +1,6 @@
 # LaTeX build products
+/designated-proofs.pdf
+/jca-finite-trees.pdf
 *.aux
 *.bbl
 *.blg
