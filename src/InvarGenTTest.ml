@@ -12250,9 +12250,100 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
         let one = "  let _ = (match t with True -> le_zero x1) in\n" in
         let both = "  let _ = (match t with True -> le_zero x1 | False -> le_zero x2) in\n" in
         assert_cli_dead_arm_hint (header ^ one ^ arm);
+        let agreeing_tf = "  let _ = (match t with True -> le_zero x1 | False -> True) in\n" in
+        let agreeing_ft = "  let _ = (match t with False -> True | True -> le_zero x1) in\n" in
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_ft ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source (header ^ agreeing_tf ^ arm) in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
+        let returned_agreeing =
+          header ^
+          "  let r = (match t with True -> le_zero x1 | False -> True) in\n" ^
+          "  match B with B -> (True, True) | A -> (ge_one y, r)" in
+        assert_cli_dead_arm_hint returned_agreeing;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source returned_agreeing in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1 = (true, true))" annot));
+        let gadt_agreeing =
+          header ^
+          "  let _ = (match t with A -> le_zero x1 | B -> True) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint gadt_agreeing;
+        (* Unused enclosing [let] openings and unused local [let] bindings in
+           an agreeing branch must not link independent branches into [dep_vs]. *)
+        let unused_outer_let_numeric =
+          tag_decls ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "let g t =\n" ^
+          "  let y = True in\n" ^
+          "  let _ = (match t with True -> le_zero 0 | False -> le_zero 0) in\n" ^
+          "  match B with B -> True | A -> y" in
+        assert_cli_dead_arm_hint unused_outer_let_numeric;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source unused_outer_let_numeric in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true)" annot));
+        let agreeing_unused_let =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> (let unused = True in True)) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint agreeing_unused_let;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source agreeing_unused_let in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
         let refuse = assert_cli_dead_arm_located_refusal ~expect:"multiple enclosing branches" in
         refuse (header ^ both ^ arm);
-        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")"));
+        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        let disagreeing_result =
+          tag_decls ^
+          "external let add : ∀m1, m2, n [n = m1 + m2]. Integer m1 → Integer m2 → Integer n = \"fun a b -> a + b\"\n" ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let ge_one : ∀k [1 ≤ k]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let as_string : String → Bool = \"fun _ -> true\"\n" ^
+          "let g t x1 x2 z =\n" ^
+          "  let y = add x1 x2 in\n" ^
+          "  let _ = (match t with True -> le_zero x1 | False -> z) in\n" ^
+          "  match B with B -> True | A -> (ge_one y, as_string z)" in
+        refuse disagreeing_result;
+        let extra_sort_constraint =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> let _ = le_zero x2 in True) in\n" ^
+          arm in
+        refuse extra_sort_constraint;
+        (* A local [let] alias split across an opening premise and conclusion
+           must stay visible in [live_shared_vs]/[dep_vs] so agreeing Boolean
+           results cannot subsume a joint mismatch on [z]. *)
+        let premise_alias_header =
+          tag_decls ^
+          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
+          "datatype Pick : type\n" ^
+          "datacons L : ∀a. a ⟶ Pick a\n" ^
+          "datacons R : ∀a. a ⟶ Pick a\n" in
+        let premise_alias_mismatch =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in same (a, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_mismatch;
+        let premise_alias_nested =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in let c = a in same (c, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_nested);
       "#604: each filter in a chain receives the preceding length" >:: (fun () ->
         let chain param input =
           input_file (example_path "filter" ^ ".gadt") ^ tag_decls ^
@@ -12745,8 +12836,8 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           "  | A -> (match box with MkBox (x, y) -> " ^ body ^ ")" in
         let step first second =
           "let z = " ^ first ^ " in (match True with True -> " ^ second ^ " z)" in
-        (* A match binder keeps the result index local across both checks.
-           A let binder can pin that index in the type substitution. *)
+        (* Ordinary local [let] and [match] binders both keep a fresh result
+           index local across witness checks. *)
         let local_step first second =
           "match " ^ first ^ " with z -> (match True with True -> " ^ second ^ ")" in
         let accept name header body =
@@ -12784,6 +12875,105 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           accept "refine local interval" (lift "[o <= p]") (local_step "lift y" "use_p z");
           accept "hidden interval before refinement" hidden_lift (local_step "lift x" "True");
           refuse "refine hidden interval" hidden_lift (local_step "lift x" "use_p z");
+          accept "#658: let hidden interval unused" hidden_lift "let z = lift x in True";
+          accept "#658: let hidden interval before refinement" hidden_lift
+            "let z = lift x in (match True with True -> True)";
+          refuse "#658: let refine hidden interval" hidden_lift "let z = lift x in use_p z";
+          refuse "#658: let refine hidden interval in match" hidden_lift (step "lift x" "use_p");
+          "#658: let hidden interval escapes match" >:: (fun () ->
+            assert_cli_dead_arm_located_refusal
+              ~expect:"cannot specialize opened existential witness"
+              (hidden_lift ^
+               "let g box = match B with B -> True\n" ^
+               "  | A -> let _ = (match box with MkBox (x, y) -> let z = lift x in z) in True"));
+          (let lat_hidden_lift =
+             "lattice P <= Q\n" ^ tag_decls ^
+             "datatype Cap : lattice\n" ^
+             "datacons MkP : Cap P\n" ^
+             "datatype Box : lattice\n" ^
+             "datacons MkBox : ∀e, f[e <= f && e <= Q]. Cap e * Cap f ⟶ Box f\n" ^
+             "external let use_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+             "external let lift_cap : ∀e, g[e <= g && g <= Q]. Cap e → Cap g = \"fun x -> x\"\n" in
+           "#658: let hidden lattice interval" >:: (fun () ->
+             let ok = program lat_hidden_lift "let z = lift_cap x in True" in
+             assert_cli_dead_arm_hint ok;
+             with_nodeadcode false (fun () ->
+                 let _, annot = infer_source ok in
+                 Checker.check_program annot;
+                 ignore (compile_exported_ml
+                           ~run_suffix:"let () = assert (g (MkBox (MkP, MkP)))" annot));
+             assert_cli_dead_arm_located_refusal
+               ~expect:"cannot specialize opened existential witness"
+               (program lat_hidden_lift "let z = lift_cap x in use_p z")));
+          "#658: deferred escape of local let result into outer parameter" >:: (fun () ->
+            let ord_copy =
+              chain ^ tag_decls ^
+              "datatype Level : order\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀o. Level o ⟶ Hidden\n" ^
+              "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" in
+            let refuse_esc src =
+              assert_cli_dead_arm_located_refusal
+                ~expect:"cannot specialize opened existential witness" src in
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match True with True -> f z)");
+            let lat_copy =
+              "lattice P <= Q\n" ^ tag_decls ^
+              "datatype Cap : lattice\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀e. Cap e ⟶ Hidden\n" ^
+              "external let copy_cap : ∀e, g[g = e]. Cap e → Cap g = \"fun x -> x\"\n" in
+            refuse_esc
+              (lat_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy_cap x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            let num_copy =
+              tag_decls ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ Hidden\n" ^
+              "external let add_zero : ∀m, k[k = m]. Integer m → Integer k = \"fun x -> x\"\n" in
+            refuse_esc
+              (num_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = add_zero x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            (* Passing a visible index's raised result to [f] stays admitted. *)
+            let visible_nested_ok =
+              levels ^
+              "let g f box = match B with B -> True\n" ^
+              "  | A -> (match box with MkBox (x, y) -> let z = raise_level y in\n" ^
+              "            match B with B -> True | A -> f z)" in
+            assert_cli_dead_arm_hint visible_nested_ok;
+            (* Deeper dead-arm nesting must keep inherited sort obligations
+               deduplicated instead of doubling at each level. *)
+            let rec nest_dead n body =
+              if n <= 0 then body
+              else "match B with B -> True | A -> (" ^ nest_dead (n - 1) body ^ ")" in
+            let deep_esc decls call_expr =
+              decls ^
+              "let g f h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "f z" ^ ")" in
+            let deep_ok decls call_expr =
+              decls ^
+              "let g h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "True" ^ ")" in
+            refuse_esc (deep_esc ord_copy "copy x");
+            refuse_esc (deep_esc lat_copy "copy_cap x");
+            refuse_esc (deep_esc num_copy "add_zero x");
+            assert_cli_dead_arm_hint (deep_ok ord_copy "copy x");
+            assert_cli_dead_arm_hint (deep_ok lat_copy "copy_cap x");
+            assert_cli_dead_arm_hint (deep_ok num_copy "add_zero x"));
         ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
