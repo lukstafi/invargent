@@ -951,6 +951,62 @@ let tests = "LatticeSort" >::: [
                 ~printer:pr_formula [] more_m)
             [("e1", "g1"); ("h1", "g1")];
 
+          (* Distinct existential blocks (forall e20. exists g1, f. forall u. exists v, w):
+             earlier siblings g1/f may have explicit or equality-derived bounds
+             referencing later local w without vetoing promotion through v. *)
+          List.iter (fun (n1, n2) ->
+              let v1 = v n1 and g1 = v n2 and f_earl = v "f_earl"
+              and u_mid = v "e_mid" and w_lat = v "e_w" in
+              let rank_blk x =
+                if x = e20 then 0
+                else if x = g1 || x = f_earl then 1
+                else if x = u_mid then 2
+                else if x = v1 || x = w_lat then 3
+                else 4 in
+              let q_blk2 = make_q
+                  ~uni_v:(fun x -> x = e20 || x = u_mid)
+                  ~upward_of:(fun a b -> rank_blk a < rank_blk b && (a = e20 || a = u_mid))
+                  ~cmp_v:(fun a b ->
+                      let ra = rank_blk a and rb = rank_blk b in
+                      if ra < rb then Left_of
+                      else if ra > rb then Right_of
+                      else Same_quant) () in
+              (* Explicit local bound g1 <= w (join) and w <= g1 (meet). *)
+              let join_eq = eq (LVar e20) (join (LVar v1) (LVar g1)) in
+              let ans_ej = run_local q_blk2 [
+                  (true, [], [leq (LVar g1) (LVar w_lat)], [join_eq]);
+                  (true, [], [join_eq], [leq (LVar v1) (c "A")]);
+                ] in
+              let _, more_ej = N.abductive_holds q_blk2 ~bvs N.empty_state ans_ej in
+              assert_equal ~msg:(Printf.sprintf "distinct-block explicit join (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more_ej;
+              let meet_eq = eq (meet (LVar v1) (LVar g1)) (LVar e20) in
+              let ans_em = run_local q_blk2 [
+                  (true, [], [leq (LVar w_lat) (LVar g1)], [meet_eq]);
+                  (true, [], [meet_eq], [leq (c "A") (LVar v1)]);
+                ] in
+              let _, more_em = N.abductive_holds q_blk2 ~bvs N.empty_state ans_em in
+              assert_equal ~msg:(Printf.sprintf "distinct-block explicit meet (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more_em;
+              (* Bound from the equality itself: v ⊔ g1 ⊔ (f ⊓ w) and v ⊓ g1 ⊓ (f ⊔ w). *)
+              let eq_j = eq (LVar e20) (join (join (LVar v1) (LVar g1)) (meet (LVar f_earl) (LVar w_lat))) in
+              let ans_qj = run_local q_blk2 [
+                  (true, [], [], [eq_j]);
+                  (true, [], [eq_j], [leq (LVar v1) (c "A")]);
+                ] in
+              let _, more_qj = N.abductive_holds q_blk2 ~bvs N.empty_state ans_qj in
+              assert_equal ~msg:(Printf.sprintf "distinct-block eq-bound join (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more_qj;
+              let eq_m = eq (meet (meet (LVar v1) (LVar g1)) (join (LVar f_earl) (LVar w_lat))) (LVar e20) in
+              let ans_qm = run_local q_blk2 [
+                  (true, [], [], [eq_m]);
+                  (true, [], [eq_m], [leq (c "A") (LVar v1)]);
+                ] in
+              let _, more_qm = N.abductive_holds q_blk2 ~bvs N.empty_state ans_qm in
+              assert_equal ~msg:(Printf.sprintf "distinct-block eq-bound meet (%s,%s): empty guard" n1 n2)
+                ~printer:pr_formula [] more_qm)
+            [("e1", "g1"); ("h1", "g1")];
+
           (* Foreign-universal controls: constrained local existentials fall back to bvs. *)
           let f = v "f" and u_for = v "e_u" in
           let q_for = make_q
