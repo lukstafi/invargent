@@ -780,14 +780,19 @@ let collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty pat =
          List.iter (go eqs None) pats
        | Some ci ->
          let arg_tys, res_ty = instantiate_constr ctx ci in
-         (match res_ty with
-          | OCons (c_n, c_res_args)
-            when is_user_constr k
-                 && CNames.mem c_n shadowable
-                 && not (expected_fixes_owner eqs known_ty c_n) ->
-            pat_annots := (p, (c_n, List.length c_res_args)) :: !pat_annots
-          | _ -> ());
-         if List.length pats = List.length arg_tys then
+         let owner_is_prim =
+           match res_ty with
+           | OCons (c_n, c_res_args) ->
+             if is_user_constr k
+                && CNames.mem c_n shadowable
+                && not (expected_fixes_owner eqs known_ty c_n) then
+               pat_annots := (p, (c_n, List.length c_res_args)) :: !pat_annots;
+             CNames.mem c_n ctx.prim_typs
+           | _ -> false in
+         (* An external type's InvarGenT constructor signature can be more
+            specific than the underlying OCaml constructor, so do not trust
+            its payload types to disambiguate sub-patterns. *)
+         if not owner_is_prim && List.length pats = List.length arg_tys then
            let eqs' =
              match known_ty with
              | Some kt ->
@@ -800,6 +805,50 @@ let collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty pat =
          else
            List.iter (go eqs None) pats) in
   if not (CNames.is_empty shadowable) then go eqs known_ty pat
+
+(* Variant of [check_pat] for owner analysis: constructors of opaque external
+   types may have specialized InvarGenT signatures that OCaml does not see, so
+   their sub-patterns bind unanchored fresh variables. *)
+let rec bind_known_pat ~anchored ctx eqs pat scrut_ty =
+  match pat with
+  | Zero | One _ -> eqs, []
+  | PVar (x, _) -> eqs, [x, (([], scrut_ty), anchored)]
+  | PAnd (p1, p2, _) ->
+    let eqs, b1 = bind_known_pat ~anchored ctx eqs p1 scrut_ty in
+    let eqs, b2 = bind_known_pat ~anchored ctx eqs p2 scrut_ty in
+    eqs, b1 @ b2
+  | PCons (CNam "Tuple", [], _) ->
+    unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty (OCons (tuple, [])), []
+  | PCons (CNam "Tuple", pats, _) ->
+    let arg_tys = List.map (fun _ -> OVar (fresh_ovar ctx)) pats in
+    let eqs =
+      unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty (OCons (tuple, arg_tys)) in
+    List.fold_left2 (fun (eqs, acc) p ty ->
+        let eqs, b = bind_known_pat ~anchored ctx eqs p ty in
+        eqs, b @ acc)
+      (eqs, []) pats arg_tys
+  | PCons (k, pats, _) ->
+    (match Hashtbl.find_opt ctx.constrs k with
+     | None -> eqs, []
+     | Some ci ->
+       let arg_tys, res_ty = instantiate_constr ctx ci in
+       let owner_is_prim =
+         match res_ty with
+         | OCons (c_n, _) -> CNames.mem c_n ctx.prim_typs
+         | _ -> false in
+       let eqs = unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty res_ty in
+       if owner_is_prim then
+         List.fold_left (fun (eqs, acc) p ->
+             let eqs, b =
+               bind_known_pat ~anchored:false ctx eqs p (OVar (fresh_ovar ctx)) in
+             eqs, b @ acc)
+           (eqs, []) pats
+       else if List.length pats <> List.length arg_tys then eqs, []
+       else
+         List.fold_left2 (fun (eqs, acc) p ty ->
+             let eqs, b = bind_known_pat ~anchored ctx eqs p ty in
+             eqs, b @ acc)
+           (eqs, []) pats arg_tys)
 
 (* Read-only pass over postprocessed expressions tracking only types OCaml
    sees without [-full_annot], ignoring unprinted [ann] annotations. *)
@@ -832,14 +881,19 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
            List.iter (go ~expected:None env eqs scope_tvars) args
          | Some ci ->
            let arg_tys, res_ty = instantiate_constr ctx ci in
-           (match res_ty with
-            | OCons (c_n, c_res_args)
-              when is_user_constr k
-                   && CNames.mem c_n shadowable
-                   && not (expected_fixes_owner eqs expected c_n) ->
-              cons_annots := (e, (c_n, List.length c_res_args)) :: !cons_annots
-            | _ -> ());
-           if List.length args = List.length arg_tys then
+           let owner_is_prim =
+             match res_ty with
+             | OCons (c_n, c_res_args) ->
+               if is_user_constr k
+                  && CNames.mem c_n shadowable
+                  && not (expected_fixes_owner eqs expected c_n) then
+                 cons_annots := (e, (c_n, List.length c_res_args)) :: !cons_annots;
+               CNames.mem c_n ctx.prim_typs
+             | _ -> false in
+           (* Do not trust specialized payload types on external-type
+              constructors: OCaml sees the opaque external constructor's own
+              polymorphic signature, not the narrower [datacons] declaration. *)
+           if not owner_is_prim && List.length args = List.length arg_tys then
              let eqs_args =
                match expected with
                | Some exp_ty ->
@@ -890,7 +944,7 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
         let known_ty = if e1_anch then Some e1_ty else None in
         collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty p;
         let eqs', env' =
-          match check_pat ~anchored:e1_anch ctx eqs p e1_ty with
+          match bind_known_pat ~anchored:e1_anch ctx eqs p e1_ty with
           | eqs', bindings -> eqs', bindings @ env
           | exception Ocaml_type_clash _ -> eqs, shadow_pat_vars ctx env p in
         go ~expected env' eqs' scope_tvars e2
@@ -903,7 +957,7 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
             | Some st -> st, true
             | None -> OVar (fresh_ovar ctx), false in
           let eqs', env' =
-            match check_pat ~anchored:scrut_anch ctx eqs p scrut_ty with
+            match bind_known_pat ~anchored:scrut_anch ctx eqs p scrut_ty with
             | eqs', bindings -> eqs', bindings @ env
             | exception Ocaml_type_clash _ -> eqs, shadow_pat_vars ctx env p in
           List.iter (fun (g1, g2) ->

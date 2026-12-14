@@ -4755,7 +4755,31 @@ let r_alias : Bool = lt (Some 1) (Some 2)
         compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
           ~run_suffix:"let () = assert r_alias" alias_annot in
       assert_bool ("shadowed external alias annotates Some with b:\n" ^ rendered_alias)
-        (contains rendered_alias "lt (Some 1 : b) (Some 2)"));
+        (contains rendered_alias "lt (Some 1 : b) (Some 2)");
+      let _, spec_alias_annot = infer_source ~check:true {|datatype A
+datacons Y : A
+datacons X : A
+external type Opt : type = "'a option"
+datacons Some : A ⟶ Opt A
+datacons None : Opt A
+external type Shadow = "X | Y"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_spec : Bool = lt (Some X) (Some Y)
+let r_spec_pat : Bool =
+  match Some X with
+  | Some v -> lt v Y
+  | None -> True
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered_spec =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:"let () = assert (not r_spec); assert (not r_spec_pat)"
+              spec_alias_annot in
+          if not funtys && not lettys then
+            assert_bool ("specialized external constructor annotates payload X:\n" ^ rendered_spec)
+              (contains rendered_spec "lt (Some (X : a) : _ opt) (Some (Y : a))"))
+        modes);
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
