@@ -211,7 +211,7 @@ val infer_prog :
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
   ?on_hole_commit:(Defs.loc -> unit) ->
-  ?on_hole_obs:(int -> unit) ->
+  ?on_hole_obs:(HoleObs.obs_stats -> unit) ->
   ?guard_solver:guard_solver ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
