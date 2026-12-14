@@ -3540,9 +3540,10 @@ let f_seq_partial = fun u -> let seq_u = builtin_progseq () in let g = fun x -> 
 let f_seq_opaque_cb = fun k -> let g = fun () -> ? in g (); k g
 let f_seq_branch_cb = fun b -> let call_br = fun k -> (match b with True -> () | False -> ()); k () in call_br (fun () -> ?)
 let f_seq_abort_in_pos = fun u -> positive ((runtime_failure "boom"); ?)
+let f_seq_callee_in_pos = fun u -> positive (((); ?) 0)
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 17 (List.length rs);
+      assert_equal ~printer:string_of_int 18 (List.length rs);
       List.iter (fun (label, idx, expected_goal, expected_reqs) ->
           let r = List.nth rs idx in
           assert_equal ~msg:(label ^ " status") Holes.Goal r.Holes.status;
@@ -3577,6 +3578,7 @@ let f_seq_abort_in_pos = fun u -> positive ((runtime_failure "boom"); ?)
           "f_seq_opaque_cb", 14;
           "f_seq_branch_cb", 15;
           "f_seq_abort_in_pos", 16;
+          "f_seq_callee_in_pos", 17;
         ]);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :
