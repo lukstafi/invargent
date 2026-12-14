@@ -275,6 +275,14 @@ def _rational_affine_status(expr, allowed_ids):
     return False, False
 
 
+class PieceVerificationError(ValueError):
+    """Raised by `verify_pieces` when supplied selector pieces violate a contract.
+
+    Kept distinct from `AssertionError` so solver `unknown` verdicts from
+    `verdict(...)` propagate instead of being caught by negative controls.
+    """
+
+
 def verify_pieces(x_vars, k_vars, relation, pieces, *, expected_projection=None, label=""):
     """Independently verify input-only piecewise rational-affine selectors in Z3.
 
@@ -291,30 +299,35 @@ def verify_pieces(x_vars, k_vars, relation, pieces, *, expected_projection=None,
     allowed_ids = {v.get_id() for v in xs}
     proj = eliminate(z3.Exists(ks, relation))
     union_dom = z3.Or(*(dom for dom, _ in pieces)) if pieces else z3.BoolVal(False)
-    assert_equiv(union_dom, proj, label=f"{label} union vs projection")
-    if expected_projection is not None:
-        assert_equiv(proj, expected_projection, label=f"{label} projection vs expected")
+    if verdict(union_dom != proj) != "unsat":
+        raise PieceVerificationError(f"{label}: union vs projection mismatch")
+    if expected_projection is not None and verdict(proj != expected_projection) != "unsat":
+        raise PieceVerificationError(f"{label}: projection vs expected mismatch")
     for idx, (dom, exprs) in enumerate(pieces):
         dom_extra = set(_uninterpreted_consts(dom).keys()) - allowed_ids
-        assert not dom_extra, f"{label} piece {idx}: domain uses non-input variables"
+        if dom_extra:
+            raise PieceVerificationError(f"{label} piece {idx}: domain uses non-input variables")
         expr_list = _as_list(exprs)
-        assert len(expr_list) == len(ks), f"{label} piece {idx}: key arity mismatch"
+        if len(expr_list) != len(ks):
+            raise PieceVerificationError(f"{label} piece {idx}: key arity mismatch")
         for c_idx, expr in enumerate(expr_list):
             expr_extra = set(_uninterpreted_consts(expr).keys()) - allowed_ids
-            assert not expr_extra, (
-                f"{label} piece {idx} coord {c_idx}: expression uses non-input variables"
-            )
+            if expr_extra:
+                raise PieceVerificationError(
+                    f"{label} piece {idx} coord {c_idx}: expression uses non-input variables"
+                )
             is_aff, _ = _rational_affine_status(expr, allowed_ids)
-            assert is_aff, f"{label} piece {idx} coord {c_idx}: expression {expr} is not rational-affine"
+            if not is_aff:
+                raise PieceVerificationError(
+                    f"{label} piece {idx} coord {c_idx}: expression {expr} is not rational-affine"
+                )
         substituted = z3.substitute(relation, *zip(ks, expr_list))
-        assert verdict(dom, z3.Not(substituted)) == "unsat", (
-            f"{label} piece {idx}: soundness failed"
-        )
+        if verdict(dom, z3.Not(substituted)) != "unsat":
+            raise PieceVerificationError(f"{label} piece {idx}: soundness failed")
     for i in range(len(pieces)):
         for j in range(i + 1, len(pieces)):
-            assert verdict(pieces[i][0], pieces[j][0]) == "unsat", (
-                f"{label} pieces {i} and {j}: domains overlap"
-            )
+            if verdict(pieces[i][0], pieces[j][0]) != "unsat":
+                raise PieceVerificationError(f"{label} pieces {i} and {j}: domains overlap")
 
 
 def check_relative_openness_1d(x_var, k_vars, input_domain, admit, box_bounds=None):
@@ -754,7 +767,6 @@ def test_controls():
     # 4e. Negative control: weakening strict face x > 0 to x >= 0 on 2D shrinking fibre fails Z3.
     admit_2d = lambda xv, ks: z3.And(0 <= xv, xv <= 1, 0 <= ks[0], ks[0] <= xv, ks[1] == 2 * ks[0])
     rel_2d_open = z3.And(admit_2d(x, [u, v]), -1 < u, u < 2, 0 < v, v < 1)
-    weakened_caught = False
     try:
         verify_pieces(
             x, [u, v], rel_2d_open,
@@ -764,12 +776,11 @@ def test_controls():
             ],
             label="weakened strict face control",
         )
-    except AssertionError:
-        weakened_caught = True
-    assert weakened_caught, "weakening strict face x > 0 to x >= 0 must fail verify_pieces"
+        raise AssertionError("weakening strict face x > 0 to x >= 0 must fail verify_pieces")
+    except PieceVerificationError as exc:
+        assert "union vs projection" in str(exc), str(exc)
 
     # 4f. Negative control: overlapping closed endpoints at x = 1/2 fail disjointness check.
-    overlap_caught = False
     try:
         verify_pieces(
             x, [u, v], rel_2d_open,
@@ -779,13 +790,12 @@ def test_controls():
             ],
             label="overlapping endpoint control",
         )
-    except AssertionError:
-        overlap_caught = True
-    assert overlap_caught, "overlapping closed endpoints must fail verify_pieces"
+        raise AssertionError("overlapping closed endpoints must fail verify_pieces")
+    except PieceVerificationError as exc:
+        assert "domains overlap" in str(exc), str(exc)
 
     # 4f2. Negative controls on verify_pieces class enforcement:
     # (i) Domain mentioning an undeclared result variable r must be rejected.
-    non_input_caught = False
     try:
         verify_pieces(
             x, k, z3.And(0 < x, x < 1, 0 < k, k < 1),
@@ -795,21 +805,20 @@ def test_controls():
             ],
             label="non-input domain variable control",
         )
-    except AssertionError:
-        non_input_caught = True
-    assert non_input_caught, "domain mentioning non-input variable must fail verify_pieces"
+        raise AssertionError("domain mentioning non-input variable must fail verify_pieces")
+    except PieceVerificationError as exc:
+        assert "domain uses non-input variables" in str(exc), str(exc)
 
     # (ii) Nonlinear selector x * x on (0, 1) must be rejected.
-    nonlinear_caught = False
     try:
         verify_pieces(
             x, k, z3.And(0 < x, x < 1, 0 < k, k < 1),
             [(z3.And(0 < x, x < 1), x * x)],
             label="nonlinear selector control",
         )
-    except AssertionError:
-        nonlinear_caught = True
-    assert nonlinear_caught, "nonlinear selector x*x must fail verify_pieces"
+        raise AssertionError("nonlinear selector x*x must fail verify_pieces")
+    except PieceVerificationError as exc:
+        assert "not rational-affine" in str(exc), str(exc)
 
     # 4f3. Negative control: input variable named like an internal key prefix (`__k_0_0`)
     # must never be captured by generated quantifier variables.
@@ -826,8 +835,8 @@ def test_controls():
         f"input __k_0_0 must not be captured by key quantifier, got ok={ok_collide}, ce={ce_collide}"
     )
 
-    # 4g. Negative control: forcing integer keys on odd-width open band 4 < 2k < 6 fails,
-    # while rational selection succeeds at k = 5/2.
+    # 4g. Negative control: integer unsatisfiability vs. rational feasibility at 5/2 on 4 < 2k < 6
+    # (Lean's `Cover.odd_width_no_int_midpoint` independently proves `selectOpenBox` returns `5/2`).
     k_int = z3.Int("k_int")
     assert verdict(4 < 2 * k_int, 2 * k_int < 6) == "unsat"
     assert verdict(4 < 2 * k, 2 * k < 6, k == z3.Q(5, 2)) == "sat"

@@ -1,5 +1,7 @@
 import InvarGenT.Rational.Linear
 import InvarGenT.Rational.Subsort
+import InvarGenT.Rational.Transfer
+import InvarGenT.Rational.Radius
 
 namespace InvarGenT.Uniform
 open InvarGenT.Rational
@@ -173,49 +175,33 @@ theorem eval_subOne (A : Axis) (ρ : Nat → A.V) (a : Affine) :
   have h : a.const - a.den = a.const + a.den * (-1) := by omega
   rw [h, ← A.cast_add, A.assoc]
 
-private theorem eval_lin_embed (A : Axis) (t : Linear) (ρ : Nat → A.Q.V) :
-    t.eval A (A.embed ∘ ρ) = A.embed (t.eval A.Q ρ) := by
-  induction t with
-  | plus s t ih jh => rw [Linear.eval, ih, jh]; rfl
-  | scale k s ih => rw [Linear.eval, ih]; rfl
-  | _ => rfl
-
 /-- Evaluating a rational-affine expression at rational inputs yields the embedded rational value. -/
 theorem eval_embed (A : Axis) (ρ : Nat → A.Q.V) (a : Affine) :
     a.eval A (A.embed ∘ ρ) = A.embed (a.eval A.Q ρ) := by
   apply scale_eq a.den_pos
-  rw [mul_eval, eval_lin_embed]
+  rw [mul_eval, Rational.Formula.eval_embed]
   have hq := mul_eval A.Q ρ a
   exact (congrArg A.embed hq).symm
-
-private theorem twice (A : Axis) (x : A.V) : A.mul 2 x = A.add x x := by
-  simpa [A.mul_one] using A.add_mul 1 1 x
-
-private theorem add_le {A : Axis} {x y z w : A.V}
-    (h1 : A.le x y) (h2 : A.le z w) : A.le (A.add x z) (A.add y w) := by
-  apply A.trans ((A.translate x y z).mpr h1)
-  rw [A.comm y z, A.comm y w]
-  exact (A.translate z w y).mpr h2
 
 theorem midpoint_ge_left {A : Axis} {ρ : Nat → A.V} {a b : Affine}
     (h : A.le (a.eval A ρ) (b.eval A ρ)) :
     A.le (a.eval A ρ) ((a.midpoint b).eval A ρ) := by
-  rw [← A.scale (show (0 : Int) < 2 by decide), mul_midpoint, twice]
-  exact add_le (A.refl _) h
+  rw [← A.scale (show (0 : Int) < 2 by decide), mul_midpoint, ← A.twice]
+  exact A.add_le (A.refl _) h
 
 theorem midpoint_le_right {A : Axis} {ρ : Nat → A.V} {a b : Affine}
     (h : A.le (a.eval A ρ) (b.eval A ρ)) :
     A.le ((a.midpoint b).eval A ρ) (b.eval A ρ) := by
-  rw [← A.scale (show (0 : Int) < 2 by decide), mul_midpoint, twice]
-  exact add_le h (A.refl _)
+  rw [← A.scale (show (0 : Int) < 2 by decide), mul_midpoint, ← A.twice]
+  exact A.add_le h (A.refl _)
 
 theorem midpoint_gt_left_of_lt {A : Axis} {ρ : Nat → A.V} {a b : Affine} {x : A.V}
     (h1 : A.le x (a.eval A ρ)) (h2 : ¬ A.le (b.eval A ρ) x) :
     ¬ A.le ((a.midpoint b).eval A ρ) x := by
   intro bad
   have scaled := (A.scale (show (0 : Int) < 2 by decide) _ _).mpr bad
-  rw [mul_midpoint, twice] at scaled
-  have step := A.trans (add_le h1 (A.refl _)) scaled
+  rw [mul_midpoint, ← A.twice] at scaled
+  have step := A.trans (A.add_le h1 (A.refl _)) scaled
   rw [A.comm x (b.eval A ρ), A.translate] at step
   exact h2 step
 
@@ -224,8 +210,8 @@ theorem midpoint_lt_right_of_lt {A : Axis} {ρ : Nat → A.V} {a b : Affine} {y 
     ¬ A.le y ((a.midpoint b).eval A ρ) := by
   intro bad
   have scaled := (A.scale (show (0 : Int) < 2 by decide) _ _).mpr bad
-  rw [mul_midpoint, twice] at scaled
-  have step := A.trans scaled (add_le (A.refl _) h1)
+  rw [mul_midpoint, ← A.twice] at scaled
+  have step := A.trans scaled (A.add_le (A.refl _) h1)
   rw [A.translate] at step
   exact h2 step
 
@@ -328,11 +314,7 @@ theorem ofCrossing_holds_true (A : Axis) (ρ : Nat → A.V) (s t : Linear) (c d 
 
 theorem holds_embed (A : Axis) (ρ : Nat → A.Q.V) (a : Atom) :
     a.holds A (A.embed ∘ ρ) ↔ a.holds A.Q ρ := by
-  have hev : a.lin.eval A (A.embed ∘ ρ) = A.embed (a.lin.eval A.Q ρ) := by
-    induction a.lin with
-    | plus s t ih jh => rw [Linear.eval, ih, jh]; rfl
-    | scale k s ih => rw [Linear.eval, ih]; rfl
-    | _ => rfl
+  have hev := Rational.Formula.eval_embed A a.lin ρ
   unfold holds
   cases a.strict <;> simp [hev] <;> rfl
 

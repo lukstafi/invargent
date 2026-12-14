@@ -301,23 +301,25 @@ theorem strict_face_necessary (A : Axis) (arch : A.Archimedean) (ρ : Nat → A.
   unfold M at hcontra
   omega
 
-/-- Integer-sort obstruction: the odd-width open band `4 < 2k < 6` admits a rational midpoint
-    `5/2` via `selectOpenBox` over `A.Q`, whereas no integer `k` satisfies `4 < 2k < 6`. -/
+/-- Integer-sort obstruction: on the odd-width open band `4 < 2k < 6` (`k ∈ (2, 3)`),
+    `selectOpenBox` over `A.Q` returns the exact rational midpoint `ks 0 = 5/2` inside `(2, 3)`,
+    whereas no integer `k` satisfies `4 < 2k < 6`. -/
 theorem odd_width_no_int_midpoint (A : Axis) :
     let W : RationalBox 1 := fun _ => ⟨2, 1, by decide, 3, 1, by decide⟩
     (∃ ks : Fin 1 → A.Q.V,
       evalPieces A.Q (selectOpenBox 1 [[]] W) (fun _ => A.Q.cast 0) = some ks ∧
+      ks 0 = A.Q.divide 2 (A.Q.cast 5) ∧
       W.mem A.Q ks) ∧
     (¬ ∃ k : Int, 4 < 2 * k ∧ 2 * k < 6) := by
   intro W
+  have h2 : (0 : Int) < 2 := by decide
+  have hdiv1 (x : A.Q.V) : A.Q.divide 1 x = x := by
+    rw [← A.Q.mul_one (A.Q.divide 1 x), A.Q.divisible (by decide)]
   constructor
   · have hmem : ∃ ks : Fin 1 → A.Q.V,
         DNF.holds A.Q (pushMany ks (fun _ => A.Q.cast 0)) [[]] ∧ W.mem A.Q ks := by
       refine ⟨fun _ => A.Q.divide 2 (A.Q.cast 5), ⟨[], List.mem_cons_self, Cell.holds_nil _ _⟩, ?_⟩
       intro _
-      have h2 : (0 : Int) < 2 := by decide
-      have hdiv1 (x : A.Q.V) : A.Q.divide 1 x = x := by
-        rw [← A.Q.mul_one (A.Q.divide 1 x), A.Q.divisible (by decide)]
       constructor
       · intro bad
         have hs := (A.Q.scale h2 _ _).mpr bad
@@ -330,7 +332,33 @@ theorem odd_width_no_int_midpoint (A : Axis) :
         rw [A.Q.divisible h2, hdiv1, A.Q.mul_cast, A.Q.cast_le] at hs
         omega
     obtain ⟨ks, hks⟩ := (selectOpenBox_some_iff A.Q (fun _ => A.Q.cast 0) 1 [[]] W).mpr hmem
-    exact ⟨ks, hks, (selectOpenBox_sound A.Q (fun _ => A.Q.cast 0) 1 [[]] W hks).2⟩
+    obtain ⟨p, hp, _, heq⟩ := evalPieces_mem_of_some hks
+    have hval : ks 0 = A.Q.divide 2 (A.Q.cast 5) := by
+      -- `selectOpenBox 1 [[]] W` contains a single piece whose midpoint expression evaluates to 5/2.
+      have hp' : p ∈ selectCell 1 W.atoms := by
+        simpa [selectOpenBox, selectDNF, intersectBox] using hp
+      have hlo : lowers W.atoms = [⟨.scale (-1) (.var 0), -2, true⟩] := rfl
+      have hup : uppers W.atoms = [⟨.scale 1 (.var 0), 3, true⟩] := rfl
+      have hstep : pieces1 W.atoms =
+          [(project1 W.atoms ++ firstMaxGuard (lowers W.atoms) ⟨0, by simp [hlo]⟩ ++
+              firstMinGuard (uppers W.atoms) ⟨0, by simp [hup]⟩,
+            (Affine.ofEndpoint (.scale (-1) (.var 0)) (-2)).midpoint
+              (Affine.ofEndpoint (.scale 1 (.var 0)) 3))] := rfl
+      simp only [selectCell, hstep, List.flatMap_cons, List.flatMap_nil, List.append_nil,
+        List.map_cons, List.map_nil, List.mem_singleton] at hp'
+      rw [heq, hp']
+      change (((Affine.ofEndpoint (.scale (-1) (.var 0)) (-2)).midpoint
+        (Affine.ofEndpoint (.scale 1 (.var 0)) 3)).substMany Fin.elim0).eval A.Q (fun _ => A.Q.cast 0) =
+        A.Q.divide 2 (A.Q.cast 5)
+      rw [Affine.eval_substMany]
+      apply Affine.scale_eq h2
+      rw [Affine.mul_midpoint, Affine.eval_ofEndpoint, Affine.eval_ofEndpoint, A.Q.divisible h2]
+      change A.Q.add (A.Q.divide 1 (A.Q.add (A.Q.mul (-1) (A.Q.cast 0)) (A.Q.cast 2)))
+        (A.Q.divide 1 (A.Q.add (A.Q.mul (-1) (A.Q.mul 1 (A.Q.cast 0))) (A.Q.cast 3))) = A.Q.cast 5
+      rw [hdiv1, hdiv1, A.Q.mul_cast, A.Q.mul_cast, Int.mul_zero, Int.mul_zero,
+        A.Q.mul_cast, Int.mul_zero, A.Q.zero_left, A.Q.zero_left, A.Q.cast_add]
+      rfl
+    exact ⟨ks, hks, hval, (selectOpenBox_sound A.Q (fun _ => A.Q.cast 0) 1 [[]] W hks).2⟩
   · rintro ⟨k, h1, h2⟩; omega
 
 /-- Piecewise necessity on a single convex cell and one rational open box:
