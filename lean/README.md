@@ -261,7 +261,7 @@ that OCaml rejects at export.
 ## FSCD 2027 and Chapter 4
 
 [Prefix.lean](Prefix.lean) proves (2) ↔ (3) of the
-[prefix criterion](../jca/paper/sections/prelim.tex#L111) in strategy
+[prefix criterion](../jca/paper/sections/prelim.tex#L114) in strategy
 semantics. For any finite prefix, a strategy can always produce instances
 of a given tuple pattern exactly when each universal coordinate is a bare
 parameter absent from all earlier coordinates. The theorem assumes a
@@ -289,7 +289,7 @@ the two projected relations as well as validity of the presentation.
 satisfying assignment by recording a bounded sequence of disagreements.
 The MGU fixes every other unifier on the right. Ground separation then
 turns semantic entailment into syntactic identity after unification.
-[Answers](JCA/Answers.lean) proves the [pattern lemma](../jca/paper/sections/prelim.tex#L65)
+[Answers](JCA/Answers.lean) proves the [pattern lemma](../jca/paper/sections/prelim.tex#L68)
 for a nonempty family of implications. [Strategy](JCA/Strategy.lean)
 proves the [one-implication criterion](../jca/paper/sections/one.tex#L25).
 [Controls](JCA/StrategyExamples.lean) show why shifting a quantifier

@@ -1,8 +1,8 @@
 # Graph colouring with one implication
 
 Run `lake build JCA.Colouring` in `lean/`. The declarations below live in
-`JCA.Colouring`. [The FSCD proposition](../../../jca/paper/sections/one.tex#L138)
-and [its appendix proof](../../../jca/paper/sections/appendix.tex#L386) give
+`JCA.Colouring`. [The FSCD proposition](../../../jca/paper/sections/one.tex#L169)
+and [its appendix proof](../../../jca/paper/sections/appendix.tex#L499) give
 the first two constructions. The last two reduce the number of inputs
 available to the outputs from six to three and then to two.
 

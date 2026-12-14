@@ -2,7 +2,7 @@
 
 Run `lake build JCA.Words` in `lean/`. The declarations below live in
 `JCA.Words`. The [monadic theorem](../../../jca/paper/sections/monadic.tex#L7)
-and [appendix proof](../../../jca/paper/sections/appendix.tex#L443) give
+and [appendix proof](../../../jca/paper/sections/appendix.tex#L592) give
 the lower reductions. The last section here supplies a separate tool for
 the reverse direction.
 
