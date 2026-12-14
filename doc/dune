@@ -13,6 +13,14 @@
   (run python3 -B -W error::ResourceWarning test_check_api_index.py)))
 
 (rule
+ (alias runtest)
+ (deps
+  verify-tutorial.py
+  test_verify_tutorial.py)
+ (action
+  (run python3 -B -W error::ResourceWarning test_verify_tutorial.py)))
+
+(rule
  (alias manual-check)
  (deps
   (universe)

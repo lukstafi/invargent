@@ -6,10 +6,13 @@ audit hook, counts `ocaml` runs through a PATH shim, and can compare the current
 worktree against a git base revision extracted with `git archive` in one command.
 
 OCaml attribution follows direct Python subprocess argv launches in the same thread.
-A script probe (`ocaml [-noinit] FILE.ml`) matches the latest compile attempt for that
-output path, even if the compile failed or an injection removed the output. For a
-stdin probe the harness records the thread's latest compile attempt as a hint.
-It leaves stdin contents, shell calls, and alternate compilers untracked.
+A script probe (`ocaml [-noinit] FILE.ml`) or a stdin probe inside
+`replay_support.probe_source(FILE.ml)` matches the latest compile attempt on that thread
+for that output path (`attribution="output-path"`), even if the compile failed or an
+injection removed the output. An undeclared stdin probe records the thread's latest
+compile attempt as a hint (`attribution="latest-compile"`). Probes with no matching
+compile attempt on the thread stay unattributed (`attribution=None`). It leaves stdin
+contents, shell calls, and alternate compilers untracked.
 
 Modes (`--mode`):
 - `none`: observe compiles, `ocaml` runs, and writable `.ml` opens without injecting.
@@ -88,6 +91,7 @@ _LOG_PATH = os.environ.get("JCA_CONTROL_AUDIT_LOG")
 _COMPILER_WRAPPER = os.environ.get("JCA_CONTROL_COMPILER_WRAPPER")
 _COMPILE_TOKEN = "JCA_CONTROL_COMPILE_TOKEN"
 _PREVIOUS_TOKEN = "JCA_CONTROL_PREVIOUS_TOKEN"
+_PROBE_SOURCE = "JCA_CONTROL_PROBE_SOURCE"
 _launch = threading.local()
 _WRITE_FLAGS = (
     getattr(os, "O_WRONLY", 0)
@@ -173,12 +177,21 @@ class _TrackedPopen(subprocess.Popen):
             if direct:
                 env = dict(os.environ if env is None else env)
                 env[_COMPILE_TOKEN] = previous
+                replay_mod = sys.modules.get("replay_support")
+                getter = getattr(replay_mod, "current_probe_source", None)
+                declared = getter() if callable(getter) else None
+                if declared is not None:
+                    workdir = _path_str(cwd) or os.getcwd()
+                    env[_PROBE_SOURCE] = os.path.realpath(os.path.join(workdir, declared))
+                else:
+                    env.pop(_PROBE_SOURCE, None)
         elif any((_path_str(arg) or "").endswith(".gadt") for arg in argv[1:]):
             _launch.compile_token = ""
             workdir = _path_str(cwd) or os.getcwd()
             if direct and os.path.realpath(os.path.join(workdir, command)) == _COMPILER_WRAPPER:
                 token = uuid.uuid4().hex
                 env = dict(os.environ if env is None else env)
+                env.pop(_PROBE_SOURCE, None)
                 env.update({_COMPILE_TOKEN: token, _PREVIOUS_TOKEN: previous})
         super().__init__(args, bufsize, executable, stdin, stdout, stderr, preexec_fn,
                          close_fds, shell, cwd, env, *rest, **kwargs)
@@ -515,6 +528,7 @@ def _run_wrapper(state_dir, argv):
     compiler = config["compiler"]
     token = os.environ.pop("JCA_CONTROL_COMPILE_TOKEN", "")
     previous = os.environ.pop("JCA_CONTROL_PREVIOUS_TOKEN", "")
+    os.environ.pop("JCA_CONTROL_PROBE_SOURCE", None)
     source = replay_support._program_file([compiler, *argv])
     if source is None:
         try:
@@ -873,6 +887,7 @@ def _run_ocaml_shim(state_dir, argv):
     config = json.loads((state_dir / "config.json").read_text(encoding="utf-8"))
     real_ocaml = config["real_ocaml"]
     token = os.environ.pop("JCA_CONTROL_COMPILE_TOKEN", "")
+    declared_source = os.environ.pop("JCA_CONTROL_PROBE_SOURCE", "") or None
     probe = next((arg for arg in argv if arg != "-noinit"), "")
     script = os.path.realpath(probe) if probe.endswith(".ml") and not probe.startswith("-") else None
     lock_path = state_dir / "ocaml.lock"
@@ -891,6 +906,7 @@ def _run_ocaml_shim(state_dir, argv):
                 "stdin": "-stdin" in argv,
                 "compile_token": token,
                 "script_path": script,
+                "declared_source": declared_source,
             })
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
@@ -953,14 +969,16 @@ def _attribute_ocaml_runs(compiles, ocaml_runs, compiler):
     for run in ocaml_runs:
         token = run.pop("compile_token")
         script = run.pop("script_path")
-        uses_stdin = run["stdin"] and script is None
+        declared = run.pop("declared_source", None)
+        target_path = script if script is not None else (declared if run["stdin"] else None)
+        uses_stdin_fallback = run["stdin"] and target_path is None
         compile_index = None
         attribution = None
-        while (uses_stdin or script is not None) and token in launches:
+        while (uses_stdin_fallback or target_path is not None) and token in launches:
             index, token, output = launches[token]
-            if uses_stdin or output == script:
+            if uses_stdin_fallback or output == target_path:
                 compile_index = index
-                attribution = "latest-compile" if uses_stdin else "output-path"
+                attribution = "latest-compile" if uses_stdin_fallback else "output-path"
                 break
         run["compile_index"] = compile_index
         run["compiler"] = compiler if compile_index is not None else None
@@ -1272,6 +1290,12 @@ def run_control(
         env["PYTHONPATH"] = os.pathsep.join([str(audit_dir), str(import_root), *clean_entries])
         env["JCA_CONTROL_AUDIT_LOG"] = str(audit_log)
         env["JCA_CONTROL_COMPILER_WRAPPER"] = str(wrapper_path.resolve())
+        for stale in (
+            "JCA_CONTROL_COMPILE_TOKEN",
+            "JCA_CONTROL_PREVIOUS_TOKEN",
+            "JCA_CONTROL_PROBE_SOURCE",
+        ):
+            env.pop(stale, None)
 
         if real_ocaml:
             _write_shim(bin_dir / "ocaml", "--_ocaml-shim", state_dir)

@@ -1139,7 +1139,7 @@ class ResultsMarkdownTest(unittest.TestCase):
         )
 
 
-class ResultsSignatureTest(unittest.TestCase):
+class ResultsProvenanceTest(unittest.TestCase):
     def test_results_csv_records_normalized_inferred_signature_and_reference_provenance(self):
         signature = b" \nval f :\n\tInteger  0\n"
         digest = evaluate.signature_sha256("val f : Integer 0")
@@ -1196,6 +1196,46 @@ class ResultsSignatureTest(unittest.TestCase):
                 path = Path(evaluate.EXAMPLES) / target
                 expected = hashlib.sha256(path.read_bytes()).hexdigest() if target else ""
                 self.assertEqual(row["reference_sha256"], expected)
+
+    def test_lf_and_crlf_targets_match_expected_type_with_distinct_reference_sha256(self):
+        lf_bytes = b"val f :\n  Integer 0\n"
+        crlf_bytes = b"val f :\r\n  Integer 0\r\n"
+
+        def fake_run(cmd, timeout, cwd):
+            name = os.path.splitext(cmd[-1])[0]
+            with open(os.path.join(cwd, name + ".gadti"), "wb") as f:
+                f.write(b"val f : Integer 0\n")
+            return 0, "", 0.01
+
+        with tempfile.TemporaryDirectory(dir=temp_parent()) as tmp:
+            examples = Path(tmp) / "examples"
+            out = Path(tmp) / "out"
+            examples.mkdir()
+            for name, raw in (("demo_lf", lf_bytes), ("demo_crlf", crlf_bytes)):
+                (examples / f"{name}.gadt").write_bytes(b"let f = 0\n")
+                (examples / f"{name}.gadti.target").write_bytes(raw)
+            manifest = [
+                ("demo_lf", "sprint", "", "", ""),
+                ("demo_crlf", "sprint", "", "", ""),
+            ]
+            argv = [
+                "evaluate.py", "--no-build", "--jobs", "1", "--solvers", "",
+                "--out", str(out), "demo_lf", "demo_crlf",
+            ]
+            with mock.patch.object(sys, "argv", argv), \
+                 mock.patch.object(evaluate, "EXAMPLES", str(examples)), \
+                 mock.patch.object(evaluate, "load_manifest", return_value=manifest), \
+                 mock.patch.object(evaluate, "run", side_effect=fake_run), \
+                 mock.patch.object(evaluate, "toolchain", return_value=[]), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                evaluate.main()
+            rows = {r["program"]: r for r in read_csv_rows(str(out / "results.csv"))}
+
+        self.assertEqual(rows["demo_lf"]["expected_type"], "yes")
+        self.assertEqual(rows["demo_crlf"]["expected_type"], "yes")
+        self.assertEqual(rows["demo_lf"]["reference_sha256"], hashlib.sha256(lf_bytes).hexdigest())
+        self.assertEqual(rows["demo_crlf"]["reference_sha256"], hashlib.sha256(crlf_bytes).hexdigest())
+        self.assertNotEqual(rows["demo_lf"]["reference_sha256"], rows["demo_crlf"]["reference_sha256"])
 
 
 class ToolchainTest(unittest.TestCase):
