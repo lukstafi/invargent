@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -429,6 +432,28 @@ def test_current_compiler_rejects_non_executable():
                 raise AssertionError(f"main(--current-compiler) accepted {bad_path}")
 
 
+def test_current_compiler_rejected_before_historical_staging():
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        work = root / "work"
+        non_exec = root / "fake_invargent"
+        non_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        non_exec.chmod(0o644)
+        args = ["--work-dir", str(work), "--run", "--review", "35",
+                "--current-compiler", str(non_exec)]
+        stderr = StringIO()
+        with patch.object(ri, "stage_collab_dir",
+                          side_effect=AssertionError("historical staging started")), redirect_stderr(stderr):
+            try:
+                ri.main(args)
+            except SystemExit as exc:
+                assert exc.code == 2, exc
+            else:
+                raise AssertionError("main accepted a non-executable current compiler")
+        assert "not an executable file" in stderr.getvalue(), stderr.getvalue()
+        assert not work.exists(), work
+
+
 def test_build_failures_retained_without_crashing():
     """Missing or failed builds skip dependent legs cleanly and preserve the recorded cause."""
     with TemporaryDirectory() as tmp:
@@ -480,6 +505,7 @@ def main():
     test_inner_timeout_preserved()
     test_separate_session_descendant_killed_on_timeout()
     test_current_compiler_rejects_non_executable()
+    test_current_compiler_rejected_before_historical_staging()
     test_build_failures_retained_without_crashing()
     print(
         "Checked OCaml 5 compat rewriter, inventory, isolated patch checks, guards, "
