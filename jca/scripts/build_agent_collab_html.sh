@@ -173,6 +173,11 @@ build_html \
   "JCA Round 27: A Conclusion Can Bound the Search for an Output Strategy"
 
 build_html \
+  "$collab_dir/round-27-colouring.md" \
+  "$collab_dir/round-27-colouring.html" \
+  "JCA Round 27 Companion: Running the y = z Graph-Colouring Reduction"
+
+build_html \
   "$collab_dir/round-28-compression.md" \
   "$collab_dir/round-28-compression.html" \
   "JCA Round 28: Every Successful One-Branch Strategy Has a Bounded Witness"

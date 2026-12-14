@@ -405,7 +405,9 @@ counts the work of writing the instance.
 ### One implication with few inputs
 
 The [colouring reductions](JCA/Colouring/README.md) verify both
-constructions in the paper. With an input-only premise, the number of
+constructions in the paper, together with Round 27's three-block initial-data
+variant (`PinsData.reduction`), misplaced-pin controls (`PinsControls`), and the
+[executable Round 27 companion note](../jca/agent-collab/round-27-colouring.md). With an input-only premise, the number of
 universal inputs visible to the outputs can drop from six to **two**.
 One fixed equation in the premise and one equation in the conclusion
 suffice. When all outputs can see at most the same **one** input,

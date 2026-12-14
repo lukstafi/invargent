@@ -16,6 +16,7 @@ signature.
 | Theorem | Prefix | Premise | Conclusion |
 |---|---|---|---|
 | [Pins.reduction](PinsForward.lean) | ∀ᵐ ∃ⁿ⁺² | one output equality | m + 1 equations |
+| [PinsData.reduction](PinsData.lean) | ∃ⁿ ∀ᵐ ∃² | one output equality | m + 1 equations |
 | [Six.reduction false](SixForward.lean) | ∀⁶ ∃ⁿ⁺¹ ∀ | six input equations | one equality |
 | [Six.reduction true](SixForward.lean) | ∃ⁿ ∀⁶ ∃ ∀ | same | same |
 | [Three.reduction](ThreeProof.lean) | ∀³ ∃ᵏ⁺¹ ∀ | three input equations | one equality |
@@ -50,6 +51,14 @@ changes accept **every graph**, including the four-clique. [Untagged](Untagged.l
 removes the tag, exposing a pair of equal colours inside a colour term.
 [Earlier](Earlier.lean) puts the last input before the list output, letting
 the latter build all the required list elements directly.
+[PinsData](PinsData.lean) formalizes Round 27's three-block initial-data prefix
+`∃ⁿ ∀ᵐ ∃²` (`PinsData.reduction`, `prefix_equivalence`, `size_exact`) and checks
+both `Pins` and `PinsData` against `Decision.Active.ThreeBlock` and
+`InputOnly (Active.Source U)`. [PinsControls](PinsControls.lean) adds loop,
+repeated-edge, edgeless, minimal misplaced-pin (`y = a`), identical-body,
+single-copy palette (`repEdge` verdict flip), and edge-in-premise controls over
+arbitrary `Kit` signatures. See the [Round 27 colouring companion note](../../../jca/agent-collab/round-27-colouring.md)
+for the executable Python comparison against an independent 3-colouring oracle.
 
 ## Two visible inputs suffice
 
