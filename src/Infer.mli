@@ -203,6 +203,30 @@ type guard_solver = {
     guard_check_verdict;
 }
 
+type item_kind =
+  | Item_letrec
+  | Item_let_var
+  | Item_let_pat
+
+type item_event =
+  | Item_declarations of Terms.annot_item list
+  | Item_enter of {
+      ordinal : int;
+      name : string;
+      kind : item_kind;
+      loc : Defs.loc;
+      has_written : bool;
+      has_rigid_written : bool;
+      diagnostic_retry : bool;
+    }
+  | Item_done of {
+      ordinal : int;
+      name : string;
+      diagnostic_retry : bool;
+      committed : bool;
+      error : string option;
+    }
+
 val infer_prog :
   ?check_excluded:(Defs.loc list -> solver) ->
   ?enabled:(Strategy.t -> bool) ->
@@ -212,6 +236,7 @@ val infer_prog :
   ?on_holes:(Holes.report list -> unit) ->
   ?on_hole_commit:(Defs.loc -> unit) ->
   ?on_hole_obs:(HoleObs.obs_stats -> unit) ->
+  ?on_item_event:(item_event -> unit) ->
   ?guard_solver:guard_solver ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->

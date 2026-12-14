@@ -1,0 +1,23 @@
+{
+  "common_flags": [
+    "-no_verif",
+    "-no_ml",
+    "-check_timeout",
+    "60000"
+  ],
+  "corpus_rev": "0014e1ea1de61a409e738308fa549aa640d03e7c",
+  "extractor_rev": "727dad90ff3cd6040cac371d079e6b748d4002fc",
+  "historical_rev": "decaa1eb21e2e58736cba3973faf25fd3ffe192c",
+  "manifest_git_blob": "0f955283812cc1c72067a1a6f2e664537963f3d8",
+  "manifest_path": "bench/programs.tsv",
+  "manifest_sha256": "e68b34b27203e323d57f711642f371bae0eb7a4000e1e3e21b1fff4408a90114",
+  "parity_checked": true,
+  "parity_mismatches": [],
+  "per_program_timeout_seconds": 180,
+  "regeneration_command": "dune build src/Main.exe src/ShapeProbe.exe && python3 bench/constraint_shapes.py --parity",
+  "toolchain": {
+    "ocaml": "The OCaml toplevel, version 5.5.1",
+    "python": "Python 3.14.4",
+    "z3": "Z3 version 5.4.1 - 64 bit - build hashcode 145c0c51570a357cc558ce898ce77573ba9d4fbf"
+  }
+}

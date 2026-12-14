@@ -18,7 +18,11 @@
 \usepackage{mathtools}
 \usepackage{enumitem}
 
-\bibliographystyle{plainurl}
+\IfFileExists{lipics-v2021.cls}{%
+  \bibliographystyle{plainurl}%
+}{%
+  \bibliographystyle{plain}%
+}
 
 % --- notation -------------------------------------------------------------
 \newcommand{\TS}{\mathcal{T}(\Sigma)}

@@ -281,10 +281,73 @@ not available. We do not know the complexity of answer existence for them. \todo
 record what is known for each}
 
 \subparagraph*{Do the hard shapes occur in practice?}
-\pending{E1, corpus measurement. For the typing constraints of the 244
-programs in the InvarGenT example suite: implications per unknown, depth of
-index terms in premises, how often an index of a constructor contains a
-variable of another index, alternation depth of the prefix.}
+We measured the typing constraints of the 250-program InvarGenT benchmark
+manifest (\code{bench/programs.tsv} at revision \code{0014e1ea}; the earlier
+draft count of 244 matched the 244 files in \code{examples/} at
+\code{decaa1eb}, whose manifest held 221 rows: 225 names overlap, 19 lie
+outside the current manifest, 25 are new, and 172 overlapping sources changed).
+Running each program under its manifest flags with the checker enabled
+(\code{-no\_verif -no\_ml -check\_timeout 60000}, 180\,s limit) accepted 237
+programs and refused 13 (1 untranslated parse error, 3 value-restriction
+rejections---2 pre-inference and 1 post-solve---and 9 search failures), with no timeouts and exact parity between
+observed and ordinary compilation on all 250 rows. We read reconstructed
+constructor indices from \code{Infer.program\_declarations} (778 named
+constructors across 503 datatypes; 103 generated existential packages counted
+separately) and observed each definition's first ordinary solver attempt
+between normalization and branch-merging simplification (507 of 531 definitions
+reached the solver; 20 committed via direct proposers and 4 were skipped after
+earlier failures), yielding 5\,498 pre-simplify branches (4\,170 counted
+positive, 83 \code{assert false}, 377 instantiation stubs, and 868
+empty-conclusion branches; simplification removes 1\,781 branches across 292
+definitions).
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Quantity & Population & Range / count \\
+\midrule
+Implications / unknown & 723 def./\code{PredVarU} unknowns & 1--82 (154 at 1; 569 at $\ge 2$) \\
+\quad conditional only & non-empty FO premise & 0--81 (62 at 1; 517 at $\ge 2$) \\
+\quad existential FO vars & 29\,080 binders (non-empty brs.) & 0--82 (4\,603 at $\ge 2$) \\
+Constructor index depth & 601 type-index pos.\ (778 ctors) & 0--2 (497 / 78 / 26) \\
+Premise index depth & 3\,069 raw; 1\,518 MGU heads & 0--2 raw; 0--3 MGU (3 at 3) \\
+Cross-index sharing & 778 ctors (278 multi-index) & 46 any; 42 type; 27 comp. \\
+Prefix alternations & 507 defs (raw / eff.\ \Jcaqp) & 0--66 raw; 0--64 eff.\ (223 $> 2$) \\
+\bottomrule
+\end{tabular}
+\caption{Shapes of typing constraints in the pinned 250-program InvarGenT
+  corpus (\code{bench/results/constraint\_shapes/}). ``Comp.'' counts
+  constructors where a shared type variable occurs in an index of depth at
+  least~$1$.}\label{tab:corpus}
+\end{table}
+
+\Cref{tab:corpus} summarizes the four shapes. Programmers' declarations stay
+shallow, yet cross-index variable sharing is routine in GADT code: 42 of 778
+named constructors share a type variable across distinct result positions (93
+of 601 type-index positions), and 27 involve a compound index of depth at
+least~$1$---compound sharing of the kind required by the construction of
+\cref{lem:slots}---all in the GADT tier.
+Constructor type-index depth never exceeds 2, and raw premise endpoints never
+exceed 2; unifying chained premises raises datatype-index depth to at most 3
+(3 branches in \code{non\_pointwise\_avl}), far below the depths 13--194 in
+\cref{tab:reduction}. Multi-implication unknowns and deep prefixes are common:
+569 of 723 definition unknowns have at least two counted positive branches
+(517 have at least two conditional branches), and 223 of 507 definitions exceed
+two effective quantifier alternations (up to 10 in the GADT tier, 11 in sprint
+fixtures, and 64 in translated DSolve benchmarks from sequential existential
+openings). For E2 we exported 189 one-implication records (140 whole
+single-branch definitions, 2 single-branch connected components, and 47
+single-conditional-branch definitions with individually preserved unconditional
+shape branches): 1 is directly consumable by \cref{prop:certificate}, 11 more
+qualify after stripping a single outermost non-recursive predicate anchor, and
+177 require translation (chiefly multi-sort numeric, order, or lattice
+constraints in 163 records---157 with alien atoms or non-type variables and 6
+with alien subterms alone---unconditional shape branches in 47, of which 6 are
+pure type-only single-case matches, and existential packages or recursive
+calls).
+
 \pending{E2, certificate search. Run the strategy search of
 \cref{prop:certificate} on the one-implication instances found in E1.}
 
