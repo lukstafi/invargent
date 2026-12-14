@@ -32,8 +32,9 @@ jointly satisfiable input-only premises is \NEXP-complete. The lower bound
 holds for equations of depth at most one.
 \end{corollary}
 
-The hard instances of \cref{cor:compatible} (which have $m \le 2^n$ and at
-least one legal pair in each direction) satisfy the sentence
+The hard instances of \cref{cor:compatible} reduce from tiling a torus of side
+$2^n$ with an initial word of length at most $2^n$, over a tile set with at
+least one legal pair in each direction. They satisfy the sentence
 $\forall H\,\exists Y.\ \bigwedge_i (D_i \imp C_i)$ whether or not they have
 an answer. So answer existence stays \NEXP-hard under the promise that
 suitable outputs exist for every input. Extending the same array network with
