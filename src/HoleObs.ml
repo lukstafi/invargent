@@ -314,10 +314,15 @@ end) = struct
     | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) -> is_immediate_choice inner
     | _ -> false
 
+  type result_pos =
+    | Pos_discarded
+    | Pos_tail
+    | Pos_consumed
+
   type reached_summary = {
     rs_id : int;
-    mutable rs_direct : (hole_observation * bool) list;
-    mutable rs_children : reached_summary list;
+    mutable rs_direct : (hole_observation * result_pos) list;
+    mutable rs_children : (reached_summary * result_pos) list;
   }
 
   let run_obs_graph ?on_hole_obs recorded root =
@@ -882,38 +887,45 @@ end) = struct
     let visited_arms = Hashtbl.create 32 in
     let deferred_lams = ref [] in
     let d_steps = ref 0 in
-    let active_arg_frames : (int list * bool * (int, unit) Hashtbl.t) list ref = ref [] in
+    let active_arg_frames : (int list * bool * (int * bool, unit) Hashtbl.t) list ref = ref [] in
     let hole_collectors : reached_summary list ref = ref [] in
+    let compose_unused outer_unused = function
+      | Pos_discarded -> true
+      | Pos_tail -> outer_unused
+      | Pos_consumed -> false in
     let frame_refuses_hole h ~result_unused (known, is_seq_scope, _) =
       not (List.mem h.hole_id known)
       && not (is_seq_scope && result_unused && !(h.hole_seq_eligible)) in
     let check_hole_against_frames ~result_unused h =
       if List.exists (frame_refuses_hole h ~result_unused) !active_arg_frames then
         set_hole_unavailable obs_indirect_target_msg h in
-    let record_reached_hole ~result_unused h =
-      check_hole_against_frames ~result_unused h;
+    let record_reached_hole ~eff_unused ~rel_pos h =
+      check_hole_against_frames ~result_unused:eff_unused h;
       match !hole_collectors with
-      | top :: _ -> top.rs_direct <- (h, result_unused) :: top.rs_direct
+      | top :: _ -> top.rs_direct <- (h, rel_pos) :: top.rs_direct
       | [] -> () in
-    let record_reached_summary summary =
+    let record_reached_summary ~eff_unused ~rel_pos summary =
       (match !hole_collectors with
-       | top :: _ -> top.rs_children <- summary :: top.rs_children
+       | top :: _ -> top.rs_children <- (summary, rel_pos) :: top.rs_children
        | [] -> ());
       if !active_arg_frames <> [] then
         List.iter (fun ((_, _, checked) as frame) ->
-            let rec visit s =
-              if not (Hashtbl.mem checked s.rs_id) then begin
-                Hashtbl.add checked s.rs_id ();
-                List.iter (fun (h, reached_unused) ->
-                    if frame_refuses_hole h ~result_unused:reached_unused frame then
+            let rec visit cur_unused s =
+              let key = (s.rs_id, cur_unused) in
+              if not (Hashtbl.mem checked key) then begin
+                Hashtbl.add checked key ();
+                List.iter (fun (h, pos) ->
+                    if frame_refuses_hole h ~result_unused:(compose_unused cur_unused pos) frame then
                       set_hole_unavailable obs_indirect_target_msg h)
                   s.rs_direct;
-                List.iter visit s.rs_children
+                List.iter (fun (child, pos) ->
+                    visit (compose_unused cur_unused pos) child)
+                  s.rs_children
               end in
-            visit summary)
+            visit eff_unused summary)
           !active_arg_frames in
-    let with_tainted_cache ~result_unused allowed env oe f =
-      if taint_caller_dep_opt env <> None then f allowed
+    let with_tainted_cache ~eff_unused ~rel_pos allowed env oe f =
+      if taint_caller_dep_opt env <> None then f ~rel_pos allowed
       else
         let entries = captured_obs_entries oe.oe_fvs env in
         let own_ivs = if oe.oe_lo <= oe.oe_hi then [(oe.oe_lo, oe.oe_hi)] else [] in
@@ -931,10 +943,10 @@ end) = struct
               | _ :: rest -> last_hi rest
               | [] -> 0 in
             (lo, last_hi eff_ivs) in
-        let key = (oe.oe_id, eff_ivs, List.map (fun (x, id, _) -> (x, id)) entries, result_unused) in
+        let key = (oe.oe_id, eff_ivs, List.map (fun (x, id, _) -> (x, id)) entries) in
         match Hashtbl.find_opt tainted_walk_cache key with
         | Some (res, br, summary_opt) ->
-          Option.iter record_reached_summary summary_opt;
+          Option.iter (record_reached_summary ~eff_unused ~rel_pos) summary_opt;
           res, br
         | None ->
           let summary_opt =
@@ -945,28 +957,29 @@ end) = struct
           Hashtbl.replace tainted_walk_cache key (Ov_unknown, false, summary_opt);
           let saved_collectors = !hole_collectors in
           Option.iter (fun s -> hole_collectors := s :: saved_collectors) summary_opt;
+          let body_rel_pos = if summary_opt <> None then Pos_tail else rel_pos in
           let res, br =
             Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
-                f eff_allowed) in
+                f ~rel_pos:body_rel_pos eff_allowed) in
           Hashtbl.replace tainted_walk_cache key (res, br, summary_opt);
           (match summary_opt, !hole_collectors with
-           | Some s, top :: _ -> top.rs_children <- s :: top.rs_children
+           | Some s, top :: _ -> top.rs_children <- (s, rel_pos) :: top.rs_children
            | _ -> ());
           res, br in
-    let rec walk ~result_unused allowed env oe =
+    let rec walk ~eff_unused ~rel_pos allowed env oe =
       incr visits;
       match oe.oe_kind with
       | Oe_cns _ -> Ov_none, false
       | Oe_hole h ->
         let lo, hi = allowed in
-        if lo <= h.hole_id && h.hole_id <= hi then record_reached_hole ~result_unused h;
+        if lo <= h.hole_id && h.hole_id <= hi then record_reached_hole ~eff_unused ~rel_pos h;
         Ov_hole None, false
       | Oe_abort -> Ov_unknown, true
       | Oe_seq (es, ret) ->
-        with_tainted_cache ~result_unused allowed env oe (fun allowed ->
+        with_tainted_cache ~eff_unused ~rel_pos allowed env oe (fun ~rel_pos allowed ->
             let env', branched, second_branched, before_branch, first_branch =
               List.fold_left (fun (env_cur, br, br2, prev, first_br) e ->
-                  let _, b = walk ~result_unused:false allowed env_cur e in
+                  let _, b = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env_cur e in
                   let prev, first_br, br2 =
                     if br then (prev, first_br, br2 || b)
                     else if b then (prev, Some e, false)
@@ -979,7 +992,7 @@ end) = struct
               if elems <> [] then
                 match Lazy.force tainted_opt with
                 | Some tainted ->
-                  List.iter (fun e -> ignore (walk_sub ~result_unused:false allowed tainted e)) elems
+                  List.iter (fun e -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed tainted e)) elems
                 | None -> () in
             if branched then begin
               let to_rewalk =
@@ -990,7 +1003,7 @@ end) = struct
             end;
             (match ret with
              | Some e ->
-               let res, b = walk ~result_unused allowed env' e in
+               let res, b = walk ~eff_unused ~rel_pos allowed env' e in
                if b then begin
                  if not branched then rewalk_earlier es
                  else if not second_branched then
@@ -999,10 +1012,10 @@ end) = struct
                res, branched || b
              | None -> Ov_none, branched))
       | Oe_bag es ->
-        with_tainted_cache ~result_unused:false allowed env oe (fun allowed ->
+        with_tainted_cache ~eff_unused:false ~rel_pos:Pos_consumed allowed env oe (fun ~rel_pos:_ allowed ->
             let _, branched, second_branched, before_branch, first_branch, vals =
               List.fold_left (fun (env_cur, br, br2, prev, first_br, acc) e ->
-                  let v, b = walk ~result_unused:false allowed env_cur e in
+                  let v, b = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env_cur e in
                   let prev, first_br, br2 =
                     if br then (prev, first_br, br2 || b)
                     else if b then (prev, Some e, false)
@@ -1018,7 +1031,7 @@ end) = struct
               if to_rewalk <> [] then
                 match taint_caller_dep_opt env with
                 | Some tainted ->
-                  List.iter (fun e -> ignore (walk_sub ~result_unused:false allowed tainted e)) to_rewalk
+                  List.iter (fun e -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed tainted e)) to_rewalk
                 | None -> ()
             end;
             intern_bag vals, branched)
@@ -1027,15 +1040,16 @@ end) = struct
       | Oe_lam (_, arms, shadowed_arms) ->
         let v = intern_lam oe.oe_id oe.oe_fvs arms shadowed_arms env in
         if has_holes allowed oe then
-          deferred_lams := (oe.oe_id, allowed, env, arms, shadowed_arms, result_unused) :: !deferred_lams;
+          deferred_lams := (oe.oe_id, allowed, env, arms, shadowed_arms, eff_unused) :: !deferred_lams;
         v, false
       | Oe_let (whole, other, rhs, body, has_prem) ->
         let rhs_unused = not has_prem && whole = [] && other = [] in
-        let v, rhs_branched = walk ~result_unused:rhs_unused allowed env rhs in
+        let rhs_pos = if rhs_unused then Pos_discarded else Pos_consumed in
+        let v, rhs_branched = walk ~eff_unused:rhs_unused ~rel_pos:rhs_pos allowed env rhs in
         let env' = bind_obs_env env whole other v in
         if not has_prem then
           let env' = if rhs_branched then taint_caller_dep env' else env' in
-          let res, body_branched = walk ~result_unused allowed env' body in
+          let res, body_branched = walk ~eff_unused ~rel_pos allowed env' body in
           res, rhs_branched || body_branched
         else begin
           List.iter (fun x ->
@@ -1043,21 +1057,21 @@ end) = struct
               | Some cv -> mark_val_holes_unavailable obs_ambiguous_msg allowed cv
               | None -> ())
             body.oe_fvs;
-          let body_v = walk_sub ~result_unused allowed (taint_caller_dep env') body in
+          let body_v = walk_sub ~eff_unused ~rel_pos allowed (taint_caller_dep env') body in
           intern_ambiguous (body_v :: List.filter_map (fun x -> List.assoc_opt x env') body.oe_fvs), true
         end
       | Oe_letrec (x, rhs, body) ->
         let rd, env_rec = intern_rec_def oe.oe_id env x rhs in
-        let v_rhs, rhs_branched = walk ~result_unused:false (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env_rec rhs in
+        let v_rhs, rhs_branched = walk ~eff_unused:false ~rel_pos:Pos_consumed (intersect allowed (rhs.oe_lo, rhs.oe_hi)) env_rec rhs in
         if is_rec_cycle rd v_rhs then rd.rd_cyclic <- true
         else if rd.rd_val = Ov_none then rd.rd_val <- v_rhs;
         rd.rd_has_h <- rd.rd_has_h || obs_val_has_holes v_rhs;
         rd.rd_caller_dep <- rd.rd_caller_dep || obs_val_caller_dep v_rhs;
         let env_body = if rhs_branched then taint_caller_dep env_rec else env_rec in
-        let res, body_branched = walk ~result_unused allowed env_body body in
+        let res, body_branched = walk ~eff_unused ~rel_pos allowed env_body body in
         res, rhs_branched || body_branched
       | Oe_attach (direct, per_arm, crossed, inner) ->
-        with_tainted_cache ~result_unused allowed env oe (fun allowed ->
+        with_tainted_cache ~eff_unused ~rel_pos allowed env oe (fun ~rel_pos allowed ->
             let lo, hi = allowed in
             let is_live h = lo <= h.hole_id && h.hole_id <= hi in
             let is_avail h = is_live h && !(h.hole_obs_unavailable) = None in
@@ -1120,38 +1134,38 @@ end) = struct
                       incr coverage_removes;
                       Hashtbl.remove scoped_covered key)
                     !added_covered)
-              (fun () -> walk ~result_unused allowed env inner))
+              (fun () -> walk ~eff_unused ~rel_pos allowed env inner))
       | Oe_arg_scope (known_ids, scope_kind, inner) ->
         let is_seq_scope = scope_kind <> Ordinary_scope in
-        let inner_unused =
+        let inner_unused, inner_pos =
           match scope_kind with
-          | Seq_discard_scope -> true
-          | Ordinary_scope | Seq_tail_scope -> result_unused in
+          | Seq_discard_scope -> true, Pos_discarded
+          | Ordinary_scope | Seq_tail_scope -> eff_unused, rel_pos in
         let saved = !active_arg_frames in
         active_arg_frames := (known_ids, is_seq_scope, Hashtbl.create 8) :: saved;
         Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
-            walk ~result_unused:inner_unused allowed env inner)
+            walk ~eff_unused:inner_unused ~rel_pos:inner_pos allowed env inner)
       | Oe_app (e1, e2) ->
-        let v1, b1 = walk ~result_unused:false allowed env e1 in
+        let v1, b1 = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env e1 in
         let env2 = if b1 then taint_caller_dep env else env in
-        let v2, b2 = walk ~result_unused:false allowed env2 e2 in
+        let v2, b2 = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env2 e2 in
         if b2 && not b1 then begin
           match taint_caller_dep_opt env with
-          | Some tainted -> ignore (walk_sub ~result_unused:false allowed tainted e1)
+          | Some tainted -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed tainted e1)
           | None -> ()
         end;
         let v1 = if b2 then taint_val_for_branch v1 else v1 in
-        let res, b3 = d_apply ~result_unused ~immediate_choice:(is_immediate_choice e1) allowed v1 v2 in
+        let res, b3 = d_apply ~eff_unused ~rel_pos ~immediate_choice:(is_immediate_choice e1) allowed v1 v2 in
         res, b1 || b2 || b3
-    and d_apply ~result_unused ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
+    and d_apply ~eff_unused ~rel_pos ?(seen_rec = []) ~immediate_choice allowed v1 v2 =
       match v1 with
       | Ov_none | Ov_unknown | Ov_hole _ ->
-        iter_val_holes allowed (record_reached_hole ~result_unused:false) v2;
+        iter_val_holes allowed (record_reached_hole ~eff_unused:false ~rel_pos:Pos_consumed) v2;
         if obs_val_has_holes v2 then
           mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
         (if v2 = Ov_none then Ov_unknown else intern_bag [Ov_unknown; v2]), false
       | Ov_cns_ref (_, cns_id, params_opt) ->
-        iter_val_holes allowed (record_reached_hole ~result_unused:false) v2;
+        iter_val_holes allowed (record_reached_hole ~eff_unused:false ~rel_pos:Pos_consumed) v2;
         if obs_val_has_holes v2 then
           mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
         let next_ref = intern_cns_ref cns_id (step_cns_params params_opt) in
@@ -1169,14 +1183,14 @@ end) = struct
           mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
           Ov_unknown, true
         end else
-          d_apply ~result_unused ~seen_rec:(rd.rd_id :: seen_rec) ~immediate_choice allowed rd.rd_val v2
+          d_apply ~eff_unused ~rel_pos ~seen_rec:(rd.rd_id :: seen_rec) ~immediate_choice allowed rd.rd_val v2
       | Ov_cns_rec (_, cns_id, params_opt, rd, cur) ->
         if rd.rd_cyclic then begin
           mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
           Ov_unknown, true
         end else
           let res, br =
-            d_apply ~result_unused ~seen_rec ~immediate_choice allowed cur v2 in
+            d_apply ~eff_unused ~rel_pos ~seen_rec ~immediate_choice allowed cur v2 in
           let next_params = step_cns_params params_opt in
           let res' = match res with
             | Ov_exhausted | Ov_ambiguous _ -> res
@@ -1191,8 +1205,8 @@ end) = struct
                | _ -> intern_cns_rec cns_id next_params rd res) in
           res', br
       | Ov_bag (_, _, hole_vs, _) as v ->
-        List.iter (iter_val_holes allowed (record_reached_hole ~result_unused:false)) hole_vs;
-        iter_val_holes allowed (record_reached_hole ~result_unused:false) v2;
+        List.iter (iter_val_holes allowed (record_reached_hole ~eff_unused:false ~rel_pos:Pos_consumed)) hole_vs;
+        iter_val_holes allowed (record_reached_hole ~eff_unused:false ~rel_pos:Pos_consumed) v2;
         List.iter (mark_val_holes_unavailable obs_ambiguous_msg allowed) hole_vs;
         if obs_val_has_holes v2 then
           mark_val_holes_unavailable obs_ambiguous_msg allowed v2;
@@ -1208,10 +1222,10 @@ end) = struct
         let v2 = if immediate_choice then v2 else mark_caller_dep v2 in
         let any_holes = v1_has_h || obs_val_has_holes v2 in
         let eff_allowed = if any_holes then allowed else (1, 0) in
-        let key = (v1_id, obs_val_id v2, eff_allowed, result_unused) in
+        let key = (v1_id, obs_val_id v2, eff_allowed) in
         match Hashtbl.find_opt discover_cache key with
         | Some (res, br, summary_opt) ->
-          Option.iter record_reached_summary summary_opt;
+          Option.iter (record_reached_summary ~eff_unused ~rel_pos) summary_opt;
           res, br
         | None ->
           incr d_steps;
@@ -1230,12 +1244,13 @@ end) = struct
             Hashtbl.replace discover_cache key (Ov_unknown, false, summary_opt);
             let saved_collectors = !hole_collectors in
             Option.iter (fun s -> hole_collectors := s :: saved_collectors) summary_opt;
+            let body_rel_pos = if summary_opt <> None then Pos_tail else rel_pos in
             let res, br =
               Fun.protect ~finally:(fun () -> hole_collectors := saved_collectors) (fun () ->
                   if is_straight_line_lam arms shadowed_arms then begin
                     Hashtbl.replace visited_arms (lam_oe_id, 0) ();
                     let arm = List.hd arms in
-                    walk ~result_unused eff_allowed (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
+                    walk ~eff_unused ~rel_pos:body_rel_pos eff_allowed (bind_obs_env cap_env arm.oa_whole arm.oa_other v2) arm.oa_body
                   end else begin
                     (* Cutoff for outer holes at a branch choice: mark any outer
                        hole reachable through captured or argument closures as
@@ -1253,7 +1268,7 @@ end) = struct
                             if List.exists (has_holes eff_allowed) (arm_oes arm) then begin
                               Hashtbl.replace visited_arms (lam_oe_id, idx) ();
                               let env' = bind_obs_env cap_env arm.oa_whole arm.oa_other v2 in
-                              walk_choice_arm ~result_unused eff_allowed env' idx arm
+                              walk_choice_arm ~eff_unused ~rel_pos:body_rel_pos eff_allowed env' idx arm
                             end else Ov_none)
                           arms in
                       intern_ambiguous (arm_results @ v2 :: List.map snd cap_env), true
@@ -1263,32 +1278,33 @@ end) = struct
             let res = if v1_caller_dep then mark_caller_dep res else res in
             Hashtbl.replace discover_cache key (res, br, summary_opt);
             (match summary_opt, !hole_collectors with
-             | Some s, top :: _ -> top.rs_children <- s :: top.rs_children
+             | Some s, top :: _ -> top.rs_children <- (s, rel_pos) :: top.rs_children
              | _ -> ());
             res, br
           end
-    and walk_sub ~result_unused allowed env sub =
+    and walk_sub ~eff_unused ~rel_pos allowed env sub =
       if has_holes allowed sub then
-        fst (walk ~result_unused (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub)
+        fst (walk ~eff_unused ~rel_pos (intersect allowed (sub.oe_lo, sub.oe_hi)) env sub)
       else Ov_none
-    and walk_choice_arm ~result_unused allowed env' idx arm =
+    and walk_choice_arm ~eff_unused ~rel_pos allowed env' idx arm =
       let tainted = lazy (taint_caller_dep env') in
       (match arm.oa_first_guard with
        | Some g ->
          let g_env = if idx = 0 && not arm.oa_has_prem then env' else Lazy.force tainted in
-         ignore (walk_sub ~result_unused:false allowed g_env g)
+         ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed g_env g)
        | None -> ());
-      List.iter (fun g -> ignore (walk_sub ~result_unused:false allowed (Lazy.force tainted) g)) arm.oa_later_guards;
-      walk_sub ~result_unused allowed (Lazy.force tainted) arm.oa_body in
-    let walk_unapplied_arm ~result_unused straight_line allowed env idx arm =
+      List.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed (Lazy.force tainted) g)) arm.oa_later_guards;
+      walk_sub ~eff_unused ~rel_pos allowed (Lazy.force tainted) arm.oa_body in
+    let walk_unapplied_arm ~eff_unused straight_line allowed env idx arm =
       let env' = bind_obs_unknown env arm.oa_vars in
+      let arm_pos = if eff_unused then Pos_tail else Pos_consumed in
       if straight_line then begin
-        Option.iter (fun g -> ignore (walk_sub ~result_unused:false allowed env' g)) arm.oa_first_guard;
-        List.iter (fun g -> ignore (walk_sub ~result_unused:false allowed env' g)) arm.oa_later_guards;
-        ignore (walk_sub ~result_unused allowed env' arm.oa_body)
+        Option.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed env' g)) arm.oa_first_guard;
+        List.iter (fun g -> ignore (walk_sub ~eff_unused:false ~rel_pos:Pos_consumed allowed env' g)) arm.oa_later_guards;
+        ignore (walk_sub ~eff_unused ~rel_pos:arm_pos allowed env' arm.oa_body)
       end else
-        ignore (walk_choice_arm ~result_unused allowed env' idx arm) in
-    ignore (walk ~result_unused:true (1, max_int) [] root);
+        ignore (walk_choice_arm ~eff_unused ~rel_pos:arm_pos allowed env' idx arm) in
+    ignore (walk ~eff_unused:true ~rel_pos:Pos_tail (1, max_int) [] root);
     while !deferred_lams <> [] do
       let batch = List.rev !deferred_lams in
       deferred_lams := [];
@@ -1296,9 +1312,9 @@ end) = struct
           let straight_line = is_straight_line_lam arms shadowed_arms in
           List.iteri (fun idx arm ->
               if not (Hashtbl.mem visited_arms (lam_oe_id, idx)) then
-                walk_unapplied_arm ~result_unused:lam_unused straight_line allowed env idx arm)
+                walk_unapplied_arm ~eff_unused:lam_unused straight_line allowed env idx arm)
             arms;
-          List.iter (walk_unapplied_arm ~result_unused:lam_unused false allowed env 1) shadowed_arms)
+          List.iter (walk_unapplied_arm ~eff_unused:lam_unused false allowed env 1) shadowed_arms)
         batch
     done;
     Option.iter (fun f ->
