@@ -1283,7 +1283,7 @@ module Make
             | None -> [], [] in
           let sb, rphi =
             MS.separate_subst ~bvs:(vars_of_list (chi_vs @ pvs))
-              ~apply:true q_op phi in
+              ~keep_on_overflow:true ~apply:true q_op phi in
           let sb = update_sb ~more_sb:ans_sb sb in
           let sb = List.map (function
               | v, (TVar v2, lc) when v2 = delta || v2 = delta' ->

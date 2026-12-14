@@ -449,6 +449,7 @@ let must_decide = [
   "liquid_gauss_harder_annotated_inplace";
   "separate_subst_min_int";
   "disjelim_min_int_rhs";
+  "disjelim_min_int_monomial";
 ]
 
 (* Use the checker's SMT-LIB session so a wrapper can launch z3 in stdin
@@ -15606,6 +15607,66 @@ let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
       run_example
         ~around:skip_non_63_bit_fixture
         "disjelim_min_int_rhs";
+      run_example
+        ~around:skip_non_63_bit_fixture
+        "disjelim_min_int_monomial";
+      "#664: min_int disjunction answer survives disjunction and existential export" >::
+        (fun () ->
+           let mins = string_of_int min_int in
+           let _, _ = infer_source (Printf.sprintf {|
+datatype T3 : int * int * int
+datacons Mk3 : ∀i, j, k. (Integer i, Integer j, Integer k) ⟶ T3 (i, j, k)
+datatype GIn
+datacons G1 : ∀i, j, k[j = 2 k ∧ i ≤ %s j ∧ 0 ≤ i].
+  (Integer i, Integer j, Integer k) ⟶ GIn
+datacons G2 : ∀i, j, k[j = 2 k ∧ i ≤ %s j ∧ i ≤ 0].
+  (Integer i, Integer j, Integer k) ⟶ GIn
+external let check_in : ∀i, j, k[j = 2 k ∧ i ≤ %s j].
+  T3 (i, j, k) → Bool = "fun _ -> true"
+let f_in = efunction
+  | G1 (x, y, z) -> Mk3 (x, y, z)
+  | G2 (x, y, z) -> Mk3 (x, y, z)
+let _ = let p = f_in (G1 (0, 0, 0)) in check_in p
+
+datatype GConst
+datacons C1 : ∀i, j, k[j = k + 2 ∧ i ≤ %s j ∧ 0 ≤ i].
+  (Integer i, Integer j, Integer k) ⟶ GConst
+datacons C2 : ∀i, j, k[j = k + 2 ∧ i ≤ %s j ∧ i ≤ 0].
+  (Integer i, Integer j, Integer k) ⟶ GConst
+external let check_const : ∀i, j, k[j = k + 2 ∧ i ≤ %s j].
+  T3 (i, j, k) → Bool = "fun _ -> true"
+let f_const = efunction
+  | C1 (x, y, z) -> Mk3 (x, y, z)
+  | C2 (x, y, z) -> Mk3 (x, y, z)
+let _ = let p = f_const (C1 (0, 0, -2)) in check_const p
+
+datatype GSign : int
+datacons S1 : ∀i, j, k[j = -k ∧ i ≤ %s j ∧ 0 ≤ i].
+  (Integer i, Integer j, Integer k) ⟶ GSign k
+datacons S2 : ∀i, j, k[j = -k ∧ i ≤ %s j ∧ i ≤ 0].
+  (Integer i, Integer j, Integer k) ⟶ GSign k
+external let check_sign : ∀i, j, k[j = -k ∧ i ≤ %s j].
+  T3 (i, j, k) → Bool = "fun _ -> true"
+let f_sign = efunction
+  | S1 (x, y, z) -> Mk3 (x, y, z)
+  | S2 (x, y, z) -> Mk3 (x, y, z)
+let _ = let p = f_sign (S1 (0, 0, 0)) in check_sign p
+
+datatype T4 : int * int * int * int
+datacons Mk4 : ∀i, j, k, l. (Integer i, Integer j, Integer k, Integer l) ⟶ T4 (i, j, k, l)
+datatype GEq
+datacons E1 : ∀i, j, k, l[j = 2 k ∧ l + %s j = %s i ∧ 0 ≤ i].
+  (Integer i, Integer j, Integer k, Integer l) ⟶ GEq
+datacons E2 : ∀i, j, k, l[j = 2 k ∧ l + %s j = %s i ∧ i ≤ 0].
+  (Integer i, Integer j, Integer k, Integer l) ⟶ GEq
+external let check_eq : ∀i, j, k, l[j = 2 k ∧ l + %s j = %s i].
+  T4 (i, j, k, l) → Bool = "fun _ -> true"
+let f_eq = efunction
+  | E1 (w, x, y, z) -> Mk4 (w, x, y, z)
+  | E2 (w, x, y, z) -> Mk4 (w, x, y, z)
+let _ = let p = f_eq (E1 (0, 0, 0, 0)) in check_eq p
+|} mins mins mins mins mins mins mins mins mins mins mins mins mins mins mins) in
+           ());
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
            let ms = string_of_int max_int in

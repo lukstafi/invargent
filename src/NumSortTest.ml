@@ -107,14 +107,7 @@ let r3_min_int_tests =
       let sb_n, res_n = N.separate_subst empty_q ~bvs ~apply:true input in
       assert_equal ~printer:string_of_int 3 (VarMap.cardinal sb_n);
       assert_equal ~printer:string_of_int 0 (List.length res_n);
-      let output =
-        VarMap.fold (fun v (t, _) phi ->
-            let rhs = match t with
-              | Terms.Alien (Terms.Num_term nt) -> nt
-              | Terms.TVar w -> Lin (1, 1, w)
-              | _ -> assert_failure ("expected numeric binding for " ^ var_str v) in
-            Eq (Lin (1, 1, v), rhs, loc) :: phi)
-          sb_n res_n in
+      let output = NumLogic.sort_of_subst sb_n @ res_n in
       assert_equiv "repivoted substitution" input output);
 
     "R3: native transitive_cl preserves min_int signs without wraparound" >:: (fun () ->
@@ -132,6 +125,63 @@ let r3_min_int_tests =
           let out_n = N.transitive_cl empty_q inp in
           assert_equiv (Printf.sprintf "tcl min_int %d" idx) inp out_n)
         cases);
+
+    "#664: solved_form keeps base overflow contract and disjelim preserves min_int answers" >:: (fun () ->
+      let l = iv "l" and m = iv "m" and n = iv "n" in
+      let min_s = string_of_int min_int and max_s = string_of_int max_int in
+      let check_disj label ~target_vs ~preserve ~param_bvs source =
+        let br = parse_num_formula source in
+        let bvs = VarSet.union target_vs param_bvs in
+        match N.disjelim empty_q ~previous:[] ~target_vs ~preserve ~bvs ~param_bvs
+                ~guess:false ~initstep:false [[], br; [], br] with
+        | Error (exn, _) ->
+          assert_failure (label ^ ": disjelim failed: " ^ Printexc.to_string exn)
+        | Ok (_, _, ans, regions) ->
+          assert_equal ~msg:(label ^ ": projected region count")
+            ~printer:string_of_int 2 (List.length regions);
+          assert_equiv (label ^ ": disjelim answer") br ans in
+      let ijk = vars_of_list [i; j; k] in
+      let ijkl = vars_of_list [i; j; k; l] in
+      check_disj "monomial overflow j = 2 k ∧ i <= min_int * j"
+        ~target_vs:ijk ~preserve:ijk ~param_bvs:VarSet.empty
+        ("j = 2 k ∧ i ≤ " ^ min_s ^ " j");
+      check_disj "constant overflow j = k + 2 ∧ i <= min_int * j"
+        ~target_vs:ijk ~preserve:ijk ~param_bvs:VarSet.empty
+        ("j = k + 2 ∧ i ≤ " ^ min_s ^ " j");
+      check_disj "sign reversal j = -k ∧ i <= min_int * j"
+        ~target_vs:(vars_of_list [i; j]) ~preserve:ijk
+        ~param_bvs:(VarSet.singleton k)
+        ("j = -k ∧ i ≤ " ^ min_s ^ " j");
+      check_disj "residual equation overflow j = 2 k ∧ l + min_int * j = min_int * i"
+        ~target_vs:ijkl ~preserve:ijkl ~param_bvs:VarSet.empty
+        ("j = 2 k ∧ l + " ^ min_s ^ " j = " ^ min_s ^ " i");
+      (* Raw solved_form and separate_subst stay on origin/master's overflow
+         path for fractional residuals, unrelated oversized integers, and
+         overflowing repivots with undirected extrema. *)
+      let assert_solved_overflow label bvs source =
+        let inp = parse_num_formula source in
+        match N.solved_form empty_q ~keep:VarSet.empty ~bvs inp with
+        | _ -> assert_failure (label ^ ": expected int_of_big_int overflow in solved_form")
+        | exception Failure msg when msg = "int_of_big_int" -> () in
+      let x = rv "x" in
+      assert_solved_overflow "fractional residual 1/2 = min_int * x"
+        (VarSet.singleton x) ("1/2 = " ^ min_s ^ " x");
+      assert_solved_overflow "unrelated oversized integer l = 2 k ∧ k = max_int * i"
+        (vars_of_list [i; k; l]) ("l = 2 k ∧ k = " ^ max_s ^ " i");
+      let bvs_ext = vars_of_list [i; j; k; l; m; n] in
+      assert_solved_overflow "undirected Opti min|max(l, m)"
+        bvs_ext ("j = 2 k ∧ i ≤ " ^ min_s ^ " j ∧ l = m + n ∧ min|max(l, m)");
+      assert_solved_overflow "undirected Subopti min||max(l, m)"
+        bvs_ext ("j = 2 k ∧ i ≤ " ^ min_s ^ " j ∧ l = m + n ∧ min||max(l, m)");
+      let assert_sep_overflow label source =
+        let inp = parse_num_formula source in
+        match N.separate_subst empty_q ~keep:VarSet.empty ~apply:true inp with
+        | _ -> assert_failure (label ^ ": expected int_of_big_int overflow")
+        | exception Failure msg when msg = "int_of_big_int" -> () in
+      assert_sep_overflow "fractional residual 1/2 = min_int * x"
+        ("1/2 = " ^ min_s ^ " x");
+      assert_sep_overflow "unrelated oversized integer l = 2 k ∧ k = max_int * i"
+        ("l = 2 k ∧ k = " ^ max_s ^ " i"));
   ]
 
 let r6_integrality_tests =

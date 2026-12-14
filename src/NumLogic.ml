@@ -999,8 +999,13 @@ let frac_of_num k =
 
 let num_fits_int k = source_fraction_opt k <> None
 
+let num_fits_atom k = num_fits_int k || num_fits_int (minus_num k)
+
 let row_fits_int (vars, cst, _) =
   num_fits_int cst && List.for_all (fun (_, c) -> num_fits_int c) vars
+
+let row_fits_atom (vars, cst, _) =
+  num_fits_atom cst && List.for_all (fun (_, c) -> num_fits_atom c) vars
 
 let row_vars_fit_sides (vars, _, _) =
   List.for_all (fun (_, c) -> num_fits_int (abs_num c)) vars
@@ -1013,20 +1018,41 @@ let can_expand_term w = row_fits_int (norm_by_gcd w)
 let row_fits_rhs (vars, cst, loc) =
   row_fits_int (vars, minus_num cst, loc)
 
-let can_expand_w w =
+let norm_by_all_gcd (vars, cst, _ as w) =
+  let num k =
+    Big_int.abs_big_int (Ratio.numerator_ratio (ratio_of_num k)) in
+  let g = List.fold_left
+      (fun acc (_, k) -> Big_int.gcd_big_int acc (num k))
+      (num cst) vars in
+  if Big_int.le_big_int g Big_int.unit_big_int then w
+  else mult (!/1 // num_of_big_int g) w
+
+(* Pivoting on a variable with coefficient -min_int turns an inequality such as
+   [i <= min_int * j] into [j + (1 / 2^62) * i <= 0], whose denominator exceeds
+   [max_int]. Clear denominators only when the gcd-normalized row fails to fit
+   so existing fractional spellings stay unchanged. *)
+let atom_norm_row w =
   let row = norm_by_gcd w in
-  row_fits_int row || row_fits_rhs row
+  if row_fits_atom row then row
+  else
+    let cleared = norm_by_lcd row in
+    let reduced = norm_by_gcd cleared in
+    if row_fits_atom reduced then reduced
+    else norm_by_all_gcd cleared
+
+let can_expand_w w = row_fits_atom (atom_norm_row w)
 
 let orient_expandable_eq w =
-  let row = norm_by_gcd w in
+  let row = atom_norm_row w in
   if row_fits_int row then Some w
   else
     let neg = mult !/(-1) w in
-    let neg_row = norm_by_gcd neg in
+    let neg_row = atom_norm_row neg in
     (* Prefer the established orientation of residual equalities. *)
     if row_fits_int neg_row then Some neg
     else if row_fits_rhs row then Some w
-    else if row_fits_rhs neg_row then Some neg else None
+    else if row_fits_rhs neg_row then Some neg
+    else if row_fits_atom row then Some w else None
 
 let expandable_row ~equ w =
   if equ then orient_expandable_eq w
@@ -1125,15 +1151,23 @@ let expand_cst cst =
 let unexpand_sides ~cmp_v ((lhs, rhs), lc) =
   diff ~cmp_v (flatten_term ~cmp_v lc lhs) (flatten_term ~cmp_v lc rhs)
 
-let expand_atom_row equ (vars, cst, loc as row) =
+let expand_atom_sides (vars, cst, loc) =
+  (* A coefficient of magnitude -min_int fits only with a negative sign:
+     keep coefficients that fit on the left and move the rest to the right. *)
+  let left_vars, right_vars = partition_map (fun (m, c) ->
+      if num_fits_int c then Left (m, c)
+      else Right (m, minus_num c)) vars in
+  let left_cst, right_cst =
+    if num_fits_int cst then cst, !/0 else !/0, minus_num cst in
+  expand_w (left_vars, left_cst, loc), expand_w (right_vars, right_cst, loc)
+
+let expand_atom_row equ (_, _, loc as row) =
   let left, right =
     if row_fits_sides row then expand_sides row
-    else if num_fits_int cst then expand_w row, Cst (0,1)
-    (* The magnitude of min_int fits only with a negative sign. *)
-    else expand_w (vars, !/0, loc), expand_cst (minus_num cst) in
+    else expand_atom_sides row in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
 
-let expand_atom equ w = expand_atom_row equ (norm_by_gcd w)
+let expand_atom equ w = expand_atom_row equ (atom_norm_row w)
 
 let expand_atom_opt equ w =
   map_opt (expandable_row ~equ w) (expand_atom equ)
@@ -2951,7 +2985,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
             linear_atom_kind
               (fun () ->
                  if fits_w then w
-                 else norm_by_gcd (diff ~cmp_v w ([V [v], !/1], !/0, lc)))
+                 else atom_norm_row (diff ~cmp_v w ([V [v], !/1], !/0, lc)))
               atom in
         kind, atom) retained in
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
@@ -2973,7 +3007,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
             else if fits_w' then Linear_eq
             else
               linear_atom_kind
-                (fun () -> norm_by_gcd (diff ~cmp_v w' ([m, !/1], !/0, lc)))
+                (fun () -> atom_norm_row (diff ~cmp_v w' ([m, !/1], !/0, lc)))
                 atom in
           Some (kind, atom)
       else
@@ -2995,7 +3029,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
               if w_has_nonlinear row then Nonlinear_eq
               else
                 linear_atom_kind
-                  (fun () -> if fits_integral then integral else norm_by_gcd row)
+                  (fun () -> if fits_integral then integral else atom_norm_row row)
                   atom in
             Some (kind, atom)) comp_eqs in
   let more_pairs = more_single @ more_comp in

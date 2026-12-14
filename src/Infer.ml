@@ -5443,7 +5443,11 @@ let update_new_ex_types q new_ex_types _sb _sb_chi =
        let extydec =
          ITypConstr (None, ety_n, List.map var_sort pvs, loc) in
        let sb, phi =
-         separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi in
+         try separate_subst ~bvs:(vars_of_list vs) ~apply:true q phi
+         with Failure msg when msg = "int_of_big_int" ->
+           (* Keep an already-writable existential constraint when inlining
+              its equalities would overflow a min_int coefficient. *)
+           VarMap.empty, phi in
        let ty = List.map (subst_typ sb) ty in
        let pvs = List.map
            (fun v -> try fst (VarMap.find v sb) with Not_found -> TVar v)

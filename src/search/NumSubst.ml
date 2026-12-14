@@ -49,9 +49,6 @@ let expand_of_cst_opt lhs rhs cst =
      | Some _ as r -> r
      | None -> left ())
 
-let cst_fits_expand cst =
-  num_fits_int cst || num_fits_int (minus_num cst)
-
 let transitive_cl q cnj =
   let cmp_v = make_cmp q in
   let eqs, ineqs, other =
@@ -60,11 +57,11 @@ let transitive_cl q cnj =
         | Eq (t1, t2, loc) ->
           let (_, _, cst, _ as e1) = unexpand_cst t1 t2 loc in
           let e2 = unexpand_cst t2 t1 loc in
-          let other = if cst_fits_expand cst then other else a :: other in
+          let other = if num_fits_atom cst then other else a :: other in
           e2 :: e1 :: eqs, ineqs, other
         | Leq (t1, t2, loc) ->
           let (_, _, cst, _ as e) = unexpand_cst t1 t2 loc in
-          let other = if cst_fits_expand cst then other else a :: other in
+          let other = if num_fits_atom cst then other else a :: other in
           eqs, e :: ineqs, other
         | a -> eqs, ineqs, a :: other)
       ([], [], []) cnj in

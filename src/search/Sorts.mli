@@ -57,13 +57,13 @@ module Make (L : sig val sorts : Sort.packed list end) : sig
 
   val separate_sep_subst :
     ?avoid:Defs.VarSet.t -> ?keep:Defs.VarSet.t -> ?bvs:Defs.VarSet.t ->
-    ?keep_uni:bool -> apply:bool ->
+    ?keep_uni:bool -> ?keep_on_overflow:bool -> apply:bool ->
     Defs.quant_ops -> Terms.sep_formula ->
     Terms.subst * Terms.formula
 
   val separate_subst :
     ?avoid:Defs.VarSet.t -> ?keep:Defs.VarSet.t -> ?bvs:Defs.VarSet.t ->
-    ?keep_uni:bool -> apply:bool ->
+    ?keep_uni:bool -> ?keep_on_overflow:bool -> apply:bool ->
     Defs.quant_ops -> Terms.formula ->
     Terms.subst * Terms.formula
 
