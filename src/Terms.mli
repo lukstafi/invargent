@@ -590,7 +590,9 @@ val preserving_fresh_ids : (unit -> 'a) -> 'a
 (** {2 Printing} *)
 
 val catches_all : ('a, 'b) clause -> bool
-val pr_export_pat : (bool * string) list -> Format.formatter -> pat -> unit
+val pr_export_pat :
+  ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
+  (bool * string) list -> Format.formatter -> pat -> unit
 val pr_pat : Format.formatter -> pat -> unit
 
 type ('a, 'b) pr_expr_annot =
@@ -612,6 +614,8 @@ val pr_expr :
   ?export_runtime_failure:string ->
   ?branch_result_type:('b -> bool) ->
   ?export_refutation:('b -> (Format.formatter -> unit) option) ->
+  ?export_cons_type:(('a, 'b) expr -> (Format.formatter -> unit) option) ->
+  ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
   (Format.formatter -> ('a, 'b) pr_expr_annot -> unit) ->
   Format.formatter -> ('a, 'b) expr -> unit
 val pr_uexpr : Format.formatter -> uexpr -> unit
