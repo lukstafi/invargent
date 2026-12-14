@@ -36,9 +36,16 @@ With --ablation (for CSVs carrying a strategy column):
   aside.
 Non-`none` `detail` text, live fixtures, `programs.tsv` and rendered reports
 are deliberately outside this mode's parsing.
+
+With --fail-on-diff, exits 1 when any non-timing field, recorded input,
+row membership, column schema, or compared run metadata (`limit`, `limits`,
+`search`, `ablation_mode`, or `--ablation` `strategies`) differs, and exits 0
+when rows agree or differ only in timings. Without --fail-on-diff, a completed
+comparison exits 0.
 """
 import argparse
 import csv
+import sys
 
 import evaluate as ev
 import parity_tally as pt
@@ -322,22 +329,32 @@ def show_changes(left, right, *, ablation=False, ignored_strategies=frozenset())
     print(f"Paired rows: {paired}. Unpaired rows: {unpaired}.")
     print(f"Pairs with input warnings or non-timing differences: {changed}. "
           f"Pairs with timing differences: {timing}.")
-    if (not limits_changed and not search_changed and not ablation_mode_changed
-            and not strategies_changed
-            and changed == unpaired == 0 and left_fields == right_fields):
+    clean = (
+        not limits_changed
+        and not search_changed
+        and not ablation_mode_changed
+        and not strategies_changed
+        and changed == unpaired == 0
+        and left_fields == right_fields
+    )
+    if clean:
         print("Only timings changed." if timing else "No row differences.")
+    return not clean
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--ablation", action="store_true",
                     help="strategy-aware diff for ablation.csv tables")
     ap.add_argument("--ignore-strategies", action="append", default=[],
                     metavar="NAMES",
                     help="comma-separated strategies to set aside (requires --ablation)")
+    ap.add_argument("--fail-on-diff", action="store_true",
+                    help="exit 1 when any non-timing field, input, row set, "
+                         "schema, or compared metadata differs")
     ap.add_argument("baseline")
     ap.add_argument("rerun")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.ignore_strategies and not args.ablation:
         ap.error("--ignore-strategies requires --ablation")
     try:
@@ -354,8 +371,9 @@ def main():
         ap.error("--ablation requires CSVs with a strategy column")
     describe_run("Baseline", args.baseline, runs[0][2])
     describe_run("Rerun", args.rerun, runs[1][2])
-    show_changes(*runs, ablation=args.ablation, ignored_strategies=ignored)
+    has_diff = show_changes(*runs, ablation=args.ablation, ignored_strategies=ignored)
+    return 1 if args.fail_on_diff and has_diff else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

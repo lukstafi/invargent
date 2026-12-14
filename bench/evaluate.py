@@ -106,6 +106,15 @@ against another revision still writes `export_only.csv`); it deliberately
 ignores non-budget hints (`To allow`, `To skip`, `Perhaps some`),
 diagnostic bodies (including mid-line text), and `Strategies reached:` lines.
 
+With --ablation-single-pass, the script runs the same default pass and
+per-strategy / `-no_cycles` / `-disable all` passes once in parallel without
+the serial retry pass on differing cells. It writes `ablation_single_pass.csv`
+(with `signature_sha256` and `# ablation_mode: single-pass`, or
+`single-pass-full` with `--ablation-full`) and writes no `ablation.md`. Both
+`--recheck` and `--ablation-render` refuse single-pass provenance headers so
+its output cannot pass for a rechecked evaluation. Use `bench/compare.py
+--ablation` to compare two single-pass runs.
+
 With --reached-only, the script runs only the default run of each selected
 program with `-no_check -no_verif -no_ml -reached`, prints per-strategy
 reached counts to stderr, and writes reached.csv (program, tier, verdict,
@@ -1879,13 +1888,15 @@ def ablation(rows, args, tc):
                 pairs[(row[0], NO_CYCLES_VARIANT)] = (row, [NO_CYCLES_VARIANT])
             pairs[(row[0], "all")] = (row, ["all"])
         off = run_ablation_jobs(pool, pairs, args, sources)
-    # 3. Run each differing cell once more, alone: the time limit is
-    #    wall-clock, so a loaded machine can turn an answer into a timeout.
+    single_pass = bool(getattr(args, "ablation_single_pass", False))
+    # 3. Unless running in single-pass mode, run each differing cell once more,
+    #    alone: the time limit is wall-clock, so a loaded machine can turn an
+    #    answer into a timeout.
     by_name = {row[0]: row for row in rows}
     cells = {}
     for (name, s), r in off.items():
         outcome = compare(base[name], r)
-        if outcome != "same":
+        if not single_pass and outcome != "same":
             retry = infer_alone(by_name[name], args, [s], sources[name])
             again = compare(base[name], retry)
             if again != outcome:
@@ -1898,7 +1909,60 @@ def ablation(rows, args, tc):
                     )
         cells[(name, s)] = (outcome, r)
     tc = tc + [load_average_line(load_start)]
-    write_ablation(rows, names, base, cells, args, tc, hashes=hashes)
+    if single_pass:
+        write_ablation_single_pass(rows, names, base, cells, args, tc, hashes=hashes)
+    else:
+        write_ablation(rows, names, base, cells, args, tc, hashes=hashes)
+
+
+def write_ablation_single_pass(rows, names, base, cells, args, tc, hashes=None):
+    os.makedirs(args.out, exist_ok=True)
+    if hashes is None:
+        hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
+    mode = "single-pass-full" if args.ablation_full else "single-pass"
+    header = tc + [
+        "strategies: " + ", ".join(names),
+        "ablation_flags: " + " ".join(ABLATION_FLAGS),
+        "ablation_mode: " + mode,
+        "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
+        "single-pass mode (`--ablation-single-pass`): each strategy cell ran once in "
+        "parallel without serial retries; not a rechecked evaluation.",
+        "InvarGenT runs alone, with `-no_check`: the question is what the search "
+        "infers, and the checker's verdicts depend on the machine's load.",
+        "every strategy is switched off on every program (`--ablation-full`)."
+        if args.ablation_full else
+        "a program runs only with the strategies its default run reached; a "
+        "switch the run never read cannot change it. A program whose default "
+        "run times out has no verdict to compare with, and is not ablated.",
+    ]
+    path = os.path.join(args.out, "ablation_single_pass.csv")
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        for l in header:
+            f.write("# " + l + "\n")
+        w = csv.writer(f)
+        w.writerow(list(ABLATION_SINGLE_PASS_COLS))
+        for row in rows:
+            b = base[row[0]]
+            flags = normalize_flags(row[2])
+            fhash = hashes[row[0]]
+            tags = normalize_tags(row[3], program=row[0])
+            w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
+                        b["verdict"], "%.2f" % b["time"],
+                        signature_sha256(b["signature"]),
+                        "reached: " + ("unknown" if b["reached"] is None
+                                       else ",".join(b["reached"])),
+                        format_budget_hints(b["budget_hints"]),
+                        flags, fhash, tags])
+            for s in names + [NO_CYCLES_VARIANT, "all"]:
+                if (row[0], s) in cells:
+                    outcome, r = cells[(row[0], s)]
+                    w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
+                                b["verdict"], "%.2f" % b["time"],
+                                signature_sha256(r["signature"]),
+                                r["detail"],
+                                format_budget_hints(r["budget_hints"]),
+                                flags, fhash, tags])
+    print("Wrote %s" % path, file=sys.stderr)
 
 
 def write_ablation(rows, names, base, cells, args, tc, hashes=None):
@@ -1951,6 +2015,12 @@ ABLATION_REQUIRED_COLS = (
     "baseline", "baseline_time", "detail", "budget_hints",
     "flags", "fixture_sha256", "tags",
 )
+ABLATION_SINGLE_PASS_COLS = (
+    "program", "tier", "strategy", "outcome", "time",
+    "baseline", "baseline_time", "signature_sha256", "detail",
+    "budget_hints", "flags", "fixture_sha256", "tags",
+)
+SINGLE_PASS_ABLATION_MODES = frozenset({"single-pass", "single-pass-full"})
 ABLATION_REQUIRED_META = (
     "invargent", "compiler_sha256", "box", "strategies", "ablation_flags",
     "ablation_mode", "limit",
@@ -2011,7 +2081,12 @@ def verify_ablation_inputs(path, by_name):
                       % (meta["ablation_flags"], cur_ablation_flags))
     ablation_full = False
     if meta.get("ablation_mode"):
-        if meta["ablation_mode"] == "full":
+        if meta["ablation_mode"] in SINGLE_PASS_ABLATION_MODES:
+            errors.append(
+                "single-pass ablation output (%r) cannot be --recheck'd"
+                % meta["ablation_mode"]
+            )
+        elif meta["ablation_mode"] == "full":
             ablation_full = True
         elif meta["ablation_mode"] != "reached":
             errors.append("unrecognized ablation_mode header: %r" % meta["ablation_mode"])
@@ -2430,6 +2505,15 @@ def header_matches_head(header, *, exclude_paths=()):
 def render_ablation(out_dir, header):
     """Write ablation.md from ablation.csv. The header lines name the commit,
     the machine and the limits of the run that wrote the CSV."""
+    try:
+        meta = parse_header_meta(header)
+    except ValueError as e:
+        sys.exit("Cannot render ablation report: %s" % e)
+    if meta.get("ablation_mode") in SINGLE_PASS_ABLATION_MODES:
+        sys.exit(
+            "Cannot --ablation-render single-pass ablation output (%r); "
+            "re-run --ablation instead" % meta["ablation_mode"]
+        )
     # The strategies of the run are those its CSV names; the binary, when
     # built, adds its descriptions and the strategies no program reached.
     try:
@@ -3261,6 +3345,10 @@ def main():
     ap.add_argument("--ablation-full", action="store_true",
                     help="with --ablation, switch every strategy off on every program, "
                     "not only the ones its default run reached")
+    ap.add_argument("--ablation-single-pass", action="store_true",
+                    help="run ablation once in parallel without serial retries on "
+                    "differing cells, writing ablation_single_pass.csv with distinct "
+                    "provenance (not accepted by --recheck or --ablation-render)")
     ap.add_argument("--recheck", action="store_true",
                     help="run each timed-out cell of the ablation.csv in --out again, "
                     "alone, and rewrite the table")
@@ -3273,7 +3361,10 @@ def main():
                     "predictions from the structured diagnostics")
     args = ap.parse_args()
     ablation_mode = (args.ablation or args.ablation_full
+                     or args.ablation_single_pass
                      or args.recheck or args.ablation_render)
+    if args.ablation_single_pass and (args.recheck or args.ablation_render):
+        ap.error("--ablation-single-pass cannot be combined with --recheck or --ablation-render")
     if args.export_only and (ablation_mode or args.reached_only
                              or args.entry == "any" or args.entry_any_render):
         ap.error("--export-only cannot be combined with ablation, reached-only, or entry comparison")
@@ -3325,7 +3416,7 @@ def main():
     if args.ablation_render:
         render_ablation(args.out, ablation_header(args.out))
         return
-    if args.ablation_full:
+    if args.ablation_full or args.ablation_single_pass:
         args.ablation = True
 
     solvers = []
@@ -3356,7 +3447,12 @@ def main():
                        stderr=subprocess.DEVNULL)
     if args.ablation or args.reached_only:
         # The CHC solvers' versions do not matter here; z3 is still recorded in tc.
-        out_files = ("reached.csv",) if args.reached_only else ("ablation.csv", "ablation.md")
+        if args.reached_only:
+            out_files = ("reached.csv",)
+        elif args.ablation_single_pass:
+            out_files = ("ablation_single_pass.csv",)
+        else:
+            out_files = ("ablation.csv", "ablation.md")
         tc = toolchain(exclude_paths=output_artifact_paths(args.out, out_files))
         print("\n".join(tc), file=sys.stderr)
         if args.reached_only:

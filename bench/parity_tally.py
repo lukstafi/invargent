@@ -4,7 +4,10 @@
 Reads the live fixture list, per-fixture compiler flags, `expected_rejections`,
 and `must_decide` from `src/InvarGenTTest.ml` and `bench/programs.tsv` through
 `src/CheckProgramFlags.exe --list`, failing closed on any flag mismatch, unknown
-tag, or malformed suite definition.
+tag, or malformed suite definition. With `--scope examples`, unions that listing
+with every `examples/*.gadt` file on disk so listed fixtures retain their
+`CheckProgramFlags` flags and metadata while unlisted examples run with default
+empty flags (`in_suite=none`, `in_manifest=0`).
 
 For each selected fixture, runs `invargent -no_verif -no_ml` once in a fresh
 temporary directory under the fixture's flags, per-run wall-clock timeout
@@ -16,10 +19,12 @@ empty `old_*` columns so `compare.py` can pair new tallies with archived
 `error` reported as `tool_error`.
 When the checker refutes a fixture listed in `expected_rejections`, the tally
 runs the compiler once more with `-no_check` and records in `new_target_match`
-whether the unchecked signature matches the target. A refuted fixture that is
-not listed, or an undecided one, gets no second run. A tool error in the second
-run keeps the checked verdict, adds the error to `new_detail`, and makes the
-row a `tool_error`.
+whether the unchecked signature matches the target, alongside
+`new_unchecked_signature_sha256` (normalized) and
+`new_unchecked_exact_signature_sha256` (raw `.gadti` bytes). A refuted fixture
+that is not listed, or an undecided one, gets no second run. A tool error in
+the second run keeps the checked verdict, adds the error to `new_detail`, and
+makes the row a `tool_error`.
 
 Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
 `Checker: [undecided]`, legacy `Checker:` verdict headlines, and
@@ -28,7 +33,10 @@ Reads only the process exit status, stdout/stderr (`Checker: [refuted]`,
 `evaluate.checker_failure` to distinguish verdicts from tool errors such as
 missing solvers or broken solver protocols. Compares each accepted signature
 with its target using `evaluate.signature_tokens`, as in `results.csv`'s
-`expected_type`, and hashes signatures after collapsing whitespace.
+`expected_type`, hashes signatures after collapsing whitespace
+(`new_signature_sha256`) and over exact `.gadti` bytes
+(`new_exact_signature_sha256`), and records `reference_target` and
+`reference_sha256` whenever a `.gadti.target` file is read for that verdict.
 A CLI option error is read from stderr alone, and only when stdout is empty:
 OCaml `Arg` reports it before the compiler writes anything to stdout. Every
 stderr line is matched against `Arg`'s three error forms, so a runtime warning
@@ -63,23 +71,37 @@ records written before the case and budget were recorded.
 
 Exits non-zero on tool or input errors (build failure, missing binary/fixture,
 malformed listing, compiler launch failure, CLI option errors, checker solver
-infrastructure failures, or exit 0 without `.gadti`). Whenever `--compiler` or
-`--no-build` is given (any run using a binary this invocation did not build),
-probes `[compiler, "-help"]` before running fixtures and fails closed on
-non-zero exit, timeout, or an advertised `-old_search` or `-new_search` option
-so a dual-search binary (including one whose default is the legacy backend)
-cannot be labeled as `# search: new`; pre-dual-search binaries that predate
-both options are indistinguishable by `-help` alone and lie outside this check.
+infrastructure failures, or exit 0 without `.gadti`). Whenever `--compiler`,
+`--base-compiler`, `--compare-base`, or `--no-build` uses a binary other than a
+freshly built checkout head, probes `[compiler, "-help"]` before running
+fixtures and fails closed on non-zero exit, timeout, or an advertised
+`-old_search` or `-new_search` option so a dual-search binary (including one
+whose default is the legacy backend) cannot be labeled as `# search: new`;
+pre-dual-search binaries that predate both options are indistinguishable by
+`-help` alone and lie outside this check.
+
+With `--compare-base REV`, extracts `REV` with `git archive` into a temporary
+directory, builds its `src/Main.exe` and `src/CheckProgramFlags.exe` there
+without touching the worktree's `_build/`, runs the corpus tally on both `REV`
+and the worktree, writes `base.csv` and `head.csv` (to `--out DIR` when given,
+else a temporary directory), and runs `compare.py --fail-on-diff`. With
+`--base-compiler PATH`, compares a prebuilt baseline compiler against the
+worktree compiler on the worktree's corpus instead. Both modes exit non-zero
+naming each changed or unpaired row when any verdict, interface, input, row
+set, schema, or compared metadata differs, or when either side hits a tool
+error.
 """
 import argparse
 import collections
 import concurrent.futures
 import csv
 import hashlib
+import io
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 
@@ -125,7 +147,15 @@ SUITE_CLASSES = frozenset({
 })
 
 RESULT_FIELDS = (
-    "outcome", "checker_verdict", "rejection_kind", "target_match", "signature_sha256", "detail",
+    "outcome",
+    "checker_verdict",
+    "rejection_kind",
+    "target_match",
+    "signature_sha256",
+    "exact_signature_sha256",
+    "unchecked_signature_sha256",
+    "unchecked_exact_signature_sha256",
+    "detail",
 )
 
 CSV_COLUMNS = (
@@ -140,6 +170,9 @@ CSV_COLUMNS = (
     "old_rejection_kind",
     "old_target_match",
     "old_signature_sha256",
+    "old_exact_signature_sha256",
+    "old_unchecked_signature_sha256",
+    "old_unchecked_exact_signature_sha256",
     "old_detail",
     "old_suite_max_pass_count",
     "old_suite_max_pass_case",
@@ -150,11 +183,16 @@ CSV_COLUMNS = (
     "new_rejection_kind",
     "new_target_match",
     "new_signature_sha256",
+    "new_exact_signature_sha256",
+    "new_unchecked_signature_sha256",
+    "new_unchecked_exact_signature_sha256",
     "new_detail",
     "new_suite_max_pass_count",
     "new_suite_max_pass_case",
     "new_suite_max_pass_budget",
     "new_suite_pass_headroom",
+    "reference_target",
+    "reference_sha256",
     "flags",
     "fixture_sha256",
 )
@@ -354,14 +392,47 @@ def load_fixtures(
     return parse_fixture_listing(stdout)
 
 
-def select_fixtures(fixtures, *, scope="all", programs=None):
-    """Filter fixtures by scope (`all`, `suite`, `manifest`) and optional names."""
+def load_all_example_fixtures(fixtures, *, examples_dir=None):
+    """Union `CheckProgramFlags` fixtures with every `examples/*.gadt` file.
+
+    Listed fixtures keep their suite/manifest status, flags, `expected_rejection`,
+    and `must_decide` from `CheckProgramFlags`. Unlisted `examples/*.gadt` files
+    get default empty flags (`in_suite="none"`, `in_manifest="0"`).
+    """
+    if examples_dir is None:
+        examples_dir = ev.EXAMPLES
+    by_name = {row["program"]: row for row in fixtures}
+    for entry in sorted(os.listdir(examples_dir)):
+        if not entry.endswith(".gadt"):
+            continue
+        full = os.path.join(examples_dir, entry)
+        if not os.path.isfile(full):
+            continue
+        name = entry[:-len(".gadt")]
+        if not name or name != name.strip() or any(ch in name for ch in "\t\r\n"):
+            raise ValueError(f"invalid example filename under {examples_dir}: {entry!r}")
+        if name not in by_name:
+            by_name[name] = {
+                "program": name,
+                "in_suite": "none",
+                "in_manifest": "0",
+                "flags": "",
+                "expected_rejection": "",
+                "must_decide": "0",
+            }
+    return [by_name[name] for name in sorted(by_name)]
+
+
+def select_fixtures(fixtures, *, scope="all", programs=None, examples_dir=None):
+    """Filter fixtures by scope (`all`, `suite`, `manifest`, `examples`) and optional names."""
     if scope == "all":
         scoped = list(fixtures)
     elif scope == "suite":
         scoped = [f for f in fixtures if f["in_suite"] == "active"]
     elif scope == "manifest":
         scoped = [f for f in fixtures if f["in_manifest"] == "1"]
+    elif scope == "examples":
+        scoped = load_all_example_fixtures(fixtures, examples_dir=examples_dir)
     else:
         raise ValueError(f"unknown scope {scope!r}")
     if programs:
@@ -383,7 +454,8 @@ def select_fixtures(fixtures, *, scope="all", programs=None):
     return scoped
 
 
-def classify_run(status, out, signature, flags, target_text, err=""):
+def classify_run(status, out, signature, flags, target_text, err="", *,
+                 raw_signature=None):
     """Classify one CLI invocation's output and optional `.gadti` signature.
 
     `out` is the compiler's stdout and `err` its stderr. `Arg` reports an
@@ -397,6 +469,9 @@ def classify_run(status, out, signature, flags, target_text, err=""):
         "target_match": "",
         "normalized_signature": None,
         "signature_sha256": "",
+        "exact_signature_sha256": "",
+        "unchecked_signature_sha256": "",
+        "unchecked_exact_signature_sha256": "",
         "detail": "",
     }
     if status is None:
@@ -412,6 +487,7 @@ def classify_run(status, out, signature, flags, target_text, err=""):
             base["detail"] = "exit 0 without .gadti output"
             return base
         norm = ev.normalize(signature)
+        sig_bytes = raw_signature if raw_signature is not None else signature.encode("utf-8")
         base["outcome"] = "accepts"
         if "-no_check" not in flags:
             base["checker_verdict"] = "accepted"
@@ -422,6 +498,7 @@ def classify_run(status, out, signature, flags, target_text, err=""):
                                     ev.signature_tokens(target_text) else "no")
         base["normalized_signature"] = norm
         base["signature_sha256"] = ev.signature_sha256(norm)
+        base["exact_signature_sha256"] = hashlib.sha256(sig_bytes).hexdigest()
         return base
 
     option_error = None if out.strip() else next(
@@ -463,19 +540,26 @@ def run_single(compiler, name, raw_bytes, flags, check_timeout, infer_timeout, e
         )
         status, out, err, _ = ev.run_split(cmd, infer_timeout, cwd=work)
         gadti_path = os.path.join(work, name + ".gadti")
-        signature = ev.read_text(gadti_path, newline="") if os.path.exists(gadti_path) else None
+        if os.path.exists(gadti_path):
+            with open(gadti_path, "rb") as f:
+                raw_signature = f.read()
+            signature = raw_signature.decode("utf-8")
+        else:
+            raw_signature = None
+            signature = None
     return classify_run(
-        status, out, signature, list(flags) + list(extra_flags), target_text, err=err,
+        status, out, signature, list(flags) + list(extra_flags), target_text,
+        err=err, raw_signature=raw_signature,
     )
 
 
-def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
-                           target_text):
-    """Compare a refuted fixture's unchecked signature with its target.
+def unchecked_rerun(compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
+                    target_text):
+    """Compare a refuted fixture's unchecked signature with its target and hash it.
 
-    Returns the `target_match` of a `-no_check` run, or `no answer: <outcome>`
-    when that run does not accept, and the run's error detail, or None when
-    it raised no tool error.
+    Returns `(target_match, normalized_sha256, exact_sha256, error, accepted)`.
+    When the `-no_check` run does not accept, `target_match` is
+    `no answer: <outcome>` and the signature hashes are blank.
     """
     res = run_single(
         compiler, name, raw_bytes, flags, check_timeout, infer_timeout,
@@ -483,8 +567,14 @@ def unchecked_target_match(compiler, name, raw_bytes, flags, check_timeout, infe
     )
     error = (res["detail"] or "tool error") if res["outcome"] == "error" else None
     if res["outcome"] != "accepts":
-        return "no answer: " + res["outcome"], error
-    return res["target_match"], error
+        return "no answer: " + res["outcome"], "", "", error, False
+    return (
+        res["target_match"],
+        res["signature_sha256"],
+        res["exact_signature_sha256"],
+        error,
+        True,
+    )
 
 
 def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, examples_dir=None):
@@ -497,21 +587,42 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
         raw_bytes = f.read()
     fhash = hashlib.sha256(raw_bytes).hexdigest()
     target_path = os.path.join(examples_dir, name + ".gadti.target")
-    target_text = ev.read_text(target_path, newline="") if os.path.exists(target_path) else None
+    if os.path.exists(target_path):
+        with open(target_path, "rb") as f:
+            target_bytes = f.read()
+        target_text = target_bytes.decode("utf-8")
+        target_name = os.path.basename(target_path)
+        target_digest = hashlib.sha256(target_bytes).hexdigest()
+    else:
+        target_bytes = None
+        target_text = None
+        target_name = ""
+        target_digest = ""
     flags_str = fixture["flags"]
     flags = flags_str.split() if flags_str else []
     eff_check_timeout = 0 if fixture["must_decide"] == "1" else check_timeout
 
     rerun_error = False
+    used_target = False
     res = run_single(
         compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
         (), target_text,
     )
+    if res["outcome"] == "accepts" and target_bytes is not None:
+        used_target = True
     if fixture["expected_rejection"] and res["outcome"] == "checker_refuted":
-        res["target_match"], error = unchecked_target_match(
+        (
+            res["target_match"],
+            res["unchecked_signature_sha256"],
+            res["unchecked_exact_signature_sha256"],
+            error,
+            unchecked_accepted,
+        ) = unchecked_rerun(
             compiler, name, raw_bytes, flags, eff_check_timeout, infer_timeout,
             target_text,
         )
+        if unchecked_accepted and target_bytes is not None:
+            used_target = True
         if error is not None:
             # The checked verdict stands; the rerun's tool error fails the tally.
             res["detail"] = f"{res['detail']}; -no_check rerun: {error}"[:320]
@@ -527,6 +638,8 @@ def run_fixture_pair(fixture, *, compiler, infer_timeout, check_timeout, example
         "expected_rejection": fixture["expected_rejection"],
         "must_decide": fixture["must_decide"],
         "outcome": outcome,
+        "reference_target": target_name if used_target else "",
+        "reference_sha256": target_digest if used_target else "",
         "flags": flags_str,
         "fixture_sha256": fhash,
     }
@@ -540,12 +653,19 @@ def format_summary(rows, *, scope="all"):
     """Format human-readable corpus tally counts for stdout."""
     counts = collections.Counter(r["outcome"] for r in rows)
     suite_counts = collections.Counter(r["in_suite"] for r in rows)
+    manifest_only = [r for r in rows if r["in_suite"] == "none" and r["in_manifest"] == "1"]
+    unlisted = [r for r in rows if r["in_suite"] == "none" and r["in_manifest"] == "0"]
     lines = []
     parts = [f"{len(rows)} fixtures"]
     if scope == "all":
         parts.append(
             f"active={suite_counts['active']}, todo={suite_counts['todo']}, "
-            f"manifest_only={suite_counts['none']}"
+            f"manifest_only={len(manifest_only)}"
+        )
+    elif scope == "examples":
+        parts.append(
+            f"active={suite_counts['active']}, todo={suite_counts['todo']}, "
+            f"manifest_only={len(manifest_only)}, unlisted={len(unlisted)}"
         )
     else:
         parts.append(f"scope={scope}")
@@ -572,13 +692,15 @@ def format_summary(rows, *, scope="all"):
         detail = ", ".join(f"{m}={tm[m]}" for m in sorted(tm)) or "none"
         lines.append(f"  new: {detail} ({len(refuted)} refuted)")
 
-    if scope == "all":
-        subsets = (
+    if scope in ("all", "examples"):
+        subsets = [
             ("active suite", [r for r in rows if r["in_suite"] == "active"]),
             ("todo", [r for r in rows if r["in_suite"] == "todo"]),
-            ("manifest_only", [r for r in rows if r["in_suite"] == "none"]),
-            ("manifest (programs.tsv)", [r for r in rows if r["in_manifest"] == "1"]),
-        )
+            ("manifest_only", manifest_only),
+        ]
+        if scope == "examples":
+            subsets.append(("unlisted", unlisted))
+        subsets.append(("manifest (programs.tsv)", [r for r in rows if r["in_manifest"] == "1"]))
         lines.append("By subset:")
         for label, sub in subsets:
             if not sub:
@@ -633,11 +755,11 @@ def check_single_search_compiler(compiler):
 
 
 def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
-                             *, examples_dir=None):
+                             *, examples_dir=None, extra_inputs=()):
     """Return the tally input or protected tree aliased by `out_path`, or None."""
     if examples_dir is None:
         examples_dir = ev.EXAMPLES
-    inputs = list(suite_pass_counts)
+    inputs = list(suite_pass_counts) + list(extra_inputs)
     for fixture in selected:
         name = fixture["program"]
         inputs.append(os.path.join(examples_dir, name + ".gadt"))
@@ -659,6 +781,238 @@ def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
     )
 
 
+def resolve_git_commit(rev, *, repo_root=None):
+    """Resolve `rev` to a 40-hex commit SHA in `repo_root`."""
+    if repo_root is None:
+        repo_root = ev.ROOT
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{rev}^{{commit}}"],
+        cwd=repo_root,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        detail = ev.decode_output(proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"cannot resolve git revision {rev!r}: {detail}")
+    return ev.decode_output(proc.stdout).strip()
+
+
+def extract_git_revision(commit_sha, dest_dir, *, repo_root=None):
+    """Extract `commit_sha` via `git archive` into `dest_dir`."""
+    if repo_root is None:
+        repo_root = ev.ROOT
+    proc = subprocess.run(
+        ["git", "archive", "--format=tar", commit_sha],
+        cwd=repo_root,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        detail = ev.decode_output(proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"git archive failed for {commit_sha}: {detail}")
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as archive:
+        if hasattr(tarfile, "data_filter"):
+            archive.extractall(dest_dir, filter="data")
+        else:
+            archive.extractall(dest_dir)
+
+
+def build_base_tree(base_src):
+    """Build `src/Main.exe` and `src/CheckProgramFlags.exe` in an extracted base tree."""
+    build_dir = os.path.join(base_src, "_build")
+    proc = subprocess.run(
+        [
+            "dune", "build",
+            "--root", base_src,
+            "--build-dir", build_dir,
+            "src/CheckProgramFlags.exe",
+            "src/Main.exe",
+        ],
+        cwd=base_src,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        detail = ev.decode_output(proc.stderr or proc.stdout).strip()
+        tail = "\n".join(detail.splitlines()[-10:]) if detail else f"exit {proc.returncode}"
+        raise RuntimeError(f"dune build failed for base revision: {tail}")
+    return (
+        os.path.join(build_dir, "default", "src", "Main.exe"),
+        os.path.join(build_dir, "default", "src", "CheckProgramFlags.exe"),
+    )
+
+
+def run_tally(selected, *, compiler, infer_timeout, check_timeout, jobs,
+              examples_dir=None, pass_counts=None):
+    """Execute the compiler on `selected` fixtures and return ordered CSV rows."""
+    if pass_counts is None:
+        pass_counts = {}
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(
+                run_fixture_pair,
+                f,
+                compiler=compiler,
+                infer_timeout=infer_timeout,
+                check_timeout=check_timeout,
+                examples_dir=examples_dir,
+            ): f["program"]
+            for f in selected
+        }
+        for fut in concurrent.futures.as_completed(futures):
+            name = futures[fut]
+            results[name] = fut.result()
+    ordered = [results[f["program"]] for f in selected]
+    for row in ordered:
+        for column, value in suite_pass_cells(None).items():
+            row[f"old_suite_{column}"] = value
+        entry = pass_counts.get(("new", row["program"]))
+        for column, value in suite_pass_cells(entry).items():
+            row[f"new_suite_{column}"] = value
+    return ordered
+
+
+def _check_missing_examples(selected, examples_dir):
+    missing = [
+        f["program"] for f in selected
+        if not os.path.exists(os.path.join(examples_dir, f["program"] + ".gadt"))
+    ]
+    if missing:
+        raise RuntimeError(
+            f"missing fixture file(s) under {examples_dir}: {', '.join(missing)}"
+        )
+
+
+def _run_compare_mode(args, head_compiler, head_selected):
+    """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
+    base_compiler_arg = os.path.abspath(args.base_compiler) if args.base_compiler else None
+    if base_compiler_arg is not None:
+        if not os.path.exists(base_compiler_arg):
+            print(f"error: base compiler executable not found: {base_compiler_arg}",
+                  file=sys.stderr)
+            return 1
+        try:
+            check_single_search_compiler(base_compiler_arg)
+        except (OSError, RuntimeError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+
+    base_sha = None
+    if args.compare_base is not None:
+        try:
+            base_sha = resolve_git_commit(args.compare_base)
+        except (OSError, RuntimeError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+
+    extra_inputs = (base_compiler_arg,) if base_compiler_arg else ()
+    if args.out:
+        out_base = os.path.join(args.out, "base.csv")
+        out_head = os.path.join(args.out, "head.csv")
+        for out_path in (out_base, out_head):
+            collision = find_out_input_collision(
+                out_path, head_selected, (), head_compiler,
+                extra_inputs=extra_inputs,
+            )
+            if collision is not None:
+                print(
+                    f"error: --out {args.out} ({out_path}) aliases tally input {collision}",
+                    file=sys.stderr,
+                )
+                return 1
+
+    with tempfile.TemporaryDirectory(prefix="invargent-compare-base-") as tmp_dir:
+        out_dir = args.out if args.out else os.path.join(tmp_dir, "csv")
+        base_csv = os.path.join(out_dir, "base.csv")
+        head_csv = os.path.join(out_dir, "head.csv")
+        exclude_paths = (base_csv, head_csv) if args.out else ()
+
+        if base_sha is not None:
+            base_src = os.path.join(tmp_dir, "base-src")
+            os.makedirs(base_src)
+            try:
+                extract_git_revision(base_sha, base_src)
+                base_compiler, base_check_flags = build_base_tree(base_src)
+                if not os.path.exists(base_compiler):
+                    raise RuntimeError(f"base compiler executable not found: {base_compiler}")
+                check_single_search_compiler(base_compiler)
+                base_examples = os.path.join(base_src, "examples")
+                base_all = load_fixtures(
+                    check_flags_exe=base_check_flags,
+                    suite_path=os.path.join(base_src, "src", "InvarGenTTest.ml"),
+                    manifest_path=os.path.join(base_src, "bench", "programs.tsv"),
+                )
+                base_selected = select_fixtures(
+                    base_all, scope=args.scope, programs=args.programs,
+                    examples_dir=base_examples,
+                )
+                _check_missing_examples(base_selected, base_examples)
+            except (OSError, ValueError, RuntimeError) as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+            base_revision = base_sha
+        else:
+            base_compiler = base_compiler_arg
+            base_examples = ev.EXAMPLES
+            base_selected = head_selected
+            base_revision = "unknown (external --base-compiler)"
+
+        limits = limits_header(args.infer_timeout, args.check_timeout)
+        base_tc = ev.toolchain(None, compiler=base_compiler, revision=base_revision,
+                               exclude_paths=exclude_paths)
+        base_header = base_tc + [f"scope: {args.scope}", "search: new", limits]
+
+        head_revision = "unknown (external --compiler)" if args.compiler else None
+        head_tc = ev.toolchain(None, compiler=head_compiler, revision=head_revision,
+                               exclude_paths=exclude_paths)
+        head_header = head_tc + [f"scope: {args.scope}", "search: new", limits]
+
+        try:
+            base_rows = run_tally(
+                base_selected,
+                compiler=base_compiler,
+                infer_timeout=args.infer_timeout,
+                check_timeout=args.check_timeout,
+                jobs=args.jobs,
+                examples_dir=base_examples,
+            )
+            head_rows = run_tally(
+                head_selected,
+                compiler=head_compiler,
+                infer_timeout=args.infer_timeout,
+                check_timeout=args.check_timeout,
+                jobs=args.jobs,
+                examples_dir=ev.EXAMPLES,
+            )
+            write_csv(base_csv, base_rows, base_header)
+            write_csv(head_csv, head_rows, head_header)
+        except OSError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+
+        if args.out:
+            print(f"Wrote {base_csv}", file=sys.stderr)
+            print(f"Wrote {head_csv}", file=sys.stderr)
+
+        # Lazy import avoids circular import since compare.py imports parity_tally.
+        import compare as cmp_mod  # noqa: E402
+        cmp_rc = cmp_mod.main(["--fail-on-diff", base_csv, head_csv])
+
+    base_errors = [r["program"] for r in base_rows if r["outcome"] == "tool_error"]
+    head_errors = [r["program"] for r in head_rows if r["outcome"] == "tool_error"]
+    if base_errors:
+        print(
+            f"error: tool error on base fixture(s): {', '.join(base_errors)}",
+            file=sys.stderr,
+        )
+    if head_errors:
+        print(
+            f"error: tool error on head fixture(s): {', '.join(head_errors)}",
+            file=sys.stderr,
+        )
+    if base_errors or head_errors:
+        return 1
+    return cmp_rc
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["classify-suite"]:
@@ -671,15 +1025,17 @@ def main(argv=None):
     )
     ap.add_argument(
         "--scope",
-        choices=("all", "suite", "manifest"),
+        choices=("all", "suite", "manifest", "examples"),
         default="all",
         help="fixture set to run: all (suite union manifest, default), "
-             "suite (active InvarGenTTest fixtures), or manifest (programs.tsv)",
+             "suite (active InvarGenTTest fixtures), manifest (programs.tsv), "
+             "or examples (every examples/*.gadt, keeping CheckProgramFlags flags)",
     )
     ap.add_argument(
         "--out",
-        metavar="CSV_PATH",
-        help="optional path to write the per-fixture CSV (pairable by compare.py)",
+        metavar="PATH",
+        help="CSV file path in single-run mode, or output directory for base.csv "
+             "and head.csv with --compare-base / --base-compiler",
     )
     ap.add_argument(
         "--suite-pass-counts",
@@ -687,6 +1043,18 @@ def main(argv=None):
         default=[],
         metavar="PATH",
         help="read pass counts from a file written by the test suite (repeatable)",
+    )
+    ap.add_argument(
+        "--compare-base",
+        metavar="REV",
+        help="extract and build git revision REV, run the selected scope on REV "
+             "and the worktree, and fail if compare.py --fail-on-diff finds changes",
+    )
+    ap.add_argument(
+        "--base-compiler",
+        metavar="PATH",
+        help="compare a prebuilt baseline compiler against the worktree compiler "
+             "(or --compiler) on the worktree's corpus with compare.py --fail-on-diff",
     )
     ap.add_argument(
         "--compiler",
@@ -723,8 +1091,17 @@ def main(argv=None):
         ap.error("--infer-timeout must be at least 1")
     if args.check_timeout < 0:
         ap.error("--check-timeout must be non-negative")
-    if args.out and os.path.isdir(args.out):
-        ap.error(f"--out must be a file path, not a directory: {args.out}")
+    compare_mode = args.compare_base is not None or args.base_compiler is not None
+    if args.compare_base is not None and args.base_compiler is not None:
+        ap.error("--compare-base and --base-compiler are mutually exclusive")
+    if compare_mode and args.suite_pass_counts:
+        ap.error("--suite-pass-counts cannot be combined with --compare-base or --base-compiler")
+    if compare_mode:
+        if args.out and (os.path.exists(args.out) or os.path.islink(args.out)) and not os.path.isdir(args.out):
+            ap.error(f"--out must be a directory path in compare mode: {args.out}")
+    else:
+        if args.out and os.path.isdir(args.out):
+            ap.error(f"--out must be a file path, not a directory: {args.out}")
 
     compiler = os.path.abspath(args.compiler) if args.compiler else ev.EXE
     if not args.no_build:
@@ -754,16 +1131,21 @@ def main(argv=None):
         print(f"error: {e}", file=sys.stderr)
         return 1
 
-    missing = [
-        f["program"] for f in selected
-        if not os.path.exists(os.path.join(ev.EXAMPLES, f["program"] + ".gadt"))
-    ]
-    if missing:
-        print(
-            f"error: missing fixture file(s) under examples/: {', '.join(missing)}",
-            file=sys.stderr,
-        )
+    try:
+        _check_missing_examples(selected, ev.EXAMPLES)
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 1
+
+    if args.compiler or args.no_build:
+        try:
+            check_single_search_compiler(compiler)
+        except (OSError, RuntimeError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+
+    if compare_mode:
+        return _run_compare_mode(args, compiler, selected)
 
     if args.out:
         collision = find_out_input_collision(
@@ -776,13 +1158,6 @@ def main(argv=None):
             )
             return 1
 
-    if args.compiler or args.no_build:
-        try:
-            check_single_search_compiler(compiler)
-        except (OSError, RuntimeError) as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 1
-
     revision = "unknown (external --compiler)" if args.compiler else None
     exclude_paths = (args.out,) if args.out else ()
     tc = ev.toolchain(None, compiler=compiler, revision=revision,
@@ -793,33 +1168,20 @@ def main(argv=None):
         limits_header(args.infer_timeout, args.check_timeout),
     ]
 
-    results = {}
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futures = {
-                pool.submit(
-                    run_fixture_pair,
-                    f,
-                    compiler=compiler,
-                    infer_timeout=args.infer_timeout,
-                    check_timeout=args.check_timeout,
-                ): f["program"]
-                for f in selected
-            }
-            for fut in concurrent.futures.as_completed(futures):
-                name = futures[fut]
-                results[name] = fut.result()
+        ordered = run_tally(
+            selected,
+            compiler=compiler,
+            infer_timeout=args.infer_timeout,
+            check_timeout=args.check_timeout,
+            jobs=args.jobs,
+            examples_dir=ev.EXAMPLES,
+            pass_counts=pass_counts,
+        )
     except OSError as e:
         print(f"error: failed running compiler: {e}", file=sys.stderr)
         return 1
 
-    ordered = [results[f["program"]] for f in selected]
-    for row in ordered:
-        for column, value in suite_pass_cells(None).items():
-            row[f"old_suite_{column}"] = value
-        entry = pass_counts.get(("new", row["program"]))
-        for column, value in suite_pass_cells(entry).items():
-            row[f"new_suite_{column}"] = value
     if args.out:
         try:
             write_csv(args.out, ordered, header_lines)
