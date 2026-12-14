@@ -172,19 +172,17 @@ def parse_gadt_atoms(atoms_text, mk_var):
 def check_two_clients(sort_name, mk_var):
     pre_text, post_text = parse_two_client_source()
 
-    i, n, x, l = map(mk_var, ("i", "n", "x", "l"))
-    written_adm = z3.And(0 <= i, i <= 1, 2 <= n, 0 <= x, x <= n, z3.Or(x <= 0, 1 - i <= 0))
-    written_open = z3.And(0 <= l, l <= i, z3.Or(x + l - n <= 0, n - x <= 0))
-    check_unsat([parse_gadt_atoms(pre_text, mk_var) != written_adm],
-                f"{sort_name}: written precondition matches interior_result_key.gadt")
-    check_unsat([parse_gadt_atoms(post_text, mk_var) != written_open],
-                f"{sort_name}: written postcondition matches interior_result_key.gadt")
-
     def adm(f, w, k):
         return z3.And(0 <= f, f <= 1, 2 <= w, 0 <= k, k <= w, z3.Or(k <= 0, 1 - f <= 0))
 
     def opening(f, w, k, r):
         return z3.And(0 <= r, r <= f, z3.Or(k + r <= w, w <= k))
+
+    i, n, x, l = map(mk_var, ("i", "n", "x", "l"))
+    check_unsat([parse_gadt_atoms(pre_text, mk_var) != adm(i, n, x)],
+                f"{sort_name}: written precondition matches adm")
+    check_unsat([parse_gadt_atoms(post_text, mk_var) != opening(i, n, x, l)],
+                f"{sort_name}: written postcondition matches opening")
 
     f1, n1, k1, r1 = map(mk_var, ("f1", "n1", "k1", "r1"))
     f2, n2, k2, r2 = map(mk_var, ("f2", "n2", "k2", "r2"))
