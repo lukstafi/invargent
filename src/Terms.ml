@@ -58,6 +58,27 @@ let init_types = cnames_of_list
     [tuple; numtype; integertype; CNam "Int"; CNam "Float"; CNam "Bytes"; CNam "Char";
      booltype; stringtype; CNam "Array"]
 
+(* Array has no fixed index signature in source programs (both [Array : type]
+   and [Array : type * int] are used, and the OCaml export omits a constructorless
+   [datatype Array]), so allow one [datatype]/[type = ..] declaration for it while
+   still refusing [external type Array] and any second declaration. *)
+let check_type_name ?(prim=false) declared name loc =
+  let refuse msg = raise (Report_toplevel (msg, Some loc)) in
+  match name with
+  | Extype _ -> ()
+  | CNam n ->
+    match Hashtbl.find_opt declared name with
+    | Some (first, _) ->
+      let where = if first = dummy_loc then "" else Format.asprintf " at %a" pr_loc_span first in
+      refuse (Printf.sprintf "Cannot declare type %s: %s is already declared%s" n n where)
+    | None ->
+      if CNames.mem name init_types && (prim || name <> CNam "Array") then
+        refuse (Printf.sprintf "Cannot declare type %s: %s is a built-in type" n n)
+
+let declare_type ?(prim=false) declared name loc data =
+  check_type_name ~prim declared name loc;
+  Hashtbl.replace declared name (loc, data)
+
 type lc = loc
 
 type pat =
@@ -80,6 +101,61 @@ let rec pat_vars acc = function
   | PAnd (p1, p2, _) -> pat_vars (pat_vars acc p1) p2
   | PCons (_, args, _) -> List.fold_left pat_vars acc args
 
+let resolve_field_split_var name pat =
+  let hits = ref [] in
+  let rec walk ~in_cns ~in_as_rhs = function
+    | Zero | One _ -> ()
+    | PVar (x, loc) ->
+      if x = name then hits := (loc, in_cns, in_as_rhs) :: !hits
+    | PAnd (p1, p2, _) ->
+      walk ~in_cns ~in_as_rhs p1;
+      walk ~in_cns ~in_as_rhs:true p2
+    | PCons (_, args, _) ->
+      List.iter (walk ~in_cns:true ~in_as_rhs) args in
+  walk ~in_cns:false ~in_as_rhs:false pat;
+  match !hits with
+  | [] ->
+    Error ("cannot split field " ^ name ^ ": binder is not bound by this arm's pattern")
+  | _ :: _ :: _ ->
+    Error ("cannot split field " ^ name ^ ": binder appears more than once in this arm's pattern")
+  | [(loc, in_cns, in_as_rhs)] ->
+    if in_as_rhs then
+      Error ("cannot split field " ^ name ^ ": binder is on the right-hand side of an as-pattern")
+    else if not in_cns then
+      Error ("cannot split field " ^ name
+             ^ ": binder is at the root of the pattern; use match ... with ? or function ? to split the whole scrutinee")
+    else Ok loc
+
+let rec replace_pat_var target_loc replacement = function
+  | PVar (_, loc) when loc = target_loc -> replacement
+  | (Zero | One _ | PVar _) as p -> p
+  | PAnd (p1, p2, loc) ->
+    PAnd (replace_pat_var target_loc replacement p1,
+          replace_pat_var target_loc replacement p2, loc)
+  | PCons (k, args, loc) ->
+    PCons (k, List.map (replace_pat_var target_loc replacement) args, loc)
+
+let prune_pat_to_var target_loc pat =
+  let rec contains = function
+    | PVar (_, loc) -> loc = target_loc
+    | Zero | One _ -> false
+    | PAnd (p1, p2, _) -> contains p1 || contains p2
+    | PCons (_, args, _) -> List.exists contains args in
+  let rec prune = function
+    | PVar (_, loc) as p when loc = target_loc -> p
+    | Zero | One _ | PVar _ -> One dummy_loc
+    | PAnd (p1, p2, loc) ->
+      let c1 = contains p1 and c2 = contains p2 in
+      if c1 && c2 then PAnd (prune p1, prune p2, loc)
+      else if c1 then prune p1
+      else if c2 then prune p2
+      else One dummy_loc
+    | PCons (k, args, loc) ->
+      if List.exists contains args then
+        PCons (k, List.map (fun a -> if contains a then prune a else One dummy_loc) args, loc)
+      else One dummy_loc in
+  prune pat
+
 type guard_hole_kind =
 | Guard_if
 | Guard_eif
@@ -87,7 +163,8 @@ type guard_hole_kind =
 
 type hole_request =
 | Fill
-| Cases of loc
+| Cases of lc
+| Field_split of string * lc * lc * lc option
 | Guard of guard_hole_kind
 
 type ('a, 'b) expr =
@@ -271,9 +348,12 @@ let rec expr_uses_var name = function
 let expr_holes ?(filter = fun _ -> true) e =
   let rec aux acc = function
     | Hole (req, loc) -> if filter req then loc :: acc else acc
-    | App ((Lam (_, [One _, [], Hole (Cases _ as req, q)], _)
-           | ExLam (_, [One _, [], Hole (Cases _ as req, q)], _)), scrut, _) ->
-      (* Visit the scrutinee before the split's [?] to keep source order. *)
+    | App ((Lam (_, [One _, [], Hole (Cases whole as req, q)], _)
+           | ExLam (_, [One _, [], Hole (Cases whole as req, q)], _)), scrut, loc)
+      when whole = loc ->
+      (* Visit the scrutinee before an explicit match split's [?] to keep
+         source order; an applied [(function ?) arg] has [whole <> loc] and
+         falls through to [App], visiting [?] before [arg]. *)
       let acc = aux acc scrut in
       if filter req then q :: acc else acc
     | Var _ | Num _ | String _ | AssertFalse _ -> acc
@@ -1039,6 +1119,24 @@ let struct_item_holes ?filter = function
   | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _
   | PrimVal _ -> []
 
+let check_unattached_field_splits items =
+  let first_name = ref None in
+  let filter = function
+    | Field_split (name, _, arm_loc, _) when arm_loc = dummy_loc ->
+      if !first_name = None then first_name := Some name;
+      true
+    | _ -> false in
+  List.iter (fun item ->
+      match struct_item_holes ~filter item with
+      | [] -> ()
+      | q_loc :: _ ->
+        let name = Option.value ~default:"" !first_name in
+        raise (Report_toplevel
+                 ("field split ?[" ^ name
+                  ^ "] must be the entire body of a match, ematch, function, or efunction arm",
+                  Some q_loc)))
+    items
+
 (** {2 Witnesses}
 
     A witness is the search's choice for a variable that the plain typing
@@ -1076,16 +1174,19 @@ type package_witness =
   | WIfLt of NumDefs.term * NumDefs.term * NumDefs.term * NumDefs.term
 
 (** The choices of the search in one toplevel definition: which package
-    each [let ... in] opens, the parameters of an opened package, and the
-    witnesses at uses of variables, keyed by the name and location of the
-    use. *)
+    each [let ... in] opens, the parameters of an opened package, the
+    witnesses at uses of variables or constructors keyed by name and
+    location, and the witnesses for free order or lattice variables
+    introduced at local [let rec] definitions keyed by bound name and
+    definition location. *)
 type choices = {
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
   uses : ((string * loc) * (witness list * wrefs)) list;
+  definitions : ((string * loc) * (witness list * wrefs)) list;
 }
 
-let no_choices = { opened = []; packages = []; uses = [] }
+let no_choices = { opened = []; packages = []; uses = []; definitions = [] }
 
 let var_of_typ = function
   | TVar v
@@ -1111,6 +1212,7 @@ let letrec_scope ~in_scope (vs, phi, ty) =
 
 type letrec_binding = {
   lr_witnesses : var_name list;
+  lr_witness_sb : hvsubst;
   lr_ren_e2 : hvsubst;
   lr_ren_def : hvsubst;
   lr_sch : typ_scheme;
@@ -1121,15 +1223,15 @@ type letrec_binding = {
 
 let letrec_bind ~renaming ren ((vs, phi, ty) as sch) =
   let outer, vs_set = letrec_scope ~in_scope:(fun v -> VarMap.mem v ren) sch in
-  let lr_witnesses, witness_sb = renaming (VarSet.elements outer) in
-  let lr_ren_e2 = VarMap.union (fun _ v _ -> Some v) witness_sb ren in
+  let lr_witnesses, lr_witness_sb = renaming (VarSet.elements outer) in
+  let lr_ren_e2 = VarMap.union (fun _ v _ -> Some v) lr_witness_sb ren in
   let ren_free = VarMap.filter (fun v _ -> not (VarSet.mem v vs_set)) lr_ren_e2 in
   let lr_sch = vs, hvsubst_formula ren_free phi, hvsubst_typ ren_free ty in
   let lr_ws, own = renaming vs in
   let lr_ren_def = VarMap.union (fun _ v _ -> Some v) own lr_ren_e2 in
   let lr_phi_def = hvsubst_formula lr_ren_def phi in
   let lr_ty_def = hvsubst_typ lr_ren_def ty in
-  { lr_witnesses; lr_ren_e2; lr_ren_def; lr_sch; lr_ws; lr_phi_def; lr_ty_def }
+  { lr_witnesses; lr_witness_sb; lr_ren_e2; lr_ren_def; lr_sch; lr_ws; lr_phi_def; lr_ty_def }
 
 type annot_item =
 | IOrderDecl of string option * string list list * loc
@@ -1210,24 +1312,27 @@ let catches_all = function
   | (PVar _ | One _), [], _ -> true
   | _ -> false
 
-let pattern_printers name =
+let pattern_printers ?(export_pat_type = fun _ -> None) name =
   let rec pr_pat ppf = function
     | Zero -> fprintf ppf "%s" "!"
     | One _ -> fprintf ppf "%s" "_"
     | PVar (x, _) -> fprintf ppf "%s" x
     | PAnd (pat1, pat2, _) ->
         fprintf ppf "@[<2>%a@ as@ %a@]"
-        pr_pat pat1 pr_more_pat pat2
+        pr_more_pat pat1 pr_more_pat pat2
     | PCons (CNam "Tuple", pats, _) ->
       fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," ~pr_hd:pr_pat pr_more_pat) pats
-    | PCons (x, [], _) ->
-        fprintf ppf "%s" (name x)
-    | PCons (x, [pat], _) ->
-        fprintf ppf "@[<2>%s@ %a@]" (name x) pr_one_pat pat
-    | PCons (x, pats, _) ->
-        fprintf ppf "@[<2>%s@ (%a)@]" (name x)
-        (pr_sep_list "," ~pr_hd:pr_pat pr_more_pat) pats
+        (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
+    | PCons (x, pats, _) as p ->
+      let pr_bare ppf = match pats with
+        | [] -> fprintf ppf "%s" (name x)
+        | [pat] -> fprintf ppf "@[<2>%s@ %a@]" (name x) pr_one_pat pat
+        | pats ->
+          fprintf ppf "@[<2>%s@ (%a)@]" (name x)
+            (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats in
+      (match export_pat_type p with
+       | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
+       | None -> pr_bare ppf)
 
   and pr_more_pat ppf = function
     | PAnd _ as p ->
@@ -1240,9 +1345,9 @@ let pattern_printers name =
     | PVar (x, _) -> fprintf ppf "%s" x
     | PCons (CNam "Tuple", pats, _) ->
       fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," ~pr_hd:pr_pat pr_more_pat) pats
-    | PCons (x, [], _) ->
-        fprintf ppf "%s" (name x)
+        (pr_sep_list "," ~pr_hd:pr_more_pat pr_more_pat) pats
+    | PCons (_, [], _) as p -> pr_pat ppf p
+    | PCons _ as p when export_pat_type p <> None -> pr_pat ppf p
     | p -> fprintf ppf "(%a)" pr_pat p in
   pr_pat, pr_more_pat, pr_one_pat
 
@@ -1253,17 +1358,26 @@ let export_cns bools = function
   | CNam "False" -> (try List.assoc false bools with Not_found -> "False")
   | k -> cns_str k
 
-let pr_export_pat bools =
-  let print, _, _ = pattern_printers (export_cns bools) in print
+let pr_export_pat ?export_pat_type bools =
+  let print, _, _ = pattern_printers ?export_pat_type (export_cns bools) in print
+
+let is_field_split_hole = function
+  | Hole (Field_split _, _) -> true
+  | _ -> false
 
 let collect_lambdas e =
   let rec aux pats = function
+    | Lam (_, [One _, [], Hole (Cases _, _)], _) as expr -> List.rev pats, expr
+    | Lam (_, [_, [], body], _) as expr when is_field_split_hole body -> List.rev pats, expr
     | Lam (_, [pat, [], exp], _) -> aux (pat::pats) exp
     | expr -> List.rev pats, expr in
   aux [] e
 
-let rec collect_apps e =
+let collect_apps e =
   let rec aux args = function
+    | App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+           | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, loc) as expr
+      when whole = loc -> expr :: args
     | App (f, arg, _) -> aux (arg::args) f
     | expr -> expr::args in
   aux [] e
@@ -1281,13 +1395,16 @@ type ('a, 'b) pr_expr_annot =
 
 let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     ?export_runtime_failure ?(branch_result_type=(fun _ -> false))
-    ?(export_refutation=(fun _ -> None)) pr_ann ppf exp =
+    ?(export_refutation=(fun _ -> None))
+    ?(export_cons_type=(fun _ -> None))
+    ?(export_pat_type=(fun _ -> None)) pr_ann ppf exp =
   let int_argument ppf i =
     if i < 0 then fprintf ppf "(%d)" i else fprintf ppf "%d" i in
   let cns_name_of = match export_bool with
     | Some bools -> export_cns bools
     | None -> cns_str in
-  let pr_pat, pr_more_pat, pr_one_pat = pattern_printers cns_name_of in
+  let pr_pat, pr_more_pat, pr_one_pat =
+    pattern_printers ~export_pat_type cns_name_of in
   let bools_active = match export_bool with
     | None -> true
     | Some bools -> List.mem_assoc true bools && List.mem_assoc false bools in
@@ -1310,7 +1427,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
          fprintf ppf "@[<2>%s%s %a@ %s@ %a%s@]" lbr fname int_argument x op factor a rbr)
     | Cons (CNam "Tuple", exps, _) ->
       fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," aux) exps
+        (pr_sep_list "," tuple_elem) exps
     | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
       let kwd_beg, kwd_mid, kwd_end =
         try unsome export_progseq
@@ -1365,13 +1482,23 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
       fprintf ppf "@[<0>(%s@ %a@ %s@ %a@ %s@ %a)@]" kwd_if
         (pr_sep_list "&&" pr_guard_leq) ineqs
         kwd_then aux e1 kwd_else aux e2
-    | Cons (x, [], _) ->
-      fprintf ppf "%s" (cns_name_of x)
-    | Cons (x, [exp], _) ->
-      fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
-    | Cons (x, exps, _) ->
-      fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
-        (pr_sep_list "," aux) exps
+    | Cons (x, exps, _) as e ->
+      let pr_bare ppf = match exps with
+        | [] -> fprintf ppf "%s" (cns_name_of x)
+        | [exp] -> fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
+        | exps ->
+          fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
+            (pr_sep_list "," tuple_elem) exps in
+      (match export_cons_type e with
+       | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
+       | None -> pr_bare ppf)
+    | Lam (_, [One _, [], Hole (Cases _, _)], _) ->
+      fprintf ppf "@[<2>(function@ ?)@]"
+    | Lam (ann, ([_, [], body] as cs), _) when is_field_split_hole body ->
+      fprintf ppf "@[<2>%a(function@ %a)%a@]"
+        pr_ann (LamOpen ann)
+        (pr_pre_sep_list "| " (pr_clause aux)) cs
+        pr_ann (LamNode ann)
     | Lam (_, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in
       fprintf ppf "@[<2>(fun@ %a@ ->@ %a)@]"
@@ -1388,14 +1515,25 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_ann (LamOpen ann)
         (pr_pre_sep_list "| " (pr_clause aux)) cs
         pr_ann (LamNode ann)
+    | ExLam (_, [One _, [], Hole (Cases _, _)], _) ->
+      fprintf ppf "@[<2>(efunction@ ?)@]"
     | ExLam (_, cs, _) ->
       fprintf ppf "@[<0>(efunction@ %a)@]"
         (pr_pre_sep_list "| " (pr_clause aux)) cs
-    | App (Lam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+    | App (Lam (_, [One _, [], Hole (Cases whole, _)], _), e, loc)
+      when whole = loc ->
       fprintf ppf "@[<2>(match@ %a@ with@ ?)@]" aux e
-    | App (ExLam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+    | App (ExLam (_, [One _, [], Hole (Cases whole, _)], _), e, loc)
+      when whole = loc ->
       fprintf ppf "@[<2>(ematch@ %a@ with@ ?)@]" aux e
-    | App (Lam (ann, [(v,[],body)], _), def, _) ->
+    | App ((Lam (_, [One _, [], Hole (Cases _, _)], _)
+           | ExLam (_, [One _, [], Hole (Cases _, _)], _)), _, _) as exp ->
+      (* Keep applied [(function ?) arg] and [(efunction ?) arg] distinct
+         from explicit [match]/[ematch] splits and [let] shorthands. *)
+      let fargs = collect_apps exp in
+      fprintf ppf "@[<2>%a@]"
+        (pr_sep_list "" (pr_one_expr pr_ann)) fargs
+    | App (Lam (ann, [(v,[],body)], _), def, _) when not (is_field_split_hole body) ->
       fprintf ppf "@[<0>let@ @[<4>%a%a%a@] =@ @[<2>%a@]@ in@ @[<0>%a@]@]"
         pr_ann (LetInOpen ann)
         pr_more_pat v pr_ann (LetInNode ann)
@@ -1445,6 +1583,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_pat pat aux exp
         aux range
     | AssertFalse _ -> fprintf ppf "assert false"
+    | Hole (Field_split (name, _, _, _), _) -> fprintf ppf "?[%s]" name
     | Hole _ -> fprintf ppf "?"
     | RuntimeFailure (s, _) ->
       (match export_runtime_failure with
@@ -1491,11 +1630,19 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | e when tight e -> aux ppf e
     | e -> fprintf ppf "(%a)" aux e
 
+  and tuple_elem ppf = function
+    | (Letin _ | Letrec _ | AssertLeq _ | AssertEqty _) as e ->
+      fprintf ppf "(%a)" aux e
+    | App (Lam (_, [(_, [], body)], _), _, _) as e when not (is_field_split_hole body) ->
+      fprintf ppf "(%a)" aux e
+    | e -> aux ppf e
+
   and pr_one_expr pr_ann ppf exp = match exp with
     | Num (i, _) when export_num = None -> int_argument ppf i
     | Var _
     | Num _
     | Cons (_, [], _) -> aux ppf exp
+    | Cons _ when export_cons_type exp <> None -> aux ppf exp
     | _ ->
       fprintf ppf "(%a)" aux exp in
 
@@ -2051,9 +2198,14 @@ let annot_item_name_loc = function
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
 let check_source_sorts items =
+  let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
   let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+      | TypConstr (_, name, sorts, loc) ->
+        declare_type ~prim:false declared_types name loc ();
+        Some (name, sorts)
+      | PrimTyp (_, name, sorts, _, loc) ->
+        declare_type ~prim:true declared_types name loc ();
         Some (name, sorts)
       | _ -> None) items) in
   List.map (fun item ->
@@ -2697,8 +2849,7 @@ let preserving_fresh_ids f =
   Fun.protect ~finally:(fun () -> fresh_var_id := saved) f
 
 let parser_more_items = ref []
-let parser_unary_typs =
-  Hashtbl.create 15
+let parser_typ_constrs = Hashtbl.create 15
 let parser_val_constrs = Hashtbl.create 31
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
@@ -2720,8 +2871,6 @@ let reset_user_constructors () =
   Hashtbl.replace sigma (CNam "False") ([], [], [], booltype, [])
 
 let setup_builtins () =
-  Hashtbl.replace parser_unary_typs "Num" ();
-  Hashtbl.replace parser_unary_typs "Integer" ();
   reset_user_constructors ()
 
 let () = setup_builtins ()
@@ -2731,7 +2880,7 @@ let reset_state () =
   predvar_id := 0; Hashtbl.clear sigma; Hashtbl.clear ex_type_chi;
   fresh_var_id := 0;
   parser_more_items := [];
-  Hashtbl.clear parser_unary_typs;
+  Hashtbl.clear parser_typ_constrs;
   Hashtbl.clear parser_val_constrs;
   Hashtbl.clear registered_notex_vars;
   parser_last_typ := 0;

@@ -1123,8 +1123,7 @@ test f False c"
     (fun () ->
        skip_if !debug "debug";
        test_case "TS non-principal"
-"datatype Char
-datatype List : type
+"datatype List : type
 datacons LCons : ∀a. a * List a ⟶ List a
 datatype Erk : type * type * type
 datacons K : ∀a, b. a * b ⟶ Erk (a, b, Char)
@@ -2227,7 +2226,6 @@ let rec ub = efunction
        skip_if !debug "debug";
        test_case "nested recursion eval with literal numbers only"
 "datatype Term : type
-datatype Integer : int
 datatype Calc : int
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2254,7 +2252,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "nested recursion eval with plus only"
 "datatype Term : type
-datatype Integer : int
 datatype Calc : int
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2289,7 +2286,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion simple universal eval and existential calc"
 "datatype Term : type
-datatype Integer : int
 datatype Calc
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2322,7 +2318,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion universal eval and existential calc"
 "datatype Term : type
-datatype Integer : int
 datatype Calc
 
 external let is_zero : ∀i. Integer i → Bool = \"(=) 0\"
@@ -2357,7 +2352,6 @@ let rec eval =
        skip_if !debug "debug";
        test_case "mutual recursion universal eval and existential calc"
 "datatype Term : type
-datatype Integer : int
 datatype Calc
 
 external let mult : ∀i,j. Integer i → Integer j → ∃k. Integer k = \"(*)\"
@@ -3009,10 +3003,14 @@ let rotr = efunction (* hl = hr + 3 *)
           let r' = create lrr x r in
           create l' lrx r'))
 "
+        (* Converges at pass 3 once unchanged [tpar] preserves [Extype]
+           instantiation (#652), instead of stalling until pass-8 widening;
+           under [0 ≤ n], [3 ≤ k ∧ n + 3 ≤ k ∧ k ≤ max (n + 4, n + 3)] is
+           equivalent to [n + 3 ≤ k ∧ k ≤ n + 4]. *)
         [2,"∃n, a.
   δ =
-    ((Avl (a, n + 3), a, Avl (a, n)) → ∃k[n + 3 ≤ k ∧
-       k ≤ n + 4].Avl (a, k)) ∧
+    ((Avl (a, n + 3), a, Avl (a, n)) → ∃k[3 ≤ k ∧ n + 3 ≤ k ∧
+       k≤max (n + 4, n + 3)].Avl (a, k)) ∧
   0 ≤ n"];
     );
 
@@ -3174,10 +3172,12 @@ let rotl = efunction (* hl + 3 = hr *)
           let r' = create rlr rx rr in
           create l' rlx r'))
 "
+        (* Converges at pass 3 (#652); equivalent to [n + 3 ≤ k ∧ k ≤ n + 4]
+           under [0 ≤ n]. *)
         [2,"∃n, a.
   δ =
-    ((Avl (a, n), a, Avl (a, n + 3)) → ∃k[n + 3 ≤ k ∧
-       k ≤ n + 4].Avl (a, k)) ∧
+    ((Avl (a, n), a, Avl (a, n + 3)) → ∃k[3 ≤ k ∧ k ≤ n + 4 ∧ n + 3 ≤ k ∧
+       k≤max (n + 4, n + 3)].Avl (a, k)) ∧
   0 ≤ n"];
     );
 

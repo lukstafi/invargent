@@ -5,16 +5,25 @@ Definition~4.1 of~\cite{Stafiniak15} also has designated parameter
 variables, which the validity condition may replace by terms and through
 which no universal variable may escape. Our lower bounds use no designated
 parameters, so they hold for the full definition. The upper bounds depend
-on the reading of the validity condition. If the replaced and the fresh
-variables are quantified existentially at the end of the prefix,
-\cref{thm:one,thm:monadic} hold unchanged. If the fresh variables are
-quantified universally in front, one implication remains \NP-complete when
-replacement terms may use any variable, and becomes $\Sone$-complete on
-branching signatures when one replacement term may not read one variable
-and escape is tested with the strict order of the prefix. With the order
-of~\cite{Stafiniak15} and every replaced variable designated, that last case
-is open. \todo{decide whether the proofs go into an appendix or a companion
-paper}
+on how validity binds fresh and replaced variables. Moving both sets to a
+final existential block preserves \cref{thm:one,thm:monadic} whenever a
+designated universal variable may appear in its own equation, as under the
+reflexive escape order of~\cite{Stafiniak15}; under a strict order,
+existence already changes on one variable. Quantifying fresh variables
+universally in front and substituting replacement terms simultaneously
+preserves \cref{thm:monadic} over monadic signatures, regardless of which
+variables each replacement may read. For one implication under this
+reading, answer existence remains \NP-complete when replacement terms may
+read every variable (or every universal visible through any existential
+they may read), and stays in \NP{} for a true premise under arbitrary read
+restrictions (\NP-complete when the restriction is part of the input, or
+with one forbidden read on a branching signature). With a nontrivial
+premise on a branching signature, forbidding one replacement term from
+reading one universal variable makes answer existence $\Sone$-complete---even
+with every replaced variable designated or with the escape test omitted,
+and under both the reflexive order of~\cite{Stafiniak15} and the strict
+order. \todo{decide whether the proofs in \code{designated-proofs.tex} go
+into an appendix or a companion paper}
 
 \subparagraph*{Open problems.}
 \begin{enumerate}

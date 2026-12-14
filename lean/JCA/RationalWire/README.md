@@ -1,6 +1,6 @@
 # Two implications over rational and arbitrary trees
 
-The [FSCD draft](../../../jca/paper/sections/conclusion.tex#L21) asks
+The [FSCD draft](../../../jca/paper/sections/conclusion.tex#L30) asks
 whether joint constraint abduction with two implications becomes
 decidable when a value can contain itself. **Halting reduces to answer
 existence in both domains.** One constant and one binary constructor
@@ -15,7 +15,7 @@ Halting.rational    (question M qs as w).Yes          ↔ M.Halts w
 Halting.infinite    (question M qs as w).Unrestricted ↔ M.Halts w
 ```
 
-The question uses [plain JCA](../../../jca/paper/sections/prelim.tex#L35)
+The question uses [plain JCA](../../../jca/paper/sections/prelim.tex#L37)
 without a quantifier prefix. An answer is a single finite conjunction
 of equations that may use private variables. For each row `D ⇒ C`,
 some assignment must satisfy the answer and `D`. Every such assignment

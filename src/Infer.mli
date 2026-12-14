@@ -95,7 +95,7 @@ val solved_index_witnesses :
   e:Terms.texpr ->
   ?tests:Terms.texpr list ->
   unit ->
-  ((string * Defs.loc) * (Terms.witness list * Terms.wrefs)) list
+  Terms.choices
 
 (** Source datatype and constructor declarations converted into the exact
     annotated items used by {!Checker.open_session}. *)
@@ -211,7 +211,7 @@ val infer_prog :
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
   ?on_hole_commit:(Defs.loc -> unit) ->
-  ?on_hole_obs:(int -> unit) ->
+  ?on_hole_obs:(HoleObs.obs_stats -> unit) ->
   ?guard_solver:guard_solver ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(problem, answer) Proposer.layer list ->
@@ -255,6 +255,7 @@ val normalize :
     unreachable arms it preserves type shapes and discharges index constraints. *)
 val normalize_with_arms :
   ?allow_dead:bool -> ?rigid_inhabs:rigid_inhab list ref ->
+  ?dead_arm_obl_max:int ref ->
   Defs.quant_ops -> cnstrnt ->
   (int, int) Hashtbl.t * branch list * arm_premise list
 

@@ -51,41 +51,72 @@ large subtrees that the premise never inspects but whose values matter for
 the conclusion.
 
 \begin{proposition}\label{prop:certificate}
-If a \Jcaqp{} instance of size $n$ with one implication has an answer, then
-it has a term strategy whose data and bodies are represented by one shared
-term graph with a number of nodes polynomial in $n$.
+Let $\Sigma$ be a nontrivial finite signature with a constant and maximum
+symbol arity $r$. Consider a \Jcaqp{} instance $(Q, D \imp C)$ over $\Sigma$
+whose prefix binds $n$ variables and whose premise and conclusion are
+covered by one shared term graph of $m$ nodes. Set
+\[
+  L = (2n + m)(n + 1), \qquad
+  M = 2nL + m, \qquad
+  K = M + n + (Mr + n)(M + n + 1).
+\]
+Then the instance has an answer if and only if it has a term strategy that
+passes \cref{lem:strategy} and whose roots (including the identity bodies of
+universal coordinates) belong to one shared term graph of at most $K$ nodes.
 \end{proposition}
 
 \begin{proof}[Proof sketch]
-Fix a successful strategy $(d,B)$ and an input assignment $\eta$ that
-satisfies $D[d,B]$. Let $S$ be the set of ground values, at $\eta$, of the
-variables of the instance and of all subterms written in $D$ and $C$. It has
-at most $n$ elements, however large the strategy is.
+The reverse direction is immediate from \cref{lem:strategy}. For the forward
+direction, fix a successful strategy $(d,B)$ and a ground assignment $\eta$
+satisfying $D[d,B]$, extended arbitrarily to all $n$ coordinates.
 
-\emph{Depth.} Unify $D[d,B]$ by repeatedly following equal constructors to a
-first disagreement, where an unbound input $h$ faces a term $u$, and binding
-$h \mapsto u$. There are at most $|H|$ bindings, and each is found along one
-path. On each path mark the nodes whose value at $\eta$ lies in $S$. Rebuild
-every term by its value: keep a constructor that is written in the instance,
-and otherwise keep only the subterms that a path reaches before its next
-marked node. The rebuilt premise still forces the rebuilt bindings, and
-these still equalize the conclusion. The new strategy and witness have depth
-$O(n \cdot |H|)$.
+\emph{Depth.} Mark the $2n + m$ ground values at $\eta$ of the $n$
+coordinates of $\eta$, the $n$ evaluated strategy bodies, and the $m$
+evaluated nodes of the written graph (repetitions are harmless). Guided
+unification of $D[d,B]$ repeatedly follows equal constructors to a first
+disagreement and binds an unbound variable; it performs at most $n$ pivots.
+Splitting each pivot walk at marked values retains at most $n$ outgoing
+segments per mark. Rebuilding terms by keeping written constructors and
+packing retained segments elsewhere (into a right-nested list on a branching
+signature, or the single coinciding segment on a monadic one) preserves
+consistency and relevance while bounding the depth of the new witness and
+strategy by $L = (2n + m)(n + 1)$.
 
-\emph{Sharing.} A shallow strategy can still have exponentially many
-distinct subterms. Record the nodes of the data and bodies that the
-derivation of the bindings visits. By the depth bound there are polynomially
-many. Each unvisited subtree becomes a placeholder, annotated with the
-inputs that occur in it. Only two things matter about a placeholder: its
-value once the bindings are applied, and that this value can be built from
-its annotated inputs. Replacing the subterms of these values that the
-record never names by a constant preserves both and leaves polynomially many
-distinct subterms, from which each placeholder is rebuilt.
+\emph{Sharing.} Run guided unification a second time on the shortened
+premise using a collapsed raw pointer table. Each pivot path descends fewer
+than $L$ levels and exposes at most two original constructors per descent,
+recording at most $2nL$ constructors; adding the $m$ instantiated written
+nodes gives at most $M = 2nL + m$ kept terms. Under the second unifier
+$\mu$, retain the values of these kept terms and the residual variables, and
+collapse every other constructor value to a constant. This yields a closed
+pool of at most $M + n + 1$ compressed values. Every omitted subtree sits at
+one of at most $Mr + n$ sites (each child of a kept constructor or one of
+the $n$ strategy roots), with its own set of permitted inputs. Rebuilding
+one canonical expression per pool value at each site, alongside the kept
+nodes and $n$ variable nodes, yields one shared graph of at most $K$ nodes.
 \Cref{app:certificate} gives the proof.
 \end{proof}
 
-\Cref{prop:certificate} and \cref{lem:strategy} put the problem in \NP: guess
-the term graph, check scopes, unify the premise, and test the conclusion.
+\Cref{prop:certificate} and \cref{lem:strategy} put answer existence in \NP{}
+for each fixed nontrivial signature $\Sigma$ with $q = |\Sigma|$ symbols and
+maximum arity $r$. Encode an instance in unary by its $n$ quantifiers, its
+$m$ shared term nodes, and the endpoint lists of $D$ and $C$; this encoding
+has polynomial bit-length in the graph dimensions and equation counts.
+Encode a candidate strategy of $k \le K$ nodes in the same unary format: the
+node count $k$, $k$ tagged gates (either a variable index below $n$, or a
+symbol index below $q$ followed by at most $r$ child addresses below $k$),
+and $n$ root addresses. This uses at most
+\[
+  K + 1 + K(n + q + rK + 1) + nK
+\]
+bits, polynomial in the input size for fixed $\Sigma$. Without unfolding
+terms, the verifier checks prefix scopes bottom-up on the strategy graph,
+splices its $n$ roots into the written graph to form $N = m + k$ addresses,
+saturates an equality table over the $N^2$ ordered pairs under premise
+edges, equivalence rules, constructor congruence, and decomposition, rejects
+constructor clashes and cycles through any class representative, and tests
+that every conclusion pair lies in the table. \Cref{app:certificate} details
+this verifier and its polynomial cost bound.
 
 \subsection{Lower bounds}
 
@@ -161,7 +192,8 @@ it must use a whole input for every edge. \Cref{app:lower} has both proofs.
 
 \subsection{Tractable cases}
 
-Call a premise \emph{input-only} if it mentions no output.
+Call a premise \emph{input-only} if it mentions no output (it may mention
+initial data and inputs).
 
 \begin{proposition}\label{prop:three-block}
 Consider one implication with an input-only premise.
@@ -173,24 +205,75 @@ Consider one implication with an input-only premise.
 \end{enumerate}
 \end{proposition}
 
-\begin{proof}[Proof sketch]
-Let $\mu$ be an idempotent most general unifier of $D$. The residual
-variables that occur in the terms for the data are fixed once the data are
-chosen. Every other residual variable is an input that stays free. Regard
-these as new constants $\tup r$. Substitute $\mu$ into $C$, treat every
-output as an unknown, and unify with $\tup r$ rigid. Reject if unification
-fails or puts a constant of $\tup r$ into a datum. In a prefix
-$\exists^*\forall^*\exists^*$ every output may use every input, so the
-unifier, with its residual variables set to $a$, is a strategy. This is two
-unifications. Hardness is that of unification~\cite{DworkKM84}. For an
-arbitrary prefix the unifier gives, for each output, a template that must be
-generated by constructors from the templates of earlier inputs. On a monadic
-signature this is a suffix test on words. On a branching signature
-\cref{prop:colouring}(2) gives hardness.
+\begin{proof}
+We treat the two parts separately. Over a one-element algebra every instance
+has the answer $\top$ (\cref{lem:pattern}), so assume $\Sigma$ is nontrivial
+for the upper bounds.
+
+\emph{(1) Three-block prefixes.} For membership in \PTIME, compute an
+idempotent most general unifier $\mu$ of $D$ on shared graphs; reject if $D$
+is not unifiable. Consider the residual variables occurring in $\mu$ on the
+initial data and inputs (because $D$ mentions no outputs, $\mu$ leaves every
+output unbound and introduces no output into the image of any datum or
+input). Any residual occurring in $\mu$ on an initial datum is fixed once
+the data are chosen. Every other such residual is an unbound input
+(including any input absent from $D$) that stays free; regard these free
+inputs as rigid constants $\tup r$. Substitute $\mu$ into $C$, treat every output as an unknown, and
+unify with $\tup r$ rigid (equivalently, compute an ordinary most general
+unifier $\nu$ of $D \land C$ and verify that every letter of $\tup r$ maps
+to a distinct residual variable not shared with any data coordinate). Reject
+if unification fails or puts a letter of $\tup r$ into a datum. Otherwise,
+ground all remaining unconstrained residuals to $a$ and read each rigid
+letter back as its input variable. In $\exists^*\forall^*\exists^*$ every
+input precedes every output, so this yields a valid term strategy passing
+\cref{lem:strategy}. Conversely, any successful strategy satisfies $D \land C$
+identically in the free inputs $\tup r$ while keeping initial data ground,
+so both unifications and the data-purity check succeed. Both unifications
+and the purity check run in polynomial time on shared graphs
+(\cref{lem:unif}(1)).
+
+For \PTIME-hardness on a fixed branching signature $\Sigma$ (with a constant
+$a$ and a symbol $f$ of arity $d \ge 2$), reduce from finite-tree
+unification, which is \PTIME-complete under logarithmic-space
+reductions~\cite{DworkKM84}. \Cref{app:lower} encodes any finite source
+signature into $\{f,a\} \subseteq \Sigma$ in logarithmic space while
+preserving unifiability over $\Sigma$. Given a constraint $E(Y)$ over
+$\Sigma$ on variables $Y = (y_1,\ldots,y_k)$, introduce one fresh universal
+variable $h \notin Y$ and form the $\forall\exists^*$ instance
+\[
+  \forall h\,\exists Y.\qquad \top \imp E(Y).
+\]
+There are no initial data, and the empty premise $\top$ is input-only. If
+$E(Y)$ is unifiable over $\Sigma$, replacing residual variables of a unifier
+by $a$ gives a ground solution $\theta$; the constant bodies $B_h = h$ and
+$B_{y_i} = \theta(y_i)$ respect the prefix, leave $\top$ satisfiable, and
+make every equation of $E$ an identity, so they present an answer by
+\cref{lem:strategy}. Conversely, if an answer exists, \cref{lem:strategy}
+gives bodies $B_y(h)$ over $\{h\}$ such that the identity unifier of $\top$
+makes every equation of $E[B]$ an identity; substituting $a$ for $h$ yields
+a ground solution $y \mapsto B_y(a)$ of $E$ (even when $B_y$ depends on
+$h$), so $E$ is unifiable by \cref{lem:unif}(1). Constructing the instance
+copies the equation graph and endpoint list, prepends $\forall h$, and
+numbers $Y$ as outputs in logarithmic workspace and linear size.
+
+\emph{(2) Arbitrary prefixes.} On a monadic signature every term is a word
+of unary constructors applied to a leaf. Run the two unifications and
+data-purity check of (1), then ground every unconstrained residual to $a$. A
+ground output template is always constructible. An output template ending in
+a rigid letter $r$ has no unconstrained leaf, so its value is fixed in every
+answer; it is constructible from earlier inputs if and only if some earlier
+input template ends in the same $r$ with a unary word that is a suffix of
+the output's word. Testing this suffix condition for every output takes
+polynomial time. (Canonical grounding suffices for three-block prefixes and
+monadic signatures, but not for arbitrary interleaved branching prefixes,
+where an output can be forced to use a proper subterm of an earlier input.)
+On branching signatures, membership in \NP{} follows from
+\cref{prop:certificate} and \NP-hardness from \cref{prop:colouring}(2).
 \end{proof}
 
 A premise that tests outputs can make exactly one input assignment active.
 For a ground term $c$, the answer $y \doteq f(h,a)$ does this in
 $\forall h\,\exists y.\ (y \doteq f(c,a) \imp h \doteq c)$, and no ground
-term for $y$ works. With one universal variable the problem remains
-\PTIME-complete on branching signatures.
+term for $y$ works. When the premise may test outputs but there is only one
+universal variable, answer existence remains \PTIME-complete on branching
+signatures.

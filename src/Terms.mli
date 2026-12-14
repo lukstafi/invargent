@@ -29,6 +29,10 @@ val cnames_of_list : cns_name list -> CNames.t
 val add_cnames : cns_name list -> CNames.t -> CNames.t
 
 val init_types : CNames.t
+val check_type_name :
+  ?prim:bool -> (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> unit
+val declare_type :
+  ?prim:bool -> (cns_name, Defs.loc * 'a) Hashtbl.t -> cns_name -> Defs.loc -> 'a -> unit
 
 type lc = Defs.loc
 
@@ -42,6 +46,15 @@ type pat =
 val pat_loc : pat -> lc
 (** The variable names bound by a pattern, prepended to [acc]. *)
 val pat_vars : string list -> pat -> string list
+(** Validate a [?[name]] field-split selection against the arm's pattern:
+    [name] must appear once, beneath a constructor or tuple, and not on the
+    right-hand side of [as]. Returns the binder's token location (#679). *)
+val resolve_field_split_var : string -> pat -> (lc, string) result
+(** Replace the [PVar] at [target_loc] inside a pattern (#679). *)
+val replace_pat_var : lc -> pat -> pat -> pat
+(** Keep only the ancestor constructors along the path to [target_loc],
+    replacing sibling sub-patterns with wildcards (#679). *)
+val prune_pat_to_var : lc -> pat -> pat
 
 (** Which syntactic guard position a guard hole occupies (#432). *)
 type guard_hole_kind =
@@ -50,12 +63,16 @@ type guard_hole_kind =
 | Guard_when
 
 (** What a hole [?] asks for (#432): a fill at an expression position, a
-    case split at [match e with ?] / [ematch e with ?] (carrying the span of
-    the whole split expression), or a guard hole at [if ?], [eif ?], or
-    [when ?]. *)
+    case split at [match e with ?], [ematch e with ?], [function ?], or
+    [efunction ?] (carrying the span of the whole split expression), a
+    nested field split at [?[name]] inside a match arm (carrying the binder
+    name, its pattern token location, the enclosing arm span, and the
+    optional [when] guard span; #679), or a guard hole at [if ?], [eif ?],
+    or [when ?]. *)
 type hole_request =
 | Fill
 | Cases of lc
+| Field_split of string * lc * lc * lc option
 | Guard of guard_hole_kind
 
 (** [string option] at [Letrec] and [Letin] are documentation
@@ -264,6 +281,9 @@ type struct_item =
 (** The holes of a definition's body and tests (#432). When [filter] is
     given, only holes whose request satisfies it are returned. *)
 val struct_item_holes : ?filter:(hole_request -> bool) -> struct_item -> lc list
+(** Raise [Report_toplevel] if any [Field_split] hole was not attached to
+    a [match]/[ematch]/[function]/[efunction] arm body (#679). *)
+val check_unattached_field_splits : struct_item list -> unit
 
 (** {2 Witnesses}
 
@@ -302,13 +322,16 @@ type package_witness =
   | WIfLt of NumDefs.term * NumDefs.term * NumDefs.term * NumDefs.term
 
 (** The choices of the search in one toplevel definition: which package
-    each [let ... in] opens, the parameters of an opened package, and the
-    witnesses at uses of variables, keyed by the name and location of the
-    use. *)
+    each [let ... in] opens, the parameters of an opened package, the
+    witnesses at uses of variables or constructors keyed by name and
+    location, and the witnesses for free order or lattice variables
+    introduced at local [let rec] definitions keyed by bound name and
+    definition location. *)
 type choices = {
   opened : (pat * int option) list;
   packages : (pat * (package_witness * wrefs)) list;
   uses : ((string * lc) * (witness list * wrefs)) list;
+  definitions : ((string * lc) * (witness list * wrefs)) list;
 }
 
 val no_choices : choices
@@ -373,6 +396,7 @@ val letrec_scope :
 
 type letrec_binding = {
   lr_witnesses : Defs.var_name list;
+  lr_witness_sb : hvsubst;
   lr_ren_e2 : hvsubst;
   lr_ren_def : hvsubst;
   lr_sch : typ_scheme;
@@ -453,10 +477,12 @@ val enc_funtype : typ -> typ list -> typ
     non-function type into a singleton list. *)
 val collect_argtys : typ -> typ list
 (** Patterns of consecutive single-branch [Lam] and the first
-    non-single-branch-[Lam] expression. *)
+    non-single-branch-[Lam] expression, stopping before a [function ?]
+    split request. *)
 val collect_lambdas : ('a, 'b) expr -> pat list * ('a, 'b) expr
 (** Arguments and the resulting function in reverse order of
-    application: turn [((a b) c) d] into [a; b; c; d] etc. *)
+    application: turn [((a b) c) d] into [a; b; c; d] etc., stopping at
+    an explicit [match]/[ematch] split application. *)
 val collect_apps : ('a, 'b) expr -> ('a, 'b) expr list
 
 (** Connected component(s) of the hypergraph spanned on variables,
@@ -584,7 +610,9 @@ val preserving_fresh_ids : (unit -> 'a) -> 'a
 (** {2 Printing} *)
 
 val catches_all : ('a, 'b) clause -> bool
-val pr_export_pat : (bool * string) list -> Format.formatter -> pat -> unit
+val pr_export_pat :
+  ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
+  (bool * string) list -> Format.formatter -> pat -> unit
 val pr_pat : Format.formatter -> pat -> unit
 
 type ('a, 'b) pr_expr_annot =
@@ -606,6 +634,8 @@ val pr_expr :
   ?export_runtime_failure:string ->
   ?branch_result_type:('b -> bool) ->
   ?export_refutation:('b -> (Format.formatter -> unit) option) ->
+  ?export_cons_type:(('a, 'b) expr -> (Format.formatter -> unit) option) ->
+  ?export_pat_type:(pat -> (Format.formatter -> unit) option) ->
   (Format.formatter -> ('a, 'b) pr_expr_annot -> unit) ->
   Format.formatter -> ('a, 'b) expr -> unit
 val pr_uexpr : Format.formatter -> uexpr -> unit
@@ -636,7 +666,7 @@ val pr_exception : Format.formatter -> exn -> unit
 val pr_to_str : (Format.formatter -> 'a -> unit) -> 'a -> string
 
 val parser_more_items : struct_item list ref
-val parser_unary_typs : (string, unit) Hashtbl.t
+val parser_typ_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_val_constrs : (cns_name, lc * int) Hashtbl.t
 val parser_last_typ : int ref
 val parser_last_num : int ref

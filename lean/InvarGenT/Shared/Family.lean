@@ -55,8 +55,10 @@ theorem numeric (x k Δ) (h : (f.pat x).Binds (f.ty k) Δ) : Numeric Δ := by
 variable {inv : Invariant} {c : Bool} {Γ : Env} {x : Name} {a e : Expr}
     {t : Ty} {allowed : K → Prop}
 
-/-- The call must typecheck at every admitted key. The consumer sees
-    exactly the intersection of the projections to the visible field. -/
+/-- The call must typecheck at every key admitted by `allowed`, an abstract
+    key predicate supplied to the rule (not itself tied to a compiler scheme).
+    The consumer sees exactly the intersection of the projections to the
+    visible integer field. -/
 theorem opening (sat : ∃ k, allowed k)
     (call : ∀ k, allowed k → Judgment inv .shared false Γ a (f.ty k))
     (consume : ∀ r, Common allowed f.post r →

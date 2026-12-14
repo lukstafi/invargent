@@ -8,13 +8,16 @@ import os
 from pathlib import Path
 import re
 import shlex
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPLAY_ALL = HERE / "replay-all.py"
 REQUIREMENTS = HERE / "requirements.txt"
+
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import replay_test_support
 
 
 def load_replay_all():
@@ -24,29 +27,23 @@ def load_replay_all():
     return module
 
 
-def run_replay(args, stubs, *, path_override=None, cwd=HERE, relative_pythonpath=False):
+def run_replay(args, stubs, *, path_override=None, cwd=HERE, relative_pythonpath=False, env=None):
     with TemporaryDirectory() as tmp:
         stub_dir = Path(tmp)
         for name, source in stubs.items():
             target = stub_dir / (name if name.endswith(".py") else f"{name}.py")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(source, encoding="utf-8")
-        env = dict(os.environ)
-        env["PYTHONPATH"] = os.path.relpath(stub_dir, HERE) if relative_pythonpath else str(stub_dir)
-        env["PYTHONWARNINGS"] = "error::ResourceWarning"
+        child_env = dict(os.environ if env is None else env)
+        child_env["PYTHONPATH"] = os.path.relpath(stub_dir, HERE) if relative_pythonpath else str(stub_dir)
         if path_override is not None:
-            env["PATH"] = path_override
-        proc = subprocess.run(
-            [sys.executable, "-B", str(REPLAY_ALL), *args],
-            cwd=cwd, env=env, text=True, capture_output=True,
+            child_env["PATH"] = path_override
+        return replay_test_support.run_python(
+            [REPLAY_ALL, *args],
+            cwd=cwd,
+            env=child_env,
+            label="replay-all.py",
         )
-        # A file finalizer can raise without changing the child's exit status.
-        for line in proc.stderr.splitlines():
-            if line.startswith("ResourceWarning: unclosed file "):
-                raise AssertionError(
-                    f"replay-all.py leaked an open file: {line}\n{proc.stderr}"
-                )
-        return proc
 
 
 def missing_stub(module):
@@ -170,8 +167,13 @@ def main():
     assert res.stdout == "", res.stdout
     assert reported_modules(res.stderr) == "z3 (z3-solver).", res.stderr
 
-    # Keep REQUIRED_MODULES in sync with requirements.txt.
+    # Keep REQUIRED_MODULES in sync with requirements.txt and keep helper modules out of checks.
     replay_all = load_replay_all()
+    assert "replay_test_support.py" in replay_all.SELF
+    planned_helper, skipped_helper = replay_all.plan_python_checks(
+        None, lambda n: n == "replay_test_support.py"
+    )
+    assert planned_helper == [] and skipped_helper == [], (planned_helper, skipped_helper)
     pinned = set()
     for line in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
         line = line.split("#", 1)[0].strip()
@@ -194,18 +196,31 @@ def main():
             "leaked = open(__file__, encoding='utf-8')\ndel leaked\n",
             encoding="utf-8",
         )
+        custom_env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+        custom_env_before = dict(custom_env)
         saved_replay_all = REPLAY_ALL
         try:
             globals()["REPLAY_ALL"] = clean_script
-            res = run_replay([], {})
+            res = run_replay([], {}, env=custom_env)
             assert res.returncode == 0, res
+            assert custom_env == custom_env_before, "run_replay mutated caller env"
             globals()["REPLAY_ALL"] = leaking_script
-            try:
-                run_replay([], {})
-            except AssertionError as exc:
-                assert "ResourceWarning: unclosed file " in str(exc), exc
-            else:
-                raise AssertionError("run_replay did not fail on a leaking child")
+            for label, call_env in (
+                ("default env", None),
+                ("env without PYTHONWARNINGS", custom_env),
+                (
+                    "env ignoring ResourceWarning",
+                    dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
+                ),
+            ):
+                try:
+                    run_replay([], {}, env=call_env)
+                except AssertionError as exc:
+                    assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
+                else:
+                    raise AssertionError(
+                        f"run_replay did not fail on a leaking child ({label})"
+                    )
         finally:
             globals()["REPLAY_ALL"] = saved_replay_all
 

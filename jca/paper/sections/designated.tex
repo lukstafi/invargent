@@ -1,0 +1,1507 @@
+% Self-contained proof material for the designated-parameter variants of JCAQP.
+% Compiled standalone by designated-proofs.tex; can also be \input into an
+% appendix of jca-finite-trees.tex or lifted into a companion paper.
+\providecommand{\mainref}[2]{\cref{#1}}
+
+\section{Conventions, escape rules, and claim ledger}\label{sec:des-conv}
+
+Let $\Sigma$ be a finite single-sorted signature with at least one constant
+$z$. We call $\Sigma$ \emph{nontrivial} if $|\TS| \ge 2$, equivalently if
+$\Sigma$ contains either two distinct constants or a symbol of positive arity
+(the hypothesis \code{Alphabet} in \code{lean/JCA/Terms.lean}). Over a
+one-element algebra every equation holds and the empty constraint $\top$ is an
+answer to every instance; unless stated otherwise, assume $\Sigma$ is
+nontrivial.
+
+\subsection{Definitions and source comparison}
+
+Fix a finite ordered list of public variables $X = (x_0,\ldots,x_{n-1})$
+bound by a quantifier prefix $Q$ whose universal positions form a subset
+$U \subseteq X$. A family of implications $(D_i \imp C_i)_{i \in I}$ over $X$
+is accompanied by two subsets of $X$:
+\begin{itemize}
+\item $T \subseteq X$, the \emph{replaced} variables substituted during
+  validity, leaving the \emph{retained inputs} $H = U \setminus T$; and
+\item $K \subseteq X$, the \emph{designated} variables tested for escaping.
+\end{itemize}
+An answer is a finite constraint $A$ over $X \cup B$, where $B$ is a set of
+fresh (private) variables disjoint from $X$. Its ordinary public solution set
+is $S_A = \{g \in \TS^X : \TS \models \exists B.\, A[X := g]\}$. Ordinary
+\emph{consistency} ($\exists g \in S_A.\, g \models D_i$) and \emph{relevance}
+($\forall g \in S_A.\, g \models D_i \imp g \models C_i$) always test the
+unmodified matrix $A$ on all public coordinates $X$, with a separate witness
+for each $i \in I$.
+
+The validity and escape conditions admit five independent choices, matching
+\code{lean/JCA/Designated/Games.lean}, \code{Leading.lean}, and
+\code{Escape.lean}:
+
+\begin{definition}[Validity conventions]\label{def:des-val}
+\begin{enumerate}
+\item \emph{Trailing validity} (\code{JCA.Designated.Trailing}) moves both
+  $T$ and $B$ to a final existential block:
+  \[
+    \TS \models Q_{X \setminus T}\,\exists T\,\exists B.\ A,
+  \]
+  where $Q_{X \setminus T}$ retains the remaining quantifiers of $Q$ in their
+  original order. Every variable in $T \cup B$ may depend on all retained
+  universals $H$.
+\item \emph{Leading validity} (\code{JCA.Designated.Leading}) quantifies $B$
+  universally before $Q$ and substitutes a tuple of witness terms
+  $w = (w_i)_{i \in T}$ simultaneously into $A$:
+  \[
+    \TS \models \forall B\,Q.\ A[T := w].
+  \]
+  A \emph{read policy} $R = (\mathrm{pub}, \mathrm{priv})$ specifies, for
+  each $i \in T$, which public variables $\mathrm{pub}(i) \subseteq X$ and
+  whether private variables ($\mathrm{priv}(i) \in \{\bot,\top\}$, uniform
+  over $B$) may occur in $w_i$ (\code{reads pub priv}). Because substitution
+  is simultaneous, if $w_i$ reads another $j \in T$, that occurrence receives
+  $j$'s original game value under $Q$, not $w_j$.
+\end{enumerate}
+\end{definition}
+
+In the thesis source (\cite[Definition~4.1]{Stafiniak15}, labelled
+\code{AbdAnsDef} in \code{doc/lukstafi-phd-thesis.tm}), the fresh answer
+variables $\tup\alpha$ (our $B$, disjoint from $X$) are separate from the
+public designated parameters $\tup\beta$ (which serve as a single public set
+$K = T \subseteq X$). Both $\tup\alpha$ and $\tup\beta$ receive term
+substitutions in the validity condition
+$\mathcal{M} \models Q.\,A[\tup\alpha\tup\beta := \tup t]$, while only
+$\tup\beta$ is tested for escaping. The operational algorithm immediately following Example~4.3 computes
+\[
+  \mathbf{U}_{\tup\alpha\tup\beta}(Q.A)
+  = \mathbf{U}\bigl((Q \setminus \{\forall\tup\alpha\tup\beta\})\exists\tup\alpha\tup\beta.A\bigr),
+\]
+which is trailing validity. Leading validity formalizes the author's later
+clarification (recorded in \code{round-9-subsumption-bottleneck.md}), in
+which $\tup\alpha$ stays universally closed outside $Q$.
+
+\begin{definition}[Prefix comparisons and escape rules]\label{def:des-esc}
+Write $x <_Q y$ (\code{Before U}) when $x$ stands to the left of $y$ in $Q$
+with at least one quantifier alternation between them: $x < y$ and there
+exists $z$ with $x < z \le y$ whose quantifier kind differs from $x$'s.
+Define two comparisons between a universal $u \in U$ and a designated
+variable $k \in K$:
+\begin{itemize}
+\item the \emph{reflexive} comparison $u \le_Q k$, defined as $\neg(k <_Q u)$
+  (\code{reflexive U}, used in \cite[\S 2.1 and \S 4.2.1]{Stafiniak15}); and
+\item the \emph{strict} comparison $k <_Q u$ (\code{strict U}, from the
+  historical transcription and rounds 33, 34, 38, and 39).
+\end{itemize}
+For a fixed comparison $\preceq$ and an answer matrix $A$ (tested on its
+original syntax before substitution):
+\begin{enumerate}
+\item \emph{Weak escape} (\code{Weak}): every atom $e \in A$ either is
+  \emph{scoped}—if $e$ mentions some $k \in K$, then for every $u \in U$
+  occurring in $e$ there exists $k' \in K$ occurring in $e$ with
+  $u \preceq k'$—or passes the \emph{individual-validity exemption}
+  $\TS \models \forall B\,Q.\ e$ (\code{Valid U [e]}, without substituting
+  $T$).
+\item \emph{Strong escape} (\code{Strong}): $A$ is a \emph{solved}
+  (oriented idempotent) substitution—left-hand sides are distinct variables
+  absent from all right-hand sides—and for every atom $k \doteq t \in A$
+  with $k \in K$ and every $u \in U$ occurring in $k \doteq t$, we have
+  $u \preceq k$.
+\item \emph{Combined escape} (\code{.both}): both weak and strong escape
+  hold.
+\end{enumerate}
+\end{definition}
+
+Note two subtleties of \cref{def:des-esc}. First, a designated universal
+$k \in U \cap K$ counts as a universal occurrence in its own atom, so any
+non-exempt atom mentioning $k$ alone requires $k \preceq k$. Second, a read
+policy $\mathrm{pub}$ is \emph{public-closed} (\code{PublicClosed U T pub})
+if whenever $i \in T$ may read an existential $e \notin U$, it may also read
+every retained universal $j \in H$ with $j < e$. Unrestricted reads,
+ground-only reads, and prefix-of-moves reads are all public-closed.
+
+\subsection{Assertion-by-assertion ledger}
+
+\Cref{tab:des-ledger} records the exact five-axis specification and proof
+provenance for every claim in the designated-parameter paragraph of
+\code{sections/conclusion.tex}, together with the supporting lower-bound and
+decidability boundaries from \code{lean/JCA/Designated/}.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}p{0.10\textwidth}p{0.18\textwidth}p{0.19\textwidth}p{0.21\textwidth}p{0.26\textwidth}@{}}
+\toprule
+Validity & Premise \& reads & Escape \& $K,T$ & Result & Provenance \& bounds \\
+\midrule
+Both & Any family; $K=T=\varnothing$ & Vacuous ($K=T=\varnothing$) &
+  Lower bounds of main draft hold unchanged &
+  \mainref{lem:prefix}{Prefix criterion}; solved form gives idempotent presentation \\
+Trailing & Any family; unrestricted over $H$ & Any $\preceq$ with $u \preceq u$ on $U\cap K$ (e.g.\ reflexive); all 3 rules; any $K,T$ &
+  Reduces to parameter-free \Jcaqp; \mainref{thm:one,thm:monadic}{the one-implication and monadic theorems} hold &
+  \code{tail\_patterns} + \code{transfer} (general diagonal $\preceq$), \code{tail\_transfer} (reflexive, Lean); fails for strict $\preceq$ if $U\cap K \ne \varnothing$ (\cref{ex:des-strict-refl}) \\
+Leading & Arbitrary family; monadic $\Sigma$; any reads & Both $\preceq$; all 3 rules; variable $K,T$ &
+  In \PSPACE; in \NP{} (\NP-complete with $K=T=\varnothing$ allowed) for $|\Gamma|=1$ or $|\Gamma|=0, |\TS|\ge 2$ &
+  \code{core\_run} + \code{pivot\_bound} (Lean); word-eq.\ solver (\cref{thm:des-monadic}, paper) \\
+Leading & One general $D$; \code{PublicClosed} reads & Any $\preceq$; all 3 rules; variable $K,T$ &
+  In \NP{} uniformly (\NP-complete with $K=T=\varnothing$ allowed) for fixed $\Sigma$; depth needs no $r$, DAG uses $r$ &
+  \code{shallow\_iff}, \code{DAG.certificate} (Lean); DAG verifier (\cref{thm:des-closed-np}, paper); hardness at $K=T=\varnothing$ \\
+Leading & One true premise ($D=\top$); any reads & Any $\preceq$; all 3 rules; any $K,T$ &
+  In \NP{} for fixed $\Sigma$ (uses $r$); \NP-hard when reads are input or 1 forbidden read on any branching $\Sigma$ &
+  \code{DAG.top\_certificate}, \code{Clauses.reduction}, \code{strict\_reduction}, \code{Binary.reduction} (Lean); DAG verifier + branching transfer (\cref{thm:des-top-np}, paper) \\
+Leading & One input-only $D$ on $H$; any reads & Any $\preceq$; all 3 rules; any $K,T$ &
+  Decidable (depth bound without $r$, hence \NEXP{} on fixed $\Sigma$) &
+  \code{inputs\_shallow}, \code{leadOne\_inputs}, \code{Family.one\_iff} (Lean) \\
+Leading & Supplied public $E$ (no $D,C$); any reads & N/A (validity only) &
+  \NP-complete (DAG bound needs no arity $r$); \PTIME{} under \code{PublicClosed} &
+  \code{DAG.witness\_certificate}, \code{Clauses.Layout.validity\_iff}, \code{Binary.validity}, \code{closed\_criterion} (Lean) \\
+Leading & One general $D$; 1 forbidden read $(k,r)$; branching $\Sigma$ & Both $\preceq$; all 3 rules; any $K\subseteq T$ (incl.\ $K=\varnothing$, $K=\{k\}$, $K=T$) &
+  $\Sone$-complete: Stage~A on fixed enriched $\Sigma_{\mathrm{ext}}$, Stage~B on every branching $\Sigma$ &
+  \code{Tracks.two\_calls}, \code{finite\_reduction}, \code{Tracks.Binary.probe} (Lean); escape-free converse + decoder (\cref{thm:des-stageA,lem:des-decoder}, paper); fallback: Rounds~34, 39, 40 + \code{Ports.Round40} \\
+\bottomrule
+\end{tabular}
+\caption{Five-axis specification and provenance of the designated-parameter results.}\label{tab:des-ledger}
+\end{table}
+
+\section{Separating examples}\label{sec:des-sep}
+
+Every convention axis in \cref{sec:des-conv} is separated by a small instance
+over any nontrivial signature $\Sigma$.
+
+\begin{example}[Trailing vs.\ leading on a fixed matrix, $K=T=\varnothing$]
+\label{ex:des-fixed}
+Under $Q = \forall u$ with $K = T = \varnothing$, consider the matrix
+$A = (b \doteq u)$ with fresh $b \in B$. Trailing validity asks for
+$\forall u\,\exists b.\, b \doteq u$, which holds via $b := u$. Leading
+validity asks for $\forall b\,\forall u.\, b \doteq u$, which fails over
+$|\TS| \ge 2$. Answer \emph{existence} still agrees when $K = T = \varnothing$
+(\mainref{lem:prefix}{prefix criterion}); with $T = \varnothing$ and
+$K \ne \varnothing$, strict strong escape can already separate them (for
+instance, under $\forall u\,\exists k$ with $K = \{k\}$ and goal
+$k \doteq g(u)$, trailing admits $u \doteq b \land k \doteq g(b)$, whereas
+any leading solved answer must define $k$, cannot mention $u$ there, and
+cannot use a universally quantified private variable to recover $u$).
+\end{example}
+
+\begin{example}[Trailing vs.\ leading on answer existence, $K=T=\{k\}$]
+\label{ex:des-sep-exist}
+Let $g \in \Sigma$ have arity $d \ge 1$. Under
+$Q = \forall k\,\exists z\,\forall u$ with $K = T = \{k\}$ and the reflexive
+comparison $u \le_Q k$, consider $\top \imp k \doteq g(u,\ldots,u)$
+(\code{JCA.Designated.Separation.separation} in \code{Separation.lean},
+generalizing round~19 \S 5 to arbitrary arity $d \ge 1$ and all three escape
+rules).
+\begin{itemize}
+\item \emph{Trailing}: $A = (u \doteq b \land k \doteq g(b,\ldots,b))$ with
+  fresh $b$ is solved, mentions at most one public variable per atom (passing
+  reflexive weak, strong, and combined escape), satisfies $\exists z\,\forall u\,\exists k, b.\,A$
+  via arbitrary ground $z$, $b := u$, and $k := g(u,\ldots,u)$, and entails the conclusion.
+\item \emph{Leading}: No answer exists under any read policy (even allowing
+  $k$'s witness to read $u$ and all private variables) and any escape rule.
+  Eliminate private names at an active witness (\cref{lem:des-core}(1)) and
+  write $A$ over $\{k,z,u\}$. In leading validity, fix the original move for
+  $k$ to a base constant $a$, obtain $z$'s fixed value $z_0$ before $u$ is
+  played, and vary the last universal $u$ across all $v \in \TS$ while
+  keeping $z = z_0$. For each $v$, the substituted tuple satisfies $A$ with
+  $u = v$ and some $k_v$. Under weak (or combined) escape, any scoped atom
+  mentioning $k$ cannot mention $u$ because $k <_Q u$ ($\neg(u \le_Q k)$);
+  any atom passing the individual-validity exemption $\forall k\,\exists z\,\forall u.\,e$
+  is insensitive to changing the last universal $u$ alone (by its MGU scope).
+  Mixing $k_{v_0}$ from one row with arbitrary $u = v$ therefore satisfies
+  every atom of $A$, forcing $k_{v_0} = g(v,\ldots,v)$ for every $v \in \TS$,
+  contradicting injectivity of $g$ over $|\TS| \ge 2$. Under strong escape
+  alone, relevance forces $k$ to have a defining equation $k \doteq t \in A$
+  (if $k$ were unbound, assigning $k$ a tree with root different from $g$
+  would satisfy $A$ and violate the conclusion); oriented reflexive escape
+  forbids $u$ from occurring in $t$, so $k$ again stays fixed while $u$
+  varies, giving the same contradiction.
+\end{itemize}
+\end{example}
+
+\begin{example}[Reflexive vs.\ strict escape on one variable]
+\label{ex:des-strict-refl}
+Under $Q = \forall k$ with $U = K = T = \{k\}$, consider $\top \imp k \doteq a$
+for a constant $a \in \Sigma$ (\code{OrderSeparation.strict\_vs\_reflexive}
+in \code{Separation.lean}).
+\begin{itemize}
+\item Under the reflexive comparison ($k \le_Q k$), $A = (k \doteq a)$ is an
+  answer for all three escape rules, under both trailing validity and leading
+  validity (with ground witness $k := a$, for any read policy).
+\item Under the strict comparison ($\neg(k <_Q k)$, \code{not\_strict\_refl}
+  in \code{Escape.lean}), no answer exists under \emph{either} trailing or
+  leading validity, for \emph{any} escape rule. Under weak escape, let
+  $(g, \beta) \models A$ be an ordinary consistency witness and choose
+  $v \in \TS \setminus \{a\}$. Any atom $e \in A$ that is scoped under strict
+  order cannot mention $k$ (since $k$ is the sole public variable and
+  $\neg(k <_Q k)$), so $e$ still holds when $k$ is changed to $v$. Any atom
+  passing the individual-validity exemption $\forall B\,\forall k.\,e$ also
+  holds at $(v, \beta)$. Thus $(v, \beta) \models A$, contradicting relevance
+  $k \doteq a$. Under strong escape, $k$ cannot be a defined head (again by
+  $\neg(k <_Q k)$), so an idempotent substitution admits a solution with
+  $k = v$, contradicting relevance.
+\end{itemize}
+On a single atom $k \doteq u$ with $K = \{k\}$, $\forall k\,\forall u$ passes
+reflexive and fails strict escape, whereas $\exists k\,\forall u$ (where $u$
+genuinely escapes through $k$) passes strict and fails reflexive escape.
+\end{example}
+
+\begin{example}[Non-closed carrier reads and simultaneous substitution]
+\label{ex:des-carrier}
+Under $\forall h\,\exists e\,\forall k$ with $T = K = \{k\}$ and reflexive
+escape, take $C = (e \doteq h \land k \doteq h)$ (\code{Controls.lean}). If
+$k$ may read only $e$ (not $h$), the policy is not public-closed, yet
+$k := e$ succeeds because $e$ carries $h$; with ground-only reads no answer
+exists. If $e$ is also placed in $T$ under $\forall h\,\forall e\,\forall k$,
+simultaneous substitution evaluates $e$ inside $k := e$ at $e$'s original game
+move, so $(e := h, k := e)$ fails while $(e := h, k := h)$ succeeds.
+\end{example}
+
+\begin{example}[Weak vs.\ strong promotion from $K \subsetneq T$ to $K = T$]
+\label{ex:des-diff}
+Over a unary symbol $g$ and constant $a$, under
+$\forall k\,\exists z\,\forall r, p$ with $T = \{k, p\}$, reflexive escape,
+and $k, p$ allowed to read $r$, consider $\top \imp k \doteq g(r)$
+(\code{JCA.Designated.Ports.Difference.separation} in \code{Difference.lean}).
+With $K = T$, the weak answer $k \doteq g(p) \land p \doteq r$ succeeds
+(in the first atom $p$ is designated and $p \le_Q p, k \le_Q p$; in the
+second $p$ is designated and $r \le_Q p$). With $K = \{k\}$, no weak answer
+exists, and even with $K = T$ no strong (solved) answer exists.
+\end{example}
+
+\section{Trailing validity reduces to parameter-free \Jcaqp{}}\label{sec:des-tail}
+
+\begin{theorem}[Trailing transfer; \code{tail\_patterns}, \code{transfer}, \code{tail\_transfer}]\label{thm:des-tail}
+Let $\Sigma$ be nontrivial, let $(Q, (D_i \imp C_i)_{i \in I})$ be an
+instance with public variables $X$ ($|X| = n$) and arbitrary $K, T \subseteq X$,
+and let $\preceq$ satisfy $u \preceq u$ for every $u \in U \cap K$ (in
+particular, the reflexive comparison $u \le_Q k$, or any comparison when
+$U \cap K = \varnothing$). For every escape rule in $\{\code{.weak}, \code{.strong}, \code{.both}\}$,
+trailing answer existence is equivalent to parameter-free \Jcaqp{} answer
+existence for the same family $(D_i \imp C_i)_{i \in I}$ under the rearranged
+prefix $Q_{X \setminus T}\,\exists T$.
+\end{theorem}
+
+\begin{proof}
+We follow \code{Projection.lean}, \code{Present.lean}, and \code{Slots.lean}.
+For necessity, any trailing-valid answer $A$ satisfies
+$Q_{X \setminus T}\,\exists T\,\exists B.\,A$, so its public tuple pattern
+$P = (P_x)_{x \in X}$ (obtained from an idempotent MGU of $A$ with residual
+variables renamed to fresh parameters $B'$) satisfies
+$Q_{X \setminus T}\,\exists T.\, X \in \Inst(P)$ (\code{trailing\_iff},
+\code{projection\_iff}). By the \mainref{lem:prefix}{prefix criterion} for
+$Q_{X \setminus T}\,\exists T$, every retained universal $h \in H = U \setminus T$
+has a distinct bare parameter $p_h$ absent from $P_y$ for every earlier
+non-replaced variable $y < h$, $y \notin T$ (\code{Fresh U T P}). Thus $P$
+presents a parameter-free answer under $Q_{X \setminus T}\,\exists T$.
+
+For sufficiency, let $P = (P_x)_{x \in X}$ be a tuple pattern over fresh
+parameters $B'$ that answers $(D_i \imp C_i)_{i \in I}$ and satisfies
+\code{Fresh U T P}. Form the presentation
+$A = \bigwedge_{x \in X} x \doteq P_x(B')$ (\code{present P}). Because $B'$
+is disjoint from $X$, the left-hand sides are distinct public variables absent
+from all right-hand sides, so $A$ is solved and has $S_A = \Inst(P)$
+(\code{present\_solved}, \code{projects\_present}). Each atom $x \doteq P_x(B')$
+mentions only the single public variable $x$; if $x \in U \cap K$, the
+diagonal hypothesis $x \preceq x$ satisfies both \code{Scoped} and
+\code{Oriented}, so $A$ passes weak, strong, and combined escape
+(\code{present\_escape}). Finally, \code{Fresh U T P} ensures trailing
+validity (\code{present\_iff}): replacing each $p_h$ ($h \in H$) by $h$ and
+every other parameter of $B'$ by a constant $z$ yields explicit witness terms
+for $B'$ and $T$ over $H$ such that each retained existential plays a term
+over earlier retained universals.
+\end{proof}
+
+In \code{Slots.lean}, \code{slot T} implements the prefix rearrangement in
+linear size on $2n$ coordinates by placing $x \notin T$ at index $x$ and
+$x \in T$ at index $n + x$, with unused slots as dummy existentials. Composing
+\code{tail\_patterns} (\code{Present.lean}, which takes the diagonal hypothesis
+$\forall i,\, U\,i \to K\,i \to \mathrm{order}\,i\,i$) with \code{transfer}
+(\code{Slots.lean}) yields the general diagonal-order theorem above;
+\code{JCA.Designated.tail\_transfer} (\code{TailOne.lean}) records its
+specialization to \code{reflexive U}. Hence
+\mainref{thm:one}{the one-implication theorem} (one implication, \NP-complete) and
+\mainref{thm:monadic}{the monadic theorem} (monadic signatures, \PSPACE{} and its
+one-letter/constants-only \NP-complete refinements) transfer verbatim to
+trailing validity whenever $u \preceq u$ holds on $U \cap K$.
+\Cref{ex:des-strict-refl} shows that dropping this diagonal condition already
+changes answer existence on one variable.
+
+\section{One implication under leading validity}\label{sec:des-lead}
+
+We now consider a single implication $D \imp C$ over $n = |X|$ public
+variables covered by a closed written term DAG $W$ of $m$ nodes, under
+leading validity with read policy $R = (\mathrm{pub}, \mathrm{priv})$,
+comparison $\preceq$, escape rule $\mathrm{mode} \in \{\code{.weak}, \code{.strong}, \code{.both}\}$,
+and arbitrary $K, T \subseteq X$.
+
+\subsection{Private elimination, original-atom cores, and closed reads}
+
+\begin{lemma}[Fresh elimination and core selection]\label{lem:des-core}
+Let $D \imp C$ be a single implication and $R = (\mathrm{pub}, \mathrm{priv})$
+be any read policy.
+\begin{enumerate}
+\item \emph{Private elimination (\code{JCA.Designated.no\_private},
+  \code{Ground.lean}).} If an answer $A$ over $X \cup B$ exists, then a
+  fresh-free answer $A_0$ over $X$ exists.
+\item \emph{Original-atom core (\code{JCA.Designated.core\_run},
+  \code{core}, \code{Core.lean}).} Every satisfiable fresh-free answer $A_0$
+  contains a sublist $F \subseteq A_0$ of at most $n$ original atoms with the
+  exact same ground solution set as $A_0$, hence preserving ordinary
+  consistency and relevance, leading validity, and all three escape rules.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}
+(1) Take an ordinary active witness $(g, \beta) \models A \land D$. In
+\code{.strong} or \code{.both} mode, first delete every equation of $A$ whose
+left-hand side lies in $B$; because $A$ is idempotent, those left-hand sides
+occur nowhere else in $A$, so deleting them preserves $S_A$, weakens leading
+validity, and keeps all remaining heads in $X$ (\code{delete\_private}). Now
+replace every $b \in B$ by its ground value $\beta(b)$ in $A$ and in every
+validity witness $w_i$ ($i \in T$). Because leading validity holds for every
+assignment to $B$, it holds at $\beta$; replacing $b$ by a ground tree leaves
+every atom's public variable set unchanged, preserves every existing
+\emph{public variable} head (\code{Rewrite.head}, sufficient for \code{.strong}
+and \code{.both} after \code{delete\_private} removes private-headed
+definitions), and preserves individual validity $\forall B\,Q.\,e$
+(\code{grounding}, \code{ground\_leading}). The
+ground witness $g$ still satisfies $A_0 \land D$, and any solution of $A_0$
+extends via $\beta$ to a solution of $A$, preserving relevance.
+
+(2) Run guided unification on $A_0$ at its ground solution $g$
+(\code{guided\_fin}): each pivot eliminates one of the $n$ public variables
+using one equation of $A_0$, so the run has $p \le n$ pivots. By induction on
+the run, collecting one original parent atom of $A_0$ per pivot yields a
+sublist $F \subseteq A_0$ of length at most $p \le n$ whose pivots coincide
+with those of $A_0$, hence $\forall t.\, t \models F \iff t \models A_0$
+(\code{core\_run}). Because $F$ is a sublist of $A_0$, leading validity and
+all three escape rules survive without modifying any atom.
+\end{proof}
+
+Notice how \cref{lem:des-core}(2) simplifies round~31: rather than decomposing
+atoms into primitives and padding them with copies of parent-atom variables on
+branching signatures to restore weak scope, \code{core\_run} retains original
+parent atoms directly on every signature without read closure.
+
+\begin{lemma}[Closed-read criterion; \code{closed\_criterion}, \code{public\_iff}]
+\label{lem:des-closed}
+Let $\Sigma$ be nontrivial and let $E$ be a satisfiable fresh-free matrix
+with idempotent MGU $\mu$. Suppose $\mathrm{pub}$ satisfies
+\code{PublicClosed U T pub}. Then $E$ is leading-valid if and only if $E$
+wins the independent game \code{publicGame U T pub}, equivalently:
+\begin{enumerate}
+\item for every retained universal $h \in H = U \setminus T$, $\mu(h)$ is a
+  bare variable $u_h$, and these $u_h$ are pairwise distinct; and
+\item for every $x \in X \setminus H$ and every $h \in H$, if $u_h$ occurs in
+  $\mu(x)$, then either $x \in T$ and $\mathrm{pub}(x, h)$, or $x \notin T$
+  (so $x$ is a retained existential) and $h < x$.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}
+By \code{leading\_generic} (\code{Leading.lean}), leading validity is
+equivalent to witness terms $w$ respecting $\mathrm{pub}$ and a game strategy
+$G$ for $Q$ over rigid universal letters such that $V(x) = (w_x)[G]$ (for
+$x \in T$) and $V(x) = G(x)$ (for $x \notin T$) unifies $E$. For necessity,
+specialize every original replaced universal move ($i \in U \cap T$) to the
+base constant $z$. Every retained universal $h \in H$ keeps its rigid letter
+$r_h$. A retained existential $x \notin T$ has $V(x) = G(x)$ mentioning only
+letters $r_h$ with $h < x$. For $i \in T$, any letter $r_h$ in
+$V(i) = w_i[G]$ comes either from a direct read of $h$ ($\mathrm{pub}(i, h)$)
+or from an existential $e$ read by $w_i$ ($\mathrm{pub}(i, e)$) with $h < e$,
+which implies $\mathrm{pub}(i, h)$ by \code{PublicClosed}. Since $V$ unifies
+$E$, $V$ factors through $\mu$, forcing conditions (1) and (2) by
+\code{Information.criterion}. Conversely, substituting $h$ for $u_h$ and $z$
+for all other residuals in $\mu$ produces valid plays for retained
+existentials and valid permitted witnesses $w_i = \mu(i)[u_h \mapsto h, \text{others} \mapsto z]$
+for $i \in T$ (ignoring original moves of $T$).
+\end{proof}
+
+In \code{Closed.lean}, \code{closed\_criterion} states the analogous
+characterization \code{Closed U T R} before private elimination (accounting for
+private inputs in $B$); \code{Public.lean} specializes it to fresh-free
+matrices via \code{public\_iff}.
+
+\subsection{Polynomial depth without an arity bound}
+
+\begin{proposition}[Depth bound; \code{JCA.Designated.shallow\_iff}, \code{inputs\_shallow}]
+\label{prop:des-shallow}
+Let $\Sigma$ be nontrivial (with no arity bound required), and set
+\[
+  w(n) = n + 2n^2, \qquad L(n,m) = (4n + m)\bigl(w(n) + 1\bigr).
+\]
+Under either of the following hypotheses:
+\begin{enumerate}
+\item arbitrary premise $D$ and \code{PublicClosed U T pub} (\code{shallow\_iff},
+  \code{Shallow.lean}), or
+\item input-only premise \code{InputOnly (retained U T) D} and arbitrary reads
+  (\code{inputs\_shallow}, \code{Inputs.lean}),
+\end{enumerate}
+a leading answer to $D \imp C$ exists if and only if there is a fresh-free
+answer $E$ with $|E| \le n$ such that every side of $E$ has depth at most
+$L(n, m)$ and every equation of \emph{both} $E$ and $D$ evaluates at an active
+witness $\eta \models E \land D$ to a tree of depth at most $L(n,m)$
+(\code{Shallow} on $E \land D$ at $\eta$ with bound $L$).
+\end{proposition}
+
+\begin{proof}
+We follow \code{Support.lean}, \code{Play.lean}, \code{Preserve.lean},
+\code{Plan.lean}, \code{Shallow.lean}, \code{Swap.lean}, and \code{Joint.lean}.
+By \cref{lem:des-core}, take a fresh-free answer $E$ with $|E| \le n$ and an
+active witness $\eta \models E \land D$ (plus an auxiliary ground tuple
+$\gamma$, equal to $\eta$ in case~(1)). Mark the ground values of $\eta$,
+$\gamma$, both sides of $E$ at $\eta$, and every node of $W$ at $\eta$: at
+most $2n + 2n + m = 4n + m$ marks (\code{marked\_plan}). Fix at the root only
+the ground values of constructor nodes in $W$. Guided unification of
+$E \land D$ at $\eta$ records at most $n$ outgoing pivot segments per mark.
+To preserve exact variable occurrence sets on both sides of $E$, for each
+pair $(t, x)$ with $t \in \mathrm{sides}(E)$ and $x \in \mathrm{vars}(t)$
+record one unification path comparing $t$ against the lifted ground term
+$\mathrm{lift}(t\eta)$ to reach $x$ (\code{support\_walk},
+\code{support\_requests}): this adds at most $2n \cdot n = 2n^2$ segments per
+mark, for total width at most $w(n) = n + 2n^2$.
+
+Define the projection $\pi = P.\mathrm{project}$ recursively on
+$\operatorname{depth}(t\eta)$, keeping fixed written constructors and packing
+the retained outgoing segments elsewhere (as a right-nested list using a
+branching symbol, or the unique coinciding segment on a monadic signature,
+\code{packing\_of}). Each mark increases depth by at most $w(n) + 1$, so
+every projected side of $E$ and written node of $W$—hence every equation of
+\emph{both} $\pi(E)$ and $D$—evaluates at the projected witness
+$P.\mathrm{witness}$ to depth at most $L(n, m)$ (\code{compress}). Because
+$\pi$ is the identity on $W$, $P.\mathrm{witness}$ satisfies $\pi(E) \land D$.
+For ordinary relevance, let $\theta$ be any ground valuation satisfying
+$\pi(E) \land D$: along each recorded pivot walk of $E \land D$, consecutive
+marked segments either keep identical fixed written constructors or pack
+retained segments injectively, so equality of the projected sides at $\theta$
+forces each projected pivot binding $\theta(x) = (\pi(u))\theta$ in order
+(\code{Plan.force}, \code{Plan.relevance}); thus $\theta$ factors through the
+projected MGU of $E \land D$, which equates every equation of $C$. Because
+$\pi$ fixes variables ($\pi(x) = x$), never introduces new variables
+(\code{P.scope}), and the support paths prevent dropping any variable
+(\code{support\_force}, \code{Supports P E}), every atom keeps its exact
+public variable set and every existing \emph{public variable} head is preserved
+(\code{Rewrite.head}, sufficient for \code{.strong} and \code{.both} where
+every atom already has a public variable head, \code{PublicHeads}). For any independent
+game $I$ (in particular, \code{publicGame U T pub} in case~(1) and every
+individual-validity exemption \code{originalGame U} on $[e]$), projecting an
+idempotent MGU $\mu$ of the winning matrix yields an idempotent unifier
+$V(i) = \pi(\mu(i))$ of $\pi(E)$ with the same bare sources and no new source
+occurrences, so $I$ still wins (\code{project\_wins}, \code{project\_escape}).
+
+In case~(2), where $D$ mentions only retained universals $H$, pick any
+winning strategy for $E[T := \sigma]$ and evaluate it at the $H$-coordinates
+of an ordinary active witness of $D$; because $\sigma$ is the identity on
+$H$, the resulting point $\gamma$ satisfies $(E \land D)[T := \sigma]$, so
+$\eta = \sigma(\gamma)$ is an active witness of $E \land D$ in the image of
+$\sigma$ (\code{joint\_of\_inputs}, \code{HasJoint}). Marking both $\eta$
+and $\gamma$ lets the swapped plan \code{swap P extra} project $\sigma$ using
+the exact same segments, satisfying $\pi_{\gamma}(p[\sigma]) = \pi_{\eta}(p)[\pi_{\gamma}(\sigma)]$
+(\code{swap\_sub}, \code{swap\_map}), which transports leading validity to
+$\pi_{\eta}(E)$ with permitted witnesses $\pi_{\gamma}(\sigma)$
+(\code{joint\_small}, \code{inputs\_shallow}).
+\end{proof}
+
+Notice that \cref{prop:des-shallow} uses no arity bound $r$: it already gives
+decidability for both classes via bounded-depth enumeration
+(\code{leadOne\_iff}, \code{leadOne\_inputs}, \code{Family.one\_iff}), and
+in \code{FamilySearch.lean} (\code{Family.one\_iff}) even works on infinite
+signatures by enumerating only the symbols of $W$ and the packing symbols.
+For a fixed finite signature, brute-force depth-bounded guessing places the
+input-only arbitrary-read class (case~(2)) in \NEXP.
+
+\subsection{Two-stage frontier compression and polynomial DAG certificates}
+
+To shrink exponential-size shallow trees to polynomial shared DAGs, we first
+normalize weak exemptions (\code{Decompose.lean}, \code{Prepared.lean}), then
+compress two comparable evaluations simultaneously (\code{Comparable.lean}–\code{Tables.lean}).
+
+\begin{lemma}[Syntax normalization; \code{DAG.normalize}, \code{DAG.escape}]
+\label{lem:des-norm}
+From any shallow fresh-free answer $E$ ($|E| \le n$, active depth $\le L$ at
+$\eta \models E \land D$), there exists an equivalent fresh-free answer $F$
+($|F| \le n$, same active depth $\le L$ at $\eta$) satisfying the same escape
+rule and \code{Normal}: whenever $\mathrm{mode} \ne \code{.strong}$ (weak or
+combined escape), every atom of $F$ is either \code{Scoped} or has a bare
+variable on its left-hand side and passes \code{originalGame U}. Moreover,
+for any term map $f$ fixing bare variables, never introducing new variables
+(\code{Restrict}), and preserving variable occurrences on all sides of $F$
+(\code{Full}), the transformed matrix $f(F)$ still satisfies the same escape
+rule.
+\end{lemma}
+
+\begin{proof}
+In \code{.strong} mode take $F = E$: \code{Normal} is vacuous, and
+\code{DAG.strong\_rewrite} (\code{RewriteDAG.lean}) preserves \code{Solved}
+and \code{Oriented} directly from \code{Restrict} and \code{Full} without
+requiring any atom to be scoped or individually valid. In \code{.both} mode
+every atom already has a variable left-hand side, so take $F = E$. In
+\code{.weak} mode, retain every \code{Scoped} atom verbatim; decompose each
+non-scoped atom $p \doteq q$ (which passes \code{originalGame U} and holds at
+$\eta$) through matching outer constructors down to individually valid
+variable-headed equations $x \doteq t$ of active depth at most $L$
+(\code{valid\_atom}, \code{reduce\_weak}), then apply \code{core\_run} to cut
+back to at most $n$ atoms (\code{normalize}). Under any \code{Restrict} +
+\code{Full} map $f$, scoped atoms keep their exact variable sets, strong
+heads keep their variable leaves and shrinking supports, and any
+variable-headed valid atom $x \doteq t$ remains valid as $x \doteq f(t)$
+(\code{preserve\_primitive}, \code{primitive\_valid}, \code{DAG.escape}): if
+$t$ is a bare variable $f$ fixes it; if $t$ is compound then $x$ is
+existential and cannot occur in $t$ (hence not in $f(t)$), so updating the
+winning strategy at $x$ to $f(t)[G]$ still unifies $[x \doteq f(t)]$ within
+the same scope.
+\end{proof}
+
+\begin{lemma}[Two-stage frontier compression; \code{Frontier.Phase}, \code{Frontier.compressed}]
+\label{lem:des-frontier}
+Fix a constant $z$, a list of marked first-stage terms $\mathit{marks}$
+containing all $n$ variable leaves, a list $\mathit{fixed}$ of first-stage
+terms (not necessarily in $\mathit{marks}$) whose immediate constructor
+children all belong to $\mathit{marks}$ (\code{Phase.children}), a
+substitution $\sigma$, and $\mathit{later} = \{t\sigma : t \in \mathit{fixed}\}$.
+Define the second-stage collapse $\mathrm{second}(p) = \mathrm{shrink}(z, \mathit{later}, p\sigma)$,
+which retains roots in $\mathit{later}$ recursively and collapses every other
+constructor value to $z$, and set $\nu(x) = \mathrm{second}(x)$. For any
+constructor term $t$, let its \emph{frontier} be the set of first strictly
+lower marked descendants along every path from $t$'s root (\code{Below}).
+Reconstruct $\mathrm{first}(p)$ by recursion on $\operatorname{height}(p)$:
+\begin{itemize}
+\item $\mathrm{first}(x) = x$;
+\item if $p = g(\tup u) \in \mathit{fixed}$, set
+  $\mathrm{first}(p) = g(\mathrm{first}(\tup u))$;
+\item otherwise, expand $\mathrm{second}(p)$ bottom-up from the pool of
+  second-stage images $\{\mathrm{second}(b) : b \text{ in the frontier of } p\}$,
+  substituting $\mathrm{first}(b)$ at each frontier leaf (\code{Phase.first}).
+\end{itemize}
+Then:
+\begin{enumerate}
+\item \emph{Commutation (\code{Phase.commute}):}
+  $\mathrm{first}(p)[\nu] = \mathrm{second}(p)$ for every term $p$.
+\item \emph{Scope shrinking (\code{Phase.first\_scope}):}
+  $\mathrm{vars}(\mathrm{first}(p)) \subseteq \mathrm{vars}(p)$.
+\item \emph{First-stage generation (\code{Phase.generate}):} for every
+  generator set $A \subseteq \mathit{marks}$, if $t$ is constructible from
+  $A$ using $\Sigma$-constructors, then $\mathrm{first}(t)$ is constructible
+  from $\{\mathrm{first}(s) : s \in A\}$ (even if distinct generators in $A$
+  collapse to the same second-stage image).
+\item \emph{Shared DAG size (\code{Phase.graph\_length}, \code{graph\_bound}):}
+  the reconstructed first-stage terms for all marks share a closed DAG of at
+  most $|\mathit{marks}| + |\mathit{marks}|(|\mathit{later}| + n + 1)$ nodes.
+\end{enumerate}
+\end{lemma}
+
+\begin{proof}
+(1) Immediate on variables and on $p \in \mathit{fixed}$ (since
+$p\sigma \in \mathit{later}$ is kept by $\mathrm{shrink}$). For an unfixed
+constructor term $p$, every root-to-leaf path from $p$ either encounters a
+first strictly lower marked descendant (a frontier member; every variable leaf
+is marked) or ends at a nullary constructor (built with zero arguments by
+\code{Made.node}), so $p$ is constructible from its frontier using
+$\Sigma$-constructors (\code{Below.make}); applying $\sigma$ and
+$\mathrm{shrink}$ shows $\mathrm{second}(p)$ is built from the frontier's
+second-stage images (\code{Phase.make}). By induction on height, each
+frontier leaf $\mathrm{first}(b)$ evaluates under $\nu$ to
+$\mathrm{second}(b)$, so the expanded expression evaluates under $\nu$ to
+$\mathrm{second}(p)$.
+
+(2) Structural induction on height: every frontier descendant $b$ of $p$ is a
+subterm of $p$, so its variables lie in $\mathrm{vars}(p)$.
+
+(3) If $t \in A$, $\mathrm{first}(t)$ is a generator directly. Otherwise,
+since $A \subseteq \mathit{marks}$, no construction of $t$ from $A$ can stop
+at a generator strictly between $t$'s root and its first marked frontier;
+hence every frontier member $b$ of $t$ is itself constructible from $A$
+(\code{Below.preserve}). By induction on height, $\mathrm{first}(b)$ is
+constructible from $\mathrm{first}(A)$, and composing with the expansion of
+$\mathrm{first}(t)$ from its frontier constructs $\mathrm{first}(t)$.
+
+(4) Form the closed second-stage pool \code{Generators.pool} consisting of
+the shrunk images $\{\mathrm{shrink}(z, \mathit{later}, u) : u \in \mathit{later}\}$,
+the $n$ variable leaves, and $z$; it has size at most
+$|\mathit{later}| + n + 1$ and is closed under immediate children
+(\code{closed\_pool}, because $\mathrm{shrink}$ sends any unmarked child to
+$z$). For each $p \in \mathit{marks}$, the memoized expansion table maps this
+closed pool into the graph (and any fixed constructor's children already lie
+in $\mathit{marks}$ by \code{Phase.children}); collecting the
+$|\mathit{marks}|$ roots and their tables gives a closed DAG of size at most
+$|\mathit{marks}| + |\mathit{marks}|(|\mathit{later}| + n + 1)$.
+\end{proof}
+
+Now fix a prepared shallow, normalized answer $E$ ($|E| \le n$, active depth
+$\le L$ on \emph{both} $E$ and $D$ at $\eta \models E \land D$, carried by
+\code{DAG.Prepared} in \code{Prepared.lean}), a signature with maximum symbol
+arity $r$ ($\forall g \in \Sigma,\, \operatorname{rank}(g) \le r$), and a
+guided unification run of $E \land D$ yielding an idempotent MGU
+$\mu_{E \land D}$ together with a collapsed raw pointer table $h$ satisfying
+the invariant \code{Pointers} $\mu_{E \land D}\, h$
+(\code{Certificate/Pointers.lean}): for every coordinate $x$,
+$(h_x)\mu_{E \land D} = \mu_{E \land D}(x)$, and whenever $h_x$ is a bare
+variable $y$, $y$ is unbound under $\mu_{E \land D}$. At each pivot
+$x \mapsto u$ with raw representative $t$, every table entry equal to $x$
+redirects directly to $t$, so dereferencing reaches either an unbound variable
+or an original constructor in one step. Because active depth is at most $L$ on
+both $E$ and $D$, each of the $\le n$ pivot walks descends fewer than $L$
+levels and exposes at most $2L$ raw constructors ($\le 2nL$ in total,
+\code{Certificate.inspected}); recording one occurrence path of depth $\le L$ per
+variable per side of $E$ adds at most $2n^2 L$ terms (\code{DAG.supports});
+and adding the $m$ nodes of $W$ gives a kept set $M$ of size at most
+\[
+  M_{\max} = \mathrm{siteBound}(n, m, L) = 2nL + 2n^2 L + m.
+\]
+The placeholder \emph{sites} are all immediate children of constructor nodes
+in $M$ together with the $\le 2n$ equation sides of $E$: at most
+$s = \mathrm{siteCount}(r, M_{\max}, 2n) = M_{\max} r + 2n$ sites. Applying
+\cref{lem:des-frontier} to two comparable substitutions $(\mu_1, \mu_2)$ (with
+$\mu_1(x)[\mu_2] = \mu_2(x)$ for all $x$) defines a term transformer
+\code{change} that keeps the root constructor of every constructor node
+$g(\tup t) \in M$ while transforming its children recursively,
+$\mathrm{change}(g(\tup t)) = g(\mathrm{change}(\tup t))$
+(\code{Frontier.change\_node} in \code{Rebuild.lean}; because $W \subseteq M$
+is closed under immediate children, induction fixes every $t \in W$ pointwise,
+$\mathrm{change}(t) = t$, \code{DAG.preserved}), and repairs each site
+$t \notin M$ by decoding $\mathrm{first}(t\mu_1)$ from the new first-stage
+inputs $\mathrm{first}(\mu_1(i))$ over $\mathrm{vars}(t)$. Collecting
+$\mathrm{change}(M)$ (\code{M.map change} in \code{Tables.lean}), the $n$
+variables, and one decoded table per site yields a closed DAG for
+$\mathrm{change}(E)$ of size at most
+\[
+  \mathrm{certificateBound}(n, m, r) = M_{\max} + n + s\bigl(p + p(M_{\max} + n + 1)\bigr),
+  \qquad p = 2n + s,
+\]
+with $L = L(n, m) = (4n + m)(n + 2n^2 + 1)$ (\code{Frontier.graph\_bound},
+\code{DAG.bound}, \code{DAG.certificateBound}). This bound is explicitly
+polynomial in $n$, $m$, and $r$ (quadratic in $r$, cubic in $m$, degree $15$
+in $n$).
+
+\emph{Pointer replay for ordinary relevance (\code{DAG.inspections},
+\code{DAG.replay}).}
+Let $R$ be either the first-stage rebuild (when $\mu_1 = \mu_{E \land D}$,
+with $\nu_R(x) = \mathrm{first}(\mu_1(x))$) or the second-stage rebuild (when
+$\mu_2 = \mu_{E \land D}$, with $\nu_R(x) = \mathrm{shrink}(z, \mathit{later}, \mu_2(x))$);
+in both cases $R$ obeys the reconstruction identity
+$(\mathrm{change}(t))\nu_R = \mathrm{shrink}_R(t\mu_{E \land D})$, satisfies
+$\mathrm{change}(g(\tup t)) = g(\mathrm{change}(\tup t))$ for every
+constructor node $g(\tup t) \in M$ (fixing the child-closed set $W$
+pointwise), and satisfies \code{Restrict} and \code{Full}. Ordinary
+consistency is witnessed by $\theta_0(x) = (\nu_R(x))\eta$, since
+$\mu_{E \land D}$ unifies $E \land D$. For ordinary relevance, let $\theta$
+be \emph{any} ground valuation satisfying $\mathrm{change}(E) \land D$ (hence
+satisfying $\mathrm{change}(E \land D)$ because $\mathrm{change}$ fixes $D$
+pointwise). Walk the recorded pivots of $E \land D$ in order, maintaining
+$\theta(x) = (\mathrm{change}(h_x))\theta$ for the current pointer table $h$:
+at each step, following a pointer preserves evaluated equality by the current
+invariant; at each descent through matching inspected constructors
+$g(\tup a), g(\tup b) \in M$, \code{change\_node} gives
+$g(\mathrm{change}(\tup a))\theta = g(\mathrm{change}(\tup b))\theta$, so
+constructor injectivity passes evaluated equality to the selected child pair
+$(\mathrm{change}(a_i))\theta = (\mathrm{change}(b_i))\theta$; and at the walk
+endpoint where an unbound variable $x$ meets a raw representative $t$, the
+resulting equality $\theta(x) = (\mathrm{change}(t))\theta$ justifies
+redirecting every alias of $x$ in $h$ to $t$. Thus the final pointer table
+satisfies $\theta(x) = (\mathrm{change}(h_x))\theta$ for all $x$
+(\code{Follows}, the \code{force} conclusion of \code{DAG.inspections}). We
+then prove $(\nu_R(x))\theta = \theta(x)$ for every $x$ by well-founded
+induction on the \emph{original} pre-compression ground size $|\eta(x)|$
+(\code{Rebuild.determined} in \code{Certificate/Inspect.lean}; compression can
+identify distinct values, so post-compression sizes need not decrease):
+\begin{itemize}[nosep]
+\item if $h_x$ is a bare variable $y$, then $y$ is unbound under
+  $\mu_{E \land D}$, so $\nu_R(x) = y$ and
+  $(\nu_R(x))\theta = \theta(y) = (\mathrm{change}(y))\theta = \theta(x)$;
+\item if $h_x = g(\tup a)$ is a constructor term, every variable $y$ occurring
+  in $\mathrm{change}(h_x)$ already occurs in $h_x$ (by \code{Restrict}), and
+  $(h_x)\eta = (h_x\mu_{E \land D})\eta = (\mu_{E \land D}(x))\eta = \eta(x)$
+  implies $|\eta(y)| < |\eta(x)|$. By the induction hypothesis,
+  $(\nu_R(y))\theta = \theta(y)$ for every such $y$, whence
+  $(\nu_R(x))\theta = (\mathrm{change}(h_x)\nu_R)\theta = (\mathrm{change}(h_x))\theta = \theta(x)$.
+\end{itemize}
+Because $\mu_{E \land D}$ unifies $C$ and \code{change} is the identity on
+$W$, evaluating the reconstruction identity on $C$ at $\theta$ shows
+$\theta \models C$ (\code{Rebuild.transfer}, \code{DAG.replay}).
+
+\begin{theorem}[Nontrivial premise with public-closed reads; \code{DAG.certificate}]
+\label{thm:des-closed-np}
+Let $\Sigma$ be a fixed nontrivial finite signature of maximum arity $r$, and
+suppose $\mathrm{pub}$ satisfies \code{PublicClosed U T pub}. Then:
+\begin{enumerate}
+\item (\code{JCA.Designated.DAG.certificate}) A leading answer to $D \imp C$
+  exists if and only if there is a fresh-free answer $E$ with $|E| \le n$
+  whose sides lie in a closed shared DAG of at most
+  $\mathrm{certificateBound}(n, m, r)$ nodes.
+\item Answer existence is uniformly in \NP{} for arbitrary $K, T \subseteq X$,
+  escape rules, comparisons, and \code{PublicClosed} policies, and is
+  \NP-complete for every input class that allows variable parameter sets
+  (including the parameter-free instances $K = T = \varnothing$; fixing
+  $K = T = X$ with reflexive escape collapses to unifying $D \land C$ in
+  \PTIME).
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+(1) From a prepared shallow answer $E$ (\cref{prop:des-shallow,lem:des-norm}),
+set Stage~1 to an idempotent MGU $\mu_1$ of $E$ alone and Stage~2 to the
+idempotent MGU $\mu_2 = \mu_{E \land D}$ of $E \land D$ (\code{share\_closed}).
+By the universal property of $\mu_1$, $\mu_1(x)[\mu_2] = \mu_2(x)$ for all $x$.
+The Stage~2 rebuild $Q$ receives $\mu_{E \land D}$ and establishes ordinary
+consistency and relevance on every active row of $\mathrm{change}(E) \land D$
+via pointer replay (\code{DAG.inspections}, \code{DAG.replay}) while
+preserving escape (\cref{lem:des-norm}). The Stage~1 rebuild $R$ shrinks the
+scope of $\mu_1$ while leaving bare sources intact, so \code{publicGame U T pub}
+still wins on $\mathrm{change}(E)$ (\code{DAG.wins}), giving leading validity
+by \cref{lem:des-closed}.
+
+(2) \NP-hardness holds already at $K = T = \varnothing$
+(\mainref{thm:one}{the one-implication theorem}). For membership in \NP, guess a shared DAG of
+at most $\mathrm{certificateBound}(n, m, r)$ nodes and at most $n$ equation
+pairs $E$. Without unfolding terms, verify in polynomial time on the shared
+DAG: (a) ordinary consistency and relevance of $E \land D \imp C$ by linear
+DAG unification~\cite{PatersonWegman78}; (b) leading validity by computing an
+idempotent DAG MGU of $E$ alone and checking the bare-variable and visibility
+conditions of \cref{lem:des-closed} bottom-up; (c) escape by computing public
+variable sets bottom-up for \code{Scoped} and \code{Solved}/\code{Oriented},
+and for each weak atom failing \code{Scoped}, unifying that single equation
+on the DAG and checking the \mainref{lem:prefix}{prefix criterion} for $Q$.
+\end{proof}
+
+\begin{theorem}[True premise and supplied matrices with arbitrary reads;
+  \code{DAG.top\_certificate}, \code{DAG.witness\_certificate}]
+\label{thm:des-top-np}
+Let $\Sigma$ be a nontrivial finite signature of maximum arity $r$, and let
+$R = (\mathrm{pub}, \mathrm{priv})$ be any read policy (not necessarily
+public-closed).
+\begin{enumerate}
+\item \emph{Supplied matrix (\code{DAG.witness\_certificate},
+  \code{Permission.lean}).} Let $E$ be a fresh-free matrix covered by a closed
+  DAG of $m_{\mathrm{in}}$ nodes (no arity bound $r$ is needed). Then $E$ is
+  leading-valid if and only if there exist permitted witnesses $\sigma$ and an
+  original game strategy $G$ with $\mathrm{Unifies}(E, \sigma[G])$, covered
+  by closed DAGs of at most
+  $\mathrm{movesBound}(n, m_{\mathrm{in}}) = n + n(m_{\mathrm{in}} + n + 1)$
+  and $\mathrm{termsBound}(n, m_{\mathrm{in}}) = m_{\mathrm{in}} + n + 1$
+  nodes respectively (\code{ShortPermission}). Checking leading validity of a
+  supplied fresh-free matrix is in \NP{} for every fixed $\Sigma$ (and
+  \NP-complete when the read policy is part of the input, by
+  \code{Clauses.Layout.validity\_iff}, or with one forbidden read on any
+  branching signature, via \code{Binary.validity} and padding).
+\item \emph{True premise (\code{DAG.top\_certificate}, \code{TopDAG.lean}).}
+  For $D = \top$, a leading answer to $\top \imp C$ exists if and only if
+  there exist a fresh-free answer $E$ ($|E| \le n$) in a closed DAG of at
+  most $\mathrm{certificateBound}(n, m, r)$ nodes and a \code{ShortPermission}
+  witness $(\sigma, G)$ for $E$ with parameter
+  $M_{\max} = \mathrm{siteBound}(n, m, L(n, m))$. For every fixed nontrivial
+  $\Sigma$, answer existence for $\top \imp C$ is in \NP{} for all read
+  policies, escape rules, comparisons, and $K, T$. It is \NP-complete when
+  the read policy is part of the input (\code{Clauses.reduction},
+  \code{Clauses.strict\_reduction}, over any nontrivial $\Sigma$) or for the
+  fixed single-missing-read policy on any branching signature (via
+  \code{Binary.reduction} and padding).
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+(1) By \code{permission\_iff}, leading validity of $E$ is equivalent to
+$(\sigma, G)$ satisfying \code{Allowed T pub} $\sigma$,
+\code{(originalGame U).Strategy} $G$, and $\mathrm{Unifies}(E, \sigma[G])$.
+Mark the $m_{\mathrm{in}}$ evaluations of the input DAG nodes at
+$V = \sigma[G]$, collapse unmarked constructor values to $z$ via
+$\mathrm{shrink}$, set $G'(i) = \mathrm{shrink}(G(i))$ (closed DAG of
+$m_{\mathrm{in}} + n + 1$ nodes, \code{inputs\_size}), and decode each
+$\sigma'(i)$ ($i \in T$) bottom-up over the pool from the allowed variables of
+$\sigma(i)$ (closed DAG of $n + n(m_{\mathrm{in}} + n + 1)$ nodes,
+\code{term\_size}). Evaluation commutes with $\mathrm{shrink}$ on marked
+nodes, so $\sigma'[G'] = \mathrm{shrink}(V)$ still unifies $E$
+(\code{compressed\_permission}). A polynomial verifier guesses the DAGs for
+$\sigma'$ and $G'$, checks scopes bottom-up, splices $\sigma'$ into $G'$ and
+into $E$, and checks syntactic equality of DAG nodes for every equation of
+$E$.
+
+(2) Reverse the two stages of \cref{thm:des-closed-np} (\code{DAG.share\_game}):
+from a prepared shallow answer $E$ for $D = \top$ (\code{prepare\_inputs}),
+set Stage~1 to the MGU $\mu_1 = \mu_{E \land D}$ (for $D = \top$, the MGU of
+$E$ alone) and Stage~2 to the generic validity valuation $\mu_2 = \sigma[G]$
+(which unifies $E \land D$, hence satisfies $\mu_1(x)[\mu_2] = \mu_2(x)$).
+Pointer replay (\code{DAG.inspections}, \code{DAG.replay}) now runs on the
+\emph{Stage~1} rebuild $R$ to establish ordinary consistency and relevance at
+every row of $\mathrm{change}(E) \land D$ while preserving escape
+(\cref{lem:des-norm}); the Stage~2 collapse $Q$ feeds \code{small\_permission}
+to produce a \code{ShortPermission} certificate of parameter $M_{\max}$ for
+$\mathrm{change}(E)$. Guessing the DAGs for $E$, $\sigma'$, and $G'$ and
+checking ordinary relevance/consistency, escape, and \code{Permission} on
+shared DAGs puts the problem in \NP. Note that \code{DAG.share\_game} also
+handles a nonempty premise $D$ under the extra requirement that $E \land D$
+itself is leading-valid (i.e.\ $D$ holds throughout the generic validity
+play); for an ordinary input-only premise $D$ this extra condition fails,
+which is why \cref{prop:des-shallow}(2) gives only the depth bound.
+
+For \NP-hardness, \code{Clauses.reduction}/\code{strict\_reduction} already
+work over any nontrivial $\Sigma$ via \code{top\_iff} (when $C$ itself passes
+escape, $\top \imp C$ has a leading answer iff $C$ is leading-valid). To
+transfer the single-forbidden-read CNF reduction of \code{Binary.validity} and
+\code{Binary.reduction} (\code{OneMissing.lean}, proved over $\{f/2, a\}$) to
+any finite branching signature $\Sigma$ containing a constant $a$ and a symbol
+$f_d$ of arity $d \ge 2$, pad every binary node $f(x, y)$ in the CNF matrix
+$C_{\mathrm{bin}}$ to $f_d(x, y, a, \ldots, a)$, yielding $C_d$. Padding
+introduces no variables and leaves all variable heads and occurrences
+unchanged, so $C_d$ passes the same escape test as $C_{\mathrm{bin}}$
+(\code{Binary.escape}). If the CNF formula is satisfiable, padding the binary
+witnesses $(\sigma, G)$ from \code{Binary.validity} yields a valid
+\code{Permission} pair over $\Sigma$ for $C_d$, hence an answer to
+$\top \imp C_d$ by \code{top\_iff}. Conversely, given an answer to
+$\top \imp C_d$ (or leading validity of $C_d$) over $\Sigma$,
+\code{top\_necessary} and \code{permission\_iff} give $(\sigma, G)$ over
+$\Sigma$ satisfying \code{Allowed T pub}, \code{(originalGame U).Strategy},
+and $\mathrm{Unifies}(C_d, \sigma[G])$. Define the projection
+$\pi : \Tof{\Sigma, X} \to \Tof{\{f, a\}, X}$ by $\pi(x) = x$,
+$\pi(f_d(t_1,\ldots,t_d)) = f(\pi(t_1), \pi(t_2))$, and $\pi(g(\tup t)) = a$
+for every other symbol $g$. Because $\pi$ fixes variables, never introduces
+variables, commutes with substitution ($\pi(p[\tau]) = \pi(p)[\pi \circ \tau]$),
+and satisfies $\pi(C_d) = C_{\mathrm{bin}}$, the projected pair
+$(\pi \circ \sigma, \pi \circ G)$ preserves \code{Allowed T pub},
+\code{(originalGame U).Strategy}, and unification of $C_{\mathrm{bin}}$,
+yielding satisfiability of the CNF formula by \code{Binary.validity}.
+\end{proof}
+
+\subparagraph*{What the arity bound $r$ buys.}
+The arity bound $\forall g,\, \operatorname{rank}(g) \le r$ is absent from
+\code{core}, \code{shallow\_iff}, \code{inputs\_shallow}, \code{Family.one\_iff},
+and \code{DAG.witness\_certificate}. It enters solely through
+\code{Frontier.siteCount} ($Mr + 2n$), because each kept constructor node in
+$M$ exposes up to $r$ immediate-child placeholder sites for the two-stage
+presentation DAG. For fixed finite $\Sigma$, $r$ is a constant; for a
+variable finite signature encoded in the input, $r$ is bounded by input size.
+
+\section{Monadic signatures under leading validity}\label{sec:des-monadic}
+
+Over a monadic signature $\Sigma = \Gamma \cup \mathcal{C}$ (unary symbols
+$\Gamma$, constants $\mathcal{C} \ne \varnothing$, $|\TS| \ge 2$), every term
+has the form $w \ell$ for a word $w \in \Gamma^*$ and a single leaf
+$\ell \in X \cup B \cup \mathcal{C}$.
+
+\begin{theorem}[Monadic leading validity]\label{thm:des-monadic}
+Let $\Sigma = \Gamma \cup \mathcal{C}$ be a nontrivial monadic signature. For any fixed escape rule $\mathrm{mode} \in \{\code{.weak}, \code{.strong}, \code{.both}\}$
+and atomwise comparison $\preceq$ (reflexive or strict), leading answer
+existence over finite implication families $(D_i \imp C_i)_{i \in I}$ with
+variable $K, T \subseteq X$ and arbitrary read policies
+$R = (\mathrm{pub}, \mathrm{priv})$ is:
+\begin{enumerate}
+\item in \PSPACE{} for arbitrary $\Gamma$;
+\item in \NP{} when $|\Gamma| = 1$, and \NP-complete for any input class
+  including the parameter-free instances $K = T = \varnothing$;
+\item in \NP{} when $|\Gamma| = 0$ and $|\mathcal{C}| \ge 2$, and \NP-complete
+  for any input class including $K = T = \varnothing$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+The matching \NP{} lower bounds hold already at $K = T = \varnothing$
+(\mainref{thm:monadic}{the monadic theorem}). For the upper bounds, we combine
+\code{core\_run} (\code{Core.lean}) and \code{Seed.pivot\_bound}
+(\code{Budget.lean}) with symbolic monadic
+unification (streamlining round~19 \S 4).
+
+\emph{Step 1: Small presentation ($|F| \le n - |H|$ atoms, $|B'| \le n - |H|$
+private names).}
+If $I = \varnothing$, $\top$ is an answer. Otherwise let $A$ be any valid
+leading answer over $X \cup B$ with witness tuple $w$. Because $A$ is a
+finite list of equations, only finitely many elements $b_0,\ldots,b_{m-1} \in B$
+occur in $A$; relabel them to $\mathrm{Fin}\,m$, and specialize any other
+private variable $b \in B \setminus \{b_0,\ldots,b_{m-1}\}$ occurring in a
+witness term $w_i$ to a constant $z \in \mathcal{C}$ (valid because $B$ is
+universally quantified in front of $Q$ and constants are always permitted).
+Let $E$ be the resulting matrix over $X \cup \mathrm{Fin}\,m$.
+
+Since $E$ is leading-valid, it has a ground solution (\code{free\_inputs}).
+Run guided unification on $E$ over $\mathrm{Var}\,n\,(\mathrm{Fin}\,m)$ using
+\code{JCA.guided} (\code{lean/JCA/Unification.lean}) with the finite variable
+cover \code{Seed.slots n m} and \code{Seed.slot} (\code{Anchors.lean}) to
+obtain a pivot trace $\mathit{ps}$ and an equivalent sublist $F \subseteq E$
+of at most $|\mathit{ps}|$ original atoms (\code{core\_run}). By
+\code{Seed.pivot\_bound} (\code{Budget.lean}), every retained universal in
+$H = U \setminus T$ and every private variable in $\mathrm{Fin}\,m$ must map
+to a distinct unbound residual in the MGU of $E$, so
+$|\mathit{ps}| + |H| + m \le n + m$, whence
+\[
+  |F| \le |\mathit{ps}| \le n - |H| \le n.
+\]
+Because $F \subseteq E$ has the exact same solutions over $X \cup \mathrm{Fin}\,m$
+as $E$, $F$ preserves consistency and relevance for \emph{every} branch
+$i \in I$, inherits leading validity with the same witnesses $w$, and
+preserves weak, strong, and combined escape.
+
+Now count the private variables $B' \subseteq \mathrm{Fin}\,m$ occurring in
+$F$. Each monadic equation of $F$ has at most two leaves. A satisfiable
+monadic equation $u_1 b_1 \doteq u_2 b_2$ with two distinct private leaves
+$b_1 \ne b_2$ cancels its shorter prefix to $b_1 \doteq u b_2$ (or
+$b_2 \doteq u b_1$), so $b_2$ uniquely determines $b_1$; this contradicts
+\code{free\_inputs} over $|\TS| \ge 2$, which lets $b_1$ and $b_2$
+vary independently. Likewise, a pin $u_1 b \doteq u_2 c$ ($c \in \mathcal{C}$)
+fixes $b$ uniquely, contradicting \code{free\_inputs}. Hence every equation of
+$F$ contains at most one private variable, so $|B'| \le |F| \le n - |H|$.
+Specialize any private variable in $\mathrm{Fin}\,m \setminus B'$ occurring
+in $w$ to $z$.
+
+Finally, in \code{.weak} mode, cancel the common unary prefix of each
+retained atom $u_1 \ell_1 \doteq u_2 \ell_2$ of $F$ (dropping trivial
+identities and orienting the bare variable on the left as $x \doteq u y$ or
+$x \doteq u c$). Left-cancellation of unary constructors preserves the
+truth value of every atom on every ground assignment, keeps its variable set
+unchanged, commutes with simultaneous substitution $T := w$, and preserves
+individual validity $\forall B'\,Q.\,e$. In \code{.strong} and \code{.both}
+modes, every atom of $F$ already has a bare variable on the left without
+cancellation.
+
+\emph{Step 2: Symbolic unification and word equations.}
+Nondeterministically guess: the private-variable count $|B'| \le n - |H|$;
+at most $n - |H|$ atom skeletons $x_j \doteq W_j y_j$ ($x_j \in X \cup B'$,
+$y_j \in (X \cup B' \cup \mathcal{C}) \setminus \{x_j\}$, with $W_j$ a word
+unknown over $\Gamma$); and for each $d \in T$ a witness skeleton
+$w_d = V_d \ell_d$ where $V_d$ is a word unknown and $\ell_d$ is a constant
+or a permitted variable under $R$. Check \code{Solved} and \code{Oriented}
+syntactically when $\mathrm{mode} \in \{\code{.strong}, \code{.both}\}$.
+
+For any conjunction of monadic equations over $X \cup B'$ whose prefixes are
+words over $\Gamma$ and word unknowns, run a symbolic unification trace:
+maintain a substitution $\theta$ mapping each variable $v$ to
+$(\mathrm{expr}(v), \mathrm{leaf}(v))$, initialized to $(\varepsilon, v)$,
+with the invariant that every variable leaf is unbound. Process each equation
+$(L_1, e_1) \doteq (L_2, e_2)$ after applying $\theta$ to obtain
+$(P_1, \ell_1) \doteq (P_2, \ell_2)$:
+\begin{itemize}
+\item if $\ell_1 = \ell_2$, emit the word equation $P_1 = P_2$ (by right
+  cancellation);
+\item if $\ell_1 \ne \ell_2$ and both are constants, reject;
+\item otherwise guess an unbound variable side—say $\ell_1$—introduce a fresh
+  remainder word unknown $U$, emit $P_1 U = P_2$, and update every variable
+  mapped to $(Q, \ell_1)$ to $(Q U, \ell_2)$.
+\end{itemize}
+Run independent symbolic traces (with fresh remainder unknowns per trace,
+sharing the answer unknowns $W_j$ and witness unknowns $V_d$ across traces)
+for:
+\begin{enumerate}
+\item each branch $F \land D_i$ ($i \in I$), then require each equation of
+  $C_i$ under the resulting $\theta_i$ to have matching leaves and emit the
+  word equation between its prefixes;
+\item the substituted matrix $F[T := w]$, then check the
+  \mainref{lem:prefix}{prefix criterion} for $\forall B'\,Q$: as $v$ traverses
+  $\forall B'\,Q$ in order, every universal $v \in B' \cup U$ must have a
+  variable leaf $\mathrm{leaf}(v)$ unseen in any preceding coordinate and
+  prefix equation $\mathrm{expr}(v) = \varepsilon$; and
+\item in \code{.weak} or \code{.both} mode, each atom $e \in F$ that fails
+  \code{Scoped}, running the same $\forall B'\,Q$ check on $[e]$ alone.
+\end{enumerate}
+
+By induction on the processed equations, any valuation $\alpha$ of all word
+unknowns satisfying the collected word equations makes each trace's evaluated
+substitution $\theta_\alpha$ an idempotent MGU of the corresponding concrete
+monadic system (in the elimination step, $P_1^\alpha U^\alpha = P_2^\alpha$
+implies $P_1^\alpha \ell_1 \doteq P_2^\alpha \ell_2$ is equivalent by left
+cancellation to $\ell_1 \doteq U^\alpha \ell_2$). Soundness follows from
+\mainref{lem:unif}{the unification lemma} and the \mainref{lem:prefix}{prefix criterion}.
+Conversely, any concrete small answer from Step~1 admits at least one
+compatible leaf-elimination trace on every satisfiable system ($F \land D_i$,
+$F[T := w]$, and each valid exempted atom): at each step, unifiability ensures
+that one side's concrete prefix extends the other's with a variable leaf on
+the shorter side (choosing either orientation with remainder $\varepsilon$ when
+two distinct unbound variables have equal prefixes), supplying concrete
+remainders solving the collected word equations.
+
+\emph{Step 3: Size and complexity.}
+Because each elimination removes one of at most $2n$ variables and never
+reintroduces it, each $\mathrm{expr}(v)$ concatenates at most $2n$ distinct
+remainder unknowns $U$. Because $\Sigma$ is monadic, every node in the input
+term DAG has out-degree at most $1$, so every concrete unary word in
+$D_i, C_i$ has length at most the input DAG size $m$. Each emitted word
+equation therefore has length $O(m + n)$, and the total number of guesses and
+word equations is polynomial in the input size.
+\begin{itemize}
+\item For $|\Gamma| \ge 2$, word-equation satisfiability is in
+  \PSPACE~\cite{Plandowski04,Jez17}, and $\textsf{NPSPACE} = \PSPACE$.
+\item For $|\Gamma| = 1$, each word unknown is a nonnegative integer; in
+  every equation each unknown appears at most twice (coefficients in
+  $\{-2,-1,0,1,2\}$) and constants are bounded by $m$. Satisfiability of a
+  polynomial-size linear system over $\mathbb{N}$ is in
+  \NP~\cite{Papadimitriou81}.
+\item For $|\Gamma| = 0$ and $|\mathcal{C}| \ge 2$, every word unknown is
+  empty, so guessing the skeletons and traces decides existence directly in
+  \NP. \qedhere
+\end{itemize}
+\end{proof}
+
+For a \emph{supplied} monadic answer in which at most a fixed constant number
+$s$ of witnesses violate full closure \code{Closed U T R} (\code{Ordinary.lean},
+accounting for leading private inputs $B$ as well as retained public
+universals—equivalently, \code{PublicClosed} on fresh-free matrices), round~41
+additionally shows that leading validity can be checked in deterministic
+polynomial time by suffix propagation.
+
+\section{One forbidden read: escape-free converse and binary decoder}
+\label{sec:des-undec}
+
+Over branching signatures, removing a single permitted read $(k, r)$ with a
+nontrivial premise crosses from \NP{} to $\Sone$-completeness. We first
+record the two-call interface verified in \code{lean/JCA/Designated/}, then
+prove a single \emph{escape-free} converse lemma paired with per-comparison
+forward checks (Stage~A, on an enriched fixed signature $\Sigma_{\mathrm{ext}}$),
+and finally complete the binary $\{f/2, a\}$ decoder as a separable lemma
+(Stage~B).
+
+\subsection{The two-call interface and solved-case promotion context}
+
+In \code{TwoCalls.lean} and \code{FiniteTracks.lean}, fix a finite ranked
+source signature $\Sigma_0$, a finite list $R$ of directed ground rewrite
+rules, a finite variable set $V_{\mathrm{src}}$, and a ground tree
+$a_0 \in \Tof{\Sigma_0}$. \code{Tracks.two\_calls} and
+\code{Tracks.finite\_reduction} prove that directed contextual ground
+reachability $\exists d.\, u(d) \to_R^* v(d)$ is equivalent to the
+\emph{two-call problem} \code{TwoCalls} over a fixed finite signature
+$\Sigma_{\mathrm{raw}}$ (whose symbols depend only on $\Sigma_0, R, V_{\mathrm{src}}$:
+a finite catalogue of $m \ge 1$ nullary markers $\mathrm{mark}_0,\ldots,\mathrm{mark}_{m-1}$
+together with a port-to-marker map $\mu : \{1,\ldots,p\} \to \{0,\ldots,m-1\}$
+matching \code{Tracks.right} in \code{Ledger.lean}, where each comparison edge
+supplies two ports sharing the same marker, plus nullary shades and
+stops, a junk constant $\mathrm{junk}$, one $(1+\operatorname{rank}(g))$-ary
+shaded constructor per $g \in \Sigma_0$, and one ternary cell constructor per
+test): find ground data $X_0$ (the $17$-shade copies of the data variables
+and test lists), an arbitrary second port vector $w = (w_1,\ldots,w_p)$, and
+for every request pair $(S_j(X), V_j(X))$ ($1 \le j \le N$, where the first
+$p$ requests are the probes $(L_i(X), \mathrm{mark}_{\mu(i)})$) two open bodies
+$P_j(\vec n), Q_j(\vec n)$ over \emph{all} $p$ ports such that
+\[
+  P_j(L(X_0)) = S_j(X_0), \qquad
+  Q_j(L(X_0)) = V_j(X_0), \qquad
+  P_j(w) = Q_j(w).
+\]
+Crucially, every $L_i(X)$ has an explicit non-marker root constructor in
+$\Sigma_{\mathrm{raw}}$ (\code{Tracks.ends}, \code{Tracks.separates}), and
+for any assignment to $X$, the ordered probe pairs $(L_i(X), \mathrm{mark}_{\mu(i)})$ are
+pairwise distinct (\code{Tracks.ownership}, \code{Tracks.distinct\_probes}):
+the two ports of a comparison edge share $\mathrm{mark}_{\mu(i)}$ so their
+marker calls agree, while their left endpoints carry distinct edge-endpoint
+shades.
+By Ganzinger, Jacquemard, and Veanes~\cite[\S\S 3--4, Lemma~5]{GanzingerJV98}
+(as used in round~17 \S 1; see also the mechanized finite-system Turing and
+counter-machine sources \code{TapeMachine.directed} and
+\code{Universal.source} in \code{lean/JCA/Repeated/}), there is a fixed
+$(\Sigma_0, R, V_{\mathrm{src}}, a_0)$ for which $\exists d.\, u(d) \to_R^* v(d)$
+is $\Sone$-complete.
+
+\begin{remark}[Solved-case promotion and historical rounds]\label{rem:des-round40}
+Earlier rounds established $\Sone$-completeness on $\{f/2, a\}$ under strict
+escape with $K = T$ (round~34 for \code{.strong}/\code{.both}; round~39 for
+\code{.weak}) and under reflexive escape with $K \subsetneq T$ (round~40).
+In \code{lean/JCA/Designated/Round40.lean}, \code{Ports.Round40.promotion}
+and \code{Ports.Round40.strong} prove that on round~40's guarded instances,
+enlarging $K$ from $\{k\}$ to $T$ preserves existence under \code{.strong}
+and \code{.both} with reflexive escape (because every newly designated port
+lies in the final universal block, and the guard forces $k$ to be defined in
+every solved answer, making \code{Strong} imply \code{Weak}).
+\Cref{ex:des-diff} (\code{Ports.Difference.separation}) shows that this
+promotion fails in general for \code{.weak} alone. The uniform reduction
+below bypasses promotion entirely and covers all three escape rules, both
+comparisons, and every $K \subseteq T$—including $K = \varnothing$—from a
+single escape-free converse.
+\end{remark}
+
+\subsection{Stage A: Uniform guarded reduction on an enriched signature}
+
+Adjoin a binary symbol $f/2$ and a constant $a/0$ to $\Sigma_{\mathrm{raw}}$
+to obtain the fixed finite branching signature $\Sigma_{\mathrm{ext}}$.
+Define the tagged packing $M_r(w_1,\ldots,w_N) = f(r, f(a, H_r(w_1,\ldots,w_N)))$
+by $H_r() = a$ and $H_r(v, \tup w) = f(f(r, v), H_r(\tup w))$. Every strict
+ancestor of a payload $w_j$ in $M_r(\tup w)$ is a fork containing $r$, the
+root has first child $r$ and compound second child $f(a, \ldots)$, and the
+payloads sit at fixed binary addresses. Define a binary list $J(X, \vec n)$
+listing every variable of $X$, every port $n_1,\ldots,n_p$, and the two
+trees $M_a(S(X))$ and $M_a(V(X))$ as proper subtrees.
+
+Form the single implication over public variables $G, r, k, X, n_1,\ldots,n_p, E$:
+\begin{equation}\label{eq:des-guard}
+  G \doteq J\bigl(X, L(X)\bigr)
+  \quad\imp\quad
+  \bigwedge_{i=1}^p n_i \doteq L_i(X)
+  \;\land\; E \doteq M_r\bigl(S(X)\bigr)
+  \;\land\; k \doteq M_r\bigl(V(X)\bigr).
+\end{equation}
+Set $T = \{k, n_1, \ldots, n_p\}$, and permit every public read except
+$(k, r)$ (for any private-read mask $\mathrm{priv}$).
+
+\begin{lemma}[Escape-free converse]\label{lem:des-converse}
+Let $Q$ be any quantifier prefix over $\{G, r, k, X, \vec n, E\}$ such that:
+\begin{enumerate}
+\item $r$ and all coordinates of $X$ are retained universals ($r, X \subseteq H = U \setminus T$);
+\item $G$ is existential and stands before $r$;
+\item every variable $y \notin \{r, E\}$ that $k$'s witness may read is
+  either in $X$, or a substituted universal in $T \cap U$, or an existential
+  standing before $r$.
+\end{enumerate}
+If \eqref{eq:des-guard} has a leading-valid ordinary answer over
+$\Sigma_{\mathrm{ext}}$—with \emph{no} escape condition imposed—then the
+underlying \code{TwoCalls} instance over $\Sigma_{\mathrm{raw}}$ has a
+solution.
+\end{lemma}
+
+\begin{proof}
+Apply private-name elimination (\cref{lem:des-core}(1), which holds with no
+escape hypothesis) to obtain a fresh-free answer $A$ over
+$\{G, r, k, X, \vec n, E\}$ with an ordinary active witness $\theta \models A \land (G \doteq J(X, L(X)))$
+and an idempotent MGU $\mu$ of $A$ leaving its residual variables unbound
+($\mu(v) = v$ for every residual $v$). Let $X_0 = \theta(X)$.
+
+\emph{Tag variation and residual inventory.}
+By leading validity (via \code{leading\_trailing} and \code{Information.necessary}), every retained universal ($r$ and $X$) maps under $\mu$
+to a distinct bare residual $u_r, u_X$ (\code{Information.necessary}). Because
+$G$ is existential before $r$, $\mu(G)$ cannot contain $u_r$ (this is
+\code{Ports.vary\_tag}). Hold all residuals other than $u_r$ at $\theta$ and
+vary $u_r$ over all trees in $\Tof{\Sigma_{\mathrm{ext}}}$: $G$ and $X$ stay
+fixed at $J(X_0, L(X_0))$ and $X_0$, so the premise $G \doteq J(X, L(X))$
+remains true. Ordinary relevance therefore forces $n_i = L_i(X_0)$,
+$E = M_{u_r}(S(X_0))$, and $k = M_{u_r}(V(X_0))$ for every $u_r$. Because $E$
+and $k$ vary with $u_r$ and are compound at every value of $u_r$, neither $E$
+nor $k$ is an unbound residual of $\mu$ (\code{Ports.compound}). At $u_r = a$,
+$G = J(X_0, L(X_0))$ properly contains both $E = M_a(S(X_0))$ and
+$k = M_a(V(X_0))$; hence even if $G$ is a residual, $G$ cannot occur in
+$\mu(E)$ or $\mu(k)$.
+
+Specialize $u_X := X_0$ in $\mu$ and write $b$ for the formal variable $u_r$.
+Every remaining variable in $\mu(E)$ and $\mu(k)$ besides $b$ is an unbound
+port residual $n_i$ (with $\mu(n_i) = n_i$). Because $\mu(n_i) = n_i$ and
+$n_i = L_i(X_0)$ holds on the active witness $\theta$, we have
+$\theta(n_i) = L_i(X_0)$ for every such residual (and $u_r \ne n_i$ because
+$n_i$ stays fixed while $u_r$ varies).
+
+\emph{Exposed payload addresses.}
+In the varying row where each remaining port residual is fixed at the
+$b$-free ground tree $L_i(X_0)$, $\mu(E)$ evaluates to $M_b(S(X_0))$ and
+$\mu(k)$ evaluates to $M_b(V(X_0))$. Every strict ancestor of a payload in
+$M_b(\ldots)$ is a fork containing $b$; no fixed ground port value contains
+$b$, and bare $b$ cannot supply a fork. Thus $\mu(E)$ and $\mu(k)$ both
+possess the full $M_b$-skeleton down to every payload address. Extract the
+open payload terms $P_j(b, \vec n)$ from $\mu(E)$ and $Q_j(b, \vec n)$ from
+$\mu(k)$ (adding unused ports as dummy arguments). At $b := a$, we have
+$P_j(a, L(X_0)) = S_j(X_0)$ and $Q_j(a, L(X_0)) = V_j(X_0)$.
+
+\emph{Generic validity forces $k := E$.}
+Take a generic leading-validity play $(w_{\mathrm{wit}}, G_{\mathrm{play}})$
+(\code{leading\_generic}). Specialize $X$ to $X_0$, specialize every
+dummy universal in $T \cap U$ to $a$, and keep $r$ as a rigid letter $b$. By
+assumption~(3), every original game value readable by $w_{\mathrm{wit}}(k)$
+other than $G_{\mathrm{play}}(E)$ is ground (free of $b$). The substituted
+tuple $V$ satisfies $A$, hence factors through $\mu$ via some assignment
+$\rho$ with $\rho(u_X) = X_0$ and $\rho(u_r) = b$. Therefore both
+$V(E) = G_{\mathrm{play}}(E)$ and $V(k)$ have the packed skeleton
+$f(b, f(a, \ldots))$: compound, with bare first child $b$. If
+$w_{\mathrm{wit}}(k)$ had a constructor at its root, its first child would
+have to build bare $b$ from ground trees and the compound tree
+$G_{\mathrm{play}}(E)$, which is impossible. Thus $w_{\mathrm{wit}}(k)$ is
+a bare variable; the only readable non-ground generator is $E$, so
+$w_{\mathrm{wit}}(k) = E$ and hence $V(E) = V(k)$.
+
+In particular, $P_j(b, \rho(\vec n)) = Q_j(b, \rho(\vec n))$ for every
+$1 \le j \le N$. Set $w_i = \rho(n_i)[b := a]$ for each unbound port residual
+$n_i$ (and $w_i = a$ for ports absent from $P_j, Q_j$). Substituting $b := a$
+gives $P_j(a, w) = Q_j(a, w)$ for every $j$.
+
+\emph{Projection to $\Sigma_{\mathrm{raw}}$.}
+Define $\phi : \Tof{\Sigma_{\mathrm{ext}}, \vec n} \to \Tof{\Sigma_{\mathrm{raw}}, \vec n}$
+by leaving port variables and $\Sigma_{\mathrm{raw}}$-constructors intact
+and sending every $f(\cdot,\cdot)$ and $a$ to $\mathrm{junk}$. Then $\phi$
+commutes with port substitution and fixes every $\Sigma_{\mathrm{raw}}$-constructor
+in $L_i, S_j, V_j$. Hence $(\phi(X_0), \phi(w), \phi(P_j(a,\cdot)), \phi(Q_j(a,\cdot)))$
+solves \code{TwoCalls} over $\Sigma_{\mathrm{raw}}$.
+\end{proof}
+
+\begin{theorem}[Stage A: $\Sone$-completeness on $\Sigma_{\mathrm{ext}}$]
+\label{thm:des-stageA}
+Over the fixed finite branching signature $\Sigma_{\mathrm{ext}}$, leading
+answer existence for one implication with one forbidden read $(k, r)$ is
+$\Sone$-complete for every escape rule in $\{\code{.weak}, \code{.strong}, \code{.both}\}$
+and every subset $K \subseteq T$ (including $K = \varnothing$, $K = \{k\}$,
+and $K = T$):
+\begin{enumerate}
+\item under the reflexive comparison $u \le_Q k$, using the prefix
+  $Q_{\mathrm{refl}} = \exists G\,\forall r, k, X, \vec n\,\exists E$; and
+\item under the strict comparison $k <_Q u$, using the prefix
+  $Q_{\mathrm{strict}} = \exists G, k, \vec n\,\forall r, X\,\exists E$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Membership in $\Sone$ follows by enumerating finite matrices $A$ and finite
+witness tuples $w$ and checking ordinary consistency/relevance, leading
+validity, and escape effectively (\code{checkWith\_iff} in \code{Candidate.lean}).
+For hardness, both $Q_{\mathrm{refl}}$ and $Q_{\mathrm{strict}}$ satisfy
+hypotheses~(1)--(3) of \cref{lem:des-converse}, so any answer to
+\eqref{eq:des-guard} yields a \code{TwoCalls} solution and hence a directed
+ground reachability witness by \code{Tracks.two\_calls}.
+
+Conversely, from a \code{TwoCalls} solution $(X_0, w, P, Q)$ over
+$\Sigma_{\mathrm{raw}}$ (using \code{Tracks.finite\_reduction}), form the
+solved fresh-free answer
+\[
+  A \;=\; \bigl(G \doteq J(X_0, \vec n)\bigr)
+    \;\land\; \bigl(E \doteq M_r(P(\vec n))\bigr)
+    \;\land\; \bigl(k \doteq M_r(Q(\vec n))\bigr).
+\]
+Its left-hand sides $G, E, k$ are distinct and absent from all right-hand
+sides, so $A$ is \code{Solved}. Ordinary consistency holds at
+$X = X_0, \vec n = L(X_0), r = a$, and $G = J(X, L(X)) = J(X_0, \vec n)$
+forces $X = X_0$ and $\vec n = L(X_0)$, yielding ordinary relevance from
+$P(L(X_0)) = S(X_0)$ and $Q(L(X_0)) = V(X_0)$. Leading validity holds with
+witnesses $\vec n := w$ (ground) and $k := E$ (omitting $r$): $G$ plays the
+ground tree $J(X_0, w)$ first, $E$ plays $M_r(P(w))$ after $r$, and $k$'s
+equation becomes $E \doteq M_r(Q(w)) = M_r(P(w))$. It remains to check escape
+for arbitrary $K \subseteq T = \{k, n_1,\ldots,n_p\}$:
+\begin{itemize}
+\item \emph{Under $Q_{\mathrm{refl}} = \exists G\,\forall r, k, X, \vec n\,\exists E$}:
+  all universals lie in a single block, so $\neg(y <_Q u)$ holds for every
+  pair of universals $u, y$. Thus every atom mentioning a designated variable
+  in $K \subseteq \{k, \vec n\}$ satisfies \code{Scoped}, and $k \doteq M_r(Q(\vec n))$
+  satisfies \code{Oriented} whenever $k \in K$. (Neither $G$ nor $E$ lies in $K$.)
+\item \emph{Under $Q_{\mathrm{strict}} = \exists G, k, \vec n\,\forall r, X\,\exists E$}:
+  the only universal occurring in $A$ is $r$, while every variable in
+  $K \subseteq \{k, \vec n\}$ stands in the initial existential block strictly
+  before $\forall r$ across an alternation, so $y <_Q r$ holds for every
+  $y \in K$. In $G \doteq J(X_0, \vec n)$ no universal occurs; in
+  $E \doteq M_r(P(\vec n))$ any $n_i \in K$ occurring in $P(\vec n)$ satisfies
+  $n_i <_Q r$; and in $k \doteq M_r(Q(\vec n))$ we have $k <_Q r$. Thus
+  \code{Scoped} and \code{Oriented} hold for every $K \subseteq T$. \qedhere
+\end{itemize}
+\end{proof}
+
+Notice the headline consequence of \cref{lem:des-converse} and
+\cref{thm:des-stageA}: forbidding one read $(k, r)$ with a guard premise is
+$\Sone$-complete \emph{even with $K = \varnothing$} (no escape test at all).
+This is consistent with all decidable classes of \cref{tab:des-ledger}: the
+guard premise $G \doteq J(X, L(X))$ mentions the existential $G$ (not
+\code{InputOnly (retained U T)}), the policy is not \code{PublicClosed} ($k$
+reads $E$ without reading $r < E$), and $D \ne \top$.
+
+\subsection{Stage B: Binary encoding and bottom-up decoder over \texorpdfstring{$\{f/2, a\}$}{\{f/2, a\}}}
+
+We now replace $\Sigma_{\mathrm{ext}}$ by the smallest branching signature
+$\{f/2, a/0\}$, and hence every finite branching signature. Let $m \ge 1$ be the
+number of markers in the finite catalogue of \code{FiniteTracks.lean}
+(indexed $0,\ldots,m-1$), let $N_{\mathrm{ord}}$ be the number of non-marker
+constructors in $\Sigma_{\mathrm{raw}}$ (constants, stops, shades, $\mathrm{junk}$,
+shaded source constructors, and ternary test cells), and let $r_{\max} \ge 3$ be
+their maximum arity. Define tags $h_0 = f(a,a)$ and $h_{i+1} = f(h_i,a)$
+(node count $2i+3$), boxing flag $b_{\mathrm{box}} = f(h_0, h_2)$, and
+distinct ordinary indices $j(g) \in \{m+5, \ldots, m+4+N_{\mathrm{ord}}\}$
+(writing $J_{\max} = m + 4 + N_{\mathrm{ord}}$). Encode $\Sigma_{\mathrm{raw}}$-terms
+into binary $\{f, a\}$-terms by:
+\begin{align*}
+  e(\mathrm{mark}_i) &= f(h_i, h_0) \qquad (0 \le i < m), \\
+  \mathrm{encList}() &= h_1, \qquad
+  \mathrm{encList}(t_1, \ldots, t_d) = f\bigl(f(b_{\mathrm{box}}, t_1),\, \mathrm{encList}(t_2, \ldots, t_d)\bigr), \\
+  e\bigl(g(t_1, \ldots, t_d)\bigr) &= f\bigl(a,\; f\bigl(h_{j(g)},\; \mathrm{encList}(e(t_1), \ldots, e(t_d))\bigr)\bigr).
+\end{align*}
+For a $\Sigma_{\mathrm{raw}}$-term $t(X)$ with variables $X$, define $e(t(X))$
+by encoding every $\Sigma_{\mathrm{raw}}$-constructor as above and leaving
+each variable of $X$ as a bare binary variable.
+
+\begin{lemma}[Binary decoder and signature transfer]\label{lem:des-decoder}
+Replacing $L(X), S(X), V(X)$ in \eqref{eq:des-guard} (including inside $J$) by $e(L(X)), e(S(X)), e(V(X))$
+gives a single implication over $\{f/2, a/0\}$ that has a leading answer
+under $Q_{\mathrm{refl}}$ (resp.\ $Q_{\mathrm{strict}}$) with $T = \{k, \vec n\}$,
+forbidden read $(k, r)$, any $K \subseteq T$, and any escape rule if and only
+if the underlying \code{TwoCalls} instance has a solution. The same holds over
+every finite signature containing a constant and a constructor of arity at
+least $2$.
+\end{lemma}
+
+\begin{proof}
+The forward direction encodes a \code{TwoCalls} solution via $e$ directly
+into the same solved answer as \cref{thm:des-stageA} (every $e(t)$ commutes
+with substitution at port variables).
+
+For the converse, apply the extraction of \cref{lem:des-converse} verbatim
+over $\{f/2, a/0\}$ (skipping the final $\Sigma_{\mathrm{raw}}$-projection,
+since the packing and guard symbols $f, a$ are now the data symbols): we
+obtain ground binary data $X_0$, an arbitrary binary second-column tuple
+$w = (w_1,\ldots,w_p)$, and open binary bodies $P_j(\vec n), Q_j(\vec n)$
+($1 \le j \le N$) satisfying
+\[
+  P_j\bigl(e(L(X_0))\bigr) = e\bigl(S_j(X_0)\bigr), \qquad
+  Q_j\bigl(e(L(X_0))\bigr) = e\bigl(V_j(X_0)\bigr), \qquad
+  P_j(w) = Q_j(w),
+\]
+where the first $p$ pairs are the probes $(e(L_i(X_0)), e(\mathrm{mark}_{\mu(i)}))$.
+
+\emph{Deterministic bottom-up decoder.}
+Equip every binary tree with a finite \emph{administrative state} from
+\begin{align*}
+  \mathcal{Q} \;=\;& \{\mathsf{Atom}, \mathsf{Flag}, \mathsf{Box}, \mathsf{Obj}, \mathsf{Def}\}
+    \cup \{\mathsf{Tag}(i) : 0 \le i \le J_{\max}\} \\
+    &\cup \{\mathsf{List}(\ell) : 1 \le \ell \le r_{\max}\}
+    \cup \{\mathsf{Pending}(g) : g \in \Sigma_{\mathrm{raw}}\text{ non-marker}\}
+\end{align*}
+and a payload of $\Sigma_{\mathrm{raw}}$-terms (one term for $\mathsf{Box}$
+and $\mathsf{Obj}$, $\ell$ terms for $\mathsf{List}(\ell)$, $\operatorname{rank}(g)$
+terms for $\mathsf{Pending}(g)$, empty otherwise). Set
+$\mathrm{read}(\mathsf{Obj}, t) = t$ and $\mathrm{read}(q, \cdot) = \mathrm{junk}$
+for $q \ne \mathsf{Obj}$. Define $\delta$ bottom-up by $\delta(a) = (\mathsf{Atom}, \bot)$
+and, on $f((q_1, p_1), (q_2, p_2))$:
+\begin{enumerate}[nosep]
+\item $(\mathsf{Atom}, \mathsf{Atom}) \mapsto (\mathsf{Tag}(0), \bot)$;
+\item $(\mathsf{Atom}, \mathsf{Pending}(g)\text{ with }\tup t) \mapsto (\mathsf{Obj}, g(\tup t))$;
+\item $(\mathsf{Tag}(i), \mathsf{Atom}) \mapsto (\mathsf{Tag}(i+1), \bot)$ for $i < J_{\max}$;
+\item $(\mathsf{Tag}(0), \mathsf{Tag}(2)) \mapsto (\mathsf{Flag}, \bot)$;
+\item $(\mathsf{Tag}(i), \mathsf{Tag}(0)) \mapsto (\mathsf{Obj}, \mathrm{mark}_i)$ for $0 \le i < m$;
+\item $(\mathsf{Tag}(j(g)), \mathsf{Tag}(1)) \mapsto (\mathsf{Pending}(g), ())$ when $\operatorname{rank}(g) = 0$;
+\item $(\mathsf{Tag}(j(g)), \mathsf{List}(\ell)\text{ with }\tup t) \mapsto (\mathsf{Pending}(g), \tup t)$ when $\ell = \operatorname{rank}(g) \ge 1$;
+\item $(\mathsf{Flag}, (q_2, p_2)) \mapsto (\mathsf{Box}, \mathrm{read}(q_2, p_2))$;
+\item $(\mathsf{Box}\text{ with } t, \mathsf{Tag}(1)) \mapsto (\mathsf{List}(1), (t))$ (if $r_{\max} \ge 1$);
+\item $(\mathsf{Box}\text{ with } t, \mathsf{List}(\ell)\text{ with }\tup s) \mapsto (\mathsf{List}(\ell+1), (t, \tup s))$ for $\ell < r_{\max}$;
+\item all remaining pairs (including tag overflow $i = J_{\max}$, arity mismatches, and packing-shaped trees) $\mapsto (\mathsf{Def}, \bot)$.
+\end{enumerate}
+The guards on $(q_1, q_2)$ in rules~(1)--(10) are pairwise disjoint (for
+$q_1 = \mathsf{Tag}(i)$, rules~(3)--(7) test distinct second states
+$\mathsf{Atom}, \mathsf{Tag}(2), \mathsf{Tag}(0), \mathsf{Tag}(1), \mathsf{List}(\ell)$,
+and the indices $j(g) \ge m+5$ are pairwise distinct). Define the decoded
+data tuple $\overline{X}_0 = (\mathrm{read}(\delta(X_{0,u})))_u$. By
+structural induction on any $\Sigma_{\mathrm{raw}}$-term $t(X)$:
+\begin{itemize}
+\item $\mathrm{read}(\delta(e(t(X_0)))) = t(\overline{X}_0)$ (at a variable
+  $X_u$ this is the definition of $\overline{X}_0$; at a constructor $g$,
+  each child is boxed via rule~(8) which applies $\mathrm{read} \circ \delta$);
+\item whenever $t(X)$ has an explicit non-marker root constructor $g$,
+  $\delta(e(t(X_0))) = (\mathsf{Obj}, t(\overline{X}_0))$, its left child is
+  $a$, and its node count is at least $2m + 21$.
+\end{itemize}
+
+\emph{Probes force $w$ to be a permutation of encoded markers.}
+Every left port endpoint $L_i(X)$ has an explicit non-marker root constructor
+(\code{Tracks.ends}), so every $L'_i = e(L_i(X_0))$ has the form $f(a, \cdot)$
+and node count $\ge 2m + 21$, whereas every encoded marker
+$R'_i = e(\mathrm{mark}_{\mu(i)}) = f(h_{\mu(i)}, h_0)$ has compound first child
+$h_{\mu(i)}$ and node count $2\mu(i) + 7 \le 2m + 5 < 2m + 21$. Thus $(L', R')$
+satisfies \code{Tracks.Binary.Columns} (\code{ProbeRoots.lean}). Applying the
+kernel-checked lemma \code{Tracks.Binary.probe} to the $p$ probes gives, for
+each $i \in \{1,\ldots,p\}$, a port index $f(i) \in \{1,\ldots,p\}$ such that
+$L'_{f(i)} = L'_i$ and $w_{f(i)} = R'_i = e(\mathrm{mark}_{\mu(i)})$. If
+$f(i) = f(i')$, then both $L'_i = L'_{i'}$ and $R'_i = R'_{i'}$; applying
+$\mathrm{read} \circ \delta$ yields both
+$L_i(\overline{X}_0) = L_{i'}(\overline{X}_0)$ and
+$\mathrm{mark}_{\mu(i)} = \mathrm{mark}_{\mu(i')}$, which implies $i = i'$ by
+distinctness of the ordered probe pairs (\code{Tracks.distinct\_probes} at
+$\overline{X}_0$, even though the two ports of an edge share one marker).
+Hence $f$ is a bijection on $\{1,\ldots,p\}$: every $w_i$ equals
+$e(\mathrm{mark}_{\mu(f^{-1}(i))})$, so
+$\delta(w_i) = (\mathsf{Obj}, \mathrm{mark}_{\mu(f^{-1}(i))})$.
+
+\emph{Simultaneous open-body induction.}
+Define the abstract decoder $\widehat{\delta}(P)$ on open binary bodies
+$P(\vec n)$ by setting $\widehat{\delta}(n_i) = (\mathsf{Obj}, n_i)$,
+$\widehat{\delta}(a) = (\mathsf{Atom}, \bot)$, and applying rules~(1)--(11)
+symbolically to open $\Sigma_{\mathrm{raw}}$-payloads, with
+$D(P) = \widehat{\mathrm{read}}(\widehat{\delta}(P))$. Because every rule
+inspects only the administrative states $(q_1, q_2)$ and never inspects a
+payload, structural induction on $P$ proves that for \emph{any} ground port
+assignment $v$ whose every entry satisfies $\delta(v_i) = (\mathsf{Obj}, \bar v_i)$,
+$\delta(P[v])$ has the same administrative state as $\widehat{\delta}(P)$ and
+$\mathrm{read}(\delta(P[v])) = D(P)[\bar v]$. Because both $v = L'$ (with
+$\bar v_i = L_i(\overline{X}_0)$) and $v = w$ (with
+$\bar v_i = \mathrm{mark}_{\mu(f^{-1}(i))}$) consist solely of $\mathsf{Obj}$
+trees, applying $\mathrm{read} \circ \delta$ to the extracted binary
+equalities yields
+\[
+  D(P_j)\bigl(L(\overline{X}_0)\bigr) = S_j(\overline{X}_0), \qquad
+  D(Q_j)\bigl(L(\overline{X}_0)\bigr) = V_j(\overline{X}_0), \qquad
+  D(P_j)(\bar w) = D(Q_j)(\bar w)
+\]
+for all $1 \le j \le N$ (even if $P_j, Q_j$ reuse packing-shaped subtrees as
+data). Because the $p$ probes are preserved with $\bar v_i = L_i(\overline{X}_0)$
+and $\bar w_i = \mathrm{mark}_{\mu(f^{-1}(i))}$ (with $L_{f^{-1}(i)}(\overline{X}_0) = L_i(\overline{X}_0)$),
+this is a \code{TwoCalls} solution over $\Sigma_{\mathrm{raw}}$.
+
+Finally, for any finite signature $\Sigma$ with a constant $a$ and a symbol
+$f_d$ of arity $d \ge 2$, embed $f(x, y)$ as $f_d(x, y, a, \ldots, a)$ in the
+instance; in the converse, project $\Tof{\Sigma, \vec n} \to \Tof{\{f, a\}, \vec n}$
+by mapping $f_d(t_1, \ldots, t_d) \mapsto f(\pi(t_1), \pi(t_2))$ and every
+other constructor to $a$, which commutes with port substitution and preserves
+the encoded instance terms.
+\end{proof}
+
+\section{Declaration map and provenance}\label{sec:des-mech}
+
+\Cref{tab:des-mech} maps the statements above to exact Lean~4 declarations in
+\code{lean/JCA/Designated/} (Lean~4.19.0 with \code{Std}, audited by
+\code{lean/Audit.lean} against only \code{propext}, \code{Classical.choice},
+and \code{Quot.sound}).
+
+\begin{table}[t]
+\centering
+\scriptsize
+\begin{tabular}{@{}p{0.27\textwidth}p{0.69\textwidth}@{}}
+\toprule
+Result & Exact Lean declarations (\code{lean/JCA/Designated/}) \\
+\midrule
+Games, validity, escape rules &
+  \code{Games.lean}: \code{JCA.Designated.Trailing}, \code{leading\_iff}, \code{trailing\_iff}.
+  \code{Leading.lean}: \code{Leading}, \code{leading\_generic}, \code{free\_inputs}.
+  \code{Escape.lean}: \code{Before}, \code{reflexive}, \code{strict}, \code{refl},
+  \code{not\_strict\_refl}, \code{Weak}, \code{Strong}, \code{Escape},
+  \code{HasTail}, \code{HasLead}. \\
+Separating examples &
+  \code{Separation.lean}: \code{Separation.separation},
+  \code{OrderSeparation.strict\_vs\_reflexive}.
+  \code{Difference.lean}: \code{Ports.Difference.separation}.
+  \code{Controls.lean}: carrier, simultaneous-substitution, and order controls. \\
+Trailing transfer (\cref{thm:des-tail}) &
+  \code{Projection.lean}: \code{projection\_iff}.
+  \code{Present.lean}: \code{present\_escape}, \code{tail\_patterns}.
+  \code{Slots.lean}: \code{transfer}.
+  \code{TailOne.lean}: \code{tail\_transfer}, \code{tailOne\_iff}. \\
+Core, closed reads, depth (\cref{lem:des-core,lem:des-closed,prop:des-shallow}) &
+  \code{Ground.lean}: \code{no\_private}.
+  \code{Rewrite.lean}: \code{Rewrite.head}, \code{PublicHeads}.
+  \code{Core.lean}: \code{core\_run}, \code{core}.
+  \code{Anchors.lean}: \code{Seed.slots}, \code{Seed.slot}.
+  \code{Budget.lean}: \code{Seed.pivot\_bound}.
+  \code{Candidate.lean}: \code{checkWith\_iff}.
+  \code{Closed.lean}: \code{closed\_criterion}.
+  \code{Public.lean}: \code{PublicClosed}, \code{public\_iff}.
+  \code{Plan.lean}: \code{width}, \code{limit}, \code{marked\_plan}.
+  \code{Shallow.lean}: \code{compress}, \code{shallow\_iff}.
+  \code{Joint.lean}: \code{Joint}, \code{joint\_of\_inputs}, \code{joint\_small}.
+  \code{Inputs.lean}: \code{inputs\_shallow}, \code{leadOne\_inputs}.
+  \code{FamilySearch.lean}: \code{Family.one\_iff}. \\
+Two-stage compression \& DAG certificates (\cref{lem:des-norm,lem:des-frontier,thm:des-closed-np,thm:des-top-np}) &
+  \code{Decompose.lean}: \code{DAG.normalize}.
+  \code{Primitive.lean}: \code{DAG.preserve\_primitive}.
+  \code{RewriteDAG.lean}: \code{DAG.escape}.
+  \code{Comparable.lean}: \code{Frontier.Phase.first}, \code{commute}, \code{first\_scope}.
+  \code{Generate.lean}: \code{Frontier.Phase.generate}, \code{graph\_length}.
+  \code{Rebuild.lean}: \code{Frontier.first}, \code{second}.
+  \code{Tables.lean}: \code{Frontier.siteCount}, \code{graphBound}, \code{compressed}.
+  \code{Sites.lean}: \code{DAG.siteBound}, \code{inspections}.
+  \code{Replay.lean}: \code{DAG.wins}, \code{replay}, \code{bound}.
+  (\code{JCA/Unification.lean}: \code{guided}; \code{JCA/Certificate/Pointers.lean},
+  \code{Inspect.lean}: \code{Pointers}, \code{inspected}, \code{Rebuild.determined}, \code{transfer}.)
+  \code{Certificate.lean}: \code{DAG.certificateBound}, \code{certificate}.
+  \code{WitnessDAG.lean}: \code{DAG.movesBound}, \code{termsBound}.
+  \code{Permission.lean}: \code{DAG.witness\_certificate}.
+  \code{TopDAG.lean}: \code{DAG.share\_game}, \code{top\_certificate}. \\
+True-premise hardness \& tracks (\cref{thm:des-top-np,thm:des-stageA,lem:des-decoder}) &
+  \code{Reduction.lean}: \code{Clauses.reduction}, \code{strict\_reduction}.
+  \code{OneMissing.lean}: \code{Binary.validity}, \code{reduction}.
+  \code{Guard.lean}: \code{Ports.vary\_tag}, \code{compound}, \code{defined}.
+  \code{Round40.lean}: \code{Ports.Round40.promotion}, \code{strong}.
+  \code{TwoCalls.lean}: \code{Tracks.two\_calls}.
+  \code{FiniteTracks.lean}: \code{Tracks.finite\_reduction}.
+  \code{ProbeRoots.lean}: \code{Tracks.Binary.probe}.
+  \code{TrackControls.lean}: \code{Tracks.Example.directed\_control}. \\
+\bottomrule
+\end{tabular}
+\caption{Exact Lean~4 declarations supporting the designated-parameter results.}\label{tab:des-mech}
+\end{table}
+
+\subparagraph*{Provenance boundary.}
+The following components are proved on paper above (not mechanized in
+\code{lean/JCA/Designated/}): the polynomial-time DAG verifiers and
+branching-signature padding transfer in \cref{thm:des-closed-np,thm:des-top-np}
+(relying on linear DAG unification~\cite{PatersonWegman78}), the symbolic word-equation procedure
+and complexity bounds of \cref{thm:des-monadic} (relying on
+\cite{Plandowski04,Jez17,Papadimitriou81}), the escape-free guarded-packing
+converse and per-comparison forward checks of \cref{lem:des-converse,thm:des-stageA},
+the binary $\{f/2, a\}$ decoder and signature transfer of
+\cref{lem:des-decoder}, and the external source $\Sone$-hardness of
+fixed-system ground reachability~\cite{GanzingerJV98} (and rounds~34, 39, 40
+as fallback proofs for strict and reflexive solved cases over $\{f/2, a\}$).

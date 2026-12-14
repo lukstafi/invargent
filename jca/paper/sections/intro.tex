@@ -147,7 +147,9 @@ solved by quantifier elimination or
 enumeration~\cite{DilligDLM13,ReynoldsBLT20}.
 
 \subparagraph*{Mechanized components.}
-The combinatorial lemmas that carry the reductions are checked in
-Lean~4~\cite{Lean4}, and every reduction has an executable implementation
-tested against an independent unifier. The end-to-end equivalences are
-proved on paper. \Cref{app:mech} lists which is which.
+The combinatorial lemmas that carry the undecidability reductions, together
+with the end-to-end one-implication certificate, shared-graph verifier, and
+input-only decision equivalences, are checked in Lean~4~\cite{Lean4}. Each
+undecidability and program-translation reduction also has an executable
+implementation tested against an independent unifier. \Cref{app:mech} lists
+which claims are mechanized and which remain on paper.

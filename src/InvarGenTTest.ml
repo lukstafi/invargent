@@ -410,6 +410,7 @@ let expected_rejections : (string * string) list = [
   "liquid_bsearch2_harder1_exact", "#147";
   "liquid_bsearch2_harder2_exact", "#147";
   "liquid_bsearch2_harder3_exact", "#147";
+  "liquid_bsearch2_harder4_exact", "#147";
   "liquid_heapsort_exact", "#147";
   "liquid_fft_simpler_exact", "#147";
   "liquid_fft_exact", "#147";
@@ -439,7 +440,9 @@ let must_decide = [
   "affine_quarters";
   "moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard";
   "avl_tree_merge3_annotated"; "binary_plus_harder_annotated";
-  "non_pointwise_fd_comp_harder_annotated"; "liquid_bsearch2_harder4_annotated";
+  "non_pointwise_fd_comp_harder_annotated";
+  "liquid_bsearch2_harder4"; "liquid_bsearch2_harder4_exact";
+  "liquid_bsearch2_harder4_annotated";
   "liquid_simplex_step_3_annotated"; "liquid_simplex_step_4_annotated";
   "liquid_gauss_rowMax_annotated"; "liquid_gauss_harder_annotated";
   "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";
@@ -1514,7 +1517,7 @@ let goals_after_skip source =
   | _ -> assert_failure "expected the deferred rigid refusal"
   | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _) ->
     assert_equal ~printer:Fun.id "Could not witness satisfiability of numeric precondition" msg;
-    List.iter (fun r -> assert_equal ~msg:(Format.asprintf "%a" Holes.pr_text [r])
+    List.iter (fun r -> assert_equal ~msg:(Format.asprintf "%a" (Holes.pr_text ?source:None) [r])
                   ~printer:Holes.json_status Holes.Goal r.Holes.status) !goals;
     !goals
 
@@ -1672,29 +1675,52 @@ let assert_withheld_json ~expected_patterns ~reason_substr src =
     assert_equal ~printer:(String.concat ", ") expected_patterns pats
   | _ -> assert_failure "expected arms array"
 
-let assert_available_split_cli ~expected_patterns ~fills src =
+let assert_withheld_guard ~label ~guard_sub ~carrier_sub
+    ?(else_sub = "else branch: checks under negation") ~reason_sub src =
+  let out, produced = assert_guard_cli ~msg:label src in
+  assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
+  assert_bool (label ^ " missing guard:\n" ^ out) (contains out guard_sub);
+  assert_bool (label ^ " missing carriers:\n" ^ out) (contains out carrier_sub);
+  assert_bool (label ^ " missing else:\n" ^ out) (contains out else_sub);
+  assert_bool (label ^ " missing reason:\n" ^ out) (contains out reason_sub);
+  assert_bool (label ^ " unexpected suggest:\n" ^ out) (not (contains out "suggest:"));
+  let json_out, _ =
+    assert_guard_cli ~msg:(label ^ " json") ~stderr:(incomplete_note 1)
+      ~args:["-holes_json"] src in
+  let doc = decode_strict_utf8_json json_out in
+  let hole = match jfield "holes" doc with
+    | `Arr [h] -> h
+    | _ -> assert_failure (label ^ ": expected one hole in JSON") in
+  assert_equal ~msg:(label ^ ": null replacement") `Null
+    (jfield "replacement" (jfield "guard" hole))
+
+let joffset pos = match jfield "offset" pos with
+  | `Num n -> int_of_string n
+  | _ -> assert_failure "expected numeric offset"
+
+let decode_and_splice_split_cli src =
   let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
   assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
   assert_equal ~printer:(String.concat ", ") [] produced;
   assert_equal ~printer:Fun.id (incomplete_note 1) err;
   let doc = decode_strict_utf8_json out in
-  let split = match jfield "holes" doc with
-    | `Arr [h] -> jfield "split" h
+  let h = match jfield "holes" doc with
+    | `Arr [h] -> h
     | _ -> assert_failure "expected one hole in JSON" in
+  let split = jfield "split" h in
   assert_equal ~msg:"reason must be null" `Null (jfield "reason" split);
-  (match jfield "arms" split with
-   | `Arr arms ->
-     let pats = List.map (fun a ->
-         assert_equal ~msg:"open arm" (`Bool false) (jfield "assert_false" a);
-         match jfield "pattern" a with
-         | `Str p -> p
-         | _ -> assert_failure "expected string pattern") arms in
-     assert_equal ~printer:(String.concat ", ") expected_patterns pats
-   | _ -> assert_failure "expected arms array");
+  let arms = match jfield "arms" split with
+    | `Arr arms ->
+      List.map (fun a ->
+          let pat = match jfield "pattern" a with
+            | `Str p -> p
+            | _ -> assert_failure "expected string pattern" in
+          let af = match jfield "assert_false" a with
+            | `Bool b -> b
+            | _ -> assert_failure "expected boolean assert_false" in
+          pat, af) arms
+    | _ -> assert_failure "expected arms array" in
   let rep = jfield "replacement" split in
-  let joffset pos = match jfield "offset" pos with
-    | `Num n -> int_of_string n
-    | _ -> assert_failure "expected numeric offset" in
   let beg = joffset (jfield "start" rep) in
   let end_ = joffset (jfield "end" rep) in
   let rep_text = match jfield "text" rep with
@@ -1703,21 +1729,139 @@ let assert_available_split_cli ~expected_patterns ~fills src =
   let spliced =
     String.sub src 0 beg ^ rep_text ^
     String.sub src end_ (String.length src - end_) in
+  h, split, arms, (beg, end_, rep_text), spliced
+
+let assert_available_split_cli ~expected_patterns ~fills src =
+  let _, _, arms, _, spliced = decode_and_splice_split_cli src in
+  let pats = List.map (fun (pat, af) ->
+      assert_equal ~msg:"open arm" false af;
+      pat) arms in
+  assert_equal ~printer:(String.concat ", ") expected_patterns pats;
   let filled =
     List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
   ignore (infer_source ~check:true filled)
 
-let run_hole_obs_test src =
+let run_hole_obs_stats src =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = Infer.normalize_program
       (InvarGenT.parse (Lexing.from_string src)) in
-  let reports = ref [] and visits = ref 0 in
+  let reports = ref [] and stats = ref HoleObs.empty_obs_stats in
   ignore (Infer.infer_prog ~check:false
             ~on_holes:(fun rs -> reports := rs @ !reports)
-            ~on_hole_obs:(fun n -> visits := !visits + n)
+            ~on_hole_obs:(fun s -> stats := HoleObs.add_obs_stats !stats s)
             (selected_solve []) program);
-  List.sort Holes.compare_reports !reports, !visits
+  List.sort Holes.compare_reports !reports, !stats
+
+let run_hole_obs_test src =
+  let reports, stats = run_hole_obs_stats src in
+  reports, stats.HoleObs.obs_visits
+
+(* Snapshot all printed split fields before a subsequent run resets [Terms.sigma]. *)
+let snapshot_split_report label src =
+  let show_ty = Holes.one_line Terms.pr_ty in
+  let show_sch = Holes.one_line Terms.pr_typscheme in
+  let show_atoms = Holes.atoms_str in
+  let snapshot_body r =
+    let locals =
+      List.filter_map (fun b ->
+          if b.Holes.local then Some (b.Holes.name, show_sch b.Holes.scheme)
+          else None) r.Holes.bindings in
+    r.Holes.status, r.Holes.any_type, Option.map show_ty r.Holes.goal,
+    show_atoms r.Holes.given, show_atoms r.Holes.requires, locals in
+  match fst (run_hole_obs_test src) with
+  | [r] ->
+    let outer = snapshot_body r in
+    let split = match r.Holes.split with
+      | None -> assert_failure (label ^ ": expected split in report")
+      | Some s ->
+        let arms = List.map (fun (pat, arm) ->
+            Holes.one_line Terms.pr_pat pat,
+            match arm with
+            | Holes.Impossible -> None
+            | Holes.Open arm_r -> Some (snapshot_body arm_r)) s.Holes.arms in
+        show_ty s.Holes.scrutinee, s.Holes.reason, arms in
+    outer, split
+  | _ -> assert_failure (label ^ ": expected 1 report")
+
+let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~ref_src () =
+  let a_outer, (a_scrut, a_reason, a_arms) = snapshot_split_report (label ^ " actual") actual_src in
+  let r_outer, (r_scrut, r_reason, r_arms) = snapshot_split_report (label ^ " ref") ref_src in
+  let assert_body ~cmp_given ctx
+      (a_st, a_any, a_goal, a_given, a_req, a_locals)
+      (r_st, r_any, r_goal, r_given, r_req, r_locals) =
+    assert_equal ~msg:(ctx ^ " status") a_st r_st;
+    assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool a_any r_any;
+    assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None") a_goal r_goal;
+    if cmp_given then
+      assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") a_given r_given;
+    assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ") a_req r_req;
+    let r_locals = match drop_binder with
+      | None -> r_locals
+      | Some binder ->
+        assert_bool (ctx ^ ": reference form should bind " ^ binder)
+          (List.mem_assoc binder r_locals);
+        assert_bool (ctx ^ ": actual form should not bind " ^ binder)
+          (not (List.mem_assoc binder a_locals));
+        List.filter (fun (n, _) -> n <> binder) r_locals in
+    assert_equal ~msg:(ctx ^ " locals")
+      ~printer:(fun xs -> String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) xs))
+      a_locals r_locals in
+  assert_body ~cmp_given:true (label ^ " outer") a_outer r_outer;
+  assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id a_scrut r_scrut;
+  assert_equal ~msg:(label ^ " reason") a_reason r_reason;
+  assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
+    (List.length a_arms) (List.length r_arms);
+  List.iter2 (fun (ap_s, aa) (rp_s, ra) ->
+      assert_equal ~msg:(label ^ " pattern") ~printer:Fun.id ap_s rp_s;
+      match aa, ra with
+      | None, None -> ()
+      | Some ar, Some rr ->
+        assert_body ~cmp_given:check_given (label ^ " arm " ^ ap_s) ar rr
+      | _ -> assert_failure (label ^ " arm " ^ ap_s ^ ": mismatch on Impossible vs Open"))
+    a_arms r_arms
+
+let assert_split_refusals ~expected_arm ~label split_src =
+  let q_col =
+    let idx = String.index split_src '?' in
+    idx - (try String.rindex_from split_src idx '\n' + 1 with Not_found -> 0) in
+  List.iter (fun args ->
+      let status, out, _, produced = run_hole_cli ~args split_src in
+      let tag = label ^ " " ^ String.concat " " args in
+      assert_equal ~msg:tag ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~msg:tag ~printer:(String.concat ", ") [] produced;
+      assert_bool (tag ^ ": split report")
+        (contains out "split on Bool:" && contains out expected_arm))
+    [[]; ["-no_check"]; ["-overwrite_ml"]];
+  let sentinel = Filename.temp_file "invargent_split_sentinel_" ".ml" in
+  let horn_out = Filename.temp_file "invargent_split_horn_" ".smt2" in
+  remove_if_exists horn_out;
+  Fun.protect ~finally:(fun () -> remove_if_exists sentinel; remove_if_exists horn_out) (fun () ->
+      write_text_file sentinel "let sentinel = ()\n";
+      let status, _, _, _ =
+        run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel; "-horn"; horn_out] split_src in
+      assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~msg:label ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel);
+      assert_bool (label ^ ": horn file must not be written") (not (Sys.file_exists horn_out)));
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let parsed = InvarGenT.parse (Lexing.from_string split_src) in
+  (match infer_program ~check:false parsed with
+   | _ -> assert_failure (label ^ ": inference accepted split without on_holes")
+   | exception Defs.Report_toplevel (msg, Some loc) ->
+     assert_bool msg (contains msg "typed hole");
+     assert_equal ~msg:(label ^ " infer loc") ~printer:string_of_int q_col
+       (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let _, annot = infer_program ~check:false ~on_holes:ignore
+      (InvarGenT.parse (Lexing.from_string split_src)) in
+  match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
+  | _ -> assert_failure (label ^ ": OCaml printer accepted split")
+  | exception Defs.Report_toplevel (msg, Some loc) ->
+    assert_bool msg (contains msg "typed hole");
+    assert_equal ~msg:(label ^ " ocaml loc") ~printer:string_of_int q_col
+      (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol)
 
 let assert_hole_unavail label substr r =
   match r.Holes.status with
@@ -1726,7 +1870,25 @@ let assert_hole_unavail label substr r =
   | _ ->
     assert_failure
       (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
-         label substr (Format.asprintf "%a" Holes.pr_report r))
+         label substr (Format.asprintf "%a" (Holes.pr_report ?source:None) r))
+
+let rec series_deltas = function
+  | a :: (b :: _ as rest) -> (b - a) :: series_deltas rest
+  | _ -> []
+
+let assert_linear_series label metric max_step_delta counts =
+  let ds = series_deltas counts in
+  List.iter (fun delta ->
+      assert_bool
+        (Printf.sprintf "%s: non-linear %s increment %d (counts=%s)"
+           label metric delta (String.concat "," (List.map string_of_int counts)))
+        (delta > 0 && delta <= max_step_delta))
+    ds;
+  let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
+  assert_bool
+    (Printf.sprintf "%s: growing %s increments first=%d last=%d (counts=%s)"
+       label metric first_d last_d (String.concat "," (List.map string_of_int counts)))
+    (last_d <= first_d + 20)
 
 let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_delta mk_src =
   let depths = [4; 8; 12; 16; 20] in
@@ -1737,21 +1899,7 @@ let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_
       check_reports d reports;
       assert_bool (Printf.sprintf "%s: positive visits at depth %d" label d) (visits > 0);
       visits) depths in
-  let rec deltas = function
-    | a :: (b :: _ as rest) -> (b - a) :: deltas rest
-    | _ -> [] in
-  let ds = deltas counts in
-  List.iter (fun delta ->
-      assert_bool
-        (Printf.sprintf "%s: non-linear visit increment %d (counts=%s)"
-           label delta (String.concat "," (List.map string_of_int counts)))
-        (delta > 0 && delta <= max_step_delta))
-    ds;
-  let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
-  assert_bool
-    (Printf.sprintf "%s: growing visit increments first=%d last=%d (counts=%s)"
-       label first_d last_d (String.concat "," (List.map string_of_int counts)))
-    (last_d <= first_d + 20)
+  assert_linear_series label "visit" max_step_delta counts
 
 let rebind_tuples fresh depth inner =
   let rec loop n acc =
@@ -1933,6 +2081,113 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
                       `Str "rotr", `Str "unreached"]
           (List.map (fun h -> jfield "item" h, jfield "status" h) holes)
       | _ -> assert_failure "expected a JSON array of holes");
+  "#655: discarded runtime_failure continuation does not taint independent holes" >:: (fun () ->
+      let run_skipped source =
+        let run args =
+          let status, out, err, produced = run_hole_cli ~args source in
+          assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+          assert_equal ~printer:(String.concat ", ") [] produced;
+          let diagnostic = if args = [] then out else err in
+          assert_bool diagnostic (contains diagnostic "Could not witness satisfiability");
+          out in
+        let text = run [] in
+        let doc = decode_strict_utf8_json (run ["-holes_json"]) in
+        match jfield "holes" doc with
+        | `Arr holes -> text, holes
+        | _ -> assert_failure "expected a JSON array of holes" in
+      let check_independent source =
+        let text, holes = run_skipped source in
+        assert_bool text (contains text "Hole in f\n  goal: unsolved");
+        assert_bool text (contains text "Hole in g : ∀a, b. a → b\n  goal: String");
+        assert_bool text (contains text "Hole in g\n  goal: unreached");
+        assert_bool text (contains text "Hole in h : ∀a, b. b → a\n  goal: any type");
+        assert_equal
+          [`Str "f", `Str "unsolved", `Null, `Bool false;
+           `Str "g", `Str "goal", `Str "String", `Bool false;
+           `Str "g", `Str "unreached", `Null, `Bool false;
+           `Str "h", `Str "goal", `Str "a", `Bool true]
+          (List.map (fun h ->
+               jfield "item" h, jfield "status" h, jfield "goal" h, jfield "any_type" h) holes);
+        match jfield "variables" (List.nth holes 3) with
+        | `Arr vars ->
+          assert_bool "later caller h sees committed g in scope"
+            (List.exists (fun v ->
+                 jfield "name" v = `Str "g" && jfield "type" v = `Str "∀a, b. a → b") vars)
+        | _ -> assert_failure "expected a JSON array of variables" in
+      check_independent
+        (skipped_rigid_f ^
+         "let g = fun x -> let _ = runtime_failure ? in f ?\n\
+          let h = fun y -> let _ = g y in ?\n");
+      check_independent
+        (skipped_rigid_f ^
+         "let g = fun x -> let _ = runtime_failure ? in ?\n\
+          let h = fun y -> let _ = g y in ?\n");
+      (* Real dependency in the failure argument itself keeps g and its caller unsolved. *)
+      let arg_text, arg_holes =
+        run_skipped
+          (skipped_rigid_f ^
+           "let g = fun x -> let _ = runtime_failure (f ?) in ?\n\
+            let h = fun y -> let _ = g y in ?\n") in
+      assert_bool arg_text (contains arg_text "Hole in g\n  goal: unsolved");
+      assert_bool arg_text (contains arg_text "Hole in h\n  goal: unsolved");
+      assert_equal
+        [`Str "f", `Str "unsolved";
+         `Str "g", `Str "unsolved";
+         `Str "g", `Str "unsolved";
+         `Str "h", `Str "unsolved"]
+        (List.map (fun h -> jfield "item" h, jfield "status" h) arg_holes));
+  "#655: discarded assert false continuation and nested let controls" >:: (fun () ->
+      let run_json source =
+        let status, out, err, produced = run_hole_cli ~args:["-holes_json"] source in
+        assert_equal ~msg:(out ^ err) ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_equal ~printer:(String.concat ", ") [] produced;
+        assert_bool err (contains err "Could not witness satisfiability");
+        match jfield "holes" (decode_strict_utf8_json out) with
+        | `Arr holes -> holes
+        | _ -> assert_failure "expected a JSON array of holes" in
+      let af_holes =
+        run_json
+          (skipped_rigid_f ^
+           "let g = fun x -> if x <= 0 then (let _ = assert false in f ?) else ?\n\
+            let h = fun y -> g ?\n") in
+      assert_equal
+        [`Str "f", `Str "unsolved", `Null, `Bool false;
+         `Str "g", `Str "unreached", `Null, `Bool false;
+         `Str "g", `Str "goal", `Str "a", `Bool true;
+         `Str "h", `Str "goal", `Str "Integer n", `Bool false]
+        (List.map (fun h ->
+             jfield "item" h, jfield "status" h, jfield "goal" h, jfield "any_type" h) af_holes);
+      assert_equal (`Arr [`Str "1 ≤ n"]) (jfield "requires" (List.nth af_holes 3));
+      (* A discarded continuation nested inside a failure argument also stays independent. *)
+      let nested_rf_holes =
+        run_json
+          (skipped_rigid_f ^
+           "let g = fun x -> let _ = runtime_failure (let _ = runtime_failure ? in f ?) in ?\n\
+            let h = fun y -> let _ = g y in ?\n") in
+      assert_equal
+        [`Str "f", `Str "unsolved", `Null, `Bool false;
+         `Str "g", `Str "goal", `Str "String", `Bool false;
+         `Str "g", `Str "unreached", `Null, `Bool false;
+         `Str "g", `Str "unreached", `Null, `Bool false;
+         `Str "h", `Str "goal", `Str "a", `Bool true]
+        (List.map (fun h ->
+             jfield "item" h, jfield "status" h, jfield "goal" h, jfield "any_type" h)
+           nested_rf_holes);
+      (* Outer lets over nested aborting lets are not discarded by constraint generation;
+         they must stay unsolved rather than raising Undefined variable f. *)
+      List.iter (fun rhs ->
+          let holes =
+            run_json
+              (skipped_rigid_f ^
+               "let g = fun x -> " ^ rhs ^ "\n\
+                let h = fun y -> let _ = g y in ?\n") in
+          assert_equal
+            [`Str "f", `Str "unsolved";
+             `Str "g", `Str "unsolved";
+             `Str "h", `Str "unsolved"]
+            (List.map (fun h -> jfield "item" h, jfield "status" h) holes))
+        ["let _ = (let _ = assert false in 0) in f ?";
+         "let _ = (let _ = runtime_failure \"boom\" in 0) in f ?"]);
   "#432: -holes_json prints one JSON document alone on stdout" >:: (fun () ->
       let status, out, err, produced = run_hole_cli ~args:["-holes_json"] hole_bad in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
@@ -2771,35 +3026,16 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           (Printf.sprintf "  let g%d = fun k x -> g%d k (g%d k x) in\n" i (i - 1) (i - 1))
       done;
       Buffer.add_string buf "  let _ = g25 (fun z -> positive z) ? in True\n";
-      Terms.reset_state ();
-      Infer.reset_state ();
-      let program = Infer.normalize_program
-          (InvarGenT.parse (Lexing.from_string (Buffer.contents buf))) in
-      let reports = ref [] and visits = ref 0 in
-      ignore (Infer.infer_prog ~check:false
-                ~on_holes:(fun rs -> reports := rs @ !reports)
-                ~on_hole_obs:(fun n -> visits := !visits + n)
-                (selected_solve []) program);
-      assert_equal ~printer:string_of_int 1 (List.length !reports);
-      let report = List.hd !reports in
+      let reports, visits = run_hole_obs_test (Buffer.contents buf) in
+      assert_equal ~printer:string_of_int 1 (List.length reports);
+      let report = List.hd reports in
       assert_equal ~printer:(fun s -> s) "Integer n" (Holes.goal_str report);
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"]
         (Holes.atoms_str report.Holes.requires);
       assert_bool
-        (Printf.sprintf "expected linear observation visits (< 2000), got %d" !visits)
-        (!visits > 0 && !visits < 2000));
+        (Printf.sprintf "expected linear observation visits (< 2000), got %d" visits)
+        (visits > 0 && visits < 2000));
   "#470: closure hash-consing avoids exhaustion on g13 and exhaustion reports Unavailable" >:: (fun () ->
-      let run_obs_test src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = Infer.normalize_program
-            (InvarGenT.parse (Lexing.from_string src)) in
-        let reports = ref [] and visits = ref 0 in
-        ignore (Infer.infer_prog ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  ~on_hole_obs:(fun n -> visits := !visits + n)
-                  (selected_solve []) program);
-        List.sort Holes.compare_reports !reports, !visits in
       let mk_g13 g0_rhs items =
         let buf = Buffer.create 1024 in
         Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n";
@@ -2813,7 +3049,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           items;
         Buffer.contents buf in
       let id_reports, id_visits =
-        run_obs_test (mk_g13 "fun k -> fun z -> z" [
+        run_hole_obs_test (mk_g13 "fun k -> fun z -> z" [
             "f_active", "g13 (fun z -> z) (fun z -> positive z) ?";
             "f_enclosing", "let id = g13 (fun z -> z) in id (fun z -> positive z) ?";
           ]) in
@@ -2827,7 +3063,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
         (Printf.sprintf "expected hash-consed observation visits (< 2000), got %d" id_visits)
         (id_visits > 0 && id_visits < 2000);
       let exh_reports, _ =
-        run_obs_test (mk_g13 "fun k -> fun x -> k x" [
+        run_hole_obs_test (mk_g13 "fun k -> fun x -> k x" [
             "f_active_exh", "g13 (fun z -> positive z) ?";
             "f_enclosing_exh", "let h = g13 (fun z -> positive z) in h ?";
           ]) in
@@ -2839,7 +3075,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           | _ ->
             assert_failure
               ("expected Unavailable on step-budget exhaustion, got:\n" ^
-               Format.asprintf "%a" Holes.pr_report r))
+               Format.asprintf "%a" (Holes.pr_report ?source:None) r))
         exh_reports);
   "#543: Oe_seq reverse re-walk skips unchanged env and scales linearly in tuple depth" >:: (fun () ->
       let wrap_tuples depth inner =
@@ -2980,7 +3216,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
       let rs, visits = run_hole_obs_test (Buffer.contents buf) in
       assert_equal ~printer:string_of_int 3 (List.length rs);
       let r = List.nth rs 2 in
-      assert_equal ~msg:(Format.asprintf "%a" Holes.pr_report r) Holes.Goal r.Holes.status;
+      assert_equal ~msg:(Format.asprintf "%a" (Holes.pr_report ?source:None) r) Holes.Goal r.Holes.status;
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires);
       assert_bool (Printf.sprintf "expected shared calls, got %d visits" visits) (visits < 2000));
   "#597: a constrained local let rec capturing a known scalar" >:: (fun () ->
@@ -3004,6 +3240,168 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
            let g = fun u -> let (a, _) = ? in at_least ? a\n" in
       assert_equal ~printer:string_of_int 2 (List.length rs);
       assert_hole_unavail "hole component" "unresolved branch" (List.nth rs 1));
+  "#662: nested tuples with a fresh hole per level have linear visits and quadratic coverage ops" >:: (fun () ->
+      let depths = [4; 8; 12; 16; 20] in
+      let wrap_fresh_tuples elem depth =
+        let rec loop n acc =
+          if n <= 0 then acc else loop (n - 1) ("(" ^ elem ^ ", " ^ acc ^ ")") in
+        loop depth "0" in
+      let plain_stats =
+        List.map (fun d ->
+            let src = Printf.sprintf "let f = fun u -> %s\n" (wrap_fresh_tuples "?" d) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"plain nested hole count" ~printer:string_of_int d (List.length rs);
+            List.iter (fun r ->
+                assert_equal ~msg:"plain nested status" Holes.Goal r.Holes.status;
+                assert_equal ~msg:"plain nested requires" ~printer:(String.concat "; ") []
+                  (Holes.atoms_str r.Holes.requires))
+              rs;
+            assert_equal ~msg:"plain lookups" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"plain pass checks" ~printer:string_of_int
+              (d * (d - 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"plain pair checks" ~printer:string_of_int
+              (d * (d - 1)) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"plain inserts" ~printer:string_of_int
+              (d * (d - 1) / 2) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"plain removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"plain coverage ops" ~printer:string_of_int
+              (3 * d * d - 2 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "plain nested fresh holes" "visit" 120
+        (List.map (fun s -> s.HoleObs.obs_visits) plain_stats);
+      let constrained_stats =
+        List.map (fun d ->
+            let src =
+              Printf.sprintf
+                "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+                 let f = fun u -> %s\n"
+                (wrap_fresh_tuples "positive ?" d) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"constrained nested hole count" ~printer:string_of_int
+              d (List.length rs);
+            List.iter (check_rebind_goal "constrained nested fresh holes" d) rs;
+            assert_equal ~msg:"constrained lookups" ~printer:string_of_int
+              (d * (d + 3) / 2) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"constrained pass checks" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"constrained pair checks" ~printer:string_of_int
+              (2 * d * d - d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"constrained inserts" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"constrained removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"constrained coverage ops" ~printer:string_of_int
+              (4 * d * d + 2 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "constrained nested fresh holes" "visit" 200
+        (List.map (fun s -> s.HoleObs.obs_visits) constrained_stats);
+      let rebind_fresh_tuples depth =
+        let rec loop n acc =
+          if n <= 0 then acc
+          else loop (n - 1) ("(x, (positive ?, let x = fresh 0 in " ^ acc ^ "))") in
+        Printf.sprintf
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let g = fun u -> let rec fresh = fun _ -> 0 in let x = 0 in %s\n"
+          (loop depth "(positive ?)") in
+      let rebind_stats =
+        List.map (fun d ->
+            let rs, s = run_hole_obs_stats (rebind_fresh_tuples d) in
+            assert_equal ~msg:"rebind nested hole count" ~printer:string_of_int
+              (d + 1) (List.length rs);
+            List.iter (check_rebind_goal "rebind nested fresh holes" d) rs;
+            assert_equal ~msg:"rebind lookups" ~printer:string_of_int
+              (d * d + 4 * d + 1) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"rebind pass checks" ~printer:string_of_int
+              (d * d + 3 * d) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"rebind pair checks" ~printer:string_of_int
+              (3 * d * d + 3 * d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"rebind inserts" ~printer:string_of_int
+              (d * d + 3 * d) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"rebind removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"rebind coverage ops" ~printer:string_of_int
+              (7 * d * d + 16 * d + 1) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "rebind nested fresh holes" "visit" 320
+        (List.map (fun s -> s.HoleObs.obs_visits) rebind_stats));
+  "#662: flat tuple of constrained holes isolates quadratic pair checks" >:: (fun () ->
+      let widths = [4; 8; 12; 16; 20] in
+      let flat_stats =
+        List.map (fun d ->
+            let elems = List.init d (fun _ -> "positive ?") in
+            let src =
+              Printf.sprintf
+                "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+                 let f = fun u -> (%s)\n"
+                (String.concat ", " elems) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"flat tuple hole count" ~printer:string_of_int d (List.length rs);
+            List.iter (check_rebind_goal "flat tuple constrained holes" d) rs;
+            assert_equal ~msg:"flat lookups" ~printer:string_of_int
+              (2 * d) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"flat pass checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"flat pair checks" ~printer:string_of_int
+              (d * d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"flat inserts" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"flat removes" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"flat coverage ops" ~printer:string_of_int
+              (d * d + 5 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          widths in
+      assert_linear_series "flat tuple constrained holes" "visit" 160
+        (List.map (fun s -> s.HoleObs.obs_visits) flat_stats));
+  "#662: fixed-hole rebinding tuples keep coverage ops linear" >:: (fun () ->
+      let _, bare_s = run_hole_obs_stats "let f = fun u -> ?\n" in
+      assert_bool "bare hole visits" (bare_s.HoleObs.obs_visits > 0);
+      assert_equal ~msg:"bare hole coverage ops" ~printer:string_of_int
+        0 (HoleObs.obs_coverage_ops bare_s);
+      let _, single_s =
+        run_hole_obs_stats
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let f = fun u -> positive ?\n" in
+      assert_equal ~msg:"single attach lookups" ~printer:string_of_int
+        1 single_s.HoleObs.obs_coverage_lookups;
+      assert_equal ~msg:"single attach pass checks" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_pass_checks;
+      assert_equal ~msg:"single attach pair checks" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_pair_checks;
+      assert_equal ~msg:"single attach inserts" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_inserts;
+      assert_equal ~msg:"single attach removes" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_removes;
+      let depths = [4; 8; 12; 16; 20] in
+      let fixed_stats =
+        List.map (fun d ->
+            let rs, s =
+              run_hole_obs_stats (rebind_tuples "let rec fresh = fun _ -> 0" d "(positive ?)") in
+            assert_equal ~msg:"fixed-hole count" ~printer:string_of_int 1 (List.length rs);
+            check_rebind_goal "fixed-hole rebinding" d (List.hd rs);
+            assert_equal ~msg:"fixed-hole lookups" ~printer:string_of_int
+              (d + 1) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"fixed-hole pass checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"fixed-hole pair checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"fixed-hole inserts" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"fixed-hole removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"fixed-hole coverage ops" ~printer:string_of_int
+              (5 * d + 1) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "fixed-hole rebinding" "visit" 180
+        (List.map (fun s -> s.HoleObs.obs_visits) fixed_stats);
+      assert_linear_series "fixed-hole rebinding" "coverage_ops" 40
+        (List.map HoleObs.obs_coverage_ops fixed_stats));
   "#543: per-arm replay for match arms and refutable lets" >:: (fun () ->
       let run_reports src = fst (run_hole_obs_test src) in
       let assert_goal_reqs label ~goal ~reqs ?given r =
@@ -3580,8 +3978,7 @@ Hole in create : ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n]
 InvarGenT: 4 typed holes; the program is incomplete, so it was not checked and no file was written.
 |hole}));
   "#432 split: unsplittable types, primitive with constructor, later constructor, and empty datatype" >:: (fun () ->
-      let source = {hole|datatype Integer : int
-datacons NZero : Integer 0
+      let source = {hole|datacons NZero : Integer 0
 let f_int : Integer 0 → Bool = fun x -> match x with ?
 external type Ext = "int"
 datacons MkExt : Ext
@@ -3594,19 +3991,19 @@ datatype Void
 let f_void : Void → Bool = fun v -> match v with ?
 let f_free = fun x -> match x with ?
 |hole} in
-      assert_hole_report source {hole|File "<src>", line 3, characters 55-56:
+      assert_hole_report source {hole|File "<src>", line 2, characters 55-56:
 Hole in f_int : Integer 0 → Bool
   goal: Bool
   x : Integer 0
   split on Integer 0: primitive type Integer cannot be split
-File "<src>", line 6, characters 49-50:
+File "<src>", line 5, characters 49-50:
 Hole in f_ext : Ext → Bool
   goal: Bool
   x : Ext
   split on Ext: primitive type Ext cannot be split
   in scope:
     f_int : Integer 0 → Bool
-File "<src>", line 9, characters 55-56:
+File "<src>", line 8, characters 55-56:
 Hole in f_cargo : Cargo 0 → Bool
   goal: Bool
   c : Cargo 0
@@ -3614,7 +4011,7 @@ Hole in f_cargo : Cargo 0 → Bool
   in scope:
     f_ext : Ext → Bool
     f_int : Integer 0 → Bool
-File "<src>", line 12, characters 51-52:
+File "<src>", line 11, characters 51-52:
 Hole in f_void : Void → Bool
   goal: Bool
   v : Void
@@ -3623,7 +4020,7 @@ Hole in f_void : Void → Bool
     f_cargo : Cargo 0 → Bool
     f_ext : Ext → Bool
     f_int : Integer 0 → Bool
-File "<src>", line 13, characters 35-36:
+File "<src>", line 12, characters 35-36:
 Hole in f_free : ∀a, b. b → a
   goal: any type
   x : b
@@ -4128,8 +4525,7 @@ datacons K : U
 let u1 : U = K
 external let u_late : U = "K"
 |};
-      refuse ~line:2 "True" {|datatype Bool
-datacons True : Bool
+      refuse ~line:1 "True" {|datacons True : Bool
 datacons False : Bool
 let x : Bool = True
 let flip : Bool → Bool = fun b -> match b with | True -> False | False -> True
@@ -4151,8 +4547,7 @@ datacons H : Helper
 let t0 : T = K
 external let ext_t : T = "K"
 |};
-      refuse ~first:1 ~line:3 "K" {|datacons K : Bool
-datatype Bool
+      refuse ~first:1 ~line:2 "K" {|datacons K : Bool
 datacons K : Bool
 let b0 : Bool = K
 external let ext_b : Bool = "K"
@@ -4373,6 +4768,314 @@ external type B = "X of bool"
 datatype C
 external let b : B = "let v = X true in v"
 |});
+  "#659: external type cannot capture generated constructors in polymorphic calls" >:: (fun () ->
+      let modes = [false, false; true, false; true, true] in
+      let _, annot = infer_source ~check:true {|datatype A
+external type B = "X | Y"
+external let lt : ∀a. a → a → Bool = "(<)"
+external let id : ∀a. a → a = "fun x -> x"
+external let not_b : Bool → Bool = "not"
+datacons Y : A
+datacons X : A
+let r_xy : Bool = lt X Y
+let r_yx : Bool = lt Y X
+external let ext_xy : Bool = "X < Y"
+let a0 : A = X
+let take_a : A → Bool = fun z -> match z with | Y -> True | X -> False
+let r_mono : Bool = take_a X
+let pair_a : (A, A) = (X, Y)
+let r_let : Bool = let x = X in let y = Y in lt x y
+let v_id : A = id X
+let r_live_ann : Bool = match id with f -> lt (f X) (f Y)
+external let pick : ∀a. a → (A → A → Bool) → a = "fun x _ -> x"
+let r_poly_let : Bool = let f = lt in pick f f X Y
+let r_poly_match : Bool = match lt with f -> pick f f X Y
+let r_poly_nested : Bool = (let f = lt in pick f f) X Y
+let r_curried_expr : Bool = (fun f b -> f X) take_a True
+let rec check_test : Bool → Bool = fun b -> b
+  test (not_b (lt X Y))
+let rec check_test2 : Bool → Bool = fun b -> b
+  test (lt Y X)
+|} in
+      let run_suffix =
+        "let () = assert (not r_xy); assert r_yx; assert ext_xy; \
+         assert (a0 = (X : a)); assert (not r_mono); \
+         assert (pair_a = ((X : a), (Y : a))); assert (not r_let); \
+         assert (v_id = (X : a)); assert (not r_live_ann); \
+         assert (not r_poly_let); assert (not r_poly_match); \
+         assert (not r_poly_nested); assert (not r_curried_expr); \
+         assert (check_test true)" in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix annot in
+          if not funtys && not lettys then begin
+            assert_bool ("first polymorphic arg annotated, second bare:\n" ^ rendered)
+              (contains rendered "let r_xy : bool = lt (X : a) Y");
+            assert_bool ("directly typed binding stays bare:\n" ^ rendered)
+              (contains rendered "let a0 : a = X");
+            assert_bool ("monomorphic argument stays bare:\n" ^ rendered)
+              (contains rendered "let r_mono : bool = take_a X");
+            assert_bool ("known-type tuple stays bare:\n" ^ rendered)
+              (contains rendered "let pair_a : (a * a) = (X, Y)");
+            assert_bool ("argument of polymorphic id is annotated:\n" ^ rendered)
+              (contains rendered "let v_id : a = id (X : a)");
+            assert_bool ("live unprinted-ann match annotates both calls:\n" ^ rendered)
+              (contains rendered "lt (f (X : a)) (f (Y : a))")
+          end)
+        modes;
+      let _, order_annot = infer_source ~check:true {|datatype A
+datacons Y : A
+datacons X : A
+external let lt : ∀a. a → a → Bool = "(<)"
+let early : Bool = lt X Y
+external type B = "X | Y"
+let late : Bool = lt X Y
+datatype C
+datacons W : C
+datacons V : C
+let after_ext : Bool = lt V W
+|} in
+      let rendered_order =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (not early); assert (not late); assert (not after_ext)"
+          order_annot in
+      assert_bool ("use before later external type stays bare:\n" ^ rendered_order)
+        (contains rendered_order "let early : bool = lt X Y");
+      assert_bool ("use after external type is annotated:\n" ^ rendered_order)
+        (contains rendered_order "let late : bool = lt (X : a) Y");
+      assert_bool ("owner emitted after external type stays bare:\n" ^ rendered_order)
+        (contains rendered_order "let after_ext : bool = lt V W"));
+  "#659: neighbouring GADT, existential, erased-index and arity-clash cases" >:: (fun () ->
+      let modes = [false, false; true, false; true, true] in
+      let _, tag_annot = infer_source ~check:true {|datatype Tag : type
+external type Shadow = "T2 | T1"
+external let lt : ∀a. a → a → Bool = "(<)"
+datacons T1 : Tag Bool
+datacons T2 : Tag Bool
+datacons TStr : Tag String
+let r_tag : Bool = lt T2 T1
+let rec same_tag : ∀a. Tag a → Tag a = function
+  | T1 -> T1
+  | T2 -> T2
+  | TStr -> TStr
+let rec from_tag : ∀a. Tag a → a = function
+  | T1 -> True
+  | T2 -> False
+  | TStr -> "ok"
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:
+                "let () = assert (not r_tag); assert (same_tag T1 = T1); \
+                 assert (same_tag T2 = T2); assert (from_tag T1); \
+                 assert (not (from_tag T2)); assert (from_tag TStr = \"ok\")"
+              tag_annot in
+          if not funtys && not lettys then
+            assert_bool ("single-param GADT uses _ tag:\n" ^ rendered)
+              (contains rendered "let r_tag : bool = lt (T2 : _ tag) T1"))
+        modes;
+      let _, eq_annot = infer_source ~check:true {|datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+datatype A
+datacons Y : A
+datacons X : A
+external type Shadow = "X | Y | Refl of int"
+external let eq : ∀a. a → a → Bool = "(=)"
+let r_refl : Bool = eq Refl Refl
+let choose : ∀a. Eq (a, A) → a = function Refl -> X
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:"let () = assert r_refl; assert (choose Refl = (X : a))"
+              eq_annot in
+          if not funtys && not lettys then begin
+            assert_bool ("two-param GADT uses (_, _) eq:\n" ^ rendered)
+              (contains rendered "let r_refl : bool = eq (Refl : (_, _) eq) Refl");
+            assert_bool ("branch equation fixes owner without annotation:\n" ^ rendered)
+              (contains rendered "fun Refl -> X")
+          end)
+        modes;
+      let _, payload_annot = infer_source ~check:true {|datatype A
+datacons Y : A
+datacons X : A
+datatype G : type
+datacons GA : A ⟶ G Int
+datacons GPoly : ∀a. a ⟶ G a
+datacons GPair : ∀a, b. a * b ⟶ G (a, b)
+external type Shadow = "X | Y | GA | GPoly of int * int | GPair"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_ga : Bool = lt (GA X) (GA Y)
+let r_gpoly : Bool = lt (GPoly X) (GPoly Y)
+let r_gpair : Bool = lt (GPair (X, Y)) (GPair (Y, X))
+let anchored_g : G A = GPoly X
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:
+                "let () = assert (not r_ga); assert (not r_gpoly); \
+                 assert (not r_gpair); assert (anchored_g = GPoly (X : a))"
+              payload_annot in
+          if not funtys && not lettys then begin
+            assert_bool ("monomorphic GADT payload keeps X bare:\n" ^ rendered)
+              (contains rendered "lt (GA X : _ g) (GA Y)");
+            assert_bool ("polymorphic GADT payload annotates X and GPoly:\n" ^ rendered)
+              (contains rendered "lt (GPoly (X : a) : _ g) (GPoly Y)");
+            assert_bool ("multi-field GADT payload annotates whole application:\n" ^ rendered)
+              (contains rendered "lt (GPair ((X : a), (Y : a)) : _ g) (GPair (Y, X))");
+            assert_bool ("anchored GADT expression stays bare:\n" ^ rendered)
+              (contains rendered "let anchored_g : a g = GPoly X")
+          end)
+        modes;
+      let _, ex_annot = infer_source ~check:true {|datatype Box : type
+datacons Wrap : ∀a. a ⟶ Box a
+datatype Dyn
+datacons Pack : ∀a. a ⟶ Dyn
+external type Shadow = "Wrap | Pack"
+external let eq : ∀a. a → a → Bool = "(=)"
+let check_dyn : Dyn → Bool = fun d ->
+  match d with
+  | Pack x -> eq (Wrap x) (Wrap x)
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:"let () = assert (check_dyn (Pack 1))"
+              ex_annot in
+          if not funtys && not lettys then
+            assert_bool ("existential payload uses wildcard _ box:\n" ^ rendered)
+              (contains rendered "eq (Wrap x : _ box) (Wrap x)"))
+        modes;
+      let _, erased_annot = infer_source ~check:true {|datatype Vec : int
+datacons V2 : Vec 0
+datacons V1 : Vec 0
+datatype Vec2 : type * int
+datacons U2 : ∀a. Vec2 (a, 0)
+datacons U1 : ∀a. Vec2 (a, 0)
+external type Shadow = "V1 | V2 | U1 | U2"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_vec : Bool = lt V1 V2
+let r_vec2 : Bool = lt U1 U2
+|} in
+      let rendered_erased =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (not r_vec); assert (not r_vec2)"
+          erased_annot in
+      assert_bool ("erased int index has zero OCaml type args:\n" ^ rendered_erased)
+        (contains rendered_erased "lt (V1 : vec) V2");
+      assert_bool ("mixed type and int index keeps one wildcard:\n" ^ rendered_erased)
+        (contains rendered_erased "lt (U1 : _ vec2) U2"));
+  "#659: unanchored patterns, one-clause match let, mutual groups and external aliases" >:: (fun () ->
+      let modes = [false, false; true, false; true, true] in
+      let _, pat_annot = infer_source ~check:true {|datatype A
+external type B = "X | Y"
+datacons Y : A
+datacons X : A
+let a0 : A = X
+let r_pat : Bool = let f = (function | Y -> True | X -> False) in f a0
+datatype OneA
+datacons OnlyA : OneA
+external type ShadowOne = "OnlyA of int"
+let one0 : OneA = OnlyA
+let OnlyA = one0
+let r_curried_pat : Bool = (fun OnlyA b -> b) one0 True
+datatype Wrap
+datacons Box : A ⟶ Wrap
+external type ShadowBox = "Box of int * int"
+let unwrap : Wrap → A = fun w -> match w with | Box x -> x
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:
+                "let () = assert (not r_pat); assert r_curried_pat; \
+                 assert (unwrap (Box a0) = a0)"
+              pat_annot in
+          if not funtys && not lettys then begin
+            assert_bool ("unanchored local function annotates patterns:\n" ^ rendered)
+              (contains rendered "(Y : a) -> true" && contains rendered "(X : a) -> false");
+            assert_bool ("top-level pattern binding annotates LHS:\n" ^ rendered)
+              (contains rendered "let (OnlyA : oneA)");
+            assert_bool ("curried lambda head annotates pattern:\n" ^ rendered)
+              (contains rendered "((fun (OnlyA : oneA) b -> b)) one0 true");
+            assert_bool ("one-clause match printed as let keeps known scrutinee pattern bare:\n" ^ rendered)
+              (contains rendered "let Box x = w in")
+          end)
+        modes;
+      let _, mut1_annot = infer_source ~check:true {|datatype A
+datacons FromB : B ⟶ A
+datacons Y : A
+datacons X : A
+external type B = "X | Y"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_mut1 : Bool = lt X Y
+|} in
+      ignore (compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+                ~run_suffix:"let () = assert (not r_mut1)" mut1_annot);
+      let _, mut2_annot = infer_source ~check:true {|datatype C
+datacons PullB : B ⟶ C
+datacons PullA : A ⟶ C
+external type B = "X | Y"
+datatype A
+datacons Y : A
+datacons X : A
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_mut2 : Bool = lt X Y
+|} in
+      let rendered_mut2 =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert (not r_mut2)" mut2_annot in
+      assert_bool ("mutual group with B before A still annotates A:\n" ^ rendered_mut2)
+        (contains rendered_mut2 "lt (X : a) Y");
+      let _, alias_annot = infer_source ~check:true {|external type C = "Some of bool"
+external type B = "int option"
+datacons Some : ∀n. Integer n ⟶ B
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_alias : Bool = lt (Some 1) (Some 2)
+|} in
+      let rendered_alias =
+        compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8"
+          ~run_suffix:"let () = assert r_alias" alias_annot in
+      assert_bool ("shadowed external alias annotates Some with b:\n" ^ rendered_alias)
+        (contains rendered_alias "lt (Some 1 : b) (Some 2)");
+      let _, spec_alias_annot = infer_source ~check:true {|datatype A
+datacons Y : A
+datacons X : A
+external type Opt : type = "'a option"
+datacons Some : A ⟶ Opt A
+datacons None : Opt A
+external type Holder : type = "Hold of 'a"
+datacons Hold : (A → A → Bool) ⟶ Holder (A → A → Bool)
+external type Shadow = "X | Y"
+external let lt : ∀a. a → a → Bool = "(<)"
+let r_spec : Bool = lt (Some X) (Some Y)
+let r_spec_pat : Bool =
+  match Some X with
+  | Some v -> lt v Y
+  | None -> True
+let r_nested_hold : Bool = (let Hold f = Hold lt in f) X Y
+|} in
+      List.iter (fun (funtys, lettys) ->
+          let rendered_spec =
+            compile_exported_ml ~funtys ~lettys
+              ~ocamlc_flags:"-w +8-25 -warn-error +8"
+              ~run_suffix:
+                "let () = assert (not r_spec); assert (not r_spec_pat); \
+                 assert (not r_nested_hold)"
+              spec_alias_annot in
+          if not funtys && not lettys then
+            assert_bool ("specialized external constructor annotates payload X:\n" ^ rendered_spec)
+              (contains rendered_spec "lt (Some (X : a) : _ opt) (Some (Y : a))"))
+        modes);
   "#540: whole-family irrefutability keeps ArmCheck when a later constructor exists" >:: (fun () ->
       let rec has_arm_check = function
         | Infer.ArmCheck _ -> true
@@ -4405,6 +5108,78 @@ external let b : B = "let v = X true in v"
       Infer.reset_state ();
       let prog = List.map (fun item -> [], item) TestFixtures.duplicate_program in
       TestFixtures.assert_duplicate_program (fun () -> Infer.infer_prog_mockup prog));
+  "#660: CLI refuses repeated datatype and built-in Bool before writing files" >:: (fun () ->
+      let check_cli ?args source expected_loc expected_msg =
+        let status, out, _, files = run_hole_cli ?args source in
+        assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+        assert_equal ~printer:(String.concat ", ") [] files;
+        assert_bool out (contains out expected_loc);
+        assert_bool out (contains out expected_msg) in
+      let dup_a = "datatype A\ndatacons K : A\ndatatype A\nlet x : A = K\n" in
+      let user_bool = "datatype Bool\ndatacons Light : Bool\nlet x : Bool = True\n" in
+      List.iter (fun args ->
+          check_cli ~args dup_a
+            "File \"<src>\", line 3, characters 9-10:"
+            "Cannot declare type A: A is already declared at line 1, characters 9-10";
+          check_cli ~args user_bool
+            "File \"<src>\", line 1, characters 9-13:"
+            "Cannot declare type Bool: Bool is a built-in type")
+        [[]; ["-no_ml"]]);
+  "#660: forward declarations, single Array and distinct neighbors compile and run" >:: (fun () ->
+      let run source run_suffix =
+        let _, annot = infer_source ~check:true source in
+        ignore (compile_exported_ml ~ocamlc_flags:"-w +8-25 -warn-error +8" ~run_suffix annot) in
+      TestFixtures.assert_type_refused ~line:1 "Bool" {|datatype Bool
+datacons True : Bool
+datacons False : Bool
+let x : Bool = True
+|};
+      TestFixtures.assert_type_refused ~line:2 "Bool" {|datacons K : Bool
+datatype Bool
+datacons K : Bool
+|};
+      run {|datacons K : A
+datatype A
+let x : A = K
+|} "let () = assert (x = K)";
+      run {|datacons K : ∀n[0 ≤ n]. Integer n ⟶ A n
+datatype A : int
+let x : A 0 = K 0
+|} "let () = assert (x = K 0)";
+      run {|datatype A
+datacons K : A
+datatype B
+let x : A = K
+|} "let () = assert (x = K)";
+      run {|datatype Lamp
+datacons Light : Lamp
+let x : Bool = True
+let y : Lamp = Light
+|} "let () = assert x; assert (y = Light)";
+      run {|datatype Array : type * int
+external let array_make : ∀n, a[0 ≤ n]. Integer n → a → Array (a, n) = "fun n v -> Array.make n v"
+external let array_length : ∀n, a[0 ≤ n]. Array (a, n) → Integer n = "fun a -> Array.length a"
+let n : Integer 3 = array_length (array_make 3 True)
+|} "let () = assert (n = 3)");
+  "#660: unchecked inference and mockup refuse duplicate and built-in types" >:: (fun () ->
+      let run_infer items =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let prog = List.map (fun item -> [], item) items in
+        ignore (InvarGenT.infer ~check:false ~check_excluded:(fun xs -> selected_solve xs) prog) in
+      let run_mockup items =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let prog = List.map (fun item -> [], item) items in
+        ignore (Infer.infer_prog_mockup prog) in
+      List.iter (fun run ->
+          TestFixtures.assert_duplicate_type_program (fun () ->
+              run TestFixtures.duplicate_type_program);
+          TestFixtures.assert_builtin_type_program "Bool" (fun () ->
+              run TestFixtures.builtin_bool_program);
+          TestFixtures.assert_builtin_type_program "Array" (fun () ->
+              run TestFixtures.external_array_program))
+        [run_infer; run_mockup]);
   "#540: programmatic Tuple constructor refused in unchecked inference and mockup" >:: (fun () ->
       let tuple_prog = [
         [], Terms.TypConstr (None, Terms.CNam "T", [], Defs.dummy_loc);
@@ -4518,6 +5293,987 @@ InvarGenT: 2 typed holes; the program is incomplete, so it was not checked and n
         assert_bool msg (contains msg "typed hole");
         assert_equal ~printer:string_of_int 46
           (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+  "#678: AVL height with function ? pins text, JSON, unfilled reparse, splice check, and negative controls" >:: (fun () ->
+      let source = avl_before "let height" ^
+        "let height : ∀a, n. Avl (a, n) → Integer n = function ?\n" in
+      assert_hole_report source {hole|File "<src>", line 18, characters 58-59:
+Hole in height : ∀n, a. Avl (a, n) → Integer n
+  goal: Integer n
+  split on Avl (a, n):
+    | Empty -> ?
+      goal: Integer n
+      given: 0 = n
+    | Node (x1, x2, x3, x4) -> ?
+      goal: Integer n
+      given: k + 1 = n ∧ k=max (i, j) ∧ i ≤ j + 2 ∧ j ≤ i + 2 ∧ 0 ≤ j ∧ 0 ≤ i
+      x1 : Avl (a, i)
+      x2 : a
+      x3 : Avl (a, j)
+      x4 : Integer (k + 1)
+  in scope:
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let h, _, arms, (beg, end_, rep_text), spliced = decode_and_splice_split_cli source in
+      let q_idx = String.index source '?' in
+      assert_equal ~msg:"report start keyed to ?" ~printer:string_of_int q_idx (joffset (jfield "start" h));
+      assert_equal ~msg:"report end keyed to ?" ~printer:string_of_int (q_idx + 1) (joffset (jfield "end" h));
+      assert_equal ~msg:"replacement spans function ?" ~printer:Fun.id
+        "function ?" (String.sub source beg (end_ - beg));
+      assert_equal ~msg:"replacement text" ~printer:Fun.id
+        "(function | Empty -> ?\n| Node (x1, x2, x3, x4) -> ?)" rep_text;
+      assert_equal ~printer:(fun xs -> String.concat ", " (List.map fst xs))
+        ["Empty", false; "Node (x1, x2, x3, x4)", false] arms;
+      (* Unfilled splice reparses to two ordinary fill holes and zero split requests. *)
+      Terms.reset_state ();
+      let reparsed = InvarGenT.parse (Lexing.from_string spliced) in
+      let fill_count =
+        List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Fill -> true | _ -> false)) reparsed) in
+      let split_count =
+        List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Cases _ -> true | _ -> false)) reparsed) in
+      assert_equal ~msg:"unfilled splice fill holes" ~printer:string_of_int 2 fill_count;
+      assert_equal ~msg:"unfilled splice split requests" ~printer:string_of_int 0 split_count;
+      let filled =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+          (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" spliced) in
+      let sigs, annot = infer_source ~check:true filled in
+      let actual = Format.asprintf "%a" Terms.pr_typscheme (List.assoc "height" sigs) in
+      let expected = "∀n, a. Avl (a, n) → Integer n" in
+      assert_bool (Printf.sprintf "expected %s, got %s" expected actual)
+        (signature_tokens expected = signature_tokens actual);
+      check_and_run annot;
+      let status, _, _, _ = run_hole_cli ~args:["-no_ml"; "-no_sig"] filled in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status;
+      (* Semantic negative control 1: wrong Node body 0 is rejected by numeric abduction. *)
+      let wrong_node =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> 0"
+          (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" spliced) in
+      assert_rejected "wrong Node fill 0" Num_abduction
+        (fun () -> ignore (infer_source ~check:true wrong_node));
+      (* Semantic negative control 2: spurious assert false in unrestricted Empty arm
+         violates the rigid written contract (needs [1 ≤ n]). *)
+      let wrong_empty =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+          (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> assert false" spliced) in
+      assert_rejected "spurious assert false in unrestricted Empty arm"
+        (Source "The written type of height is a contract, and the inferred type needs more:\n  1 ≤ n")
+        (fun () -> ignore (infer_source ~check:true wrong_empty)));
+  "#678: parity between function ?/efunction ? and explicit match/ematch splits" >:: (fun () ->
+      let assert_split_parity ?check_given ~label ~binder ~fn_src ~match_src () =
+        assert_split_parity ?check_given ~drop_binder:binder ~label
+          ~actual_src:fn_src ~ref_src:match_src () in
+      let avl_hdr = avl_before "let height" in
+      (* 1. Unrestricted AVL height: both arms open. *)
+      assert_split_parity ~label:"avl height" ~binder:"t"
+        ~fn_src:(avl_hdr ^ "let height : ∀a, n. Avl (a, n) → Integer n = function ?\n")
+        ~match_src:(avl_hdr ^ "let height : ∀a, n. Avl (a, n) → Integer n = fun t -> match t with ?\n") ();
+      (* 2a. Positive-height AVL function ? where n stays in goal: full given parity. *)
+      assert_split_parity ~label:"avl pos height function" ~binder:"t"
+        ~fn_src:(avl_hdr ^ "let pos_height : ∀n, a[1 ≤ n]. Avl (a, n) → Integer n = function ?\n")
+        ~match_src:(avl_hdr ^ "let pos_height : ∀n, a[1 ≤ n]. Avl (a, n) → Integer n = fun t -> match t with ?\n") ();
+      (* 2b. Positive-height AVL min_binding (input-only n): Empty refuted, Node simplifies n to k + 1; splice, reparse, fill, check. *)
+      let pos_fn_src = avl_hdr ^ "let min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → a = function ?\n" in
+      let pos_m_src = avl_hdr ^ "let min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → a = fun t -> match t with ?\n" in
+      assert_split_parity ~check_given:false ~label:"avl pos min_binding function" ~binder:"t"
+        ~fn_src:pos_fn_src ~match_src:pos_m_src ();
+      (match fst (run_hole_obs_test pos_fn_src) with
+       | [{ Holes.split = Some { Holes.arms = [_, Holes.Impossible; _, Holes.Open node_r]; _ }; _ }] ->
+         assert_equal ~msg:"min_binding Node given simplifies input-only n"
+           ~printer:(String.concat " ∧ ")
+           ["1 ≤ k + 1"; "k=max (i, j)"; "i ≤ j + 2"; "j ≤ i + 2"; "0 ≤ j"; "0 ≤ i"]
+           (Holes.atoms_str node_r.Holes.given)
+       | _ -> assert_failure "expected refuted Empty and open Node for min_binding");
+      let _, _, pos_arms, _, pos_spliced = decode_and_splice_split_cli pos_fn_src in
+      assert_equal ~msg:"pos function arms"
+        ["Empty", true; "Node (x1, x2, x3, x4)", false] pos_arms;
+      assert_bool ("Empty assert false missing:\n" ^ pos_spliced)
+        (contains pos_spliced "| Empty -> assert false");
+      Terms.reset_state ();
+      let pos_parsed = InvarGenT.parse (Lexing.from_string pos_spliced) in
+      assert_equal ~msg:"pos function unfilled fill count" ~printer:string_of_int 1
+        (List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Fill -> true | _ -> false)) pos_parsed));
+      assert_equal ~msg:"pos function unfilled split count" ~printer:string_of_int 0
+        (List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Cases _ -> true | _ -> false)) pos_parsed));
+      let pos_filled =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x2"
+          pos_spliced in
+      let pos_sigs, pos_annot = infer_source ~check:true pos_filled in
+      assert_bool "pos function signature"
+        (signature_tokens "∀n, a[1 ≤ n]. Avl (a, n) → a"
+         = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "min_binding" pos_sigs)));
+      check_and_run pos_annot;
+      (* 3. Written existential AVL efunction ? with index equation (both arms open). *)
+      let ex_fn_src = avl_hdr ^ "let height_ex : ∀a, n. Avl (a, n) → ∃i[i = n]. Integer i = efunction ?\n" in
+      let ex_m_src = avl_hdr ^ "let height_ex : ∀a, n. Avl (a, n) → ∃i[i = n]. Integer i = fun t -> ematch t with ?\n" in
+      assert_split_parity ~label:"avl height_ex efunction" ~binder:"t"
+        ~fn_src:ex_fn_src ~match_src:ex_m_src ();
+      let _, _, ex_arms, _, ex_spliced = decode_and_splice_split_cli ex_fn_src in
+      assert_equal ~msg:"height_ex arms"
+        ["Empty", false; "Node (x1, x2, x3, x4)", false] ex_arms;
+      let ex_filled =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+          (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" ex_spliced) in
+      let ex_sigs, ex_annot = infer_source ~check:true ex_filled in
+      assert_bool "height_ex signature"
+        (signature_tokens "∀n, a. Avl (a, n) → ∃i[i = n].Integer i"
+         = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "height_ex" ex_sigs)));
+      check_and_run ex_annot;
+      (* 4. Positive-height written existential AVL efunction ?: Empty refuted; splice, reparse, fill, check. *)
+      let pos_ex_fn_src = avl_hdr ^
+        "let keep_pos : ∀n, a[1 ≤ n]. Avl (a, n) → ∃k[1 ≤ k ∧ k = n]. Avl (a, k) = efunction ?\n" in
+      let pos_ex_m_src = avl_hdr ^
+        "let keep_pos : ∀n, a[1 ≤ n]. Avl (a, n) → ∃k[1 ≤ k ∧ k = n]. Avl (a, k) = fun t -> ematch t with ?\n" in
+      assert_split_parity ~label:"avl pos efunction" ~binder:"t"
+        ~fn_src:pos_ex_fn_src ~match_src:pos_ex_m_src ();
+      let _, _, pos_ex_arms, _, pos_ex_spliced = decode_and_splice_split_cli pos_ex_fn_src in
+      assert_equal ~msg:"pos efunction arms"
+        ["Empty", true; "Node (x1, x2, x3, x4)", false] pos_ex_arms;
+      assert_bool ("Empty assert false missing:\n" ^ pos_ex_spliced)
+        (contains pos_ex_spliced "| Empty -> assert false");
+      Terms.reset_state ();
+      let pos_ex_parsed = InvarGenT.parse (Lexing.from_string pos_ex_spliced) in
+      assert_equal ~msg:"pos efunction unfilled fill count" ~printer:string_of_int 1
+        (List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Fill -> true | _ -> false)) pos_ex_parsed));
+      assert_equal ~msg:"pos efunction unfilled split count" ~printer:string_of_int 0
+        (List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Cases _ -> true | _ -> false)) pos_ex_parsed));
+      let pos_ex_filled =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?"
+          ~by:"| Node (x1, x2, x3, x4) -> Node (x1, x2, x3, x4)" pos_ex_spliced in
+      let pos_ex_sigs, pos_ex_annot = infer_source ~check:true pos_ex_filled in
+      assert_bool "pos efunction signature"
+        (signature_tokens "∀n, a[1 ≤ n]. Avl (a, n) → ∃k[1 ≤ k ∧ k = n].Avl (a, k)"
+         = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "keep_pos" pos_ex_sigs)));
+      check_and_run pos_ex_annot;
+      (* 5. Curried function with preceding Bool argument. *)
+      assert_split_parity ~label:"curried function" ~binder:"t"
+        ~fn_src:(avl_hdr ^ "let f : ∀a, n. Bool → Avl (a, n) → Integer n = fun b -> function ?\n")
+        ~match_src:(avl_hdr ^ "let f : ∀a, n. Bool → Avl (a, n) → Integer n = fun b t -> match t with ?\n") ();
+      assert_split_parity ~label:"curried efunction" ~binder:"t"
+        ~fn_src:(avl_hdr ^ "let f : ∀a, n. Bool → Avl (a, n) → ∃i[i = n]. Integer i = fun b -> efunction ?\n")
+        ~match_src:(avl_hdr ^ "let f : ∀a, n. Bool → Avl (a, n) → ∃i[i = n]. Integer i = fun b t -> ematch t with ?\n") ();
+      (* 6. Tuple, unit, and type-indexed GADT Expr. *)
+      assert_split_parity ~label:"tuple" ~binder:"p"
+        ~fn_src:"let fst : ∀a, b. (a, b) → a = function ?\n"
+        ~match_src:"let fst : ∀a, b. (a, b) → a = fun p -> match p with ?\n" ();
+      assert_split_parity ~label:"unit" ~binder:"u"
+        ~fn_src:"let unit_fn : () → Bool = function ?\n"
+        ~match_src:"let unit_fn : () → Bool = fun u -> match u with ?\n" ();
+      let expr_hdr = {hole|datatype Expr : type
+datacons EInt : Integer 0 ⟶ Expr (Integer 0)
+datacons EBool : Bool ⟶ Expr Bool
+|hole} in
+      assert_split_parity ~label:"gadt eval" ~binder:"e"
+        ~fn_src:(expr_hdr ^ "let eval : ∀a. Expr a → a = function ?\n")
+        ~match_src:(expr_hdr ^ "let eval : ∀a. Expr a → a = fun e -> match e with ?\n") ();
+      (* 7. Unknown input family parity (including existential result). *)
+      assert_split_parity ~label:"unknown input -> Bool" ~binder:"x"
+        ~fn_src:"let f : ∀a. a → Bool = function ?\n"
+        ~match_src:"let f : ∀a. a → Bool = fun x -> match x with ?\n" ();
+      assert_split_parity ~label:"unknown input -> exists Avl" ~binder:"x"
+        ~fn_src:(avl_hdr ^ "let f : ∀a. a → ∃i[0 ≤ i]. Avl (a, i) = efunction ?\n")
+        ~match_src:(avl_hdr ^ "let f : ∀a. a → ∃i[0 ≤ i]. Avl (a, i) = fun x -> ematch x with ?\n") ());
+  "#678: unknown input family with known result withholds edit; unwritten and plain-fill controls" >:: (fun () ->
+      let avl_hdr = avl_before "let height" in
+      let assert_undetermined ~label ~expect_any src =
+        let status, out, err, produced = run_hole_cli ~args:["-holes_json"] src in
+        assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
+        assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
+        assert_equal ~msg:label ~printer:Fun.id (incomplete_note 1) err;
+        let doc = decode_strict_utf8_json out in
+        let h = match jfield "holes" doc with
+          | `Arr [h] -> h
+          | _ -> assert_failure (label ^ ": expected one hole") in
+        assert_equal ~msg:(label ^ " any_type") (`Bool expect_any) (jfield "any_type" h);
+        let split = jfield "split" h in
+        (match jfield "reason" split with
+         | `Str msg ->
+           assert_bool (label ^ ": " ^ msg)
+             (contains msg "not determined")
+         | _ -> assert_failure (label ^ ": expected reason string"));
+        assert_equal ~msg:(label ^ " empty arms") (`Arr []) (jfield "arms" split);
+        assert_equal ~msg:(label ^ " null replacement") `Null (jfield "replacement" split) in
+      assert_undetermined ~label:"poly -> Bool function ?" ~expect_any:false
+        "let f : ∀a. a → Bool = function ?\n";
+      assert_undetermined ~label:"poly -> exists Avl efunction ?" ~expect_any:false
+        (avl_hdr ^ "let f : ∀a. a → ∃i[0 ≤ i]. Avl (a, i) = efunction ?\n");
+      assert_undetermined ~label:"unwritten function ?" ~expect_any:true
+        "let f = function ?\n";
+      assert_undetermined ~label:"unwritten efunction ?" ~expect_any:true
+        "let f = efunction ?\n";
+      (* Ordinary function/efunction arms with ? stay Fill holes, not splits. *)
+      List.iter (fun src ->
+          let reports, _ = run_hole_obs_test src in
+          match reports with
+          | [r] -> assert_equal ~msg:src None r.Holes.split
+          | _ -> assert_failure (src ^ ": expected 1 report"))
+        ["let f : Bool → Bool = function | _ -> ?\n";
+         "let f : Bool → ∃k[0 ≤ k]. Integer k = efunction | _ -> ?\n"]);
+  "#678: splicing inside outer match, comment prefix, and directly applied function split" >:: (fun () ->
+      let outer_hdr = {hole|datatype Outer
+datacons X : Outer
+datacons Y : Outer
+|hole} in
+      (* 1. function ? in first arm of outer match keeps second outer arm outside replacement. *)
+      let nested_fn_src = outer_hdr ^ {hole|let f : Outer → Bool → Integer 0 = fun a ->
+  match a with
+  | X -> function ?
+  | Y -> fun _ -> 0
+|hole} in
+      let _, _, _, _, nested_fn_spliced = decode_and_splice_split_cli nested_fn_src in
+      Terms.reset_state ();
+      let parsed_nested_fn = InvarGenT.parse (Lexing.from_string nested_fn_spliced) in
+      let outer_arms = List.find_map (function
+          | Terms.LetVal (_, Terms.PVar ("f", _),
+              Terms.Lam (_, [_, _, Terms.App (Terms.Lam (_, cls, _), _, _)], _),
+              _, _) -> Some (List.length cls)
+          | _ -> None) parsed_nested_fn in
+      assert_equal ~msg:"outer match arms for function ?"
+        ~printer:(function None -> "None" | Some n -> string_of_int n) (Some 2) outer_arms;
+      let nested_fn_filled =
+        replace_once ~sub:"| False -> ?" ~by:"| False -> 0"
+          (replace_once ~sub:"| True -> ?" ~by:"| True -> 0" nested_fn_spliced) in
+      let _, nested_fn_annot = infer_source ~check:true nested_fn_filled in
+      check_and_run nested_fn_annot;
+      (* 2. efunction ? in first arm of outer match keeps second outer arm outside replacement. *)
+      let nested_efn_src = outer_hdr ^ {hole|let f : Outer → Bool → ∃k[0 ≤ k]. Integer k = fun a ->
+  match a with
+  | X -> efunction ?
+  | Y -> (efunction | True -> 0 | False -> 1)
+|hole} in
+      let _, _, _, _, nested_efn_spliced = decode_and_splice_split_cli nested_efn_src in
+      Terms.reset_state ();
+      let parsed_nested_efn = InvarGenT.parse (Lexing.from_string nested_efn_spliced) in
+      let outer_earms = List.find_map (function
+          | Terms.LetVal (_, Terms.PVar ("f", _),
+              Terms.Lam (_, [_, _, Terms.App (Terms.Lam (_, cls, _), _, _)], _),
+              _, _) -> Some (List.length cls)
+          | _ -> None) parsed_nested_efn in
+      assert_equal ~msg:"outer match arms for efunction ?"
+        ~printer:(function None -> "None" | Some n -> string_of_int n) (Some 2) outer_earms;
+      let nested_efn_filled =
+        replace_once ~sub:"| False -> ?" ~by:"| False -> 1"
+          (replace_once ~sub:"| True -> ?" ~by:"| True -> 0" nested_efn_spliced) in
+      let _, nested_efn_annot = infer_source ~check:true nested_efn_filled in
+      check_and_run nested_efn_annot;
+      (* 3. Comment between keyword and ? is preserved in replacement. *)
+      let avl_hdr = avl_before "let height" in
+      let comment_fn = avl_hdr ^ "let height : ∀a, n. Avl (a, n) → Integer n = function (* tree *) ?\n" in
+      let _, _, _, (_, _, c_rep), c_spliced = decode_and_splice_split_cli comment_fn in
+      assert_bool ("comment lost:\n" ^ c_rep) (contains c_rep "(* tree *)");
+      let c_filled =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+          (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" c_spliced) in
+      ignore (infer_source ~check:true c_filled);
+      let comment_efn = avl_hdr ^
+        "let height_ex : ∀a, n. Avl (a, n) → ∃i[i = n]. Integer i = efunction (* tree *) ?\n" in
+      let _, _, _, (_, _, ce_rep), ce_spliced = decode_and_splice_split_cli comment_efn in
+      assert_bool ("comment lost:\n" ^ ce_rep) (contains ce_rep "(* tree *)");
+      let ce_filled =
+        replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
+          (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" ce_spliced) in
+      ignore (infer_source ~check:true ce_filled);
+      (* 4. Immediately applied (function ?) arg: replacement excludes arg and checks after fill. *)
+      let applied_src = avl_hdr ^ "let cmp = fun x y -> (function ?) (compare x y)\n" in
+      let _, _, app_arms, (abeg, aend, _), app_spliced = decode_and_splice_split_cli applied_src in
+      assert_equal ~msg:"applied span excludes arg" ~printer:Fun.id
+        "function ?" (String.sub applied_src abeg (aend - abeg));
+      assert_equal ~msg:"applied arms"
+        ["LT", false; "EQ", false; "GT", false] app_arms;
+      let app_filled =
+        replace_once ~sub:"| GT -> ?" ~by:"| GT -> False"
+          (replace_once ~sub:"| EQ -> ?" ~by:"| EQ -> True"
+             (replace_once ~sub:"| LT -> ?" ~by:"| LT -> False" app_spliced)) in
+      ignore (infer_source ~check:true app_filled);
+      (* 5. Directly applied (function ?) on existential package reports open-with-let diagnostic. *)
+      let pkg_src = {hole|datatype T : int
+datacons A : ∀k[k = 0]. Integer k ⟶ T k
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+external let produce : Integer 0 → ∃k[1 ≤ k]. T k = "fun _ -> B 1"
+let f x = (function ?) (produce x)
+|hole} in
+      let status, out, _, _ = run_hole_cli ~args:["-holes_json"] pkg_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      let doc = decode_strict_utf8_json out in
+      let split = match jfield "holes" doc with
+        | `Arr [h] -> jfield "split" h
+        | _ -> assert_failure "expected one hole" in
+      (match jfield "reason" split with
+       | `Str msg -> assert_bool msg (contains msg "open it with let first")
+       | _ -> assert_failure "expected existential reason");
+      assert_equal `Null (jfield "replacement" split));
+  "#678: CLI, Horn, OCaml export, and infer_prog refuse function ? and efunction ?" >:: (fun () ->
+      assert_split_refusals ~expected_arm:"| True -> ?" ~label:"function ?"
+        "let f : Bool → Bool = function ?\n";
+      assert_split_refusals ~expected_arm:"| True -> ?" ~label:"efunction ?"
+        "let f : Bool → ∃k[0 ≤ k]. Integer k = efunction ?\n");
+  "#679: AVL height, min_binding, and remove_min_binding with ?[left] pin text, JSON, splice check, and negative controls" >:: (fun () ->
+      let avl_hdr = avl_before "let height" in
+      let height_src = avl_hdr ^
+        "let height : ∀a, n. Avl (a, n) → Integer n = function\n\
+         \  | Empty -> 0\n\
+         \  | Node (left, x, r, h) -> ?[left]\n" in
+      assert_hole_report height_src {hole|File "<src>", line 20, characters 28-35:
+Hole in height : ∀n, a. Avl (a, n) → Integer n
+  goal: Integer n
+  given: k + 1 = n ∧ k=max (i, j) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2
+  h : Integer (k + 1)
+  r : Avl (a, j)
+  x : a
+  left : Avl (a, i)
+  split on Avl (a, i):
+    | Node ((Empty as left), x, r, h) -> ?
+      goal: Integer n
+      given: 0 = i ∧ k + 1 = n ∧ k=max (i, j) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2
+      h : Integer (k + 1)
+      r : Avl (a, j)
+      x : a
+      left : Avl (a, i)
+    | Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?
+      goal: Integer n
+      given: m + 1 = i ∧ k + 1 = n ∧ k=max (i, j) ∧ 0 ≤ i ∧ 0 ≤ j ∧ j ≤ i + 2 ∧ i ≤ j + 2 ∧ m=max (l, n1) ∧ l ≤ n1 + 2 ∧ n1 ≤ l + 2 ∧ 0 ≤ n1 ∧ 0 ≤ l
+      h : Integer (k + 1)
+      r : Avl (a, j)
+      x : a
+      left : Avl (a, i)
+      x1 : Avl (a, l)
+      x2 : a
+      x3 : Avl (a, n1)
+      x4 : Integer (m + 1)
+  in scope:
+    compare : ∀a. a → a → LinOrder
+InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
+|hole};
+      let h, _, arms, (beg, end_, rep_text), spliced = decode_and_splice_split_cli height_src in
+      let q_idx = String.index height_src '?' in
+      assert_equal ~msg:"report start keyed to ?[left]" ~printer:string_of_int q_idx (joffset (jfield "start" h));
+      assert_equal ~msg:"report end keyed to ?[left]" ~printer:string_of_int (q_idx + 7) (joffset (jfield "end" h));
+      assert_equal ~msg:"replacement spans arm excluding bar" ~printer:Fun.id
+        "Node (left, x, r, h) -> ?[left]" (String.sub height_src beg (end_ - beg));
+      assert_equal ~msg:"bytes before arm unchanged" ~printer:Fun.id
+        (String.sub height_src 0 beg) (String.sub spliced 0 beg);
+      assert_equal ~msg:"bytes after arm unchanged" ~printer:Fun.id
+        (String.sub height_src end_ (String.length height_src - end_))
+        (String.sub spliced (beg + String.length rep_text) (String.length height_src - end_));
+      assert_equal ~msg:"replacement text" ~printer:Fun.id
+        "Node ((Empty as left), x, r, h) -> ?\n| Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
+        rep_text;
+      assert_equal ~printer:(fun xs -> String.concat ", " (List.map fst xs))
+        ["Node ((Empty as left), x, r, h)", false;
+         "Node ((Node (x1, x2, x3, x4) as left), x, r, h)", false] arms;
+      Terms.reset_state ();
+      let reparsed = InvarGenT.parse (Lexing.from_string spliced) in
+      let fill_count =
+        List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Fill -> true | _ -> false)) reparsed) in
+      let field_count =
+        List.length (List.concat_map (Terms.struct_item_holes ~filter:(function Terms.Field_split _ -> true | _ -> false)) reparsed) in
+      assert_equal ~msg:"unfilled splice fill holes" ~printer:string_of_int 2 fill_count;
+      assert_equal ~msg:"unfilled splice field-split requests" ~printer:string_of_int 0 field_count;
+      let filled =
+        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
+          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> h"
+          (replace_once ~sub:"Node ((Empty as left), x, r, h) -> ?"
+             ~by:"Node ((Empty as left), x, r, h) -> h" spliced) in
+      let sigs, annot = infer_source ~check:true filled in
+      assert_bool "height signature"
+        (signature_tokens "∀n, a. Avl (a, n) → Integer n"
+         = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "height" sigs)));
+      check_and_run annot;
+      let status, _, _, _ = run_hole_cli ~args:["-no_ml"; "-no_sig"] filled in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status;
+      (* Negative controls on height: wrong fill and spurious assert false. *)
+      let wrong_fill =
+        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
+          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> 0"
+          (replace_once ~sub:"Node ((Empty as left), x, r, h) -> ?"
+             ~by:"Node ((Empty as left), x, r, h) -> h" spliced) in
+      assert_rejected "wrong inner Node fill 0" Num_abduction
+        (fun () -> ignore (infer_source ~check:true wrong_fill));
+      let spurious_af =
+        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> ?"
+          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, h) -> h"
+          (replace_once ~sub:"Node ((Empty as left), x, r, h) -> ?"
+             ~by:"Node ((Empty as left), x, r, h) -> assert false" spliced) in
+      assert_rejected "spurious assert false in reachable inner Empty arm"
+        Reachable_assert
+        (fun () -> ignore (infer_source ~check:true spurious_af));
+      (* AVL min_binding (function) and remove_min_binding (efunction) using preserved [left] alias. *)
+      let min_src = avl_hdr ^
+        "let rec min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → a = function\n\
+         \  | Empty -> assert false\n\
+         \  | Node (left, x, r, _) -> ?[left]\n" in
+      let _, _, _, _, min_spliced = decode_and_splice_split_cli min_src in
+      let min_filled =
+        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) -> ?"
+          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) -> min_binding left"
+          (replace_once ~sub:"Node ((Empty as left), x, r, _) -> ?"
+             ~by:"Node ((Empty as left), x, r, _) -> x" min_spliced) in
+      let min_sigs, min_annot = infer_source ~check:true min_filled in
+      assert_bool "min_binding signature"
+        (signature_tokens "∀n, a[1 ≤ n]. Avl (a, n) → a"
+         = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "min_binding" min_sigs)));
+      check_and_run min_annot;
+      let rem_src = avl_before "let rec remove_min_binding" ^
+        "let rec remove_min_binding : ∀n, a[1 ≤ n]. Avl (a, n) → ∃k[0 ≤ k ∧ k ≤ n ∧ n ≤ k + 1]. Avl (a, k) = efunction\n\
+         \  | Empty -> assert false\n\
+         \  | Node (left, x, r, _) -> ?[left]\n" in
+      let _, _, _, _, rem_spliced = decode_and_splice_split_cli rem_src in
+      let rem_filled =
+        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) -> ?"
+          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, r, _) ->\n\
+              \    let l' = remove_min_binding left in\n\
+              \    eif height r <= height l' + 2 then create l' x r else rotl l' x r"
+          (replace_once ~sub:"Node ((Empty as left), x, r, _) -> ?"
+             ~by:"Node ((Empty as left), x, r, _) -> r" rem_spliced) in
+      let rem_sigs, rem_annot = infer_source ~check:true rem_filled in
+      assert_bool "remove_min_binding signature"
+        (signature_tokens "∀n, a[1 ≤ n]. Avl (a, n) → ∃k[0 ≤ k ∧ k ≤ n ∧ n ≤ k + 1].Avl (a, k)"
+         = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "remove_min_binding" rem_sigs)));
+      check_and_run rem_annot);
+  "#679: parity between ?[name] and explicit nested match name with ?" >:: (fun () ->
+      let assert_field_parity ~label ~field_src ~nested_src =
+        assert_split_parity ~label ~actual_src:field_src ~ref_src:nested_src () in
+      let avl_hdr = avl_before "let height" in
+      assert_field_parity ~label:"avl height"
+        ~field_src:(avl_hdr ^ "let height : ∀a, n. Avl (a, n) → Integer n = function | Empty -> 0 | Node (left, x, r, h) -> ?[left]\n")
+        ~nested_src:(avl_hdr ^ "let height : ∀a, n. Avl (a, n) → Integer n = function | Empty -> 0 | Node (left, x, r, h) -> match left with ?\n");
+      assert_field_parity ~label:"avl pos refutation"
+        ~field_src:(avl_hdr ^ "let f : ∀n, a[2 ≤ n]. Avl (a, n) → a = function | Empty -> assert false | Node (left, x, Empty, h) -> ?[left] | Node (l, x, Node (_, _, _, _), h) -> x\n")
+        ~nested_src:(avl_hdr ^ "let f : ∀n, a[2 ≤ n]. Avl (a, n) → a = function | Empty -> assert false | Node (left, x, Empty, h) -> match left with ? | Node (l, x, Node (_, _, _, _), h) -> x\n");
+      assert_field_parity ~label:"avl efunction"
+        ~field_src:(avl_hdr ^ "let keep : ∀n, a[1 ≤ n]. Avl (a, n) → ∃k[1 ≤ k ∧ k = n]. Avl (a, k) = efunction | Empty -> assert false | Node (left, x, r, h) -> ?[left]\n")
+        ~nested_src:(avl_hdr ^ "let keep : ∀n, a[1 ≤ n]. Avl (a, n) → ∃k[1 ≤ k ∧ k = n]. Avl (a, k) = efunction | Empty -> assert false | Node (left, x, r, h) -> ematch left with ?\n");
+      assert_field_parity ~label:"tuple Bool"
+        ~field_src:"let f : ∀a. (Bool, a) → a = function | (b, x) -> ?[b]\n"
+        ~nested_src:"let f : ∀a. (Bool, a) → a = function | (b, x) -> match b with ?\n");
+  "#679: tuple splits, unary constructors, shared-index refutation, numeric refutation, and inconclusive budget control" >:: (fun () ->
+      (* 1. Tuple (Bool, a), parenthesised and unparenthesised. *)
+      let tup_src = "let f : ∀a. (Bool, a) → a = function\n  | (b, x) -> ?[b]\n" in
+      let _, _, tup_arms, _, tup_spliced = decode_and_splice_split_cli tup_src in
+      assert_equal ~printer:(fun xs -> String.concat ", " (List.map fst xs))
+        ["((True as b), x)", false; "((False as b), x)", false] tup_arms;
+      let tup_filled =
+        replace_once ~sub:"((False as b), x) -> ?" ~by:"((False as b), x) -> x"
+          (replace_once ~sub:"((True as b), x) -> ?" ~by:"((True as b), x) -> x" tup_spliced) in
+      let _, tup_annot = infer_source ~check:true tup_filled in
+      check_and_run tup_annot;
+      let unpar_src = "let f : ∀a. (Bool, a) → a = function\n  | b, x -> ?[b]\n" in
+      let _, _, _, (_, _, unpar_rep), unpar_spliced = decode_and_splice_split_cli unpar_src in
+      assert_equal ~printer:Fun.id "(True as b), x -> ?\n| (False as b), x -> ?" unpar_rep;
+      let unpar_filled =
+        replace_once ~sub:"(False as b), x -> ?" ~by:"(False as b), x -> x"
+          (replace_once ~sub:"(True as b), x -> ?" ~by:"(True as b), x -> x" unpar_spliced) in
+      let _, unpar_annot = infer_source ~check:true unpar_filled in
+      check_and_run unpar_annot;
+      (* 2. Tuple-valued field (Tuple_family) and datatype field under a unary constructor. *)
+      let box_hdr = "datatype Box : type\ndatacons Box : ∀a. a ⟶ Box a\n" in
+      let box_tup_src = box_hdr ^ "let f : ∀a, b. Box (a, b) → a = function\n  | Box p -> ?[p]\n" in
+      let _, _, box_tup_arms, (_, _, box_tup_rep), box_tup_spliced =
+        decode_and_splice_split_cli box_tup_src in
+      assert_equal ~printer:(fun xs -> String.concat ", " (List.map fst xs))
+        ["Box ((x1, x2) as p)", false] box_tup_arms;
+      assert_equal ~printer:Fun.id "Box ((x1, x2) as p) -> ?" box_tup_rep;
+      let box_tup_filled = replace_once ~sub:"-> ?" ~by:"-> x1" box_tup_spliced in
+      let _, box_tup_annot = infer_source ~check:true box_tup_filled in
+      check_and_run box_tup_annot;
+      let box_avl_src = avl_before "let height" ^ box_hdr ^
+        "let f : ∀a, n. Box (Avl (a, n)) → Integer n = function\n  | Box left -> ?[left]\n" in
+      let _, _, _, (_, _, box_avl_rep), box_avl_spliced =
+        decode_and_splice_split_cli box_avl_src in
+      assert_equal ~printer:Fun.id
+        "Box (Empty as left) -> ?\n| Box (Node (x1, x2, x3, x4) as left) -> ?" box_avl_rep;
+      let box_avl_filled =
+        replace_once ~sub:"Box (Node (x1, x2, x3, x4) as left) -> ?"
+          ~by:"Box (Node (x1, x2, x3, x4) as left) -> x4"
+          (replace_once ~sub:"Box (Empty as left) -> ?"
+             ~by:"Box (Empty as left) -> 0" box_avl_spliced) in
+      let _, box_avl_annot = infer_source ~check:true box_avl_filled in
+      check_and_run box_avl_annot;
+      (* 3. Shared-index Tag / Both refutation and reopening. *)
+      let tag_hdr =
+        "datatype Tag : type\n\
+         datacons A : Tag (Integer 0)\n\
+         datacons B : Tag Bool\n\
+         datatype Pair\n\
+         datacons Both : ∀a. Tag a * Tag a ⟶ Pair\n" in
+      let tag_refute_src = tag_hdr ^
+        "let f : Pair → Integer 0 = function\n  | Both (A, t) -> ?[t]\n  | Both (B, _) -> 0\n" in
+      let _, _, tag_arms, _, tag_spliced = decode_and_splice_split_cli tag_refute_src in
+      assert_equal ~msg:"Both (A, t) refutes B"
+        ["Both (A, (A as t))", false; "Both (A, (B as t))", true] tag_arms;
+      assert_bool ("B assert false missing:\n" ^ tag_spliced)
+        (contains tag_spliced "Both (A, (B as t)) -> assert false");
+      let tag_filled = replace_once ~sub:"Both (A, (A as t)) -> ?" ~by:"Both (A, (A as t)) -> 0" tag_spliced in
+      let _, tag_annot = infer_source ~check:true tag_filled in
+      check_and_run tag_annot;
+      let tag_open_src = tag_hdr ^
+        "let f : Pair → Integer 0 = function\n  | Both (u, t) -> ?[t]\n" in
+      let _, _, tag_open_arms, _, _ = decode_and_splice_split_cli tag_open_src in
+      assert_equal ~msg:"Both (u, t) keeps both A and B open"
+        ["Both (u, (A as t))", false; "Both (u, (B as t))", false] tag_open_arms;
+      (* 4. AVL numeric outer-fact refutation preserving surrounding alternatives. *)
+      let avl_refute_src = avl_before "let height" ^
+        "let f : ∀a, n[2 ≤ n]. Avl (a, n) → a = function\n\
+         \  | Empty -> assert false\n\
+         \  | Node (left, x, Empty, h) -> ?[left]\n\
+         \  | Node (l, x, Node (_, _, _, _), h) -> x\n" in
+      let _, _, avl_ref_arms, _, avl_ref_spliced = decode_and_splice_split_cli avl_refute_src in
+      assert_equal ~msg:"Node (left, x, Empty, h) under 2<=n refutes Empty"
+        ["Node ((Empty as left), x, Empty, h)", true;
+         "Node ((Node (x1, x2, x3, x4) as left), x, Empty, h)", false] avl_ref_arms;
+      assert_bool "surrounding Empty arm kept" (contains avl_ref_spliced "  | Empty -> assert false\n");
+      assert_bool "surrounding Node arm kept" (contains avl_ref_spliced "\n  | Node (l, x, Node (_, _, _, _), h) -> x\n");
+      let avl_ref_filled =
+        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) -> ?"
+          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) -> x2" avl_ref_spliced in
+      let _, avl_ref_annot = infer_source ~check:true avl_ref_filled in
+      check_and_run avl_ref_annot;
+      (* 5. Inconclusive refutation under zero-row reporting budget stays Open. *)
+      let proj_src =
+        "datatype Inner : int\n\
+         datacons Bad : ∀k[k ≤ 0]. Integer k ⟶ Inner k\n\
+         datacons Good : ∀k[1 ≤ k]. Integer k ⟶ Inner k\n\
+         datatype Outer\n\
+         datacons Wrap : ∀m, n[1 ≤ m ∧ m ≤ n]. Integer m * Inner n ⟶ Outer\n\
+         let f : Outer → Integer 0 = function\n\
+         \  | Wrap (a, inner) -> ?[inner]\n" in
+      let run_budget ~report_rows =
+        let saved = !GuardBudget.search_max_rows in
+        Fun.protect ~finally:(fun () -> GuardBudget.search_max_rows := saved) (fun () ->
+            Terms.reset_state ();
+            Infer.reset_state ();
+            let reports = ref [] in
+            let accept items =
+              if List.exists (function Terms.ILetVal _ | Terms.ILetRecVal _ -> true | _ -> false) items then
+                GuardBudget.search_max_rows := report_rows;
+              Proposer.Accepted in
+            ignore (infer_program ~check:false ~accept
+                      ~on_holes:(fun rs -> reports := rs @ !reports)
+                      (InvarGenT.parse (Lexing.from_string proj_src)));
+            match !reports with
+            | [{ Holes.split = Some { Holes.arms; _ }; _ }] ->
+              List.map (fun (p, a) ->
+                  Holes.one_line Terms.pr_pat p,
+                  match a with Holes.Impossible -> true | Holes.Open _ -> false) arms
+            | _ -> assert_failure "expected one field-split report") in
+      assert_equal ~msg:"normal budget refutes Bad via projection 1 <= m <= n <= 0"
+        ["Bad _", true; "Good x1", false] (run_budget ~report_rows:8192);
+      assert_equal ~msg:"zero-row budget leaves Bad open when projection is inconclusive"
+        ["Bad x1", false; "Good x1", false] (run_budget ~report_rows:0));
+  "#679: name-capture avoidance, guard order preservation, observable runtime trace, and negative controls" >:: (fun () ->
+      (* 1. Enclosing [x1] in guard + overlapping earlier/later arms + observable runtime trace. *)
+      let guard_trace_src =
+        "datatype Box : int\n\
+         datacons Zero : Box 0\n\
+         datacons Wrap : ∀k[0 ≤ k]. Integer k * Integer k ⟶ Box (k + 1)\n\
+         external let obs : ∀k. String → Integer k → Integer k =\n\
+         \  \"fun tag n -> Printf.printf \\\"%s:%d;\\\" tag n; n\"\n\
+         let f : ∀n, m, i[0 ≤ m ∧ 0 ≤ i]. Integer m → (Box n, Integer i) → ∃j[0 ≤ j]. Integer j = fun x1 p ->\n\
+         \  ematch p with\n\
+         \  | (Zero, y) when obs \"g1\" y <= 0 -> 1\n\
+         \  | (b, y) when obs \"g2\" x1 <= y -> ?[b]\n\
+         \  | (Wrap (_, _), y) when obs \"g3\" y <= x1 -> 3\n\
+         \  | (_, y) -> 4\n" in
+      let _, _, trace_arms, (_, _, trace_rep), trace_spliced =
+        decode_and_splice_split_cli guard_trace_src in
+      assert_equal ~msg:"fresh binders skip outer x1"
+        ["((Zero as b), y)", false; "((Wrap (x2, x3) as b), y)", false] trace_arms;
+      assert_bool ("guard must be copied onto both expanded arms:\n" ^ trace_rep)
+        (contains trace_rep "((Zero as b), y) when obs \"g2\" x1 <= y -> ?"
+         && contains trace_rep "((Wrap (x2, x3) as b), y) when obs \"g2\" x1 <= y -> ?");
+      let driver =
+        "\nlet r1 = f 10 (Zero, 0)\n\
+         let r2 = f 10 (Zero, 5)\n\
+         let r3 = f 10 (Wrap (1, 1), 5)\n\
+         let r4 = f 2 (Wrap (100, 100), 5)\n\
+         let _ = let v1 = r1 in let _ = obs \"res1\" v1 in ()\n\
+         let _ = let v2 = r2 in let _ = obs \"res2\" v2 in ()\n\
+         let _ = let v3 = r3 in let _ = obs \"res3\" v3 in ()\n\
+         let _ = let v4 = r4 in let _ = obs \"res4\" v4 in ()\n" in
+      let trace_filled =
+        replace_once ~sub:"((Wrap (x2, x3) as b), y) when obs \"g2\" x1 <= y -> ?"
+          ~by:"((Wrap (x2, x3) as b), y) when obs \"g2\" x1 <= y -> 21"
+          (replace_once ~sub:"((Zero as b), y) when obs \"g2\" x1 <= y -> ?"
+             ~by:"((Zero as b), y) when obs \"g2\" x1 <= y -> 20" trace_spliced) ^ driver in
+      let _, trace_annot = infer_source ~check:true trace_filled in
+      let expected_trace =
+        "g1:0;g1:5;g2:10;g2:10;g3:5;g2:2;res1:1;res2:4;res3:3;res4:21;" in
+      check_and_run ~expect_output:expected_trace trace_annot;
+      (* Name-capture negative control: binding x1 in Wrap silently captures outer x1
+         even while passing typechecking and z3, altering which guard runs and the result. *)
+      let captured =
+        replace_once ~sub:"Wrap (x2, x3)" ~by:"Wrap (x1, x2)" trace_filled in
+      let _, cap_annot = infer_source ~check:true captured in
+      let captured_trace =
+        "g1:0;g1:5;g2:10;g2:1;g2:100;g3:5;res1:1;res2:4;res3:21;res4:4;" in
+      check_and_run ~expect_output:captured_trace cap_annot;
+      assert_bool "naive capture alters guard sequence and result" (captured_trace <> expected_trace);
+      (* 2. Sibling x1 avoidance. *)
+      let sib_src = avl_before "let height" ^
+        "let f : ∀a, n[1 ≤ n]. Avl (a, n) → a = function\n\
+         \  | Empty -> assert false\n\
+         \  | Node (left, x1, r, h) -> ?[left]\n" in
+      let _, _, sib_arms, _, sib_spliced = decode_and_splice_split_cli sib_src in
+      assert_equal ~msg:"fresh binders skip sibling x1"
+        ["Node ((Empty as left), x1, r, h)", false;
+         "Node ((Node (x2, x3, x4, x5) as left), x1, r, h)", false] sib_arms;
+      let sib_filled =
+        replace_once ~sub:"Node ((Node (x2, x3, x4, x5) as left), x1, r, h) -> ?"
+          ~by:"Node ((Node (x2, x3, x4, x5) as left), x1, r, h) -> x1"
+          (replace_once ~sub:"Node ((Empty as left), x1, r, h) -> ?"
+             ~by:"Node ((Empty as left), x1, r, h) -> x1" sib_spliced) in
+      let _, sib_annot = infer_source ~check:true sib_filled in
+      check_and_run sib_annot;
+      (* 3. Guarded refutation preserves when guard on refuted arm; dropping it fails. *)
+      let guarded_ref_src = avl_before "let height" ^
+        "external let emit : String → () = \"fun s -> Printf.printf \\\"%s;\\\" s\"\n\
+         let f : ∀a, n. Avl (a, n) → a → a = fun t d ->\n\
+         \  match t with\n\
+         \  | Empty -> d\n\
+         \  | Node (left, x, Empty, h) when 2 <= h -> ?[left]\n\
+         \  | Node (Empty, x, Empty, h) when 1 <= h -> x\n\
+         \  | Node (_, _, _, _) -> d\n" in
+      let _, _, gref_arms, (_, _, gref_rep), gref_spliced =
+        decode_and_splice_split_cli guarded_ref_src in
+      assert_equal ~msg:"guarded Node refutes Empty under 2 <= h"
+        ["Node ((Empty as left), x, Empty, h)", true;
+         "Node ((Node (x1, x2, x3, x4) as left), x, Empty, h)", false] gref_arms;
+      assert_bool ("refuted arm must keep when 2 <= h:\n" ^ gref_rep)
+        (contains gref_rep "Node ((Empty as left), x, Empty, h) when 2 <= h -> assert false");
+      let gref_filled =
+        replace_once ~sub:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) when 2 <= h -> ?"
+          ~by:"Node ((Node (x1, x2, x3, x4) as left), x, Empty, h) when 2 <= h -> x2"
+          gref_spliced ^
+        "\nlet t1 = Node (Empty, \"arm3\", Empty, 1)\n\
+         let t2 = Node (Node (Empty, \"arm2b\", Empty, 1), \"outer\", Empty, 2)\n\
+         let _ = emit (f t1 \"fallback\")\n\
+         let _ = emit (f t2 \"fallback\")\n" in
+      let _, gref_annot = infer_source ~check:true gref_filled in
+      check_and_run ~expect_output:"arm3;arm2b;" gref_annot;
+      (* Guard-order negative control: dropping [when 2 <= h] on the refuted arm is rejected. *)
+      let dropped_guard =
+        replace_once
+          ~sub:"Node ((Empty as left), x, Empty, h) when 2 <= h -> assert false"
+          ~by:"Node ((Empty as left), x, Empty, h) -> assert false"
+          gref_filled in
+      assert_rejected "dropping when guard on refuted arm makes assert false reachable"
+        Reachable_assert
+        (fun () -> ignore (infer_source ~check:true dropped_guard)));
+  "#679: source fidelity (barless first arm, grouped pattern, comments, Unicode, nested match, applied function)" >:: (fun () ->
+      let avl_hdr = avl_before "let height" in
+      (* 1. Barless first arm + Unicode + multiline comments. *)
+      let barless_src = avl_hdr ^
+        "(* α — leading Unicode comment *)\n\
+         let height : ∀a, n. Avl (a, n) → Integer n = function\n\
+         \  Node (left (* left\n\
+         \     subtree *), x, r, h) -> (* split *) ?[left]\n\
+         \  | Empty -> 0\n" in
+      let _, _, _, (beg, end_, rep_text), barless_spliced =
+        decode_and_splice_split_cli barless_src in
+      assert_bool "leading bar not duplicated" (not (String.starts_with ~prefix:"|" rep_text));
+      assert_bool "multiline comment preserved" (contains rep_text "(* left\n     subtree *)");
+      assert_bool "arrow comment preserved" (contains rep_text "(* split *)");
+      assert_equal ~printer:Fun.id (String.sub barless_src 0 beg) (String.sub barless_spliced 0 beg);
+      assert_equal ~printer:Fun.id
+        (String.sub barless_src end_ (String.length barless_src - end_))
+        (String.sub barless_spliced (beg + String.length rep_text) (String.length barless_src - end_));
+      let barless_filled =
+        replace_once ~sub:"(* split *) ?" ~by:"h"
+          (replace_once ~sub:"(* split *) ?" ~by:"h" barless_spliced) in
+      let _, barless_annot = infer_source ~check:true barless_filled in
+      check_and_run barless_annot;
+      (* 2. Grouped outer pattern [(Node (left, x, r, h))]. *)
+      let grouped_src = avl_hdr ^
+        "let height : ∀a, n. Avl (a, n) → Integer n = function\n\
+         \  | Empty -> 0\n\
+         \  | (Node (left, x, r, h)) -> ?[left]\n" in
+      let _, _, _, (_, _, grouped_rep), grouped_spliced =
+        decode_and_splice_split_cli grouped_src in
+      assert_equal ~printer:Fun.id
+        "(Node ((Empty as left), x, r, h)) -> ?\n| (Node ((Node (x1, x2, x3, x4) as left), x, r, h)) -> ?"
+        grouped_rep;
+      let grouped_filled =
+        replace_once ~sub:"-> ?" ~by:"-> h"
+          (replace_once ~sub:"-> ?" ~by:"-> h" grouped_spliced) in
+      let _, grouped_annot = infer_source ~check:true grouped_filled in
+      check_and_run grouped_annot;
+      (* 3. Nested match inside outer match keeps outer arms intact. *)
+      let nested_src =
+        "datatype Outer\n\
+         datacons X : Outer\n\
+         datacons Y : Outer\n\
+         let f : Outer → (Bool, Integer 0) → Integer 0 = fun o p ->\n\
+         \  match o with\n\
+         \  | X -> (match p with | (b, z) -> ?[b])\n\
+         \  | Y -> 0\n" in
+      let _, _, _, _, nested_spliced = decode_and_splice_split_cli nested_src in
+      Terms.reset_state ();
+      let parsed_nested = InvarGenT.parse (Lexing.from_string nested_spliced) in
+      let outer_arms = List.find_map (function
+          | Terms.LetVal (_, Terms.PVar ("f", _),
+              Terms.Lam (_, [_, _, Terms.Lam (_, [_, _, Terms.App (Terms.Lam (_, cls, _), _, _)], _)], _),
+              _, _) -> Some (List.length cls)
+          | _ -> None) parsed_nested in
+      assert_equal ~printer:(function None -> "None" | Some n -> string_of_int n) (Some 2) outer_arms;
+      let nested_filled =
+        replace_once ~sub:"-> ?" ~by:"-> z"
+          (replace_once ~sub:"-> ?" ~by:"-> z" nested_spliced) in
+      let _, nested_annot = infer_source ~check:true nested_filled in
+      check_and_run nested_annot;
+      (* 4. Directly applied function carrying ?[b]. *)
+      let applied_src =
+        "let f : (Bool, Integer 0) → Integer 0 = fun p ->\n\
+         \  (function | (b, z) -> ?[b]) p\n" in
+      let _, _, _, _, applied_spliced = decode_and_splice_split_cli applied_src in
+      let applied_filled =
+        replace_once ~sub:"-> ?" ~by:"-> z"
+          (replace_once ~sub:"-> ?" ~by:"-> z" applied_spliced) in
+      let _, applied_annot = infer_source ~check:true applied_filled in
+      check_and_run applied_annot;
+      (* 5. Adjacent keyword after ] receives trailing space so ? does not merge into ?else. *)
+      let adj_src =
+        "let f : (Bool, Bool) → Bool = fun p ->\n\
+         \  if True then match p with | (b, x) -> ?[b]else False\n" in
+      let _, _, _, (_, _, adj_rep), adj_spliced = decode_and_splice_split_cli adj_src in
+      assert_bool ("expected trailing space before else:\n" ^ adj_rep)
+        (String.ends_with ~suffix:" " adj_rep);
+      assert_bool ("must not merge into ?else:\n" ^ adj_spliced)
+        (not (contains adj_spliced "?else"));
+      let adj_filled =
+        replace_once ~sub:"-> ?" ~by:"-> x"
+          (replace_once ~sub:"-> ?" ~by:"-> x" adj_spliced) in
+      let _, adj_annot = infer_source ~check:true adj_filled in
+      check_and_run adj_annot;
+      (* 6. Escaped quotes and newlines in guard string literals stay intact in text output. *)
+      let esc_guard_src =
+        "external let obs : ∀k. String → Integer k → Integer k = \"fun _ n -> n\"\n\
+         let f : (Bool, Integer 0) → Integer 0 = function\n\
+         \  | (b, z) when obs \"a\\\"b\\nc\" z <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_e, text_e, _, _ = run_hole_cli esc_guard_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_e;
+      assert_bool ("guard string must stay escaped in text output:\n" ^ text_e)
+        (contains text_e "when obs \"a\\\"b\\nc\" z <= 0 -> ?");
+      (* 7. Text preview preserves original guard source: parenthesized let in tuple
+            (no variable capture), assert num/type syntax, and \255 string escape. *)
+      let extract_preview_arms text =
+        String.split_on_char '\n' text
+        |> List.filter_map (fun line ->
+            let trimmed = String.trim line in
+            if String.starts_with ~prefix:"| " trimmed then Some trimmed else None) in
+      let cap_hdr =
+        "external let second : ∀a, b. (a, b) → b = \"snd\"\n\
+         external let emit : String → () = \"fun s -> Printf.printf \\\"%s;\\\" s\"\n" in
+      let cap_src = cap_hdr ^
+        "let f : ∀n. (Bool, Integer n) → String = function\n\
+         \  | (b, z) when second ((let z = 0 in z), z) <= 0 -> ?[b]\n\
+         \  | (_, _) -> \"fallback\"\n" in
+      let st_cap, text_cap, _, _ = run_hole_cli cap_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_cap;
+      let cap_arms = extract_preview_arms text_cap in
+      assert_equal ~msg:"capture preview arm count" ~printer:string_of_int 2 (List.length cap_arms);
+      let cap_filled = cap_hdr ^
+        "let f : ∀n. (Bool, Integer n) → String = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> \"guarded\"" arm) cap_arms)
+        ^ "\n  | (_, _) -> \"fallback\"\n\
+           let _ = emit (f (True, 1))\n\
+           let _ = emit (f (True, 0))\n" in
+      let _, cap_annot = infer_source ~check:true cap_filled in
+      check_and_run ~expect_output:"fallback;guarded;" cap_annot;
+      (* Negative control: dropping the parens around [let z = 0 in z] lets it
+         capture the sibling tuple element [z], making the guard fire for z = 1. *)
+      let cap_broken =
+        replace_once ~sub:"((let z = 0 in z), z)" ~by:"(let z = 0 in z, z)"
+          (replace_once ~sub:"((let z = 0 in z), z)" ~by:"(let z = 0 in z, z)" cap_filled) in
+      let _, cap_broken_annot = infer_source ~check:true cap_broken in
+      check_and_run ~expect_output:"guarded;guarded;" cap_broken_annot;
+      let assert_num_src =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (assert num 0 <= 0; z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_an, text_an, _, _ = run_hole_cli assert_num_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_an;
+      let an_arms = extract_preview_arms text_an in
+      assert_equal ~msg:"assert num preview arm count" ~printer:string_of_int 2 (List.length an_arms);
+      assert_bool ("expected assert num in preview:\n" ^ text_an)
+        (List.for_all (fun a -> contains a "assert num 0 <= 0") an_arms);
+      let an_filled =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> z" arm) an_arms)
+        ^ "\n  | (_, z) -> z\n" in
+      ignore (infer_source ~check:true an_filled);
+      let assert_ty_src =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (assert type z = z; z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_at, text_at, _, _ = run_hole_cli assert_ty_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_at;
+      let at_arms = extract_preview_arms text_at in
+      assert_equal ~msg:"assert type preview arm count" ~printer:string_of_int 2 (List.length at_arms);
+      assert_bool ("expected assert type in preview:\n" ^ text_at)
+        (List.for_all (fun a -> contains a "assert type z = z") at_arms);
+      let at_filled =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> z" arm) at_arms)
+        ^ "\n  | (_, z) -> z\n" in
+      ignore (infer_source ~check:true at_filled);
+      let esc255_src =
+        "external let obs : ∀k. String → Integer k → Integer k = \"fun _ n -> n\"\n\
+         let f : (Bool, Integer 0) → Integer 0 = function\n\
+         \  | (b, z) when obs \"\\255\" z <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_255, text_255, _, _ = run_hole_cli esc255_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_255;
+      assert_bool ("\\255 guard preview must be valid UTF-8:\n" ^ text_255)
+        (String.is_valid_utf_8 text_255);
+      assert_bool ("\\255 escape must stay intact in preview:\n" ^ text_255)
+        (contains text_255 "when obs \"\\255\" z <= 0 -> ?");
+      let arms_255 = extract_preview_arms text_255 in
+      let filled_255 =
+        "external let obs : ∀k. String → Integer k → Integer k = \"fun _ n -> n\"\n\
+         let f : (Bool, Integer 0) → Integer 0 = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> z" arm) arms_255)
+        ^ "\n  | (_, z) -> z\n" in
+      ignore (infer_source ~check:true filled_255);
+      (* Without [~source], guarded field splits mark the guard preview unavailable
+         and omit reconstructed arm text while keeping patterns and goals. *)
+      let no_src_text =
+        Format.asprintf "%a" (Holes.pr_text ?source:None) (fst (run_hole_obs_test esc255_src)) in
+      assert_bool ("no-source preview must be valid UTF-8:\n" ^ no_src_text)
+        (String.is_valid_utf_8 no_src_text);
+      assert_bool ("no-source preview must note guard preview unavailable:\n" ^ no_src_text)
+        (contains no_src_text "guard preview unavailable: guard source unavailable");
+      assert_bool ("no-source preview must keep patterns and goals:\n" ^ no_src_text)
+        (contains no_src_text "pattern: ((True as b), z)"
+         && contains no_src_text "pattern: ((False as b), z)"
+         && contains no_src_text "goal: Integer 0");
+      assert_bool ("no-source preview must omit reconstructed arm text:\n" ^ no_src_text)
+        (not (contains no_src_text "-> ?"));
+      (* Non-UTF-8 bytes inside a guard omit reconstructed arm text in CLI output
+         (never falling back to lossy [pr_uexpr]) while retaining patterns and goals. *)
+      let check_bad_utf8_guard label src =
+        let st, text, _, prod = run_hole_cli src in
+        assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) st;
+        assert_equal ~msg:label ~printer:(String.concat ", ") [] prod;
+        assert_bool (label ^ ": CLI text must be valid UTF-8:\n" ^ text)
+          (String.is_valid_utf_8 text);
+        assert_bool (label ^ ": expected guard preview unavailable note:\n" ^ text)
+          (contains text "guard preview unavailable: guard source contains non-UTF-8 bytes");
+        assert_bool (label ^ ": expected candidate patterns and goals:\n" ^ text)
+          (contains text "pattern: ((True as b), z)"
+           && contains text "pattern: ((False as b), z)"
+           && contains text "goal: Integer");
+        assert_bool (label ^ ": reconstructed arm text must be omitted:\n" ^ text)
+          (not (contains text "-> ?") && not (contains text "| ((True as b), z)"));
+        assert_withheld_json
+          ~expected_patterns:["((True as b), z)"; "((False as b), z)"]
+          ~reason_substr:"non-UTF-8" src in
+      check_bad_utf8_guard "non-UTF-8 comment before sequence let in guard"
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (* \xff *) ((let z = 0 in ()); z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n";
+      check_bad_utf8_guard "non-UTF-8 comment before assert num in guard"
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (* \xff *) (assert num 0 <= 0; z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n";
+      check_bad_utf8_guard "non-UTF-8 doc comment on let in guard"
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when ((** \xff *) let x = z in x) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n");
+  "#679: withholdings (when ?, when ? <= h, unsplittable types, non-UTF-8) and CLI/OCaml/infer_prog refusals" >:: (fun () ->
+      let avl_hdr = avl_before "let height" in
+      (* 1. when ? -> ?[left] matches when ? -> match left with ?: detached body is unreached. *)
+      let when_q_src = avl_hdr ^
+        "let f : ∀a, n. Avl (a, n) → Integer n = function\n\
+         \  | Empty -> 0\n\
+         \  | Node (left, x, r, h) when ? -> ?[left]\n" in
+      let status, out, _, produced = run_hole_cli when_q_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_bool ("expected guard hole explanation:\n" ^ out)
+        (contains out "then branch contains an unresolved hole");
+      assert_bool ("expected unreached field split:\n" ^ out)
+        (contains out "unreached: typing skipped this code");
+      (* 2. Operand hole in when guard withholds replacement while keeping arms. *)
+      let when_op_src = avl_hdr ^
+        "let f : ∀a, n. Avl (a, n) → Integer n = function\n\
+         \  | Empty -> 0\n\
+         \  | Node (left, x, r, h) when ? <= h -> ?[left]\n" in
+      let status, json_out, err, produced = run_hole_cli ~args:["-holes_json"] when_op_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      assert_equal ~printer:Fun.id (incomplete_note 2) err;
+      let doc = decode_strict_utf8_json json_out in
+      let field_hole = match jfield "holes" doc with
+        | `Arr [_; h2] -> h2
+        | _ -> assert_failure "expected 2 holes in JSON for when ? <= h -> ?[left]" in
+      let split = jfield "split" field_hole in
+      assert_equal ~msg:"replacement must be null with guard operand hole" `Null (jfield "replacement" split);
+      (match jfield "reason" split with
+       | `Str msg -> assert_bool msg (contains msg "when guard contains an unresolved hole")
+       | _ -> assert_failure "expected string reason for guard operand hole");
+      (match jfield "arms" split with
+       | `Arr [_; _] -> ()
+       | _ -> assert_failure "expected 2 candidate arms despite guard operand hole");
+      (* 3. Unsplittable field types withhold edit with reason. *)
+      let check_unsplittable label needle src =
+        let st, jout, _, prod = run_hole_cli ~args:["-holes_json"] src in
+        assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) st;
+        assert_equal ~msg:label ~printer:(String.concat ", ") [] prod;
+        let d = decode_strict_utf8_json jout in
+        let sp = match jfield "holes" d with
+          | `Arr [h] -> jfield "split" h
+          | _ -> assert_failure (label ^ ": expected 1 hole") in
+        assert_equal ~msg:(label ^ " replacement") `Null (jfield "replacement" sp);
+        match jfield "reason" sp with
+        | `Str msg -> assert_bool (label ^ ": " ^ msg) (contains msg needle)
+        | _ -> assert_failure (label ^ ": expected reason") in
+      check_unsplittable "undetermined TVar" "not determined"
+        "let f : ∀a, b. (a, b) → a = function | (x, y) -> ?[x]\n";
+      check_unsplittable "function field" "function type"
+        "let f : ∀a. ((a → a), a) → a = function | (g, x) -> ?[g]\n";
+      check_unsplittable "primitive Integer field" "primitive type Integer"
+        "let f : ∀n. (Integer n, Bool) → Bool = function | (k, b) -> ?[k]\n";
+      check_unsplittable "existential field" "open it with let first"
+        (avl_hdr ^ "let f : ∀a. (∃k[0 ≤ k]. Avl (a, k), a) → a = function | (t, x) -> ?[t]\n");
+      (* 4. Sibling-refined field type that cannot satisfy Checker.pat_fits withholds edit,
+            while enclosing-arm refinement still emits an edit that checks. *)
+      let sib_ref_hdr =
+        "datatype Tag : type\n\
+         datacons TB : Tag Bool\n\
+         datatype Pair\n\
+         datacons Pair : ∀a. Tag a * a ⟶ Pair\n" in
+      let sib_ref_src = sib_ref_hdr ^
+        "let f : Pair → Bool = function | Pair (TB, x) -> ?[x]\n" in
+      assert_withheld_json
+        ~expected_patterns:["Pair (TB, (True as x))"; "Pair (TB, (False as x))"]
+        ~reason_substr:"sibling pattern refinement" sib_ref_src;
+      let enc_ref_src = sib_ref_hdr ^
+        "let f : ∀a. Tag a → (a, Bool) → Bool = fun tg p ->\n\
+         \  match tg with | TB -> (match p with | (x, y) -> ?[x])\n" in
+      let _, _, _, _, enc_spliced = decode_and_splice_split_cli enc_ref_src in
+      let enc_filled =
+        replace_once ~sub:"-> ?" ~by:"-> y"
+          (replace_once ~sub:"-> ?" ~by:"-> y" enc_spliced) in
+      let _, enc_annot = infer_source ~check:true enc_filled in
+      check_and_run enc_annot;
+      (* 5. Non-UTF-8 bytes in pattern comment or inside request comment withhold JSON replacement. *)
+      assert_withheld_json
+        ~expected_patterns:["((True as b), z)"; "((False as b), z)"]
+        ~reason_substr:"non-UTF-8"
+        "let f : (Bool, Integer 0) → Integer 0 = function\n  | (b (* \xff *), z) -> ?[b]\n";
+      assert_withheld_json
+        ~expected_patterns:["((True as b), z)"; "((False as b), z)"]
+        ~reason_substr:"non-UTF-8"
+        "let f : (Bool, Integer 0) → Integer 0 = function\n  | (b, z) -> ?[(* \xff *)b]\n";
+      (* 6. CLI, Horn, OCaml export, and infer_prog refuse ?[name]. *)
+      assert_split_refusals ~expected_arm:"((True as b), x) -> ?" ~label:"function ?[b]"
+        "let f : (Bool, Bool) → Bool = function | (b, x) -> ?[b]\n";
+      assert_split_refusals ~expected_arm:"((True as b), x) -> ?" ~label:"efunction ?[b]"
+        "let f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> ?[b]\n");
   "#432 guard: written maximum if ? pins text, JSON, splice round-trip, and ocaml execution" >:: (fun () ->
       let src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if ? then a else b
@@ -4566,7 +6322,7 @@ let _ = print_int (bad 2 5)
       let _, annot = infer_source run_src in
       check_and_run ~expect_output:"3\n5\n5\n" annot);
   "#432 guard: written AVL create and rotr eif ?, hl/hr splice, and Node 4th-arg requires" >:: (fun () ->
-      (* 1. Written AVL create: index-only report with l/r carriers, checks else, no raw l <= r edit. *)
+      (* 1. Written AVL create: accessor edit height l <= height r, JSON span, splice, check, and run. *)
       let create_src = avl_before "let create" ^ {hole|let create :
    ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
@@ -4582,13 +6338,38 @@ let _ = print_int (bad 2 5)
       assert_bool out (contains out expected_eif_guard);
       assert_bool out (contains out expected_eif_carriers);
       assert_bool out (contains out "else branch: checks under negation");
-      assert_bool out (contains out "edit withheld:");
-      assert_bool ("must not suggest raw l <= r:\n" ^ out) (not (contains out "suggest:"));
-      let _, create_json, _, _ = run_hole_cli ~args:["-holes_json"] create_src in
-      assert_bool create_json (contains create_json "\"kind\": \"eif\"");
-      assert_bool create_json (contains create_json "\"else_checks\": true");
-      assert_bool create_json (contains create_json "\"replacement\": null");
-      (* 2. create with explicit hl/hr integer bindings splices and checks. *)
+      assert_bool out (contains out "suggest: height l <= height r");
+      assert_bool ("must not withhold edit:\n" ^ out) (not (contains out "edit withheld:"));
+      let q_off = String.index create_src '?' in
+      let create_json, _ =
+        assert_guard_cli ~stderr:(incomplete_note 1) ~args:["-holes_json"] create_src in
+      let doc = decode_strict_utf8_json create_json in
+      let hole = match jfield "holes" doc with
+        | `Arr [h] -> h
+        | _ -> assert_failure "expected one hole in create JSON" in
+      let guard = jfield "guard" hole in
+      assert_equal ~printer:(fun _ -> "eif") (`Str "eif") (jfield "kind" guard);
+      assert_equal ~printer:(fun _ -> "true") (`Bool true) (jfield "else_checks" guard);
+      let rep = jfield "replacement" guard in
+      assert_equal (`Str "height l <= height r") (jfield "text" rep);
+      assert_equal (`Num (string_of_int q_off)) (jfield "offset" (jfield "start" rep));
+      assert_equal (`Num (string_of_int (q_off + 1))) (jfield "offset" (jfield "end" rep));
+      let create_acc_spliced = apply_guard create_src in
+      assert_bool create_acc_spliced
+        (contains create_acc_spliced "eif height l <= height r then");
+      let create_run_src = create_acc_spliced ^ {hole|
+external let print_int : ∀n. Integer n → () = "fun n -> print_int n; print_newline ()"
+let t0 = Empty
+let t1 = Node (Empty, 0, Empty, 1)
+let t2 = Node (t1, 0, Empty, 2)
+let _ = let a = create t0 0 t0 in print_int (height a)
+let _ = let b = create t0 0 t2 in print_int (height b)
+let _ = let c = create t2 0 t0 in print_int (height c)
+|hole} in
+      let _, create_acc_annot = infer_source create_run_src in
+      check_and_run ~expect_output:"1\n3\n3\n" create_acc_annot;
+      (* 2. create with explicit hl/hr integer bindings keeps direct hl <= hr
+            even with height visible; binding only hl yields hl <= height r. *)
       let create_hl = avl_before "let create" ^ {hole|let create :
    ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
@@ -4602,7 +6383,20 @@ let _ = print_int (bad 2 5)
       assert_bool create_spliced (contains create_spliced "eif hl <= hr then");
       let _, create_annot = infer_source create_spliced in
       check_and_run create_annot;
-      (* 3. Node 4th-argument contextual requires (not in given) drives if ?. *)
+      let create_mixed = avl_before "let create" ^ {hole|let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  let hl = height l in
+  eif ? then Node (l, x, r, height r + 1)
+  else Node (l, x, r, hl + 1)
+|hole} in
+      let mixed_spliced = apply_guard create_mixed in
+      assert_bool mixed_spliced (contains mixed_spliced "eif hl <= height r then");
+      let _, mixed_annot = infer_source mixed_spliced in
+      check_and_run mixed_annot;
+      (* 3. Node 4th-argument contextual requires (not in given) drives if ?
+            and retains direct hl <= hr with height visible. *)
       let node_req_src = avl_before "let create" ^ {hole|let f :
    ∀a, k, n [n ≤ k + 2 ∧ k ≤ n + 2 ∧ 0 ≤ k ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → Integer 0 =
@@ -4620,7 +6414,8 @@ let _ = print_int (bad 2 5)
       let node_spliced = apply_guard node_req_src in
       let _, node_annot = infer_source node_spliced in
       check_and_run node_annot;
-      (* 4. Written AVL rotr eif ? checks nested ematch else branch under negation. *)
+      (* 4. Written AVL rotr eif ? checks nested ematch else branch under negation
+            and splices height lr <= height ll + 1. *)
       let rotr_src = avl_before "let rotr" ^ {hole|let rotr :
    ∀k, n, a[k ≤ n + 3 ∧ n + 2 ≤ k ∧ 0 ≤ n].
    Avl (a, k) → a → Avl (a, n) → ∃i[k ≤ i ∧ i ≤ k + 1].Avl (a, i) =
@@ -4643,7 +6438,11 @@ let _ = print_int (bad 2 5)
       assert_bool rotr_out (contains rotr_out "guard (eif): j ≤ i + 1");
       assert_bool rotr_out (contains rotr_out "carried by: j in lr : Avl (a, j); i in ll : Avl (a, i)");
       assert_bool rotr_out (contains rotr_out "else branch: checks under negation");
-      assert_bool rotr_out (contains rotr_out "edit withheld:"));
+      assert_bool rotr_out (contains rotr_out "suggest: height lr <= height ll + 1");
+      let rotr_spliced = apply_guard rotr_src in
+      assert_bool rotr_spliced (contains rotr_spliced "eif height lr <= height ll + 1 then");
+      let _, rotr_annot = infer_source rotr_spliced in
+      check_and_run rotr_annot);
   "#432 guard: when ? on binomial_heap, avl_tree_merge3, shadowing, wildcard, and operand hole" >:: (fun () ->
       (* 1. binomial_heap ins_tree when ? splices i + 1 <= j and checks. *)
       let bh_src =
@@ -5026,6 +6825,50 @@ let f : ∀n. Integer n → Cap ⊥ → Integer 0 = fun x v ->
       check_splice ~default:Num_budget Num_abduction dead_clamp_else live_clamp_else;
       check_splice Order_abduction dead_ord_contra live_ord_contra;
       check_splice Lattice_abduction dead_lat_contra live_lat_contra;
+      (* #656: spliced dead_ord_else and dead_lat_else check with MkL / MkC
+         witnesses under -allow_dead_code, while making both inner arms
+         reachable (0 <= x under x <= 0) stays rejected. *)
+      let live_ord_else =
+        replace_once ~sub:"if 0 <= 0 then" ~by:"if 0 <= x then" dead_ord_else in
+      let live_lat_else =
+        replace_once ~sub:"if 0 <= 0 then" ~by:"if 0 <= x then" dead_lat_else in
+      let loe_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_ord_else in
+      assert_bool loe_out (contains loe_out "else branch: undecided under negation");
+      assert_bool loe_out (not (contains loe_out "suggest:"));
+      let lle_out, _ = assert_guard_cli ~args:["-allow_dead_code"] live_lat_else in
+      assert_bool lle_out (contains lle_out "else branch: undecided under negation");
+      assert_bool lle_out (not (contains lle_out "suggest:"));
+      check_splice Order_abduction dead_ord_else live_ord_else;
+      check_splice Lattice_abduction dead_lat_else live_lat_else;
+      with_nodeadcode false (fun () ->
+          let check_phantom_witness ctor expected_term expected_refusal src =
+            let spliced = apply_guard src in
+            let _, annot = infer_source spliced in
+            check_and_run annot;
+            let entries = uses_for ctor annot in
+            assert_equal ~msg:(ctor ^ ": expected one use witness")
+              ~printer:string_of_int 1 (List.length entries);
+            let _, (ws, _) = List.hd entries in
+            assert_bool (ctor ^ ": expected witness " ^ Terms.pr_to_str Terms.pr_ty expected_term)
+              (List.exists (fun Terms.{ wdef; _ } -> wdef = Terms.WEq expected_term) ws);
+            let stripped = List.map (function
+                | Terms.ILetVal (d, p, e, s, ss, ch, prov, lc) ->
+                  Terms.ILetVal (d, p, e, s, ss, {ch with Terms.uses = []}, prov, lc)
+                | Terms.ILetRecVal (d, x, e, s, ts, ch, prov, lc) ->
+                  Terms.ILetRecVal (d, x, e, s, ts, {ch with Terms.uses = []}, prov, lc)
+                | item -> item) annot in
+            match Checker.check_program stripped with
+            | () -> assert_failure (ctor ^ ": stripping witness must fail checker")
+            | exception Checker.Rejected { refuted = true; msg; _ } ->
+              assert_bool msg (contains msg expected_refusal)
+            | exception Checker.Rejected { refuted = false; msg; _ } ->
+              assert_failure (ctor ^ ": expected refuted, got undecided:\n" ^ msg) in
+          check_phantom_witness "MkL"
+            (Terms.Alien (Terms.Order_term (OrderDefs.Const "P")))
+            "order existential requires a term witness" dead_ord_else;
+          check_phantom_witness "MkC"
+            (Terms.Alien (Terms.Lattice_term LatticeDefs.Bot))
+            "lattice existential requires a term witness" dead_lat_else);
       with_nodeadcode false (fun () ->
           assert_rejects "the dead arm must fit the written result" Type_abduction
             (replace_once ~sub:"else need_pos 0" ~by:"else \"bad\"" dc_spliced);
@@ -5191,6 +7034,353 @@ let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
         assert_bool msg (contains msg "typed hole");
         assert_equal ~printer:string_of_int q_col
           (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+  "#681 guard accessor: projection forms, preconditions, scaling, and when ?" >:: (fun () ->
+      (* 1. fun t -> match t with ... projection form works and splices. *)
+      let match_form_src = {hole|datatype Box : type * int
+datacons MkBox : ∀a, n. a * Integer n ⟶ Box (a, n)
+external let need_le : ∀a, b, k, n[k ≤ n]. Box (a, k) → Box (b, n) → Integer 0 = "fun _ _ -> 0"
+let size t = match t with MkBox (_, k) -> k
+let f : ∀a, b, k, n. Box (a, k) → Box (b, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      let mf_spliced = apply_guard match_form_src in
+      assert_bool mf_spliced (contains mf_spliced "if size l <= size r then");
+      let _, mf_annot = infer_source mf_spliced in
+      check_and_run mf_annot;
+      (* 1b. Polymorphic projection unbox : ∀a. Box a → a on Box (Integer k)
+             resolves after parameter unification, splices, and checks. *)
+      let poly_unbox_src = {hole|datatype Wrap : type
+datacons Wrap : ∀a. a ⟶ Wrap a
+external let need_le : ∀k, n[k ≤ n]. Wrap (Integer k) → Wrap (Integer n) → Integer 0 = "fun _ _ -> 0"
+let unbox = function Wrap x -> x
+let f : ∀k, n. Wrap (Integer k) → Wrap (Integer n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      let pu_spliced = apply_guard poly_unbox_src in
+      assert_bool pu_spliced (contains pu_spliced "if unbox l <= unbox r then");
+      let _, pu_annot = infer_source pu_spliced in
+      check_and_run pu_annot;
+      (* 1c. Budget exhaustion on a second candidate withholds rather than
+             claiming the first candidate is unique. *)
+      let budget_amb_src = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let size1 = function Box k -> k
+let size2 : ∀n[1 ≤ n + 10 ∧ 2 ≤ n + 11 ∧ 3 ≤ n + 12 ∧ 4 ≤ n + 13]. Box n → Integer n = function Box k -> k
+let size3 : ∀n[100 ≤ n ∧ 101 ≤ n ∧ 102 ≤ n ∧ 103 ≤ n]. Box n → Integer n = function Box k -> k
+let f : ∀k[0 ≤ k]. Box k → Integer 0 = fun b ->
+  if ? then need_pos_box b else 0
+|hole} in
+      let _, b_out, _, _ = run_hole_cli ~args:["-num_search_rows"; "4"] budget_amb_src in
+      assert_bool b_out (contains b_out "guard (if): 1 ≤ k");
+      assert_bool b_out
+        (contains b_out
+           "edit withheld: accessor uniqueness could not be verified for index k (size1 b; inconclusive: size2 b)");
+      assert_bool b_out (not (contains b_out "suggest:"));
+      (* 2. Written numeric precondition: met vs. unmet (even when the abduced
+            guard itself would imply 1 <= k). *)
+      let box_pre = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let pos_val : ∀n[1 ≤ n]. Box n → Integer n = function Box k -> k
+|hole} in
+      let unmet_pre_src = box_pre ^ {hole|let f : ∀k. Box k → Integer 0 = fun b ->
+  if ? then need_pos_box b else 0
+|hole} in
+      assert_withheld_guard ~label:"unmet_pre"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in b : Box k"
+        ~reason_sub:"edit withheld: accessor precondition not satisfied for index k (pos_val b)"
+        unmet_pre_src;
+      let met_pre_src = box_pre ^ {hole|external let need_two_box : ∀k[2 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let f : ∀k[1 ≤ k]. Box k → Integer 0 = fun b ->
+  if ? then need_two_box b else 0
+|hole} in
+      let met_spliced = apply_guard met_pre_src in
+      assert_bool met_spliced (contains met_spliced "if 2 <= pos_val b then");
+      let _, met_annot = infer_source met_spliced in
+      check_and_run met_annot;
+      (* 3. Repeated parameter in Pair (i, i) yields residual equality k = n:
+            withheld when unmet, accepted when entry facts prove k = n. *)
+      let eq_pair_pre = {hole|datatype Pair : int * int
+datacons Pair : ∀m, n. Integer m * Integer n ⟶ Pair (m, n)
+external let need_pos_first : ∀k, n[1 ≤ k]. Pair (k, n) → Integer 0 = "fun _ -> 0"
+let diag_first : ∀i. Pair (i, i) → Integer i = function Pair (x, _) -> x
+|hole} in
+      let diag_unmet = eq_pair_pre ^ {hole|let f : ∀k, n. Pair (k, n) → Integer 0 = fun p ->
+  if ? then need_pos_first p else 0
+|hole} in
+      assert_withheld_guard ~label:"diag_unmet"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in p : Pair (k, n)"
+        ~reason_sub:"edit withheld: accessor precondition not satisfied for index k (diag_first p)"
+        diag_unmet;
+      let diag_met = eq_pair_pre ^ {hole|let f : ∀k, n[k = n]. Pair (k, n) → Integer 0 = fun p ->
+  if ? then need_pos_first p else 0
+|hole} in
+      let diag_spliced = apply_guard diag_met in
+      assert_bool diag_spliced (contains diag_spliced "if 1 <= diag_first p then");
+      let _, diag_annot = infer_source diag_spliced in
+      check_and_run diag_annot;
+      (* 4. Non-numeric (order) precondition fails closed even when satisfied on entry. *)
+      let ord_pre_src = {hole|order Lo <= Hi
+datatype Tagged : order * int
+datacons Tag : ∀o, n. Integer n ⟶ Tagged (o, n)
+external let need_pos : ∀o, k[1 ≤ k]. Tagged (o, k) → Integer 0 = "fun _ -> 0"
+let ord_val : ∀o, n[o ≤ Lo]. Tagged (o, n) → Integer n = function Tag k -> k
+let f : ∀o, k[o ≤ Lo]. Tagged (o, k) → Integer 0 = fun t ->
+  if ? then need_pos t else 0
+|hole} in
+      assert_withheld_guard ~label:"order_pre_fail_closed"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in t : Tagged (o, k)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        ord_pre_src;
+      (* 5. Scaled coefficient 2 * size l parses, splices, checks, and runs. *)
+      let scaled_src = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_double : ∀k, n[2 k ≤ n]. Box k → Box n → Integer 0 = "fun _ _ -> 0"
+let size = function Box k -> k
+let f : ∀k, n. Box k → Box n → Integer 0 = fun l r ->
+  if ? then need_double l r else 0
+|hole} in
+      let scaled_spliced = apply_guard scaled_src in
+      assert_bool scaled_spliced (contains scaled_spliced "if 2 * size l <= size r then");
+      let _, scaled_annot = infer_source scaled_spliced in
+      check_and_run scaled_annot;
+      (* 6. when ? with accessor splices and checks, and still withholds when a
+            sibling arm breaks the rigid written contract. *)
+      let when_ok_src = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let size = function Box k -> k
+let f : ∀k. Box k → Integer 0 = function
+  | b when ? -> need_pos_box b
+  | _ -> 0
+|hole} in
+      let when_spliced = apply_guard when_ok_src in
+      assert_bool when_spliced (contains when_spliced "| b when 1 <= size b ->");
+      let _, when_annot = infer_source when_spliced in
+      check_and_run when_annot;
+      let when_bad_wild = {hole|datatype Box : int
+datacons Box : ∀n. Integer n ⟶ Box n
+external let need_pos_box : ∀k[1 ≤ k]. Box k → Integer 0 = "fun _ -> 0"
+let size = function Box k -> k
+let f : ∀k. Box k → Integer 0 = function
+  | b when ? -> need_pos_box b
+  | b -> need_pos_box b
+|hole} in
+      let status, wb_out, _, _ = run_hole_cli when_bad_wild in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 2) status;
+      assert_bool wb_out (contains wb_out "guard (when): 1 ≤ n");
+      assert_bool wb_out (contains wb_out "edit withheld: enclosing written scheme is not satisfied by the other branches");
+      assert_bool wb_out (not (contains wb_out "suggest:")));
+  "#681 guard accessor: shadowing, unrelated index, effects, ambiguity, and #583 gates" >:: (fun () ->
+      let base_box = {hole|datatype Box : type * int
+datacons EmptyB : ∀a. Box (a, 0)
+datacons FullB : ∀a, n[1 ≤ n]. a * Integer n ⟶ Box (a, n)
+external let need_le : ∀a, k, n[k ≤ n]. Box (a, k) → Box (a, n) → Integer 0 = "fun _ _ -> 0"
+|hole} in
+      let pure_size = {hole|let size = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+|hole} in
+      (* 1. Shadowing: local parameter shadows pure size. *)
+      let local_shadow = base_box ^ pure_size ^ {hole|let f : ∀a, k, n. (Box (a, k) → Integer k) → Box (a, k) → Box (a, n) → Integer 0 =
+  fun size l r -> if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"local_shadow"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        local_shadow;
+      (* 2. Shadowing: later opaque external binding shadows pure size. *)
+      let top_shadow_ext = base_box ^ pure_size ^ {hole|external let size : ∀a, n. Box (a, n) → Integer n = "fun _ -> 0"
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"top_shadow_ext"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        top_shadow_ext;
+      (* 3. Shadowing: later unrelated pure binding shadows pure size. *)
+      let top_shadow_const = base_box ^ pure_size ^ {hole|let size = function
+  | EmptyB -> 0
+  | FullB (_, _) -> 0
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"top_shadow_const"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        top_shadow_const;
+      (* 4. Shadowing: recursive self-binding [let rec size] with the same unary
+            indexed scheme as the earlier certified [let size] must not inherit
+            the earlier certification. *)
+      let rec_self_shadow = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer k = "fun _ -> 0"
+external let read_box : ∀a, k. Box (a, k) → Integer k = "fun _ -> 0"
+let rec size : ∀a, k. Box (a, k) → Integer k = fun b ->
+  if ? then need_pos b else read_box b
+|hole} in
+      assert_withheld_guard ~label:"rec_self_shadow"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in b : Box (a, k)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        rec_self_shadow;
+      (* 5. Shadowing: inner binding shadows carrier l so outer l does not leak
+            or create ambiguity with keep. *)
+      let carrier_shadow = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k. Box (a, k) → Integer 0 = fun l ->
+  let keep = l in
+  let l = EmptyB in
+  if ? then need_pos keep else 0
+|hole} in
+      let cs_spliced = apply_guard carrier_shadow in
+      assert_bool cs_spliced (contains cs_spliced "if 1 <= size keep then");
+      assert_bool cs_spliced (not (contains cs_spliced "size l"));
+      let _, cs_annot = infer_source cs_spliced in
+      check_and_run cs_annot;
+      (* 6. Unrelated result index: second index of Pair, certified projection
+            with shifted result index i + 1, and monomorphic parameter mismatch
+            Box (Int, i) vs Box (a, k). *)
+      let wrong_pair_idx = {hole|datatype Pair : int * int
+datacons Pair : ∀m, n. Integer m * Integer n ⟶ Pair (m, n)
+external let need_pos_first : ∀k, n[1 ≤ k]. Pair (k, n) → Integer 0 = "fun _ -> 0"
+let snd_idx = function Pair (_, y) -> y
+let f : ∀k, n. Pair (k, n) → Integer 0 = fun p ->
+  if ? then need_pos_first p else 0
+|hole} in
+      assert_withheld_guard ~label:"wrong_pair_idx"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in p : Pair (k, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        wrong_pair_idx;
+      let shifted_idx = {hole|datatype Shift : int
+datacons MkShift : ∀i. Integer (i + 1) ⟶ Shift i
+external let need_pos_shift : ∀i[1 ≤ i]. Shift i → Integer 0 = "fun _ -> 0"
+let shifted = function MkShift x -> x
+let f : ∀i. Shift i → Integer 0 = fun s ->
+  if ? then need_pos_shift s else 0
+|hole} in
+      assert_withheld_guard ~label:"shifted_idx"
+        ~guard_sub:"guard (if): 1 ≤ i"
+        ~carrier_sub:"carried by: i in s : Shift i"
+        ~reason_sub:"edit withheld: index i is not directly bound as an Integer variable in scope"
+        shifted_idx;
+      let mono_param = base_box ^ {hole|let int_size : ∀n. Box (Int, n) → Integer n = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"mono_param"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+        mono_param;
+      (* 7. Effects and partiality: external, wrapper calling external, let rec,
+            runtime_failure, assert false arm, incomplete match, local param. *)
+      let check_impure label decl =
+        let src = base_box ^ decl ^ {hole|let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+        assert_withheld_guard ~label
+          ~guard_sub:"guard (if): k ≤ n"
+          ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+          ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+          src in
+      check_impure "ext_accessor"
+        "external let size : ∀a, n. Box (a, n) → Integer n = \"fun _ -> 0\"\n";
+      check_impure "ext_wrapper"
+        ("external let ping : Integer 0 → Integer 0 = \"fun _ -> 0\"\n" ^
+         "let size = function EmptyB -> ping 0 | FullB (_, k) -> k\n");
+      check_impure "rec_accessor"
+        "let rec size : ∀a, n. Box (a, n) → Integer n = fun b -> size b\n";
+      check_impure "fail_accessor"
+        "let size : ∀a, n. Box (a, n) → Integer n = fun _ -> runtime_failure \"boom\"\n";
+      check_impure "assert_false_accessor"
+        "let size : ∀a, n[1 ≤ n]. Box (a, n) → Integer n = function EmptyB -> assert false | FullB (_, k) -> k\n";
+      check_impure "incomplete_match"
+        "let size = function FullB (_, k) -> k\n";
+      (* One certified pure accessor alongside an impure one is not ambiguous. *)
+      let pure_plus_ext = base_box ^ pure_size ^ {hole|external let ext_size : ∀a, n. Box (a, n) → Integer n = "fun _ -> 0"
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      let pe_spliced = apply_guard pure_plus_ext in
+      assert_bool pe_spliced (contains pe_spliced "if size l <= size r then");
+      let _, pe_annot = infer_source pe_spliced in
+      check_and_run pe_annot;
+      (* 8. Ambiguity: two pure projections, two carriers of the same raw index,
+            direct binding winning over ambiguous accessors, and an entry-equal
+            second carrier not causing false ambiguity. *)
+      let two_accessors = base_box ^ pure_size ^ {hole|let depth = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if ? then need_le l r else 0
+|hole} in
+      assert_withheld_guard ~label:"two_accessors"
+        ~guard_sub:"guard (if): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+        ~reason_sub:"edit withheld: ambiguous accessor for index k: depth l, size l"
+        two_accessors;
+      let direct_beats_amb = base_box ^ pure_size ^ {hole|let depth = function
+  | EmptyB -> 0
+  | FullB (_, k) -> k
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  let sl = size l in
+  let sr = size r in
+  if ? then need_le l r else 0
+|hole} in
+      let dba_spliced = apply_guard direct_beats_amb in
+      assert_bool dba_spliced (contains dba_spliced "if sl <= sr then");
+      let two_carriers = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k. Box (a, k) → Box (a, k) → Integer 0 = fun l1 l2 ->
+  if ? then need_pos l1 else 0
+|hole} in
+      assert_withheld_guard ~label:"two_carriers"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in l1 : Box (a, k), l2 : Box (a, k)"
+        ~reason_sub:"edit withheld: ambiguous accessor for index k: size l1, size l2"
+        two_carriers;
+      let entry_eq_no_false_amb = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
+  if size l <= size r then
+    if size r <= size l then
+      if ? then need_pos l else 0
+    else 0
+  else 0
+|hole} in
+      let eqa_spliced = apply_guard entry_eq_no_false_amb in
+      assert_bool eqa_spliced (contains eqa_spliced "if 1 <= size l then");
+      let _, eqa_annot = infer_source eqa_spliced in
+      check_and_run eqa_annot;
+      (* 9. Retained #583 gates: two-comparison guard and failing else branch. *)
+      let two_cmp_acc = base_box ^ pure_size ^ {hole|external let need_band : ∀a, k[1 ≤ k ∧ k ≤ 5]. Box (a, k) → Integer 0 = "fun _ -> 0"
+let f : ∀a, k. Box (a, k) → Integer 0 = fun b ->
+  if ? then need_band b else 0
+|hole} in
+      assert_withheld_guard ~label:"two_cmp_acc"
+        ~guard_sub:"guard (if): 1 ≤ k ∧ k ≤ 5"
+        ~carrier_sub:"carried by: k in b : Box (a, k)"
+        ~reason_sub:"edit withheld: conjunction of 2 comparisons; single-comparison edits only"
+        two_cmp_acc;
+      let bad_else_create = avl_before "let create" ^ {hole|let create :
+   ∀k, n, a[k ≤ n + 2 ∧ 0 ≤ k ∧ n ≤ k + 2 ∧ 0 ≤ n].
+   Avl (a, k) → a → Avl (a, n) → ∃i[i=max (k + 1, n + 1)].Avl (a, i) =
+  fun l x r ->
+  eif ? then Node (l, x, r, height r + 1)
+  else Node (l, x, r, height r + 1)
+|hole} in
+      assert_withheld_guard ~label:"bad_else_create"
+        ~guard_sub:"guard (eif): k ≤ n"
+        ~carrier_sub:"carried by: k in l : Avl (a, k); n in r : Avl (a, n)"
+        ~else_sub:"else branch: does not check under negation"
+        ~reason_sub:"edit withheld: else branch does not check under the negation"
+        bad_else_create);
 ]
 
 (** {2 The -allow_dead_code hint (#389)}
@@ -6599,6 +8789,49 @@ test (let rec g : Integer = 1 in g)
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
         ignore (compile_exported_ml annot));
+      "#661: external type past 26 type parameters compiles and binds 'a1 and 'a2" >:: (fun () ->
+        let type_sorts n = String.concat " * " (List.init n (fun _ -> "type")) in
+        let middle_ints = String.concat ", " (List.init 24 (fun _ -> "Int")) in
+        let src27 =
+          Printf.sprintf
+            "external type Big27 : %s = \"'a * 'z * 'a1\"\n\
+             external let mk27 : ∀a, b, c. a → b → c → Big27 (a, %s, b, c) = \
+             \"fun x y z -> (x, y, z)\""
+            (type_sorts 27) middle_ints in
+        let _, annot27 = infer_source src27 in
+        Checker.check_program annot27;
+        let run27 =
+          Printf.sprintf
+            "let () = let (x, y, z) : (int, %s, string, bool) big27 = \
+             mk27 1 \"ok\" true in assert (x = 1 && y = \"ok\" && z)"
+            (String.concat ", " (List.init 24 (fun _ -> "int"))) in
+        ignore (compile_exported_ml ~run_suffix:run27 annot27);
+        let src_mixed =
+          Printf.sprintf
+            "external type Mixed27 : int * %s * int = \"'a * 'a1\""
+            (type_sorts 27) in
+        let _, annot_mixed = infer_source src_mixed in
+        Checker.check_program annot_mixed;
+        let run_mixed =
+          Printf.sprintf
+            "let () = let (x, y) : (int, %s, bool) mixed27 = (1, true) in \
+             assert (x = 1 && y)"
+            (String.concat ", " (List.init 25 (fun _ -> "int"))) in
+        ignore (compile_exported_ml ~run_suffix:run_mixed annot_mixed);
+        let src53 =
+          Printf.sprintf
+            "external type Big53 : %s = \"'a * 'z * 'a1 * 'z1 * 'a2\""
+            (type_sorts 53) in
+        let _, annot53 = infer_source src53 in
+        Checker.check_program annot53;
+        let run53 =
+          Printf.sprintf
+            "let () = let (a, b, c, d, e) : (int, %s, string, bool, %s, float, unit) big53 = \
+             (1, \"z\", true, 2.5, ()) in \
+             assert (a = 1 && b = \"z\" && c && d = 2.5 && e = ())"
+            (String.concat ", " (List.init 24 (fun _ -> "int")))
+            (String.concat ", " (List.init 24 (fun _ -> "int"))) in
+        ignore (compile_exported_ml ~run_suffix:run53 annot53));
       run_example
         ~description:"#260: single-clause assert-false lambda bound by local let compiles and runs"
         "local_let_assert_false";
@@ -10691,9 +12924,100 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
         let one = "  let _ = (match t with True -> le_zero x1) in\n" in
         let both = "  let _ = (match t with True -> le_zero x1 | False -> le_zero x2) in\n" in
         assert_cli_dead_arm_hint (header ^ one ^ arm);
+        let agreeing_tf = "  let _ = (match t with True -> le_zero x1 | False -> True) in\n" in
+        let agreeing_ft = "  let _ = (match t with False -> True | True -> le_zero x1) in\n" in
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_ft ^ arm);
+        assert_cli_dead_arm_hint (header ^ agreeing_tf ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source (header ^ agreeing_tf ^ arm) in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
+        let returned_agreeing =
+          header ^
+          "  let r = (match t with True -> le_zero x1 | False -> True) in\n" ^
+          "  match B with B -> (True, True) | A -> (ge_one y, r)" in
+        assert_cli_dead_arm_hint returned_agreeing;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source returned_agreeing in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1 = (true, true))" annot));
+        let gadt_agreeing =
+          header ^
+          "  let _ = (match t with A -> le_zero x1 | B -> True) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint gadt_agreeing;
+        (* Unused enclosing [let] openings and unused local [let] bindings in
+           an agreeing branch must not link independent branches into [dep_vs]. *)
+        let unused_outer_let_numeric =
+          tag_decls ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "let g t =\n" ^
+          "  let y = True in\n" ^
+          "  let _ = (match t with True -> le_zero 0 | False -> le_zero 0) in\n" ^
+          "  match B with B -> True | A -> y" in
+        assert_cli_dead_arm_hint unused_outer_let_numeric;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source unused_outer_let_numeric in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true)" annot));
+        let agreeing_unused_let =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> (let unused = True in True)) in\n" ^
+          arm in
+        assert_cli_dead_arm_hint agreeing_unused_let;
+        with_nodeadcode false (fun () ->
+            let _, annot = infer_source agreeing_unused_let in
+            Checker.check_program annot;
+            ignore (compile_exported_ml ~run_suffix:"let () = assert (g true 0 1)" annot));
         let refuse = assert_cli_dead_arm_located_refusal ~expect:"multiple enclosing branches" in
         refuse (header ^ both ^ arm);
-        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")"));
+        refuse (header ^ both ^ "match B with B -> True | A -> (" ^ arm ^ ")");
+        let disagreeing_result =
+          tag_decls ^
+          "external let add : ∀m1, m2, n [n = m1 + m2]. Integer m1 → Integer m2 → Integer n = \"fun a b -> a + b\"\n" ^
+          "external let le_zero : ∀k [k ≤ 0]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let ge_one : ∀k [1 ≤ k]. Integer k → Bool = \"fun _ -> true\"\n" ^
+          "external let as_string : String → Bool = \"fun _ -> true\"\n" ^
+          "let g t x1 x2 z =\n" ^
+          "  let y = add x1 x2 in\n" ^
+          "  let _ = (match t with True -> le_zero x1 | False -> z) in\n" ^
+          "  match B with B -> True | A -> (ge_one y, as_string z)" in
+        refuse disagreeing_result;
+        let extra_sort_constraint =
+          header ^
+          "  let _ = (match t with True -> le_zero x1 | False -> let _ = le_zero x2 in True) in\n" ^
+          arm in
+        refuse extra_sort_constraint;
+        (* A local [let] alias split across an opening premise and conclusion
+           must stay visible in [live_shared_vs]/[dep_vs] so agreeing Boolean
+           results cannot subsume a joint mismatch on [z]. *)
+        let premise_alias_header =
+          tag_decls ^
+          "external let same : ∀a. (a, a) → Bool = \"fun _ -> true\"\n" ^
+          "datatype Pick : type\n" ^
+          "datacons L : ∀a. a ⟶ Pick a\n" ^
+          "datacons R : ∀a. a ⟶ Pick a\n" in
+        let premise_alias_mismatch =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in same (a, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_mismatch;
+        let premise_alias_nested =
+          premise_alias_header ^
+          "let g t x y z =\n" ^
+          "  let r = (match t with\n" ^
+          "    | L _ -> (let a = z in let c = a in same (c, x))\n" ^
+          "    | R _ -> same (z, y)) in\n" ^
+          "  match B with\n" ^
+          "    | B -> True\n" ^
+          "    | A -> (same (r, r), same (x, True), same (y, \"s\"))" in
+        refuse premise_alias_nested);
       "#604: each filter in a chain receives the preceding length" >:: (fun () ->
         let chain param input =
           input_file (example_path "filter" ^ ".gadt") ^ tag_decls ^
@@ -11186,8 +13510,8 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           "  | A -> (match box with MkBox (x, y) -> " ^ body ^ ")" in
         let step first second =
           "let z = " ^ first ^ " in (match True with True -> " ^ second ^ " z)" in
-        (* A match binder keeps the result index local across both checks.
-           A let binder can pin that index in the type substitution. *)
+        (* Ordinary local [let] and [match] binders both keep a fresh result
+           index local across witness checks. *)
         let local_step first second =
           "match " ^ first ^ " with z -> (match True with True -> " ^ second ^ ")" in
         let accept name header body =
@@ -11225,6 +13549,105 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           accept "refine local interval" (lift "[o <= p]") (local_step "lift y" "use_p z");
           accept "hidden interval before refinement" hidden_lift (local_step "lift x" "True");
           refuse "refine hidden interval" hidden_lift (local_step "lift x" "use_p z");
+          accept "#658: let hidden interval unused" hidden_lift "let z = lift x in True";
+          accept "#658: let hidden interval before refinement" hidden_lift
+            "let z = lift x in (match True with True -> True)";
+          refuse "#658: let refine hidden interval" hidden_lift "let z = lift x in use_p z";
+          refuse "#658: let refine hidden interval in match" hidden_lift (step "lift x" "use_p");
+          "#658: let hidden interval escapes match" >:: (fun () ->
+            assert_cli_dead_arm_located_refusal
+              ~expect:"cannot specialize opened existential witness"
+              (hidden_lift ^
+               "let g box = match B with B -> True\n" ^
+               "  | A -> let _ = (match box with MkBox (x, y) -> let z = lift x in z) in True"));
+          (let lat_hidden_lift =
+             "lattice P <= Q\n" ^ tag_decls ^
+             "datatype Cap : lattice\n" ^
+             "datacons MkP : Cap P\n" ^
+             "datatype Box : lattice\n" ^
+             "datacons MkBox : ∀e, f[e <= f && e <= Q]. Cap e * Cap f ⟶ Box f\n" ^
+             "external let use_p : ∀e[e <= P]. Cap e → Bool = \"fun _ -> true\"\n" ^
+             "external let lift_cap : ∀e, g[e <= g && g <= Q]. Cap e → Cap g = \"fun x -> x\"\n" in
+           "#658: let hidden lattice interval" >:: (fun () ->
+             let ok = program lat_hidden_lift "let z = lift_cap x in True" in
+             assert_cli_dead_arm_hint ok;
+             with_nodeadcode false (fun () ->
+                 let _, annot = infer_source ok in
+                 Checker.check_program annot;
+                 ignore (compile_exported_ml
+                           ~run_suffix:"let () = assert (g (MkBox (MkP, MkP)))" annot));
+             assert_cli_dead_arm_located_refusal
+               ~expect:"cannot specialize opened existential witness"
+               (program lat_hidden_lift "let z = lift_cap x in use_p z")));
+          "#658: deferred escape of local let result into outer parameter" >:: (fun () ->
+            let ord_copy =
+              chain ^ tag_decls ^
+              "datatype Level : order\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀o. Level o ⟶ Hidden\n" ^
+              "external let copy : ∀o, q[q = o]. Level o → Level q = \"fun x -> x\"\n" in
+            let refuse_esc src =
+              assert_cli_dead_arm_located_refusal
+                ~expect:"cannot specialize opened existential witness" src in
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            refuse_esc
+              (ord_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy x in\n" ^
+               "            match True with True -> f z)");
+            let lat_copy =
+              "lattice P <= Q\n" ^ tag_decls ^
+              "datatype Cap : lattice\n" ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀e. Cap e ⟶ Hidden\n" ^
+              "external let copy_cap : ∀e, g[g = e]. Cap e → Cap g = \"fun x -> x\"\n" in
+            refuse_esc
+              (lat_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = copy_cap x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            let num_copy =
+              tag_decls ^
+              "datatype Hidden\n" ^
+              "datacons Wrap : ∀n[0 ≤ n]. Integer n ⟶ Hidden\n" ^
+              "external let add_zero : ∀m, k[k = m]. Integer m → Integer k = \"fun x -> x\"\n" in
+            refuse_esc
+              (num_copy ^
+               "let g f h = match B with B -> True\n" ^
+               "  | A -> (match h with Wrap x -> let z = add_zero x in\n" ^
+               "            match B with B -> True | A -> f z)");
+            (* Passing a visible index's raised result to [f] stays admitted. *)
+            let visible_nested_ok =
+              levels ^
+              "let g f box = match B with B -> True\n" ^
+              "  | A -> (match box with MkBox (x, y) -> let z = raise_level y in\n" ^
+              "            match B with B -> True | A -> f z)" in
+            assert_cli_dead_arm_hint visible_nested_ok;
+            (* Deeper dead-arm nesting must keep inherited sort obligations
+               deduplicated instead of doubling at each level. *)
+            let rec nest_dead n body =
+              if n <= 0 then body
+              else "match B with B -> True | A -> (" ^ nest_dead (n - 1) body ^ ")" in
+            let deep_esc decls call_expr =
+              decls ^
+              "let g f h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "f z" ^ ")" in
+            let deep_ok decls call_expr =
+              decls ^
+              "let g h = match B with B -> True\n" ^
+              "  | A -> (match h with Wrap x -> let z = " ^ call_expr ^ " in " ^
+              nest_dead 12 "True" ^ ")" in
+            refuse_esc (deep_esc ord_copy "copy x");
+            refuse_esc (deep_esc lat_copy "copy_cap x");
+            refuse_esc (deep_esc num_copy "add_zero x");
+            assert_cli_dead_arm_hint (deep_ok ord_copy "copy x");
+            assert_cli_dead_arm_hint (deep_ok lat_copy "copy_cap x");
+            assert_cli_dead_arm_hint (deep_ok num_copy "add_zero x"));
         ]);
       floor_test
         ["liquid_bsearch.existential.tested_annotated";
@@ -12673,16 +15096,24 @@ let check_half : ∀x. Num x → Bool = fun x ->
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder2_exact";
       test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3";
       test_case ~around:skip_debug_fixture ~test_annot:true "liquid_bsearch2_harder3_exact";
-      test_case
-        ~todo_reason:"#207, #249: floor division stops in search (answers do not converge) because bsearch uses fun where it needs efunction; liquid_bsearch2_harder4_annotated (look hoisted) and liquid_bsearch2_harder4_annotated_inplace (look local) check with look typed and no run-time cut (#274)"
-        ~around:skip_debug_fixture
-        "liquid_bsearch2_harder4";
-      test_case
-        ~todo_reason:"#249: exact div2 fails in search (Answers do not converge), so it does not reach checker refutation (#147)"
-        ~around:skip_debug_fixture
-        "liquid_bsearch2_harder4_exact";
+      (* Preserving unchanged existential parameter tuples (#652) lets
+         unannotated floor division converge and pass the checker without
+         [efunction] on [bsearch], and lets [_exact] converge to its #147
+         checker refutation. *)
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4";
+      test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_exact";
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated";
       test_case ~around:skip_debug_fixture "liquid_bsearch2_harder4_annotated_inplace";
+      "#652: outer caller sees preserved Extype parameter sharing from local helper" >:: (fun () ->
+        assert_scheme ~check:true
+          "∀n. Integer n → ∃k[k=min (n, n)].(Integer k, Integer (n + n + -k))"
+          "test_wrap"
+          {|
+let test_wrap n =
+  let rec mk a b = eif a <= b then (a, b) else (b, a) in
+  let rec wrap k = mk k k in
+  wrap n
+|});
       test_case ~around:skip_debug_fixture "liquid_queen_simpler";
       test_case ~around:skip_debug_fixture "liquid_queen";
       test_case ~around:skip_debug_fixture "liquid_isort_simpler1";
@@ -13793,32 +16224,51 @@ let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
         check "outer_lat_top" "e" ~same:false);
       "#594: a lattice join leaves the local input independent of the outer result" >:: (fun () ->
         let open Terms in
-        (* This checks scope at export. The checker separately requires
-           a term witness for the free join operand, even with fresh names. *)
-        let _, annot = infer_source ~check:false {|
+        let check_outer_join e_name g_name =
+          let src = Printf.sprintf {|
 lattice A ≤ Top, B ≤ Top
 datatype Cap : lattice
 datacons CTop : Cap Top
 external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
 external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
-let rec outer_join : ∀e, g[_]. Cap (e ⊔ g) → Cap ⊤ = fun _ ->
-  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+let rec outer_join : ∀%s, %s[_]. Cap (%s ⊔ %s) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
   h (make_cap_le_a True)
-|} in
-        match List.find_map (function
-            | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
-                          ([arg], [], _), _, _, _, _) -> Some (arg, inner)
-            | _ -> None) annot with
-        | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
-          let open LatticeDefs in
-          let e = Defs.VNam (Defs.Lattice_sort, "e") in
-          let free, _ = letrec_scope ~in_scope:((=) arg) inner in
-          assert_bool "the join operand is a local witness"
-            (Defs.VarSet.equal free (Defs.VarSet.singleton e));
-          assert_equal (Some e) (var_of_typ input);
-          assert_bool "the guard bounds the same operand"
-            (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard)
-        | _ -> assert_failure "expected a free join operand in h");
+|} e_name g_name e_name g_name e_name e_name in
+          let _, annot = infer_source src in
+          check_and_run annot;
+          match List.find_map (function
+              | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            ([arg], [], _), _, ch, _, _) -> Some (arg, inner, ch)
+              | _ -> None) annot with
+          | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), ch) ->
+            let open LatticeDefs in
+            let e = Defs.VNam (Defs.Lattice_sort, e_name) in
+            let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+            assert_bool "the join operand is a local witness"
+              (Defs.VarSet.equal free (Defs.VarSet.singleton e));
+            assert_equal (Some e) (var_of_typ input);
+            assert_bool "the guard bounds the same operand"
+              (Terms.subformula [A (Lattice_atom (Leq (LVar e, LVar f, Defs.dummy_loc)))] guard);
+            let h_defs = List.filter (fun ((k, _), _) -> k = "h") ch.definitions in
+            assert_equal ~msg:"outer_join exports a definition witness for h"
+              ~printer:string_of_int 1 (List.length h_defs);
+            let _, (ws, _) = List.hd h_defs in
+            assert_bool "definition witness targets the free operand"
+              (List.exists (fun { wvar; _ } -> wvar = e) ws);
+            let stripped = List.map (function
+                | ILetRecVal (d, x, body, sch, ts, c, prov, lc) when x = "outer_join" ->
+                  ILetRecVal (d, x, body, sch, ts, {c with definitions = []}, prov, lc)
+                | item -> item) annot in
+            (match Checker.check_program stripped with
+             | () -> assert_failure "stripping outer_join definition witness must fail checker"
+             | exception Checker.Rejected { refuted = true; msg; _ } ->
+               assert_bool msg (contains msg "lattice existential requires a term witness")
+             | exception Checker.Rejected { refuted = false; msg; _ } ->
+               assert_failure ("expected refuted, got undecided:\n" ^ msg))
+          | _ -> assert_failure "expected a free join operand in h" in
+        check_outer_join "e" "g";
+        check_outer_join "e1" "g1");
       "#594: a summand stays independent of the published sum" >:: (fun () ->
         (* With only VNil the checker can infer that every argument has
            index zero, masking capture of the summand by the sum. *)
@@ -13834,6 +16284,138 @@ let rec outer_sum : ∀n, n1[%s_]. Vec (n + n1) → Vec 1 = fun _ ->
   h (make_vec_le0 True)
 |} guard) in
             check_and_run annot) ["0 ≤ n + n1 ∧ "; ""]);
+      "#657: renaming compound lattice operands keeps the inferred outer guard unchanged" >:: (fun () ->
+        let open Terms in
+        let open LatticeDefs in
+        let check_outer_join ~label binders expr hvar =
+          let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  h (make_cap_le_a True)
+|} binders expr hvar hvar in
+          let _, annot = infer_source ~check:false src in
+          match List.find_map (function
+              | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
+                            outer, _, _, _, _) -> Some (outer, inner)
+              | _ -> None) annot with
+          | Some ((([arg], [], Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r]))) as outer),
+                  (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
+            assert_bool (label ^ ": unexpected outer scheme " ^ pr_to_str pr_typscheme outer)
+              (LatticeLogic.lattice_of a = LVar arg && LatticeLogic.lattice_of r = Top);
+            let hv = Defs.VNam (Defs.Lattice_sort, hvar) in
+            assert_bool (label ^ ": local operand stays distinct from outer input") (hv <> arg);
+            let free, _ = letrec_scope ~in_scope:((=) arg) inner in
+            assert_bool (label ^ ": the join operand is the sole free local witness")
+              (Defs.VarSet.equal free (Defs.VarSet.singleton hv));
+            assert_equal ~msg:(label ^ ": h input") (Some hv) (var_of_typ input);
+            assert_bool (label ^ ": h guard bounds the operand")
+              (Terms.subformula [A (Lattice_atom (Leq (LVar hv, LVar f, Defs.dummy_loc)))] guard)
+          | Some (outer, _) ->
+            assert_failure (label ^ ": expected unrestricted Cap f -> Cap Top, got " ^
+                            pr_to_str pr_typscheme outer)
+          | None -> assert_failure (label ^ ": missing outer_join") in
+        check_outer_join ~label:"e,g" "e, g" "e ⊔ g" "e";
+        check_outer_join ~label:"e1,g1" "e1, g1" "e1 ⊔ g1" "e1";
+        check_outer_join ~label:"h1,g1" "h1, g1" "h1 ⊔ g1" "h1";
+        check_outer_join ~label:"g1,e1" "g1, e1" "g1 ⊔ e1" "g1";
+        check_outer_join ~label:"h1,g1 rev" "h1, g1" "g1 ⊔ h1" "h1";
+        check_outer_join ~label:"3-way e1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "e1";
+        check_outer_join ~label:"3-way f1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "f1";
+        check_outer_join ~label:"3-way g1" "e1, f1, g1" "e1 ⊔ f1 ⊔ g1" "g1";
+        let lat_atoms phi =
+          List.filter_map (function A (Lattice_atom a) -> Some a | _ -> None) phi in
+        let poset = match build_poset [["A"; "Top"]; ["B"; "Top"]] with
+          | Ok p -> p | Error m -> assert_failure m in
+        List.iter (fun (v1, v2) ->
+            let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_le_b : ∀e[e ≤ B]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join_both : ∀%s, %s[_]. Cap (%s ⊔ %s) → Bool = fun _ ->
+  let rec h1 : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  let rec h2 : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  let _ = h1 (make_cap_le_a True) in
+  let _ = h2 (make_cap_le_b True) in True
+|} v1 v2 v1 v2 v1 v1 v2 v2 in
+            let _, annot = infer_source ~check:false src in
+            match List.find_map (function
+                | ILetRecVal (_, "outer_join_both", _, sch, _, _, _, _) -> Some sch
+                | _ -> None) annot with
+            | Some (([arg], phi, Fun (TCons (CNam "Cap", [a]), TCons (CNam "Bool", []))) as sch)
+              when LatticeLogic.lattice_of a = LVar arg ->
+              let expected = [Leq (LVar arg, Join (Const "A", Const "B"), Defs.dummy_loc)] in
+              assert_bool
+                (Printf.sprintf "outer_join_both (%s,%s): expected e <= A join B, got %s"
+                   v1 v2 (pr_to_str pr_typscheme sch))
+                (LatticeLogic.equiv_formula poset (lat_atoms phi) expected)
+            | Some sch ->
+              assert_failure (Printf.sprintf "outer_join_both (%s,%s): unexpected %s"
+                                v1 v2 (pr_to_str pr_typscheme sch))
+            | None -> assert_failure "missing outer_join_both")
+          [("e1", "g1"); ("h1", "g1")];
+        let _, annot_const = infer_source ~check:false {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_b : ∀e[e ≤ B]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_join_const : ∀e[_]. Cap (e ⊔ A) → Bool = fun _ ->
+  let rec h : ∀f[e ≤ f ∧ B ≤ f]. Cap e → Cap f = fun _ -> make_cap_b True in
+  let _ = h (make_cap_le_b True) in True
+|} in
+        (match List.find_map (function
+             | ILetRecVal (_, "outer_join_const", _, sch, _, _, _, _) -> Some sch
+             | _ -> None) annot_const with
+         | Some (([arg], phi, Fun (TCons (CNam "Cap", [a]), TCons (CNam "Bool", []))) as sch)
+           when LatticeLogic.lattice_of a = LVar arg ->
+           let expected = [
+             Leq (Const "A", LVar arg, Defs.dummy_loc);
+             Leq (LVar arg, Join (Const "A", Const "B"), Defs.dummy_loc);
+           ] in
+           assert_bool ("outer_join_const: got " ^ pr_to_str pr_typscheme sch)
+             (LatticeLogic.equiv_formula poset (lat_atoms phi) expected)
+         | Some sch -> assert_failure ("outer_join_const: unexpected " ^ pr_to_str pr_typscheme sch)
+         | None -> assert_failure "missing outer_join_const");
+        List.iter (fun (v1, v2, ret_top) ->
+            let ret, body =
+              if ret_top then "Cap ⊤", "h (make_cap_ge_a True)"
+              else "Bool", "let _ = h (make_cap_ge_a True) in True" in
+            let src = Printf.sprintf {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_ge_a : ∀e[A ≤ e]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+let rec outer_meet : ∀%s, %s[_]. Cap (%s ⊓ %s) → %s = fun _ ->
+  let rec h : ∀f[%s ≤ f ∧ B ≤ f]. Cap %s → Cap f = fun _ -> make_cap_b True in
+  %s
+|} v1 v2 v1 v2 ret v1 v1 body in
+            let _, annot = infer_source ~check:false src in
+            match List.find_map (function
+                | ILetRecVal (_, "outer_meet", _, sch, _, _, _, _) -> Some sch
+                | _ -> None) annot with
+            | Some ([arg], [], Fun (TCons (CNam "Cap", [a]), r))
+              when LatticeLogic.lattice_of a = LVar arg ->
+              if ret_top then
+                assert_bool "outer_meet returns Cap Top"
+                  (match r with
+                   | TCons (CNam "Cap", [rt]) -> LatticeLogic.lattice_of rt = Top
+                   | _ -> false)
+            | Some sch ->
+              assert_failure
+                (Printf.sprintf "outer_meet (%s,%s,top=%b): expected unrestricted, got %s"
+                   v1 v2 ret_top (pr_to_str pr_typscheme sch))
+            | None -> assert_failure "missing outer_meet")
+          [("e1", "g1", false); ("h1", "g1", false);
+           ("e1", "g1", true); ("h1", "g1", true)]);
       "#468: rigid written schemes, flexible _ marker, reports, scoping, and CLI" >:::
       (let id_src = "let id : ∀a. a → a = fun x -> True\n" in
        let id_flex = "let id : ∀a[_]. a → a = fun x -> True\n" in
@@ -15013,6 +17595,21 @@ let restored = fun y -> (a, ?)
             | exception Defs.Report_toplevel (msg, _) ->
               assert_equal ~printer:Fun.id "Undefined variable missing" msg
             | _ -> assert_failure "expected an independent lookup error");
+          "#655: discarded continuations in body and test clauses drop unavailable dependencies" >:: (fun () ->
+            let goals = goals_after_skip (skipped_rigid_f ^ {hole|let g_rf = fun x -> let _ = runtime_failure ? in f ?
+let h_rf = fun y -> let _ = g_rf y in ?
+let g_arg = fun x -> let _ = runtime_failure (f ?) in ?
+let h_arg = fun y -> let _ = g_arg y in ?
+let g_af = fun x -> if x <= 0 then (let _ = assert false in f ?) else ?
+let h_af = fun y -> g_af ?
+let rec g_test = fun x -> x test (let _ = runtime_failure ? in f ?)
+let h_test = fun y -> let _ = g_test y in ?
+let g_shadow = fun x -> let _ = runtime_failure (let f = ? in f) in f ?
+|hole}) in
+            assert_equal ~printer:(String.concat ", ")
+              ["g_rf"; "h_rf"; "g_af"; "h_af"; "g_test"; "h_test"; "g_shadow"]
+              (List.map (fun r -> r.Holes.item) goals);
+            assert_equal ~printer:Fun.id "String" (Holes.goal_str (List.hd goals)));
           "hole observer and diagnostic retry preserve refusal and sigma package entries" >:: (fun () ->
             (* Finding 4: non-raising [on_holes] + [on_written_schemes] must
                never turn a rigid refusal into a successful inference result,

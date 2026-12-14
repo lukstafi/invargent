@@ -86,7 +86,7 @@ node before descending under a constructor.
 
 [FastCases](FastCases.lean) and [Two](Two.lean) prove that this single
 choice suffices for the two tractable cases of
-[the three-block proposition](../../../jca/paper/sections/one.tex#L166).
+[the three-block proposition](../../../jca/paper/sections/one.tex#L198).
 
 * For ∃*∀*∃*, every later output can use every rigid input. Initial data
   must be ground.
@@ -120,6 +120,15 @@ choices.
 together with D and C. Each term that was ground in the recorded solution
 stays ground when the solver grounds the unrequested parameters. The solver reconstructs a strategy and checks all rigid letters.
 No running-time bound is claimed for the tree unifier or these searches.
+
+[Hardness](Hardness.lean) proves `true_premise_iff` for the conclusion-side
+reduction of the three-block input-only lower bound: under one unused universal
+input and an empty premise, answer existence is equivalent to satisfiability of
+the conclusion constraint. Its `Controls` namespace checks satisfiable,
+constructor-clashing, occurs-check, residual-grounding, and used-universal
+instances against both `HasPrefixAnswer` and `Problem.solve`, and verifies
+`certificateBound 3 4 2 = 122015` on the satisfiable instance's `Decision.written`
+graph.
 
 ## Several implications
 

@@ -134,7 +134,7 @@ let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
     print_newline ();
     prerr_endline note)
   else (
-    Format.printf "%a%s@\n%!" Holes.pr_text reports note);
+    Format.printf "%a%s@\n%!" (Holes.pr_text ~source) reports note);
   match contract_failure, infer_failure with
   | None, None -> raise (Incomplete_program count)
   | _, _ when json ->

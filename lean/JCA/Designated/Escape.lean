@@ -21,6 +21,8 @@ def strict (U : Mask n) : Comparison n := fun u k => Before U k u
 
 theorem refl (U : Mask n) (i) : reflexive U i i := fun h => (Nat.lt_irrefl i.val h.1)
 
+theorem not_strict_refl (U : Mask n) (i) : ¬ strict U i i := fun h => Nat.lt_irrefl i.val h.1
+
 def finiteExists (f : Fin n → Prop) [DecidablePred f] : Decidable (∃ i, f i) :=
   decidable_of_iff ((Certificate.names n).any (fun i => decide (f i)) = true)
     (by simp [List.any_eq_true,Certificate.mem_names])

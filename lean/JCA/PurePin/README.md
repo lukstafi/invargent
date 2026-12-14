@@ -103,7 +103,7 @@ the resulting equations. The search can be exponential.
 
 Use the [source promise](../Partition/README.md) from
 [Round 30](../../../jca/agent-collab/round-30-monadic.md#L12) and the
-[FSCD proposition](../../../jca/paper/sections/one.tex#L92). There are
+[FSCD proposition](../../../jca/paper/sections/one.tex#L123). There are
 3m positive weights of sum mB, each strictly between B/4 and B/2.
 Thus load B forces exactly three items. Indices start at zero.
 

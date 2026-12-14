@@ -3943,6 +3943,60 @@ let tests = "NumLogic" >::: [
           (numeric_formula "i <= 0") ans)
       [""; "i <= 1"]);
 
+  "#654: abd_branches skips the guard scan when allowance is zero" >:: (fun () ->
+    (* Each redundant branch [x <= 0 |- x <= 1] charges one strict row in
+       [guard_implies] during the guard scan and two rows inside [abd_simple].
+       At 130,816 surviving cases the allowance [(261,632 - n) / (n - 1)] is 1,
+       so the scan runs and keeps the single unconditional guard [i <= 0] that
+       prunes the impossible [i = 1] arm of [0 = min(i, 1 - i)].
+       At 130,817 surviving cases the allowance is 0, so the scan is skipped
+       and the enclosing guard-work budget stays available for abduction. *)
+    let redundant = true, [], numeric_formula "x <= 0", numeric_formula "x <= 1" in
+    let guard_br = true, [], [], numeric_formula "i <= 0" in
+    let split_br =
+      true, [], numeric_formula "0 = min(i, 1 + -i)", numeric_formula "i <= 0" in
+    let public = fvs_formula (numeric_formula "x <= 0 ∧ i <= 0") in
+    let run_budgeted branches =
+      let budget = GuardBudget.make_guard_search_budget () in
+      let ans =
+        GuardBudget.with_guard_search_budget budget (fun () ->
+            snd (abd q ~bvs:public ~xbvs:[] ~upward_of:q.upward_of
+                   ~nonparam_vars:VarSet.empty ~discard:[] branches)) in
+      let used =
+        match snd (Trace.capture (fun () -> GuardBudget.trace_guard_search_budget budget)) with
+        | [line] -> Scanf.sscanf line "TRACE guard_work used=%d " Fun.id
+        | _ -> assert_failure "expected a guard work summary" in
+      ans, used, GuardBudget.guard_budget_intervened budget in
+    let fit_fillers = 130_813 in
+    let ans_fit, used_fit, intervened_fit =
+      run_budgeted (List.init fit_fillers (fun _ -> redundant) @ [split_br; guard_br]) in
+    assert_equal ~msg:"130,816 cases still keep one guard to prune i = 1"
+      ~printer:(Terms.pr_to_str pr_formula)
+      (numeric_formula "i <= 0") ans_fit;
+    assert_bool "default budget should not intervene at 130,816" (not intervened_fit);
+    assert_bool
+      (Printf.sprintf "expected scan plus abduction work >= %d at 130,816, got %d"
+         (3 * fit_fillers) used_fit)
+      (used_fit >= 3 * fit_fillers);
+    let skip_fillers = 130_816 in
+    let saved_work = !GuardBudget.guard_abduction_work in
+    let ans_skip, used_skip, intervened_skip =
+      Fun.protect ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
+        (fun () ->
+           (* Above 2 * 130,816 for abduction alone; below 3 * 130,816 if the
+              zero-allowance guard scan still ran. *)
+           GuardBudget.guard_abduction_work := 300_000;
+           run_budgeted (List.init skip_fillers (fun _ -> redundant) @ [guard_br])) in
+    assert_equal ~msg:"130,817 cases still abduce i <= 0"
+      ~printer:(Terms.pr_to_str pr_formula)
+      (numeric_formula "i <= 0") ans_skip;
+    assert_bool "skipping the zero-allowance scan leaves budget for abduction"
+      (not intervened_skip);
+    assert_bool
+      (Printf.sprintf "expected 130,817 work (%d) to drop by at least 130,000 below 130,816 (%d)"
+         used_skip used_fit)
+      (used_fit - used_skip >= 130_000));
+
   "row limit stops the discarded-case replay" >:: (fun () ->
     (* The answer makes the first premise dead. The final replay still
        has to establish that fact before returning the answer. *)

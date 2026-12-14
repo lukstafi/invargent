@@ -202,12 +202,12 @@ let attach_solved_index_witnesses items =
               item
             | ILetRecVal (d, x, e, sch, tests, ch, prov, loc) ->
               let gamma_item = (x, sch) :: !gamma in
-              let uses = Infer.solved_index_witnesses
+              let ch' = Infer.solved_index_witnesses
                   ~typ_sorts ~cns_table ~extra_items:[] ~gamma:gamma_item
                   ~elim_extypes:ch.opened ~pkg_ws:ch.packages ~scheme:sch ~e ~tests () in
-              all_uses := !all_uses @ uses;
+              all_uses := !all_uses @ ch'.uses;
               gamma := gamma_item;
-              ILetRecVal (d, x, e, sch, tests, {ch with uses}, prov, loc)
+              ILetRecVal (d, x, e, sch, tests, ch', prov, loc)
             | item -> item) items in
         items', !all_uses)
 
@@ -317,7 +317,6 @@ let rec g : ∀n. (Cargo n → Bool) → Bool = fun h -> need h
 
 (* A literal is a number that no constructor builds. *)
 let invariant_literal = {|
-datatype Integer : int
 datacons NZero : Integer 0
 let rec bad : Integer (-1) → Bool = fun _ -> assert false
 |}
@@ -572,6 +571,114 @@ let rec f : T 0 → Bool → Integer 0 = fun t b ->
   | A -> 0
   | B _ -> let y = assert false in 0
 |} split_skipped;
+    "#678: Checker.gen refuses function ? and efunction ? it reaches" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+let rec f : Bool → Bool = function | True -> True | False -> False
+|}
+          {|
+let rec f : Bool → Bool = function ?
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+let rec f : Bool → ∃k[0 ≤ k]. Integer k = efunction | True -> 0 | False -> 1
+|}
+          {|
+let rec f : Bool → ∃k[0 ≤ k]. Integer k = efunction ?
+|} ());
+    "#678: function ? and efunction ? in a skipped continuation are refused" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → Integer 0 = fun t ->
+  match t with
+  | A -> (function | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in (function | True -> 0 | False -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → Integer 0 = fun t ->
+  match t with
+  | A -> (function | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in function ?
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → ∃k[0 ≤ k]. Integer k = fun t ->
+  match t with
+  | A -> (efunction | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in (efunction | True -> 0 | False -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → ∃k[0 ≤ k]. Integer k = fun t ->
+  match t with
+  | A -> (efunction | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in efunction ?
+|} ());
+    "#679: Checker.gen refuses ?[name] field splits it reaches" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+let rec f : (Bool, Bool) → Bool = function | (b, x) -> b
+|}
+          {|
+let rec f : (Bool, Bool) → Bool = function | (b, x) -> ?[b]
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+let rec f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> 0
+|}
+          {|
+let rec f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> ?[b]
+|} ());
+    "#679: ?[name] field splits in a skipped continuation are refused" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → Integer 0 = fun t p ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in (match p with | (b, x) -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → Integer 0 = fun t p ->
+  match t with
+  | A -> 0
+  | B _ -> let y = assert false in (match p with | (b, x) -> ?[b])
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → ∃k[0 ≤ k]. Integer k = fun t p ->
+  ematch t with
+  | A -> 0
+  | B _ -> let y = assert false in (ematch p with | (b, x) -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → (Bool, Bool) → ∃k[0 ≤ k]. Integer k = fun t p ->
+  ematch t with
+  | A -> 0
+  | B _ -> let y = assert false in (ematch p with | (b, x) -> ?[b])
+|} ());
     "#432 guard: Checker.gen refuses if ?, eif ?, and when ? it reaches" >:: (fun () ->
         refuses_hole
           ~filled:{|
@@ -779,8 +886,16 @@ let pick = efunction
       refutes_annotated invariant_phantom "requirement of need";
     "#37: a function domain gives no invariant" >::
       refutes_annotated invariant_domain "requirement of need";
-    "#37: a declared constructor of Integer gives it no invariant" >::
-      refutes_annotated invariant_literal "assert false is reachable";
+    "#37: a declared constructor of Integer gives it no invariant" >:: (fun () ->
+      refutes_annotated invariant_literal "assert false is reachable" ();
+      (* Even on a malformed AST that includes ITypConstr Integer, derive_invariants
+         must still skip built-in Integer. *)
+      let malformed = [
+        ITypConstr (None, integertype, [Int_sort], dummy_loc);
+        IValConstr (None, CNam "NZero", [], [], [], integertype,
+                    [Alien (Num_term (NumDefs.Cst (0, 1)))], Written, dummy_loc);
+      ] in
+      assert_equal [] (Checker.derive_invariants malformed));
     "#37: a recursive value cannot use its own invariant" >::
       refutes_annotated invariant_knot "requirement of K";
     "#80: a local let rec whose type mentions a witness cannot assume datatype invariants" >:: (fun () ->
@@ -3599,7 +3714,674 @@ datatype Level : order
                        Fun (level o, bool_typ)),
                       [], no_choices, Written, dummy_loc) in
         check_parity ~label:"local let rec outer free witness variable" ~expect_h:1
-          (outer_decls @ [outer_item]));
+          (outer_decls @ [outer_item]);
+        let outer_witnessed, _ = attach_solved_index_witnesses (outer_decls @ [outer_item]) in
+        let outer_defs = List.concat_map (function
+            | ILetRecVal (_, "f", _, _, _, ch, _, _) -> ch.definitions
+            | _ -> []) outer_witnessed in
+        assert_equal ~msg:"local let rec outer free witness emits a definition witness"
+          ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "h") outer_defs)));
+    "#656: local binding order and lattice term witnesses" >:: (fun () ->
+        let open Terms in
+        let expect_refuted label substr items =
+          match Checker.check_program items with
+          | () -> assert_failure ("checker accepted " ^ label)
+          | exception Checker.Rejected { refuted = true; msg; _ } ->
+            assert_bool (label ^ ": expected '" ^ substr ^ "' in:\n" ^ msg)
+              (contains msg substr)
+          | exception Checker.Rejected { refuted = false; msg; _ } ->
+            assert_failure (label ^ " was undecided:\n" ^ msg) in
+        let with_defs definitions items =
+          List.map (function
+              | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+                ILetRecVal (d, x, e, s, tests, {ch with definitions}, p, l)
+              | ILetVal (d, pat, e, s, ss, ch, p, l) ->
+                ILetVal (d, pat, e, s, ss, {ch with definitions}, p, l)
+              | item -> item) items in
+        let strip_uses items =
+          List.map (function
+              | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+                ILetRecVal (d, x, e, s, tests, {ch with uses = []}, p, l)
+              | ILetVal (d, pat, e, s, ss, ch, p, l) ->
+                ILetVal (d, pat, e, s, ss, {ch with uses = []}, p, l)
+              | item -> item) items in
+        let defs_of items =
+          List.concat_map (function
+              | ILetRecVal (_, _, _, _, _, ch, _, _)
+              | ILetVal (_, _, _, _, _, ch, _, _) -> ch.definitions
+              | _ -> []) items in
+        let e_v = VNam (Lattice_sort, "e") and f_v = VNam (Lattice_sort, "f")
+        and g_v = VNam (Lattice_sort, "g") and h_v = VNam (Lattice_sort, "h")
+        and o_v = VNam (Order_sort, "o") and p_v = VNam (Order_sort, "p")
+        and n_v = num_v "n" in
+        let loc_h = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 20 } } in
+        let loc_c1 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 21 } } in
+        let loc_c2 = { dummy_loc with beg_pos = { dummy_loc.beg_pos with pos_lnum = 22 } } in
+        let lat_leq a b = A (Lattice_atom (LatticeDefs.Leq (a, b, dummy_loc))) in
+        let cap t = TCons (CNam "Cap", [t]) in
+        let bool_typ = TCons (booltype, []) in
+        (* 1. Direct Checker.local_witnesses validation and soundness on the
+              outer_join shape: valid Bot, valid declared constant crossing SatEx,
+              valid WScope, wrong witness, and malformed witnesses. *)
+        let lat_decls = annotated {|
+lattice A ≤ Top, B ≤ Top
+datatype Cap : lattice
+datacons CTop : Cap Top
+external let make_cap_le_a : ∀e[e ≤ A]. Bool → Cap e = "fun _ -> CTop"
+external let make_cap_b : ∀e[B ≤ e]. Bool → Cap e = "fun _ -> CTop"
+|} in
+        let mk_outer_join_item outer_phi =
+          let h_sch =
+            [f_v],
+            [lat_leq (LatticeDefs.LVar e_v) (LatticeDefs.LVar f_v);
+             lat_leq (LatticeDefs.Const "B") (LatticeDefs.LVar f_v)],
+            Fun (cap (TVar e_v), cap (TVar f_v)) in
+          let h_body =
+            Lam (None, [One dummy_loc, [],
+                        App (Var ("make_cap_b", loc_c1),
+                             Cons (CNam "True", [], dummy_loc), dummy_loc)], dummy_loc) in
+          let call_e2 =
+            App (Var ("h", loc_c2),
+                 App (Var ("make_cap_le_a", loc_c1),
+                      Cons (CNam "True", [], dummy_loc), dummy_loc), dummy_loc) in
+          let body =
+            Lam (None, [One dummy_loc, [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body, call_e2, loc_h)],
+                 dummy_loc) in
+          ILetRecVal (None, "outer_join", body,
+                      ([g_v], outer_phi, Fun (cap (TVar g_v), cap (Alien (Lattice_term LatticeDefs.Top)))),
+                      [], no_choices, Written, dummy_loc) in
+        let oj_items = lat_decls @ [mk_outer_join_item []] in
+        expect_refuted "unwitnessed outer_join"
+          "lattice existential requires a term witness" oj_items;
+        (* Valid Bot witness passes. *)
+        Checker.check_program (with_defs
+            [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))}], [])]
+            oj_items);
+        (* Valid declared constant A crossing inhabited's SatEx passes. *)
+        Checker.check_program (with_defs
+            [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term (LatticeDefs.Const "A")))}], [])]
+            oj_items);
+        (* Valid WScope witness when outer g ≤ A passes. *)
+        let oj_bounded = lat_decls @ [mk_outer_join_item [lat_leq (LatticeDefs.LVar g_v) (LatticeDefs.Const "A")]] in
+        Checker.check_program (with_defs
+            [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar h_v)}], [(h_v, WScope g_v)])]
+            oj_bounded);
+        (* Wrong witness e = Top is refuted by make_cap_le_a's requirement. *)
+        expect_refuted "wrong local witness e = Top" "requirement of make_cap_le_a"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Top))}], [])]
+             oj_items);
+        (* Malformed local witnesses are rejected loudly. *)
+        expect_refuted "local witness targeting own vs"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = f_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))}], [])]
+             oj_items);
+        expect_refuted "duplicate local witness target"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h),
+              ([{wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))};
+                {wvar = e_v; wdef = WEq (Alien (Lattice_term LatticeDefs.Bot))}], [])]
+             oj_items);
+        expect_refuted "non-index sort local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = n_v; wdef = WEq (Alien (Num_term (NumDefs.Cst (0, 1))))}], [])]
+             oj_items);
+        expect_refuted "WAbs in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WAbs (NumDefs.Cst (0, 1))}], [])]
+             oj_items);
+        expect_refuted "WScheme in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar h_v)}], [(h_v, WScheme f_v)])]
+             oj_items);
+        expect_refuted "WScope referencing own vs in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar h_v)}], [(h_v, WScope f_v)])]
+             oj_items);
+        expect_refuted "raw unmapped variable in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (TVar g_v)}], [])]
+             oj_items);
+        expect_refuted "wrong sort term in local witness"
+          "witness for local h is malformed"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Order_term OrderDefs.Bot))}], [])]
+             oj_items);
+        expect_refuted "undeclared lattice constant in local witness"
+          "Undeclared lattice constant Ghost"
+          (with_defs
+             [("h", loc_h), ([{wvar = e_v; wdef = WEq (Alien (Lattice_term (LatticeDefs.Const "Ghost")))}], [])]
+             oj_items);
+
+        (* 2. Direct Infer.solved_index_witnesses / Checker parity for outer_join,
+              inhabited-constrained local let rec, and GADT pattern-var non-regression. *)
+        let oj_witnessed, _ = attach_solved_index_witnesses oj_items in
+        assert_equal ~msg:"outer_join emits one local definition witness for h"
+          ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "h") (defs_of oj_witnessed)));
+        Checker.check_program oj_witnessed;
+        expect_refuted "stripping definition witness from outer_join restores refusal"
+          "lattice existential requires a term witness" (with_defs [] oj_witnessed);
+
+        (* Local let rec unused in e2 whose free variable is constrained only by
+           inhabited: A ≤ f ∧ f ≤ e forces A ≤ e (e = Bot would be refuted). *)
+        let inhab_only_item =
+          let h_sch =
+            [f_v],
+            [lat_leq (LatticeDefs.Const "A") (LatticeDefs.LVar f_v);
+             lat_leq (LatticeDefs.LVar f_v) (LatticeDefs.LVar e_v)],
+            Fun (cap (TVar e_v), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let body =
+            Lam (None, [One dummy_loc, [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                                Cons (CNam "True", [], dummy_loc), loc_h)], dummy_loc) in
+          ILetRecVal (None, "inhab_only", body, ([], [], Fun (bool_typ, bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let inhab_items = lat_decls @ [inhab_only_item] in
+        expect_refuted "unwitnessed inhab_only"
+          "lattice existential requires a term witness" inhab_items;
+        let inhab_witnessed, _ = attach_solved_index_witnesses inhab_items in
+        Checker.check_program inhab_witnessed;
+
+        (* Free local let rec variable equated to an unreferenceable GADT pattern
+           variable must stay unwitnessed so one_point eliminates it instead of
+           emitting a bogus Bot witness. *)
+        let gadt_decls = annotated {|
+lattice A
+datatype Cap : lattice
+datatype Box
+datacons MkBox : ∀e. Cap e ⟶ Box
+|} in
+        let gadt_item =
+          let h_sch =
+            [f_v], [lat_leq (LatticeDefs.LVar e_v) (LatticeDefs.LVar f_v)],
+            Fun (cap (TVar e_v), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let arm_body =
+            Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                    App (Var ("h", loc_c2), Var ("x", dummy_loc), dummy_loc), loc_h) in
+          let body =
+            Lam (None, [PCons (CNam "MkBox", [PVar ("x", dummy_loc)], dummy_loc), [], arm_body],
+                 dummy_loc) in
+          ILetRecVal (None, "unbox_local", body, ([], [], Fun (TCons (CNam "Box", []), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let gadt_witnessed, _ = attach_solved_index_witnesses (gadt_decls @ [gadt_item]) in
+        assert_equal ~msg:"GADT pattern-variable local let rec emits no bogus definition witness"
+          ~printer:string_of_int 0 (List.length (defs_of gadt_witnessed));
+        Checker.check_program gadt_witnessed;
+
+        (* 3. Guarded local MkL / MkC bindings with dead numeric arm: constant
+              dead guard (0 <= 0) and outer-guard-implied dead arm (x <= 0 under
+              n <= 0), plus strip/corrupt and reachable-incompatible controls. *)
+        let dead_ord_outer = annotated {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let rec f : ∀n. Integer n → Integer 0 = fun x ->
+  if 1 <= x then need_pos x
+  else
+    let v = MkL in
+    if x <= 0 then use_p v else use_q v
+|} in
+        expect_refuted "unwitnessed dead_ord_outer"
+          "order existential requires a term witness" dead_ord_outer;
+        let dead_ord_witnessed, dead_ord_uses = attach_solved_index_witnesses dead_ord_outer in
+        assert_equal ~msg:"MkL receives a use witness" ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") dead_ord_uses));
+        Checker.check_program dead_ord_witnessed;
+        expect_refuted "stripping MkL witness restores refusal"
+          "order existential requires a term witness" (strip_uses dead_ord_witnessed);
+        let corrupt_ord = List.map (function
+            | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+              let uses = List.map (fun (key, (ws, refs)) ->
+                  key, (List.map (fun w ->
+                      {w with wdef = WEq (Alien (Order_term (OrderDefs.Const "Q")))}) ws, refs))
+                  ch.uses in
+              ILetRecVal (d, x, e, s, tests, {ch with uses}, p, l)
+            | item -> item) dead_ord_witnessed in
+        expect_refuted "corrupt MkL witness Q is refuted" "Q = P" corrupt_ord;
+
+        let live_incompat_ord = annotated {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+let rec f : ∀n. Integer n → Integer 0 = fun x ->
+  if 1 <= x then need_pos x
+  else
+    let v = MkL in
+    if 0 <= x then use_p v else use_q v
+|} in
+        let live_incompat_w, live_incompat_uses = attach_solved_index_witnesses live_incompat_ord in
+        assert_equal ~msg:"reachable incompatible arms emit no MkL witness"
+          ~printer:string_of_int 0
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") live_incompat_uses));
+        expect_refuted "reachable incompatible arms stay refused without witness"
+          "order existential requires a term witness" live_incompat_w;
+        let rec find_cns_loc name = function
+          | Cons (k, _, lc) when cns_str k = name -> Some lc
+          | Cons (_, args, _) -> List.find_map (find_cns_loc name) args
+          | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _) | Letrec (_, _, _, a, b, _) ->
+            (match find_cns_loc name a with Some _ as r -> r | None -> find_cns_loc name b)
+          | NumCoef (_, a, _) | RuntimeFailure (a, _) -> find_cns_loc name a
+          | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+            List.find_map (find_cns_loc name) [a; b; c]
+          | Lam (_, cls, _) | ExLam (_, cls, _) ->
+            List.find_map (fun (_, gs, b) ->
+                match List.find_map (fun (x, y) ->
+                    match find_cns_loc name x with Some _ as r -> r | None -> find_cns_loc name y) gs with
+                | Some _ as r -> r
+                | None -> find_cns_loc name b) cls
+          | Var _ | Num _ | String _ | AssertFalse _ | Hole _ -> None in
+        let mkl_loc =
+          match List.find_map (function
+              | ILetRecVal (_, "f", e, _, _, _, _, _) -> find_cns_loc "MkL" e
+              | _ -> None) live_incompat_ord with
+          | Some lc -> lc
+          | None -> assert_failure "MkL constructor location not found" in
+        let forced_live_p = List.map (function
+            | ILetRecVal (d, x, e, s, tests, ch, p, l) ->
+              let uses = [("MkL", mkl_loc),
+                          ([{wvar = o_v; wdef = WEq (Alien (Order_term (OrderDefs.Const "P")))}], [])] in
+              ILetRecVal (d, x, e, s, tests, {ch with uses}, p, l)
+            | item -> item) live_incompat_ord in
+        expect_refuted "forced MkL witness P is refuted on reachable else arm"
+          "P = Q" forced_live_p;
+
+        (* 4. No legal term witness at a local let rec stays refused:
+              (a) Lattice Boolean-complement trap (∀g. ∃e. Top ≤ g ⊔ e ∧ g ⊓ e ≤ Bot),
+              (b) Order case-split trap (order A ≤ C, B ≤ C; ∀o. ∃p. (A ≤ o ⇒ p = C) ∧ (o ≤ B ⇒ p = B)). *)
+        let comp_decls = annotated {|
+lattice A <= B <= C
+datatype L : lattice
+external let use_comp : ∀e, h[\top <= e \/ h && e /\ h <= \bot]. L e → L h → Bool = "fun _ _ -> true"
+|} in
+        let comp_item =
+          let h_sch =
+            [f_v],
+            [lat_leq LatticeDefs.Top (LatticeDefs.Join (LatticeDefs.LVar g_v, LatticeDefs.LVar e_v));
+             lat_leq (LatticeDefs.Meet (LatticeDefs.LVar g_v, LatticeDefs.LVar e_v)) LatticeDefs.Bot;
+             lat_leq (LatticeDefs.LVar e_v) (LatticeDefs.LVar f_v)],
+            Fun (TCons (CNam "L", [TVar g_v]), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let body =
+            Lam (None, [PVar ("x", dummy_loc), [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                                App (Var ("h", loc_c2), Var ("x", dummy_loc), dummy_loc), loc_h)],
+                 dummy_loc) in
+          ILetRecVal (None, "local_comp", body,
+                      ([g_v], [], Fun (TCons (CNam "L", [TVar g_v]), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let comp_witnessed, _ = attach_solved_index_witnesses (comp_decls @ [comp_item]) in
+        assert_equal ~msg:"Boolean-complement local let rec emits no definition witness"
+          ~printer:string_of_int 0 (List.length (defs_of comp_witnessed));
+        expect_refuted "Boolean-complement local let rec stays refused"
+          "lattice existential requires a term witness" comp_witnessed;
+
+        let ord_noterm_decls = annotated {|
+order A <= C, B <= C
+datatype Level : order
+datatype Gate : order
+datacons GA : ∀o[A <= o]. Gate o
+datacons GB : ∀o[o <= B]. Gate o
+external let eq_c : Level C → Bool = "fun _ -> true"
+external let eq_b : Level B → Bool = "fun _ -> true"
+|} in
+        let ord_noterm_item =
+          let level v = TCons (CNam "Level", [TVar v]) in
+          let h_sch =
+            [VNam (Order_sort, "q")], [],
+            Fun (bool_typ, level p_v) in
+          let call_h = App (Var ("h", loc_c2), Cons (CNam "True", [], dummy_loc), dummy_loc) in
+          let match_gate =
+            App (Lam (None,
+                      [PCons (CNam "GA", [], dummy_loc), [],
+                       App (Var ("eq_c", loc_c1), call_h, dummy_loc);
+                       PCons (CNam "GB", [], dummy_loc), [],
+                       App (Var ("eq_b", loc_c1), call_h, dummy_loc)], dummy_loc),
+                 Var ("g", dummy_loc), dummy_loc) in
+          let body =
+            Lam (None, [PVar ("g", dummy_loc), [],
+                        Letrec (None, (h_sch, true, Inferred), "h",
+                                Lam (None, [One dummy_loc, [],
+                                            App (Var ("h", loc_c1), Cons (CNam "True", [], dummy_loc), dummy_loc)],
+                                     dummy_loc),
+                                match_gate, loc_h)], dummy_loc) in
+          ILetRecVal (None, "local_ord_noterm", body,
+                      ([o_v], [], Fun (TCons (CNam "Gate", [TVar o_v]), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let ord_noterm_w, _ = attach_solved_index_witnesses (ord_noterm_decls @ [ord_noterm_item]) in
+        assert_equal ~msg:"order case-split local let rec emits no definition witness"
+          ~printer:string_of_int 0 (List.length (defs_of ord_noterm_w));
+        expect_refuted "order case-split local let rec stays refused"
+          "order existential requires a term witness" ord_noterm_w;
+
+        (* 5. Local-review regressions:
+              (a) Numeric coefficient overflow in one_point does not abort witness export.
+              (b) Ground branch conclusion under a witness-dependent premise constrains the witness.
+              (c) Eqty-encoded order equalities in local let rec inhabitation constrain the witness. *)
+        let big_k = 1 lsl 40 in
+        let ovf_decls = annotated (Printf.sprintf {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let big_use : ∀i, o[0 ≤ %d * i ∧ P ≤ o]. Integer i → Level o → Bool = "fun _ _ -> true"
+|} big_k) in
+        let n_ovf = num_v "n" in
+        let ovf_item =
+          let body =
+            Lam (None, [PVar ("x", dummy_loc), [],
+                        App (App (Var ("big_use", loc_c1),
+                                  NumCoef (big_k, Var ("x", dummy_loc), dummy_loc), dummy_loc),
+                             Cons (CNam "MkL", [], loc_c2), dummy_loc)], dummy_loc) in
+          ILetRecVal (None, "ovf_witness", body,
+                      ([n_ovf], [A (Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1),
+                                                           NumDefs.Lin (1, 1, n_ovf), dummy_loc)))],
+                       Fun (TCons (integertype, [TVar n_ovf]), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let ovf_w, ovf_uses = attach_solved_index_witnesses (ovf_decls @ [ovf_item]) in
+        assert_bool "overflowing numeric call still exports order witness" (ovf_uses <> []);
+        Checker.check_program ovf_w;
+
+        let ground_branch_items = annotated {|
+order P <= Q
+datatype Level : order
+datacons IsP : Level P
+datacons IsQ : Level Q
+datacons MkL : ∀o. Level o
+external let need_q : Level Q → Bool = "fun _ -> true"
+let rec avoid_p : Bool → Bool = fun _ ->
+  let v = MkL in
+  match v with
+  | IsP -> need_q IsP
+  | IsQ -> True
+|} in
+        let gb_w, gb_uses = attach_solved_index_witnesses ground_branch_items in
+        assert_bool "ground branch conclusion forces MkL witness away from P" (gb_uses <> []);
+        Checker.check_program gb_w;
+
+        let eqty_inhab_decls = annotated {|
+order P <= Q
+datatype Level : order
+|} in
+        let f_ord = VNam (Order_sort, "q") in
+        let eqty_inhab_item =
+          let h_sch =
+            [f_ord],
+            [Eqty (TVar f_ord, TVar p_v, dummy_loc);
+             Eqty (TVar f_ord, Alien (Order_term (OrderDefs.Const "Q")), dummy_loc)],
+            Fun (TCons (CNam "Level", [TVar p_v]), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let body =
+            Lam (None, [One dummy_loc, [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                                Cons (CNam "True", [], dummy_loc), loc_h)], dummy_loc) in
+          ILetRecVal (None, "eqty_inhab", body, ([], [], Fun (bool_typ, bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let eqty_w, _ = attach_solved_index_witnesses (eqty_inhab_decls @ [eqty_inhab_item]) in
+        assert_equal ~msg:"Eqty-encoded inhabitation emits definition witness for h"
+          ~printer:string_of_int 1 (List.length (defs_of eqty_w));
+        Checker.check_program eqty_w;
+
+        (* 6. Review checkpoint regressions:
+              (a) Compound lattice witness seeded from a witness-dependent branch conclusion.
+              (b) Nested WAll and WScope_frame probes retain sibling numeric facts,
+                  while a reachable incompatible continuation stays refused. *)
+        let dyn_compound_items = annotated {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap e
+external let consume : ∀g. Cap g → Cap (g ⊔ A) → Bool = "fun _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate -> consume x v
+  | MkC -> True
+|} in
+        expect_refuted "unwitnessed dynamic compound lattice witness"
+          "lattice existential requires a term witness" dyn_compound_items;
+        let dyn_w, dyn_uses = attach_solved_index_witnesses dyn_compound_items in
+        assert_equal ~msg:"MkC exports compound witness g ⊔ A"
+          ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkC") dyn_uses));
+        Checker.check_program dyn_w;
+
+        (* Confirm-review regressions for compound lattice seeding under dynamic
+           guards: (i) witness-independent conclusion needing the dynamic premise,
+           (ii) mixed static + dynamic premises, (iii) witness-dependent
+           conclusions only, and (iv) synthesized join from separate bounds. *)
+        List.iter (fun (label, src) ->
+            let items = annotated src in
+            expect_refuted ("unwitnessed " ^ label)
+              "lattice existential requires a term witness" items;
+            let w_items, w_uses = attach_solved_index_witnesses items in
+            assert_equal ~msg:(label ^ ": MkC exports compound witness")
+              ~printer:string_of_int 1
+              (List.length (List.filter (fun ((k, _), _) -> k = "MkC") w_uses));
+            Checker.check_program w_items)
+          [ "dynamic guard with witness-independent conclusion g ⊔ A ≤ f", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f[g ⊔ A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|};
+            "mixed static and dynamic premises e ≤ f ∧ A ≤ f", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f[A ≤ f]. Cap g → Cap (g ⊔ A) → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|};
+            "witness-dependent conclusions h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f, h[h ≤ f ∧ h ≤ g ⊔ A ∧ g ⊔ A ≤ h]. Cap g → Cap h → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|};
+            "synthesized join from separate bounds g ≤ h ∧ A ≤ h ∧ h ≤ f", {|
+lattice A
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f]. Cap f ⟶ Cap e
+external let consume : ∀g, f, h[g ≤ h ∧ A ≤ h ∧ h ≤ f]. Cap g → Cap h → Cap f → Bool = "fun _ _ _ -> true"
+let rec check_gate : ∀g. Cap g → Bool = fun x ->
+  let v = MkC in
+  match v with
+  | Gate y -> consume x v y
+  | MkC -> True
+|} ];
+
+        (* Six-variable guarded lattice components with an irrelevant compound
+           term in either bp or br must not blow past the guarded step budget. *)
+        List.iter (fun (label, src) ->
+            let items = annotated src in
+            expect_refuted ("unwitnessed " ^ label)
+              "lattice existential requires a term witness" items;
+            let w_items, w_uses = attach_solved_index_witnesses items in
+            assert_equal ~msg:(label ^ ": all six MkC sites export witnesses")
+              ~printer:string_of_int 6
+              (List.length (List.filter (fun ((k, _), _) -> k = "MkC") w_uses));
+            Checker.check_program w_items)
+          [ "six-variable guard with compound term in bp", {|
+lattice A, B
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ⊔ B ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  Cap B → Cap B → Cap B → Cap B → Cap B → Cap B → Bool =
+  "fun _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v1 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6
+  | MkC -> True
+|};
+            "six-variable guard with compound term in br", {|
+lattice A, B
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  ∀f[A ⊔ B ≤ f]. Cap B → Cap B → Cap B → Cap B → Cap B → Cap B → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v1 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|};
+            "six-variable guard matching v3 with single 6-var conclusion", {|
+lattice A, B, C, D
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  ∀e1, e2, e3, e4, e5, e6, f[
+    A ⊔ e1 ⊔ e2 ⊔ e4 ⊔ e5 ⊔ e6 ≤ e3].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v3 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|};
+            "six-variable guard with A ⊔ B solved via branch-solver fallback", {|
+lattice A, B, C
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  ∀e1, e2, e3, e4, e5, e6, f[
+    A ≤ f ∧ A ⊔ B ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v1 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|};
+            "six-variable guard matching v3 with dynamic first-branch seed A ⊔ B", {|
+lattice A, B, C, D
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  ∀e1, e2, e3, e4, e5, e6, f[
+    A ⊔ B ⊔ e1 ⊔ e2 ⊔ e4 ⊔ e5 ⊔ e6 ≤ e3 ∧ e3 ≤ A ⊔ B].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v3 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|};
+            "six-variable guard with Static arm before Gate preserving first-branch seed", {|
+lattice A, B, C
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Static : ∀e, f[A ≤ f]. Cap f ⟶ Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume_static :
+  ∀e1, e2, e3, e4, e5, e6, f[
+    A ⊔ B ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+external let consume :
+  ∀e1, e2, e3, e4, e5, e6, f[
+    A ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v1 with
+  | Static y -> consume_static v1 v2 v3 v4 v5 v6 y
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|} ];
+
+        let nested_num_header = {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let need_pos : ∀k[1 ≤ k]. Integer k → Integer 0 = "fun _ -> 0"
+external let use_p : Level P → Integer 0 = "fun _ -> 0"
+external let use_q : Level Q → Integer 0 = "fun _ -> 0"
+external let zero : ∀k[0 ≤ k ∧ k ≤ 0]. Bool → Integer k = "fun _ -> 0"
+let rec f : ∀n. Integer n → Integer 0 = fun x ->
+  let v = MkL in
+  if 1 <= x then need_pos x
+  else
+    let y = zero True in
+|} in
+        let nested_wall_items = annotated (nested_num_header ^
+          "    if 0 <= x then use_p v else (if y <= 0 then use_p v else use_q v)\n") in
+        expect_refuted "unwitnessed nested WAll with sibling zero"
+          "order existential requires a term witness" nested_wall_items;
+        let nw_w, nw_uses = attach_solved_index_witnesses nested_wall_items in
+        assert_equal ~msg:"nested WAll exports MkL witness" ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") nw_uses));
+        Checker.check_program nw_w;
+
+        let nested_frame_items = annotated (nested_num_header ^
+          "    let rec h : Bool → Integer 0 = fun _ -> if y <= 0 then use_p v else use_q v in\n\
+          \    h True\n") in
+        expect_refuted "unwitnessed nested WScope_frame with sibling zero"
+          "order existential requires a term witness" nested_frame_items;
+        let nf_w, nf_uses = attach_solved_index_witnesses nested_frame_items in
+        assert_equal ~msg:"nested WScope_frame exports MkL witness" ~printer:string_of_int 1
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") nf_uses));
+        Checker.check_program nf_w;
+
+        let nested_live_bad_items = annotated (nested_num_header ^
+          "    if 0 <= x then use_p v else (if y <= x then use_p v else use_q v)\n") in
+        let nlb_w, nlb_uses = attach_solved_index_witnesses nested_live_bad_items in
+        assert_equal ~msg:"reachable nested incompatible arms emit no MkL witness"
+          ~printer:string_of_int 0
+          (List.length (List.filter (fun ((k, _), _) -> k = "MkL") nlb_uses));
+        expect_refuted "reachable nested incompatible arms stay refused"
+          "order existential requires a term witness" nlb_w);
     "#468: checker accepts written schemes of false-refusal fixtures" >:: (fun () ->
         (* Both schemes are valid contracts that the current search strengthens
            non-minimally (#349): [outer_lat] has witness [f = e ⊔ B], and
@@ -3632,13 +4414,8 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         | () -> ()
         | exception Checker.Rejected {msg; _} -> assert_failure msg);
     "#545: Checker converts NumDefs.Projection_limit Expansion into undecided Rejected naming the item" >:: (fun () ->
-        let make_prod p1 p2 n =
-          let vs1 = List.init n (Printf.sprintf "%s%d" p1)
-          and vs2 = List.init n (Printf.sprintf "%s%d" p2) in
-          String.concat ", " (vs1 @ vs2),
-          Printf.sprintf "(%s) * (%s)" (String.concat " + " vs1) (String.concat " + " vs2) in
-        let rat_vars, rat_prod = make_prod "x" "y" 65 in
-        let int_vars, int_prod = make_prod "n" "m" 65 in
+        let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
+        let _, _, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in
         let exp_msg = NumDefs.solver_size_limit_msg NumDefs.Expansion in
         let assert_undecided label item_name expected_line f =
           match f () with
@@ -3695,9 +4472,10 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
         (* 4. Smt poly_of_term path: non-closed validity obligation (universally
               quantified premise with assert false) passes gen_item, one_point, and
               nonlinearity check, then hits Smt.atom -> Smt.compared -> NumDefs.poly_of_term
-              on the general validity path of query before Smt.push. *)
+              via exact scaling (forced by the fractional bound 1/2) on the general
+              validity path of query before Smt.push. *)
         let smt_items = annotated (Printf.sprintf
-            "\nlet rec large_smt : ∀%s[0 ≤ %s]. () → () = fun () -> assert false"
+            "\nlet rec large_smt : ∀%s[(1/2) ≤ %s]. () → () = fun () -> assert false"
             int_vars int_prod) in
         assert_undecided "Smt.compared (check_program)" "large_smt" 2
           (fun () -> Checker.check_program smt_items);
@@ -3731,11 +4509,125 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
                  Checker.commit_items s inv_decls;
                  Checker.check_candidate s bad_items));
         (* 6. Neighbouring 64x64 product fits the 4,096-monomial cap and still passes. *)
-        let ok_int_vars, ok_int_prod = make_prod "n" "m" 64 in
+        let _, _, ok_int_vars, ok_int_prod = TestFixtures.make_prod_source "n" "m" 64 in
         let ok_64 = annotated (Printf.sprintf
             "\nlet rec ok_64 : ∀%s[0 ≤ %s]. () → () = fun () -> ()"
             ok_int_vars ok_int_prod) in
         Checker.check_program ok_64);
+    "#663: checker accepts 65x65 integer preconditions and refutes reachable assert false" >:: (fun () ->
+        let _, _, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let ok_65_src = Printf.sprintf
+            "let rec ok_65 : ∀%s[0 ≤ %s]. () → () = fun () -> ()\n"
+            int_vars int_prod in
+        Checker.check_program (annotated ok_65_src);
+        assert_equal None (verdict ok_65_src);
+        let ok_65_flex_src = Printf.sprintf
+            "let rec ok_65_flex : ∀%s[0 ≤ %s ∧ _]. () → () = fun () -> ()\n"
+            int_vars int_prod in
+        assert_equal None (verdict ok_65_flex_src);
+        let bad_65_src = Printf.sprintf
+            "let rec bad_65 : ∀%s[0 ≤ %s]. () → () = fun () -> assert false\n"
+            int_vars int_prod in
+        refutes bad_65_src ["the branch ending in assert false is reachable"] ());
+    "#663: checker accepts 65x65 integer product in an Int_sort datatype field" >:: (fun () ->
+        let _, _, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in
+        let cast_65_src = Printf.sprintf {|
+datatype Box : int
+datatype Eq : type * type
+datacons Refl : ∀a. Eq (a, a)
+let rec cast : ∀a, %s. Eq (a, Box (%s)) → a → Box (%s) = function Refl -> fun x -> x
+|} int_vars int_prod int_prod in
+        Checker.check_program (annotated cast_65_src);
+        assert_equal None (verdict cast_65_src));
+    "#663: Smt structural printer keeps factored integer products and exact fractional scaling" >:: (fun () ->
+        let n_vars, m_vars, prod65 = TestFixtures.make_int_prod_term "n" "m" 65 in
+        let expected_prod65 =
+          Printf.sprintf "(* (+ %s) (+ %s))"
+            (String.concat " " (List.map Smt.var_sym n_vars))
+            (String.concat " " (List.map Smt.var_sym m_vars)) in
+        (* 1. Smt.compared and Smt.integer_term emit the complete factored product. *)
+        let smt_leq = Smt.num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), prod65, dummy_loc)) in
+        assert_equal ~printer:Fun.id (Printf.sprintf "(<= 0 %s)" expected_prod65) smt_leq;
+        let box_c = CNam "Box" in
+        let box_smt = Smt.with_types [box_c, [Int_sort]] (fun () ->
+            Smt.typ (TCons (box_c, [Alien (Num_term prod65)]))) in
+        assert_equal ~printer:Fun.id (Printf.sprintf "(|T_Box/1| %s)" expected_prod65) box_smt;
+        let smt_opti = Smt.num_atom (NumDefs.Opti (prod65, NumDefs.Cst (0, 1), dummy_loc)) in
+        assert_equal ~printer:Fun.id
+          (Printf.sprintf "(and (<= %s 0) (<= 0 0) (or (= %s 0) (= 0 0)))"
+             expected_prod65 expected_prod65)
+          smt_opti;
+        let n = VNam (Int_sort, "n") and m = VNam (Int_sort, "m")
+        and k = VNam (Int_sort, "k") and x = VNam (Num_sort, "x") in
+        let half_even = NumDefs.Mul [NumDefs.Cst (1, 2);
+                                     NumDefs.Add [NumDefs.Lin (2, 1, n); NumDefs.Lin (2, 1, m)]] in
+        let half_even_smt = Smt.with_types [box_c, [Int_sort]] (fun () ->
+            Smt.typ (TCons (box_c, [Alien (Num_term half_even)]))) in
+        assert_equal ~printer:Fun.id "(|T_Box/1| (+ |i_m| |i_n|))" half_even_smt;
+        let assert_non_int label t =
+          match Smt.with_types [box_c, [Int_sort]] (fun () ->
+              Smt.typ (TCons (box_c, [Alien (Num_term t)]))) with
+          | s -> assert_failure (label ^ ": expected non-integer rejection, got " ^ s)
+          | exception Defs.Report_toplevel (msg, _) ->
+            assert_bool (label ^ ": unexpected message: " ^ msg)
+              (contains msg "non-integer term") in
+        assert_non_int "half of integer" (NumDefs.Mul [NumDefs.Cst (1, 2); NumDefs.Lin (1, 1, n)]);
+        assert_non_int "rational variable product"
+          (NumDefs.Mul [NumDefs.Lin (1, 1, x); NumDefs.Lin (1, 1, n)]);
+        (* 2. Fractional-coefficient controls preserve exact scaling across every
+              operand of a comparison, including when only one side is fractional. *)
+        let frac_prod = NumDefs.Mul [NumDefs.Lin (1, 2, n); NumDefs.Lin (1, 3, m)] in
+        let smt_frac_eq = Smt.num_atom (NumDefs.Eq (frac_prod, NumDefs.Lin (1, 1, k), dummy_loc)) in
+        assert_equal ~printer:Fun.id "(= (* |i_m| |i_n|) (* 6 |i_k|))" smt_frac_eq;
+        let int_prod_small = NumDefs.Mul [NumDefs.Lin (1, 1, n); NumDefs.Lin (1, 1, m)] in
+        let smt_half_leq = Smt.num_atom
+            (NumDefs.Leq (NumDefs.Cst (1, 2), int_prod_small, dummy_loc)) in
+        assert_equal ~printer:Fun.id "(<= 1 (* 2 |i_m| |i_n|))" smt_half_leq;
+        let saved_int_mode = !Smt.int_mode in
+        Fun.protect ~finally:(fun () -> Smt.int_mode := saved_int_mode) (fun () ->
+            Smt.int_mode := true;
+            let smt_leq_int = Smt.num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), prod65, dummy_loc)) in
+            assert_equal ~printer:Fun.id (Printf.sprintf "(<= 0 %s)" expected_prod65) smt_leq_int;
+            let smt_frac_int = Smt.num_atom (NumDefs.Eq (frac_prod, NumDefs.Lin (1, 1, k), dummy_loc)) in
+            assert_equal ~printer:Fun.id "(= (* |i_m| |i_n|) (* 6 |i_k|))" smt_frac_int);
+        (* 3. NumDefs.integer_summands and Smt.integral agree without expanding
+              oversized integral products while keeping exact checks for fractions. *)
+        assert_bool "prod65 satisfies integer_summands" (NumDefs.integer_summands prod65);
+        assert_bool "prod65 is Smt.integral" (Smt.integral prod65);
+        assert_bool "half_even is not integer_summands" (not (NumDefs.integer_summands half_even));
+        assert_bool "half_even is Smt.integral" (Smt.integral half_even);
+        assert_bool "half of n is not Smt.integral"
+          (not (Smt.integral (NumDefs.Mul [NumDefs.Cst (1, 2); NumDefs.Lin (1, 1, n)])));
+        assert_bool "non-unit denominator 4/2 fails integer_summands"
+          (not (NumDefs.integer_summands (NumDefs.Cst (4, 2))));
+        assert_bool "negative denominator 1/-1 fails integer_summands"
+          (not (NumDefs.integer_summands (NumDefs.Cst (1, -1))));
+        assert_bool "Num_sort zero coefficient fails integer_summands"
+          (not (NumDefs.integer_summands (NumDefs.Lin (0, 1, x))));
+        (* 4. Structural printer handles min_int, zero coefficients, and empty Add/Mul
+              without overflow, and a fixed assignment distinguishes Mul [] = 1 from 0. *)
+        let edge_term = NumDefs.Mul [
+            NumDefs.Add [NumDefs.Cst (min_int, 1); NumDefs.Lin (min_int, 1, n);
+                         NumDefs.Lin (0, 1, m); NumDefs.Add []];
+            NumDefs.Mul [];
+          ] in
+        let edge_eq_zero = Smt.num_atom (NumDefs.Eq (edge_term, NumDefs.Cst (0, 1), dummy_loc)) in
+        let edge_eq_min = Smt.num_atom (NumDefs.Eq (edge_term, NumDefs.Cst (min_int, 1), dummy_loc)) in
+        let solver = Smt.start !Checker.solver_command
+            ~rlimit:!Checker.rlimit ~timeout_ms:!Checker.timeout_ms in
+        Fun.protect ~finally:(fun () -> Smt.close solver) (fun () ->
+            Smt.declare_const solver n;
+            Smt.declare_const solver m;
+            let check_under n_val eq_atom =
+              Smt.push solver;
+              Smt.assert_ solver (Printf.sprintf "(= |i_n| %s)" n_val);
+              Smt.assert_ solver eq_atom;
+              let ans = Smt.check solver in
+              Smt.pop solver;
+              ans in
+            assert_equal Smt.Sat (check_under "(- 1)" edge_eq_zero);
+            assert_equal Smt.Unsat (check_under "0" edge_eq_zero);
+            assert_equal Smt.Sat (check_under "0" edge_eq_min)));
     "#592: checker refutes duplicate IValConstr items and isolates candidates" >:: (fun () ->
         let ty = ITypConstr (None, CNam "T", [], dummy_loc) in
         let k line =
@@ -3755,6 +4647,42 @@ let rec run : ∀i,n,k[0≤i ∧ i≤1 ∧ 2≤n ∧ 0≤k ∧ k≤n ∧ min(k,1
             Checker.commit_items session [k 2];
             refused (fun () -> Checker.check_candidate session [k 4]);
             refused (fun () -> Checker.commit_items session [k 4])));
+    "#660: checker refutes duplicate and built-in type items and isolates candidates" >:: (fun () ->
+        let ty line =
+          ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc line) in
+        let prim line =
+          IPrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc line) in
+        let refused expected_msg expected_line run =
+          match run () with
+          | () -> assert_failure "checker accepted an invalid type declaration"
+          | exception Checker.Rejected {refuted = true; msg; loc} ->
+            assert_equal ~printer:Fun.id ("Checker: [refuted] " ^ expected_msg) msg;
+            assert_equal (TestFixtures.constructor_loc expected_line) loc in
+        refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; ty 4]);
+        refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_program [ty 2; prim 4]);
+        refused TestFixtures.duplicate_a 4 (fun () ->
+            Checker.check_program [
+              ITypConstr (None, CNam "A", [], TestFixtures.constructor_loc 2);
+              IPrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
+                        Aux.Right "x", dummy_loc);
+              ITypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 4);
+            ]);
+        refused "Cannot declare type Bool: Bool is a built-in type" 2 (fun () ->
+            Checker.check_program [ITypConstr (None, CNam "Bool", [], TestFixtures.constructor_loc 2)]);
+        refused "Cannot declare type Array: Array is a built-in type" 2 (fun () ->
+            Checker.check_program [IPrimTyp (None, CNam "Array", [Type_sort], "'a array",
+                                             TestFixtures.constructor_loc 2)]);
+        Checker.check_program [
+          ITypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
+          IValConstr (None, CNam "K", [], [], [], CNam "A", [], Written, dummy_loc);
+          ITypConstr (None, CNam "A", [], dummy_loc);
+        ];
+        Checker.with_session (fun session ->
+            Checker.check_candidate session [ty 2];
+            Checker.check_candidate session [ty 2];
+            Checker.commit_items session [ty 2];
+            refused TestFixtures.duplicate_a 4 (fun () -> Checker.check_candidate session [ty 4]);
+            refused TestFixtures.duplicate_a 4 (fun () -> Checker.commit_items session [prim 4])));
     "#540: checker refuses programmatic IValConstr named Tuple" >:: (fun () ->
         let lc = dummy_loc in
         let prog = [

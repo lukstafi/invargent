@@ -41,7 +41,7 @@ import time
 import replay_support
 
 HERE = Path(__file__).resolve().parent
-SELF = {"replay-all.py", "replay_support.py", "replay_controls.py"}
+SELF = {"replay-all.py", "replay_support.py", "replay_controls.py", "replay_test_support.py"}
 # Scripts whose only mode takes an executable this replay does not build.
 NEEDS_PATCHED_EXECUTABLE = {
     "thesis-review-4.py": "the checker built from the driver it prints",

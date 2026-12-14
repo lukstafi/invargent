@@ -94,13 +94,20 @@ let existential evs exphi ty loc =
      occurrences in [exphi]. *)
   ety
 
-let unary_typs = parser_unary_typs
+let unary_typ name =
+  name = "Num" || name = "Integer"
+  || match Hashtbl.find_opt parser_typ_constrs (CNam name) with
+     | Some (_, 1) -> true
+     | _ -> false
 let unary_val name =
   match Hashtbl.find_opt parser_val_constrs name with
   | Some (_, 1) -> true
   | _ -> false
 let last_typ = parser_last_typ
 let last_num = parser_last_num
+
+let declare_typ_constr ~prim name arity id_pos =
+  declare_type ~prim parser_typ_constrs name (rhs_loc id_pos) arity
 
 let declare_val_constr name arity id_pos =
   declare_constructor parser_val_constrs name (rhs_loc id_pos) arity
@@ -109,7 +116,7 @@ let extract_datatyp allvs loc = function
   | TCons (CNam m as n, args) (*[*as ty*]*) ->
     (*[*Format.printf "Parser-extract_datatyp: ty=%a@\n%!" pr_ty ty; *]*)
     let args = match args with
-      | [TCons (CNam "Tuple", targs)] when not (Hashtbl.mem unary_typs m) ->
+      | [TCons (CNam "Tuple", targs)] when not (unary_typ m) ->
         targs
       | _ -> args in
     let (_, phi), args = Aux.fold_map
@@ -185,12 +192,23 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
         App (ExLam (!extype_id, cases, lc), cond, lc))
   else App (Lam ((), cases, lc), cond, lc)
 
-let split_expr is_ex scrutinee q_loc whole_loc =
+let split_lam is_ex ~lam_loc ~q_loc ~whole_loc =
   let arm = [One q_loc, [], Hole (Cases whole_loc, q_loc)] in
-  let fn =
-    if is_ex then (incr extype_id; ExLam (!extype_id, arm, q_loc))
-    else Lam ((), arm, q_loc) in
+  if is_ex then (incr extype_id; ExLam (!extype_id, arm, lam_loc))
+  else Lam ((), arm, lam_loc)
+
+let split_expr is_ex scrutinee q_loc whole_loc =
+  let fn = split_lam is_ex ~lam_loc:q_loc ~q_loc ~whole_loc in
   App (fn, scrutinee, whole_loc)
+
+let finalize_match_case arm_loc when_loc pat guards body =
+  let body = match body with
+    | Hole (Field_split (name, _, _, _), q_loc) when q_loc.end_pos = arm_loc.end_pos ->
+      (match resolve_field_split_var name pat with
+       | Ok var_loc -> Hole (Field_split (name, var_loc, arm_loc, when_loc), q_loc)
+       | Error msg -> raise (Report_toplevel (msg, Some q_loc)))
+    | e -> e in
+  pat, guards, body
 
 type parsed_item =
   | Ready of Terms.struct_item
@@ -431,7 +449,9 @@ let finalize_program raw_items =
          | item ->
            if struct_item_uses_order item then seen_order_use := true)
        items);
-  check_source_sorts items
+  let items = check_source_sorts items in
+  check_unattached_field_splits items;
+  items
 
 %}
 
@@ -686,6 +706,12 @@ expr:
       { Lam ((), List.rev $3, get_loc ()) }
   | EFUNCTION opt_bar match_cases %prec below_WITH
       { incr extype_id; ExLam (!extype_id, List.rev $3, get_loc ()) }
+  | FUNCTION QUESTION
+      { let loc = get_loc () in
+        split_lam false ~lam_loc:loc ~q_loc:(rhs_loc 2) ~whole_loc:loc }
+  | EFUNCTION QUESTION
+      { let loc = get_loc () in
+        split_lam true ~lam_loc:loc ~q_loc:(rhs_loc 2) ~whole_loc:loc }
   | FUNCTION error
       { syntax_error "function case branches expected" 2 }
   | EFUNCTION error
@@ -797,6 +823,8 @@ simple_expr:
       { String ($1, get_loc ()) }
   | QUESTION
       { Hole (Fill, get_loc ()) }
+  | QUESTION LBRACKET lident RBRACKET
+      { Hole (Field_split ($3, dummy_loc, dummy_loc, None), get_loc ()) }
   | LPAREN RPAREN
       { Cons (tuple, [], get_loc ()) }
   | LPAREN expr RPAREN
@@ -823,19 +851,23 @@ expr_semicolon_list:
       { [ $1 ] }
 ;
 
+match_case:
+  | pattern match_action
+      { finalize_match_case (get_loc ()) None $1 [] $2 }
+  | pattern when_clause
+      { let gs, when_loc, e = $2 in finalize_match_case (get_loc ()) when_loc $1 gs e }
+;
 match_cases:
-  |  pattern match_action
-      { [$1, [], $2] }
-  | match_cases BAR pattern match_action
-      { ($3, [], $4) :: $1 }
-  |  pattern when_clause
-      { let gs, e = $2 in [$1, gs, e] }
-  | match_cases BAR pattern when_clause
-      { let gs, e = $4 in ($3, gs, e) :: $1 }
+  | match_case
+      { [$1] }
+  | match_cases BAR match_case
+      { $3 :: $1 }
 ;
 when_clause:
-  | WHEN expr_leqs_list match_action { List.rev $2, $3 }
-  | WHEN QUESTION arrow_expr { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], $3 }
+  | WHEN expr_leqs_list match_action
+      { List.rev $2, Some (make_loc (rhs_start_pos 1) (rhs_end_pos 2)), $3 }
+  | WHEN QUESTION arrow_expr
+      { [Hole (Guard Guard_when, rhs_loc 2), Num (0, dummy_loc)], None, $3 }
 ;
 expr_leqs_list:
   | expr LESSEQUAL expr
@@ -914,7 +946,7 @@ typ:
       { match $2 with
 	| TCons (CNam "Tuple", args)
 	    (* syntax... *)
-	    when not (Hashtbl.mem unary_typs $1) ->
+	    when not (unary_typ $1) ->
 	    TCons (CNam $1, args)
 	| _ -> TCons (CNam $1, [ $2 ]) }
 ;
@@ -959,7 +991,7 @@ typ_with_star:
       { match $2 with
 	| TCons (CNam "Tuple", args)
 	    (* syntax... *)
-	    when not (Hashtbl.mem unary_typs $1) ->
+	    when not (unary_typ $1) ->
 	    TCons (CNam $1, args)
 	| _ -> TCons (CNam $1, [ $2 ]) }
 ;
@@ -1116,14 +1148,14 @@ decl_item_raw:
   | opt_docucomment DATACONS UIDENT error
       { unclosed "datacons" 2 ":" 4 }
   | opt_docucomment DATATYPE UIDENT COLON sort_star_list
-      {
-        if List.length ($5) = 1 then Hashtbl.add unary_typs ($3) ();
-        Ready (TypConstr ($1, CNam ($3), List.rev ($5), get_loc ())) }
+      { declare_typ_constr ~prim:false (CNam $3) (List.length $5) 3;
+        Ready (TypConstr ($1, CNam $3, List.rev $5, get_loc ())) }
   | opt_docucomment DATATYPE COLON
       { syntax_error
 	  "lacking type identifier" 3 }
   | opt_docucomment DATATYPE UIDENT
-      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+      { declare_typ_constr ~prim:false (CNam $3) 0 3;
+        Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
 ;
 
 structure_item_raw:
@@ -1144,17 +1176,17 @@ structure_item_raw:
         RawValConstr ($1, n, vs, phi, [], $8,
                       Some (CNam $3, rhs_loc 3), rhs_loc 8, get_loc ()) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT COLON sort_star_list
-      {
-        if List.length ($7) = 1 then Hashtbl.add unary_typs ($3) ();
-        Ready (TypConstr ($1, CNam ($3), List.rev ($7), get_loc ())) }
+      { declare_typ_constr ~prim:false (CNam $3) (List.length $7) 3;
+        Ready (TypConstr ($1, CNam $3, List.rev $7, get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list EQUAL STRING
-      {
-        if List.length ($6) = 1 then Hashtbl.add unary_typs ($4) ();
-        Ready (PrimTyp ($1, CNam ($4), List.rev ($6), $8, get_loc ())) }
+      { declare_typ_constr ~prim:true (CNam $4) (List.length $6) 4;
+        Ready (PrimTyp ($1, CNam $4, List.rev $6, $8, get_loc ())) }
   | opt_docucomment TYPE UIDENT EQUAL DOTDOT
-      { Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
+      { declare_typ_constr ~prim:false (CNam $3) 0 3;
+        Ready (TypConstr ($1, CNam $3, [], get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT EQUAL STRING
-      { Ready (PrimTyp ($1, CNam $4, [], $6, get_loc ())) }
+      { declare_typ_constr ~prim:true (CNam $4) 0 4;
+        Ready (PrimTyp ($1, CNam $4, [], $6, get_loc ())) }
   | opt_docucomment
     EXTERNAL lident COLON opt_constr_intro typ EQUAL STRING
       { let vs, phi = rigid_intro $5 in
@@ -1245,7 +1277,8 @@ structure_item_list:
 
 (* A previous parse may have failed partway through its declarations. *)
 start_declarations:
-  | /* empty */ { Hashtbl.clear parser_val_constrs; more_items := [] }
+  | /* empty */
+      { Hashtbl.clear parser_typ_constrs; Hashtbl.clear parser_val_constrs; more_items := [] }
 ;
 
 program:
@@ -1257,10 +1290,11 @@ sig_item_raw:
   | decl_item_raw
       { $1 }
   | opt_docucomment EXTERNAL TYPE UIDENT COLON sort_star_list
-      { if List.length $6 = 1 then Hashtbl.add unary_typs $4 ();
+      { declare_typ_constr ~prim:true (CNam $4) (List.length $6) 4;
         Ready (PrimTyp ($1, CNam $4, List.rev $6, $4, get_loc ())) }
   | opt_docucomment EXTERNAL TYPE UIDENT
-      { Ready (PrimTyp ($1, CNam $4, [], $4, get_loc ())) }
+      { declare_typ_constr ~prim:true (CNam $4) 0 4;
+        Ready (PrimTyp ($1, CNam $4, [], $4, get_loc ())) }
   | opt_docucomment EXTERNAL lident COLON opt_constr_intro typ
       { let vs, phi = rigid_intro $5 in
         Ready (PrimVal ($1, $3, (vs, phi, $6), Aux.Left $3, get_loc ())) }

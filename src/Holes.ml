@@ -70,13 +70,27 @@ and split_arm =
   | Open of report
     (** The arm is reachable and holds a hole report for its body. *)
 
+and split_site =
+  | Whole of loc
+    (** Whole-scrutinee split at [match e with ?], [ematch e with ?],
+        [function ?], or [efunction ?]. *)
+  | Field of {
+      binder : string;
+      var_loc : loc;
+      arm : loc;
+      pat : pat;
+      guards : (uexpr * uexpr) list;
+      when_loc : loc option;
+    }
+    (** Nested field split at [?[binder]] inside a match arm (#679). *)
+
 and split = {
   scrutinee : typ;
-  whole : loc;
+  site : split_site;
   arms : (pat * split_arm) list;
   reason : string option;
-  (** Present when [arms] is empty, explaining why the scrutinee was not
-      split. *)
+  (** Present when [arms] is empty or when the replacement edit is withheld,
+      explaining why. *)
 }
 
 and report = {
@@ -98,7 +112,8 @@ and report = {
       hole assert about its value. *)
   bindings : binding list;
   split : split option;
-  (** Present for [match e with ?] and [ematch e with ?]. *)
+  (** Present for [match e with ?], [ematch e with ?], [function ?], and
+      [efunction ?]. *)
   guard : guard option;
   (** Present for [if ?], [eif ?], and [when ?]. *)
 }
@@ -131,17 +146,43 @@ let goal_str r = match r.status, r.goal with
   | Goal, Some ty -> one_line pr_ty ty
   | Goal, None -> "unknown"
 
-let arm_line (pat, arm) =
+let arm_display_pat site inner_pat =
+  match site with
+  | Whole _ -> inner_pat
+  | Field { binder; var_loc; pat; _ } ->
+    replace_pat_var var_loc (PAnd (inner_pat, PVar (binder, var_loc), var_loc)) pat
+
+let guard_source ?source = function
+  | Whole _ | Field { guards = []; _ } -> Ok ""
+  | Field { when_loc = Some wl; _ } ->
+    (match source with
+     | Some src ->
+       let beg = wl.beg_pos.Lexing.pos_cnum in
+       let end_ = wl.end_pos.Lexing.pos_cnum in
+       if 0 <= beg && beg <= end_ && end_ <= String.length src then
+         let slice = String.sub src beg (end_ - beg) in
+         if String.is_valid_utf_8 slice then Ok (" " ^ slice)
+         else Error "guard source contains non-UTF-8 bytes"
+       else Error "guard source unavailable"
+     | None -> Error "guard source unavailable")
+  | Field { when_loc = None; _ } -> Error "guard source unavailable"
+
+let arm_line ?(site = Whole dummy_loc) ?(guard_suffix = "") (inner_pat, arm) =
+  let pat = arm_display_pat site inner_pat in
   let rhs = match arm with Impossible -> "assert false" | Open _ -> "?" in
-  "| " ^ one_line pr_pat pat ^ " -> " ^ rhs
+  "| " ^ one_line pr_pat pat ^ guard_suffix ^ " -> " ^ rhs
 
 let ends_with_space s =
   let n = String.length s in
   n > 0 && match s.[n - 1] with ' ' | '\t' | '\n' | '\r' -> true | _ -> false
 
+let is_ident_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
+  | _ -> false
+
 let split_replacement_checked ?source r =
   match r.split, source with
-  | Some { whole; arms = (_ :: _ as arms); reason = None; _ }, Some src ->
+  | Some { site = Whole whole; arms = (_ :: _ as arms); reason = None; _ }, Some src ->
     let beg = whole.beg_pos.Lexing.pos_cnum in
     let q_beg = r.loc.beg_pos.Lexing.pos_cnum in
     if 0 <= beg && beg <= q_beg && q_beg <= String.length src then
@@ -157,16 +198,43 @@ let split_replacement_checked ?source r =
           rep_text = "(" ^ prefix ^ sep ^ arms_text ^ ")";
         })
     else Ok None
+  | Some { site = Field { binder; var_loc; arm; _ }; arms = (_ :: _ as arms); reason = None; _ },
+    Some src ->
+    let arm_beg = arm.beg_pos.Lexing.pos_cnum in
+    let arm_end = arm.end_pos.Lexing.pos_cnum in
+    let var_beg = var_loc.beg_pos.Lexing.pos_cnum in
+    let var_end = var_loc.end_pos.Lexing.pos_cnum in
+    let q_beg = r.loc.beg_pos.Lexing.pos_cnum in
+    let q_end = r.loc.end_pos.Lexing.pos_cnum in
+    if 0 <= arm_beg && arm_beg <= var_beg && var_beg <= var_end
+       && var_end <= q_beg && q_beg <= q_end && q_end = arm_end
+       && arm_end <= String.length src
+       && String.sub src var_beg (var_end - var_beg) = binder then
+      let full_arm = String.sub src arm_beg (arm_end - arm_beg) in
+      if not (String.is_valid_utf_8 full_arm) then
+        Error "the split source span contains non-UTF-8 bytes and cannot be embedded in JSON"
+      else
+        let prefix = String.sub src arm_beg (var_beg - arm_beg) in
+        let middle = String.sub src var_end (q_beg - var_end) in
+        let pad_right =
+          if arm_end < String.length src && is_ident_char src.[arm_end] then " " else "" in
+        let render_arm (inner_pat, arm_kind) =
+          let alias = "(" ^ one_line pr_pat inner_pat ^ " as " ^ binder ^ ")" in
+          let rhs = match arm_kind with Impossible -> "assert false" | Open _ -> "?" in
+          prefix ^ alias ^ middle ^ rhs in
+        let rep_text = String.concat "\n| " (List.map render_arm arms) ^ pad_right in
+        Ok (Some {
+          rep_start = arm.beg_pos;
+          rep_end = arm.end_pos;
+          rep_text;
+        })
+    else Ok None
   | _ -> Ok None
 
 let split_replacement ?source r =
   match split_replacement_checked ?source r with
   | Ok rep -> rep
   | Error _ -> None
-
-let is_ident_char = function
-  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
-  | _ -> false
 
 let guard_replacement_checked ?source r =
   match r.guard with
@@ -210,7 +278,7 @@ let pr_body ~indent ppf r =
       if b.local then fprintf ppf "%s%s : %s@\n" indent b.name (one_line pr_typscheme b.scheme))
     r.bindings
 
-let pr_split ppf s =
+let pr_split ?source ppf s =
   let open Format in
   let scrut = one_line pr_ty s.scrutinee in
   match s.arms, s.reason with
@@ -219,11 +287,22 @@ let pr_split ppf s =
   | [], None ->
     fprintf ppf "  split on %s: no constructors@\n" scrut
   | arms, reason ->
-    (match reason with
-     | None -> fprintf ppf "  split on %s:@\n" scrut
-     | Some msg -> fprintf ppf "  split on %s (replacement withheld: %s):@\n" scrut msg);
+    let guard_res = guard_source ?source s.site in
+    let notes =
+      (match reason with None -> [] | Some msg -> ["replacement withheld: " ^ msg])
+      @ (match guard_res with Ok _ -> [] | Error msg -> ["guard preview unavailable: " ^ msg]) in
+    (match notes with
+     | [] -> fprintf ppf "  split on %s:@\n" scrut
+     | _ -> fprintf ppf "  split on %s (%s):@\n" scrut (String.concat "; " notes));
     List.iter (fun (pat, arm) ->
-        fprintf ppf "    %s@\n" (arm_line (pat, arm));
+        (match guard_res with
+         | Ok guard_suffix ->
+           fprintf ppf "    %s@\n" (arm_line ~site:s.site ~guard_suffix (pat, arm))
+         | Error _ ->
+           let pat_str = one_line pr_pat (arm_display_pat s.site pat) in
+           match arm with
+           | Impossible -> fprintf ppf "    pattern: %s (impossible)@\n" pat_str
+           | Open _ -> fprintf ppf "    pattern: %s@\n" pat_str);
         match arm with
         | Impossible -> ()
         | Open arm_r -> pr_body ~indent:"      " ppf arm_r)
@@ -277,19 +356,19 @@ let pr_guard ppf g =
      | None, Some msg -> fprintf ppf "    edit withheld: %s@\n" msg
      | None, None -> ())
 
-let pr_report ppf r =
+let pr_report ?source ppf r =
   let open Format in
   fprintf ppf "%s@\n" (one_line pr_loc_long r.loc);
   (match r.item_scheme with
    | Some sch -> fprintf ppf "Hole in %s : %s@\n" r.item (one_line pr_typscheme sch)
    | None -> fprintf ppf "Hole in %s@\n" r.item);
   pr_body ~indent:"  " ppf r;
-  Option.iter (pr_split ppf) r.split;
+  Option.iter (pr_split ?source ppf) r.split;
   Option.iter (pr_guard ppf) r.guard;
   pr_outer_bindings ppf r.bindings
 
-let pr_text ppf reports =
-  List.iter (pr_report ppf) (List.stable_sort compare_reports reports)
+let pr_text ?source ppf reports =
+  List.iter (pr_report ?source ppf) (List.stable_sort compare_reports reports)
 
 (** {2 JSON} *)
 
@@ -349,7 +428,8 @@ let json_body_fields ~show_outer r = [
   "variables", json_bindings ~show_outer r.bindings;
 ]
 
-let json_arm (pat, arm) =
+let json_arm site (inner_pat, arm) =
+  let pat = arm_display_pat site inner_pat in
   let base = ["pattern", json_string (one_line pr_pat pat)] in
   match arm with
   | Impossible -> json_object (base @ ["assert_false", "true"])
@@ -373,7 +453,7 @@ let json_split ?source r s =
   json_object [
     "scrutinee", json_string (one_line pr_ty s.scrutinee);
     "reason", (match reason with None -> "null" | Some msg -> json_string msg);
-    "arms", json_list (List.map json_arm s.arms);
+    "arms", json_list (List.map (json_arm s.site) s.arms);
     "replacement", json_replacement rep;
   ]
 

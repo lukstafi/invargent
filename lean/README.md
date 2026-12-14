@@ -21,7 +21,7 @@ every safe declaration in the new modules, including definitions,
 private helpers and compiler-generated lemmas. It allows only `propext`, `Classical.choice`
 and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
-It also imports the shared-opening results of thesis reviews 33, 35 and 39.
+It also imports the shared-opening results of thesis reviews 33, 34, 35, 36 and 39.
 
 ## Where to start
 
@@ -208,13 +208,23 @@ arbitrary hidden payload at a fixed type.
 
 ### Several typings of a single result
 
-The [shared-opening extension](InvarGenT/Shared/README.md) adds a rule
-to the core. One call can check at several instances. Each instance may
-use different private witnesses for the same observed integer.
+The [shared-opening companion note and extension](InvarGenT/Shared/README.md)
+states the revised shared-result lemma for the current integer and rational
+sorts, maps thesis reviews 33–41 to their exact core results, and records
+the transfer boundary to the OCaml compiler.
+[Family.terminating](InvarGenT/Shared/Returns.lean) recovers a unique
+returned integer and `Common` postcondition from one terminating evaluation
+under constructor exclusivity, [Mixed.lean](InvarGenT/Shared/Mixed.lean)
+encodes mixed integer and rational public keys over `Rational.Axis.Q`, and
+[Controls.lean](InvarGenT/Shared/Controls.lean) proves the review 34/36
+bridges, overflow-free and checked native bridges, independent-calls,
+non-exclusive, empty-domain, and false-`max` controls.
 Lean derives the recursive scheme of the staged example, refutes the
 ordinary derivation and follows the circular control to a failed
 assertion. A separate decision procedure characterizes safety of a
-client testing a hidden number for zero.
+client testing a hidden number for zero. The [lower-bound note](InvarGenT/Shared/LowerBounds.md)
+proves the sharp $m$-round trace bound for review 35's chain and the $2^d$
+flat affine-menu bound for review 39's hinged family across all dimensions.
 
 ### Safety of finite runs
 
@@ -261,7 +271,7 @@ that OCaml rejects at export.
 ## FSCD 2027 and Chapter 4
 
 [Prefix.lean](Prefix.lean) proves (2) ↔ (3) of the
-[prefix criterion](../jca/paper/sections/prelim.tex#L111) in strategy
+[prefix criterion](../jca/paper/sections/prelim.tex#L114) in strategy
 semantics. For any finite prefix, a strategy can always produce instances
 of a given tuple pattern exactly when each universal coordinate is a bare
 parameter absent from all earlier coordinates. The theorem assumes a
@@ -289,7 +299,7 @@ the two projected relations as well as validity of the presentation.
 satisfying assignment by recording a bounded sequence of disagreements.
 The MGU fixes every other unifier on the right. Ground separation then
 turns semantic entailment into syntactic identity after unification.
-[Answers](JCA/Answers.lean) proves the [pattern lemma](../jca/paper/sections/prelim.tex#L65)
+[Answers](JCA/Answers.lean) proves the [pattern lemma](../jca/paper/sections/prelim.tex#L68)
 for a nonempty family of implications. [Strategy](JCA/Strategy.lean)
 proves the [one-implication criterion](../jca/paper/sections/one.tex#L25).
 [Controls](JCA/StrategyExamples.lean) show why shifting a quantifier
@@ -324,13 +334,16 @@ length of a successful certificate for one implication.
 [Designated parameters](JCA/Designated/README.md) compares escape rules,
 bounds scoped certificates and checks the distinction between strong
 and weak escape. The [two-call construction](JCA/Designated/Tracks.md)
-ends at the observation interface. Packing it into a guarded implication
-for weak escape remains open.
+ends at the observation interface in Lean; the written guarded-packing
+reduction and binary decoder live in
+[designated-proofs.tex](../jca/paper/designated-proofs.tex)
+([sections/designated.tex](../jca/paper/sections/designated.tex)), while
+mechanizing that transfer and decoder in Lean remains open.
 
 ### Monadic signatures
 
 The [word compilers](JCA/Direct/README.md) answer the
-[question about polynomial reductions](../jca/paper/sections/conclusion.tex#L25)
+[question about polynomial reductions](../jca/paper/sections/conclusion.tex#L34)
 in the paper. With at least two unary symbols and a constant, joint
 abduction with or without a prefix and systems of word equations reduce
 to one another over the **same alphabet**. The proofs give polynomial
@@ -463,7 +476,9 @@ The original Theorem 4.5 has a [counterexample with two live branches](../jca/ag
 [Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23) keeps the
 type equations and their shared witnesses while checking the side
 conditions. [The combination proof](JCA/Thesis/README.md) treats both
-type-carrier cases. The exhaustive stream assumes a covering source
+type-carrier cases, and the [Review 2 correspondence note](../jca/agent-collab/thesis-review-2-correspondence.md)
+maps §1 line by line against `JCA/Thesis` and [`Review2.lean`](JCA/Thesis/Review2.lean).
+The exhaustive stream assumes a covering source
 of written candidates and sound, covering side enumerators. There is
 also an executable checker for finite side models.
 

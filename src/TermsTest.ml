@@ -1094,7 +1094,6 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
           | [PrimVal (_, "never", (_, [CFalse _], _), _, _)] -> ()
           | _ -> assert_failure ("expected CFalse guard in: " ^ false_sig));
       (* A documented binding that exports no names emits no dangling doc comment. *)
-      let no_choices = { opened = []; packages = []; uses = [] } in
       let keep_item =
         ILetVal (None, PVar ("x", dummy_loc),
                  Num (0, dummy_loc), ([], [], TCons (CNam "Int", [])),
@@ -1164,7 +1163,7 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         ILetVal (None, PVar ("v", dummy_loc), Cons (CNam "True", [], dummy_loc),
                  ([], [CFalse dummy_loc], bool_ty),
                  ["v", ([], [CFalse dummy_loc], bool_ty)],
-                 { opened = []; packages = []; uses = [] }, Written, dummy_loc);
+                 no_choices, Written, dummy_loc);
       ] in
       let sig_text = pr_to_str pr_signature sig_items in
       assert_bool ("missing ∀[FALSE] in signature:\n" ^ sig_text)
@@ -1456,6 +1455,118 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
       TestFixtures.assert_duplicate_program (fun () ->
           check_source_sorts TestFixtures.duplicate_program));
 
+  "#660: parser refuses type redeclarations at the identifier" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_type_refused in
+      refuse ~first:1 ~line:2 "A" "datatype A\ndatatype A\n";
+      refuse ~first:1 ~line:2 ~column:5 "A" "datatype A\ntype A = ..\n";
+      refuse ~first:1 ~first_column:5 ~line:2 "A" "type A = ..\ndatatype A\n";
+      refuse ~first:1 ~first_column:5 ~line:2 ~column:5 "A"
+        "type A = ..\ntype A = .. : int\n";
+      refuse ~first:1 ~line:2 ~column:14 "A"
+        "datatype A\nexternal type A = \"int\"\n";
+      refuse ~first:1 ~first_column:14 ~line:2 "A"
+        "external type A = \"int\"\ndatatype A\n";
+      refuse ~first:1 ~first_column:14 ~line:2 ~column:14 "A"
+        "external type A : type = \"'a list\"\nexternal type A = \"int\"\n";
+      refuse ~first:1 ~line:2 "Array"
+        "datatype Array : type * int\ndatatype Array : type\n";
+      refuse ~first:1 ~line:2 ~column:14 "Array"
+        "datatype Array : type\nexternal type Array : type = \"'a array\"\n";
+      refuse ~first:2 ~line:3 "A"
+        "datacons K : A\ndatatype A\ndatatype A\n");
+  "#660: parser refuses built-in type declarations" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_type_refused in
+      List.iter (fun name ->
+          refuse ~line:1 name ("datatype " ^ name ^ "\n");
+          refuse ~line:1 ~column:5 name ("type " ^ name ^ " = ..\n");
+          refuse ~line:1 ~column:14 name ("external type " ^ name ^ " = \"int\"\n"))
+        ["Tuple"; "Num"; "Integer"; "Int"; "Float"; "Bytes"; "Char"; "Bool"; "String"];
+      refuse ~line:1 ~column:14 "Array" "external type Array = \"int\"\n";
+      refuse ~line:1 ~column:14 "Array" "external type Array : type * int = \"'a array\"\n";
+      reset_state ();
+      ignore (Parser.program Lexer.token (Lexing.from_string "datatype Array : type\n"));
+      ignore (Parser.program Lexer.token (Lexing.from_string "datatype Array : type * int\n"));
+      ignore (Parser.program Lexer.token (Lexing.from_string "datacons K : A\ndatatype A\n"));
+      reset_state ());
+  "#660: signature refuses duplicate and built-in types" >::
+    (fun () ->
+      let refuse = TestFixtures.assert_type_refused ~parse:Parser.signature in
+      refuse ~first:1 ~line:2 "A" "datatype A\ndatatype A\n";
+      refuse ~first:1 ~line:2 ~column:14 "A" "datatype A\nexternal type A\n";
+      refuse ~first:1 ~first_column:14 ~line:2 "A" "external type A : type\ndatatype A\n";
+      refuse ~first:1 ~first_column:14 ~line:2 ~column:14 "A"
+        "external type A\nexternal type A : int\n";
+      refuse ~first:1 ~line:2 "Array"
+        "datatype Array : type * int\ndatatype Array : type\n";
+      refuse ~first:1 ~line:2 ~column:14 "Array"
+        "datatype Array : type\nexternal type Array : type\n";
+      refuse ~line:1 "Bool" "datatype Bool\n";
+      refuse ~line:1 ~column:14 "Bool" "external type Bool\n";
+      refuse ~line:1 ~column:14 "Array" "external type Array : type * int\n";
+      reset_state ();
+      ignore (Parser.signature Lexer.token (Lexing.from_string "datatype Array : type * int\n"));
+      ignore (Parser.signature Lexer.token (Lexing.from_string "datacons K : A\ndatatype A\n"));
+      reset_state ());
+  "#660: type names and unary arities are local to a parse, even after a failure" >::
+    (fun () ->
+      let source = "datatype T\ndatacons K : T\n" in
+      List.iter (fun parse ->
+          TestFixtures.assert_type_refused ~parse ~first:1 ~line:3 "T"
+            (source ^ "datatype T\n");
+          let check () =
+            match parse Lexer.token (Lexing.from_string source) with
+            | [TypConstr (_, CNam "T", _, _); ValConstr (_, CNam "K", _, _, _, _, _, _)] -> ()
+            | _ -> assert_failure "a previous parse left pending type declarations" in
+          check ();
+          check ())
+        [Parser.program; Parser.signature];
+      (* A unary type from one parse must not make a binary type of the same
+         name unary in the next parse without an intervening reset_state. *)
+      reset_state ();
+      let unary_src = "datatype Box : type\ndatacons U : Box (Bool, Bool)\n" in
+      let binary_src = "datatype Box : type * type\ndatacons B : Box (Bool, Bool)\n" in
+      ignore (Parser.program Lexer.token (Lexing.from_string unary_src));
+      (match Parser.program Lexer.token (Lexing.from_string binary_src) with
+       | [TypConstr (_, CNam "Box", [Type_sort; Type_sort], _);
+          ValConstr (_, CNam "B", _, _, _, CNam "Box", [_; _], _)] -> ()
+       | _ -> assert_failure "unary type arity leaked across parses");
+      reset_state ());
+  "#660: check_source_sorts refuses duplicate and built-in types" >::
+    (fun () ->
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts TestFixtures.duplicate_type_program);
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts [
+            TypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 2);
+            ValConstr (None, CNam "K", [], [],
+                       [TCons (CNam "A", [TCons (booltype, [])])],
+                       CNam "A", [VNam (Type_sort, "a")], dummy_loc);
+            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 4);
+          ]);
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts [
+            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 2);
+            PrimVal (None, "x", ([], [], TCons (CNam "A", [TCons (booltype, [])])),
+                     Aux.Right "x", dummy_loc);
+            TypConstr (None, CNam "A", [Type_sort], TestFixtures.constructor_loc 4);
+          ]);
+      TestFixtures.assert_duplicate_type_program (fun () ->
+          check_source_sorts [
+            PrimTyp (None, CNam "A", [], "int", TestFixtures.constructor_loc 2);
+            TypConstr (None, CNam "A", [], TestFixtures.constructor_loc 4);
+          ]);
+      TestFixtures.assert_builtin_type_program "Bool" (fun () ->
+          check_source_sorts TestFixtures.builtin_bool_program);
+      TestFixtures.assert_builtin_type_program "Array" (fun () ->
+          check_source_sorts TestFixtures.external_array_program);
+      ignore (check_source_sorts [
+          TypConstr (None, CNam "Array", [Type_sort; Int_sort], dummy_loc);
+          ValConstr (None, CNam "K", [], [], [], CNam "A", [], dummy_loc);
+          TypConstr (None, CNam "A", [], dummy_loc);
+        ]));
+
   "#540: constructor arity across Cons and PCons" >::
     (fun () ->
       reset_state ();
@@ -1553,6 +1664,202 @@ let f4 = fun (Empty ()) -> Empty ()
        | exception Report_toplevel (msg, _) ->
          assert_equal ~printer:Fun.id
            "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg);
+      reset_state ());
+
+  "#678: function ? and efunction ? preserve hole order and print-reparse structure" >::
+    (fun () ->
+      let parse_prog s =
+        reset_state ();
+        Parser.program Lexer.token (Lexing.from_string s) in
+      let hole_offsets item =
+        List.map (fun l -> l.beg_pos.Lexing.pos_cnum) (struct_item_holes item) in
+      let order_src = {|
+let f1 = (function ?) ?
+let f2 = (efunction ?) ?
+let f3 = match ? with ?
+let f4 = ematch ? with ?
+|} in
+      let order_prog = parse_prog order_src in
+      assert_equal ~printer:string_of_int 4 (List.length order_prog);
+      List.iter (fun item ->
+          match hole_offsets item with
+          | [a; b] ->
+            assert_bool
+              (Printf.sprintf "expected source order %d < %d" a b)
+              (a < b)
+          | offs ->
+            assert_failure
+              (Printf.sprintf "expected 2 holes, got %d" (List.length offs)))
+        order_prog;
+      let roundtrip_src = {|
+let a = function ?
+let b = efunction ?
+let c = fun x -> function ?
+let d = fun x -> efunction ?
+let e = function | _ -> ?
+let f = efunction | _ -> ?
+let g = (function ?) ?
+let h = (efunction ?) ?
+let i = match ? with ?
+let j = ematch ? with ?
+let k = (match ? with ?) True
+let l = (ematch ? with ?) True
+|} in
+      let prog1 = parse_prog roundtrip_src in
+      let printed = Format.asprintf "%a" pr_program prog1 in
+      assert_bool ("fun x -> function ? was flattened:\n" ^ printed)
+        (Aux.contains printed "(fun x -> (function ?))");
+      assert_bool ("fun x -> efunction ? lost efunction ?:\n" ^ printed)
+        (Aux.contains printed "(fun x -> (efunction ?))");
+      let prog2 = parse_prog printed in
+      let classify item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        List.length cases, List.length fills in
+      let actual = List.map classify prog2 in
+      assert_equal
+        ~printer:(fun xs ->
+            String.concat "; " (List.map (fun (c, f) -> Printf.sprintf "(%d,%d)" c f) xs))
+        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1]
+        actual;
+      (* Applied function splits keep Cases before Fill and span only the function,
+         whereas explicit match splits keep Fill before Cases and span the whole App. *)
+      let check_pair ~cases_first ~same_as_app item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        (match cases, fills with
+         | [c_loc], [f_loc] ->
+           let c_pos = c_loc.beg_pos.Lexing.pos_cnum in
+           let f_pos = f_loc.beg_pos.Lexing.pos_cnum in
+           assert_bool "hole order after print-reparse"
+             (if cases_first then c_pos < f_pos else f_pos < c_pos)
+         | _ -> assert_failure "expected one Cases and one Fill hole");
+        match item with
+        | LetVal (_, _, App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+                             | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, app_loc), _, _) ->
+          assert_equal ~msg:"Cases span vs App span" ~printer:string_of_bool
+            same_as_app (whole = app_loc)
+        | _ -> assert_failure "expected App of split lambda after print-reparse" in
+      let check_applied_match item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        (match cases, fills with
+         | [c_loc], [f_loc] ->
+           assert_bool "applied match split keeps Fill before Cases"
+             (f_loc.beg_pos.Lexing.pos_cnum < c_loc.beg_pos.Lexing.pos_cnum)
+         | _ -> assert_failure "expected one Cases and one Fill hole");
+        match item with
+        | LetVal (_, _, App (
+            App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+                 | ExLam (_, [One _, [], Hole (Cases whole, _)], _)),
+                 Hole (Fill, _), inner_loc),
+            Cons (CNam "True", [], _), outer_loc), _, _) ->
+          assert_equal ~msg:"inner split Cases span equals inner App span" ~printer:string_of_bool
+            true (whole = inner_loc);
+          assert_equal ~msg:"inner split Cases span excludes outer arg" ~printer:string_of_bool
+            false (whole = outer_loc)
+        | _ -> assert_failure "expected App (explicit split, True) after print-reparse" in
+      (match List.filteri (fun idx _ -> idx >= 6) prog2 with
+       | [g; h; i; j; k; l] ->
+         check_pair ~cases_first:true ~same_as_app:false g;
+         check_pair ~cases_first:true ~same_as_app:false h;
+         check_pair ~cases_first:false ~same_as_app:true i;
+         check_pair ~cases_first:false ~same_as_app:true j;
+         check_applied_match k;
+         check_applied_match l
+       | _ -> assert_failure "expected 6 application split items");
+      reset_state ());
+  "#679: field split ?[name] parse, print-reparse, PAnd precedence, and syntax refusals" >:: (fun () ->
+      let parse_prog src =
+        reset_state ();
+        Parser.program Lexer.token (Lexing.from_string src) in
+      let roundtrip_src = {|
+datatype Tree
+datacons Leaf : Tree
+datacons Branch : Tree * Tree ⟶ Tree
+datatype Box : type
+datacons Box : ∀a. a ⟶ Box a
+
+let a = function | Branch (l, r) -> ?[l]
+let b = function Branch (l, r) -> ?[l] | Leaf -> 0
+let c = efunction | Branch (l, r) -> ?[l]
+let d = fun t -> match t with | Branch (l, r) -> ?[l]
+let e = fun t -> ematch t with | Branch (l, r) -> ?[l]
+let f = fun a -> function Branch (l, r) -> ?[l]
+let g = fun t -> match t with | (Branch (l, r)) -> ?[l]
+let h = fun x t -> match t with | Branch (l, r) when x <= 1 -> ?[l] | Leaf -> 0
+let i = fun t -> match t with | Branch (l, r) when ? -> ?[l] | Leaf -> 0
+let j = fun p -> match p with | ((Leaf as l), r) -> l | _ -> Leaf
+let k = fun t -> match t with | Branch ((Leaf as l), r) -> l | Leaf -> Leaf
+let m = fun b -> match b with | Box ((Leaf as l), r) -> l | _ -> Leaf
+let n = fun t -> match t with | Branch (((Leaf as l) as l2), r) -> l2 | Leaf -> Leaf
+|} in
+      let prog1 = parse_prog roundtrip_src in
+      let printed = Format.asprintf "%a" pr_program prog1 in
+      assert_bool ("single-arm function ?[l] turned into fun:\n" ^ printed)
+        (not (Aux.contains printed "(fun (Branch (l, r)) -> ?[l])")
+         && Aux.contains printed "(function Branch (l, r) -> ?[l])");
+      assert_bool ("single-arm match ?[l] turned into let:\n" ^ printed)
+        (not (Aux.contains printed "let Branch (l, r) = t in ?[l]")
+         && Aux.contains printed "(match t with Branch (l, r) -> ?[l])");
+      assert_bool ("fun a -> function Branch (l, r) -> ?[l] flattened:\n" ^ printed)
+        (Aux.contains printed "(fun a -> (function Branch (l, r) -> ?[l]))");
+      assert_bool ("tuple first-position PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "((Leaf as l), r)");
+      assert_bool ("constructor first-position PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "Branch ((Leaf as l), r)");
+      assert_bool ("unary-constructor tuple first-position PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "Box ((Leaf as l), r)");
+      assert_bool ("nested left PAnd missing parens:\n" ^ printed)
+        (Aux.contains printed "Branch (((Leaf as l) as l2), r)");
+      let prog2 = parse_prog printed in
+      let count_field item =
+        List.length (struct_item_holes
+                       ~filter:(function Field_split _ -> true | _ -> false) item) in
+      let count_guard item =
+        List.length (struct_item_holes
+                       ~filter:(function Guard _ -> true | _ -> false) item) in
+      let val_items = List.filter (function LetVal _ -> true | _ -> false) prog2 in
+      assert_equal
+        ~printer:(fun xs ->
+            String.concat "; " (List.map (fun (f, g) -> Printf.sprintf "(%d,%d)" f g) xs))
+        [1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 0; 1, 1; 0, 0; 0, 0; 0, 0; 0, 0]
+        (List.map (fun it -> count_field it, count_guard it) val_items);
+      (* Syntax-level selection refusals. *)
+      let assert_parse_refuses label needle src =
+        try
+          ignore (parse_prog src);
+          assert_failure (label ^ ": expected parse refusal")
+        with
+        | Defs.Report_toplevel (msg, Some _) ->
+          assert_bool (label ^ ": got " ^ msg) (Aux.contains msg needle)
+        | Parsing.Parse_error when needle = "Syntax error" -> () in
+      let tree_hdr = "datatype Tree\ndatacons Leaf : Tree\ndatacons Branch : Tree * Tree ⟶ Tree\n" in
+      assert_parse_refuses "missing binder" "not bound by this arm's pattern"
+        (tree_hdr ^ "let f = fun l t -> match t with | Branch (x, r) -> ?[l]\n");
+      assert_parse_refuses "duplicate binder" "appears more than once"
+        (tree_hdr ^ "let f = function | Branch (l, l) -> ?[l]\n");
+      assert_parse_refuses "root binder" "at the root of the pattern"
+        (tree_hdr ^ "let f = function | l -> ?[l]\n");
+      assert_parse_refuses "root as-lhs binder" "at the root of the pattern"
+        (tree_hdr ^ "let f = function | l as a -> ?[l]\n");
+      assert_parse_refuses "as-rhs binder" "right-hand side of an as-pattern"
+        (tree_hdr ^ "let f = function | Branch (x as l, r) -> ?[l]\n");
+      assert_parse_refuses "fun rejects ?[x]" "must be the entire body of a match"
+        "let f = fun (a, b) -> ?[a]\n";
+      assert_parse_refuses "let rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> let (a, b) = p in ?[a]\n";
+      assert_parse_refuses "trailing + 1 rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> ?[b] + 1\n";
+      assert_parse_refuses "trailing comma rejects ?[x]" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> ?[b], 1\n";
+      assert_parse_refuses "parenthesised (?[x]) rejected" "must be the entire body of a match"
+        "let f = fun p -> match p with | (b, x) -> (?[b])\n";
+      let delimited = parse_prog "let f = fun p -> (match p with | (b, x) -> ?[b]) + 1\n" in
+      assert_equal ~msg:"delimited match + 1 keeps Field_split" ~printer:string_of_int 1
+        (List.length (List.concat_map
+                        (struct_item_holes ~filter:(function Field_split _ -> true | _ -> false))
+                        delimited));
       reset_state ());
 
 ]
