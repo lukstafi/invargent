@@ -734,7 +734,10 @@ def check_lifted_certificate(problem: Problem, lifted: LiftedCertificate) -> Che
                 fail_info = {
                     "slice": slice_name,
                     "point": fmt_vec(pt),
+                    "parent_witness": fmt_vec(wit),
+                    "nonzero_parent_witness_coords": {k: fmt_frac(wit[k]) for k in range(len(wit)) if wit[k] != 0},
                     "child": fmt_vec(pt_next),
+                    "child_witness": fmt_vec(wit_next),
                     "violated_equalities": bad_eqs[:5],
                     "negative_child_witness_coords": {k: fmt_frac(wit_next[k]) for k in bad_nn[:5]},
                 }
@@ -749,9 +752,11 @@ def check_lifted_certificate(problem: Problem, lifted: LiftedCertificate) -> Che
             status, model = _solve_unsat(extra + lifted_holds(xs, ws) + [_z3_lin(guard, xs) < 0])
             if status == "sat":
                 pt = tuple(_model_frac(model, v) for v in xs)
+                wit = tuple(_model_frac(model, v) for v in ws)
                 fail_info = {
                     "slice": slice_name,
                     "point": fmt_vec(pt),
+                    "parent_witness": fmt_vec(wit),
                     "guard_slack": fmt_frac(frac_dot(guard, pt)),
                 }
                 break
@@ -1201,6 +1206,42 @@ def _realize_tier2_rational_dominant(
     return _prepend_delay(prefix, tail, tier="tier2-signed-doubling")
 
 
+def _synchronized_span_basis(
+    fields: Sequence[tuple[tuple[Fraction, ...], ...]],
+    v: tuple[Fraction, ...],
+    real_As: Sequence[tuple[tuple[Fraction, ...], ...]],
+    u: tuple[Fraction, ...],
+) -> list[tuple[Fraction, ...]]:
+    """Exact rational basis of S = span{(F_w v, A_w u) : w in words}."""
+    basis: list[tuple[Fraction, ...]] = []
+    pivots: list[tuple[int, list[Fraction]]] = []
+    queue: deque[tuple[tuple[Fraction, ...], tuple[Fraction, ...]]] = deque()
+
+    def try_add(x_vec: tuple[Fraction, ...], h_vec: tuple[Fraction, ...]) -> bool:
+        vec = x_vec + h_vec
+        rem = list(vec)
+        for col, prow in pivots:
+            factor = rem[col]
+            if factor != 0:
+                for k in range(col, len(rem)):
+                    rem[k] -= factor * prow[k]
+        first = next((k for k, val in enumerate(rem) if val != 0), None)
+        if first is None:
+            return False
+        inv = Fraction(1) / rem[first]
+        pivots.append((first, [val * inv for val in rem]))
+        basis.append(vec)
+        queue.append((x_vec, h_vec))
+        return True
+
+    try_add(v, u)
+    while queue:
+        x_cur, h_cur = queue.popleft()
+        for F_e, A_e in zip(fields, real_As):
+            try_add(frac_mat_vec(F_e, x_cur), frac_mat_vec(A_e, h_cur))
+    return basis
+
+
 def _verify_scalar_realization_exact(
     F: tuple[tuple[Fraction, ...], ...],
     b: tuple[Fraction, ...],
@@ -1213,32 +1254,7 @@ def _verify_scalar_realization_exact(
     assert frac_is_nonneg_vec(real.u), "Realization initial vector u has negative entry"
 
     dim_x = len(v)
-    dim_h = real.dim
-    basis_cols: list[tuple[Fraction, ...]] = []
-    # Maintain reduced row echelon basis rows for exact membership testing.
-    pivots: list[tuple[int, list[Fraction]]] = []
-
-    def try_add(vec: tuple[Fraction, ...]) -> bool:
-        rem = list(vec)
-        for col, prow in pivots:
-            factor = rem[col]
-            if factor != 0:
-                for k in range(col, len(rem)):
-                    rem[k] -= factor * prow[k]
-        first = next((k for k, x in enumerate(rem) if x != 0), None)
-        if first is None:
-            return False
-        inv = Fraction(1) / rem[first]
-        prow = [x * inv for x in rem]
-        pivots.append((first, prow))
-        basis_cols.append(vec)
-        return True
-
-    cur_x = v
-    cur_h = real.u
-    while try_add(cur_x + cur_h):
-        cur_x = frac_mat_vec(F, cur_x)
-        cur_h = frac_mat_vec(real.A, cur_h)
+    basis_cols = _synchronized_span_basis((F,), v, (real.A,), real.u)
 
     # Check b x == a h on every basis vector of S = span{(F^n v, A^n u)}.
     for vec in basis_cols:
@@ -1331,35 +1347,37 @@ def synthesize_scalar_realization(
 
     poly, initial_sp = hist.recurrence(field_sp, guard_sp, gen_sp)
     res = _realize_direct(poly, initial_sp, F_frac, b_frac, v_frac)
-    if res == "SPLIT":
+    if res == "SPLIT" or isinstance(res, UncertifiedPositive):
         step = hist.period(poly)
-        jump = field_sp**step
-        jump_frac = mat_to_fracs(jump)
-        cur_gen = gen_sp
-        residue_reals: list[ScalarRealization] = []
-        tiers_seen: list[str] = []
-        first_uncertified: UncertifiedPositive | None = None
-        for _ in range(step):
-            r_poly, r_init = hist.recurrence(jump, guard_sp, cur_gen)
-            r_res = _realize_direct(r_poly, r_init, jump_frac, b_frac, vec_to_fracs(cur_gen))
-            if r_res is None or r_res == "SPLIT":
-                return None
-            if isinstance(r_res, UncertifiedPositive):
-                if first_uncertified is None:
-                    first_uncertified = r_res
-            else:
-                residue_reals.append(r_res)
-                tiers_seen.append(r_res.tier)
-            cur_gen = field_sp * cur_gen
-        if first_uncertified is not None:
-            return first_uncertified
-        tier_label = f"split(p={step}):" + "+".join(sorted(set(tiers_seen)))
-        real = _interleave_residues(residue_reals, tier=tier_label)
-        _verify_scalar_realization_exact(F_frac, b_frac, v_frac, real)
-        return real
-
-    if res is None or isinstance(res, UncertifiedPositive):
+        if res == "SPLIT" or step > 1:
+            jump = field_sp**step
+            jump_frac = mat_to_fracs(jump)
+            cur_gen = gen_sp
+            residue_reals: list[ScalarRealization] = []
+            tiers_seen: list[str] = []
+            first_uncertified: UncertifiedPositive | None = None
+            for _ in range(step):
+                r_poly, r_init = hist.recurrence(jump, guard_sp, cur_gen)
+                r_res = _realize_direct(r_poly, r_init, jump_frac, b_frac, vec_to_fracs(cur_gen))
+                if r_res is None or r_res == "SPLIT":
+                    return None
+                if isinstance(r_res, UncertifiedPositive):
+                    if first_uncertified is None:
+                        first_uncertified = r_res
+                else:
+                    residue_reals.append(r_res)
+                    tiers_seen.append(r_res.tier)
+                cur_gen = field_sp * cur_gen
+            if first_uncertified is not None:
+                return res if isinstance(res, UncertifiedPositive) else first_uncertified
+            tier_label = f"split(p={step}):" + "+".join(sorted(set(tiers_seen)))
+            real = _interleave_residues(residue_reals, tier=tier_label)
+            _verify_scalar_realization_exact(F_frac, b_frac, v_frac, real)
+            return real
         return res
+
+    if res is None:
+        return None
     _verify_scalar_realization_exact(F_frac, b_frac, v_frac, res)
     return res
 
@@ -1389,42 +1407,6 @@ def _exact_left_nullspace(columns: Sequence[tuple[Fraction, ...]], ambient_dim: 
             lcm_den = lcm(lcm_den, x.denominator)
         rows.append(tuple(x * lcm_den for x in row))
     return tuple(rows)
-
-
-def _synchronized_span_basis(
-    fields: Sequence[tuple[tuple[Fraction, ...], ...]],
-    v: tuple[Fraction, ...],
-    real_As: Sequence[tuple[tuple[Fraction, ...], ...]],
-    u: tuple[Fraction, ...],
-) -> list[tuple[Fraction, ...]]:
-    """Exact rational basis of S = span{(F_w v, A_w u) : w in words}."""
-    basis: list[tuple[Fraction, ...]] = []
-    pivots: list[tuple[int, list[Fraction]]] = []
-    queue: deque[tuple[tuple[Fraction, ...], tuple[Fraction, ...]]] = deque()
-
-    def try_add(x_vec: tuple[Fraction, ...], h_vec: tuple[Fraction, ...]) -> bool:
-        vec = x_vec + h_vec
-        rem = list(vec)
-        for col, prow in pivots:
-            factor = rem[col]
-            if factor != 0:
-                for k in range(col, len(rem)):
-                    rem[k] -= factor * prow[k]
-        first = next((k for k, val in enumerate(rem) if val != 0), None)
-        if first is None:
-            return False
-        inv = Fraction(1) / rem[first]
-        pivots.append((first, [val * inv for val in rem]))
-        basis.append(vec)
-        queue.append((x_vec, h_vec))
-        return True
-
-    try_add(v, u)
-    while queue:
-        x_cur, h_cur = queue.popleft()
-        for F_e, A_e in zip(fields, real_As):
-            try_add(frac_mat_vec(F_e, x_cur), frac_mat_vec(A_e, h_cur))
-    return basis
 
 
 def build_synchronized_lift(
@@ -1803,6 +1785,35 @@ def build_out_of_scope_positive_case() -> tuple[Problem, sp.Matrix, sp.Matrix, s
     return prob, F_sp, b_sp, v_sp
 
 
+def build_split_nonneg_square_case() -> tuple[Problem, sp.Matrix, sp.Matrix, sp.Matrix]:
+    """Positive instance whose direct recurrence is irrational-dominant with a negative
+    coefficient and negative F entry, yet period(poly)=2 gives F^2 >= 0 and F v >= 0.
+
+    F = [[2, 1, 1], [1, 2, 1], [1, 1, -1]], b = e_1^T, v = e_1.
+    Minimal polynomial: (X - 1)(X^2 - 2X - 5) = X^3 - 3X^2 - 3X + 5.
+    F^2 = [[6, 5, 2], [5, 6, 2], [2, 2, 3]] >= 0 and F v = [2, 1, 1]^T >= 0, so both
+    period-2 residues certify via Tier 3b.
+    """
+    F_sp = sp.Matrix(
+        [
+            [2, 1, 1],
+            [1, 2, 1],
+            [1, 1, -1],
+        ]
+    )
+    b_sp = sp.Matrix([[1, 0, 0]])
+    v_sp = sp.Matrix([1, 0, 0])
+    prob = Problem(
+        name="split_nonneg_square_tier3b",
+        fields=(mat_to_fracs(F_sp),),
+        guards=(vec_to_fracs(b_sp),),
+        bases=(vec_to_fracs(v_sp),),
+        mode="cone",
+        coord_names=("u0", "u1", "u2"),
+    )
+    return prob, F_sp, b_sp, v_sp
+
+
 # ---------------------------------------------------------------------------
 # Isolated perturbation suite (public faces and lifted witnesses)
 # ---------------------------------------------------------------------------
@@ -1997,6 +2008,23 @@ def run_perturbations(
         field_witness_maps=(tuple(tuple(row) for row in M0),),
     )
     res_lifted_update = check_lifted_certificate(flagship_prob, lifted_bad_update)
+    # Independently verify in exact Fraction arithmetic that the reported (point, parent_witness)
+    # satisfies every parent equality and nonnegativity constraint while its mutated child violates
+    # every reported child equality (with active coordinate w[k0] > 0).
+    upd_status, upd_info = res_lifted_update.obligations["field_closure[0]"]
+    assert upd_status == "fail" and upd_info is not None
+    upd_pt = tuple(_parse_frac(x) for x in upd_info["point"])
+    upd_wit = tuple(_parse_frac(x) for x in upd_info["parent_witness"])
+    assert upd_wit[k0] > 0, f"Expected active mutated witness coord w[{k0}] > 0, got {upd_wit[k0]}"
+    assert all(frac_dot(row, upd_pt + upd_wit) == 0 for row in lifted_bad_update.equalities)
+    assert all(upd_wit[k] >= 0 for k in lifted_bad_update.nonneg_indices)
+    upd_child_pt = frac_mat_vec(flagship_prob.fields[0], upd_pt)
+    upd_child_wit = frac_mat_vec(lifted_bad_update.field_witness_maps[0], upd_wit)
+    assert upd_info["violated_equalities"], "Expected at least one violated child equality"
+    assert all(
+        frac_dot(lifted_bad_update.equalities[r], upd_child_pt + upd_child_wit) != 0
+        for r in upd_info["violated_equalities"]
+    )
     results.append(
         PerturbationResult(
             name="lifted_perturb_child_update",
@@ -2409,6 +2437,33 @@ def run_all(dump_json: bool = False) -> dict:
         }
     )
 
+    # 3b. Residue-split Tier 3b control: direct recurrence is irrational-dominant with
+    #     negative coefficient and negative F entry, yet period(poly)=2 gives F^2 >= 0, F v >= 0.
+    split_prob, split_F, split_b, split_v = build_split_nonneg_square_case()
+    assert hist.covers(split_F, [split_b], [split_v]) is True
+    split_lifted, split_tiers = synthesize_single_field_lifted(hist, split_prob)
+    assert isinstance(split_lifted, LiftedCertificate), f"Expected residue-split lift, got {split_lifted!r}"
+    split_chk = check_lifted_certificate(split_prob, split_lifted)
+    if not split_chk.ok:
+        raise AssertionError(f"split_nonneg_square_tier3b lifted check failed: {split_chk.obligations}")
+    serialized_lifted_certs[split_prob.name] = {
+        "problem": serialize_problem(split_prob),
+        "certificate": serialize_lifted_certificate(split_lifted),
+    }
+    ledger.append(
+        {
+            "name": split_prob.name,
+            "source": "new_family",
+            "mode": split_prob.mode,
+            "scalar_covers": True,
+            "classification": "certified_positive",
+            "lifted_aux_dim": split_lifted.n_aux,
+            "lifted_equalities": len(split_lifted.equalities),
+            "tiers": {f"{i},{j}": t for (i, j), t in split_tiers.items()},
+            "independent_check": "pass",
+        }
+    )
+
     # 4. Out-of-scope positive case (irrational dominant root + negative recurrence coefficient).
     oos_prob, oos_F, oos_b, oos_v = build_out_of_scope_positive_case()
     oos_scalar = hist.covers(oos_F, [oos_b], [oos_v])
@@ -2426,6 +2481,31 @@ def run_all(dump_json: bool = False) -> dict:
             "reason": oos_res.reason,
         }
     )
+
+    # 4a. Regression check on expected historical certification set and single uncertified case.
+    expected_hist_certified = {
+        "halved_rotation",
+        "caller_cancellation",
+        "guard_cancellation",
+        "flip_positive",
+        "third_periodic",
+        "shift_positive",
+        "square_99",
+        "fibonacci",
+        "complex_repeated_transient",
+    }
+    actual_hist_certified = {
+        row["name"]
+        for row in ledger
+        if row["source"] == "historical" and row["classification"] == "certified_positive"
+    }
+    assert actual_hist_certified == expected_hist_certified, (
+        f"Historical certified mismatch: actual={sorted(actual_hist_certified)} "
+        f"expected={sorted(expected_hist_certified)}"
+    )
+    assert [item["name"] for item in uncertified_positives] == [
+        "irrational_dominant_negative_recurrence"
+    ], f"Unexpected uncertified positives: {uncertified_positives}"
 
     # 4b. Boundary negative controls on checker and constructor precedence:
     #     - Negative guard after an uncertified positive guard must return None, not UncertifiedPositive.
@@ -2540,6 +2620,7 @@ def run_all(dump_json: bool = False) -> dict:
         print(
             f"New families certified: flagship (5-row public box + {flag_lifted.n_aux}-aux lifted cone), "
             f"two-field joint closure (5-row public box), lineality (2-row public + {lin_lifted.n_aux}-aux lifted cone), "
+            f"split_nonneg_square_tier3b ({split_lifted.n_aux}-aux lifted cone), "
             f"square_99 public shared-slack ({len(sq_pub.H)} rows)."
         )
         print(f"Uncertified positive cases ({len(uncertified_positives)}):")
