@@ -957,6 +957,23 @@ let tests = "NumLogic" >::: [
               (implies_cnj (satisfiable_exn rem_frac) frac_eq &&
                implies_cnj (satisfiable_exn frac_eq) rem_frac))
           [false; true];
+        (* Projected aliased equalities k = i ∧ 2/3 k = min_int * j (eliminating
+           k) and k = j ∧ 2/3 i = min_int * j (eliminating j) preserve the
+           equality scale across pivot elimination. *)
+        check_disjelim "projected aliased k = i ∧ 2/3 k = min_int * j"
+          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("k = i ∧ 2/3 k = " ^ min_s ^ " j ∧ 0 ≤ i");
+            [], numeric_formula ("k = i ∧ 2/3 k = " ^ min_s ^ " j ∧ i ≤ 0");
+          ]
+          (numeric_formula ("2/3 i = " ^ min_s ^ " j"));
+        check_disjelim "projected aliased k = j ∧ 2/3 i = min_int * j"
+          ~target_vs:(VarSet.singleton i) ~preserve:(vars_of_list [i; k])
+          [
+            [], numeric_formula ("k = j ∧ 2/3 i = " ^ min_s ^ " j ∧ 0 ≤ i");
+            [], numeric_formula ("k = j ∧ 2/3 i = " ^ min_s ^ " j ∧ i ≤ 0");
+          ]
+          (numeric_formula ("2/3 i = " ^ min_s ^ " k"));
         (* Residual fractional equalities 1/2 i = min_int * j and
            2/3 i = min_int * j (keeping i) stay out of integer substitution
            without overflowing expand_residual. *)
@@ -973,6 +990,33 @@ let tests = "NumLogic" >::: [
                    implies_cnj (satisfiable_exn int_frac_eq) rem_ifrac))
               [false; true])
           ["1/2"; "2/3"];
+        (* Residual aliased equality k = 1 ∧ 2/3 k = min_int * x (keeping k)
+           solves x = -1/(3M/2) and preserves the scale without overflowing. *)
+        let alias_frac_eq = numeric_formula ("k = 1 ∧ 2/3 k = " ^ min_s ^ " x") in
+        List.iter (fun apply ->
+            let sb_alias, _, rem_alias =
+              separate_subst q ~bvs:(vars_of_list [k; x]) ~keep:(VarSet.singleton k)
+                ~apply alias_frac_eq in
+            assert_bool "separate_subst keeps k = 1 and 2/3 k = min_int * x out of sb"
+              (VarMap.is_empty sb_alias);
+            assert_bool "separate_subst preserves k = 1 ∧ 2/3 k = min_int * x"
+              (implies_cnj (satisfiable_exn rem_alias) alias_frac_eq &&
+               implies_cnj (satisfiable_exn alias_frac_eq) rem_alias))
+          [false; true];
+        (* Charged separate_subst does not swallow Projection_limit Rows and
+           does not re-charge nonlinear distribution during scale recovery. *)
+        let charged_cnj =
+          numeric_formula ("2/3 i = " ^ min_s ^ " j ∧ n = k + l ∧ n * n ≤ 0") in
+        (match separate_subst_charged ~charge:(row_charge (Some 3)) empty_q
+                 ~keep:(VarSet.singleton i) ~apply:false charged_cnj with
+         | _ -> assert_failure "expected Projection_limit Rows under 3-row budget"
+         | exception Projection_limit Rows -> ());
+        let _, _, rem_charged =
+          separate_subst_charged ~charge:(row_charge (Some 4)) empty_q
+            ~keep:(VarSet.singleton i) ~apply:false charged_cnj in
+        assert_bool "4-row budget preserves 2/3 i = min_int * j without repeating (k+l)^2"
+          (implies_cnj (satisfiable_exn rem_charged)
+             (numeric_formula ("2/3 i = " ^ min_s ^ " j")));
         (* Coefficients past -min_int stay rejected in both orientations, and
            extremum arms still require single-term fit because expand_w writes
            one side. *)

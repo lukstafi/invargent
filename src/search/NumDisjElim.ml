@@ -161,13 +161,13 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
     else if preserve_only_target then target_vs
     else preserve in
   (* Case-split on [optis]. Discard empty disjuncts. *)
+  let scales_ref = ref empty_source_scales in
   let branches = List.filter_map (fun x -> x)
       (List.mapi (fun idx (prem, br) ->
          try
            let prem = flatten_formula ~cmp_v prem in
-           let br' = flatten_formula ~cmp_v br in
            let eqs, ineqs, optis, suboptis =
-             solve ~cnj':br' ~cmp_v ~cmp_w q.uni_v in
+             solve ~scales:scales_ref ~cnj:br ~cmp_v ~cmp_w q.uni_v in
            (* Splitting an already established arm can bring irrelevant
               indices into the result and change later caller abduction. *)
            let suboptis = List.filter (fun (a, b) ->
@@ -184,22 +184,22 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                   let charge = match opti_subopti with
                     | [] -> ignore
                     | _ -> NumEnv.traced_row_charge env "disjelim.region" in
-                  let eqs_full, ineqs, _, _ =
-                    solve ~charge ~eqs ~ineqs ~eqn:o_eqn ~ineqn:o_ineqn
+                  let eqs, ineqs, _, _ =
+                    solve ~charge ~scales:scales_ref ~eqs ~ineqs ~eqn:o_eqn ~ineqn:o_ineqn
                       ~cmp_v ~cmp_w q.uni_v in
-                  let cnj' = subst_w_formula ~cmp_v eqs_full prem in
+                  let cnj' = subst_w_formula ~cmp_v eqs prem in
                   let p_eqs, p_ineqs, p_optis, p_suboptis =
                     solve ~charge ~cnj' ~cmp_v ~cmp_w q.uni_v in
                   (* Simplify downto preserved variables. *)
                   let eqs = MonMap.filter
-                      (fun m _ -> mon_all_in preserved m) eqs_full in
+                      (fun m _ -> mon_all_in preserved m) eqs in
                   let ineqs = MonMap.filter
                       (fun m _ -> mon_all_in preserved m) ineqs in
                   let p_eqs = MonMap.filter
                       (fun m _ -> mon_all_in preserved m) p_eqs in
                   let p_ineqs = MonMap.filter
                       (fun m _ -> mon_all_in preserved m) p_ineqs in
-                  Some (idx, ((p_eqs, p_ineqs, p_optis, p_suboptis), (eqs, ineqs), (br', eqs_full)))
+                  Some (idx, ((p_eqs, p_ineqs, p_optis, p_suboptis), (eqs, ineqs)))
                 with
                 | Terms.Contradiction _ -> None
                 | Projection_limit Rows ->
@@ -212,12 +212,9 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
          with Terms.Contradiction _ -> None)
       brs) in
   let regions, input_optis, input_suboptis = split3 branches in
-  let region_idxs, region_triples = List.split (List.concat regions) in
-  let verif_polytopes, polytopes, region_sources = split3 region_triples in
-  let scales = lazy (
-    List.fold_left (fun acc (br', eqs_full) ->
-        add_source_scales_of_atoms ~cmp_v ~eqs:eqs_full acc br')
-      empty_source_scales region_sources) in
+  let region_idxs, region_pairs = List.split (List.concat regions) in
+  let verif_polytopes, polytopes = List.split region_pairs in
+  let scales = !scales_ref in
   let validate ~equation common_eqn common_ineqn (w1, w2 as o) =
     let ineq = diff ~cmp_v w1 w2 in
     let n_ineq = mult !/(-1) ineq in
