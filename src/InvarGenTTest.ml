@@ -1671,6 +1671,25 @@ let assert_withheld_json ~expected_patterns ~reason_substr src =
     assert_equal ~printer:(String.concat ", ") expected_patterns pats
   | _ -> assert_failure "expected arms array"
 
+let assert_withheld_guard ~label ~guard_sub ~carrier_sub
+    ?(else_sub = "else branch: checks under negation") ~reason_sub src =
+  let out, produced = assert_guard_cli ~msg:label src in
+  assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
+  assert_bool (label ^ " missing guard:\n" ^ out) (contains out guard_sub);
+  assert_bool (label ^ " missing carriers:\n" ^ out) (contains out carrier_sub);
+  assert_bool (label ^ " missing else:\n" ^ out) (contains out else_sub);
+  assert_bool (label ^ " missing reason:\n" ^ out) (contains out reason_sub);
+  assert_bool (label ^ " unexpected suggest:\n" ^ out) (not (contains out "suggest:"));
+  let json_out, _ =
+    assert_guard_cli ~msg:(label ^ " json") ~stderr:(incomplete_note 1)
+      ~args:["-holes_json"] src in
+  let doc = decode_strict_utf8_json json_out in
+  let hole = match jfield "holes" doc with
+    | `Arr [h] -> h
+    | _ -> assert_failure (label ^ ": expected one hole in JSON") in
+  assert_equal ~msg:(label ^ ": null replacement") `Null
+    (jfield "replacement" (jfield "guard" hole))
+
 let joffset pos = match jfield "offset" pos with
   | `Num n -> int_of_string n
   | _ -> assert_failure "expected numeric offset"
@@ -5836,23 +5855,6 @@ let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
         assert_equal ~printer:string_of_int q_col
           (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
   "#681 guard accessor: projection forms, preconditions, scaling, and when ?" >:: (fun () ->
-      let assert_withheld_guard ~label ~guard_sub ~carrier_sub ?(else_sub = "else branch: checks under negation") ~reason_sub src =
-        let out, produced = assert_guard_cli ~msg:label src in
-        assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
-        assert_bool (label ^ " missing guard:\n" ^ out) (contains out guard_sub);
-        assert_bool (label ^ " missing carriers:\n" ^ out) (contains out carrier_sub);
-        assert_bool (label ^ " missing else:\n" ^ out) (contains out else_sub);
-        assert_bool (label ^ " missing reason:\n" ^ out) (contains out reason_sub);
-        assert_bool (label ^ " unexpected suggest:\n" ^ out) (not (contains out "suggest:"));
-        let json_out, _ =
-          assert_guard_cli ~msg:(label ^ " json") ~stderr:(incomplete_note 1)
-            ~args:["-holes_json"] src in
-        let doc = decode_strict_utf8_json json_out in
-        let hole = match jfield "holes" doc with
-          | `Arr [h] -> h
-          | _ -> assert_failure (label ^ ": expected one hole in JSON") in
-        let guard = jfield "guard" hole in
-        assert_equal ~msg:(label ^ ": null replacement") `Null (jfield "replacement" guard) in
       (* 1. fun t -> match t with ... projection form works and splices. *)
       let match_form_src = {hole|datatype Box : type * int
 datacons MkBox : ∀a, n. a * Integer n ⟶ Box (a, n)
@@ -5994,23 +5996,6 @@ let f : ∀k. Box k → Integer 0 = function
       assert_bool wb_out (contains wb_out "edit withheld: enclosing written scheme is not satisfied by the other branches");
       assert_bool wb_out (not (contains wb_out "suggest:")));
   "#681 guard accessor: shadowing, unrelated index, effects, ambiguity, and #583 gates" >:: (fun () ->
-      let assert_withheld ~label ~guard_sub ~carrier_sub ?(else_sub = "else branch: checks under negation") ~reason_sub src =
-        let out, produced = assert_guard_cli ~msg:label src in
-        assert_equal ~msg:label ~printer:(String.concat ", ") [] produced;
-        assert_bool (label ^ " missing guard:\n" ^ out) (contains out guard_sub);
-        assert_bool (label ^ " missing carriers:\n" ^ out) (contains out carrier_sub);
-        assert_bool (label ^ " missing else:\n" ^ out) (contains out else_sub);
-        assert_bool (label ^ " missing reason:\n" ^ out) (contains out reason_sub);
-        assert_bool (label ^ " unexpected suggest:\n" ^ out) (not (contains out "suggest:"));
-        let json_out, _ =
-          assert_guard_cli ~msg:(label ^ " json") ~stderr:(incomplete_note 1)
-            ~args:["-holes_json"] src in
-        let doc = decode_strict_utf8_json json_out in
-        let hole = match jfield "holes" doc with
-          | `Arr [h] -> h
-          | _ -> assert_failure (label ^ ": expected one hole in JSON") in
-        assert_equal ~msg:(label ^ ": null replacement") `Null
-          (jfield "replacement" (jfield "guard" hole)) in
       let base_box = {hole|datatype Box : type * int
 datacons EmptyB : ∀a. Box (a, 0)
 datacons FullB : ∀a, n[1 ≤ n]. a * Integer n ⟶ Box (a, n)
@@ -6024,7 +6009,7 @@ external let need_le : ∀a, k, n[k ≤ n]. Box (a, k) → Box (a, n) → Intege
       let local_shadow = base_box ^ pure_size ^ {hole|let f : ∀a, k, n. (Box (a, k) → Integer k) → Box (a, k) → Box (a, n) → Integer 0 =
   fun size l r -> if ? then need_le l r else 0
 |hole} in
-      assert_withheld ~label:"local_shadow"
+      assert_withheld_guard ~label:"local_shadow"
         ~guard_sub:"guard (if): k ≤ n"
         ~carrier_sub:"l : Box (a, k); n in r : Box (a, n)"
         ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
@@ -6034,7 +6019,7 @@ external let need_le : ∀a, k, n[k ≤ n]. Box (a, k) → Box (a, n) → Intege
 let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
   if ? then need_le l r else 0
 |hole} in
-      assert_withheld ~label:"top_shadow_ext"
+      assert_withheld_guard ~label:"top_shadow_ext"
         ~guard_sub:"guard (if): k ≤ n"
         ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
         ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
@@ -6046,19 +6031,22 @@ let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
 let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
   if ? then need_le l r else 0
 |hole} in
-      assert_withheld ~label:"top_shadow_const"
+      assert_withheld_guard ~label:"top_shadow_const"
         ~guard_sub:"guard (if): k ≤ n"
         ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
         ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
         top_shadow_const;
-      (* 4. Shadowing: recursive self-binding [let rec size] after a certified
-            [let size] must not inherit the earlier certification. *)
-      let rec_self_shadow = base_box ^ pure_size ^ {hole|let rec size : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
-  if ? then need_le l r else 0
+      (* 4. Shadowing: recursive self-binding [let rec size] with the same unary
+            indexed scheme as the earlier certified [let size] must not inherit
+            the earlier certification. *)
+      let rec_self_shadow = base_box ^ pure_size ^ {hole|external let need_pos : ∀a, k[1 ≤ k]. Box (a, k) → Integer k = "fun _ -> 0"
+external let read_box : ∀a, k. Box (a, k) → Integer k = "fun _ -> 0"
+let rec size : ∀a, k. Box (a, k) → Integer k = fun b ->
+  if ? then need_pos b else read_box b
 |hole} in
-      assert_withheld ~label:"rec_self_shadow"
-        ~guard_sub:"guard (if): k ≤ n"
-        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
+      assert_withheld_guard ~label:"rec_self_shadow"
+        ~guard_sub:"guard (if): 1 ≤ k"
+        ~carrier_sub:"carried by: k in b : Box (a, k)"
         ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
         rec_self_shadow;
       (* 5. Shadowing: inner binding shadows carrier l so outer l does not leak
@@ -6074,8 +6062,9 @@ let f : ∀a, k. Box (a, k) → Integer 0 = fun l ->
       assert_bool cs_spliced (not (contains cs_spliced "size l"));
       let _, cs_annot = infer_source cs_spliced in
       check_and_run cs_annot;
-      (* 6. Unrelated result index: second index of Pair, shifted i + 1, and
-            monomorphic parameter mismatch Box (Int, i) vs Box (a, k). *)
+      (* 6. Unrelated result index: second index of Pair, certified projection
+            with shifted result index i + 1, and monomorphic parameter mismatch
+            Box (Int, i) vs Box (a, k). *)
       let wrong_pair_idx = {hole|datatype Pair : int * int
 datacons Pair : ∀m, n. Integer m * Integer n ⟶ Pair (m, n)
 external let need_pos_first : ∀k, n[1 ≤ k]. Pair (k, n) → Integer 0 = "fun _ -> 0"
@@ -6083,21 +6072,22 @@ let snd_idx = function Pair (_, y) -> y
 let f : ∀k, n. Pair (k, n) → Integer 0 = fun p ->
   if ? then need_pos_first p else 0
 |hole} in
-      assert_withheld ~label:"wrong_pair_idx"
+      assert_withheld_guard ~label:"wrong_pair_idx"
         ~guard_sub:"guard (if): 1 ≤ k"
         ~carrier_sub:"carried by: k in p : Pair (k, n)"
         ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
         wrong_pair_idx;
-      let shifted_idx = base_box ^ {hole|let shifted : ∀a, n. Box (a, n) → Integer (n + 1) = function
-  | EmptyB -> 1
-  | FullB (_, k) -> k + 1
-let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
-  if ? then need_le l r else 0
+      let shifted_idx = {hole|datatype Shift : int
+datacons MkShift : ∀i. Integer (i + 1) ⟶ Shift i
+external let need_pos_shift : ∀i[1 ≤ i]. Shift i → Integer 0 = "fun _ -> 0"
+let shifted = function MkShift x -> x
+let f : ∀i. Shift i → Integer 0 = fun s ->
+  if ? then need_pos_shift s else 0
 |hole} in
-      assert_withheld ~label:"shifted_idx"
-        ~guard_sub:"guard (if): k ≤ n"
-        ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
-        ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
+      assert_withheld_guard ~label:"shifted_idx"
+        ~guard_sub:"guard (if): 1 ≤ i"
+        ~carrier_sub:"carried by: i in s : Shift i"
+        ~reason_sub:"edit withheld: index i is not directly bound as an Integer variable in scope"
         shifted_idx;
       let mono_param = base_box ^ {hole|let int_size : ∀n. Box (Int, n) → Integer n = function
   | EmptyB -> 0
@@ -6105,7 +6095,7 @@ let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
 let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
   if ? then need_le l r else 0
 |hole} in
-      assert_withheld ~label:"mono_param"
+      assert_withheld_guard ~label:"mono_param"
         ~guard_sub:"guard (if): k ≤ n"
         ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
         ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
@@ -6116,7 +6106,7 @@ let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
         let src = base_box ^ decl ^ {hole|let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
   if ? then need_le l r else 0
 |hole} in
-        assert_withheld ~label
+        assert_withheld_guard ~label
           ~guard_sub:"guard (if): k ≤ n"
           ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
           ~reason_sub:"edit withheld: index k is not directly bound as an Integer variable in scope"
@@ -6152,7 +6142,7 @@ let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
 let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
   if ? then need_le l r else 0
 |hole} in
-      assert_withheld ~label:"two_accessors"
+      assert_withheld_guard ~label:"two_accessors"
         ~guard_sub:"guard (if): k ≤ n"
         ~carrier_sub:"carried by: k in l : Box (a, k); n in r : Box (a, n)"
         ~reason_sub:"edit withheld: ambiguous accessor for index k: depth l, size l"
@@ -6171,7 +6161,7 @@ let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
 let f : ∀a, k. Box (a, k) → Box (a, k) → Integer 0 = fun l1 l2 ->
   if ? then need_pos l1 else 0
 |hole} in
-      assert_withheld ~label:"two_carriers"
+      assert_withheld_guard ~label:"two_carriers"
         ~guard_sub:"guard (if): 1 ≤ k"
         ~carrier_sub:"carried by: k in l1 : Box (a, k), l2 : Box (a, k)"
         ~reason_sub:"edit withheld: ambiguous accessor for index k: size l1, size l2"
@@ -6193,7 +6183,7 @@ let f : ∀a, k, n. Box (a, k) → Box (a, n) → Integer 0 = fun l r ->
 let f : ∀a, k. Box (a, k) → Integer 0 = fun b ->
   if ? then need_band b else 0
 |hole} in
-      assert_withheld ~label:"two_cmp_acc"
+      assert_withheld_guard ~label:"two_cmp_acc"
         ~guard_sub:"guard (if): 1 ≤ k ∧ k ≤ 5"
         ~carrier_sub:"carried by: k in b : Box (a, k)"
         ~reason_sub:"edit withheld: conjunction of 2 comparisons; single-comparison edits only"
@@ -6205,7 +6195,7 @@ let f : ∀a, k. Box (a, k) → Integer 0 = fun b ->
   eif ? then Node (l, x, r, height r + 1)
   else Node (l, x, r, height r + 1)
 |hole} in
-      assert_withheld ~label:"bad_else_create"
+      assert_withheld_guard ~label:"bad_else_create"
         ~guard_sub:"guard (eif): k ≤ n"
         ~carrier_sub:"carried by: k in l : Avl (a, k); n in r : Avl (a, n)"
         ~else_sub:"else branch: does not check under negation"
