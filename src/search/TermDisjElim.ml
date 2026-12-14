@@ -279,7 +279,14 @@ module Make (L : sig val sorts : Sort.packed list end) = struct
         if VarSet.subset locals bare then keep else VarSet.union bare keep
       | _ -> keep in
     let subst, remainders = List.split (List.map2 (fun (Sort.Sort (module S)) part ->
-        let sb, f = S.solved_form q ~keep ~bvs (S.sort_formula part) in
+        let part_f = S.sort_formula part in
+        let sb, f =
+          try S.solved_form q ~keep ~bvs part_f
+          with Failure msg when msg = "int_of_big_int" ->
+            (* Repivoting or substituting an already-writable disjunction
+               answer can overflow a min_int bound; keep the incoming part
+               verbatim so undirected extrema are not discarded. *)
+            VarMap.empty, part_f in
         sb, S.formula_of_sort f) L.sorts parts) in
     let ty_sb = varmap_of_assoc ty_sb in
     let sb = update_sb ~more_sb:(varmap_concat subst) ty_sb in

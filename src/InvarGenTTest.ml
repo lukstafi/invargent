@@ -15346,7 +15346,7 @@ let _ = let p = min_direct (DPos (0, 0)) in check_wrong p
       run_example
         ~around:skip_non_63_bit_fixture
         "disjelim_min_int_monomial";
-      "#664: min_int disjunction answer survives solved_form and existential export" >::
+      "#664: min_int disjunction answer survives disjunction and existential export" >::
         (fun () ->
            let mins = string_of_int min_int in
            let _, _ = infer_source (Printf.sprintf {|
@@ -15364,6 +15364,30 @@ let f_in = efunction
   | G2 (x, y, z) -> Mk3 (x, y, z)
 let _ = let p = f_in (G1 (0, 0, 0)) in check_in p
 
+datatype GConst
+datacons C1 : ∀i, j, k[j = k + 2 ∧ i ≤ %s j ∧ 0 ≤ i].
+  (Integer i, Integer j, Integer k) ⟶ GConst
+datacons C2 : ∀i, j, k[j = k + 2 ∧ i ≤ %s j ∧ i ≤ 0].
+  (Integer i, Integer j, Integer k) ⟶ GConst
+external let check_const : ∀i, j, k[j = k + 2 ∧ i ≤ %s j].
+  T3 (i, j, k) → Bool = "fun _ -> true"
+let f_const = efunction
+  | C1 (x, y, z) -> Mk3 (x, y, z)
+  | C2 (x, y, z) -> Mk3 (x, y, z)
+let _ = let p = f_const (C1 (0, 0, -2)) in check_const p
+
+datatype GSign : int
+datacons S1 : ∀i, j, k[j = -k ∧ i ≤ %s j ∧ 0 ≤ i].
+  (Integer i, Integer j, Integer k) ⟶ GSign k
+datacons S2 : ∀i, j, k[j = -k ∧ i ≤ %s j ∧ i ≤ 0].
+  (Integer i, Integer j, Integer k) ⟶ GSign k
+external let check_sign : ∀i, j, k[j = -k ∧ i ≤ %s j].
+  T3 (i, j, k) → Bool = "fun _ -> true"
+let f_sign = efunction
+  | S1 (x, y, z) -> Mk3 (x, y, z)
+  | S2 (x, y, z) -> Mk3 (x, y, z)
+let _ = let p = f_sign (S1 (0, 0, 0)) in check_sign p
+
 datatype T4 : int * int * int * int
 datacons Mk4 : ∀i, j, k, l. (Integer i, Integer j, Integer k, Integer l) ⟶ T4 (i, j, k, l)
 datatype GEq
@@ -15377,7 +15401,7 @@ let f_eq = efunction
   | E1 (w, x, y, z) -> Mk4 (w, x, y, z)
   | E2 (w, x, y, z) -> Mk4 (w, x, y, z)
 let _ = let p = f_eq (E1 (0, 0, 0, 0)) in check_eq p
-|} mins mins mins mins mins mins mins mins mins) in
+|} mins mins mins mins mins mins mins mins mins mins mins mins mins mins mins) in
            ());
       "#326: max_int loose path does not hide tighter i <= max(n, m)" >::
         (fun () ->
