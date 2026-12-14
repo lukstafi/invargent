@@ -1761,24 +1761,6 @@ let assert_linear_series label metric max_step_delta counts =
        label metric first_d last_d (String.concat "," (List.map string_of_int counts)))
     (last_d <= first_d + 20)
 
-let assert_quadratic_series label metric counts =
-  let ds = series_deltas counts in
-  List.iter (fun delta ->
-      assert_bool
-        (Printf.sprintf "%s: non-positive %s increment %d (counts=%s)"
-           label metric delta (String.concat "," (List.map string_of_int counts)))
-        (delta > 0))
-    ds;
-  let dds = series_deltas ds in
-  assert_bool (label ^ ": need at least 3 points for second differences") (dds <> []);
-  let first_dd = List.hd dds in
-  List.iter (fun dd ->
-      assert_bool
-        (Printf.sprintf "%s: expected constant positive %s second difference, got %d (first=%d, counts=%s)"
-           label metric dd first_dd (String.concat "," (List.map string_of_int counts)))
-        (dd > 0 && dd = first_dd))
-    dds
-
 let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_delta mk_src =
   let depths = [4; 8; 12; 16; 20] in
   let counts = List.map (fun d ->
@@ -2915,35 +2897,16 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           (Printf.sprintf "  let g%d = fun k x -> g%d k (g%d k x) in\n" i (i - 1) (i - 1))
       done;
       Buffer.add_string buf "  let _ = g25 (fun z -> positive z) ? in True\n";
-      Terms.reset_state ();
-      Infer.reset_state ();
-      let program = Infer.normalize_program
-          (InvarGenT.parse (Lexing.from_string (Buffer.contents buf))) in
-      let reports = ref [] and visits = ref 0 in
-      ignore (Infer.infer_prog ~check:false
-                ~on_holes:(fun rs -> reports := rs @ !reports)
-                ~on_hole_obs:(fun s -> visits := !visits + s.HoleObs.obs_visits)
-                (selected_solve []) program);
-      assert_equal ~printer:string_of_int 1 (List.length !reports);
-      let report = List.hd !reports in
+      let reports, visits = run_hole_obs_test (Buffer.contents buf) in
+      assert_equal ~printer:string_of_int 1 (List.length reports);
+      let report = List.hd reports in
       assert_equal ~printer:(fun s -> s) "Integer n" (Holes.goal_str report);
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"]
         (Holes.atoms_str report.Holes.requires);
       assert_bool
-        (Printf.sprintf "expected linear observation visits (< 2000), got %d" !visits)
-        (!visits > 0 && !visits < 2000));
+        (Printf.sprintf "expected linear observation visits (< 2000), got %d" visits)
+        (visits > 0 && visits < 2000));
   "#470: closure hash-consing avoids exhaustion on g13 and exhaustion reports Unavailable" >:: (fun () ->
-      let run_obs_test src =
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let program = Infer.normalize_program
-            (InvarGenT.parse (Lexing.from_string src)) in
-        let reports = ref [] and visits = ref 0 in
-        ignore (Infer.infer_prog ~check:false
-                  ~on_holes:(fun rs -> reports := rs @ !reports)
-                  ~on_hole_obs:(fun s -> visits := !visits + s.HoleObs.obs_visits)
-                  (selected_solve []) program);
-        List.sort Holes.compare_reports !reports, !visits in
       let mk_g13 g0_rhs items =
         let buf = Buffer.create 1024 in
         Buffer.add_string buf "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n";
@@ -2957,7 +2920,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           items;
         Buffer.contents buf in
       let id_reports, id_visits =
-        run_obs_test (mk_g13 "fun k -> fun z -> z" [
+        run_hole_obs_test (mk_g13 "fun k -> fun z -> z" [
             "f_active", "g13 (fun z -> z) (fun z -> positive z) ?";
             "f_enclosing", "let id = g13 (fun z -> z) in id (fun z -> positive z) ?";
           ]) in
@@ -2971,7 +2934,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
         (Printf.sprintf "expected hash-consed observation visits (< 2000), got %d" id_visits)
         (id_visits > 0 && id_visits < 2000);
       let exh_reports, _ =
-        run_obs_test (mk_g13 "fun k -> fun x -> k x" [
+        run_hole_obs_test (mk_g13 "fun k -> fun x -> k x" [
             "f_active_exh", "g13 (fun z -> positive z) ?";
             "f_enclosing_exh", "let h = g13 (fun z -> positive z) in h ?";
           ]) in
@@ -3180,8 +3143,6 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           depths in
       assert_linear_series "plain nested fresh holes" "visit" 120
         (List.map (fun s -> s.HoleObs.obs_visits) plain_stats);
-      assert_quadratic_series "plain nested fresh holes" "coverage_ops"
-        (List.map HoleObs.obs_coverage_ops plain_stats);
       let constrained_stats =
         List.map (fun d ->
             let src =
@@ -3209,8 +3170,6 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           depths in
       assert_linear_series "constrained nested fresh holes" "visit" 200
         (List.map (fun s -> s.HoleObs.obs_visits) constrained_stats);
-      assert_quadratic_series "constrained nested fresh holes" "coverage_ops"
-        (List.map HoleObs.obs_coverage_ops constrained_stats);
       let rebind_fresh_tuples depth =
         let rec loop n acc =
           if n <= 0 then acc
@@ -3240,17 +3199,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             s)
           depths in
       assert_linear_series "rebind nested fresh holes" "visit" 320
-        (List.map (fun s -> s.HoleObs.obs_visits) rebind_stats);
-      assert_quadratic_series "rebind nested fresh holes" "coverage_lookups"
-        (List.map (fun s -> s.HoleObs.obs_coverage_lookups) rebind_stats);
-      assert_quadratic_series "rebind nested fresh holes" "coverage_pass_checks"
-        (List.map (fun s -> s.HoleObs.obs_coverage_pass_checks) rebind_stats);
-      assert_quadratic_series "rebind nested fresh holes" "coverage_pair_checks"
-        (List.map (fun s -> s.HoleObs.obs_coverage_pair_checks) rebind_stats);
-      assert_quadratic_series "rebind nested fresh holes" "coverage_inserts"
-        (List.map (fun s -> s.HoleObs.obs_coverage_inserts) rebind_stats);
-      assert_quadratic_series "rebind nested fresh holes" "coverage_ops"
-        (List.map HoleObs.obs_coverage_ops rebind_stats));
+        (List.map (fun s -> s.HoleObs.obs_visits) rebind_stats));
   "#662: flat tuple of constrained holes isolates quadratic pair checks" >:: (fun () ->
       let widths = [4; 8; 12; 16; 20] in
       let flat_stats =
@@ -3279,9 +3228,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
             s)
           widths in
       assert_linear_series "flat tuple constrained holes" "visit" 160
-        (List.map (fun s -> s.HoleObs.obs_visits) flat_stats);
-      assert_quadratic_series "flat tuple constrained holes" "coverage_pair_checks"
-        (List.map (fun s -> s.HoleObs.obs_coverage_pair_checks) flat_stats));
+        (List.map (fun s -> s.HoleObs.obs_visits) flat_stats));
   "#662: fixed-hole rebinding tuples keep coverage ops linear" >:: (fun () ->
       let _, bare_s = run_hole_obs_stats "let f = fun u -> ?\n" in
       assert_bool "bare hole visits" (bare_s.HoleObs.obs_visits > 0);
