@@ -58,6 +58,27 @@ let init_types = cnames_of_list
     [tuple; numtype; integertype; CNam "Int"; CNam "Float"; CNam "Bytes"; CNam "Char";
      booltype; stringtype; CNam "Array"]
 
+(* Array has no fixed index signature in source programs (both [Array : type]
+   and [Array : type * int] are used, and the OCaml export omits a constructorless
+   [datatype Array]), so allow one [datatype]/[type = ..] declaration for it while
+   still refusing [external type Array] and any second declaration. *)
+let check_type_name ?(prim=false) declared name loc =
+  let refuse msg = raise (Report_toplevel (msg, Some loc)) in
+  match name with
+  | Extype _ -> ()
+  | CNam n ->
+    match Hashtbl.find_opt declared name with
+    | Some (first, _) ->
+      let where = if first = dummy_loc then "" else Format.asprintf " at %a" pr_loc_span first in
+      refuse (Printf.sprintf "Cannot declare type %s: %s is already declared%s" n n where)
+    | None ->
+      if CNames.mem name init_types && (prim || name <> CNam "Array") then
+        refuse (Printf.sprintf "Cannot declare type %s: %s is a built-in type" n n)
+
+let declare_type ?(prim=false) declared name loc data =
+  check_type_name ~prim declared name loc;
+  Hashtbl.replace declared name (loc, data)
+
 type lc = loc
 
 type pat =
@@ -271,9 +292,12 @@ let rec expr_uses_var name = function
 let expr_holes ?(filter = fun _ -> true) e =
   let rec aux acc = function
     | Hole (req, loc) -> if filter req then loc :: acc else acc
-    | App ((Lam (_, [One _, [], Hole (Cases _ as req, q)], _)
-           | ExLam (_, [One _, [], Hole (Cases _ as req, q)], _)), scrut, _) ->
-      (* Visit the scrutinee before the split's [?] to keep source order. *)
+    | App ((Lam (_, [One _, [], Hole (Cases whole as req, q)], _)
+           | ExLam (_, [One _, [], Hole (Cases whole as req, q)], _)), scrut, loc)
+      when whole = loc ->
+      (* Visit the scrutinee before an explicit match split's [?] to keep
+         source order; an applied [(function ?) arg] has [whole <> loc] and
+         falls through to [App], visiting [?] before [arg]. *)
       let acc = aux acc scrut in
       if filter req then q :: acc else acc
     | Var _ | Num _ | String _ | AssertFalse _ -> acc
@@ -1258,12 +1282,16 @@ let pr_export_pat bools =
 
 let collect_lambdas e =
   let rec aux pats = function
+    | Lam (_, [One _, [], Hole (Cases _, _)], _) as expr -> List.rev pats, expr
     | Lam (_, [pat, [], exp], _) -> aux (pat::pats) exp
     | expr -> List.rev pats, expr in
   aux [] e
 
-let rec collect_apps e =
+let collect_apps e =
   let rec aux args = function
+    | App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+           | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, loc) as expr
+      when whole = loc -> expr :: args
     | App (f, arg, _) -> aux (arg::args) f
     | expr -> expr::args in
   aux [] e
@@ -1372,6 +1400,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | Cons (x, exps, _) ->
       fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
         (pr_sep_list "," aux) exps
+    | Lam (_, [One _, [], Hole (Cases _, _)], _) ->
+      fprintf ppf "@[<2>(function@ ?)@]"
     | Lam (_, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in
       fprintf ppf "@[<2>(fun@ %a@ ->@ %a)@]"
@@ -1388,13 +1418,24 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_ann (LamOpen ann)
         (pr_pre_sep_list "| " (pr_clause aux)) cs
         pr_ann (LamNode ann)
+    | ExLam (_, [One _, [], Hole (Cases _, _)], _) ->
+      fprintf ppf "@[<2>(efunction@ ?)@]"
     | ExLam (_, cs, _) ->
       fprintf ppf "@[<0>(efunction@ %a)@]"
         (pr_pre_sep_list "| " (pr_clause aux)) cs
-    | App (Lam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+    | App (Lam (_, [One _, [], Hole (Cases whole, _)], _), e, loc)
+      when whole = loc ->
       fprintf ppf "@[<2>(match@ %a@ with@ ?)@]" aux e
-    | App (ExLam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+    | App (ExLam (_, [One _, [], Hole (Cases whole, _)], _), e, loc)
+      when whole = loc ->
       fprintf ppf "@[<2>(ematch@ %a@ with@ ?)@]" aux e
+    | App ((Lam (_, [One _, [], Hole (Cases _, _)], _)
+           | ExLam (_, [One _, [], Hole (Cases _, _)], _)), _, _) as exp ->
+      (* Keep applied [(function ?) arg] and [(efunction ?) arg] distinct
+         from explicit [match]/[ematch] splits and [let] shorthands. *)
+      let fargs = collect_apps exp in
+      fprintf ppf "@[<2>%a@]"
+        (pr_sep_list "" (pr_one_expr pr_ann)) fargs
     | App (Lam (ann, [(v,[],body)], _), def, _) ->
       fprintf ppf "@[<0>let@ @[<4>%a%a%a@] =@ @[<2>%a@]@ in@ @[<0>%a@]@]"
         pr_ann (LetInOpen ann)
@@ -2051,9 +2092,14 @@ let annot_item_name_loc = function
   | IValConstr (_, tag, _, _, _, _, _, _, loc) -> cns_str tag, loc
 
 let check_source_sorts items =
+  let declared_types = Hashtbl.create 32 in
   let declared = Hashtbl.create 32 in
   let lookup = index_sorts (List.filter_map (function
-      | TypConstr (_, name, sorts, _) | PrimTyp (_, name, sorts, _, _) ->
+      | TypConstr (_, name, sorts, loc) ->
+        declare_type ~prim:false declared_types name loc ();
+        Some (name, sorts)
+      | PrimTyp (_, name, sorts, _, loc) ->
+        declare_type ~prim:true declared_types name loc ();
         Some (name, sorts)
       | _ -> None) items) in
   List.map (fun item ->
@@ -2697,8 +2743,7 @@ let preserving_fresh_ids f =
   Fun.protect ~finally:(fun () -> fresh_var_id := saved) f
 
 let parser_more_items = ref []
-let parser_unary_typs =
-  Hashtbl.create 15
+let parser_typ_constrs = Hashtbl.create 15
 let parser_val_constrs = Hashtbl.create 31
 let parser_last_typ = ref 0
 let parser_last_num = ref 0
@@ -2720,8 +2765,6 @@ let reset_user_constructors () =
   Hashtbl.replace sigma (CNam "False") ([], [], [], booltype, [])
 
 let setup_builtins () =
-  Hashtbl.replace parser_unary_typs "Num" ();
-  Hashtbl.replace parser_unary_typs "Integer" ();
   reset_user_constructors ()
 
 let () = setup_builtins ()
@@ -2731,7 +2774,7 @@ let reset_state () =
   predvar_id := 0; Hashtbl.clear sigma; Hashtbl.clear ex_type_chi;
   fresh_var_id := 0;
   parser_more_items := [];
-  Hashtbl.clear parser_unary_typs;
+  Hashtbl.clear parser_typ_constrs;
   Hashtbl.clear parser_val_constrs;
   Hashtbl.clear registered_notex_vars;
   parser_last_typ := 0;

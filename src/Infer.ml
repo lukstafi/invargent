@@ -2424,8 +2424,16 @@ let shadowed_builtin_scalars (prog : program) =
       | _ -> acc)
     CNames.empty prog
 
+let check_type_declarations (prog : program) =
+  let declared_types = Hashtbl.create 32 in
+  List.iter (function
+      | _, TypConstr (_, name, _, lc) -> declare_type ~prim:false declared_types name lc ()
+      | _, PrimTyp (_, name, _, _, lc) -> declare_type ~prim:true declared_types name lc ()
+      | _ -> ()) prog
+
 let infer_prog_mockup (prog : program) =
   reset_user_constructors ();
+  check_type_declarations prog;
   let declared = Hashtbl.create 32 in
   let family_counts = family_constructor_counts prog in
   let assertion_goals = No_assertion_goals in
@@ -6774,6 +6782,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
   let has_index_sorts = program_has_index_sorts prog in
   let run_with accept on_commit =
     reset_user_constructors ();
+    check_type_declarations prog;
     let declared = Hashtbl.create 32 in
     let family_counts = family_constructor_counts prog in
     let shadowed_scalars = shadowed_builtin_scalars prog in

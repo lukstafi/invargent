@@ -1747,14 +1747,8 @@ let at_zero = f 0
         assert_answer_fails "strengthened flexible f (1 <= n)" (strengthen_f_guard 1 flex_annot));
 
     "#545: Horn locates NumDefs.Projection_limit Expansion at the item without touching output file" >:: (fun () ->
-        let make_prod p1 p2 n =
-          let vs1 = List.init n (Printf.sprintf "%s%d" p1)
-          and vs2 = List.init n (Printf.sprintf "%s%d" p2) in
-          vs1, vs2,
-          String.concat ", " (vs1 @ vs2),
-          Printf.sprintf "(%s) * (%s)" (String.concat " + " vs1) (String.concat " + " vs2) in
-        let _, _, rat_vars, rat_prod = make_prod "x" "y" 65 in
-        let ns, ms, int_vars, int_prod = make_prod "n" "m" 65 in
+        let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
+        let ns, ms, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in
         let expected name =
           NumDefs.solver_size_limit_msg NumDefs.Expansion ^ " in the definition of " ^ name in
         let assert_located label name line f =
@@ -1778,11 +1772,12 @@ let at_zero = f 0
             "\nlet rec large_int : ∀%s. Integer (%s) → Integer (%s) = fun v -> v"
             int_vars int_prod int_prod) in
         (* 2. Post-reject_nonlinear_rational path: each written atom has <= 66
-              monomials, so reject_nonlinear_rational passes, and Checker.one_point
-              substitutes n and m into 0 <= n * m during Horn.clauses before SMT
-              translation expands the 65x65 product. *)
+              monomials and simplifies to an integer polynomial, so
+              reject_nonlinear_rational passes; Checker.one_point then
+              substitutes n and m into 0 <= (1/2) * (n * m + n * m) during
+              Horn.clauses before SMT exact scaling expands the 65x65 product. *)
         let late_annot = CheckerTest.annotated (Printf.sprintf
-            "\nlet rec late_expand : ∀n, m, %s[n = %s ∧ m = %s ∧ 0 ≤ n * m]. Integer n → Integer m → () = fun _ _ -> assert false"
+            "\nlet rec late_expand : ∀n, m, %s[n = %s ∧ m = %s ∧ 0 ≤ (1/2) * (n * m + n * m)]. Integer n → Integer m → () = fun _ _ -> assert false"
             int_vars (String.concat " + " ns) (String.concat " + " ms)) in
         (* 3. Invariant-derivation path: two disjoint 46x46 (= 2,116-monomial)
               integer products in IValConstr result indices each fit the cap in

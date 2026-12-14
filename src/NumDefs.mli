@@ -71,6 +71,10 @@ val fold_product : ('a -> term -> 'a option) -> 'a -> term -> 'a option
 (** Greatest rational that divides a nonzero polynomial to integer coefficients. *)
 val poly_content : poly -> Num.num
 val integer_poly : poly -> bool
+(** Syntactic integrality check: every leaf has denominator [1] and every
+    variable has [Int_sort]. Sound without expanding products; fractional
+    terms that simplify to integers return [false]. *)
+val integer_summands : term -> bool
 val is_nonlinear_poly : poly -> bool
 (** Exact nonlinearity check. A product's degree is read from its factors
     without expanding it, and degree-at-most-1 summands are dropped before
