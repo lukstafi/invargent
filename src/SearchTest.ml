@@ -1566,6 +1566,104 @@ let check_half : ∀x. Num x → Bool = fun x ->
        | Some (Some (_, [TCons (t, [TVar _])])) when t = tuple -> ()
        | _ -> assert_failure "expected round 2 premise to re-stamp shrunk 1-tuple"));
 
+  "Search.finish recursively unwraps nested Extype parameter tuples (#652)" >:: (fun () ->
+      let open Defs in
+      let open Terms in
+      Terms.reset_state ();
+      Hashtbl.replace sigma (Extype 1)
+        ([delta; delta'], [PredVarB (1, tdelta, tdelta', dummy_loc)],
+         [tdelta], Extype 1, [delta']);
+      Hashtbl.replace sigma (Extype 2)
+        ([delta; delta'], [PredVarB (2, tdelta, tdelta', dummy_loc)],
+         [tdelta], Extype 2, [delta']);
+      let b_fn = VNam (Type_sort, "b_fn") in
+      let b_pc1_neg = VNam (Type_sort, "b_pc1_neg") in
+      let b_pc1_pos = VNam (Type_sort, "b_pc1_pos") in
+      let p1_neg = VNam (Type_sort, "p1_neg") in
+      let p1_pos = VNam (Type_sort, "p1_pos") in
+      let a1 = VNam (Type_sort, "a1") in
+      let b_pc2_neg = VNam (Type_sort, "b_pc2_neg") in
+      let b_pc2_pos = VNam (Type_sort, "b_pc2_pos") in
+      let p2_neg = VNam (Type_sort, "p2_neg") in
+      let p2_pos = VNam (Type_sort, "p2_pos") in
+      let a2 = VNam (Type_sort, "a2") in
+      let t_cb = VNam (Type_sort, "t_cb") in
+      let t_x = VNam (Type_sort, "t_x") in
+      let t_y = VNam (Type_sort, "t_y") in
+      let t_r1 = VNam (Type_sort, "t_r1") in
+      let t_r2 = VNam (Type_sort, "t_r2") in
+      let t_init = VNam (Type_sort, "t_init") in
+      let q_mock = {
+        empty_q with
+        uni_v = (fun v -> v = b_fn || v = b_pc1_neg || v = b_pc2_neg);
+        upward_of = (fun v1 v2 ->
+            (v2 = a1 && v1 = t_cb) || (v2 = a2 && (v1 = t_x || v1 = t_y)));
+      } in
+      let brs = [
+        [PredVarU (3, TVar b_fn, dummy_loc);
+         PredVarB (1, TVar b_pc1_neg, TVar p1_neg, dummy_loc);
+         PredVarB (2, TVar b_pc2_neg, TVar p2_neg, dummy_loc)],
+        [PredVarB (1, TVar b_pc1_pos, TVar p1_pos, dummy_loc);
+         PredVarU (1, TVar a1, dummy_loc);
+         PredVarB (2, TVar b_pc2_pos, TVar p2_pos, dummy_loc);
+         PredVarU (2, TVar a2, dummy_loc)];
+      ] in
+      let module Mock_host = struct
+        include Default_unit_host
+        let disjelim ~settings:_ _ ?previous_type:_ ~previous:_ ~bvs:_
+            ~param_bvs:_ ~up_of_anchor ~do_num:_ ~guess:_ ~initstep:_
+            ~residuum:_ _ =
+          if up_of_anchor t_cb then
+            Ok (false, [],
+                ([t_r1], [Eqty (tdelta, TCons (tuple, [TVar t_r1; TVar t_cb]), dummy_loc)]),
+                [])
+          else
+            Ok (false, [],
+                ([t_r2], [Eqty (tdelta, TCons (tuple, [TVar t_r2; TVar t_x; TVar t_y]), dummy_loc)]),
+                [])
+        let abd ~settings:_ ~sort_negatives:_ ~call_inputs:_ _
+            ({round; _} : Sort.abd_call) ~discard:_ _ _ =
+          let ans =
+            if round = 0 then
+              [Eqty (TVar b_fn,
+                     Fun (TVar t_x, Fun (TVar t_y, TCons (Extype 1, [TVar t_init]))),
+                     dummy_loc)]
+            else if round = 1 then
+              [Eqty (TVar t_cb,
+                     Fun (ty_unit, TCons (Extype 2, [TCons (tuple, [TVar t_x; TVar t_y])])),
+                     dummy_loc)]
+            else [] in
+          Ok ((VarSet.empty, VarMap.empty, ([], ans)), empty_solver_flags)
+      end in
+      let module S = Search.Make (Empty_sorts) (Mock_host) in
+      let settings = { Settings.default with budget = 5 } in
+      let session =
+        S.prepare ~settings ~check_only:[] ~arms:[]
+          q_mock [1, dummy_loc; 2, dummy_loc] (Hashtbl.create 1) brs in
+      match S.solve session () with
+      | Error (f, _) ->
+        assert_failure ("expected nested Extype solve to succeed, got: " ^
+                        Printexc.to_string f.exn)
+      | Ok res ->
+        let _, phi = List.assoc 3 res.sol in
+        let rec has_wrapped_tuple = function
+          | TCons (Extype _, [TCons (t, _)]) when t = tuple -> true
+          | TCons (_, args) -> List.exists has_wrapped_tuple args
+          | Fun (t1, t2) -> has_wrapped_tuple t1 || has_wrapped_tuple t2
+          | TVar _ | Alien _ -> false in
+        assert_bool "exported solution must not retain wrapped Extype tuples"
+          (not (List.exists (function
+               | Eqty (t1, t2, _) -> has_wrapped_tuple t1 || has_wrapped_tuple t2
+               | _ -> false) phi));
+        let has_unwrapped_nested =
+          List.exists (function
+              | Eqty (TVar v, Fun (_, Fun (_, TCons (Extype 1, [Fun (_, TCons (Extype 2, [TVar _; TVar _]))]))), _)
+              | Eqty (Fun (_, Fun (_, TCons (Extype 1, [Fun (_, TCons (Extype 2, [TVar _; TVar _]))]))), TVar v, _)
+                when v = delta -> true
+              | _ -> false) phi in
+        assert_bool "expected outer Extype 1 to contain unwrapped 2-param Extype 2"
+          has_unwrapped_nested);
+
   "TermHost.abd ~call_inputs rejects conflicting sample" >:: (fun () ->
       let open Defs in
       let open Terms in

@@ -440,7 +440,9 @@ let must_decide = [
   "affine_quarters";
   "moving_interval_guard"; "moving_native_menu"; "matrix_flatten"; "lattice_guard";
   "avl_tree_merge3_annotated"; "binary_plus_harder_annotated";
-  "non_pointwise_fd_comp_harder_annotated"; "liquid_bsearch2_harder4_annotated";
+  "non_pointwise_fd_comp_harder_annotated";
+  "liquid_bsearch2_harder4"; "liquid_bsearch2_harder4_exact";
+  "liquid_bsearch2_harder4_annotated";
   "liquid_simplex_step_3_annotated"; "liquid_simplex_step_4_annotated";
   "liquid_gauss_rowMax_annotated"; "liquid_gauss_harder_annotated";
   "liquid_bsearch2_harder4_annotated_inplace"; "liquid_simplex_step_4_annotated_inplace";

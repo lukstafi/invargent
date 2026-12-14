@@ -1253,14 +1253,18 @@ module Make
           else s.q.op.Defs.cmp_v v1 v2 in
         { s.q.op with cmp_v } in
       let ans_sb, _ = MS.separate_subst ~bvs ~apply:false q_op ans_res in
-      let etys_sb = List.map (fun (ex_i, _) ->
-          let n = Extype ex_i in
-          n, (function
-              | [TCons (t, args)] when t = tuple -> TCons (n, args)
-              | targs -> TCons (n, targs))) s.new_ex_types in
+      let ex_ids = List.map fst s.new_ex_types in
+      let rec unwrap_exty = function
+        | TVar _ | Alien _ as t -> t
+        | Fun (t1, t2) -> Fun (unwrap_exty t1, unwrap_exty t2)
+        | TCons (Extype ex_i as n, [TCons (t, args)])
+          when t = tuple && List.mem ex_i ex_ids ->
+          TCons (n, List.map unwrap_exty args)
+        | TCons (n, args) ->
+          TCons (n, List.map unwrap_exty args) in
       let esb_formula = List.map (function
           | Eqty (t1, t2, lc) ->
-            Eqty (n_subst_typ etys_sb t1, n_subst_typ etys_sb t2, lc)
+            Eqty (unwrap_exty t1, unwrap_exty t2, lc)
           | a -> a) in
       let ans_res = esb_formula ans_res in
       let sol_out =
@@ -1288,8 +1292,8 @@ module Make
                 v2, (TVar v, lc)
               | sv -> sv) (varmap_to_assoc sb) in
           let sb = varmap_of_assoc sb in
-          let rty = subst_typ sb ty
-          and rphi = subst_formula sb rphi in
+          let rty = unwrap_exty (subst_typ sb ty)
+          and rphi = esb_formula (subst_formula sb rphi) in
           let pvs =
             try
               match fst (VarMap.find delta' sb) with
