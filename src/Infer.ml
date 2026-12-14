@@ -1254,13 +1254,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         (* An unapplied lambda body is not evaluated at the enclosing call or
            constructor site; its holes are handled when invoked or deferred. *)
         (direct, per_arm, crossed) in
-  (* Follow sequencing and inner attachment wrappers on the operator so an
-     outer application still targets argument holes of a curried call returned
-     by [e1; e2], without pulling discarded sequence prefixes into the spine. *)
   let rec spine_args acc oe =
     match oe.oe_kind with
     | Oe_app (e1, e2) -> spine_args (e2 :: acc) e1
-    | Oe_seq (_, Some ret) | Oe_attach (_, _, _, ret) -> spine_args acc ret
     | _ -> acc in
   let split_arg_list arg_oes =
     List.fold_left (split_arg_holes []) ([], [], []) arg_oes in
@@ -1493,7 +1489,9 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | App (e1, e2, loc) ->
       let a = fresh_typ_var () in
       let ta = TVar a in
-      let is_progseq = match e1 with
+      let is_progseq =
+        not in_app_spine
+        && match e1 with
         | App (Var (f, _), _, _) -> is_unshadowed_progseq gamma f
         | _ -> false in
       (*[* Format.printf "constr_gen_expr: App=@\n%a@\n%!"
@@ -1522,9 +1520,12 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oe =
         match is_progseq, oe1.oe_kind with
         | true, Oe_app (head, a1) ->
-          (* Unshadowed [e1; e2] carries no precondition; lowering it to
-             [Oe_seq] avoids pushing an [Oe_arg_scope] frame while keeping the
-             head's type-link constraint for any enclosing attachment. *)
+          (* Non-operator unshadowed [e1; e2] carries no precondition; lowering
+             it to [Oe_seq] avoids pushing an [Oe_arg_scope] frame while keeping
+             the head's type-link constraint for any enclosing attachment.
+             Operator-position [(e1; f) x] keeps the fail-closed [App] cutoff so
+             remaining spine arguments cannot bypass attachment targets returned
+             through the sequence. *)
           mk_oe (Oe_seq ([head; a1], Some oe2))
         | _ ->
           let oe = mk_oe (Oe_app (oe1, oe2)) in
