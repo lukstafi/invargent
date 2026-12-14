@@ -1,9 +1,9 @@
 # Two compatible input-only implications
 
-[The FSCD appendix](../../../jca/paper/sections/appendix.tex#L674) sketches a
-reduction from a torus of side 2ⁿ. The input gives the low bits first.
-An array for the whole board has depth 2n. The compiler writes equations
-about that array without spelling out its leaves.
+[The FSCD appendix](../../../jca/paper/sections/appendix.tex) (`app:tiling`)
+gives the reduction from a torus of side 2ⁿ. The input gives the low bits
+first. An array for the whole board has depth 2n. The compiler writes
+equations about that array without spelling out its leaves.
 
 From `lean/` run
 
@@ -12,9 +12,15 @@ lake build JCA.Tiling
 lake env lean JCA/Tiling/Smoke.lean
 ```
 
-The second command exercises the executable compiler at widths 0, 1 and
-2. [Smoke.lean](Smoke.lean) gives a small example of defining decidable
-adjacency and passing a list covering the tiles.
+The second command runs the executable `#guard` checks on `Torus.run`
+(counts at widths 0, 1 and 2, exact second-pin equations in `J.C true`
+and their absence from `J.C false`, and vertical carry-class start
+equations reading `board (Fin.last 1)`) together with specification
+controls through `Torus.run_iff` for horizontal adjacency (`blocked`,
+including the one-cell self-edge at width 0), vertical adjacency
+(`verticalBlocked`), and width-1 wraparound plus initial-word pins
+(`wrapWord`). [Smoke.lean](Smoke.lean) also shows how to supply decidable
+adjacency and a covering tile list.
 
 ## Main results
 
@@ -35,8 +41,13 @@ coordinates. The grid function can take arbitrary values off that domain.
 The equivalence includes the one-cell torus.
 
 `Torus.run_eq` identifies the executable compiler with `Torus.compile`,
-the version for which Lean can use classical decisions. Thus the following
-results apply to both.
+the version for which Lean can use classical decisions. Thus `Torus.sizes`,
+`Torus.compatible`, `Torus.shallow` and `Torus.promise` transfer from
+`Torus.compile` to `Torus.run`. The theorems stated for an arbitrary
+`J : (net n D).Index (Fact n D)` (`Torus.prefix_iff`, `Torus.supplied`,
+`Torus.branching`, `Torus.branching_data`, `Torus.branching_promise`,
+`Net.Index.shallow_D` and `Torus.shallow_C`) apply to `Torus.run`
+directly.
 
 * `Torus.sizes` bounds the number of variables and the lengths of both
   rows by explicit polynomials in n, the word length and the tile count.
@@ -121,6 +132,52 @@ one at a different height. [Subterms.lean](Diagonal/Subterms.lean)
 shows why these distinct subtrees already occur in the answer pattern.
 The shape test restricts each generator to an atomic storage image,
 so substitution cannot introduce a subtree that distinguishes two columns.
+
+## Declaration map
+
+All names below are in `JCA.Tiling` unless qualified.
+
+| Paper step | File and declarations |
+| --- | --- |
+| Arbitrary answer and prefix | [Presentation.lean](../Presentation.lean) — `JCA.HasPrefixAnswer`, `JCA.prefix_patterns` |
+| Finite equation lists | [Syntax.lean](Syntax.lean) — `Net.Index.premiseEq`, `Net.Index.conclusionEq`, `Net.Index.factEq`, `Net.Index.D`, `Net.Index.C`, `Net.Index.holds_D`, `Net.Index.holds_C` |
+| Observation table and typing | [Ports.lean](Ports.lean) — `Net.Input`, `Net.permits`, `Net.view`, `Net.classify`, `Net.shape`; [round-46-probes.lean](../../../jca/agent-collab/round-46-probes.lean) — `TwoObservations.one_probe`, `TwoObservations.intersect_probes`, `TwoObservations.twins` |
+| Genuine substitutions | [Maps.lean](Maps.lean) — `Net.port_forced`, `Net.forced`, `Net.compose_move`, `Net.genuine` |
+| Generic observations | [Rows.lean](Rows.lean) — `separate`, `Net.rule`, `Net.premise_iff`, `Net.instantiate`, `Net.relevant_iff` |
+| Typed arrays and reconstruction | [Reduction.lean](Reduction.lean) — `Net.Tests.typed`, `Net.Tests.maps`, `Net.Tests.arrays`, `Net.Arrays.tests`, `Net.reduction` |
+| Compatibility and specialization | [Compatible.lean](Compatible.lean) — `Net.Ranks.input`, `Net.Ranks.compatible`, `Net.Tuple.freeze`, `Net.Tuple.strategy`, `Net.compatible_iff` |
+| Reading addresses | [Arrays.lean](Arrays.lean) — `Net.Arrays.values`, `Net.pointwise`, `Net.siblings` |
+| Board, paths and facts | [Instance.lean](Instance.lean) — `Torus.Request.path`, `Torus.net`, `Torus.ranks`, `Torus.Fact`, `Torus.holds_iff` |
+| Decoding and construction | [Equivalence.lean](Equivalence.lean) — `Torus.Glued.final`, `Torus.endpoint`, `Torus.recover`, `Torus.supply`, `Torus.arrays_iff` |
+| Increment and wraparound | [Torus.lean](Torus.lean) — `Domino.Tiled`, `Carry.cover`, `Carry.step`, `Layout.rotated`, `Layout.neighbor`, `Layout.tiled`, `Domino.Tiled.layout` |
+| Quantified instance | [Prefix.lean](Prefix.lean) — `Net.Index.to_tuple`, `Net.Index.make`, `Net.Index.prefix_iff`, `Torus.prefix_iff` |
+| Executable compiler and size | [Enumeration.lean](Enumeration.lean), [Compiler.lean](Compiler.lean), [Shallow.lean](Shallow.lean) — `Torus.run`, `Torus.run_eq`, `Torus.run_iff`, `Torus.sizes`, `Torus.compatible`, `Torus.shallow`, `Net.Index.shallow_D`, `Torus.shallow_C` |
+| Signature, public row and promise | [Signatures.lean](Signatures.lean), [Public.lean](Public.lean), [Promise.lean](Promise.lean), [PaddedPromise.lean](PaddedPromise.lean) — `Torus.branching`, `Torus.branching_data`, `Torus.supplied`, `Torus.height_le`, `Torus.Rich`, `Torus.promise`, `Torus.branching_promise` |
+| Separate solution-size family | [Blocks.lean](Diagonal/Blocks.lean), [Positive.lean](Diagonal/Positive.lean), [Lower.lean](Diagonal/Lower.lean) — `Diagonal.Extra`, `Diagonal.family`, `Diagonal.size`, `Diagonal.exponential` |
+
+## Comparison with the historical scripts and enumeration details
+
+The equivalence `Torus.prefix_iff` depends only on the index families
+`Net.Input`, `Net.Out` and `Fact`, not on list order. `Torus.run` fixes
+one finite enumeration (`Enumeration.lean`) and introduces a few
+bookkeeping details that do not change answer existence:
+
+* `locate` in [Syntax.lean](Syntax.lean) selects the first occurrence in
+  a `Cover`. If a caller passes a tile list with duplicates, the extra
+  entries add unused coordinates and repeated equations without changing
+  `HasPrefixAnswer`.
+* `Torus.sizes` bounds `check` inputs coarsely by `shapes * 2 * pigments`
+  because `Bounded.restrict` retains the unfiltered list length; `run`
+  emits only permitted `(k, j, c)` triples.
+* `Torus.net` allocates per-request cut chains, source-specific pair
+  colors, occurrence-specific private colors, raw names for all candidate
+  pairs, explicit identity equations (`x = x`, `Y_{k,0} = Y_{k,0}`), and
+  the `4(n+1)` spare `Target.block` arrays reused by `Diagonal.family`.
+  The historical scripts `jca/agent-collab/round-45-tiling.py` and
+  `round-46-two-observations.py` share prefix cuts in a trie, share
+  direction pair alphabets, and omit identity equations and spare blocks;
+  their test runs give independent evidence for the construction, while
+  `Torus.run_iff` applies to `Torus.run` itself.
 
 ## Scope
 

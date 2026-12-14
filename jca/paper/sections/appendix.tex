@@ -671,39 +671,433 @@ The equivalence with the sentence follows, because the sentence implies the
 checks.
 \end{proof}
 
-\subparagraph*{Outline of the lower bound in \cref{cor:compatible}.}
+\subsection{Lower bound in
+  \texorpdfstring{\cref{cor:compatible}}{the compatible-premises corollary}:
+  the tiling instance and converse}
 
-The source is the tiling of a torus of side $2^n$ with a prescribed initial
-word, for a fixed tile set, which is \NEXP-hard~\cite{Tobies00}. An
-\emph{array} of depth $d$ over an alphabet is a perfect binary tree of depth
-$d$ whose leaves are inputs that name the letters. An output holds each
-array. A board is an array of depth $2n$ over the tiles. Three leaf
-substitutions on arrays of pairs express that one array is another with its
-last address bit moved to the front. After $n$ such rotations the board is
-indexed by rows first. Horizontal and vertical neighbours are then compared
-by polynomially many equations between subtrees at written address
-prefixes, using arrays over the legal pairs of tiles.
+\subparagraph*{Source problem and written input.}
+An instance of torus tiling consists of a finite tile set $B$ of size
+$k = |B|$ (listed without duplicates), directed compatibility relations
+$H, V \subseteq B \times B$, an initial word $w = (w_0,\ldots,w_{m-1}) \in B^m$,
+and a bit width $n \in \mathbb{N}$ written in unary for a torus of side $2^n$.
+Coordinates are bitstrings in $\{0,1\}^n$ with the least significant bit first.
+Define $\mathrm{inc} : \{0,1\}^* \to \{0,1\}^*$ by
+$\mathrm{inc}(\varepsilon) = \varepsilon$, $\mathrm{inc}(0u) = 1u$ and
+$\mathrm{inc}(1u) = 0\,\mathrm{inc}(u)$; the final carry is discarded, so
+$\mathrm{inc}(1^n) = 0^n$ gives wraparound. Put $a_0 = 0^n$ and
+$a_{i+1} = \mathrm{inc}(a_i)$. A \emph{tiling} is a map $G : \{0,1\}^n \times \{0,1\}^n \to B$ such that
+\[
+  H\bigl(G(x,y),\, G(\mathrm{inc}(x), y)\bigr)
+  \quad\text{and}\quad
+  V\bigl(G(x,y),\, G(x, \mathrm{inc}(y))\bigr)
+\]
+hold for all $x,y \in \{0,1\}^n$, and $G(a_i, 0^n) = w_i$ holds for all
+$0 \le i < m$.
+Write $\mathrm{legal}_0 = H$, $\mathrm{legal}_1 = V$, $\mathrm{stage}(0) = 0$,
+and $\mathrm{stage}(1) = n$. The ordinary initial-word problem takes
+$m \le 2^n$; the reduction equivalence below holds for every
+$n, m \in \mathbb{N}$, including the one-cell torus $n = 0$ (where
+$\mathrm{inc}(\varepsilon) = \varepsilon$ checks a self-edge in each direction)
+and overlong words $m > 2^n$ (where $a_i$ wraps modulo $2^n$).
 
-A direct encoding uses one implication per kind of leaf substitution and
-two for checking shapes, with jointly satisfiable input-only premises. To
-use two implications, every input is given two prescribed values, one per
-premise. Stored arrays live in the second observation. Each occurrence of a
-substitution has a private array of colours in the first observation, with
-a \emph{copy} input and a \emph{map} input per letter that share the first
-observation and differ in the second. The shape of each array is checked by
-two independent probes of doubling registers in the premise where the array
-is not stored. \todo{write out the port table and the proof that every map
-is genuine}
+\subparagraph*{The array network.}
+Put $d = 2n$. Every $x \in \{0,1\}^n$ either has a first $0$ bit or equals
+$1^n$. Accordingly define the $n+1$ \emph{carry classes} $\mathrm{Carry}(n)$:
+for each $0 \le r < n$, class $c_r$ has prefix pair
+$\mathrm{path}(c_r, 0) = 1^r 0$ and $\mathrm{path}(c_r, 1) = 0^r 1$; the
+wraparound class $c_{\mathrm{wrap}}$ has $\mathrm{path}(c_{\mathrm{wrap}}, 0) = 1^n$
+and $\mathrm{path}(c_{\mathrm{wrap}}, 1) = 0^n$ (both empty when $n = 0$).
+Both paths of a class $c$ have the same length $|c| \le n$, every
+$x \in \{0,1\}^n$ factors uniquely as $\mathrm{path}(c,0)x'$, and
+$\mathrm{inc}(\mathrm{path}(c,0)x') = \mathrm{path}(c,1)x'$.
+
+Define the set $\mathrm{Request}(n,m)$ of subtree requests: an edge request
+$\mathrm{edge}(v,c,b)$ for each $v \in \{0,1\}$, $c \in \mathrm{Carry}(n)$, and
+$b \in \{0,1\}$, with path $p(q) = \mathrm{path}(c,b)$ on stage
+$s(q) = \mathrm{stage}(v)$; and a letter request $\mathrm{letter}(i)$ for each
+$0 \le i < m$, with path $p(q) = a_i 0^n$ on stage $s(q) = 0$. Note
+$|p(q)| \le d$ for every request $q$.
+
+We work first over one binary symbol $f$ and one constant $a$. An array of
+depth $r$ over an alphabet is a perfect binary tree of depth $r$ whose leaves
+are raw input names for that alphabet. Each array identifier $k \in \mathrm{Id}$
+has a storage row $\mathrm{side}(k) \in \{0,1\}$ and a depth $d_k$:
+\begin{itemize}
+\item \emph{Sources} ($\mathrm{side} = 1$): a rotation source $\mathrm{rot}(j)$
+  for each $0 \le j < n$ (depth $d-1$, allowed pairs $B \times B$), and an
+  adjacency source $\mathrm{adj}(v,c)$ for each $v \in \{0,1\}$ and
+  $c \in \mathrm{Carry}(n)$ (depth $d - |c|$, allowed pairs $\mathrm{legal}_v$).
+  When $n = 0$ no rotation source exists, so $d-1$ never underflows.
+\item \emph{Targets} ($\mathrm{side} = 1$, each tagged with a stage alphabet
+  $\alpha(t) \in \{0,\ldots,n\}$ over $B$): boards $\mathrm{board}(j)$
+  ($0 \le j \le n$, stage $j$, depth $d$); halves $\mathrm{half}(j,b)$
+  ($0 \le j < n$, $b \in \{0,1\}$, stage $j+1$, depth $d-1$); for each
+  $q \in \mathrm{Request}(n,m)$, cuts $\mathrm{cut}(q,i)$ ($0 \le i \le |p(q)|$,
+  depth $d-i$) and siblings $\mathrm{sib}(q,i)$ ($0 \le i < |p(q)|$, depth
+  $d-i-1$), all in stage $s(q)$ (write $\mathrm{final}(q) = \mathrm{cut}(q,|p(q)|)$);
+  and $4(n+1)$ spare targets $\mathrm{block}(b_1,b_2,r)$ ($b_1,b_2 \in \{0,1\}$,
+  $0 \le r \le n$, stage $n$, depth $r$), which receive shape checks and no
+  structural equations here so that the diagonal extension below shares the
+  same network.
+\item \emph{Links and private arrays} ($\mathrm{side} = 0$): let
+  $\mathrm{sel}_0(u,v) = u$ and $\mathrm{sel}_1(u,v) = v$. The link set
+  $\mathrm{Link}(n)$ consists of $\mathrm{expand}(j)$ from $\mathrm{rot}(j)$ to
+  $\mathrm{board}(j)$ with image $(u,v) \mapsto \mathrm{pair}(u,v)$;
+  $\mathrm{proj}(j,b)$ from $\mathrm{rot}(j)$ to $\mathrm{half}(j,b)$ with
+  image $(u,v) \mapsto \mathrm{one}(\mathrm{sel}_b(u,v))$; and
+  $\mathrm{cmp}(v,c,b)$ from $\mathrm{adj}(v,c)$ to
+  $\mathrm{final}(\mathrm{edge}(v,c,b))$ with image
+  $(u,v) \mapsto \mathrm{one}(\mathrm{sel}_b(u,v))$. Each link $e$ has a
+  private array $\mathrm{priv}(e)$ of the same depth and allowed pairs as
+  $\mathrm{source}(e)$. Put $\mathrm{dest}(e,0) = \mathrm{source}(e)$ and
+  $\mathrm{dest}(e,1) = \mathrm{target}(e)$.
+\end{itemize}
+
+\subparagraph*{The two implications.}
+Introduce disjointly tagged \emph{colours} $\mathrm{Ink}$: $\mathrm{src}(s,a)$
+for $s \in \mathrm{Source}$ and $a \in B^2$; $\mathrm{tgt}(c,x)$ for
+$c \in \{0,\ldots,n\}$ and $x \in B$; and $\mathrm{prv}(e,a)$ for
+$e \in \mathrm{Link}$ and $a \in B^2$. Array $k$ \emph{permits} colour
+$\gamma$ when $k = \mathrm{source}(s)$ and $\gamma = \mathrm{src}(s,a)$ with
+$a$ allowed at $s$; when $k = \mathrm{target}(t)$ and
+$\gamma = \mathrm{tgt}(\alpha(t),x)$; or when $k = \mathrm{priv}(e)$ and
+$\gamma = \mathrm{prv}(e,a)$ with $a$ allowed at $\mathrm{source}(e)$.
+
+The quantifier prefix is $\forall H\,\exists Y$. The universal inputs $H$ form
+four disjoint families:
+\begin{enumerate}
+\item $\mathrm{raw}(\gamma)$ for every $\gamma \in \mathrm{Ink}$ (including
+  pairs not allowed at $s$ or $e$);
+\item registers $\mathrm{reg}(k,j,r)$ for $k \in \mathrm{Id}$,
+  $j \in \{0,1\}$, and $0 \le r \le d_k$ (write $M_{k,j} = \mathrm{reg}(k,j,0)$
+  for the probe marker and $F_{k,j} = \mathrm{reg}(k,j,d_k)$ for the final
+  register);
+\item check ports $\mathrm{chk}(k,j,\gamma)$ for $k \in \mathrm{Id}$,
+  $j \in \{0,1\}$, and $\gamma \in \mathrm{Ink}$ permitted by $k$;
+\item transfer ports $\mathrm{tr}(e,a,b)$ for $e \in \mathrm{Link}$,
+  $a \in B^2$ allowed at $\mathrm{source}(e)$, and $b \in \{0,1\}$ ($b = 0$
+  copy, $b = 1$ map).
+\end{enumerate}
+For a link $e$ with target stage $c = \alpha(\mathrm{target}(e))$, write
+$\mathrm{img}(e,a) = \mathrm{raw}(\mathrm{tgt}(c,x))$ when the image of $a$ is
+$\mathrm{one}(x)$, and
+$\mathrm{img}(e,a) = f\bigl(\mathrm{raw}(\mathrm{tgt}(c,u)),\,
+\mathrm{raw}(\mathrm{tgt}(c,v))\bigr)$ when it is $\mathrm{pair}(u,v)$.
+
+Premise $D_\rho$ ($\rho \in \{0,1\}$) consists of one equation
+$h \doteq \mathrm{rule}_\rho(h)$ for each $h \in H$, where $\mathrm{rule}_\rho$
+is given by the table below (in rows $0$ and $1$, writing $s = \mathrm{side}(k)$
+and $\bar s = 1 - s$).
+\begin{center}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Input $h \in H$ & Row $0$ ($\mathrm{rule}_0(h)$) & Row $1$ ($\mathrm{rule}_1(h)$) \\
+\midrule
+$\mathrm{raw}(\gamma)$ & $\mathrm{raw}(\gamma)$ & $\mathrm{raw}(\gamma)$ \\
+$\mathrm{reg}(k,j,0)$ & $M_{k,j}$ & $M_{k,j}$ \\
+$\mathrm{reg}(k,j,r+1)$, $s = 1$ & $f(\mathrm{reg}(k,j,r),\mathrm{reg}(k,j,r))$ & $\mathrm{reg}(k,j,r+1)$ \\
+$\mathrm{reg}(k,j,r+1)$, $s = 0$ & $\mathrm{reg}(k,j,r+1)$ & $f(\mathrm{reg}(k,j,r),\mathrm{reg}(k,j,r))$ \\
+$\mathrm{chk}(k,j,\gamma)$, $s = 1$ & $M_{k,j}$ & $\mathrm{raw}(\gamma)$ \\
+$\mathrm{chk}(k,j,\gamma)$, $s = 0$ & $\mathrm{raw}(\gamma)$ & $M_{k,j}$ \\
+$\mathrm{tr}(e,a,0)$ & $\mathrm{raw}(\mathrm{prv}(e,a))$ & $\mathrm{raw}(\mathrm{src}(\mathrm{source}(e),a))$ \\
+$\mathrm{tr}(e,a,1)$ & $\mathrm{raw}(\mathrm{prv}(e,a))$ & $\mathrm{img}(e,a)$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The existential outputs $Y$ are $Y_{k,j}$ for $k \in \mathrm{Id}$,
+$j \in \{0,1\}$, and $Z_{e,b}$ for $e \in \mathrm{Link}$, $b \in \{0,1\}$.
+Conclusion $C_\rho$ contains, for every $k,j,e,b$,
+\[
+  Y_{k,j} \doteq
+  \begin{cases}
+    Y_{k,0} & \text{if } \rho = \mathrm{side}(k),\\
+    F_{k,j} & \text{if } \rho \ne \mathrm{side}(k),
+  \end{cases}
+  \qquad
+  Z_{e,b} \doteq
+  \begin{cases}
+    Y_{\mathrm{priv}(e),0} & \text{if } \rho = 0,\\
+    Y_{\mathrm{dest}(e,b),0} & \text{if } \rho = 1.
+  \end{cases}
+\]
+Conclusion $C_1$ also contains the structural equations below, where
+$\widehat t$ abbreviates $Y_{\mathrm{target}(t),0}$ and
+$\mathrm{child}(q,i,b)$ is $\mathrm{cut}(q,i+1)$ if $b = p(q)_i$ and
+$\mathrm{sib}(q,i)$ otherwise:
+\begin{align*}
+  \widehat{\mathrm{board}(j+1)} &\doteq f\bigl(\widehat{\mathrm{half}(j,0)},\,\widehat{\mathrm{half}(j,1)}\bigr) && (0 \le j < n),\\
+  \widehat{\mathrm{cut}(q,0)} &\doteq \widehat{\mathrm{board}(s(q))} && (q \in \mathrm{Request}(n,m)),\\
+  \widehat{\mathrm{cut}(q,i)} &\doteq f\bigl(\widehat{\mathrm{child}(q,i,0)},\,\widehat{\mathrm{child}(q,i,1)}\bigr) && (q \in \mathrm{Request}(n,m),\ 0 \le i < |p(q)|),\\
+  \widehat{\mathrm{final}(\mathrm{letter}(i))} &\doteq \mathrm{raw}(\mathrm{tgt}(0,w_i)) && (0 \le i < m).
+\end{align*}
+Both premises mention only $H$, and every equation in $D_0,D_1,C_0,C_1$ has
+depth at most one (each side is a variable or $f$ applied to two variables).
+The harmless identity equations $h \doteq h$ and $Y_{k,0} \doteq Y_{k,0}$ are
+kept so the equations match Lean's index families directly.
+
+\subparagraph*{Compatibility of the two premises.}
+Define $g_0 = a$ and $g_{r+1} = f(g_r, g_r)$. Assign a rank to each alphabet:
+stage-$c$ target colours have rank $c$; $\mathrm{rot}(j)$ has rank $j+1$;
+$\mathrm{adj}(v,c)$ has rank $\mathrm{stage}(v)$; and $\mathrm{priv}(e)$
+inherits the rank of $\mathrm{source}(e)$. Define a ground assignment $\eta$ on
+$H$ by $\eta(\mathrm{raw}(\gamma)) = g_{\mathrm{rank}(\gamma)}$,
+$\eta(\mathrm{reg}(k,j,r)) = g_{\mathrm{rank}(k)+r}$,
+$\eta(\mathrm{chk}(k,j,\gamma)) = g_{\mathrm{rank}(k)}$, and
+$\eta(\mathrm{tr}(e,a,b)) = g_{\mathrm{rank}(\mathrm{source}(e))}$. Every
+permitted colour of $k$ has rank $\mathrm{rank}(k)$, every register step
+satisfies $g_{\mathrm{rank}(k)+r+1} = f(g_{\mathrm{rank}(k)+r},
+g_{\mathrm{rank}(k)+r})$, projections preserve rank, and
+$\mathrm{expand}(j)$ maps rank $j+1$ to $f(g_j, g_j) = g_{j+1}$. Thus $\eta$
+satisfies $D_0$ and $D_1$ simultaneously, independently of $w$ and of whether a
+tiling exists.
+
+\subparagraph*{Written instance size versus solution size.}
+With $k = |B|$, the compiler's enumeration (\code{Torus.sizes}) bounds the cardinalities
+of requests, sources, links, targets, arrays, colours, inputs, outputs and
+structural equations by the explicit polynomials
+\begin{align*}
+  Q &= 4(n+1)+m, & S &= 3n+2, & E &= 7n+4, \\
+  T &= (n+1)+2n+Q(4n+1)+4(n+1), & A &= S+T+E, & P &= (S+E)k^2+(n+1)k, \\
+  I &= P+2A(2n+1)+2AP+2Ek^2, & O &= 2(A+E), & F &= n+Q+2nQ+m.
+\end{align*}
+There are at most $I+O$ variables, at most $I$ equations in each premise, at
+most $O$ in $C_0$, and at most $O+F$ in $C_1$. Every side has size at most
+three, so the written instance has polynomial size in $(n, m, k)$ even without
+subterm sharing. In contrast, every answer's board output has depth $2n$ and
+therefore $2^{2n}$ leaves as a tree; on the block-extended diagonal family
+(\code{Diagonal.exponential}) every fresh answer pattern has at least $2^{n+1}$
+distinct subterms even as a shared graph. Neither the board tree nor the
+compatibility witness is expanded in the input.
+
+\subparagraph*{From a tiling to an answer.}
+Given a tiling $G$, define $n+1$ rotated boards $W_0,\ldots,W_n$ of depth $d$
+by $W_j(u) = G(q_{<n}, q_{\ge n})$ where $q$ moves the first $j$ bits of $u$ to
+the end. Set $T_{\mathrm{board}(j)} = W_j$,
+$T_{\mathrm{half}(j,b)}(u) = W_{j+1}(bu)$,
+$T_{\mathrm{cut}(q,i)}(u) = W_{s(q)}(p(q)_{<i}u)$,
+$T_{\mathrm{sib}(q,i)}(u) = W_{s(q)}(p(q)_{<i}(\neg p(q)_i)u)$, and
+$T_{\mathrm{block}(b_1,b_2,r)}(u) = W_0(0^{2n})$. Set
+$S_{\mathrm{rot}(j)}(u) = (W_j(u0), W_j(u1))$ and
+$S_{\mathrm{adj}(v,c)}(u) = (W_{\mathrm{stage}(v)}(\mathrm{path}(c,0)u),
+W_{\mathrm{stage}(v)}(\mathrm{path}(c,1)u))$, which are legal pairs by the
+tiling conditions. Render each array $k$ as a perfect binary tree over its
+permitted raw colours, renaming source colours to $\mathrm{prv}(e,a)$ for
+$\mathrm{priv}(e)$. Obtain $o(Y_{k,j})$ from that tree by replacing each raw
+colour $\gamma$ with $\mathrm{chk}(k,j,\gamma)$, and obtain $o(Z_{e,b})$ from
+the source tree of $\mathrm{source}(e)$ by replacing each colour
+$\mathrm{src}(\mathrm{source}(e),a)$ with $\mathrm{tr}(e,a,b)$. Under the
+observation table, every equation of $C_0$ and $C_1$ becomes an identity under
+the premise unifiers; the assignment $\eta$ witnesses consistency for both
+rows.
+
+\subparagraph*{From an arbitrary answer to a tiling.}
+Assume an arbitrary \Jcaqp{} answer exists. We recover a tiling in five steps.
+
+\emph{1. Term strategy.} By \cref{lem:pattern,lem:prefix} the answer is
+presented by a tuple pattern $P$ whose universal coordinates are distinct bare
+parameters $p_h$ ($h \in H$). Specialize every remaining parameter to the
+constant $a$ and rename $p_h$ to $h$, giving output terms $o(y)$ over $H$. For
+any ground assignment $v$ to $H$, the parameter assignment sending $p_h \mapsto
+v(h)$ and all other parameters to $a$ agrees with $v$ on $H$ and evaluates each
+$y$ to $o(y)[v]$. Relevance therefore survives this specialization: whenever
+$v$ satisfies $D_\rho$, $(v, o[v])$ satisfies $C_\rho$. (This step uses only
+that inputs are distinct bare parameters; input-only premises are what preserve
+consistency through $\eta$.)
+
+\emph{2. Generic observations.} Define $\mathrm{perf}(t,0) = t$ and
+$\mathrm{perf}(t,r+1) = f(\mathrm{perf}(t,r), \mathrm{perf}(t,r))$. Let
+$\sigma_\rho : H \to \Tof{\{f,a\} \cup H}$ agree with $\mathrm{rule}_\rho$ on
+every input except registers on their test row $\rho \ne \mathrm{side}(k)$,
+where $\sigma_\rho(\mathrm{reg}(k,j,r)) = \mathrm{perf}(M_{k,j}, r)$. By
+induction on $r$, a ground assignment $v$ satisfies $D_\rho$ if and only if
+$v(h) = \sigma_\rho(h)[v]$ for every $h \in H$. Each $\sigma_\rho$ is
+idempotent ($\sigma_\rho(\sigma_\rho(h)) = \sigma_\rho(h)$), so $v \circ
+\sigma_\rho$ satisfies $D_\rho$ for every ground $v$. By relevance of $o$ and
+\cref{lem:unif}(2), every equation of $C_\rho$ holds as a syntactic identity
+after substituting $o$ and then $\sigma_\rho$.
+
+\emph{3. Port classification and two-probe typing.} Fix $k \in \mathrm{Id}$,
+put $s = \mathrm{side}(k)$ and $\bar s = 1 - s$, and write
+$\mathrm{stored}(k) = o(Y_{k,0})[\sigma_s]$. By Step~2, $C_{\bar s}$ gives
+$o(Y_{k,j})[\sigma_{\bar s}] = \mathrm{perf}(M_{k,j}, d_k)$ for $j \in \{0,1\}$,
+and $C_s$ gives $o(Y_{k,1})[\sigma_s] = \mathrm{stored}(k)$. We classify every
+input $h \in H$ satisfying $\sigma_{\bar s}(h) = \mathrm{perf}(M_{k,j}, r)$ for
+some $r \ge 0$:
+\begin{itemize}
+\item $h = \mathrm{raw}(\gamma)$: impossible, because $\sigma_{\bar s}(h) =
+  \mathrm{raw}(\gamma)$ is neither $M_{k,j}$ nor an $f$-node.
+\item $h = \mathrm{reg}(l,i,r')$: if $\mathrm{side}(l) = \bar s$, then
+  $\sigma_{\bar s}(h) = \mathrm{reg}(l,i,r')$, which could match
+  $\mathrm{perf}(M_{k,j}, r)$ only at $r = 0$ with $l = k$, contradicting
+  $\mathrm{side}(l) \ne \mathrm{side}(k)$. If $\mathrm{side}(l) = s$, then
+  $\sigma_{\bar s}(h) = \mathrm{perf}(M_{l,i}, r')$; injectivity of $f$ forces
+  $(l,i,r') = (k,j,r)$, and $\sigma_s(h) = \mathrm{reg}(k,j,r)$.
+\item $h = \mathrm{chk}(l,i,\gamma)$: if $\mathrm{side}(l) = \bar s$,
+  $\sigma_{\bar s}(h) = \mathrm{raw}(\gamma) \ne \mathrm{perf}(M_{k,j}, r)$.
+  If $\mathrm{side}(l) = s$, $\sigma_{\bar s}(h) = M_{l,i}$, forcing $r = 0$
+  and $(l,i) = (k,j)$, so $k$ permits $\gamma$ and $\sigma_s(h) =
+  \mathrm{raw}(\gamma)$.
+\item $h = \mathrm{tr}(e,a,b)$: $\sigma_{\bar s}(h)$ is either a single
+  $\mathrm{raw}$ leaf or (when $\bar s = 1$ and $b = 1$ on an expansion)
+  $f(\mathrm{raw}(\cdot), \mathrm{raw}(\cdot))$. Neither equals
+  $\mathrm{perf}(M_{k,j}, r)$: a $\mathrm{raw}$ leaf differs from $M_{k,j}$ and
+  from any $f$-node, and a fork of $\mathrm{raw}$ leaves cannot equal
+  $\mathrm{perf}(M_{k,j}, 0)$ (a leaf) or $\mathrm{perf}(M_{k,j}, r'+1)$
+  (whose left child is $\mathrm{perf}(M_{k,j}, r')$, never a $\mathrm{raw}$
+  leaf).
+\end{itemize}
+The constant $a$ also never equals $\mathrm{perf}(M_{k,j}, r)$. Induction on
+$o(Y_{k,j})$ shows that every branch of $o(Y_{k,j})[\sigma_s]$ ends either at
+depth $d_k$ in a raw colour permitted by $k$ or at depth $d_k - r$ in a private
+register $\mathrm{reg}(k,j,r)$. (One probe alone would allow the shortcut
+$o(Y_{k,j}) = F_{k,j}$.) Because $o(Y_{k,0})[\sigma_s] = o(Y_{k,1})[\sigma_s] =
+\mathrm{stored}(k)$ and the register sets for $j = 0$ and $j = 1$ are disjoint
+and disjoint from raw colours, structural induction on $\mathrm{stored}(k)$
+excludes every register. Hence $\mathrm{stored}(k)$ is a perfect binary tree of
+depth $d_k$ whose leaves are raw colours permitted by $k$ (including at depth
+$0$).
+
+\emph{4. Genuine maps.} Fix $e \in \mathrm{Link}(n)$ and $b \in \{0,1\}$, and
+set $t = o(Z_{e,b})$. By Step~2, $t[\sigma_0] = \mathrm{stored}(\mathrm{priv}(e))$
+and $t[\sigma_1] = \mathrm{stored}(\mathrm{dest}(e,b))$. By Step~3, every leaf
+of $t[\sigma_0]$ is a permitted colour of $\mathrm{priv}(e)$ and every leaf of
+$t[\sigma_1]$ is a permitted colour of $\mathrm{dest}(e,b)$. No constant $a$
+can occur in $t$, and we classify every input $h$ occurring in $t$:
+\begin{itemize}
+\item $h = \mathrm{raw}(\gamma)$: impossible, because $\sigma_0(h) =
+  \sigma_1(h) = \mathrm{raw}(\gamma)$, whereas $\mathrm{priv}(e)$ permits only
+  $\mathrm{prv}$ colours and $\mathrm{dest}(e,b)$ permits only $\mathrm{src}$
+  or $\mathrm{tgt}$ colours.
+\item $h = \mathrm{reg}(l,i,r)$: impossible, because $\sigma_0(h)$ has only
+  register leaves.
+\item $h = \mathrm{chk}(l,i,\gamma)$: impossible, because
+  $\sigma_{1-\mathrm{side}(l)}(h) = M_{l,i}$ is not a raw colour.
+\item $h = \mathrm{tr}(e',a,b')$: $\sigma_0(h) = \mathrm{raw}(\mathrm{prv}(e',a))$
+  forces $e' = e$ and $a$ allowed at $\mathrm{source}(e)$. On row $1$,
+  $b' = 0$ gives $\mathrm{raw}(\mathrm{src}(\mathrm{source}(e),a))$ (disallowed
+  at any target) while $b' = 1$ gives $\mathrm{img}(e,a)$ whose leaves are
+  $\mathrm{raw}(\mathrm{tgt}(\cdot))$ (disallowed at any source). Thus $b' = b$.
+\end{itemize}
+By induction on $t$, the term $t[\sigma_1]$ is obtained from
+$t[\sigma_0] = \mathrm{stored}(\mathrm{priv}(e))$ by replacing each leaf
+$\mathrm{raw}(\mathrm{prv}(e,a))$ with
+$\mathrm{raw}(\mathrm{src}(\mathrm{source}(e),a))$ when $b = 0$, and with
+$\mathrm{img}(e,a)$ when $b = 1$. Both $Z_{e,0}$ and $Z_{e,1}$ equal the same
+private array $\mathrm{stored}(\mathrm{priv}(e))$ in row $0$. Composing the
+two substitutions shows that $\mathrm{stored}(\mathrm{target}(e))$ comes from
+$\mathrm{stored}(\mathrm{source}(e))$ by replacing every leaf
+$\mathrm{raw}(\mathrm{src}(\mathrm{source}(e),a))$ with $\mathrm{img}(e,a)$.
+
+\emph{5. Rotations, adjacency, wraparound, and the initial word.} By Step~3,
+each typed array $\mathrm{stored}(\mathrm{target}(t))$ reads as a function
+$T_t : \{0,1\}^{d_t} \to B$ (left child $0$, right child $1$), and each
+$\mathrm{stored}(\mathrm{source}(s))$ reads as a function
+$S_s : \{0,1\}^{d_s} \to B \times B$ valued in the pairs allowed at $s$. Write
+$W_j = T_{\mathrm{board}(j)}$. For every $0 \le j < n$ and $u \in \{0,1\}^{2n-1}$,
+Step~4 for $\mathrm{expand}(j)$ gives $S_{\mathrm{rot}(j)}(u) =
+(W_j(u0), W_j(u1))$, Step~4 for $\mathrm{proj}(j,b)$ gives
+$\mathrm{sel}_b(S_{\mathrm{rot}(j)}(u)) = T_{\mathrm{half}(j,b)}(u)$, and the
+halves equation in $C_1$ gives $W_{j+1}(bu) = T_{\mathrm{half}(j,b)}(u)$.
+Combining these yields $W_{j+1}(bu) = W_j(ub)$. Induction on $|x| = j$ with
+$|x| + |y| = 2n$ gives $W_j(xy) = W_0(yx)$, and in particular
+$W_n(yx) = W_0(xy)$ for all $x,y \in \{0,1\}^n$.
+
+For every request $q$, the \code{start} and \code{split} equations in $C_1$ give
+$T_{\mathrm{cut}(q,0)}(u) = W_{s(q)}(u)$ and
+$T_{\mathrm{cut}(q,i+1)}(u) = T_{\mathrm{cut}(q,i)}(p(q)_i u)$, hence by
+induction $T_{\mathrm{final}(q)}(u) = W_{s(q)}(p(q)u)$ for all
+$|u| = d - |p(q)|$. Applying Step~4 to $\mathrm{cmp}(v,c,b)$ yields
+$\mathrm{sel}_b(S_{\mathrm{adj}(v,c)}(u)) =
+W_{\mathrm{stage}(v)}(\mathrm{path}(c,b)u)$ for $|u| = d - |c|$. Since
+$S_{\mathrm{adj}(v,c)}(u) \in \mathrm{legal}_v$, we get
+\[
+  \mathrm{legal}_v\Bigl(W_{\mathrm{stage}(v)}\bigl(\mathrm{path}(c,0)u\bigr),\,
+  W_{\mathrm{stage}(v)}\bigl(\mathrm{path}(c,1)u\bigr)\Bigr).
+\]
+Set $G(x,y) = W_0(xy)$ for $x,y \in \{0,1\}^n$. Given any $x,y \in \{0,1\}^n$,
+factor $x = \mathrm{path}(c,0)x'$ (taking $c = c_r$ at the first $0$ bit of $x$,
+or $c = c_{\mathrm{wrap}}$ and $x' = \varepsilon$ when $x = 1^n$, including
+$n = 0$). Taking $v = 0$ and $u = x'y$ yields
+$H(W_0(xy), W_0(\mathrm{inc}(x)y)) = H(G(x,y), G(\mathrm{inc}(x),y))$.
+Factoring $y = \mathrm{path}(c,0)y'$ with $v = 1$ and $u = y'x$ yields
+$V(W_n(yx), W_n(\mathrm{inc}(y)x))$, which by $W_n(yx) = W_0(xy)$ gives
+$V(G(x,y), G(x,\mathrm{inc}(y)))$. Finally, for each $0 \le i < m$, the cut
+identity for $q = \mathrm{letter}(i)$ at $u = \varepsilon$ and the initial-word
+equation in $C_1$ give $G(a_i, 0^n) = W_0(a_i 0^n) =
+T_{\mathrm{final}(q)}(\varepsilon) = w_i$. Thus $G$ tiles the torus.
+
+\subparagraph*{Branching signatures, pointwise feasibility, and comparison with Lean.}
+Over any signature $\Sigma$ with a constant $a$ and a symbol $F$ of arity
+$r \ge 2$, pad each binary term by the homomorphism $\mathrm{pad}$ that sends
+$a \mapsto a$ and $f(x,y) \mapsto F(x,y,a,\ldots,a)$, preserving input-only
+premises, compatibility, and equation depth at most one
+(\code{Torus.branching\_data}). Define the reverse homomorphism
+$\mathrm{unpad}$ from $\Sigma$-terms to $\{f,a\}$-terms by leaving variables
+fixed, sending $F(t_1,\ldots,t_r)$ to $f(\mathrm{unpad}(t_1),
+\mathrm{unpad}(t_2))$, and sending every other constructor $c(t_1,\ldots,t_s)$
+to the right-nested $f$-list of $\mathrm{unpad}(t_1),\ldots,\mathrm{unpad}(t_s)$
+ending in $a$ (so every nullary symbol maps to $a$). Because $\mathrm{unpad}$
+is defined by constructor frames, it commutes with substitution, preserves
+freshness on $H$, and is a left inverse of $\mathrm{pad}$
+($\mathrm{unpad}(\mathrm{pad}(t)) = t$). A binary answer pads directly to a
+$\Sigma$-answer. Conversely, given a fresh tuple pattern $P$ over $\Sigma$
+answering the padded instance, set $P' = \mathrm{unpad}(P)$: unpadding any
+consistency witness gives a binary witness for $P'$, and for any binary
+instance $g = P'\theta$ satisfying $D_\rho$, the lifted tuple
+$v = P(\mathrm{pad} \circ \theta)$ satisfies $\mathrm{unpad}(v) = g$
+everywhere and $v_h = \mathrm{pad}(g_h)$ at every $h \in H$ (where $P_h$ is a
+bare parameter). Because $D_\rho$ mentions only $H$, $v$ satisfies the padded
+premise; relevance of $P$ gives the padded conclusion at $v$, and applying
+$\mathrm{unpad}$ yields $C_\rho$ at $g$ (\code{Torus.branching}).
+
+For the pointwise-feasibility remark after \cref{cor:compatible}, Lean proves
+that when $m \le 2^n$ and each direction has a legal pair (\code{Torus.Rich}),
+the sentence $\forall H\,\exists Y.\,\bigwedge_\rho (D_\rho \imp C_\rho)$
+holds over $\{f,a\}$ (\code{Torus.promise}) and over every padded branching
+signature (\code{Torus.branching\_}\allowbreak\code{promise}), even when no
+tiling exists. These hypotheses hold for the fixed hard tile set
+of~\cite{Tobies00} whenever $m \le 2^n$. The exponential subterm lower bound
+(\code{Diagonal.exponential}) comes from a separate positive family that adds
+compact initial-row equations on the spare \code{block} targets at width
+$n+1$ and $m = 0$.
+
+The formal equivalence \code{Torus.prefix\_iff} (and \code{Torus.run\_iff} for the
+executable compiler \code{Torus.run} in \code{lean/JCA/Tiling/Compiler.lean})
+applies directly to the index-family equations above. Four minor points
+distinguish the paper's \NEXP-hardness statement from \code{Torus.run\_iff}:
+(i) \code{Domino.Tiled} allows arbitrary $n,m \in \mathbb{N}$ (wrapping $a_i$ when
+$m > 2^n$), whereas the standard source problem fixes $m \le 2^n$;
+(ii) \code{Torus.run} accepts any finite tile cover and decidable relations, while
+hardness fixes one domino system; (iii) the instance includes the $4(n+1)$
+unconstrained spare \code{block} targets; and (iv) the enumerated lists include the
+harmless identity equations. \Cref{tab:one-mech} lists the main Lean
+declarations, and \code{lean/JCA/Tiling/README.md} gives the full declaration
+map.
+
+\subparagraph*{External hardness and cost assumptions.}
+Three complexity statements remain external to Lean: (1) \NEXP-hardness of
+exponential torus tiling with a fixed finite tile set and prescribed initial
+word~\cite{Tobies00}; (2) polynomial-time execution of the compiler \code{Torus.run}
+under explicit finite list representations (Lean proves the explicit polynomial
+output counts in \code{Torus.sizes} and depth bound in \code{Torus.shallow}, not a
+machine running-time bound); and (3) \NEXP{} membership of \cref{thm:common}
+and \cref{cor:compatible} (Lean proves the common-witness polynomial depth
+bound \code{joint\_shorten} in \code{lean/JCA/Certificate/Pool.lean} and the
+resulting certificate-size bound \code{joint\_certificate} in
+\code{lean/JCA/Certificate/Volume.lean}, while the nondeterministic
+exponential-time verification sits on paper).
 
 \section{Mechanized and executable components}\label{app:mech}
 
 The Lean~4 checks sit in two directories of the supplementary material.
 \Cref{tab:mech} lists the historical note files in \code{jca/agent-collab}
 (checked with Lean~4.19.0 and Mathlib). \Cref{tab:one-mech} maps the
-one-implication claims of \cref{sec:one,app:certificate} to exact
-declarations in the standalone library \code{lean/JCA} (Lean~4.19.0 with
-\code{Std}, axiom-audited by \code{lean/Audit.lean} against only
-\code{propext}, \code{Classical.choice}, and \code{Quot.sound}).
+one-implication claims of \cref{sec:one,app:certificate} and the tiling
+reduction of \cref{cor:compatible,app:tiling} to exact declarations in the
+standalone library \code{lean/JCA} (Lean~4.19.0 with \code{Std},
+axiom-audited by \code{lean/Audit.lean} against only \code{propext},
+\code{Classical.choice}, and \code{Quot.sound}).
 \todo{re-run the replay on the release commit and record its result here}
 
 \begin{table}[ht]
@@ -801,22 +1195,43 @@ Input-only criteria and reduction (\cref{prop:three-block})
     \code{Two.lean}: \code{two}, \code{blocks\_iff}, \code{monadic\_iff}.
     \code{Hardness.lean}: \code{prefixOne\_threeBlock},
     \code{empty\_inputOnly}, \code{true\_premise\_iff}. \\
+Tiling ports, maps, and converse (\cref{cor:compatible})
+  & \code{Tiling/Ports.lean}: \code{Net.classify}, \code{Net.shape}.
+    \code{Maps.lean}: \code{Net.port\_forced}, \code{Net.genuine}.
+    \code{Rows.lean}: \code{separate}, \code{Net.relevant\_iff}.
+    \code{Reduction.lean}: \code{Net.reduction}.
+    \code{Compatible.lean}: \code{Net.Ranks.compatible}, \code{Net.Tuple.strategy}.
+    \code{Torus.lean}: \code{Carry.cover}, \code{Carry.step}, \code{Layout.rotated}, \code{Layout.tiled}.
+    \code{Equivalence.lean}: \code{Torus.recover}, \code{Torus.arrays\_iff}.
+    \code{Prefix.lean}: \code{Torus.prefix\_iff}. \\
+Tiling compiler, transfer, promise, and diagonal
+  & \code{Tiling/Compiler.lean}: \code{Torus.run}, \code{Torus.run\_eq},
+    \code{Torus.run\_iff}, \code{Torus.sizes}, \code{Torus.compatible}.
+    \code{Shallow.lean}: \code{Torus.shallow}.
+    \code{Signatures.lean}: \code{Torus.branching}, \code{Torus.branching\_data}.
+    \code{Promise.lean}: \code{Torus.Rich}, \code{Torus.promise}.
+    \code{PaddedPromise.lean}: \code{Torus.branching\_promise}.
+    \code{Diagonal/Lower.lean}: \code{Diagonal.exponential}.
+    \code{Smoke.lean}: \code{run\_blocked}, \code{run\_verticalBlocked},
+    \code{run\_wrapWord\_false}, \code{run\_wrapWord\_true}. \\
 \bottomrule
 \end{tabular}
-\caption{Declaration map for the one-implication certificate, verifier, and
-  input-only results in \code{lean/JCA}.}\label{tab:one-mech}
+\caption{Declaration map for the one-implication and tiling results in
+  \code{lean/JCA} (full tiling map in \code{lean/JCA/Tiling/README.md}).}\label{tab:one-mech}
 \end{table}
 
 The following are proved only on paper: the end-to-end equivalences of
 \cref{prop:ranked,prop:binary}, the agreement of slots in every mode
 (\cref{lem:allmodes}), the two-chain lemma beyond the colour argument, the
-signature transfer of \cref{app:lower}, the complexity bounds, the tiling
-reduction, and \cref{prop:translation}. For \cref{sec:one}, the external
-complexity premises are linear-time unification~\cite{PatersonWegman78} and
-log-space \PTIME-hardness of unification~\cite{DworkKM84}; Turing-machine
-simulation of the unit-cost \code{JCA.DAG} meter, running-time bounds for
-\code{Decision.Active.two}, and log-space realization of the reductions
-remain outside Lean.
+signature transfer of \cref{app:lower}, the complexity bounds, and
+\cref{prop:translation}. For \cref{sec:one}, the external complexity premises
+are linear-time unification~\cite{PatersonWegman78} and log-space
+\PTIME-hardness of unification~\cite{DworkKM84}; Turing-machine simulation of
+the unit-cost \code{JCA.DAG} meter, running-time bounds for
+\code{Decision.Active.two}, and log-space realization of the reductions remain
+outside Lean. For \cref{cor:compatible}, \NEXP-hardness of exponential torus
+tiling~\cite{Tobies00}, polynomial-time execution of \code{Torus.run}, and
+\NEXP{} membership remain outside Lean.
 
 Each undecidability and program-translation reduction also has an executable
 implementation that builds instances
