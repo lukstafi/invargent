@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="dcterms.date" content="2026-12-14">
+  <meta property="og:title" content="Isolating review 43&#x27;s guarded non-inductive package and its inductive controls">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/thesis-review-43-guarded.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>Isolating review 43's guarded non-inductive package and its
+inductive controls</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <style type="text/css">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    color: #aaaaaa;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+code span.at { color: #7d9029; } /* Attribute */
+code span.bn { color: #40a070; } /* BaseN */
+code span.bu { color: #008000; } /* BuiltIn */
+code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #4070a0; } /* Char */
+code span.cn { color: #880000; } /* Constant */
+code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+code span.dt { color: #902000; } /* DataType */
+code span.dv { color: #40a070; } /* DecVal */
+code span.er { color: #ff0000; font-weight: bold; } /* Error */
+code span.ex { } /* Extension */
+code span.fl { color: #40a070; } /* Float */
+code span.fu { color: #06287e; } /* Function */
+code span.im { color: #008000; font-weight: bold; } /* Import */
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+code span.op { color: #666666; } /* Operator */
+code span.ot { color: #007020; } /* Other */
+code span.pp { color: #bc7a00; } /* Preprocessor */
+code span.sc { color: #4070a0; } /* SpecialChar */
+code span.ss { color: #bb6688; } /* SpecialString */
+code span.st { color: #4070a0; } /* String */
+code span.va { color: #19177c; } /* Variable */
+code span.vs { color: #4070a0; } /* VerbatimString */
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+  type="text/javascript"></script>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<header>
+<h1 class="title">Isolating review 43’s guarded non-inductive package
+and its inductive controls</h1>
+<p class="byline">2026-12-14</p>
+</header>
+<nav id="TOC">
+<ul>
+<li><a href="#derivation" id="toc-derivation">Problem, candidate
+reconstruction, and universal counterexample</a>
+<ul>
+<li><a href="#contrast-variants-and-minimized-reproducers"
+id="toc-contrast-variants-and-minimized-reproducers">Contrast variants
+and minimized reproducers</a></li>
+</ul></li>
+<li><a href="#checker" id="toc-checker">Separating candidate checking
+from proposal search</a></li>
+<li><a href="#inference" id="toc-inference">End-to-end inference phase
+diagnosis</a>
+<ul>
+<li><a
+href="#regime-1-review-43-bounds--iterations_timeout-4--num_abduction_timeout-40-process-cap-90-s"
+id="toc-regime-1-review-43-bounds--iterations_timeout-4--num_abduction_timeout-40-process-cap-90-s">Regime
+1: review-43 bounds
+(<code>-iterations_timeout 4 -num_abduction_timeout 40</code>, process
+cap 90 s)</a></li>
+<li><a
+href="#regime-2-default-bounds--iterations_timeout-10--num_abduction_timeout-1000-process-cap-60-s"
+id="toc-regime-2-default-bounds--iterations_timeout-10--num_abduction_timeout-1000-process-cap-60-s">Regime
+2: default bounds
+(<code>-iterations_timeout 10 -num_abduction_timeout 1000</code>,
+process cap 60 s)</a></li>
+</ul></li>
+<li><a href="#reproduce" id="toc-reproduce">Reproducing the
+checks</a></li>
+</ul>
+</nav>
+<p>In the referee pass for issue <code>#20</code> (carried into
+<code>#360</code>), three guarded non-inductive variants of review 43’s
+<code>limit_result_keys.gadt</code> gave no verdict within 540 seconds.
+This companion note separates the mathematical refutation, independent
+checker verification of a supplied candidate, and end-to-end inference
+phase diagnosis at base revision
+<code>3afa055216ce8dee71181400658a1f4a25edcfe4</code> on
+<code>macbook-pro</code> (OCaml 5.5.1, Z3 5.4.1). The historical review
+files (<a href="thesis-review-43.md">thesis-review-43.md</a>,
+<code>thesis-review-43.html</code>, <a
+href="thesis-review-43.py">thesis-review-43.py</a>, <a
+href="thesis-review-43.lean">thesis-review-43.lean</a>, <a
+href="limit_result_keys.gadt">limit_result_keys.gadt</a>, and <a
+href="thesis-review-43-trace.patch">thesis-review-43-trace.patch</a>)
+remain untouched.</p>
+<p><strong>Main finding.</strong> Separating candidate checking from
+proposal search gives a definite verdict on every non-inductive variant.
+With the explicit <code>WIfLt</code> conditional key witness,
+<code>Checker.check_program</code> refutes the minimal non-inductive
+reconstruction <span class="math inline">\(B\)</span> and every contrast
+variant with zero quantified queries (<code>refuted = true</code>),
+naming only the failing successor package obligation
+(<code>0 ≤ 2 l + -i</code>, <code>-1 ≤ 2 l + -i</code>, or
+<code>2 l + -i + 1 ≤ 1</code>) while accepting every inductive neighbour
+with zero quantified queries. Even without a supplied key witness,
+quantified checking in <code>Checker</code> still refutes <span
+class="math inline">\(B\)</span> on the same obligation
+(<code>q = 7</code>). End-to-end inference (<code>invargent</code> /
+<code>ShapeProbe.exe</code>), by contrast, never reaches
+<code>Checker</code> and never produces a semantic contradiction on
+these non-inductive packages. Instead, it stops by search-budget
+exhaustion: <code>No answer in num: numerical abduction failed</code>
+across 28–30 rigid and 17–30 flexible diagnostic attempts at review 43’s
+<code>-num_abduction_timeout 40</code>, or
+<code>No answer in num: guarded numeric abduction exhausted its work limit</code>
+(<code>-guard_abduction_work 8000000</code>) during the rigid pass at
+default bounds (<code>-num_abduction_timeout 1000</code>). Removing
+<code>test (...)</code> disables <code>GuardBudget</code> in
+<code>src/Infer.ml</code> and reproduces a wall-clock timeout in the
+rigid pass, explaining why the pre-<code>GuardBudget</code> compiler
+stalled at 540 seconds.</p>
+<section id="derivation" class="level2">
+<h2>Problem, candidate reconstruction, and universal counterexample</h2>
+<p>Start from the sanctioned fixture
+<code>examples/limit_result_keys.gadt</code>. Write <span
+class="math inline">\(i \in \mathbb{Z}\)</span> for the runtime integer
+input (<code>Integer i</code>), <span class="math inline">\(k \in
+\mathbb{Q}\)</span> for the rational phantom key (<code>x</code> in the
+signature), and <span class="math inline">\(r \in \mathbb{Z}\)</span>
+for the integer payload (<code>Integer l</code>). The function takes
+<code>x : Integer i</code>, <code>lo : Integer (i + 1)</code>, and
+<code>Nat</code>, with admission <span class="math display">\[
+A(i,k)\ \equiv\ 0\le i\le 1 \ \land\ 0\le k\le 1 \ \land\ (i+k\le 1\
+\lor\ (i=1\land k=1)).
+\]</span> Over integer inputs <span class="math inline">\(i \in \{0,
+1\}\)</span>, the admitted key sets are <span class="math inline">\(A_0
+= [0, 1]\)</span> and <span class="math inline">\(A_1 = \{0,
+1\}\)</span>. The recursive branch opens
+<code>prior = run x lo d</code>, guards
+<code>r when lo &lt;= r -&gt; assert false</code> (guard fact <span
+class="math inline">\(i + 1 \le r\)</span>), and runs
+<code>next x r</code> returning <span class="math inline">\(2r -
+i\)</span> in the fallthrough arm under the integer guard complement
+<span class="math inline">\(r \le i\)</span>.</p>
+<p>The inductive reference package in
+<code>examples/limit_result_keys.gadt</code> is <span
+class="math display">\[
+C(k,r)\ \equiv\ r\le 1 \ \land\ (k+r\le 1\ \lor\ k=1).
+\]</span> Because <code>#20</code> and <code>#360</code> did not
+preserve the exact timed-out non-inductive annotation text, we take the
+minimal reconstruction differing from <span
+class="math inline">\(C\)</span> by one lower-bound conjunct: <span
+class="math display">\[
+B(k,r)\ \equiv\ 0\le r \ \land\ C(k,r).
+\]</span> Over integer payloads <span class="math inline">\(r \in
+\mathbb{Z}\)</span>, <span class="math inline">\(B\)</span> coincides
+with review 43’s round-0 finite stage <span
+class="math inline">\(R_0\)</span>.</p>
+<p>Three independent obligations govern a package <span
+class="math inline">\(P(k, r)\)</span> for <code>run</code>:</p>
+<ol type="1">
+<li><strong>Base (<code>| Z -&gt; x</code>, returning <span
+class="math inline">\(r = i\)</span>).</strong> Both <span
+class="math inline">\(C\)</span> and <span
+class="math inline">\(B\)</span> hold for all <span
+class="math inline">\((i, k)\)</span> with <span
+class="math inline">\(A(i, k)\)</span>, since <span
+class="math inline">\(0 \le i \le 1\)</span> and <span
+class="math inline">\(A(i, k)\)</span> implies <span
+class="math inline">\(k + i \le 1 \lor k = 1\)</span>.</li>
+<li><strong>Guard exclusion
+(<code>| r when lo &lt;= r -&gt; assert false</code>).</strong> For
+every <span class="math inline">\(i \in \{0, 1\}\)</span>, the key <span
+class="math inline">\(k = (1 - i)/2 \in A_i\)</span> satisfies <span
+class="math inline">\(k &lt; 1\)</span>, so <span
+class="math inline">\(C(k, r)\)</span> forces <span
+class="math inline">\(r \le 1 - k = (1 + i)/2 &lt; i + 1\)</span>. More
+specifically, the compiler’s <code>WIfLt</code> conditional key witness
+<span class="math display">\[
+u(i,k) = \begin{cases}
+  (1 - i + k)/2 &amp; \text{if } k &lt; 1,\\
+  (1 - i)/2 &amp; \text{if } k = 1
+\end{cases}
+\]</span> is admitted (<span class="math inline">\(A(i, u(i,
+k))\)</span>) for every legal <span class="math inline">\((i,
+k)\)</span>, including the boundary <span class="math inline">\(k =
+1\)</span>, and excludes <span class="math inline">\(i + 1 \le
+r\)</span> from that single key under <span
+class="math inline">\(C\)</span> and hence also under <span
+class="math inline">\(B\)</span>.</li>
+<li><strong>Successor induction (<code>| r -&gt; next x r</code>, under
+<span class="math inline">\(r \le i\)</span>).</strong>
+<ul>
+<li>For <span class="math inline">\(C\)</span>: the fallthrough
+complement <span class="math inline">\(r \le i\)</span> gives <span
+class="math inline">\(2r - i \le i \le 1\)</span> and <span
+class="math inline">\(k + (2r - i) \le k + i \le 1\)</span> whenever
+<span class="math inline">\(i + k \le 1\)</span>, so <span
+class="math inline">\(C\)</span> is inductive.</li>
+<li>For <span class="math inline">\(B\)</span>: <strong>the
+counterexample is <span class="math inline">\(i = 1,\ r =
+0\)</span>.</strong> Both admitted keys of <span class="math inline">\(i
+= 1\)</span>, namely <span class="math inline">\(k = 0\)</span> and
+<span class="math inline">\(k = 1\)</span>, permit <span
+class="math inline">\(r = 0\)</span> under <span
+class="math inline">\(B\)</span>. The guard <span
+class="math inline">\(2 \le 0\)</span> is false, so execution enters the
+fallthrough arm and computes <span class="math inline">\(2 \cdot 0 - 1 =
+-1\)</span>, violating <span class="math inline">\(0 \le r\)</span> at
+both keys. Because <span class="math inline">\((i = 1, r = 0)\)</span>
+satisfies <span class="math inline">\(B\)</span> at
+<strong>every</strong> admitted key simultaneously, no legal choice of
+recursive opening key can make <span class="math inline">\(B\)</span>
+inductive.</li>
+<li>Note on concrete execution: starting from <code>| Z -&gt; x</code>,
+concrete calls return <span class="math inline">\(i\)</span> at every
+depth (<code>0</code> and <code>1</code>), so executing the compiled
+program cannot expose this induction counterexample.</li>
+</ul></li>
+</ol>
+<p><strong>Scope of earlier Lean theorems.</strong> In <a
+href="thesis-review-43.lean">thesis-review-43.lean</a>,
+<code>cap_base</code>, <code>cap_safe</code>, and
+<code>cap_producers</code> establish base, caller safety, and
+inductiveness of <code>Cap</code> for simultaneous openings over
+rational inputs and results (<span class="math inline">\(x, k, r \in
+\mathbb{Q}\)</span>), and <code>finite_bounds</code>,
+<code>minus_one_all</code>, <code>finite_strict</code>,
+<code>after_strict</code>, <code>second_fixed</code>, and
+<code>second_least</code> likewise range over <span
+class="math inline">\(\mathbb{Q}\)</span>. The current source program
+uses integer inputs and payloads (<code>Integer i</code>,
+<code>Integer l</code>) with a rational phantom key
+(<code>x : num</code>). The companion script <a
+href="thesis-review-43-guarded.py">thesis-review-43-guarded.py</a>
+checks all mixed-sort obligations (<span class="math inline">\(i, r \in
+\mathbb{Z}\)</span>, <span class="math inline">\(k \in
+\mathbb{Q}\)</span>), both <code>WIfLt</code> witness branches, the
+guard-complement negative control, and every contrast variant directly
+in Z3.</p>
+<section id="contrast-variants-and-minimized-reproducers"
+class="level3">
+<h3>Contrast variants and minimized reproducers</h3>
+<p>Because <span class="math inline">\(2r - i \le i\)</span> whenever
+<span class="math inline">\(r \le i\)</span>, any downward-closed
+package containing the base is automatically inductive under the guard
+complement. To isolate distinct failure modes and admission shapes, we
+pair <span class="math inline">\((C, B)\)</span> with five contrast
+groups (all constructed by checked single-occurrence edits from
+<code>examples/limit_result_keys.gadt</code>):</p>
+<ul>
+<li><strong>Domain-narrowing contrast (<code>B_ge_neg1</code>,
+<code>B_stage1</code>).</strong> Restricting <span
+class="math inline">\(B\)</span> to <span class="math inline">\(i =
+0\)</span> makes it inductive (<span class="math inline">\(H_B(0) =
+\{0\}\)</span> and <span class="math inline">\(2 \cdot 0 - 0 =
+0\)</span>). Adding <code>-1 ≤ l</code> instead (<code>B_ge_neg1</code>)
+fails at <em>both</em> <span class="math inline">\(i = 0\)</span> (<span
+class="math inline">\(r = -1 \mapsto -2\)</span>) and <span
+class="math inline">\(i = 1\)</span> (<span class="math inline">\(r = -1
+\mapsto -3\)</span>), so no nonempty subdomain of <span
+class="math inline">\(\{0, 1\}\)</span> rescues it. The round-1 finite
+stage <code>B_stage1</code>
+(<code>-1 ≤ l ∧ l ≤ 1 ∧ min(x+l + -1, 1 + -x) ≤ 0 ∧ min(x + -l + -1, 1 + -x) ≤ 0</code>)
+absorbs one step from <span class="math inline">\(r = 0\)</span> at
+<span class="math inline">\(i = 1\)</span> (<span
+class="math inline">\(0 \mapsto -1\)</span>) and fails from <span
+class="math inline">\(r = -1\)</span> (<span class="math inline">\(-1
+\mapsto -3\)</span>).</li>
+<li><strong>Upper-bound induction failure
+(<code>U_shift</code>).</strong> Keeping <span
+class="math inline">\(A\)</span>, <span
+class="math inline">\(C\)</span>, and the guard intact while shifting
+<code>next</code> to <span class="math inline">\(2r - i + 1\)</span>
+satisfies the base and excludes the guard, yet violates <span
+class="math inline">\(C\)</span> at <span class="math inline">\(i = 0, r
+= 0 \mapsto 1\)</span> (violating <span class="math inline">\(k + 1 \le
+1\)</span> on <span class="math inline">\(k \in (0, 1)\)</span>) and at
+<span class="math inline">\(i = 1, r = 1 \mapsto 2\)</span> (violating
+<span class="math inline">\(r \le 1\)</span>).</li>
+<li><strong>Inductive positive controls (<code>B_ge0_const_succ</code>,
+<code>B_ge0_captured</code>).</strong> Replacing <code>next x r</code>
+by <code>x</code> in <span class="math inline">\(B\)</span>
+(<code>B_ge0_const_succ</code>) keeps the guard and lower bound while
+restoring induction. Adding <code>l = i</code> to <span
+class="math inline">\(B\)</span> (<code>B_ge0_captured</code>, matching
+<code>remembered</code> in review 43) keeps <code>next x r</code>, the
+guard, and the lower bound while restoring induction via <span
+class="math inline">\(2i - i = i\)</span>.</li>
+<li><strong>Historical and reachable-guard controls
+(<code>hist_bool</code>, <code>neighbor_reachable_assert</code>,
+<code>neighbor_reachable_num</code>).</strong> The historical
+<code>jca/agent-collab/limit_result_keys.gadt</code>
+(<code>hist_bool</code>) puts <code>True</code> in the guarded arm and
+is rejected at type unification (<code>Type_mismatch</code>) since
+<code>#74</code>, before any induction check. For the reachable-guard
+control (<code>neighbor</code>), <code>thesis-review-43.py:266</code>
+replaced <code>k+l + -1</code> instead of <code>x+l + -1</code>, leaving
+the package unchanged. Replacing <code>x+l + -1</code> by
+<code>x+l + -2</code> (with <code>l = 1</code> and base/successor
+returning <code>1</code>) genuinely permits <span
+class="math inline">\(r = 1\)</span> at every admitted key of <span
+class="math inline">\(i = 0\)</span>, making
+<code>lo &lt;= r -&gt; assert false</code> reachable
+(<code>neighbor_reachable_assert</code>), while
+<code>lo &lt;= r -&gt; r</code> (<code>neighbor_reachable_num</code>)
+accepts and prints <code>1</code>.</li>
+<li><strong>Minimized guard-preserving reproducers
+(<code>min_full</code>, <code>min_tri</code>, <code>min_single</code>,
+<code>notest</code>).</strong> <code>min_full_C</code> /
+<code>min_full_B</code> keep review 43’s full admission, guard, and
+<code>next</code>, trimming the client tests to a single depth-1 call
+<code>test (let p = run 1 2 (S Z) in observe p)</code> so
+<code>GuardBudget</code> and written-key refutation stay active in
+<code>src/Infer.ml</code>. <code>min_tri_C</code> /
+<code>min_tri_B</code> drop the isolated point <span
+class="math inline">\((1, 1)\)</span> to pure triangle admission <span
+class="math inline">\(0 \le i, k \le 1 \land i + k \le 1\)</span> with
+package <code>x + l ≤ 1</code> vs. <code>0 ≤ l ∧ x + l ≤ 1</code>
+(witness key <span class="math inline">\(u = 1 - i\)</span>).
+<code>min_single_C</code> / <code>min_single_B</code> collapse admission
+to a single key <span class="math inline">\(0 \le i \le 1 \land k =
+i\)</span> with package <code>l ≤ x</code>
+vs. <code>0 ≤ l ∧ l ≤ x</code> (witness key <span
+class="math inline">\(u = i\)</span>). <code>notest_C</code> /
+<code>notest_B</code> drop <code>test (...)</code> from the full pair to
+disable <code>GuardBudget</code> (<code>tests = []</code>).</li>
+</ul>
+</section>
+</section>
+<section id="checker" class="level2">
+<h2>Separating candidate checking from proposal search</h2>
+<p><code>src/CheckerTest.ml</code>
+(<code>review 43 guarded non-inductive packages are refuted by the checker (#698)</code>)
+bypasses <code>Infer</code> and <code>Proposer</code>, normalizing each
+written scheme via <code>annotated ~normalize:true</code>, attaching the
+supplied opening key at <code>prior</code>, and calling
+<code>Checker.check_program</code> directly under deterministic resource
+bounds (<code>-check_timeout 0</code>,
+<code>-check_rlimit 1000000</code>).</p>
+<table>
+<colgroup>
+<col style="width: 18%" />
+<col style="width: 18%" />
+<col style="width: 25%" />
+<col style="width: 18%" />
+<col style="width: 18%" />
+</colgroup>
+<thead>
+<tr>
+<th>Candidate</th>
+<th>Supplied key witness</th>
+<th style="text-align: right;">Quantified queries</th>
+<th>Checker verdict</th>
+<th>Exact failing obligation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>C_ind</code></td>
+<td><code>WIfLt(x &lt; 1, (1-i+x)/2, (1-i)/2)</code></td>
+<td style="text-align: right;">0</td>
+<td>Accepted</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>B_ge0_const_succ</code></td>
+<td><code>WIfLt(...)</code></td>
+<td style="text-align: right;">0</td>
+<td>Accepted</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>B_ge0_captured</code></td>
+<td><code>WParams [i; x]</code></td>
+<td style="text-align: right;">0</td>
+<td>Accepted</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>min_tri_C</code></td>
+<td><code>WParams [1 - i]</code></td>
+<td style="text-align: right;">0</td>
+<td>Accepted</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>min_single_C</code></td>
+<td><code>WParams [i]</code></td>
+<td style="text-align: right;">0</td>
+<td>Accepted</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>B_ge0</code></td>
+<td><code>WIfLt(...)</code></td>
+<td style="text-align: right;">0</td>
+<td><strong>Refuted</strong></td>
+<td><code>line 15, col 12: 0 ≤ 2 l + -i does not follow (requirement of Ex1)</code></td>
+</tr>
+<tr>
+<td><code>B_ge_neg1</code></td>
+<td><code>WIfLt(...)</code></td>
+<td style="text-align: right;">0</td>
+<td><strong>Refuted</strong></td>
+<td><code>line 15, col 12: -1 ≤ 2 l + -i does not follow (requirement of Ex1)</code></td>
+</tr>
+<tr>
+<td><code>B_stage1</code></td>
+<td><code>WIfLt(...)</code></td>
+<td style="text-align: right;">0</td>
+<td><strong>Refuted</strong></td>
+<td><code>line 15, col 12: -1 ≤ 2 l + -i does not follow (requirement of Ex1)</code></td>
+</tr>
+<tr>
+<td><code>U_shift</code></td>
+<td><code>WIfLt(...)</code></td>
+<td style="text-align: right;">0</td>
+<td><strong>Refuted</strong></td>
+<td><code>line 15, col 12: 2 l + -i + 1 ≤ 1 does not follow (requirement of Ex1)</code></td>
+</tr>
+<tr>
+<td><code>min_tri_B</code></td>
+<td><code>WParams [1 - i]</code></td>
+<td style="text-align: right;">0</td>
+<td><strong>Refuted</strong></td>
+<td><code>line 15, col 12: 0 ≤ 2 l + -i does not follow (requirement of Ex1)</code></td>
+</tr>
+<tr>
+<td><code>min_single_B</code></td>
+<td><code>WParams [i]</code></td>
+<td style="text-align: right;">0</td>
+<td><strong>Refuted</strong></td>
+<td><code>line 15, col 12: 0 ≤ 2 l + -i does not follow (requirement of Ex1)</code></td>
+</tr>
+<tr>
+<td><code>B_ge0</code> (unguided)</td>
+<td>none (<code>packages = []</code>)</td>
+<td style="text-align: right;">7</td>
+<td><strong>Refuted</strong></td>
+<td><code>line 15, col 12: 0 ≤ 2 l + -i does not follow (requirement of Ex1)</code></td>
+</tr>
+<tr>
+<td><code>C_ind</code> + invalid key <code>2</code></td>
+<td><code>WParams [2]</code></td>
+<td style="text-align: right;">0</td>
+<td><strong>Refuted</strong></td>
+<td>3 obligations fail (<code>requirement of run</code>,
+<code>requirement of Ex1</code>, reachable
+<code>assert false</code>)</td>
+</tr>
+<tr>
+<td><code>B_ge0</code> at <code>rlimit = 1</code></td>
+<td><code>WIfLt(...)</code></td>
+<td style="text-align: right;">0</td>
+<td>Undecided</td>
+<td><code>the solver could not decide</code> (negative control)</td>
+</tr>
+</tbody>
+</table>
+<p>Every non-inductive variant fails on a <strong>single</strong>
+obligation at the successor package introduction
+(<code>line 15, column 12</code>, inside the <code>S d</code> arm at
+<code>line 14, column 4</code>): the base case, admission, and
+<code>assert false</code> exclusion all pass. That cleanly separates
+successor non-inductiveness from an invalid key (which fails three
+obligations, including <code>requirement of run</code> and reachable
+<code>assert false</code>) and from solver exhaustion
+(<code>rlimit = 1</code>, which returns <code>Undecided</code>).</p>
+</section>
+<section id="inference" class="level2">
+<h2>End-to-end inference phase diagnosis</h2>
+<p>Each variant was run through
+<code>_build/default/src/ShapeProbe.exe</code> (<code>-shape_out</code>,
+<code>-trace -trace_answers -reached -check_log</code>,
+<code>-check_timeout 0 -check_rlimit 1000000 -full_annot -no_ml</code>)
+and verified against <code>_build/install/default/bin/invargent</code>
+(<code>Main.exe</code>) at base revision
+<code>3afa055216ce8dee71181400658a1f4a25edcfe4</code> on
+<code>macbook-pro</code>.</p>
+<section
+id="regime-1-review-43-bounds--iterations_timeout-4--num_abduction_timeout-40-process-cap-90-s"
+class="level3">
+<h3>Regime 1: review-43 bounds
+(<code>-iterations_timeout 4 -num_abduction_timeout 40</code>, process
+cap 90 s)</h3>
+<table>
+<colgroup>
+<col style="width: 13%" />
+<col style="width: 13%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 17%" />
+<col style="width: 13%" />
+</colgroup>
+<thead>
+<tr>
+<th>Variant</th>
+<th>Exit / status</th>
+<th style="text-align: center;">Ordinary / diagnostic attempts</th>
+<th style="text-align: center;">Guard work (rigid / diag)</th>
+<th style="text-align: right;">Checker queries</th>
+<th>Deciding phase and verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hist_bool</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">2 / 2</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: right;">0</td>
+<td>Type unification: <code>Contradiction in type: Type mismatch</code>
+at <code>True</code> arm</td>
+</tr>
+<tr>
+<td><code>C_ind</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">845,157 / —</td>
+<td style="text-align: right;">7</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts (0 quant); OCaml prints <code>0</code>,
+<code>1</code></td>
+</tr>
+<tr>
+<td><code>B_ge0</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">28 / 30</td>
+<td style="text-align: center;">3,026,538 / 4,421,628</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass + <code>diagnostic_retry=flexible</code> exhaust
+abduction retries (<code>fails=21/20</code>,
+<code>unsplit-fallback 40/40</code>):
+<code>No answer in num: numerical abduction failed</code></td>
+</tr>
+<tr>
+<td><code>B_ge_neg1</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">30 / 30</td>
+<td style="text-align: center;">2,497,642 / 5,097,476</td>
+<td style="text-align: right;">0</td>
+<td>Rigid + <code>diagnostic_retry=flexible</code> exhaust abduction
+retries: <code>No answer in num: numerical abduction failed</code></td>
+</tr>
+<tr>
+<td><code>B_stage1</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">28 / 18</td>
+<td style="text-align: center;">3,837,200 / 7,999,996</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass fails (<code>NoAnswer</code>);
+<code>diagnostic_retry=flexible</code> hits
+<code>guarded_abduction.work</code> (8M) at diag attempt 18; re-raises
+<code>No answer in num: numerical abduction failed</code></td>
+</tr>
+<tr>
+<td><code>U_shift</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">30 / 17</td>
+<td style="text-align: center;">6,142,620 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass fails (<code>NoAnswer</code>);
+<code>diagnostic_retry=flexible</code> hits
+<code>guarded_abduction.work</code> (8M) at diag attempt 17; re-raises
+<code>No answer in num: numerical abduction failed</code></td>
+</tr>
+<tr>
+<td><code>B_ge0_const_succ</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">13 / 0</td>
+<td style="text-align: center;">608,265 / —</td>
+<td style="text-align: right;">6</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts; OCaml prints <code>0</code>,
+<code>1</code></td>
+</tr>
+<tr>
+<td><code>B_ge0_captured</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">1 / 0</td>
+<td style="text-align: center;">6,119 / —</td>
+<td style="text-align: right;">6</td>
+<td>Attempt 1 converges directly; <code>Checker</code> accepts; OCaml
+prints <code>0</code>, <code>1</code></td>
+</tr>
+<tr>
+<td><code>neighbor_reachable_assert</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">2 / 0</td>
+<td style="text-align: center;">5,410 / —</td>
+<td style="text-align: right;">0</td>
+<td><code>check_key_admission</code> refutes definitely
+(<code>Contradiction in num: No admitted call key avoids every guarded band</code>);
+<code>skip_diag_resolve</code> skips flexible retry</td>
+</tr>
+<tr>
+<td><code>neighbor_reachable_num</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">1 / 0</td>
+<td style="text-align: center;">—</td>
+<td style="text-align: right;">6</td>
+<td>Attempt 1 converges directly; <code>Checker</code> accepts; OCaml
+prints <code>1</code></td>
+</tr>
+<tr>
+<td><code>min_full_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">595,725 / —</td>
+<td style="text-align: right;">6</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts; OCaml prints <code>1</code></td>
+</tr>
+<tr>
+<td><code>min_full_B</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">30 / 30</td>
+<td style="text-align: center;">3,233,762 / 3,781,916</td>
+<td style="text-align: right;">0</td>
+<td>Rigid + <code>diagnostic_retry=flexible</code> exhaust abduction
+retries: <code>No answer in num: numerical abduction failed</code></td>
+</tr>
+<tr>
+<td><code>min_tri_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">1 / 0</td>
+<td style="text-align: center;">17,739 / —</td>
+<td style="text-align: right;">6</td>
+<td>Attempt 1 converges directly; <code>Checker</code> accepts; OCaml
+prints <code>1</code></td>
+</tr>
+<tr>
+<td><code>min_tri_B</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">30 / 30</td>
+<td style="text-align: center;">912,334 / 413,366</td>
+<td style="text-align: right;">0</td>
+<td>Rigid + <code>diagnostic_retry=flexible</code> fail numeric
+abduction (<code>No answer in num: numerical abduction failed</code>;
+initial attempt leaves budget flags unset, so <code>InvarGenTTest</code>
+classifies it as <code>Num_abduction</code>)</td>
+</tr>
+<tr>
+<td><code>min_single_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">1 / 0</td>
+<td style="text-align: center;">189 / —</td>
+<td style="text-align: right;">6</td>
+<td>Attempt 1 converges directly; <code>Checker</code> accepts; OCaml
+prints <code>1</code></td>
+</tr>
+<tr>
+<td><code>min_single_B</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">30 / 30</td>
+<td style="text-align: center;">327,062 / 358,144</td>
+<td style="text-align: right;">0</td>
+<td>Rigid + <code>diagnostic_retry=flexible</code> exhaust abduction
+retries: <code>No answer in num: numerical abduction failed</code></td>
+</tr>
+<tr>
+<td><code>notest_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">off (<code>tests=[]</code>)</td>
+<td style="text-align: right;">5</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts</td>
+</tr>
+<tr>
+<td><code>notest_B</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">30 / 30</td>
+<td style="text-align: center;">off (<code>tests=[]</code>)</td>
+<td style="text-align: right;">0</td>
+<td>Rigid + <code>diagnostic_retry=flexible</code> exhaust abduction
+retries: <code>No answer in num: numerical abduction failed</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Why inference does not produce a semantic
+contradiction.</strong> On <code>C_ind</code> and <code>B_ge0</code>,
+attempts 1–16 follow the same strategy cascade
+(<code>guard_erasure</code>, <code>complement_proofs</code>,
+<code>boundary_probes</code>, <code>affine_retry</code>,
+<code>branch_packages</code>) until Layer 4 reaches
+<code>Strategy.exclude_bands</code> at attempt 17. On
+<code>C_ind</code>, attempt 17 converges on pass 2 and passes
+<code>check_key_admission</code> and <code>Checker</code>. On
+<code>B_ge0</code>, attempt 17 opens the guard cleanly, faces the
+unsolvable induction obligation (<code>0 ≤ 2r - i</code> at <span
+class="math inline">\(i = 1, r = 0\)</span>), and exhausts numeric
+abduction retries
+(<code>TRACE joint sort=num fails=21 limit=20 probe=inconclusive</code>,
+<code>TRACE num_retry kind=unsplit-fallback used=40 limit=40 exhausted=true</code>),
+raising
+<code>NoAnswer (Num_sort, "numerical abduction failed", ...)</code>
+instead of a <code>Contradiction</code>. Because <code>NoAnswer</code>
+is retryable in <code>Proposer</code> and is not skipped by
+<code>skip_diag_resolve</code> (<code>src/Infer.ml:8007-8013</code>),
+inference finishes Layer 5 (<code>joint_retry</code>) and then runs a
+full <code>diagnostic_retry=flexible</code> pass (30 more attempts,
+never narrowing <code>B_ge0</code> to <code>i = 0</code>), terminating
+without ever invoking <code>Checker</code>.</p>
+</section>
+<section
+id="regime-2-default-bounds--iterations_timeout-10--num_abduction_timeout-1000-process-cap-60-s"
+class="level3">
+<h3>Regime 2: default bounds
+(<code>-iterations_timeout 10 -num_abduction_timeout 1000</code>,
+process cap 60 s)</h3>
+<table>
+<colgroup>
+<col style="width: 13%" />
+<col style="width: 13%" />
+<col style="width: 21%" />
+<col style="width: 21%" />
+<col style="width: 17%" />
+<col style="width: 13%" />
+</colgroup>
+<thead>
+<tr>
+<th>Variant</th>
+<th>Exit / status</th>
+<th style="text-align: center;">Ordinary / diagnostic attempts</th>
+<th style="text-align: center;">Guard work (rigid)</th>
+<th style="text-align: right;">Checker queries</th>
+<th>Deciding phase and verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>C_ind</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">6,435,069 / 8,000,000</td>
+<td style="text-align: right;">7</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts</td>
+</tr>
+<tr>
+<td><code>B_ge0_const_succ</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">4,006,529 / 8,000,000</td>
+<td style="text-align: right;">6</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts</td>
+</tr>
+<tr>
+<td><code>min_full_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">4,984,481 / 8,000,000</td>
+<td style="text-align: right;">6</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts</td>
+</tr>
+<tr>
+<td><code>min_tri_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">1 / 0</td>
+<td style="text-align: center;">221,827 / 8,000,000</td>
+<td style="text-align: right;">6</td>
+<td>Attempt 1 converges; <code>Checker</code> accepts</td>
+</tr>
+<tr>
+<td><code>min_single_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">1 / 0</td>
+<td style="text-align: center;">189 / 8,000,000</td>
+<td style="text-align: right;">6</td>
+<td>Attempt 1 converges; <code>Checker</code> accepts</td>
+</tr>
+<tr>
+<td><code>notest_C</code></td>
+<td>0 / <code>accepted</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">off (<code>tests=[]</code>)</td>
+<td style="text-align: right;">5</td>
+<td>Layer 4 <code>exclude_bands</code> converges on pass 2;
+<code>Checker</code> accepts</td>
+</tr>
+<tr>
+<td><code>B_ge0</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">7,999,999 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass hits <code>abd_simple.candidates</code> (100k) and
+<code>guarded_abduction.work</code> (8M) at attempt 17
+(<code>exclude_bands</code>):
+<code>guarded numeric abduction exhausted its work limit</code>;
+<code>skip_diag_resolve</code> skips flexible retry</td>
+</tr>
+<tr>
+<td><code>B_ge_neg1</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">16 / 0</td>
+<td style="text-align: center;">7,999,999 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass hits <code>guarded_abduction.work</code> (8M) at attempt
+16 before reaching <code>exclude_bands</code>:
+<code>guarded numeric abduction exhausted its work limit</code></td>
+</tr>
+<tr>
+<td><code>min_full_B</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">17 / 0</td>
+<td style="text-align: center;">7,999,998 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass hits <code>abd_simple.candidates</code> (100k) 5× then
+<code>guarded_abduction.work</code> (8M) at attempt 17:
+<code>guarded numeric abduction exhausted its work limit</code></td>
+</tr>
+<tr>
+<td><code>min_tri_B</code></td>
+<td>2 / <code>infer_failed</code></td>
+<td style="text-align: center;">18 / 0</td>
+<td style="text-align: center;">8,000,000 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass hits <code>guarded_abduction.work</code> (8M) at attempt
+18: <code>guarded numeric abduction exhausted its work limit</code></td>
+</tr>
+<tr>
+<td><code>min_single_B</code></td>
+<td>-15 / <code>signal_terminated</code></td>
+<td style="text-align: center;">30 / 18</td>
+<td style="text-align: center;">5,775,764 / 8,000,000</td>
+<td style="text-align: right;">0</td>
+<td>Rigid pass finishes under 8M cap (<code>NoAnswer</code>); active
+phase at 60 s <code>SIGTERM</code> is
+<code>diagnostic_retry=flexible</code> attempt 18 hitting repeated
+<code>abd_simple.candidates</code> (100k) caps</td>
+</tr>
+<tr>
+<td><code>notest_B</code></td>
+<td>-15 / <code>signal_terminated</code></td>
+<td style="text-align: center;">19 / 0</td>
+<td style="text-align: center;">off (<code>tests=[]</code>)</td>
+<td style="text-align: right;">0</td>
+<td>Without <code>GuardBudget</code> (<code>tests = []</code>), active
+phase at 60 s <code>SIGTERM</code> is rigid attempt 19 hitting repeated
+<code>abd_simple.candidates</code> (100k) caps</td>
+</tr>
+</tbody>
+</table>
+<p>At default bounds (<code>-num_abduction_timeout 1000</code>),
+<code>C_ind</code> already spends 6.44M of its 8.00M
+<code>guarded_abduction.work</code> budget before attempt 17 converges.
+Any non-inductive test-bearing variant with full or triangle admission
+hits the 8.00M work cap around attempts 16–18 and stops immediately with
+<code>Guard_budget</code> (skipping
+<code>diagnostic_retry=flexible</code>). When <code>GuardBudget</code>
+is absent (<code>notest_B</code>) or when the rigid pass finishes below
+8M and enters <code>diagnostic_retry=flexible</code> with a fresh budget
+(<code>min_single_B</code>), each failing attempt cycles through
+<code>abd_simple.candidates</code> (100,000) and exceeds 60 s. Because
+inference stops on budget exhaustion rather than a semantic
+contradiction or a <code>Checker</code> refutation, the definite
+refutation of the guarded non-inductive package rests on the independent
+<code>Checker</code> check (Section <a href="#checker">Separating
+candidate checking from proposal search</a>) and the Z3 proof (Section
+<a href="#derivation">Problem, candidate reconstruction, and universal
+counterexample</a>), not on inference failure alone.</p>
+</section>
+</section>
+<section id="reproduce" class="level2">
+<h2>Reproducing the checks</h2>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 1. Independent Z3 symbolic checks (no compiler required; refuses -O)</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="co"># 2. Supplied-candidate Checker tests and fast end-to-end InvarGenT tests</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="ex">dune</span> build <span class="kw">&amp;&amp;</span> <span class="ex">dune</span> build src/ShapeProbe.exe</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="fu">env</span> OUNIT_SHARDS=2 INVARGENT_CHECK_TIMEOUT_MS=60000 <span class="dt">\</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>  dune exec src/Tests.exe <span class="at">--</span> <span class="at">-runner</span> sequential <span class="dt">\</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;limit_result_keys&#39;</span> <span class="dt">\</span></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;hand-written conditional key&#39;</span> <span class="dt">\</span></span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;recursive opening needs&#39;</span> <span class="dt">\</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>  <span class="at">-only-name</span> <span class="st">&#39;review 43 guarded non-inductive&#39;</span></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># 3. End-to-end compiler replay (strict pinned mode) and ShapeProbe phase table</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py <span class="dt">\</span></span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent</span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/thesis-review-43-guarded.py <span class="dt">\</span></span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">--shape-probe</span> _build/default/src/ShapeProbe.exe</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-19"><a href="#cb1-19" aria-hidden="true" tabindex="-1"></a><span class="co"># 4. Replay-all integration and failure-injection negative control</span></span>
+<span id="cb1-20"><a href="#cb1-20" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="dt">\</span></span>
+<span id="cb1-21"><a href="#cb1-21" aria-hidden="true" tabindex="-1"></a>  <span class="at">--only</span> <span class="st">&#39;thesis-review-43&#39;</span> <span class="dt">\</span></span>
+<span id="cb1-22"><a href="#cb1-22" aria-hidden="true" tabindex="-1"></a>  <span class="at">--compiler</span> _build/install/default/bin/invargent <span class="dt">\</span></span>
+<span id="cb1-23"><a href="#cb1-23" aria-hidden="true" tabindex="-1"></a>  <span class="at">--check-timeout</span> 60000</span></code></pre></div>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>
