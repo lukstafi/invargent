@@ -241,15 +241,17 @@ def _model_frac(model: z3.ModelRef, var: z3.ArithRef) -> Fraction:
     raise RuntimeError(f"Unexpected non-rational Z3 model value: {val!r}")
 
 
-def _validate_problem(problem: Problem) -> None:
+def _validate_problem(problem: Problem) -> Problem:
+    """Validate shapes and normalize every numeric coefficient through `to_fraction`."""
     if problem.mode not in ("affine", "cone"):
         raise ValueError(f"Unknown mode {problem.mode!r}")
     if not problem.fields:
         raise ValueError("Problem must have at least one field")
-    dim = len(problem.fields[0])
+    norm_fields = tuple(mat_to_fracs(field) for field in problem.fields)
+    dim = len(norm_fields[0])
     if dim == 0:
         raise ValueError("Problem dimension must be positive")
-    for idx, field in enumerate(problem.fields):
+    for idx, field in enumerate(norm_fields):
         if len(field) != dim or any(len(row) != dim for row in field):
             raise ValueError(f"Field {idx} is not {dim}x{dim}")
         if problem.mode == "affine":
@@ -258,25 +260,126 @@ def _validate_problem(problem: Problem) -> None:
                 raise ValueError(f"Affine field {idx} last row is {field[-1]}, expected {expected_last}")
     if not problem.guards:
         raise ValueError("Problem must have at least one guard")
-    for idx, guard in enumerate(problem.guards):
+    norm_guards = tuple(vec_to_fracs(g) for g in problem.guards)
+    for idx, guard in enumerate(norm_guards):
         if len(guard) != dim:
             raise ValueError(f"Guard {idx} has length {len(guard)} != {dim}")
     if not problem.bases:
         raise ValueError("Problem must have at least one base/generator")
-    for idx, base in enumerate(problem.bases):
+    norm_bases = tuple(vec_to_fracs(b) for b in problem.bases)
+    for idx, base in enumerate(norm_bases):
         if len(base) != dim:
             raise ValueError(f"Base {idx} has length {len(base)} != {dim}")
         if problem.mode == "affine" and base[-1] != 1:
             raise ValueError(f"Affine base {idx} has height {base[-1]} != 1")
-    for idx, ray in enumerate(problem.rays):
+    norm_rays = tuple(vec_to_fracs(r) for r in problem.rays)
+    for idx, ray in enumerate(norm_rays):
         if len(ray) != dim:
             raise ValueError(f"Ray {idx} has length {len(ray)} != {dim}")
         if problem.mode == "affine" and ray[-1] != 0:
             raise ValueError(f"Affine ray {idx} has height {ray[-1]} != 0")
+    norm_caller_hrep = None
     if problem.caller_hrep is not None:
-        for idx, row in enumerate(problem.caller_hrep):
+        norm_caller_hrep = tuple(vec_to_fracs(row) for row in problem.caller_hrep)
+        for idx, row in enumerate(norm_caller_hrep):
             if len(row) != dim:
                 raise ValueError(f"Caller H-rep row {idx} has length {len(row)} != {dim}")
+    return Problem(
+        name=problem.name,
+        fields=norm_fields,
+        guards=norm_guards,
+        bases=norm_bases,
+        rays=norm_rays,
+        mode=problem.mode,
+        coord_names=tuple(problem.coord_names),
+        caller_hrep=norm_caller_hrep,
+    )
+
+
+def _check_caller_hv_equivalence(problem: Problem) -> tuple[str, dict | None]:
+    """Verify exact equivalence V(C) == H(C) when `problem.caller_hrep` is supplied.
+
+    Checks V(C) <= H(C) in exact Fraction arithmetic and H(C) <= V(C) via exact
+    Z3 LRA quantifier elimination (at both height 1 and height 0 in affine mode).
+    """
+    assert problem.caller_hrep is not None
+    dim = problem.dim
+    errors: list[str] = []
+    for j, base in enumerate(problem.bases):
+        for r_idx, row in enumerate(problem.caller_hrep):
+            if frac_dot(row, base) < 0:
+                errors.append(f"base[{j}] violates caller_hrep[{r_idx}]")
+    for m, ray in enumerate(problem.rays):
+        for r_idx, row in enumerate(problem.caller_hrep):
+            if frac_dot(row, ray) < 0:
+                errors.append(f"ray[{m}] violates caller_hrep[{r_idx}]")
+    if errors:
+        return "fail", {"errors": errors}
+
+    xs = [z3.Real(f"hv_x_{j}") for j in range(dim)]
+    lam = [z3.Real(f"hv_lam_{j}") for j in range(len(problem.bases))]
+    mu = [z3.Real(f"hv_mu_{m}") for m in range(len(problem.rays))]
+
+    # Height-1 (or cone) inclusion H(C) <= V(C).
+    v_clauses: list[z3.BoolRef] = [v >= 0 for v in lam] + [v >= 0 for v in mu]
+    if problem.mode == "affine":
+        v_clauses.append(z3.Sum(*lam) == 1 if len(lam) > 1 else lam[0] == 1)
+    for coord in range(dim):
+        terms = [
+            _z3_rat(problem.bases[j][coord]) * lam[j]
+            for j in range(len(problem.bases))
+            if problem.bases[j][coord] != 0
+        ]
+        terms += [
+            _z3_rat(problem.rays[m][coord]) * mu[m]
+            for m in range(len(problem.rays))
+            if problem.rays[m][coord] != 0
+        ]
+        rhs = z3.Sum(*terms) if len(terms) > 1 else (terms[0] if terms else z3.RealVal(0))
+        v_clauses.append(xs[coord] == rhs)
+    qvars = lam + mu
+    solver = z3.SolverFor("LRA")
+    if problem.mode == "affine":
+        solver.add(xs[-1] == 1)
+    for row in problem.caller_hrep:
+        solver.add(_z3_lin(row, xs) >= 0)
+    solver.add(z3.ForAll(qvars, z3.Not(z3.And(*v_clauses))))
+    verdict = solver.check()
+    if verdict == z3.sat:
+        model = solver.model()
+        pt = [_model_frac(model, v) for v in xs]
+        return "fail", {"slice": "height1" if problem.mode == "affine" else "cone", "uncovered_hrep_point": fmt_vec(pt)}
+    if verdict != z3.unsat:
+        raise RuntimeError(f"Z3 LRA returned {verdict} on caller H/V equivalence")
+
+    # Height-0 recession inclusion H_rec(C) <= cone(rays) in affine mode.
+    if problem.mode == "affine":
+        r_solver = z3.SolverFor("LRA")
+        r_solver.add(xs[-1] == 0)
+        for row in problem.caller_hrep:
+            r_solver.add(_z3_lin(row, xs) >= 0)
+        if mu:
+            r_clauses: list[z3.BoolRef] = [v >= 0 for v in mu]
+            for coord in range(dim):
+                terms = [
+                    _z3_rat(problem.rays[m][coord]) * mu[m]
+                    for m in range(len(problem.rays))
+                    if problem.rays[m][coord] != 0
+                ]
+                rhs = z3.Sum(*terms) if len(terms) > 1 else (terms[0] if terms else z3.RealVal(0))
+                r_clauses.append(xs[coord] == rhs)
+            r_solver.add(z3.ForAll(mu, z3.Not(z3.And(*r_clauses))))
+        else:
+            r_solver.add(z3.Or(*[v != 0 for v in xs]))
+        r_verdict = r_solver.check()
+        if r_verdict == z3.sat:
+            model = r_solver.model()
+            direction = [_model_frac(model, v) for v in xs]
+            return "fail", {"slice": "height0", "uncovered_hrep_direction": fmt_vec(direction)}
+        if r_verdict != z3.unsat:
+            raise RuntimeError(f"Z3 LRA returned {r_verdict} on caller H/V recession equivalence")
+
+    return "pass", None
 
 
 def _solve_unsat(constraints: Iterable[z3.BoolRef]) -> tuple[str, z3.ModelRef | None]:
@@ -300,14 +403,19 @@ def check_public_certificate(problem: Problem, cert: PublicCertificate) -> Check
     All obligations are evaluated even if one fails so isolated mutations show
     which obligations pass and which fail.
     """
-    _validate_problem(problem)
+    problem = _validate_problem(problem)
     dim = problem.dim
-    H = cert.H
+    H = mat_to_fracs(cert.H)
     if not H:
         raise ValueError("PublicCertificate H must have at least one row")
     for idx, row in enumerate(H):
         if len(row) != dim:
             raise ValueError(f"H row {idx} has length {len(row)} != {dim}")
+    norm_transitions = (
+        tuple(mat_to_fracs(A_e) for A_e in cert.transitions) if cert.transitions is not None else None
+    )
+    norm_guard_weights = mat_to_fracs(cert.guard_weights) if cert.guard_weights is not None else None
+    norm_caller_openings = mat_to_fracs(cert.caller_openings) if cert.caller_openings is not None else None
 
     obligations: dict[str, tuple[str, dict | None]] = {}
     xs = [z3.Real(f"x_{j}") for j in range(dim)]
@@ -376,20 +484,9 @@ def check_public_certificate(problem: Problem, cert: PublicCertificate) -> Check
             },
         )
 
-    # 2b. If caller_hrep is supplied, verify V-rep generators satisfy caller_hrep (H/V consistency).
+    # 2b. If caller_hrep is supplied, verify exact H/V equivalence V(C) == H(C).
     if problem.caller_hrep is not None:
-        h_v_errors: list[str] = []
-        for j, base in enumerate(problem.bases):
-            for r_idx, row in enumerate(problem.caller_hrep):
-                if frac_dot(row, base) < 0:
-                    h_v_errors.append(f"base[{j}] violates caller_hrep[{r_idx}]")
-        for m, ray in enumerate(problem.rays):
-            for r_idx, row in enumerate(problem.caller_hrep):
-                if frac_dot(row, ray) < 0:
-                    h_v_errors.append(f"ray[{m}] violates caller_hrep[{r_idx}]")
-        obligations["caller_hv_consistent"] = (
-            ("pass", None) if not h_v_errors else ("fail", {"errors": h_v_errors})
-        )
+        obligations["caller_hv_consistent"] = _check_caller_hv_equivalence(problem)
 
     # 3. Explicit recession / lineality direction inclusion at height 0.
     if problem.rays:
@@ -469,13 +566,13 @@ def check_public_certificate(problem: Problem, cert: PublicCertificate) -> Check
         obligations[f"guard[{i}]"] = ("pass", None) if fail_info is None else ("fail", fail_info)
 
     # 6. Pure-Fraction shared-slack witness identities (when provided).
-    if cert.transitions is not None or cert.guard_weights is not None or cert.caller_openings is not None:
+    if norm_transitions is not None or norm_guard_weights is not None or norm_caller_openings is not None:
         errors: list[str] = []
         m = len(H)
-        if cert.transitions is None or len(cert.transitions) != len(problem.fields):
+        if norm_transitions is None or len(norm_transitions) != len(problem.fields):
             errors.append("transitions count mismatch")
         else:
-            for e, (field, A_e) in enumerate(zip(problem.fields, cert.transitions)):
+            for e, (field, A_e) in enumerate(zip(problem.fields, norm_transitions)):
                 if len(A_e) != m or any(len(row) != m for row in A_e):
                     errors.append(f"A[{e}] shape mismatch")
                 else:
@@ -483,10 +580,10 @@ def check_public_certificate(problem: Problem, cert: PublicCertificate) -> Check
                         errors.append(f"A[{e}] has negative entry")
                     if frac_mat_mul(H, field) != frac_mat_mul(A_e, H):
                         errors.append(f"H * F[{e}] != A[{e}] * H")
-        if cert.guard_weights is None:
+        if norm_guard_weights is None:
             errors.append("missing guard_weights")
         else:
-            D = cert.guard_weights
+            D = norm_guard_weights
             if len(D) != len(problem.guards) or any(len(row) != m for row in D):
                 errors.append("D shape mismatch")
             else:
@@ -494,10 +591,10 @@ def check_public_certificate(problem: Problem, cert: PublicCertificate) -> Check
                     errors.append("D has negative entry")
                 if problem.guards != frac_mat_mul(D, H):
                     errors.append("B != D * H")
-        if cert.caller_openings is None:
+        if norm_caller_openings is None:
             errors.append("missing caller_openings")
         else:
-            U = cert.caller_openings
+            U = norm_caller_openings
             V = cols_to_mat(problem.generators, dim)
             if len(U) != m or any(len(row) != len(problem.generators) for row in U):
                 errors.append("U shape mismatch")
@@ -514,28 +611,42 @@ def check_public_certificate(problem: Problem, cert: PublicCertificate) -> Check
 
 def check_lifted_certificate(problem: Problem, lifted: LiftedCertificate) -> CheckResult:
     """Independently verify a Review 65 lifted cone certificate in exact Fraction + Z3 QF_LRA."""
-    _validate_problem(problem)
+    problem = _validate_problem(problem)
     dim = problem.dim
     if lifted.n_public != dim:
         raise ValueError(f"Lifted n_public {lifted.n_public} != problem dim {dim}")
     total_vars = lifted.n_public + lifted.n_aux
-    for idx, row in enumerate(lifted.equalities):
+    norm_eqs = tuple(vec_to_fracs(row) for row in lifted.equalities)
+    for idx, row in enumerate(norm_eqs):
         if len(row) != total_vars:
             raise ValueError(f"Equality row {idx} has length {len(row)} != {total_vars}")
     for k in lifted.nonneg_indices:
-        if not (0 <= k < lifted.n_aux):
-            raise ValueError(f"nonneg index {k} out of range 0..{lifted.n_aux - 1}")
+        if isinstance(k, bool) or not isinstance(k, int) or not (0 <= k < lifted.n_aux):
+            raise ValueError(f"nonneg index {k!r} out of range 0..{lifted.n_aux - 1}")
     if len(lifted.caller_witnesses) != len(problem.generators):
         raise ValueError(
             f"Expected {len(problem.generators)} caller witnesses, got {len(lifted.caller_witnesses)}"
         )
+    norm_witnesses = tuple(vec_to_fracs(w) for w in lifted.caller_witnesses)
+    for idx, w in enumerate(norm_witnesses):
+        if len(w) != lifted.n_aux:
+            raise ValueError(f"Caller witness {idx} has length {len(w)} != {lifted.n_aux}")
     if len(lifted.field_witness_maps) != len(problem.fields):
         raise ValueError(
             f"Expected {len(problem.fields)} field witness maps, got {len(lifted.field_witness_maps)}"
         )
-    for e, M_e in enumerate(lifted.field_witness_maps):
+    norm_field_maps = tuple(mat_to_fracs(M_e) for M_e in lifted.field_witness_maps)
+    for e, M_e in enumerate(norm_field_maps):
         if len(M_e) != lifted.n_aux or any(len(row) != lifted.n_aux for row in M_e):
             raise ValueError(f"Field witness map {e} is not {lifted.n_aux}x{lifted.n_aux}")
+    lifted = LiftedCertificate(
+        equalities=norm_eqs,
+        n_public=lifted.n_public,
+        n_aux=lifted.n_aux,
+        nonneg_indices=tuple(lifted.nonneg_indices),
+        caller_witnesses=norm_witnesses,
+        field_witness_maps=norm_field_maps,
+    )
 
     obligations: dict[str, tuple[str, dict | None]] = {}
     xs = [z3.Real(f"x_{j}") for j in range(dim)]
@@ -574,6 +685,11 @@ def check_lifted_certificate(problem: Problem, lifted: LiftedCertificate) -> Che
     obligations["caller_inclusion"] = (
         ("pass", None) if not base_failures else ("fail", {"failures": base_failures})
     )
+
+    # 1b. If caller_hrep is supplied, verify exact equivalence H(C) == V(C) so generator
+    #     inclusion plus convexity of L covers every point and direction in caller_hrep.
+    if problem.caller_hrep is not None:
+        obligations["caller_hv_consistent"] = _check_caller_hv_equivalence(problem)
 
     # 2. Caller ray / lineality witnesses at height 0.
     if problem.rays:
@@ -1222,16 +1338,21 @@ def synthesize_scalar_realization(
         cur_gen = gen_sp
         residue_reals: list[ScalarRealization] = []
         tiers_seen: list[str] = []
+        first_uncertified: UncertifiedPositive | None = None
         for _ in range(step):
             r_poly, r_init = hist.recurrence(jump, guard_sp, cur_gen)
             r_res = _realize_direct(r_poly, r_init, jump_frac, b_frac, vec_to_fracs(cur_gen))
             if r_res is None or r_res == "SPLIT":
                 return None
             if isinstance(r_res, UncertifiedPositive):
-                return r_res
-            residue_reals.append(r_res)
-            tiers_seen.append(r_res.tier)
+                if first_uncertified is None:
+                    first_uncertified = r_res
+            else:
+                residue_reals.append(r_res)
+                tiers_seen.append(r_res.tier)
             cur_gen = field_sp * cur_gen
+        if first_uncertified is not None:
+            return first_uncertified
         tier_label = f"split(p={step}):" + "+".join(sorted(set(tiers_seen)))
         real = _interleave_residues(residue_reals, tier=tier_label)
         _verify_scalar_realization_exact(F_frac, b_frac, v_frac, real)
@@ -1429,6 +1550,7 @@ def synthesize_single_field_lifted(
     F_sp = sp.Matrix([[sp.Rational(x.numerator, x.denominator) for x in row] for row in problem.fields[0]])
     realizations: dict[tuple[int, int], tuple] = {}
     tiers: dict[tuple[int, int], str] = {}
+    first_uncertified: UncertifiedPositive | None = None
     for j, v_j in enumerate(problem.generators):
         v_sp = sp.Matrix([sp.Rational(x.numerator, x.denominator) for x in v_j])
         for i, b_i in enumerate(problem.guards):
@@ -1437,9 +1559,14 @@ def synthesize_single_field_lifted(
             if res is None:
                 return None, tiers
             if isinstance(res, UncertifiedPositive):
-                return res, tiers
-            realizations[(i, j)] = (res.a, (res.A,), res.u)
-            tiers[(i, j)] = f"{res.tier}(d={res.dim})"
+                if first_uncertified is None:
+                    first_uncertified = res
+                tiers[(i, j)] = "uncertified"
+            else:
+                realizations[(i, j)] = (res.a, (res.A,), res.u)
+                tiers[(i, j)] = f"{res.tier}(d={res.dim})"
+    if first_uncertified is not None:
+        return first_uncertified, tiers
     lifted = build_synchronized_lift(problem, realizations)
     return lifted, tiers
 
@@ -1846,7 +1973,14 @@ def run_perturbations(
             kind="lifted-witness",
             description="Subtract 1 from first nonnegative coordinate of base caller witness w^(0)",
             expected_failing=("caller_inclusion",),
-            expected_passing=("nonempty", "recession_inclusion", "field_closure[0]", "guard[0]", "guard[1]"),
+            expected_passing=(
+                "nonempty",
+                "caller_hv_consistent",
+                "recession_inclusion",
+                "field_closure[0]",
+                "guard[0]",
+                "guard[1]",
+            ),
             check=res_lifted_caller,
         )
     )
@@ -1869,30 +2003,19 @@ def run_perturbations(
             kind="lifted-witness",
             description="Add 1 to diagonal entry M_0[k0, k0] of lifted child update map",
             expected_failing=("field_closure[0]",),
-            expected_passing=("nonempty", "caller_inclusion", "recession_inclusion", "guard[0]", "guard[1]"),
+            expected_passing=(
+                "nonempty",
+                "caller_inclusion",
+                "caller_hv_consistent",
+                "recession_inclusion",
+                "guard[0]",
+                "guard[1]",
+            ),
             check=res_lifted_update,
         )
     )
 
-    # 7. Lifted subspace: drop subspace equations linking guard 0 slack to h_{0,*} -> guard[0] fails.
-    #    Specifically, drop every equality row after the sum equations that mentions public x_0 or x_2
-    #    in generator 0's guard-0 subspace (first block after sum equations).
-    #    Simpler and surgical: drop all subspace equalities of pair (guard 0, gen 0) and (guard 0, gen 1)
-    #    is clean, OR perturb just the equality rows of pair (0, 0) by removing them!
-    #    Find exact equality rows that keep caller_inclusion and field_closure intact while breaking guard[0]:
-    #    Removing ALL subspace equalities of guard 0 keeps caller_inclusion (fewer equalities!),
-    #    keeps field_closure (M_0 is still nonnegative and remaining equalities are invariant!),
-    #    keeps guard[1] (guard 1's subspace is intact!), and breaks guard[0]!
-    #    Wait: for flagship, guard 0 is t-x and guard 1 is t+x; removing only the subspace equations
-    #    where x_0/x_2 are constrained for guard 0 frees x_0/x_2? Let's verify exact rows programmatically:
-    #    Drop the final equality row of pair (0, 0)'s subspace? Even cleaner: rebuild lifted with guard 0's
-    #    subspace equations omitted!
-    #    Let's identify the subspace rows by dropping the single equation tying guard 0's realization block
-    #    to x_j, or rebuilding without guard-0 subspace equations:
-    #    In build_synchronized_lift, when n_gens=2 and n_guards=2, sum eqs are 0..3.
-    #    If we replace `equalities` with ONLY the sum equations (dropping all subspace equations),
-    #    caller_inclusion, recession_inclusion, and field_closure[0] ALL stay PASS while BOTH guards FAIL!
-    #    Let's check that: M_0 is entrywise nonnegative on h >= 0 and F_0 commutes with x = x_0 + x_1!
+    # 7. Lifted subspace: drop subspace equations linking guard slacks to h -> both guards fail.
     sum_eqs_only = flagship_lifted.equalities[: flagship_prob.dim]
     lifted_dropped_subspace = LiftedCertificate(
         equalities=sum_eqs_only,
@@ -1909,7 +2032,13 @@ def run_perturbations(
             kind="lifted-subspace",
             description="Drop synchronized-span equalities N_ij (keep sum x = x_0 + x_1 and h >= 0)",
             expected_failing=("guard[0]", "guard[1]"),
-            expected_passing=("nonempty", "caller_inclusion", "recession_inclusion", "field_closure[0]"),
+            expected_passing=(
+                "nonempty",
+                "caller_inclusion",
+                "caller_hv_consistent",
+                "recession_inclusion",
+                "field_closure[0]",
+            ),
             check=res_lifted_guard,
         )
     )
@@ -1959,6 +2088,96 @@ def find_first_violation(
 # ---------------------------------------------------------------------------
 
 
+def _parse_frac(s: str) -> Fraction:
+    if not isinstance(s, str):
+        raise TypeError(f"Expected rational string, got {type(s).__name__}")
+    return Fraction(s)
+
+
+def serialize_problem(prob: Problem) -> dict:
+    return {
+        "name": prob.name,
+        "mode": prob.mode,
+        "coord_names": list(prob.coord_names),
+        "fields": [fmt_mat(F) for F in prob.fields],
+        "guards": fmt_mat(prob.guards),
+        "bases": fmt_mat(prob.bases),
+        "rays": fmt_mat(prob.rays),
+        "caller_hrep": fmt_mat(prob.caller_hrep) if prob.caller_hrep is not None else None,
+    }
+
+
+def deserialize_problem(data: dict) -> Problem:
+    return Problem(
+        name=data["name"],
+        mode=data["mode"],
+        coord_names=tuple(data["coord_names"]),
+        fields=tuple(tuple(tuple(_parse_frac(x) for x in row) for row in F) for F in data["fields"]),
+        guards=tuple(tuple(_parse_frac(x) for x in row) for row in data["guards"]),
+        bases=tuple(tuple(_parse_frac(x) for x in row) for row in data["bases"]),
+        rays=tuple(tuple(_parse_frac(x) for x in row) for row in data["rays"]),
+        caller_hrep=(
+            tuple(tuple(_parse_frac(x) for x in row) for row in data["caller_hrep"])
+            if data["caller_hrep"] is not None
+            else None
+        ),
+    )
+
+
+def serialize_public_certificate(cert: PublicCertificate) -> dict:
+    return {
+        "H": fmt_mat(cert.H),
+        "transitions": [fmt_mat(A) for A in cert.transitions] if cert.transitions is not None else None,
+        "guard_weights": fmt_mat(cert.guard_weights) if cert.guard_weights is not None else None,
+        "caller_openings": fmt_mat(cert.caller_openings) if cert.caller_openings is not None else None,
+    }
+
+
+def deserialize_public_certificate(data: dict) -> PublicCertificate:
+    return PublicCertificate(
+        H=tuple(tuple(_parse_frac(x) for x in row) for row in data["H"]),
+        transitions=(
+            tuple(tuple(tuple(_parse_frac(x) for x in row) for row in A) for A in data["transitions"])
+            if data["transitions"] is not None
+            else None
+        ),
+        guard_weights=(
+            tuple(tuple(_parse_frac(x) for x in row) for row in data["guard_weights"])
+            if data["guard_weights"] is not None
+            else None
+        ),
+        caller_openings=(
+            tuple(tuple(_parse_frac(x) for x in row) for row in data["caller_openings"])
+            if data["caller_openings"] is not None
+            else None
+        ),
+    )
+
+
+def serialize_lifted_certificate(lifted: LiftedCertificate) -> dict:
+    return {
+        "n_public": lifted.n_public,
+        "n_aux": lifted.n_aux,
+        "nonneg_indices": list(lifted.nonneg_indices),
+        "equalities": fmt_mat(lifted.equalities),
+        "caller_witnesses": fmt_mat(lifted.caller_witnesses),
+        "field_witness_maps": [fmt_mat(M) for M in lifted.field_witness_maps],
+    }
+
+
+def deserialize_lifted_certificate(data: dict) -> LiftedCertificate:
+    return LiftedCertificate(
+        n_public=data["n_public"],
+        n_aux=data["n_aux"],
+        nonneg_indices=tuple(data["nonneg_indices"]),
+        equalities=tuple(tuple(_parse_frac(x) for x in row) for row in data["equalities"]),
+        caller_witnesses=tuple(tuple(_parse_frac(x) for x in row) for row in data["caller_witnesses"]),
+        field_witness_maps=tuple(
+            tuple(tuple(_parse_frac(x) for x in row) for row in M) for M in data["field_witness_maps"]
+        ),
+    )
+
+
 def _problem_from_historical(case: HistoricalCase) -> Problem:
     F = mat_to_fracs(case.field)
     guards = tuple(vec_to_fracs(g) for g in case.guards)
@@ -1991,6 +2210,8 @@ def run_all(dump_json: bool = False) -> dict:
 
     ledger: list[dict] = []
     uncertified_positives: list[dict] = []
+    serialized_public_certs: dict[str, dict] = {}
+    serialized_lifted_certs: dict[str, dict] = {}
 
     # 1. Process all 16 dynamically recorded historical cases.
     square_99_case = None
@@ -2018,6 +2239,10 @@ def run_all(dump_json: bool = False) -> dict:
                 chk = check_lifted_certificate(prob, lifted)
                 if not chk.ok:
                     raise AssertionError(f"Independent checker rejected {case.name}: {chk.obligations}")
+                serialized_lifted_certs[case.name] = {
+                    "problem": serialize_problem(prob),
+                    "certificate": serialize_lifted_certificate(lifted),
+                }
                 ledger.append(
                     {
                         "name": case.name,
@@ -2064,6 +2289,10 @@ def run_all(dump_json: bool = False) -> dict:
     sq_chk = check_public_certificate(sq_prob, sq_pub)
     if not sq_chk.ok:
         raise AssertionError(f"square_99 public shared-slack check failed: {sq_chk.obligations}")
+    serialized_public_certs[sq_prob.name] = {
+        "problem": serialize_problem(sq_prob),
+        "certificate": serialize_public_certificate(sq_pub),
+    }
 
     # 3. Concrete positive families: flagship, two-field, lineality.
     flag_prob, flag_pub = build_flagship_family()
@@ -2076,11 +2305,19 @@ def run_all(dump_json: bool = False) -> dict:
     flag_pub_chk = check_public_certificate(flag_prob, flag_pub)
     if not flag_pub_chk.ok:
         raise AssertionError(f"Flagship public check failed: {flag_pub_chk.obligations}")
+    serialized_public_certs[flag_prob.name] = {
+        "problem": serialize_problem(flag_prob),
+        "certificate": serialize_public_certificate(flag_pub),
+    }
     flag_lifted, flag_tiers = synthesize_single_field_lifted(hist, flag_prob)
     assert isinstance(flag_lifted, LiftedCertificate)
     flag_lifted_chk = check_lifted_certificate(flag_prob, flag_lifted)
     if not flag_lifted_chk.ok:
         raise AssertionError(f"Flagship lifted check failed: {flag_lifted_chk.obligations}")
+    serialized_lifted_certs[flag_prob.name] = {
+        "problem": serialize_problem(flag_prob),
+        "certificate": serialize_lifted_certificate(flag_lifted),
+    }
     incl_ok, incl_info = check_projection_inclusion(flag_prob, flag_lifted, flag_pub)
     # The synthesized lifted cone and the 5-row box are both valid typings; the lifted
     # cone is strictly larger in y because no guard directly constrains y.
@@ -2115,6 +2352,10 @@ def run_all(dump_json: bool = False) -> dict:
     two_pub_chk = check_public_certificate(two_prob, two_pub)
     if not two_pub_chk.ok:
         raise AssertionError(f"Two-field public check failed: {two_pub_chk.obligations}")
+    serialized_public_certs[two_prob.name] = {
+        "problem": serialize_problem(two_prob),
+        "certificate": serialize_public_certificate(two_pub),
+    }
     ledger.append(
         {
             "name": two_prob.name,
@@ -2137,11 +2378,19 @@ def run_all(dump_json: bool = False) -> dict:
     lin_pub_chk = check_public_certificate(lin_prob, lin_pub)
     if not lin_pub_chk.ok:
         raise AssertionError(f"Lineality public check failed: {lin_pub_chk.obligations}")
+    serialized_public_certs[lin_prob.name] = {
+        "problem": serialize_problem(lin_prob),
+        "certificate": serialize_public_certificate(lin_pub),
+    }
     lin_lifted, lin_tiers = synthesize_single_field_lifted(hist, lin_prob)
     assert isinstance(lin_lifted, LiftedCertificate)
     lin_lifted_chk = check_lifted_certificate(lin_prob, lin_lifted)
     if not lin_lifted_chk.ok:
         raise AssertionError(f"Lineality lifted check failed: {lin_lifted_chk.obligations}")
+    serialized_lifted_certs[lin_prob.name] = {
+        "problem": serialize_problem(lin_prob),
+        "certificate": serialize_lifted_certificate(lin_lifted),
+    }
     lin_incl_ok, lin_incl_info = check_projection_inclusion(lin_prob, lin_lifted, lin_pub)
     if not lin_incl_ok:
         raise AssertionError(f"Lineality lifted cone not inside public polyhedron: {lin_incl_info}")
@@ -2178,6 +2427,80 @@ def run_all(dump_json: bool = False) -> dict:
         }
     )
 
+    # 4b. Boundary negative controls on checker and constructor precedence:
+    #     - Negative guard after an uncertified positive guard must return None, not UncertifiedPositive.
+    oos_with_bad_guard = Problem(
+        name="oos_plus_negative_guard",
+        fields=oos_prob.fields,
+        guards=oos_prob.guards + ((Fraction(-1), Fraction(0), Fraction(0)),),
+        bases=oos_prob.bases,
+        mode="cone",
+    )
+    neg_res, _ = synthesize_single_field_lifted(hist, oos_with_bad_guard)
+    assert neg_res is None, f"Negative guard masked by UncertifiedPositive: {neg_res!r}"
+
+    #     - Checker boundary rejects float witnesses/coefficients directly (not only to_fraction).
+    float_pub = PublicCertificate(H=((1.0, 0, 1, 0), *flag_pub.H[1:]))  # type: ignore[arg-type]
+    try:
+        check_public_certificate(flag_prob, float_pub)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("check_public_certificate failed to reject float entry in H")
+
+    float_lifted = LiftedCertificate(
+        equalities=flag_lifted.equalities,
+        n_public=flag_lifted.n_public,
+        n_aux=flag_lifted.n_aux,
+        nonneg_indices=flag_lifted.nonneg_indices,
+        caller_witnesses=(
+            (float(2**53),) + flag_lifted.caller_witnesses[0][1:],  # type: ignore[operator]
+            *flag_lifted.caller_witnesses[1:],
+        ),
+        field_witness_maps=flag_lifted.field_witness_maps,
+    )
+    try:
+        check_lifted_certificate(flag_prob, float_lifted)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("check_lifted_certificate failed to reject float caller witness")
+
+    #     - Lifted checker rejects caller_hrep containing points outside V(C).
+    hrep_mismatch_prob = Problem(
+        name="lifted_hrep_mismatch_control",
+        fields=(((Fraction(1), Fraction(0)), (Fraction(0), Fraction(1))),),
+        guards=((Fraction(1), Fraction(0)),),
+        bases=((Fraction(0), Fraction(1)),),
+        rays=(),
+        mode="affine",
+        caller_hrep=((Fraction(1), Fraction(1)),),  # x >= -1, not covered by base x = 0 alone
+    )
+    hrep_mismatch_lift = LiftedCertificate(
+        equalities=((Fraction(1), Fraction(0), Fraction(0)),),  # x = 0
+        n_public=2,
+        n_aux=1,
+        nonneg_indices=(0,),
+        caller_witnesses=((Fraction(0),),),
+        field_witness_maps=(((Fraction(1),),),),
+    )
+    hrep_mismatch_chk = check_lifted_certificate(hrep_mismatch_prob, hrep_mismatch_lift)
+    assert not hrep_mismatch_chk.ok and hrep_mismatch_chk.failed_names() == ["caller_hv_consistent"], (
+        f"Expected caller_hv_consistent failure, got {hrep_mismatch_chk.obligations}"
+    )
+
+    #     - Round-trip JSON deserialization replay on flagship public and lifted certificates.
+    rt_pub_prob = deserialize_problem(json.loads(json.dumps(serialized_public_certs[flag_prob.name]["problem"])))
+    rt_pub_cert = deserialize_public_certificate(
+        json.loads(json.dumps(serialized_public_certs[flag_prob.name]["certificate"]))
+    )
+    assert check_public_certificate(rt_pub_prob, rt_pub_cert).ok
+    rt_lift_prob = deserialize_problem(json.loads(json.dumps(serialized_lifted_certs[flag_prob.name]["problem"])))
+    rt_lift_cert = deserialize_lifted_certificate(
+        json.loads(json.dumps(serialized_lifted_certs[flag_prob.name]["certificate"]))
+    )
+    assert check_lifted_certificate(rt_lift_prob, rt_lift_cert).ok
+
     # 5. Perturbation negative controls.
     perturbations = run_perturbations(flag_prob, flag_pub, flag_lifted, two_prob, two_pub)
 
@@ -2189,32 +2512,8 @@ def run_all(dump_json: bool = False) -> dict:
         ),
         "square_99_public_rows": len(sq_pub.H),
         "uncertified_positives": uncertified_positives,
-        "flagship_public_certificate": {
-            "coord_names": list(flag_prob.coord_names),
-            "F": fmt_mat(flag_prob.fields[0]),
-            "guards": fmt_mat(flag_prob.guards),
-            "bases": fmt_mat(flag_prob.bases),
-            "rays": fmt_mat(flag_prob.rays),
-            "H": fmt_mat(flag_pub.H),
-            "A": fmt_mat(flag_pub.transitions[0]),
-            "D": fmt_mat(flag_pub.guard_weights),
-            "U": fmt_mat(flag_pub.caller_openings),
-        },
-        "two_field_public_certificate": {
-            "F0": fmt_mat(two_prob.fields[0]),
-            "F1": fmt_mat(two_prob.fields[1]),
-            "A0": fmt_mat(two_pub.transitions[0]),
-            "A1": fmt_mat(two_pub.transitions[1]),
-        },
-        "lineality_public_certificate": {
-            "coord_names": list(lin_prob.coord_names),
-            "bases": fmt_mat(lin_prob.bases),
-            "rays": fmt_mat(lin_prob.rays),
-            "H": fmt_mat(lin_pub.H),
-            "A": fmt_mat(lin_pub.transitions[0]),
-            "D": fmt_mat(lin_pub.guard_weights),
-            "U": fmt_mat(lin_pub.caller_openings),
-        },
+        "public_certificates": serialized_public_certs,
+        "lifted_certificates": serialized_lifted_certs,
         "ledger": ledger,
         "perturbations": [
             {

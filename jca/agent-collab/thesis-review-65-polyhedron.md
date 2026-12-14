@@ -101,21 +101,21 @@ By linearity and nonnegativity of $a_{ij}, A_{ij}, u_{ij}$, $\pi_{\tilde{x}}(\ma
 
 ## 3. Independent exact checker {#checker}
 
-`check_public_certificate` and `check_lifted_certificate` in `thesis-review-65-polyhedron.py` depend only on `fractions.Fraction` and `z3.SolverFor("QF_LRA")`.
+`check_public_certificate` and `check_lifted_certificate` in `thesis-review-65-polyhedron.py` depend only on `fractions.Fraction` and `z3.SolverFor("QF_LRA")` (plus exact `z3.SolverFor("LRA")` quantifier elimination when checking exact $H(C) = V(C)$ caller equivalence).
 They never import or call `covers`, `recurrence`, `analyse`, or any constructor.
-Every numeric input passes through `to_fraction`, which rejects `float` and `bool` with `TypeError`.
+Both checkers normalize every problem and certificate coefficient through `to_fraction` at entry, rejecting `float` and `bool` with `TypeError`.
 Every Z3 query treats `unknown` as a runtime failure.
 
 For a public certificate $H \tilde{x} \ge 0$:
 
 1. **Nonemptiness**: `sat` of $H \tilde{x} \ge 0$ at $\lambda = 1$ (affine) or unconstrained (cone).
-2. **Caller inclusion**: `unsat` of a convex combination of bases plus a nonnegative combination of rays violating any row of $H$ (plus direct `unsat` against `caller_hrep` when supplied, and a pure-`Fraction` check that every generator satisfies `caller_hrep`).
+2. **Caller inclusion and H/V equivalence**: `unsat` of a convex combination of bases plus a nonnegative combination of rays violating any row of $H$ (plus direct `unsat` against `caller_hrep` when supplied). Whenever `caller_hrep` is supplied, `_check_caller_hv_equivalence` also verifies $V(C) \subseteq H(C)$ in exact `Fraction` arithmetic and $H(C) \subseteq V(C)$ at both $\lambda = 1$ and $\lambda = 0$ via exact `LRA` quantifier elimination.
 3. **Recession inclusion** (when rays or $\pm$lineality directions are present): `unsat` of a nonnegative combination of rays at $\lambda = 0$ violating any row of $H$ (plus `caller_hrep` at $\lambda = 0$ when supplied).
 4. **Field closure (per field $F_\ell$)**: child coordinates are formed directly as $F_\ell \tilde{x}$, never from $A_\ell$; checks `unsat` of $H \tilde{x} \ge 0 \land \neg(H F_\ell \tilde{x} \ge 0)$ separately at $\lambda = 1$ and $\lambda = 0$ (affine) or on the cone.
 5. **Guards (per guard $b_i$)**: `unsat` of $H \tilde{x} \ge 0 \land b_i \tilde{x} < 0$ separately at $\lambda = 1$ and $\lambda = 0$ (affine) or on the cone.
 6. **Witness identities** (optional): pure-`Fraction` check of $A_\ell, D, U \ge 0$, $H F_\ell = A_\ell H$, $B = D H$, and $U = H V$.
 
-For a lifted certificate $\mathcal{L}$, `check_lifted_certificate` verifies every generator witness $(v_j, w^{(j)}) \in \mathcal{L}$ in exact `Fraction` arithmetic (separating bases and rays), checks nonemptiness in `QF_LRA`, and verifies field closure $(\tilde{x}, w) \in \mathcal{L} \Rightarrow (F_\ell \tilde{x}, M_\ell w) \in \mathcal{L}$ and every guard $(\tilde{x}, w) \in \mathcal{L} \Rightarrow b_i \tilde{x} \ge 0$ in `QF_LRA` at both $\lambda = 1$ and $\lambda = 0$.
+For a lifted certificate $\mathcal{L}$, `check_lifted_certificate` verifies every generator witness $(v_j, w^{(j)}) \in \mathcal{L}$ in exact `Fraction` arithmetic (separating bases and rays), checks exact $V(C) = H(C)$ equivalence whenever `caller_hrep` is supplied (so generator inclusion plus convexity of $\mathcal{L}$ covers every point and direction in `caller_hrep`), checks nonemptiness in `QF_LRA`, and verifies field closure $(\tilde{x}, w) \in \mathcal{L} \Rightarrow (F_\ell \tilde{x}, M_\ell w) \in \mathcal{L}$ and every guard $(\tilde{x}, w) \in \mathcal{L} \Rightarrow b_i \tilde{x} \ge 0$ in `QF_LRA` at both $\lambda = 1$ and $\lambda = 0$.
 Both checkers evaluate every obligation even when one fails so isolated mutations display both the failed obligation and the intact ones.
 
 ## 4. Published concrete families and certificates {#families}
@@ -254,7 +254,7 @@ Every mutation fails **only** on its intended obligation(s), leaves every remain
 | `lifted_perturb_child_update` | lifted witness | Add $1$ to diagonal entry $M_0[8, 8]$ | `field_closure[0]` | e.g., $(-1, -13/4, 9/4, 1) \mapsto (1, -11/8, 13/4, 1)$ violates equality 4 |
 | `lifted_drop_subspace_equalities` | lifted subspace | Drop synchronized-span equalities $N_{ij}$ (keep sum + $h \ge 0$) | `guard[0]`, `guard[1]` | $(1/2, 0, 0, 1)$ gives $t - x = -1/2$; $(-1, 0, 0, 1)$ gives $t + x = -1$ |
 
-In addition, the script self-checks that `to_fraction` rejects floating-point (`0.5`) and boolean (`True`) inputs with `TypeError`.
+In addition, `run_all` enforces four boundary controls: (i) `to_fraction`, `check_public_certificate`, and `check_lifted_certificate` all reject floating-point inputs (and `to_fraction` rejects `bool`) with `TypeError`; (ii) appending a negative guard $(-1, 0, 0)$ after the out-of-scope guard returns `None` rather than `UncertifiedPositive`, ensuring negative verdicts take precedence across all pairs and split residues; (iii) `check_lifted_certificate` rejects a mismatched `caller_hrep` (`x >= -1` with base `x = 0` and lift `x = 0`) on `caller_hv_consistent`; and (iv) flagship public and lifted certificates round-trip through JSON serialization and pass the independent checkers on the deserialized payloads.
 
 ## 7. Rerunning the checks {#rerun}
 
@@ -267,4 +267,4 @@ Using the JCA Python environment pinned by `jca/agent-collab/requirements.txt` (
   --only '^thesis-review-65(-polyhedron)?\.py$'
 ```
 
-`--dump` emits a deterministic JSON document containing all published matrices (`F`, `guards`, `bases`, `rays`, `H`, `A`, `D`, `U`), the 20-case comparison ledger, uncertified positive cases, and every perturbation counterexample.
+`--dump` emits a deterministic JSON document containing the complete serialized `problem` and `certificate` payloads for every certified public polyhedron (`public_certificates`: flagship, two-field, lineality, `square_99`) and every synthesized lifted cone (`lifted_certificates`: all 9 historical positives plus flagship and lineality), together with the 20-case comparison ledger, uncertified positive cases, and every perturbation counterexample.
