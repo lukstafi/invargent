@@ -569,6 +569,13 @@ let envfrag_x (vs1, eqs1, phi1, env1) (vs2, eqs2, phi2, env2) =
 let envfrag_empty = VarSet.empty, [], [], []
 let typ_to_sch (x, ty) = x, ([], [], ty)
 
+let tuple_premises arity t loc =
+  let argvs = List.init arity (fun _ -> fresh_typ_var ()) in
+  let argtys = List.map (fun v -> TVar v) argvs in
+  let res = TCons (tuple, argtys) in
+  let eq = Eqty (res, t, loc) in
+  vars_of_list argvs, eq, argtys
+
 let envfrag_gen_pat_split count p t =
   let rec aux t = function
     | Zero | One _ -> envfrag_empty
@@ -576,13 +583,10 @@ let envfrag_gen_pat_split count p t =
     | PAnd (p1, p2, _) ->
       envfrag_x (aux t p1) (aux t p2)
     | PCons (CNam "Tuple", ps, loc) ->
-      let argvs = List.map (fun _ -> fresh_typ_var ()) ps in
-      let argtys = List.map (fun v -> TVar v) argvs in
-      let res = TCons (tuple, argtys) in
-      let eq = Eqty (res, t, loc) in
-      let ef0 = vars_of_list argvs, [eq], [eq], [] in
+      let bs, eq, argtys = tuple_premises (List.length ps) t loc in
+      let ef0 = bs, [eq], [eq], [] in
       (*[* Format.printf "envfrag_gen_pat: [%d]@ bs=%a@\n%!"
-        count pr_vars (vars_of_list argvs); *]*)
+        count pr_vars bs; *]*)
       List.fold_left envfrag_x ef0 (List.map2 aux argtys ps)
     | PCons (k, ps, loc) ->
       let scheme =
@@ -2868,7 +2872,7 @@ let constructors_of ~committed ~all_decls d =
           Unsplittable ("datatype " ^ name ^ " has no constructors")
         else Constructors avail
 
-let pat_premises_of_cns c pat_names scrut_var loc =
+let pat_premises_of_cns c scrut_var loc =
   let all_vs =
     add_vars c.c_vs
       (VarSet.union (fvs_formula c.c_phi)
@@ -2879,23 +2883,7 @@ let pat_premises_of_cns c pat_names scrut_var loc =
   let cargs = List.map (hvsubst_typ ren) c.c_args in
   let cres = TCons (c.c_parent, List.map (hvsubst_typ ren) c.c_res_args) in
   let eq = Eqty (cres, scrut_var, loc) in
-  let env = List.combine pat_names cargs in
-  vars_of_list fresh_vs, eq :: cphi, env
-
-let rec wildcard_pat = function
-  | PVar (_, loc) -> One loc
-  | PAnd (p1, p2, loc) -> PAnd (wildcard_pat p1, wildcard_pat p2, loc)
-  | PCons (k, ps, loc) -> PCons (k, List.map wildcard_pat ps, loc)
-  | (Zero | One _) as p -> p
-
-let fresh_pat_names used arity =
-  let rec loop acc k n =
-    if n <= 0 then List.rev acc
-    else
-      let name = "x" ^ string_of_int k in
-      if List.mem name used then loop acc (k + 1) n
-      else loop (name :: acc) (k + 1) (n - 1) in
-  loop [] 1 arity
+  vars_of_list fresh_vs, eq :: cphi, cargs
 
 let numeric_admission phi = List.map (function
     | Terms.A (Num_atom a) -> a
@@ -3852,7 +3840,14 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     match h.hole_cases, raw_scrut_opt, scrut_shown_opt with
     | None, _, _ -> outer_report
     | Some (scrut_var, site), Some raw_scrut, Some scrut_shown ->
-      let used = List.map fst h.hole_gamma @ List.map fst h.hole_outer in
+      let used =
+        let add_names = List.fold_left (fun s n -> Strings.add n s) in
+        let base =
+          add_names (add_names Strings.empty (List.map fst h.hole_gamma))
+            (List.map fst h.hole_outer) in
+        match site with
+        | Holes.Whole _ -> base
+        | Holes.Field { pat; _ } -> add_names base (pat_vars [] pat) in
       let local_preconds =
         resolve (List.concat_map (fun o ->
             match Lazy.force o with Local_precond a -> [a] | _ -> [])
@@ -3866,25 +3861,21 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
              if arity = 1 then
                Error "singleton tuple type Tuple cannot be split"
              else
-               let names = fresh_pat_names used arity in
-               let pat = PCons (tuple, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
-               Ok [pat, `Tuple]
+               Ok [tuple, `Tuple arity]
            | Constructors cs ->
-             Ok (List.map (fun c ->
-                 let names = fresh_pat_names used (List.length c.c_args) in
-                 let pat = PCons (c.c_name, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
-                 pat, `Cns (c, names))
-                 cs))
+             Ok (List.map (fun c -> c.c_name, `Cns c) cs))
         | TVar _ -> Error "the scrutinee's type is not determined"
         | Fun _ -> Error "cannot split on a function type"
         | Alien _ -> Error "cannot split on an index term" in
       let arms, reason = match arm_specs with
         | Error msg -> [], Some msg
         | Ok specs ->
-          let build_arm (pat, spec) =
-            let bs, prem, env = match spec with
-              | `Tuple -> envfrag_gen_pat 0 pat scrut_var
-              | `Cns (c, names) -> pat_premises_of_cns c names scrut_var h.hole_loc in
+          let build_arm (c_name, spec) =
+            let bs, prem, raw_field_tys = match spec with
+              | `Tuple arity ->
+                let bs, eq, argtys = tuple_premises arity scrut_var h.hole_loc in
+                bs, [eq], argtys
+              | `Cns c -> pat_premises_of_cns c scrut_var h.hole_loc in
             let pat_given = resolve prem in
             let arm_given = pat_given @ base_given in
             let arm_q = make_arm_q bs in
@@ -3911,10 +3902,21 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                       | Error () -> false in
                   if sat then Some arm_sep else None in
             match arm_sep_opt with
-            | None -> wildcard_pat pat, Holes.Impossible
+            | None ->
+              let wilds = List.map (fun _ -> One h.hole_loc) raw_field_tys in
+              PCons (c_name, wilds, h.hole_loc), Holes.Impossible
             | Some arm_sep ->
+              let resolve_field ty =
+                let ty = subst_typ arm_sep.cnj_typ (subst_typ sb ty) in
+                let ty = subst_typ requires_sep.cnj_typ ty in
+                name_typ (subst_typ arm_sep.cnj_typ ty) in
+              let field_tys = List.map resolve_field raw_field_tys in
+              let names = Holes.fresh_split_binders ~used field_tys in
+              let pat =
+                PCons (c_name, List.map (fun n -> PVar (n, h.hole_loc)) names, h.hole_loc) in
+              let env = List.combine names raw_field_tys in
               (* [env] is left-to-right; reverse before prepending so [List.rev_map]
-                 in [report_resolved] preserves [x1, x2, ...] order. *)
+                 in [report_resolved] preserves left-to-right field order. *)
               let arm_h = {
                 h with
                 hole_gamma = List.rev_map typ_to_sch env @ h.hole_gamma;
