@@ -8366,6 +8366,8 @@ let prenexize cn =
    synthetic entry-clash step IDs are negative ([fresh_step]). *)
 type guard_premise = (int * formula) list
 
+type arm_step = int * formula * formula * formula * formula * VarSet.t
+
 type 'a guarded_br = {
   steps : guard_premise;
   guard_cnj : formula;
@@ -8374,7 +8376,7 @@ type 'a guarded_br = {
   entry_clash : formula -> (int * atom * formula) option;
   arm_opens : formula;
   arm_facts : formula;
-  arm_prems : (int * formula * formula * formula * formula * VarSet.t) list;
+  arm_prems : arm_step list;
 }
 
 (* Inherit a parent clash (evaluated without this implication's own premise
@@ -8404,6 +8406,36 @@ let make_entry_clash q ~next_arm_id ~own_prem parent_clash entry_guard =
           let clash = Eqty (t1, t2, loc) in
           if unifies [clash] then None else Some (id, clash, entry_guard)
         | exception Contradiction _ -> None
+
+type live_arm_branch = {
+  live_scope : Ints.t;
+  live_premise : formula;
+  live_conclusion : formula;
+}
+
+type dead_arm_group_branch = {
+  scope : Ints.t;
+  arm_path : arm_step list;
+  openings : formula;
+  obligations : formula;
+  conclusion : formula;
+}
+
+type dead_arm_branch = {
+  arm_id : int;
+  entry_guard : formula;
+  premise : formula;
+  branch : dead_arm_group_branch;
+}
+
+type dead_arm_entry = {
+  guard : formula;
+  own_premise : formula;
+  link : formula;
+  returns : VarSet.t;
+  premise : formula;
+  branch : dead_arm_group_branch;
+}
 
 let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_arm_brs ~dead_arm_brs =
   (* Validate each discharged dead arm as a unit after all [let] disjuncts
@@ -8797,7 +8829,9 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
       compat_outer;
     if List.length !kept >= 2 then refuse_multi () in
   let top_live_all =
-    List.map (fun (sids, p, c) -> sids, strip_notex p, strip_notex c)
+    List.map (fun br ->
+        {br with live_premise = strip_notex br.live_premise;
+                 live_conclusion = strip_notex br.live_conclusion})
       live_arm_brs in
   let intersect_scopes = function
     | [] -> Ints.empty
@@ -8807,27 +8841,30 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
     | (sid, sp, _, _, sl, sr) :: rest when sid = arm_id -> sp, sl, sr, rest
     | _ :: rest -> split_at_arm arm_id rest in
   let by_arm = Hashtbl.create 4 in
-  List.iter (fun (arm_id, entry_guard, prem, arm_prems, arm_opens,
-                  arm_facts, concl, br_sids) ->
+  List.iter (fun {arm_id; entry_guard; premise; branch} ->
       let all_steps =
         List.map (fun (sid, sp, so, sf, sl, sr) ->
             sid, strip_notex sp, strip_notex so, strip_notex sf, sl, sr)
-          (List.rev arm_prems) in
-      let own_prem, own_link, own_ret, steps = split_at_arm arm_id all_steps in
+          branch.arm_path in
+      let own_premise, link, returns, arm_path = split_at_arm arm_id all_steps in
+      let branch =
+        {branch with arm_path;
+                     openings = strip_notex branch.openings;
+                     obligations = strip_notex branch.obligations;
+                     conclusion = strip_notex branch.conclusion} in
+      let entry =
+        {guard = strip_notex entry_guard; own_premise; link; returns;
+         premise = strip_notex premise; branch} in
       let prev = try Hashtbl.find by_arm arm_id with Not_found -> [] in
-      Hashtbl.replace by_arm arm_id
-        ((strip_notex entry_guard, own_prem, own_link, own_ret,
-          strip_notex prem, br_sids, steps, strip_notex arm_opens,
-          strip_notex arm_facts, strip_notex concl) :: prev))
+      Hashtbl.replace by_arm arm_id (entry :: prev))
     dead_arm_brs;
   let rec check_group ~st_entry ~outer_facts ~outer_obls ~outer_live ~own_ret group_brs =
     let uncond_brs, cond_brs =
-      List.partition (fun (_, steps, _, _, _) -> steps = []) group_brs in
+      List.partition (fun br -> br.arm_path = []) group_brs in
     let uncond_opens =
-      List.concat_map (fun (_, _, arm_opens, _, _) -> arm_opens) uncond_brs in
+      List.concat_map (fun br -> br.openings) uncond_brs in
     let uncond_body =
-      List.concat_map (fun (_, _, _, arm_facts, concl) -> concl @ arm_facts)
-        uncond_brs in
+      List.concat_map (fun br -> br.conclusion @ br.obligations) uncond_brs in
     let st_assume =
       extend_state ~use_quants:true ~check_body:false
         st_entry uncond_opens in
@@ -8869,11 +8906,11 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
               (VarSet.union (fvs_formula b_prem) (fvs_formula b_concl)))
           (state_vars st_uncond) outer_live in
       let _, shared_vs =
-        List.fold_left (fun (seen, shared) (_, steps, _, _, _) ->
+        List.fold_left (fun (seen, shared) br ->
             let br_vs =
               List.fold_left (fun acc (_, sp, _, _, _, _) ->
                   VarSet.union acc (fvs_formula sp))
-                VarSet.empty steps in
+                VarSet.empty br.arm_path in
             VarSet.union seen br_vs,
             VarSet.union shared (VarSet.inter seen br_vs))
           (VarSet.empty, VarSet.empty) cond_brs in
@@ -8896,18 +8933,20 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
           `Dead (sid, sp, sl, sr, so @ acc_opens, sf @ acc_facts,
                  acc_prems, rest) in
     let cond_bodies = ref [] in
-    List.iter (fun (br_sids, steps, arm_opens, arm_facts, concl) ->
-        match walk_steps st_uncond st_uncond [] [] [] steps with
+    List.iter (fun br ->
+        match walk_steps st_uncond st_uncond [] [] [] br.arm_path with
         | `Live (st_live, flat_prems, step_opens, step_facts) ->
-          let opens = arm_opens @ step_opens in
-          let body = concl @ arm_facts @ step_facts in
+          let opens = br.openings @ step_opens in
+          let body = br.conclusion @ br.obligations @ step_facts in
           let st_open =
             extend_state ~use_quants:true ~check_body:false
               st_live opens in
           let st_body =
             extend_state ~check_body:true st_open body in
           cond_bodies := body :: !cond_bodies;
-          live_brs := (br_sids, flat_prems, concl @ arm_facts) :: !live_brs;
+          live_brs := {live_scope = br.scope; live_premise = flat_prems;
+                       live_conclusion = br.conclusion @ br.obligations}
+                      :: !live_brs;
           add_compat_group ~obs_vars ~splits:split_groups live_groups ~st_live
             ~flat_prems ~opens ~body ~st_body
         | `Dead (sid, dead_prem, step_link, step_ret, prior_opens, prior_facts,
@@ -8919,7 +8958,7 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
               prior_opens, prior_facts, [] in
           Hashtbl.replace nested_dead sid
             (prev_prem, prev_link, prev_ret, prev_opens, prev_facts,
-             (br_sids, rest, arm_opens, arm_facts, concl) :: prev_brs))
+             {br with arm_path = rest} :: prev_brs))
       cond_brs;
     check_outer_live ~st_base:st_entry ~body_atoms:uncond_body
       own_ret outer_live st_uncond;
@@ -8937,11 +8976,11 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
          let nested_scope =
            Ints.remove sid
              (intersect_scopes
-                (List.map (fun (sids, _, _, _, _) -> sids) nested_brs)) in
+                (List.map (fun br -> br.scope) nested_brs)) in
          let nested_live =
-           List.filter_map (fun (b_sids, b_prem, b_concl) ->
-               if Ints.subset b_sids nested_scope then None
-               else Some (b_prem, b_concl))
+           List.filter_map (fun br ->
+               if Ints.subset br.live_scope nested_scope then None
+               else Some (br.live_premise, br.live_conclusion))
              !live_brs
            @ outer_live in
          let outer = dedup eq_atom (prior_opens @ uncond_assumptions) in
@@ -8957,22 +8996,21 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
       nested_dead in
   Hashtbl.iter (fun arm_id arm_brs ->
       let uncond_brs, cond_brs =
-        List.partition (fun (_, _, _, _, _, _, steps, _, _, _) -> steps = [])
-          arm_brs in
+        List.partition (fun entry -> entry.branch.arm_path = []) arm_brs in
       let entry_guard, own_prem, own_link, own_ret, entry_prem =
         let pick = function
           | [] -> [], [], [], VarSet.empty, []
-          | (g, op, ol, orv, p, sids, _, _, _, _) :: rest ->
-            let bg, bop, bol, borv, bp, _ =
-              List.fold_left (fun (bg, bop, bol, borv, bp, bsids)
-                                  (g, op, ol, orv, p, sids, _, _, _, _) ->
-                  let len_p = List.length p and len_bp = List.length bp in
-                  if len_p < len_bp
-                     || (len_p = len_bp && Ints.cardinal sids < Ints.cardinal bsids) then
-                    g, op, ol, orv, p, sids
-                  else bg, bop, bol, borv, bp, bsids)
-                (g, op, ol, orv, p, sids) rest in
-            bg, bop, bol, borv, bp in
+          | first :: rest ->
+            let best =
+              List.fold_left (fun best entry ->
+                  let len = List.length entry.premise
+                  and best_len = List.length best.premise in
+                  if len < best_len
+                     || (len = best_len
+                         && Ints.cardinal entry.branch.scope < Ints.cardinal best.branch.scope)
+                  then entry else best)
+                first rest in
+            best.guard, best.own_premise, best.link, best.returns, best.premise in
         if uncond_brs <> [] then pick uncond_brs else pick cond_brs in
       let entry_facts = entry_guard @ entry_prem in
       let st_entry =
@@ -8983,16 +9021,13 @@ let check_dead_arms ?dead_arm_obl_max q ~bvs ~ordinary_let_bvs ~chi_rec ~live_ar
       let enclosing_scope =
         Ints.remove arm_id
           (intersect_scopes
-             (List.map (fun (_, _, _, _, _, sids, _, _, _, _) -> sids) arm_brs)) in
+             (List.map (fun entry -> entry.branch.scope) arm_brs)) in
       let top_live =
-        List.filter_map (fun (b_sids, b_prem, b_concl) ->
-            if Ints.subset b_sids enclosing_scope then None
-            else Some (b_prem, b_concl))
+        List.filter_map (fun br ->
+            if Ints.subset br.live_scope enclosing_scope then None
+            else Some (br.live_premise, br.live_conclusion))
           top_live_all in
-      let group_brs =
-        List.map (fun (_, _, _, _, _, br_sids, steps, arm_opens, arm_facts, concl) ->
-            br_sids, steps, arm_opens, arm_facts, concl)
-          arm_brs in
+      let group_brs = List.map (fun entry -> entry.branch) arm_brs in
       check_group ~st_entry
         ~outer_facts:(dedup eq_atom (non_sort_atoms (strip_ret own_ret entry_facts)))
         ~outer_obls:[] ~outer_live:top_live ~own_ret group_brs)
@@ -9136,15 +9171,18 @@ let normalize_with_arms_inner ~allow_dead ~run_triggers ~project ~pr_prem
                    | Some (arm_id, atom, entry_guard) ->
                      let br_sids = ints_of_list (List.map fst steps) in
                      dead_arm_brs :=
-                       (arm_id, entry_guard, prem, arm_prems, arm_opens,
-                        arm_facts, concl, br_sids)
+                       {arm_id; entry_guard; premise = prem;
+                        branch = {scope = br_sids; arm_path = List.rev arm_prems;
+                                  openings = arm_opens;
+                                  obligations = arm_facts; conclusion = concl}}
                        :: !dead_arm_brs;
                      atom :: prem, (fresh_step (), [atom]) :: steps
                    | None -> prem, steps in
                  true, VarMap.empty, prem, steps in
            if not dead && steps <> [] then (
              let sids = ints_of_list (List.map fst steps) in
-             live_arm_brs := (sids, prem, concl) :: !live_arm_brs);
+             live_arm_brs := {live_scope = sids; live_premise = prem;
+                              live_conclusion = concl} :: !live_arm_brs);
            let {cnj_typ=concl_typ; cnj_num=concl_num; cnj_ord=concl_ord;
                 cnj_lat=concl_lat; cnj_so=concl_so} =
              unify concl in
