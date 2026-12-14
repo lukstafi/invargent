@@ -35,9 +35,10 @@ E1 -> E2 one-implication eligibility boundary (`def:jcaqp`, `prop:certificate`,
 - `requires_translation`: every other exported one-implication definition,
   component, or `one_conditional_with_shape` record (a definition with
   exactly one conditional branch plus one or more unconditional shape
-  branches, carrying the shape equations separately and flagged with
-  `unconditional_shape_branch`), carrying the full list of
-  `unsupported_reasons` (never erasing unsupported atoms).
+  branches, preserved individually in `unconditional_shape_branches` and
+  flagged with `unconditional_shape_branch`), carrying the full list of
+  `unsupported_reasons` (never erasing unsupported atoms or negative /
+  empty-conclusion branches).
 """
 
 from __future__ import annotations
@@ -1050,14 +1051,17 @@ def build_e2_record(
     corpus_rev: str,
     shape_branches: list[dict] | None = None,
     negative_branches: list[dict] | None = None,
+    empty_conclusion_branches: list[dict] | None = None,
 ) -> dict:
     """Build one versioned E2 JSONL record with shared term DAG, canonical
-    local variable IDs, ranked signature, and explicit eligibility verdict."""
+    local variable IDs, ranked signature, preserved auxiliary branch boundaries,
+    and explicit eligibility verdict."""
     if scope not in ("definition", "component", "one_conditional_with_shape"):
         raise ValueError(f"invalid E2 scope {scope!r}")
 
     shape_branches = list(shape_branches or [])
     negative_branches = list(negative_branches or [])
+    empty_conclusion_branches = list(empty_conclusion_branches or [])
     if scope == "definition":
         rec_id = f"{program}::item{item['ordinal']}:{item['name']}::def"
     elif scope == "one_conditional_with_shape":
@@ -1069,12 +1073,9 @@ def build_e2_record(
     raw_prefix = attempt["prefix"]
     anchors = set(attempt_analysis["anchor_var_ids"])
     all_atoms_in_record = list(branch["prem"]) + list(branch["concl"])
-    for sbr in shape_branches:
-        all_atoms_in_record.extend(sbr["prem"])
-        all_atoms_in_record.extend(sbr["concl"])
-    for nbr in negative_branches:
-        all_atoms_in_record.extend(nbr["prem"])
-        all_atoms_in_record.extend(nbr["concl"])
+    for aux_br in shape_branches + negative_branches + empty_conclusion_branches:
+        all_atoms_in_record.extend(aux_br["prem"])
+        all_atoms_in_record.extend(aux_br["concl"])
     used_var_ids = (
         set().union(*(atom_vars(a) for a in all_atoms_in_record))
         if all_atoms_in_record
@@ -1291,40 +1292,53 @@ def build_e2_record(
                 remapped_non_eqs.append(remap_non_eq_atom(a))
         return eqs, raw_non_eqs, remapped_non_eqs
 
+    def export_aux_branch(aux_br: dict) -> tuple[dict, list[dict], list[dict], list[dict]]:
+        p_eqs, p_raw, p_non = split_atoms(aux_br["prem"])
+        c_eqs, c_raw, c_non = split_atoms(aux_br["concl"])
+        obj = {
+            "branch_index": aux_br["index"],
+            "premise_equations": p_eqs,
+            "conclusion_equations": c_eqs,
+            "non_equation_atoms": {
+                "prem": p_non,
+                "concl": c_non,
+            },
+        }
+        return obj, p_eqs + c_eqs, p_raw, c_raw
+
     prem_eqs, prem_raw_non_eqs, prem_non_eqs = split_atoms(branch["prem"])
     concl_eqs, concl_raw_non_eqs, concl_non_eqs = split_atoms(branch["concl"])
-    shape_eqs: list[dict] = []
-    shape_raw_prem_non_eqs: list[dict] = []
-    shape_raw_concl_non_eqs: list[dict] = []
-    shape_prem_non_eqs: list[dict] = []
-    shape_concl_non_eqs: list[dict] = []
+
+    all_retained_eqs: list[dict] = list(prem_eqs) + list(concl_eqs)
+    all_retained_prem_raw: list[dict] = list(prem_raw_non_eqs)
+    all_retained_concl_raw: list[dict] = list(concl_raw_non_eqs)
+
+    exported_shape_branches: list[dict] = []
     for sbr in shape_branches:
-        sp_eqs, sp_raw, sp_non = split_atoms(sbr["prem"])
-        sc_eqs, sc_raw, sc_non = split_atoms(sbr["concl"])
-        shape_eqs.extend(sp_eqs)
-        shape_eqs.extend(sc_eqs)
-        shape_raw_prem_non_eqs.extend(sp_raw)
-        shape_raw_concl_non_eqs.extend(sc_raw)
-        shape_prem_non_eqs.extend(sp_non)
-        shape_concl_non_eqs.extend(sc_non)
+        obj, eqs, p_raw, c_raw = export_aux_branch(sbr)
+        exported_shape_branches.append(obj)
+        all_retained_eqs.extend(eqs)
+        all_retained_prem_raw.extend(p_raw)
+        all_retained_concl_raw.extend(c_raw)
 
     exported_negative_branches: list[dict] = []
     for nbr in negative_branches:
-        np_eqs, _, np_non = split_atoms(nbr["prem"])
-        nc_eqs, _, nc_non = split_atoms(nbr["concl"])
-        exported_negative_branches.append(
-            {
-                "branch_index": nbr["index"],
-                "premise_equations": np_eqs,
-                "conclusion_equations": nc_eqs,
-                "non_equation_atoms": {
-                    "prem": np_non,
-                    "concl": nc_non,
-                },
-            }
-        )
+        obj, eqs, p_raw, c_raw = export_aux_branch(nbr)
+        exported_negative_branches.append(obj)
+        all_retained_eqs.extend(eqs)
+        all_retained_prem_raw.extend(p_raw)
+        all_retained_concl_raw.extend(c_raw)
+
+    exported_empty_concl_branches: list[dict] = []
+    for ebr in empty_conclusion_branches:
+        obj, eqs, p_raw, c_raw = export_aux_branch(ebr)
+        exported_empty_concl_branches.append(obj)
+        all_retained_eqs.extend(eqs)
+        all_retained_prem_raw.extend(p_raw)
+        all_retained_concl_raw.extend(c_raw)
 
     # Eligibility check against def:jcaqp / prop:certificate / lean/JCA/Decision.
+    # Applies uniformly across the main branch and all retained auxiliary branches.
     reasons_strict: list[str] = []
     reasons_anchor: list[str] = []
 
@@ -1357,7 +1371,7 @@ def build_e2_record(
         add_both("alien_subterm")
     if any(
         e["lhs_sort"] != "type" or e["rhs_sort"] != "type"
-        for e in prem_eqs + concl_eqs + shape_eqs
+        for e in all_retained_eqs
     ):
         add_both("non_type_equality")
     if any(s["kind"] == "extype" for s in signature_list) or attempt["new_ex_types"]:
@@ -1370,9 +1384,9 @@ def build_e2_record(
         if bc["empty_concl"] > 0:
             add_both("empty_conclusion_branch")
 
-    # Classify non-equation atoms in premise, conclusion, and any shape branches.
+    # Classify non-equation atoms uniformly across all retained branches.
     prem_pred_u_atoms = [a for a in prem_raw_non_eqs if a["k"] == "pred_u"]
-    for a in prem_raw_non_eqs + shape_raw_prem_non_eqs:
+    for a in all_retained_prem_raw:
         k = a["k"]
         if k == "alien_atom":
             add_both("alien_atom")
@@ -1393,7 +1407,7 @@ def build_e2_record(
     if len(prem_pred_u_atoms) > 1:
         add_both("multiple_premise_predvaru")
 
-    for a in concl_raw_non_eqs + shape_raw_concl_non_eqs:
+    for a in all_retained_concl_raw:
         k = a["k"]
         if k == "alien_atom":
             add_both("alien_atom")
@@ -1437,8 +1451,12 @@ def build_e2_record(
         "standalone_typability_not_implied": scope == "component",
         "parent_branch_indices": [branch["index"]],
         "unconditional_shape_branch_indices": [s["index"] for s in shape_branches],
+        "negative_branch_indices": [n["index"] for n in negative_branches],
+        "empty_conclusion_branch_indices": [e["index"] for e in empty_conclusion_branches],
         "parent_branch_counts": bc,
-        "has_written_contract": attempt["has_written_contract"],
+        "item_has_written": bool(item.get("has_written", False)),
+        "item_has_rigid_written": bool(item.get("has_rigid_written", False)),
+        "solver_has_written_arg": bool(attempt["has_written_contract"]),
         "vars": local_vars,
         "full_prefix_blocks": raw_prefix,
         "instance_prefix_raw": instance_prefix_raw,
@@ -1450,14 +1468,13 @@ def build_e2_record(
         "term_graph": nodes,
         "premise_equations": prem_eqs,
         "conclusion_equations": concl_eqs,
-        "unconditional_shape_equations": shape_eqs,
-        "negative_branches": exported_negative_branches,
         "non_equation_atoms": {
             "prem": prem_non_eqs,
             "concl": concl_non_eqs,
-            "shape_prem": shape_prem_non_eqs,
-            "shape_concl": shape_concl_non_eqs,
         },
+        "unconditional_shape_branches": exported_shape_branches,
+        "negative_branches": exported_negative_branches,
+        "empty_conclusion_branches": exported_empty_concl_branches,
         "eligibility": eligibility,
         "unsupported_reasons_strict": reasons_strict,
         "unsupported_reasons_after_anchor_strip": reasons_anchor,
@@ -1505,11 +1522,7 @@ def validate_e2_record(rec: dict) -> list[str]:
                     errors.append(f"node {idx}: dangling alien var {v}")
 
     # Verify equation endpoints and remapped non-equation atoms.
-    for side_name in (
-        "premise_equations",
-        "conclusion_equations",
-        "unconditional_shape_equations",
-    ):
+    for side_name in ("premise_equations", "conclusion_equations"):
         for eq in rec.get(side_name, []):
             if not (0 <= eq["lhs"] < n_nodes) or not (0 <= eq["rhs"] < n_nodes):
                 errors.append(f"{side_name}: dangling endpoint {eq}")
@@ -1548,14 +1561,21 @@ def validate_e2_record(rec: dict) -> list[str]:
         for a in atoms:
             check_non_eq_atom(f"non_equation_atoms.{bucket}", a)
 
-    for idx, nbr in enumerate(rec.get("negative_branches", [])):
-        for side_name in ("premise_equations", "conclusion_equations"):
-            for eq in nbr.get(side_name, []):
-                if not (0 <= eq["lhs"] < n_nodes) or not (0 <= eq["rhs"] < n_nodes):
-                    errors.append(f"negative_branches[{idx}].{side_name}: dangling endpoint {eq}")
-        for bucket, atoms in nbr.get("non_equation_atoms", {}).items():
-            for a in atoms:
-                check_non_eq_atom(f"negative_branches[{idx}].{bucket}", a)
+    for field_name in (
+        "unconditional_shape_branches",
+        "negative_branches",
+        "empty_conclusion_branches",
+    ):
+        for idx, abr in enumerate(rec.get(field_name, [])):
+            for side_name in ("premise_equations", "conclusion_equations"):
+                for eq in abr.get(side_name, []):
+                    if not (0 <= eq["lhs"] < n_nodes) or not (0 <= eq["rhs"] < n_nodes):
+                        errors.append(
+                            f"{field_name}[{idx}].{side_name}: dangling endpoint {eq}"
+                        )
+            for bucket, atoms in abr.get("non_equation_atoms", {}).items():
+                for a in atoms:
+                    check_non_eq_atom(f"{field_name}[{idx}].{bucket}", a)
 
     # Verify prefix binders reference valid local vars and no eligible record has unbound vars.
     bound_seen: set[int] = set()
@@ -1867,6 +1887,11 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
             for br in fa["pre_simplify_branches"]
             if classify_branch(br) == "cfalse"
         ]
+        empty_concl_brs = [
+            br
+            for br in fa["pre_simplify_branches"]
+            if classify_branch(br) == "empty_concl"
+        ]
         if bc["counted_positive"] == 1:
             rec = build_e2_record(
                 program=name,
@@ -1879,6 +1904,7 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
                 scope="definition",
                 corpus_rev=corpus_rev,
                 negative_branches=neg_brs,
+                empty_conclusion_branches=empty_concl_brs,
             )
             errs = validate_e2_record(rec)
             if errs:
@@ -1900,6 +1926,7 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
                     corpus_rev=corpus_rev,
                     shape_branches=shape_brs,
                     negative_branches=neg_brs,
+                    empty_conclusion_branches=empty_concl_brs,
                 )
                 errs = validate_e2_record(rec)
                 if errs:
@@ -1930,7 +1957,11 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
             "partial_timeout" if items_observed_solver > 0 else "timeout"
         )
     elif probe_cls["outcome"] == "value_restriction":
-        extraction_status = "pre_inference_value_restriction"
+        extraction_status = (
+            "post_solve_value_restriction"
+            if items_observed_solver > 0
+            else "pre_inference_value_restriction"
+        )
     elif items_failed > 0 or items_skipped > 0 or items_in_progress > 0:
         extraction_status = (
             "partial_infer_failed"
@@ -2143,11 +2174,20 @@ def aggregate_corpus(
     e2_elig_counts = Counter(r["eligibility"] for r in e2_records)
     e2_strict_reasons = Counter()
     e2_anchor_reasons = Counter()
+    alien_reason_keys = {
+        "alien_atom",
+        "alien_subterm",
+        "non_type_sort_vars",
+        "non_type_equality",
+    }
+    e2_any_alien_records = 0
     for r in e2_records:
         for reason in r["unsupported_reasons_strict"]:
             e2_strict_reasons[reason] += 1
         for reason in r["unsupported_reasons_after_anchor_strip"]:
             e2_anchor_reasons[reason] += 1
+        if set(r["unsupported_reasons_after_anchor_strip"]) & alien_reason_keys:
+            e2_any_alien_records += 1
 
     return {
         "provenance": provenance,
@@ -2275,6 +2315,7 @@ def aggregate_corpus(
             "total_records": len(e2_records),
             "by_scope": dict(sorted(e2_scope_counts.items())),
             "by_eligibility": dict(sorted(e2_elig_counts.items())),
+            "records_with_any_alien_or_non_type_reason": e2_any_alien_records,
             "unsupported_reasons_strict": dict(sorted(e2_strict_reasons.items())),
             "unsupported_reasons_after_anchor_strip": dict(
                 sorted(e2_anchor_reasons.items())

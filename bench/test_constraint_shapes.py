@@ -349,7 +349,10 @@ class HandCalculationTests(unittest.TestCase):
         self.assertEqual(e2_c[0]["scope"], "one_conditional_with_shape")
         self.assertEqual(e2_c[0]["eligibility"], "requires_translation")
         self.assertGreaterEqual(len(e2_c[0]["premise_equations"]), 1)
-        self.assertGreaterEqual(len(e2_c[0]["unconditional_shape_equations"]), 1)
+        self.assertEqual(len(e2_c[0]["unconditional_shape_branches"]), 1)
+        self.assertGreaterEqual(
+            len(e2_c[0]["unconditional_shape_branches"][0]["conclusion_equations"]), 1
+        )
         self.assertEqual(
             e2_c[0]["unsupported_reasons_after_anchor_strip"],
             ["unconditional_shape_branch"],
@@ -366,6 +369,48 @@ class HandCalculationTests(unittest.TestCase):
         self.assertEqual(len(e2_lh[0]["negative_branches"]), 1)
         self.assertGreaterEqual(len(e2_lh[0]["negative_branches"][0]["premise_equations"]), 1)
         self.assertEqual(cs.validate_e2_record(e2_lh[0]), [])
+
+        # 5. Distinct shape-branch boundaries (extremum_split_live) and empty-conclusion
+        #    premises (toplevel_pattern_hidden) are preserved individually.
+        src_esl = (ROOT / "examples" / "extremum_split_live.gadt").read_text(encoding="utf-8")
+        rec_esl = run_probe_on_source("extremum_split_live", src_esl)
+        _, e2_esl, _ = cs.summarize_program_result(rec_esl, corpus_rev=cs.PINNED_CORPUS_REV)
+        esl_f = [r for r in e2_esl if r["item_name"] == "f"][0]
+        self.assertEqual(len(esl_f["unconditional_shape_branches"]), 2)
+        prem_pred_counts = sorted(
+            len([a for a in b["non_equation_atoms"]["prem"] if a["k"] == "pred_u"])
+            for b in esl_f["unconditional_shape_branches"]
+        )
+        self.assertEqual(prem_pred_counts, [0, 1])
+        self.assertEqual(cs.validate_e2_record(esl_f), [])
+
+        src_tph = (ROOT / "examples" / "toplevel_pattern_hidden.gadt").read_text(encoding="utf-8")
+        rec_tph = run_probe_on_source("toplevel_pattern_hidden", src_tph)
+        _, e2_tph, _ = cs.summarize_program_result(rec_tph, corpus_rev=cs.PINNED_CORPUS_REV)
+        tph_lohi = [r for r in e2_tph if r["item_name"] == "lo,hi"][0]
+        self.assertEqual(len(tph_lohi["empty_conclusion_branches"]), 1)
+        ebr = tph_lohi["empty_conclusion_branches"][0]
+        self.assertTrue(
+            ebr["premise_equations"] or ebr["non_equation_atoms"]["prem"]
+        )
+        self.assertEqual(cs.validate_e2_record(tph_lohi), [])
+
+        # 6. Negative branch equations are classified (coherent_negative_guards -> non_type_equality).
+        src_cng = (ROOT / "examples" / "coherent_negative_guards.gadt").read_text(encoding="utf-8")
+        rec_cng = run_probe_on_source("coherent_negative_guards", src_cng)
+        _, e2_cng, _ = cs.summarize_program_result(rec_cng, corpus_rev=cs.PINNED_CORPUS_REV)
+        cng_acc = [r for r in e2_cng if r["item_name"] == "accept"][0]
+        self.assertIn("non_type_equality", cng_acc["unsupported_reasons_after_anchor_strip"])
+        self.assertEqual(cs.validate_e2_record(cng_acc), [])
+
+        # 7. Source written-scheme flags are distinct from solver_has_written_arg.
+        src_wp = (ROOT / "examples" / "written_precondition.gadt").read_text(encoding="utf-8")
+        rec_wp = run_probe_on_source("written_precondition", src_wp)
+        _, e2_wp, _ = cs.summarize_program_result(rec_wp, corpus_rev=cs.PINNED_CORPUS_REV)
+        wp_f = [r for r in e2_wp if r["item_name"] == "f"][0]
+        self.assertTrue(wp_f["item_has_written"])
+        self.assertTrue(wp_f["item_has_rigid_written"])
+        self.assertFalse(wp_f["solver_has_written_arg"])
 
 
 class NegativeControlsTests(unittest.TestCase):
@@ -640,7 +685,8 @@ class CompilerParitySpotTests(unittest.TestCase):
         manifest = {r["program"]: r for r in cs.load_validated_manifest()}
         for name in (
             "liquid_quicksort",       # untranslated parse error
-            "diverging_result",       # value restriction rejection (#261)
+            "diverging_result",       # post-solve value restriction rejection (#261)
+            "pointwise_zip2_harder",  # pre-inference value restriction rejection (#261)
             "affine_cyclic_values",   # direct cycle proposal
             "erased_interval",        # search rejection (#38)
             "guard_kills_sibling_arm",  # -allow_dead_code flag
@@ -658,11 +704,23 @@ class CompilerParitySpotTests(unittest.TestCase):
                 "exact_match",
                 f"parity mismatch on {name}: {rec['parity']}",
             )
+            csv_row, _, _ = cs.summarize_program_result(
+                rec, corpus_rev=cs.PINNED_CORPUS_REV
+            )
             if name == "liquid_quicksort":
                 self.assertEqual(rec["probe_run"]["outcome"], "parse_error")
+                self.assertEqual(csv_row["extraction_status"], "parse_error")
                 self.assertIsNotNone(rec["shape"])
             elif name == "diverging_result":
                 self.assertEqual(rec["probe_run"]["outcome"], "value_restriction")
+                self.assertEqual(
+                    csv_row["extraction_status"], "post_solve_value_restriction"
+                )
+            elif name == "pointwise_zip2_harder":
+                self.assertEqual(rec["probe_run"]["outcome"], "value_restriction")
+                self.assertEqual(
+                    csv_row["extraction_status"], "pre_inference_value_restriction"
+                )
 
 
 class PublishedArtifactConsistencyTests(unittest.TestCase):
