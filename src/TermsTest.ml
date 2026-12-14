@@ -1667,5 +1667,109 @@ let f4 = fun (Empty ()) -> Empty ()
            "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg);
       reset_state ());
 
+  "#678: function ? and efunction ? preserve hole order and print-reparse structure" >::
+    (fun () ->
+      let parse_prog s =
+        reset_state ();
+        Parser.program Lexer.token (Lexing.from_string s) in
+      let hole_offsets item =
+        List.map (fun l -> l.beg_pos.Lexing.pos_cnum) (struct_item_holes item) in
+      let order_src = {|
+let f1 = (function ?) ?
+let f2 = (efunction ?) ?
+let f3 = match ? with ?
+let f4 = ematch ? with ?
+|} in
+      let order_prog = parse_prog order_src in
+      assert_equal ~printer:string_of_int 4 (List.length order_prog);
+      List.iter (fun item ->
+          match hole_offsets item with
+          | [a; b] ->
+            assert_bool
+              (Printf.sprintf "expected source order %d < %d" a b)
+              (a < b)
+          | offs ->
+            assert_failure
+              (Printf.sprintf "expected 2 holes, got %d" (List.length offs)))
+        order_prog;
+      let roundtrip_src = {|
+let a = function ?
+let b = efunction ?
+let c = fun x -> function ?
+let d = fun x -> efunction ?
+let e = function | _ -> ?
+let f = efunction | _ -> ?
+let g = (function ?) ?
+let h = (efunction ?) ?
+let i = match ? with ?
+let j = ematch ? with ?
+let k = (match ? with ?) True
+let l = (ematch ? with ?) True
+|} in
+      let prog1 = parse_prog roundtrip_src in
+      let printed = Format.asprintf "%a" pr_program prog1 in
+      assert_bool ("fun x -> function ? was flattened:\n" ^ printed)
+        (Aux.contains printed "(fun x -> (function ?))");
+      assert_bool ("fun x -> efunction ? lost efunction ?:\n" ^ printed)
+        (Aux.contains printed "(fun x -> (efunction ?))");
+      let prog2 = parse_prog printed in
+      let classify item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        List.length cases, List.length fills in
+      let actual = List.map classify prog2 in
+      assert_equal
+        ~printer:(fun xs ->
+            String.concat "; " (List.map (fun (c, f) -> Printf.sprintf "(%d,%d)" c f) xs))
+        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1]
+        actual;
+      (* Applied function splits keep Cases before Fill and span only the function,
+         whereas explicit match splits keep Fill before Cases and span the whole App. *)
+      let check_pair ~cases_first ~same_as_app item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        (match cases, fills with
+         | [c_loc], [f_loc] ->
+           let c_pos = c_loc.beg_pos.Lexing.pos_cnum in
+           let f_pos = f_loc.beg_pos.Lexing.pos_cnum in
+           assert_bool "hole order after print-reparse"
+             (if cases_first then c_pos < f_pos else f_pos < c_pos)
+         | _ -> assert_failure "expected one Cases and one Fill hole");
+        match item with
+        | LetVal (_, _, App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+                             | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, app_loc), _, _) ->
+          assert_equal ~msg:"Cases span vs App span" ~printer:string_of_bool
+            same_as_app (whole = app_loc)
+        | _ -> assert_failure "expected App of split lambda after print-reparse" in
+      let check_applied_match item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        (match cases, fills with
+         | [c_loc], [f_loc] ->
+           assert_bool "applied match split keeps Fill before Cases"
+             (f_loc.beg_pos.Lexing.pos_cnum < c_loc.beg_pos.Lexing.pos_cnum)
+         | _ -> assert_failure "expected one Cases and one Fill hole");
+        match item with
+        | LetVal (_, _, App (
+            App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+                 | ExLam (_, [One _, [], Hole (Cases whole, _)], _)),
+                 Hole (Fill, _), inner_loc),
+            Cons (CNam "True", [], _), outer_loc), _, _) ->
+          assert_equal ~msg:"inner split Cases span equals inner App span" ~printer:string_of_bool
+            true (whole = inner_loc);
+          assert_equal ~msg:"inner split Cases span excludes outer arg" ~printer:string_of_bool
+            false (whole = outer_loc)
+        | _ -> assert_failure "expected App (explicit split, True) after print-reparse" in
+      (match List.filteri (fun idx _ -> idx >= 6) prog2 with
+       | [g; h; i; j; k; l] ->
+         check_pair ~cases_first:true ~same_as_app:false g;
+         check_pair ~cases_first:true ~same_as_app:false h;
+         check_pair ~cases_first:false ~same_as_app:true i;
+         check_pair ~cases_first:false ~same_as_app:true j;
+         check_applied_match k;
+         check_applied_match l
+       | _ -> assert_failure "expected 6 application split items");
+      reset_state ());
+
 ]
 

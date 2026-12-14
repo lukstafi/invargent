@@ -192,11 +192,13 @@ let expand_if_syntax_bool is_ex cond e1 e2 case1_lc case2_lc lc =
         App (ExLam (!extype_id, cases, lc), cond, lc))
   else App (Lam ((), cases, lc), cond, lc)
 
-let split_expr is_ex scrutinee q_loc whole_loc =
+let split_lam is_ex ~lam_loc ~q_loc ~whole_loc =
   let arm = [One q_loc, [], Hole (Cases whole_loc, q_loc)] in
-  let fn =
-    if is_ex then (incr extype_id; ExLam (!extype_id, arm, q_loc))
-    else Lam ((), arm, q_loc) in
+  if is_ex then (incr extype_id; ExLam (!extype_id, arm, lam_loc))
+  else Lam ((), arm, lam_loc)
+
+let split_expr is_ex scrutinee q_loc whole_loc =
+  let fn = split_lam is_ex ~lam_loc:q_loc ~q_loc ~whole_loc in
   App (fn, scrutinee, whole_loc)
 
 type parsed_item =
@@ -693,6 +695,12 @@ expr:
       { Lam ((), List.rev $3, get_loc ()) }
   | EFUNCTION opt_bar match_cases %prec below_WITH
       { incr extype_id; ExLam (!extype_id, List.rev $3, get_loc ()) }
+  | FUNCTION QUESTION
+      { let loc = get_loc () in
+        split_lam false ~lam_loc:loc ~q_loc:(rhs_loc 2) ~whole_loc:loc }
+  | EFUNCTION QUESTION
+      { let loc = get_loc () in
+        split_lam true ~lam_loc:loc ~q_loc:(rhs_loc 2) ~whole_loc:loc }
   | FUNCTION error
       { syntax_error "function case branches expected" 2 }
   | EFUNCTION error

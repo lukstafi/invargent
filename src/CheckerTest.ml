@@ -571,6 +571,60 @@ let rec f : T 0 → Bool → Integer 0 = fun t b ->
   | A -> 0
   | B _ -> let y = assert false in 0
 |} split_skipped;
+    "#678: Checker.gen refuses function ? and efunction ? it reaches" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+let rec f : Bool → Bool = function | True -> True | False -> False
+|}
+          {|
+let rec f : Bool → Bool = function ?
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+let rec f : Bool → ∃k[0 ≤ k]. Integer k = efunction | True -> 0 | False -> 1
+|}
+          {|
+let rec f : Bool → ∃k[0 ≤ k]. Integer k = efunction ?
+|} ());
+    "#678: function ? and efunction ? in a skipped continuation are refused" >:: (fun () ->
+        refuses_hole
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → Integer 0 = fun t ->
+  match t with
+  | A -> (function | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in (function | True -> 0 | False -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → Integer 0 = fun t ->
+  match t with
+  | A -> (function | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in function ?
+|} ();
+        refuses_hole ~normalize:true
+          ~filled:{|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → ∃k[0 ≤ k]. Integer k = fun t ->
+  match t with
+  | A -> (efunction | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in (efunction | True -> 0 | False -> 0)
+|}
+          {|
+datatype T : int
+datacons A : T 0
+datacons B : ∀k[1 ≤ k]. Integer k ⟶ T k
+let rec f : T 0 → Bool → ∃k[0 ≤ k]. Integer k = fun t ->
+  match t with
+  | A -> (efunction | True -> 0 | False -> 0)
+  | B _ -> let y = assert false in efunction ?
+|} ());
     "#432 guard: Checker.gen refuses if ?, eif ?, and when ? it reaches" >:: (fun () ->
         refuses_hole
           ~filled:{|

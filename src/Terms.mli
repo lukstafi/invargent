@@ -54,9 +54,9 @@ type guard_hole_kind =
 | Guard_when
 
 (** What a hole [?] asks for (#432): a fill at an expression position, a
-    case split at [match e with ?] / [ematch e with ?] (carrying the span of
-    the whole split expression), or a guard hole at [if ?], [eif ?], or
-    [when ?]. *)
+    case split at [match e with ?], [ematch e with ?], [function ?], or
+    [efunction ?] (carrying the span of the whole split expression), or a
+    guard hole at [if ?], [eif ?], or [when ?]. *)
 type hole_request =
 | Fill
 | Cases of lc
@@ -457,10 +457,12 @@ val enc_funtype : typ -> typ list -> typ
     non-function type into a singleton list. *)
 val collect_argtys : typ -> typ list
 (** Patterns of consecutive single-branch [Lam] and the first
-    non-single-branch-[Lam] expression. *)
+    non-single-branch-[Lam] expression, stopping before a [function ?]
+    split request. *)
 val collect_lambdas : ('a, 'b) expr -> pat list * ('a, 'b) expr
 (** Arguments and the resulting function in reverse order of
-    application: turn [((a b) c) d] into [a; b; c; d] etc. *)
+    application: turn [((a b) c) d] into [a; b; c; d] etc., stopping at
+    an explicit [match]/[ematch] split application. *)
 val collect_apps : ('a, 'b) expr -> ('a, 'b) expr list
 
 (** Connected component(s) of the hypergraph spanned on variables,
