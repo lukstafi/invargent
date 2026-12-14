@@ -649,45 +649,28 @@ let make_pending_reducer ~mode ~pivot_budget ?(min_batch = 0)
     if !budget <= 0 then raise Lp_budget_exhausted in
   let lead_mon (mons, _, _) =
     match mons with (m, _) :: _ -> Some m | [] -> None in
+  let linearize_row w =
+    try
+      let lin = CycleLinear.norm_w ~cmp_v:state_cmp_v (CycleLinear.lin_of_w w) in
+      match lin with
+      | [], _, _ -> None
+      | _ -> Some lin
+    with Not_found -> None in
+  let is_eligible_premise w = can_expand_w w && allow_premise_row w in
   let to_tagged ~is_new idx w =
-    match lead_mon w with
-    | None -> None
-    | Some m ->
-      try
-        let lin = CycleLinear.norm_w ~cmp_v:state_cmp_v (CycleLinear.lin_of_w w) in
-        match lin with
-        | [], _, _ -> None
-        | _ ->
-          let norm_vs, norm_c, _ = normalize_cycle_row lin in
-          let can_be_premise = can_expand_w w && allow_premise_row w in
-          Some (m, { idx; is_new; can_be_premise; lin; norm_vs; norm_c })
-      with Not_found -> None in
+    match lead_mon w, linearize_row w with
+    | Some m, Some lin ->
+      let norm_vs, norm_c, _ = normalize_cycle_row lin in
+      let can_be_premise = is_eligible_premise w in
+      Some (m, { idx; is_new; can_be_premise; lin; norm_vs; norm_c })
+    | _ -> None in
   let ineqs_lin_by_mon ineqs =
-    MonMap.fold (fun m (wl, wr) acc ->
-        match Coord.as_var m with
-        | None -> acc
-        | Some v ->
-          let add_side ~is_lhs af rows =
-            CombMap.fold (fun mons (cst, lc) rows ->
-                try
-                  let w_row =
-                    if is_lhs then (m, !/(-1)) :: mons, cst, lc
-                    else
-                      (m, !/1) :: List.map (fun (u, k) -> u, minus_num k) mons,
-                      minus_num cst, lc in
-                  if not (can_expand_w w_row && allow_premise_row w_row) then rows
-                  else
-                    let vs, c, lc = CycleLinear.lin_of_w (mons, cst, lc) in
-                    let row =
-                      if is_lhs then
-                        CycleLinear.norm_w ~cmp_v:state_cmp_v ((v, !/(-1)) :: vs, c, lc)
-                      else
-                        let vs', c', lc' = CycleLinear.mult !/(-1) (vs, c, lc) in
-                        CycleLinear.norm_w ~cmp_v:state_cmp_v ((v, !/1) :: vs', c', lc') in
-                    match row with [], _, _ -> rows | _ -> row :: rows
-                with Not_found -> rows) af rows in
-          let rows = add_side ~is_lhs:true wl (add_side ~is_lhs:false wr []) in
-          if rows = [] then acc else MonMap.add m rows acc)
+    MonMap.fold (fun m bounds acc ->
+        let rows =
+          List.filter_map (fun w ->
+              if is_eligible_premise w then linearize_row w else None)
+            (unsolve_key m bounds) in
+        if rows = [] then acc else MonMap.add m rows acc)
       ineqs MonMap.empty in
   fun ~cmp_m ineqs more_ineqn ineqn ->
     if more_ineqn = [] ||

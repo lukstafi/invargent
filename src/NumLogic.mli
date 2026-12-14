@@ -208,6 +208,7 @@ val equation_of_binding :
 val unsubst :
   ((MonMap.key * Num.num) list * 'a * 'b) MonMap.t ->
   ((MonMap.key * Num.num) list * 'a * 'b) list
+val unsolve_key : mon -> affine * affine -> w list
 val unsolve : ineqs -> w list
 val w_atom_loc : w_atom -> Defs.loc
 val flatten_term :

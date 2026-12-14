@@ -4829,20 +4829,45 @@ let tests = "NumLogic" >::: [
         let kept_fresh, _ =
           (mk_reducer ()) ~cmp_m:(cmp_mon compare) MonMap.empty [row_le1] [row_ge0] in
         assert_equal ~printer:string_of_int 1 (List.length kept_fresh);
-        (* strict:true and round_int:true bypass reduce_pending. *)
+        (* strict:true and round_int:true bypass reduce_pending on satisfiable
+           pairings that invoke reduce_pending in ordinary mode. *)
+        let ord_stats = NumLinear.make_lp_reduce_stats () in
+        let pair_cnj = numeric_formula "y ≤ x ∧ x ≤ z" in
+        ignore (solve ~reduce_pending:(mk_reducer ~stats:ord_stats ())
+                  ~cnj:pair_cnj ~cmp_v ~cmp_w (fun _ -> false));
+        assert_bool "ordinary mode invokes reduce_pending on satisfiable pairing"
+          (ord_stats.calls > 0);
         let strict_stats = NumLinear.make_lp_reduce_stats () in
+        ignore (solve ~strict:true ~reduce_pending:(mk_reducer ~stats:strict_stats ())
+                  ~cnj:pair_cnj ~cmp_v ~cmp_w (fun _ -> false));
+        assert_equal ~printer:string_of_int 0 strict_stats.calls;
         let eqs0, ineqs0, _, _ =
           solve ~cnj:(numeric_formula "x ≤ 0") ~cmp_v ~cmp_w (fun _ -> false) in
         assert_bool "strict mode still refutes x <= 0 and -x < 0"
-          (try ignore (solve ~strict:true ~reduce_pending:(mk_reducer ~stats:strict_stats ())
+          (try ignore (solve ~strict:true ~reduce_pending:(mk_reducer ())
                          ~eqs:eqs0 ~ineqs:ineqs0 ~ineqn:(rows_of "0 ≤ x")
                          ~cmp_v ~cmp_w (fun _ -> false)); false
            with Terms.Contradiction _ -> true);
-        assert_equal ~printer:string_of_int 0 strict_stats.calls;
+        let vn1 = VNam (Int_sort, "n1") and vn2 = VNam (Int_sort, "n2")
+        and vn3 = VNam (Int_sort, "n3") in
+        let cmp_int a b =
+          let r = function
+            | u when u = vn1 -> 0
+            | u when u = vn2 -> 1
+            | u when u = vn3 -> 2
+            | _ -> 3 in
+          let c = compare (r a) (r b) in
+          if c <> 0 then c else compare a b in
+        let cmp_w_int = order_rows cmp_int in
+        let int_pair_cnj = numeric_formula "n2 ≤ n1 ∧ n1 ≤ n3" in
+        let int_ord_stats = NumLinear.make_lp_reduce_stats () in
+        ignore (solve ~round_int:false ~reduce_pending:(mk_reducer ~stats:int_ord_stats ())
+                  ~cnj:int_pair_cnj ~cmp_v:cmp_int ~cmp_w:cmp_w_int (fun _ -> false));
+        assert_bool "ordinary integer pairing invokes reduce_pending"
+          (int_ord_stats.calls > 0);
         let round_stats = NumLinear.make_lp_reduce_stats () in
         ignore (solve ~round_int:true ~reduce_pending:(mk_reducer ~stats:round_stats ())
-                  ~cnj:(numeric_formula "2 n ≤ 1 ∧ m ≤ n ∧ n ≤ k")
-                  ~cmp_v ~cmp_w (fun _ -> false));
+                  ~cnj:int_pair_cnj ~cmp_v:cmp_int ~cmp_w:cmp_w_int (fun _ -> false));
         assert_equal ~printer:string_of_int 0 round_stats.calls;
         (* Nonlinear rows pass through untouched. *)
         let nonlin = rows_of "x * y ≤ 0" in
@@ -4855,6 +4880,61 @@ let tests = "NumLogic" >::: [
         ignore ((mk_reducer ()) ~cmp_m MonMap.empty (rows_of "w1 + w2 ≤ 2 y") (rows_of "w1 ≤ y ∧ w2 ≤ y"));
         let after = Terms.preserving_fresh_ids (fun () -> Terms.fresh_num_var ()) in
         assert_equal before after);
+
+      "#29: disjelim restores bounds lost by dropped-parameter filtering or unexportable premises" >:: (fun () ->
+        let v name = VNam (Num_sort, name) in
+        let vw = v "w" and vz = v "z" and vy = v "y" and vx = v "x"
+        and vx1 = v "x1" and vx2 = v "x2" and vx3 = v "x3" in
+        let order_vars = [vw; vz; vy; vx; vx1; vx2; vx3] in
+        let rank_of u =
+          let rec find i = function
+            | [] -> 99
+            | h :: t -> if h = u then i else find (i + 1) t in
+          find 0 order_vars in
+        let q_ord =
+          { empty_q with
+            cmp_v = (fun a b ->
+              let c = compare (rank_of a) (rank_of b) in
+              if c < 0 then Right_of else if c > 0 then Left_of else Same_params) } in
+        let z_le_0 = numeric_formula "z ≤ 0" in
+        let check_first_region ~label ~preserve ~param_bvs br =
+          let bvs = VarSet.union preserve param_bvs in
+          let _, _, _, regions =
+            disjelim q_ord ~target_vs:preserve ~preserve ~bvs ~param_bvs
+              ~guess:false ~initstep:false [[], br] in
+          match regions with
+          | [] -> assert_failure (label ^ ": expected at least one live region")
+          | reg :: _ ->
+            assert_bool (label ^ ": returned region must imply z <= 0")
+              (implies_cnj (satisfiable_exn reg) z_le_0) in
+        let all_except_w = vars_of_list [vz; vy; vx; vx1; vx2; vx3] in
+        (* 1. Dropped parameter after implicit substitution (y = x, x unpreserved). *)
+        check_first_region
+          ~label:"dropped parameter after substitution"
+          ~preserve:(VarSet.remove vx all_except_w)
+          ~param_bvs:(VarSet.singleton vx)
+          (numeric_formula "z ≤ w ∧ min (w, x1) ≤ 0 ∧ z ≤ y ∧ y ≤ 0 ∧ x ≤ y ∧ min (y, x2) ≤ x");
+        (* 2. Pivot normalization creating an unexportable 1/M^2 coefficient. *)
+        check_first_region
+          ~label:"pivot normalization"
+          ~preserve:all_except_w
+          ~param_bvs:VarSet.empty
+          (numeric_formula
+             "z ≤ w ∧ min (w, x1) ≤ 0 ∧ min (3000000000 z, x2) ≤ (1/3000000000) y ∧ min (y, x3) ≤ 0");
+        (* 3. Coefficient growth under implicit substitution y = (1/M) x. *)
+        check_first_region
+          ~label:"coefficient growth under substitution"
+          ~preserve:all_except_w
+          ~param_bvs:VarSet.empty
+          (numeric_formula
+             "z ≤ w ∧ min (w, x1) ≤ 0 ∧ z ≤ (1/3000000000) y ∧ y ≤ 0 ∧ (1/3000000000) x ≤ y ∧ min (y, x2) ≤ (1/3000000000) x");
+        (* 4. Stronger unexportable bound y <= -M^2 replacing stored y <= 0. *)
+        check_first_region
+          ~label:"replacement by stronger unexportable bound"
+          ~preserve:all_except_w
+          ~param_bvs:VarSet.empty
+          (numeric_formula
+             "z ≤ w ∧ min (w, x1) ≤ 0 ∧ z ≤ y ∧ y ≤ 0 ∧ min ((1/3000000000) y + 3000000000, x3) ≤ 0"));
 
       "zero extrema charge nothing even when search_max_rows is zero" >:: (fun () ->
         let vx = mk_var "x" 0 in

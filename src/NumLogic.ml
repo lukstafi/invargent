@@ -644,17 +644,15 @@ let unsubst sb =
   MonMap.fold (fun m rhs acc -> equation_of_binding m rhs :: acc) sb []
 
 (* FIXME: no need to sort the variables? *)
-let unsolve (ineqs : ineqs) : w list = concat_monmap
-  (fun m (left, right) ->
-    let left = affine_to_ineqn left
-    and right = affine_to_ineqn right in
-    List.map (fun (vars, cst, loc) -> (m, !/(-1))::vars, cst, loc)
-      left @
-      List.map (fun rhs ->
-          let vars, cst, loc = mult !/(-1) rhs in
-          (m, !/1)::vars, cst, loc)
-        right)
-  ineqs
+let unsolve_key m (left, right) =
+  let left = affine_to_ineqn left
+  and right = affine_to_ineqn right in
+  List.map (fun (vars, cst, loc) -> (m, !/(-1))::vars, cst, loc) left @
+  List.map (fun rhs ->
+      let vars, cst, loc = mult !/(-1) rhs in
+      (m, !/1)::vars, cst, loc) right
+
+let unsolve (ineqs : ineqs) : w list = concat_monmap unsolve_key ineqs
 
 let w_atom_loc = function
   | Eq_w (_, _, loc)
