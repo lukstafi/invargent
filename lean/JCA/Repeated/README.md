@@ -237,4 +237,4 @@ The local sources are [Round 17](../../../jca/agent-collab/round-17-three-branch
 [Round 35](../../../jca/agent-collab/round-35-required-example.md),
 [Round 36](../../../jca/agent-collab/round-36-linear-examples.md),
 [the two-implication section](../../../jca/paper/sections/two.tex)
-and [the interpolation appendix](../../../jca/paper/sections/appendix.tex#L445).
+and [the interpolation appendix](../../../jca/paper/sections/appendix.tex#L458).

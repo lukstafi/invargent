@@ -269,9 +269,22 @@ $\cls{\pi(\cdot)}_{E_i}$. Three facts follow by structural induction
 \item \emph{Correspondence with Lean's algebra-valued decoder:}
   \code{decode} in \code{lean/JCA/Decoder.lean} evaluates binary trees
   directly in an algebra (scanning symbols for all $k \ge m$, which agrees
-  with $k = m$ on every mode reachable from $0$). By induction on the size
-  of $u$ along the failure, wrapper ($k < m$) and symbol ($k = m$) cases,
-  $V_{i,k}(u)$ equals
+  with $k = m$ on every mode reachable from $0$). First, induction on the
+  size of $u$ shows that
+  \code{decode L}\allowbreak{} \code{(R.sourceModel base).project u k}
+  equals $\pi(\Delta_k(u))$ for every $u$ and $k \in \{0,\ldots,m\}$:
+  defaults agree ($\pi(r_k) = r_k$ for $1 \le k < m$ and
+  $\pi(N) = c_0 = \code{base}$ for $k \in \{0,m\}$), wrappers recurse in
+  mode $k + 1$, source constructors commute with $\pi$, and list
+  constructors $C_j$ return the projected tail. Instantiating this identity
+  at each datum $d'_x$ in mode $0$ yields
+  \code{R.data base d'} $= \pi(\Delta_0(d')) = d$, so
+  \code{Problem.project\_goal} identifies Lean's counter target
+  \code{Model.goal L (R.classes base i) d' (R.rhs i)} with
+  $\cls{t_i[d]}_{E_i}$ (including for malformed $d'$). With identical
+  counter targets established on both sides, a second induction on the size
+  of $u$ along the failure, wrapper ($k < m$) and symbol ($k = m$) cases
+  shows that $V_{i,k}(u)$ equals
   \code{decode L}\allowbreak{} \code{(R.counter}\allowbreak{} \code{(R.classes base i) i d') u k}. In
   \code{lean/JCA/}\allowbreak\code{Agreement.lean}, \code{Problem.}\allowbreak\code{Interprets} constrains only
   hypotheses $k \in E_i$: its \code{right} field equates the interpreted
@@ -380,9 +393,9 @@ $u$ in mode $k$.
 \end{itemize}
 \end{proof}
 
-Both all-mode agreement and the availability scope are necessary. A body can
-place a slot under wrappers $W_1\cdots W_k$ that shift the decoder from mode
-$0$ into mode $k$. Consider two stages in one group over distinct constants
+Mode-$0$ agreement alone is insufficient, and unrestricted slots need not
+agree. A body can place a slot under wrappers $W_1\cdots W_k$ that shift the
+decoder from mode $0$ into mode $k$. Consider two stages in one group over distinct constants
 $c_1,c_2 \in \Sigma_0$, with $E_0 = \emptyset$ at stage $0$ and
 $E_1 = \{c_1 \doteq c_2\}$ at stage $1$ ($m = 2$). For stage~$1$'s
 hypothesis, the decoder produces the following terms across modes:

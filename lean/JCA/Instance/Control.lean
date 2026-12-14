@@ -53,21 +53,23 @@ theorem separate (i : Bool) :
   rw [eval_rhs]
   exact .refl _
 
-private theorem rigid {i : Bool} {s t : Ground alphabet} (h : (test false).Converts i s t) :
-    s = t := by
+private theorem rigid {R : Problem alphabet Unit} {i : Bool} {s t : Ground alphabet}
+    (h : R.Converts i s t) (empty : ∀ k, ¬ R.member i k) : s = t := by
   induction h with
   | refl => rfl
   | symm _ ih => exact ih.symm
   | trans _ _ ih jh => exact ih.trans jh
-  | hyp _ mem => exact Bool.false_ne_true mem.2.2 |>.elim
+  | hyp k mem => exact (empty k mem).elim
   | node g _ ih => exact congrArg (Pattern.node g) (funext ih)
 
 theorem no_common_answer :
     ¬ ∃ (X : Type) (p : (test false).Var → Bin X), PatternAnswer (table false).reduce p := by
   rw [(table false).reduce_iff (atom false)]
   rintro ⟨env,h⟩
-  have a : env () = atom false := (rigid (h false)).trans (eval_rhs _ _ _)
-  have b : env () = atom true := (rigid (h true)).trans (eval_rhs _ _ _)
+  have a : env () = atom false :=
+    (rigid (h false) fun _ mem => Bool.false_ne_true mem.2.2).trans (eval_rhs _ _ _)
+  have b : env () = atom true :=
+    (rigid (h true) fun _ mem => Bool.false_ne_true mem.2.2).trans (eval_rhs _ _ _)
   exact Bool.false_ne_true (Pattern.node.inj (a.symm.trans b)).1
 
 theorem with_hypothesis :
@@ -111,14 +113,6 @@ theorem laterSlot_unavailable : ¬ staged.Available false laterSlot.owner := by
   rintro ⟨_, le⟩
   simp [staged, laterSlot] at le
 
-private theorem staged_rigid {s t : Ground alphabet} (h : staged.Converts false s t) : s = t := by
-  induction h with
-  | refl => rfl
-  | symm _ ih => exact ih.symm
-  | trans _ _ ih jh => exact ih.trans jh
-  | hyp _ mem => exact Bool.false_ne_true mem.2 |>.elim
-  | node g _ ih => exact congrArg (Pattern.node g) (funext ih)
-
 noncomputable def stagedCounter : Algebra (Bool ⊕ Bool) (staged.Class false × Nat) :=
   letI : DecidableEq (staged.Class false) := Classical.typeDecidableEq _
   staged.counter (staged.classes (atom false) false) false (fun _ => .a)
@@ -154,7 +148,8 @@ theorem laterSlot_mode1_ne (tag payload : Raw) :
     (staged.classes (atom false) false).fallback 1 at fst
   rw [Problem.quotient_ground] at fst
   change staged.cls false (atom false) = staged.cls false (atom true) at fst
-  exact Bool.false_ne_true (Pattern.node.inj (staged_rigid (Quotient.exact fst))).1
+  exact Bool.false_ne_true
+    (Pattern.node.inj (rigid (Quotient.exact fst) fun _ mem => Bool.false_ne_true mem.2)).1
 
 def wrapperBody : Bin Unit := BinaryJCA.OneConstant.makeMacro 0 [.hole ()]
 

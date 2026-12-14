@@ -429,7 +429,7 @@ handles rational and arbitrary trees. [BinaryInput](JCA/BinaryInput/README.md)
 accepts bitstrings and searches for answers.
 
 * [Agreement](JCA/Agreement.lean) instantiates the binary parser with the
-  counting algebra in [Appendix B](../jca/paper/sections/appendix.tex#L282).
+  counting algebra in [Appendix B](../jca/paper/sections/appendix.tex#L295).
   Each available slot agrees with the atom in every mode, including for
   end uses and arbitrary protected payloads. [Quotient](JCA/Quotient.lean)
   recovers a common substitution before projecting to each congruence.
