@@ -1409,6 +1409,75 @@ let cli_help_defaults =
               check_from (start + 1) in
           check_from 0) defaults)
 
+let cli_help_tracks_runtime_refs =
+  "CLI help defaults track runtime settings refs" >:: (fun () ->
+      let marker = "(default " in
+      let marker_length = String.length marker in
+      let extract_default_token name help =
+        let rec find pos =
+          match String.index_from_opt help pos '(' with
+          | None -> None
+          | Some start ->
+            let first = start + marker_length in
+            if first <= String.length help &&
+               String.sub help start marker_length = marker then (
+              let close = match String.index_from_opt help first ')' with
+                | Some close -> close
+                | None -> assert_failure (name ^ ": malformed default in " ^ help) in
+              let last = match String.index_from_opt help first ',' with
+                | Some comma when comma < close -> comma
+                | _ -> close in
+              Some (String.sub help first (last - first)))
+            else find (start + 1) in
+        find 0 in
+      let help_for name =
+        let options, _ = InvarGenT.cli_options () in
+        match List.find_map (fun ((opt_name, _, help), _) ->
+            if opt_name = name then Some help else None) options with
+        | Some help -> help
+        | None -> assert_failure ("missing CLI option " ^ name) in
+      let options, _ = InvarGenT.cli_options () in
+      List.iter (fun ((name, _, help), target) ->
+          match target, extract_default_token name help with
+          | Some r, Some _ ->
+            let saved = !r in
+            Fun.protect ~finally:(fun () -> r := saved) (fun () ->
+                r := saved + 1;
+                let updated = extract_default_token name (help_for name) in
+                assert_equal
+                  ~msg:(name ^ ": -help must reflect runtime ref change")
+                  ~printer:(Option.value ~default:"<none>")
+                  (Some (string_of_int (saved + 1))) updated)
+          | _ -> ())
+        options;
+      let saved_pen = !SearchConfig.complexity_penalty
+      and saved_scale = !SearchConfig.complexity_scale in
+      Fun.protect
+        ~finally:(fun () ->
+            SearchConfig.complexity_penalty := saved_pen;
+            SearchConfig.complexity_scale := saved_scale)
+        (fun () ->
+          SearchConfig.complexity_penalty := 3.25;
+          SearchConfig.complexity_scale := `LinThres (2.0, 3.25);
+          assert_equal
+            ~msg:"-complexity_penalty -help must reflect SearchConfig.complexity_penalty"
+            ~printer:(Option.value ~default:"<none>")
+            (Some "3.25")
+            (extract_default_token "-complexity_penalty" (help_for "-complexity_penalty"));
+          assert_equal
+            ~msg:"-abd_lin_thres_scaling -help must reflect SearchConfig.complexity_scale"
+            ~printer:(Option.value ~default:"<none>")
+            (Some "3.25")
+            (extract_default_token "-abd_lin_thres_scaling" (help_for "-abd_lin_thres_scaling"))))
+
+let find_nested_letrec ~outer ~inner annot =
+  List.find_map (function
+      | Terms.ILetRecVal (_, x,
+          Terms.Lam (_, [(_, _, Terms.Letrec (_, (inner_sch, _, _), y, _, _, _))], _),
+          outer_sch, _, ch, _, _)
+        when x = outer && y = inner -> Some (outer_sch, inner_sch, ch)
+      | _ -> None) annot
+
 
 (** {2 Typed holes (#432)} *)
 
@@ -1962,6 +2031,45 @@ Hole in outer : ∀e. Cap e → Cap e
     outer : ∀e. Cap e → Cap e
 InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no file was written.
 |hole});
+  "#596: guard-hole comparison and carriers normalize after index elimination" >:: (fun () ->
+      let src = {hole|external let nonneg_sum : ∀i, j[0 ≤ i + j]. Integer i → Integer j → Bool = "fun _ _ -> true"
+let pick : ∀m, n[m = n + 1 ∧ _]. Integer m → Integer n → Bool = fun x y ->
+  if ? then nonneg_sum x y else False
+|hole} in
+      let json_out, produced =
+        assert_guard_cli ~msg:"#596 guard json" ~stderr:(incomplete_note 1)
+          ~args:["-holes_json"] src in
+      assert_equal ~printer:(String.concat ", ") [] produced;
+      let doc = decode_strict_utf8_json json_out in
+      let hole = match jfield "holes" doc with
+        | `Arr [h] -> h
+        | _ -> assert_failure "expected one hole in JSON" in
+      let guard = jfield "guard" hole in
+      let conds = match jfield "condition" guard with
+        | `Arr xs ->
+          List.map (function `Str s -> s | _ -> assert_failure "expected string condition") xs
+        | _ -> assert_failure "expected condition array" in
+      assert_equal ~msg:"normalized guard comparison after index elimination"
+        ~printer:(String.concat "; ") ["0 ≤ 2 n + 1"] conds;
+      let carriers = match jfield "carriers" guard with
+        | `Arr xs ->
+          List.map (fun c ->
+              let var = match jfield "var" c with
+                | `Str s -> s | _ -> assert_failure "expected carrier var" in
+              let bindings = match jfield "bindings" c with
+                | `Arr bs ->
+                  List.map (fun b ->
+                      match jfield "name" b, jfield "type" b with
+                      | `Str n, `Str t -> n, t
+                      | _ -> assert_failure "expected binding name and type") bs
+                | _ -> assert_failure "expected carrier bindings" in
+              var, bindings) xs
+        | _ -> assert_failure "expected carriers array" in
+      assert_equal ~msg:"normalized guard carriers after index elimination"
+        ~printer:(fun cs ->
+            String.concat "; " (List.map (fun (v, bs) ->
+                v ^ ": " ^ String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) bs)) cs))
+        ["n", ["x", "Integer (n + 1)"; "y", "Integer n"]] carriers);
   "#432: a hole nothing constrains has any type" >:: (fun () ->
       assert_hole_report {hole|let bad = fun a b -> ?
 |hole} {hole|File "<src>", line 1, characters 21-22:
@@ -7955,6 +8063,7 @@ let tests =
       (fun () -> f ~timeout run) in
   "InvarGenT" >::: hole_report_tests @ [
       cli_help_defaults;
+      cli_help_tracks_runtime_refs;
       "#350: a fixture pass-count record carries its suite case and budget" >:: (fun () ->
         let path = Filename.temp_file "invargent_pass_counts_" ".tsv" in
         Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
@@ -9288,6 +9397,35 @@ test (let rec g : Integer = 1 in g)
         let _, annot = infer_source
             "external type Pair : type * type = \"'a * 'b\"" in
         ignore (compile_exported_ml annot));
+      "#593: external type with an integer index between type parameters compiles" >:: (fun () ->
+        let _, annot = infer_source
+            "external type Pair : type * int * type = \"'a * 'b\"" in
+        Checker.check_program annot;
+        ignore (compile_exported_ml annot));
+      "#606: source witness reaches ExactSideTable wide-offset path" >:: (fun () ->
+        let ms = string_of_int max_int in
+        let ms1 = string_of_int (max_int - 1) in
+        let src = Printf.sprintf {|
+external let step1 :
+  ∀j, k, n, l1, l2.
+  Integer j → Integer k → Integer n → Num l1 → Num l2 →
+  ∃i, k0[i + %s ≤ j ∧ j + %s ≤ n ∧ i ≤ k ∧ k ≤ n ∧
+         l1 + 1/%s l2 ≤ k0 ∧ k0 ≤ 1/%s l2].
+  Integer i = "fun _ _ _ _ _ -> 0"
+external let step2 :
+  ∀m. Integer m → ∃i[i ≤ m]. Integer i = "fun _ -> 0"
+let choose b j k m n l1 l2 =
+  eif b then step1 j k n l1 l2 else step2 m
+|} ms ms ms ms1 in
+        let sigs, annot = infer_source ~check:false src in
+        let actual = Terms.pr_to_str Terms.pr_typscheme (List.assoc "choose" sigs) in
+        let expected =
+          Printf.sprintf
+            "∀i, j, k, l, m, n. Bool → Integer l → Integer m → Integer j → Integer i → Num k → Num n → ∃n[n≤max (j, m) ∧ n≤max (j, i + -%s) ∧ n≤max (j, l + -%s)].Integer n"
+            ms ms in
+        assert_bool ("choose must keep the representable clamped bound from ExactSideTable, got: " ^ actual)
+          (signature_tokens actual = signature_tokens expected);
+        Checker.check_program annot);
       "#661: external type past 26 type parameters compiles and binds 'a1 and 'a2" >:: (fun () ->
         let type_sorts n = String.concat " * " (List.init n (fun _ -> "type")) in
         let middle_ints = String.concat ", " (List.init 24 (fun _ -> "Int")) in
@@ -13470,7 +13608,8 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
           [] live_return_mismatch;
         assert_cli_rejects_without_hint ~expect:"term abduction failed"
           ["-allow_dead_code"] live_return_mismatch);
-      "#604: dead-arm numeric obligations use the bounds of hidden indices" >:: (fun () ->
+      "#604: dead-arm numeric witness obligations" >::: [
+        "#604: dead-arm numeric obligations use the bounds of hidden indices" >:: (fun () ->
         let consume bound =
           tag_decls ^
           "datatype Hidden\n" ^
@@ -13614,6 +13753,7 @@ let f = fun v -> if 0 <= 0 then use_p v else use_q v
            "  let ys = filter (fun _ -> True) LNil in\n" ^
            "  let zs = filter (fun _ -> True) ys in\n" ^
            "  match iv with MkInterval (a, b) -> True"));
+      ];
       "#544: dead-arm validation merges equivalent order and lattice compatibility groups" >:: (fun () ->
         let ctors_9 decl_fn =
           String.concat "\n" (List.init 9 (fun i -> decl_fn (i + 1))) ^ "\n" in
@@ -15746,13 +15886,21 @@ let test_wrap n =
         ~around:skip_debug_fixture
         ~prefer_bound_to_local:true ~only_off_by_1:true "liquid_simplex_step_3a";
       test_case
-        ~todo_reason:"#207, #249 (search): unannotated times out in search (cycling in pass 8 retry / pass 9); with typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails"
+        ~todo_reason:"#207, #249, #339 (search): unannotated does not converge within the iteration budget across pass 8 retries; with typed depart_var and init_ratio, liquid_simplex_step_4_annotated (hoisted) and liquid_simplex_step_4_annotated_inplace (local) check while the same hoisted unannotated program fails"
         ~around:skip_debug_fixture
         "liquid_simplex_step_4";
       "#339: liquid_simplex_step_4 stops at -iterations_timeout across pass 8 retry" >::
         (fun () ->
            let src = input_file (example_path "liquid_simplex_step_4" ^ ".gadt") in
            let saved_flags = Defs.save_solver_flags () in
+           let pass_count_of line =
+             let rec find = function
+               | [] -> assert_failure ("missing pass_count in " ^ line)
+               | tok :: rest ->
+                 if starts_with "pass_count=" tok then
+                   int_of_string (String.sub tok 11 (String.length tok - 11))
+                 else find rest in
+             find (String.split_on_char ' ' line) in
            Fun.protect ~finally:(fun () -> Defs.restore_solver_flags saved_flags) (fun () ->
                (* Each item-level replay opens a new search session. Skip
                   those replays to pin the limit within one session. *)
@@ -15773,6 +15921,21 @@ let test_wrap n =
                      assert_equal ~msg:"retry presence" ~printer:string_of_bool
                        expect_retry
                        (List.exists (starts_with "TRACE pass 8 retry ") passes);
+                     let counts = List.map pass_count_of passes in
+                     assert_equal ~msg:"pass_count advances by 1 on every pass including retries"
+                       ~printer:(fun xs -> String.concat "," (List.map string_of_int xs))
+                       (List.init (List.length passes) (fun i -> i + 1)) counts;
+                     if expect_retry then (
+                       let rec check_retry_advance = function
+                         | a :: b :: rest ->
+                           if starts_with "TRACE pass 8 retry " b then
+                             assert_equal
+                               ~msg:"pass_count must advance across TRACE pass 8 retry"
+                               ~printer:string_of_int
+                               (pass_count_of a + 1) (pass_count_of b);
+                           check_retry_advance (b :: rest)
+                         | _ -> () in
+                       check_retry_advance passes);
                      assert_bool
                        (Printf.sprintf "expected TRACE solve timeout pass=%d, got:\n%s"
                           expect_timeout_pass (String.concat "\n" trace))
@@ -16841,11 +17004,8 @@ let rec %s : ∀%s[A ≤ %s ∧ _]. Cap %s → Cap %s = fun x ->
                | Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r])) ->
                  LatticeLogic.lattice_of a = arg && LatticeLogic.lattice_of r = res
                | _ -> false) in
-          match List.find_map (function
-              | ILetRecVal (_, x, Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
-                            outer, _, _, _, _) when x = name -> Some (outer, inner)
-              | _ -> None) annot with
-          | Some ((([e], _, _) as outer), (([f], _, _) as inner)) ->
+          match find_nested_letrec ~outer:name ~inner:"h" annot with
+          | Some ((([e], _, _) as outer), (([f], _, _) as inner), _) ->
             let input = LVar e and output = LVar f in
             let bounds = if same then [Const "A", input; Const "B", input] else [Const "A", input] in
             check_arrow outer bounds input (if same then input else Top);
@@ -16872,11 +17032,8 @@ let rec outer_join : ∀%s, %s[_]. Cap (%s ⊔ %s) → Cap ⊤ = fun _ ->
 |} e_name g_name e_name g_name e_name e_name in
           let _, annot = infer_source src in
           check_and_run annot;
-          match List.find_map (function
-              | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
-                            ([arg], [], _), _, ch, _, _) -> Some (arg, inner, ch)
-              | _ -> None) annot with
-          | Some (arg, (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), ch) ->
+          match find_nested_letrec ~outer:"outer_join" ~inner:"h" annot with
+          | Some (([arg], [], _), (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), ch) ->
             let open LatticeDefs in
             let e = Defs.VNam (Defs.Lattice_sort, e_name) in
             let free, _ = letrec_scope ~in_scope:((=) arg) inner in
@@ -16934,12 +17091,9 @@ let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
   h (make_cap_le_a True)
 |} binders expr hvar hvar in
           let _, annot = infer_source ~check:false src in
-          match List.find_map (function
-              | ILetRecVal (_, "outer_join", Lam (_, [_, _, Letrec (_, (inner, _, _), "h", _, _, _)], _),
-                            outer, _, _, _, _) -> Some (outer, inner)
-              | _ -> None) annot with
+          match find_nested_letrec ~outer:"outer_join" ~inner:"h" annot with
           | Some ((([arg], [], Fun (TCons (CNam "Cap", [a]), TCons (CNam "Cap", [r]))) as outer),
-                  (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner)) ->
+                  (([f], guard, Fun (TCons (CNam "Cap", [input]), _)) as inner), _) ->
             assert_bool (label ^ ": unexpected outer scheme " ^ pr_to_str pr_typscheme outer)
               (LatticeLogic.lattice_of a = LVar arg && LatticeLogic.lattice_of r = Top);
             let hv = Defs.VNam (Defs.Lattice_sort, hvar) in
@@ -16950,7 +17104,7 @@ let rec outer_join : ∀%s[_]. Cap (%s) → Cap ⊤ = fun _ ->
             assert_equal ~msg:(label ^ ": h input") (Some hv) (var_of_typ input);
             assert_bool (label ^ ": h guard bounds the operand")
               (Terms.subformula [A (Lattice_atom (Leq (LVar hv, LVar f, Defs.dummy_loc)))] guard)
-          | Some (outer, _) ->
+          | Some (outer, _, _) ->
             assert_failure (label ^ ": expected unrestricted Cap f -> Cap Top, got " ^
                             pr_to_str pr_typscheme outer)
           | None -> assert_failure (label ^ ": missing outer_join") in
@@ -17135,18 +17289,12 @@ let rec outer_meet : ∀%s, %s[_]. Cap (%s ⊓ %s) → %s = fun _ ->
              guard_suffix in
          let _, annot = infer_source src in
          InvarGenT.check_annotated annot;
-         let e_out, g_in = match List.find_map (function
-             | Terms.ILetRecVal (_, "outer",
-                                 Terms.Lam (_, [(_, _, Terms.Letrec (_, (inner_sch, _, _),
-                                                                     "inner", _, _, _))], _),
-                                 ([e_out], _, _), _, _, _, _) ->
-               Some (e_out, inner_sch)
-             | _ -> None) annot with
-           | Some (e_out, inner_sch) ->
+         let e_out, g_in = match find_nested_letrec ~outer:"outer" ~inner:"inner" annot with
+           | Some (([e_out], _, _), inner_sch, _) ->
              let g_in = check_cap_leq_scheme ~label:"inner" ~enclosing:e_out
                  ~in_scope:(fun v -> v = e_out) inner_sch in
              e_out, g_in
-           | None -> assert_failure "unexpected AST shape for outer/inner" in
+           | _ -> assert_failure "unexpected AST shape for outer/inner" in
          let rendered =
            compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot in
          let expected_guard =
@@ -17410,16 +17558,11 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
              \  fun x -> let rec inner : ∀f[f <= e]. Cap f → Cap f = fun y -> y in inner x\n" in
            let _, annot = infer_source called_src in
            check_and_run annot;
-           match List.find_map (function
-               | Terms.ILetRecVal (_, "outer",
-                                   Terms.Lam (_, [(_, _, Terms.Letrec (_, (in_sch, _, _), "inner", _, _, _))], _),
-                                   ([e_out], _, _), _, _, _, _) ->
-                 Some (e_out, in_sch)
-               | _ -> None) annot with
-           | Some (e_out, in_sch) ->
+           match find_nested_letrec ~outer:"outer" ~inner:"inner" annot with
+           | Some (([e_out], _, _), in_sch, _) ->
              ignore (check_cap_leq_scheme ~label:"called inner" ~enclosing:e_out
                        ~in_scope:(fun v -> v = e_out) in_sch)
-           | None -> assert_failure "unexpected AST shape for called outer/inner");
+           | _ -> assert_failure "unexpected AST shape for called outer/inner");
          "#542: three-level nested local let rec links mid to outer and inner to mid" >:: (fun () ->
            let nested3_src =
              "lattice A, B\n\
@@ -17462,14 +17605,8 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
              \  fun x -> let rec inner_o : ∀p[p <= o]. Lvl p → Lvl p = fun y -> y in x\n" in
            let _, annot_o = infer_source ord_var_src in
            check_and_run annot_o;
-           match List.find_map (function
-               | Terms.ILetRecVal (_, "outer_o",
-                                   Terms.Lam (_, [(_, _, Terms.Letrec (_, ((io_vs, io_phi, _) as io_sch, _, _),
-                                                                       "inner_o", _, _, _))], _),
-                                   ([o_out], _, _), _, _, _, _) ->
-                 Some (o_out, io_vs, io_phi, io_sch)
-               | _ -> None) annot_o with
-           | Some (o_out, [p_in], io_phi, io_sch) when p_in <> o_out ->
+           match find_nested_letrec ~outer:"outer_o" ~inner:"inner_o" annot_o with
+           | Some (([o_out], _, _), (([p_in], io_phi, _) as io_sch), _) when p_in <> o_out ->
              let has_ord_leq = List.exists (function
                  | Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.OVar l, OrderDefs.OVar r, _))) ->
                    l = p_in && r = o_out
@@ -17489,14 +17626,8 @@ let eq_shift : ∀m, n[m = n + 1]. Integer m → Integer n = fun x -> x + (-1)
            check_and_run annot_c;
            let rendered_c =
              compile_exported_ml ~funtys:true ~lettys:true ~ocamlc_flags:"-w -25-26" annot_c in
-           match List.find_map (function
-               | Terms.ILetRecVal (_, "outer_c",
-                                   Terms.Lam (_, [(_, _, Terms.Letrec (_, ((ic_vs, ic_phi, _) as ic_sch, _, _),
-                                                                       "inner_c", _, _, _))], _),
-                                   ([], _, _), _, _, _, _) ->
-                 Some (ic_vs, ic_phi, ic_sch)
-               | _ -> None) annot_c with
-           | Some ([p_in], ic_phi, ic_sch) ->
+           match find_nested_letrec ~outer:"outer_c" ~inner:"inner_c" annot_c with
+           | Some (([], _, _), (([p_in], ic_phi, _) as ic_sch), _) ->
              let has_const_bound = List.exists (function
                  | Terms.A (Terms.Order_atom (OrderDefs.Leq (OrderDefs.OVar v, OrderDefs.Const "High", _))) ->
                    v = p_in

@@ -1044,6 +1044,86 @@ let tests = "Infer" >::: [
       assert_bool "expected non-empty prefix"
         (nc.InvarGenT.nc_prefix <> []));
 
+  "HoleObs.Make direct graph tests: repeated emission and unresolved choices" >:: (fun () ->
+      let module HO = HoleObs.Make (struct
+        type cnstrnt = Terms.formula
+        let shallow_atoms acc f = List.rev_append f acc
+      end) in
+      let next_id = ref 0 in
+      let mk_oe ?(fvs = []) ~lo ~hi oe_kind =
+        incr next_id;
+        { HO.oe_id = !next_id; oe_fvs = fvs; oe_lo = lo; oe_hi = hi; oe_kind } in
+      let mk_hole hole_id =
+        {
+          HO.hole_id;
+          hole_loc = Defs.dummy_loc;
+          hole_goal = TVar (Defs.VNam (Defs.Type_sort, "a"));
+          hole_scope = [];
+          hole_requires = ref [];
+          hole_obs_unavailable = ref None;
+          hole_gamma = [];
+          hole_outer = [];
+          hole_cases = None;
+          hole_split_outer = None;
+          hole_guard = None;
+          hole_in_body = true;
+          hole_seq_eligible = ref false;
+        } in
+      let mk_arm ?(vars = []) ?(guarded = false) ?(has_prem = false) oa_body =
+        {
+          HO.oa_whole = vars;
+          oa_other = [];
+          oa_vars = vars;
+          oa_guarded = guarded;
+          oa_first_guard = None;
+          oa_later_guards = [];
+          oa_body;
+          oa_is_neg = false;
+          oa_has_prem = has_prem;
+        } in
+      let atom1 =
+        Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1), NumDefs.Cst (1, 1), Defs.dummy_loc))) in
+      let atom2 =
+        Terms.A (Terms.Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (2, 1), Defs.dummy_loc))) in
+      (* 1. Repeated emission of one Oe_cns via a local straight-line closure
+         invoked twice deduplicates by oe_id and keeps the hole available. *)
+      let h1 = mk_hole 1 in
+      let cns1 = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns [[atom1]]) in
+      let cns2 = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns [[atom2]]) in
+      let var_x = mk_oe ~fvs:["x"] ~lo:max_int ~hi:0 (HO.Oe_var ("x", None)) in
+      let lam_body = mk_oe ~fvs:["x"] ~lo:max_int ~hi:0 (HO.Oe_seq ([cns1], Some var_x)) in
+      let lam_f = mk_oe ~lo:max_int ~hi:0 (HO.Oe_lam ([], [mk_arm ~vars:["x"] lam_body], [])) in
+      let hole1_oe = mk_oe ~lo:1 ~hi:1 (HO.Oe_hole h1) in
+      let var_f = mk_oe ~fvs:["f"] ~lo:max_int ~hi:0 (HO.Oe_var ("f", None)) in
+      let app1 = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_app (var_f, hole1_oe)) in
+      let app2 = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_app (var_f, app1)) in
+      let seq_body = mk_oe ~fvs:["f"] ~lo:1 ~hi:1 (HO.Oe_seq ([cns2], Some app2)) in
+      let let_f = mk_oe ~lo:1 ~hi:1 (HO.Oe_let (["f"], [], lam_f, seq_body, false)) in
+      let root1 = mk_oe ~lo:1 ~hi:1 (HO.Oe_attach ([h1], [], [], let_f)) in
+      HO.run_obs_graph [h1] root1;
+      assert_equal ~msg:"repeated emission must keep hole available"
+        None !(h1.hole_obs_unavailable);
+      assert_equal ~msg:"same Oe_cns emitted twice must appear once alongside cns2"
+        ~printer:string_of_int 2 (List.length !(h1.hole_requires));
+      assert_bool "requires must contain atom1" (List.mem atom1 !(h1.hole_requires));
+      assert_bool "requires must contain atom2" (List.mem atom2 !(h1.hole_requires));
+      (* 2. Passing an outer hole to a two-arm choice lambda marks the hole
+         unavailable with obs_ambiguous_msg and leaves requirements empty. *)
+      let h2 = mk_hole 2 in
+      let hole2_oe = mk_oe ~lo:2 ~hi:2 (HO.Oe_hole h2) in
+      let arm1_body = mk_oe ~fvs:["y"] ~lo:max_int ~hi:0 (HO.Oe_var ("y", None)) in
+      let arm2_body = mk_oe ~lo:max_int ~hi:0 (HO.Oe_cns [[atom1]]) in
+      let choice_lam =
+        mk_oe ~lo:max_int ~hi:0
+          (HO.Oe_lam ([], [mk_arm ~vars:["y"] arm1_body; mk_arm ~vars:["y"] arm2_body], [])) in
+      let choice_app = mk_oe ~lo:2 ~hi:2 (HO.Oe_app (choice_lam, hole2_oe)) in
+      let root2 = mk_oe ~lo:2 ~hi:2 (HO.Oe_attach ([h2], [], [], choice_app)) in
+      HO.run_obs_graph [h2] root2;
+      assert_equal ~msg:"unresolved choice must mark hole unavailable"
+        (Some HO.obs_ambiguous_msg) !(h2.hole_obs_unavailable);
+      assert_equal ~msg:"unavailable hole must emit no requirements"
+        [] !(h2.hole_requires));
+
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*
   "constraints: eval" >::

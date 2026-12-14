@@ -85,11 +85,15 @@
       with no prior successful debit) or debits the active guard budget and a
       later charge is refused ([Guard_search_limit]), even when no global or
       local constants were found.
-    - {!recover_caller} ([NumAbdBranches.abd_branches]): marks reach if
-      [recover_caller_bound] raises [Projection_limit], has a work charge
-      refused (including its first positive charge, with no prior successful
-      debit), or debits the active guard budget and a later charge is refused
-      ([Guard_search_limit]), even when no replacement candidate was returned.
+    - {!recover_caller} ([NumAbdBranches.abd_branches];
+      [NumSort.Make.run_abd_core]): in [NumAbdBranches.abd_branches], marks
+      reach if [recover_caller_bound] raises [Projection_limit], has a work
+      charge refused (including its first positive charge, with no prior
+      successful debit), or debits the active guard budget and a later charge
+      is refused ([Guard_search_limit]), even when no replacement candidate
+      was returned. In [NumSort.Make.run_abd_core]'s [sufficient] loop, marks
+      reach when a caller obligation vetoes dropping an atom whose branch
+      conclusions would otherwise still hold.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

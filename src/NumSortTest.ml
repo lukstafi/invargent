@@ -769,48 +769,44 @@ let c3_abd_tests =
   let run_n ~settings q call ~discard ~negatives brs =
     Terms.preserving_fresh_ids (fun () ->
         N.abd ~settings q call ~discard ~negatives brs) in
-  [
-    "c3: negative picks must be consistent together (#605)" >:: (fun () ->
-      let bvs = vars_of_list [m; n; i] in
-      let q = make_bvs_q ~bvs ~unis:[] in
-      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
-      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
-      let f = parse_num_formula in
-      let negatives = List.map (fun s ->
-          let cell = f s in Sort.{cell; premise = cell; loc})
-          ["1≤n ∧ 1≤m"; "n≤0"; "1≤i"] in
-      (* At [0≤n] the first joint choice admits n = 1/2 only. The next
-         choice preserves an integer instance of the second arm. *)
-      List.iter (fun other ->
-          let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
-                     true, [], f other, f "m≤0"] in
-          match run_n ~settings q call ~discard:[] ~negatives brs with
-          | Ok ((_, ans), _) ->
-            assert_equiv (other ^ ": " ^ formula_str ans) ans (f "m≤0 ∧ 1≤n ∧ i≤0")
-          | Error (exn, _) -> raise exn) ["1≤n ∧ i≤0"; "0≤n ∧ i≤0"]);
-    "c3: retry smaller gaps for an integer witness on the same side (#605)" >:: (fun () ->
-      let bvs = vars_of_list [m; n; i] in
-      let q = make_bvs_q ~bvs ~unis:[] in
-      let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
-      let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
-      let f = parse_num_formula in
-      let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
-                 true, [], f "0≤n ∧ 2 n≤3 ∧ i≤0", f "m≤0"] in
-      (* A unit gap above 1/2 leaves only n = 3/2 in the second arm.
-         Halving it admits n = 1. Above 3/4 the gap must shrink further. *)
-      List.iter (fun lower ->
-          let negatives = List.map (fun s ->
-              let cell = f s in Sort.{cell; premise = cell; loc})
-              ["1≤n ∧ 1≤m"; lower; "1≤i"] in
-          match run_n ~settings q call ~discard:[] ~negatives brs with
-          | Ok ((_, ans), _) ->
-            let msg = lower ^ ": " ^ formula_str ans in
-            assert_bool (msg ^ " lost the integer witness")
-              (Aux.is_right (NumLogic.satisfiable (ans @ f "n=1 ∧ m=0 ∧ i=0")));
-            List.iter (fun g ->
-                assert_bool (msg ^ " admits " ^ formula_str g.Sort.cell)
-                  (not (Aux.is_right (NumLogic.satisfiable (ans @ g.cell))))) negatives
-          | Error (exn, _) -> raise exn) ["2 n≤1"; "4 n≤3"]);
+  let c3_605_tests =
+    let bvs = vars_of_list [m; n; i] in
+    let q = make_bvs_q ~bvs ~unis:[] in
+    let settings = { (SearchWiring.settings_of_globals ()) with nodeadcode = false } in
+    let call = mk_abd_call ~bvs ~dissociate:true ~any_negatives:true () in
+    let f = parse_num_formula in
+    let mk_negatives specs =
+      List.map (fun s -> let cell = f s in Sort.{cell; premise = cell; loc}) specs in
+    [
+      "c3: negative picks must be consistent together (#605)" >:: (fun () ->
+        let negatives = mk_negatives ["1≤n ∧ 1≤m"; "n≤0"; "1≤i"] in
+        (* At [0≤n] the first joint choice admits n = 1/2 only. The next
+           choice preserves an integer instance of the second arm. *)
+        List.iter (fun other ->
+            let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
+                       true, [], f other, f "m≤0"] in
+            match run_n ~settings q call ~discard:[] ~negatives brs with
+            | Ok ((_, ans), _) ->
+              assert_equiv (other ^ ": " ^ formula_str ans) ans (f "m≤0 ∧ 1≤n ∧ i≤0")
+            | Error (exn, _) -> raise exn) ["1≤n ∧ i≤0"; "0≤n ∧ i≤0"]);
+      "c3: retry smaller gaps for an integer witness on the same side (#605)" >:: (fun () ->
+        let brs = [true, [], f "1≤n ∧ 1≤i", f "1≤m";
+                   true, [], f "0≤n ∧ 2 n≤3 ∧ i≤0", f "m≤0"] in
+        (* A unit gap above 1/2 leaves only n = 3/2 in the second arm.
+           Halving it admits n = 1. Above 3/4 the gap must shrink further. *)
+        List.iter (fun lower ->
+            let negatives = mk_negatives ["1≤n ∧ 1≤m"; lower; "1≤i"] in
+            match run_n ~settings q call ~discard:[] ~negatives brs with
+            | Ok ((_, ans), _) ->
+              let msg = lower ^ ": " ^ formula_str ans in
+              assert_bool (msg ^ " lost the integer witness")
+                (Aux.is_right (NumLogic.satisfiable (ans @ f "n=1 ∧ m=0 ∧ i=0")));
+              List.iter (fun g ->
+                  assert_bool (msg ^ " admits " ^ formula_str g.Sort.cell)
+                    (not (Aux.is_right (NumLogic.satisfiable (ans @ g.cell))))) negatives
+            | Error (exn, _) -> raise exn) ["2 n≤1"; "4 n≤3"; "3 n≤2"; "5 n≤4"]);
+    ] in
+  c3_605_tests @ [
     "c3: a tautological premise cannot supply a negative guard (#605)" >:: (fun () ->
       let bvs = VarSet.singleton n in
       let q = make_bvs_q ~bvs ~unis:[] in

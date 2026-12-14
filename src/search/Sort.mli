@@ -76,9 +76,11 @@ module type S = sig
   val formula_of_sort : formula -> Terms.formula
   val hvsubst_formula : Terms.hvsubst -> formula -> formula
 
-  (** Exact sorted-domain satisfiability used when checking [assert false]
-      clauses (adds the integer-domain check for the numeric sort; equals
-      [Aux.is_right (satisfiable f)] for exact sorts). *)
+  (** Sorted-domain satisfiability used when checking [assert false] clauses.
+      For exact finite-domain sorts this equals
+      [Aux.is_right (satisfiable f)]. For the numeric sort it adds a bounded
+      integer-domain feasibility check and returns [true] conservatively on
+      nonlinear constraints or row/point budget exhaustion. *)
   val satisfiable_sorted : formula -> bool
 
   (** Semantic equivalence for finite-domain sorts that support bounded-free

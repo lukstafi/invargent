@@ -153,10 +153,7 @@ let revert_uni ~cmp_v ~cmp_w ~uni_v ~bvs ?(rigid_params = VarSet.empty) eqn =
   let cmp_v v1 v2 =
     let c = compare (tier v1) (tier v2) in
     if c <> 0 then c else cmp_v v1 v2 in
-  let cmp_w (vars1, _, _) (vars2, _, _) =
-    match vars1, vars2 with
-    | [], [] -> 0 | _, [] -> -1 | [], _ -> 1
-    | (m1, _) :: _, (m2, _) :: _ -> cmp_mon cmp_v m1 m2 in
+  let cmp_w = order_rows cmp_v in
   let eqn = List.map (norm_w ~cmp_v) eqn in
   let rev_sb, _, _, _ = solve ~eqn ~cmp_v ~cmp_w uni_v in
   MonMap.filter (fun m (vars, _, _) ->
@@ -265,7 +262,7 @@ let abd_cands (env : NumEnv.t) ~spend_first ~spend_candidate
       let cands = List.map
           (fun (_, w as sw) ->
              spend_candidate ();
-             let (_, ineqs, _, _), _, _, _, _, _ =
+             let { state = (_, ineqs, _, _); _ } =
                solve_get_eqn ~use_quants:Ignore_viol
                  ~charge:(NumEnv.search_row_charge env "abd_simple.score")
                  ~ineqs:b_ineqs ~ineqn:[w] ~cmp_v ~cmp_w uni_v in

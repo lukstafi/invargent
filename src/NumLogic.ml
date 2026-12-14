@@ -1934,6 +1934,15 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
 
 type num_solution = w_subst * ineqs * optis * suboptis
 
+type solve_eqn_result = {
+  state : num_solution;
+  eqn : w list;
+  ineqn : w list;
+  implicits : w list;
+  quant_viol : w_atom list;
+  extremum_bounds : w list;
+}
+
 let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
     ?reduce_pending
     ?(eqs=MonMap.empty) ?(ineqs=MonMap.empty) ?(eqs'=MonMap.empty)
@@ -1966,24 +1975,38 @@ let solve_get_eqn ~use_quants ?(round_int=false) ?strict ?(charge=ignore)
   if eqn=[] && (MonMap.is_empty eqs' || (MonMap.is_empty eqs && MonMap.is_empty ineqs)) &&
      ineqn=[] && optis=[] &&
      suboptis=[] && cnj=[] && cnj'=[]
-  then (monmap_merge eqs eqs', ineqs, [], []), [], [], [], [], []
+  then {
+    state = (monmap_merge eqs eqs', ineqs, [], []);
+    eqn = [];
+    ineqn = [];
+    implicits = [];
+    quant_viol = [];
+    extremum_bounds = [];
+  }
   else
-    let res, bounds =
+    let state, extremum_bounds =
       loop None
         (solve_aux ~use_quants ~round_int ?strict ~charge ?reduce_pending
            ~eqs ~ineqs ~eqs' ~optis ~suboptis
            ~eqn ~ineqn ~cnj ~cnj' ~cmp_v ~cmp_w uni_v) in
-    res, !all_eqn, !all_ineqn, !all_implicit, !all_quant_viol_cnj, bounds
+    {
+      state;
+      eqn = !all_eqn;
+      ineqn = !all_ineqn;
+      implicits = !all_implicit;
+      quant_viol = !all_quant_viol_cnj;
+      extremum_bounds;
+    }
 
 let solve ?round_int ?strict ?charge ?reduce_pending
     ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
     ~cmp_v ~cmp_w uni_v =
-  let res, _, _, _, _, _ =
+  let { state; _ } =
     solve_get_eqn ~use_quants:Ignore_viol ?round_int ?strict ?charge
       ?reduce_pending
       ?eqs ?ineqs ?eqs' ?optis ?suboptis ?eqn ?ineqn ?cnj ?cnj'
       ~cmp_v ~cmp_w uni_v in
-  res
+  state
 
 let fvs_w (vars, _, _) =
   List.fold_left (fun acc (m, _) -> VarSet.union (Coord.vars m) acc) VarSet.empty vars
@@ -2156,7 +2179,8 @@ let implies_case ?(round_int=false) ?charge ~cmp_v ~cmp_w uni_v eqs ineqs c_eqn 
    keep the whole disjunction as an obligation at its predicate scope. *)
 let solve_scoped ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
     ~cmp_v ~cmp_w uni_v =
-  let (eqs, ineqs, optis, suboptis as state), eqn, ineqn, implicit, viol, _ =
+  let { state = (eqs, ineqs, optis, suboptis as state);
+        eqn; ineqn; implicits = implicit; quant_viol = viol; _ } =
     solve_get_eqn ~use_quants ?charge ~eqs ~ineqs ~optis ~suboptis ?eqn ?ineqn ?cnj
       ~cmp_v ~cmp_w uni_v in
   let check is_eq (((vars, _, _), (vars', _, _)) as pair) =
