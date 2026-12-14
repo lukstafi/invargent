@@ -1122,18 +1122,22 @@ let tests = "NumLogic" >::: [
         let cmp_v = make_cmp q in
         let m_num = !/max_int in
         let two_m = Num.mult_num !/2 m_num in
-        let find_entry tbl target_vars =
+        let expected_var_part coeff =
+          norm_w ~cmp_v
+            ([Coord.of_var i, !/coeff; Coord.of_var n, !/(-coeff)], !/0, dummy_loc) in
+        let find_entry tbl expected_vars =
           ExactSideTable.fold (fun key (cst, lc) acc ->
-              let w = ExactSideTable.unsplit ~cmp_v (key, cst, lc) in
-              if VarSet.equal (fvs_w w) target_vars then Some (key, cst) else acc)
+              let vars, _, _ = ExactSideTable.unsplit ~cmp_v (key, cst, lc) in
+              if equal_w ~cmp_v (vars, !/0, dummy_loc) expected_vars
+              then Some (key, cst) else acc)
             tbl None in
         let _, wide_ineqs, _, _ = split_flatten ~cmp_v
             (numeric_formula ("i + " ^ ms ^ " ≤ j ∧ j + " ^ ms ^ " ≤ n")) in
         let tbl = ExactSideTable.build ~cmp_v wide_ineqs in
         let key, folded_cst =
-          match find_entry tbl (vars_of_list [i; n]) with
+          match find_entry tbl (expected_var_part 1) with
           | Some entry -> entry
-          | None -> assert_failure "expected i <= n entry in ExactSideTable" in
+          | None -> assert_failure "expected i - n entry in ExactSideTable" in
         assert_bool
           ("fold must offer max_int for i + 2*max_int <= n, got " ^ Num.string_of_num folded_cst)
           (Num.eq_num m_num folded_cst);
@@ -1147,9 +1151,9 @@ let tests = "NumLogic" >::: [
             (numeric_formula ("2 i + " ^ ms ^ " ≤ 2 j ∧ 2 j + " ^ ms ^ " ≤ 2 n")) in
         let scaled_tbl = ExactSideTable.build ~cmp_v scaled_ineqs in
         let _, scaled_cst =
-          match find_entry scaled_tbl (vars_of_list [i; n]) with
+          match find_entry scaled_tbl (expected_var_part 2) with
           | Some entry -> entry
-          | None -> assert_failure "expected 2*i <= 2*n entry in ExactSideTable" in
+          | None -> assert_failure "expected 2i - 2n entry in ExactSideTable" in
         assert_bool
           ("fold must keep exact 2*max_int when normalized row fits in int, got "
            ^ Num.string_of_num scaled_cst)

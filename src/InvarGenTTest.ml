@@ -1372,6 +1372,26 @@ let with_nodeadcode flag k =
       Defs.nodeadcode := saved_nodeadcode;
       Defs.deadcode_flag := saved_deadcode) k
 
+let default_tokens name help =
+  let marker = "(default " in
+  let marker_length = String.length marker in
+  let rec collect pos acc =
+    match String.index_from_opt help pos '(' with
+    | None -> List.rev acc
+    | Some start ->
+      let first = start + marker_length in
+      if first <= String.length help &&
+         String.sub help start marker_length = marker then (
+        let close = match String.index_from_opt help first ')' with
+          | Some close -> close
+          | None -> assert_failure (name ^ ": malformed default in " ^ help) in
+        let last = match String.index_from_opt help first ',' with
+          | Some comma when comma < close -> comma
+          | _ -> close in
+        collect (start + 1) (String.sub help first (last - first) :: acc))
+      else collect (start + 1) acc in
+  collect 0 []
+
 (* Read only `(default N)` and `(default N, ...)` in the CLI option table,
    where N is a decimal integer and the option sets an integer ref.
    A `(default ` marker on such an option must have one of these forms.
@@ -1382,72 +1402,45 @@ let cli_help_defaults =
   let defaults = List.filter_map (fun ((name, _, help), target) ->
       Option.map (fun target -> name, help, !target) target) options in
   "CLI help matches initial integer defaults" >:: (fun () ->
-      let marker = "(default " in
-      let marker_length = String.length marker in
       List.iter (fun (name, help, initial) ->
-          let rec check_from pos =
-            match String.index_from_opt help pos '(' with
-            | None -> ()
-            | Some start ->
-              let first = start + marker_length in
-              if first <= String.length help &&
-                 String.sub help start marker_length = marker then (
-                let malformed () =
-                  assert_failure (name ^ ": expected a decimal integer default in " ^ help) in
-                let close = match String.index_from_opt help first ')' with
-                  | Some close -> close
-                  | None -> malformed () in
-                let last = match String.index_from_opt help first ',' with
-                  | Some comma when comma < close -> comma
-                  | _ -> close in
-                let token = String.sub help first (last - first) in
-                match int_of_string_opt token with
-                | Some documented when string_of_int documented = token ->
-                  assert_equal ~msg:(name ^ ": help default differs from the initial value")
-                    ~printer:string_of_int initial documented
-                | _ -> malformed ());
-              check_from (start + 1) in
-          check_from 0) defaults)
+          List.iter (fun token ->
+              match int_of_string_opt token with
+              | Some documented when string_of_int documented = token ->
+                assert_equal ~msg:(name ^ ": help default differs from the initial value")
+                  ~printer:string_of_int initial documented
+              | _ ->
+                assert_failure (name ^ ": expected a decimal integer default in " ^ help))
+            (default_tokens name help))
+        defaults)
 
 let cli_help_tracks_runtime_refs =
   "CLI help defaults track runtime settings refs" >:: (fun () ->
-      let marker = "(default " in
-      let marker_length = String.length marker in
-      let extract_default_token name help =
-        let rec find pos =
-          match String.index_from_opt help pos '(' with
-          | None -> None
-          | Some start ->
-            let first = start + marker_length in
-            if first <= String.length help &&
-               String.sub help start marker_length = marker then (
-              let close = match String.index_from_opt help first ')' with
-                | Some close -> close
-                | None -> assert_failure (name ^ ": malformed default in " ^ help) in
-              let last = match String.index_from_opt help first ',' with
-                | Some comma when comma < close -> comma
-                | _ -> close in
-              Some (String.sub help first (last - first)))
-            else find (start + 1) in
-        find 0 in
       let help_for name =
         let options, _ = InvarGenT.cli_options () in
         match List.find_map (fun ((opt_name, _, help), _) ->
             if opt_name = name then Some help else None) options with
         | Some help -> help
         | None -> assert_failure ("missing CLI option " ^ name) in
+      let single_float_default name help =
+        match default_tokens name help with
+        | [tok] ->
+          (match float_of_string_opt tok with
+           | Some v -> v
+           | None -> assert_failure (name ^ ": non-float default token " ^ tok))
+        | toks ->
+          assert_failure
+            (name ^ ": expected one default token, got [" ^ String.concat "; " toks ^ "]") in
       let options, _ = InvarGenT.cli_options () in
       List.iter (fun ((name, _, help), target) ->
-          match target, extract_default_token name help with
-          | Some r, Some _ ->
+          match target, default_tokens name help with
+          | Some r, _ :: _ ->
             let saved = !r in
             Fun.protect ~finally:(fun () -> r := saved) (fun () ->
                 r := saved + 1;
-                let updated = extract_default_token name (help_for name) in
                 assert_equal
                   ~msg:(name ^ ": -help must reflect runtime ref change")
-                  ~printer:(Option.value ~default:"<none>")
-                  (Some (string_of_int (saved + 1))) updated)
+                  ~printer:(fun xs -> "[" ^ String.concat "; " xs ^ "]")
+                  [string_of_int (saved + 1)] (default_tokens name (help_for name)))
           | _ -> ())
         options;
       let saved_pen = !SearchConfig.complexity_penalty
@@ -1457,18 +1450,50 @@ let cli_help_tracks_runtime_refs =
             SearchConfig.complexity_penalty := saved_pen;
             SearchConfig.complexity_scale := saved_scale)
         (fun () ->
-          SearchConfig.complexity_penalty := 3.25;
-          SearchConfig.complexity_scale := `LinThres (2.0, 3.25);
+          let pen = 2.500001
+          and lin_height = 2.000000000001
+          and pow_exp = Float.succ 1.75 in
+          SearchConfig.complexity_penalty := pen;
+          SearchConfig.complexity_scale := `LinThres (2.0, lin_height);
+          let pen_help = help_for "-complexity_penalty" in
+          assert_bool
+            "-complexity_penalty must advertise linear scaling as default under LinThres"
+            (contains pen_help "linear (default)" &&
+             not (contains pen_help "power (default)"));
           assert_equal
-            ~msg:"-complexity_penalty -help must reflect SearchConfig.complexity_penalty"
-            ~printer:(Option.value ~default:"<none>")
-            (Some "3.25")
-            (extract_default_token "-complexity_penalty" (help_for "-complexity_penalty"));
+            ~msg:"-complexity_penalty -help must round-trip SearchConfig.complexity_penalty"
+            ~printer:(Printf.sprintf "%.17g")
+            pen (single_float_default "-complexity_penalty" pen_help);
           assert_equal
-            ~msg:"-abd_lin_thres_scaling -help must reflect SearchConfig.complexity_scale"
-            ~printer:(Option.value ~default:"<none>")
-            (Some "3.25")
-            (extract_default_token "-abd_lin_thres_scaling" (help_for "-abd_lin_thres_scaling"))))
+            ~msg:"-abd_lin_thres_scaling -help must round-trip SearchConfig.complexity_scale"
+            ~printer:(Printf.sprintf "%.17g")
+            lin_height
+            (single_float_default "-abd_lin_thres_scaling"
+               (help_for "-abd_lin_thres_scaling"));
+          assert_equal
+            ~msg:"-abd_pow_scaling must not advertise a default under LinThres"
+            ~printer:(fun xs -> "[" ^ String.concat "; " xs ^ "]")
+            [] (default_tokens "-abd_pow_scaling" (help_for "-abd_pow_scaling"));
+          SearchConfig.complexity_scale := `Pow pow_exp;
+          let pen_help_pow = help_for "-complexity_penalty" in
+          assert_bool
+            "-complexity_penalty must advertise power scaling as default under Pow"
+            (contains pen_help_pow "power (default)" &&
+             not (contains pen_help_pow "linear (default)"));
+          assert_equal
+            ~msg:"-complexity_penalty -help must still round-trip penalty under Pow"
+            ~printer:(Printf.sprintf "%.17g")
+            pen (single_float_default "-complexity_penalty" pen_help_pow);
+          assert_equal
+            ~msg:"-abd_lin_thres_scaling must not advertise a default under Pow"
+            ~printer:(fun xs -> "[" ^ String.concat "; " xs ^ "]")
+            [] (default_tokens "-abd_lin_thres_scaling"
+                  (help_for "-abd_lin_thres_scaling"));
+          assert_equal
+            ~msg:"-abd_pow_scaling -help must round-trip SearchConfig.complexity_scale under Pow"
+            ~printer:(Printf.sprintf "%.17g")
+            pow_exp
+            (single_float_default "-abd_pow_scaling" (help_for "-abd_pow_scaling"))))
 
 let find_nested_letrec ~outer ~inner annot =
   List.find_map (function

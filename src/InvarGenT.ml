@@ -308,6 +308,19 @@ let process_file ?(do_sig=false) ?(do_ml=false)
 let set_pow_scaling v =
   SearchConfig.complexity_scale := `Pow v
 
+let format_help_float x =
+  let ensure_decimal s =
+    if String.contains s '.' || String.contains s 'e' || String.contains s 'E'
+    then s else s ^ ".0" in
+  let rec try_prec = function
+    | [] -> ensure_decimal (Printf.sprintf "%.17g" x)
+    | prec :: rest ->
+      let s = Printf.sprintf "%.*g" prec x in
+      if float_of_string_opt s = Some x then ensure_decimal s
+      else try_prec rest in
+  if Float.is_finite x then try_prec [15; 16; 17]
+  else string_of_float x
+
 let set_lin_thres_scaling v =
   SearchConfig.complexity_scale := `LinThres (2.0, v)
 
@@ -418,25 +431,27 @@ let cli_options ?on_item_event ?on_normalized () =
         unconstrained variable, or penalize if negative (default %d)"
        !SearchConfig.reward_constrn);
     "-complexity_penalty", Arg.Set_float SearchConfig.complexity_penalty,
-    (Printf.sprintf
-       "<coefficient> How much to penalize for complexity; the coefficient of either \
-        the linear (default) or power scaling (default %g)"
-       !SearchConfig.complexity_penalty);
-    "-abd_lin_thres_scaling", Arg.Float set_lin_thres_scaling,
-    (let default_height =
+    (let scaling_desc =
        match !SearchConfig.complexity_scale with
-       | `LinThres (_, h) -> h
-       | `Pow _ -> 2.0 in
-     let height_str =
-       let s = Printf.sprintf "%.12g" default_height in
-       if String.contains s '.' || String.contains s 'e' || String.contains s 'E'
-       then s else s ^ ".0" in
+       | `LinThres _ -> "the linear (default) or power scaling"
+       | `Pow _ -> "the linear or power (default) scaling" in
      Printf.sprintf
+       "<coefficient> How much to penalize for complexity; the coefficient of either \
+        %s (default %s)"
+       scaling_desc (format_help_float !SearchConfig.complexity_penalty));
+    "-abd_lin_thres_scaling", Arg.Float set_lin_thres_scaling,
+    (let base =
        "<height> Scale the complexity cost of coefficients linearly with a jump of \
-        the given height after coefficient 1 (default %s)"
-       height_str);
+        the given height after coefficient 1" in
+     match !SearchConfig.complexity_scale with
+     | `LinThres (_, h) -> Printf.sprintf "%s (default %s)" base (format_help_float h)
+     | `Pow _ -> base);
     "-abd_pow_scaling", Arg.Float set_pow_scaling,
-    "<power> Scale the complexity cost of coefficients according to the given power";
+    (let base =
+       "<power> Scale the complexity cost of coefficients according to the given power" in
+     match !SearchConfig.complexity_scale with
+     | `LinThres _ -> base
+     | `Pow p -> Printf.sprintf "%s (default %s)" base (format_help_float p));
     "-prefer_bound_to_local", Arg.Set SearchConfig.prefer_bound_to_local,
     " Prefer a bound coming from outer scope, to inequality between \
      two local parameters";
