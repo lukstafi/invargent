@@ -981,5 +981,19 @@ let tests = "LatticeSort" >::: [
                 [leq (meet (join (LVar f) (meet (LVar g) (LVar e20))) (LVar e20)) (c "B")])] in
           assert_bool ("distributive nested foreign-bounded meet must fall back to e20 <= B; got: "
                        ^ pr_formula ans_dist_meet)
-            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_dist_meet)));
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_dist_meet);
+          (* An in-scope bound on an eligible sibling prevents it from attaining
+             Top/Bot and absorbing a foreign-restricted partner. *)
+          let ans_bounded_join = run_local q_nested_for
+              [(true, [], [leq (LVar f) (LVar e20); leq (LVar g) (LVar u_for)],
+                [leq (c "B") (join (meet (join (LVar f) (LVar g)) (c "B")) (LVar e20))])] in
+          assert_bool ("bounded eligible sibling in join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_bounded_join)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_bounded_join);
+          let ans_bounded_meet = run_local q_nested_for
+              [(true, [], [leq (LVar e20) (LVar f); leq (LVar u_for) (LVar g)],
+                [leq (meet (join (meet (LVar f) (LVar g)) (c "B")) (LVar e20)) (c "B")])] in
+          assert_bool ("bounded eligible sibling in meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_bounded_meet)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_bounded_meet)));
 ]

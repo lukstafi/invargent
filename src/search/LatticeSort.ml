@@ -479,30 +479,25 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       List.for_all (fun (lhs, rhs, _) ->
           term_in_scope f lhs && free_of_foreign lhs &&
           (rhs = Bot || (term_in_scope f rhs && free_of_foreign rhs))) lowers in
-    (* Evaluate the compound goal when every eligible local witness takes its
-       favorable extremum ([Top] on the RHS of a join, [Bot] on the LHS of a
-       meet). The compound is witnessable iff at least one eligible witness
-       participates and no blocked variable (foreign universal, foreign-restricted
-       local, or non-parameter [bvs]) survives simplification, so distributively
-       equivalent forms such as [(f ⊓ (g ⊔ e)) ⊔ e] behave identically. *)
+    (* Conservatively promote a compound join or meet goal only when at least
+       one variable in the compound term is an eligible local witness and every
+       other variable in it is either an eligible local witness or a fixed
+       in-scope parameter [bvs] (outside [nonparam_vars]). Requiring every
+       variable of the compound to be clear prevents any nested or
+       distributively equivalent disjunction from hiding a foreign restriction,
+       even when an eligible sibling carries its own in-scope bound. *)
     let is_param_bound v = VarSet.mem v bvs && not (VarSet.mem v nonparam_vars) in
-    let subst_witness ~eligible ~extremum t =
-      let used = ref false in
-      let rec go = function
-        | (Bot | Top | Const _) as c -> c
-        | LVar f as v ->
-          if eligible f then (used := true; extremum) else v
-        | Join (t1, t2) -> Join (go t1, go t2)
-        | Meet (t1, t2) -> Meet (go t1, go t2) in
-      let t' = normalize_term ~poset (go t) in
-      !used && VarSet.for_all is_param_bound (fvs_term t') in
+    let compound_witnessable ~eligible t =
+      let vs = fvs_term t in
+      VarSet.exists eligible vs &&
+      VarSet.for_all (fun v -> is_param_bound v || eligible v) vs in
     (match b with
      | LVar f -> check_lower f
-     | Join _ -> subst_witness ~eligible:check_join_var ~extremum:Top b
+     | Join _ -> compound_witnessable ~eligible:check_join_var b
      | _ -> false)
     || (match a with
      | LVar f -> check_upper f
-     | Meet _ -> subst_witness ~eligible:check_meet_var ~extremum:Bot a
+     | Meet _ -> compound_witnessable ~eligible:check_meet_var a
      | _ -> false)
 
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =
