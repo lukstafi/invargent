@@ -16,11 +16,11 @@ another revision reports each program whose behaviour differs, with its time,
 and passes; one whose note describes this revision fails on the first changed
 expectation, as recorded.
 
-Not replayed here: the modes that take an executable from an earlier revision
-(`--before`, `--trace` and the like) or an OCaml driver built from a patched
-compiler (`--driver`, `--numeric-driver`, thesis-review-4.py,
-thesis-review-7.py, thesis-review-20-audit.py, thesis-review-61-oracle.py). Each note names the
-revision and patches those need.
+With `--numeric-driver`, the three named scripts thesis-review-41.py,
+thesis-review-43.py and thesis-review-44.py receive that executable as
+`--driver`. Build the current oracle with `dune build src/NativeOracle.exe`.
+Earlier-revision compilers, trace drivers, mutants, and the patched drivers
+for Reviews 4, 7, 20 and 61 require the direct commands in their notes.
 
 Exits 0 when every check passes, 1 otherwise.
 """
@@ -56,6 +56,9 @@ NEEDS_PATCHED_EXECUTABLE = {
     "thesis-review-61-oracle.py": "a checker built from the driver it prints",
 }
 COMPILER_NAMES = {"invargent", "compiler", "solver"}
+NUMERIC_DRIVER_SCRIPTS = {
+    "thesis-review-41.py", "thesis-review-43.py", "thesis-review-44.py",
+}
 # Drivers whose compiler argument is optional to argparse but that refuse to
 # run without an executable.
 NEEDS_SOME_EXECUTABLE = {"thesis-review-38.py", "thesis-review-39.py",
@@ -188,6 +191,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--compiler", type=Path, help="InvarGenT executable for the drivers")
+    parser.add_argument("--numeric-driver", type=Path,
+                        help="NativeOracle.exe for the numeric queries in reviews 41, 43 and 44")
     parser.add_argument("--revision", help="its revision (default: this checkout's HEAD)")
     parser.add_argument("--lean", action="store_true", help="also check the Lean files")
     parser.add_argument("--only", help="run only the checks whose file name matches this regex")
@@ -204,6 +209,9 @@ def main():
     args = parser.parse_args()
     if args.check_timeout is not None and args.check_timeout < 0:
         parser.error("--check-timeout must be non-negative")
+    numeric_driver = args.numeric_driver.resolve() if args.numeric_driver else None
+    if numeric_driver and not (numeric_driver.is_file() and os.access(numeric_driver, os.X_OK)):
+        parser.error(f"--numeric-driver is not an executable: {numeric_driver}")
     run = Run(args.logs.resolve() if args.logs else None, args.timeout)
     selected = re.compile(args.only) if args.only else None
     def wanted(name):
@@ -236,7 +244,8 @@ def main():
             wrapper.chmod(0o755)
             compiler = wrapper
             env["JCA_CHECK_TIMEOUT_MS"] = str(args.check_timeout)
-        replay(args, run, compiler, wanted, env, compiler_display=compiler_display, revision=revision)
+        replay(args, run, compiler, wanted, env, compiler_display=compiler_display,
+               revision=revision, numeric_driver=numeric_driver)
 
 
 _IMPORT_PROBE = """
@@ -287,7 +296,7 @@ def check_python_imports(env):
     sys.exit("\n".join(lines))
 
 
-def plan_python_checks(compiler, wanted):
+def plan_python_checks(compiler, wanted, *, numeric_driver=None):
     """Collect the runnable Python checks and those skipped for missing inputs."""
     planned = []
     skipped = []
@@ -307,12 +316,15 @@ def plan_python_checks(compiler, wanted):
         elif contract and contract["required"]:
             skipped.append(f"{name} (needs --compiler)")
             continue
+        if numeric_driver and name in NUMERIC_DRIVER_SCRIPTS:
+            command += ["--driver", str(numeric_driver)]
         planned.append((name, command))
     return planned, skipped
 
 
-def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=None):
-    planned, skipped = plan_python_checks(compiler, wanted)
+def replay(args, run, compiler, wanted, env, *, compiler_display=None, revision=None,
+           numeric_driver=None):
+    planned, skipped = plan_python_checks(compiler, wanted, numeric_driver=numeric_driver)
     nested_python = args.lean and wanted("refined-datatypes/replay.py")
     if planned or nested_python:
         check_python_imports(env)

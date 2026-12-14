@@ -151,6 +151,15 @@
  (modules GuardProbe)
  (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest))
 
+(rule
+ (target NativeOracle.ml)
+ (action (copy %{dep:../jca/agent-collab/thesis-review-41-numeric-current.ml} %{target})))
+
+(executable
+ (name NativeOracle)
+ (modules NativeOracle)
+ (libraries invargent_shared num))
+
 (executable
  (name ShapeProbe)
  (modules ShapeProbe)

@@ -1,4 +1,4 @@
-"""Check replay-all.py's up-front Python environment check.
+"""Check replay-all.py's Python environment check and numeric driver selection.
 
 Uses temporary modules on PYTHONPATH so every case runs deterministically under
 any Python 3 interpreter, whether or not the real packages are installed.
@@ -54,6 +54,32 @@ def reported_modules(stderr):
     first = stderr.splitlines()[0]
     _, tail = first.split(": ", 1)
     return tail
+
+
+def test_numeric_driver_selection(replay_all):
+    reviews = {"thesis-review-41.py", "thesis-review-43.py", "thesis-review-44.py"}
+    neighbor = "thesis-review-43-guarded.py"
+    wanted = (reviews | {neighbor}).__contains__
+    compiler = Path("/fake/invargent")
+    oracle = Path("/fake/NativeOracle.exe")
+    for compiler_arg in (None, compiler):
+        default, skipped_default = replay_all.plan_python_checks(compiler_arg, wanted)
+        opted_in, skipped = replay_all.plan_python_checks(compiler_arg, wanted, numeric_driver=oracle)
+        assert skipped == skipped_default, skipped
+        assert reviews <= dict(default).keys(), default
+        assert all("--driver" not in command for _, command in default), default
+        assert opted_in == [
+            (name, command + ["--driver", str(oracle)] if name in reviews else command)
+            for name, command in default
+        ], opted_in
+
+    with TemporaryDirectory() as tmp:
+        non_exec = Path(tmp) / "NativeOracle.exe"
+        non_exec.touch()
+        res = run_replay(["--numeric-driver", str(non_exec), "--only", "^thesis-review-41[.]py$"], {})
+    assert res.returncode == 2, res
+    assert "--numeric-driver is not an executable" in res.stderr, res.stderr
+    assert res.stdout == "", res.stdout
 
 
 def main():
@@ -182,6 +208,7 @@ def main():
         pinned.add(re.split(r"[=<>!~; ]", line, maxsplit=1)[0])
     declared = {pkg for _, pkg in replay_all.REQUIRED_MODULES}
     assert pinned == declared, f"requirements.txt {pinned} != REQUIRED_MODULES {declared}"
+    test_numeric_driver_selection(replay_all)
 
     # Negative control: a child that leaks an open file exits 0, yet run_replay
     # fails on the ResourceWarning line emitted by the finalizer.
