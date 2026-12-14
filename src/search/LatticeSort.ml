@@ -479,40 +479,30 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       List.for_all (fun (lhs, rhs, _) ->
           term_in_scope f lhs && free_of_foreign lhs &&
           (rhs = Bot || (term_in_scope f rhs && free_of_foreign rhs))) lowers in
-    (* Distinguish fixed in-scope bounds (constants and parameter [bvs]) from
-       foreign-restricted or ineligible operands: a meet inside a join still
-       contributes a witness when bounded by a constant or parameter, while a
-       blocked partner prevents that meet from witnessing independently. *)
+    (* Evaluate the compound goal when every eligible local witness takes its
+       favorable extremum ([Top] on the RHS of a join, [Bot] on the LHS of a
+       meet). The compound is witnessable iff at least one eligible witness
+       participates and no blocked variable (foreign universal, foreign-restricted
+       local, or non-parameter [bvs]) survives simplification, so distributively
+       equivalent forms such as [(f ⊓ (g ⊔ e)) ⊔ e] behave identically. *)
     let is_param_bound v = VarSet.mem v bvs && not (VarSet.mem v nonparam_vars) in
-    let combine_conj s1 s2 =
-      match s1, s2 with
-      | `Blocked, _ | _, `Blocked -> `Blocked
-      | `Witness, _ | _, `Witness -> `Witness
-      | `Bound, `Bound -> `Bound in
-    let combine_disj s1 s2 =
-      match s1, s2 with
-      | `Witness, _ | _, `Witness -> `Witness
-      | `Bound, _ | _, `Bound -> `Bound
-      | `Blocked, `Blocked -> `Blocked in
-    let rec raise_status = function
-      | Bot | Top | Const _ -> `Bound
-      | LVar v when is_param_bound v -> `Bound
-      | LVar f -> if check_join_var f then `Witness else `Blocked
-      | Join (t1, t2) -> combine_disj (raise_status t1) (raise_status t2)
-      | Meet (t1, t2) -> combine_conj (raise_status t1) (raise_status t2) in
-    let rec lower_status = function
-      | Bot | Top | Const _ -> `Bound
-      | LVar v when is_param_bound v -> `Bound
-      | LVar f -> if check_meet_var f then `Witness else `Blocked
-      | Meet (t1, t2) -> combine_disj (lower_status t1) (lower_status t2)
-      | Join (t1, t2) -> combine_conj (lower_status t1) (lower_status t2) in
+    let subst_witness ~eligible ~extremum t =
+      let used = ref false in
+      let rec go = function
+        | (Bot | Top | Const _) as c -> c
+        | LVar f as v ->
+          if eligible f then (used := true; extremum) else v
+        | Join (t1, t2) -> Join (go t1, go t2)
+        | Meet (t1, t2) -> Meet (go t1, go t2) in
+      let t' = normalize_term ~poset (go t) in
+      !used && VarSet.for_all is_param_bound (fvs_term t') in
     (match b with
      | LVar f -> check_lower f
-     | Join _ -> raise_status b = `Witness
+     | Join _ -> subst_witness ~eligible:check_join_var ~extremum:Top b
      | _ -> false)
     || (match a with
      | LVar f -> check_upper f
-     | Meet _ -> lower_status a = `Witness
+     | Meet _ -> subst_witness ~eligible:check_meet_var ~extremum:Bot a
      | _ -> false)
 
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =

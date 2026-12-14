@@ -968,5 +968,18 @@ let tests = "LatticeSort" >::: [
                 [leq (meet (join (LVar f) (LVar g)) (LVar e20)) (c "B")])] in
           assert_bool ("nested foreign-bounded join in meet must fall back to e20 <= B; got: "
                        ^ pr_formula ans_nested_meet)
-            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_nested_meet)));
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_nested_meet);
+          (* Distributively equivalent forms must preserve the same fallback. *)
+          let ans_dist_join = run_local q_nested_for
+              [(true, [], [leq (LVar g) (LVar u_for)],
+                [leq (c "B") (join (meet (LVar f) (join (LVar g) (LVar e20))) (LVar e20))])] in
+          assert_bool ("distributive nested foreign-bounded join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_dist_join)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_dist_join);
+          let ans_dist_meet = run_local q_nested_for
+              [(true, [], [leq (LVar u_for) (LVar g)],
+                [leq (meet (join (LVar f) (meet (LVar g) (LVar e20))) (LVar e20)) (c "B")])] in
+          assert_bool ("distributive nested foreign-bounded meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_dist_meet)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_dist_meet)));
 ]
