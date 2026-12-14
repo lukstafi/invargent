@@ -153,6 +153,7 @@ let emitted_clauses clauses =
 (* Erased OCaml types: numeric and order indices disappear on export, while
    [Integer] aliases [int] and [Num] aliases [float]. *)
 module IntMap = Map.Make (Int)
+module IntSet = Set.Make (Int)
 
 type oty =
   | OVar of int
@@ -300,13 +301,13 @@ let rec unify_oty ~prim_typs eqs t1 t2 =
     else List.fold_left2 (unify_oty ~prim_typs) eqs args1 args2
   | _ -> raise (Ocaml_type_clash Head_clash)
 
-let rec check_pat ~anchored ctx eqs pat scrut_ty =
+let rec check_pat ?(strict_prim = false) ~anchored ctx eqs pat scrut_ty =
   match pat with
   | Zero | One _ -> eqs, []
   | PVar (x, _) -> eqs, [x, (([], scrut_ty), anchored)]
   | PAnd (p1, p2, _) ->
-    let eqs, b1 = check_pat ~anchored ctx eqs p1 scrut_ty in
-    let eqs, b2 = check_pat ~anchored ctx eqs p2 scrut_ty in
+    let eqs, b1 = check_pat ~strict_prim ~anchored ctx eqs p1 scrut_ty in
+    let eqs, b2 = check_pat ~strict_prim ~anchored ctx eqs p2 scrut_ty in
     eqs, b1 @ b2
   | PCons (CNam "Tuple", [], _) ->
     unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty (OCons (tuple, [])), []
@@ -315,7 +316,7 @@ let rec check_pat ~anchored ctx eqs pat scrut_ty =
     let eqs =
       unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty (OCons (tuple, arg_tys)) in
     List.fold_left2 (fun (eqs, acc) p ty ->
-        let eqs, b = check_pat ~anchored ctx eqs p ty in
+        let eqs, b = check_pat ~strict_prim ~anchored ctx eqs p ty in
         eqs, b @ acc)
       (eqs, []) pats arg_tys
   | PCons (k, pats, _) ->
@@ -324,10 +325,25 @@ let rec check_pat ~anchored ctx eqs pat scrut_ty =
      | Some ci ->
        let arg_tys, res_ty = instantiate_constr ctx ci in
        let eqs = unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty res_ty in
-       if List.length pats <> List.length arg_tys then eqs, []
+       let owner_is_prim =
+         strict_prim &&
+         match res_ty with
+         | OCons (c_n, _) -> CNames.mem c_n ctx.prim_typs
+         | _ -> false in
+       (* Constructors of opaque external types may have specialized InvarGenT
+          signatures that OCaml does not see, so under [strict_prim] their
+          sub-patterns bind unanchored fresh variables. *)
+       if owner_is_prim then
+         List.fold_left (fun (eqs, acc) p ->
+             let eqs, b =
+               check_pat ~strict_prim ~anchored:false ctx eqs p
+                 (OVar (fresh_ovar ctx)) in
+             eqs, b @ acc)
+           (eqs, []) pats
+       else if List.length pats <> List.length arg_tys then eqs, []
        else
          List.fold_left2 (fun (eqs, acc) p ty ->
-             let eqs, b = check_pat ~anchored ctx eqs p ty in
+             let eqs, b = check_pat ~strict_prim ~anchored ctx eqs p ty in
              eqs, b @ acc)
            (eqs, []) pats arg_tys)
 
@@ -394,7 +410,40 @@ let rec apply_eqs eqs t =
   | OCons (c, xs) -> OCons (c, List.map (apply_eqs eqs) xs)
   | OFun (a, b) -> OFun (apply_eqs eqs a, apply_eqs eqs b)
 
-let rec infer_oty ctx env eqs scope_tvars = function
+let rec free_ovars_oty eqs acc t =
+  match deref eqs t with
+  | OVar id -> IntSet.add id acc
+  | OCons (_, args) -> List.fold_left (free_ovars_oty eqs) acc args
+  | OFun (a, b) -> free_ovars_oty eqs (free_ovars_oty eqs acc a) b
+
+let free_ovars_env eqs scope_tvars env =
+  let acc =
+    VarMap.fold (fun _ id acc -> IntSet.add id acc) scope_tvars IntSet.empty in
+  List.fold_left (fun acc (_, ((vs, ty), _)) ->
+      let fv = free_ovars_oty eqs IntSet.empty ty in
+      let bound = List.fold_left (fun s id -> IntSet.add id s) IntSet.empty vs in
+      IntSet.union acc (IntSet.diff fv bound))
+    acc env
+
+(* Quantify variables introduced by a local [let]-binding that do not appear in
+   the enclosing environment or locally abstract type scope, so two uses of a
+   polymorphic alias such as [let f = lt in pick f f X Y] instantiate
+   independently as OCaml does. *)
+let generalize_bindings eqs scope_tvars env bindings =
+  let env_fvs = free_ovars_env eqs scope_tvars env in
+  List.map (fun (x, ((vs, ty), anch)) ->
+      let ty = apply_eqs eqs ty in
+      let fvs = free_ovars_oty eqs IntSet.empty ty in
+      let existing = List.fold_left (fun s id -> IntSet.add id s) IntSet.empty vs in
+      let gen = IntSet.elements (IntSet.diff (IntSet.diff fvs env_fvs) existing) in
+      x, ((gen @ vs, ty), anch))
+    bindings
+
+let shadow_pat_vars ctx env pat =
+  List.fold_left (fun acc x -> (x, (([], OVar (fresh_ovar ctx)), false)) :: acc)
+    env (pat_vars [] pat)
+
+let rec infer_oty ?(owner_mode = false) ctx env eqs scope_tvars = function
   | Var (x, _) ->
     (match List.assoc_opt x env with
      | Some (sch, anchored) -> Some (instantiate_oscheme ctx sch, anchored)
@@ -404,7 +453,7 @@ let rec infer_oty ctx env eqs scope_tvars = function
   | Cons (CNam "Tuple", args, _) ->
     let arg_tys, anchored =
       List.fold_right (fun a (tys, anch) ->
-          match infer_oty ctx env eqs scope_tvars a with
+          match infer_oty ~owner_mode ctx env eqs scope_tvars a with
           | Some (t, a_anch) -> t :: tys, anch && a_anch
           | None -> OVar (fresh_ovar ctx) :: tys, false)
         args ([], true) in
@@ -414,24 +463,30 @@ let rec infer_oty ctx env eqs scope_tvars = function
      | None -> None
      | Some ci ->
        let arg_tys, res_ty = instantiate_constr ctx ci in
-       let eqs', anchored =
-         if List.length args <> List.length arg_tys then eqs, false
-         else
-           List.fold_left2 (fun (eqs, anch) a ty ->
-               match infer_oty ctx env eqs scope_tvars a with
-               | None -> eqs, false
-               | Some (aty, a_anch) ->
-                 try unify_oty ~prim_typs:ctx.prim_typs eqs aty ty, anch && a_anch
-                 with Ocaml_type_clash _ -> eqs, false)
-             (eqs, true) args arg_tys in
-       Some (apply_eqs eqs' res_ty, anchored))
+       (match res_ty with
+        | OCons (c_n, c_res_args) when owner_mode && CNames.mem c_n ctx.prim_typs ->
+          (* Preserve the external owner head without trusting narrower
+             [datacons] type arguments that OCaml may not infer. *)
+          Some (OCons (c_n, List.map (fun _ -> OVar (fresh_ovar ctx)) c_res_args), true)
+        | _ ->
+          let eqs', anchored =
+            if List.length args <> List.length arg_tys then eqs, false
+            else
+              List.fold_left2 (fun (eqs, anch) a ty ->
+                  match infer_oty ~owner_mode ctx env eqs scope_tvars a with
+                  | None -> eqs, false
+                  | Some (aty, a_anch) ->
+                    try unify_oty ~prim_typs:ctx.prim_typs eqs aty ty, anch && a_anch
+                    with Ocaml_type_clash _ -> eqs, false)
+                (eqs, true) args arg_tys in
+          Some (apply_eqs eqs' res_ty, anchored)))
   | App (f, arg, _) ->
-    (match infer_oty ctx env eqs scope_tvars f with
+    (match infer_oty ~owner_mode ctx env eqs scope_tvars f with
      | Some (ft, f_anch) ->
        (match deref eqs ft with
         | OFun (a, r) ->
           let eqs', arg_anch =
-            match infer_oty ctx env eqs scope_tvars arg with
+            match infer_oty ~owner_mode ctx env eqs scope_tvars arg with
             | None -> eqs, false
             | Some (aty, a_anch) ->
               try unify_oty ~prim_typs:ctx.prim_typs eqs aty a, a_anch
@@ -440,21 +495,26 @@ let rec infer_oty ctx env eqs scope_tvars = function
         | _ -> None)
      | None -> None)
   | AssertLeq (_, _, e, _) | AssertEqty (_, _, e, _) ->
-    infer_oty ctx env eqs scope_tvars e
+    infer_oty ~owner_mode ctx env eqs scope_tvars e
   | Letrec (_, (sch, _, _), x, _, e2, _) ->
     let _, vs_ids, _, _, oty =
       scheme_with_scope ctx scope_tvars IntMap.empty sch in
-    infer_oty ctx ((x, ((vs_ids, oty), true)) :: env) eqs scope_tvars e2
+    infer_oty ~owner_mode ctx ((x, ((vs_ids, oty), true)) :: env) eqs scope_tvars e2
   | Letin (_, p, e1, e2, _) ->
     let e1_ty, e1_anch =
-      match infer_oty ctx env eqs scope_tvars e1 with
+      match infer_oty ~owner_mode ctx env eqs scope_tvars e1 with
       | Some (t, anch) -> t, anch
       | None -> OVar (fresh_ovar ctx), false in
     let eqs', env' =
-      match check_pat ~anchored:e1_anch ctx eqs p e1_ty with
-      | eqs', bindings -> eqs', bindings @ env
-      | exception Ocaml_type_clash _ -> eqs, env in
-    infer_oty ctx env' eqs' scope_tvars e2
+      match check_pat ~strict_prim:owner_mode ~anchored:e1_anch ctx eqs p e1_ty with
+      | eqs', bindings ->
+        let bindings =
+          if owner_mode then generalize_bindings eqs' scope_tvars env bindings
+          else bindings in
+        eqs', bindings @ env
+      | exception Ocaml_type_clash _ ->
+        eqs, (if owner_mode then shadow_pat_vars ctx env p else env) in
+    infer_oty ~owner_mode ctx env' eqs' scope_tvars e2
   | Lam _ | ExLam _ | AssertFalse _ | RuntimeFailure _ | Hole _ -> None
 
 let make_constr_info ctx c_n vs args c_args =
@@ -753,10 +813,6 @@ let expected_fixes_owner eqs expected c_n =
   | Some (OCons (c, _)) -> c = c_n
   | _ -> false
 
-let shadow_pat_vars ctx env pat =
-  List.fold_left (fun acc x -> (x, (([], OVar (fresh_ovar ctx)), false)) :: acc)
-    env (pat_vars [] pat)
-
 (* Collect per-occurrence owner annotations for constructor patterns whose
    owner may be shadowed by an [external type] and is not fixed by OCaml's
    known expected type [known_ty]. *)
@@ -805,50 +861,6 @@ let collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty pat =
          else
            List.iter (go eqs None) pats) in
   if not (CNames.is_empty shadowable) then go eqs known_ty pat
-
-(* Variant of [check_pat] for owner analysis: constructors of opaque external
-   types may have specialized InvarGenT signatures that OCaml does not see, so
-   their sub-patterns bind unanchored fresh variables. *)
-let rec bind_known_pat ~anchored ctx eqs pat scrut_ty =
-  match pat with
-  | Zero | One _ -> eqs, []
-  | PVar (x, _) -> eqs, [x, (([], scrut_ty), anchored)]
-  | PAnd (p1, p2, _) ->
-    let eqs, b1 = bind_known_pat ~anchored ctx eqs p1 scrut_ty in
-    let eqs, b2 = bind_known_pat ~anchored ctx eqs p2 scrut_ty in
-    eqs, b1 @ b2
-  | PCons (CNam "Tuple", [], _) ->
-    unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty (OCons (tuple, [])), []
-  | PCons (CNam "Tuple", pats, _) ->
-    let arg_tys = List.map (fun _ -> OVar (fresh_ovar ctx)) pats in
-    let eqs =
-      unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty (OCons (tuple, arg_tys)) in
-    List.fold_left2 (fun (eqs, acc) p ty ->
-        let eqs, b = bind_known_pat ~anchored ctx eqs p ty in
-        eqs, b @ acc)
-      (eqs, []) pats arg_tys
-  | PCons (k, pats, _) ->
-    (match Hashtbl.find_opt ctx.constrs k with
-     | None -> eqs, []
-     | Some ci ->
-       let arg_tys, res_ty = instantiate_constr ctx ci in
-       let owner_is_prim =
-         match res_ty with
-         | OCons (c_n, _) -> CNames.mem c_n ctx.prim_typs
-         | _ -> false in
-       let eqs = unify_oty ~prim_typs:ctx.prim_typs eqs scrut_ty res_ty in
-       if owner_is_prim then
-         List.fold_left (fun (eqs, acc) p ->
-             let eqs, b =
-               bind_known_pat ~anchored:false ctx eqs p (OVar (fresh_ovar ctx)) in
-             eqs, b @ acc)
-           (eqs, []) pats
-       else if List.length pats <> List.length arg_tys then eqs, []
-       else
-         List.fold_left2 (fun (eqs, acc) p ty ->
-             let eqs, b = bind_known_pat ~anchored ctx eqs p ty in
-             eqs, b @ acc)
-           (eqs, []) pats arg_tys)
 
 (* Read-only pass over postprocessed expressions tracking only types OCaml
    sees without [-full_annot], ignoring unprinted [ann] annotations. *)
@@ -907,28 +919,45 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
            else
              List.iter (go ~expected:None env eqs scope_tvars) args)
       | App (Lam (_, cls, _), scrut, _) ->
+        (* Single-argument [App (Lam _, scrut)] prints as [if], local [let]
+           (for a single guard-free clause), or [match], where OCaml types
+           [scrut] before [cls]. *)
         go ~expected:None env eqs scope_tvars scrut;
         let known_scrut =
-          match infer_oty ctx env eqs scope_tvars scrut with
+          match infer_oty ~owner_mode:true ctx env eqs scope_tvars scrut with
           | Some (st, true) -> Some st
           | _ -> None in
-        go_clauses ~known_scrut ~body_expected:expected env eqs scope_tvars cls
-      | App (e1, e2, _) ->
-        go ~expected:None env eqs scope_tvars e1;
-        let arg_expected =
-          match infer_oty ctx env eqs scope_tvars e1 with
-          | Some (ft, true) ->
-            (match deref eqs ft with
-             | OFun (a, _) -> Some a
-             | _ -> None)
-          | _ -> None in
-        go ~expected:arg_expected env eqs scope_tvars e2
+        let generalize = match cls with [_, [], _] -> true | _ -> false in
+        go_clauses ~generalize ~known_scrut ~body_expected:expected
+          env eqs scope_tvars cls
+      | App _ as exp ->
+        (* Multi-argument applications flatten via [collect_apps] in
+           [Terms.pr_expr], so a [Lam] at the head prints as a function
+           expression typed before its arguments. *)
+        (match collect_apps exp with
+         | [] -> ()
+         | head :: args ->
+           go ~expected:None env eqs scope_tvars head;
+           let rec go_args cur_fn = function
+             | [] -> ()
+             | arg :: rest ->
+               let arg_expected =
+                 match infer_oty ~owner_mode:true ctx env eqs scope_tvars cur_fn with
+                 | Some (ft, true) ->
+                   (match deref eqs ft with
+                    | OFun (a, _) -> Some a
+                    | _ -> None)
+                 | _ -> None in
+               go ~expected:arg_expected env eqs scope_tvars arg;
+               go_args (App (cur_fn, arg, dummy_loc)) rest in
+           go_args head args)
       | Lam (_, cls, _) | ExLam (_, cls, _) ->
         let known_scrut, body_expected =
           match Option.map (deref eqs) expected with
           | Some (OFun (a, r)) -> Some a, Some r
           | _ -> None, None in
-        go_clauses ~known_scrut ~body_expected env eqs scope_tvars cls
+        go_clauses ~generalize:false ~known_scrut ~body_expected
+          env eqs scope_tvars cls
       | Letrec (_, (sch, _, _), x, e1, e2, _) ->
         let _, vs_ids, scope1, _, oty =
           scheme_with_scope ctx scope_tvars IntMap.empty sch in
@@ -938,18 +967,20 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
       | Letin (_, p, e1, e2, _) ->
         go ~expected:None env eqs scope_tvars e1;
         let e1_ty, e1_anch =
-          match infer_oty ctx env eqs scope_tvars e1 with
+          match infer_oty ~owner_mode:true ctx env eqs scope_tvars e1 with
           | Some (t, true) -> t, true
           | _ -> OVar (fresh_ovar ctx), false in
         let known_ty = if e1_anch then Some e1_ty else None in
         collect_pat_annots ctx ~shadowable ~pat_annots eqs known_ty p;
         let eqs', env' =
-          match bind_known_pat ~anchored:e1_anch ctx eqs p e1_ty with
-          | eqs', bindings -> eqs', bindings @ env
+          match check_pat ~strict_prim:true ~anchored:e1_anch ctx eqs p e1_ty with
+          | eqs', bindings ->
+            let bindings = generalize_bindings eqs' scope_tvars env bindings in
+            eqs', bindings @ env
           | exception Ocaml_type_clash _ -> eqs, shadow_pat_vars ctx env p in
         go ~expected env' eqs' scope_tvars e2
 
-    and go_clauses ~known_scrut ~body_expected env eqs scope_tvars cls =
+    and go_clauses ~generalize ~known_scrut ~body_expected env eqs scope_tvars cls =
       List.iter (fun (p, guards, body) ->
           collect_pat_annots ctx ~shadowable ~pat_annots eqs known_scrut p;
           let scrut_ty, scrut_anch =
@@ -957,8 +988,12 @@ let owner_annots ctx ~shadowable ~expected env scope_tvars e =
             | Some st -> st, true
             | None -> OVar (fresh_ovar ctx), false in
           let eqs', env' =
-            match bind_known_pat ~anchored:scrut_anch ctx eqs p scrut_ty with
-            | eqs', bindings -> eqs', bindings @ env
+            match check_pat ~strict_prim:true ~anchored:scrut_anch ctx eqs p scrut_ty with
+            | eqs', bindings ->
+              let bindings =
+                if generalize then generalize_bindings eqs' scope_tvars env bindings
+                else bindings in
+              eqs', bindings @ env
             | exception Ocaml_type_clash _ -> eqs, shadow_pat_vars ctx env p in
           List.iter (fun (g1, g2) ->
               go ~expected:None env' eqs' scope_tvars g1;

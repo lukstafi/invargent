@@ -4507,6 +4507,11 @@ let pair_a : (A, A) = (X, Y)
 let r_let : Bool = let x = X in let y = Y in lt x y
 let v_id : A = id X
 let r_live_ann : Bool = match id with f -> lt (f X) (f Y)
+external let pick : ∀a. a → (A → A → Bool) → a = "fun x _ -> x"
+let r_poly_let : Bool = let f = lt in pick f f X Y
+let r_poly_match : Bool = match lt with f -> pick f f X Y
+let r_poly_nested : Bool = (let f = lt in pick f f) X Y
+let r_curried_expr : Bool = (fun f b -> f X) take_a True
 let rec check_test : Bool → Bool = fun b -> b
   test (not_b (lt X Y))
 let rec check_test2 : Bool → Bool = fun b -> b
@@ -4517,6 +4522,8 @@ let rec check_test2 : Bool → Bool = fun b -> b
          assert (a0 = (X : a)); assert (not r_mono); \
          assert (pair_a = ((X : a), (Y : a))); assert (not r_let); \
          assert (v_id = (X : a)); assert (not r_live_ann); \
+         assert (not r_poly_let); assert (not r_poly_match); \
+         assert (not r_poly_nested); assert (not r_curried_expr); \
          assert (check_test true)" in
       List.iter (fun (funtys, lettys) ->
           let rendered =
@@ -4699,6 +4706,7 @@ datacons OnlyA : OneA
 external type ShadowOne = "OnlyA of int"
 let one0 : OneA = OnlyA
 let OnlyA = one0
+let r_curried_pat : Bool = (fun OnlyA b -> b) one0 True
 datatype Wrap
 datacons Box : A ⟶ Wrap
 external type ShadowBox = "Box of int * int"
@@ -4709,13 +4717,16 @@ let unwrap : Wrap → A = fun w -> match w with | Box x -> x
             compile_exported_ml ~funtys ~lettys
               ~ocamlc_flags:"-w +8-25 -warn-error +8"
               ~run_suffix:
-                "let () = assert (not r_pat); assert (unwrap (Box a0) = a0)"
+                "let () = assert (not r_pat); assert r_curried_pat; \
+                 assert (unwrap (Box a0) = a0)"
               pat_annot in
           if not funtys && not lettys then begin
             assert_bool ("unanchored local function annotates patterns:\n" ^ rendered)
               (contains rendered "(Y : a) -> true" && contains rendered "(X : a) -> false");
             assert_bool ("top-level pattern binding annotates LHS:\n" ^ rendered)
               (contains rendered "let (OnlyA : oneA)");
+            assert_bool ("curried lambda head annotates pattern:\n" ^ rendered)
+              (contains rendered "((fun (OnlyA : oneA) b -> b)) one0 true");
             assert_bool ("one-clause match printed as let keeps known scrutinee pattern bare:\n" ^ rendered)
               (contains rendered "let Box x = w in")
           end)
@@ -4762,6 +4773,8 @@ datacons X : A
 external type Opt : type = "'a option"
 datacons Some : A ⟶ Opt A
 datacons None : Opt A
+external type Holder : type = "Hold of 'a"
+datacons Hold : (A → A → Bool) ⟶ Holder (A → A → Bool)
 external type Shadow = "X | Y"
 external let lt : ∀a. a → a → Bool = "(<)"
 let r_spec : Bool = lt (Some X) (Some Y)
@@ -4769,12 +4782,15 @@ let r_spec_pat : Bool =
   match Some X with
   | Some v -> lt v Y
   | None -> True
+let r_nested_hold : Bool = (let Hold f = Hold lt in f) X Y
 |} in
       List.iter (fun (funtys, lettys) ->
           let rendered_spec =
             compile_exported_ml ~funtys ~lettys
               ~ocamlc_flags:"-w +8-25 -warn-error +8"
-              ~run_suffix:"let () = assert (not r_spec); assert (not r_spec_pat)"
+              ~run_suffix:
+                "let () = assert (not r_spec); assert (not r_spec_pat); \
+                 assert (not r_nested_hold)"
               spec_alias_annot in
           if not funtys && not lettys then
             assert_bool ("specialized external constructor annotates payload X:\n" ^ rendered_spec)
