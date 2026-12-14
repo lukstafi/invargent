@@ -829,45 +829,8 @@ let tests = "NumLogic" >::: [
             [], numeric_formula ("j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
           ]
           (numeric_formula ("j ≤ " ^ min_s ^ " i"));
-        (* Integer-variable fractional bounds in both pivot orientations:
-           solve/unsolve yields i + 2M j <= 0 or j + i/(2M) <= 0, and for 2/3
-           the factor 2 cancels a power of two into 3M/2. *)
-        check_disjelim "integer 1/2 i <= min_int * j"
-          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
-          [
-            [], numeric_formula ("1/2 i ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
-            [], numeric_formula ("1/2 i ≤ " ^ min_s ^ " j ∧ i ≤ 0");
-          ]
-          (numeric_formula ("1/2 i ≤ " ^ min_s ^ " j"));
-        check_disjelim "integer 1/2 j <= min_int * i"
-          ~target_vs:(VarSet.singleton j) ~preserve:preserve_mono
-          [
-            [], numeric_formula ("1/2 j ≤ " ^ min_s ^ " i ∧ 0 ≤ j");
-            [], numeric_formula ("1/2 j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
-          ]
-          (numeric_formula ("1/2 j ≤ " ^ min_s ^ " i"));
-        check_disjelim "integer 2/3 i <= min_int * j"
-          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
-          [
-            [], numeric_formula ("2/3 i ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
-            [], numeric_formula ("2/3 i ≤ " ^ min_s ^ " j ∧ i ≤ 0");
-          ]
-          (numeric_formula ("2/3 i ≤ " ^ min_s ^ " j"));
-        check_disjelim "integer 2/3 j <= min_int * i"
-          ~target_vs:(VarSet.singleton j) ~preserve:preserve_mono
-          [
-            [], numeric_formula ("2/3 j ≤ " ^ min_s ^ " i ∧ 0 ≤ j");
-            [], numeric_formula ("2/3 j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
-          ]
-          (numeric_formula ("2/3 j ≤ " ^ min_s ^ " i"));
-        check_disjelim "integer 1/2 <= min_int * i"
-          ~target_vs:(VarSet.singleton i) ~preserve:(VarSet.singleton i)
-          [
-            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " i ∧ i ≤ -1");
-            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " i ∧ -1 ≤ i");
-          ]
-          (numeric_formula ("1/2 ≤ " ^ min_s ^ " i"));
-        (* Rational single-variable bounds 1 <= min_int * x and 1/2 <= min_int * x. *)
+        (* Rational single-variable bound 1 <= min_int * x pivots to
+           x + 1/2^62 <= 0, where norm_by_all_gcd keeps 2^62 * x + 1 <= 0. *)
         let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
         let preserve_x = VarSet.singleton x in
         check_disjelim "rational 1 <= min_int * x"
@@ -877,44 +840,6 @@ let tests = "NumLogic" >::: [
             [], numeric_formula ("1 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
           ]
           (numeric_formula ("1 ≤ " ^ min_s ^ " x"));
-        check_disjelim "rational 1/2 <= min_int * x"
-          ~target_vs:preserve_x ~preserve:preserve_x
-          [
-            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " x ∧ x ≤ -1");
-            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
-          ]
-          (numeric_formula ("1/2 ≤ " ^ min_s ^ " x"));
-        check_disjelim "rational 2/3 <= min_int * x"
-          ~target_vs:preserve_x ~preserve:preserve_x
-          [
-            [], numeric_formula ("2/3 ≤ " ^ min_s ^ " x ∧ x ≤ -1");
-            [], numeric_formula ("2/3 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
-          ]
-          (numeric_formula ("2/3 ≤ " ^ min_s ^ " x"));
-        let preserve_xy = vars_of_list [x; y] in
-        check_disjelim "rational 1/2 x <= min_int"
-          ~target_vs:preserve_x ~preserve:preserve_xy
-          [
-            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " ∧ 0 ≤ y");
-            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " ∧ y ≤ 0");
-          ]
-          (numeric_formula ("1/2 x ≤ " ^ min_s));
-        (* Fractional monomial bounds in both pivot orientations: pivoting on y
-           yields y + x/(2M) <= 0, while pivoting on x yields x + 2M y <= 0. *)
-        check_disjelim "rational 1/2 x <= min_int * y"
-          ~target_vs:preserve_xy ~preserve:preserve_xy
-          [
-            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " y ∧ 0 ≤ x");
-            [], numeric_formula ("1/2 x ≤ " ^ min_s ^ " y ∧ x ≤ 0");
-          ]
-          (numeric_formula ("1/2 x ≤ " ^ min_s ^ " y"));
-        check_disjelim "rational 1/2 y <= min_int * x"
-          ~target_vs:preserve_xy ~preserve:preserve_xy
-          [
-            [], numeric_formula ("1/2 y ≤ " ^ min_s ^ " x ∧ 0 ≤ y");
-            [], numeric_formula ("1/2 y ≤ " ^ min_s ^ " x ∧ y ≤ 0");
-          ]
-          (numeric_formula ("1/2 y ≤ " ^ min_s ^ " x"));
         (* Both min_int (left) and -min_int (right) monomials plus a min_int
            RHS constant in the same inequality. *)
         let preserve_both = vars_of_list [i; j; k] in
@@ -945,156 +870,11 @@ let tests = "NumLogic" >::: [
         assert_bool "separate_subst preserves mixed-side min_int equation"
           (implies_cnj (satisfiable_exn rem_eq) expected_eq &&
            implies_cnj (satisfiable_exn expected_eq) rem_eq);
-        (* Residual fractional equality 1/2 = min_int * x solves to x = -1/(2M),
-           retaining the oversized binding in separate_subst without overflowing. *)
-        let frac_eq = numeric_formula ("1/2 = " ^ min_s ^ " x") in
-        List.iter (fun apply ->
-            let sb_frac, _, rem_frac =
-              separate_subst q ~bvs:preserve_x ~keep:VarSet.empty ~apply frac_eq in
-            assert_bool "separate_subst keeps 1/2 = min_int * x out of sb"
-              (VarMap.is_empty sb_frac);
-            assert_bool "separate_subst preserves 1/2 = min_int * x"
-              (implies_cnj (satisfiable_exn rem_frac) frac_eq &&
-               implies_cnj (satisfiable_exn frac_eq) rem_frac))
-          [false; true];
-        (* Projected aliased equalities k = i ∧ 2/3 k = min_int * j (eliminating
-           k) and k = j ∧ 2/3 i = min_int * j (eliminating j) preserve the
-           equality scale across pivot elimination. *)
-        check_disjelim "projected aliased k = i ∧ 2/3 k = min_int * j"
-          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
-          [
-            [], numeric_formula ("k = i ∧ 2/3 k = " ^ min_s ^ " j ∧ 0 ≤ i");
-            [], numeric_formula ("k = i ∧ 2/3 k = " ^ min_s ^ " j ∧ i ≤ 0");
-          ]
-          (numeric_formula ("2/3 i = " ^ min_s ^ " j"));
-        check_disjelim "projected aliased k = j ∧ 2/3 i = min_int * j"
-          ~target_vs:(VarSet.singleton i) ~preserve:(vars_of_list [i; k])
-          [
-            [], numeric_formula ("k = j ∧ 2/3 i = " ^ min_s ^ " j ∧ 0 ≤ i");
-            [], numeric_formula ("k = j ∧ 2/3 i = " ^ min_s ^ " j ∧ i ≤ 0");
-          ]
-          (numeric_formula ("2/3 i = " ^ min_s ^ " k"));
-        (* Residual fractional equalities 1/2 i = min_int * j and
-           2/3 i = min_int * j (keeping i) stay out of integer substitution
-           without overflowing expand_residual. *)
-        List.iter (fun frac ->
-            let int_frac_eq = numeric_formula (frac ^ " i = " ^ min_s ^ " j") in
-            List.iter (fun apply ->
-                let sb_ifrac, _, rem_ifrac =
-                  separate_subst q ~bvs:preserve_mono ~keep:(VarSet.singleton i)
-                    ~apply int_frac_eq in
-                assert_bool ("separate_subst keeps " ^ frac ^ " i = min_int * j out of sb")
-                  (VarMap.is_empty sb_ifrac);
-                assert_bool ("separate_subst preserves " ^ frac ^ " i = min_int * j")
-                  (implies_cnj (satisfiable_exn rem_ifrac) int_frac_eq &&
-                   implies_cnj (satisfiable_exn int_frac_eq) rem_ifrac))
-              [false; true])
-          ["1/2"; "2/3"];
-        (* Residual aliased equality k = 1 ∧ 2/3 k = min_int * x (keeping k)
-           solves x = -1/(3M/2) and preserves the scale without overflowing. *)
-        let alias_frac_eq = numeric_formula ("k = 1 ∧ 2/3 k = " ^ min_s ^ " x") in
-        List.iter (fun apply ->
-            let sb_alias, _, rem_alias =
-              separate_subst q ~bvs:(vars_of_list [k; x]) ~keep:(VarSet.singleton k)
-                ~apply alias_frac_eq in
-            assert_bool "separate_subst keeps k = 1 and 2/3 k = min_int * x out of sb"
-              (VarMap.is_empty sb_alias);
-            assert_bool "separate_subst preserves k = 1 ∧ 2/3 k = min_int * x"
-              (implies_cnj (satisfiable_exn rem_alias) alias_frac_eq &&
-               implies_cnj (satisfiable_exn alias_frac_eq) rem_alias))
-          [false; true];
-        (* Retained inequality with kept variable: k = 1 ∧ 2/3 k <= min_int * x
-           with keep = {k} and apply = true exports the original inequality
-           without overflowing. *)
-        let retained_ineq = numeric_formula ("k = 1 ∧ 2/3 k ≤ " ^ min_s ^ " x") in
-        let sb_ret, _, rem_ret =
-          separate_subst empty_q ~keep:(VarSet.singleton k) ~apply:true retained_ineq in
-        assert_bool "separate_subst keeps k = 1 out of sb when k is kept"
-          (VarMap.is_empty sb_ret);
-        assert_bool "separate_subst preserves k = 1 ∧ 2/3 k <= min_int * x"
-          (implies_cnj (satisfiable_exn rem_ret) retained_ineq &&
-           implies_cnj (satisfiable_exn retained_ineq) rem_ret);
-        (* Back-substituted alias: 2/3 = min_int * y ∧ y = x (and two-hop
-           2/3 = min_int * z ∧ y = x ∧ x = z) preserve the scale on y = -1/D. *)
-        let backsub_eq =
-          numeric_formula ("2/3 = " ^ min_s ^ " y") @ numeric_formula "y = x" in
-        let sb_back, _, rem_back =
-          separate_subst empty_q ~keep:VarSet.empty ~apply:false backsub_eq in
-        assert_bool "separate_subst back-subbed 2/3 = min_int * y ∧ y = x keeps both out of sb"
-          (VarMap.is_empty sb_back);
-        assert_bool "separate_subst preserves 2/3 = min_int * y ∧ y = x"
-          (implies_cnj (satisfiable_exn rem_back) backsub_eq &&
-           implies_cnj (satisfiable_exn backsub_eq) rem_back);
-        let backsub_2hop =
-          numeric_formula ("2/3 = " ^ min_s ^ " z") @ numeric_formula "y = x ∧ x = z" in
-        let sb_2hop, _, rem_2hop =
-          separate_subst empty_q ~keep:VarSet.empty ~apply:false backsub_2hop in
-        assert_bool "separate_subst two-hop back-sub keeps bindings out of sb"
-          (VarMap.is_empty sb_2hop);
-        assert_bool "separate_subst preserves 2/3 = min_int * z ∧ y = x ∧ x = z"
-          (implies_cnj (satisfiable_exn rem_2hop) backsub_2hop &&
-           implies_cnj (satisfiable_exn backsub_2hop) rem_2hop);
-        (* Charged separate_subst does not swallow Projection_limit Rows and
-           does not re-charge nonlinear distribution during scale recovery. *)
-        let charged_cnj =
-          numeric_formula ("2/3 i = " ^ min_s ^ " j ∧ n = k + l ∧ n * n ≤ 0") in
-        (match separate_subst_charged ~charge:(row_charge (Some 3)) empty_q
-                 ~keep:(VarSet.singleton i) ~apply:false charged_cnj with
-         | _ -> assert_failure "expected Projection_limit Rows under 3-row budget"
-         | exception Projection_limit Rows -> ());
-        let _, _, rem_charged =
-          separate_subst_charged ~charge:(row_charge (Some 4)) empty_q
-            ~keep:(VarSet.singleton i) ~apply:false charged_cnj in
-        assert_bool "4-row budget preserves 2/3 i = min_int * j without repeating (k+l)^2"
-          (implies_cnj (satisfiable_exn rem_charged)
-             (numeric_formula ("2/3 i = " ^ min_s ^ " j")));
-        (* Projected aliased inequality k = i ∧ 2/3 k <= min_int * j preserves
-           its seeded min_int scale through substitution. *)
-        check_disjelim "projected aliased k = i ∧ 2/3 k <= min_int * j"
-          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
-          [
-            [], numeric_formula ("k = i ∧ 2/3 k ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
-            [], numeric_formula ("k = i ∧ 2/3 k ≤ " ^ min_s ^ " j ∧ i ≤ 0");
-          ]
-          (numeric_formula ("2/3 i ≤ " ^ min_s ^ " j"));
-        (* Unrelated oversized integers without min_int keep their overflow
-           stops across back-substitution, forward substitution, inequality
-           substitution, and generated 2^62 magnitudes. *)
-        let max_s = string_of_int max_int in
-        let half_m_s = string_of_int (-(min_int / 2)) in
-        let assert_max_int_overflow label cnj =
-          match separate_subst empty_q ~keep:VarSet.empty ~apply:true cnj with
-          | _ -> assert_failure (label ^ ": expected int_of_big_int overflow")
-          | exception Failure msg when msg = "int_of_big_int" -> () in
-        assert_max_int_overflow "back-substitution l = 2 k ∧ k = max_int * i"
-          (numeric_formula ("l = 2 k ∧ k = " ^ max_s ^ " i"));
-        assert_max_int_overflow "forward substitution 2 k = j ∧ k = max_int * i"
-          (numeric_formula "2 k = j" @ numeric_formula ("k = " ^ max_s ^ " i"));
-        assert_max_int_overflow "inequality substitution k = max_int * i ∧ 2 k <= j"
-          (numeric_formula ("k = " ^ max_s ^ " i ∧ 2 k ≤ j"));
-        assert_max_int_overflow "cancelled min_int term still overflows 2 * max_int"
-          (numeric_formula ("n = 0 ∧ k = " ^ min_s ^ " n + " ^ max_s ^ " i ∧ l = 2 k"));
-        assert_max_int_overflow "factor fallback l = 4 k ∧ k = 2^61 * i"
-          (numeric_formula ("l = 4 k ∧ k = " ^ half_m_s ^ " i"));
-        assert_max_int_overflow "generated 2^62 forward substitution 2 k = B/A j ∧ k = B i"
-          (numeric_formula ("2 k = " ^ half_m_s ^ "/" ^ max_s ^ " j")
-           @ numeric_formula ("k = " ^ half_m_s ^ " i"));
-        assert_max_int_overflow "generated 2^62 inequality substitution k = B i ∧ 2 k <= B/A j"
-          (numeric_formula ("k = " ^ half_m_s ^ " i ∧ 2 k ≤ " ^ half_m_s ^ "/" ^ max_s ^ " j"));
-        (* Coefficients past -min_int stay rejected in both orientations,
-           unseeded rows without ~scales are not rescaled by factor heuristics,
-           and extremum arms still require single-term fit because expand_w
-           writes one side. *)
+        (* Coefficients past -min_int stay rejected in both orientations, and
+           extremum arms still require single-term fit because expand_w writes
+           one side. *)
         let neg_min_int = Num.minus_num !/min_int in
         let past_min_int = Num.(neg_min_int +/ !/1) in
-        let row_int_half =
-          [Coord.of_var i, Num.(!/2 */ neg_min_int)], !/1, dummy_loc in
-        let row_int_half_piv =
-          [Coord.of_var i, !/1], Num.(!/1 // (!/2 */ neg_min_int)), dummy_loc in
-        assert_bool "can_expand_w without scales rejects unseeded 2M * i + 1 <= 0"
-          (not (can_expand_w row_int_half));
-        assert_bool "can_expand_w without scales rejects unseeded i + 1/(2M) <= 0"
-          (not (can_expand_w row_int_half_piv));
         let row_rhs_min = [Coord.of_var i, !/1; Coord.of_var j, neg_min_int], !/0, dummy_loc in
         let row_too_big = [Coord.of_var i, !/1; Coord.of_var j, past_min_int], !/0, dummy_loc in
         let row_too_big_piv =

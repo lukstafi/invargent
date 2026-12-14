@@ -283,27 +283,19 @@ val frac_of_num : Num.num -> int * int
 val num_fits_int : Num.num -> bool
 val num_fits_atom : Num.num -> bool
 val row_fits_int : ('a * Num.num) list * Num.num * 'b -> bool
-val row_fits_atom : ('a * Num.num) list * Num.num * 'b -> bool
 val row_vars_fit_sides : ('a * Num.num) list * 'b * 'c -> bool
 val row_fits_sides : ('a * Num.num) list * Num.num * 'b -> bool
 
-type source_scales
-val empty_source_scales : source_scales
-
 (** Test whether a normalized comparison row fits the source coefficient
     bounds with each monomial and constant placed on either side. *)
-val can_expand_w :
-  ?scales:source_scales ->
-  (mon * Num.num) list * Num.num * 'a -> bool
+val can_expand_w : ('a * Num.num) list * Num.num * 'b -> bool
 val orient_expandable_eq :
-  ?scales:source_scales ->
-  (mon * Num.num) list * Num.num * 'a ->
-  ((mon * Num.num) list * Num.num * 'a) option
+  ('a * Num.num) list * Num.num * 'b ->
+  (('a * Num.num) list * Num.num * 'b) option
 val expandable_row :
-  ?scales:source_scales ->
   equ:bool ->
-  (mon * Num.num) list * Num.num * 'a ->
-  ((mon * Num.num) list * Num.num * 'a) option
+  ('a * Num.num) list * Num.num * 'b ->
+  (('a * Num.num) list * Num.num * 'b) option
 
 (** Test whether each arm fits the source coefficient bounds as a standalone
     term after normalization. *)
@@ -346,11 +338,9 @@ val expand_atom_row :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 val expand_atom :
-  ?scales:source_scales ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 val expand_atom_opt :
-  ?scales:source_scales ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc ->
   NumDefs.atom option
@@ -386,7 +376,6 @@ val ans_to_num_formula :
    ((mon * Num.num) list * Num.num * Defs.loc))
   list -> NumDefs.atom list
 val eqineq_to_num_formula_representable :
-  ?scales:source_scales ->
   ((mon * Num.num) list * Num.num * Defs.loc) list *
   ((mon * Num.num) list * Num.num * Defs.loc) list ->
   NumDefs.atom list
@@ -517,7 +506,6 @@ val solve_get_eqn :
   ?round_int:bool ->
   ?strict:bool ->
   ?charge:(int -> unit) ->
-  ?scales:source_scales ref ->
   ?eqs:w_subst ->
   ?ineqs:ineqs ->
   ?eqs':w_subst ->
@@ -536,7 +524,6 @@ val solve :
   ?round_int:bool ->
   ?strict:bool ->
   ?charge:(int -> unit) ->
-  ?scales:source_scales ref ->
   ?eqs:w_subst ->
   ?ineqs:ineqs ->
   ?eqs':w_subst ->

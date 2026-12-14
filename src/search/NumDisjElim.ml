@@ -161,13 +161,12 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
     else if preserve_only_target then target_vs
     else preserve in
   (* Case-split on [optis]. Discard empty disjuncts. *)
-  let scales_ref = ref empty_source_scales in
   let branches = List.filter_map (fun x -> x)
       (List.mapi (fun idx (prem, br) ->
          try
            let prem = flatten_formula ~cmp_v prem in
            let eqs, ineqs, optis, suboptis =
-             solve ~scales:scales_ref ~cnj:br ~cmp_v ~cmp_w q.uni_v in
+             solve ~cnj:br ~cmp_v ~cmp_w q.uni_v in
            (* Splitting an already established arm can bring irrelevant
               indices into the result and change later caller abduction. *)
            let suboptis = List.filter (fun (a, b) ->
@@ -185,7 +184,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                     | [] -> ignore
                     | _ -> NumEnv.traced_row_charge env "disjelim.region" in
                   let eqs, ineqs, _, _ =
-                    solve ~charge ~scales:scales_ref ~eqs ~ineqs ~eqn:o_eqn ~ineqn:o_ineqn
+                    solve ~charge ~eqs ~ineqs ~eqn:o_eqn ~ineqn:o_ineqn
                       ~cmp_v ~cmp_w q.uni_v in
                   let cnj' = subst_w_formula ~cmp_v eqs prem in
                   let p_eqs, p_ineqs, p_optis, p_suboptis =
@@ -214,7 +213,6 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   let regions, input_optis, input_suboptis = split3 branches in
   let region_idxs, region_pairs = List.split (List.concat regions) in
   let verif_polytopes, polytopes = List.split region_pairs in
-  let scales = !scales_ref in
   let validate ~equation common_eqn common_ineqn (w1, w2 as o) =
     let ineq = diff ~cmp_v w1 w2 in
     let n_ineq = mult !/(-1) ineq in
@@ -262,13 +260,10 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
           proves (eqs, ineqs)
         with Terms.Contradiction _ -> false in
       let params = fvs_w order in
-      let expandable_arm = expandable_row ~scales ~equ:equation arm in
+      let expandable_arm = expandable_row ~equ:equation arm in
       if List.for_all proves polytopes then
         map_opt expandable_arm (fun arm -> Right ([], arm))
-      (* Keep generated initstep ordering guards within the unscaled int range
-         so an oversized arm difference such as [-k - 2*max_int <= 0] falls back
-         to the extremum rather than rescaling into fractions (#250). *)
-      else if initstep && expandable_arm <> None && row_fits_atom (norm_by_gcd order) &&
+      else if initstep && expandable_arm <> None && can_expand_w order &&
           VarSet.cardinal params = 1 &&
           VarSet.subset params param_bvs && VarSet.is_empty (VarSet.inter params target_vs) &&
           List.for_all under_order polytopes
@@ -336,7 +331,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   (* Drop unrepresentable equations before redundancy checks so they neither
      fail export nor cause representable inequalities to be pruned away.
      Try both orientations so a [min_int] constant is not lost to [-min_int]. *)
-  let common_equations = map_some (orient_expandable_eq ~scales) common_equations in
+  let common_equations = map_some orient_expandable_eq common_equations in
   let ptopes =
     if abductive_disjelim
     then List.map2
@@ -424,7 +419,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
      Keep [result] unfiltered for exact rational transitive closure below, and
      filter [ineqn] before redundancy checks so an unrepresentable face cannot
      prune a representable one. *)
-  let ineqn = List.filter (can_expand_w ~scales) (idemp [] (List.sort nonq_cmp_w result)) in
+  let ineqn = List.filter can_expand_w (idemp [] (List.sort nonq_cmp_w result)) in
   let check_redund face ptope =
     let eqs, ineqs, _, _ =
       solve ~eqn:common_equations ~ineqn:ptope ~cmp_v ~cmp_w q.uni_v in
@@ -440,7 +435,7 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
     | [] -> p1 in
   let ineqn = nonredundant [] ineqn in
   let ineqn = List.fold_left (fun known cap ->
-      if can_expand_w ~scales cap && check false cap && not (check_redund cap known)
+      if can_expand_w cap && check false cap && not (check_redund cap known)
       then nonredundant [] (cap :: known) else known) ineqn
       (aggregate_result_caps env ~cmp_v ~uni_v:q.uni_v ~result_indices ~param_bvs polytopes ineqn) in
   (* Generating opti atoms. *)
@@ -710,13 +705,13 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
   let optis = supplement knobs.max_opti_postcond expand_opti optis input_optis
   and suboptis = supplement ~skip knobs.max_subopti_postcond expand_subopti suboptis
       (input_suboptis @ [candidates]) in
-  List.map (expand_atom ~scales false) (List.concat (eq_guards @ ineq_guards)),
+  List.map (expand_atom false) (List.concat (eq_guards @ ineq_guards)),
   List.map expand_opti optis @
     List.map expand_subopti suboptis @
-    List.map (expand_atom ~scales true) (more_eqn @ common_equations) @
-    List.map (expand_atom ~scales false) (more_ineqn @ ineqn),
+    List.map (expand_atom true) (more_eqn @ common_equations) @
+    List.map (expand_atom false) (more_ineqn @ ineqn),
   List.combine region_idxs
-    (List.map (eqineq_to_num_formula_representable ~scales % un_ans) polytopes)
+    (List.map (eqineq_to_num_formula_representable % un_ans) polytopes)
 
 let cleanup ~preserve cnj =
   List.filter
