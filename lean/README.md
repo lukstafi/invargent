@@ -225,6 +225,11 @@ assertion. A separate decision procedure characterizes safety of a
 client testing a hidden number for zero. The [lower-bound note](InvarGenT/Shared/LowerBounds.md)
 proves the sharp $m$-round trace bound for review 35's chain and the $2^d$
 flat affine-menu bound for review 39's hinged family across all dimensions.
+The [uniform-selection companion note](InvarGenT/Uniform/README.md) completes
+review 41's piecewise rational-affine open-box selection ([Select.lean](InvarGenT/Uniform/Select.lean))
+and transfer/box-cover bridge ([Cover.lean](InvarGenT/Uniform/Cover.lean)),
+paired with the executable Z3 direct arithmetic check
+([thesis-review-41-uniform.py](../jca/agent-collab/thesis-review-41-uniform.py)).
 
 ### Safety of finite runs
 
