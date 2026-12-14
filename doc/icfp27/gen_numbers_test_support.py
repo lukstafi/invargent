@@ -28,22 +28,53 @@ def run_gen_numbers(args, *, script=GEN_NUMBERS_PY, cwd=None, env=None):
     return proc
 
 
-def run_gen_numbers_on_raw(tmp, raw_csv, *, out_name="out", script=GEN_NUMBERS_PY,
-                          cwd=None, env=None):
-    fake_root = Path(tmp) / "root"
+def run_gen_numbers_on_results(
+    tmp,
+    *,
+    results_bytes=None,
+    entry_any_bytes=None,
+    ablation_bytes=None,
+    drop_files=(),
+    root_name="root",
+    out_name="out",
+    script=GEN_NUMBERS_PY,
+    cwd=None,
+    env=None,
+):
+    fake_root = Path(tmp) / root_name
     results_dir = fake_root / "bench" / "results"
-    if not results_dir.is_dir():
-        results_dir.mkdir(parents=True)
-        for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv",
-                    "bench/results/toolchain.txt",
-                    "bench/results/entry_any.csv",
-                    "bench/results/ablation.csv"):
-            shutil.copy(ROOT / rel, fake_root / rel)
-    (results_dir / "results.csv").write_bytes(raw_csv)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    for rel in ("bench/dsolve.tsv", "bench/liquidhaskell.tsv"):
+        dst = fake_root / rel
+        if not dst.exists():
+            shutil.copy(ROOT / rel, dst)
+    sources = {
+        "results.csv": results_bytes,
+        "entry_any.csv": entry_any_bytes,
+        "ablation.csv": ablation_bytes,
+        "toolchain.txt": None,
+    }
+    for name, raw in sources.items():
+        dst = results_dir / name
+        if name in drop_files:
+            if dst.exists():
+                dst.unlink()
+        elif raw is not None:
+            dst.write_bytes(raw)
+        elif not dst.exists():
+            shutil.copy(ROOT / "bench" / "results" / name, dst)
     out_dir = Path(tmp) / out_name
-    out_dir.mkdir(exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     proc = run_gen_numbers(
         ["--root", str(fake_root), "--out", str(out_dir)],
         script=script, cwd=cwd, env=env,
     )
     return proc, out_dir
+
+
+def run_gen_numbers_on_raw(tmp, raw_csv, *, out_name="out", script=GEN_NUMBERS_PY,
+                           cwd=None, env=None):
+    return run_gen_numbers_on_results(
+        tmp, results_bytes=raw_csv, out_name=out_name,
+        script=script, cwd=cwd, env=env,
+    )

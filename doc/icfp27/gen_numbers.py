@@ -30,35 +30,44 @@ The closed allowlist is ``yes`` (match), ``no`` (mismatch) and ``no target``
 (missing reference). A missing or unknown verdict on an accepted row fails
 before either TeX output is written.
 
-Unconstrained-entry boundary (``entry_any.csv``): reads only structured CSV
+Unconstrained-entry boundary (``entry_any.csv``): reads leading provenance
+headers (``# clause_comparison:`` and ``# limits:``) and structured CSV
 columns (``program``, ``tier``, ``entries_differ``, ``any_export``,
 ``answer_solves``, ``answer_solves_int``, ``any_expected``, and per-solver
 ``<s>``, ``<s>_model``, ``any_<s>``, ``any_<s>_model`` for the required solvers
 and optional ``golem``); free-text columns such as ``root_preconditions`` and
-``any_export_note`` are deliberately not scanned. Closed allowlists require
-``tier`` in ``TIERS``, ``entries_differ`` in ``{"yes", "no"}``, ``any_export``
-equal to ``"ok"``, answer-check cells in ``{"passes", "fails", "undecided"}``,
-``any_expected`` in ``{"sat", "unsat", ""}``, solver verdicts in ``RAN``, and
-model-check cells in ``{"passes", "fails", "undecided"}`` on ``sat`` rows and
-blank otherwise. Missing or duplicate columns, malformed rows, or out-of-set
-values fail closed before writing either TeX file.
+``any_export_note`` are deliberately not scanned. Following
+``bench/evaluate.py``'s ``entry_any_clause_comparison`` rule, a missing
+``clause_comparison`` header defaults to ``"raw"`` and duplicate or unknown
+values fail closed; because the paper reports differences up to bound-variable
+renaming, ``clause_comparison`` must be ``"alpha-normalized"``. The single
+``# limits:`` line must record ``each CHC solver <N> s`` so the paper's solver
+limit macro matches the table. Closed allowlists require ``tier`` in ``TIERS``,
+``entries_differ`` in ``{"yes", "no"}``, ``any_export`` equal to ``"ok"``,
+answer-check cells in ``{"passes", "fails", "undecided"}``, ``any_expected`` in
+``{"sat", "unsat", ""}``, solver verdicts in ``RAN``, and model-check cells in
+``{"passes", "fails", "undecided"}`` on ``sat`` rows and blank otherwise.
+Missing or duplicate headers or columns, malformed rows, or out-of-set values
+fail closed before writing either TeX file.
 
 Ablation boundary (``ablation.csv``): reads the single leading
-``# strategies: ...`` and ``# ablation_mode: ...`` provenance lines and
-structured CSV columns (``program``, ``tier``, ``strategy``, ``outcome``,
-``baseline``, ``detail`` on ``none`` rows for its ``reached: `` prefix only,
-and optional ``first_outcome`` added by ``--recheck``); free-text diagnostic
-``detail`` on non-``none`` rows and ``budget_hints`` are deliberately not
-scanned. Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode`` in
-``{"reached", "full"}``, unique ``(program, strategy)`` rows, a ``none``
-baseline row for every program, a row for every reached strategy (or every
-registered strategy when ``reached`` is ``unknown`` or ``ablation_mode`` is
-``full``) plus ``all`` for every ablated program, ``none`` outcomes in
-``ABLATION_BASE_OUTCOMES``, non-``none`` outcomes in ``ABLATION_ATOM_OUTCOMES``
-or ``unstable (<first>, then <second>)`` (or bare ``unstable``),
-``first_outcome`` (when present) blank, ``not run``, or a valid cell outcome,
-and every reached or non-``none`` strategy in the header registry (plus
-``no_cycles`` and ``all``). Missing headers, missing or duplicate columns,
+``# strategies: ...``, ``# ablation_mode: ...``, ``# ablation_flags: ...``, and
+``# limit: ...`` provenance lines and structured CSV columns (``program``,
+``tier``, ``strategy``, ``outcome``, ``baseline``, ``detail`` on ``none`` rows
+for its ``reached: `` prefix only, and optional ``first_outcome`` added by
+``--recheck``); free-text diagnostic ``detail`` on non-``none`` rows and
+``budget_hints`` are deliberately not scanned. ``# ablation_flags:`` must
+include ``-no_check``, and ``# limit:`` must record
+``InvarGenT <N> s per run``. Closed allowlists require ``tier`` in ``TIERS``,
+``ablation_mode`` in ``{"reached", "full"}``, unique ``(program, strategy)``
+rows, a ``none`` baseline row for every program, a row for every reached
+strategy (or every registered strategy when ``reached`` is ``unknown`` or
+``ablation_mode`` is ``full``) plus ``all`` for every ablated program,
+``none`` outcomes in ``ABLATION_BASE_OUTCOMES``, non-``none`` outcomes in
+``ABLATION_ATOM_OUTCOMES`` or ``unstable (<first>, then <second>)`` (or bare
+``unstable``), ``first_outcome`` (when present) blank, ``not run``, or a valid
+cell outcome, and every reached or non-``none`` strategy in the header registry
+(plus ``no_cycles`` and ``all``). Missing or duplicate headers or columns,
 malformed rows, or out-of-set values fail closed before writing either TeX
 file.
 """
@@ -75,6 +84,12 @@ TIER_NAMES = {"dsolve": "DSolve", "gadt": "GADT", "sprint": "Sprint", "all": "Al
 SOLVERS = ["spacer", "spacer_int", "eldarica"]
 SOLVER_NAMES = {"spacer": "Spacer", "spacer_int": "Spacer (Int)",
                 "eldarica": "Eldarica", "golem": "Golem"}
+SOLVER_PROSE_NAMES = {
+    "spacer": "Spacer",
+    "spacer_int": "Spacer on the integer reading",
+    "eldarica": "Eldarica",
+    "golem": "Golem",
+}
 # The rows of Table 1 of the Liquid Types paper, in its order.
 MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_isort", "liquid_tower", "liquid_matmult", "liquid_heapsort",
@@ -100,6 +115,8 @@ ABLATION_ATOM_OUTCOMES = frozenset({
 })
 ABLATION_UNSTABLE_RE = re.compile(r"^unstable \(([^,]+), then ([^)]+)\)$")
 ABLATION_MODES = frozenset({"reached", "full"})
+ENTRY_CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?:, |$)")
+ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
 ABDUCTION_STRATEGIES = (
     "unsplit_retry",
     "fixed_for_retry",
@@ -182,6 +199,43 @@ def read_csv_table(csv_path, label):
     return header, fieldnames, rows
 
 
+def parse_header_meta(header, keys, label):
+    """Extract `key: value` provenance entries for `keys`, rejecting duplicates."""
+    meta = {}
+    for line in header:
+        if ":" not in line:
+            continue
+        key, val = line.split(":", 1)
+        key = key.strip()
+        if key not in keys:
+            continue
+        if key in meta:
+            raise ValueError(
+                "%s: duplicate provenance header key %r" % (label, key)
+            )
+        meta[key] = val.strip()
+    return meta
+
+
+def entry_any_clause_comparison(header):
+    """Match bench/evaluate.py's clause_comparison semantics on entry_any.csv."""
+    meta = parse_header_meta(header, frozenset({"clause_comparison"}), "entry_any.csv")
+    mode = meta.get("clause_comparison", "raw")
+    if mode not in ("alpha-normalized", "raw"):
+        raise ValueError(
+            "entry_any.csv: unknown clause_comparison mode %r" % mode
+        )
+    return mode
+
+
+def join_prose(items):
+    if len(items) <= 1:
+        return "".join(items)
+    if len(items) == 2:
+        return "%s and %s" % (items[0], items[1])
+    return "%s, and %s" % (", ".join(items[:-1]), items[-1])
+
+
 def reading_suffix(solver):
     return "" if solver == "spacer" else "_int"
 
@@ -190,7 +244,24 @@ def load_entry_any(csv_path):
     """Load and validate bench/results/entry_any.csv."""
     if not os.path.isfile(csv_path):
         raise ValueError("entry_any.csv is missing at %s" % csv_path)
-    _, fieldnames, rows = read_csv_table(csv_path, "entry_any.csv")
+    header, fieldnames, rows = read_csv_table(csv_path, "entry_any.csv")
+    cmp_mode = entry_any_clause_comparison(header)
+    if cmp_mode != "alpha-normalized":
+        raise ValueError(
+            "entry_any.csv: clause_comparison is %r (expected 'alpha-normalized'; "
+            "rerun bench/evaluate.py --entry any)" % cmp_mode
+        )
+    meta = parse_header_meta(header, frozenset({"limits"}), "entry_any.csv")
+    limits_val = meta.get("limits")
+    if not limits_val:
+        raise ValueError("entry_any.csv: missing '# limits:' provenance header")
+    limit_match = ENTRY_CHC_LIMIT_RE.search(limits_val)
+    if not limit_match:
+        raise ValueError(
+            "entry_any.csv: '# limits:' header lacks 'each CHC solver <N> s': %r"
+            % limits_val
+        )
+    chc_timeout_sec = int(limit_match.group(1))
     golem_cols = ("golem", "golem_model", "any_golem", "any_golem_model")
     present_golem = [c for c in golem_cols if c in fieldnames]
     if present_golem and len(present_golem) != len(golem_cols):
@@ -269,7 +340,7 @@ def load_entry_any(csv_path):
                         "entry_any.csv %s: unexpected %s %r for %s=%r"
                         % (prog, model_col, m, verdict_col, v)
                     )
-    return entry_solvers, rows
+    return entry_solvers, rows, chc_timeout_sec
 
 
 def load_ablation(csv_path):
@@ -277,14 +348,15 @@ def load_ablation(csv_path):
     if not os.path.isfile(csv_path):
         raise ValueError("ablation.csv is missing at %s" % csv_path)
     header, fieldnames, rows = read_csv_table(csv_path, "ablation.csv")
-    strat_lines = [h for h in header if h.startswith("strategies:")]
-    if len(strat_lines) != 1:
-        raise ValueError(
-            "ablation.csv: expected 1 '# strategies:' header line, found %d"
-            % len(strat_lines)
-        )
+    meta = parse_header_meta(
+        header,
+        frozenset({"strategies", "ablation_mode", "ablation_flags", "limit"}),
+        "ablation.csv",
+    )
+    if "strategies" not in meta:
+        raise ValueError("ablation.csv: missing '# strategies:' header line")
     recorded_strats = [
-        s.strip() for s in strat_lines[0].split(":", 1)[1].split(",") if s.strip()
+        s.strip() for s in meta["strategies"].split(",") if s.strip()
     ]
     if not recorded_strats:
         raise ValueError("ablation.csv: empty '# strategies:' header line")
@@ -297,18 +369,31 @@ def load_ablation(csv_path):
             "ablation.csv: '# strategies:' header is missing expected strategies: %s"
             % ", ".join(missing_highlights)
         )
-    mode_lines = [h for h in header if h.startswith("ablation_mode:")]
-    if len(mode_lines) != 1:
-        raise ValueError(
-            "ablation.csv: expected 1 '# ablation_mode:' header line, found %d"
-            % len(mode_lines)
-        )
-    ablation_mode = mode_lines[0].split(":", 1)[1].strip()
+    if "ablation_mode" not in meta:
+        raise ValueError("ablation.csv: missing '# ablation_mode:' header line")
+    ablation_mode = meta["ablation_mode"]
     if ablation_mode not in ABLATION_MODES:
         raise ValueError(
             "ablation.csv: invalid '# ablation_mode:' %r (expected one of %s)"
             % (ablation_mode, ", ".join(sorted(ABLATION_MODES)))
         )
+    if "ablation_flags" not in meta:
+        raise ValueError("ablation.csv: missing '# ablation_flags:' header line")
+    ablation_flags = meta["ablation_flags"].split()
+    if "-no_check" not in ablation_flags:
+        raise ValueError(
+            "ablation.csv: '# ablation_flags:' must include '-no_check' (got %r)"
+            % meta["ablation_flags"]
+        )
+    if "limit" not in meta:
+        raise ValueError("ablation.csv: missing '# limit:' header line")
+    limit_match = ABLATION_LIMIT_RE.match(meta["limit"])
+    if not limit_match:
+        raise ValueError(
+            "ablation.csv: '# limit:' header lacks 'InvarGenT <N> s per run': %r"
+            % meta["limit"]
+        )
+    ablation_timeout_sec = int(limit_match.group(1))
     required = ["program", "tier", "strategy", "outcome", "baseline", "detail"]
     missing = [c for c in required if c not in fieldnames]
     if missing:
@@ -435,7 +520,7 @@ def load_ablation(csv_path):
             raise ValueError(
                 "ablation.csv %s: ablated program is missing its 'all' row" % prog
             )
-    return recorded_strats, base, cells
+    return recorded_strats, base, cells, ablation_timeout_sec
 
 
 def rejection_kind(row):
@@ -518,24 +603,12 @@ def main():
         else path("bench", "results")
     )
 
-    with open(os.path.join(results_dir, "results.csv"), encoding="utf-8", newline="") as f:
-        lines = iter(f)
-        first = next((line for line in lines if not line.startswith("#")), None)
-        if first is not None:
-            reader = csv.DictReader(itertools.chain([first], lines))
-            fieldnames = list(reader.fieldnames or [])
-            rows = list(reader)
-        else:
-            fieldnames, rows = [], []
-    seen_fields = set()
-    dup_fields = []
-    for col in fieldnames:
-        if col in seen_fields and col not in dup_fields:
-            dup_fields.append(col)
-        seen_fields.add(col)
-    if dup_fields:
-        sys.exit("gen_numbers.py: results.csv has duplicate CSV columns: %s"
-                 % ", ".join(dup_fields))
+    try:
+        _, fieldnames, rows = read_csv_table(
+            os.path.join(results_dir, "results.csv"), "results.csv"
+        )
+    except ValueError as e:
+        sys.exit("gen_numbers.py: %s" % e)
     by_name = {r["program"]: r for r in rows}
     # bench/evaluate.py writes a solver's columns only when the solver is
     # installed. A table without one of them is not the table of the paper.
@@ -568,8 +641,10 @@ def main():
     solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])
 
     try:
-        entry_solvers, entry_rows = load_entry_any(os.path.join(results_dir, "entry_any.csv"))
-        ablation_strats, ablation_base, ablation_cells = load_ablation(
+        entry_solvers, entry_rows, entry_chc_timeout_sec = load_entry_any(
+            os.path.join(results_dir, "entry_any.csv")
+        )
+        ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec = load_ablation(
             os.path.join(results_dir, "ablation.csv")
         )
     except ValueError as e:
@@ -737,6 +812,11 @@ def main():
         return all(r["any_" + s] not in ("sat", "unsat") for s in entry_solvers)
 
     define("EntryAnySolvers", len(entry_solvers))
+    define("EntryAnyChcTimeoutSec", entry_chc_timeout_sec)
+    define(
+        "EntryAnySolverNames",
+        join_prose([SOLVER_PROSE_NAMES[s] for s in entry_solvers]),
+    )
     for tier in TIERS + ["all"]:
         ts = entry_rows if tier == "all" else [r for r in entry_rows if r["tier"] == tier]
         T = tier.capitalize()
@@ -773,15 +853,15 @@ def main():
     define("EntryAnyMainProblems", len(entry_main))
     define("EntryAnyMainDiffer", sum(r["entries_differ"] == "yes" for r in entry_main))
     define("EntryAnyMainUnsatAll", sum(entry_unsat_all(r) for r in entry_main))
+    solver_sat_parts = []
     for s_name in entry_solvers:
         s_cap = "".join(w.capitalize() for w in s_name.split("_"))
-        define(
-            "EntryAnyAll%sSat" % s_cap,
-            sum(
-                r["any_" + s_name] == "sat" and r["any_" + s_name + "_model"] == "passes"
-                for r in entry_rows
-            ),
+        sat_count = sum(
+            r["any_" + s_name] == "sat" and r["any_" + s_name + "_model"] == "passes"
+            for r in entry_rows
         )
+        define("EntryAnyAll%sSat" % s_cap, sat_count)
+        solver_sat_parts.append("%d for %s" % (sat_count, SOLVER_PROSE_NAMES[s_name]))
         define(
             "EntryAnyAll%sUnsat" % s_cap,
             sum(r["any_" + s_name] == "unsat" for r in entry_rows),
@@ -790,6 +870,7 @@ def main():
             "EntryAnyAll%sUndecided" % s_cap,
             sum(r["any_" + s_name] not in ("sat", "unsat") for r in entry_rows),
         )
+    define("EntryAnySolverSatBreakdown", join_prose(solver_sat_parts))
     if "golem" not in entry_solvers:
         define("EntryAnyAllGolemSat", TBD)
         define("EntryAnyAllGolemUnsat", TBD)
@@ -843,12 +924,27 @@ def main():
     ab_active_cells = {
         k: v for k, v in ablation_cells.items() if k[0] not in ab_outside
     }
+
+    def ab_initial_outcome(cell):
+        first = cell["first_outcome"]
+        if first == "not run":
+            return None
+        return first if first else cell["outcome"]
+
+    define("AblationTimeoutSec", ablation_timeout_sec)
     define("AblationStrategies", len(ablation_strats))
     define("AblationStrategiesReached", sum(bool(ab_reached[s]) for s in ablation_strats))
     define("AblationStrategiesChanged", sum(bool(ab_changed[s]) for s in ablation_strats))
     define("AblationStrategiesUnneeded", len(ab_unneeded))
     define("AblationStrategiesUnreached", len(ab_unreached))
     define("AblationNondefaultCells", len(ab_active_cells))
+    define(
+        "AblationInitialTimeoutCells",
+        sum(
+            ab_initial_outcome(cell) == "timeout"
+            for cell in ab_active_cells.values()
+        ),
+    )
     ab_timeout_items = sorted(
         (p, s) for (p, s), cell in ab_active_cells.items() if cell["outcome"] == "timeout"
     )
@@ -857,6 +953,14 @@ def main():
         "AblationRecheckedTimeoutCells",
         sum(
             cell["outcome"] == "timeout" and cell["first_outcome"] == "timeout"
+            for cell in ab_active_cells.values()
+        ),
+    )
+    define(
+        "AblationInitialUnstableCells",
+        sum(
+            ab_initial_outcome(cell) is not None
+            and is_unstable_outcome(ab_initial_outcome(cell))
             for cell in ab_active_cells.values()
         ),
     )

@@ -32,9 +32,17 @@ import unittest
 sys.dont_write_bytecode = True
 
 if __package__:
-    from .gen_numbers_test_support import run_gen_numbers, run_gen_numbers_on_raw
+    from .gen_numbers_test_support import (
+        run_gen_numbers,
+        run_gen_numbers_on_raw,
+        run_gen_numbers_on_results,
+    )
 else:
-    from gen_numbers_test_support import run_gen_numbers, run_gen_numbers_on_raw
+    from gen_numbers_test_support import (
+        run_gen_numbers,
+        run_gen_numbers_on_raw,
+        run_gen_numbers_on_results,
+    )
 
 DOC_DIR = Path(__file__).absolute().parent
 ROOT = DOC_DIR.parent.parent
@@ -106,30 +114,16 @@ def _run_gen_numbers_on_results(
     ablation_bytes=None,
     drop_files=(),
 ):
-    case_dir = Path(tmp) / label
-    root = case_dir / "root"
-    results_dir = root / "bench" / "results"
-    results_dir.mkdir(parents=True)
-    for name in ("dsolve.tsv", "liquidhaskell.tsv"):
-        shutil.copy(ROOT / "bench" / name, root / "bench" / name)
-    defaults = {
-        "results.csv": results_bytes,
-        "entry_any.csv": entry_any_bytes,
-        "ablation.csv": ablation_bytes,
-        "toolchain.txt": None,
-    }
-    for name, raw in defaults.items():
-        if name in drop_files:
-            continue
-        dst = results_dir / name
-        if raw is None:
-            shutil.copy(ROOT / "bench" / "results" / name, dst)
-        else:
-            dst.write_bytes(raw)
-    out_dir = case_dir / "out"
-    out_dir.mkdir()
-    proc = _run_gen_numbers(["--root", str(root), "--out", str(out_dir)])
-    return proc, out_dir
+    return run_gen_numbers_on_results(
+        tmp,
+        results_bytes=results_bytes,
+        entry_any_bytes=entry_any_bytes,
+        ablation_bytes=ablation_bytes,
+        drop_files=drop_files,
+        root_name=f"{label}-root",
+        out_name=f"{label}-out",
+        env=_resource_warning_env(),
+    )
 
 
 def _serialize_csv(header, fieldnames, rows):
@@ -565,6 +559,12 @@ class GenNumbersCliTest(unittest.TestCase):
         # Committed TeX macros satisfy tier-sum and partition invariants and
         # agree with direct recomputation from entry_any.csv.
         self.assertEqual(macros["EntryAnySolvers"], "4")
+        self.assertEqual(macros["EntryAnyChcTimeoutSec"], "60")
+        self.assertEqual(
+            macros["EntryAnySolverNames"],
+            "Spacer, Spacer on the integer reading, Eldarica, and Golem",
+        )
+        self.assertIn("Golem", macros["EntryAnySolverSatBreakdown"])
         self.assertEqual(int(macros["EntryAnyAllProblems"]), len(rows))
         self.assertEqual(int(macros["EntryAnyAllProblems"]), int(macros["AllChc"]))
         for metric in (
@@ -638,14 +638,29 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(int(got["EntryAnyAllSatChecked"]), int(macros["EntryAnyAllSatChecked"]) - 1)
             self.assertEqual(int(got["EntryAnyAllSpacerSat"]), int(macros["EntryAnyAllSpacerSat"]) - 1)
 
-            # 2. Archived schema without golem defines EntryAnyAllGolem* as \tbd{}.
+            # 2. Archived schema without golem updates solver count, prose list,
+            #    sat breakdown, and defines EntryAnyAllGolem* as \tbd{}.
+            #    Alternative CHC timeout in `# limits:` propagates to EntryAnyChcTimeoutSec.
             no_golem_cols = [c for c in cols if "golem" not in c]
+            alt_limit_header = [
+                h.replace("each CHC solver 60 s", "each CHC solver 30 s")
+                for h in header
+            ]
             proc, out_dir = _run_gen_numbers_on_results(
-                tmp, label="no-golem", entry_any_bytes=_serialize_csv(header, no_golem_cols, rows)
+                tmp,
+                label="no-golem",
+                entry_any_bytes=_serialize_csv(alt_limit_header, no_golem_cols, rows),
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got_ng = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
             self.assertEqual(got_ng["EntryAnySolvers"], "3")
+            self.assertEqual(got_ng["EntryAnyChcTimeoutSec"], "30")
+            self.assertEqual(
+                got_ng["EntryAnySolverNames"],
+                "Spacer, Spacer on the integer reading, and Eldarica",
+            )
+            self.assertNotIn("Golem", got_ng["EntryAnySolverNames"])
+            self.assertNotIn("Golem", got_ng["EntryAnySolverSatBreakdown"])
             self.assertEqual(got_ng["EntryAnyAllGolemSat"], r"\tbd{}")
             self.assertEqual(got_ng["EntryAnyAllGolemUnsat"], r"\tbd{}")
             self.assertEqual(got_ng["EntryAnyAllGolemUndecided"], r"\tbd{}")
@@ -663,7 +678,29 @@ class GenNumbersCliTest(unittest.TestCase):
                 cp[0].update(updates)
                 return _serialize_csv(header, cols, cp)
 
+            no_cmp_header = [h for h in header if not h.startswith("clause_comparison:")]
+            raw_cmp_header = [
+                "clause_comparison: raw" if h.startswith("clause_comparison:") else h
+                for h in header
+            ]
+            bad_cmp_header = [
+                "clause_comparison: bogus" if h.startswith("clause_comparison:") else h
+                for h in header
+            ]
+            dup_cmp_header = header + ["clause_comparison: alpha-normalized"]
+            no_limits_header = [h for h in header if not h.startswith("limits:")]
+            bad_limits_header = [
+                "limits: InvarGenT 180 s per program" if h.startswith("limits:") else h
+                for h in header
+            ]
+
             bad_cases = [
+                ("missing-clause-cmp", _serialize_csv(no_cmp_header, cols, rows), "clause_comparison is 'raw'"),
+                ("raw-clause-cmp", _serialize_csv(raw_cmp_header, cols, rows), "clause_comparison is 'raw'"),
+                ("unknown-clause-cmp", _serialize_csv(bad_cmp_header, cols, rows), "unknown clause_comparison mode"),
+                ("dup-clause-cmp", _serialize_csv(dup_cmp_header, cols, rows), "duplicate provenance header key 'clause_comparison'"),
+                ("missing-limits", _serialize_csv(no_limits_header, cols, rows), "missing '# limits:' provenance header"),
+                ("bad-limits", _serialize_csv(bad_limits_header, cols, rows), "lacks 'each CHC solver <N> s'"),
                 ("dup-col", _serialize_csv(header, cols + ["entries_differ"], rows), "duplicate CSV columns"),
                 ("missing-col", _serialize_csv(header, [c for c in cols if c != "entries_differ"], rows), "has no column for entries_differ"),
                 ("partial-golem", _serialize_csv(header, [c for c in cols if c != "any_golem_model"], rows), "incomplete golem columns"),
@@ -673,8 +710,8 @@ class GenNumbersCliTest(unittest.TestCase):
                 ("bad-verdict", mutate_first({"any_spacer": "bogus", "any_spacer_model": ""}), "invalid any_spacer"),
                 ("sat-blank-model", mutate_first({"any_spacer": "sat", "any_spacer_model": ""}), "invalid any_spacer_model"),
                 ("unsat-with-model", mutate_first({"any_spacer": "unsat", "any_spacer_model": "passes"}), "unexpected any_spacer_model"),
-                ("truncated-row", (",".join(cols) + "\nfoo,sprint\n").encode("utf-8"), "missing 'entries_differ' cell"),
-                ("extra-cell", (",".join(cols) + "\n" + ",".join(["x"] * (len(cols) + 1)) + "\n").encode("utf-8"), "extra cells"),
+                ("truncated-row", _serialize_csv(header, cols, []) + b"foo,sprint\n", "missing 'entries_differ' cell"),
+                ("extra-cell", _serialize_csv(header, cols, []) + (",".join(["x"] * (len(cols) + 1)) + "\n").encode("utf-8"), "extra cells"),
             ]
             for label, payload, expected_err in bad_cases:
                 with self.subTest(entry_any_bad=label):
@@ -740,6 +777,30 @@ class GenNumbersCliTest(unittest.TestCase):
             + int(macros["AblationStrategiesUnreached"]),
             int(macros["AblationStrategies"]),
         )
+        self.assertEqual(macros["AblationTimeoutSec"], "180")
+        expected_rechecked_timeouts = sum(
+            r["strategy"] != "none"
+            and r["outcome"] == "timeout"
+            and r["first_outcome"] == "timeout"
+            for r in rows
+        )
+        self.assertGreater(expected_rechecked_timeouts, 0)
+        self.assertEqual(
+            int(macros["AblationRecheckedTimeoutCells"]),
+            expected_rechecked_timeouts,
+        )
+        self.assertEqual(
+            int(macros["AblationInitialTimeoutCells"]),
+            sum(
+                r["strategy"] != "none"
+                and (
+                    r["first_outcome"] == "timeout"
+                    or (r["first_outcome"] == "" and r["outcome"] == "timeout")
+                )
+                for r in rows
+            ),
+        )
+        self.assertEqual(int(macros["AblationInitialUnstableCells"]), 0)
         self.assertEqual(int(macros["AblationUnstableCells"]), 0)
         self.assertEqual(int(macros["AblationKilledCells"]), 0)
         self.assertEqual(int(macros["AblationNonAbductionOutsideSprintChanged"]), 0)
@@ -754,21 +815,31 @@ class GenNumbersCliTest(unittest.TestCase):
             prefix="invargent-gen-numbers-ablation-", dir=_temp_parent()
         ) as tmp:
             # 1. Pre-recheck ablation.csv without first_outcome column succeeds
-            #    and reports 0 rechecked timeouts.
+            #    and reports 0 rechecked timeouts while preserving initial timeouts.
+            #    An alternative timeout in `# limit:` updates AblationTimeoutSec.
             no_first_cols = [c for c in cols if c != "first_outcome"]
+            alt_ab_limit_header = [
+                h.replace("InvarGenT 180 s per run", "InvarGenT 600 s per run")
+                for h in header
+            ]
             proc, out_dir = _run_gen_numbers_on_results(
-                tmp, label="no-first-outcome", ablation_bytes=_serialize_csv(header, no_first_cols, rows)
+                tmp,
+                label="no-first-outcome",
+                ablation_bytes=_serialize_csv(alt_ab_limit_header, no_first_cols, rows),
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             got_nf = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got_nf["AblationTimeoutSec"], "600")
+            self.assertEqual(got_nf["AblationInitialTimeoutCells"], macros["AblationTimeoutCells"])
             self.assertEqual(got_nf["AblationTimeoutCells"], macros["AblationTimeoutCells"])
             self.assertEqual(got_nf["AblationRecheckedTimeoutCells"], "0")
 
-            # 2. Mutation test: changing a non-abduction DSolve cell, marking a
-            #    default timeout, and adding unstable/killed cells update counts.
+            # 2. Mutation test: changing a non-abduction DSolve cell, marking
+            #    default timeout/killed runs, and exercising recheck transitions:
+            #    - unstable -> rejects preserves initial instability
+            #    - timeout -> rejects preserves initial timeout without repeated/final timeout
+            #    - killed -> timeout adds a final timeout without initial/repeated timeout
             mutated = [dict(r) for r in rows]
-            # Find a DSolve program with an unchanged affine_retry or branch_packages cell,
-            # or add a branch_packages cell on liquid_dotprod (which is unchanged).
             for r in mutated:
                 if r["program"] == "liquid_dotprod" and r["strategy"] == "none":
                     r["detail"] = "reached: branch_packages"
@@ -787,16 +858,18 @@ class GenNumbersCliTest(unittest.TestCase):
                 "fixture_sha256": "",
                 "tags": "",
             })
-            # Mark a Sprint unchanged program's `all` cell as killed, and another
-            # as the evaluator's compound unstable format (also in first_outcome).
             unchanged_sprint = [
                 r["program"] for r in rows
                 if r["tier"] == "sprint" and r["strategy"] == "all"
                 and r["outcome"] == "same" and r["baseline"] == "accepts"
             ]
-            killed_prog, unstable_prog = unchanged_sprint[0], unchanged_sprint[1]
-            # Turn a default-rejected Sprint program into newly accepted under `all`
-            # to verify it is excluded from AllOffAccepted and counted separately.
+            (
+                killed_prog,
+                unstable_final_prog,
+                unstable_rechecked_prog,
+                timeout_resolved_prog,
+                killed_to_timeout_prog,
+            ) = unchanged_sprint[:5]
             rejected_sprint = next(
                 r["program"] for r in rows
                 if r["tier"] == "sprint" and r["strategy"] == "none" and r["outcome"] == "rejects"
@@ -804,13 +877,20 @@ class GenNumbersCliTest(unittest.TestCase):
             for r in mutated:
                 if r["program"] == killed_prog and r["strategy"] == "all":
                     r["outcome"] = "killed"
-                elif r["program"] == unstable_prog and r["strategy"] == "all":
+                elif r["program"] == unstable_final_prog and r["strategy"] == "all":
                     r["outcome"] = "unstable (timeout, then same)"
                     r["first_outcome"] = "unstable (timeout, then rejects)"
+                elif r["program"] == unstable_rechecked_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "unstable (timeout, then rejects)"
+                    r["outcome"] = "rejects"
+                elif r["program"] == timeout_resolved_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "timeout"
+                    r["outcome"] = "rejects"
+                elif r["program"] == killed_to_timeout_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "killed"
+                    r["outcome"] = "timeout"
                 elif r["program"] == rejected_sprint and r["strategy"] == "all":
                     r["outcome"] = "accepts"
-            # Mark one unchanged GADT program as default timeout and a second as
-            # default killed, dropping their non-none rows.
             gadt_unchanged = [
                 r["program"] for r in rows
                 if r["tier"] == "gadt" and r["strategy"] == "all" and r["outcome"] == "same"
@@ -842,18 +922,40 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(int(got["AblationGadtDefaultTimeout"]), 1)
             self.assertEqual(int(got["AblationGadtDefaultKilled"]), 1)
             self.assertEqual(int(got["AblationGadtAblated"]), int(macros["AblationGadtAblated"]) - 2)
+            # Two cells were initially unstable; one resolved to rejects on recheck.
+            self.assertEqual(int(got["AblationInitialUnstableCells"]), 2)
             self.assertEqual(int(got["AblationUnstableCells"]), 1)
             self.assertEqual(int(got["AblationKilledCells"]), 1)
+            # timeout->rejects adds 1 initial timeout; killed->timeout adds 1 final
+            # timeout; neither adds a repeated timeout, and the final partition holds.
+            self.assertEqual(
+                int(got["AblationInitialTimeoutCells"]),
+                int(macros["AblationInitialTimeoutCells"]) + 1,
+            )
+            self.assertEqual(
+                int(got["AblationRecheckedTimeoutCells"]),
+                int(macros["AblationRecheckedTimeoutCells"]),
+            )
+            self.assertEqual(
+                int(got["AblationTimeoutCells"]),
+                int(macros["AblationTimeoutCells"]) + 1,
+            )
+            self.assertEqual(
+                int(got["AblationHwbTimeout"])
+                + int(got["AblationAllAllOffTimeout"])
+                + int(got["AblationOtherTimeoutCells"]),
+                int(got["AblationTimeoutCells"]),
+            )
             # Newly accepted default-reject stays out of AllOffAccepted.
             self.assertEqual(int(got["AblationSprintAllOffNewlyAccepted"]), 1)
             self.assertEqual(int(got["AblationAllAllOffNewlyAccepted"]), 1)
             self.assertEqual(
                 int(got["AblationSprintAllOffAccepted"]),
-                int(macros["AblationSprintAllOffAccepted"]) - 2,
+                int(macros["AblationSprintAllOffAccepted"]) - 5,
             )
-            # Killed cell is neither unchanged nor changed; unstable + newly-accepted count as changed.
-            self.assertEqual(int(got["AblationSprintChanged"]), int(macros["AblationSprintChanged"]) + 2)
-            self.assertEqual(int(got["AblationSprintUnchanged"]), int(macros["AblationSprintUnchanged"]) - 3)
+            # Killed cell is neither unchanged nor changed; the other 5 mutated Sprint cells changed.
+            self.assertEqual(int(got["AblationSprintChanged"]), int(macros["AblationSprintChanged"]) + 5)
+            self.assertEqual(int(got["AblationSprintUnchanged"]), int(macros["AblationSprintUnchanged"]) - 6)
 
             # 3. Fail-closed negative controls: none writes numbers.tex or tables.tex.
             proc, out_dir = _run_gen_numbers_on_results(
@@ -865,6 +967,18 @@ class GenNumbersCliTest(unittest.TestCase):
 
             no_strat_header = [h for h in header if not h.startswith("strategies:")]
             no_mode_header = [h for h in header if not h.startswith("ablation_mode:")]
+            dup_mode_header = header + ["ablation_mode: reached"]
+            no_flags_header = [h for h in header if not h.startswith("ablation_flags:")]
+            checked_flags_header = [
+                "ablation_flags: -no_verif -no_ml -reached"
+                if h.startswith("ablation_flags:") else h
+                for h in header
+            ]
+            no_limit_header = [h for h in header if not h.startswith("limit:")]
+            bad_limit_header = [
+                "limit: 4 runs in parallel" if h.startswith("limit:") else h
+                for h in header
+            ]
             full_mode_header = [
                 "ablation_mode: full" if h.startswith("ablation_mode:") else h
                 for h in header
@@ -898,8 +1012,13 @@ class GenNumbersCliTest(unittest.TestCase):
             bad_strat[non_none_idx]["strategy"] = "bogus_strategy"
 
             bad_cases = [
-                ("missing-strategies-header", _serialize_csv(no_strat_header, cols, rows), "expected 1 '# strategies:' header"),
-                ("missing-mode-header", _serialize_csv(no_mode_header, cols, rows), "expected 1 '# ablation_mode:' header"),
+                ("missing-strategies-header", _serialize_csv(no_strat_header, cols, rows), "missing '# strategies:' header"),
+                ("missing-mode-header", _serialize_csv(no_mode_header, cols, rows), "missing '# ablation_mode:' header"),
+                ("dup-mode-header", _serialize_csv(dup_mode_header, cols, rows), "duplicate provenance header key 'ablation_mode'"),
+                ("missing-flags-header", _serialize_csv(no_flags_header, cols, rows), "missing '# ablation_flags:' header"),
+                ("flags-without-no-check", _serialize_csv(checked_flags_header, cols, rows), "must include '-no_check'"),
+                ("missing-limit-header", _serialize_csv(no_limit_header, cols, rows), "missing '# limit:' header"),
+                ("bad-limit-header", _serialize_csv(bad_limit_header, cols, rows), "lacks 'InvarGenT <N> s per run'"),
                 ("full-mode-missing-cells", _serialize_csv(full_mode_header, cols, rows), "missing ablation cells for reached strategies"),
                 ("dup-col", _serialize_csv(header, cols + ["outcome"], rows), "duplicate CSV columns"),
                 ("missing-col", _serialize_csv(header, [c for c in cols if c != "outcome"], rows), "has no column for outcome"),
