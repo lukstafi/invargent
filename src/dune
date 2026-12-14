@@ -158,6 +158,18 @@
 
 (rule
  (alias runtest)
+ (deps
+  ../bench/test_constraint_shapes.py
+  ../bench/constraint_shapes.py
+  ../bench/evaluate.py
+  ../bench/programs.tsv
+  ../jca/paper/programs/example43.gadt
+  (source_tree ../examples))
+ (action
+  (run python3 -B ../bench/test_constraint_shapes.py %{exe:ShapeProbe.exe} %{exe:Main.exe})))
+
+(rule
+ (alias runtest)
  (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py)
  (action (run python3 -B ../bench/test_guard_holes.py %{exe:GuardProbe.exe})))
 
