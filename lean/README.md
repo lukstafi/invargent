@@ -330,7 +330,7 @@ for weak escape remains open.
 ### Monadic signatures
 
 The [word compilers](JCA/Direct/README.md) answer the
-[question about polynomial reductions](../jca/paper/sections/conclusion.tex#L25)
+[question about polynomial reductions](../jca/paper/sections/conclusion.tex#L34)
 in the paper. With at least two unary symbols and a constant, joint
 abduction with or without a prefix and systems of word equations reduce
 to one another over the **same alphabet**. The proofs give polynomial
