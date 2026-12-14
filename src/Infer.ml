@@ -2890,7 +2890,89 @@ let fresh_pat_names used arity =
       else loop (name :: acc) (k + 1) (n - 1) in
   loop [] 1 arity
 
+let numeric_admission phi = List.map (function
+    | Terms.A (Num_atom a) -> a
+    | Eqty (a,b,lc) ->
+      (match num_term_of a, num_term_of b with
+       | Some a, Some b -> NumDefs.Eq (a,b,lc)
+       | _ -> raise Not_found)
+    | _ -> raise Not_found) phi
+
+(* A committed non-recursive definition is a certified projection accessor when
+   it exhaustively matches every constructor of a complete algebraic datatype
+   with unguarded flat field patterns and returns either a literal integer or a
+   field bound in that arm. *)
+let is_safe_projection ~cns_decl ~constructors expr =
+  let clauses_opt = match expr with
+    | Lam (_, [PVar (param, _), [], App (Lam (_, clauses, _), Var (param', _), _)], _)
+      when param = param' -> Some clauses
+    | Lam (_, clauses, _) -> Some clauses
+    | _ -> None in
+  match clauses_opt with
+  | None | Some [] -> false
+  | Some clauses ->
+    let check_arm (pat, guards, body) =
+      if guards <> [] then None
+      else match pat with
+        | PCons ((CNam _ as c_name), ps, _) ->
+          (match cns_decl c_name with
+           | None -> None
+           | Some decl when List.length ps <> List.length decl.c_args -> None
+           | Some decl ->
+             let fields = List.fold_left (fun acc p ->
+                 match acc, p with
+                 | None, _ -> None
+                 | Some bs, One _ -> Some bs
+                 | Some bs, PVar (v, _) -> Some (Strings.add v bs)
+                 | Some _, _ -> None) (Some Strings.empty) ps in
+             (match fields with
+              | None -> None
+              | Some bs ->
+                let body_ok = match body with
+                  | Num _ -> true
+                  | Var (y, _) -> Strings.mem y bs
+                  | _ -> false in
+                if body_ok then Some (decl.c_parent, c_name) else None))
+        | _ -> None in
+    let rec collect family seen = function
+      | [] ->
+        (match family with
+         | None -> false
+         | Some parent ->
+           match constructors parent with
+           | Constructors all_cs ->
+             List.length seen = List.length all_cs
+             && List.for_all (fun c -> List.mem c.c_name seen) all_cs
+           | Tuple_family | Unsplittable _ -> false)
+      | arm :: rest ->
+        match check_arm arm with
+        | None -> false
+        | Some (parent, c_name) ->
+          if List.mem c_name seen then false
+          else match family with
+            | Some prev when prev <> parent -> false
+            | _ -> collect (Some parent) (c_name :: seen) rest in
+    collect None [] clauses
+
+let safe_projection_accessors ~constructors committed =
+  let decls = builtin_bool_decls @ val_constrs_of committed in
+  let cns_decl c = List.find_opt (fun d -> d.c_name = c) decls in
+  List.fold_left (fun acc item ->
+      match item with
+      | ILetVal (_, PVar (x, _), body, _, _, _, _, _) ->
+        if is_safe_projection ~cns_decl ~constructors body then Strings.add x acc
+        else Strings.remove x acc
+      | ILetVal (_, pat, _, _, typ_schs, _, _, _) ->
+        let acc = List.fold_left (fun s (x, _) -> Strings.remove x s) acc typ_schs in
+        List.fold_left (fun s x -> Strings.remove x s) acc (pat_vars [] pat)
+      | ILetRecVal (_, x, _, _, _, _, _, _) | IPrimVal (_, x, _, _, _) ->
+        Strings.remove x acc
+      | IOrderDecl _ | ILatticeDecl _ | ITypConstr _ | IPrimTyp _ | IValConstr _ ->
+        acc)
+    Strings.empty committed
+
 let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
+    ?(pure_accessors = lazy Strings.empty)
     ~top_elim ~item ~scheme ~written ~constructors q sb chi_sb nice_sb observations =
   (* A provisional name can disappear when the published scheme solves its
      equalities. Keep a product factored when a displayed coefficient
@@ -3117,10 +3199,18 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
       | g when g == builtin_gamma -> []
       | b :: rest -> b :: before_builtins rest
       | [] -> [] in
+    let outer_entries = List.filter fresh_name (before_builtins h.hole_outer) in
     let outer = List.map (fun ((name, sch) as b) ->
         if name = item && self_binding b then {Holes.name; scheme; local = false}
         else {Holes.name; scheme = sch; local = false})
-        (List.filter fresh_name (before_builtins h.hole_outer)) in
+        outer_entries in
+    (* Exclude the recursive self-binding from accessor candidates so a
+       recursive redefinition cannot inherit an earlier pure definition's
+       certification. *)
+    let raw_outer = List.filter_map (fun ((name, sch) as b) ->
+        if name = item && self_binding b then None
+        else Some (name, sch))
+        outer_entries in
     let goal = solve_typ h.hole_goal in
     let raw_scrut = Option.map solve_typ extra_scrut in
     (* A variable of an enclosing local written scheme is rigid: the hole
@@ -3235,7 +3325,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     {Holes.loc = h.hole_loc; item; item_scheme = Some scheme; status = Holes.Goal;
      goal = Some goal; any_type; given; requires; bindings = locals @ outer;
      split = None; guard = None},
-    raw_scrut, scrut_shown, typ_sb, rename, raw_locals, requires_sep in
+    raw_scrut, scrut_shown, typ_sb, rename, raw_locals, raw_outer, requires_sep in
   let inv_nice = VarMap.fold (fun k v acc -> VarMap.add v k acc) nice_sb VarMap.empty in
   let resolve_branch_cn ~typ_sb ~local_chis:(chi_lo, chi_hi) cn =
     let unresolved = ref false in
@@ -3327,7 +3417,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     | TCons (n, [Alien (Num_term (NumDefs.Lin (1, 1, v)))])
       when n = integertype && var_sort v = Int_sort -> Some v
     | _ -> None in
-  let render_guard_edit ~entry_num ~raw_locals ~display_index comp_raw =
+  let render_guard_edit ~entry_num ~raw_locals ~raw_outer ~display_index comp_raw =
     let direct_bindings = List.filter_map (fun b ->
         match b.Holes.scheme with
         | [], _, ty ->
@@ -3336,37 +3426,159 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     let entry_st = lazy (
       let charge = NumLogic.row_charge (Some !GuardBudget.search_max_rows) in
       try match NumLogic.satisfiable_charged ~charge entry_num with
-        | Right st -> Some st
-        | Left _ -> None
-      with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None) in
+        | Right st -> `Sat st
+        | Left _ -> `Unsat
+      with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive) in
     let find_binding_name v =
       match List.find_opt (fun (_, bv) -> bv = v) direct_bindings with
       | Some (name, _) -> Some name
       | None ->
         match Lazy.force entry_st with
-        | None -> None
-        | Some st ->
+        | `Unsat | `Inconclusive -> None
+        | `Sat st ->
           let charge = NumLogic.row_charge (Some !GuardBudget.search_max_rows) in
           List.find_map (fun (name, bv) ->
               let eq = NumDefs.Eq (NumDefs.Lin (1, 1, bv), NumDefs.Lin (1, 1, v), dummy_loc) in
               try if NumLogic.implies_cnj_charged ~charge st [eq] then Some name else None
               with NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> None)
             direct_bindings in
+    let carriers_raw = List.filter_map (fun b ->
+        match b.Holes.scheme with
+        | [], [], ty ->
+          (match norm_num_typ ty with
+           | TCons (Extype _, _) | Fun _ -> None
+           | ty -> Some (b.Holes.name, ty))
+        | _ -> None) raw_locals in
+    let accessor_candidates = lazy (
+      let certified = Lazy.force pure_accessors in
+      List.filter (fun (name, _) -> Strings.mem name certified) raw_outer) in
+    let accessor_charge = NumLogic.row_charge (Some !GuardBudget.search_max_rows) in
+    let match_accessor ~f_sch ~x_ty ~target:v =
+      if not (VarSet.mem v (fvs_typ x_ty)) then `No_match
+      else
+        try
+          let f_vs', f_phi', f_ty' = freshen_val_scheme f_sch in
+          let f_vs_set = vars_of_list f_vs' in
+          match f_ty' with
+          | Fun (param_ty, ret_ty) ->
+            (match param_ty with
+             | TVar _ -> `No_match
+             | _ ->
+               let ret_has_fvs =
+                 not (VarSet.is_empty (VarSet.inter (fvs_typ ret_ty) f_vs_set)) in
+               if not ret_has_fvs then `No_match
+               else
+                 let q_match = {
+                   empty_q with
+                   uni_v = (fun u -> not (VarSet.mem u f_vs_set));
+                   cmp_v = (fun u1 u2 ->
+                       let uni1 = not (VarSet.mem u1 f_vs_set)
+                       and uni2 = not (VarSet.mem u2 f_vs_set) in
+                       if uni1 <> uni2 then (if uni1 then Left_of else Right_of)
+                       else empty_q.cmp_v u1 u2);
+                 } in
+                 let sep1 = unify ~use_quants:true q_match [Eqty (param_ty, x_ty, dummy_loc)] in
+                 if sep1.cnj_so <> [] then `No_match
+                 else
+                   let _, _, rem_ord =
+                     if sep1.cnj_ord = [] then VarMap.empty, VarMap.empty, []
+                     else OrderLogic.separate_subst (OrderDefs.current_order ()) q_match
+                            ~keep_uni:false ~apply:true sep1.cnj_ord in
+                   let _, _, rem_lat =
+                     if sep1.cnj_lat = [] then VarMap.empty, VarMap.empty, []
+                     else LatticeLogic.separate_subst (LatticeDefs.current_lattice ()) q_match
+                            ~keep_uni:false ~apply:true sep1.cnj_lat in
+                   if rem_ord <> [] || rem_lat <> [] then `No_match
+                   else
+                     let ret_after_typ = norm_num_typ (subst_typ sep1.cnj_typ ret_ty) in
+                     (match ret_after_typ with
+                      | TCons (c, [_]) when c = integertype ->
+                        let phi_num = numeric_admission (subst_formula sep1.cnj_typ f_phi') in
+                        let all_num = sep1.cnj_num @ phi_num in
+                        let sb_num_typ, _, rem_num =
+                          NumLogic.separate_subst_charged ~charge:accessor_charge q_match
+                            ~no_csts:true ~keep_uni:false ~apply:true all_num in
+                        let inst_ret = subst_typ sb_num_typ ret_after_typ in
+                        (match direct_int_var_of_typ inst_ret with
+                         | Some w when w = v ->
+                           let has_uninst =
+                             List.exists (fun a ->
+                                 not (VarSet.is_empty (VarSet.inter (NumDefs.fvs_atom a) f_vs_set)))
+                               rem_num in
+                           if has_uninst then `Unmet_precond
+                           else if rem_num = [] then `Ok
+                           else
+                             (match Lazy.force entry_st with
+                              | `Unsat -> `Unmet_precond
+                              | `Inconclusive -> `Inconclusive
+                              | `Sat st ->
+                                if NumLogic.implies_cnj_charged ~charge:accessor_charge st rem_num
+                                then `Ok
+                                else `Unmet_precond)
+                         | _ -> `No_match)
+                      | _ -> `No_match))
+          | _ -> `No_match
+        with
+        | Contradiction _ | Not_found -> `No_match
+        | NumLogic.Projection_limit _ | NumLogic.Nonlinear_elimination -> `Inconclusive
+        | Failure msg when msg = "int_of_big_int" -> `Inconclusive in
+    let find_accessor_call v =
+      let eligible = ref [] in
+      let unmet_precond = ref [] in
+      let inconclusive = ref [] in
+      let candidates = Lazy.force accessor_candidates in
+      if candidates <> [] then
+        Terms.preserving_fresh_ids (fun () ->
+            List.iter (fun (f_name, f_sch) ->
+                List.iter (fun (x_name, x_ty) ->
+                    match match_accessor ~f_sch ~x_ty ~target:v with
+                    | `Ok ->
+                      let call = f_name ^ " " ^ x_name in
+                      if not (List.mem call !eligible) then eligible := call :: !eligible
+                    | `Unmet_precond ->
+                      let call = f_name ^ " " ^ x_name in
+                      if not (List.mem call !unmet_precond) then
+                        unmet_precond := call :: !unmet_precond
+                    | `Inconclusive ->
+                      let call = f_name ^ " " ^ x_name in
+                      if not (List.mem call !inconclusive) then
+                        inconclusive := call :: !inconclusive
+                    | `No_match -> ())
+                  carriers_raw)
+              candidates);
+      match List.sort String.compare !eligible, List.sort String.compare !inconclusive with
+      | [call], [] -> Ok call
+      | [call], inc ->
+        Error (Format.asprintf "accessor uniqueness could not be verified for index %a (%s; inconclusive: %s)"
+                 pr_ty (display_index v) call (String.concat ", " inc))
+      | (_ :: _ :: _ as calls), _ ->
+        Error (Format.asprintf "ambiguous accessor for index %a: %s"
+                 pr_ty (display_index v) (String.concat ", " calls))
+      | [], inc ->
+        match List.sort String.compare !unmet_precond with
+        | _ :: _ as calls ->
+          Error (Format.asprintf "accessor precondition not satisfied for index %a (%s)"
+                   pr_ty (display_index v) (String.concat ", " calls))
+        | [] ->
+          match inc with
+          | _ :: _ ->
+            Error (Format.asprintf "accessor precondition could not be decided for index %a (%s)"
+                     pr_ty (display_index v) (String.concat ", " inc))
+          | [] ->
+            Error (Format.asprintf "index %a is not directly bound as an Integer variable in scope"
+                     pr_ty (display_index v)) in
+    let resolve_index v =
+      match find_binding_name v with
+      | Some name -> Ok name
+      | None -> find_accessor_call v in
     let render_term t =
       let rec go = function
         | NumDefs.Cst (n, 1) when n >= 0 -> Ok (string_of_int n)
-        | NumDefs.Lin (1, 1, v) ->
-          (match find_binding_name v with
-           | Some name -> Ok name
-           | None ->
-             Error (Format.asprintf "index %a is not directly bound as an Integer variable in scope"
-                      pr_ty (display_index v)))
+        | NumDefs.Lin (1, 1, v) -> resolve_index v
         | NumDefs.Lin (c, 1, v) when c > 1 ->
-          (match find_binding_name v with
-           | Some name -> Ok (Printf.sprintf "%d * %s" c name)
-           | None ->
-             Error (Format.asprintf "index %a is not directly bound as an Integer variable in scope"
-                      pr_ty (display_index v)))
+          (match resolve_index v with
+           | Ok expr -> Ok (Printf.sprintf "%d * %s" c expr)
+           | Error _ as e -> e)
         | NumDefs.Add ts ->
           let rec map_ok acc = function
             | [] -> Ok (String.concat " + " (List.rev acc))
@@ -3399,7 +3611,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
       if h.hole_cases <> None || h.hole_guard <> None then
         Some !GuardBudget.search_max_rows
       else None in
-    let outer_report, raw_scrut_opt, scrut_shown_opt, typ_sb, rename, raw_locals, requires_sep =
+    let outer_report, raw_scrut_opt, scrut_shown_opt, typ_sb, rename, raw_locals, raw_outer, requires_sep =
       report_resolved ?max_rows h ~given:base_given ~given_sep:base_given_sep
         ~requires:base_requires ~extra_scrut in
     match h.hole_guard with
@@ -3620,7 +3832,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                     None, Some "else branch is unreachable"
                   | None | Some Holes.Else_checks ->
                     (match render_guard_edit ~entry_num:entry_num_raw
-                             ~raw_locals ~display_index single_raw with
+                             ~raw_locals ~raw_outer ~display_index single_raw with
                      | Ok s -> Some s, None
                      | Error msg -> None, Some msg))
                | _ ->
@@ -3702,7 +3914,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                 hole_cases = None;
               } in
               let arm_r = try_report h.hole_loc (fun () ->
-                  let r, _, _, _, _, _, _ =
+                  let r, _, _, _, _, _, _, _ =
                     report_resolved ?max_rows arm_h
                       ~given:arm_given ~given_sep:arm_sep
                       ~requires:base_requires ~extra_scrut:None in
@@ -4280,14 +4492,6 @@ let top_binder_images ~sb_pre ~nice_sb ~sb_post (w_vs, w_phi, w_ty) (s_vs, _, _)
         let img = subst_typ sb_post (hvsubst_typ nice_sb t1) in
         if VarSet.subset (fvs_typ img) s_set then Some (w, img)
         else None) written_vars
-
-let numeric_admission phi = List.map (function
-    | Terms.A (Num_atom a) -> a
-    | Eqty (a,b,lc) ->
-      (match num_term_of a, num_term_of b with
-       | Some a, Some b -> NumDefs.Eq (a,b,lc)
-       | _ -> raise Not_found)
-    | _ -> raise Not_found) phi
 
 (* Pack tight-opening definitions into witness terms and resolved references. *)
 let export_defs ~resolve ~skip ~name defs =
@@ -6711,8 +6915,12 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | LetVal (_, _, e, w_opt, _) ->
         w_opt <> None || has_written_local e
       | _ -> false in
+    let main_driver = driver in
     let infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi ~diagnostic_retry
         ~on_written_schemes ~on_holes source remaining =
+      let committed_items () =
+        if driver == main_driver then snd (Proposer.results driver)
+        else snd (Proposer.results main_driver) @ snd (Proposer.results driver) in
       let make_base_problem =
         make_base_problem ~driver ~reusable_cycle_schemes ~rigid_without_chi in
       (* A definition with a hole reports it from the selected candidate,
@@ -7025,10 +7233,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                 | Some recorded ->
                   let nice_sb, _, _, sb, typ_sch = Lazy.force answer_tuple in
                   let _, top_elim = Lazy.force top_naming in
+                  let committed = committed_items () in
                   let constructors =
-                    constructors_of ~committed:(snd (Proposer.results driver))
-                      ~all_decls:declarations in
-                  hole_reports ?guard_solver ~solved_packages ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
+                    constructors_of ~committed ~all_decls:declarations in
+                  let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
+                  hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim ~recursive:(pat_loc = None) ~item:x ~scheme:typ_sch ~written:(defsig <> None)
                     ~constructors q sb sb_chi nice_sb !recorded) in
             Solved_letrec {
               packages;
@@ -7397,10 +7606,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
               let hole_reports = lazy (match holes with
                   | None -> []
                   | Some recorded ->
+                    let committed = committed_items () in
                     let constructors =
-                      constructors_of ~committed:(snd (Proposer.results driver))
-                        ~all_decls:declarations in
-                    hole_reports ?guard_solver ~solved_packages ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
+                      constructors_of ~committed ~all_decls:declarations in
+                    let pure_accessors = lazy (safe_projection_accessors ~constructors committed) in
+                    hole_reports ?guard_solver ~solved_packages ~pure_accessors ~top_elim:VarMap.empty ~item:(item_name_of_pat p_pat) ~scheme:top_sch
                       ~written:(defsig <> None) ~constructors
                       q sb_raw sb_chi nice_sb !recorded) in
               let solved =
