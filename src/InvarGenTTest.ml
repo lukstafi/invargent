@@ -3682,9 +3682,15 @@ let f_seq_curried_let_alias = fun k -> ((); let p = (fun x y -> y x) ? in p) k
 let f_seq_outer_let_pos = fun u -> (let t = () in ((); (fun x y -> positive x) ?)) 0
 let f_seq_outer_let_opaque = fun k -> (let p = ((); (fun x y -> y x) ?) in p) k
 let f_seq_outer_let_callee = fun u -> let p = ((); ?) in p 0
+let f_seq_ret_closure_pos = fun u -> let g = fun z -> if ? then 0 else 1 in let h = ((); g) in let p = h 0 in positive p
+let f_seq_ret_captured_wrap = fun u -> let g = fun z -> if ? then 0 else 1 in let h = ((); fun x -> g x) in let p = h 0 in Wrap p
+let f_seq_ret_closure_opaque = fun k -> let g = fun z -> if ? then () else () in let h = ((); g) in let p = h 0 in k p
+let f_seq_ret_curried_fn = fun u -> let g = fun z y -> if ? then (fun w -> w) else (fun w -> w) in let h = ((); g 0) in h 1 2
+let f_seq_ret_cached_ord_pos = fun u -> let g = fun z -> ? in let h = fun x -> ((); g) in let _ = h 0 in let k = h 0 in let p = k 0 in positive p
+let f_seq_ret_ho_wrapper_pos = fun u -> let g = fun z -> if ? then 0 else 1 in let m = ((); fun cb -> cb 0) in let p = m g in positive p
 |hole} in
       let rs, _ = run_hole_obs_test src in
-      assert_equal ~printer:string_of_int 56 (List.length rs);
+      assert_equal ~printer:string_of_int 62 (List.length rs);
       assert_hole_goal_reqs rs
         [
           "f_unseq_curried_pos", 0, Some "Integer n", ["0 ≤ n"];
@@ -3751,6 +3757,12 @@ let f_seq_outer_let_callee = fun u -> let p = ((); ?) in p 0
           "f_seq_outer_let_pos", 53;
           "f_seq_outer_let_opaque", 54;
           "f_seq_outer_let_callee", 55;
+          "f_seq_ret_closure_pos", 56;
+          "f_seq_ret_captured_wrap", 57;
+          "f_seq_ret_closure_opaque", 58;
+          "f_seq_ret_curried_fn", 59;
+          "f_seq_ret_cached_ord_pos", 60;
+          "f_seq_ret_ho_wrapper_pos", 61;
         ]);
   "#432 split: rotr with written scheme refutes Empty and opens Node" >:: (fun () ->
       let source = avl_before "let rotr" ^ {hole|let rotr :

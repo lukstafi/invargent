@@ -116,13 +116,15 @@ end) = struct
        guards or shadowed arms under an enclosing call or constructor,
        non-enclosing [Oe_abort], refutable [let], or non-tail choice [Lam]
        during collection, bare constrained functions ([Ov_cns_ref]) invoked
-       outside the attachment that emitted their constraints, holes reached
-       through invoked local closures inside [App] or non-tuple [Cons] arguments
-       ([Oe_arg_scope], including all ordinary expression holes under
-       sequencing, attached or consumed-result guard holes, and shadowed,
-       partially applied, or operator-position [(e1; f) x] [builtin_progseq];
-       recovering arbitrary calls would need a value domain), and step-budget
-       exhaustion.
+       outside the attachment that emitted their constraints, hole-bearing
+       values returned from sequencing operands (and non-hole values returned
+       from consumed sequencing operands, which stay opaque like [d_apply]),
+       holes reached through invoked local closures inside [App] or non-tuple
+       [Cons] arguments ([Oe_arg_scope], including all ordinary expression
+       holes under sequencing, attached or consumed-result guard holes, and
+       shadowed, partially applied, or operator-position [(e1; f) x]
+       [builtin_progseq]; recovering arbitrary calls would need a value
+       domain), and step-budget exhaustion.
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner
@@ -1169,8 +1171,21 @@ end) = struct
           | Ordinary_scope | Seq_tail_scope -> eff_unused, rel_pos in
         let saved = !active_arg_frames in
         active_arg_frames := (known_ids, is_seq_scope, Hashtbl.create 8) :: saved;
-        Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
-            walk ~eff_unused:inner_unused ~rel_pos:inner_pos allowed env inner)
+        let res, br =
+          Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
+              walk ~eff_unused:inner_unused ~rel_pos:inner_pos allowed env inner) in
+        if is_seq_scope then begin
+          if obs_val_has_holes res then
+            mark_val_holes_unavailable obs_ambiguous_msg allowed res;
+          let seq_res =
+            match res with
+            | Ov_exhausted -> Ov_exhausted
+            | Ov_none -> Ov_unknown
+            | _ when has_seq_eligible && inner_unused -> Ov_unknown
+            | _ -> intern_bag [Ov_unknown; res] in
+          seq_res, br
+        end else
+          res, br
       | Oe_app (e1, e2) ->
         let v1, b1 = walk ~eff_unused:false ~rel_pos:Pos_consumed allowed env e1 in
         let env2 = if b1 then taint_caller_dep env else env in
