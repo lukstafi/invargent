@@ -346,9 +346,9 @@ href="../../lean/JCA/Thesis/Examples.lean#L129"><code>Examples.repeated_leaf</co
 <a
 href="../../lean/JCA/Thesis/FiniteExamples.lean#L53"><code>FiniteExamples.frozen_verdicts</code></a>,
 <a
-href="../../lean/JCA/Thesis/Review2.lean#L146"><code>Examples.nested_compiled_structure</code></a>,
+href="../../lean/JCA/Thesis/Review2.lean#L165"><code>Examples.nested_compiled_structure</code></a>,
 and <a
-href="../../lean/JCA/Thesis/Review2.lean#L243"><code>Examples.nested_first_order</code></a>.</td>
+href="../../lean/JCA/Thesis/Review2.lean#L267"><code>Examples.nested_first_order</code></a>.</td>
 </tr>
 <tr>
 <td>63–65</td>
@@ -408,10 +408,13 @@ side names <span class="math inline">\(Z_s\)</span></td>
 <td><a
 href="../../lean/JCA/Thesis/Coverage.lean#L70"><code>Coverage.glue</code></a>
 proves the global term-instantiated coverage implication on ordinary
-rows. Soundness of uniting disjoint private side parts is already an
-instance of <a
+rows. Soundness of uniting locally accepted private side parts is a
+remaining composition argument: <a
 href="../../lean/JCA/Thesis/Candidate.lean#L103"><code>Policy.compile_iff</code></a>
-at <code>Y := Coverage.Extend Y Z</code> (see §5).</td>
+applies to the assembled formula at
+<code>Y := Coverage.Extend Y Z</code>, provided the assembled
+presentation also satisfies the global <code>Policy.staticOK</code>
+checks (in particular <code>Policy.format</code>, see §5.3).</td>
 </tr>
 </tbody>
 </table>
@@ -784,7 +787,8 @@ across <span class="math inline">\(h\)</span> compares
 <th><code>checkFresh</code></th>
 <th><code>Frozen.name</code> list</th>
 <th>Compiled side prefix (<code>orderedNames</code>)</th>
-<th>Matrix</th>
+<th>Simplified matrix (emitted adds <span class="math inline">\(v=v,
+v=v\)</span>)</th>
 <th>Verdict</th>
 </tr>
 </thead>
@@ -822,18 +826,26 @@ proves rejection for <code>scope false</code> and acceptance for
 (<code>Examples.M</code>). - <a
 href="../../lean/JCA/Thesis/Examples.lean#L129"><code>Examples.repeated_leaf</code></a>
 and <a
-href="../../lean/JCA/Thesis/Review2.lean#L146"><code>Examples.nested_compiled_structure</code></a>
-verify by <code>decide</code> that <code>checkFresh</code> is
-<code>true</code> in both orders, that the two leaf addresses
-<code>[0, 0]</code> and <code>[1, 0]</code> receive timestamps
-<code>0</code> then <code>1</code>, and that
-<code>Quantifiers.orderedNames</code> on the compiled
-<code>closedCall</code> query produces
+href="../../lean/JCA/Thesis/Review2.lean#L165"><code>Examples.nested_compiled_structure</code></a>
+verify by <code>decide</code> on the actual
+<code>nested.types.solve</code> solution that <code>d.guard</code>
+retains the two reflexive side equalities <code>[v = v, v = v]</code>
+from rescanning <code>pair(num(v), num(v))</code>
+(<code>Solve.lean:92–101</code>, <code>Scan.lean:76–77, 100–105</code>),
+that <code>checkFresh</code> is <code>true</code> in both orders, that
+the two leaf addresses <code>[0, 0]</code> and <code>[1, 0]</code>
+receive timestamps <code>0</code> then <code>1</code>, that reading
+quantifier polarities directly from <code>q.q.input</code> via
+<code>q.dec</code> over <code>Quantifiers.orderedNames</code> yields
 <code>[(false, .frozen [0, 0]), (false, .frozen [1, 0]), (true, .h), (false, .v)]</code>
 for <code>scope false</code> and
 <code>[(true, .h), (false, .frozen [0, 0]), (false, .frozen [1, 0]), (false, .v)]</code>
-for <code>scope true</code>. - <a
-href="../../lean/JCA/Thesis/Review2.lean#L243"><code>Examples.nested_first_order</code></a>
+for <code>scope true</code>, and that the emitted
+<code>q.conclusion</code> is
+<code>[v = h, v = v, v = v, c₀ = v, c₁ = v]</code> (logically equivalent
+to <span class="math inline">\(v = h \land c_0 = v \land c_1 =
+v\)</span>). - <a
+href="../../lean/JCA/Thesis/Review2.lean#L267"><code>Examples.nested_first_order</code></a>
 unfolds <code>Quantifiers.Holds</code> directly to the literal
 first-order sentences <span class="math inline">\(\neg(\exists x :
 \mathrm{Tree},\,\forall h : \mathbb{N},\,\exists v : \mathbb{N},\, x =
@@ -860,17 +872,17 @@ class="math inline">\(v = h\)</span> wins. By contrast, four things do
 class="math inline">\(x\)</span> and <span
 class="math inline">\(h\)</span>: 1. The solved type pattern <span
 class="math inline">\(p_x = \mathrm{Pair}(\mathrm{Num}(v),
-\mathrm{Num}(v))\)</span> and residual side guards (<code>[]</code>)
-returned by <code>Equations.solve</code>. 2. Structural freshness
-<code>checkFresh</code>, which is <code>true</code> in both orders
-because there is no universal type coordinate. 3. The leaf addresses
-(<code>Term.Leaf.address</code>: <code>[0, 0]</code> and
-<code>[1, 0]</code>) inside <span class="math inline">\(p_x\)</span>;
-only the timestamp coordinate of <code>Frozen.name</code> moves from
-<code>0</code> to <code>1</code>. 4. Ordinary branch judgments
-(<code>Matrix.strict</code>) and the type-erased side sentence <span
-class="math inline">\(\forall h\,\exists v.\, v = h\)</span>, which is
-trivially true regardless of where <span
+\mathrm{Num}(v))\)</span> and residual side guards
+(<code>[v = v, v = v]</code>) returned by <code>Equations.solve</code>.
+2. Structural freshness <code>checkFresh</code>, which is
+<code>true</code> in both orders because there is no universal type
+coordinate. 3. The leaf addresses (<code>Term.Leaf.address</code>:
+<code>[0, 0]</code> and <code>[1, 0]</code>) inside <span
+class="math inline">\(p_x\)</span>; only the timestamp coordinate of
+<code>Frozen.name</code> moves from <code>0</code> to <code>1</code>. 4.
+Ordinary branch judgments (<code>Matrix.strict</code>) and the
+type-erased side sentence <span class="math inline">\(\forall h\,\exists
+v.\, v = h\)</span>, which is trivially true regardless of where <span
 class="math inline">\(x\)</span> sits—confirming why projections that
 retain only final side equations miss the failure in
 <code>scope false</code>.</p>
@@ -879,34 +891,34 @@ retain only final side equations miss the failure in
 class="level3">
 <h3>3.2 Focused regression controls in <code>Review2.lean</code></h3>
 <p>Using the two-type-coordinate builder <a
-href="../../lean/JCA/Thesis/Review2.lean#L286"><code>scope2</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L310"><code>scope2</code></a>
 and the one-field <code>Flat</code> signature <a
-href="../../lean/JCA/Thesis/Review2.lean#L436"><code>boxSig</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L460"><code>boxSig</code></a>
 (<code>rank = 0</code>, <code>arity = 1</code>),
 <code>Review2.lean</code> pins four additional cases:</p>
 <ol type="1">
 <li><strong>Repeated universal hole in an earlier tree
 (<code>x = Pair(u, u)</code>):</strong> Under <span
 class="math inline">\(\exists x\,\forall u\)</span>, <a
-href="../../lean/JCA/Thesis/Review2.lean#L337"><code>dupHole_bad_none</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L361"><code>dupHole_bad_none</code></a>
 gives <code>isNone = true</code> by <code>decide</code>, and <a
-href="../../lean/JCA/Thesis/Review2.lean#L339"><code>dupHole_bad_all_models</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L363"><code>dupHole_bad_all_models</code></a>
 lifts that structural rejection to <strong>every</strong> diverse-root
 model with inhabited side sorts. Reversing to <span
 class="math inline">\(\forall u\,\exists x\)</span> succeeds (<a
-href="../../lean/JCA/Thesis/Review2.lean#L348"><code>dupHole_good_wins</code></a>).</li>
+href="../../lean/JCA/Thesis/Review2.lean#L372"><code>dupHole_good_wins</code></a>).</li>
 <li><strong>Mixed universal hole and frozen leaf
 (<code>x = Pair(u, Num(h))</code>, matching
 <code>thesis-review-2.py:250–253</code>):</strong> Under <span
 class="math inline">\(\forall h\,\exists x\,\forall u\)</span>, <a
-href="../../lean/JCA/Thesis/Review2.lean#L371"><code>nestedMixed_badHole_all_models</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L395"><code>nestedMixed_badHole_all_models</code></a>
 rejects structurally in every diverse-root model
 (<code>checkFresh = false</code>). Under <span
 class="math inline">\(\exists x\,\forall h\,\exists u\)</span>,
 <code>Scope.positive</code> succeeds structurally
 (<code>isSome = true</code>, <code>checkFresh = true</code>), yet the
 compiled frozen-leaf side game fails over <code>Bit</code> (<a
-href="../../lean/JCA/Thesis/Review2.lean#L382"><code>nestedMixed_bit_semantics</code></a>).
+href="../../lean/JCA/Thesis/Review2.lean#L406"><code>nestedMixed_bit_semantics</code></a>).
 Under <span class="math inline">\(\forall u\,\forall h\,\exists
 x\)</span>, both checks pass.</li>
 <li><strong>Same side expression across two existential type coordinates
@@ -914,11 +926,11 @@ straddling a universal input:</strong> Under <span
 class="math inline">\(\exists x_1\,\forall h\,\exists x_2\,\exists
 v\)</span> with <span class="math inline">\(x_1 = \mathrm{Num}(v) \land
 x_2 = \mathrm{Num}(v) \land v = h\)</span>, <a
-href="../../lean/JCA/Thesis/Review2.lean#L411"><code>straddle_frozen_names</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L435"><code>straddle_frozen_names</code></a>
 checks by <code>decide</code> that the two occurrences of <span
 class="math inline">\(v\)</span> at address <code>[0]</code> receive
 distinct names <code>(0, [0])</code> and <code>(2, [0])</code>. <a
-href="../../lean/JCA/Thesis/Review2.lean#L422"><code>straddle_bit_semantics</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L446"><code>straddle_bit_semantics</code></a>
 proves that the joint formula fails because of <span
 class="math inline">\(x_1\)</span> while dropping <span
 class="math inline">\(x_1\)</span> (keeping only <span
@@ -926,9 +938,9 @@ class="math inline">\(x_2 = \mathrm{Num}(v) \land v = h\)</span>)
 succeeds.</li>
 <li><strong>One-field single-root <code>Flat</code> signature
 (<code>Box : () → Ty</code>):</strong> <a
-href="../../lean/JCA/Thesis/Review2.lean#L473"><code>box_flat_verdicts</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L497"><code>box_flat_verdicts</code></a>
 and <a
-href="../../lean/JCA/Thesis/Review2.lean#L479"><code>box_flat_semantics</code></a>
+href="../../lean/JCA/Thesis/Review2.lean#L503"><code>box_flat_semantics</code></a>
 prove three facts on <span class="math inline">\(x =
 \mathrm{Box}(v)\)</span>:
 <ul>
@@ -986,7 +998,7 @@ and predicates, verifying a fixed presentation and witness tuple is
 (<code>decide +kernel</code>) without ever enumerating the infinite type
 carrier. Together with <code>singleton_control</code>
 (<code>FiniteExamples.lean:80</code>) and <code>box_flat_verdicts</code>
-(<code>Review2.lean:473</code>), these kernel verdicts serve as
+(<code>Review2.lean:497</code>), these kernel verdicts serve as
 executable end-to-end tests of the compiler and its negative
 controls.</li>
 <li><strong>General Lean theorems (<code>Game.lean</code>,
@@ -1108,31 +1120,46 @@ mentions only finitely many active side sorts (those occurring in the
 branches, <span class="math inline">\(H\)</span>, <span
 class="math inline">\(L\)</span>, <span
 class="math inline">\(\sigma\)</span>, and the side arguments of
-constructors appearing in them); restricting <code>S</code> to that
-finite active set preserves both <code>Ty.Diverse</code> (provided two
-distinct-root ground trees remain constructible over the active sorts,
-or by retaining one witness constructor pair) and every obligation.
-Uniform effective enumeration across changing sort vocabularies requires
-its own signature encoding and solver-selection assumptions.</li>
+constructors appearing in them). In the diverse-root regime, restricting
+<code>S</code> to that active set plus the side sorts of one
+distinct-root witness constructor pair preserves <code>Ty.Diverse</code>
+and every obligation. In the single-root (<code>Flat</code>) regime, the
+restricted sort set must also retain every field sort
+<code>F.sort d.head j</code> of the unique constructor—for instance,
+<span class="math inline">\(\forall x\,\forall y.\, x = y\)</span> over
+<code>Box : Bool → Ty</code> mentions no side sort or constructor
+explicitly, yet its truth depends on <code>Bool</code>. Uniform
+effective enumeration across changing sort vocabularies requires its own
+signature encoding and solver-selection assumptions.</li>
 <li><strong>Rigid-interface plug-in Corollary
-(<code>thesis-review-2.md:74–80</code>):</strong> <a
+(<code>thesis-review-2.md:74–80</code>, manuscript composition
+argument):</strong> <a
 href="../../lean/JCA/Thesis/Coverage.lean#L70"><code>Coverage.glue</code></a>
 proves the global term-instantiated coverage implication on ordinary
 rows when each sort introduces disjoint private names <code>Z s</code>
-while keeping <code>X, Y</code> rigid. For the soundness half of the
-Corollary, <a
+while keeping <code>X, Y</code> rigid. For soundness of uniting locally
+accepted private side formulas <code>L'_s</code> with private witness
+tuples under the shared <code>H</code> and <span
+class="math inline">\(\sigma\)</span>, <a
 href="../../lean/JCA/Thesis/Candidate.lean#L103"><code>Policy.compile_iff</code></a>
-already applies at <code>Y := Coverage.Extend Y Z</code> (with
-<code>Search.Context</code> indexing successive finite extensions by
-fresh names, <code>Search.lean:93–99</code>). Because
-<code>Witness.side</code> is a per-sort family
-(<code>Language.lean:105</code>), <code>Batch L</code> is a per-sort
-product (<code>Query.lean:33</code>), and <code>purePart ... s</code>
-reads only sort-<span class="math inline">\(s\)</span> atoms
-(<code>Query.lean:65</code>), uniting disjoint private side formulas and
-private witness tuples passes every compiled batch whenever each sort
-passes its local checks under the shared <code>H</code> and <span
-class="math inline">\(\sigma\)</span>. Neither
+applies to the <strong>assembled</strong> candidate at
+<code>Y := Coverage.Extend Y Z</code> (with <code>Search.Context</code>
+indexing successive finite extensions by fresh names,
+<code>Search.lean:93–99</code>). Because <code>Witness.side</code> is a
+per-sort family (<code>Language.lean:105</code>), <code>Batch L</code>
+is a per-sort product (<code>Query.lean:33</code>), and
+<code>purePart ... s</code> reads only sort-<span
+class="math inline">\(s\)</span> atoms (<code>Query.lean:65</code>), the
+per-sort branch, validity, and weak-escape batches pass on the assembled
+candidate whenever each sort passes its local checks; however,
+<code>Policy.staticOK</code> (<code>Candidate.lean:30–34</code>) checks
+<code>Policy.format</code> and the remaining static predicates on the
+<strong>entire</strong> assembled formula (for example, a format
+predicate capping total conjunct count could accept each sort alone and
+reject their union). Plug-in soundness therefore requires either a
+global <code>staticOK</code> check on the assembled presentation or
+explicit hypotheses that <code>Policy.format</code> and the static
+checks are preserved under union across sorts. Neither
 <code>Coverage.glue</code> nor <code>Policy.compile_iff</code>
 implements an optimized plug-in search generator.</li>
 <li><strong>Axioms and carrier assumptions:</strong>

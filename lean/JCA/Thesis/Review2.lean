@@ -128,32 +128,56 @@ inductive MoveTag where
   | frozen (addr : List Nat)
   deriving DecidableEq
 
-private def tagNested (late : Bool) :
-    Component.Move (scope late).q (fun _ => pattern) () → Bool × MoveTag
-  | .inl true => (true, .h)
-  | .inl false => (false, .v)
-  | .inr z => (false, .frozen z.path.address)
+private def tagMove {late : Bool} {p : Unit → TypeExpr F L Unit Y} :
+    Component.Move (scope late).q p () → MoveTag
+  | .inl true => .h
+  | .inl false => .v
+  | .inr z => .frozen z.path.address
 
-private def nestedCompiledPrefix (late : Bool) : List (Bool × MoveTag) :=
-  let q := (scope late).closedCall (fun _ => pattern) () (nested.purePart [] ())
-  letI : DecidableEq (q.names ()) := FiniteSide.namesDec q
-  letI : DecidablePred q.q.input := q.dec
-  (Quantifiers.orderedNames q.q q.vars).map (tagNested late)
+private def tagAtom {late : Bool} {p : Unit → TypeExpr F L Unit Y} :
+    Atom L (Component.Move (scope late).q p) () → Option (MoveTag × MoveTag)
+  | .eq (.var u) (.var v) => some (tagMove u, tagMove v)
+  | .eq .. => none
+  | .rel r _ => r.elim
 
-/-- `checkFresh` passes in both orders, `Frozen.name` moves from timestamp 0 to 1
-    while keeping addresses `[0, 0]` and `[1, 0]`, and the compiled single-sort
-    prefix flips between `∃c₀ ∃c₁ ∀h ∃v` and `∀h ∃c₀ ∃c₁ ∃v`. -/
+private def nestedCompiled (late : Bool) :
+    Option (List (Bool × MoveTag) × List (Option (MoveTag × MoveTag))) :=
+  match nested.types.solve with
+  | none => none
+  | some d =>
+    let q := (scope late).closedCall d.pat () (nested.purePart d.guard ())
+    letI : DecidableEq (q.names ()) := FiniteSide.namesDec q
+    letI : DecidablePred q.q.input := q.dec
+    some (
+      (Quantifiers.orderedNames q.q q.vars).map fun m => (decide (q.q.input m), tagMove m),
+      q.conclusion.map tagAtom)
+
+private def nestedSolvedGuard : Option (Guards (Expr L Y)) :=
+  nested.types.solve.map Solution.guard
+
+/-- Unification of `nested` yields `pattern` with two reflexive `v = v` guards
+    from rescanning `pair(num(v), num(v))`; `checkFresh` passes in both orders;
+    `Frozen.name` moves from timestamp 0 to 1 while keeping addresses `[0, 0]`
+    and `[1, 0]`; reading quantifier polarities directly from `q.q.input` via
+    `q.dec` yields `∃c₀ ∃c₁ ∀h ∃v` for `scope false` and `∀h ∃c₀ ∃c₁ ∃v` for
+    `scope true`, with exact emitted matrix
+    `v = h ∧ v = v ∧ v = v ∧ c₀ = v ∧ c₁ = v`. -/
 theorem nested_compiled_structure :
+    nestedSolvedGuard = some [⟨(), .var false, .var false⟩, ⟨(), .var false, .var false⟩] ∧
     (letI := (scope false).typeDec; (scope false).q.checkFresh (fun _ => pattern) [()] = true) ∧
     (letI := (scope true).typeDec; (scope true).q.checkFresh (fun _ => pattern) [()] = true) ∧
     (letI := (scope true).typeDec;
       (Frozen.list (scope true).q (fun _ => pattern) () [()]).map Frozen.name =
         [(1, [0, 0]), (1, [1, 0])]) ∧
-    nestedCompiledPrefix false =
-      [(false, .frozen [0, 0]), (false, .frozen [1, 0]), (true, .h), (false, .v)] ∧
-    nestedCompiledPrefix true =
-      [(true, .h), (false, .frozen [0, 0]), (false, .frozen [1, 0]), (false, .v)] := by
-  decide
+    nestedCompiled false =
+      some ([(false, .frozen [0, 0]), (false, .frozen [1, 0]), (true, .h), (false, .v)],
+        [some (.v, .h), some (.v, .v), some (.v, .v),
+         some (.frozen [0, 0], .v), some (.frozen [1, 0], .v)]) ∧
+    nestedCompiled true =
+      some ([(true, .h), (false, .frozen [0, 0]), (false, .frozen [1, 0]), (false, .v)],
+        [some (.v, .h), some (.v, .v), some (.v, .v),
+         some (.frozen [0, 0], .v), some (.frozen [1, 0], .v)]) :=
+  ⟨rfl, by decide⟩
 
 private instance instDecEqNameUnitY : DecidableEq (Name Unit Y)
   | .inl (), .inl () => .isTrue rfl
