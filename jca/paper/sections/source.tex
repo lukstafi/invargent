@@ -254,10 +254,41 @@ smallest solvable one. An answer of such an instance is a pair of proofs
 written as lists, and the tool's abduction proposes equations between
 subterms of the constraint. It does check the proofs when they are
 supplied, and it rejects a supplied answer in which one proof is replaced
-by a constant. On the two largest annotated programs it used between 8 and
-11\,GB of memory before the limit: the answers share large subterms, which
-the source syntax writes out and the tool unifies as trees. The
-declarations for a fixed machine take 140 to 230 kilobytes of source.
+by a constant. The declarations for a fixed machine take 140 to 230
+kilobytes of source.
+
+On the two largest annotated programs in \cref{tab:reduction}, the tool
+used between 8 and 11\,GB of process memory before the 900\,s limit.
+To test whether tree expansion explains that peak, we profiled the
+annotated \code{fixed\_pair\_b} program and smaller controls alone on the
+same Apple M4 Pro at a later revision (\code{003b327}, flags
+\code{-no\_ml -time -trace}, default budgets, 900\,s limit).
+The annotation writes out 3\,691 shared subterms as 205\,406 tree nodes
+of depth 426, enlarging the source from 145\,KB to 865\,KB.
+Source generation and parsing each finish in 0.14\,s, with under 6\,MiB
+of resident memory before constraint normalization.
+At \code{003b327} the annotated program is accepted in 315\,s with
+7.6\,GiB peak resident memory (8.1\,GiB with \code{-no\_check}) and
+609\,GiB of cumulative OCaml allocation.
+By contrast, the smaller annotated control for the empty word (29\,566
+tree nodes from 771 shared subterms) finishes in 36\,s at 1.2\,GiB peak
+resident memory and 68.5\,GiB allocated, and unannotated
+\code{fixed\_pair\_b} stays at 0.23\,GiB over a 60\,s cutoff.
+Over 99\% of sampled CPU ticks lie in the unsharing tree-traversal and
+copying loops (\code{typ\_fold} and \code{typ\_map}).
+Because the built-in profiler caps stack traces at 200 frames, outer
+callers are clipped in over 90\% of samples on the 426-deep term; in the
+unclipped samples and on a shallow 41-deep control, those loops are
+driven by unification and substitution during normalization, search, and
+branch checking.
+Tightening major garbage collection on the empty-word control
+(\code{OCAMLRUNPARAM=o=20}) still leaves 0.85\,GiB peak resident memory
+(0.82\,GiB peak OCaml heap against 15\,MiB live at exit), so the peak
+reflects live expanded trees rather than uncollected allocation alone.
+We did not profile revision \code{2ece434} directly or benchmark a
+sharing unifier, so the evidence supports tree-based unification and
+substitution as the dominant cost at \code{003b327} without isolating
+every factor behind the earlier timeout.
 
 \subsection{What the translation leaves open}
 
