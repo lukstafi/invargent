@@ -7232,21 +7232,25 @@ class ParityTallyTest(unittest.TestCase):
                     self.assertIn(msg, bad.stderr)
 
             # Aliased base.csv / head.csv destinations (including case-distinct leaf symlinks
-            # such as head.csv -> BASE.csv and symlinks to bench/compare.py) are refused.
+            # such as head.csv -> BASE.csv and symlinks to another file) are refused without
+            # risking writes to the live checkout if the guard were ever bypassed.
+            disposable_compare = os.path.join(scratch, "compare.py")
+            with open(disposable_compare, "w", encoding="utf-8") as f:
+                f.write("# disposable compare module copy\n")
             for label, link_name, target in (
                 ("same_case_alias", "head.csv", "base.csv"),
                 ("mixed_case_alias", "head.csv", "BASE.csv"),
-                ("compare_py_alias", "base.csv", COMPARE_PY),
+                ("compare_py_alias", "base.csv", disposable_compare),
             ):
                 with self.subTest(output_alias=label):
                     alias_dir = os.path.join(scratch, "alias-" + label)
                     os.makedirs(alias_dir)
                     os.symlink(target, os.path.join(alias_dir, link_name))
-                    compare_before = read_text(COMPARE_PY)
+                    disposable_before = read_text(disposable_compare)
                     alias_proc = run_cmp("exact_ws_diff", out_dir=alias_dir)
                     self.assertEqual(alias_proc.returncode, 1)
                     self.assertIn("refusing symlink destination", alias_proc.stderr)
-                    self.assertEqual(read_text(COMPARE_PY), compare_before)
+                    self.assertEqual(read_text(disposable_compare), disposable_before)
                     if link_name == "head.csv":
                         self.assertFalse(os.path.exists(os.path.join(alias_dir, "base.csv")))
             self.assertIsNotNone(
