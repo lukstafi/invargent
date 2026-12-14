@@ -1029,14 +1029,27 @@ T_{\mathrm{final}(q)}(\varepsilon) = w_i$. Thus $G$ tiles the torus.
 
 \subparagraph*{Branching signatures, pointwise feasibility, and comparison with Lean.}
 Over any signature $\Sigma$ with a constant $a$ and a symbol $F$ of arity
-$r \ge 2$, replace each binary application $f(x,y)$ by
-$F(x,y,a,\ldots,a)$, preserving input-only premises, compatibility, and
-equation depth at most one (\code{Torus.branching\_data}). A binary answer pads
-directly to a $\Sigma$-answer; conversely, given a fresh tuple pattern over
-$\Sigma$, lifting parameter values into padded trees agrees with the original
-ground inputs on $H$ (because each universal coordinate is a bare parameter),
-preserving every input-only premise, and unpadding the conclusion recovers a
-binary answer (\code{Torus.branching}).
+$r \ge 2$, pad each binary term by the homomorphism $\mathrm{pad}$ that sends
+$a \mapsto a$ and $f(x,y) \mapsto F(x,y,a,\ldots,a)$, preserving input-only
+premises, compatibility, and equation depth at most one
+(\code{Torus.branching\_data}). Define the reverse homomorphism
+$\mathrm{unpad}$ from $\Sigma$-terms to $\{f,a\}$-terms by leaving variables
+fixed, sending $F(t_1,\ldots,t_r)$ to $f(\mathrm{unpad}(t_1),
+\mathrm{unpad}(t_2))$, and sending every other constructor $c(t_1,\ldots,t_s)$
+to the right-nested $f$-list of $\mathrm{unpad}(t_1),\ldots,\mathrm{unpad}(t_s)$
+ending in $a$ (so every nullary symbol maps to $a$). Because $\mathrm{unpad}$
+is defined by constructor frames, it commutes with substitution, preserves
+freshness on $H$, and is a left inverse of $\mathrm{pad}$
+($\mathrm{unpad}(\mathrm{pad}(t)) = t$). A binary answer pads directly to a
+$\Sigma$-answer. Conversely, given a fresh tuple pattern $P$ over $\Sigma$
+answering the padded instance, set $P' = \mathrm{unpad}(P)$: unpadding any
+consistency witness gives a binary witness for $P'$, and for any binary
+instance $g = P'\theta$ satisfying $D_\rho$, the lifted tuple
+$v = P(\mathrm{pad} \circ \theta)$ satisfies $\mathrm{unpad}(v) = g$
+everywhere and $v_h = \mathrm{pad}(g_h)$ at every $h \in H$ (where $P_h$ is a
+bare parameter). Because $D_\rho$ mentions only $H$, $v$ satisfies the padded
+premise; relevance of $P$ gives the padded conclusion at $v$, and applying
+$\mathrm{unpad}$ yields $C_\rho$ at $g$ (\code{Torus.branching}).
 
 For the pointwise-feasibility remark after \cref{cor:compatible}, Lean proves
 that when $m \le 2^n$ and each direction has a legal pair (\code{Torus.Rich}),
@@ -1070,7 +1083,9 @@ under explicit finite list representations (Lean proves the explicit polynomial
 output counts in \code{Torus.sizes} and depth bound in \code{Torus.shallow}, not a
 machine running-time bound); and (3) \NEXP{} membership of \cref{thm:common}
 and \cref{cor:compatible} (Lean proves the common-witness polynomial depth
-bound in \code{lean/JCA/Certificate/Volume.lean}, while the nondeterministic
+bound \code{joint\_shorten} in \code{lean/JCA/Certificate/Pool.lean} and the
+resulting certificate-size bound \code{joint\_certificate} in
+\code{lean/JCA/Certificate/Volume.lean}, while the nondeterministic
 exponential-time verification sits on paper).
 
 \section{Mechanized and executable components}\label{app:mech}
