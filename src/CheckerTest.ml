@@ -4149,6 +4149,40 @@ let rec check_gate : Bool → Bool = fun _ ->
   match v1 with
   | Gate y -> consume v1 v2 v3 v4 v5 v6 y
   | MkC -> True
+|};
+            "six-variable guard matching v3 with single 6-var conclusion", {|
+lattice A, B, C, D
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  ∀e1, e2, e3, e4, e5, e6, f[
+    A ⊔ e1 ⊔ e2 ⊔ e4 ⊔ e5 ⊔ e6 ≤ e3].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v3 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
+|};
+            "six-variable guard with static premise seed A ⊔ B deferred past stage 1", {|
+lattice A, B, C
+datatype Cap : lattice
+datacons MkC : ∀e. Cap e
+datacons Gate : ∀e, f[e ≤ f ∧ A ≤ f]. Cap f ⟶ Cap e
+external let consume :
+  ∀e1, e2, e3, e4, e5, e6, f[
+    A ≤ f ∧ A ⊔ B ≤ e1 ⊓ e2 ⊓ e3 ⊓ e4 ⊓ e5 ⊓ e6].
+  Cap e1 → Cap e2 → Cap e3 → Cap e4 → Cap e5 → Cap e6 → Cap f → Bool =
+  "fun _ _ _ _ _ _ _ -> true"
+let rec check_gate : Bool → Bool = fun _ ->
+  let v1 = MkC in let v2 = MkC in let v3 = MkC in
+  let v4 = MkC in let v5 = MkC in let v6 = MkC in
+  match v1 with
+  | Gate y -> consume v1 v2 v3 v4 v5 v6 y
+  | MkC -> True
 |} ];
 
         let nested_num_header = {|
