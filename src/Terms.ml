@@ -66,14 +66,14 @@ let check_type_name ?(prim=false) declared name loc =
   let refuse msg = raise (Report_toplevel (msg, Some loc)) in
   match name with
   | Extype _ -> ()
-  | CNam n when CNames.mem name init_types && (prim || name <> CNam "Array") ->
-    refuse (Printf.sprintf "Cannot declare type %s: %s is a built-in type" n n)
   | CNam n ->
     match Hashtbl.find_opt declared name with
-    | None -> ()
     | Some (first, _) ->
       let where = if first = dummy_loc then "" else Format.asprintf " at %a" pr_loc_span first in
       refuse (Printf.sprintf "Cannot declare type %s: %s is already declared%s" n n where)
+    | None ->
+      if CNames.mem name init_types && (prim || name <> CNam "Array") then
+        refuse (Printf.sprintf "Cannot declare type %s: %s is a built-in type" n n)
 
 let declare_type ?(prim=false) declared name loc data =
   check_type_name ~prim declared name loc;

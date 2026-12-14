@@ -1472,6 +1472,8 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         "external type A : type = \"'a list\"\nexternal type A = \"int\"\n";
       refuse ~first:1 ~line:2 "Array"
         "datatype Array : type * int\ndatatype Array : type\n";
+      refuse ~first:1 ~line:2 ~column:14 "Array"
+        "datatype Array : type\nexternal type Array : type = \"'a array\"\n";
       refuse ~first:2 ~line:3 "A"
         "datacons K : A\ndatatype A\ndatatype A\n");
   "#660: parser refuses built-in type declarations" >::
@@ -1499,6 +1501,8 @@ external check_lat : ∀e, f[e <= IO \/ Exn /\ Sub && \bot <= e && e <= \top && 
         "external type A\nexternal type A : int\n";
       refuse ~first:1 ~line:2 "Array"
         "datatype Array : type * int\ndatatype Array : type\n";
+      refuse ~first:1 ~line:2 ~column:14 "Array"
+        "datatype Array : type\nexternal type Array : type\n";
       refuse ~line:1 "Bool" "datatype Bool\n";
       refuse ~line:1 ~column:14 "Bool" "external type Bool\n";
       refuse ~line:1 ~column:14 "Array" "external type Array : type * int\n";

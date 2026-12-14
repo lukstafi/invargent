@@ -89,17 +89,17 @@ let assert_duplicate_program run =
     OUnit.assert_equal ~printer:Fun.id duplicate_k msg;
     OUnit.assert_equal (constructor_loc 4) loc
 
-let assert_constructor_refused ?(parse=Parser.program) ?(column=9) ?(first_column=9)
-    ?first ~line name source =
+let assert_decl_refused ~kind ~builtin_detail ?(parse=Parser.program)
+    ?(column=9) ?(first_column=9) ?first ~line name source =
   Terms.reset_state ();
   let detail = match first with
-    | None -> "is a constructor of the built-in Bool"
+    | None -> builtin_detail
     | Some n ->
       Printf.sprintf "is already declared at line %d, characters %d-%d"
         n first_column (first_column + String.length name) in
-  let expected = Printf.sprintf "Cannot declare constructor %s: %s %s" name name detail in
+  let expected = Printf.sprintf "Cannot declare %s %s: %s %s" kind name name detail in
   match parse Lexer.token (Lexing.from_string source) with
-  | _ -> OUnit.assert_failure ("accepted declaration of " ^ name ^ " in " ^ source)
+  | _ -> OUnit.assert_failure (Printf.sprintf "accepted declaration of %s %s in %s" kind name source)
   | exception Defs.Report_toplevel (msg, Some loc) ->
     OUnit.assert_equal ~msg:source ~printer:Fun.id expected msg;
     let check p col =
@@ -107,6 +107,11 @@ let assert_constructor_refused ?(parse=Parser.program) ?(column=9) ?(first_colum
       OUnit.assert_equal ~msg:source ~printer:string_of_int col (p.pos_cnum - p.pos_bol) in
     check loc.beg_pos column;
     check loc.end_pos (column + String.length name)
+
+let assert_constructor_refused ?parse ?column ?first_column ?first ~line name source =
+  assert_decl_refused ~kind:"constructor"
+    ~builtin_detail:"is a constructor of the built-in Bool"
+    ?parse ?column ?first_column ?first ~line name source
 
 let duplicate_a =
   "Cannot declare type A: A is already declared at line 2, characters 9-10"
@@ -139,21 +144,6 @@ let assert_builtin_type_program name run =
     OUnit.assert_equal ~printer:Fun.id expected msg;
     OUnit.assert_equal (constructor_loc 2) loc
 
-let assert_type_refused ?(parse=Parser.program) ?(column=9) ?(first_column=9)
-    ?first ~line name source =
-  Terms.reset_state ();
-  let detail = match first with
-    | None -> "is a built-in type"
-    | Some n ->
-      Printf.sprintf "is already declared at line %d, characters %d-%d"
-        n first_column (first_column + String.length name) in
-  let expected = Printf.sprintf "Cannot declare type %s: %s %s" name name detail in
-  match parse Lexer.token (Lexing.from_string source) with
-  | _ -> OUnit.assert_failure ("accepted declaration of type " ^ name ^ " in " ^ source)
-  | exception Defs.Report_toplevel (msg, Some loc) ->
-    OUnit.assert_equal ~msg:source ~printer:Fun.id expected msg;
-    let check p col =
-      OUnit.assert_equal ~msg:source ~printer:string_of_int line p.Lexing.pos_lnum;
-      OUnit.assert_equal ~msg:source ~printer:string_of_int col (p.pos_cnum - p.pos_bol) in
-    check loc.beg_pos column;
-    check loc.end_pos (column + String.length name)
+let assert_type_refused ?parse ?column ?first_column ?first ~line name source =
+  assert_decl_refused ~kind:"type" ~builtin_detail:"is a built-in type"
+    ?parse ?column ?first_column ?first ~line name source
