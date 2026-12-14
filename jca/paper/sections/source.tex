@@ -270,10 +270,10 @@ Generating the annotated source takes under 0.1\,s (and generating the
 unannotated declarations takes under 0.1\,s as well), and the compiler
 reaches item entry (\code{TRACE item pick}, after lexing, parsing, and
 program normalization) in under 0.2\,s.
-At this revision the annotated program is accepted in roughly 5\,min
-with multi-gigabyte peak resident memory (roughly 6.5--10.5\,GiB across
-checked and \code{-no\_check} runs) and over 600\,GiB of cumulative
-OCaml allocation (609\,GiB checked, 603\,GiB with \code{-no\_check}).
+At this revision the annotated program is accepted in roughly 5\,min,
+exceeding 6\,GiB of peak resident memory in both checked and
+\code{-no\_check} runs, with over 600\,GiB of cumulative OCaml
+allocation (609\,GiB checked, 603\,GiB with \code{-no\_check}).
 By contrast, the smaller annotated control for the empty word (29\,566
 tree nodes from 771 shared subterms) finishes in under a minute at about
 1\,GiB peak resident memory and 68.5\,GiB allocated, and unannotated
@@ -288,10 +288,10 @@ entry-point frame appears in under 7\% of samples on the 426-deep term,
 and the profile does not establish which outer callers invoke those
 loops.
 Tightening major garbage collection on the empty-word control
-(\code{OCAMLRUNPARAM=v=0x400,o=20}) still leaves roughly 0.8--0.9\,GiB
-peak resident memory (about 0.8\,GiB peak OCaml heap, 15\,MiB heap at
-exit), showing that the peak persists under tighter collection without
-directly measuring live-object volume at the peak.
+(\code{OCAMLRUNPARAM=v=0x400,o=20}) still leaves about 0.8\,GiB of peak
+resident memory and peak OCaml heap (against 15\,MiB heap at exit),
+showing that the peak persists under tighter collection without directly
+measuring live-object volume at the peak.
 We did not profile revision \code{2ece434} directly or test a sharing
 representation, so the measurements establish unsharing tree traversal
 and copying after item entry as the CPU hotspot on the current compiler
