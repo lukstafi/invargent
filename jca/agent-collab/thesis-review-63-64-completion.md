@@ -37,7 +37,7 @@ To avoid symbol collisions across Reviews 63 and 64, we keep the following names
 | $H_{\mathrm{fin}}, J_{\mathrm{full}}$ | Finite matrix groups $H|_U \le \mathrm{GL}(U)$ and $\langle M_e|_L : e \in E \rangle \le \mathrm{GL}(L)$. |
 | $C_F, J_{\mathrm{lin}}, W$ | Fixed-projection cone $\operatorname{cone}\{f_a\}$, its lineality $J_{\mathrm{lin}} = C_F \cap (-C_F)$, and $W = \operatorname{span}\{D_w a : f_a \in J_{\mathrm{lin}}\}$. |
 | $S_{\mathrm{safe}}, \mathcal{T}_{\mathrm{pt}}, T^*$ | Semantic safe domain, union of individually polyhedrally typable callers, and greatest closed rational polyhedral typing. |
-| $\mathcal{R}_N$ | $N$-layer raw guard unfolding without $t \ge 0$ (depths $0, \dots, N$). |
+| $\mathcal{R}_N$ | $N$-layer raw guard unfolding without $t \ge 0$ (depths $0, \dots, N - 1$ for $N \ge 1$). |
 | $V_{p^*}$ | Observable cyclic span $\operatorname{span}\{M_w (B p^*) : w \in E^*\}$ of an obstruction point $p^*$. |
 
 Because $O_e$ preserves $Q \succ 0$, the dual metric $D_Q = B Q^{-1} B^T$ is symmetric positive-definite and satisfies $M_e D_Q M_e^T = B O_e Q^{-1} O_e^T B^T = D_Q$.
@@ -122,9 +122,10 @@ To see that the six conditions are mutually exclusive and exhaustive:
 
 Let us verify the necessity of the subspace and slack constraints in Regimes 2–6 for any point or recession ray $(y_0, t_0, \lambda_0) \in K_T$ of a closed rational polyhedral typing $T$:
 
-- **Regimes 2 and 3 ($\min_e r_e = 1$):** Apply Lemma 2 with $E_0 = \{e : r_e = 1\}$ and $[a, b] = [t_0, t_0]$ to every reachable $(M_w y_0, r_w t_0, \lambda_0) \in K_T$.
-  In Regime 2, $y_0 \in L_H$ and $t_0$ may have either sign.
-  In Regime 3, $M_w y_0 \in L_H$ for every word $w \in E^*$, so $y_0 \in U = \bigcap_{w \in E^*} M_w^{-1}(L_H)$; moreover, repeating an expanding field $r_e > 1$ rules out $t_0 < 0$ because $|b_i M_e^m y_0| \le \|b_i\|_{P^{-1}} \|y_0\|_P$ stays constant while $r_e^m t_0 \to -\infty$ violates any guard $i \in I$ ($I \ne \emptyset$).
+- **Regimes 2 and 3 ($\min_e r_e = 1$):** Set $E_0 = \{e : r_e = 1\}$.
+  In Regime 2, every word keeps slack at $t_0$; applying Lemma 2 on $[t_0, t_0]$ forces $y_0 \in L_H$, and $t_0$ may have either sign.
+  In Regime 3, for each word $w \in E^*$, the descendant $(M_w y_0, r_w t_0, \lambda_0)$ lies in $K_T$ with slack $r_w t_0$.
+  Applying Lemma 2 separately at the singleton interval $[r_w t_0, r_w t_0]$ (preserved by every neutral field $e \in E_0$, since $1 \cdot r_w t_0 = r_w t_0$) gives $M_w y_0 \in L_H$ for every $w \in E^*$, and hence $y_0 \in U = \bigcap_{w \in E^*} M_w^{-1}(L_H)$; moreover, repeating an expanding field $r_e > 1$ rules out $t_0 < 0$ because $|b_i M_e^m y_0| \le \|b_i\|_{P^{-1}} \|y_0\|_P$ stays constant while $r_e^m t_0 \to -\infty$ violates any guard $i \in I$ ($I \ne \emptyset$).
 - **Regime 4 ($\min_e r_e < 0$ and $\max_e |r_e| > 1$):** First prove $t_0 = 0$:
   - *Subcase 4a ($\exists e, r_e < -1$):* if $t_0 < 0$, even powers $r_e^{2m} t_0 \to -\infty$; if $t_0 > 0$, odd powers $r_e^{2m+1} t_0 \to -\infty$.
   - *Subcase 4b ($\forall e, r_e \ge -1$, so $\exists e_1, r_{e_1} > 1$ and $\exists e_2, -1 \le r_{e_2} < 0$, including negative contractions):* if $t_0 < 0$, repeat $e_1$ so $r_{e_1}^m t_0 \to -\infty$; if $t_0 > 0$, apply $e_2$ once to obtain $r_{e_2} t_0 < 0$ and then repeat $e_1$ so $r_{e_1}^m r_{e_2} t_0 \to -\infty$.
@@ -138,7 +139,8 @@ Let us verify the necessity of the subspace and slack constraints in Regimes 2�
   Since $K_T$ is closed and $e_2$-invariant, $(y_0, 0, \lambda_0) = \lim_j (M_{e_2}^{k_j} y_0, r_{e_2}^{k_j} t_0, \lambda_0) \in K_T$.
   Applying Lemma 2 with $E_0 = E$ and $[a, b] = [0, 0]$ now forces $y_0 \in L$.
 - **Regime 6 ($\min_e r_e < 1$ and $\max_e |r_e| \le 1$):** Every field $e \in E$ satisfies $|r_e| \le 1$ (including contractions and resets $r_e = 0$), so $t \mapsto r_e t$ preserves the bounded symmetric strip $[-|t_0|, |t_0|]$.
-  **One** application of Lemma 2 with $E_0 = E$ and $[a, b] = [-|t_0|, |t_0|]$ forces $y_0 \in L$ across all of Regime 6—requiring neither a split on $\min_e |r_e| < 1$ nor closedness of $K_T$.
+  **One** application of Lemma 2 to the closed cone $K_T$ with $E_0 = E$ and $[a, b] = [-|t_0|, |t_0|]$ forces $y_0 \in L$ across all of Regime 6—requiring no case split on $\min_e |r_e| < 1$ and no separate zero-slack limit $(y_0, 0, \lambda_0) \in K_T$ (unlike Regime 5).
+  (Closedness of the polyhedron $T$, and hence of $K_T$, is still used inside Lemma 2; taking the closure of an arbitrary safe inductive cone would likewise preserve the closed guard half-spaces and continuous linear field invariance.)
 
 ### Positive-word reachability and inductiveness (Missing Transition 2)
 
@@ -172,7 +174,8 @@ In Regimes 2, 4, 5, and 6, the polyhedron defined by the table above is the grea
   Whenever $\min_e |r_e| < 1$, Lemma 3 yields for every $g \in J_{\mathrm{full}}$ either an actual word with product $0$ (reset) or words with products tending to $0$ (strict contraction); taking the scalar limit of $b_i g y \le c_i \lambda + r_{w_k} t$ forces $b_i g y \le c_i \lambda$ (without even needing closedness of $K_T$).
 
 *Sufficiency (inductiveness and guard satisfaction):*
-In each of Regimes 2, 4, 5, and 6, the domain $D^*$ is a finite intersection of rational linear equations and inequalities on the $M_e$-invariant subspace $L$ (or $L_H$), hence a closed rational polyhedron.
+In each of Regimes 2, 4, 5, and 6, the finite-orbit subspaces $L$ and $L_H$ are computed by rational defining equations from an odd-prime residue-graph BFS whose completeness rests on Minkowski's torsion-free odd-prime congruence-kernel lemma (`thesis-review-62.md#finite`, lines 66–74).
+The domain $D^*$ is a finite intersection of those rational equations and the finitely many inequalities above on the $M_e$-invariant subspace $L$ (or $L_H$), hence a closed rational polyhedron.
 - Written guards hold because $(I, +1)$ is the empty-word root (giving $b_i y \le c_i \lambda + t$ directly in Regimes 2 and 6; in Regimes 4 and 5, $t \ge 0$ and $b_i y \le c_i \lambda$ imply $b_i y \le c_i \lambda + t$).
   In particular, when **all** $r_e = 0$ (all-reset subcase of Regime 6), the nonzero-edge graph has no edges, so its root $(I, +1)$ still retains the empty-word guard $b_i y \le c_i \lambda + t$ alongside the zero-slope rows $b_i g y \le c_i \lambda$—which is essential to reject unsafe negative-slack callers at depth 0.
 - For one-step inductiveness under field $e$: $M_e$ preserves $L$ (and $L_H$).
@@ -189,7 +192,7 @@ In each of Regimes 2, 4, 5, and 6, the domain $D^*$ is a finite intersection of 
 Now consider Regime 3 ($\min_e r_e = 1 < \max_e r_e$), with nonempty neutral set $E_{=1} = \{e : r_e = 1\}$ and nonempty expanding set $E_{>1} = \{e : r_e > 1\}$.
 
 First, why does closing the defining row equations of $L_H$ under right multiplication by every $M_e$ compute $U = \bigcap_{w \in E^*} M_w^{-1}(L_H)$?
-Write $L_H = \{y \in \mathbb{Q}^k : R y = 0\}$ for a row basis $R$.
+By Review 62's odd-prime residue-graph construction (`thesis-review-62.md#finite`, lines 66–74, using Minkowski's torsion-free congruence-kernel lemma), $L_H = \{y \in \mathbb{Q}^k : R y = 0\}$ for a computable rational row basis $R$.
 Then $y \in U \iff \forall w \in E^*,\, R M_w y = 0$.
 Closing the row span of $R$ under $v \mapsto v M_e$ (equivalently $v^T \mapsto M_e^T v^T$) terminates after at most $k$ independent rows because dimension is finite, and its common kernel is precisely $U$.
 Restricting to $L_H$ alone is unsound: in `thesis-review-63.py:neutral_examples`, a neutral $(3/5, 4/5)$ rotation on $(x, y)$ fixing $z$ paired with an expanding swap $x \leftrightarrow z$ ($r = 2$) and guard $x \le 1 + t$ has $(0, 0, 1) \in L_H$, yet one expanding step sends $(0, 0, 1, 20) \mapsto (1, 0, 0, 40) \notin L_H$, so $U = \{0\}$.
@@ -266,7 +269,7 @@ and let $C = \overline{\operatorname{cone}}\big(\{D_w a_i : i \in I, w \in E^*\}
 (Reversing a word when taking transposes gives the same set of words and products because rational multiplication commutes.)
 
 **Lemma 5 (Homogenization and zero-slack face duality).**
-1. $K_{\mathrm{safe}} = \overline{\operatorname{cone}}(S_{\mathrm{safe}} \times \{1\})$: its $\lambda = 1$ section is $S_{\mathrm{safe}}$ and its $\lambda = 0$ section is $\operatorname{rec}(S_{\mathrm{safe}})$.
+1. In $(p, \lambda, t)$ coordinates, $K_{\mathrm{safe}} = \overline{\operatorname{cone}}\{(p, 1, t) : (p, t) \in S_{\mathrm{safe}}\}$: its $\lambda = 1$ section is $S_{\mathrm{safe}}$ and its $\lambda = 0$ section is $\operatorname{rec}(S_{\mathrm{safe}})$.
 2. Its zero-slack face $K_0 := \{(p, \lambda) : (p, \lambda, 0) \in K_{\mathrm{safe}}\}$ equals the negative dual cone $C^\circ_{\mathrm{cone}} = \{x \in \mathbb{R}^{k+1} : \forall u \in C,\, u \cdot x \le 0\}$.
 3. If $S_{\mathrm{safe}}$ is a polyhedron (even over $\mathbb{R}$), then $C$ is a polyhedral cone.
 
@@ -372,30 +375,30 @@ Combined with Lemma 1 and Theorems 1–2, **greatest-type existence is decidable
 
 ## 5. Corollary: raw guard unfolding vs. greatest-type existence {#unfolding}
 
-Let $\mathcal{R}_N = \{(p, t) : \forall i \in I,\, \forall |w| \le N,\, b_i M_w p \le c_i + r_w t\}$ be the $N$-layer raw unfolding without $t \ge 0$ adjoined.
+Let $\mathcal{R}_N = \{(p, t) : \forall i \in I,\, \forall |w| < N,\, b_i M_w p \le c_i + r_w t\}$ be the $N$-layer raw unfolding without $t \ge 0$ adjoined (depths $0, \dots, N - 1$ for $N \ge 1$).
 
 **Corollary 1 (Raw guard unfolding on strictly expanding fields).**
-In Regime 1, raw guard unfolding stabilizes at a finite layer ($\mathcal{R}_N = S_{\mathrm{safe}}$ for some $N$) if and only if (a) every $a \in \mathcal{A}$ has finite orbit modulo $W$, and (b) at least one **written guard** $a_i$ ($i \in I$) satisfies $f_{a_i} \in J_{\mathrm{lin}}$.
+In Regime 1, raw guard unfolding stabilizes at a finite layer count ($\mathcal{R}_N = S_{\mathrm{safe}}$ for some $N \ge 1$) if and only if (a) every $a \in \mathcal{A}$ has finite orbit modulo $W$, and (b) at least one **written guard** $a_i$ ($i \in I$) satisfies $f_{a_i} \in J_{\mathrm{lin}}$.
 The artificial normal $d = (0, -1)$ alone does not satisfy condition (b).
 
 *Proof.*
 ($\Rightarrow$) If $\mathcal{R}_N = S_{\mathrm{safe}}$, then $S_{\mathrm{safe}}$ is polyhedral, giving (a) by Theorem 3.
-Since $\mathcal{R}_N = S_{\mathrm{safe}} \subseteq \{t \ge 0\}$ and $\mathcal{R}_N$ is feasible (containing $(0, t_0)$), the affine Farkas lemma yields nonnegative weights $\alpha_{i,w} \ge 0$ ($|w| \le N$) with $\sum \alpha_{i,w} b_i M_w = 0$, $\sum \alpha_{i,w} (-r_w) = -1$, and $\sum \alpha_{i,w} c_i \le 0$.
+Since $\mathcal{R}_N = S_{\mathrm{safe}} \subseteq \{t \ge 0\}$ and $\mathcal{R}_N$ is feasible (containing $(0, t_0)$), the affine Farkas lemma yields nonnegative weights $\alpha_{i,w} \ge 0$ ($|w| < N$) with $\sum \alpha_{i,w} b_i M_w = 0$, $\sum \alpha_{i,w} (-r_w) = -1$, and $\sum \alpha_{i,w} c_i \le 0$.
 Because $\sum \alpha_{i,w} r_w = 1 > 0$ and all $r_w > 0$, some weight $\alpha_{i_0, w_0} > 0$.
 Setting $\beta = -\sum \alpha_{i,w} c_i \ge 0$ gives $\sum \alpha_{i,w} D_w a_i + \beta d = 0$; projecting onto $F$ gives $\sum \alpha_{i,w} f_{a_i} + \beta f_d = 0$, so $-f_{a_{i_0}} \in C_F$ and hence $f_{a_{i_0}} \in J_{\mathrm{lin}}$.
 
 ($\Leftarrow$) If $f_{a_{i_0}} \in J_{\mathrm{lin}}$, then $-a_{i_0} \in W = \operatorname{cone}(S_W)$ by Lemma 7(2), giving a finite relation $a_{i_0} + \sum \alpha_{i,w} D_w a_i + \beta d = 0$ with $\alpha_{i,w}, \beta \ge 0$.
 Collecting $a_{i_0} = D_\varepsilon a_{i_0}$ gives positive weight $\ge 1$ on an actual guard, vanishing measured sum, nonpositive intercept sum $-\beta \le 0$, and strictly positive gain sum $\ge 1$.
-By `LiteralUnfolding.derive_sign` (`thesis-review-64.lean`), those finitely many word guards (say $|w| \le N_1$) imply $t \ge 0$.
-Condition (a) and Theorem 3 supply $N_2$ such that $t \ge 0$ and layers $\le N_2$ equal $S_{\mathrm{safe}}$; hence $\mathcal{R}_{\max(N_1, N_2)} = S_{\mathrm{safe}}$. $\square$
+By `LiteralUnfolding.derive_sign` (`thesis-review-64.lean`), those finitely many word guards (say $|w| < N_1$) imply $t \ge 0$.
+Condition (a) and Theorem 3 supply $N_2 \ge 1$ such that $t \ge 0$ and depths $< N_2$ equal $S_{\mathrm{safe}}$; hence $\mathcal{R}_{\max(N_1, N_2)} = S_{\mathrm{safe}}$. $\square$
 
 **Proposition 1 (Primal fixed-point characterization of `sign == False`).**
 In Regime 1, no written guard $a_i$ ($i \in I$) has $f_{a_i} \in J_{\mathrm{lin}}$ if and only if there exists a rational fixed point $p_0 \in \mathbb{Q}^k$ satisfying $M_e p_0 = p_0$ for all $e \in E$ and $b_i p_0 < c_i$ strictly for all $i \in I$.
-When such $p_0$ exists, setting $\varepsilon = \min_i(c_i - b_i p_0) > 0$ and $t_N = -\varepsilon / r_{\max}^N < 0$ ($r_{\max} = \max_e r_e$) satisfies every raw guard in $\mathcal{R}_N$ for every $N \in \mathbb{N}$.
+When such $p_0$ exists, setting $\varepsilon = \min_i(c_i - b_i p_0) > 0$ and $t_N = -\varepsilon / r_{\max}^{N-1} < 0$ ($r_{\max} = \max_e r_e$) satisfies every raw guard in $\mathcal{R}_N$ (depths $0, \dots, N - 1$) for every $N \ge 1$.
 
 *Proof.*
-($\Leftarrow$) For any $i \in I$ and $|w| \le N$, $b_i M_w p_0 = b_i p_0 \le c_i - \varepsilon \le c_i + r_w t_N$ because $r_w t_N = -(r_w / r_{\max}^N)\varepsilon \ge -\varepsilon$.
-Thus $(p_0, t_N) \in \mathcal{R}_N$ has $t_N < 0$ for every $N$, so raw unfolding never derives $t \ge 0$.
+($\Leftarrow$) For any $i \in I$ and $|w| < N$, $b_i M_w p_0 = b_i p_0 \le c_i - \varepsilon \le c_i + r_w t_N$ because $r_w t_N = -(r_w / r_{\max}^{N-1})\varepsilon \ge -\varepsilon$.
+Thus $(p_0, t_N) \in \mathcal{R}_N$ has $t_N < 0$ for every $N \ge 1$, so raw unfolding never derives $t \ge 0$.
 
 ($\Rightarrow$) If no $f_{a_i} \in J_{\mathrm{lin}}$, then $f_d = (0, -1) \notin J_{\mathrm{lin}}$ as well (any $-f_d = \sum \alpha_i f_{a_i} + \beta f_d$ forces some $\alpha_i > 0$ and hence $f_{a_i} \in J_{\mathrm{lin}}$ by Lemma 7(1)).
 Thus $C_F$ is a pointed rational cone with $0 \notin \{f_a : a \in \mathcal{A}\}$.
@@ -454,7 +457,7 @@ Four systems on the same $(3/5, 4/5)$ rotation expose the full range of floor be
 2. **Intercept-widened pair $\{g_1, g_2'\}$ ($x + z \le 1 + t$, $y - z \le 2 + t$, $c_1 + c_2' = 3 > 0$): flipped from negative to positive, with depth growing as $\tau \to 0^+$.**
    Without a floor, $f_{a_1} = (1, -1)$ and $f_{a_2'} = (-1, -2)$ leave $C_F$ pointed ($J_{\mathrm{lin}} = \{0\}$, $W = \{0\}$), and no greatest typing exists (the zero-slack slice at $z = -1/2$ contains a disk of radius $3/2$).
    With any floor $t \ge \tau > 0$, $\mathbb{R} d \subseteq J_{\mathrm{lin}}$ makes $f_{a_1} + f_{a_2'} = (0, -3) \in J_{\mathrm{lin}}$, pulling both guards into $J_{\mathrm{lin}}$ and enlarging $W$ to $\mathbb{R}^4$.
-   Exact closure depths (each verified both by Z3 closure at depth $N$ and by an exact `Fraction`-checked lower-bound witness at depth $N - 1$) are: $\tau = 1 \mapsto 5$ layers, $\tau = 1/2 \mapsto 5$ layers, $\tau = 1/10 \mapsto 6$ layers, and $\tau = 1/100 \mapsto 7$ layers.
+   Exact layer counts $N$ (each verified both by Z3 closure showing depths $0 \dots N - 1$ imply depth $N$, and by an exact `Fraction`-checked lower-bound witness passing depths $0 \dots N - 2$ while violating depth $N - 1$) are: $\tau = 1 \mapsto 5$ layers, $\tau = 1/2 \mapsto 5$ layers, $\tau = 1/10 \mapsto 6$ layers, and $\tau = 1/100 \mapsto 7$ layers.
 3. **Single guard $g_1$ alone ($x + z \le 1 + t$): negative both without and with any floor $t \ge \tau > 0$.**
    Adding $t \ge \tau$ enlarges $W$ only from $\{0\}$ to $\mathbb{R} d$; the fixed $z$-component $+1$ of $f_{a_1} = (1, -1)$ stays outside $J_{\mathrm{lin}}$, and the recession obstruction at $z = -2, \lambda = 0$ (§7) survives every $\tau > 0$.
 4. **Plane-only guard $x \le 1 + t$: flipped from negative (zero floor) to exact 6-layer positive (floor $t \ge 1$).**
@@ -486,13 +489,13 @@ Then **no closed rational polyhedral typing covers all individually typable call
 
 *Proof.*
 By (1) and (2), for every word $w \in E^*$ and every $i \in I$: if $\eta_i = 0$, then $b_i M_w p^*_{\mathrm{obs}} = b_i q_{\mathrm{obs}} + \delta \cdot 0 = c_i \lambda$; if $\eta_i > 0$, Cauchy–Schwarz in $P$ gives $|b_i M_w v_{\mathrm{obs}}| \le \|b_i\|_{P^{-1}} \|v_{\mathrm{obs}}\|_P \le \eta_i / \delta$, so $b_i M_w p^*_{\mathrm{obs}} \le c_i \lambda - \eta_i + \eta_i = c_i \lambda$.
-Hence $(p^*_{\mathrm{obs}}, 0, \lambda) \in K_{\mathrm{safe}}$:
+Hence $(p^*_{\mathrm{obs}}, \lambda, 0) \in K_{\mathrm{safe}}$ (using $(p, \lambda, t)$ coordinates for $K_{\mathrm{safe}}$, which corresponds to $(p^*_{\mathrm{obs}}, 0, \lambda) \in K_{T^*}$ in the $(y, t, \lambda)$ coordinates of Section 2):
 - if $\lambda = 1$, every $(p^*_{\mathrm{obs}}, \varepsilon)$ ($\varepsilon > 0$) is strictly safe with positive slack, hence in $\mathcal{T}_{\mathrm{pt}}$ (Review 62), so $(p^*_{\mathrm{obs}}, 0, 1) \in K_{T^*}$ for any greatest typing $T^*$;
 - if $\lambda = 0$, taking $(0, t_0) \in S_{\mathrm{safe}}$ with $t_0 > 0$ (Lemma 4), every $(s p^*_{\mathrm{obs}}, t_0)$ ($s \ge 0$) is safe with positive slack, hence in $\mathcal{T}_{\mathrm{pt}}$, so the recession direction $(p^*_{\mathrm{obs}}, 0, 0)$ lies in $K_{T^*}$.
 
 By (3), $h = (M_{w_2}|_{V_{p^*}})^{-1} (M_{w_1}|_{V_{p^*}}) \in \mathrm{GL}(V_{p^*})$ lies in the congruence kernel modulo the odd prime $\ell$ and $h \ne I$.
 By Minkowski's odd-prime lemma (`thesis-review-62.md#finite`), that congruence kernel is torsion-free, so $h$ has infinite order on $V_{p^*}$ and the observable orbit $\{M_w p^*_{\mathrm{obs}}\}$ is infinite.
-By Lemma 2 applied to $K_{T^*}$ on $[0, 0]$ (Review 62's zero-slack necessity theorem), no closed polyhedral typing $T^*$ can contain $(p^*_{\mathrm{obs}}, 0, \lambda)$. $\square$
+By Lemma 2 applied to $K_{T^*}$ on $[0, 0]$ (Review 62's zero-slack necessity theorem), no closed polyhedral typing $T^*$ can contain $(p^*_{\mathrm{obs}}, 0, \lambda) \in K_{T^*}$. $\square$
 
 For a Regime 3 system (mixed neutral + expanding), the same verifier applies after `neutral_reduction` (`verify_mixed_negative_certificate`), transferring the obstruction back to the original system by Theorem 2.
 Notice why both preconditions in `verify_negative_certificate` are mandatory:
@@ -530,7 +533,8 @@ To keep bounded observations distinct from theorem- or certificate-backed verdic
 | `raw_stabilization` | Both `existence` and `sign` certified positive (Regime 1) | Either `existence` or `sign` certified negative (Regime 1) | Otherwise (or system outside Regime 1) |
 
 Running `bounded_unfolding_check` alone on the 45 no-floor systems labels all 16 unresolved rows `undecided` (zero false `certified_negative` verdicts); running the full `certify_system` upgrades all 16 no-floor and all 12 floor-1 negatives to `certified_negative` via independent verification.
-Capping `certify_system` at `max_layers = 3` on the five-layer positive example returns `existence = undecided`, `sign = certified_positive` (derived at layer 3), and `raw_stabilization = undecided`.
+When deduplicating literal word guards by `(normal, intercept)` key at each depth, `bounded_unfolding_check` keeps the minimum gain for the $t \ge 0$ solver and **both** minimum and maximum gains `(r_lo, r_hi)` for the raw solver: by `slope_interval`, the endpoint pair is exact across all signs of $t$, whereas minimum-gain-only deduplication can falsely report raw closure on unequal-gain multi-field systems (tested by the 5D cyclic-permutation regression control with gains $(16, 2, 2, 16, 16)$).
+Capping `certify_system` at `max_layers = 3` or `4` on the five-layer positive example returns `existence = undecided`, `sign = certified_positive` (derived at 3 layers), and `raw_stabilization = undecided`, while `max_layers = 5` certifies exact 5-layer closure.
 
 ## 8. Exact arithmetic vs. external lemmas, Lean scope, and checkpoint checklist {#dependencies}
 
@@ -539,7 +543,8 @@ Capping `certify_system` at `max_layers = 3` on the five-layer positive example 
 | Step | Exact arithmetic / finite computation | External mathematical lemma required |
 |---|---|---|
 | Observable basis $B$, matrices $M_e$, metric $P$ | Exact `Fraction` row-span closure, Gaussian elimination, matrix inverse | None |
-| Six-regime dispatch & finite-domain rows | Exact `Fraction` comparisons, residue BFS, Dijkstra on $1/|r_e| \ge 1$ | None |
+| Six-regime rate dispatch & signed-maxima Dijkstra | Exact `Fraction` comparisons and shortest paths on $1/|r_e| \ge 1$ | None |
+| Defining equations for $L$ and $L_H$ (residue-graph BFS) | Exact `Fraction` matrix products, odd-prime residue BFS, linear elimination | Minkowski's theorem: $\ker(\mathrm{GL}_r(\mathbb{Z}_{(\ell)}) \to \mathrm{GL}_r(\mathbb{F}_\ell))$ is torsion-free for odd prime $\ell$ (`thesis-review-62.md#finite`, lines 66–74; Serre, arXiv:1011.0346) |
 | Positive-word reachability in $J_{\mathrm{full}}$ / $H_{\mathrm{fin}}$ (Lemma 3) | Exact finite BFS & matrix powers | Finite subsemigroup of a group is a subgroup (elementary) |
 | Bounded-Slice Lemma (Lemma 2) & Regime 5 zero-slack limit | Finite row-span closure for $L_H, U, L$ | Compactness of $O(P)$ in $\mathrm{GL}_k(\mathbb{R})$; Fourier–Motzkin closedness of polyhedral projection; normalized Haar measure on compact group; vertex permutation of bounded polytope |
 | Neutral saturation $S(P)$ closed rational polyhedrality (Theorem 2) | Exact enumeration of $H_{\mathrm{fin}}$, $I_{\mathrm{red}}$, $E_{\mathrm{red}}$ | Minkowski–Weyl theorem (finite sum of finitely generated rational cones is closed and polyhedral) |
@@ -553,7 +558,7 @@ Capping `certify_system` at `max_layers = 3` on the five-layer positive example 
 
 ### Exact scope of existing Lean files (none modified)
 
-- **`thesis-review-62.lean`**: `RequiredFields.caller_certificate` proves conic-hull inductiveness and guard safety *given* an inductive seed, finite zero-slack orbit, and finite-horizon reachability as hypotheses; `RequiredFields.follow_representative` proves word-representative tracking *given* the edge equations as hypotheses. Neither proves the zero-slack necessity theorem or Minkowski's lemma.
+- **`thesis-review-62.lean`**: `RequiredFields.caller_certificate` (`thesis-review-62.lean:42–51`) proves conic-hull inductiveness and guard safety for an *arbitrary* `orbit : Set V` given successor closure (`orbit_step`) and guard safety (`safe_orbit`) of that set, seed closure (`seed_step`) and safety (`safe_seed`), a positive horizon (`0 < N`), arrival in the seed (`horizon`), and safety of earlier images (`safe_early`). Finiteness of the zero-slack orbit—and hence rational polyhedrality of the generated cone—enters outside Lean. `RequiredFields.follow_representative` proves word-representative tracking *given* the edge equations as hypotheses. Neither proves the zero-slack necessity theorem or Minkowski's lemma.
 - **`thesis-review-63.lean`**: `NeutralFields.saturate` and `NeutralFields.macro_closed` prove the set-level orbit-union action obligations (not closed convex hull polyhedrality); `NeutralFields.slope_interval` proves linear endpoint implication for both signs of $t$. Neither proves the six-regime partition or positive-word reachability.
 - **`thesis-review-64.lean`**: `LiteralUnfolding.derive_sign` proves a supplied positive linear dependence implies $0 \le t$ (not the Farkas converse); `LiteralUnfolding.no_finite_prefix` proves the scalar non-convergence witness $t = -2^{-N}$ for $(x, t) \mapsto (x, 2t)$ with $x \le 1 + t$. Neither formalizes the finite-orbit criterion or neutral transfer.
 

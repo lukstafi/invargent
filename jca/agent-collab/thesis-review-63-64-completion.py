@@ -298,6 +298,15 @@ def verify_review63_gain_regimes():
             allowed, _, _, saturated = SIGNED["neutral_reduction"](maps, rates, factored, primal)
             rows = {(a, F(1), c) for a, c in saturated}
             verify_finite_domain_inductive(allowed, rows, maps, rates, factored)
+            actions = [
+                transpose(tuple(coordinates(mv(m, v), allowed) for v in allowed)) if allowed else ()
+                for m in maps
+            ]
+            verify_positive_word_reachability(actions, rates)
+            assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), -1)])[0] == "typable"
+            assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), -3)])[0] == "neutral guard failure"
+            assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), 0)], [((1, 0), 0)])[0] == "neutral guard failure"
+            assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), 0)], [((0, 0), 1)])[0] == "typable"
         else:
             basis, rows = SIGNED["finite_domain"](b, maps, rates, factored)
             verify_finite_domain_inductive(basis, rows, maps, rates, factored)
@@ -306,11 +315,6 @@ def verify_review63_gain_regimes():
                 for m in maps
             ]
             verify_positive_word_reachability(actions, rates)
-            if label == "all_neutral":
-                assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), -1)])[0] == "typable"
-                assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), -3)])[0] == "neutral guard failure"
-                assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), 0)], [((1, 0), 0)])[0] == "neutral guard failure"
-                assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), 0)], [((0, 0), 1)])[0] == "typable"
             # Confirm all-reset includes both (I, +1) empty-word and (g, 0) rows for negative t.
             if label == "all_reset":
                 assert SIGNED["decide"](metric, fields, guards_in, [((0, 0), -3)])[0] != "typable"
@@ -625,18 +629,29 @@ def bounded_unfolding_check(metric, fields, guards, max_layers=16):
     with_sign.add(t >= 0)
     raw = z3.SolverFor("QF_LRA")
 
-    layer_rows = [(a, c, F(1)) for a, c in factored]
+    # Retain BOTH minimum and maximum gains per (a, c) key: r_min is strongest for t >= 0,
+    # while r_max is strongest for t < 0. By slope_interval, the endpoint pair is exact for
+    # all literal words at that depth across every sign of t.
+    layer_bounds = {}
+    for a, c in factored:
+        layer_bounds[(a, c)] = (F(1), F(1))
+
     existence_depth = None
     sign_depth = None
     raw_depth = None
-    retained = []
 
     for depth in range(max_layers + 1):
-        layer_formula = z3.And(*[atom(a, c, r) for a, c, r in layer_rows])
+        sign_layer_formula = z3.And(*[atom(a, c, r_lo) for (a, c), (r_lo, _) in layer_bounds.items()])
+        raw_atoms = []
+        for (a, c), (r_lo, r_hi) in layer_bounds.items():
+            raw_atoms.append(atom(a, c, r_lo))
+            if r_hi != r_lo:
+                raw_atoms.append(atom(a, c, r_hi))
+        raw_layer_formula = z3.And(*raw_atoms)
 
         if existence_depth is None:
             with_sign.push()
-            with_sign.add(z3.Not(layer_formula))
+            with_sign.add(z3.Not(sign_layer_formula))
             res = with_sign.check()
             with_sign.pop()
             if res == z3.unknown:
@@ -646,7 +661,7 @@ def bounded_unfolding_check(metric, fields, guards, max_layers=16):
 
         if raw_depth is None and depth > 0:
             raw.push()
-            raw.add(z3.Not(layer_formula))
+            raw.add(z3.Not(raw_layer_formula))
             res_raw = raw.check()
             raw.pop()
             if res_raw == z3.unknown:
@@ -659,9 +674,8 @@ def bounded_unfolding_check(metric, fields, guards, max_layers=16):
         if depth == max_layers:
             break
 
-        with_sign.add(layer_formula)
-        raw.add(layer_formula)
-        retained.extend(layer_rows)
+        with_sign.add(sign_layer_formula)
+        raw.add(raw_layer_formula)
 
         if sign_depth is None:
             raw.push()
@@ -676,14 +690,18 @@ def bounded_unfolding_check(metric, fields, guards, max_layers=16):
         if existence_depth is not None and sign_depth is not None and raw_depth is not None:
             break
 
-        next_layer = {}
-        for a, c, r in layer_rows:
+        next_bounds = {}
+        for (a, c), (r_lo, r_hi) in layer_bounds.items():
             for m, rate in zip(maps, rates):
                 key = (mv(transpose(m), a), c)
-                new_r = r * rate
-                if key not in next_layer or new_r < next_layer[key]:
-                    next_layer[key] = new_r
-        layer_rows = [(a, c, r) for (a, c), r in next_layer.items()]
+                cand_lo = r_lo * rate
+                cand_hi = r_hi * rate
+                if key not in next_bounds:
+                    next_bounds[key] = (cand_lo, cand_hi)
+                else:
+                    old_lo, old_hi = next_bounds[key]
+                    next_bounds[key] = (min(old_lo, cand_lo), max(old_hi, cand_hi))
+        layer_bounds = next_bounds
 
     existence_v = (
         ("certified_positive", f"closed with t>=0 at {existence_depth} layers")
@@ -813,7 +831,7 @@ def certify_system(metric, fields, guards, max_layers=16):
 # 4. Five-layer exact identities, floor analysis, closed-form breaker, 45-suite
 # ---------------------------------------------------------------------------
 
-def check_five_layer_identities(w_sign, w_a5, w_b5):
+def check_five_layer_identities(w_sign, w_a5, w_b5, expected_sign_t=F(-29)):
     """Exact Fraction verification of the five-layer sign and closure identities."""
     rt = ((F(3, 5), F(4, 5)), (F(-4, 5), F(3, 5)))
     na, nb = (F(1), F(0)), (F(0), F(1))
@@ -838,9 +856,12 @@ def check_five_layer_identities(w_sign, w_a5, w_b5):
                 acc[j] += F(w) * row[j]
         return tuple(acc)
 
+    expected_sign_t = F(expected_sign_t)
+    if expected_sign_t >= 0:
+        raise CertificateError("expected_sign_t must be strictly negative")
     sign_vec = combine(w_sign, max_depth=2)
-    if sign_vec[:3] != (0, 0, 0) or sign_vec[3] >= 0:
-        raise CertificateError(f"sign identity failed: got {sign_vec}")
+    if sign_vec != (0, 0, 0, expected_sign_t):
+        raise CertificateError(f"sign identity failed: expected (0, 0, 0, {expected_sign_t}), got {sign_vec}")
 
     a5_lhs = tuple(F(140) * x for x in a_rows[5])
     if combine(w_a5, max_depth=4) != a5_lhs:
@@ -850,10 +871,10 @@ def check_five_layer_identities(w_sign, w_a5, w_b5):
     if combine(w_b5, max_depth=4) != b5_lhs:
         raise CertificateError("B_5 closure identity failed")
 
-    # Zero-slack section forced by the positive dependence 5 B_0 + A_1 + B_1 + 5 A_2 = -29 t:
-    # at t = 0 every summand with positive weight must vanish (A_1 = B_0 = B_1 = A_2 = 0).
-    eq_rows = [b_rows[0][:3], a_rows[1][:3], b_rows[1][:3], a_rows[2][:3]]
-    sol = linear_solutions(eq_rows, [0, 0, 0, 0], 3)
+    # Zero-slack section forced by the positive support of w_sign:
+    # at t = 0 every summand with positive weight must vanish.
+    eq_rows = [(a_rows[d] if k == "A" else b_rows[d])[:3] for k, d, w in w_sign if F(w) > 0]
+    sol = linear_solutions(eq_rows, [0] * len(eq_rows), 3)
     assert sol is not None and sol[0] == (0, 0, 0) and sol[1] == []
 
     # Check depth-4 witness (-11, -5, -5, 1) -> u = -6 and its tau-scaled family.
@@ -1307,6 +1328,11 @@ def verify_negative_controls():
         lambda: check_five_layer_identities([("B", 0, 4), ("A", 1, 1), ("B", 1, 1), ("A", 2, 5)], good_a5, good_b5),
         "sign identity failed",
     )
+    # Scaling sign weights by 2 yields -58t rather than the pinned -29t and must be rejected.
+    expect_certificate_error(
+        lambda: check_five_layer_identities([(k, d, 2 * w) for k, d, w in good_sign], good_a5, good_b5),
+        "sign identity failed",
+    )
     expect_certificate_error(
         lambda: check_five_layer_identities(good_sign, [("A", 1, 74), ("B", 1, 135), ("B", 2, 43), ("A", 4, 243)], good_b5),
         "A_5 closure identity failed",
@@ -1381,6 +1407,27 @@ def verify_negative_controls():
         lambda: verify_finite_domain_inductive(basis_r, no_empty_word, maps_r, rates_r, factored_r),
         "do not imply written guard",
     )
+
+    # Control 10: Unequal-gain collision in raw unfolding (Q = I_5, cyclic shift P of order 5,
+    # guard x_0 <= 1 + t, fields P^j with gains 16, 2, 2, 16, 16). Min-gain-only deduplication
+    # would falsely report raw_depth=4, whereas retaining both (r_lo, r_hi) endpoints keeps raw_depth=None
+    # because x = 0, t = -16^-3 passes depths 0..3 and violates the 4-fold identity field (gain 16^4).
+    p5 = tuple(tuple(F(j == (i + 1) % 5) for j in range(5)) for i in range(5))
+    eye5 = identity(5)
+    fields5 = [(mat_pow(p5, j), F(r)) for j, r in enumerate((16, 2, 2, 16, 16))]
+    guard5 = [((F(1), F(0), F(0), F(0), F(0)), F(1))]
+    bnd5 = bounded_unfolding_check(eye5, fields5, guard5, max_layers=6)
+    assert bnd5["existence"][0] == "certified_positive"
+    assert bnd5["raw_depth"] is None, f"expected raw_depth=None, got {bnd5['raw_depth']}"
+    assert bnd5["raw_stabilization"][0] == "undecided"
+    res5 = certify_system(eye5, fields5, guard5, max_layers=6)
+    assert res5["existence"][0] == "certified_positive"
+    assert res5["sign"][0] == "certified_negative"
+    assert res5["raw_stabilization"][0] == "certified_negative"
+    # Direct arithmetic check of x = 0, t = -16^-3 against depths 0..3 and the 4-fold identity field.
+    t_break = -F(1, 16 ** 3)
+    assert F(0) <= F(1) + F(16 ** 3) * t_break  # worst depth-3 gain 16^3 still passes
+    assert F(0) > F(1) + F(16 ** 4) * t_break   # depth-4 gain 16^4 fails (-15 < 0)
 
 
 def main():
