@@ -1718,17 +1718,21 @@ let assert_available_split_cli ~expected_patterns ~fills src =
     List.fold_left (fun acc (sub, by) -> replace_once ~sub ~by acc) spliced fills in
   ignore (infer_source ~check:true filled)
 
-let run_hole_obs_test src =
+let run_hole_obs_stats src =
   Terms.reset_state ();
   Infer.reset_state ();
   let program = Infer.normalize_program
       (InvarGenT.parse (Lexing.from_string src)) in
-  let reports = ref [] and visits = ref 0 in
+  let reports = ref [] and stats = ref HoleObs.empty_obs_stats in
   ignore (Infer.infer_prog ~check:false
             ~on_holes:(fun rs -> reports := rs @ !reports)
-            ~on_hole_obs:(fun n -> visits := !visits + n)
+            ~on_hole_obs:(fun s -> stats := HoleObs.add_obs_stats !stats s)
             (selected_solve []) program);
-  List.sort Holes.compare_reports !reports, !visits
+  List.sort Holes.compare_reports !reports, !stats
+
+let run_hole_obs_test src =
+  let reports, stats = run_hole_obs_stats src in
+  reports, stats.HoleObs.obs_visits
 
 let assert_hole_unavail label substr r =
   match r.Holes.status with
@@ -1739,6 +1743,42 @@ let assert_hole_unavail label substr r =
       (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
          label substr (Format.asprintf "%a" Holes.pr_report r))
 
+let rec series_deltas = function
+  | a :: (b :: _ as rest) -> (b - a) :: series_deltas rest
+  | _ -> []
+
+let assert_linear_series label metric max_step_delta counts =
+  let ds = series_deltas counts in
+  List.iter (fun delta ->
+      assert_bool
+        (Printf.sprintf "%s: non-linear %s increment %d (counts=%s)"
+           label metric delta (String.concat "," (List.map string_of_int counts)))
+        (delta > 0 && delta <= max_step_delta))
+    ds;
+  let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
+  assert_bool
+    (Printf.sprintf "%s: growing %s increments first=%d last=%d (counts=%s)"
+       label metric first_d last_d (String.concat "," (List.map string_of_int counts)))
+    (last_d <= first_d + 20)
+
+let assert_quadratic_series label metric counts =
+  let ds = series_deltas counts in
+  List.iter (fun delta ->
+      assert_bool
+        (Printf.sprintf "%s: non-positive %s increment %d (counts=%s)"
+           label metric delta (String.concat "," (List.map string_of_int counts)))
+        (delta > 0))
+    ds;
+  let dds = series_deltas ds in
+  assert_bool (label ^ ": need at least 3 points for second differences") (dds <> []);
+  let first_dd = List.hd dds in
+  List.iter (fun dd ->
+      assert_bool
+        (Printf.sprintf "%s: expected constant positive %s second difference, got %d (first=%d, counts=%s)"
+           label metric dd first_dd (String.concat "," (List.map string_of_int counts)))
+        (dd > 0 && dd = first_dd))
+    dds
+
 let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_delta mk_src =
   let depths = [4; 8; 12; 16; 20] in
   let counts = List.map (fun d ->
@@ -1748,21 +1788,7 @@ let assert_linear_obs_depths ?(expect_one = true) ~check_reports label max_step_
       check_reports d reports;
       assert_bool (Printf.sprintf "%s: positive visits at depth %d" label d) (visits > 0);
       visits) depths in
-  let rec deltas = function
-    | a :: (b :: _ as rest) -> (b - a) :: deltas rest
-    | _ -> [] in
-  let ds = deltas counts in
-  List.iter (fun delta ->
-      assert_bool
-        (Printf.sprintf "%s: non-linear visit increment %d (counts=%s)"
-           label delta (String.concat "," (List.map string_of_int counts)))
-        (delta > 0 && delta <= max_step_delta))
-    ds;
-  let first_d = List.hd ds and last_d = List.hd (List.rev ds) in
-  assert_bool
-    (Printf.sprintf "%s: growing visit increments first=%d last=%d (counts=%s)"
-       label first_d last_d (String.concat "," (List.map string_of_int counts)))
-    (last_d <= first_d + 20)
+  assert_linear_series label "visit" max_step_delta counts
 
 let rebind_tuples fresh depth inner =
   let rec loop n acc =
@@ -2896,7 +2922,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
       let reports = ref [] and visits = ref 0 in
       ignore (Infer.infer_prog ~check:false
                 ~on_holes:(fun rs -> reports := rs @ !reports)
-                ~on_hole_obs:(fun n -> visits := !visits + n)
+                ~on_hole_obs:(fun s -> visits := !visits + s.HoleObs.obs_visits)
                 (selected_solve []) program);
       assert_equal ~printer:string_of_int 1 (List.length !reports);
       let report = List.hd !reports in
@@ -2915,7 +2941,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
         let reports = ref [] and visits = ref 0 in
         ignore (Infer.infer_prog ~check:false
                   ~on_holes:(fun rs -> reports := rs @ !reports)
-                  ~on_hole_obs:(fun n -> visits := !visits + n)
+                  ~on_hole_obs:(fun s -> visits := !visits + s.HoleObs.obs_visits)
                   (selected_solve []) program);
         List.sort Holes.compare_reports !reports, !visits in
       let mk_g13 g0_rhs items =
@@ -3122,6 +3148,184 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
            let g = fun u -> let (a, _) = ? in at_least ? a\n" in
       assert_equal ~printer:string_of_int 2 (List.length rs);
       assert_hole_unavail "hole component" "unresolved branch" (List.nth rs 1));
+  "#662: nested tuples with a fresh hole per level have linear visits and quadratic coverage ops" >:: (fun () ->
+      let depths = [4; 8; 12; 16; 20] in
+      let wrap_fresh_tuples elem depth =
+        let rec loop n acc =
+          if n <= 0 then acc else loop (n - 1) ("(" ^ elem ^ ", " ^ acc ^ ")") in
+        loop depth "0" in
+      let plain_stats =
+        List.map (fun d ->
+            let src = Printf.sprintf "let f = fun u -> %s\n" (wrap_fresh_tuples "?" d) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"plain nested hole count" ~printer:string_of_int d (List.length rs);
+            List.iter (fun r ->
+                assert_equal ~msg:"plain nested status" Holes.Goal r.Holes.status;
+                assert_equal ~msg:"plain nested requires" ~printer:(String.concat "; ") []
+                  (Holes.atoms_str r.Holes.requires))
+              rs;
+            assert_equal ~msg:"plain lookups" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"plain pass checks" ~printer:string_of_int
+              (d * (d - 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"plain pair checks" ~printer:string_of_int
+              (d * (d - 1)) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"plain inserts" ~printer:string_of_int
+              (d * (d - 1) / 2) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"plain removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"plain coverage ops" ~printer:string_of_int
+              (3 * d * d - 2 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "plain nested fresh holes" "visit" 120
+        (List.map (fun s -> s.HoleObs.obs_visits) plain_stats);
+      assert_quadratic_series "plain nested fresh holes" "coverage_ops"
+        (List.map HoleObs.obs_coverage_ops plain_stats);
+      let constrained_stats =
+        List.map (fun d ->
+            let src =
+              Printf.sprintf
+                "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+                 let f = fun u -> %s\n"
+                (wrap_fresh_tuples "positive ?" d) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"constrained nested hole count" ~printer:string_of_int
+              d (List.length rs);
+            List.iter (check_rebind_goal "constrained nested fresh holes" d) rs;
+            assert_equal ~msg:"constrained lookups" ~printer:string_of_int
+              (d * (d + 3) / 2) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"constrained pass checks" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"constrained pair checks" ~printer:string_of_int
+              (2 * d * d - d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"constrained inserts" ~printer:string_of_int
+              (d * (d + 1) / 2) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"constrained removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"constrained coverage ops" ~printer:string_of_int
+              (4 * d * d + 2 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "constrained nested fresh holes" "visit" 200
+        (List.map (fun s -> s.HoleObs.obs_visits) constrained_stats);
+      assert_quadratic_series "constrained nested fresh holes" "coverage_ops"
+        (List.map HoleObs.obs_coverage_ops constrained_stats);
+      let rebind_fresh_tuples depth =
+        let rec loop n acc =
+          if n <= 0 then acc
+          else loop (n - 1) ("(x, (positive ?, let x = fresh 0 in " ^ acc ^ "))") in
+        Printf.sprintf
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let g = fun u -> let rec fresh = fun _ -> 0 in let x = 0 in %s\n"
+          (loop depth "(positive ?)") in
+      let rebind_stats =
+        List.map (fun d ->
+            let rs, s = run_hole_obs_stats (rebind_fresh_tuples d) in
+            assert_equal ~msg:"rebind nested hole count" ~printer:string_of_int
+              (d + 1) (List.length rs);
+            List.iter (check_rebind_goal "rebind nested fresh holes" d) rs;
+            assert_equal ~msg:"rebind lookups" ~printer:string_of_int
+              (d * d + 4 * d + 1) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"rebind pass checks" ~printer:string_of_int
+              (d * d + 3 * d) s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"rebind pair checks" ~printer:string_of_int
+              (3 * d * d + 3 * d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"rebind inserts" ~printer:string_of_int
+              (d * d + 3 * d) s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"rebind removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"rebind coverage ops" ~printer:string_of_int
+              (7 * d * d + 16 * d + 1) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "rebind nested fresh holes" "visit" 320
+        (List.map (fun s -> s.HoleObs.obs_visits) rebind_stats);
+      assert_quadratic_series "rebind nested fresh holes" "coverage_lookups"
+        (List.map (fun s -> s.HoleObs.obs_coverage_lookups) rebind_stats);
+      assert_quadratic_series "rebind nested fresh holes" "coverage_pass_checks"
+        (List.map (fun s -> s.HoleObs.obs_coverage_pass_checks) rebind_stats);
+      assert_quadratic_series "rebind nested fresh holes" "coverage_pair_checks"
+        (List.map (fun s -> s.HoleObs.obs_coverage_pair_checks) rebind_stats);
+      assert_quadratic_series "rebind nested fresh holes" "coverage_inserts"
+        (List.map (fun s -> s.HoleObs.obs_coverage_inserts) rebind_stats);
+      assert_quadratic_series "rebind nested fresh holes" "coverage_ops"
+        (List.map HoleObs.obs_coverage_ops rebind_stats));
+  "#662: flat tuple of constrained holes isolates quadratic pair checks" >:: (fun () ->
+      let widths = [4; 8; 12; 16; 20] in
+      let flat_stats =
+        List.map (fun d ->
+            let elems = List.init d (fun _ -> "positive ?") in
+            let src =
+              Printf.sprintf
+                "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+                 let f = fun u -> (%s)\n"
+                (String.concat ", " elems) in
+            let rs, s = run_hole_obs_stats src in
+            assert_equal ~msg:"flat tuple hole count" ~printer:string_of_int d (List.length rs);
+            List.iter (check_rebind_goal "flat tuple constrained holes" d) rs;
+            assert_equal ~msg:"flat lookups" ~printer:string_of_int
+              (2 * d) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"flat pass checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"flat pair checks" ~printer:string_of_int
+              (d * d) s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"flat inserts" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"flat removes" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"flat coverage ops" ~printer:string_of_int
+              (d * d + 5 * d) (HoleObs.obs_coverage_ops s);
+            s)
+          widths in
+      assert_linear_series "flat tuple constrained holes" "visit" 160
+        (List.map (fun s -> s.HoleObs.obs_visits) flat_stats);
+      assert_quadratic_series "flat tuple constrained holes" "coverage_pair_checks"
+        (List.map (fun s -> s.HoleObs.obs_coverage_pair_checks) flat_stats));
+  "#662: fixed-hole rebinding tuples keep coverage ops linear" >:: (fun () ->
+      let _, bare_s = run_hole_obs_stats "let f = fun u -> ?\n" in
+      assert_bool "bare hole visits" (bare_s.HoleObs.obs_visits > 0);
+      assert_equal ~msg:"bare hole coverage ops" ~printer:string_of_int
+        0 (HoleObs.obs_coverage_ops bare_s);
+      let _, single_s =
+        run_hole_obs_stats
+          "external let positive : ∀n[0 ≤ n]. Integer n → Bool = \"fun _ -> true\"\n\
+           let f = fun u -> positive ?\n" in
+      assert_equal ~msg:"single attach lookups" ~printer:string_of_int
+        1 single_s.HoleObs.obs_coverage_lookups;
+      assert_equal ~msg:"single attach pass checks" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_pass_checks;
+      assert_equal ~msg:"single attach pair checks" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_pair_checks;
+      assert_equal ~msg:"single attach inserts" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_inserts;
+      assert_equal ~msg:"single attach removes" ~printer:string_of_int
+        0 single_s.HoleObs.obs_coverage_removes;
+      let depths = [4; 8; 12; 16; 20] in
+      let fixed_stats =
+        List.map (fun d ->
+            let rs, s =
+              run_hole_obs_stats (rebind_tuples "let rec fresh = fun _ -> 0" d "(positive ?)") in
+            assert_equal ~msg:"fixed-hole count" ~printer:string_of_int 1 (List.length rs);
+            check_rebind_goal "fixed-hole rebinding" d (List.hd rs);
+            assert_equal ~msg:"fixed-hole lookups" ~printer:string_of_int
+              (d + 1) s.HoleObs.obs_coverage_lookups;
+            assert_equal ~msg:"fixed-hole pass checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pass_checks;
+            assert_equal ~msg:"fixed-hole pair checks" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_pair_checks;
+            assert_equal ~msg:"fixed-hole inserts" ~printer:string_of_int
+              d s.HoleObs.obs_coverage_inserts;
+            assert_equal ~msg:"fixed-hole removes" ~printer:string_of_int
+              s.HoleObs.obs_coverage_inserts s.HoleObs.obs_coverage_removes;
+            assert_equal ~msg:"fixed-hole coverage ops" ~printer:string_of_int
+              (5 * d + 1) (HoleObs.obs_coverage_ops s);
+            s)
+          depths in
+      assert_linear_series "fixed-hole rebinding" "visit" 180
+        (List.map (fun s -> s.HoleObs.obs_visits) fixed_stats);
+      assert_linear_series "fixed-hole rebinding" "coverage_ops" 40
+        (List.map HoleObs.obs_coverage_ops fixed_stats));
   "#543: per-arm replay for match arms and refutable lets" >:: (fun () ->
       let run_reports src = fst (run_hole_obs_test src) in
       let assert_goal_reqs label ~goal ~reqs ?given r =

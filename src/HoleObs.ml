@@ -3,6 +3,46 @@
 open Defs
 open Terms
 
+(** Deterministic work counters reported by {!Make.run_obs_graph}. *)
+type obs_stats = {
+  obs_visits : int;
+  (** Graph node visits across collection and discovery. *)
+  obs_coverage_lookups : int;
+  (** Lookups in [scoped_covered] when filtering attachment targets, one per
+      target checked. *)
+  obs_coverage_pass_checks : int;
+  (** Stored coverage passes compared with [covers] during target filtering. *)
+  obs_coverage_pair_checks : int;
+  (** Inner-attachment and target pairs inspected during coverage insertion. *)
+  obs_coverage_inserts : int;
+  (** Entries inserted into [scoped_covered]. *)
+  obs_coverage_removes : int;
+  (** Entries removed from [scoped_covered] on scope exit. *)
+}
+
+let empty_obs_stats = {
+  obs_visits = 0;
+  obs_coverage_lookups = 0;
+  obs_coverage_pass_checks = 0;
+  obs_coverage_pair_checks = 0;
+  obs_coverage_inserts = 0;
+  obs_coverage_removes = 0;
+}
+
+let add_obs_stats a b = {
+  obs_visits = a.obs_visits + b.obs_visits;
+  obs_coverage_lookups = a.obs_coverage_lookups + b.obs_coverage_lookups;
+  obs_coverage_pass_checks = a.obs_coverage_pass_checks + b.obs_coverage_pass_checks;
+  obs_coverage_pair_checks = a.obs_coverage_pair_checks + b.obs_coverage_pair_checks;
+  obs_coverage_inserts = a.obs_coverage_inserts + b.obs_coverage_inserts;
+  obs_coverage_removes = a.obs_coverage_removes + b.obs_coverage_removes;
+}
+
+let obs_coverage_ops s =
+  s.obs_coverage_lookups + s.obs_coverage_pass_checks
+  + s.obs_coverage_pair_checks + s.obs_coverage_inserts
+  + s.obs_coverage_removes
+
 module Make (Constraint : sig
   type cnstrnt
   val shallow_atoms : formula -> cnstrnt -> formula
@@ -266,6 +306,11 @@ end) = struct
 
   let run_obs_graph ?on_hole_obs recorded root =
     let visits = ref 0 in
+    let coverage_lookups = ref 0 in
+    let coverage_pass_checks = ref 0 in
+    let coverage_pair_checks = ref 0 in
+    let coverage_inserts = ref 0 in
+    let coverage_removes = ref 0 in
     let lam_intern = Hashtbl.create 32 in
     let rec_def_intern = Hashtbl.create 16 in
     let caller_dep_intern = Hashtbl.create 32 in
@@ -1005,8 +1050,11 @@ end) = struct
                 let entries = captured_obs_entries inner.oe_fvs env_for_attach in
                 let targets =
                   List.filter (fun h ->
+                      incr coverage_lookups;
                       let passes = Hashtbl.find_all scoped_covered (oe.oe_id, h.hole_id) in
-                      not (List.exists (covers entries) passes))
+                      not (List.exists (fun collected ->
+                          incr coverage_pass_checks;
+                          covers entries collected) passes))
                     targets in
                 if targets <> [] then begin
                   let env_key = List.map (fun (x, id, _) -> x, id) entries in
@@ -1023,7 +1071,9 @@ end) = struct
                     List.iter (fun (inner_id, inner_lo, inner_hi, collected) ->
                         if inner_id <> oe.oe_id then
                           List.iter (fun h ->
+                              incr coverage_pair_checks;
                               if inner_lo <= h.hole_id && h.hole_id <= inner_hi then begin
+                                incr coverage_inserts;
                                 let key = (inner_id, h.hole_id) in
                                 Hashtbl.add scoped_covered key collected;
                                 added_covered := key :: !added_covered
@@ -1045,7 +1095,11 @@ end) = struct
                   run_attach path (Lazy.force tainted_env) targets)
               per_arm;
             Fun.protect
-              ~finally:(fun () -> List.iter (Hashtbl.remove scoped_covered) !added_covered)
+              ~finally:(fun () ->
+                  List.iter (fun key ->
+                      incr coverage_removes;
+                      Hashtbl.remove scoped_covered key)
+                    !added_covered)
               (fun () -> walk allowed env inner))
       | Oe_arg_scope (known_ids, inner) ->
         let saved = !active_arg_frames in
@@ -1220,5 +1274,14 @@ end) = struct
           List.iter (walk_unapplied_arm false allowed env 1) shadowed_arms)
         batch
     done;
-    Option.iter (fun f -> f !visits) on_hole_obs
+    Option.iter (fun f ->
+        f {
+          obs_visits = !visits;
+          obs_coverage_lookups = !coverage_lookups;
+          obs_coverage_pass_checks = !coverage_pass_checks;
+          obs_coverage_pair_checks = !coverage_pair_checks;
+          obs_coverage_inserts = !coverage_inserts;
+          obs_coverage_removes = !coverage_removes;
+        })
+      on_hole_obs
 end
