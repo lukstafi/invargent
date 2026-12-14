@@ -7050,8 +7050,33 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty test_wf) tests;
   { opened = elim_extypes; packages = pkg_ws; uses = !uses; definitions = !definitions }
 
+type item_kind =
+  | Item_letrec
+  | Item_let_var
+  | Item_let_pat
+
+type item_event =
+  | Item_declarations of Terms.annot_item list
+  | Item_enter of {
+      ordinal : int;
+      name : string;
+      kind : item_kind;
+      loc : Defs.loc;
+      has_written : bool;
+      has_rigid_written : bool;
+      diagnostic_retry : bool;
+    }
+  | Item_done of {
+      ordinal : int;
+      name : string;
+      diagnostic_retry : bool;
+      committed : bool;
+      error : string option;
+    }
+
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
+    ?on_item_event
     ?guard_solver
     ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) solver prog =
@@ -7108,6 +7133,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
           | _ -> ()) items in
     let declarations = program_declarations prog in
+    Option.iter (fun emit -> emit (Item_declarations declarations)) on_item_event;
     record_typ_sorts declarations;
     let on_commit items =
       record_decls items;
@@ -7217,8 +7243,37 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         w_opt <> None || has_written_local e
       | _ -> false in
     let main_driver = driver in
-    let infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi ~diagnostic_retry
+    let infer_one ~ordinal ~driver ~reusable_cycle_schemes ~rigid_without_chi ~diagnostic_retry
         ~on_written_schemes ~on_holes source remaining =
+      let def_meta = match snd source with
+        | LetRecVal (_, x, _, _, _, loc) -> Some (x, Item_letrec, loc)
+        | LetVal (_, PVar (x, _), _, _, loc) -> Some (x, Item_let_var, loc)
+        | LetVal (_, p, _, _, loc) -> Some (item_name_of_pat p, Item_let_pat, loc)
+        | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> None in
+      let wrap_def body = match on_item_event, def_meta with
+        | Some emit, Some (name, kind, loc) ->
+          emit (Item_enter {
+              ordinal;
+              name;
+              kind;
+              loc;
+              has_written = item_has_written source;
+              has_rigid_written = item_has_rigid_written source;
+              diagnostic_retry;
+            });
+          (try
+             body ();
+             emit (Item_done {
+                 ordinal; name; diagnostic_retry; committed = true; error = None;
+               })
+           with exn ->
+             emit (Item_done {
+                 ordinal; name; diagnostic_retry; committed = false;
+                 error = Some (Printexc.to_string exn);
+               });
+             raise exn)
+        | _ -> body () in
+      wrap_def @@ fun () ->
       let committed_items () =
         if driver == main_driver then snd (Proposer.results driver)
         else snd (Proposer.results main_driver) @ snd (Proposer.results driver) in
@@ -8021,11 +8076,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         expr_uses_typed_var !unavailable e
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
         false in
-    let run_item source rest =
+    let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let reusable_cycle_schemes = Proposer.reusable_cycle_schemes active_driver in
       let infer () =
-        infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
+        infer_one ~ordinal ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
           ~diagnostic_retry:false ~on_written_schemes ~on_holes source rest;
         true in
       if not (item_has_rigid_written source) then infer ()
@@ -8047,7 +8102,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if skip_diag_resolve exn then false else (
               let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
               try
-                infer_one ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
+                infer_one ~ordinal ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
                   ~rigid_without_chi:false ~diagnostic_retry:true
                   ~on_written_schemes ~on_holes source rest;
                 true
@@ -8083,7 +8138,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                            ~report:(fun _ _ -> ())
                            () in
                        try
-                         infer_one ~driver:diag_driver ~reusable_cycle_schemes
+                         infer_one ~ordinal ~driver:diag_driver ~reusable_cycle_schemes
                            ~rigid_without_chi:false ~diagnostic_retry:true
                            ~on_written_schemes:(fun vs -> diag_verdicts := !diag_verdicts @ vs)
                            ~on_holes:None source rest;
@@ -8094,7 +8149,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if diag_ok && !diag_verdicts <> [] then
               on_written_schemes !diag_verdicts;
             raise exn) in
-    let rec infer_items = function
+    let rec infer_items ordinal = function
       | [] -> ()
       | source :: rest ->
         let item = snd source in
@@ -8102,7 +8157,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         (* A size limit that escapes the item's search names the item. *)
         let committed =
           not (uses_unavailable item) &&
-          try NumDefs.locate_size_limit name loc (fun () -> run_item source rest)
+          try NumDefs.locate_size_limit name loc (fun () -> run_item ordinal source rest)
           with Not_found ->
             let backtrace = Printexc.get_raw_backtrace () in
             raise (Internal_inference_error (name, loc, backtrace)) in
@@ -8113,7 +8168,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           match on_hole_commit with
           | Some notify when prog_has_holes && struct_item_holes item <> [] -> notify loc
           | _ -> ());
-        infer_items rest in
+        infer_items (ordinal + 1) rest in
     Fun.protect
       ~finally:(fun () ->
           match !hole_saved_state with
@@ -8125,7 +8180,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Defs.deadcode_flag := dc;
             uses_pos_assertions := up)
       (fun () ->
-         infer_items prog;
+         infer_items 0 prog;
          Option.iter raise !pending_rigid_failure);
     if !time_toplevel then
       Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);

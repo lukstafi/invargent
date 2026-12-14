@@ -14,17 +14,62 @@ open Defs
 open Terms
 open Aux
 
-let solve_checked_with ?settings ?on_unreachable_arm
+type normalized_constraint = {
+  nc_q_ops : Defs.quant_ops;
+  nc_prefix : NumQuery.quant_block list;
+  nc_written : (int * Terms.typ * Terms.formula) option;
+  nc_rigid_params : Defs.VarSet.t option;
+  nc_new_ex_types : (int * Defs.loc) list;
+  nc_exty_res_of_chi : (int, int) Hashtbl.t option;
+  nc_pre_simplify : Infer.branch list option;
+  nc_post_simplify : Infer.branch list option;
+  nc_normalize_error : string option;
+  nc_allow_dead : bool;
+  nc_check_only : Defs.loc list;
+}
+
+let solve_checked_with ?settings ?on_unreachable_arm ?on_normalized
     check_only ?written ?rigid_params ~uses_pos_assertions ~new_ex_types ~preserve cn =
-  let q_ops, cn = Infer.prenexize cn in
+  let q_ops, prefix, cn = Infer.prenexize_with_prefix cn in
   (*[* Format.printf "solver: cn=@\n%a@\n%!" Infer.pr_cnstrnt cn; *]*)
   let rigid_inhabs = ref [] in
   let allow_dead =
     Option.map (fun s -> not s.Invargent_search.Settings.nodeadcode) settings in
-  let exty_res_of_chi, brs, arms =
-    Infer.normalize_with_arms ?allow_dead ~rigid_inhabs q_ops cn in
-  (*[* Format.printf "solver: normalized=@\n%a@\n%!" Infer.pr_brs brs; *]*)
-  let brs = Infer.simplify preserve q_ops brs in
+  let allow_dead_eff = Option.value allow_dead ~default:(not !Defs.nodeadcode) in
+  let exty_res_of_chi, pre_brs, arms =
+    try Infer.normalize_with_arms ?allow_dead ~rigid_inhabs q_ops cn
+    with exn ->
+      Option.iter (fun obs ->
+          obs {
+            nc_q_ops = q_ops;
+            nc_prefix = prefix;
+            nc_written = written;
+            nc_rigid_params = rigid_params;
+            nc_new_ex_types = new_ex_types;
+            nc_exty_res_of_chi = None;
+            nc_pre_simplify = None;
+            nc_post_simplify = None;
+            nc_normalize_error = Some (Printexc.to_string exn);
+            nc_allow_dead = allow_dead_eff;
+            nc_check_only = check_only;
+          }) on_normalized;
+      raise exn in
+  (*[* Format.printf "solver: normalized=@\n%a@\n%!" Infer.pr_brs pre_brs; *]*)
+  let brs = Infer.simplify preserve q_ops pre_brs in
+  Option.iter (fun obs ->
+      obs {
+        nc_q_ops = q_ops;
+        nc_prefix = prefix;
+        nc_written = written;
+        nc_rigid_params = rigid_params;
+        nc_new_ex_types = new_ex_types;
+        nc_exty_res_of_chi = Some exty_res_of_chi;
+        nc_pre_simplify = Some pre_brs;
+        nc_post_simplify = Some brs;
+        nc_normalize_error = None;
+        nc_allow_dead = allow_dead_eff;
+        nc_check_only = check_only;
+      }) on_normalized;
   SearchReplays.solve ?settings ~check_only ~arms ?on_unreachable_arm ?written
     ?rigid_params ~rigid_inhabs:!rigid_inhabs ~uses_pos_assertions
     q_ops new_ex_types exty_res_of_chi brs
@@ -36,16 +81,22 @@ let default_check_excluded check_only = solve_checked check_only
 
 let solver = default_check_excluded []
 
-let infer ?(check_excluded = default_check_excluded) ?solver
+let infer ?check_excluded ?solver
     ?(enabled = Strategy.default_enabled) ?(check = !Checker.enabled)
-    ?accept ?on_commit ?on_holes ?on_hole_commit ?(on_written_schemes = Contract.refuse)
+    ?accept ?on_commit ?on_holes ?on_hole_commit ?on_item_event ?on_normalized
+    ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) prog =
+  let check_excluded = match check_excluded, on_normalized with
+    | Some f, _ -> f
+    | None, None -> default_check_excluded
+    | None, Some obs -> fun check_only -> solve_checked_with ~on_normalized:obs check_only in
   let solver = match solver with
     | Some s -> s
     | None -> check_excluded [] in
   let extra_layers =
     if !Cycles.enabled then Cycles.layers () @ extra_layers else extra_layers in
   Infer.infer_prog ~check_excluded ~enabled ~check ?accept ?on_commit ?on_holes ?on_hole_commit
+    ?on_item_event
     ~guard_solver:SearchReplays.guard_solver
     ~on_written_schemes ~extra_layers solver prog
 
@@ -150,6 +201,7 @@ let report_holes ~json ~source ?(on_written_schemes = Contract.refuse)
 let process_file ?(do_sig=false) ?(do_ml=false)
     ?(overwrite_ml=true) ?ml_fname
     ?(verif_ml=true) ?(full_annot=false) ?(holes_json=false)
+    ?on_item_event ?on_normalized
     ?(on_written_schemes = Contract.refuse) ?check fname =
   current_file_name := fname;
   let infer_annot_fun = !Infer.annotating_fun in
@@ -173,7 +225,7 @@ let process_file ?(do_sig=false) ?(do_ml=false)
     | None -> !Checker.enabled
     | Some _ -> false in
   let _, annot =
-    try infer ~check:check_in_driver ~on_written_schemes
+    try infer ~check:check_in_driver ?on_item_event ?on_normalized ~on_written_schemes
           (Infer.normalize_program parsed)
     with exn -> restore_annotations (); raise exn in
   restore_annotations ();
@@ -259,7 +311,7 @@ let set_pow_scaling v =
 let set_lin_thres_scaling v =
   SearchConfig.complexity_scale := `LinThres (2.0, v)
 
-let cli_options () =
+let cli_options ?on_item_event ?on_normalized () =
   let do_ml = ref true
   and overwrite_ml = ref false
   and ml_fname = ref ""
@@ -465,7 +517,8 @@ let cli_options () =
     let ml_fname = if !ml_fname = "" then None else Some !ml_fname in
     process_file fname ~do_sig:!do_sig ~do_ml:!do_ml
       ~overwrite_ml:!overwrite_ml ?ml_fname ~verif_ml:!verif_ml
-      ~full_annot:!full_annot ~holes_json:!holes_json in
+      ~full_annot:!full_annot ~holes_json:!holes_json
+      ?on_item_event ?on_normalized in
   cli, run
 
 let run_cli (cli, run) =

@@ -151,6 +151,11 @@
  (modules GuardProbe)
  (libraries invargent_shared invargent_infer invargent_driver invargent_test_manifest))
 
+(executable
+ (name ShapeProbe)
+ (modules ShapeProbe)
+ (libraries invargent_shared invargent_infer invargent_driver unix))
+
 (rule
  (alias runtest)
  (deps ../bench/test_guard_holes.py ../bench/guard_holes.py ../bench/evaluate.py)
