@@ -237,23 +237,24 @@ def ClientOpen (f n k r : A.V) : Prop :=
   A.le (A.cast 0) r ∧ A.le r f ∧
   A.minLE (A.add (A.add k r) (A.neg n)) (A.add n (A.neg k)) (A.cast 0)
 
-/-- Order `0, 1` (unconditional cut): the flag-0 client admission forces `k₁ = 0`
-    globally, licensing `k₁ = 0` in the opening row `O₁`, while the flag-1
-    client admission leaves `k₂` free (witnessed by `k₂ = 1` at `n = 4`). -/
-theorem two_client_order_01 {f₁ n₁ k₁ r₁ f₂ n₂ k₂ r₂ : A.V} {C₁ C₂ : Prop} :
-    let P := f₁ = A.cast 0 ∧ n₁ = A.cast 4 ∧ ClientAdm A f₁ n₁ k₁ ∧
-             f₂ = A.cast 1 ∧ n₂ = A.cast 4 ∧ ClientAdm A f₂ n₂ k₂
+/-- Order `0, 1` (unconditional cut): only the first client's flag-0 admission
+    is unconditional (`P`); the second client's flag-1 admission `A₂` is guarded
+    by the first opening `O₁`. `P` forces `k₁ = 0` globally, licensing `k₁ = 0`
+    in both `O₁ → A₂` and `O₁ ∧ O₂ → C₂`. -/
+theorem two_client_order_01 {f₁ n₁ k₁ r₁ f₂ n₂ k₂ r₂ : A.V} {C₂ : Prop} :
+    let P := f₁ = A.cast 0 ∧ n₁ = A.cast 4 ∧ ClientAdm A f₁ n₁ k₁
     let O₁ := ClientOpen A f₁ n₁ k₁ r₁
+    let A₂ := f₂ = A.cast 1 ∧ n₂ = A.cast 4 ∧ ClientAdm A f₂ n₂ k₂
     let O₂ := ClientOpen A f₂ n₂ k₂ r₂
-    (P ∧ (O₁ → C₁) ∧ (O₁ ∧ O₂ → C₂)) ↔
-    (P ∧ (O₁ ∧ k₁ = A.cast 0 → C₁) ∧ ((O₁ ∧ O₂) ∧ k₁ = A.cast 0 → C₂)) := by
-  intro P O₁ O₂
-  have force : P → k₁ = A.cast 0 := fun ⟨hf, _, hadm, _, _, _⟩ =>
+    (P ∧ (O₁ → A₂) ∧ (O₁ ∧ O₂ → C₂)) ↔
+    (P ∧ (O₁ ∧ k₁ = A.cast 0 → A₂) ∧ ((O₁ ∧ O₂) ∧ k₁ = A.cast 0 → C₂)) := by
+  intro P O₁ A₂ O₂
+  have force : P → k₁ = A.cast 0 := fun ⟨hf, _, hadm⟩ =>
     flag_zero_key_rational A hf hadm.2.2.2.1 hadm.2.2.2.2.2
   have h := GroundedClients.guarded_cut (P := P) (H := k₁ = A.cast 0)
     (I := Bool)
     (D := fun b => if b then O₁ else O₁ ∧ O₂)
-    (C := fun b => if b then C₁ else C₂) force
+    (C := fun b => if b then A₂ else C₂) force
   simpa [Bool.forall_bool, and_comm, and_left_comm, and_assoc] using h
 
 /-- At flag `1` and width `4`, the key `k = 1` is admitted, so flag `1`

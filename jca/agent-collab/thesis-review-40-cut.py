@@ -189,15 +189,21 @@ def check_two_clients(sort_name, mk_var):
     f1, n1, k1, r1 = map(mk_var, ("f1", "n1", "k1", "r1"))
     f2, n2, k2, r2 = map(mk_var, ("f2", "n2", "k2", "r2"))
 
-    # Order 0, 1: first client (flag 0) forces k1 = 0 unconditionally;
-    # second client (flag 1) keeps k2 free across [0, 4].
-    p_01 = [f1 == 0, n1 == 4, adm(f1, n1, k1), f2 == 1, n2 == 4, adm(f2, n2, k2)]
+    # Order 0, 1: only the first client (flag 0) is unconditional; the second
+    # client's admission A2 (flag 1) is guarded by O1, as in client_rows.
+    p_01 = [f1 == 0, n1 == 4, adm(f1, n1, k1)]
     o1_01 = opening(f1, n1, k1, r1)
+    a2_01 = z3.And(f2 == 1, n2 == 4, adm(f2, n2, k2))
     o2_01 = opening(f2, n2, k2, r2)
     check_entails(p_01, k1 == 0, f"{sort_name}: order 0,1 forces k1 = 0")
-    check_not_entails(p_01, k2 == 0, f"{sort_name}: order 0,1 leaves k2 unfixed")
+    check_not_entails([*p_01, o1_01, a2_01], k2 == 0,
+                      f"{sort_name}: order 0,1 leaves k2 unfixed under O1 ∧ A2")
+    # Outside O1 (e.g. r1 = 1), O1 → A2 holds vacuously even for k2 = 5.
+    check_sat([*p_01, z3.Not(o1_01), z3.Implies(o1_01, a2_01),
+               k1 == 0, r1 == 1, f2 == 1, n2 == 4, k2 == 5],
+              f"{sort_name}: order 0,1 keeps A2 guarded outside O1")
     # Distinct payloads: k1 = 0, k2 = 1 both open cleanly at width 4.
-    check_sat([*p_01, o1_01, o2_01, k1 == 0, k2 == 1, r1 == 0, r2 == 1],
+    check_sat([*p_01, o1_01, a2_01, o2_01, k1 == 0, k2 == 1, r1 == 0, r2 == 1],
               f"{sort_name}: order 0,1 distinct payloads with nonzero k2")
     # Importing k1 = 0 into O1 refutes the second arm n1 <= k1.
     check_unsat([*p_01, o1_01, k1 == 0, n1 <= k1],
