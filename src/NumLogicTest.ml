@@ -830,7 +830,8 @@ let tests = "NumLogic" >::: [
           ]
           (numeric_formula ("j ≤ " ^ min_s ^ " i"));
         (* Integer-variable fractional bounds in both pivot orientations:
-           solve/unsolve yields i + 2M j <= 0 or j + i/(2M) <= 0. *)
+           solve/unsolve yields i + 2M j <= 0 or j + i/(2M) <= 0, and for 2/3
+           the factor 2 cancels a power of two into 3M/2. *)
         check_disjelim "integer 1/2 i <= min_int * j"
           ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
           [
@@ -845,6 +846,20 @@ let tests = "NumLogic" >::: [
             [], numeric_formula ("1/2 j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
           ]
           (numeric_formula ("1/2 j ≤ " ^ min_s ^ " i"));
+        check_disjelim "integer 2/3 i <= min_int * j"
+          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("2/3 i ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
+            [], numeric_formula ("2/3 i ≤ " ^ min_s ^ " j ∧ i ≤ 0");
+          ]
+          (numeric_formula ("2/3 i ≤ " ^ min_s ^ " j"));
+        check_disjelim "integer 2/3 j <= min_int * i"
+          ~target_vs:(VarSet.singleton j) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("2/3 j ≤ " ^ min_s ^ " i ∧ 0 ≤ j");
+            [], numeric_formula ("2/3 j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
+          ]
+          (numeric_formula ("2/3 j ≤ " ^ min_s ^ " i"));
         check_disjelim "integer 1/2 <= min_int * i"
           ~target_vs:(VarSet.singleton i) ~preserve:(VarSet.singleton i)
           [
@@ -869,6 +884,13 @@ let tests = "NumLogic" >::: [
             [], numeric_formula ("1/2 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
           ]
           (numeric_formula ("1/2 ≤ " ^ min_s ^ " x"));
+        check_disjelim "rational 2/3 <= min_int * x"
+          ~target_vs:preserve_x ~preserve:preserve_x
+          [
+            [], numeric_formula ("2/3 ≤ " ^ min_s ^ " x ∧ x ≤ -1");
+            [], numeric_formula ("2/3 ≤ " ^ min_s ^ " x ∧ -1 ≤ x");
+          ]
+          (numeric_formula ("2/3 ≤ " ^ min_s ^ " x"));
         let preserve_xy = vars_of_list [x; y] in
         check_disjelim "rational 1/2 x <= min_int"
           ~target_vs:preserve_x ~preserve:preserve_xy
@@ -935,20 +957,22 @@ let tests = "NumLogic" >::: [
               (implies_cnj (satisfiable_exn rem_frac) frac_eq &&
                implies_cnj (satisfiable_exn frac_eq) rem_frac))
           [false; true];
-        (* Residual fractional equality 1/2 i = min_int * j (keeping i) solves
-           to j = -i/(2M) and stays out of integer substitution without
-           overflowing expand_residual. *)
-        let int_frac_eq = numeric_formula ("1/2 i = " ^ min_s ^ " j") in
-        List.iter (fun apply ->
-            let sb_ifrac, _, rem_ifrac =
-              separate_subst q ~bvs:preserve_mono ~keep:(VarSet.singleton i)
-                ~apply int_frac_eq in
-            assert_bool "separate_subst keeps 1/2 i = min_int * j out of sb"
-              (VarMap.is_empty sb_ifrac);
-            assert_bool "separate_subst preserves 1/2 i = min_int * j"
-              (implies_cnj (satisfiable_exn rem_ifrac) int_frac_eq &&
-               implies_cnj (satisfiable_exn int_frac_eq) rem_ifrac))
-          [false; true];
+        (* Residual fractional equalities 1/2 i = min_int * j and
+           2/3 i = min_int * j (keeping i) stay out of integer substitution
+           without overflowing expand_residual. *)
+        List.iter (fun frac ->
+            let int_frac_eq = numeric_formula (frac ^ " i = " ^ min_s ^ " j") in
+            List.iter (fun apply ->
+                let sb_ifrac, _, rem_ifrac =
+                  separate_subst q ~bvs:preserve_mono ~keep:(VarSet.singleton i)
+                    ~apply int_frac_eq in
+                assert_bool ("separate_subst keeps " ^ frac ^ " i = min_int * j out of sb")
+                  (VarMap.is_empty sb_ifrac);
+                assert_bool ("separate_subst preserves " ^ frac ^ " i = min_int * j")
+                  (implies_cnj (satisfiable_exn rem_ifrac) int_frac_eq &&
+                   implies_cnj (satisfiable_exn int_frac_eq) rem_ifrac))
+              [false; true])
+          ["1/2"; "2/3"];
         (* Coefficients past -min_int stay rejected in both orientations, and
            extremum arms still require single-term fit because expand_w writes
            one side. *)

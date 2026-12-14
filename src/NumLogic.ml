@@ -1050,14 +1050,73 @@ let scale_to_min_int_mag (vars, cst, _ as w) =
   if max_abs =/ !/0 then w
   else mult (min_int_mag // max_abs) w
 
+module RowRayMap = Map.Make (struct
+    type t = (mon * num) list * num
+    let compare (vars1, cst1) (vars2, cst2) =
+      let c = compare_num cst1 cst2 in
+      if c <> 0 then c else compare_comb vars1 vars2
+  end)
+
+type source_scales = ((mon * num) list * num) RowRayMap.t
+
+let empty_source_scales : source_scales = RowRayMap.empty
+
+let row_ray_key (vars, cst, _) =
+  let vars =
+    List.filter (fun (_, k) -> k <>/ !/0) vars
+    |> List.sort (fun (m1, _) (m2, _) -> Coord.compare m1 m2) in
+  match vars with
+  | (_, k) :: _ ->
+    let s = abs_num k in
+    Some (List.map (fun (m, c) -> m, c // s) vars, cst // s)
+  | [] ->
+    if cst =/ !/0 then None
+    else Some ([], if cst >/ !/0 then !/1 else !/(-1))
+
+let add_source_scale ~equ scales (vars, cst, _ as w) =
+  if not (row_fits_atom w) then scales
+  else
+    let add acc (vs, c, _ as row) =
+      match row_ray_key row with
+      | None -> acc
+      | Some key ->
+        if RowRayMap.mem key acc then acc
+        else RowRayMap.add key (vs, c) acc in
+    let scales = add scales (vars, cst, dummy_loc) in
+    if equ then add scales (mult !/(-1) (vars, cst, dummy_loc)) else scales
+
+let add_source_scales_of_atoms ?(charge = ignore) ~cmp_v ~eqs scales atoms =
+  let add_row ~equ acc w =
+    let acc = add_source_scale ~equ acc w in
+    if MonMap.is_empty eqs then acc
+    else
+      try add_source_scale ~equ acc (subst_w ~charge ~cmp_v eqs w)
+      with Projection_limit _ -> acc in
+  List.fold_left (fun acc -> function
+      | Eq_w w -> add_row ~equ:true acc w
+      | Leq_w w -> add_row ~equ:false acc w
+      | Opti_w _ | Subopti_w _ -> acc)
+    scales atoms
+
+let find_source_scale scales (_, _, loc as w) =
+  if RowRayMap.is_empty scales then None
+  else
+    match row_ray_key w with
+    | None -> None
+    | Some key ->
+      match RowRayMap.find_opt key scales with
+      | None -> None
+      | Some (vars, cst) -> Some (vars, cst, loc)
+
 (* Pivoting on a variable with coefficient -min_int turns an inequality such as
-   [i <= min_int * j] into [j + (1 / 2^62) * i <= 0] or [1/2 i <= min_int * j]
-   into [j + i / (2 * 2^62) <= 0], whose denominators exceed [max_int]. Clear
-   denominators when the gcd-normalized row fails to fit; if the row still
-   carries a factor of [-min_int] in a numerator or denominator, rescale its
-   largest magnitude to [-min_int] without rescaling unrelated oversized
-   integers such as [2 * max_int] or [10^20] into fractions. *)
-let atom_norm_row w =
+   [i <= min_int * j] into [j + (1 / 2^62) * i <= 0] or [2/3 i <= min_int * j]
+   into [j + i / (3 * 2^61) <= 0], whose denominators exceed [max_int]. Clear
+   denominators when the gcd-normalized row fails to fit; if it still does not
+   fit, recover a preserved source scale along the same positive ray, or
+   rescale to [-min_int] when a numerator or denominator still carries a factor
+   of [-min_int], without rescaling unrelated oversized integers such as
+   [2 * max_int] or [10^20] into fractions. *)
+let atom_norm_row ?scales w =
   let row = norm_by_gcd w in
   if row_fits_atom row then row
   else
@@ -1067,26 +1126,31 @@ let atom_norm_row w =
     else
       let primitive = norm_by_all_gcd cleared in
       if row_fits_atom primitive then primitive
-      else if has_min_int_factor row then scale_to_min_int_mag row
-      else primitive
+      else
+        match Option.bind scales (fun s -> find_source_scale (Lazy.force s) w) with
+        | Some saved -> saved
+        | None ->
+          if has_min_int_factor row then scale_to_min_int_mag row
+          else primitive
 
-let can_expand_w w = row_fits_atom (atom_norm_row w)
+let can_expand_w ?scales w = row_fits_atom (atom_norm_row ?scales w)
 
-let orient_expandable_eq w =
-  let row = atom_norm_row w in
+let orient_expandable_eq ?scales w =
+  let row = atom_norm_row ?scales w in
   if row_fits_int row then Some w
   else
     let neg = mult !/(-1) w in
-    let neg_row = atom_norm_row neg in
+    let neg_row = atom_norm_row ?scales neg in
     (* Prefer the established orientation of residual equalities. *)
     if row_fits_int neg_row then Some neg
     else if row_fits_rhs row then Some w
     else if row_fits_rhs neg_row then Some neg
-    else if row_fits_atom row then Some w else None
+    else if row_fits_atom row then Some w
+    else if row_fits_atom neg_row then Some neg else None
 
-let expandable_row ~equ w =
-  if equ then orient_expandable_eq w
-  else if can_expand_w w then Some w else None
+let expandable_row ?scales ~equ w =
+  if equ then orient_expandable_eq ?scales w
+  else if can_expand_w ?scales w then Some w else None
 
 (* An extremum arm must fit in a single term. *)
 let can_expand_pair (w1, w2) = can_expand_term w1 && can_expand_term w2
@@ -1197,10 +1261,10 @@ let expand_atom_row equ (_, _, loc as row) =
     else expand_atom_sides row in
   if equ then Eq (left, right, loc) else Leq (left, right, loc)
 
-let expand_atom equ w = expand_atom_row equ (atom_norm_row w)
+let expand_atom ?scales equ w = expand_atom_row equ (atom_norm_row ?scales w)
 
-let expand_atom_opt equ w =
-  map_opt (expandable_row ~equ w) (expand_atom equ)
+let expand_atom_opt ?scales equ w =
+  map_opt (expandable_row ?scales ~equ w) (expand_atom ?scales equ)
 
 (* Internal elimination uses unbounded rationals. A row is already known to
    be contradictory here; attaching printable source terms is optional. *)
@@ -1279,9 +1343,9 @@ let ans_to_num_formula (eqs, ineqs, optis, suboptis) =
   @ List.map expand_opti optis
   @ List.map expand_subopti suboptis
 
-let eqineq_to_num_formula_representable (eqn, ineqn) =
-  map_some (expand_atom_opt true) eqn
-  @ map_some (expand_atom_opt false) ineqn
+let eqineq_to_num_formula_representable ?scales (eqn, ineqn) =
+  map_some (expand_atom_opt ?scales true) eqn
+  @ map_some (expand_atom_opt ?scales false) ineqn
 
 let cnj_to_num_formula (eqn, ineqn, optis, suboptis) =
   List.map (expand_atom true) eqn
@@ -2895,7 +2959,8 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     if c1 <> c2 then (if c1 then 1 else -1)
     else base_cmp v1 v2 in
   let cmp_w = order_rows cmp_v in
-  let eqs, _, _, _ = solve ?charge ~cnj ~cmp_v ~cmp_w q.uni_v in
+  let cnj' = flatten_formula ?charge ~cmp_v cnj in
+  let eqs, _, _, _ = solve ?charge ~cnj' ~cmp_v ~cmp_w q.uni_v in
   let single_eqs, comp_eqs =
     partition_map
       (function
@@ -2968,8 +3033,10 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
     @ varmap_to_assoc oversized in
   let eqs_mon =
     VarMap.fold (fun v w acc -> MonMap.add (V [v]) w acc) eqs MonMap.empty in
+  let scales = lazy (
+    add_source_scales_of_atoms ?charge ~cmp_v ~eqs:eqs_mon empty_source_scales cnj') in
   let expand_residual row =
-    match expand_atom_opt true row with
+    match expand_atom_opt ~scales true row with
     | Some eq -> eq
     | None -> failwith "int_of_big_int" in
   let expand_binding ~fits_int m lc w =
@@ -2995,7 +3062,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
             linear_atom_kind
               (fun () ->
                  if fits_w then w
-                 else atom_norm_row (diff ~cmp_v w ([V [v], !/1], !/0, lc)))
+                 else atom_norm_row ~scales (diff ~cmp_v w ([V [v], !/1], !/0, lc)))
               atom in
         kind, atom) retained in
   let more_comp = map_some (fun (m, (_, _, lc as w)) ->
@@ -3017,7 +3084,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
             else if fits_w' then Linear_eq
             else
               linear_atom_kind
-                (fun () -> atom_norm_row (diff ~cmp_v w' ([m, !/1], !/0, lc)))
+                (fun () -> atom_norm_row ~scales (diff ~cmp_v w' ([m, !/1], !/0, lc)))
                 atom in
           Some (kind, atom)
       else
@@ -3039,7 +3106,7 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
               if w_has_nonlinear row then Nonlinear_eq
               else
                 linear_atom_kind
-                  (fun () -> if fits_integral then integral else atom_norm_row row)
+                  (fun () -> if fits_integral then integral else atom_norm_row ~scales row)
                   atom in
             Some (kind, atom)) comp_eqs in
   let more_pairs = more_single @ more_comp in
@@ -3048,14 +3115,17 @@ let separate_subst_aux ?charge q ~classify ~no_csts ~avoid ~keep ~keep_uni ~bvs 
   if not apply then
     sb, more @ List.filter (function Eq _ -> false | _ -> true) cnj, more_classified
   else
-    let _, ineqn, optis, suboptis = split_flatten ?charge ~cmp_v cnj in
+    let _, ineqn, optis, suboptis = split_formula cnj' in
     let ineqn = List.map (norm_by_lcd % subst_w ?charge ~cmp_v eqs_mon) ineqn in
     let optis = List.map (subst_2w ?charge ~cmp_v eqs_mon) optis in
     let suboptis = List.map (subst_2w ?charge ~cmp_v eqs_mon) suboptis in
     let ineqn = List.filter
         (function [], cst, _ when cst <=/ !/0 -> false | _ -> true)
         ineqn in
-    let phi_num = cnj_to_num_formula ([], ineqn, optis, suboptis) in
+    let phi_num =
+      List.map (expand_atom ~scales false) ineqn
+      @ List.map expand_opti optis
+      @ List.map expand_subopti suboptis in
     sb, more @ phi_num, more_classified
 
 let separate_subst_classified q ?(no_csts = false)

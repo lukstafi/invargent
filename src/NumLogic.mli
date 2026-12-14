@@ -287,16 +287,27 @@ val row_fits_atom : ('a * Num.num) list * Num.num * 'b -> bool
 val row_vars_fit_sides : ('a * Num.num) list * 'b * 'c -> bool
 val row_fits_sides : ('a * Num.num) list * Num.num * 'b -> bool
 
+type source_scales
+val empty_source_scales : source_scales
+val add_source_scales_of_atoms :
+  ?charge:(int -> unit) ->
+  cmp_v:(Defs.var_name -> Defs.var_name -> int) ->
+  eqs:w_subst -> source_scales -> w_atom list -> source_scales
+
 (** Test whether a normalized comparison row fits the source coefficient
     bounds with each monomial and constant placed on either side. *)
-val can_expand_w : ('a * Num.num) list * Num.num * 'b -> bool
+val can_expand_w :
+  ?scales:source_scales Lazy.t ->
+  (mon * Num.num) list * Num.num * 'a -> bool
 val orient_expandable_eq :
-  ('a * Num.num) list * Num.num * 'b ->
-  (('a * Num.num) list * Num.num * 'b) option
+  ?scales:source_scales Lazy.t ->
+  (mon * Num.num) list * Num.num * 'a ->
+  ((mon * Num.num) list * Num.num * 'a) option
 val expandable_row :
+  ?scales:source_scales Lazy.t ->
   equ:bool ->
-  ('a * Num.num) list * Num.num * 'b ->
-  (('a * Num.num) list * Num.num * 'b) option
+  (mon * Num.num) list * Num.num * 'a ->
+  ((mon * Num.num) list * Num.num * 'a) option
 
 (** Test whether each arm fits the source coefficient bounds as a standalone
     term after normalization. *)
@@ -339,9 +350,11 @@ val expand_atom_row :
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 val expand_atom :
+  ?scales:source_scales Lazy.t ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc -> NumDefs.atom
 val expand_atom_opt :
+  ?scales:source_scales Lazy.t ->
   bool ->
   (mon * Num.num) list * Num.num * Defs.loc ->
   NumDefs.atom option
@@ -377,6 +390,7 @@ val ans_to_num_formula :
    ((mon * Num.num) list * Num.num * Defs.loc))
   list -> NumDefs.atom list
 val eqineq_to_num_formula_representable :
+  ?scales:source_scales Lazy.t ->
   ((mon * Num.num) list * Num.num * Defs.loc) list *
   ((mon * Num.num) list * Num.num * Defs.loc) list ->
   NumDefs.atom list
