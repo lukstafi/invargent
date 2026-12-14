@@ -32,9 +32,17 @@ import unittest
 sys.dont_write_bytecode = True
 
 if __package__:
-    from .gen_numbers_test_support import run_gen_numbers, run_gen_numbers_on_raw
+    from .gen_numbers_test_support import (
+        run_gen_numbers,
+        run_gen_numbers_on_raw,
+        run_gen_numbers_on_results,
+    )
 else:
-    from gen_numbers_test_support import run_gen_numbers, run_gen_numbers_on_raw
+    from gen_numbers_test_support import (
+        run_gen_numbers,
+        run_gen_numbers_on_raw,
+        run_gen_numbers_on_results,
+    )
 
 DOC_DIR = Path(__file__).absolute().parent
 ROOT = DOC_DIR.parent.parent
@@ -97,15 +105,40 @@ def _parse_tex_macros(tex_text):
     return dict(re.findall(r"\\newcommand\{\\N([A-Za-z]+)\}\{(.*)\}", tex_text))
 
 
-def _run_gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
+def _run_gen_numbers_on_results(
+    tmp,
+    *,
+    label,
+    results_bytes=None,
+    entry_any_bytes=None,
+    ablation_bytes=None,
+    drop_files=(),
+):
+    return run_gen_numbers_on_results(
+        tmp,
+        results_bytes=results_bytes,
+        entry_any_bytes=entry_any_bytes,
+        ablation_bytes=ablation_bytes,
+        drop_files=drop_files,
+        root_name=f"{label}-root",
+        out_name=f"{label}-out",
+        env=_resource_warning_env(),
+    )
+
+
+def _serialize_csv(header, fieldnames, rows):
     buf = io.StringIO()
     for h in header:
         buf.write("# " + h + "\n")
     writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
     writer.writeheader()
     writer.writerows(rows)
+    return buf.getvalue().encode("utf-8")
+
+
+def _run_gen_numbers_on_rows(tmp, header, fieldnames, rows, *, out_name="out"):
     return _run_gen_numbers_on_raw(
-        tmp, buf.getvalue().encode("utf-8"), out_name=out_name
+        tmp, _serialize_csv(header, fieldnames, rows), out_name=out_name
     )
 
 
@@ -350,7 +383,7 @@ class GenNumbersCliTest(unittest.TestCase):
             results_dir.mkdir()
             for name in ("dsolve.tsv", "liquidhaskell.tsv"):
                 shutil.copy(ROOT / "bench" / name, root / "bench" / name)
-            for name in ("results.csv", "toolchain.txt"):
+            for name in ("results.csv", "entry_any.csv", "ablation.csv", "toolchain.txt"):
                 shutil.copy(ROOT / "bench" / "results" / name, results_dir / name)
             out_dir = Path(tmp) / "out"
             out_dir.mkdir()
@@ -517,6 +550,561 @@ class GenNumbersCliTest(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0, label)
                     self.assertIn("no 'rejection_kind' column", proc.stderr, label)
                     self.assertIn("rerun bench/evaluate.py", proc.stderr, label)
+
+    def test_entry_any_macros_and_fail_closed_validation(self):
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        header, cols, rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "entry_any.csv"
+        )
+        # Committed TeX macros satisfy tier-sum and partition invariants and
+        # agree with direct recomputation from entry_any.csv.
+        self.assertEqual(macros["EntryAnySolvers"], "4")
+        self.assertEqual(macros["EntryAnyChcTimeoutSec"], "60")
+        self.assertEqual(
+            macros["EntryAnySolverNames"],
+            "Spacer, Spacer on the integer reading, Eldarica, and Golem",
+        )
+        self.assertIn("Golem", macros["EntryAnySolverSatBreakdown"])
+        self.assertEqual(int(macros["EntryAnyAllProblems"]), len(rows))
+        self.assertEqual(int(macros["EntryAnyAllProblems"]), int(macros["AllChc"]))
+        for metric in (
+            "Problems", "Differ", "AnswerStops", "UnsatSome",
+            "UnsatAll", "SatChecked", "Undecided",
+        ):
+            self.assertEqual(
+                sum(int(macros[f"EntryAny{tier}{metric}"]) for tier in ("Dsolve", "Gadt", "Sprint")),
+                int(macros[f"EntryAnyAll{metric}"]),
+                metric,
+            )
+        self.assertEqual(
+            int(macros["EntryAnyAllUnsatSome"])
+            + int(macros["EntryAnyAllSatChecked"])
+            + int(macros["EntryAnyAllUndecided"]),
+            int(macros["EntryAnyAllProblems"]),
+        )
+        self.assertEqual(
+            int(macros["EntryAnyAllDiffer"]),
+            sum(r["entries_differ"] == "yes" for r in rows),
+        )
+        self.assertEqual(
+            int(macros["EntryAnyAllUnsatAll"]),
+            sum(
+                all(r["any_" + s] == "unsat" for s in ("spacer", "spacer_int", "eldarica", "golem"))
+                for r in rows
+            ),
+        )
+        self.assertEqual(
+            int(macros["EntryAnyAllSatChecked"]),
+            sum(
+                any(
+                    r["any_" + s] == "sat" and r["any_" + s + "_model"] == "passes"
+                    for s in ("spacer", "spacer_int", "eldarica", "golem")
+                )
+                for r in rows
+            ),
+        )
+        self.assertEqual(
+            int(macros["EntryAnyUnsatConfirmed"]),
+            int(macros["EntryAnyAllUnsatSome"]),
+        )
+        self.assertGreater(int(macros["EntryAnyMainProblems"]), 0)
+        self.assertEqual(
+            int(macros["EntryAnyMainUnsatAll"]),
+            int(macros["EntryAnyMainProblems"]),
+        )
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-entry-any-", dir=_temp_parent()
+        ) as tmp:
+            # 1. Mutation test: changing verdicts and models updates macros
+            #    faithfully; a sat verdict whose model fails is not counted as
+            #    a checked solution, and UnsatAll separates from UnsatSome.
+            mutated = [dict(r) for r in rows]
+            unsat_row = next(r for r in mutated if r["any_spacer"] == "unsat" and r["tier"] == "dsolve")
+            unsat_row["any_spacer"] = "timeout"
+            unsat_row["any_spacer_model"] = ""
+            sat_row = next(r for r in mutated if r["any_spacer"] == "sat" and r["tier"] == "sprint")
+            for s in ("spacer", "spacer_int", "eldarica", "golem"):
+                if sat_row["any_" + s] == "sat":
+                    sat_row["any_" + s + "_model"] = "fails"
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp, label="mutated", entry_any_bytes=_serialize_csv(header, cols, mutated)
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(int(got["EntryAnyAllUnsatSome"]), int(macros["EntryAnyAllUnsatSome"]))
+            self.assertEqual(int(got["EntryAnyAllUnsatAll"]), int(macros["EntryAnyAllUnsatAll"]) - 1)
+            self.assertEqual(int(got["EntryAnyDsolveUnsatAll"]), int(macros["EntryAnyDsolveUnsatAll"]) - 1)
+            self.assertEqual(int(got["EntryAnyAllSatChecked"]), int(macros["EntryAnyAllSatChecked"]) - 1)
+            self.assertEqual(int(got["EntryAnyAllSpacerSat"]), int(macros["EntryAnyAllSpacerSat"]) - 1)
+
+            # 2. Archived schema without golem updates solver count, prose list,
+            #    sat breakdown, and defines EntryAnyAllGolem* as \tbd{}.
+            #    Alternative CHC timeout in `# limits:` propagates to EntryAnyChcTimeoutSec.
+            no_golem_cols = [c for c in cols if "golem" not in c]
+            alt_limit_header = [
+                h.replace("each CHC solver 60 s", "each CHC solver 30 s")
+                for h in header
+            ]
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="no-golem",
+                entry_any_bytes=_serialize_csv(alt_limit_header, no_golem_cols, rows),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got_ng = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got_ng["EntryAnySolvers"], "3")
+            self.assertEqual(got_ng["EntryAnyChcTimeoutSec"], "30")
+            self.assertEqual(
+                got_ng["EntryAnySolverNames"],
+                "Spacer, Spacer on the integer reading, and Eldarica",
+            )
+            self.assertNotIn("Golem", got_ng["EntryAnySolverNames"])
+            self.assertNotIn("Golem", got_ng["EntryAnySolverSatBreakdown"])
+            self.assertEqual(got_ng["EntryAnyAllGolemSat"], r"\tbd{}")
+            self.assertEqual(got_ng["EntryAnyAllGolemUnsat"], r"\tbd{}")
+            self.assertEqual(got_ng["EntryAnyAllGolemUndecided"], r"\tbd{}")
+
+            # 3. Fail-closed negative controls: none writes numbers.tex or tables.tex.
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp, label="missing-file", drop_files=("entry_any.csv",)
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("entry_any.csv is missing", proc.stderr)
+            self.assertEqual(list(out_dir.iterdir()), [])
+
+            def mutate_first(updates):
+                cp = [dict(r) for r in rows]
+                cp[0].update(updates)
+                return _serialize_csv(header, cols, cp)
+
+            no_cmp_header = [h for h in header if not h.startswith("clause_comparison:")]
+            raw_cmp_header = [
+                "clause_comparison: raw" if h.startswith("clause_comparison:") else h
+                for h in header
+            ]
+            bad_cmp_header = [
+                "clause_comparison: bogus" if h.startswith("clause_comparison:") else h
+                for h in header
+            ]
+            dup_cmp_header = header + ["clause_comparison: alpha-normalized"]
+            no_limits_header = [h for h in header if not h.startswith("limits:")]
+            bad_limits_header = [
+                "limits: InvarGenT 180 s per program" if h.startswith("limits:") else h
+                for h in header
+            ]
+
+            bad_cases = [
+                ("missing-clause-cmp", _serialize_csv(no_cmp_header, cols, rows), "clause_comparison is 'raw'"),
+                ("raw-clause-cmp", _serialize_csv(raw_cmp_header, cols, rows), "clause_comparison is 'raw'"),
+                ("unknown-clause-cmp", _serialize_csv(bad_cmp_header, cols, rows), "unknown clause_comparison mode"),
+                ("dup-clause-cmp", _serialize_csv(dup_cmp_header, cols, rows), "duplicate provenance header key 'clause_comparison'"),
+                ("missing-limits", _serialize_csv(no_limits_header, cols, rows), "missing '# limits:' provenance header"),
+                ("bad-limits", _serialize_csv(bad_limits_header, cols, rows), "lacks 'each CHC solver <N> s'"),
+                ("dup-col", _serialize_csv(header, cols + ["entries_differ"], rows), "duplicate CSV columns"),
+                ("missing-col", _serialize_csv(header, [c for c in cols if c != "entries_differ"], rows), "has no column for entries_differ"),
+                ("partial-golem", _serialize_csv(header, [c for c in cols if c != "any_golem_model"], rows), "incomplete golem columns"),
+                ("dup-prog", _serialize_csv(header, cols, rows + [dict(rows[0])]), "duplicate program"),
+                ("bad-differ", mutate_first({"entries_differ": "not compared"}), "invalid entries_differ"),
+                ("bad-export", mutate_first({"any_export": "fails"}), "unsupported any_export"),
+                ("bad-verdict", mutate_first({"any_spacer": "bogus", "any_spacer_model": ""}), "invalid any_spacer"),
+                ("sat-blank-model", mutate_first({"any_spacer": "sat", "any_spacer_model": ""}), "invalid any_spacer_model"),
+                ("unsat-with-model", mutate_first({"any_spacer": "unsat", "any_spacer_model": "passes"}), "unexpected any_spacer_model"),
+                ("truncated-row", _serialize_csv(header, cols, []) + b"foo,sprint\n", "missing 'entries_differ' cell"),
+                ("extra-cell", _serialize_csv(header, cols, []) + (",".join(["x"] * (len(cols) + 1)) + "\n").encode("utf-8"), "extra cells"),
+            ]
+            for label, payload, expected_err in bad_cases:
+                with self.subTest(entry_any_bad=label):
+                    proc, out_dir = _run_gen_numbers_on_results(
+                        tmp, label="bad-" + label, entry_any_bytes=payload
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(expected_err, proc.stderr, label)
+                    self.assertNotIn("Traceback", proc.stderr, label)
+                    self.assertEqual(list(out_dir.iterdir()), [], label)
+
+    def test_ablation_macros_and_fail_closed_validation(self):
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        header, cols, rows = _read_csv_with_header(
+            ROOT / "bench" / "results" / "ablation.csv"
+        )
+        # Committed TeX macros satisfy structural and tier-sum invariants.
+        for tier in ("Dsolve", "Gadt", "Sprint", "All"):
+            self.assertEqual(
+                int(macros[f"Ablation{tier}Ablated"])
+                + int(macros[f"Ablation{tier}DefaultTimeout"])
+                + int(macros[f"Ablation{tier}DefaultKilled"]),
+                int(macros[f"Ablation{tier}Programs"]),
+                tier,
+            )
+            self.assertEqual(
+                int(macros[f"Ablation{tier}Unchanged"])
+                + int(macros[f"Ablation{tier}Changed"]),
+                int(macros[f"Ablation{tier}Ablated"]),
+                tier,
+            )
+            self.assertEqual(
+                int(macros[f"Ablation{tier}AllOffSameAccepted"])
+                + int(macros[f"Ablation{tier}AllOffOtherType"]),
+                int(macros[f"Ablation{tier}AllOffAccepted"]),
+                tier,
+            )
+        for metric in (
+            "Programs", "DefaultTimeout", "DefaultKilled", "Ablated", "DefaultAccepted",
+            "Unchanged", "Changed", "AllOffAccepted", "AllOffSameAccepted",
+            "AllOffOtherType", "AllOffNewlyAccepted", "AllOffTimeout",
+        ):
+            self.assertEqual(
+                sum(int(macros[f"Ablation{tier}{metric}"]) for tier in ("Dsolve", "Gadt", "Sprint")),
+                int(macros[f"AblationAll{metric}"]),
+                metric,
+            )
+        self.assertEqual(int(macros["AblationAllPrograms"]), int(macros["AllPrograms"]))
+        self.assertEqual(
+            int(macros["AblationHwbTimeout"])
+            + int(macros["AblationAllAllOffTimeout"])
+            + int(macros["AblationOtherTimeoutCells"]),
+            int(macros["AblationTimeoutCells"]),
+        )
+        self.assertEqual(
+            int(macros["AblationHwbDsolveRejects"])
+            + int(macros["AblationHwbDsolveTimeout"])
+            + int(macros["AblationHwbDsolveOtherType"]),
+            int(macros["AblationHwbDsolveChanged"]),
+        )
+        self.assertEqual(
+            int(macros["AblationStrategiesReached"])
+            + int(macros["AblationStrategiesUnreached"]),
+            int(macros["AblationStrategies"]),
+        )
+        self.assertEqual(macros["AblationTimeoutSec"], "180")
+        self.assertEqual(macros["AblationRecheckPasses"], "1")
+        self.assertIn("after serial rechecking", macros["AblationUnstableSummary"])
+        self.assertIn("are recorded as timeouts:", macros["AblationTimeoutSummary"])
+        self.assertIn("Serial rechecking rules out", macros["AblationTimeoutCaveat"])
+        expected_rechecked_timeouts = sum(
+            r["strategy"] != "none"
+            and r["outcome"] == "timeout"
+            and r["first_outcome"] == "timeout"
+            for r in rows
+        )
+        self.assertGreater(expected_rechecked_timeouts, 0)
+        self.assertEqual(
+            int(macros["AblationRecheckedTimeoutCells"]),
+            expected_rechecked_timeouts,
+        )
+        self.assertEqual(
+            int(macros["AblationInitialTimeoutCells"]),
+            sum(
+                r["strategy"] != "none"
+                and (
+                    r["first_outcome"] == "timeout"
+                    or (r["first_outcome"] == "" and r["outcome"] == "timeout")
+                )
+                for r in rows
+            ),
+        )
+        self.assertEqual(int(macros["AblationInitialUnstableCells"]), 0)
+        self.assertEqual(int(macros["AblationUnstableCells"]), 0)
+        self.assertEqual(int(macros["AblationKilledCells"]), 0)
+        self.assertEqual(int(macros["AblationNonAbductionOutsideSprintChanged"]), 0)
+        self.assertEqual(int(macros["AblationStrategiesOutsideSprint"]), 2)
+        self.assertEqual(
+            int(macros["AblationStrategiesOutsideSprint"])
+            + int(macros["AblationSprintOnlyStrategies"]),
+            int(macros["AblationStrategiesChanged"]),
+        )
+
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-gen-numbers-ablation-", dir=_temp_parent()
+        ) as tmp:
+            # 1. Pre-recheck ablation.csv (no recheck header, no first_outcome
+            #    column) succeeds, omits serial-recheck wording, and updates
+            #    AblationTimeoutSec from `# limit:`.
+            no_first_cols = [c for c in cols if c != "first_outcome"]
+            pre_recheck_header = [
+                h.replace("InvarGenT 180 s per run", "InvarGenT 600 s per run")
+                for h in header
+                if not h.startswith("recheck ")
+            ]
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="no-first-outcome",
+                ablation_bytes=_serialize_csv(pre_recheck_header, no_first_cols, rows),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got_nf = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(got_nf["AblationTimeoutSec"], "600")
+            self.assertEqual(got_nf["AblationRecheckPasses"], "0")
+            self.assertEqual(got_nf["AblationInitialTimeoutCells"], macros["AblationTimeoutCells"])
+            self.assertEqual(got_nf["AblationTimeoutCells"], macros["AblationTimeoutCells"])
+            self.assertEqual(got_nf["AblationRecheckedTimeoutCells"], "0")
+            self.assertNotIn("after serial rechecking", got_nf["AblationUnstableSummary"])
+            self.assertIn("no serial recheck was run", got_nf["AblationTimeoutSummary"])
+            self.assertNotIn("Serial rechecking", got_nf["AblationTimeoutCaveat"])
+
+            # 2. Isolated timeout transitions: each tested independently so
+            #    swapping AblationInitialTimeoutCells and AblationTimeoutCells fails.
+            unchanged_sprint = [
+                r["program"] for r in rows
+                if r["tier"] == "sprint" and r["strategy"] == "all"
+                and r["outcome"] == "same" and r["baseline"] == "accepts"
+            ]
+            (
+                killed_prog,
+                unstable_final_prog,
+                unstable_rechecked_prog,
+                timeout_resolved_prog,
+                killed_to_timeout_prog,
+            ) = unchanged_sprint[:5]
+
+            timeout_resolved_rows = [dict(r) for r in rows]
+            for r in timeout_resolved_rows:
+                if r["program"] == timeout_resolved_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "timeout"
+                    r["outcome"] = "rejects"
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="timeout-resolved",
+                ablation_bytes=_serialize_csv(header, cols, timeout_resolved_rows),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got_tr = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(
+                int(got_tr["AblationInitialTimeoutCells"]),
+                int(macros["AblationInitialTimeoutCells"]) + 1,
+            )
+            self.assertEqual(
+                int(got_tr["AblationTimeoutCells"]),
+                int(macros["AblationTimeoutCells"]),
+            )
+            self.assertEqual(
+                int(got_tr["AblationRecheckedTimeoutCells"]),
+                int(macros["AblationRecheckedTimeoutCells"]),
+            )
+
+            killed_to_timeout_rows = [dict(r) for r in rows]
+            for r in killed_to_timeout_rows:
+                if r["program"] == killed_to_timeout_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "killed"
+                    r["outcome"] = "timeout"
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp,
+                label="killed-to-timeout",
+                ablation_bytes=_serialize_csv(header, cols, killed_to_timeout_rows),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got_kt = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(
+                int(got_kt["AblationInitialTimeoutCells"]),
+                int(macros["AblationInitialTimeoutCells"]),
+            )
+            self.assertEqual(
+                int(got_kt["AblationTimeoutCells"]),
+                int(macros["AblationTimeoutCells"]) + 1,
+            )
+            self.assertEqual(
+                int(got_kt["AblationRecheckedTimeoutCells"]),
+                int(macros["AblationRecheckedTimeoutCells"]),
+            )
+            self.assertEqual(
+                int(got_kt["AblationHwbTimeout"])
+                + int(got_kt["AblationAllAllOffTimeout"])
+                + int(got_kt["AblationOtherTimeoutCells"]),
+                int(got_kt["AblationTimeoutCells"]),
+            )
+
+            # 3. Mutation test: changing a non-abduction DSolve cell, marking
+            #    default timeout/killed runs, newly accepted default-reject, and
+            #    instability preserved across recheck (unstable -> rejects).
+            mutated = [dict(r) for r in rows]
+            for r in mutated:
+                if r["program"] == "liquid_dotprod" and r["strategy"] == "none":
+                    r["detail"] = "reached: branch_packages"
+            mutated.append({
+                "program": "liquid_dotprod",
+                "tier": "dsolve",
+                "strategy": "branch_packages",
+                "outcome": "rejects",
+                "time": "0.01",
+                "baseline": "accepts",
+                "baseline_time": "0.01",
+                "detail": "",
+                "budget_hints": "",
+                "first_outcome": "",
+                "flags": "",
+                "fixture_sha256": "",
+                "tags": "",
+            })
+            rejected_sprint = next(
+                r["program"] for r in rows
+                if r["tier"] == "sprint" and r["strategy"] == "none" and r["outcome"] == "rejects"
+            )
+            for r in mutated:
+                if r["program"] == killed_prog and r["strategy"] == "all":
+                    r["outcome"] = "killed"
+                elif r["program"] == unstable_final_prog and r["strategy"] == "all":
+                    r["outcome"] = "unstable (timeout, then same)"
+                    r["first_outcome"] = "unstable (timeout, then rejects)"
+                elif r["program"] == unstable_rechecked_prog and r["strategy"] == "all":
+                    r["first_outcome"] = "unstable (timeout, then rejects)"
+                    r["outcome"] = "rejects"
+                elif r["program"] == rejected_sprint and r["strategy"] == "all":
+                    r["outcome"] = "accepts"
+            gadt_unchanged = [
+                r["program"] for r in rows
+                if r["tier"] == "gadt" and r["strategy"] == "all" and r["outcome"] == "same"
+            ]
+            gadt_to, gadt_killed = gadt_unchanged[0], gadt_unchanged[1]
+            mutated = [
+                r for r in mutated
+                if not (r["program"] in (gadt_to, gadt_killed) and r["strategy"] != "none")
+            ]
+            for r in mutated:
+                if r["program"] == gadt_to and r["strategy"] == "none":
+                    r["outcome"] = "timeout"
+                    r["baseline"] = "timeout"
+                    r["detail"] = "reached: unknown"
+                elif r["program"] == gadt_killed and r["strategy"] == "none":
+                    r["outcome"] = "killed"
+                    r["baseline"] = "killed"
+                    r["detail"] = "reached: unknown"
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp, label="mutated", ablation_bytes=_serialize_csv(header, cols, mutated)
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = _parse_tex_macros((out_dir / "numbers.tex").read_text(encoding="utf-8"))
+            self.assertEqual(int(got["AblationNonAbductionOutsideSprintChanged"]), 1)
+            self.assertEqual(int(got["AblationStrategiesOutsideSprint"]), 3)
+            self.assertEqual(int(got["AblationDsolveChanged"]), int(macros["AblationDsolveChanged"]) + 1)
+            self.assertEqual(int(got["AblationMainChanged"]), int(macros["AblationMainChanged"]) + 1)
+            self.assertIn(r"\texttt{liquid\_\allowbreak dotprod}", got["AblationMainChangedList"])
+            self.assertEqual(int(got["AblationGadtDefaultTimeout"]), 1)
+            self.assertEqual(int(got["AblationGadtDefaultKilled"]), 1)
+            self.assertEqual(int(got["AblationGadtAblated"]), int(macros["AblationGadtAblated"]) - 2)
+            # Two cells were initially unstable; one resolved to rejects on recheck.
+            self.assertEqual(int(got["AblationInitialUnstableCells"]), 2)
+            self.assertEqual(int(got["AblationUnstableCells"]), 1)
+            self.assertEqual(int(got["AblationKilledCells"]), 1)
+            # Newly accepted default-reject stays out of AllOffAccepted.
+            self.assertEqual(int(got["AblationSprintAllOffNewlyAccepted"]), 1)
+            self.assertEqual(int(got["AblationAllAllOffNewlyAccepted"]), 1)
+            self.assertEqual(
+                int(got["AblationSprintAllOffAccepted"]),
+                int(macros["AblationSprintAllOffAccepted"]) - 3,
+            )
+            # Killed cell is neither unchanged nor changed; the other 3 mutated Sprint cells changed.
+            self.assertEqual(int(got["AblationSprintChanged"]), int(macros["AblationSprintChanged"]) + 3)
+            self.assertEqual(int(got["AblationSprintUnchanged"]), int(macros["AblationSprintUnchanged"]) - 4)
+
+            # 4. Fail-closed negative controls: none writes numbers.tex or tables.tex.
+            proc, out_dir = _run_gen_numbers_on_results(
+                tmp, label="missing-file", drop_files=("ablation.csv",)
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("ablation.csv is missing", proc.stderr)
+            self.assertEqual(list(out_dir.iterdir()), [])
+
+            no_strat_header = [h for h in header if not h.startswith("strategies:")]
+            no_mode_header = [h for h in header if not h.startswith("ablation_mode:")]
+            dup_mode_header = header + ["ablation_mode: reached"]
+            no_flags_header = [h for h in header if not h.startswith("ablation_flags:")]
+            checked_flags_header = [
+                "ablation_flags: -no_verif -no_ml -reached"
+                if h.startswith("ablation_flags:") else h
+                for h in header
+            ]
+            no_limit_header = [h for h in header if not h.startswith("limit:")]
+            bad_limit_header = [
+                "limit: 4 runs in parallel" if h.startswith("limit:") else h
+                for h in header
+            ]
+            recheck_line = next(h for h in header if h.startswith("recheck "))
+            twice_rechecked_header = header + [recheck_line]
+            no_recheck_header = [h for h in header if not h.startswith("recheck ")]
+            full_mode_header = [
+                "ablation_mode: full" if h.startswith("ablation_mode:") else h
+                for h in header
+            ]
+            no_none_rows = [r for r in rows if not (r["program"] == rows[0]["program"] and r["strategy"] == "none")]
+            no_all_rows = [r for r in rows if not (r["program"] == rows[0]["program"] and r["strategy"] == "all")]
+            missing_reached_cell = [
+                r for r in rows
+                if not (r["program"] == "binary_plus_harder" and r["strategy"] == "fixed_for_retry")
+            ]
+            unknown_reached_missing_cells = [dict(r) for r in rows]
+            for r in unknown_reached_missing_cells:
+                if r["program"] == "liquid_dotprod" and r["strategy"] == "none":
+                    r["detail"] = "reached: unknown"
+            bad_reached = [dict(r) for r in rows]
+            bad_reached[0]["detail"] = "reached: bogus_strategy"
+            bad_prefix = [dict(r) for r in rows]
+            bad_prefix[0]["detail"] = "no prefix"
+            bad_baseline = [dict(r) for r in rows]
+            non_none_idx = next(i for i, r in enumerate(bad_baseline) if r["strategy"] != "none")
+            bad_baseline[non_none_idx]["baseline"] = "rejects" if bad_baseline[non_none_idx]["baseline"] == "accepts" else "accepts"
+            bad_outcome = [dict(r) for r in rows]
+            bad_outcome[non_none_idx]["outcome"] = "mystery"
+            bad_unstable_same = [dict(r) for r in rows]
+            bad_unstable_same[non_none_idx]["outcome"] = "unstable (same, then rejects)"
+            bad_unstable_eq = [dict(r) for r in rows]
+            bad_unstable_eq[non_none_idx]["outcome"] = "unstable (timeout, then timeout)"
+            bad_first = [dict(r) for r in rows]
+            bad_first[non_none_idx]["first_outcome"] = "mystery"
+            bad_strat = [dict(r) for r in rows]
+            bad_strat[non_none_idx]["strategy"] = "bogus_strategy"
+
+            bad_cases = [
+                ("missing-strategies-header", _serialize_csv(no_strat_header, cols, rows), "missing '# strategies:' header"),
+                ("missing-mode-header", _serialize_csv(no_mode_header, cols, rows), "missing '# ablation_mode:' header"),
+                ("dup-mode-header", _serialize_csv(dup_mode_header, cols, rows), "duplicate provenance header key 'ablation_mode'"),
+                ("missing-flags-header", _serialize_csv(no_flags_header, cols, rows), "missing '# ablation_flags:' header"),
+                ("flags-without-no-check", _serialize_csv(checked_flags_header, cols, rows), "must include '-no_check'"),
+                ("missing-limit-header", _serialize_csv(no_limit_header, cols, rows), "missing '# limit:' header"),
+                ("bad-limit-header", _serialize_csv(bad_limit_header, cols, rows), "lacks 'InvarGenT <N> s per run'"),
+                ("twice-rechecked", _serialize_csv(twice_rechecked_header, cols, rows), "found 2 '--recheck' header lines"),
+                ("recheck-header-no-col", _serialize_csv(header, no_first_cols, rows), "'# recheck' header is present without a 'first_outcome' column"),
+                ("first-outcome-no-header", _serialize_csv(no_recheck_header, cols, rows), "'first_outcome' column is present without a '# recheck' header"),
+                ("full-mode-missing-cells", _serialize_csv(full_mode_header, cols, rows), "missing ablation cells for reached strategies"),
+                ("dup-col", _serialize_csv(header, cols + ["outcome"], rows), "duplicate CSV columns"),
+                ("missing-col", _serialize_csv(header, [c for c in cols if c != "outcome"], rows), "has no column for outcome"),
+                ("dup-pair", _serialize_csv(header, cols, rows + [dict(rows[0])]), "duplicate row for strategy"),
+                ("missing-none", _serialize_csv(header, cols, no_none_rows), "has no baseline 'none' row"),
+                ("missing-all", _serialize_csv(header, cols, no_all_rows), "missing its 'all' row"),
+                ("missing-reached-cell", _serialize_csv(header, cols, missing_reached_cell), "missing ablation cells for reached strategies: fixed_for_retry"),
+                ("unknown-reached-missing-cells", _serialize_csv(header, cols, unknown_reached_missing_cells), "missing ablation cells for reached strategies"),
+                ("unknown-reached", _serialize_csv(header, cols, bad_reached), "unknown reached strategies"),
+                ("missing-reached-prefix", _serialize_csv(header, cols, bad_prefix), "lacks 'reached: ' prefix"),
+                ("baseline-mismatch", _serialize_csv(header, cols, bad_baseline), "disagrees with none outcome"),
+                ("bad-outcome", _serialize_csv(header, cols, bad_outcome), "invalid outcome"),
+                ("bad-unstable-same", _serialize_csv(header, cols, bad_unstable_same), "invalid outcome"),
+                ("bad-unstable-equal", _serialize_csv(header, cols, bad_unstable_eq), "invalid outcome"),
+                ("bad-first-outcome", _serialize_csv(header, cols, bad_first), "invalid first_outcome"),
+                ("unknown-strategy", _serialize_csv(header, cols, bad_strat), "unknown strategy"),
+                ("truncated-row", _serialize_csv(header, cols, []) + b"foo,sprint,none\n", "missing 'outcome' cell"),
+            ]
+            for label, payload, expected_err in bad_cases:
+                with self.subTest(ablation_bad=label):
+                    proc, out_dir = _run_gen_numbers_on_results(
+                        tmp, label="bad-" + label, ablation_bytes=payload
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(expected_err, proc.stderr, label)
+                    self.assertNotIn("Traceback", proc.stderr, label)
+                    self.assertEqual(list(out_dir.iterdir()), [], label)
+
+    def test_sec_eval_entry_any_and_ablation_sections_not_pending(self):
+        sec_eval = (DOC_DIR / "sec-eval.tex").read_text(encoding="utf-8")
+        macros = _parse_tex_macros((DOC_DIR / "numbers.tex").read_text(encoding="utf-8"))
+        start = sec_eval.index(r"\paragraph{Without the root preconditions}")
+        end = sec_eval.index(r"\subsection{Threats to validity}")
+        span = sec_eval[start:end]
+        self.assertNotIn(r"\pending", span)
+        used = sorted(set(re.findall(r"\\N([A-Za-z]+)", span)))
+        self.assertTrue(any(m.startswith("EntryAny") for m in used), used)
+        self.assertTrue(any(m.startswith("Ablation") for m in used), used)
+        missing = [m for m in used if m not in macros]
+        self.assertEqual(missing, [], f"Undefined macros in sec-eval.tex: {missing}")
 
 
 class TexPackageListSyncTest(unittest.TestCase):

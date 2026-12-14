@@ -20,7 +20,14 @@ roots = ["«round-17-proof»", "«round-25-marker»", "«round-46-probes»"]
 [[lean_lib]]
 name = "OpeningNotes"
 srcDir = "../jca/agent-collab"
-roots = ["«thesis-review-33»", "«thesis-review-35»", "«thesis-review-39»"]
+roots = [
+  "«thesis-review-33»",
+  "«thesis-review-34»",
+  "«thesis-review-35»",
+  "«thesis-review-36»",
+  "«thesis-review-39»",
+  "«thesis-review-40»",
+]
 
 [[lean_lib]]
 name = "Audit"

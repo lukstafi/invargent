@@ -114,5 +114,12 @@ import InvarGenT.Shared.Evaluate
 import InvarGenT.Shared.Circular
 import InvarGenT.Shared.Failure
 import InvarGenT.Shared.Unique
+import InvarGenT.Shared.Mixed
+import InvarGenT.Shared.Controls
+import InvarGenT.Shared.Chain
+import InvarGenT.Shared.AffineMenu
+import InvarGenT.Uniform.Select
+import InvarGenT.Uniform.Cover
 import InvarGenT.Multi
 import InvarGenT.Progress
+import InvarGenT.GuardCut

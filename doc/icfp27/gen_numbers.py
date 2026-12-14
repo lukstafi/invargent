@@ -7,10 +7,11 @@ that rerunning bench/evaluate.py and then this script refreshes the paper.
     python3 doc/icfp27/gen_numbers.py           # from the repository root
     dune build @paper                        # the same, then the PDF
 
-Inputs: bench/results/results.csv, bench/results/toolchain.txt,
-bench/dsolve.tsv and bench/liquidhaskell.tsv. --results-dir reads the
-first two from another directory. A count with missing measurements stays
-open until the table is rerun.
+Inputs: bench/results/results.csv, bench/results/entry_any.csv,
+bench/results/ablation.csv, bench/results/toolchain.txt, bench/dsolve.tsv and
+bench/liquidhaskell.tsv. --results-dir reads the first four from another
+directory. A count with missing measurements stays open until the table is
+rerun.
 
 Rejection classification boundary: only rows with ``invargent`` in
 ``TABLE_VERDICTS`` (``accepts``, ``checker rejects``, ``rejects``, ``timeout``)
@@ -28,6 +29,51 @@ Reference counts read only the ``expected_type`` cells of accepted rows.
 The closed allowlist is ``yes`` (match), ``no`` (mismatch) and ``no target``
 (missing reference). A missing or unknown verdict on an accepted row fails
 before either TeX output is written.
+
+Unconstrained-entry boundary (``entry_any.csv``): reads leading provenance
+headers (``# clause_comparison:`` and ``# limits:``) and structured CSV
+columns (``program``, ``tier``, ``entries_differ``, ``any_export``,
+``answer_solves``, ``answer_solves_int``, ``any_expected``, and per-solver
+``<s>``, ``<s>_model``, ``any_<s>``, ``any_<s>_model`` for the required solvers
+and optional ``golem``); free-text columns such as ``root_preconditions`` and
+``any_export_note`` are deliberately not scanned. Following
+``bench/evaluate.py``'s ``entry_any_clause_comparison`` rule, a missing
+``clause_comparison`` header defaults to ``"raw"`` and duplicate or unknown
+values fail closed; because the paper reports differences up to bound-variable
+renaming, ``clause_comparison`` must be ``"alpha-normalized"``. The single
+``# limits:`` line must record ``each CHC solver <N> s`` so the paper's solver
+limit macro matches the table. Closed allowlists require ``tier`` in ``TIERS``,
+``entries_differ`` in ``{"yes", "no"}``, ``any_export`` equal to ``"ok"``,
+answer-check cells in ``{"passes", "fails", "undecided"}``, ``any_expected`` in
+``{"sat", "unsat", ""}``, solver verdicts in ``RAN``, and model-check cells in
+``{"passes", "fails", "undecided"}`` on ``sat`` rows and blank otherwise.
+Missing or duplicate headers or columns, malformed rows, or out-of-set values
+fail closed before writing either TeX file.
+
+Ablation boundary (``ablation.csv``): reads the single leading
+``# strategies: ...``, ``# ablation_mode: ...``, ``# ablation_flags: ...``, and
+``# limit: ...`` provenance lines, counts any ``# recheck ...:`` provenance
+lines, and reads structured CSV columns (``program``, ``tier``, ``strategy``,
+``outcome``, ``baseline``, ``detail`` on ``none`` rows for its ``reached: ``
+prefix only, and ``first_outcome`` when one serial recheck is recorded);
+free-text diagnostic ``detail`` on non-``none`` rows and ``budget_hints`` are
+deliberately not scanned. ``# ablation_flags:`` must include ``-no_check``,
+``# limit:`` must record ``InvarGenT <N> s per run``, and at most one serial
+``--recheck`` pass is accepted (0 recheck headers requires ``first_outcome`` to
+be absent; 1 recheck header requires ``first_outcome`` to be present; 2 or more
+recheck headers fail closed because overwriting ``first_outcome`` loses initial
+outcomes). Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode``
+in ``{"reached", "full"}``, unique ``(program, strategy)`` rows, a ``none``
+baseline row for every program, a row for every reached strategy (or every
+registered strategy when ``reached`` is ``unknown`` or ``ablation_mode`` is
+``full``) plus ``all`` for every ablated program, ``none`` outcomes in
+``ABLATION_BASE_OUTCOMES``, non-``none`` outcomes in ``ABLATION_ATOM_OUTCOMES``
+or ``unstable (<first>, then <second>)`` (or bare ``unstable``),
+``first_outcome`` (when present) blank, ``not run``, or a valid cell outcome,
+and every reached or non-``none`` strategy in the header registry (plus
+``no_cycles`` and ``all``). Missing or duplicate headers or columns,
+malformed rows, or out-of-set values fail closed before writing either TeX
+file.
 """
 import argparse
 import csv
@@ -42,6 +88,12 @@ TIER_NAMES = {"dsolve": "DSolve", "gadt": "GADT", "sprint": "Sprint", "all": "Al
 SOLVERS = ["spacer", "spacer_int", "eldarica"]
 SOLVER_NAMES = {"spacer": "Spacer", "spacer_int": "Spacer (Int)",
                 "eldarica": "Eldarica", "golem": "Golem"}
+SOLVER_PROSE_NAMES = {
+    "spacer": "Spacer",
+    "spacer_int": "Spacer on the integer reading",
+    "eldarica": "Eldarica",
+    "golem": "Golem",
+}
 # The rows of Table 1 of the Liquid Types paper, in its order.
 MAIN = ["liquid_dotprod", "liquid_bcopy", "liquid_bsearch", "liquid_queen",
         "liquid_isort", "liquid_tower", "liquid_matmult", "liquid_heapsort",
@@ -55,6 +107,440 @@ TABLE_VERDICTS = {
 }
 REJECTION_KINDS = frozenset({"value_restriction", "parse_error", "search_failure"})
 REFERENCE_VERDICTS = frozenset({"yes", "no", "no target"})
+# A solver that ran has one of these verdicts; any other cell says why it
+# did not run.
+RAN = ("sat", "unsat", "unknown", "timeout", "error")
+RAN_SET = frozenset(RAN)
+CHECK_VERDICTS = frozenset({"passes", "fails", "undecided"})
+ENTRY_EXPECTED_VERDICTS = frozenset({"sat", "unsat", ""})
+ABLATION_BASE_OUTCOMES = frozenset({"accepts", "rejects", "timeout", "killed"})
+ABLATION_ATOM_OUTCOMES = frozenset({
+    "same", "accepts", "rejects", "other type", "timeout", "killed"
+})
+ABLATION_UNSTABLE_RE = re.compile(r"^unstable \(([^,]+), then ([^)]+)\)$")
+ABLATION_MODES = frozenset({"reached", "full"})
+ENTRY_CHC_LIMIT_RE = re.compile(r"(?:^|, )each CHC solver ([0-9]+) s(?:, |$)")
+ABLATION_LIMIT_RE = re.compile(r"^InvarGenT ([0-9]+) s per run(?:, |$)")
+ABLATION_RECHECK_RE = re.compile(r"^recheck\b[^:]*:")
+ABDUCTION_STRATEGIES = (
+    "unsplit_retry",
+    "fixed_for_retry",
+    "keep_discarded_retry",
+    "hidden_witness_bounds",
+)
+HIGHLIGHT_STRATEGIES = (
+    "hidden_witness_bounds",
+    "fixed_for_retry",
+    "unsplit_retry",
+    "keep_discarded_retry",
+    "guard_erasure",
+    "recover_caller",
+    "call_inputs",
+)
+NO_CYCLES_VARIANT = "no_cycles"
+
+
+def is_unstable_outcome(value):
+    if value == "unstable":
+        return True
+    m = ABLATION_UNSTABLE_RE.match(value)
+    if not m:
+        return False
+    first, second = m.group(1), m.group(2)
+    return (
+        first in ABLATION_ATOM_OUTCOMES
+        and second in ABLATION_ATOM_OUTCOMES
+        and first != "same"
+        and first != second
+    )
+
+
+def is_valid_ablation_cell_outcome(value):
+    return value in ABLATION_ATOM_OUTCOMES or is_unstable_outcome(value)
+
+
+def is_valid_ablation_first_outcome(value):
+    return value in ("", "not run") or is_valid_ablation_cell_outcome(value)
+
+
+def read_csv_table(csv_path, label):
+    """Read a CSV file with optional leading `#` provenance comments.
+
+    Returns (header_lines, fieldnames, rows), failing closed on duplicate
+    columns or rows with extra cells.
+    """
+    header = []
+    with open(csv_path, encoding="utf-8", newline="") as f:
+        lines = iter(f)
+        first = None
+        for line in lines:
+            if line.startswith("#"):
+                header.append(line[1:].strip())
+            else:
+                first = line
+                break
+        if first is not None:
+            reader = csv.DictReader(itertools.chain([first], lines))
+            fieldnames = list(reader.fieldnames or [])
+            rows = list(reader)
+        else:
+            fieldnames, rows = [], []
+    seen_fields = set()
+    dup_fields = []
+    for col in fieldnames:
+        if col in seen_fields and col not in dup_fields:
+            dup_fields.append(col)
+        seen_fields.add(col)
+    if dup_fields:
+        raise ValueError(
+            "%s has duplicate CSV columns: %s" % (label, ", ".join(dup_fields))
+        )
+    for idx, row in enumerate(rows, start=1):
+        if None in row:
+            raise ValueError(
+                "%s row %d (%s): malformed CSV row (extra cells)"
+                % (label, idx, row.get("program", "?"))
+            )
+    return header, fieldnames, rows
+
+
+def parse_header_meta(header, keys, label):
+    """Extract `key: value` provenance entries for `keys`, rejecting duplicates."""
+    meta = {}
+    for line in header:
+        if ":" not in line:
+            continue
+        key, val = line.split(":", 1)
+        key = key.strip()
+        if key not in keys:
+            continue
+        if key in meta:
+            raise ValueError(
+                "%s: duplicate provenance header key %r" % (label, key)
+            )
+        meta[key] = val.strip()
+    return meta
+
+
+def entry_any_clause_comparison(header):
+    """Match bench/evaluate.py's clause_comparison semantics on entry_any.csv."""
+    meta = parse_header_meta(header, frozenset({"clause_comparison"}), "entry_any.csv")
+    mode = meta.get("clause_comparison", "raw")
+    if mode not in ("alpha-normalized", "raw"):
+        raise ValueError(
+            "entry_any.csv: unknown clause_comparison mode %r" % mode
+        )
+    return mode
+
+
+def join_prose(items):
+    if len(items) <= 1:
+        return "".join(items)
+    if len(items) == 2:
+        return "%s and %s" % (items[0], items[1])
+    return "%s, and %s" % (", ".join(items[:-1]), items[-1])
+
+
+def reading_suffix(solver):
+    return "" if solver == "spacer" else "_int"
+
+
+def load_entry_any(csv_path):
+    """Load and validate bench/results/entry_any.csv."""
+    if not os.path.isfile(csv_path):
+        raise ValueError("entry_any.csv is missing at %s" % csv_path)
+    header, fieldnames, rows = read_csv_table(csv_path, "entry_any.csv")
+    cmp_mode = entry_any_clause_comparison(header)
+    if cmp_mode != "alpha-normalized":
+        raise ValueError(
+            "entry_any.csv: clause_comparison is %r (expected 'alpha-normalized'; "
+            "rerun bench/evaluate.py --entry any)" % cmp_mode
+        )
+    meta = parse_header_meta(header, frozenset({"limits"}), "entry_any.csv")
+    limits_val = meta.get("limits")
+    if not limits_val:
+        raise ValueError("entry_any.csv: missing '# limits:' provenance header")
+    limit_match = ENTRY_CHC_LIMIT_RE.search(limits_val)
+    if not limit_match:
+        raise ValueError(
+            "entry_any.csv: '# limits:' header lacks 'each CHC solver <N> s': %r"
+            % limits_val
+        )
+    chc_timeout_sec = int(limit_match.group(1))
+    golem_cols = ("golem", "golem_model", "any_golem", "any_golem_model")
+    present_golem = [c for c in golem_cols if c in fieldnames]
+    if present_golem and len(present_golem) != len(golem_cols):
+        missing_golem = [c for c in golem_cols if c not in fieldnames]
+        raise ValueError(
+            "entry_any.csv has incomplete golem columns (missing: %s)"
+            % ", ".join(missing_golem)
+        )
+    entry_solvers = SOLVERS + (["golem"] if present_golem else [])
+    required = [
+        "program", "tier", "entries_differ", "any_export",
+        "answer_solves", "answer_solves_int", "any_expected",
+    ]
+    for s in entry_solvers:
+        required.extend([s, s + "_model", "any_" + s, "any_" + s + "_model"])
+    missing = [c for c in required if c not in fieldnames]
+    if missing:
+        raise ValueError(
+            "entry_any.csv has no column for %s: rerun bench/evaluate.py --entry any"
+            % ", ".join(missing)
+        )
+    seen_programs = set()
+    for idx, r in enumerate(rows, start=1):
+        for col in required:
+            if r.get(col) is None:
+                raise ValueError(
+                    "entry_any.csv row %d (%s): malformed CSV row (missing %r cell)"
+                    % (idx, r.get("program", "?"), col)
+                )
+        prog = r["program"]
+        if not prog:
+            raise ValueError("entry_any.csv row %d: blank program name" % idx)
+        if prog in seen_programs:
+            raise ValueError("entry_any.csv: duplicate program %r" % prog)
+        seen_programs.add(prog)
+        if r["tier"] not in TIERS:
+            raise ValueError(
+                "entry_any.csv %s: invalid tier %r" % (prog, r["tier"])
+            )
+        if r["entries_differ"] not in ("yes", "no"):
+            raise ValueError(
+                "entry_any.csv %s: invalid entries_differ %r (expected 'yes' or 'no')"
+                % (prog, r["entries_differ"])
+            )
+        if r["any_export"] != "ok":
+            raise ValueError(
+                "entry_any.csv %s: unsupported any_export %r (expected 'ok')"
+                % (prog, r["any_export"])
+            )
+        for col in ("answer_solves", "answer_solves_int"):
+            if r[col] not in CHECK_VERDICTS:
+                raise ValueError(
+                    "entry_any.csv %s: invalid %s %r" % (prog, col, r[col])
+                )
+        if r["any_expected"] not in ENTRY_EXPECTED_VERDICTS:
+            raise ValueError(
+                "entry_any.csv %s: invalid any_expected %r"
+                % (prog, r["any_expected"])
+            )
+        for s in entry_solvers:
+            for verdict_col, model_col in ((s, s + "_model"), ("any_" + s, "any_" + s + "_model")):
+                v = r[verdict_col]
+                m = r[model_col]
+                if v not in RAN_SET:
+                    raise ValueError(
+                        "entry_any.csv %s: invalid %s %r" % (prog, verdict_col, v)
+                    )
+                if v == "sat":
+                    if m not in CHECK_VERDICTS:
+                        raise ValueError(
+                            "entry_any.csv %s: invalid %s %r for sat verdict"
+                            % (prog, model_col, m)
+                        )
+                elif m != "":
+                    raise ValueError(
+                        "entry_any.csv %s: unexpected %s %r for %s=%r"
+                        % (prog, model_col, m, verdict_col, v)
+                    )
+    return entry_solvers, rows, chc_timeout_sec
+
+
+def load_ablation(csv_path):
+    """Load and validate bench/results/ablation.csv."""
+    if not os.path.isfile(csv_path):
+        raise ValueError("ablation.csv is missing at %s" % csv_path)
+    header, fieldnames, rows = read_csv_table(csv_path, "ablation.csv")
+    meta = parse_header_meta(
+        header,
+        frozenset({"strategies", "ablation_mode", "ablation_flags", "limit"}),
+        "ablation.csv",
+    )
+    if "strategies" not in meta:
+        raise ValueError("ablation.csv: missing '# strategies:' header line")
+    recorded_strats = [
+        s.strip() for s in meta["strategies"].split(",") if s.strip()
+    ]
+    if not recorded_strats:
+        raise ValueError("ablation.csv: empty '# strategies:' header line")
+    if len(set(recorded_strats)) != len(recorded_strats):
+        raise ValueError("ablation.csv: duplicate strategy names in '# strategies:' header")
+    recorded_set = set(recorded_strats)
+    missing_highlights = [s for s in HIGHLIGHT_STRATEGIES if s not in recorded_set]
+    if missing_highlights:
+        raise ValueError(
+            "ablation.csv: '# strategies:' header is missing expected strategies: %s"
+            % ", ".join(missing_highlights)
+        )
+    if "ablation_mode" not in meta:
+        raise ValueError("ablation.csv: missing '# ablation_mode:' header line")
+    ablation_mode = meta["ablation_mode"]
+    if ablation_mode not in ABLATION_MODES:
+        raise ValueError(
+            "ablation.csv: invalid '# ablation_mode:' %r (expected one of %s)"
+            % (ablation_mode, ", ".join(sorted(ABLATION_MODES)))
+        )
+    if "ablation_flags" not in meta:
+        raise ValueError("ablation.csv: missing '# ablation_flags:' header line")
+    ablation_flags = meta["ablation_flags"].split()
+    if "-no_check" not in ablation_flags:
+        raise ValueError(
+            "ablation.csv: '# ablation_flags:' must include '-no_check' (got %r)"
+            % meta["ablation_flags"]
+        )
+    if "limit" not in meta:
+        raise ValueError("ablation.csv: missing '# limit:' header line")
+    limit_match = ABLATION_LIMIT_RE.match(meta["limit"])
+    if not limit_match:
+        raise ValueError(
+            "ablation.csv: '# limit:' header lacks 'InvarGenT <N> s per run': %r"
+            % meta["limit"]
+        )
+    ablation_timeout_sec = int(limit_match.group(1))
+    recheck_count = sum(bool(ABLATION_RECHECK_RE.match(h)) for h in header)
+    if recheck_count > 1:
+        raise ValueError(
+            "ablation.csv: found %d '--recheck' header lines; at most 1 serial "
+            "recheck is supported so initial outcomes stay recoverable"
+            % recheck_count
+        )
+    required = ["program", "tier", "strategy", "outcome", "baseline", "detail"]
+    missing = [c for c in required if c not in fieldnames]
+    if missing:
+        raise ValueError(
+            "ablation.csv has no column for %s: rerun bench/evaluate.py --ablation"
+            % ", ".join(missing)
+        )
+    has_first_outcome = "first_outcome" in fieldnames
+    if recheck_count == 1 and not has_first_outcome:
+        raise ValueError(
+            "ablation.csv: '# recheck' header is present without a 'first_outcome' column"
+        )
+    if recheck_count == 0 and has_first_outcome:
+        raise ValueError(
+            "ablation.csv: 'first_outcome' column is present without a '# recheck' header"
+        )
+    checked_cols = required + (["first_outcome"] if has_first_outcome else [])
+    allowed_strategies = recorded_set | {NO_CYCLES_VARIANT, "all"}
+    seen_pairs = set()
+    base = {}
+    cells = {}
+    tier_of = {}
+    for idx, r in enumerate(rows, start=1):
+        for col in checked_cols:
+            if r.get(col) is None:
+                raise ValueError(
+                    "ablation.csv row %d (%s): malformed CSV row (missing %r cell)"
+                    % (idx, r.get("program", "?"), col)
+                )
+        prog = r["program"]
+        strat = r["strategy"]
+        if not prog:
+            raise ValueError("ablation.csv row %d: blank program name" % idx)
+        if r["tier"] not in TIERS:
+            raise ValueError("ablation.csv %s: invalid tier %r" % (prog, r["tier"]))
+        if prog in tier_of and tier_of[prog] != r["tier"]:
+            raise ValueError(
+                "ablation.csv %s: conflicting tiers %r and %r"
+                % (prog, tier_of[prog], r["tier"])
+            )
+        tier_of[prog] = r["tier"]
+        pair = (prog, strat)
+        if pair in seen_pairs:
+            raise ValueError(
+                "ablation.csv %s: duplicate row for strategy %r" % (prog, strat)
+            )
+        seen_pairs.add(pair)
+        first_outcome = r["first_outcome"] if has_first_outcome else ""
+        if not is_valid_ablation_first_outcome(first_outcome):
+            raise ValueError(
+                "ablation.csv %s (%s): invalid first_outcome %r"
+                % (prog, strat, first_outcome)
+            )
+        if strat == "none":
+            if r["outcome"] not in ABLATION_BASE_OUTCOMES:
+                raise ValueError(
+                    "ablation.csv %s: invalid baseline outcome %r" % (prog, r["outcome"])
+                )
+            if r["baseline"] != r["outcome"]:
+                raise ValueError(
+                    "ablation.csv %s: baseline %r disagrees with none outcome %r"
+                    % (prog, r["baseline"], r["outcome"])
+                )
+            detail = r["detail"]
+            if not detail.startswith("reached: "):
+                raise ValueError(
+                    "ablation.csv %s: none row detail %r lacks 'reached: ' prefix"
+                    % (prog, detail)
+                )
+            raw_reached = detail[len("reached: "):]
+            if raw_reached == "unknown":
+                reached_list = None
+            else:
+                reached_list = [s for s in raw_reached.split(",") if s]
+                unknown_reached = [s for s in reached_list if s not in recorded_set]
+                if unknown_reached:
+                    raise ValueError(
+                        "ablation.csv %s: unknown reached strategies %s"
+                        % (prog, ", ".join(unknown_reached))
+                    )
+            base[prog] = {
+                "tier": r["tier"],
+                "outcome": r["outcome"],
+                "reached": reached_list,
+            }
+        else:
+            if strat not in allowed_strategies:
+                raise ValueError(
+                    "ablation.csv %s: unknown strategy %r" % (prog, strat)
+                )
+            if not is_valid_ablation_cell_outcome(r["outcome"]):
+                raise ValueError(
+                    "ablation.csv %s (%s): invalid outcome %r"
+                    % (prog, strat, r["outcome"])
+                )
+            if r["baseline"] not in ABLATION_BASE_OUTCOMES:
+                raise ValueError(
+                    "ablation.csv %s (%s): invalid baseline %r"
+                    % (prog, strat, r["baseline"])
+                )
+            cells[pair] = {
+                "tier": r["tier"],
+                "outcome": r["outcome"],
+                "baseline": r["baseline"],
+                "first_outcome": first_outcome,
+            }
+    for (prog, strat), cell in cells.items():
+        if prog not in base:
+            raise ValueError(
+                "ablation.csv %s: strategy row %r has no baseline 'none' row"
+                % (prog, strat)
+            )
+        if cell["baseline"] != base[prog]["outcome"]:
+            raise ValueError(
+                "ablation.csv %s (%s): baseline %r disagrees with none outcome %r"
+                % (prog, strat, cell["baseline"], base[prog]["outcome"])
+            )
+    for prog, b in base.items():
+        if b["outcome"] in ("timeout", "killed"):
+            continue
+        expected_strats = (
+            recorded_strats if (ablation_mode == "full" or b["reached"] is None)
+            else b["reached"]
+        )
+        missing_strats = [s for s in expected_strats if (prog, s) not in cells]
+        if missing_strats:
+            raise ValueError(
+                "ablation.csv %s: missing ablation cells for reached strategies: %s"
+                % (prog, ", ".join(missing_strats))
+            )
+        if (prog, "all") not in cells:
+            raise ValueError(
+                "ablation.csv %s: ablated program is missing its 'all' row" % prog
+            )
+    return recorded_strats, base, cells, ablation_timeout_sec, recheck_count
 
 
 def rejection_kind(row):
@@ -119,10 +605,11 @@ def main():
     ap.add_argument("--out", default=os.path.dirname(__file__) or ".")
     ap.add_argument(
         "--results-dir",
-        help="read results.csv and toolchain.txt from this directory instead "
-        "of <root>/bench/results, so another box's output can be checked "
-        "against the committed numbers.tex and tables.tex; the generated "
-        "files still name bench/results/results.csv as their source")
+        help="read results.csv, entry_any.csv, ablation.csv and toolchain.txt "
+        "from this directory instead of <root>/bench/results, so another box's "
+        "output can be checked against the committed numbers.tex and "
+        "tables.tex; the generated files still name bench/results as their "
+        "source")
     args = ap.parse_args()
     root = args.root
 
@@ -136,24 +623,12 @@ def main():
         else path("bench", "results")
     )
 
-    with open(os.path.join(results_dir, "results.csv"), encoding="utf-8", newline="") as f:
-        lines = iter(f)
-        first = next((line for line in lines if not line.startswith("#")), None)
-        if first is not None:
-            reader = csv.DictReader(itertools.chain([first], lines))
-            fieldnames = list(reader.fieldnames or [])
-            rows = list(reader)
-        else:
-            fieldnames, rows = [], []
-    seen_fields = set()
-    dup_fields = []
-    for col in fieldnames:
-        if col in seen_fields and col not in dup_fields:
-            dup_fields.append(col)
-        seen_fields.add(col)
-    if dup_fields:
-        sys.exit("gen_numbers.py: results.csv has duplicate CSV columns: %s"
-                 % ", ".join(dup_fields))
+    try:
+        _, fieldnames, rows = read_csv_table(
+            os.path.join(results_dir, "results.csv"), "results.csv"
+        )
+    except ValueError as e:
+        sys.exit("gen_numbers.py: %s" % e)
     by_name = {r["program"]: r for r in rows}
     # bench/evaluate.py writes a solver's columns only when the solver is
     # installed. A table without one of them is not the table of the paper.
@@ -184,6 +659,16 @@ def main():
     except ValueError as e:
         sys.exit("gen_numbers.py: %s" % e)
     solvers = SOLVERS + (["golem"] if rows and "golem" in fieldnames else [])
+
+    try:
+        entry_solvers, entry_rows, entry_chc_timeout_sec = load_entry_any(
+            os.path.join(results_dir, "entry_any.csv")
+        )
+        ablation_strats, ablation_base, ablation_cells, ablation_timeout_sec, ablation_recheck_passes = load_ablation(
+            os.path.join(results_dir, "ablation.csv")
+        )
+    except ValueError as e:
+        sys.exit("gen_numbers.py: %s" % e)
 
     toolchain = {}
     with open(os.path.join(results_dir, "toolchain.txt"), encoding="utf-8") as f:
@@ -330,18 +815,398 @@ def main():
         define("Main" + s_name.replace("_", "").capitalize(),
                sum(by_name[p][s_name] == "sat" for p in MAIN))
 
+    # Unconstrained-entry CHC experiment (bench/results/entry_any.csv).
+    def entry_unsat_some(r):
+        return any(r["any_" + s] == "unsat" for s in entry_solvers)
+
+    def entry_unsat_all(r):
+        return bool(entry_solvers) and all(r["any_" + s] == "unsat" for s in entry_solvers)
+
+    def entry_sat_checked(r):
+        return any(
+            r["any_" + s] == "sat" and r["any_" + s + "_model"] == "passes"
+            for s in entry_solvers
+        )
+
+    def entry_undecided_all(r):
+        return all(r["any_" + s] not in ("sat", "unsat") for s in entry_solvers)
+
+    define("EntryAnySolvers", len(entry_solvers))
+    define("EntryAnyChcTimeoutSec", entry_chc_timeout_sec)
+    define(
+        "EntryAnySolverNames",
+        join_prose([SOLVER_PROSE_NAMES[s] for s in entry_solvers]),
+    )
+    for tier in TIERS + ["all"]:
+        ts = entry_rows if tier == "all" else [r for r in entry_rows if r["tier"] == tier]
+        T = tier.capitalize()
+        define("EntryAny%sProblems" % T, len(ts))
+        define("EntryAny%sDiffer" % T, sum(r["entries_differ"] == "yes" for r in ts))
+        define("EntryAny%sAnswerStops" % T, sum(r["any_expected"] == "unsat" for r in ts))
+        define("EntryAny%sUnsatSome" % T, sum(entry_unsat_some(r) for r in ts))
+        define("EntryAny%sUnsatAll" % T, sum(entry_unsat_all(r) for r in ts))
+        define("EntryAny%sSatChecked" % T, sum(entry_sat_checked(r) for r in ts))
+        define("EntryAny%sUndecided" % T, sum(entry_undecided_all(r) for r in ts))
+
+    entry_confirmed = 0
+    for r in entry_rows:
+        if not entry_unsat_some(r):
+            continue
+        baseline = {reading_suffix(s) for s in entry_solvers if r[s + "_model"] == "passes"}
+        baseline.update(
+            suffix for suffix in ("", "_int") if r["answer_solves" + suffix] == "passes"
+        )
+        entry_confirmed += any(
+            r["any_" + s] == "unsat" and reading_suffix(s) in baseline
+            for s in entry_solvers
+        )
+    define("EntryAnyUnsatConfirmed", entry_confirmed)
+    define("EntryAnyAnswerSat", sum(r["any_expected"] == "sat" for r in entry_rows))
+    define("EntryAnyAnswerNoPrediction", sum(r["any_expected"] == "" for r in entry_rows))
+    entry_undecided_progs = sorted(r["program"] for r in entry_rows if entry_undecided_all(r))
+    define(
+        "EntryAnyUndecidedList",
+        ", ".join(r"\texttt{%s}" % brk(p) for p in entry_undecided_progs),
+    )
+    entry_by_name = {r["program"]: r for r in entry_rows}
+    entry_main = [entry_by_name[p] for p in MAIN if p in entry_by_name]
+    define("EntryAnyMainProblems", len(entry_main))
+    define("EntryAnyMainDiffer", sum(r["entries_differ"] == "yes" for r in entry_main))
+    define("EntryAnyMainUnsatAll", sum(entry_unsat_all(r) for r in entry_main))
+    solver_sat_parts = []
+    for s_name in entry_solvers:
+        s_cap = "".join(w.capitalize() for w in s_name.split("_"))
+        sat_count = sum(
+            r["any_" + s_name] == "sat" and r["any_" + s_name + "_model"] == "passes"
+            for r in entry_rows
+        )
+        define("EntryAnyAll%sSat" % s_cap, sat_count)
+        solver_sat_parts.append("%d for %s" % (sat_count, SOLVER_PROSE_NAMES[s_name]))
+        define(
+            "EntryAnyAll%sUnsat" % s_cap,
+            sum(r["any_" + s_name] == "unsat" for r in entry_rows),
+        )
+        define(
+            "EntryAnyAll%sUndecided" % s_cap,
+            sum(r["any_" + s_name] not in ("sat", "unsat") for r in entry_rows),
+        )
+    define("EntryAnySolverSatBreakdown", join_prose(solver_sat_parts))
+    if "golem" not in entry_solvers:
+        define("EntryAnyAllGolemSat", TBD)
+        define("EntryAnyAllGolemUnsat", TBD)
+        define("EntryAnyAllGolemUndecided", TBD)
+
+    # Proposal-strategy ablation (bench/results/ablation.csv).
+    ab_all_progs = sorted(ablation_base)
+    ab_outside = {
+        p for p in ab_all_progs if ablation_base[p]["outcome"] in ("timeout", "killed")
+    }
+    ab_progs = [p for p in ab_all_progs if p not in ab_outside]
+    has_no_cycles = any((p, NO_CYCLES_VARIANT) in ablation_cells for p in ab_progs)
+    ab_extra = ([NO_CYCLES_VARIANT] if has_no_cycles else []) + ["all"]
+
+    def ab_cell_outcome(p, s):
+        cell = ablation_cells.get((p, s))
+        return "same" if cell is None else cell["outcome"]
+
+    def ab_changed_cell(p, s):
+        return ab_cell_outcome(p, s) not in ("same", "killed")
+
+    def ab_killed_cell(p, s):
+        return ab_cell_outcome(p, s) == "killed"
+
+    ab_reached = {
+        s: [
+            p for p in ab_progs
+            if ablation_base[p]["reached"] is None or s in ablation_base[p]["reached"]
+        ]
+        for s in ablation_strats
+    }
+    ab_changed = {
+        s: [p for p in ab_progs if ab_changed_cell(p, s)]
+        for s in ablation_strats + ab_extra
+    }
+    ab_affected = {
+        p for p in ab_progs
+        if any(ab_changed_cell(p, s) for s in ablation_strats + ab_extra)
+    }
+    ab_inconclusive = {
+        p for p in ab_progs
+        if any(ab_killed_cell(p, s) for s in ablation_strats + ab_extra)
+    }
+    ab_unneeded = [
+        s for s in ablation_strats
+        if ab_reached[s] and not ab_changed[s]
+        and not any(ab_killed_cell(p, s) for p in ab_progs)
+    ]
+    ab_unreached = [s for s in ablation_strats if not ab_reached[s]]
+
+    ab_active_cells = {
+        k: v for k, v in ablation_cells.items() if k[0] not in ab_outside
+    }
+
+    def ab_initial_outcome(cell):
+        first = cell["first_outcome"]
+        if first == "not run":
+            return None
+        return first if first else cell["outcome"]
+
+    define("AblationTimeoutSec", ablation_timeout_sec)
+    define("AblationRecheckPasses", ablation_recheck_passes)
+    define("AblationStrategies", len(ablation_strats))
+    define("AblationStrategiesReached", sum(bool(ab_reached[s]) for s in ablation_strats))
+    define("AblationStrategiesChanged", sum(bool(ab_changed[s]) for s in ablation_strats))
+    define("AblationStrategiesUnneeded", len(ab_unneeded))
+    define("AblationStrategiesUnreached", len(ab_unreached))
+    define("AblationNondefaultCells", len(ab_active_cells))
+    ab_initial_timeout_cells = sum(
+        ab_initial_outcome(cell) == "timeout"
+        for cell in ab_active_cells.values()
+    )
+    define("AblationInitialTimeoutCells", ab_initial_timeout_cells)
+    ab_timeout_items = sorted(
+        (p, s) for (p, s), cell in ab_active_cells.items() if cell["outcome"] == "timeout"
+    )
+    ab_timeout_cells = len(ab_timeout_items)
+    define("AblationTimeoutCells", ab_timeout_cells)
+    ab_rechecked_timeout_cells = sum(
+        cell["outcome"] == "timeout" and cell["first_outcome"] == "timeout"
+        for cell in ab_active_cells.values()
+    )
+    define("AblationRecheckedTimeoutCells", ab_rechecked_timeout_cells)
+    ab_initial_unstable_cells = sum(
+        ab_initial_outcome(cell) is not None
+        and is_unstable_outcome(ab_initial_outcome(cell))
+        for cell in ab_active_cells.values()
+    )
+    define("AblationInitialUnstableCells", ab_initial_unstable_cells)
+    ab_unstable_cells = sum(
+        is_unstable_outcome(cell["outcome"]) for cell in ab_active_cells.values()
+    )
+    define("AblationUnstableCells", ab_unstable_cells)
+    if ablation_recheck_passes == 1:
+        define(
+            "AblationUnstableSummary",
+            "the number of initially unstable cells is %d (%d after serial rechecking)"
+            % (ab_initial_unstable_cells, ab_unstable_cells),
+        )
+        define(
+            "AblationTimeoutSummary",
+            "%d hit the %d\\,s limit initially, and %d of those time out again "
+            "when rerun serially one cell at a time. In the recorded table, "
+            "%d non-default cells are recorded as timeouts:"
+            % (
+                ab_initial_timeout_cells,
+                ablation_timeout_sec,
+                ab_rechecked_timeout_cells,
+                ab_timeout_cells,
+            ),
+        )
+        define(
+            "AblationTimeoutCaveat",
+            "Serial rechecking rules out parallel-load artifacts for the %d "
+            "repeated timeouts, though a %d\\,s timeout still cannot distinguish "
+            "non-termination from a slow search."
+            % (ab_rechecked_timeout_cells, ablation_timeout_sec),
+        )
+    else:
+        define(
+            "AblationUnstableSummary",
+            "the number of unstable cells is %d" % ab_initial_unstable_cells,
+        )
+        define(
+            "AblationTimeoutSummary",
+            "%d are recorded as timeouts (no serial recheck was run):"
+            % ab_timeout_cells,
+        )
+        define(
+            "AblationTimeoutCaveat",
+            "A %d\\,s timeout still cannot distinguish non-termination from a slow search."
+            % ablation_timeout_sec,
+        )
+    define(
+        "AblationKilledCells",
+        sum(cell["outcome"] == "killed" for cell in ab_active_cells.values()),
+    )
+
+    for tier in TIERS + ["all"]:
+        all_t = ab_all_progs if tier == "all" else [
+            p for p in ab_all_progs if ablation_base[p]["tier"] == tier
+        ]
+        ps = [p for p in all_t if p not in ab_outside]
+        off_timeout = [p for p in all_t if ablation_base[p]["outcome"] == "timeout"]
+        off_killed = [p for p in all_t if ablation_base[p]["outcome"] == "killed"]
+        hit = [p for p in ps if p in ab_affected]
+        open_ = [p for p in ps if p in ab_inconclusive and p not in ab_affected]
+        def_acc = [p for p in all_t if ablation_base[p]["outcome"] == "accepts"]
+        all_off_same_acc = [
+            p for p in ps
+            if ablation_base[p]["outcome"] == "accepts" and ab_cell_outcome(p, "all") == "same"
+        ]
+        all_off_other_type = [
+            p for p in ps
+            if ablation_base[p]["outcome"] == "accepts"
+            and ab_cell_outcome(p, "all") == "other type"
+        ]
+        all_off_acc = [
+            p for p in ps
+            if ablation_base[p]["outcome"] == "accepts"
+            and ab_cell_outcome(p, "all") in ("same", "other type")
+        ]
+        all_off_newly_acc = [
+            p for p in ps
+            if ablation_base[p]["outcome"] != "accepts"
+            and ab_cell_outcome(p, "all") == "accepts"
+        ]
+        all_off_timeout = [
+            p for p in ps if ab_cell_outcome(p, "all") == "timeout"
+        ]
+        T = tier.capitalize()
+        define("Ablation%sPrograms" % T, len(all_t))
+        define("Ablation%sDefaultTimeout" % T, len(off_timeout))
+        define("Ablation%sDefaultKilled" % T, len(off_killed))
+        define("Ablation%sAblated" % T, len(ps))
+        define("Ablation%sDefaultAccepted" % T, len(def_acc))
+        define("Ablation%sUnchanged" % T, len(ps) - len(hit) - len(open_))
+        define("Ablation%sChanged" % T, len(hit))
+        define("Ablation%sAllOffAccepted" % T, len(all_off_acc))
+        define("Ablation%sAllOffSameAccepted" % T, len(all_off_same_acc))
+        define("Ablation%sAllOffOtherType" % T, len(all_off_other_type))
+        define("Ablation%sAllOffNewlyAccepted" % T, len(all_off_newly_acc))
+        define("Ablation%sAllOffTimeout" % T, len(all_off_timeout))
+
+    ab_main = [p for p in MAIN if p in ablation_base and p not in ab_outside]
+    ab_main_changed = [p for p in ab_main if p in ab_affected]
+    ab_main_open = [p for p in ab_main if p in ab_inconclusive and p not in ab_affected]
+    define("AblationMainPrograms", len(ab_main))
+    define("AblationMainUnchanged", len(ab_main) - len(ab_main_changed) - len(ab_main_open))
+    define("AblationMainChanged", len(ab_main_changed))
+    define(
+        "AblationMainChangedList",
+        ", ".join(r"\texttt{%s}" % brk(p) for p in sorted(ab_main_changed)),
+    )
+
+    abduction_set = set(ABDUCTION_STRATEGIES)
+    non_abduction_strats = [s for s in ablation_strats if s not in abduction_set]
+    non_abduction_outside_sprint = {
+        p for s in non_abduction_strats for p in ab_changed[s]
+        if ablation_base[p]["tier"] != "sprint"
+    }
+    strats_outside_sprint = [
+        s for s in ablation_strats
+        if any(ablation_base[p]["tier"] != "sprint" for p in ab_changed[s])
+    ]
+    sprint_only_strats = [
+        s for s in ablation_strats
+        if ab_changed[s] and all(ablation_base[p]["tier"] == "sprint" for p in ab_changed[s])
+    ]
+    single_variants = ablation_strats + ([NO_CYCLES_VARIANT] if has_no_cycles else [])
+    only_all_off = sorted(
+        p for p in ab_progs
+        if ab_changed_cell(p, "all")
+        and not any(ab_changed_cell(p, s) for s in single_variants)
+    )
+    define("AblationNonAbductionStrategies", len(non_abduction_strats))
+    define("AblationNonAbductionOutsideSprintChanged", len(non_abduction_outside_sprint))
+    define("AblationStrategiesOutsideSprint", len(strats_outside_sprint))
+    define("AblationSprintOnlyStrategies", len(sprint_only_strats))
+    define("AblationOnlyAllOff", len(only_all_off))
+    define(
+        "AblationOnlyAllOffList",
+        ", ".join(r"\texttt{%s}" % brk(p) for p in only_all_off),
+    )
+
+    hwb_changed = ab_changed["hidden_witness_bounds"]
+    hwb_dsolve = [p for p in hwb_changed if ablation_base[p]["tier"] == "dsolve"]
+    define("AblationHwbReached", len(ab_reached["hidden_witness_bounds"]))
+    define("AblationHwbChanged", len(hwb_changed))
+    define(
+        "AblationHwbTimeout",
+        sum(ab_cell_outcome(p, "hidden_witness_bounds") == "timeout" for p in ab_progs),
+    )
+    define("AblationHwbDsolveChanged", len(hwb_dsolve))
+    define(
+        "AblationHwbDsolveRejects",
+        sum(ab_cell_outcome(p, "hidden_witness_bounds") == "rejects" for p in hwb_dsolve),
+    )
+    define(
+        "AblationHwbDsolveTimeout",
+        sum(ab_cell_outcome(p, "hidden_witness_bounds") == "timeout" for p in hwb_dsolve),
+    )
+    define(
+        "AblationHwbDsolveTimeoutFromRejects",
+        sum(
+            ab_cell_outcome(p, "hidden_witness_bounds") == "timeout"
+            and ablation_base[p]["outcome"] == "rejects"
+            for p in hwb_dsolve
+        ),
+    )
+    define(
+        "AblationHwbDsolveOtherType",
+        sum(ab_cell_outcome(p, "hidden_witness_bounds") == "other type" for p in hwb_dsolve),
+    )
+
+    ff_changed = ab_changed["fixed_for_retry"]
+    ff_gadt = [p for p in ff_changed if ablation_base[p]["tier"] == "gadt"]
+    define("AblationFixedForReached", len(ab_reached["fixed_for_retry"]))
+    define("AblationFixedForChanged", len(ff_changed))
+    define("AblationFixedForGadtChanged", len(ff_gadt))
+    define(
+        "AblationFixedForGadtTimeout",
+        sum(ab_cell_outcome(p, "fixed_for_retry") == "timeout" for p in ff_gadt),
+    )
+    define(
+        "AblationFixedForChangedList",
+        ", ".join(r"\texttt{%s}" % brk(p) for p in sorted(ff_changed)),
+    )
+
+    define("AblationUnsplitReached", len(ab_reached["unsplit_retry"]))
+    define("AblationUnsplitChanged", len(ab_changed["unsplit_retry"]))
+    define(
+        "AblationUnsplitSprintChanged",
+        sum(ablation_base[p]["tier"] == "sprint" for p in ab_changed["unsplit_retry"]),
+    )
+    define("AblationKeepDiscardedReached", len(ab_reached["keep_discarded_retry"]))
+    define("AblationKeepDiscardedChanged", len(ab_changed["keep_discarded_retry"]))
+    define(
+        "AblationKeepDiscardedSprintChanged",
+        sum(ablation_base[p]["tier"] == "sprint" for p in ab_changed["keep_discarded_retry"]),
+    )
+    define("AblationGuardErasureReached", len(ab_reached["guard_erasure"]))
+    define("AblationGuardErasureChanged", len(ab_changed["guard_erasure"]))
+    define("AblationRecoverCallerReached", len(ab_reached["recover_caller"]))
+    define("AblationRecoverCallerChanged", len(ab_changed["recover_caller"]))
+    define("AblationCallInputsReached", len(ab_reached["call_inputs"]))
+    define("AblationCallInputsChanged", len(ab_changed["call_inputs"]))
+    define(
+        "AblationNoCyclesTested",
+        sum((p, NO_CYCLES_VARIANT) in ablation_cells for p in ab_progs),
+    )
+    define(
+        "AblationNoCyclesChanged",
+        len(ab_changed[NO_CYCLES_VARIANT]) if has_no_cycles else 0,
+    )
+    other_timeout_items = [
+        (p, s) for (p, s) in ab_timeout_items
+        if s not in ("hidden_witness_bounds", "all")
+    ]
+    define("AblationOtherTimeoutCells", len(other_timeout_items))
+    define(
+        "AblationOtherTimeoutList",
+        ", ".join(
+            r"\texttt{%s} under \texttt{%s}" % (brk(p), brk(s))
+            for p, s in other_timeout_items
+        ),
+    )
+
     out = args.out
     with open(os.path.join(out, "numbers.tex"), "w", encoding="utf-8") as f:
-        f.write("% Generated by gen_numbers.py from bench/results/results.csv. Do not edit.\n")
+        f.write("% Generated by gen_numbers.py from bench/results/{results,entry_any,ablation}.csv. Do not edit.\n")
         for name, value in macros:
             f.write("\\newcommand{\\N%s}{%s}\n" % (name, value))
 
     def cell(v):
         return {"sat": "sat", "timeout": "t/o", "unknown": "unk.", "": "--"}.get(v, v)
-
-    # A solver that ran has one of these verdicts; any other cell says why it
-    # did not run.
-    RAN = ("sat", "unsat", "unknown", "timeout", "error")
 
     def time(v):
         return "%.2f" % float(v) if v else "--"

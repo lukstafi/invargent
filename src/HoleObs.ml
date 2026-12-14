@@ -82,7 +82,8 @@ end) = struct
     hole_obs_unavailable : string option ref;
     hole_gamma : (string * typ_scheme) list;
     hole_outer : (string * typ_scheme) list;
-    hole_cases : (typ * loc) option;
+    hole_cases : (typ * Holes.split_site) option;
+    hole_split_outer : (typ * guard_observation Lazy.t list) option;
     hole_guard : guard_hole_info option;
     hole_in_body : bool;
   }
@@ -116,7 +117,8 @@ end) = struct
        through invoked local closures inside [App] or non-tuple [Cons] arguments
        ([Oe_arg_scope], including shadowed, partially applied, direct-target, or
        callee-position [(e1; f) x] / [(let _ = ... in (e1; f)) x]
-       [builtin_progseq]; recovering arbitrary calls would need a value domain), and step-budget exhaustion.
+       [builtin_progseq]; recovering arbitrary calls would need a value domain),
+       and step-budget exhaustion.
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner

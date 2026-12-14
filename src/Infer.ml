@@ -1290,11 +1290,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         | b :: rest -> split (b :: acc) rest
         | [] -> List.rev acc, [] in
     split [] gamma in
-  let rec aux_in scope ?in_neg ?scrutinee ?cases ?operator ?call ?in_app_spine ?callee_depth gamma t e =
+  let rec aux_in scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine ?callee_depth gamma t e =
     match holes with
-    | None -> aux_gen scope ?in_neg ?scrutinee ?cases ?operator ?call gamma t e
+    | None -> aux_gen scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call gamma t e
     | Some _ ->
-      aux_gen scope ?in_neg ?scrutinee ?cases ?operator ?call ?in_app_spine ?callee_depth gamma t e
+      aux_gen scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine ?callee_depth gamma t e
   and gen_detached scope gamma goal_ty expr =
     let saved_elim = !elim_extype in
     let saved_preserve = !preserve in
@@ -1320,7 +1320,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
            cn) in
     let chi_hi = !fresh_chi_id in
     res, (chi_lo, chi_hi)
-  and aux_gen scope ?(in_neg=false) ?scrutinee ?cases ?operator ?call ?(in_app_spine=false) ?(callee_depth=0) gamma t e : (cnstrnt * iexpr) * obs_expr =
+  and aux_gen scope ?(in_neg=false) ?scrutinee ?cases ?split_outer ?operator ?call ?(in_app_spine=false) ?(callee_depth=0) gamma t e : (cnstrnt * iexpr) * obs_expr =
     let aux = aux_in scope ~in_neg in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
@@ -1480,7 +1480,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_id; hole_loc = q_loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
-            hole_cases = None; hole_guard = Some gh; hole_in_body = in_body;
+            hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1596,16 +1596,16 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let oe = match holes with
         | Some recorded when not !detached_mode ->
           let locals, outer = split_gamma gamma in
-          let hole_cases = match req, cases with
-            | Cases _, Some _ -> cases
-            | _ -> None in
+          let hole_cases, hole_split_outer = match req, cases with
+            | (Cases _ | Field_split _), Some _ -> cases, split_outer
+            | _ -> None, None in
           incr next_hole_id;
           let hole_id = !next_hole_id in
           let h = {
             hole_id; hole_loc = loc; hole_goal = t; hole_scope = scope;
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
-            hole_cases; hole_guard = None; hole_in_body = in_body;
+            hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1938,7 +1938,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_id; hole_loc = q_loc; hole_goal = t2; hole_scope = pattern_scope;
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
-            hole_cases = None; hole_guard = Some gh; hole_in_body = in_body;
+            hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1976,10 +1976,17 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let asserted_guard = match e with
       | AssertFalse _ -> guards <> []
       | _ -> false in
-    let cases = match p, guards, e with
-      | One _, [], Hole (Cases whole, _) -> Some (t1, whole)
-      | _ -> None in
-    let (concl, e), body_oe = aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?call ~callee_depth gamma' t2 e in
+    let cases, split_outer = match p, guards, e with
+      | One _, [], Hole (Cases whole, _) -> Some (t1, Holes.Whole whole), None
+      | _, _, Hole (Field_split (binder, var_loc, arm, when_loc), _) ->
+        (match List.assoc_opt binder env with
+         | Some field_ty ->
+           Some (field_ty, Holes.Field { binder; var_loc; arm; pat = p; guards; when_loc }),
+           Some (scrutinee, scope)
+         | None -> None, None)
+      | _ -> None, None in
+    let (concl, e), body_oe =
+      aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?split_outer ?call ~callee_depth gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]
@@ -3874,7 +3881,7 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
     | None ->
     match h.hole_cases, raw_scrut_opt, scrut_shown_opt with
     | None, _, _ -> outer_report
-    | Some (scrut_var, whole), Some raw_scrut, Some scrut_shown ->
+    | Some (scrut_var, site), Some raw_scrut, Some scrut_shown ->
       let used = List.map fst h.hole_gamma @ List.map fst h.hole_outer in
       let local_preconds =
         resolve (List.concat_map (fun o ->
@@ -3950,9 +3957,44 @@ let hole_reports ?guard_solver ?(solved_packages = []) ?(recursive = false)
                       ~requires:base_requires ~extra_scrut:None in
                   r) in
               pat, Holes.Open arm_r in
-          List.map build_arm specs, None in
+          let guard_hole_reason = match site with
+            | Holes.Field { guards; _ }
+              when List.exists (fun (e1, e2) ->
+                  expr_holes e1 <> [] || expr_holes e2 <> []) guards ->
+              Some "cannot expand an arm whose when guard contains an unresolved hole"
+            | _ -> None in
+          (* A nested pattern must fit under [pat_fits] without relying on
+             sibling pattern refinements (which [pat_fits] checks independently). *)
+          let sibling_refinement_reason = match site, h.hole_split_outer, raw_scrut with
+            | Holes.Field { binder; var_loc; pat; _ }, Some (outer_scrut, outer_scope),
+              TCons (d, arg_tys) ->
+              let outer_given =
+                resolve (List.concat_map (fun o -> observed (Lazy.force o)) outer_scope) in
+              let path_pat = prune_pat_to_var var_loc pat in
+              let fits =
+                try
+                  preserving_fresh_ids (fun () ->
+                      let _, path_prem, path_env = envfrag_gen_pat 0 path_pat outer_scrut in
+                      let path_given = resolve path_prem @ outer_given in
+                      let path_sep = unify ~use_quants:false empty_q path_given in
+                      let path_ty =
+                        subst_typ path_sep.cnj_typ (subst_typ sb (List.assoc binder path_env)) in
+                      match path_ty with
+                      | TCons (d', arg_tys') ->
+                        d' = d && (d <> tuple || List.compare_lengths arg_tys' arg_tys = 0)
+                      | _ -> false)
+                with Contradiction _ | Not_found | Report_toplevel _ -> false in
+              if fits then None
+              else
+                Some "field's type relies on a sibling pattern refinement, so a nested pattern \
+                      cannot fit under pattern-typing rules; use an explicit nested match instead"
+            | _ -> None in
+          let withhold_reason = match guard_hole_reason with
+            | Some _ as r -> r
+            | None -> sibling_refinement_reason in
+          List.map build_arm specs, withhold_reason in
       { outer_report with
-        Holes.split = Some { Holes.scrutinee = scrut_shown; whole; arms; reason } }
+        Holes.split = Some { Holes.scrutinee = scrut_shown; site; arms; reason } }
     | _ -> outer_report in
   let seen = Hashtbl.create 8 in
   List.filter_map (fun h ->
@@ -7038,8 +7080,33 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
         ~sb_outer:VarMap.empty ~forced_ty:VarMap.empty test_wf) tests;
   { opened = elim_extypes; packages = pkg_ws; uses = !uses; definitions = !definitions }
 
+type item_kind =
+  | Item_letrec
+  | Item_let_var
+  | Item_let_pat
+
+type item_event =
+  | Item_declarations of Terms.annot_item list
+  | Item_enter of {
+      ordinal : int;
+      name : string;
+      kind : item_kind;
+      loc : Defs.loc;
+      has_written : bool;
+      has_rigid_written : bool;
+      diagnostic_retry : bool;
+    }
+  | Item_done of {
+      ordinal : int;
+      name : string;
+      diagnostic_retry : bool;
+      committed : bool;
+      error : string option;
+    }
+
 let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
     ?(check = !Checker.enabled) ?accept ?on_commit ?on_holes ?on_hole_commit ?on_hole_obs
+    ?on_item_event
     ?guard_solver
     ?(on_written_schemes = Contract.refuse)
     ?(extra_layers = []) solver prog =
@@ -7096,6 +7163,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Hashtbl.replace cns_table name (vs, phi, args, c_n, c_args)
           | _ -> ()) items in
     let declarations = program_declarations prog in
+    Option.iter (fun emit -> emit (Item_declarations declarations)) on_item_event;
     record_typ_sorts declarations;
     let on_commit items =
       record_decls items;
@@ -7205,8 +7273,37 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         w_opt <> None || has_written_local e
       | _ -> false in
     let main_driver = driver in
-    let infer_one ~driver ~reusable_cycle_schemes ~rigid_without_chi ~diagnostic_retry
+    let infer_one ~ordinal ~driver ~reusable_cycle_schemes ~rigid_without_chi ~diagnostic_retry
         ~on_written_schemes ~on_holes source remaining =
+      let def_meta = match snd source with
+        | LetRecVal (_, x, _, _, _, loc) -> Some (x, Item_letrec, loc)
+        | LetVal (_, PVar (x, _), _, _, loc) -> Some (x, Item_let_var, loc)
+        | LetVal (_, p, _, _, loc) -> Some (item_name_of_pat p, Item_let_pat, loc)
+        | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> None in
+      let wrap_def body = match on_item_event, def_meta with
+        | Some emit, Some (name, kind, loc) ->
+          emit (Item_enter {
+              ordinal;
+              name;
+              kind;
+              loc;
+              has_written = item_has_written source;
+              has_rigid_written = item_has_rigid_written source;
+              diagnostic_retry;
+            });
+          (try
+             body ();
+             emit (Item_done {
+                 ordinal; name; diagnostic_retry; committed = true; error = None;
+               })
+           with exn ->
+             emit (Item_done {
+                 ordinal; name; diagnostic_retry; committed = false;
+                 error = Some (Printexc.to_string exn);
+               });
+             raise exn)
+        | _ -> body () in
+      wrap_def @@ fun () ->
       let committed_items () =
         if driver == main_driver then snd (Proposer.results driver)
         else snd (Proposer.results main_driver) @ snd (Proposer.results driver) in
@@ -7222,7 +7319,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       let reports_split =
         on_holes <> None &&
         Terms.struct_item_holes
-          ~filter:(function Cases _ | Guard _ -> true | Fill -> false) (snd source) <> [] in
+          ~filter:(function Cases _ | Field_split _ | Guard _ -> true | Fill -> false) (snd source) <> [] in
       let checks_written =
         if rigid_without_chi then item_has_rigid_written source
         else item_has_written source in
@@ -8009,11 +8106,11 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         expr_uses_typed_var !unavailable e
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
         false in
-    let run_item source rest =
+    let run_item ordinal source rest =
       let active_driver = Option.value !hole_diag_driver ~default:driver in
       let reusable_cycle_schemes = Proposer.reusable_cycle_schemes active_driver in
       let infer () =
-        infer_one ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
+        infer_one ~ordinal ~driver:active_driver ~reusable_cycle_schemes ~rigid_without_chi:true
           ~diagnostic_retry:false ~on_written_schemes ~on_holes source rest;
         true in
       if not (item_has_rigid_written source) then infer ()
@@ -8035,7 +8132,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if skip_diag_resolve exn then false else (
               let diag_cycles = Proposer.reusable_cycle_schemes diag_driver in
               try
-                infer_one ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
+                infer_one ~ordinal ~driver:diag_driver ~reusable_cycle_schemes:diag_cycles
                   ~rigid_without_chi:false ~diagnostic_retry:true
                   ~on_written_schemes ~on_holes source rest;
                 true
@@ -8071,7 +8168,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
                            ~report:(fun _ _ -> ())
                            () in
                        try
-                         infer_one ~driver:diag_driver ~reusable_cycle_schemes
+                         infer_one ~ordinal ~driver:diag_driver ~reusable_cycle_schemes
                            ~rigid_without_chi:false ~diagnostic_retry:true
                            ~on_written_schemes:(fun vs -> diag_verdicts := !diag_verdicts @ vs)
                            ~on_holes:None source rest;
@@ -8082,7 +8179,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             if diag_ok && !diag_verdicts <> [] then
               on_written_schemes !diag_verdicts;
             raise exn) in
-    let rec infer_items = function
+    let rec infer_items ordinal = function
       | [] -> ()
       | source :: rest ->
         let item = snd source in
@@ -8090,7 +8187,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
         (* A size limit that escapes the item's search names the item. *)
         let committed =
           not (uses_unavailable item) &&
-          try NumDefs.locate_size_limit name loc (fun () -> run_item source rest)
+          try NumDefs.locate_size_limit name loc (fun () -> run_item ordinal source rest)
           with Not_found ->
             let backtrace = Printexc.get_raw_backtrace () in
             raise (Internal_inference_error (name, loc, backtrace)) in
@@ -8101,7 +8198,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
           match on_hole_commit with
           | Some notify when prog_has_holes && struct_item_holes item <> [] -> notify loc
           | _ -> ());
-        infer_items rest in
+        infer_items (ordinal + 1) rest in
     Fun.protect
       ~finally:(fun () ->
           match !hole_saved_state with
@@ -8113,7 +8210,7 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
             Defs.deadcode_flag := dc;
             uses_pos_assertions := up)
       (fun () ->
-         infer_items prog;
+         infer_items 0 prog;
          Option.iter raise !pending_rigid_failure);
     if !time_toplevel then
       Format.printf "@\nTotal time %.3fs@\n" (Sys.time () -. start_time);

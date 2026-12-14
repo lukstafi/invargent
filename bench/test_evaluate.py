@@ -922,6 +922,120 @@ class CompareTest(unittest.TestCase):
                 self.assertIn("duplicate provenance header key 'ablation_mode'", proc_dup.stderr)
                 self.assertEqual(proc_dup.stdout, "")
 
+    def test_fail_on_diff_exit_status_and_changed_reach_set_controls(self):
+        base_csv = (
+            "# limit: InvarGenT 180 s\n"
+            "program,flags,fixture_sha256,invargent,signature_sha256,infer_time,"
+            "reference_target,reference_sha256\n"
+            f"p,,{'a' * 64},accepts,{'b' * 64},0.10,p.gadti.target,{'c' * 64}\n"
+            f"q,,{'d' * 64},accepts,{'e' * 64},0.20,q.gadti.target,{'f' * 64}\n"
+        )
+        # Identical and timing-only runs exit 0 under --fail-on-diff.
+        proc_same = self.compare(base_csv, base_csv, "--fail-on-diff")
+        self.assertEqual(proc_same.returncode, 0, proc_same.stderr)
+        self.assertIn("No row differences.", proc_same.stdout)
+
+        proc_timing = self.compare(
+            base_csv, base_csv.replace(",0.10,", ",0.25,"), "--fail-on-diff"
+        )
+        self.assertEqual(proc_timing.returncode, 0, proc_timing.stderr)
+        self.assertIn("Only timings changed.", proc_timing.stdout)
+
+        # Non-timing field, verdict, input, missing-row, schema, and limit changes
+        # exit 0 by default and exit 1 under --fail-on-diff.
+        cases = (
+            ("signature_change", base_csv.replace("b" * 64, "1" * 64),
+             "field changed: signature_sha256"),
+            ("verdict_change", base_csv.replace(",accepts," + "b" * 64, ",rejects,"),
+             "verdict changed: invargent ('accepts' -> 'rejects')"),
+            ("reference_sha_change", base_csv.replace("c" * 64, "2" * 64),
+             "input changed: reference_sha256"),
+            ("missing_rerun_row", "\n".join(base_csv.splitlines()[:-1]) + "\n",
+             "Baseline only: q"),
+            ("extra_rerun_row", base_csv + f"r,,{'0' * 64},accepts,{'9' * 64},0.30,,\n",
+             "Rerun only: r"),
+            ("limit_change", base_csv.replace("180 s", "60 s"),
+             "Run limits changed: limit"),
+            ("schema_change",
+             base_csv.replace("reference_sha256\n", "reference_sha256,extra\n")
+                     .replace("c" * 64 + "\n", "c" * 64 + ",x\n")
+                     .replace("f" * 64 + "\n", "f" * 64 + ",y\n"),
+             "Rerun-only columns: extra"),
+        )
+        for label, mutated, expected in cases:
+            with self.subTest(case=label):
+                default_proc = self.compare(base_csv, mutated)
+                self.assertEqual(default_proc.returncode, 0, default_proc.stderr)
+                self.assertIn(expected, default_proc.stdout)
+                fail_proc = self.compare(base_csv, mutated, "--fail-on-diff")
+                self.assertEqual(fail_proc.returncode, 1, fail_proc.stderr)
+                self.assertIn(expected, fail_proc.stdout)
+
+        # Changed-reach-set control (reached.csv): exit 0 by default, exit 1 with --fail-on-diff.
+        reached_base = (
+            "# ablation_flags: -no_check -no_verif -no_ml -reached\n"
+            "program,tier,verdict,time,reached,signature_sha256,detail,flags,fixture_sha256,tags\n"
+            f'p,sprint,accepts,0.10,"a,b",{"b" * 64},,,{"a" * 64},\n'
+        )
+        reached_changed = reached_base.replace('"a,b"', '"a,c"')
+        self.assertEqual(self.compare(reached_base, reached_changed).returncode, 0)
+        rc_proc = self.compare(reached_base, reached_changed, "--fail-on-diff")
+        self.assertEqual(rc_proc.returncode, 1, rc_proc.stderr)
+        self.assertIn("field changed: reached ('a,b' -> 'a,c')", rc_proc.stdout)
+
+        # Changed-reach-set control (--ablation): gained/lost fails; pure reorder passes;
+        # setting aside a removed strategy clears the diff.
+        ab_base = (
+            "# ablation_flags: -no_check\n"
+            "# ablation_mode: single-pass\n"
+            "# strategies: a, b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail,time\n"
+            'p,none,,h1,accepts,"reached: a,b",0.10\n'
+            "p,a,,h1,same,,0.10\n"
+            "p,b,,h1,same,,0.10\n"
+            "p,all,,h1,same,,0.10\n"
+        )
+        ab_reordered = ab_base.replace('"reached: a,b"', '"reached: b,a"').replace("0.10", "0.20")
+        proc_reorder = self.compare(ab_base, ab_reordered, "--ablation", "--fail-on-diff")
+        self.assertEqual(proc_reorder.returncode, 0, proc_reorder.stderr)
+        self.assertIn("Only timings changed.", proc_reorder.stdout)
+
+        ab_reach_diff = ab_base.replace('"reached: a,b"', '"reached: b,c"')
+        proc_reach = self.compare(ab_base, ab_reach_diff, "--ablation", "--fail-on-diff")
+        self.assertEqual(proc_reach.returncode, 1, proc_reach.stderr)
+        self.assertIn("p [none]\n  reached changed: gained c; lost a", proc_reach.stdout)
+
+        ab_removed_a = (
+            "# ablation_flags: -no_check\n"
+            "# ablation_mode: single-pass\n"
+            "# strategies: b, c\n"
+            "program,strategy,flags,fixture_sha256,outcome,detail,time\n"
+            'p,none,,h1,accepts,"reached: b",0.20\n'
+            "p,b,,h1,same,,0.20\n"
+            "p,all,,h1,same,,0.20\n"
+        )
+        proc_unignored = self.compare(ab_base, ab_removed_a, "--ablation", "--fail-on-diff")
+        self.assertEqual(proc_unignored.returncode, 1, proc_unignored.stderr)
+        proc_ignored = self.compare(
+            ab_base, ab_removed_a, "--ablation", "--ignore-strategies", "a", "--fail-on-diff"
+        )
+        self.assertEqual(proc_ignored.returncode, 0, proc_ignored.stderr)
+        self.assertIn("Only timings changed.", proc_ignored.stdout)
+
+        # Single-pass vs reached ablation mode mismatch fails under --fail-on-diff.
+        ab_reached_mode = ab_base.replace("ablation_mode: single-pass", "ablation_mode: reached")
+        proc_mode = self.compare(ab_reached_mode, ab_base, "--ablation", "--fail-on-diff")
+        self.assertEqual(proc_mode.returncode, 1, proc_mode.stderr)
+        self.assertIn("Ablation mode changed: 'reached' -> 'single-pass'", proc_mode.stdout)
+
+        # Unavailable input provenance fails closed under --fail-on-diff (exits 0 by default).
+        no_inputs = "program,verdict,time\np,accepts,0.10\n"
+        self.assertEqual(self.compare(no_inputs, no_inputs).returncode, 0)
+        proc_unknown = self.compare(no_inputs, no_inputs, "--fail-on-diff")
+        self.assertEqual(proc_unknown.returncode, 1, proc_unknown.stderr)
+        self.assertIn("input unknown: fixture_sha256", proc_unknown.stdout)
+        self.assertIn("input unknown: flags", proc_unknown.stdout)
+
 
 class ResultsMarkdownTest(unittest.TestCase):
     def test_checker_answer_and_solver_verdicts(self):
@@ -1927,6 +2041,177 @@ class EvaluateSmokeTest(unittest.TestCase):
             self.assertIn("missing `#` provenance header", res.stderr)
             self.assertEqual(read_text(legacy_csv), csv_before)
             self.assertEqual(read_text(legacy_md), md_before)
+
+    def test_ablation_single_pass_runs_once_and_cannot_pass_for_rechecked(self):
+        # Unit check: single-pass runs each cell once without serial retries on
+        # differing cells (rejects, other type, timeout), unlike normal --ablation.
+        rows = [("broader_guard", "sprint", "", "", "")]
+        names = ["strat_reject", "strat_other", "strat_timeout"]
+        sources = {"broader_guard": b"let x = 1\n"}
+        hashes = {"broader_guard": "a" * 64}
+        tc = [
+            "invargent: deadbeef",
+            "compiler_sha256: " + "1" * 64,
+            "box: test-box",
+        ]
+
+        def run_mocked(*, single_pass, full=False):
+            calls = []
+
+            def fake_infer(row, args, disable, source_bytes):
+                key = tuple(disable)
+                calls.append((row[0], key))
+                if not disable:
+                    return {
+                        "verdict": "accepts", "time": 0.10, "signature": "val x : Int",
+                        "reached": list(names), "detail": "", "budget_hints": [],
+                    }
+                if disable == ["strat_reject"]:
+                    return {
+                        "verdict": "rejects", "time": 0.15, "signature": None,
+                        "reached": [], "detail": "No answer", "budget_hints": ["-num_search_rows"],
+                    }
+                if disable == ["strat_other"]:
+                    return {
+                        "verdict": "accepts", "time": 0.12, "signature": "val x : Bool",
+                        "reached": [], "detail": "", "budget_hints": [],
+                    }
+                if disable == ["strat_timeout"]:
+                    return {
+                        "verdict": "timeout", "time": 180.00, "signature": None,
+                        "reached": None, "detail": "", "budget_hints": [],
+                    }
+                return {
+                    "verdict": "accepts", "time": 0.11, "signature": "val x : Int",
+                    "reached": [], "detail": "", "budget_hints": [],
+                }
+
+            with tempfile.TemporaryDirectory(
+                prefix="invargent-single-pass-unit-", dir=temp_parent()
+            ) as out:
+                args = types.SimpleNamespace(
+                    out=out, infer_timeout=180, jobs=2,
+                    ablation_full=full, ablation_single_pass=single_pass,
+                )
+                with mock.patch.object(evaluate, "strategies", return_value=names), \
+                     mock.patch.object(evaluate, "snapshot_fixtures", return_value=(sources, hashes)), \
+                     mock.patch.object(evaluate, "infer_alone", side_effect=fake_infer), \
+                     mock.patch.object(evaluate, "render_ablation"):
+                    evaluate.ablation(rows, args, tc)
+                csv_name = "ablation_single_pass.csv" if single_pass else "ablation.csv"
+                hdr, cols, recs = evaluate.read_csv_with_header(os.path.join(out, csv_name))
+                return calls, hdr, cols, recs, os.listdir(out)
+
+        sp_calls, sp_hdr, sp_cols, sp_recs, sp_files = run_mocked(single_pass=True)
+        norm_calls, _, _, _, _ = run_mocked(single_pass=False)
+        # Default + 3 reached strategies + all = 5 calls in single-pass;
+        # normal ablation retries the 3 differing cells serially (8 calls).
+        self.assertEqual(len(sp_calls), 5, sp_calls)
+        self.assertEqual(len(norm_calls), 8, norm_calls)
+        self.assertEqual(sp_files, ["ablation_single_pass.csv"])
+        sp_meta = evaluate.parse_header_meta(sp_hdr)
+        self.assertEqual(sp_meta["ablation_mode"], "single-pass")
+        self.assertTrue(any("not a rechecked evaluation" in line for line in sp_hdr))
+        self.assertIn("signature_sha256", sp_cols)
+        by_strat = {r["strategy"]: r for r in sp_recs}
+        self.assertEqual(by_strat["none"]["signature_sha256"],
+                         evaluate.signature_sha256("val x : Int"))
+        self.assertEqual(by_strat["strat_other"]["signature_sha256"],
+                         evaluate.signature_sha256("val x : Bool"))
+        self.assertEqual(by_strat["strat_reject"]["signature_sha256"], "")
+        self.assertEqual(by_strat["strat_timeout"]["signature_sha256"], "")
+
+        _, full_hdr, _, _, _ = run_mocked(single_pass=True, full=True)
+        self.assertEqual(evaluate.parse_header_meta(full_hdr)["ablation_mode"], "single-pass-full")
+
+        # Live CLI smoke + negative controls ensuring single-pass cannot pass for rechecked.
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-smoke-single-pass-", dir=temp_parent()
+        ) as scratch:
+            sp_dir = os.path.join(scratch, "sp1")
+            sp2_dir = os.path.join(scratch, "sp2")
+            ab_dir = os.path.join(scratch, "ab")
+            proc = run_evaluate([
+                "--no-build", "--ablation-single-pass", "--jobs", "2",
+                "--out", sp_dir,
+            ] + SMOKE_PROGRAMS)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            sp_csv = os.path.join(sp_dir, "ablation_single_pass.csv")
+            self.assertTrue(os.path.exists(sp_csv))
+            self.assertFalse(os.path.exists(os.path.join(sp_dir, "ablation.csv")))
+            self.assertFalse(os.path.exists(os.path.join(sp_dir, "ablation.md")))
+
+            # --recheck directly against the single-pass output dir fails (no ablation.csv).
+            recheck_missing = run_evaluate(["--no-build", "--recheck", "--out", sp_dir])
+            self.assertNotEqual(recheck_missing.returncode, 0)
+            self.assertIn("file not found", recheck_missing.stderr)
+
+            # Even if copied to ablation.csv, both --recheck and --ablation-render refuse it
+            # for both single-pass and single-pass-full headers.
+            for mode_val in ("single-pass", "single-pass-full"):
+                with self.subTest(masquerade_mode=mode_val):
+                    masq_dir = os.path.join(scratch, "masq-" + mode_val)
+                    os.makedirs(masq_dir)
+                    raw_text = read_text(sp_csv).replace(
+                        "# ablation_mode: single-pass", f"# ablation_mode: {mode_val}"
+                    )
+                    masq_csv = os.path.join(masq_dir, "ablation.csv")
+                    with open(masq_csv, "w", encoding="utf-8", newline="") as f:
+                        f.write(raw_text)
+                    res_recheck = run_evaluate(["--no-build", "--recheck", "--out", masq_dir])
+                    self.assertNotEqual(res_recheck.returncode, 0)
+                    self.assertIn(
+                        f"single-pass ablation output ({mode_val!r}) cannot be --recheck'd",
+                        res_recheck.stderr,
+                    )
+                    self.assertEqual(read_text(masq_csv), raw_text)
+
+                    res_render = run_evaluate(["--no-build", "--ablation-render", "--out", masq_dir])
+                    self.assertNotEqual(res_render.returncode, 0)
+                    self.assertIn(
+                        f"Cannot --ablation-render single-pass ablation output ({mode_val!r})",
+                        res_render.stderr,
+                    )
+                    self.assertFalse(os.path.exists(os.path.join(masq_dir, "ablation.md")))
+
+            # Comparing two single-pass runs passes under --ablation --fail-on-diff,
+            # while comparing against a standard --ablation table fails.
+            proc2 = run_evaluate([
+                "--no-build", "--ablation-single-pass", "--jobs", "2",
+                "--out", sp2_dir,
+            ] + SMOKE_PROGRAMS)
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            same = run_compare(
+                sp_csv, os.path.join(sp2_dir, "ablation_single_pass.csv"),
+                "--ablation", "--fail-on-diff",
+            )
+            self.assertEqual(same.returncode, 0, same.stderr)
+
+            proc_ab = run_evaluate([
+                "--no-build", "--ablation", "--jobs", "2",
+                "--out", ab_dir,
+            ] + SMOKE_PROGRAMS)
+            self.assertEqual(proc_ab.returncode, 0, proc_ab.stderr)
+            vs_ab = run_compare(
+                os.path.join(ab_dir, "ablation.csv"), sp_csv,
+                "--ablation", "--fail-on-diff",
+            )
+            self.assertEqual(vs_ab.returncode, 1, vs_ab.stderr)
+            self.assertIn("Ablation mode changed: 'reached' -> 'single-pass'", vs_ab.stdout)
+
+            # Conflicting CLI modes are rejected.
+            for extra in (
+                ["--ablation-single-pass", "--recheck"],
+                ["--ablation-single-pass", "--ablation-render"],
+                ["--ablation-single-pass", "--reached-only"],
+                ["--ablation-single-pass", "--export-only"],
+                ["--ablation-single-pass", "--entry", "any"],
+                ["--ablation-single-pass", "--check-timeout", "1000"],
+                ["--ablation-single-pass", "--compiler", sys.executable],
+            ):
+                with self.subTest(conflict=extra):
+                    bad = run_evaluate(["--no-build"] + extra)
+                    self.assertNotEqual(bad.returncode, 0)
 
     def test_entry_any_smoke(self):
         with tempfile.TemporaryDirectory(
@@ -6689,6 +6974,483 @@ class ParityTallyTest(unittest.TestCase):
                 )
                 self.assertEqual(row["new_target_match"], expected_match, row)
 
+    def test_scope_examples_unions_all_examples_keeping_check_program_flags(self):
+        listed = parity_tally.load_fixtures()
+        listed_by_name = {row["program"]: row for row in listed}
+        all_examples = parity_tally.select_fixtures(listed, scope="examples")
+        examples_by_name = {row["program"]: row for row in all_examples}
+        disk_examples = sorted(
+            entry[:-len(".gadt")]
+            for entry in os.listdir(evaluate.EXAMPLES)
+            if entry.endswith(".gadt")
+            and os.path.isfile(os.path.join(evaluate.EXAMPLES, entry))
+        )
+        self.assertEqual(sorted(examples_by_name), disk_examples)
+        self.assertGreater(len(all_examples), len(listed))
+        # Every listed fixture retains its CheckProgramFlags flags and metadata.
+        for name, expected in listed_by_name.items():
+            self.assertEqual(examples_by_name[name], expected, name)
+        # Unlisted examples receive default empty flags and unlisted status.
+        unlisted_names = sorted(set(examples_by_name) - set(listed_by_name))
+        self.assertIn("zip", unlisted_names)
+        for name in unlisted_names:
+            self.assertEqual(
+                examples_by_name[name],
+                {
+                    "program": name,
+                    "in_suite": "none",
+                    "in_manifest": "0",
+                    "flags": "",
+                    "expected_rejection": "",
+                    "must_decide": "0",
+                },
+                name,
+            )
+        # Positional selection rejects unlisted examples under scope=all and accepts
+        # them under scope=examples.
+        with self.assertRaisesRegex(ValueError, "unknown fixture"):
+            parity_tally.select_fixtures(listed, scope="all", programs=["zip"])
+        picked = parity_tally.select_fixtures(
+            listed, scope="examples", programs=["broader_guard", "zip"]
+        )
+        self.assertEqual([r["program"] for r in picked], ["broader_guard", "zip"])
+        self.assertEqual(picked[0], listed_by_name["broader_guard"])
+        # Summary counts unlisted examples separately from manifest_only.
+        fake_rows = [
+            {
+                "program": "a", "in_suite": "active", "in_manifest": "1",
+                "expected_rejection": "", "outcome": "accepts",
+                "new_outcome": "accepts", "new_target_match": "yes",
+            },
+            {
+                "program": "m", "in_suite": "none", "in_manifest": "1",
+                "expected_rejection": "", "outcome": "rejects",
+                "new_outcome": "rejects", "new_target_match": "",
+            },
+            {
+                "program": "zip", "in_suite": "none", "in_manifest": "0",
+                "expected_rejection": "", "outcome": "accepts",
+                "new_outcome": "accepts", "new_target_match": "no target",
+            },
+        ]
+        summary = parity_tally.format_summary(fake_rows, scope="examples")
+        self.assertIn("active=1, todo=0, manifest_only=1, unlisted=1", summary)
+        self.assertIn("unlisted (1): accepts=1", summary)
+
+    def test_exact_and_unchecked_interface_hashes_and_compare_base(self):
+        # Exercise exact vs normalized interface hashes, checked rejections and
+        # unchecked interfaces, reference target digests, --base-compiler, and
+        # real git-archive --compare-base in one controlled harness.
+        with tempfile.TemporaryDirectory(
+            prefix="invargent-parity-exact-", dir=temp_parent()
+        ) as scratch:
+            def make_fake(name, mode_path):
+                path = os.path.join(scratch, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(
+                        f"#!{sys.executable}\n"
+                        "import os, sys\n"
+                        f"mode = open({mode_path!r}, encoding='utf-8').read().strip()\n"
+                        "argv = sys.argv[1:]\n"
+                        "if argv == ['-help']:\n"
+                        "    print('usage: fake')\n"
+                        "    sys.exit(0)\n"
+                        "prog = argv[-1][:-5]\n"
+                        "no_check = '-no_check' in argv\n"
+                        "if mode == 'tool_error':\n"
+                        "    print('Checker: solver crashed', file=sys.stderr)\n"
+                        "    sys.exit(2)\n"
+                        "if prog == 'moving_interval_guard':\n"
+                        "    target = open(os.path.join("
+                        f"{evaluate.EXAMPLES!r}, prog + '.gadti.target'"
+                        "), encoding='utf-8').read()\n"
+                        "    if mode == 'exact_ws_diff':\n"
+                        "        sig = target + '\\n'\n"
+                        "    else:\n"
+                        "        sig = target\n"
+                        "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
+                        "        out.write(sig)\n"
+                        "    sys.exit(0)\n"
+                        "if prog == 'liquid_bsearch_simpler_exact':\n"
+                        "    if not no_check:\n"
+                        "        if mode == 'checked_flip_undecided':\n"
+                        "            print('Checker: [undecided] timeout', file=sys.stderr)\n"
+                        "            sys.exit(2)\n"
+                        "        print('Checker: [refuted] bad obligation', file=sys.stderr)\n"
+                        "        sys.exit(2)\n"
+                        "    target = open(os.path.join("
+                        f"{evaluate.EXAMPLES!r}, prog + '.gadti.target'"
+                        "), encoding='utf-8').read()\n"
+                        "    if mode == 'unchecked_exact_diff':\n"
+                        "        sig = target + '  \\n'\n"
+                        "    elif mode == 'unchecked_token_diff':\n"
+                        "        sig = 'val bsearch : Int -> Int\\n'\n"
+                        "    else:\n"
+                        "        sig = target\n"
+                        "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
+                        "        out.write(sig)\n"
+                        "    sys.exit(0)\n"
+                        "if prog == 'zip':\n"
+                        "    sig = 'val zip : Int -> Int\\n' if mode != 'zip_diff' else 'val zip : Bool -> Bool\\n'\n"
+                        "    with open(prog + '.gadti', 'w', encoding='utf-8', newline='') as out:\n"
+                        "        out.write(sig)\n"
+                        "    sys.exit(0)\n"
+                        "print('No answer in num: failed', file=sys.stderr)\n"
+                        "sys.exit(2)\n"
+                    )
+                os.chmod(path, 0o755)
+                return path
+
+            base_mode = os.path.join(scratch, "base.mode")
+            head_mode = os.path.join(scratch, "head.mode")
+            with open(base_mode, "w", encoding="utf-8") as f:
+                f.write("base")
+            with open(head_mode, "w", encoding="utf-8") as f:
+                f.write("base")
+            base_bin = make_fake("base_invargent", base_mode)
+            head_bin = make_fake("head_invargent", head_mode)
+            selected = ["moving_interval_guard", "liquid_bsearch_simpler_exact", "zip"]
+
+            def run_cmp(head_m, out_dir=None, base_m="base"):
+                with open(base_mode, "w", encoding="utf-8") as f:
+                    f.write(base_m)
+                with open(head_mode, "w", encoding="utf-8") as f:
+                    f.write(head_m)
+                cmd = [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--scope", "examples", "--jobs", "1",
+                    "--base-compiler", base_bin, "--compiler", head_bin,
+                ]
+                if out_dir is not None:
+                    cmd += ["--out", out_dir]
+                cmd += selected
+                return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=30)
+
+            # 1. Identical base & head across accepted, refuted expected rejection, and unlisted example.
+            out_same = os.path.join(scratch, "same-out")
+            same = run_cmp("base", out_dir=out_same)
+            self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+            self.assertIn("No row differences.", same.stdout)
+            head_rows = {r["program"]: r for r in read_csv_rows(os.path.join(out_same, "head.csv"))}
+
+            # Accepted fixture records both normalized and exact hashes plus reference provenance.
+            mig = head_rows["moving_interval_guard"]
+            with open(
+                os.path.join(evaluate.EXAMPLES, "moving_interval_guard.gadti.target"), "rb"
+            ) as f:
+                mig_target_bytes = f.read()
+            self.assertEqual(mig["new_exact_signature_sha256"],
+                             hashlib.sha256(mig_target_bytes).hexdigest())
+            self.assertEqual(mig["reference_target"], "moving_interval_guard.gadti.target")
+            self.assertEqual(mig["reference_sha256"],
+                             hashlib.sha256(mig_target_bytes).hexdigest())
+            self.assertEqual(mig["new_unchecked_signature_sha256"], "")
+            self.assertEqual(mig["new_unchecked_exact_signature_sha256"], "")
+
+            # Refuted expected rejection leaves checked hashes blank and records unchecked hashes + reference.
+            ref = head_rows["liquid_bsearch_simpler_exact"]
+            with open(
+                os.path.join(evaluate.EXAMPLES, "liquid_bsearch_simpler_exact.gadti.target"), "rb"
+            ) as f:
+                ref_target_bytes = f.read()
+            self.assertEqual(ref["outcome"], "checker_refuted")
+            self.assertEqual(ref["new_signature_sha256"], "")
+            self.assertEqual(ref["new_exact_signature_sha256"], "")
+            self.assertEqual(ref["new_target_match"], "yes")
+            self.assertEqual(ref["new_unchecked_exact_signature_sha256"],
+                             hashlib.sha256(ref_target_bytes).hexdigest())
+            self.assertEqual(ref["new_unchecked_signature_sha256"],
+                             evaluate.signature_sha256(evaluate.normalize(ref_target_bytes.decode("utf-8"))))
+            self.assertEqual(ref["reference_target"], "liquid_bsearch_simpler_exact.gadti.target")
+            self.assertEqual(ref["reference_sha256"],
+                             hashlib.sha256(ref_target_bytes).hexdigest())
+
+            # Unlisted example without target leaves reference columns blank and records exact hash.
+            zrow = head_rows["zip"]
+            self.assertEqual(zrow["in_suite"], "none")
+            self.assertEqual(zrow["in_manifest"], "0")
+            self.assertEqual(zrow["reference_target"], "")
+            self.assertEqual(zrow["reference_sha256"], "")
+            self.assertEqual(zrow["new_exact_signature_sha256"],
+                             hashlib.sha256(b"val zip : Int -> Int\n").hexdigest())
+
+            # 2. Exact whitespace-only change on accepted fixture fails even when normalized hash & target match.
+            ws = run_cmp("exact_ws_diff")
+            self.assertEqual(ws.returncode, 1, ws.stdout + ws.stderr)
+            self.assertIn("moving_interval_guard", ws.stdout)
+            self.assertIn("field changed: new_exact_signature_sha256", ws.stdout)
+            self.assertNotIn("new_signature_sha256", ws.stdout)
+
+            # 3. Checked rejection flips to undecided -> fails naming the verdict change.
+            flip = run_cmp("checked_flip_undecided")
+            self.assertEqual(flip.returncode, 1, flip.stdout + flip.stderr)
+            self.assertIn("liquid_bsearch_simpler_exact", flip.stdout)
+            self.assertIn("verdict changed: outcome ('checker_refuted' -> 'checker_undecided')", flip.stdout)
+
+            # 4. Unchecked interface exact whitespace diff (target_match stays 'yes') -> fails.
+            u_ws = run_cmp("unchecked_exact_diff")
+            self.assertEqual(u_ws.returncode, 1, u_ws.stdout + u_ws.stderr)
+            self.assertIn("liquid_bsearch_simpler_exact", u_ws.stdout)
+            self.assertIn("field changed: new_unchecked_exact_signature_sha256", u_ws.stdout)
+            self.assertNotIn("new_unchecked_signature_sha256", u_ws.stdout)
+
+            # 5. Unchecked interface token diff -> fails naming unchecked hashes and target_match.
+            u_tok = run_cmp("unchecked_token_diff")
+            self.assertEqual(u_tok.returncode, 1, u_tok.stdout + u_tok.stderr)
+            self.assertIn("liquid_bsearch_simpler_exact", u_tok.stdout)
+            self.assertIn("field changed: new_unchecked_signature_sha256", u_tok.stdout)
+            self.assertIn("field changed: new_unchecked_exact_signature_sha256", u_tok.stdout)
+            self.assertIn("field changed: new_target_match ('yes' -> 'no')", u_tok.stdout)
+
+            # 6. Unlisted example change -> fails naming zip.
+            zdiff = run_cmp("zip_diff")
+            self.assertEqual(zdiff.returncode, 1, zdiff.stdout + zdiff.stderr)
+            self.assertIn("zip\n", zdiff.stdout)
+            self.assertIn("field changed: new_exact_signature_sha256", zdiff.stdout)
+
+            # 7. Identical tool error on both sides still exits non-zero.
+            both_err = run_cmp("tool_error", base_m="tool_error")
+            self.assertEqual(both_err.returncode, 1)
+            self.assertIn("tool error on base fixture(s):", both_err.stderr)
+            self.assertIn("tool error on head fixture(s):", both_err.stderr)
+
+            # 8. CLI validation conflicts and output/build aliasing guards for compare mode.
+            file_out = os.path.join(scratch, "not-a-dir.csv")
+            with open(file_out, "w", encoding="utf-8") as f:
+                f.write("")
+            for bad_args, msg in (
+                (["--compare-base", "HEAD", "--base-compiler", base_bin], "mutually exclusive"),
+                (["--base-compiler", base_bin, "--suite-pass-counts", file_out], "--suite-pass-counts cannot be combined"),
+                (["--base-compiler", base_bin, "--out", file_out], "must be a directory path"),
+            ):
+                with self.subTest(bad_args=bad_args):
+                    bad = subprocess.run(
+                        [sys.executable, "-B", PARITY_TALLY_PY, "--no-build"] + bad_args,
+                        cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertNotEqual(bad.returncode, 0)
+                    self.assertIn(msg, bad.stderr)
+
+            # Aliased base.csv / head.csv destinations (including case-distinct leaf symlinks
+            # such as head.csv -> BASE.csv and symlinks to another file) are refused without
+            # risking writes to the live checkout if the guard were ever bypassed.
+            disposable_compare = os.path.join(scratch, "compare.py")
+            with open(disposable_compare, "w", encoding="utf-8") as f:
+                f.write("# disposable compare module copy\n")
+            for label, link_name, target in (
+                ("same_case_alias", "head.csv", "base.csv"),
+                ("mixed_case_alias", "head.csv", "BASE.csv"),
+                ("compare_py_alias", "base.csv", disposable_compare),
+            ):
+                with self.subTest(output_alias=label):
+                    alias_dir = os.path.join(scratch, "alias-" + label)
+                    os.makedirs(alias_dir)
+                    os.symlink(target, os.path.join(alias_dir, link_name))
+                    disposable_before = read_text(disposable_compare)
+                    alias_proc = run_cmp("exact_ws_diff", out_dir=alias_dir)
+                    self.assertEqual(alias_proc.returncode, 1)
+                    self.assertIn("refusing symlink destination", alias_proc.stderr)
+                    self.assertEqual(read_text(disposable_compare), disposable_before)
+                    if link_name == "head.csv":
+                        self.assertFalse(os.path.exists(os.path.join(alias_dir, "base.csv")))
+            self.assertIsNotNone(
+                parity_tally.find_out_input_collision(COMPARE_PY, [], (), head_bin)
+            )
+
+            # Compiler paths resolve `..` after following symlinks (filesystem traversal order),
+            # not syntactically before symlink expansion.
+            base_tree = os.path.join(scratch, "trav-base")
+            base_sub = os.path.join(base_tree, "subdir")
+            cur_tree = os.path.join(scratch, "trav-cur")
+            os.makedirs(base_sub)
+            os.makedirs(cur_tree)
+            shutil.copy(base_bin, os.path.join(base_tree, "Main.exe"))
+            shutil.copy(head_bin, os.path.join(cur_tree, "Main.exe"))
+            os.symlink(base_sub, os.path.join(cur_tree, "link"))
+            with open(base_mode, "w", encoding="utf-8") as f:
+                f.write("base")
+            with open(head_mode, "w", encoding="utf-8") as f:
+                f.write("exact_ws_diff")
+            # `trav-cur/link/../Main.exe` denotes `trav-base/Main.exe`, NOT `trav-cur/Main.exe`.
+            trav_proc = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--scope", "examples", "--jobs", "1",
+                    "--base-compiler", os.path.join(cur_tree, "link", "..", "Main.exe"),
+                    "--compiler", os.path.join(cur_tree, "Main.exe"),
+                    "moving_interval_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(trav_proc.returncode, 1, trav_proc.stdout + trav_proc.stderr)
+            self.assertIn("field changed: new_exact_signature_sha256", trav_proc.stdout)
+
+            # --base-compiler pointing to worktree _build / EXE (or a hard link to EXE) without
+            # --no-build is refused before dune build, while a multiply-linked EXE still allows
+            # an independent --base-compiler binary.
+            fake_root = os.path.join(scratch, "build-check-root")
+            fake_exe = os.path.join(fake_root, "_build", "default", "src", "Main.exe")
+            os.makedirs(os.path.dirname(fake_exe))
+            shutil.copy(head_bin, fake_exe)
+            exe_symlink = os.path.join(scratch, "exe-symlink")
+            os.symlink(fake_exe, exe_symlink)
+            exe_hardlink = os.path.join(scratch, "exe-hardlink")
+            os.link(fake_exe, exe_hardlink)
+            with mock.patch.object(evaluate, "ROOT", fake_root), \
+                 mock.patch.object(evaluate, "EXE", fake_exe):
+                for bc_path in (fake_exe, exe_symlink, exe_hardlink):
+                    with self.subTest(base_compiler_build_alias=bc_path):
+                        err_buf = io.StringIO()
+                        with mock.patch.object(
+                            parity_tally.subprocess, "run",
+                            side_effect=AssertionError("must not invoke dune build"),
+                        ), contextlib.redirect_stderr(err_buf):
+                            rc_bc = parity_tally.main(["--base-compiler", bc_path, "broader_guard"])
+                        self.assertEqual(rc_bc, 1)
+                        self.assertIn("worktree build output", err_buf.getvalue())
+                # Even though fake_exe has st_nlink == 2 (because of exe_hardlink), an
+                # independent base_bin is accepted by _check_base_compiler_build_collision.
+                self.assertIsNone(
+                    parity_tally._check_base_compiler_build_collision(os.path.realpath(base_bin))
+                )
+
+        # 9. End-to-end --compare-base REV using git archive in an isolated temp git repository.
+        initial_repo_files = {
+            "dune-project": "(lang dune 3.0)\n",
+            "dune": "",
+            "src/InvarGenTTest.ml": "(* placeholder *)\n",
+            "bench/programs.tsv": "# placeholder\n",
+            "src/version.txt": "v1\n",
+            "examples/alpha.gadt": "let a = 1\n",
+            "examples/alpha.gadti.target": "val a : Integer 1\n",
+            "examples/extra_unlisted.gadt": "let u = 2\n",
+        }
+        with _temp_git_repo(initial_repo_files, prefix="invargent-compare-base-repo-") as (
+            repo, base_rev, _git, write_repo_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-compare-base-aux-", dir=temp_parent()
+        ) as aux_tmp:
+            fake_bin_dir = os.path.join(aux_tmp, "fake-bin")
+            os.makedirs(fake_bin_dir)
+
+            # Fake `dune` builds tiny Python scripts for CheckProgramFlags.exe and Main.exe
+            # whose behavior depends on `<root>/src/version.txt`.
+            fake_dune = os.path.join(fake_bin_dir, "dune")
+            with open(fake_dune, "w", encoding="utf-8") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import os, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "root = os.getcwd()\n"
+                    "build_dir = os.path.join(root, '_build')\n"
+                    "if '--root' in args:\n"
+                    "    root = args[args.index('--root') + 1]\n"
+                    "if '--build-dir' in args:\n"
+                    "    build_dir = args[args.index('--build-dir') + 1]\n"
+                    "out_src = os.path.join(build_dir, 'default', 'src')\n"
+                    "os.makedirs(out_src, exist_ok=True)\n"
+                    "ver = open(os.path.join(root, 'src', 'version.txt'), encoding='utf-8').read().strip()\n"
+                    "cf = os.path.join(out_src, 'CheckProgramFlags.exe')\n"
+                    "with open(cf, 'w', encoding='utf-8') as out:\n"
+                    "    out.write(\n"
+                    f"        '#!{sys.executable}\\n'\n"
+                    "        'print(\"program\\\\tin_suite\\\\tin_manifest\\\\tflags\\\\texpected_rejection\\\\tmust_decide\")\\n'\n"
+                    "        'print(\"alpha\\\\tactive\\\\t1\\\\t\\\\t\\\\t0\")\\n'\n"
+                    "    )\n"
+                    "os.chmod(cf, 0o755)\n"
+                    "main_exe = os.path.join(out_src, 'Main.exe')\n"
+                    "with open(main_exe, 'w', encoding='utf-8') as out:\n"
+                    "    out.write(\n"
+                    f"        '#!{sys.executable}\\n'\n"
+                    "        'import sys\\n'\n"
+                    "        'if sys.argv[1:] == [\"-help\"]: print(\"ok\"); sys.exit(0)\\n'\n"
+                    "        'prog = sys.argv[-1][:-5]\\n'\n"
+                    "        'ver = ' + repr(ver) + '\\n'\n"
+                    "        'if prog == \"alpha\":\\n'\n"
+                    "        '    sig = \"val a : Integer 1\\\\n\" if ver == \"v1\" else \"val a : Integer 2\\\\n\"\\n'\n"
+                    "        'else:\\n'\n"
+                    "        '    sig = f\"val {prog} : Integer 2\\\\n\"\\n'\n"
+                    "        'with open(prog + \".gadti\", \"w\", encoding=\"utf-8\", newline=\"\") as f:\\n'\n"
+                    "        '    f.write(sig)\\n'\n"
+                    "    )\n"
+                    "os.chmod(main_exe, 0o755)\n"
+                )
+            os.chmod(fake_dune, 0o755)
+
+            # Preserve the sanitized git environment from _temp_git_repo and prepend fake_bin_dir.
+            env = dict(os.environ, PATH=fake_bin_dir + os.pathsep + os.environ.get("PATH", ""))
+
+            def run_in_repo(argv):
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
+                     mock.patch.object(evaluate, "EXE", os.path.join(repo, "_build", "default", "src", "Main.exe")), \
+                     mock.patch.object(parity_tally, "CHECK_FLAGS_EXE", os.path.join(repo, "_build", "default", "src", "CheckProgramFlags.exe")), \
+                     mock.patch.object(parity_tally, "SUITE_SOURCE", os.path.join(repo, "src", "InvarGenTTest.ml")), \
+                     mock.patch.object(parity_tally, "MANIFEST_PATH", os.path.join(repo, "bench", "programs.tsv")), \
+                     contextlib.redirect_stdout(out_buf), \
+                     contextlib.redirect_stderr(err_buf):
+                    rc = parity_tally.main(argv)
+                return rc, out_buf.getvalue(), err_buf.getvalue()
+
+            # Same revision: exits 0 across both listed (alpha) and unlisted (extra_unlisted).
+            cmp_out = os.path.join(aux_tmp, "cmp-out")
+            rc_same, out_same, err_same = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1", "--out", cmp_out,
+            ])
+            self.assertEqual(rc_same, 0, out_same + err_same)
+            self.assertIn("Paired rows: 2. Unpaired rows: 0.", out_same)
+            self.assertIn("No row differences.", out_same)
+            self.assertTrue(os.path.exists(os.path.join(cmp_out, "base.csv")))
+            self.assertTrue(os.path.exists(os.path.join(cmp_out, "head.csv")))
+
+            # Change head compiler output + add a new example + remove an old unlisted example.
+            write_repo_file("src/version.txt", "v2\n")
+            write_repo_file("examples/brand_new.gadt", "let b = 3\n")
+            os.remove(os.path.join(repo, "examples", "extra_unlisted.gadt"))
+            rc_diff, out_diff, err_diff = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+            ])
+            self.assertEqual(rc_diff, 1, out_diff + err_diff)
+            self.assertIn("alpha", out_diff)
+            self.assertIn("field changed: new_exact_signature_sha256", out_diff)
+            self.assertIn("Rerun only: brand_new", out_diff)
+            self.assertIn("Baseline only: extra_unlisted", out_diff)
+
+            # Positional selection accepts added or removed fixtures present on only one side,
+            # while still failing closed on a name absent from both revisions.
+            rc_added, out_added, err_added = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                "alpha", "brand_new",
+            ])
+            self.assertEqual(rc_added, 1, out_added + err_added)
+            self.assertIn("Paired rows: 1. Unpaired rows: 1.", out_added)
+            self.assertIn("Rerun only: brand_new", out_added)
+            self.assertIn("alpha", out_added)
+
+            rc_removed, out_removed, err_removed = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                "alpha", "extra_unlisted",
+            ])
+            self.assertEqual(rc_removed, 1, out_removed + err_removed)
+            self.assertIn("Paired rows: 1. Unpaired rows: 1.", out_removed)
+            self.assertIn("Baseline only: extra_unlisted", out_removed)
+            self.assertIn("alpha", out_removed)
+
+            rc_ghost, _, err_ghost = run_in_repo([
+                "--compare-base", base_rev, "--scope", "examples", "--jobs", "1",
+                "alpha", "not_on_either_side",
+            ])
+            self.assertEqual(rc_ghost, 1)
+            self.assertIn("unknown fixture(s) for scope 'examples': not_on_either_side", err_ghost)
+
+            # Invalid base revision fails closed.
+            rc_bad, _, err_bad = run_in_repo([
+                "--compare-base", "no-such-revision-xyz", "--scope", "examples",
+            ])
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("cannot resolve git revision", err_bad)
+
 
 class DoctestTest(unittest.TestCase):
     def test_evaluate_doctests(self):
@@ -7223,48 +7985,51 @@ class ToolOutputDecodingTest(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["text"], "∀n. n → n\n")
 
 
+@contextlib.contextmanager
+def _temp_git_repo(initial_files, *, prefix="invargent-rev-"):
+    git_env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+    }
+    git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    git_env["GIT_CONFIG_SYSTEM"] = os.devnull
+    git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=temp_parent()) as repo:
+        def git(*args):
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=repo,
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return proc.stdout.strip()
+
+        def write_file(rel, content):
+            path = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(content)
+            return path
+
+        git("init")
+        git("config", "user.email", "test@example.com")
+        git("config", "user.name", "Test")
+        for rel, content in initial_files.items():
+            write_file(rel, content)
+        git("add", ".")
+        git("commit", "-m", "initial")
+        head = git("rev-parse", "HEAD")
+        with mock.patch.dict(os.environ, git_env, clear=True), \
+             mock.patch.object(evaluate, "ROOT", repo):
+            yield repo, head, git, write_file
+
+
 class InvargentRevScopeTest(unittest.TestCase):
     """Tests for evaluate.invargent_rev() dirty-tree detection."""
 
-    @contextlib.contextmanager
-    def _temp_git_repo(self, initial_files, *, prefix="invargent-rev-"):
-        git_env = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith("GIT_")
-        }
-        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
-        git_env["GIT_CONFIG_SYSTEM"] = os.devnull
-        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
-        with tempfile.TemporaryDirectory(prefix=prefix, dir=temp_parent()) as repo:
-            def git(*args):
-                proc = subprocess.run(
-                    ["git", *args],
-                    cwd=repo,
-                    env=git_env,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                return proc.stdout.strip()
-
-            def write_file(rel, content):
-                path = os.path.join(repo, rel)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(content)
-                return path
-
-            git("init")
-            git("config", "user.email", "test@example.com")
-            git("config", "user.name", "Test")
-            for rel, content in initial_files.items():
-                write_file(rel, content)
-            git("add", ".")
-            git("commit", "-m", "initial")
-            head = git("rev-parse", "HEAD")
-            with mock.patch.dict(os.environ, git_env, clear=True), \
-                 mock.patch.object(evaluate, "ROOT", repo):
-                yield repo, head, git, write_file
+    _temp_git_repo = staticmethod(_temp_git_repo)
 
     def test_invargent_rev_checks_compiler_harness_and_corpus(self):
         initial = {

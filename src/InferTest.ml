@@ -947,6 +947,103 @@ let tests = "Infer" >::: [
                       ]))));
     ]);
 
+  "observer: prenex prefix and pre-simplify merge visibility" >::
+    (fun () ->
+      Terms.reset_state ();
+      Infer.reset_state ();
+      let loc = Defs.dummy_loc in
+      let tv name = Defs.VNam (Defs.Type_sort, name) in
+      let a = tv "a" and u = tv "u" and b = tv "b" and c = tv "c" in
+      let t_a = Terms.TVar a and t_u = Terms.TVar u
+      and t_b = Terms.TVar b and t_c = Terms.TVar c in
+      let int_t = Terms.TCons (Terms.CNam "Int", []) in
+      (* Three alternating blocks: Exists {a}, Forall {u}, Exists {b, c}.
+         Two branches share the exact same premise [t_u = int_t] and mention [a];
+         a third branch is a detached singleton mentioning only [c]. *)
+      let cn =
+        Ex (Defs.VarSet.singleton a,
+            All (Defs.VarSet.singleton u,
+                 Ex (Defs.VarSet.of_list [b; c],
+                     And [
+                       Impl ([Terms.Eqty (t_u, int_t, loc)],
+                             A [Terms.Eqty (t_a, t_b, loc)]);
+                       Impl ([Terms.Eqty (t_u, int_t, loc)],
+                             A [Terms.Eqty (t_a, int_t, loc)]);
+                       Impl ([],
+                             A [Terms.Eqty (t_c, int_t, loc)]);
+                     ]))) in
+      let q_ops, prefix, cn' = prenexize_with_prefix cn in
+      assert_equal ~msg:"expected 3 alternating prefix blocks" ~printer:string_of_int
+        3 (List.length prefix);
+      let block_tags = List.map (function
+          | NumQuery.Exists vs -> "E", Defs.VarSet.cardinal vs
+          | NumQuery.Forall vs -> "A", Defs.VarSet.cardinal vs) prefix in
+      assert_equal ~msg:"expected E(1), A(1), E(2)"
+        [("E", 1); ("A", 1); ("E", 2)] block_tags;
+      let _, pre_brs, _ = normalize_with_arms q_ops cn' in
+      assert_equal ~msg:"pre-simplify must keep all 3 branches distinct" ~printer:string_of_int
+        3 (List.length pre_brs);
+      let post_brs = simplify (Defs.VarSet.of_list [a; b; c]) q_ops pre_brs in
+      assert_equal ~msg:"post-simplify merges the two identical-premise branches"
+        ~printer:string_of_int
+        2 (List.length post_brs);
+      let degree v =
+        List.fold_left (fun acc (p, k) ->
+            let vs = Defs.VarSet.union (Terms.fvs_formula p) (Terms.fvs_formula k) in
+            if Defs.VarSet.mem v vs then acc + 1 else acc) 0 pre_brs in
+      assert_equal ~msg:"shared existential a appears in 2 branches" ~printer:string_of_int
+        2 (degree a);
+      assert_equal ~msg:"local existential b appears in 1 branch" ~printer:string_of_int
+        1 (degree b);
+      assert_equal ~msg:"detached existential c appears in 1 branch" ~printer:string_of_int
+        1 (degree c));
+
+  "observer: infer_prog item events and parity with unobserved run" >::
+    (fun () ->
+      let src =
+        "datatype T : type * type\n\
+         datacons K : ∀a. a ⟶ T (a, a)\n\
+         let id_k = function K x -> x\n" in
+      let run_plain () =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let parsed = InvarGenT.parse (Lexing.from_string src) in
+        InvarGenT.infer ~check:false (normalize_program parsed) in
+      let events = ref [] in
+      let norms = ref [] in
+      let run_observed () =
+        Terms.reset_state ();
+        Infer.reset_state ();
+        let parsed = InvarGenT.parse (Lexing.from_string src) in
+        InvarGenT.infer ~check:false
+          ~on_item_event:(fun ev -> events := ev :: !events)
+          ~on_normalized:(fun nc -> norms := nc :: !norms)
+          (normalize_program parsed) in
+      let _, annot_plain = run_plain () in
+      let _, annot_obs = run_observed () in
+      let sig_plain = Terms.pr_to_str Terms.pr_signature annot_plain in
+      let sig_obs = Terms.pr_to_str Terms.pr_signature annot_obs in
+      assert_equal ~msg:"observed inference must match plain signature"
+        ~printer:(fun x -> x) sig_plain sig_obs;
+      let evs = List.rev !events in
+      assert_bool "expected Item_declarations event"
+        (List.exists (function Item_declarations _ -> true | _ -> false) evs);
+      assert_bool "expected Item_enter for id_k"
+        (List.exists (function
+            | Item_enter { name = "id_k"; kind = Item_let_var; diagnostic_retry = false; _ } -> true
+            | _ -> false) evs);
+      assert_bool "expected committed Item_done for id_k"
+        (List.exists (function
+            | Item_done { name = "id_k"; committed = true; diagnostic_retry = false; _ } -> true
+            | _ -> false) evs);
+      assert_equal ~msg:"expected 1 normalized constraint observation"
+        ~printer:string_of_int 1 (List.length !norms);
+      let nc = List.hd !norms in
+      assert_bool "expected non-empty pre_simplify branches"
+        (match nc.InvarGenT.nc_pre_simplify with Some (_ :: _) -> true | _ -> false);
+      assert_bool "expected non-empty prefix"
+        (nc.InvarGenT.nc_prefix <> []));
+
   (* FIXME: write some very simple test -- verifiable by reading. *)
 (*
   "constraints: eval" >::

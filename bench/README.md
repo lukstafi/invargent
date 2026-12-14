@@ -81,6 +81,15 @@ The 62 unavailable reports gave four explanations.
 | Type sort mismatch | 0 | 0 | 7 | 7 |
 | Hole requirement depends on an invoked local closure | 3 | 0 | 0 | 3 |
 
+## Constraint shapes (FSCD E1)
+
+```bash
+dune build src/Main.exe src/ShapeProbe.exe
+python3 bench/constraint_shapes.py --parity --jobs 2 --timeout 180 --check-timeout 60000
+```
+
+`bench/constraint_shapes.py` runs `ShapeProbe.exe` (with optional `Main.exe` parity checks) across the pinned 250-row `programs.tsv` manifest under `-no_verif -no_ml -check_timeout 60000` and each row's manifest flags. It measures constructor index-term depth and cross-index variable sharing from `Infer.program_declarations`, observes each definition's first ordinary solver attempt between `Infer.normalize_with_arms` and `Infer.simplify`, reconciles the manifest against the 244-file `decaa1eb` snapshot from Git, and writes the committed tables and E2 one-implication JSONL export to [`results/constraint_shapes/`](results/constraint_shapes/README.md). `bench/test_constraint_shapes.py` checks hand calculations, fail-closed negative controls, compiler parity, and artifact consistency under `dune test`.
+
 ## What the CHC solvers are asked
 
 `invargent -horn` writes the problem InvarGenT solves, as constrained Horn clauses in SMT-LIB 2. It starts from the answer the checker of #16 has accepted.
@@ -140,7 +149,7 @@ Run `git -c core.whitespace=cr-at-eol diff --check -- 'bench/results/*.csv'` to 
 python3 -B bench/compare.py bench/results/pre_witness.csv bench/results/results.csv
 ```
 
-The comparison pairs rows by `program` and, where present, by the recorded `variant` or ablation `strategy`. A named variant has its own row key. The report shows unpaired rows and columns unique to each file, then compares the shared columns. It marks differences in recorded limits, search mode and ablation mode, and flags pairs whose `fixture_sha256`, normalized `flags` or ablation-wide flags differ or are unavailable. For ablation's `all` variant, it also compares the recorded set of disabled strategies. Changed verdicts and other non-timing fields show both values. If the schemas, row keys and recorded non-timing inputs and values agree, the report says whether only timings changed. A completed comparison exits successfully even when it finds differences. Malformed CSV and ambiguous keys cause an error.
+The comparison pairs rows by `program` and, where present, by the recorded `variant` or ablation `strategy`. A named variant has its own row key. The report shows unpaired rows and columns unique to each file, then compares the shared columns. It marks differences in recorded limits, search mode and ablation mode, and flags pairs whose `fixture_sha256`, normalized `flags` or ablation-wide flags differ or are unavailable. For ablation's `all` variant, it also compares the recorded set of disabled strategies. Changed verdicts and other non-timing fields show both values. If the schemas, row keys and recorded non-timing inputs and values agree, the report says whether only timings changed. By default a completed comparison exits 0 even when it finds differences. Pass `--fail-on-diff` to exit 1 when any non-timing field, recorded or unavailable input (`input unknown`), row membership, column schema or compared metadata differs; runs whose recorded inputs and non-timing fields agree (including timing-only runs) still exit 0. Malformed CSV and ambiguous keys cause an error (exit 2).
 
 `signature_sha256` lets the comparison report different inferred types even when both rows miss their target. Where both CSVs record `reference_target` or `reference_sha256`, the comparison reports a changed basename or digest as an input change, even when `expected_type` agrees. A column present in only one CSV appears in that file's unique column list.
 
@@ -159,9 +168,18 @@ In `--ablation` mode, changes in the `# strategies:` header appear once as strat
 python3 -B bench/parity_tally.py --out /path/to/scratch/parity.csv
 ```
 
-`bench/parity_tally.py` runs each fixture through the CLI (`-no_verif -no_ml`) under the fixture's flags and per-run timeout (`--infer-timeout`, default 180 s). It reads the fixture list, per-fixture flags, `expected_rejections`, and `must_decide` directly from `src/InvarGenTTest.ml` and `bench/programs.tsv` through `src/CheckProgramFlags.exe --list`, failing closed on any drift or malformed binding. `--scope` selects the fixture set: `all` (default, the union of `InvarGenTTest.ml` and `programs.tsv`), `suite` (active, non-`todo` fixtures in `InvarGenTTest.ml`), or `manifest` (`programs.tsv`). Positional names narrow the chosen scope. Non-`must_decide` fixtures receive `--check-timeout MS` (default 60000 ms); `must_decide` fixtures always receive `-check_timeout 0`, matching `InvarGenTTest.ml`.
+`bench/parity_tally.py` runs each fixture through the CLI (`-no_verif -no_ml`) under the fixture's flags and per-run timeout (`--infer-timeout`, default 180 s). It reads the fixture list, per-fixture flags, `expected_rejections`, and `must_decide` directly from `src/InvarGenTTest.ml` and `bench/programs.tsv` through `src/CheckProgramFlags.exe --list`, failing closed on any drift or malformed binding. `--scope` selects the fixture set: `all` (default, the union of `InvarGenTTest.ml` and `programs.tsv`), `suite` (active, non-`todo` fixtures in `InvarGenTTest.ml`), `manifest` (`programs.tsv`), or `examples` (every `examples/*.gadt` file on disk, keeping `CheckProgramFlags` flags and metadata for listed fixtures and giving unlisted examples default empty flags). Positional names narrow the chosen scope. Non-`must_decide` fixtures receive `--check-timeout MS` (default 60000 ms); `must_decide` fixtures always receive `-check_timeout 0`, matching `InvarGenTTest.ml`.
 
-Each fixture is classified by its own outcome (`accepts`, `rejects`, `timeout`, `killed`, `checker_refuted`, `checker_undecided`, or `checker_other`), with `error` reported as `tool_error`. For each accepted signature, the tally records whether it matches `examples/<name>.gadti.target` under `evaluate.signature_tokens`. This is the same token comparison used for `results.csv`'s `expected_type`. It reads tokens as the lexer does, so layout, plain comments and alias spellings do not count; doc comments and strings do. When the checker refutes a fixture listed in `expected_rejections`, the tally runs the compiler again with `-no_check` and records whether the unchecked signature matches the target. The `new_target_match` cell then reads `yes`, `no`, `no target`, or `no answer: <outcome>` when the unchecked run does not accept. A tool error in the unchecked run makes the row a `tool_error`, so the tally exits non-zero. The summary counts these matches separately from those of accepted signatures.
+Each fixture is classified by its own outcome (`accepts`, `rejects`, `timeout`, `killed`, `checker_refuted`, `checker_undecided`, or `checker_other`), with `error` reported as `tool_error`. For each accepted signature, the tally records both the normalized digest (`new_signature_sha256`) and the raw `.gadti` byte digest (`new_exact_signature_sha256`), and checks whether it matches `examples/<name>.gadti.target` under `evaluate.signature_tokens`. This is the same token comparison used for `results.csv`'s `expected_type`. It reads tokens as the lexer does, so layout, plain comments and alias spellings do not count; doc comments and strings do. Whenever a `.gadti.target` file is read for that verdict, the row also records its basename in `reference_target` and exact byte digest in `reference_sha256`. When the checker refutes a fixture listed in `expected_rejections`, the tally runs the compiler again with `-no_check` and records whether the unchecked signature matches the target, along with its normalized and exact byte digests in `new_unchecked_signature_sha256` and `new_unchecked_exact_signature_sha256` (leaving `new_signature_sha256` and `new_exact_signature_sha256` blank for the checked rejection). The `new_target_match` cell then reads `yes`, `no`, `no target`, or `no answer: <outcome>` when the unchecked run does not accept. A tool error in the unchecked run makes the row a `tool_error`, so the tally exits non-zero. The summary counts these matches separately from those of accepted signatures.
+
+To compare every example's verdict and exact interface against the branch's merge base in one run:
+
+```bash
+python3 -B bench/parity_tally.py --compare-base "$(git merge-base HEAD origin/master)" \
+  --scope examples --out /path/to/scratch
+```
+
+`--compare-base REV` extracts `REV` with `git archive` into a temporary directory, builds its `src/Main.exe` and `src/CheckProgramFlags.exe` there without touching the worktree's `_build/`, runs the selected scope on both `REV` and the worktree, writes `base.csv` and `head.csv` into `--out` (or a temporary directory when `--out` is omitted), and runs `bench/compare.py --fail-on-diff`. It exits non-zero, naming each changed or unpaired row, when any verdict, normalized or exact interface, unchecked interface, recorded input, row set, or compared metadata differs, or when either side hits a tool error. To compare a prebuilt baseline binary against the worktree compiler on the worktree's corpus without extracting a git revision, pass `--base-compiler /path/to/invargent` in place of `--compare-base`.
 
 The CSV keeps the historical parity schema with `# search: new` and empty `old_*` columns so `bench/compare.py` can pair new tallies against both current runs and the archived `bench/results/parity.csv`. When `compare.py` reads two tables with different recorded search modes (`both`, `old`, `new`), it reports the mode change once and compares fixture inputs, mode-independent columns, and any search both runs performed, skipping `outcome` and unselected search columns.
 
@@ -317,6 +335,15 @@ Two limits of reading the table:
 - **Switches nest.** `guard_erasure` gates the comparison strategies (`complement_proofs`, `boundary_probes`) and the call proposals they lead to, so a program that needs one of those also changes without `guard_erasure`. `complement_proofs` is the pass that collects the guard bands and the ambiguous comparisons, so without it `boundary_probes` and the call proposals have nothing to work on. Inside numeric abduction, `fixed_for_retry` re-runs abduction with fixed constants, and that retry can itself use `unsplit_retry` and `keep_discarded_retry`. A program that needs either of those only inside the `fixed_for` retry also changes in the `fixed_for_retry` row.
 
 The five switches of the second round (`unsplit_retry`, `fixed_for_retry`, `keep_discarded_retry`, `supplier_pass`, `recover_caller`) share the `-disable` registry and `-disable all`. Run `invargent -list_strategies` for the full registry. The registry excludes the widening window of `Invariants.solve` (`disj_step.(5)`), the call openings at two endpoints, at the hull and at the components (removed by #38), and the erased-arm routes removed by #6.
+
+### Single-pass ablation verdicts (`--ablation-single-pass`)
+
+```bash
+python3 -B bench/evaluate.py --ablation-single-pass --out /path/to/scratch/run \
+  --jobs 4
+```
+
+`--ablation-single-pass` runs the same default pass and per-strategy, `-no_cycles`, and `-disable all` passes as `--ablation` (or `--ablation --ablation-full` when combined with `--ablation-full`), once in parallel, without the serial retry pass on differing cells. It writes `ablation_single_pass.csv` (carrying `signature_sha256` and `# ablation_mode: single-pass` or `single-pass-full`) and writes no `ablation.md`. Both `--recheck` and `--ablation-render` refuse single-pass provenance headers so its output cannot pass for a rechecked evaluation. `ablation_single_pass.csv` is not one of the committed tables under `bench/results/`, so pass `--out` to a scratch directory. Compare two single-pass runs with `bench/compare.py --ablation --fail-on-diff`.
 
 ### Default-run reached counts (`--reached-only`)
 
