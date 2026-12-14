@@ -24,11 +24,12 @@
       [Same_params] is decided the same way whatever the names (#385).
     - During abduction, when a goal is a pure lower or upper bound on a local
       existential whose pure join or meet witness stays in scope (#541), or a
-      compound join or meet bound with a witnessable local existential (#657),
-      equality-preserving candidates without new extrema are tried before
-      strict jumps onto enclosing parameters or single operands, so local
-      existential joins and meets are neither over-strengthened nor collapsed
-      by variable order.
+      compound join or meet bound with an in-scope local existential witness
+      whose connected locals do not occur in the branch premise (#657),
+      equality-preserving candidates without new extrema (or, for a compound
+      goal, the exact goal itself) are tried before strict jumps onto enclosing
+      parameters or single operands, so local existential joins and meets are
+      neither over-strengthened nor collapsed by variable order.
 
     Released under the GNU General Public Licence (version 2 or
     higher), NO WARRANTY of correctness etc. *)

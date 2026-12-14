@@ -971,10 +971,13 @@ let tests = "LatticeSort" >::: [
                       if ra < rb then Left_of
                       else if ra > rb then Right_of
                       else Same_quant) () in
-              (* Explicit local bound g1 <= w (join) and w <= g1 (meet). *)
+              (* Explicit local bound g1 <= w (join) and w <= g1 (meet) in the
+                 conclusion (premise-free under the narrowed #657 boundary;
+                 branch premises that constrain a compound operand deliberately
+                 stay on ranked fallback). *)
               let join_eq = eq (LVar e20) (join (LVar v1) (LVar g1)) in
               let ans_ej = run_local q_blk2 [
-                  (true, [], [leq (LVar g1) (LVar w_lat)], [join_eq]);
+                  (true, [], [], [join_eq; leq (LVar g1) (LVar w_lat)]);
                   (true, [], [join_eq], [leq (LVar v1) (c "A")]);
                 ] in
               let _, more_ej = N.abductive_holds q_blk2 ~bvs N.empty_state ans_ej in
@@ -982,7 +985,7 @@ let tests = "LatticeSort" >::: [
                 ~printer:pr_formula [] more_ej;
               let meet_eq = eq (meet (LVar v1) (LVar g1)) (LVar e20) in
               let ans_em = run_local q_blk2 [
-                  (true, [], [leq (LVar w_lat) (LVar g1)], [meet_eq]);
+                  (true, [], [], [meet_eq; leq (LVar w_lat) (LVar g1)]);
                   (true, [], [meet_eq], [leq (c "A") (LVar v1)]);
                 ] in
               let _, more_em = N.abductive_holds q_blk2 ~bvs N.empty_state ans_em in
@@ -1128,5 +1131,53 @@ let tests = "LatticeSort" >::: [
                 [leq (meet (join (LVar f) (LVar g)) (LVar e20)) (c "B")])] in
           assert_bool ("premise-bounded earlier sibling in meet must fall back to e20 <= B; got: "
                        ^ pr_formula ans_prem_sib_m)
-            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_prem_sib_m)));
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_prem_sib_m);
+          (* Premise-equivalent replacement: h = T in prem must not allow
+             compound promotion to pick B <= h (or h <= B) and lose the
+             non-local guard. *)
+          let h = v "h" in
+          let q_fgh = make_local_q [f; g; h] in
+          let t_join = join (meet (meet (LVar f) (LVar g)) (c "A")) (LVar e20) in
+          let ans_prem_eq_j = run_local q_fgh
+              [(true, [], [eq (LVar h) t_join], [leq (c "B") t_join])] in
+          assert_bool ("premise-equivalent join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_prem_eq_j)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_prem_eq_j);
+          let t_meet = meet (join (join (LVar f) (LVar g)) (c "A")) (LVar e20) in
+          let ans_prem_eq_m = run_local q_fgh
+              [(true, [], [eq (LVar h) t_meet], [leq t_meet (c "B")])] in
+          assert_bool ("premise-equivalent meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_prem_eq_m)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_prem_eq_m);
+          (* Later conclusion bound interacting with a premise: an operand
+             constrained in prem stays on ranked fallback so a later goal
+             cannot invalidate an earlier projection. *)
+          let ans_later_j = run_local q_nested_for
+              [(true, [], [leq (LVar f) (join (LVar g) (LVar u_for))],
+                [leq (c "B") (join (LVar f) (LVar e20)); leq (LVar g) (LVar e20)])] in
+          assert_bool ("later-bound premise join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_later_j)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_later_j);
+          let ans_later_m = run_local q_nested_for
+              [(true, [], [leq (meet (LVar g) (LVar u_for)) (LVar f)],
+                [leq (meet (LVar f) (LVar e20)) (c "B"); leq (LVar e20) (LVar g)])] in
+          assert_bool ("later-bound premise meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_later_m)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_later_m);
+          (* Indirect premise link via a later conclusion goal. *)
+          let q_fh = make_local_q [f; h] in
+          let ans_indir_j = run_local q_fh
+              [(true, [], [leq (LVar h) (c "A")],
+                [leq (c "B") (join (meet (LVar f) (c "B")) (LVar e20));
+                 leq (LVar f) (LVar h)])] in
+          assert_bool ("indirect premise-linked join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_indir_j)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_indir_j);
+          let ans_indir_m = run_local q_fh
+              [(true, [], [leq (c "A") (LVar h)],
+                [leq (meet (join (LVar f) (c "B")) (LVar e20)) (c "B");
+                 leq (LVar h) (LVar f)])] in
+          assert_bool ("indirect premise-linked meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_indir_m)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_indir_m)));
 ]

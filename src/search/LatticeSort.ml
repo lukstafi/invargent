@@ -419,12 +419,22 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
                (LatticeLogic.state_formula st_ans)))
       q ~bvs ?discard ?verif_cns ?validation ans
 
-  (* Whether [(a, b)] is a pure lower or upper bound on a local existential [f]
-     whose pure join or meet witness stays in scope of every variable it
-     depends on (#541), or a compound join/meet goal over local existentials
-     whose exact addition to [ans] loses no non-local consequence of [prem] and
-     introduces no foreign-universal or [nonparam_vars] consequence (#657). *)
-  let witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars
+  type witness_promotion =
+    | Promote_none
+    | Promote_exact_equiv
+    | Promote_exact_goal
+
+  (* Classify whether [(a, b)] qualifies for candidate promotion ahead of
+     strict jumps onto enclosing parameters or single operands:
+     - [Promote_exact_equiv] (#541): pure lower or upper bound on a local
+       existential [f] whose pure join or meet witness stays in scope of every
+       variable it depends on.
+     - [Promote_exact_goal] (#657): compound join or meet bound with an
+       in-scope local existential witness, provided no connected local
+       existential occurs in the branch premise [prem] (so premise-dependent
+       guards stay on ranked fallback) and projecting [goal :: rel_ans]
+       introduces no foreign-universal or [nonparam_vars] consequence. *)
+  let local_witness_promotion q ~bvs ~upward_of ~nonparam_vars
       poset ~ans ~prem prem_st concl a b =
     let is_local_ex f = not (q.uni_v f) && not (VarSet.mem f bvs) in
     let is_forbidden w =
@@ -457,51 +467,39 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       else
         let goal_atom = Leq (a, b, dummy_loc) in
         let goal_locals = VarSet.filter is_local_ex (fvs_atom goal_atom) in
-        let all_atoms = goal_atom :: ans @ prem in
         let rel_locals =
           OrderClosure.restricted_vars ~rigid:goal_locals ~is_local:is_local_ex
-            ~fvs:fvs_atom all_atoms in
+            ~fvs:fvs_atom (goal_atom :: concl @ ans @ prem) in
         let mentions_rel atom = not (VarSet.disjoint (fvs_atom atom) rel_locals) in
-        let rel_prem = List.filter mentions_rel prem in
-        let rel_ans = List.filter mentions_rel ans in
-        let rel_ans_goal = goal_atom :: rel_ans in
-        let rel_both = rel_ans_goal @ rel_prem in
-        match LatticeLogic.satisfiable poset rel_both with
-        | Left _ -> false
-        | Right _ ->
-          let proj_prem =
-            if rel_prem = [] then []
-            else LatticeLogic.project_consequences poset ~vars:rel_locals rel_prem in
-          let proj_ans =
-            if rel_ans = [] then []
-            else LatticeLogic.project_consequences poset ~vars:rel_locals rel_ans in
-          let proj_ans_goal =
-            LatticeLogic.project_consequences poset ~vars:rel_locals rel_ans_goal in
-          let proj_both =
-            if rel_prem = [] then proj_ans_goal
-            else LatticeLogic.project_consequences poset ~vars:rel_locals rel_both in
-          let no_forbidden c = not (VarSet.exists is_forbidden (fvs_atom c)) in
-          match LatticeLogic.satisfiable poset proj_prem,
-                LatticeLogic.satisfiable poset proj_ans,
-                LatticeLogic.satisfiable poset proj_ans_goal with
-          | Right prem_proj_st, Right ans_only_st, Right ans_proj_st ->
-            let new_both = List.filter (fun c ->
-                not (LatticeLogic.implies_atom poset prem_proj_st c)) proj_both in
-            let new_ans_goal = List.filter (fun c ->
-                not (LatticeLogic.implies_atom poset ans_only_st c)) proj_ans_goal in
-            List.for_all (fun c ->
-                no_forbidden c &&
-                LatticeLogic.implies_atom poset ans_proj_st c) new_both
-            && List.for_all no_forbidden new_ans_goal
-          | _ -> false in
-    (match b with
-     | LVar f -> check_lower f
-     | Join _ -> check_compound ~side:b ~other:a
-     | _ -> false)
-    || (match a with
-     | LVar f -> check_upper f
-     | Meet _ -> check_compound ~side:a ~other:b
-     | _ -> false)
+        if List.exists mentions_rel prem then false
+        else
+          let rel_ans = List.filter mentions_rel ans in
+          let rel_ans_goal = goal_atom :: rel_ans in
+          match LatticeLogic.satisfiable poset rel_ans_goal with
+          | Left _ -> false
+          | Right _ ->
+            let proj_ans =
+              if rel_ans = [] then []
+              else LatticeLogic.project_consequences poset ~vars:rel_locals rel_ans in
+            let proj_ans_goal =
+              LatticeLogic.project_consequences poset ~vars:rel_locals rel_ans_goal in
+            let no_forbidden c = not (VarSet.exists is_forbidden (fvs_atom c)) in
+            match LatticeLogic.satisfiable poset proj_ans with
+            | Left _ -> false
+            | Right ans_only_st ->
+              List.for_all (fun c ->
+                  LatticeLogic.implies_atom poset ans_only_st c || no_forbidden c)
+                proj_ans_goal in
+    let is_atomic =
+      (match b with LVar f -> check_lower f | _ -> false)
+      || (match a with LVar f -> check_upper f | _ -> false) in
+    if is_atomic then Promote_exact_equiv
+    else
+      let is_compound =
+        (match b with Join _ -> check_compound ~side:b ~other:a | _ -> false)
+        || (match a with Meet _ -> check_compound ~side:a ~other:b | _ -> false) in
+      if is_compound then Promote_exact_goal
+      else Promote_none
 
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset ~ans prem_st prem concl (a, b, lc) =
     let a = normalize_term ~poset a and b = normalize_term ~poset b in
@@ -536,15 +534,20 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
         ~pool:(branch_terms @ bvs_terms @ const_terms)
         (a, b) in
     let pairs =
-      if witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars
-           poset ~ans ~prem prem_st concl a b then
+      match local_witness_promotion q ~bvs ~upward_of ~nonparam_vars
+              poset ~ans ~prem prem_st concl a b with
+      | Promote_none -> pairs
+      | Promote_exact_equiv ->
         let is_exact_no_ext (u, v) =
           (not (is_ext u) || u = a) &&
           (not (is_ext v) || v = b) &&
           implies_leq u a && implies_leq b v in
         let exact_pairs, fallback_pairs = List.partition is_exact_no_ext pairs in
         exact_pairs @ fallback_pairs
-      else pairs in
+      | Promote_exact_goal ->
+        let exact_pairs, fallback_pairs =
+          List.partition (fun (u, v) -> u = a && v = b) pairs in
+        exact_pairs @ fallback_pairs in
     List.map (fun (u, v) -> Leq (u, v, lc)) pairs
 
   let abd_simple q ~bvs ~upward_of ~nonparam_vars ~verif_cns ~discard
