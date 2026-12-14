@@ -17,7 +17,9 @@
    [<base>] row and use its compiler flags.
 
    [--list] also reads the literal [expected_rejections] and [must_decide]
-   lists in the registry. It prints the union of fixture and manifest names
+   lists in the registry. An expected rejection must name a nonempty issue
+   because the listing reserves the empty field for fixtures with no expected
+   rejection. It prints the union of fixture and manifest names
    with their suite status, manifest membership, flags, expected-rejection
    issue, and required-verdict bit. *)
 open Asttypes
@@ -158,6 +160,8 @@ let read_suite_lists path ast fixtures =
         failwith ("duplicate expected_rejections entry " ^ name);
       if not (Hashtbl.mem fixtures name) then
         failwith ("expected_rejections entry not in fixtures: " ^ name);
+      if issue = "" then
+        failwith ("empty expected_rejections issue for " ^ name);
       Hashtbl.replace er_tbl name issue) er_list;
   let md_tbl = Hashtbl.create 32 in
   List.iter (fun name ->

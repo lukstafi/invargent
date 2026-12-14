@@ -6296,6 +6296,8 @@ class ParityTallyTest(unittest.TestCase):
             self.assertIn("not in fixtures", bad2.stderr)
 
             for malformed, message in (
+                (ok_ml.replace('"prog_exact", "#147"', '"prog_exact", ""'),
+                 "empty expected_rejections issue for prog_exact"),
                 (ok_ml.replace('~todo_reason:"known"', '~todo_reason:reason'),
                  "expected a string literal"),
                 (ok_ml.replace('fixture "prog_md"', 'make_fixture "prog_md"'),
