@@ -220,6 +220,57 @@ def compiler_timeout(base_timeout, extra=(), *, default_ms=None):
     return timeout
 
 
+def parse_printed_numeric_atoms(atoms, z3, sort):
+    """Read one printed atom per string, with linear terms only.
+
+    Atoms can be equality, ≤, min(a, b) ≤ c, c ≤ max(a, b),
+    c=min/max(a, b), or the legacy min||max(a, b) disjunction.
+    Terms are sums of signed variables, integer or fractional constants,
+    and constant coefficients on variables. Products, nested extrema,
+    quantifiers and whole signatures are outside this grammar.
+    """
+    def term(source):
+        summands = []
+        for part in re.split(r"\s+\+\s+", source.strip()):
+            if var := re.fullmatch(r"(-?)([a-z]\w*)", part):
+                value = sort(var[2])
+                summands.append(-value if var[1] else value)
+                continue
+            number = r"[+-]?\d+(?:/\d+)?"
+            literal = re.fullmatch(rf"(?:({number})|\(({number})\))(?:\s+([a-z]\w*))?", part)
+            if not literal:
+                raise ValueError(f"unsupported printed numeric term: {source!r}")
+            value = z3.RealVal(literal[1] or literal[2])
+            summands.append(value * sort(literal[3]) if literal[3] else value)
+        return sum(summands)
+
+    def extremum(source, operator):
+        return re.fullmatch(rf"({operator})\s*\(([^,]+),([^,]+)\)", source)
+
+    def parse(atom):
+        if legacy := extremum(atom, r"min\|\|max"):
+            return z3.Or(term(legacy[2]) <= 0, term(legacy[3]) <= 0)
+        comparison = re.fullmatch(r"([^=≤]+)(=|≤)([^=≤]+)", atom)
+        if not comparison:
+            raise ValueError(f"unsupported printed numeric atom: {atom!r}")
+        left, operator, right = comparison.groups()
+        left, right = left.strip(), right.strip()
+        if operator == "≤":
+            if minimum := extremum(left, "min"):
+                bound = term(right)
+                return z3.Or(term(minimum[2]) <= bound, term(minimum[3]) <= bound)
+            if maximum := extremum(right, "max"):
+                bound = term(left)
+                return z3.Or(bound <= term(maximum[2]), bound <= term(maximum[3]))
+            return term(left) <= term(right)
+        if choice := extremum(right, "min|max"):
+            a, b = term(choice[2]), term(choice[3])
+            return term(left) == z3.If(a <= b if choice[1] == "min" else a >= b, a, b)
+        return term(left) == term(right)
+
+    return [parse(atom.strip()) for atom in atoms]
+
+
 def same_revision(expected, actual):
     """Abbreviated and full hashes of one commit match."""
     if not expected or not actual:
