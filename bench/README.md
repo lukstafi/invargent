@@ -163,10 +163,10 @@ python3 -B bench/parity_tally.py --out /path/to/scratch/parity.csv
 
 Each fixture is classified by its own outcome (`accepts`, `rejects`, `timeout`, `killed`, `checker_refuted`, `checker_undecided`, or `checker_other`), with `error` reported as `tool_error`. For each accepted signature, the tally records both the normalized digest (`new_signature_sha256`) and the raw `.gadti` byte digest (`new_exact_signature_sha256`), and checks whether it matches `examples/<name>.gadti.target` under `evaluate.signature_tokens`. This is the same token comparison used for `results.csv`'s `expected_type`. It reads tokens as the lexer does, so layout, plain comments and alias spellings do not count; doc comments and strings do. Whenever a `.gadti.target` file is read for that verdict, the row also records its basename in `reference_target` and exact byte digest in `reference_sha256`. When the checker refutes a fixture listed in `expected_rejections`, the tally runs the compiler again with `-no_check` and records whether the unchecked signature matches the target, along with its normalized and exact byte digests in `new_unchecked_signature_sha256` and `new_unchecked_exact_signature_sha256` (leaving `new_signature_sha256` and `new_exact_signature_sha256` blank for the checked rejection). The `new_target_match` cell then reads `yes`, `no`, `no target`, or `no answer: <outcome>` when the unchecked run does not accept. A tool error in the unchecked run makes the row a `tool_error`, so the tally exits non-zero. The summary counts these matches separately from those of accepted signatures.
 
-To compare every example's verdict and exact interface against a base revision in one run:
+To compare every example's verdict and exact interface against the branch's merge base in one run:
 
 ```bash
-python3 -B bench/parity_tally.py --compare-base origin/master \
+python3 -B bench/parity_tally.py --compare-base "$(git merge-base HEAD origin/master)" \
   --scope examples --out /path/to/scratch
 ```
 

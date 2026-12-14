@@ -7231,68 +7231,103 @@ class ParityTallyTest(unittest.TestCase):
                     self.assertNotEqual(bad.returncode, 0)
                     self.assertIn(msg, bad.stderr)
 
-            # Aliased base.csv / head.csv destinations (symlink to non-existent base.csv) are refused.
-            alias_dir = os.path.join(scratch, "alias-out")
-            os.makedirs(alias_dir)
-            os.symlink("base.csv", os.path.join(alias_dir, "head.csv"))
-            alias_proc = run_cmp("exact_ws_diff", out_dir=alias_dir)
-            self.assertEqual(alias_proc.returncode, 1)
-            self.assertIn("same destination", alias_proc.stderr)
-            self.assertFalse(os.path.exists(os.path.join(alias_dir, "base.csv")))
+            # Aliased base.csv / head.csv destinations (including case-distinct leaf symlinks
+            # such as head.csv -> BASE.csv and symlinks to bench/compare.py) are refused.
+            for label, link_name, target in (
+                ("same_case_alias", "head.csv", "base.csv"),
+                ("mixed_case_alias", "head.csv", "BASE.csv"),
+                ("compare_py_alias", "base.csv", COMPARE_PY),
+            ):
+                with self.subTest(output_alias=label):
+                    alias_dir = os.path.join(scratch, "alias-" + label)
+                    os.makedirs(alias_dir)
+                    os.symlink(target, os.path.join(alias_dir, link_name))
+                    compare_before = read_text(COMPARE_PY)
+                    alias_proc = run_cmp("exact_ws_diff", out_dir=alias_dir)
+                    self.assertEqual(alias_proc.returncode, 1)
+                    self.assertIn("refusing symlink destination", alias_proc.stderr)
+                    self.assertEqual(read_text(COMPARE_PY), compare_before)
+                    if link_name == "head.csv":
+                        self.assertFalse(os.path.exists(os.path.join(alias_dir, "base.csv")))
+            self.assertIsNotNone(
+                parity_tally.find_out_input_collision(COMPARE_PY, [], (), head_bin)
+            )
 
-            # --base-compiler pointing to worktree _build / EXE without --no-build is refused before dune build.
-            build_link = os.path.join(scratch, "exe-link")
-            os.symlink(evaluate.EXE, build_link)
-            for bc_path in (evaluate.EXE, build_link):
-                with self.subTest(base_compiler_build_alias=bc_path):
-                    err_buf = io.StringIO()
-                    with mock.patch.object(
-                        parity_tally.subprocess, "run",
-                        side_effect=AssertionError("must not invoke dune build"),
-                    ), contextlib.redirect_stderr(err_buf):
-                        rc_bc = parity_tally.main(["--base-compiler", bc_path, "broader_guard"])
-                    self.assertEqual(rc_bc, 1)
-                    self.assertIn("worktree build output", err_buf.getvalue())
+            # Compiler paths resolve `..` after following symlinks (filesystem traversal order),
+            # not syntactically before symlink expansion.
+            base_tree = os.path.join(scratch, "trav-base")
+            base_sub = os.path.join(base_tree, "subdir")
+            cur_tree = os.path.join(scratch, "trav-cur")
+            os.makedirs(base_sub)
+            os.makedirs(cur_tree)
+            shutil.copy(base_bin, os.path.join(base_tree, "Main.exe"))
+            shutil.copy(head_bin, os.path.join(cur_tree, "Main.exe"))
+            os.symlink(base_sub, os.path.join(cur_tree, "link"))
+            with open(base_mode, "w", encoding="utf-8") as f:
+                f.write("base")
+            with open(head_mode, "w", encoding="utf-8") as f:
+                f.write("exact_ws_diff")
+            # `trav-cur/link/../Main.exe` denotes `trav-base/Main.exe`, NOT `trav-cur/Main.exe`.
+            trav_proc = subprocess.run(
+                [
+                    sys.executable, "-B", PARITY_TALLY_PY,
+                    "--no-build", "--scope", "examples", "--jobs", "1",
+                    "--base-compiler", os.path.join(cur_tree, "link", "..", "Main.exe"),
+                    "--compiler", os.path.join(cur_tree, "Main.exe"),
+                    "moving_interval_guard",
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(trav_proc.returncode, 1, trav_proc.stdout + trav_proc.stderr)
+            self.assertIn("field changed: new_exact_signature_sha256", trav_proc.stdout)
 
-        # 9. End-to-end --compare-base REV using git archive in a temp git repository.
-        with tempfile.TemporaryDirectory(
-            prefix="invargent-compare-base-repo-", dir=temp_parent()
-        ) as tmp:
-            repo = os.path.join(tmp, "repo")
-            os.makedirs(os.path.join(repo, "examples"))
-            os.makedirs(os.path.join(repo, "src"))
-            os.makedirs(os.path.join(repo, "bench"))
-            fake_bin_dir = os.path.join(tmp, "fake-bin")
-            os.makedirs(fake_bin_dir)
-
-            def git(*args):
-                subprocess.run(
-                    ["git", *args], cwd=repo, check=True,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            # --base-compiler pointing to worktree _build / EXE (or a hard link to EXE) without
+            # --no-build is refused before dune build, while a multiply-linked EXE still allows
+            # an independent --base-compiler binary.
+            fake_root = os.path.join(scratch, "build-check-root")
+            fake_exe = os.path.join(fake_root, "_build", "default", "src", "Main.exe")
+            os.makedirs(os.path.dirname(fake_exe))
+            shutil.copy(head_bin, fake_exe)
+            exe_symlink = os.path.join(scratch, "exe-symlink")
+            os.symlink(fake_exe, exe_symlink)
+            exe_hardlink = os.path.join(scratch, "exe-hardlink")
+            os.link(fake_exe, exe_hardlink)
+            with mock.patch.object(evaluate, "ROOT", fake_root), \
+                 mock.patch.object(evaluate, "EXE", fake_exe):
+                for bc_path in (fake_exe, exe_symlink, exe_hardlink):
+                    with self.subTest(base_compiler_build_alias=bc_path):
+                        err_buf = io.StringIO()
+                        with mock.patch.object(
+                            parity_tally.subprocess, "run",
+                            side_effect=AssertionError("must not invoke dune build"),
+                        ), contextlib.redirect_stderr(err_buf):
+                            rc_bc = parity_tally.main(["--base-compiler", bc_path, "broader_guard"])
+                        self.assertEqual(rc_bc, 1)
+                        self.assertIn("worktree build output", err_buf.getvalue())
+                # Even though fake_exe has st_nlink == 2 (because of exe_hardlink), an
+                # independent base_bin is accepted by _check_base_compiler_build_collision.
+                self.assertIsNone(
+                    parity_tally._check_base_compiler_build_collision(os.path.realpath(base_bin))
                 )
 
-            def write_repo_file(rel, content):
-                full = os.path.join(repo, rel)
-                with open(full, "w", encoding="utf-8", newline="") as f:
-                    f.write(content)
-
-            write_repo_file("dune-project", "(lang dune 3.0)\n")
-            write_repo_file("dune", "")
-            write_repo_file("src/InvarGenTTest.ml", "(* placeholder *)\n")
-            write_repo_file("bench/programs.tsv", "# placeholder\n")
-            write_repo_file("src/version.txt", "v1\n")
-            write_repo_file("examples/alpha.gadt", "let a = 1\n")
-            write_repo_file("examples/alpha.gadti.target", "val a : Integer 1\n")
-            write_repo_file("examples/extra_unlisted.gadt", "let u = 2\n")
-
-            git("init")
-            git("config", "user.email", "test@example.com")
-            git("config", "user.name", "Test")
-            git("add", ".")
-            git("commit", "-m", "base")
-            base_rev = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
-            ).strip()
+        # 9. End-to-end --compare-base REV using git archive in an isolated temp git repository.
+        initial_repo_files = {
+            "dune-project": "(lang dune 3.0)\n",
+            "dune": "",
+            "src/InvarGenTTest.ml": "(* placeholder *)\n",
+            "bench/programs.tsv": "# placeholder\n",
+            "src/version.txt": "v1\n",
+            "examples/alpha.gadt": "let a = 1\n",
+            "examples/alpha.gadti.target": "val a : Integer 1\n",
+            "examples/extra_unlisted.gadt": "let u = 2\n",
+        }
+        with _temp_git_repo(initial_repo_files, prefix="invargent-compare-base-repo-") as (
+            repo, base_rev, _git, write_repo_file
+        ), tempfile.TemporaryDirectory(
+            prefix="invargent-compare-base-aux-", dir=temp_parent()
+        ) as aux_tmp:
+            fake_bin_dir = os.path.join(aux_tmp, "fake-bin")
+            os.makedirs(fake_bin_dir)
 
             # Fake `dune` builds tiny Python scripts for CheckProgramFlags.exe and Main.exe
             # whose behavior depends on `<root>/src/version.txt`.
@@ -7338,12 +7373,12 @@ class ParityTallyTest(unittest.TestCase):
                 )
             os.chmod(fake_dune, 0o755)
 
+            # Preserve the sanitized git environment from _temp_git_repo and prepend fake_bin_dir.
             env = dict(os.environ, PATH=fake_bin_dir + os.pathsep + os.environ.get("PATH", ""))
 
             def run_in_repo(argv):
                 out_buf, err_buf = io.StringIO(), io.StringIO()
                 with mock.patch.dict(os.environ, env, clear=True), \
-                     mock.patch.object(evaluate, "ROOT", repo), \
                      mock.patch.object(evaluate, "EXAMPLES", os.path.join(repo, "examples")), \
                      mock.patch.object(evaluate, "EXE", os.path.join(repo, "_build", "default", "src", "Main.exe")), \
                      mock.patch.object(parity_tally, "CHECK_FLAGS_EXE", os.path.join(repo, "_build", "default", "src", "CheckProgramFlags.exe")), \
@@ -7355,7 +7390,7 @@ class ParityTallyTest(unittest.TestCase):
                 return rc, out_buf.getvalue(), err_buf.getvalue()
 
             # Same revision: exits 0 across both listed (alpha) and unlisted (extra_unlisted).
-            cmp_out = os.path.join(tmp, "cmp-out")
+            cmp_out = os.path.join(aux_tmp, "cmp-out")
             rc_same, out_same, err_same = run_in_repo([
                 "--compare-base", base_rev, "--scope", "examples", "--jobs", "1", "--out", cmp_out,
             ])
@@ -7946,48 +7981,51 @@ class ToolOutputDecodingTest(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["text"], "∀n. n → n\n")
 
 
+@contextlib.contextmanager
+def _temp_git_repo(initial_files, *, prefix="invargent-rev-"):
+    git_env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith("GIT_")
+    }
+    git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    git_env["GIT_CONFIG_SYSTEM"] = os.devnull
+    git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=temp_parent()) as repo:
+        def git(*args):
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=repo,
+                env=git_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return proc.stdout.strip()
+
+        def write_file(rel, content):
+            path = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(content)
+            return path
+
+        git("init")
+        git("config", "user.email", "test@example.com")
+        git("config", "user.name", "Test")
+        for rel, content in initial_files.items():
+            write_file(rel, content)
+        git("add", ".")
+        git("commit", "-m", "initial")
+        head = git("rev-parse", "HEAD")
+        with mock.patch.dict(os.environ, git_env, clear=True), \
+             mock.patch.object(evaluate, "ROOT", repo):
+            yield repo, head, git, write_file
+
+
 class InvargentRevScopeTest(unittest.TestCase):
     """Tests for evaluate.invargent_rev() dirty-tree detection."""
 
-    @contextlib.contextmanager
-    def _temp_git_repo(self, initial_files, *, prefix="invargent-rev-"):
-        git_env = {
-            k: v for k, v in os.environ.items()
-            if not k.startswith("GIT_")
-        }
-        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
-        git_env["GIT_CONFIG_SYSTEM"] = os.devnull
-        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
-        with tempfile.TemporaryDirectory(prefix=prefix, dir=temp_parent()) as repo:
-            def git(*args):
-                proc = subprocess.run(
-                    ["git", *args],
-                    cwd=repo,
-                    env=git_env,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                return proc.stdout.strip()
-
-            def write_file(rel, content):
-                path = os.path.join(repo, rel)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(content)
-                return path
-
-            git("init")
-            git("config", "user.email", "test@example.com")
-            git("config", "user.name", "Test")
-            for rel, content in initial_files.items():
-                write_file(rel, content)
-            git("add", ".")
-            git("commit", "-m", "initial")
-            head = git("rev-parse", "HEAD")
-            with mock.patch.dict(os.environ, git_env, clear=True), \
-                 mock.patch.object(evaluate, "ROOT", repo):
-                yield repo, head, git, write_file
+    _temp_git_repo = staticmethod(_temp_git_repo)
 
     def test_invargent_rev_checks_compiler_harness_and_corpus(self):
         initial = {

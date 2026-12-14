@@ -1909,93 +1909,64 @@ def ablation(rows, args, tc):
                     )
         cells[(name, s)] = (outcome, r)
     tc = tc + [load_average_line(load_start)]
-    if single_pass:
-        write_ablation_single_pass(rows, names, base, cells, args, tc, hashes=hashes)
-    else:
-        write_ablation(rows, names, base, cells, args, tc, hashes=hashes)
-
-
-def write_ablation_single_pass(rows, names, base, cells, args, tc, hashes=None):
-    os.makedirs(args.out, exist_ok=True)
-    if hashes is None:
-        hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
-    mode = "single-pass-full" if args.ablation_full else "single-pass"
-    header = tc + [
-        "strategies: " + ", ".join(names),
-        "ablation_flags: " + " ".join(ABLATION_FLAGS),
-        "ablation_mode: " + mode,
-        "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
-        "single-pass mode (`--ablation-single-pass`): each strategy cell ran once in "
-        "parallel without serial retries; not a rechecked evaluation.",
-        "InvarGenT runs alone, with `-no_check`: the question is what the search "
-        "infers, and the checker's verdicts depend on the machine's load.",
-        "every strategy is switched off on every program (`--ablation-full`)."
-        if args.ablation_full else
-        "a program runs only with the strategies its default run reached; a "
-        "switch the run never read cannot change it. A program whose default "
-        "run times out has no verdict to compare with, and is not ablated.",
-    ]
-    path = os.path.join(args.out, "ablation_single_pass.csv")
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        for l in header:
-            f.write("# " + l + "\n")
-        w = csv.writer(f)
-        w.writerow(list(ABLATION_SINGLE_PASS_COLS))
-        for row in rows:
-            b = base[row[0]]
-            flags = normalize_flags(row[2])
-            fhash = hashes[row[0]]
-            tags = normalize_tags(row[3], program=row[0])
-            w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
-                        b["verdict"], "%.2f" % b["time"],
-                        signature_sha256(b["signature"]),
-                        "reached: " + ("unknown" if b["reached"] is None
-                                       else ",".join(b["reached"])),
-                        format_budget_hints(b["budget_hints"]),
-                        flags, fhash, tags])
-            for s in names + [NO_CYCLES_VARIANT, "all"]:
-                if (row[0], s) in cells:
-                    outcome, r = cells[(row[0], s)]
-                    w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
-                                b["verdict"], "%.2f" % b["time"],
-                                signature_sha256(r["signature"]),
-                                r["detail"],
-                                format_budget_hints(r["budget_hints"]),
-                                flags, fhash, tags])
-    print("Wrote %s" % path, file=sys.stderr)
+    write_ablation(rows, names, base, cells, args, tc, hashes=hashes)
 
 
 def write_ablation(rows, names, base, cells, args, tc, hashes=None):
     os.makedirs(args.out, exist_ok=True)
     if hashes is None:
         hashes = {row[0]: fixture_sha256(row[0]) for row in rows}
+    single_pass = bool(getattr(args, "ablation_single_pass", False))
+    if single_pass:
+        mode = "single-pass-full" if args.ablation_full else "single-pass"
+        cols = ABLATION_SINGLE_PASS_COLS
+        csv_name = "ablation_single_pass.csv"
+    else:
+        mode = "full" if args.ablation_full else "reached"
+        cols = ABLATION_REQUIRED_COLS
+        csv_name = "ablation.csv"
     header = tc + [
         "strategies: " + ", ".join(names),
         "ablation_flags: " + " ".join(ABLATION_FLAGS),
-        "ablation_mode: " + ("full" if args.ablation_full else "reached"),
+        "ablation_mode: " + mode,
         "limit: InvarGenT %d s per run, %d runs in parallel" % (args.infer_timeout, args.jobs),
+    ]
+    if single_pass:
+        header.append(
+            "single-pass mode (`--ablation-single-pass`): each strategy cell ran once in "
+            "parallel without serial retries; not a rechecked evaluation."
+        )
+    header.append(
         "InvarGenT runs alone, with `-no_check`: the question is what the search "
-        "infers, and the checker's verdicts depend on the machine's load.",
-        "the time limit is wall-clock, so on a loaded machine a run can time out "
-        "that would finish on a quiet one. Only verdicts and types are claimed; "
-        "the times are not comparable across rows, nor with `results.md`.",
+        "infers, and the checker's verdicts depend on the machine's load."
+    )
+    if not single_pass:
+        header.append(
+            "the time limit is wall-clock, so on a loaded machine a run can time out "
+            "that would finish on a quiet one. Only verdicts and types are claimed; "
+            "the times are not comparable across rows, nor with `results.md`."
+        )
+    header.append(
         "every strategy is switched off on every program (`--ablation-full`)."
         if args.ablation_full else
         "a program runs only with the strategies its default run reached; a "
         "switch the run never read cannot change it. A program whose default "
-        "run times out has no verdict to compare with, and is not ablated."]
-    with open(os.path.join(args.out, "ablation.csv"), "w", encoding="utf-8", newline="") as f:
+        "run times out has no verdict to compare with, and is not ablated."
+    )
+    path = os.path.join(args.out, csv_name)
+    with open(path, "w", encoding="utf-8", newline="") as f:
         for l in header:
             f.write("# " + l + "\n")
         w = csv.writer(f)
-        w.writerow(list(ABLATION_REQUIRED_COLS))
+        w.writerow(list(cols))
         for row in rows:
             b = base[row[0]]
             flags = normalize_flags(row[2])
             fhash = hashes[row[0]]
             tags = normalize_tags(row[3], program=row[0])
+            none_sig = [signature_sha256(b["signature"])] if single_pass else []
             w.writerow([row[0], row[1], "none", b["verdict"], "%.2f" % b["time"],
-                        b["verdict"], "%.2f" % b["time"],
+                        b["verdict"], "%.2f" % b["time"]] + none_sig + [
                         "reached: " + ("unknown" if b["reached"] is None
                                        else ",".join(b["reached"])),
                         format_budget_hints(b["budget_hints"]),
@@ -2003,11 +1974,16 @@ def write_ablation(rows, names, base, cells, args, tc, hashes=None):
             for s in names + [NO_CYCLES_VARIANT, "all"]:
                 if (row[0], s) in cells:
                     outcome, r = cells[(row[0], s)]
+                    cell_sig = [signature_sha256(r["signature"])] if single_pass else []
                     w.writerow([row[0], row[1], s, outcome, "%.2f" % r["time"],
-                                b["verdict"], "%.2f" % b["time"], r["detail"],
+                                b["verdict"], "%.2f" % b["time"]] + cell_sig + [
+                                r["detail"],
                                 format_budget_hints(r["budget_hints"]),
                                 flags, fhash, tags])
-    render_ablation(args.out, header)
+    if single_pass:
+        print("Wrote %s" % path, file=sys.stderr)
+    else:
+        render_ablation(args.out, header)
 
 
 ABLATION_REQUIRED_COLS = (

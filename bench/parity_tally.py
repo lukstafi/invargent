@@ -773,6 +773,7 @@ def find_out_input_collision(out_path, selected, suite_pass_counts, compiler,
         compiler,
         os.path.abspath(__file__),
         os.path.abspath(ev.__file__),
+        os.path.join(BENCH_DIR, "compare.py"),
     ])
     return ev.find_output_collision(
         out_path,
@@ -887,8 +888,15 @@ def _check_base_compiler_build_collision(base_compiler_path):
     real_base = os.path.realpath(base_compiler_path)
     real_build = os.path.realpath(build_dir)
     real_exe = os.path.realpath(ev.EXE)
+    same_as_exe = False
+    if os.path.exists(base_compiler_path) and os.path.exists(ev.EXE):
+        try:
+            same_as_exe = os.path.samefile(base_compiler_path, ev.EXE)
+        except OSError:
+            same_as_exe = False
     if (
-        real_base == real_exe
+        same_as_exe
+        or real_base == real_exe
         or real_base == real_build
         or real_base.startswith(real_build + os.sep)
     ):
@@ -897,14 +905,6 @@ def _check_base_compiler_build_collision(base_compiler_path):
             f"worktree build output ({ev.EXE}); copy the baseline binary outside "
             f"_build/ or pass --no-build"
         )
-    collision = ev.find_output_collision(
-        ev.EXE, inputs=(base_compiler_path,), protected_dirs=(),
-    )
-    if collision is not None:
-        return (
-            f"--base-compiler {base_compiler_path} aliases {ev.EXE} ({collision}); "
-            f"copy the baseline binary outside _build/ or pass --no-build"
-        )
     return None
 
 
@@ -912,6 +912,9 @@ def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs
     """Verify `base.csv` and `head.csv` under `out_dir` neither alias inputs nor each other."""
     out_base = os.path.join(out_dir, "base.csv")
     out_head = os.path.join(out_dir, "head.csv")
+    for candidate in (out_base, out_head):
+        if os.path.islink(candidate):
+            return f"--out {out_dir}: refusing symlink destination {candidate}"
     if os.path.realpath(out_base) == os.path.realpath(out_head):
         return f"--out {out_dir}: base.csv and head.csv resolve to the same destination"
     for candidate, other in ((out_base, out_head), (out_head, out_base)):
@@ -926,7 +929,7 @@ def _check_compare_output_pair(out_dir, selected, head_compiler, *, extra_inputs
 
 def _run_compare_mode(args, head_compiler, head_scoped):
     """Run baseline and head tallies, write `base.csv` and `head.csv`, and compare."""
-    base_compiler_arg = os.path.abspath(args.base_compiler) if args.base_compiler else None
+    base_compiler_arg = os.path.realpath(args.base_compiler) if args.base_compiler else None
     if base_compiler_arg is not None:
         if not os.path.exists(base_compiler_arg):
             print(f"error: base compiler executable not found: {base_compiler_arg}",
@@ -1157,9 +1160,9 @@ def main(argv=None):
         if args.out and os.path.isdir(args.out):
             ap.error(f"--out must be a file path, not a directory: {args.out}")
 
-    compiler = os.path.abspath(args.compiler) if args.compiler else ev.EXE
+    compiler = os.path.realpath(args.compiler) if args.compiler else ev.EXE
     if args.base_compiler and not args.no_build and not args.compiler:
-        build_err = _check_base_compiler_build_collision(os.path.abspath(args.base_compiler))
+        build_err = _check_base_compiler_build_collision(os.path.realpath(args.base_compiler))
         if build_err is not None:
             print(f"error: {build_err}", file=sys.stderr)
             return 1
