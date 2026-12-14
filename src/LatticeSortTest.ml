@@ -1088,5 +1088,45 @@ let tests = "LatticeSort" >::: [
                 [leq (meet (join (meet (LVar f) (LVar g)) (c "B")) (LVar e20)) (c "B")])] in
           assert_bool ("bounded eligible sibling in meet must fall back to e20 <= B; got: "
                        ^ pr_formula ans_bounded_meet)
-            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_bounded_meet)));
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_bounded_meet);
+          (* Premise-bounded witness and earlier-sibling controls: when an in-scope
+             premise bound forces a non-local guard that projecting [ans] alone
+             would drop, fall back to the parameter bound. *)
+          let q_f = make_local_q [f] in
+          let ans_prem_wit_j = run_local q_f
+              [(true, [], [leq (LVar f) (c "A")],
+                [leq (c "B") (join (meet (LVar f) (c "B")) (LVar e20))])] in
+          assert_bool ("premise-bounded witness in join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_prem_wit_j)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_prem_wit_j);
+          let ans_prem_wit_m = run_local q_f
+              [(true, [], [leq (c "A") (LVar f)],
+                [leq (meet (join (LVar f) (c "B")) (LVar e20)) (c "B")])] in
+          assert_bool ("premise-bounded witness in meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_prem_wit_m)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_prem_wit_m);
+          let rank_gf x =
+            if x = e20 then 0
+            else if x = g then 1
+            else if x = u_for then 2
+            else if x = f then 3
+            else 4 in
+          let q_gf = make_q
+              ~uni_v:(fun x -> x = e20 || x = u_for)
+              ~upward_of:(fun a b -> rank_gf a < rank_gf b && (a = e20 || a = u_for))
+              ~cmp_v:(fun a b ->
+                  let ra = rank_gf a and rb = rank_gf b in
+                  if ra < rb then Left_of else if ra > rb then Right_of else Same_quant) () in
+          let ans_prem_sib_j = run_local q_gf
+              [(true, [], [leq (LVar g) (c "A")],
+                [leq (c "B") (join (meet (LVar f) (LVar g)) (LVar e20))])] in
+          assert_bool ("premise-bounded earlier sibling in join must fall back to B <= e20; got: "
+                       ^ pr_formula ans_prem_sib_j)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_prem_sib_j);
+          let ans_prem_sib_m = run_local q_gf
+              [(true, [], [leq (c "A") (LVar g)],
+                [leq (meet (join (LVar f) (LVar g)) (LVar e20)) (c "B")])] in
+          assert_bool ("premise-bounded earlier sibling in meet must fall back to e20 <= B; got: "
+                       ^ pr_formula ans_prem_sib_m)
+            (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_prem_sib_m)));
 ]

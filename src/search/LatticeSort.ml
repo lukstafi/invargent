@@ -421,13 +421,14 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
 
   (* Whether [(a, b)] is a pure lower or upper bound on a local existential [f]
      whose pure join or meet witness stays in scope of every variable it
-     depends on (#541), or a compound join/meet bound with a witnessable local
-     existential (#657). For compound goals such as [x ≤ e ⊔ g] from [x = e ⊔ g],
-     a strict jump to one operand combines with the reverse inequality [e ≤ x]
-     to identify that operand with [x] depending on variable order. *)
-  let witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars poset prem_st concl a b =
+     depends on (#541), or a compound join/meet goal over local existentials
+     whose exact addition to [ans] loses no non-local consequence of [prem] and
+     introduces no foreign-universal or [nonparam_vars] consequence (#657). *)
+  let witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars
+      poset ~ans ~prem prem_st concl a b =
     let is_local_ex f = not (q.uni_v f) && not (VarSet.mem f bvs) in
-    let is_foreign_uni w = q.uni_v w && not (VarSet.mem w bvs) in
+    let is_forbidden w =
+      (q.uni_v w && not (VarSet.mem w bvs)) || VarSet.mem w nonparam_vars in
     let dep_in_scope f w =
       if q.uni_v w then q.cmp_v w f = Left_of && upward_of w f
       else if VarSet.mem w bvs then q.cmp_v w f = Left_of
@@ -436,21 +437,6 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
     let all_edges = lazy (
       LatticeLogic.decompose_formula poset
         (LatticeLogic.state_formula prem_st @ concl)) in
-    let foreign_restricted = lazy (
-      let edges =
-        List.filter (fun (s, t, _) -> not (s = a && t = b))
-          (Lazy.force all_edges) in
-      let foreigns = List.fold_left (fun acc (s, t, _) ->
-          let vs = VarSet.union (fvs_term s) (fvs_term t) in
-          VarSet.union acc (VarSet.filter is_foreign_uni vs))
-        VarSet.empty edges in
-      if VarSet.is_empty foreigns then VarSet.empty
-      else
-        OrderClosure.restricted_vars ~rigid:foreigns ~is_local:is_local_ex
-          ~fvs:(fun (s, t, _) -> VarSet.union (fvs_term s) (fvs_term t)) edges) in
-    let free_of_foreign t =
-      let rest = Lazy.force foreign_restricted in
-      VarSet.is_empty rest || VarSet.disjoint (fvs_term t) rest in
     let check_lower f =
       is_local_ex f && not (has_var_term f a) && term_in_scope f a &&
       let _, lowers, _ =
@@ -461,47 +447,63 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       let _, _, uppers =
         LatticeLogic.split_edges_on_var poset f (Lazy.force all_edges) in
       List.for_all (fun (lhs, rhs, _) -> lhs = Top && term_in_scope f rhs) uppers in
-    let can_witness_join f =
-      is_local_ex f && not (has_var_term f a) &&
-      term_in_scope f a && term_in_scope f b &&
-      let lhs_edges =
-        List.filter (fun (s, _, _) -> has_var_term f s) (Lazy.force all_edges) in
-      let _, _, uppers = LatticeLogic.split_edges_on_var poset f lhs_edges in
-      List.for_all (fun (lhs, rhs, _) ->
-          term_in_scope f rhs && free_of_foreign rhs &&
-          (lhs = Top || (term_in_scope f lhs && free_of_foreign lhs))) uppers in
-    let can_witness_meet f =
-      is_local_ex f && not (has_var_term f b) &&
-      term_in_scope f a && term_in_scope f b &&
-      let rhs_edges =
-        List.filter (fun (_, t, _) -> has_var_term f t) (Lazy.force all_edges) in
-      let _, lowers, _ = LatticeLogic.split_edges_on_var poset f rhs_edges in
-      List.for_all (fun (lhs, rhs, _) ->
-          term_in_scope f lhs && free_of_foreign lhs &&
-          (rhs = Bot || (term_in_scope f rhs && free_of_foreign rhs))) lowers in
-    (* Promote a compound join or meet goal when at least one local existential
-       can witness the whole compound in scope and every variable in [t] is free
-       of forbidden restrictions (either a fixed parameter [bvs] outside
-       [nonparam_vars], or a local existential outside [foreign_restricted]).
-       Siblings from earlier existential blocks do not need to depend on later
-       locals. *)
-    let is_param_bound v = VarSet.mem v bvs && not (VarSet.mem v nonparam_vars) in
-    let sibling_clear v =
-      is_param_bound v ||
-      (is_local_ex v && not (VarSet.mem v (Lazy.force foreign_restricted))) in
-    let compound_witnessable ~can_witness t =
-      let vs = fvs_term t in
-      VarSet.exists can_witness vs && VarSet.for_all sibling_clear vs in
+    let check_compound ~side ~other =
+      let side_locals = VarSet.filter is_local_ex (fvs_term side) in
+      let has_in_scope_witness =
+        VarSet.exists (fun f ->
+            not (has_var_term f other) &&
+            term_in_scope f a && term_in_scope f b) side_locals in
+      if not has_in_scope_witness then false
+      else
+        let goal_atom = Leq (a, b, dummy_loc) in
+        let goal_locals = VarSet.filter is_local_ex (fvs_atom goal_atom) in
+        let all_atoms = goal_atom :: ans @ prem in
+        let rel_locals =
+          OrderClosure.restricted_vars ~rigid:goal_locals ~is_local:is_local_ex
+            ~fvs:fvs_atom all_atoms in
+        let mentions_rel atom = not (VarSet.disjoint (fvs_atom atom) rel_locals) in
+        let rel_prem = List.filter mentions_rel prem in
+        let rel_ans = List.filter mentions_rel ans in
+        let rel_ans_goal = goal_atom :: rel_ans in
+        let rel_both = rel_ans_goal @ rel_prem in
+        match LatticeLogic.satisfiable poset rel_both with
+        | Left _ -> false
+        | Right _ ->
+          let proj_prem =
+            if rel_prem = [] then []
+            else LatticeLogic.project_consequences poset ~vars:rel_locals rel_prem in
+          let proj_ans =
+            if rel_ans = [] then []
+            else LatticeLogic.project_consequences poset ~vars:rel_locals rel_ans in
+          let proj_ans_goal =
+            LatticeLogic.project_consequences poset ~vars:rel_locals rel_ans_goal in
+          let proj_both =
+            if rel_prem = [] then proj_ans_goal
+            else LatticeLogic.project_consequences poset ~vars:rel_locals rel_both in
+          let no_forbidden c = not (VarSet.exists is_forbidden (fvs_atom c)) in
+          match LatticeLogic.satisfiable poset proj_prem,
+                LatticeLogic.satisfiable poset proj_ans,
+                LatticeLogic.satisfiable poset proj_ans_goal with
+          | Right prem_proj_st, Right ans_only_st, Right ans_proj_st ->
+            let new_both = List.filter (fun c ->
+                not (LatticeLogic.implies_atom poset prem_proj_st c)) proj_both in
+            let new_ans_goal = List.filter (fun c ->
+                not (LatticeLogic.implies_atom poset ans_only_st c)) proj_ans_goal in
+            List.for_all (fun c ->
+                no_forbidden c &&
+                LatticeLogic.implies_atom poset ans_proj_st c) new_both
+            && List.for_all no_forbidden new_ans_goal
+          | _ -> false in
     (match b with
      | LVar f -> check_lower f
-     | Join _ -> compound_witnessable ~can_witness:can_witness_join b
+     | Join _ -> check_compound ~side:b ~other:a
      | _ -> false)
     || (match a with
      | LVar f -> check_upper f
-     | Meet _ -> compound_witnessable ~can_witness:can_witness_meet a
+     | Meet _ -> check_compound ~side:a ~other:b
      | _ -> false)
 
-  let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =
+  let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset ~ans prem_st prem concl (a, b, lc) =
     let a = normalize_term ~poset a and b = normalize_term ~poset b in
     let is_ext = function Bot | Top -> true | _ -> false in
     (* Cache [implies_leq] across candidate generation and promotion so
@@ -534,7 +536,8 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
         ~pool:(branch_terms @ bvs_terms @ const_terms)
         (a, b) in
     let pairs =
-      if witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars poset prem_st concl a b then
+      if witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars
+           poset ~ans ~prem prem_st concl a b then
         let is_exact_no_ext (u, v) =
           (not (is_ext u) || u = a) &&
           (not (is_ext v) || v = b) &&
@@ -592,7 +595,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
             | Some goal ->
               let cands =
                 candidates_for_goal q ~bvs ~upward_of ~nonparam_vars
-                  poset prem_st prem concl goal in
+                  poset ~ans prem_st prem concl goal in
               try_cands cands in
           match List.find_opt (fun (a, b, _, _) ->
               not (LatticeLogic.implies_leq poset prem_st a b
