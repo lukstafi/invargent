@@ -228,19 +228,26 @@ Let $\Sigma_0$ be a finite signature with a constant $c_0 \in \Sigma_0$, and
 let $R = \{l_j \to r_j : 1 \le j \le k\}$ be a fixed ground rewrite system
 over $\Sigma_0$ such that deciding, given $\Sigma_0$-terms $s(\tup x)$ and
 $t(\tup x)$, whether $s(d) \to_R^* t(d)$ for some ground
-$d \in \Tof{\Sigma_0}^r$ is $\Sone$-hard~\cite{GanzingerJV98,GanzingerJV00}
-(independently mechanized in \code{lean/JCA/Repeated/} as
-\code{TapeMachine.directed} and \code{Universal.source}). With fresh symbols
-$\cons/2, \nil/0 \notin \Sigma_0$, the reachability question is equivalent
-to the existence of ground $d$ and a finite term $B(\tup\xi,\zeta)$ over
-$\Sigma_0 \cup \{\cons,\nil\}$ (or any larger ambient signature
-$\Sigma \supseteq \Sigma_0 \cup \{\cons,\nil\}$) satisfying
+$d \in \Tof{\Sigma_0}^r$ is $\Sone$-hard~\cite{GanzingerJV98,GanzingerJV00}.
+(Independently, \code{TapeMachine.directed} and \code{Universal.source} in
+\code{lean/JCA/Repeated/} mechanize the equivalence
+\code{Indexed.Source}---existentially quantifying the input map $s$ without
+a computability condition in Lean; fixing a machine $M$ recognizing a
+$\Sone$-complete language, the external step is that
+$w \mapsto \code{Diagram.first (start M w)}$ in \code{Shift.lean} and
+\code{Window.lean} constructs the varying term effectively from $w$.) With
+fresh symbols $\cons/2, \nil/0 \notin \Sigma_0$, the reachability question
+is equivalent to the existence of ground $d$ and a finite term
+$B(\tup\xi,\zeta)$ over $\Sigma_0 \cup \{\cons,\nil\}$ (or any larger
+ambient signature $\Sigma \supseteq \Sigma_0 \cup \{\cons,\nil\}$)
+satisfying
 \begin{equation}\label{eq:gjv}
   B(\tup l,\cons(t(d),\nil)) = \cons\bigl(s(d),B(\tup r,\nil)\bigr)
 \end{equation}
 \cite{GanzingerJV98,LevyVeanes00}. A rewrite sequence
-$s(d) = v_0, \ldots, v_n = t(d)$ gives $B$ as the list of contexts with the
-hole $\xi_j$ at the rewritten position of step $j$, ending in $\zeta$.
+$s(d) = v_0, \ldots, v_n = t(d)$ gives $B$ as the list of contexts where
+step $i$, applying rule $l_{j_i} \to r_{j_i}$, places the hole $\xi_{j_i}$
+at the rewritten position, ending in $\zeta$.
 
 For the converse, let $d$ and an arbitrary finite $\Sigma$-term
 $B(\tup\xi,\zeta)$ (with no linearity, list-shape, or $\Sigma_0$-data

@@ -12,7 +12,7 @@ variables. Some tuple in the relation must satisfy the premise D. Every
 tuple in the relation satisfying D must satisfy the conclusion C. The
 relation must also contain the given example. The example can fail D.
 
-The [FSCD corollary on a second premise](../../../jca/paper/sections/two.tex#L365)
+The [FSCD corollary on a second premise](../../../jca/paper/sections/two.tex#L374)
 explains how a required partial example can give undecidability.
 [Round 35](../../../jca/agent-collab/round-35-required-example.md#L35)
 gives a certificate for a complete ground example and a hardness proof

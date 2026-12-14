@@ -222,13 +222,17 @@ $\nu \models F'_{\mathrm{num}}$ (from the first case witness, even if the
 two witnesses use different numeric valuations) and ground to $a$ every
 non-slot parameter of $B_{\mathrm{type}}$ other than the universal case
 parameters $p_{\tup\alpha_i}, p_{\tup\beta_i}$ (in particular, every
-non-slot parameter occurring in $P_I$). Every assignment to the slot
-parameters, paired with $\nu$ and with $p_{\tup\alpha_\rho},
-p_{\tup\beta_\rho}$ chosen per row to witness the premise of case $\rho$
-(and the remaining case parameters set to $a$), extends to a model of
-$F_{\mathrm{res}}$ as in \cref{prop:translation}. Replaying both rows in
-chain order therefore produces two instances satisfying both premises and
-conclusions before any projection. Finally, apply $\pi$ keeping
+non-slot parameter occurring in $P_I$), yielding a pattern $P'$ over the
+slot parameters alone. Every assignment $\theta$ to the slot parameters
+extends with $\nu$ (and any values for $p_{\tup\alpha_i}, p_{\tup\beta_i}$)
+to a model of $F_{\mathrm{res}}$. Whenever the resulting tuple
+$g = P'[\theta]$ satisfies $D_\rho$, choosing $p_{\tup\alpha_\rho},
+p_{\tup\beta_\rho}$ to witness the premise of case $\rho$ (and setting the
+other row's case parameters to $a$) yields a model of $F_{\mathrm{res}}$
+and the case-$\rho$ premise, so relevance of $F_{\mathrm{res}}$ forces $g$
+to satisfy $C_\rho$ as in \cref{prop:translation}. Chain replay constructs
+one such assignment $\sigma_\rho$ separately for each row $\rho$,
+satisfying $D_\rho$ and hence $C_\rho$ before any projection. Finally, apply $\pi$ keeping
 $s_{\mathrm{type}}$-variables, $f$, and $a$ and sending every other root
 (including $\mathrm{Num}$ and every multi-sorted $\varepsilon$) to $a$:
 $\pi$ commutes with slot substitution and preserves the replayed equalities

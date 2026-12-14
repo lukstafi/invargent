@@ -28,28 +28,33 @@ solution.
 \begin{theorem}[Veanes~\cite{Veanes96,Veanes97,VeanesThesis}; see
   also~\cite{GurevichVeanes99}]\label{thm:veanes}
 \Sreu{} with ground hypotheses is $\Sone$-hard over signatures with one
-binary symbol and finitely many constants~\cite{Veanes97,GurevichVeanes99}.
-Moreover, for every Turing machine $M$ there is a finite signature
-$\Sigma_0$ with one binary symbol and constants, a system $R_M$ over
-$\Sigma_0$ with ground hypotheses and a distinguished variable $z$, and an
-injective linear-time encoding $w \mapsto \overline{w} \in \Tof{\Sigma_0}$
-of input words into ground terms over $\Sigma_0$, such that $M$ accepts $w$
-if and only if $R_M$ has a solution $d$ over $\Sigma_0$ with
-$zd = \overline{w}$~\cite{Veanes96,VeanesThesis}.
+binary symbol and finitely many constants~\cite{Veanes96,Veanes97,GurevichVeanes99}.
+Moreover, for every Turing machine $M$ (accepting by halting) there is a
+finite signature $\Sigma_0$ with one binary symbol and constants, a system
+$R_M$ over $\Sigma_0$ with five ground-hypothesis rigid equations and three
+variables including a distinguished variable $z$, and an injective
+linear-time encoding $w \mapsto \overline{w} \in \Tof{\Sigma_0}$ of input
+words into ground terms of $11 + 2|w|$ unshared tree nodes (hence linear
+shared DAG size), such that $M$ halts on $w$ if and only if $R_M$ has a
+solution $d$ over $\Sigma_0$ with $zd = \overline{w}$
+(\code{lean/JCA/Repeated/Veanes.lean}: \code{TapeMachine.veanes},
+\code{pinned}, \code{code\_inj}, \code{code\_size}; cf.\ the uniform
+representation in~\cite{Veanes96,VeanesThesis}).
 \end{theorem}
 
 \begin{remark}\label{rem:veanes-signature}
-We take ground solutions over the finite instance signature $\Sigma_0$,
-whereas the cited constructions allow a larger (possibly infinite) ambient
-signature $\Sigma \supseteq \Sigma_0$ and non-ground substitutions into
-$\Tof{\Sigma,V}$. Both directions transfer whenever $\Sigma_0$ contains a
-constant $c_0$ and $\overline{w} \in \Tof{\Sigma_0}$ (all input letters,
-terminators, and auxiliary constants of $R_M$ are fixed in $\Sigma_0$
-independently of $w$). In the converse direction, any ground solution $d$
-over $\Sigma_0$ with $zd = \overline{w}$ is already a solution over
+We take ground solutions over the finite instance signature $\Sigma_0$.
+Whenever a ground-hypothesis \Sreu{} system $R$ over a finite signature
+$\Sigma_0$ containing a constant $c_0 \in \Sigma_0$ is instead read over a
+larger (possibly infinite) ambient signature $\Sigma \supseteq \Sigma_0$ or
+with non-ground substitutions into $\Tof{\Sigma,V}$, solvability (with or
+without a ground pin $zd = \overline{w}$ for $\overline{w} \in
+\Tof{\Sigma_0}$) is equivalent to ground solvability over $\Sigma_0$. In
+the restricted-to-ambient direction, any ground solution $d$ over
+$\Sigma_0$ with $zd = \overline{w}$ is already a solution over
 $(\Sigma,V)$, because every $\Sigma_0$-congruence derivation remains valid
-in $\Tof{\Sigma,V}$. In the forward direction, define the retraction
-$\pi\colon \Tof{\Sigma,V} \to \Tof{\Sigma_0}$ by
+in $\Tof{\Sigma,V}$. In the ambient-to-restricted direction, define the
+retraction $\pi\colon \Tof{\Sigma,V} \to \Tof{\Sigma_0}$ by
 $\pi(g(u_1,\ldots,u_k)) = g(\pi(u_1),\ldots,\pi(u_k))$ for $g \in \Sigma_0$
 and $\pi(u) = c_0$ for variables and symbols outside $\Sigma_0$. Then
 $\pi(u\sigma) = u(\pi \circ \sigma)$ for every $\Sigma_0$-term $u$, so
@@ -61,11 +66,15 @@ $c_0$, and $\pi$ fixes both sides of every ground equation in $E_i$). Hence
 any solution $\sigma$ over $(\Sigma,V)$ with $z\sigma = \overline{w}$
 projects to the ground solution $d = \pi \circ \sigma$ over $\Sigma_0$ with
 $zd = \overline{w}$. (The same pullback holds with variable-containing
-hypotheses $E_i$, using $E_i(\pi\circ\sigma)$.) Independently,
-\code{lean/JCA/Repeated/Veanes.lean} (\code{TapeMachine.veanes},
-\code{pinned}) mechanizes the fixed-machine statement directly over a
-finite instance signature with five rigid equations, three variables, and
-exact word-code size $11 + 2|w|$.
+hypotheses $E_i$, using $E_i(\pi\circ\sigma)$.) Because both directions
+hold unconditionally for any inhabited $\Sigma_0$, the equivalence is
+independent of which substitution convention a cited construction adopts.
+For \code{TapeMachine.code}, the Lean proofs establish injectivity and
+exact unshared tree-node count $11 + 2|w|$ (seven shared DAG nodes on the
+empty word, since the five empty stacks share \code{.last}); linear-time
+computability is an external inspection of \code{start} and \code{tape}
+(\code{Window.lean}, \code{StackWrite.lean}), which fold the reversed input
+word once into a fixed frame.
 \end{remark}
 
 Two implications can check many rigid equations only if the hypothesis sets
