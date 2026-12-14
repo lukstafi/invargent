@@ -16,6 +16,8 @@ let preserve_only_target = false
 let excuse_case_by_common = false
 let abductive_disjelim = false
 let primary_only_target = true
+let disjelim_lp_pivot_budget = 200_000
+let disjelim_lp_min_batch = 4
 
 let w_complexity2 bvs (vars, cst, _) =
   let open Big_int in
@@ -173,6 +175,19 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                let holds w =
                  implies_case ~cmp_v ~cmp_w q.uni_v eqs ineqs [] [w] [] [] in
                not (holds a || holds b)) suboptis in
+           let dropped_after = VarSet.diff param_bvs preserved in
+           let allow_premise_row w =
+             VarSet.disjoint (fvs_w w) dropped_after in
+           let lost_by_filter_or_export eqs ineqs =
+             let has_unprojected_drop map =
+               MonMap.exists (fun m _ ->
+                   not (mon_all_in preserved m) &&
+                   (mon_has_any dropped_after m || Coord.is_nonlin m)) map in
+             has_unprojected_drop eqs || has_unprojected_drop ineqs ||
+             let eqs_kept = MonMap.filter (fun m _ -> mon_all_in preserved m) eqs in
+             let ineqs_kept = MonMap.filter (fun m _ -> mon_all_in preserved m) ineqs in
+             List.exists (fun w -> expandable_row ~equ:true w = None) (unsubst eqs_kept) ||
+             List.exists (fun w -> expandable_row ~equ:false w = None) (unsolve ineqs_kept) in
            let regions = map_some
              (fun opti_subopti ->
                 try
@@ -183,12 +198,44 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
                   let charge = match opti_subopti with
                     | [] -> ignore
                     | _ -> NumEnv.traced_row_charge env "disjelim.region" in
-                  let eqs, ineqs, _, _ =
-                    solve ~charge ~eqs ~ineqs ~eqn:o_eqn ~ineqn:o_ineqn
-                      ~cmp_v ~cmp_w q.uni_v in
+                  (* Prune LP-redundant pending rows per split region. If any
+                     dropped row could rely on a premise later removed by
+                     [MonMap.filter] or [eqineq_to_num_formula_representable]
+                     (after implicit substitution, pivot normalization, or
+                     stronger-bound replacement), fall back to an unreduced solve. *)
+                  let lp_stats = NumLinear.make_lp_reduce_stats () in
+                  let lp_dropped () =
+                    lp_stats.scale_dropped + lp_stats.lp_dropped_new +
+                    lp_stats.lp_dropped_old in
+                  let reduce_pending = match opti_subopti with
+                    | [] -> None
+                    | _ ->
+                      Some (NumLinear.make_pending_reducer
+                              ~mode:NumLinear.Lp_with_ineqs
+                              ~pivot_budget:disjelim_lp_pivot_budget
+                              ~min_batch:disjelim_lp_min_batch
+                              ~allow_premise_row ~stats:lp_stats ()) in
+                  let dropped_before = lp_dropped () in
+                  let eqs', ineqs', _, _ =
+                    solve ~charge ?reduce_pending ~eqs ~ineqs
+                      ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in
+                  let eqs, ineqs =
+                    if lp_dropped () > dropped_before &&
+                       lost_by_filter_or_export eqs' ineqs' then
+                      let eqs, ineqs, _, _ =
+                        solve ~charge ~eqs ~ineqs
+                          ~eqn:o_eqn ~ineqn:o_ineqn ~cmp_v ~cmp_w q.uni_v in
+                      eqs, ineqs
+                    else eqs', ineqs' in
                   let cnj' = subst_w_formula ~cmp_v eqs prem in
+                  let dropped_before = lp_dropped () in
+                  let p_eqs', p_ineqs', p_optis', p_suboptis' =
+                    solve ~charge ?reduce_pending ~cnj' ~cmp_v ~cmp_w q.uni_v in
                   let p_eqs, p_ineqs, p_optis, p_suboptis =
-                    solve ~charge ~cnj' ~cmp_v ~cmp_w q.uni_v in
+                    if lp_dropped () > dropped_before &&
+                       lost_by_filter_or_export p_eqs' p_ineqs' then
+                      solve ~charge ~cnj' ~cmp_v ~cmp_w q.uni_v
+                    else p_eqs', p_ineqs', p_optis', p_suboptis' in
                   (* Simplify downto preserved variables. *)
                   let eqs = MonMap.filter
                       (fun m _ -> mon_all_in preserved m) eqs in

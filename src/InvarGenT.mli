@@ -8,9 +8,24 @@ val version : string
 (** Annotate [let-in] nodes in fallback mode of .ml generation. *)
 val let_in_fallback : bool ref
 
+type normalized_constraint = {
+  nc_q_ops : Defs.quant_ops;
+  nc_prefix : NumQuery.quant_block list;
+  nc_written : (int * Terms.typ * Terms.formula) option;
+  nc_rigid_params : Defs.VarSet.t option;
+  nc_new_ex_types : (int * Defs.loc) list;
+  nc_exty_res_of_chi : (int, int) Hashtbl.t option;
+  nc_pre_simplify : Infer.branch list option;
+  nc_post_simplify : Infer.branch list option;
+  nc_normalize_error : string option;
+  nc_allow_dead : bool;
+  nc_check_only : Defs.loc list;
+}
+
 val solve_checked_with :
   ?settings:Invargent_search.Settings.t ->
   ?on_unreachable_arm:(Defs.sort -> Defs.loc -> unit) ->
+  ?on_normalized:(normalized_constraint -> unit) ->
   Defs.loc list ->
   ?written:(int * Terms.typ * Terms.formula) ->
   ?rigid_params:Defs.VarSet.t ->
@@ -43,6 +58,8 @@ val infer :
   ?on_commit:(Terms.annot_item list -> unit) ->
   ?on_holes:(Holes.report list -> unit) ->
   ?on_hole_commit:(Defs.loc -> unit) ->
+  ?on_item_event:(Infer.item_event -> unit) ->
+  ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?extra_layers:(Infer.problem, Infer.answer) Proposer.layer list ->
   Infer.program ->
@@ -92,6 +109,8 @@ val process_file :
   ?verif_ml:bool ->
   ?full_annot:bool ->
   ?holes_json:bool ->
+  ?on_item_event:(Infer.item_event -> unit) ->
+  ?on_normalized:(normalized_constraint -> unit) ->
   ?on_written_schemes:(Contract.verdict list -> unit) ->
   ?check:(Terms.annot_item list -> unit) ->
   string ->
@@ -101,6 +120,8 @@ val set_pow_scaling : float -> unit
 val set_lin_thres_scaling : float -> unit
 
 val cli_options :
+  ?on_item_event:(Infer.item_event -> unit) ->
+  ?on_normalized:(normalized_constraint -> unit) ->
   unit ->
   ((Arg.key * Arg.spec * Arg.doc) * int ref option) list * (string -> int option)
 

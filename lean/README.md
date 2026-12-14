@@ -21,7 +21,7 @@ every safe declaration in the new modules, including definitions,
 private helpers and compiler-generated lemmas. It allows only `propext`, `Classical.choice`
 and `Quot.sound`. Lake imports the binary parser and marker proofs
 and the independent tiling probes directly from the original notes.
-It also imports the shared-opening results of thesis reviews 33, 34, 35, 36 and 39.
+It also imports the shared-opening and guard-cut results of thesis reviews 33, 34, 35, 36, 39 and 40.
 
 ## Where to start
 
@@ -34,7 +34,7 @@ It also imports the shared-opening results of thesis reviews 33, 34, 35, 36 and 
 | What changes with one example? | [Independent blanks](JCA/LinearExamples/README.md) admit small certificates. With a prefix and branching, [one repeated blank](JCA/Repeated/README.md) can express halting. |
 | Which constructor restrictions suffice? | [No sharing in the MGU image](JCA/Restricted/README.md) works at every depth. [Finite profiles](JCA/LocalSlots/README.md) give nonuniform bounds for more general declarations. |
 | Can we compute maximal answers? | [All maxima above a seed](JCA/Maximal/README.md) and a height enumeration of global maxima. |
-| Which thesis claims need repair? | [Constraint generation](InvarGenT/Reduction.lean), [package introduction](InvarGenT/Packages.lean), [shared opening](InvarGenT/Shared/README.md) and [Theorem 4.5R](JCA/Thesis/README.md). |
+| Which thesis claims need repair? | [Constraint generation](InvarGenT/Reduction.lean), [package introduction](InvarGenT/Packages.lean), [shared opening](InvarGenT/Shared/README.md), [guard cut under disjunction](InvarGenT/GuardCut/README.md) and [Theorem 4.5R](JCA/Thesis/README.md). |
 
 The [halting guide](JCA/Halting/README.md) connects the reductions.
 The [diagonal argument](JCA/Turing/README.md) rules out a machine
@@ -222,7 +222,14 @@ non-exclusive, empty-domain, and false-`max` controls.
 Lean derives the recursive scheme of the staged example, refutes the
 ordinary derivation and follows the circular control to a failed
 assertion. A separate decision procedure characterizes safety of a
-client testing a hidden number for zero.
+client testing a hidden number for zero. The [lower-bound note](InvarGenT/Shared/LowerBounds.md)
+proves the sharp $m$-round trace bound for review 35's chain and the $2^d$
+flat affine-menu bound for review 39's hinged family across all dimensions.
+The [uniform-selection companion note](InvarGenT/Uniform/README.md) completes
+review 41's piecewise rational-affine open-box selection ([Select.lean](InvarGenT/Uniform/Select.lean))
+and transfer/box-cover bridge ([Cover.lean](InvarGenT/Uniform/Cover.lean)),
+paired with the executable Z3 direct arithmetic check
+([thesis-review-41-uniform.py](../jca/agent-collab/thesis-review-41-uniform.py)).
 
 ### Safety of finite runs
 
@@ -474,7 +481,9 @@ The original Theorem 4.5 has a [counterexample with two live branches](../jca/ag
 [Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23) keeps the
 type equations and their shared witnesses while checking the side
 conditions. [The combination proof](JCA/Thesis/README.md) treats both
-type-carrier cases. The exhaustive stream assumes a covering source
+type-carrier cases, and the [Review 2 correspondence note](../jca/agent-collab/thesis-review-2-correspondence.md)
+maps §1 line by line against `JCA/Thesis` and [`Review2.lean`](JCA/Thesis/Review2.lean).
+The exhaustive stream assumes a covering source
 of written candidates and sound, covering side enumerators. There is
 also an executable checker for finite side models.
 

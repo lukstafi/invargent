@@ -208,6 +208,7 @@ val equation_of_binding :
 val unsubst :
   ((MonMap.key * Num.num) list * 'a * 'b) MonMap.t ->
   ((MonMap.key * Num.num) list * 'a * 'b) list
+val unsolve_key : mon -> affine * affine -> w list
 val unsolve : ineqs -> w list
 val w_atom_loc : w_atom -> Defs.loc
 val flatten_term :
@@ -497,6 +498,13 @@ type quant_viol_response =
   | Ignore_viol
 type num_solution = w_subst * ineqs * optis * suboptis
 
+type proj_reducer =
+  cmp_m:(mon -> mon -> int) ->
+  ineqs ->
+  w list ->
+  w list ->
+  w list * w list
+
 (** Solve through the last implicit equality. The results are the solved
     state, input equations and inequalities after substitution, implicit
     equations, quantifier violations and bounds supplied by extrema. *)
@@ -505,6 +513,7 @@ val solve_get_eqn :
   ?round_int:bool ->
   ?strict:bool ->
   ?charge:(int -> unit) ->
+  ?reduce_pending:proj_reducer ->
   ?eqs:w_subst ->
   ?ineqs:ineqs ->
   ?eqs':w_subst ->
@@ -523,6 +532,7 @@ val solve :
   ?round_int:bool ->
   ?strict:bool ->
   ?charge:(int -> unit) ->
+  ?reduce_pending:proj_reducer ->
   ?eqs:w_subst ->
   ?ineqs:ineqs ->
   ?eqs':w_subst ->
