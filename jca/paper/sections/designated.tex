@@ -62,10 +62,13 @@ The validity and escape conditions admit five independent choices, matching
 \end{definition}
 
 In the thesis source (\cite[Definition~4.1]{Stafiniak15}, labelled
-\code{AbdAnsDef} in \code{doc/lukstafi-phd-thesis.tm}), fresh variables
-$\tup\alpha$ and designated parameters $\tup\beta$ share one set $K = T$
-and validity reads $\mathcal{M} \models Q.\,A[\tup\alpha\tup\beta := \tup t]$
-for some $\tup t$. The operational algorithm immediately following Example~4.3 computes
+\code{AbdAnsDef} in \code{doc/lukstafi-phd-thesis.tm}), the fresh answer
+variables $\tup\alpha$ (our $B$, disjoint from $X$) are separate from the
+public designated parameters $\tup\beta$ (which serve as a single public set
+$K = T \subseteq X$). Both $\tup\alpha$ and $\tup\beta$ receive term
+substitutions in the validity condition
+$\mathcal{M} \models Q.\,A[\tup\alpha\tup\beta := \tup t]$, while only
+$\tup\beta$ is tested for escaping. The operational algorithm immediately following Example~4.3 computes
 \[
   \mathbf{U}_{\tup\alpha\tup\beta}(Q.A)
   = \mathbf{U}\bigl((Q \setminus \{\forall\tup\alpha\tup\beta\})\exists\tup\alpha\tup\beta.A\bigr),
@@ -134,11 +137,11 @@ Both & Any family; $K=T=\varnothing$ & Vacuous ($K=T=\varnothing$) &
 Trailing & Any family; unrestricted over $H$ & Any $\preceq$ with $u \preceq u$ on $U\cap K$ (e.g.\ reflexive); all 3 rules; any $K,T$ &
   Reduces to parameter-free \Jcaqp; \mainref{thm:one,thm:monadic}{the one-implication and monadic theorems} hold &
   \code{tail\_transfer} (Lean); fails for strict $\preceq$ if $U\cap K \ne \varnothing$ (\cref{ex:des-strict-refl}) \\
-Leading & Arbitrary family; monadic $\Sigma$; any reads & Both $\preceq$; all 3 rules; any $K,T$ &
-  \PSPACE; \NP-complete for $|\Gamma|=1$ or $|\Gamma|=0, |\TS|\ge 2$ &
+Leading & Arbitrary family; monadic $\Sigma$; any reads & Both $\preceq$; all 3 rules; variable $K,T$ &
+  In \PSPACE; in \NP{} (\NP-complete with $K=T=\varnothing$ allowed) for $|\Gamma|=1$ or $|\Gamma|=0, |\TS|\ge 2$ &
   \code{core\_run} + \code{pivot\_bound} (Lean); word-eq.\ solver (\cref{thm:des-monadic}, paper) \\
-Leading & One general $D$; \code{PublicClosed} reads & Any $\preceq$; all 3 rules; any $K,T$ &
-  \NP-complete for fixed nontrivial $\Sigma$ (depth bound needs no arity $r$; DAG bound uses $r$) &
+Leading & One general $D$; \code{PublicClosed} reads & Any $\preceq$; all 3 rules; variable $K,T$ &
+  In \NP{} uniformly (\NP-complete with $K=T=\varnothing$ allowed) for fixed $\Sigma$; depth needs no $r$, DAG uses $r$ &
   \code{shallow\_iff}, \code{DAG.certificate} (Lean); DAG verifier (\cref{thm:des-closed-np}, paper); hardness at $K=T=\varnothing$ \\
 Leading & One true premise ($D=\top$); any reads & Any $\preceq$; all 3 rules; any $K,T$ &
   In \NP{} for fixed $\Sigma$ (uses $r$); \NP-hard when reads are input or 1 forbidden read on $\{f,a\}$ &
@@ -490,45 +493,51 @@ compress two comparable evaluations simultaneously (\code{Comparable.lean}–\co
 \label{lem:des-norm}
 From any shallow fresh-free answer $E$ ($|E| \le n$, active depth $\le L$ at
 $\eta \models E \land D$), there exists an equivalent fresh-free answer $F$
-($|F| \le n$, same active depth $\le L$ at $\eta$) satisfying \code{Normal}:
-every atom of $F$ is either \code{Scoped} or has a bare variable on its
-left-hand side and passes \code{originalGame U}. Moreover, for any term map
-$f$ fixing bare variables, never introducing new variables (\code{Restrict}),
-and preserving variable occurrences on all sides of $F$ (\code{Full}), the
-transformed matrix $f(F)$ still satisfies the same escape rule.
+($|F| \le n$, same active depth $\le L$ at $\eta$) satisfying the same escape
+rule and \code{Normal}: whenever $\mathrm{mode} \ne \code{.strong}$ (weak or
+combined escape), every atom of $F$ is either \code{Scoped} or has a bare
+variable on its left-hand side and passes \code{originalGame U}. Moreover,
+for any term map $f$ fixing bare variables, never introducing new variables
+(\code{Restrict}), and preserving variable occurrences on all sides of $F$
+(\code{Full}), the transformed matrix $f(F)$ still satisfies the same escape
+rule.
 \end{lemma}
 
 \begin{proof}
-In \code{.strong} and \code{.both} modes every atom already has a variable
-left-hand side, so take $F = E$. In \code{.weak} mode, retain every
-\code{Scoped} atom verbatim; decompose each non-scoped atom $p \doteq q$
-(which passes \code{originalGame U} and holds at $\eta$) through matching
-outer constructors down to individually valid variable-headed equations
-$x \doteq t$ of active depth at most $L$ (\code{valid\_atom},
-\code{reduce\_weak}), then apply \code{core\_run} to cut back to at most $n$
-atoms (\code{normalize}). Under any \code{Restrict} + \code{Full} map $f$,
-scoped atoms keep their exact variable sets, strong heads keep their variable
-leaves and shrinking supports, and any variable-headed valid atom $x \doteq t$
-remains valid as $x \doteq f(t)$ (\code{preserve\_primitive},
-\code{primitive\_valid}, \code{DAG.escape}): if $t$ is a bare variable
-$f$ fixes it; if $t$ is compound then $x$ is existential and cannot occur in
-$t$ (hence not in $f(t)$), so updating the winning strategy at $x$ to
-$f(t)[G]$ still unifies $[x \doteq f(t)]$ within the same scope.
+In \code{.strong} mode take $F = E$: \code{Normal} is vacuous, and
+\code{DAG.strong\_rewrite} (\code{RewriteDAG.lean}) preserves \code{Solved}
+and \code{Oriented} directly from \code{Restrict} and \code{Full} without
+requiring any atom to be scoped or individually valid. In \code{.both} mode
+every atom already has a variable left-hand side, so take $F = E$. In
+\code{.weak} mode, retain every \code{Scoped} atom verbatim; decompose each
+non-scoped atom $p \doteq q$ (which passes \code{originalGame U} and holds at
+$\eta$) through matching outer constructors down to individually valid
+variable-headed equations $x \doteq t$ of active depth at most $L$
+(\code{valid\_atom}, \code{reduce\_weak}), then apply \code{core\_run} to cut
+back to at most $n$ atoms (\code{normalize}). Under any \code{Restrict} +
+\code{Full} map $f$, scoped atoms keep their exact variable sets, strong
+heads keep their variable leaves and shrinking supports, and any
+variable-headed valid atom $x \doteq t$ remains valid as $x \doteq f(t)$
+(\code{preserve\_primitive}, \code{primitive\_valid}, \code{DAG.escape}): if
+$t$ is a bare variable $f$ fixes it; if $t$ is compound then $x$ is
+existential and cannot occur in $t$ (hence not in $f(t)$), so updating the
+winning strategy at $x$ to $f(t)[G]$ still unifies $[x \doteq f(t)]$ within
+the same scope.
 \end{proof}
 
 \begin{lemma}[Two-stage frontier compression; \code{Frontier.Phase}, \code{Frontier.compressed}]
 \label{lem:des-frontier}
 Fix a constant $z$, a list of marked first-stage terms $\mathit{marks}$
-containing all $n$ variable leaves, a sublist $\mathit{fixed}$ of marked
-terms whose immediate children all belong to $\mathit{marks}$, a substitution
-$\sigma$, and $\mathit{later} = \{t\sigma : t \in \mathit{fixed}\}$.
+containing all $n$ variable leaves, a list $\mathit{fixed}$ of first-stage
+terms (not necessarily in $\mathit{marks}$) whose immediate constructor
+children all belong to $\mathit{marks}$ (\code{Phase.children}), a
+substitution $\sigma$, and $\mathit{later} = \{t\sigma : t \in \mathit{fixed}\}$.
 Define the second-stage collapse $\mathrm{second}(p) = \mathrm{shrink}(z, \mathit{later}, p\sigma)$,
 which retains roots in $\mathit{later}$ recursively and collapses every other
 constructor value to $z$, and set $\nu(x) = \mathrm{second}(x)$. For any
-marked constructor term $t$, let its \emph{frontier} be the set of first
-strictly lower marked descendants along every path from $t$'s root
-(\code{Below}). Reconstruct $\mathrm{first}(p)$ by recursion on
-$\operatorname{height}(p)$:
+constructor term $t$, let its \emph{frontier} be the set of first strictly
+lower marked descendants along every path from $t$'s root (\code{Below}).
+Reconstruct $\mathrm{first}(p)$ by recursion on $\operatorname{height}(p)$:
 \begin{itemize}
 \item $\mathrm{first}(x) = x$;
 \item if $p = g(\tup u) \in \mathit{fixed}$, set
@@ -576,10 +585,15 @@ hence every frontier member $b$ of $t$ is itself constructible from $A$
 constructible from $\mathrm{first}(A)$, and composing with the expansion of
 $\mathrm{first}(t)$ from its frontier constructs $\mathrm{first}(t)$.
 
-(4) For each $p \in \mathit{marks}$, the memoized expansion table maps the
-closed second-stage pool (size $|\mathit{later}| + n + 1$, comprising
-$\mathit{later}$, the $n$ variables, and $z$) into the graph; collecting the
-$|\mathit{marks}|$ roots and their tables gives a closed DAG of size
+(4) Form the closed second-stage pool \code{Generators.pool} consisting of
+the shrunk images $\{\mathrm{shrink}(z, \mathit{later}, u) : u \in \mathit{later}\}$,
+the $n$ variable leaves, and $z$; it has size at most
+$|\mathit{later}| + n + 1$ and is closed under immediate children
+(\code{closed\_pool}, because $\mathrm{shrink}$ sends any unmarked child to
+$z$). For each $p \in \mathit{marks}$, the memoized expansion table maps this
+closed pool into the graph (and any fixed constructor's children already lie
+in $\mathit{marks}$ by \code{Phase.children}); collecting the
+$|\mathit{marks}|$ roots and their tables gives a closed DAG of size at most
 $|\mathit{marks}| + |\mathit{marks}|(|\mathit{later}| + n + 1)$.
 \end{proof}
 
@@ -623,8 +637,12 @@ suppose $\mathrm{pub}$ satisfies \code{PublicClosed U T pub}. Then:
   exists if and only if there is a fresh-free answer $E$ with $|E| \le n$
   whose sides lie in a closed shared DAG of at most
   $\mathrm{certificateBound}(n, m, r)$ nodes.
-\item Answer existence is \NP-complete for every escape rule, comparison, and
-  $K, T \subseteq X$.
+\item Answer existence is uniformly in \NP{} for arbitrary $K, T \subseteq X$,
+  escape rules, comparisons, and \code{PublicClosed} policies, and is
+  \NP-complete for every input class that allows variable parameter sets
+  (including the parameter-free instances $K = T = \varnothing$; fixing
+  $K = T = X$ with reflexive escape collapses to unifying $D \land C$ in
+  \PTIME).
 \end{enumerate}
 \end{theorem}
 
@@ -743,17 +761,17 @@ has the form $w \ell$ for a word $w \in \Gamma^*$ and a single leaf
 $\ell \in X \cup B \cup \mathcal{C}$.
 
 \begin{theorem}[Monadic leading validity]\label{thm:des-monadic}
-Let $\Sigma = \Gamma \cup \mathcal{C}$ be a nontrivial monadic signature. For
-any finite family of implications $(D_i \imp C_i)_{i \in I}$ over $n = |X|$
-public variables, any $K, T \subseteq X$, any read policy
-$R = (\mathrm{pub}, \mathrm{priv})$, any escape rule
-$\mathrm{mode} \in \{\code{.weak}, \code{.strong}, \code{.both}\}$, and any
-atomwise comparison $\preceq$ (reflexive or strict), leading answer existence
-is:
+Let $\Sigma = \Gamma \cup \mathcal{C}$ be a nontrivial monadic signature. For any fixed escape rule $\mathrm{mode} \in \{\code{.weak}, \code{.strong}, \code{.both}\}$
+and atomwise comparison $\preceq$ (reflexive or strict), leading answer
+existence over finite implication families $(D_i \imp C_i)_{i \in I}$ with
+variable $K, T \subseteq X$ and arbitrary read policies
+$R = (\mathrm{pub}, \mathrm{priv})$ is:
 \begin{enumerate}
 \item in \PSPACE{} for arbitrary $\Gamma$;
-\item \NP-complete when $|\Gamma| = 1$;
-\item \NP-complete when $|\Gamma| = 0$ and $|\mathcal{C}| \ge 2$.
+\item in \NP{} when $|\Gamma| = 1$, and \NP-complete for any input class
+  including the parameter-free instances $K = T = \varnothing$;
+\item in \NP{} when $|\Gamma| = 0$ and $|\mathcal{C}| \ge 2$, and \NP-complete
+  for any input class including $K = T = \varnothing$.
 \end{enumerate}
 \end{theorem}
 
@@ -860,10 +878,13 @@ monadic system (in the elimination step, $P_1^\alpha U^\alpha = P_2^\alpha$
 implies $P_1^\alpha \ell_1 \doteq P_2^\alpha \ell_2$ is equivalent by left
 cancellation to $\ell_1 \doteq U^\alpha \ell_2$). Soundness follows from
 \mainref{lem:unif}{the unification lemma} and the \mainref{lem:prefix}{prefix criterion}.
-Conversely, any concrete small answer from Step~1 determines a unique leaf
-elimination order on every satisfiable system ($F \land D_i$, $F[T := w]$,
-and each valid exempted atom), supplying concrete remainders solving the
-collected word equations.
+Conversely, any concrete small answer from Step~1 admits at least one
+compatible leaf-elimination trace on every satisfiable system ($F \land D_i$,
+$F[T := w]$, and each valid exempted atom): at each step, unifiability ensures
+that one side's concrete prefix extends the other's with a variable leaf on
+the shorter side (choosing either orientation with remainder $\varepsilon$ when
+two distinct unbound variables have equal prefixes), supplying concrete
+remainders solving the collected word equations.
 
 \emph{Step 3: Size and complexity.}
 Because each elimination removes one of at most $2n$ variables and never
@@ -887,10 +908,12 @@ word equations is polynomial in the input size.
 \end{itemize}
 \end{proof}
 
-For a \emph{supplied} monadic answer with at most a fixed constant number $s$
-of witnesses having non-public-closed read permissions, round~41 additionally
-shows that leading validity can be checked in deterministic polynomial time
-by suffix propagation.
+For a \emph{supplied} monadic answer in which at most a fixed constant number
+$s$ of witnesses violate full closure \code{Closed U T R} (\code{Ordinary.lean},
+accounting for leading private inputs $B$ as well as retained public
+universals—equivalently, \code{PublicClosed} on fresh-free matrices), round~41
+additionally shows that leading validity can be checked in deterministic
+polynomial time by suffix propagation.
 
 \section{One forbidden read: escape-free converse and binary decoder}
 \label{sec:des-undec}
@@ -913,13 +936,16 @@ $a_0 \in \Tof{\Sigma_0}$. \code{Tracks.two\_calls} and
 reachability $\exists d.\, u(d) \to_R^* v(d)$ is equivalent to the
 \emph{two-call problem} \code{TwoCalls} over a fixed finite signature
 $\Sigma_{\mathrm{raw}}$ (whose symbols depend only on $\Sigma_0, R, V_{\mathrm{src}}$:
-a finite catalogue of nullary markers $m_1,\ldots,m_p$, nullary shades and
+a finite catalogue of $m \ge 1$ nullary markers $\mathrm{mark}_0,\ldots,\mathrm{mark}_{m-1}$
+together with a port-to-marker map $\mu : \{1,\ldots,p\} \to \{0,\ldots,m-1\}$
+matching \code{Tracks.right} in \code{Ledger.lean}, where each comparison edge
+supplies two ports sharing the same marker, plus nullary shades and
 stops, a junk constant $\mathrm{junk}$, one $(1+\operatorname{rank}(g))$-ary
 shaded constructor per $g \in \Sigma_0$, and one ternary cell constructor per
 test): find ground data $X_0$ (the $17$-shade copies of the data variables
 and test lists), an arbitrary second port vector $w = (w_1,\ldots,w_p)$, and
 for every request pair $(S_j(X), V_j(X))$ ($1 \le j \le N$, where the first
-$p$ requests are the probes $(L_i(X), m_i)$) two open bodies
+$p$ requests are the probes $(L_i(X), \mathrm{mark}_{\mu(i)})$) two open bodies
 $P_j(\vec n), Q_j(\vec n)$ over \emph{all} $p$ ports such that
 \[
   P_j(L(X_0)) = S_j(X_0), \qquad
@@ -928,8 +954,11 @@ $P_j(\vec n), Q_j(\vec n)$ over \emph{all} $p$ ports such that
 \]
 Crucially, every $L_i(X)$ has an explicit non-marker root constructor in
 $\Sigma_{\mathrm{raw}}$ (\code{Tracks.ends}, \code{Tracks.separates}), and
-for any assignment to $X$, the ordered probe pairs $(L_i(X), m_i)$ are
-pairwise distinct (\code{Tracks.ownership}, \code{Tracks.distinct\_probes}).
+for any assignment to $X$, the ordered probe pairs $(L_i(X), \mathrm{mark}_{\mu(i)})$ are
+pairwise distinct (\code{Tracks.ownership}, \code{Tracks.distinct\_probes}):
+the two ports of a comparison edge share $\mathrm{mark}_{\mu(i)}$ so their
+marker calls agree, while their left endpoints carry distinct edge-endpoint
+shades.
 By Ganzinger, Jacquemard, and Veanes~\cite[\S\S 3--4, Lemma~5]{GanzingerJV98}
 (as used in round~17 \S 1; see also the mechanized finite-system Turing and
 counter-machine sources \code{TapeMachine.directed} and
@@ -1177,7 +1206,7 @@ $w = (w_1,\ldots,w_p)$, and open binary bodies $P_j(\vec n), Q_j(\vec n)$
   Q_j\bigl(e(L(X_0))\bigr) = e\bigl(V_j(X_0)\bigr), \qquad
   P_j(w) = Q_j(w),
 \]
-where the first $p$ pairs are the probes $(e(L_i(X_0)), e(\mathrm{mark}_i))$.
+where the first $p$ pairs are the probes $(e(L_i(X_0)), e(\mathrm{mark}_{\mu(i)}))$.
 
 \emph{Deterministic bottom-up decoder.}
 Equip every binary tree with a finite \emph{administrative state} from
@@ -1225,18 +1254,21 @@ structural induction on any $\Sigma_{\mathrm{raw}}$-term $t(X)$:
 Every left port endpoint $L_i(X)$ has an explicit non-marker root constructor
 (\code{Tracks.ends}), so every $L'_i = e(L_i(X_0))$ has the form $f(a, \cdot)$
 and node count $\ge 2m + 21$, whereas every encoded marker
-$R'_i = e(\mathrm{mark}_i) = f(h_i, h_0)$ has compound first child $h_i$ and
-node count $2i + 7 \le 2m + 5 < 2m + 21$. Thus $(L', R')$ satisfies
-\code{Tracks.Binary.Columns} (\code{ProbeRoots.lean}). Applying the
+$R'_i = e(\mathrm{mark}_{\mu(i)}) = f(h_{\mu(i)}, h_0)$ has compound first child
+$h_{\mu(i)}$ and node count $2\mu(i) + 7 \le 2m + 5 < 2m + 21$. Thus $(L', R')$
+satisfies \code{Tracks.Binary.Columns} (\code{ProbeRoots.lean}). Applying the
 kernel-checked lemma \code{Tracks.Binary.probe} to the $p$ probes gives, for
-each $i \in \{1,\ldots,p\}$, an index $f(i)$ such that $L'_{f(i)} = L'_i$ and
-$w_{f(i)} = R'_i$. If $f(i) = f(i')$, then $L'_i = L'_{i'}$ and
-$R'_i = R'_{i'}$; applying $\mathrm{read} \circ \delta$ yields
+each $i \in \{1,\ldots,p\}$, a port index $f(i) \in \{1,\ldots,p\}$ such that
+$L'_{f(i)} = L'_i$ and $w_{f(i)} = R'_i = e(\mathrm{mark}_{\mu(i)})$. If
+$f(i) = f(i')$, then both $L'_i = L'_{i'}$ and $R'_i = R'_{i'}$; applying
+$\mathrm{read} \circ \delta$ yields both
 $L_i(\overline{X}_0) = L_{i'}(\overline{X}_0)$ and
-$\mathrm{mark}_i = \mathrm{mark}_{i'}$, which implies $i = i'$ by
-\code{Tracks.distinct\_probes} at $\overline{X}_0$. Hence $f$ is a bijection
-on $\{1,\ldots,p\}$: every $w_i$ equals $e(\mathrm{mark}_{f^{-1}(i)})$, so
-$\delta(w_i) = (\mathsf{Obj}, \mathrm{mark}_{f^{-1}(i)})$.
+$\mathrm{mark}_{\mu(i)} = \mathrm{mark}_{\mu(i')}$, which implies $i = i'$ by
+distinctness of the ordered probe pairs (\code{Tracks.distinct\_probes} at
+$\overline{X}_0$, even though the two ports of an edge share one marker).
+Hence $f$ is a bijection on $\{1,\ldots,p\}$: every $w_i$ equals
+$e(\mathrm{mark}_{\mu(f^{-1}(i))})$, so
+$\delta(w_i) = (\mathsf{Obj}, \mathrm{mark}_{\mu(f^{-1}(i))})$.
 
 \emph{Simultaneous open-body induction.}
 Define the abstract decoder $\widehat{\delta}(P)$ on open binary bodies
@@ -1250,7 +1282,7 @@ assignment $v$ whose every entry satisfies $\delta(v_i) = (\mathsf{Obj}, \bar v_
 $\delta(P[v])$ has the same administrative state as $\widehat{\delta}(P)$ and
 $\mathrm{read}(\delta(P[v])) = D(P)[\bar v]$. Because both $v = L'$ (with
 $\bar v_i = L_i(\overline{X}_0)$) and $v = w$ (with
-$\bar v_i = \mathrm{mark}_{f^{-1}(i)}$) consist solely of $\mathsf{Obj}$
+$\bar v_i = \mathrm{mark}_{\mu(f^{-1}(i))}$) consist solely of $\mathsf{Obj}$
 trees, applying $\mathrm{read} \circ \delta$ to the extracted binary
 equalities yields
 \[
@@ -1259,7 +1291,9 @@ equalities yields
   D(P_j)(\bar w) = D(Q_j)(\bar w)
 \]
 for all $1 \le j \le N$ (even if $P_j, Q_j$ reuse packing-shaped subtrees as
-data). This is a \code{TwoCalls} solution over $\Sigma_{\mathrm{raw}}$.
+data). Because the $p$ probes are preserved with $\bar v_i = L_i(\overline{X}_0)$
+and $\bar w_i = \mathrm{mark}_{\mu(f^{-1}(i))}$ (with $L_{f^{-1}(i)}(\overline{X}_0) = L_i(\overline{X}_0)$),
+this is a \code{TwoCalls} solution over $\Sigma_{\mathrm{raw}}$.
 
 Finally, for any finite signature $\Sigma$ with a constant $a$ and a symbol
 $f_d$ of arity $d \ge 2$, embed $f(x, y)$ as $f_d(x, y, a, \ldots, a)$ in the
