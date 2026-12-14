@@ -271,9 +271,12 @@ let rec expr_uses_var name = function
 let expr_holes ?(filter = fun _ -> true) e =
   let rec aux acc = function
     | Hole (req, loc) -> if filter req then loc :: acc else acc
-    | App ((Lam (_, [One _, [], Hole (Cases _ as req, q)], _)
-           | ExLam (_, [One _, [], Hole (Cases _ as req, q)], _)), scrut, _) ->
-      (* Visit the scrutinee before the split's [?] to keep source order. *)
+    | App ((Lam (_, [One _, [], Hole (Cases whole as req, q)], _)
+           | ExLam (_, [One _, [], Hole (Cases whole as req, q)], _)), scrut, loc)
+      when whole = loc ->
+      (* Visit the scrutinee before an explicit match split's [?] to keep
+         source order; an applied [(function ?) arg] has [whole <> loc] and
+         falls through to [App], visiting [?] before [arg]. *)
       let acc = aux acc scrut in
       if filter req then q :: acc else acc
     | Var _ | Num _ | String _ | AssertFalse _ -> acc
@@ -1258,6 +1261,7 @@ let pr_export_pat bools =
 
 let collect_lambdas e =
   let rec aux pats = function
+    | Lam (_, [One _, [], Hole (Cases _, _)], _) as expr -> List.rev pats, expr
     | Lam (_, [pat, [], exp], _) -> aux (pat::pats) exp
     | expr -> List.rev pats, expr in
   aux [] e
@@ -1372,6 +1376,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | Cons (x, exps, _) ->
       fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
         (pr_sep_list "," aux) exps
+    | Lam (_, [One _, [], Hole (Cases _, _)], _) ->
+      fprintf ppf "@[<2>(function@ ?)@]"
     | Lam (_, [_, [], _], _) as exp ->
       let pats, expr = collect_lambdas exp in
       fprintf ppf "@[<2>(fun@ %a@ ->@ %a)@]"
@@ -1388,6 +1394,8 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_ann (LamOpen ann)
         (pr_pre_sep_list "| " (pr_clause aux)) cs
         pr_ann (LamNode ann)
+    | ExLam (_, [One _, [], Hole (Cases _, _)], _) ->
+      fprintf ppf "@[<2>(efunction@ ?)@]"
     | ExLam (_, cs, _) ->
       fprintf ppf "@[<0>(efunction@ %a)@]"
         (pr_pre_sep_list "| " (pr_clause aux)) cs

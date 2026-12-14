@@ -98,7 +98,8 @@ and report = {
       hole assert about its value. *)
   bindings : binding list;
   split : split option;
-  (** Present for [match e with ?] and [ematch e with ?]. *)
+  (** Present for [match e with ?], [ematch e with ?], [function ?], and
+      [efunction ?]. *)
   guard : guard option;
   (** Present for [if ?], [eif ?], and [when ?]. *)
 }

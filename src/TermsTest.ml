@@ -1555,5 +1555,57 @@ let f4 = fun (Empty ()) -> Empty ()
            "Cannot declare constructor Tuple: Tuple is the built-in tuple constructor" msg);
       reset_state ());
 
+  "#678: function ? and efunction ? preserve hole order and print-reparse structure" >::
+    (fun () ->
+      let parse_prog s =
+        reset_state ();
+        Parser.program Lexer.token (Lexing.from_string s) in
+      let hole_offsets item =
+        List.map (fun l -> l.beg_pos.Lexing.pos_cnum) (struct_item_holes item) in
+      let order_src = {|
+let f1 = (function ?) ?
+let f2 = (efunction ?) ?
+let f3 = match ? with ?
+let f4 = ematch ? with ?
+|} in
+      let order_prog = parse_prog order_src in
+      assert_equal ~printer:string_of_int 4 (List.length order_prog);
+      List.iter (fun item ->
+          match hole_offsets item with
+          | [a; b] ->
+            assert_bool
+              (Printf.sprintf "expected source order %d < %d" a b)
+              (a < b)
+          | offs ->
+            assert_failure
+              (Printf.sprintf "expected 2 holes, got %d" (List.length offs)))
+        order_prog;
+      let roundtrip_src = {|
+let a = function ?
+let b = efunction ?
+let c = fun x -> function ?
+let d = fun x -> efunction ?
+let e = function | _ -> ?
+let f = efunction | _ -> ?
+|} in
+      let prog1 = parse_prog roundtrip_src in
+      let printed = Format.asprintf "%a" pr_program prog1 in
+      assert_bool ("fun x -> function ? was flattened:\n" ^ printed)
+        (Aux.contains printed "(fun x -> (function ?))");
+      assert_bool ("fun x -> efunction ? lost efunction ?:\n" ^ printed)
+        (Aux.contains printed "(fun x -> (efunction ?))");
+      let prog2 = parse_prog printed in
+      let classify item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        List.length cases, List.length fills in
+      let actual = List.map classify prog2 in
+      assert_equal
+        ~printer:(fun xs ->
+            String.concat "; " (List.map (fun (c, f) -> Printf.sprintf "(%d,%d)" c f) xs))
+        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1]
+        actual;
+      reset_state ());
+
 ]
 
