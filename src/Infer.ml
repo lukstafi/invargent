@@ -7459,12 +7459,44 @@ let infer_prog ?check_excluded ?(enabled = Strategy.default_enabled)
       | LetRecVal (_, x, _, _, _, _) | PrimVal (_, x, _, _, _) -> [x]
       | LetVal (_, p, _, _, _) -> pat_vars [] p
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ -> [] in
+    (* Follow the continuations [constr_gen_expr_with_arities] discards after
+       [assert false] and [runtime_failure], keeping dependencies in the
+       failure argument itself. *)
+    let rec expr_uses_typed_var names = function
+      | Var (x, _) -> Strings.mem x names
+      | Num _ | String _ | AssertFalse _ | Hole _ -> false
+      | NumCoef (_, a, _) | RuntimeFailure (a, _) -> expr_uses_typed_var names a
+      | App (a, b, _) | NumAdd (a, b, _) ->
+        expr_uses_typed_var names a || expr_uses_typed_var names b
+      | Cons (_, args, _) -> List.exists (expr_uses_typed_var names) args
+      | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
+        expr_uses_typed_var names a || expr_uses_typed_var names b
+        || expr_uses_typed_var names c
+      | Letin (_, _, AssertFalse _, _, _) -> false
+      | Letin (_, _, RuntimeFailure (a, _), _, _) -> expr_uses_typed_var names a
+      | Letin (_, p, e1, e2, _) ->
+        expr_uses_typed_var names e1
+        || let names = List.fold_right Strings.remove (pat_vars [] p) names in
+           not (Strings.is_empty names) && expr_uses_typed_var names e2
+      | Letrec (_, _, x, e1, e2, _) ->
+        let names = Strings.remove x names in
+        not (Strings.is_empty names)
+        && (expr_uses_typed_var names e1 || expr_uses_typed_var names e2)
+      | Lam (_, cls, _) | ExLam (_, cls, _) ->
+        List.exists (fun (p, guards, body) ->
+            let names = List.fold_right Strings.remove (pat_vars [] p) names in
+            not (Strings.is_empty names)
+            && (List.exists (fun (a, b) ->
+                    expr_uses_typed_var names a || expr_uses_typed_var names b) guards
+                || expr_uses_typed_var names body)) cls in
     let uses_unavailable = function
+      | _ when Strings.is_empty !unavailable -> false
       | LetRecVal (_, x, e, _, tests, _) ->
-        Strings.exists (fun y -> x <> y && List.exists (expr_uses_var y) (e :: tests))
-          !unavailable
+        let names = Strings.remove x !unavailable in
+        not (Strings.is_empty names)
+        && List.exists (expr_uses_typed_var names) (e :: tests)
       | LetVal (_, _, e, _, _) ->
-        Strings.exists (fun y -> expr_uses_var y e) !unavailable
+        expr_uses_typed_var !unavailable e
       | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ ->
         false in
     let run_item source rest =
