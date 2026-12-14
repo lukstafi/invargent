@@ -695,7 +695,8 @@ class GenNumbersCliTest(unittest.TestCase):
         for tier in ("Dsolve", "Gadt", "Sprint", "All"):
             self.assertEqual(
                 int(macros[f"Ablation{tier}Ablated"])
-                + int(macros[f"Ablation{tier}DefaultTimeout"]),
+                + int(macros[f"Ablation{tier}DefaultTimeout"])
+                + int(macros[f"Ablation{tier}DefaultKilled"]),
                 int(macros[f"Ablation{tier}Programs"]),
                 tier,
             )
@@ -705,10 +706,16 @@ class GenNumbersCliTest(unittest.TestCase):
                 int(macros[f"Ablation{tier}Ablated"]),
                 tier,
             )
+            self.assertEqual(
+                int(macros[f"Ablation{tier}AllOffSameAccepted"])
+                + int(macros[f"Ablation{tier}AllOffOtherType"]),
+                int(macros[f"Ablation{tier}AllOffAccepted"]),
+                tier,
+            )
         for metric in (
-            "Programs", "DefaultTimeout", "Ablated", "DefaultAccepted",
+            "Programs", "DefaultTimeout", "DefaultKilled", "Ablated", "DefaultAccepted",
             "Unchanged", "Changed", "AllOffAccepted", "AllOffSameAccepted",
-            "AllOffOtherType", "AllOffTimeout",
+            "AllOffOtherType", "AllOffNewlyAccepted", "AllOffTimeout",
         ):
             self.assertEqual(
                 sum(int(macros[f"Ablation{tier}{metric}"]) for tier in ("Dsolve", "Gadt", "Sprint")),
@@ -780,30 +787,47 @@ class GenNumbersCliTest(unittest.TestCase):
                 "fixture_sha256": "",
                 "tags": "",
             })
-            # Mark a Sprint unchanged program's `all` cell as killed, and another as unstable.
+            # Mark a Sprint unchanged program's `all` cell as killed, and another
+            # as the evaluator's compound unstable format (also in first_outcome).
             unchanged_sprint = [
                 r["program"] for r in rows
-                if r["tier"] == "sprint" and r["strategy"] == "all" and r["outcome"] == "same"
+                if r["tier"] == "sprint" and r["strategy"] == "all"
+                and r["outcome"] == "same" and r["baseline"] == "accepts"
             ]
             killed_prog, unstable_prog = unchanged_sprint[0], unchanged_sprint[1]
+            # Turn a default-rejected Sprint program into newly accepted under `all`
+            # to verify it is excluded from AllOffAccepted and counted separately.
+            rejected_sprint = next(
+                r["program"] for r in rows
+                if r["tier"] == "sprint" and r["strategy"] == "none" and r["outcome"] == "rejects"
+            )
             for r in mutated:
                 if r["program"] == killed_prog and r["strategy"] == "all":
                     r["outcome"] = "killed"
                 elif r["program"] == unstable_prog and r["strategy"] == "all":
-                    r["outcome"] = "unstable"
-            # Mark one unchanged GADT program as default timeout and drop its non-none rows.
-            gadt_to = next(
+                    r["outcome"] = "unstable (timeout, then same)"
+                    r["first_outcome"] = "unstable (timeout, then rejects)"
+                elif r["program"] == rejected_sprint and r["strategy"] == "all":
+                    r["outcome"] = "accepts"
+            # Mark one unchanged GADT program as default timeout and a second as
+            # default killed, dropping their non-none rows.
+            gadt_unchanged = [
                 r["program"] for r in rows
                 if r["tier"] == "gadt" and r["strategy"] == "all" and r["outcome"] == "same"
-            )
+            ]
+            gadt_to, gadt_killed = gadt_unchanged[0], gadt_unchanged[1]
             mutated = [
                 r for r in mutated
-                if not (r["program"] == gadt_to and r["strategy"] != "none")
+                if not (r["program"] in (gadt_to, gadt_killed) and r["strategy"] != "none")
             ]
             for r in mutated:
                 if r["program"] == gadt_to and r["strategy"] == "none":
                     r["outcome"] = "timeout"
                     r["baseline"] = "timeout"
+                    r["detail"] = "reached: unknown"
+                elif r["program"] == gadt_killed and r["strategy"] == "none":
+                    r["outcome"] = "killed"
+                    r["baseline"] = "killed"
                     r["detail"] = "reached: unknown"
             proc, out_dir = _run_gen_numbers_on_results(
                 tmp, label="mutated", ablation_bytes=_serialize_csv(header, cols, mutated)
@@ -816,12 +840,20 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(int(got["AblationMainChanged"]), int(macros["AblationMainChanged"]) + 1)
             self.assertIn(r"\texttt{liquid\_\allowbreak dotprod}", got["AblationMainChangedList"])
             self.assertEqual(int(got["AblationGadtDefaultTimeout"]), 1)
-            self.assertEqual(int(got["AblationGadtAblated"]), int(macros["AblationGadtAblated"]) - 1)
+            self.assertEqual(int(got["AblationGadtDefaultKilled"]), 1)
+            self.assertEqual(int(got["AblationGadtAblated"]), int(macros["AblationGadtAblated"]) - 2)
             self.assertEqual(int(got["AblationUnstableCells"]), 1)
             self.assertEqual(int(got["AblationKilledCells"]), 1)
-            # Killed cell is neither unchanged nor changed; unstable cell counts as changed.
-            self.assertEqual(int(got["AblationSprintChanged"]), int(macros["AblationSprintChanged"]) + 1)
-            self.assertEqual(int(got["AblationSprintUnchanged"]), int(macros["AblationSprintUnchanged"]) - 2)
+            # Newly accepted default-reject stays out of AllOffAccepted.
+            self.assertEqual(int(got["AblationSprintAllOffNewlyAccepted"]), 1)
+            self.assertEqual(int(got["AblationAllAllOffNewlyAccepted"]), 1)
+            self.assertEqual(
+                int(got["AblationSprintAllOffAccepted"]),
+                int(macros["AblationSprintAllOffAccepted"]) - 2,
+            )
+            # Killed cell is neither unchanged nor changed; unstable + newly-accepted count as changed.
+            self.assertEqual(int(got["AblationSprintChanged"]), int(macros["AblationSprintChanged"]) + 2)
+            self.assertEqual(int(got["AblationSprintUnchanged"]), int(macros["AblationSprintUnchanged"]) - 3)
 
             # 3. Fail-closed negative controls: none writes numbers.tex or tables.tex.
             proc, out_dir = _run_gen_numbers_on_results(
@@ -832,8 +864,21 @@ class GenNumbersCliTest(unittest.TestCase):
             self.assertEqual(list(out_dir.iterdir()), [])
 
             no_strat_header = [h for h in header if not h.startswith("strategies:")]
+            no_mode_header = [h for h in header if not h.startswith("ablation_mode:")]
+            full_mode_header = [
+                "ablation_mode: full" if h.startswith("ablation_mode:") else h
+                for h in header
+            ]
             no_none_rows = [r for r in rows if not (r["program"] == rows[0]["program"] and r["strategy"] == "none")]
             no_all_rows = [r for r in rows if not (r["program"] == rows[0]["program"] and r["strategy"] == "all")]
+            missing_reached_cell = [
+                r for r in rows
+                if not (r["program"] == "binary_plus_harder" and r["strategy"] == "fixed_for_retry")
+            ]
+            unknown_reached_missing_cells = [dict(r) for r in rows]
+            for r in unknown_reached_missing_cells:
+                if r["program"] == "liquid_dotprod" and r["strategy"] == "none":
+                    r["detail"] = "reached: unknown"
             bad_reached = [dict(r) for r in rows]
             bad_reached[0]["detail"] = "reached: bogus_strategy"
             bad_prefix = [dict(r) for r in rows]
@@ -843,6 +888,10 @@ class GenNumbersCliTest(unittest.TestCase):
             bad_baseline[non_none_idx]["baseline"] = "rejects" if bad_baseline[non_none_idx]["baseline"] == "accepts" else "accepts"
             bad_outcome = [dict(r) for r in rows]
             bad_outcome[non_none_idx]["outcome"] = "mystery"
+            bad_unstable_same = [dict(r) for r in rows]
+            bad_unstable_same[non_none_idx]["outcome"] = "unstable (same, then rejects)"
+            bad_unstable_eq = [dict(r) for r in rows]
+            bad_unstable_eq[non_none_idx]["outcome"] = "unstable (timeout, then timeout)"
             bad_first = [dict(r) for r in rows]
             bad_first[non_none_idx]["first_outcome"] = "mystery"
             bad_strat = [dict(r) for r in rows]
@@ -850,15 +899,21 @@ class GenNumbersCliTest(unittest.TestCase):
 
             bad_cases = [
                 ("missing-strategies-header", _serialize_csv(no_strat_header, cols, rows), "expected 1 '# strategies:' header"),
+                ("missing-mode-header", _serialize_csv(no_mode_header, cols, rows), "expected 1 '# ablation_mode:' header"),
+                ("full-mode-missing-cells", _serialize_csv(full_mode_header, cols, rows), "missing ablation cells for reached strategies"),
                 ("dup-col", _serialize_csv(header, cols + ["outcome"], rows), "duplicate CSV columns"),
                 ("missing-col", _serialize_csv(header, [c for c in cols if c != "outcome"], rows), "has no column for outcome"),
                 ("dup-pair", _serialize_csv(header, cols, rows + [dict(rows[0])]), "duplicate row for strategy"),
                 ("missing-none", _serialize_csv(header, cols, no_none_rows), "has no baseline 'none' row"),
                 ("missing-all", _serialize_csv(header, cols, no_all_rows), "missing its 'all' row"),
+                ("missing-reached-cell", _serialize_csv(header, cols, missing_reached_cell), "missing ablation cells for reached strategies: fixed_for_retry"),
+                ("unknown-reached-missing-cells", _serialize_csv(header, cols, unknown_reached_missing_cells), "missing ablation cells for reached strategies"),
                 ("unknown-reached", _serialize_csv(header, cols, bad_reached), "unknown reached strategies"),
                 ("missing-reached-prefix", _serialize_csv(header, cols, bad_prefix), "lacks 'reached: ' prefix"),
                 ("baseline-mismatch", _serialize_csv(header, cols, bad_baseline), "disagrees with none outcome"),
                 ("bad-outcome", _serialize_csv(header, cols, bad_outcome), "invalid outcome"),
+                ("bad-unstable-same", _serialize_csv(header, cols, bad_unstable_same), "invalid outcome"),
+                ("bad-unstable-equal", _serialize_csv(header, cols, bad_unstable_eq), "invalid outcome"),
                 ("bad-first-outcome", _serialize_csv(header, cols, bad_first), "invalid first_outcome"),
                 ("unknown-strategy", _serialize_csv(header, cols, bad_strat), "unknown strategy"),
                 ("truncated-row", _serialize_csv(header, cols, []) + b"foo,sprint,none\n", "missing 'outcome' cell"),

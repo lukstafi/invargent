@@ -44,19 +44,23 @@ blank otherwise. Missing or duplicate columns, malformed rows, or out-of-set
 values fail closed before writing either TeX file.
 
 Ablation boundary (``ablation.csv``): reads the single leading
-``# strategies: ...`` provenance line and structured CSV columns (``program``,
-``tier``, ``strategy``, ``outcome``, ``baseline``, ``detail`` on ``none`` rows
-for its ``reached: `` prefix only, and optional ``first_outcome`` added by
-``--recheck``); free-text diagnostic ``detail`` on non-``none`` rows and
-``budget_hints`` are deliberately not scanned. Closed allowlists require
-``tier`` in ``TIERS``, unique ``(program, strategy)`` rows, a ``none`` baseline
-row for every program, an ``all`` row for every ablated program, ``none``
-outcomes in ``ABLATION_BASE_OUTCOMES``, non-``none`` outcomes in
-``ABLATION_CELL_OUTCOMES``, ``first_outcome`` (when present) in
-``ABLATION_FIRST_OUTCOMES``, and every reached or non-``none`` strategy in the
-header registry (plus ``no_cycles`` and ``all``). Missing headers, missing or
-duplicate columns, malformed rows, or out-of-set values fail closed before
-writing either TeX file.
+``# strategies: ...`` and ``# ablation_mode: ...`` provenance lines and
+structured CSV columns (``program``, ``tier``, ``strategy``, ``outcome``,
+``baseline``, ``detail`` on ``none`` rows for its ``reached: `` prefix only,
+and optional ``first_outcome`` added by ``--recheck``); free-text diagnostic
+``detail`` on non-``none`` rows and ``budget_hints`` are deliberately not
+scanned. Closed allowlists require ``tier`` in ``TIERS``, ``ablation_mode`` in
+``{"reached", "full"}``, unique ``(program, strategy)`` rows, a ``none``
+baseline row for every program, a row for every reached strategy (or every
+registered strategy when ``reached`` is ``unknown`` or ``ablation_mode`` is
+``full``) plus ``all`` for every ablated program, ``none`` outcomes in
+``ABLATION_BASE_OUTCOMES``, non-``none`` outcomes in ``ABLATION_ATOM_OUTCOMES``
+or ``unstable (<first>, then <second>)`` (or bare ``unstable``),
+``first_outcome`` (when present) blank, ``not run``, or a valid cell outcome,
+and every reached or non-``none`` strategy in the header registry (plus
+``no_cycles`` and ``all``). Missing headers, missing or duplicate columns,
+malformed rows, or out-of-set values fail closed before writing either TeX
+file.
 """
 import argparse
 import csv
@@ -91,10 +95,11 @@ RAN_SET = frozenset(RAN)
 CHECK_VERDICTS = frozenset({"passes", "fails", "undecided"})
 ENTRY_EXPECTED_VERDICTS = frozenset({"sat", "unsat", ""})
 ABLATION_BASE_OUTCOMES = frozenset({"accepts", "rejects", "timeout", "killed"})
-ABLATION_CELL_OUTCOMES = frozenset({
-    "same", "accepts", "rejects", "other type", "timeout", "unstable", "killed"
+ABLATION_ATOM_OUTCOMES = frozenset({
+    "same", "accepts", "rejects", "other type", "timeout", "killed"
 })
-ABLATION_FIRST_OUTCOMES = ABLATION_CELL_OUTCOMES | frozenset({"", "not run"})
+ABLATION_UNSTABLE_RE = re.compile(r"^unstable \(([^,]+), then ([^)]+)\)$")
+ABLATION_MODES = frozenset({"reached", "full"})
 ABDUCTION_STRATEGIES = (
     "unsplit_retry",
     "fixed_for_retry",
@@ -111,6 +116,29 @@ HIGHLIGHT_STRATEGIES = (
     "call_inputs",
 )
 NO_CYCLES_VARIANT = "no_cycles"
+
+
+def is_unstable_outcome(value):
+    if value == "unstable":
+        return True
+    m = ABLATION_UNSTABLE_RE.match(value)
+    if not m:
+        return False
+    first, second = m.group(1), m.group(2)
+    return (
+        first in ABLATION_ATOM_OUTCOMES
+        and second in ABLATION_ATOM_OUTCOMES
+        and first != "same"
+        and first != second
+    )
+
+
+def is_valid_ablation_cell_outcome(value):
+    return value in ABLATION_ATOM_OUTCOMES or is_unstable_outcome(value)
+
+
+def is_valid_ablation_first_outcome(value):
+    return value in ("", "not run") or is_valid_ablation_cell_outcome(value)
 
 
 def read_csv_table(csv_path, label):
@@ -269,6 +297,18 @@ def load_ablation(csv_path):
             "ablation.csv: '# strategies:' header is missing expected strategies: %s"
             % ", ".join(missing_highlights)
         )
+    mode_lines = [h for h in header if h.startswith("ablation_mode:")]
+    if len(mode_lines) != 1:
+        raise ValueError(
+            "ablation.csv: expected 1 '# ablation_mode:' header line, found %d"
+            % len(mode_lines)
+        )
+    ablation_mode = mode_lines[0].split(":", 1)[1].strip()
+    if ablation_mode not in ABLATION_MODES:
+        raise ValueError(
+            "ablation.csv: invalid '# ablation_mode:' %r (expected one of %s)"
+            % (ablation_mode, ", ".join(sorted(ABLATION_MODES)))
+        )
     required = ["program", "tier", "strategy", "outcome", "baseline", "detail"]
     missing = [c for c in required if c not in fieldnames]
     if missing:
@@ -309,7 +349,7 @@ def load_ablation(csv_path):
             )
         seen_pairs.add(pair)
         first_outcome = r["first_outcome"] if has_first_outcome else ""
-        if first_outcome not in ABLATION_FIRST_OUTCOMES:
+        if not is_valid_ablation_first_outcome(first_outcome):
             raise ValueError(
                 "ablation.csv %s (%s): invalid first_outcome %r"
                 % (prog, strat, first_outcome)
@@ -351,7 +391,7 @@ def load_ablation(csv_path):
                 raise ValueError(
                     "ablation.csv %s: unknown strategy %r" % (prog, strat)
                 )
-            if r["outcome"] not in ABLATION_CELL_OUTCOMES:
+            if not is_valid_ablation_cell_outcome(r["outcome"]):
                 raise ValueError(
                     "ablation.csv %s (%s): invalid outcome %r"
                     % (prog, strat, r["outcome"])
@@ -379,7 +419,19 @@ def load_ablation(csv_path):
                 % (prog, strat, cell["baseline"], base[prog]["outcome"])
             )
     for prog, b in base.items():
-        if b["outcome"] not in ("timeout", "killed") and (prog, "all") not in cells:
+        if b["outcome"] in ("timeout", "killed"):
+            continue
+        expected_strats = (
+            recorded_strats if (ablation_mode == "full" or b["reached"] is None)
+            else b["reached"]
+        )
+        missing_strats = [s for s in expected_strats if (prog, s) not in cells]
+        if missing_strats:
+            raise ValueError(
+                "ablation.csv %s: missing ablation cells for reached strategies: %s"
+                % (prog, ", ".join(missing_strats))
+            )
+        if (prog, "all") not in cells:
             raise ValueError(
                 "ablation.csv %s: ablated program is missing its 'all' row" % prog
             )
@@ -810,7 +862,7 @@ def main():
     )
     define(
         "AblationUnstableCells",
-        sum(cell["outcome"] == "unstable" for cell in ab_active_cells.values()),
+        sum(is_unstable_outcome(cell["outcome"]) for cell in ab_active_cells.values()),
     )
     define(
         "AblationKilledCells",
@@ -822,7 +874,8 @@ def main():
             p for p in ab_all_progs if ablation_base[p]["tier"] == tier
         ]
         ps = [p for p in all_t if p not in ab_outside]
-        off = [p for p in all_t if p in ab_outside]
+        off_timeout = [p for p in all_t if ablation_base[p]["outcome"] == "timeout"]
+        off_killed = [p for p in all_t if ablation_base[p]["outcome"] == "killed"]
         hit = [p for p in ps if p in ab_affected]
         open_ = [p for p in ps if p in ab_inconclusive and p not in ab_affected]
         def_acc = [p for p in all_t if ablation_base[p]["outcome"] == "accepts"]
@@ -831,19 +884,27 @@ def main():
             if ablation_base[p]["outcome"] == "accepts" and ab_cell_outcome(p, "all") == "same"
         ]
         all_off_other_type = [
-            p for p in ps if ab_cell_outcome(p, "all") == "other type"
+            p for p in ps
+            if ablation_base[p]["outcome"] == "accepts"
+            and ab_cell_outcome(p, "all") == "other type"
         ]
         all_off_acc = [
             p for p in ps
-            if (ablation_base[p]["outcome"] == "accepts" and ab_cell_outcome(p, "all") == "same")
-            or ab_cell_outcome(p, "all") in ("accepts", "other type")
+            if ablation_base[p]["outcome"] == "accepts"
+            and ab_cell_outcome(p, "all") in ("same", "other type")
+        ]
+        all_off_newly_acc = [
+            p for p in ps
+            if ablation_base[p]["outcome"] != "accepts"
+            and ab_cell_outcome(p, "all") == "accepts"
         ]
         all_off_timeout = [
             p for p in ps if ab_cell_outcome(p, "all") == "timeout"
         ]
         T = tier.capitalize()
         define("Ablation%sPrograms" % T, len(all_t))
-        define("Ablation%sDefaultTimeout" % T, len(off))
+        define("Ablation%sDefaultTimeout" % T, len(off_timeout))
+        define("Ablation%sDefaultKilled" % T, len(off_killed))
         define("Ablation%sAblated" % T, len(ps))
         define("Ablation%sDefaultAccepted" % T, len(def_acc))
         define("Ablation%sUnchanged" % T, len(ps) - len(hit) - len(open_))
@@ -851,6 +912,7 @@ def main():
         define("Ablation%sAllOffAccepted" % T, len(all_off_acc))
         define("Ablation%sAllOffSameAccepted" % T, len(all_off_same_acc))
         define("Ablation%sAllOffOtherType" % T, len(all_off_other_type))
+        define("Ablation%sAllOffNewlyAccepted" % T, len(all_off_newly_acc))
         define("Ablation%sAllOffTimeout" % T, len(all_off_timeout))
 
     ab_main = [p for p in MAIN if p in ablation_base and p not in ab_outside]
