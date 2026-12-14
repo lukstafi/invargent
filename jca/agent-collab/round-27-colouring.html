@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="dcterms.date" content="2026-12-14">
+  <meta property="og:title" content="JCA Round 27 Companion: Running the y = z Graph-Colouring Reduction">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/round-27-colouring.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>JCA Round 27 Companion: Running the y = z Graph-Colouring
+Reduction</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <style type="text/css">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    color: #aaaaaa;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+code span.at { color: #7d9029; } /* Attribute */
+code span.bn { color: #40a070; } /* BaseN */
+code span.bu { color: #008000; } /* BuiltIn */
+code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #4070a0; } /* Char */
+code span.cn { color: #880000; } /* Constant */
+code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+code span.dt { color: #902000; } /* DataType */
+code span.dv { color: #40a070; } /* DecVal */
+code span.er { color: #ff0000; font-weight: bold; } /* Error */
+code span.ex { } /* Extension */
+code span.fl { color: #40a070; } /* Float */
+code span.fu { color: #06287e; } /* Function */
+code span.im { color: #008000; font-weight: bold; } /* Import */
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+code span.op { color: #666666; } /* Operator */
+code span.ot { color: #007020; } /* Other */
+code span.pp { color: #bc7a00; } /* Preprocessor */
+code span.sc { color: #4070a0; } /* SpecialChar */
+code span.ss { color: #bb6688; } /* SpecialString */
+code span.st { color: #4070a0; } /* String */
+code span.va { color: #19177c; } /* Variable */
+code span.vs { color: #4070a0; } /* VerbatimString */
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script defer=""
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+  type="text/javascript"></script>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<header>
+<h1 class="title">JCA Round 27 Companion: Running the y = z
+Graph-Colouring Reduction</h1>
+<p class="byline">2026-12-14</p>
+</header>
+<nav id="TOC">
+<ul>
+<li><a href="#comparison" id="toc-comparison">1. Comparison with
+<code>JCA.Colouring.Pins.reduction</code> and one-implication
+conventions</a></li>
+<li><a href="#argument" id="toc-argument">2. Mathematical argument and
+solver completeness</a></li>
+<li><a href="#results" id="toc-results">3. Executable verification,
+witness, and negative results</a></li>
+<li><a href="#controls" id="toc-controls">4. Misplaced-pin and
+structural controls</a></li>
+<li><a href="#scope" id="toc-scope">5. Finite test scope vs. general
+proof</a></li>
+<li><a href="#replay" id="toc-replay">Replay</a></li>
+</ul>
+</nav>
+<p><a
+href="round-27-joint-pins.html#np-hardness-with-the-fixed-premise-yz">Round
+27</a> reduces graph 3-colourability to one equational implication with
+the fixed output-equality premise <span class="math inline">\(y \doteq
+z\)</span> and conclusion <span class="math display">\[
+  y \doteq G_m \;\land\; \bigwedge_{e = (u,v)} h_e \doteq E(x_u, x_v),
+\]</span> where <span class="math inline">\(G_m\)</span> is a
+right-nested list of <span class="math inline">\(m\)</span> copies of a
+six-entry tagged palette <span class="math inline">\(P\)</span>. Its
+historical script (<a
+href="round-27-joint-pins.py">round-27-joint-pins.py</a>) tested 144
+small constant-pinned equations and never ran the colouring
+construction. Running its unrestricted
+<code>bodies(G_m, available)</code> enumeration directly is infeasible
+even at <span class="math inline">\(m = 1\)</span>: by
+<code>Kit.page_size</code> in <a
+href="../../lean/JCA/Colouring/Size.lean"><code>lean/JCA/Colouring/Size.lean</code></a>,
+the binary one-edge page has 87 nodes (44 leaves), yielding more than
+<span class="math inline">\(2^{88}\)</span> body pairs <span
+class="math inline">\((B_y, B_z)\)</span>.</p>
+<p>This companion note and its executable script (<a
+href="round-27-colouring.py">round-27-colouring.py</a>) keep the
+historical Round 27 note and script intact. They implement the exact
+<span class="math inline">\(y \doteq z\)</span> instance construction,
+compare it with <a
+href="../../lean/JCA/Colouring/PinsForward.lean"><code>JCA.Colouring.Pins.reduction</code></a>
+and the one-implication conventions of <code>JCA.Decision.Active</code>,
+formalize Round 27’s three-block initial-data prefix and misplaced-pin
+controls in Lean (<a
+href="../../lean/JCA/Colouring/PinsData.lean"><code>PinsData.lean</code></a>,
+<a
+href="../../lean/JCA/Colouring/PinsControls.lean"><code>PinsControls.lean</code></a>),
+and check 76 finite graphs against an independent 3-colouring
+oracle.</p>
+<section id="comparison" class="level2">
+<h2>1. Comparison with <code>JCA.Colouring.Pins.reduction</code> and
+one-implication conventions</h2>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Round 27 note (<a
+href="round-27-joint-pins.html">round-27-joint-pins.md</a>)</th>
+<th><a
+href="../../lean/JCA/Colouring/PinsForward.lean"><code>JCA.Colouring.Pins.reduction</code></a></th>
+<th><a
+href="../../lean/JCA/Colouring/PinsData.lean"><code>JCA.Colouring.PinsData.reduction</code></a></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Signature assumptions</td>
+<td>One binary constructor <span class="math inline">\(f\)</span> and
+constant <span class="math inline">\(a\)</span> (Round 22 remarks <span
+class="math inline">\(a\)</span>-padding for arity <span
+class="math inline">\(d \ge 2\)</span>).</td>
+<td>Any <code>(S : Type) (rank : S → Nat)</code> supplying a
+<code>Kit rank</code> (<code>rank a = 0</code>,
+<code>2 ≤ rank f</code>). Extra symbols are allowed in <code>S</code>
+and in answers; no finite-signature assumption.</td>
+<td>Same <code>Kit rank</code> assumptions over arbitrary
+<code>(S, rank)</code>.</td>
+</tr>
+<tr>
+<td>Quantifier prefix</td>
+<td>Primary: three-block <span class="math inline">\(\exists^n \forall^m
+\exists^2\)</span> (<span class="math inline">\(x_v\)</span> as initial
+data, <span class="math inline">\(h_e\)</span> inputs, <span
+class="math inline">\(y, z\)</span> outputs). Remarks two-block <span
+class="math inline">\(\forall^m \exists^{n+2}\)</span> works too.</td>
+<td>Two-block <span class="math inline">\(\forall^m
+\exists^{n+2}\)</span> (<code>h</code> at <code>0..m-1</code>,
+<code>y</code> at <code>m</code>, <code>z</code> at <code>m+1</code>,
+<code>x</code> at <code>m+2..m+1+n</code>; matches FSCD
+<code>prop:colouring</code>(1)).</td>
+<td>Three-block <span class="math inline">\(\exists^n \forall^m
+\exists^2\)</span> (<code>x</code> at <code>0..n-1</code>,
+<code>h</code> at <code>n..n+m-1</code>, <code>y</code> at
+<code>n+m</code>, <code>z</code> at <code>n+m+1</code>).</td>
+</tr>
+<tr>
+<td>Premise <span class="math inline">\(D\)</span></td>
+<td><span class="math inline">\([y \doteq z]\)</span> (single equality
+between two outputs).</td>
+<td><span class="math inline">\([y \doteq z]\)</span>
+(<code>Pins.D</code>, <code>Pins.shape</code>).</td>
+<td><span class="math inline">\([y \doteq z]\)</span>
+(<code>PinsData.D</code>, <code>PinsData.shape</code>).</td>
+</tr>
+<tr>
+<td>Conclusion <span class="math inline">\(C\)</span></td>
+<td><span class="math inline">\([y \doteq G_m]\)</span> plus <span
+class="math inline">\(m\)</span> edge equations <span
+class="math inline">\(h_e \doteq E(x_u, x_v)\)</span>.</td>
+<td><span class="math inline">\([y \doteq \text{page } m]\)</span> plus
+<span class="math inline">\(m\)</span> edge equations
+(<code>Pins.C</code>, length <span
+class="math inline">\(m+1\)</span>).</td>
+<td>Same <span class="math inline">\(m+1\)</span> equations
+(<code>PinsData.C</code>, length <span
+class="math inline">\(m+1\)</span>).</td>
+</tr>
+<tr>
+<td>Three-block &amp; input-only check</td>
+<td>Three-block; premise tests outputs.</td>
+<td><code>Pins.threeBlock</code> (<code>Active.ThreeBlock</code>),
+<code>Pins.not_inputOnly</code> for <span class="math inline">\(m &gt;
+0\)</span>, <code>Pins.inputOnly_zero</code> for <span
+class="math inline">\(m = 0\)</span>.</td>
+<td><code>PinsData.threeBlock</code>,
+<code>PinsData.not_inputOnly</code> for <span class="math inline">\(m
+&gt; 0\)</span>, <code>PinsData.inputOnly_zero</code> for <span
+class="math inline">\(m = 0\)</span>.</td>
+</tr>
+<tr>
+<td>Colours &amp; tag</td>
+<td>Round 22 palette: <span class="math inline">\(c_0 = a\)</span>,
+<span class="math inline">\(c_1 = f(a, a)\)</span>, <span
+class="math inline">\(c_2 = f(c_1, a)\)</span>, height-6 marker <span
+class="math inline">\(f^6(a, a)\)</span> (13 nodes).</td>
+<td><code>Palette.lean</code> (and FSCD <code>appendix.tex</code>):
+<span class="math inline">\(c_0 = a\)</span>, <span
+class="math inline">\(c_1 = p(a, a)\)</span>, <span
+class="math inline">\(c_2 = p(a, c_1)\)</span>, <span
+class="math inline">\(\tau = p(c_1, a)\)</span> (5 nodes for <span
+class="math inline">\(d=2\)</span>; spare slots padded with <span
+class="math inline">\(a\)</span>).</td>
+<td>Same <code>Kit</code> palette from <code>Palette.lean</code>.</td>
+</tr>
+<tr>
+<td>Palette / page / total size</td>
+<td>Binary: palette = 133 nodes, <span class="math inline">\(G_m = 1 +
+134m\)</span> nodes.</td>
+<td><code>palette</code> = <span class="math inline">\(1 + 42d\)</span>
+(85 for <span class="math inline">\(d=2\)</span>, 127 for <span
+class="math inline">\(d=3\)</span>); <code>page m</code> = <span
+class="math inline">\(1 + 43dm\)</span> (<span
+class="math inline">\(1+86m\)</span> for <span
+class="math inline">\(d=2\)</span>); total = <span
+class="math inline">\(n + 8 + m(4 + 47d)\)</span>
+(<code>Pins.size_exact</code>).</td>
+<td>Identical written total <span class="math inline">\(n + 8 + m(4 +
+47d)\)</span> (<code>PinsData.size_exact</code>).</td>
+</tr>
+<tr>
+<td>Loops, repeated edges, isolated vertices, <span
+class="math inline">\(m = 0\)</span></td>
+<td>Isolated vertices receive any colour; loops/repetitions follow the
+same proof.</td>
+<td><code>Graph n m</code> indexes edges by <code>Fin m</code>; loops,
+repeated edges, isolated vertices, and <span class="math inline">\(m =
+0\)</span> (<code>page 0 = a</code>) are all covered.</td>
+<td>Same <code>Graph n m</code> coverage;
+<code>PinsData.prefix_equivalence</code> proves
+<code>PinsData.Answer K G ↔︎ Pins.Answer K G</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>Two details stand out in the comparison.</p>
+<ol type="1">
+<li><strong>Palette encodings differ structurally while sharing the
+exact subterm invariant.</strong> In Round 22’s binary palette, the
+third colour is <span class="math inline">\(f(f(a,a),a)\)</span>, which
+is Lean’s tag <span class="math inline">\(\tau\)</span>. Round 22
+prevents accidental matches by making its marker <span
+class="math inline">\(f^6(a,a)\)</span> taller than any colour pair.
+Lean (<code>Palette.lean</code>) instead puts <span
+class="math inline">\(c_2 = p(a, p(a,a))\)</span> so that every colour
+is either <span class="math inline">\(a\)</span> or has left child <span
+class="math inline">\(a\)</span>, whereas <span
+class="math inline">\(\tau = p(p(a,a), a)\)</span> has left child <span
+class="math inline">\(p(a,a) \ne a\)</span>. Both encodings guarantee
+that the subterms of <span class="math inline">\(G_m\)</span> of the
+form <span class="math inline">\(E(s, t)\)</span> are precisely the six
+ordered pairs of distinct colours when <span class="math inline">\(m
+&gt; 0\)</span> (and none when <span class="math inline">\(m =
+0\)</span>).</li>
+<li><strong>Premise status against the one-implication conventions
+(<code>JCA.Decision.Active</code>).</strong> Under the one-implication
+conventions of <code>jca/paper/sections/prelim.tex</code> and
+<code>one.tex</code> (mechanized in <code>JCA.Decision.Active</code> and
+<code>Hardness.lean</code>), declared variables may be absent from the
+equations (isolated vertices <span class="math inline">\(x_v\)</span>),
+and a premise is <em>input-only</em>
+(<code>InputOnly (Active.Source U) D</code>) when every variable
+occurring in <span class="math inline">\(D\)</span> is either a
+universal input (<span class="math inline">\(U\)</span>) or an initial
+datum before all universals (<code>Datum U</code>). Both
+<code>Pins</code> and <code>PinsData</code> have three-block prefixes
+(<code>Pins.threeBlock</code>, <code>PinsData.threeBlock</code>). For
+every graph with <span class="math inline">\(m &gt; 0\)</span> edges,
+<span class="math inline">\(h_0\)</span> precedes <span
+class="math inline">\(y\)</span>, so <span
+class="math inline">\(y\)</span> is neither universal nor a
+<code>Datum</code>, and <code>Pins.not_inputOnly</code> /
+<code>PinsData.not_inputOnly</code> prove <span
+class="math inline">\(\neg\mathrm{InputOnly}(\mathrm{Source}\ U,
+D)\)</span>. That single output comparison is what separates this
+NP-hard family from the PTIME input-only three-block fragment of
+<code>prop:three-block</code>(1). When <span class="math inline">\(m =
+0\)</span>, there are no universal inputs, every existential is
+vacuously a <code>Datum</code>, <code>InputOnly</code> holds
+(<code>Pins.inputOnly_zero</code>,
+<code>PinsData.inputOnly_zero</code>), and the instance is trivially
+solvable with <span class="math inline">\(y = z = a\)</span>
+(<code>PinsControls.edgeless_accepted</code>).</li>
+</ol>
+</section>
+<section id="argument" class="level2">
+<h2>2. Mathematical argument and solver completeness</h2>
+<p>An independent reader can check the full argument in five steps
+against their stated hypotheses.</p>
+<ol type="1">
+<li><strong>Semantics.</strong> Under <code>Alphabet rank</code>
+(supplied by <code>K.alphabet</code> because <code>rank a = 0</code> and
+<code>rank f ≥ 2</code> imply <span class="math inline">\(a \ne
+f\)</span>), <code>one_iff</code> in <code>Colouring/Base.lean</code>
+(via <code>JCA.Strategy.term_strategy</code> and
+<code>Unification.check_iff</code>) equates <code>One U D C</code> to
+the existence of a scoped term strategy <span
+class="math inline">\(B\)</span> (<code>Strategy U B</code>: identity on
+universal inputs, each existential body mentioning only earlier inputs)
+such that <span class="math inline">\(D[B]\)</span> has a ground witness
+<span class="math inline">\(\theta\)</span> (equivalently, <span
+class="math inline">\(D[B]\)</span> is unifiable) and every ground
+assignment <span class="math inline">\(\rho\)</span> satisfying <span
+class="math inline">\(D[B]\)</span> satisfies <span
+class="math inline">\(C[B]\)</span> (equivalently, <span
+class="math inline">\(\mathrm{mgu}(D[B])\)</span> makes every equation
+of <span class="math inline">\(C[B]\)</span> an identity). Joint
+unification of <span class="math inline">\(D \land C\)</span> constrains
+witness values, but it does not establish relevance.</li>
+<li><strong>Forward direction.</strong> Given a proper 3-colouring <span
+class="math inline">\(c : \mathrm{Fin}\ n \to \mathrm{Fin}\ 3\)</span>,
+assign each vertex coordinate <span class="math inline">\(x_v\)</span>
+the constant term <span
+class="math inline">\(K.\mathrm{colour}(c(v))\)</span>, set <span
+class="math inline">\(B_z = G_m\)</span>, and set <span
+class="math inline">\(B_y\)</span> to <span
+class="math inline">\(G_m\)</span> with the ticket at
+<code>slot (c (G.src e)) (c (G.dst e))</code> in the <span
+class="math inline">\(e\)</span>-th palette block replaced by <span
+class="math inline">\(h_e\)</span>. Because <code>Kit.seq</code> is
+injective (<code>Kit.map_inj</code>), <span
+class="math inline">\(B_y(\rho) = B_z(\rho)\)</span> holds if and only
+if <span class="math inline">\(\rho(h_e) =
+K.\mathrm{ticket}(\mathrm{slot}(c(u_e), c(v_e)))\)</span> for every
+<span class="math inline">\(e\)</span> (<code>Pins.marked</code>,
+<code>PinsData.marked</code>). That input tuple exists, evaluates <span
+class="math inline">\(B_y\)</span> to <span
+class="math inline">\(G_m\)</span>, and satisfies every edge equation by
+<code>arc_complete</code> (<code>Pins.complete</code>,
+<code>PinsData.complete</code>).</li>
+<li><strong>Converse.</strong> Suppose <span
+class="math inline">\(B\)</span> is any successful strategy (even over
+an arbitrary signature containing extra symbols, and even when vertex
+outputs <span class="math inline">\(x_v\)</span> may read all edge
+inputs <span class="math inline">\(h_e\)</span>) with active witness
+<span class="math inline">\(\theta\)</span>. Every <span
+class="math inline">\(h_e\)</span> must occur in <span
+class="math inline">\(B_y\)</span> or <span
+class="math inline">\(B_z\)</span>: otherwise changing <span
+class="math inline">\(\theta(h_e)\)</span> to <span
+class="math inline">\(a\)</span> leaves <span
+class="math inline">\(B_y\)</span> and <span
+class="math inline">\(B_z\)</span> unchanged, preserves <span
+class="math inline">\(D\)</span>, and contradicts <span
+class="math inline">\(h_e = K.\mathrm{pin}(\dots)\)</span> because <span
+class="math inline">\(a \ne K.\mathrm{fork}(\dots)\)</span>
+(<code>Pins.used</code>, <code>PinsData.used</code>). At <span
+class="math inline">\(\theta\)</span>, relevance gives <span
+class="math inline">\(B_y(\theta) = G_m\)</span>, and <span
+class="math inline">\(D\)</span> gives <span
+class="math inline">\(B_z(\theta) = G_m\)</span>. By
+<code>Kit.safe_page</code>, <code>safe_occurs</code>,
+<code>safe_pin</code>, and <code>extract</code>, the witness values
+<code>read B θ (x_v)</code> decode to a proper 3-colouring of <span
+class="math inline">\(G\)</span> (<code>Pins.sound</code>,
+<code>PinsData.sound</code>).</li>
+<li><strong>Completeness of <code>solve_ground_pins</code> (Antichain
+Multiplicity Criterion).</strong> The Python solver reads only
+<code>(data, moves, premise, conclusion)</code> and enforces four
+fail-closed preconditions before searching:
+<ul>
+<li><code>premise</code> is a single equation <span
+class="math inline">\(y \doteq z\)</span> between two distinct
+existential outputs after all universal inputs <span
+class="math inline">\(H\)</span>;</li>
+<li><span class="math inline">\(\lambda = \mathrm{mgu}(D \land
+C)\)</span> grounds both <span class="math inline">\(y\)</span> and
+<span class="math inline">\(z\)</span> to the same ground tree <span
+class="math inline">\(G\)</span> (whereas <span
+class="math inline">\(\mathrm{mgu}(D)\)</span> leaves both
+ungrounded);</li>
+<li>every <span class="math inline">\(h \in H\)</span> appears in some
+conclusion equation against a constructor-headed term;</li>
+<li>the union of joint-unifiable positions <span class="math inline">\(P
+= \bigcup_{h \in H} P(h)\)</span>, where <span
+class="math inline">\(P(h) = \{p \text{ in } G : \mathrm{unify}(G|_p,
+\lambda(h)) \ne \bot\}\)</span>, is an <strong>antichain</strong> in
+<span class="math inline">\(G\)</span>.</li>
+</ul>
+<em>Necessity:</em> Take any successful strategy <span
+class="math inline">\((d, B)\)</span> with witness <span
+class="math inline">\(\theta\)</span>. Relevance implies <span
+class="math inline">\(\theta\)</span> satisfies <span
+class="math inline">\(D \land C\)</span>, so <span
+class="math inline">\(\theta\)</span> factors through <span
+class="math inline">\(\lambda\)</span>, and <span
+class="math inline">\(B_y(\theta) = B_z(\theta) = G\)</span>. Any input
+<span class="math inline">\(h\)</span> occurring at position <span
+class="math inline">\(p\)</span> in <span
+class="math inline">\(B_y\)</span> or <span
+class="math inline">\(B_z\)</span> satisfies <span
+class="math inline">\(\theta(h) = G|_p\)</span>, so <span
+class="math inline">\(p \in P(h)\)</span>. Because <span
+class="math inline">\(P\)</span> is an antichain, <span
+class="math inline">\(B_y\)</span> and <span
+class="math inline">\(B_z\)</span> agree above <span
+class="math inline">\(P\)</span> and can differ only at positions <span
+class="math inline">\(p \in P\)</span>. No <span class="math inline">\(h
+\in H\)</span> can stay ungrounded (a free variable) in <span
+class="math inline">\(\mu = \mathrm{mgu}(B_y \doteq B_z)\)</span>,
+because a rigid variable cannot unify with its constructor-headed
+conclusion partner. Hence <span class="math inline">\(\mu\)</span>
+grounds every <span class="math inline">\(h \in H\)</span> to <span
+class="math inline">\(v_h = \theta(h) \in \{G|_p : p \in P(h)\}\)</span>
+while satisfying <span class="math inline">\(C\)</span>. For each
+distinct ground value <span class="math inline">\(v\)</span>, let <span
+class="math inline">\(H_v = \{h \in H : v_h = v\}\)</span>. Every
+occurrence of a variable in <span class="math inline">\(H_v\)</span>
+inside <span class="math inline">\(B_y\)</span> or <span
+class="math inline">\(B_z\)</span> must sit at a position <span
+class="math inline">\(p \in P\)</span> with <span
+class="math inline">\(G|_p = v\)</span>, and no variable outside <span
+class="math inline">\(H_v\)</span> can sit there. Each such position
+contributes at most one equation to <span class="math inline">\(B_y =
+B_z\)</span> between two elements of <span class="math inline">\(\{v\}
+\cup H_v\)</span>. Connecting the <span class="math inline">\(|H_v| +
+1\)</span> vertices of <span class="math inline">\(\{v\} \cup
+H_v\)</span> requires at least <span
+class="math inline">\(|H_v|\)</span> edges, so <span
+class="math display">\[
+  |\{h \in H : v_h = v\}| \;\le\; |\{p \in P : G|_p = v\}|.
+\]</span> <em>Sufficiency:</em> Conversely, given any tuple <span
+class="math inline">\((v_h)_{h \in H}\)</span> consistent with <span
+class="math inline">\(D \land C\)</span> and obeying the multiplicity
+bound, assigning each <span class="math inline">\(h \in H\)</span> a
+distinct position <span class="math inline">\(p_h \in P\)</span> with
+<span class="math inline">\(G|_{p_h} = v_h\)</span>, setting <span
+class="math inline">\(B_y = G[p_h := h]\)</span> and <span
+class="math inline">\(B_z = G\)</span>, and solving for remaining
+coordinates via <code>round-20-one-branch.solve</code> constructs a
+strategy whose premise MGU is <span class="math inline">\(\{h \mapsto
+v_h\}\)</span> and that passes the independent <code>unify</code>
+verifier. Backtracking over <span class="math inline">\((v_h)\)</span>
+under remaining multiplicities <code>rem[v]</code> therefore decides
+answer existence exactly within the fail-closed preconditions (it
+decides existence; it does not enumerate all equivalent
+strategies).</li>
+<li><strong>External complexity premises.</strong> Graph 3-colourability
+NP-hardness (Garey, Johnson, and Stockmeyer, 1976) and machine-level
+polynomial-time execution of the linear-size reduction
+(<code>Size.size_exact</code>) remain outside Lean.</li>
+</ol>
+</section>
+<section id="results" class="level2">
+<h2>3. Executable verification, witness, and negative results</h2>
+<p>Running <code>round-27-colouring.py</code> checks literal structural
+fixtures (Lean <span class="math inline">\(d=2\)</span> and <span
+class="math inline">\(d=3\)</span> colours, tag, six ordered tickets,
+<code>palette_size = 1 + 42d</code>, <code>page_size = 1 + 43dm</code>,
+<code>size_exact = n + 8 + m(4 + 47d)</code>, and Round 22’s 133-node
+palette with <span class="math inline">\(c_2 =
+\text{Lean}.\tau\)</span>) and compares <code>solve_ground_pins</code>
+against an independent brute-force 3-colouring oracle
+(<code>product(range(3), repeat=n)</code>) with no access to terms or
+tickets.</p>
+<table>
+<colgroup>
+<col style="width: 13%" />
+<col style="width: 13%" />
+<col style="width: 18%" />
+<col style="width: 18%" />
+<col style="width: 18%" />
+<col style="width: 18%" />
+</colgroup>
+<thead>
+<tr>
+<th>Encoding</th>
+<th>Prefix variants</th>
+<th style="text-align: right;">Graphs tested</th>
+<th style="text-align: right;">Colourable</th>
+<th style="text-align: right;">Non-colourable</th>
+<th style="text-align: right;">Disagreements</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lean binary (<code>d = 2</code>)</td>
+<td><code>outputs</code> (<span
+class="math inline">\(\forall^m\exists^{n+2}\)</span>) and
+<code>data</code> (<span
+class="math inline">\(\exists^n\forall^m\exists^2\)</span>)</td>
+<td style="text-align: right;">76 each</td>
+<td style="text-align: right;">72</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Round 22 binary (<code>d = 2</code>)</td>
+<td><code>outputs</code> and <code>data</code></td>
+<td style="text-align: right;">76 each</td>
+<td style="text-align: right;">72</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Lean ternary (<code>d = 3</code>, padded)</td>
+<td><code>outputs</code> and <code>data</code></td>
+<td style="text-align: right;">8 each</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>The 76-graph matrix comprises all 64 labelled simple graphs on 4
+vertices (63 colourable, only <span class="math inline">\(K_4\)</span>
+non-colourable) plus 12 structural cases: <code>Controls.triangle</code>
+(all 6 directed arcs), empty graph (<span class="math inline">\(n = 0, m
+= 0\)</span>, page <span class="math inline">\(a\)</span>), edgeless
+graphs (<span class="math inline">\(n = 1, 3\)</span>, <span
+class="math inline">\(m = 0\)</span>), triangle plus an isolated vertex,
+a single loop <code>[(0,0)]</code>, an edge plus a loop
+<code>[(0,1),(1,1)]</code>, <span class="math inline">\(K_2\)</span>, a
+repeated edge <code>[(0,1),(0,1)]</code>
+(<code>PinsControls.repEdge</code>), a reversed repeated edge
+<code>[(0,1),(1,0)]</code>, <span class="math inline">\(C_5\)</span>,
+and <span class="math inline">\(K_4\)</span> plus a pendant edge. Every
+positive strategy passes the independent <code>unify</code>-based scope,
+consistency, and relevance verifier and decodes to a proper
+3-colouring.</p>
+<ul>
+<li><strong>Direct <span class="math inline">\(m = 1\)</span> pair
+cross-check:</strong> Without the antichain/multiplicity shortcut,
+unrestricted enumeration over all <span class="math inline">\((B_y,
+B_z)\)</span> supported on the joint-unifiable sites finds a verified
+strategy on <span class="math inline">\(K_2\)</span> in 2 of <span
+class="math inline">\(4^6 = 4{,}096\)</span> pairs (6 unifiable sites)
+and exhausts 1 of 1 pair on the loop (0 unifiable sites).</li>
+<li><strong>Featured witness (<code>Controls.triangle</code>, 3
+vertices, 6 directed arcs):</strong> Under <code>outputs</code> on Lean
+binary, <code>solve_ground_pins</code> finds a strategy in 9 search
+states with vertex bodies <span class="math inline">\(x_0 =
+c_0\)</span>, <span class="math inline">\(x_1 = c_1\)</span>, <span
+class="math inline">\(x_2 = c_2\)</span>, <span
+class="math inline">\(B_z = G_6\)</span>, and <span
+class="math inline">\(B_y\)</span> replacing ticket <span
+class="math inline">\(e\)</span> in block <span
+class="math inline">\(e\)</span> by <span
+class="math inline">\(h_e\)</span> for <span class="math inline">\(e =
+0, \dots, 5\)</span>. The independent active unifier recovers <span
+class="math inline">\(h_e \mapsto \mathrm{ticket}\ e\)</span> for all
+six arcs in exact <code>arc</code> order.</li>
+<li><strong>Justified negative results:</strong>
+<ul>
+<li><em>Loop (<code>(1, [(0, 0)])</code>):</em> Every ticket encodes two
+distinct colours, while the single edge equation requires <span
+class="math inline">\(h_0 \doteq E(x_0, x_0)\)</span>. Zero positions of
+<span class="math inline">\(G_1\)</span> unify with <span
+class="math inline">\(E(x_0, x_0)\)</span>, so
+<code>solve_ground_pins</code> rejects in 1 state, direct pair
+enumeration exhausts 1/1 pair, the oracle exhausts all <span
+class="math inline">\(3^1 = 3\)</span> assignments, and Lean proves
+<code>PinsControls.loop_rejected</code>.</li>
+<li><em><span class="math inline">\(K_4\)</span>
+(<code>Controls.clique</code>, 4 vertices, 6 edges):</em>
+<code>solve_ground_pins</code> finds 36 unifiable sites in <span
+class="math inline">\(G_6\)</span>, explores 61 search states (366
+unification checks), and exhausts every branch without a consistent
+assignment; the independent oracle exhausts all <span
+class="math inline">\(3^4 = 81\)</span> colourings; Lean proves
+<code>Controls.four</code> and <code>Controls.rejected</code>.</li>
+</ul></li>
+</ul>
+</section>
+<section id="controls" class="level2">
+<h2>4. Misplaced-pin and structural controls</h2>
+<p>Moving the ground pin <span class="math inline">\(y \doteq G\)</span>
+out of the conclusion changes both the problem class and what strategies
+(or even instances) succeed. All controls below are verified in <a
+href="round-27-colouring.py"><code>round-27-colouring.py</code></a> and
+formalized over arbitrary <code>Kit rank</code> in <a
+href="../../lean/JCA/Colouring/PinsControls.lean"><code>PinsControls.lean</code></a>
+(and <code>Untagged.lean</code>).</p>
+<ol type="1">
+<li><strong>Round 22 refusal (<code>pins.solve</code>):</strong> Passing
+the genuine <code>y = z</code> instance to
+<code>round-22-ground-tests.py</code>’s <code>solve</code> raises
+<code>ValueError</code> (“premise does not ground asymmetric output”)
+because <span class="math inline">\(D = [y \doteq z]\)</span> leaves
+<span class="math inline">\(y\)</span> and <span
+class="math inline">\(z\)</span> ungrounded until combined with <span
+class="math inline">\(C\)</span>.</li>
+<li><strong>Minimal misplaced pin (<span class="math inline">\(y \doteq
+a\)</span>):</strong> On <span class="math inline">\(\forall h,
+k\,\exists y, z\)</span>, <span class="math inline">\(y \doteq z
+\Rightarrow y \doteq a \land h \doteq a \land k \doteq a\)</span> has no
+answer (<code>PinsControls.minimal_conclusion_pin_rejected</code>),
+whereas moving <span class="math inline">\(y \doteq a\)</span> into the
+premise (<span class="math inline">\(y \doteq z \land y \doteq a
+\Rightarrow h \doteq a \land k \doteq a\)</span>) admits <span
+class="math inline">\(y = h, z = k\)</span>
+(<code>PinsControls.minimal_premise_pin_accepted</code>), confirmed by
+unmodified <code>round-27-joint-pins.solve</code>.</li>
+<li><strong>Strategy-level misplaced pin on a full graph
+(<code>Controls.triangle</code>):</strong> Setting both <span
+class="math inline">\(B_y\)</span> and <span
+class="math inline">\(B_z\)</span> to the same marked page body makes
+<span class="math inline">\(y \doteq z\)</span> identically true, so
+setting <span class="math inline">\(h_0 := a\)</span> breaks the edge
+conclusion (<code>PinsControls.dupStrategy_fails_under_yz</code>).
+Moving <span class="math inline">\(y \doteq G_m\)</span> into the
+premise makes that identical-body strategy valid
+(<code>PinsControls.dupStrategy_passes_with_premise_pin</code>).</li>
+<li><strong>Graph-level verdict flip with a single-copy palette
+(<code>repEdge</code>, <code>[(0,1),(0,1)]</code>):</strong> With only
+one copy <span class="math inline">\(P\)</span> of the palette instead
+of <span class="math inline">\(G_2 = \mathrm{page}\ 2\)</span>, the
+3-colourable repeated-edge graph has <strong>no</strong> answer under
+<span class="math inline">\(y \doteq z \Rightarrow y \doteq P \land h_0
+\doteq E(x_0, x_1) \land h_1 \doteq E(x_0, x_1)\)</span>
+(<code>PinsControls.single_palette_conclusion_pin_rejected</code>,
+proved over all strategies and any <code>Kit rank</code> via
+<code>eval_seq_unique_slot</code>; <code>solve_ground_pins</code>
+exhausts 7 states and returns <code>None</code>). Moving <span
+class="math inline">\(y \doteq P\)</span> into the premise (<span
+class="math inline">\(y \doteq z \land y \doteq P \Rightarrow h_0 \doteq
+E(x_0, x_1) \land h_1 \doteq E(x_0, x_1)\)</span>) flips the verdict to
+<strong>accepted</strong>
+(<code>PinsControls.single_palette_premise_pin_accepted</code>, with
+<span class="math inline">\(B_y = P[\text{slot }0 := h_0]\)</span> and
+<span class="math inline">\(B_z = P[\text{slot }0 := h_1]\)</span>).
+Restoring two copies <span class="math inline">\(G_2\)</span> makes the
+original <span class="math inline">\(y \doteq z\)</span> instance
+accepted (<code>PinsControls.repEdge_accepted</code>).</li>
+<li><strong>Edge equations moved into the premise:</strong> Moving <span
+class="math inline">\(\bigwedge_e h_e \doteq E(x_u, x_v)\)</span> into
+<span class="math inline">\(D\)</span> admits every graph—including
+<code>loop</code> and <span class="math inline">\(K_4\)</span>—with
+constant bodies <span class="math inline">\(y = z = G_m\)</span>, <span
+class="math inline">\(x_v = a\)</span>
+(<code>PinsControls.edge_in_premise_universal</code>).</li>
+<li><strong>Untagged palette and fail-closed solver guards:</strong>
+Removing <span class="math inline">\(\tau\)</span> from <span
+class="math inline">\(P\)</span> and <span
+class="math inline">\(E\)</span> admits <code>loop</code> and <span
+class="math inline">\(K_4\)</span> with <span class="math inline">\(x_v
+= a\)</span> and <span class="math inline">\(h_e = p(a, a)\)</span>
+(<code>Pins.Untagged.universal</code>). In Python,
+<code>solve_ground_pins</code> discovers the untagged <code>loop</code>
+false positive directly (because <span class="math inline">\(f(x_0,
+x_0)\)</span> matches only disjoint <span
+class="math inline">\(f(a,a)\)</span> leaves), fails closed with
+<code>ValueError</code> on untagged <span
+class="math inline">\(K_4\)</span> (non-antichain candidate sites),
+fails closed with <code>ValueError</code> on an unconstrained input, and
+refuses <code>python3 -O</code> (<code>not __debug__</code>).</li>
+</ol>
+</section>
+<section id="scope" class="level2">
+<h2>5. Finite test scope vs. general proof</h2>
+<ul>
+<li><strong>Finite test scope
+(<code>round-27-colouring.py</code>):</strong> Verifies exact generated
+equations, witnesses, negative verdicts, and controls on 76 concrete
+graphs over binary Lean and Round 22 signatures and 8 concrete graphs
+over a ternary padded signature. It does not prove soundness or
+completeness for arbitrary graphs or arbitrary signatures.</li>
+<li><strong>General mechanized proof
+(<code>lean/JCA/Colouring/</code>):</strong> Proves
+<code>Pins.reduction</code> (<span class="math inline">\(\forall^m
+\exists^{n+2}\)</span>) and <code>PinsData.reduction</code> (<span
+class="math inline">\(\exists^n \forall^m \exists^2\)</span>) for all
+<code>Graph n m</code> and all signatures with a <code>Kit rank</code>,
+plus exact written size (<code>Size.lean</code>),
+<code>ThreeBlock</code>/<code>InputOnly</code> premise status
+(<code>PinsData.lean</code>), and all controls
+(<code>Controls.lean</code>, <code>Untagged.lean</code>,
+<code>PinsControls.lean</code>), audited by <code>lean/Audit.lean</code>
+against only <code>propext</code>, <code>Classical.choice</code>, and
+<code>Quot.sound</code>.</li>
+<li><strong>External premises:</strong> Graph 3-colourability
+NP-hardness and machine-level polynomial-time realization remain outside
+Lean.</li>
+</ul>
+</section>
+<section id="replay" class="level2">
+<h2>Replay</h2>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> lean <span class="kw">&amp;&amp;</span> <span class="ex">lake</span> build</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/round-27-colouring.py</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="at">--only</span> <span class="st">&#39;round-(20|21|22|27)-.*\.py$&#39;</span></span></code></pre></div>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>
