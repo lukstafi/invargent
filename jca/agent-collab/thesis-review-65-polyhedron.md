@@ -3,7 +3,7 @@ title: "Constructing and independently checking Review 65 polyhedra"
 date: 2026-12-14
 ---
 
-[Review 65](thesis-review-65.md) reduces single-field rational polyhedral caller coverage to the existence of a nonnegative rational realization for each guard–generator slack sequence $s^{ij}_n = b_i F^n v_j$.
+[Review 65](thesis-review-65.html) reduces single-field rational polyhedral caller coverage to the existence of a nonnegative rational realization for each guard–generator slack sequence $s^{ij}_n = b_i F^n v_j$.
 Its replay ([thesis-review-65.py](thesis-review-65.py)) runs the scalar spectral and tail test alone, so a positive verdict never produces a polyhedron or checks caller inclusion, field closure, or guards.
 This companion note and its standalone script ([thesis-review-65-polyhedron.py](thesis-review-65-polyhedron.py)) keep the historical review files (`thesis-review-65.md`, `thesis-review-65.html`, `thesis-review-65.py`) untouched, construct explicit rational polyhedra and lifted witness systems, verify every certificate with a separate exact `QF_LRA` and rational-arithmetic checker, and test isolated perturbations on both public faces and lifted witnesses.
 
@@ -198,7 +198,7 @@ Both the 2-row public certificate $H = \begin{pmatrix} 0 & 0 & 1 & 0 \\ 0 & 0 & 
 
 For `square_99` ($F = \begin{pmatrix} 1 & 1 & 0 \\ 0 & 1 & 1 \\ 0 & 0 & 1 \end{pmatrix}$, $b = (1, 0, 0)$, $v = (99^2, 1 - 2\cdot 99, 2)^T$, slack $(n - 99)^2$), our Tier 2 synthesizer builds a 102-state nonnegative realization (99-step delay chain into the 3-state Pascal/Jordan block) whose lifted cone passes `check_lifted_certificate`.
 We also cross-check the 102-row public shared-slack certificate $L_k = x + k y + \binom{k}{2} z$ ($0 \le k \le 99$) together with $y + 99 z$ and $z$, where $L_k \mapsto L_{k+1}$ ($k < 99$), $L_{99} \mapsto L_{99} + (y + 99 z)$, $(y + 99 z) \mapsto (y + 99 z) + z$, and $z \mapsto z$.
-This exhibits an explicit linear-in-$N$ single-affine-update realization at $N = 99$, consistent with [Review 66](thesis-review-66.md#size) (§size and §affine), where a single affine update requires dimension $> \sqrt{N/2}$ and public facets require $\ge \lceil (N + 1) / 2 \rceil = 50$ facets.
+This exhibits an explicit linear-in-$N$ single-affine-update realization at $N = 99$, consistent with [Review 66](thesis-review-66.html#size) (§size and §affine), where a single affine update requires dimension $> \sqrt{N/2}$ and public facets require $\ge \lceil (N + 1) / 2 \rceil = 50$ facets.
 
 ## 5. Comparison with `thesis-review-65.py`, uncertified positives, and the increasing-margin obstruction {#ledger}
 

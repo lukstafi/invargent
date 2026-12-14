@@ -1,0 +1,1013 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="generator" content="pandoc">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="dcterms.date" content="2026-12-14">
+  <meta property="og:title" content="JCA Round 50: Source audit, signature assumptions, two rigid equations, and the thesis numeric sort">
+  <meta property="og:url" content="https://lukstafi.github.io/invargent/jca/agent-collab/round-50-sources-audit.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="lukstafi&#x27;s blog">
+  <meta name="twitter:card" content="summary">
+  <title>JCA Round 50: Source audit, signature assumptions, two rigid
+equations, and the thesis numeric sort</title>
+  <style type="text/css">code{white-space: pre;}</style>
+  <link rel="stylesheet" href="/assets/tufte.css">
+  <link rel="stylesheet" href="/assets/pandoc-tufte.css">
+  <link rel="stylesheet" href="/assets/site.css">
+  <script defer=""
+  src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+  type="text/javascript"></script>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+  <script>(function(){var t=localStorage.getItem('theme-preference');if(t)document.documentElement.setAttribute('data-theme',t);})()</script>
+</head>
+<body>
+<nav class="site-nav">
+  <a href="/">Home</a> &middot; <a href="/study/">Study Guide</a> &middot; <a href="/about.html">About</a> &middot; <a href="https://lukstafi.substack.com">Substack</a>
+</nav>
+<div class="theme-toggle">
+  <button id="theme-btn" aria-label="Toggle dark mode">&#9788;</button>
+</div>
+<article>
+<header>
+<h1 class="title">JCA Round 50: Source audit, signature assumptions, two
+rigid equations, and the thesis numeric sort</h1>
+<p class="byline">2026-12-14</p>
+</header>
+<nav id="TOC">
+<ul>
+<li><a
+href="#bibliographic-identification-of-upmail0126.pdf-and-source-table"
+id="toc-bibliographic-identification-of-upmail0126.pdf-and-source-table">1.
+Bibliographic identification of <code>upmail0126.pdf</code> and source
+table</a></li>
+<li><a
+href="#remark-8-remveanes-signature-ambient-signatures-and-corfixed"
+id="toc-remark-8-remveanes-signature-ambient-signatures-and-corfixed">2.
+Remark 8 (<code>rem:veanes-signature</code>), ambient signatures, and
+<code>cor:fixed</code></a></li>
+<li><a
+href="#interpolation-rigid-reachability-and-the-arbitrary-body-converse-appinterpolation"
+id="toc-interpolation-rigid-reachability-and-the-arbitrary-body-converse-appinterpolation">3.
+Interpolation, rigid reachability, and the arbitrary-body converse
+(<code>app:interpolation</code>)</a></li>
+<li><a
+href="#two-rigid-equations-published-literature-vs.-leanjcafixedalias"
+id="toc-two-rigid-equations-published-literature-vs.-leanjcafixedalias">4.
+Two rigid equations: published literature
+vs. <code>lean/JCA/FixedAlias/</code></a></li>
+<li><a
+href="#extension-to-the-thesiss-numeric-sort-round-48-programs.md56-source.tex"
+id="toc-extension-to-the-thesiss-numeric-sort-round-48-programs.md56-source.tex">5.
+Extension to the thesis’s numeric sort
+(<code>round-48-programs.md:56</code>, <code>source.tex</code>)</a></li>
+</ul>
+</nav>
+<p>This note records the 2026-12-14 provenance and mathematical audit
+for the FSCD 2027 draft in <code>jca/paper/</code> (issue #687,
+follow-up to #359). Historical notes
+(<code>round-14-undecidability.md</code>,
+<code>round-17-three-branches.md</code>,
+<code>round-23-two-rigid.md</code>,
+<code>round-24-two-branches.md</code>,
+<code>round-26-fixed-template.md</code>,
+<code>round-48-programs.md</code>) are kept intact. Every claim below
+separates publication-level metadata verified through open catalogues
+(CrossRef API and bibliographic records), mathematical arguments proved
+here or verified by reading the Lean development in
+<code>lean/JCA/</code>, and internal numbering or witness details that
+remain unconfirmed against primary full text.</p>
+<section
+id="bibliographic-identification-of-upmail0126.pdf-and-source-table"
+class="level2">
+<h2>1. Bibliographic identification of <code>upmail0126.pdf</code> and
+source table</h2>
+<p>The file distributed by Microsoft Research as
+<code>upmail0126.pdf</code> is <strong>not</strong> Margus Veanes’s 1997
+doctoral thesis. Bibliographic records identify them as two distinct
+publications from Uppsala University:</p>
+<ul>
+<li><strong><code>Veanes96</code>
+(<code>upmail0126.pdf</code>).</strong> Margus Veanes, <em>Uniform
+Representation of Recursively Enumerable Sets with Simultaneous Rigid
+E-Unification</em>, UPMAIL Technical Report No. 126, ISSN
+<code>1100-0686</code>, Computing Science Department, Uppsala
+University, June 4, 1996 (listed as June/July 1996 in catalogues).
+Bibliographic evidence connecting the filename
+<code>upmail0126.pdf</code> to this report comes from the Microsoft
+Research publication record
+(<code>https://www.microsoft.com/en-us/research/publication/uniform-representation-of-recursively-enumerable-sets-with-simultaneous-rigid-e-unification/</code>,
+which hosts <code>upmail0126.pdf</code>), together with Uppsala UPMAIL
+TR 126 catalogue entries (ISSN <code>1100-0686</code>) and citations in
+MPG/IJCAI/DBLP-indexed papers. Verified abstract metadata establishes:
+uniform representation of recursively enumerable sets by simultaneous
+rigid <span class="math inline">\(E\)</span>-unification (SREU);
+undecidability already for six rigid equations with ground left-hand
+sides and two variables; and undecidability of the <span
+class="math inline">\(\exists\exists\)</span>-fragment of intuitionistic
+first-order logic with equality over one binary function symbol and a
+countable set of constants. Note that the countable-constants clause in
+the abstract is stated for the intuitionistic-logic corollary, not as an
+SREU substitution convention; the exact SREU substitution convention
+(ground vs. non-ground, ambient vs. instance signature), the exact
+pinned-input word encoding, and the internal theorem numbering
+(<code>Theorem 5.2.1</code>, <code>Corollaries 5.2.2–5.2.3</code>)
+remain <strong>unconfirmed from primary full text</strong> in this
+audit.</li>
+<li><strong><code>VeanesThesis</code>.</strong> Margus Veanes, <em>On
+Simultaneous Rigid E-Unification</em>, PhD thesis, Uppsala Theses in
+Computing Science 29, Computing Science Department, Uppsala University,
+1997, 122 pp., ISSN <code>0283-359X</code>, ISBN
+<code>91-506-1217-4</code>.</li>
+</ul>
+<p>Direct downloads from <code>microsoft.com</code> returned HTTP 403
+(<code>AkamaiNetStorage</code>), and no access control was bypassed.
+Publication-level metadata for the six journal and proceedings entries
+below was verified against the CrossRef API on 2026-12-14; internal
+section, equation, and theorem numbers inherited from earlier project
+notes remain unconfirmed from primary full text and are therefore
+omitted from the manuscript rather than asserted as verified.</p>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr>
+<th>Key</th>
+<th>Verified edition and identifier</th>
+<th>Verified scope</th>
+<th>Unconfirmed internal leads from earlier notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DegtyarevVoronkov96</code></td>
+<td>Anatoli Degtyarev and Andrei Voronkov, <em>The Undecidability of
+Simultaneous Rigid E-Unification</em>, Theor. Comput. Sci. 166(1–2),
+pp. 291–300, 1996, DOI <code>10.1016/0304-3975(96)00092-8</code></td>
+<td>Undecidability of general SREU</td>
+<td>None cited in manuscript</td>
+</tr>
+<tr>
+<td><code>Veanes96</code></td>
+<td>Margus Veanes, <em>Uniform Representation of Recursively Enumerable
+Sets with Simultaneous Rigid E-Unification</em>, UPMAIL Technical Report
+No. 126, ISSN <code>1100-0686</code>, Uppsala Univ., June 4, 1996
+(Microsoft Research publication page hosting
+<code>upmail0126.pdf</code>)</td>
+<td>Uniform representation of r.e. sets; 6 rigid equations, ground LHS,
+2 variables; <span
+class="math inline">\(\exists\exists\)</span>-fragment of intuitionistic
+logic with equality over one binary symbol and countable constants</td>
+<td><code>round-26-fixed-template.md</code>: Theorem 5.2.1 and
+Corollaries 5.2.2–5.2.3 (PDF p. 22); SREU substitution convention
+(ambient vs. instance, ground vs. non-ground); exact pinned-input
+encoding and witness symbol inventory</td>
+</tr>
+<tr>
+<td><code>Veanes97</code></td>
+<td>Margus Veanes, <em>The Undecidability of Simultaneous Rigid
+E-Unification with Two Variables</em>, KGC’97, LNCS 1289, pp. 305–318,
+Springer, 1997, DOI <code>10.1007/3-540-63385-5_52</code></td>
+<td>Undecidability for 4 rigid equations with ground LHS and 2
+variables</td>
+<td><code>round-24-two-branches.md</code>: §§2–3 and Theorem 8;
+<code>round-23-two-rigid.md</code>: §3.4</td>
+</tr>
+<tr>
+<td><code>VeanesThesis</code></td>
+<td>Margus Veanes, <em>On Simultaneous Rigid E-Unification</em>, PhD
+thesis, Uppsala Theses in Computing Science 29, Uppsala Univ., 1997, 122
+pp., ISBN 91-506-1217-4, ISSN 0283-359X</td>
+<td>Collected SREU results (distinct from
+<code>upmail0126.pdf</code>)</td>
+<td>Whether UPMAIL TR 126 corresponds verbatim to a specific
+chapter</td>
+</tr>
+<tr>
+<td><code>GurevichVeanes99</code></td>
+<td>Yuri Gurevich and Margus Veanes, <em>Logic with Equality: Partisan
+Corroboration and Shifted Pairing</em>, Inf. Comput. 152(2),
+pp. 205–235, 1999, DOI <code>10.1006/inco.1999.2797</code></td>
+<td>Partisan corroboration, shifted pairing, undecidability for 3 rigid
+equations and 2 variables</td>
+<td>Exact internal theorem numbers and ambient-signature clause</td>
+</tr>
+<tr>
+<td><code>GanzingerJV98</code> / <code>GanzingerJV00</code></td>
+<td>Harald Ganzinger, Florent Jacquemard, and Margus Veanes, <em>Rigid
+Reachability</em>, ASIAN’98, LNCS 1538, pp. 4–21, 1998, DOI
+<code>10.1007/3-540-49366-2_2</code>; journal version <em>Rigid
+Reachability, the Non-Symmetric Form of Rigid E-Unification</em>, Int.
+J. Found. Comput. Sci. 11(1), pp. 3–27, 2000, DOI
+<code>10.1142/S012905410000003X</code></td>
+<td>Undecidability of single-constraint rigid reachability and reduction
+to restricted second-order unification</td>
+<td><code>round-14-four-branches.md</code> and
+<code>round-17-three-branches.md</code>: Theorem 1, §§3–4, equation (6),
+Lemma 5; exact signature proviso on arbitrary bodies</td>
+</tr>
+<tr>
+<td><code>LevyVeanes00</code></td>
+<td>Jordi Levy and Margus Veanes, <em>On the Undecidability of
+Second-Order Unification</em>, Inf. Comput. 159(1–2), pp. 125–150, 2000,
+DOI <code>10.1006/inco.2000.2877</code></td>
+<td>Undecidability of restricted second-order unification via SREU and
+rigid reachability; leaves two rigid equations open</td>
+<td><code>round-14-undecidability.md</code>: §§2 and 5, Lemma 8,
+Corollary 11, Theorem 14, Corollaries 15–16(a); exact page of the
+two-equation remark</td>
+</tr>
+<tr>
+<td><code>Stafiniak15</code></td>
+<td>Łukasz Stafiniak, <em>GADTs for Reconstruction of Invariants and
+Postconditions</em>, PhD thesis, Univ. of Wrocław, 2015
+(<code>doc/lukstafi-phd-thesis.pdf</code>, <code>.tm</code>)</td>
+<td>Verified directly: Table 3.1 (<code>TypeSyn</code>, printed/PDF
+p. 42), Tables 3.6–3.8 (pp. 47–49), Proposition 3.4
+(<code>NormalFormProp</code>, p. 50), Definition 3.5
+(<code>SolTypInfer</code>, p. 50), Definition 4.1
+(<code>AbdAnsDef</code>, p. 59)</td>
+<td>None</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section
+id="remark-8-remveanes-signature-ambient-signatures-and-corfixed"
+class="level2">
+<h2>2. Remark 8 (<code>rem:veanes-signature</code>), ambient signatures,
+and <code>cor:fixed</code></h2>
+<p>In <code>jca/paper/sections/two.tex</code>, <code>thm:veanes</code>
+takes ground solutions over the finite signature <span
+class="math inline">\(\Sigma_0\)</span> of the instance (one binary
+symbol and finitely many constants fixed for a Turing machine <span
+class="math inline">\(M\)</span>, independently of the input word <span
+class="math inline">\(w\)</span>). Because primary full text of
+<code>Veanes96</code>, <code>Veanes97</code>, <code>VeanesThesis</code>,
+and <code>GurevichVeanes99</code> could not be inspected in this audit,
+we do <strong>not</strong> attribute a specific ambient-signature or
+non-ground substitution convention to those texts, and we present the
+exact pinned-input statement in <code>thm:veanes</code> using the
+independent Lean construction in
+<code>lean/JCA/Repeated/Veanes.lean</code> (citing
+<code>Veanes96,VeanesThesis</code> as historical context for uniform
+representation).</p>
+<p>Independently of which substitution convention a source construction
+adopts, the two directions of transferring between a finite instance
+signature <span class="math inline">\(\Sigma_0\)</span> and any larger
+ambient signature <span class="math inline">\(\Sigma \supseteq
+\Sigma_0\)</span> (with optional free variables <span
+class="math inline">\(V\)</span>) separate cleanly:</p>
+<ol type="1">
+<li><strong>Restricted-to-ambient (converse direction).</strong> Let
+<span class="math inline">\(d \colon X \to
+\mathcal{T}(\Sigma_0)\)</span> solve a ground-hypothesis system <span
+class="math inline">\(R = (E_i \vdash s_i \doteq t_i)_i\)</span> over
+<span class="math inline">\(\Sigma_0\)</span> with <span
+class="math inline">\(zd = \overline{w}\)</span>. Every congruence
+derivation of <span class="math inline">\(s_i d \equiv_{E_i}^{\Sigma_0}
+t_i d\)</span> uses only symbols in <span class="math inline">\(\Sigma_0
+\subseteq \Sigma\)</span> and equations in <span
+class="math inline">\(E_i\)</span>, so it remains valid in <span
+class="math inline">\(\mathcal{T}(\Sigma)\)</span> (and <span
+class="math inline">\(\mathcal{T}(\Sigma, V)\)</span>). Therefore <span
+class="math inline">\(d\)</span> solves <span
+class="math inline">\(R\)</span> over the ambient signature <span
+class="math inline">\((\Sigma, V)\)</span> with <span
+class="math inline">\(zd = \overline{w}\)</span>. For the independent
+Lean system <span class="math inline">\(R_M\)</span>,
+<code>TapeMachine.pinned</code>
+(<code>lean/JCA/Repeated/Veanes.lean:37–39</code>) directly proves the
+implication from restricted <span
+class="math inline">\(\Sigma_0\)</span>-solvability with <span
+class="math inline">\(d\;\mathrm{none} = \mathrm{code}\;M\;w\)</span> to
+halting (<code>M.Halts w</code>); conditionally, for any published
+system whose converse is stated over an ambient signature <span
+class="math inline">\(\Sigma \supseteq \Sigma_0\)</span>,
+restricted-to-ambient preservation applies that published converse
+directly.</li>
+<li><strong>Ambient-to-restricted (forward direction via signature
+retraction).</strong> Assume <span
+class="math inline">\(\Sigma_0\)</span> contains at least one constant
+<span class="math inline">\(c_0\)</span> and <span
+class="math inline">\(\overline{w} \in \mathcal{T}(\Sigma_0)\)</span>.
+Let <span class="math inline">\(\Sigma \supseteq \Sigma_0\)</span> be
+any ambient signature and <span class="math inline">\(V\)</span> any set
+of free variables. Define <span class="math inline">\(\pi \colon
+\mathcal{T}(\Sigma, V) \to \mathcal{T}(\Sigma_0)\)</span> by structural
+recursion: <span class="math inline">\(\pi(g(u_1,\ldots,u_k)) =
+g(\pi(u_1),\ldots,\pi(u_k))\)</span> for <span class="math inline">\(g
+\in \Sigma_0\)</span>, and <span class="math inline">\(\pi(u) =
+c_0\)</span> whenever <span class="math inline">\(u \in V\)</span> or
+<span class="math inline">\(u\)</span> has a root in <span
+class="math inline">\(\Sigma \setminus \Sigma_0\)</span>.
+<ul>
+<li><em>Commutation on <span
+class="math inline">\(\Sigma_0\)</span>-terms:</em> Structural induction
+gives <span class="math inline">\(\pi(u\sigma) = u(\pi \circ
+\sigma)\)</span> for every <span
+class="math inline">\(\Sigma_0\)</span>-term <span
+class="math inline">\(u\)</span> over <span
+class="math inline">\(X\)</span> and substitution <span
+class="math inline">\(\sigma \colon X \to \mathcal{T}(\Sigma,
+V)\)</span>. In particular, <span
+class="math inline">\(\pi(\overline{w}) = \overline{w}\)</span> for
+every ground <span class="math inline">\(\overline{w} \in
+\mathcal{T}(\Sigma_0)\)</span>.</li>
+<li><em>Congruence pullback:</em> For any finite set <span
+class="math inline">\(E\)</span> of equations over <span
+class="math inline">\(\Sigma_0\)</span> and <span
+class="math inline">\(X\)</span> (in particular, ground hypotheses <span
+class="math inline">\(E_i\)</span>), define <span
+class="math inline">\(u \sim v\)</span> on <span
+class="math inline">\(\mathcal{T}(\Sigma, V)\)</span> by <span
+class="math inline">\(\pi(u) \equiv_{E(\pi\circ\sigma)}^{\Sigma_0}
+\pi(v)\)</span>. Then <span class="math inline">\(\sim\)</span> is an
+equivalence relation; it is compatible with every <span
+class="math inline">\(g \in \Sigma_0\)</span> by definition of <span
+class="math inline">\(\pi\)</span>, and with every <span
+class="math inline">\(h \in \Sigma \setminus \Sigma_0\)</span> because
+<span class="math inline">\(\pi(h(\bar u)) = c_0 = \pi(h(\bar
+v))\)</span>; and for every <span class="math inline">\((l \doteq r) \in
+E\)</span>, <span class="math inline">\(\pi(l\sigma) = l(\pi\circ\sigma)
+\equiv_{E(\pi\circ\sigma)}^{\Sigma_0} r(\pi\circ\sigma) =
+\pi(r\sigma)\)</span>. By minimality of the least congruence, <span
+class="math inline">\(\equiv_{E\sigma}^{\Sigma,V} \subseteq
+{\sim}\)</span>.</li>
+<li><em>Conclusion:</em> If <span class="math inline">\(\sigma \colon X
+\to \mathcal{T}(\Sigma, V)\)</span> solves <span
+class="math inline">\(R\)</span> over <span
+class="math inline">\((\Sigma, V)\)</span> with <span
+class="math inline">\(z\sigma = \overline{w}\)</span>, then <span
+class="math inline">\(d := \pi \circ \sigma \colon X \to
+\mathcal{T}(\Sigma_0)\)</span> is a ground solution of <span
+class="math inline">\(R\)</span> over <span
+class="math inline">\(\Sigma_0\)</span> with <span
+class="math inline">\(zd = \pi(z\sigma) = \pi(\overline{w}) =
+\overline{w}\)</span>.</li>
+</ul></li>
+</ol>
+<p><strong>Boundary controls.</strong> The retraction requires two
+hypotheses: (a) <span class="math inline">\(\Sigma_0\)</span> must
+contain a constant <span class="math inline">\(c_0\)</span> (if <span
+class="math inline">\(\Sigma_0\)</span> has no nullary symbol, <span
+class="math inline">\(\mathcal{T}(\Sigma_0) = \emptyset\)</span> while
+ambient solutions exist); (b) the fixed signature <span
+class="math inline">\(\Sigma_0\)</span> of <span
+class="math inline">\(R_M\)</span> must contain every symbol occurring
+in <span class="math inline">\(\overline{w}\)</span> for all input words
+<span class="math inline">\(w\)</span> (all input letters, terminator,
+and auxiliary constants are fixed by <span
+class="math inline">\(M\)</span>, not chosen per word). Note that this
+retraction establishes equivalence of solvability without claiming to
+have inspected the exact symbol inventory of Veanes’s published forward
+witnesses.</p>
+<p><strong>Independent mechanized counterpart
+(<code>lean/JCA/Repeated/Veanes.lean</code>).</strong> Verified by
+reading (<code>minix-amd-linux</code> has no Lean installation):
+<code>JCA.Repeated.TapeMachine.pinned</code> and
+<code>TapeMachine.veanes</code> (building on
+<code>Rigid.parameter</code> and <code>parameter_iff</code> in
+<code>Parameter.lean</code>, <code>Rigid.Index</code> in
+<code>SREU.lean</code>, and <code>Rigid.constants</code> in
+<code>Rigid.lean</code>) formalize the fixed-machine pinned-input
+statement directly over a finite instance signature. For every
+deterministic Turing machine <code>M</code> with finite covers
+<code>qs : Binary.Cover Q</code>, <code>as : Binary.Cover A</code> and
+decidable equality, <code>system M qs as</code> is a fixed system of
+five ground-hypothesis rigid equations
+(<code>Index = {moves, configs, check, before, after}</code>) over one
+binary constructor (<code>fork</code>) and the finite constant type
+<code>Constant Q A</code> with three variables
+(<code>Option Bool</code>). Pinning <code>d none = code M w</code>
+satisfies
+<code>(∃ d, (system M qs as).Solves d ∧ d none = code M w) ↔︎ M.Halts w</code>.
+<code>code_inj</code> proves injectivity of <code>code M</code>, and
+<code>code_size</code> proves
+<code>Rigid.size (code M w) = 11 + 2 * w.length</code> in
+<strong>unshared tree nodes</strong> (<code>Parameter.lean:52–54</code>;
+because <code>live</code> in <code>Window.lean:13–14</code> and
+<code>Stacks.visible</code> in <code>StackWrite.lean:27–29</code> repeat
+five identical <code>.last</code> leaves on the empty word, the shared
+DAG size of <code>prelim.tex:9–10</code> is 7 on the empty word and
+bounded above linearly by <code>11 + 2|w|</code>). Acceptance is halting
+(<code>M.Halts w</code>), and linear-time computability of
+<code>w ↦ code M w</code> is an external observation on
+<code>start</code> (<code>Window.lean:71</code>) and <code>tape</code>
+(<code>StackWrite.lean:8–11,27–29</code>), which fold
+<code>w.reverse</code> once into a fixed frame rather than mechanizing a
+Turing-machine compiler in Lean.</p>
+<p><strong>Tightening <code>cor:fixed</code>.</strong> In
+<code>jca/paper/sections/two.tex</code>, <code>cor:fixed</code> requires
+<span class="math inline">\(w \mapsto b(w)\)</span> to be injective and
+computable in linear time (not merely of linear size). Because <span
+class="math inline">\(\Sigma_0\)</span> is fixed for <span
+class="math inline">\(M\)</span>, the word term <span
+class="math inline">\(\overline{w}\)</span> (right-associated over the
+input letters with a fixed terminator, or <code>TapeMachine.code</code>)
+is injective and linear-time computable in <span
+class="math inline">\(|w|\)</span>. Recolouring in
+<code>lem:chains</code> maps every constant of <span
+class="math inline">\(\Sigma_0\)</span> injectively into its private
+colour copy, and the fixed-order binary macro encoding <span
+class="math inline">\(e\)</span> of <code>prop:binary</code> encodes
+each symbol once with a unique tag and fixed-arity argument list. Thus
+<span class="math inline">\(b(w)\)</span> is injective, computable in
+linear time, and occurs once (in a premise when the pinned goal is <span
+class="math inline">\(z \doteq \overline{w}\)</span>, or in a conclusion
+when it is <span class="math inline">\(\overline{w} \doteq z\)</span>).
+Regression script
+<code>jca/agent-collab/round-26-fixed-template.py</code> re-ran cleanly
+on 2026-12-14 (30 compiled instances across both placements, verifying
+single literal occurrence; regression evidence only, not source
+verification).</p>
+</section>
+<section
+id="interpolation-rigid-reachability-and-the-arbitrary-body-converse-appinterpolation"
+class="level2">
+<h2>3. Interpolation, rigid reachability, and the arbitrary-body
+converse (<code>app:interpolation</code>)</h2>
+<p>In <code>jca/paper/sections/two.tex</code>
+(<code>thm:three-block-two</code>) and <code>appendix.tex</code>
+(<code>app:interpolation</code>), two claims must be separated:</p>
+<ol type="1">
+<li><strong>Source hardness of ground rigid reachability.</strong> There
+is a finite signature <span class="math inline">\(\Sigma_0\)</span>
+(with at least one constant <span class="math inline">\(c_0 \in
+\Sigma_0\)</span>) and a fixed finite ground rewrite system <span
+class="math inline">\(R = \{l_j \to r_j : 1 \le j \le k\}\)</span> over
+<span class="math inline">\(\Sigma_0\)</span> such that deciding, given
+terms <span class="math inline">\(s(\bar{x}), t(\bar{x})\)</span> over
+<span class="math inline">\(\Sigma_0\)</span>, whether <span
+class="math inline">\(\exists d \in \mathcal{T}(\Sigma_0)^r.\ s(d)
+\to_R^* t(d)\)</span> is <span
+class="math inline">\(\Sigma^0_1\)</span>-hard
+(<code>GanzingerJV98</code>, journal version
+<code>GanzingerJV00</code>). Independently, in
+<code>lean/JCA/Repeated/</code>, <code>TapeMachine.directed</code>
+(<code>Turing.lean:19–21</code>) and <code>Universal.source</code>
+(<code>Source.lean:31–36</code>) prove the <strong>equivalence</strong>
+<code>Indexed.Source</code> (<code>Source.lean:11–14</code>), which
+existentially quantifies <code>s : X → Binary.Source L (Fin 6)</code>
+without imposing computability in Lean. Obtaining <span
+class="math inline">\(\Sigma^0_1\)</span>-hardness from
+<code>TapeMachine.directed</code> uses the explicit external step of
+fixing a Turing machine <code>M</code> recognizing a <span
+class="math inline">\(\Sigma^0_1\)</span>-complete language and
+observing that <code>w ↦ Diagram.first (start M w)</code>
+(<code>Shift.lean:16–20</code>, <code>Window.lean:71</code>) constructs
+the varying term effectively from <code>w</code> by folding
+<code>w.reverse</code> into the fixed
+<code>visible</code>/<code>bundle</code> frame.</li>
+<li><strong>Equivalence with the interpolation equation for arbitrary
+bodies and ambient data.</strong> With fresh symbols <span
+class="math inline">\(\mathsf{cons}/2, \mathsf{nil}/0 \notin
+\Sigma_0\)</span>, consider <span class="math display">\[B(\bar{l},
+\mathsf{cons}(t(d), \mathsf{nil})) = \mathsf{cons}(s(d), B(\bar{r},
+\mathsf{nil})). \tag{1}\]</span> The paper cites
+<code>GanzingerJV98</code> and <code>LevyVeanes00</code> for this
+encoding (flattening to two requests <span
+class="math inline">\(B(\bar{r},\mathsf{nil}) = z\)</span> and <span
+class="math inline">\(B(\bar{l}, \mathsf{cons}(t(d),\mathsf{nil})) =
+\mathsf{cons}(s(d), z)\)</span> with one shared datum <span
+class="math inline">\(z\)</span>). Because the binary decoder produces
+an arbitrary finite term <span
+class="math inline">\(B(\bar{\xi},\zeta)\)</span> with no linearity or
+list-shape restriction, and ground data <span
+class="math inline">\(d\)</span> may contain <span
+class="math inline">\(\mathsf{cons}\)</span>, <span
+class="math inline">\(\mathsf{nil}\)</span>, or symbols outside <span
+class="math inline">\(\Sigma_0\)</span>, <code>app:interpolation</code>
+needs a self-contained converse proof for arbitrary <span
+class="math inline">\(B\)</span> and <span
+class="math inline">\(d\)</span> over any ambient signature <span
+class="math inline">\(\Sigma \supseteq \Sigma_0 \cup
+\{\mathsf{cons},\mathsf{nil}\}\)</span>.</li>
+</ol>
+<p><strong>Directed counting-algebra proof (matching
+<code>lean/JCA/Repeated/Counter.lean</code> and
+<code>Reverse.lean</code>).</strong> Let <span class="math inline">\(\pi
+\colon \mathcal{T}(\Sigma) \to \mathcal{T}(\Sigma_0)\)</span> preserve
+every symbol of <span class="math inline">\(\Sigma_0\)</span>, map <span
+class="math inline">\(\mathsf{cons}(u,v)\)</span> to <span
+class="math inline">\(\pi(v)\)</span>, and map <span
+class="math inline">\(\mathsf{nil}\)</span> and every symbol in <span
+class="math inline">\(\Sigma \setminus (\Sigma_0 \cup
+\{\mathsf{cons}\})\)</span> to <span class="math inline">\(c_0\)</span>.
+Then <span class="math inline">\(\pi(u[d]) = u[\pi(d)]\)</span> for
+every <span class="math inline">\(\Sigma_0\)</span>-term <span
+class="math inline">\(u\)</span>. Fix <span
+class="math inline">\(d\)</span> and set <span class="math inline">\(t_0
+:= \pi(t(d)) = t(\pi(d)) \in \mathcal{T}(\Sigma_0)\)</span>. Define a
+<span class="math inline">\(\Sigma\)</span>-algebra <span
+class="math inline">\(\mathfrak{D}\)</span> on <span
+class="math inline">\(\mathcal{T}(\Sigma_0) \times \mathbb{N}\)</span>
+by: - <span
+class="math inline">\(g^{\mathfrak{D}}((u_1,n_1),\ldots,(u_r,n_r)) =
+(g(u_1,\ldots,u_r), 0)\)</span> for <span class="math inline">\(g \in
+\Sigma_0\)</span>; - <span
+class="math inline">\(\mathsf{cons}^{\mathfrak{D}}((u,m),(v,n)) = (v,\,
+n + [u \not\to_R^* t_0])\)</span>; - <span
+class="math inline">\(\mathsf{nil}^{\mathfrak{D}} = (c_0, 0)\)</span>
+and <span class="math inline">\(h^{\mathfrak{D}}(\ldots) = (c_0,
+0)\)</span> for all <span class="math inline">\(h \in \Sigma \setminus
+(\Sigma_0 \cup \{\mathsf{cons}\})\)</span>.</p>
+<p>The first component of <span class="math inline">\(⟦ w
+⟧_{\mathfrak{D}}\)</span> is <span class="math inline">\(\pi(w)\)</span>
+for every <span class="math inline">\(w \in
+\mathcal{T}(\Sigma)\)</span>. Define the preorder <span
+class="math inline">\((u,m) \preceq (v,n)\)</span> iff <span
+class="math inline">\(u \to_R^* v\)</span> and <span
+class="math inline">\(m \le n\)</span>. - <em>Monotonicity:</em> Every
+<span class="math inline">\(g \in \Sigma_0\)</span> preserves <span
+class="math inline">\(\preceq\)</span> by congruence of <span
+class="math inline">\(\to_R^*\)</span> and <span class="math inline">\(0
+\le 0\)</span>. For <span class="math inline">\(\mathsf{cons}\)</span>,
+if <span class="math inline">\(u_1 \to_R^* u_2\)</span>, then <span
+class="math inline">\(u_2 \to_R^* t_0\)</span> implies <span
+class="math inline">\(u_1 \to_R^* t_0\)</span>, so <span
+class="math inline">\([u_1 \not\to_R^* t_0] \le [u_2 \not\to_R^*
+t_0]\)</span>; combined with <span class="math inline">\(v_1 \to_R^*
+v_2\)</span> and <span class="math inline">\(n_1 \le n_2\)</span>, <span
+class="math inline">\(\mathsf{cons}^{\mathfrak{D}}\)</span> preserves
+<span class="math inline">\(\preceq\)</span>. Both <span
+class="math inline">\(\mathsf{nil}\)</span> and foreign symbols are
+constant and preserve <span class="math inline">\(\preceq\)</span>. -
+<em>Argument pairs:</em> For each rule <span class="math inline">\(l_j
+\to r_j\)</span>, <span class="math inline">\(⟦ l_j ⟧_{\mathfrak{D}} =
+(l_j,0) \preceq (r_j,0) = ⟦ r_j ⟧_{\mathfrak{D}}\)</span>. For <span
+class="math inline">\(\zeta\)</span>, <span class="math inline">\(⟦
+\mathsf{cons}(t(d),\mathsf{nil}) ⟧_{\mathfrak{D}} = (c_0, 0 + [t_0
+\not\to_R^* t_0]) = (c_0, 0) = ⟦ \mathsf{nil} ⟧_{\mathfrak{D}}\)</span>.
+- <em>Arbitrary body <span class="math inline">\(B\)</span>:</em>
+Structural induction over any finite <span
+class="math inline">\(\Sigma\)</span>-term <span
+class="math inline">\(B(\bar{\xi},\zeta)\)</span> (allowing repeated or
+unused holes, nested <span class="math inline">\(\mathsf{cons}\)</span>,
+and foreign constructors) gives <span class="math inline">\(⟦ B(\bar{l},
+\mathsf{cons}(t(d),\mathsf{nil})) ⟧_{\mathfrak{D}} \preceq ⟦ B(\bar{r},
+\mathsf{nil}) ⟧_{\mathfrak{D}}\)</span>. - <em>Conclusion:</em> Writing
+<span class="math inline">\(⟦ B(\bar{r},\mathsf{nil}) ⟧_{\mathfrak{D}} =
+(v,n)\)</span>, equation (1) yields <span class="math inline">\((v,\, n
++ [s(\pi(d)) \not\to_R^* t_0]) \preceq (v,n)\)</span>, forcing <span
+class="math inline">\(s(\pi(d)) \to_R^* t(\pi(d))\)</span> with ground
+substitution <span class="math inline">\(\pi(d) \in
+\mathcal{T}(\Sigma_0)^r\)</span>.</p>
+<p><strong>All-mode binary decoder check and relation to Lean.</strong>
+In <code>app:interpolation</code>, <span
+class="math inline">\(\mathsf{nil}\)</span> is encoded by <span
+class="math inline">\(a\)</span>, the decoder default is <span
+class="math inline">\(\mathsf{nil}\)</span> in modes <span
+class="math inline">\(0\)</span> and <span class="math inline">\(m =
+k+1\)</span>, and <span class="math inline">\(r_j\)</span> in mode <span
+class="math inline">\(j\)</span> (<span class="math inline">\(1 \le j
+\le k\)</span>). Every slot value is <span
+class="math inline">\(a\)</span> or a complete macro (state <span
+class="math inline">\(0\)</span>). Checking each slot in every mode
+<span class="math inline">\(0 \le \mu \le m\)</span>: - <span
+class="math inline">\(I_j = (l_j^{[j]}, a)\)</span> decodes to <span
+class="math inline">\((l_j, r_j)\)</span> in mode <span
+class="math inline">\(j\)</span> and to the mode-<span
+class="math inline">\(\mu\)</span> default on both requests when <span
+class="math inline">\(\mu \neq j\)</span>. - <span
+class="math inline">\(O_j = (a, r_j^{[j]})\)</span> decodes to <span
+class="math inline">\(r_j\)</span> on both requests in mode <span
+class="math inline">\(j\)</span> and to the mode-<span
+class="math inline">\(\mu\)</span> default on both requests when <span
+class="math inline">\(\mu \neq j\)</span>. - <span
+class="math inline">\(T = (e(\mathsf{cons}(t(d&#39;),\mathsf{nil})),
+a)\)</span> decodes to <span
+class="math inline">\((\mathsf{cons}(t(d),\mathsf{nil}),
+\mathsf{nil})\)</span> in mode <span class="math inline">\(0\)</span>
+and to the mode-<span class="math inline">\(\mu\)</span> default on both
+requests when <span class="math inline">\(\mu &gt; 0\)</span>.</p>
+<p>By <code>lem:parser</code>, structural induction on any binary body
+<span class="math inline">\(y\)</span> recovers (1) for <span
+class="math inline">\(B := D_0^*(y)\)</span> and <span
+class="math inline">\(D_0(z) = B(\bar{r}, \mathsf{nil})\)</span>. Notice
+that <code>lean/JCA/Repeated/Reverse.lean</code>
+(<code>Rules.recover</code>, <code>Rules.encoded_iff</code>) evaluates
+binary bodies directly in <code>R.counter</code> without building an
+intermediate decoded body <span class="math inline">\(B\)</span>; both
+routes use the same directed counting invariant.</p>
+<p><strong>Boundary controls.</strong> - If <span
+class="math inline">\(\mathsf{cons} \in \Sigma_0\)</span>, <span
+class="math inline">\(\pi\)</span> fails to fix <span
+class="math inline">\(R\)</span>-terms. - Directionality: for the single
+rule <span class="math inline">\(a \to b\)</span>,
+<code>lean/JCA/Repeated/Checks.lean</code> (<code>forward</code>,
+<code>stationary</code>, <code>backward</code>,
+<code>backward_split</code>) confirms that <span class="math inline">\(a
+\to b\)</span> and <span class="math inline">\(a \to a\)</span> succeed
+while <span class="math inline">\(b \to a\)</span> fails (and splitting
+the repeated blank admits <span class="math inline">\(b \to a\)</span>).
+- Regression script
+<code>jca/agent-collab/round-17-three-branches.py</code> re-ran cleanly
+on 2026-12-14 (5,688 two-constant and 7,360 one-constant decoding
+identities across all modes and malformed bodies; reversed path accepted
+without scope guard and rejected with it). - Checked
+<code>jca/paper/sections/designated.tex</code> lines 1078 and 1506: line
+1078 cites <code>\cite[\S\S 3--4, Lemma~5]{GanzingerJV98}</code>
+alongside <code>TapeMachine.directed</code> and
+<code>Universal.source</code>. Because internal section/lemma numbers of
+<code>GanzingerJV98</code> are unconfirmed from primary full text in
+this audit, line 1078 is narrowed to <code>\cite{GanzingerJV98}</code>
+without altering the proof structure.</p>
+</section>
+<section
+id="two-rigid-equations-published-literature-vs.-leanjcafixedalias"
+class="level2">
+<h2>4. Two rigid equations: published literature
+vs. <code>lean/JCA/FixedAlias/</code></h2>
+<p>It is essential to separate four distinct questions: (i) two
+variables in SREU (undecidable with 4 rigid equations in
+<code>Veanes97</code>, 3 in <code>GurevichVeanes99</code>), (ii) two
+<em>directed</em> rigid reachability constraints or two occurrences of a
+second-order unknown (<code>GanzingerJV98</code>,
+<code>LevyVeanes00</code>), (iii) one rigid equation (decidable,
+NP-complete), and (iv) <strong>symmetric SREU with two rigid
+equations</strong>.</p>
+<ul>
+<li><strong>External literature.</strong> <code>GanzingerJV98</code> and
+<code>LevyVeanes00</code> left the decidability of SREU with two rigid
+equations open. Our bibliographic search across post-2000 publications
+found no published resolution of two-equation SREU. As issue #687 notes,
+an unsuccessful search never proves that a problem remains open in the
+literature.</li>
+<li><strong>Repository Lean proof (<code>lean/JCA/FixedAlias/</code> and
+<code>lean/JCA/RigidBits/</code>).</strong> Verified by reading (not
+executed on <code>minix-amd-linux</code>, which has no Lean;
+<code>lean/Audit.lean</code> imports <code>JCA</code> including
+<code>JCA.FixedAlias</code>, <code>JCA.RigidCode</code>,
+<code>JCA.TwoVars</code>, <code>JCA.Flow</code>, and checks that every
+safe declaration uses only <code>propext</code>,
+<code>Classical.choice</code>, and <code>Quot.sound</code>):
+<ul>
+<li><em>Exact problem (<code>FixedAlias.Ask</code> in
+<code>Fixed.lean</code>, <code>Syntax.lean</code>,
+<code>Marker.lean</code>, <code>Chains/Source.lean</code>):</em> Over
+the signature <span class="math inline">\(\{f/2, a/0\}\)</span>
+(<code>Data Unit</code>), with two variables <span
+class="math inline">\(x, y\)</span>, fixed closed binary trees <span
+class="math inline">\(K = f(\mathrm{index}\;0, a)\)</span> and <span
+class="math inline">\(G = f(\mathrm{index}\;1, a)\)</span>, fixed first
+hypothesis <code>aliasRule</code> <span class="math inline">\(=
+(f(f(a,a),a), a)\)</span>, and a finite ground hypothesis list <span
+class="math inline">\(R\)</span>: <span
+class="math display">\[f(f(a,a),a) \doteq a \vdash y \doteq f(x, x),
+\qquad R \vdash y \doteq f(K, f(G, x)),\]</span> where
+<code>Chains.Equates</code> is the least congruence on
+<code>Data Unit</code> generated by each row’s ground equations.</li>
+<li><em>Ambient signature:</em> By the signature retraction of §2 (with
+<span class="math inline">\(c_0 = a\)</span>), <code>Ask R</code> over
+<span class="math inline">\(\{f/2, a/0\}\)</span> is equivalent to
+solvability of the same two rigid equations over any ambient signature
+<span class="math inline">\(\Sigma \supseteq \{f/2, a/0\}\)</span> and
+over non-ground substitutions <span
+class="math inline">\(\mathcal{T}(\Sigma, V)\)</span>.</li>
+<li><em>Halting equivalence:</em> <code>FixedAlias.ask_iff</code> proves
+<code>Ask (list M qs as w) ↔︎ M.Halts w</code> for every deterministic
+Turing machine <code>M</code> with finite covers and decidable equality;
+<code>list_inj</code> proves injectivity of <code>list M qs as</code>,
+<code>stream_iff</code> (<code>Stream.lean</code>) puts the linear-size
+word encoding in the second goal, and <code>problem_iff</code> connects
+<code>Ask R</code> to <code>RigidCode.Yes (problem R)</code>
+(<code>System Bool Unit Bool</code>: 2 rigid equations, 1 constant, 1
+binary symbol, 2 variables).</li>
+<li><em>Bit-language reduction:</em> For every Turing-recognized binary
+language <code>L</code>, <code>RigidBits.Rules.universal</code>
+(<code>RuleLanguage.lean:83–86</code>) gives a code
+<code>c : Tiny.Code</code> consisting of four fixed bit strings
+(<code>front</code>, <code>back</code>, and two prefix-free letter
+blocks <code>block false</code>, <code>block true</code>, with exact
+inverse specification <code>Tiny.Code.decode_iff</code> in
+<code>Code.lean:99</code>) such that
+<code>Rules.Yes (c.apply w) ↔︎ L w</code> for every binary word
+<code>w</code>, where <code>Rules.encode_iff</code>
+(<code>Rules.lean:23</code>) equates <code>Rules.Yes (encode R)</code>
+with <code>Ask R</code>.</li>
+<li><em>Diagonal exclusion and external step:</em>
+<code>FixedAlias.no_list_decider</code> (<code>Fixed.lean</code>) and
+<code>RigidBits.Rules.no_decider</code> (<code>Rules.lean</code>)
+exclude any <code>Decider</code> satisfying
+<code>Turing.Diagonal.Decider.Decides</code>
+(<code>Turing/Decision.lean</code>), i.e., a Turing machine halting on
+every valid program code <code>p.encode</code> and reporting
+<code>Ask (reduce p)</code> (respectively <code>Yes (reduce p)</code>).
+As <code>FixedAlias/README.md</code> and <code>Turing/README.md</code>
+document, transferring this exclusion to a standalone decider on an
+independently chosen serialization of arbitrary target instances uses
+the standard external computability step (closure under effective
+preprocessing / Turing-computability of <code>reduce</code>), which is
+not mechanized inside Lean.</li>
+<li><em>Size threshold:</em> <code>FixedAlias.compare_iff</code>
+(<code>Small.lean</code>) proves that for goals <span
+class="math inline">\(y \doteq p(x)\)</span> and <span
+class="math inline">\(y \doteq q(x)\)</span> over <span
+class="math inline">\(\{f/2, a/0\}\)</span>, if every first-row
+hypothesis has fewer than 6 nodes across both sides, solvability is
+decidable (either all first-row hypotheses are syntactic identities,
+reducing to one-variable SREU, or one identifies <span
+class="math inline">\(f(a,a)\)</span> with <span
+class="math inline">\(a\)</span>, collapsing the first congruence).
+<code>aliasRule</code> has exactly 6 nodes (<code>minimal</code>).</li>
+</ul></li>
+</ul>
+<p>Because <code>FixedAlias</code> already proves ground-hypothesis SREU
+with two rigid equations undecidable (and both two-equation SREU and
+two-implication JCA are <span
+class="math inline">\(\Sigma^0_1\)</span>-complete), presenting
+two-equation SREU as an unresolved open problem in
+<code>intro.tex</code> and <code>conclusion.tex</code> is outdated. We
+update <code>intro.tex</code> and <code>rem:two-sreu</code> to
+distinguish the historical open status (<code>GanzingerJV98</code>,
+<code>LevyVeanes00</code>) from the local Lean result in
+<code>lean/JCA/FixedAlias/</code>, and remove item 3 from the
+open-problems list in <code>conclusion.tex</code>.</p>
+</section>
+<section
+id="extension-to-the-thesiss-numeric-sort-round-48-programs.md56-source.tex"
+class="level2">
+<h2>5. Extension to the thesis’s numeric sort
+(<code>round-48-programs.md:56</code>, <code>source.tex</code>)</h2>
+<p><code>jca/agent-collab/round-48-programs.md:56</code> remarks:
+<em>“The thesis has a second sort for numeric indices. A numeric term
+can occur in a type only below <span
+class="math inline">\(\mathrm{Num}\)</span>, which <span
+class="math inline">\(\pi\)</span> sends to <span
+class="math inline">\(a\)</span>. We have not checked the two-sorted
+case beyond this remark.”</em></p>
+<p>Checking the thesis directly (<code>doc/lukstafi-phd-thesis.tm</code>
+and <code>doc/lukstafi-phd-thesis.pdf</code>) reveals two points that
+remark omits:</p>
+<ol type="1">
+<li><strong>Multi-sorted constructors in Table 3.1
+(<code>TypeSyn</code>, printed/PDF p. 42).</strong> The abstract syntax
+of types is <span class="math display">\[\tau_{\mathrm{type}} ::=
+v_{\mathrm{type}} \mid \tau_{\mathrm{type}} \to \tau_{\mathrm{type}}
+\mid \varepsilon(\bar\tau) \mid
+\mathrm{Num}(\tau_{\mathrm{num}}),\]</span> where <span
+class="math inline">\(\bar\tau\)</span> ranges over both sorts (<span
+class="math inline">\(\tau ::= \tau_{\mathrm{type}} \mid
+\tau_{\mathrm{num}}\)</span>). A numeric term can therefore occur
+directly as an index argument of a multi-sorted datatype constructor
+<span class="math inline">\(\varepsilon(\bar\tau)\)</span> (such as
+<code>List(a, n)</code> or <code>Avl(a, m)</code>), not only below <span
+class="math inline">\(\mathrm{Num}\)</span>.</li>
+<li><strong>Numeric atoms in solutions (Definition 3.5,
+<code>SolTypInfer</code>, p. 50; Proposition 3.4, p. 50; Definition 4.1,
+p. 59).</strong> A solution <span class="math inline">\(\exists
+\bar\alpha_{\mathrm{res}}.\, F_{\mathrm{res}}\)</span> in the two-sorted
+model <span class="math inline">\(\mathcal{M}_{\mathrm{num}}\)</span> is
+a conjunction of type equations <span
+class="math inline">\(F_{\mathrm{type}}\)</span> and numeric atoms <span
+class="math inline">\(F_{\mathrm{num}}\)</span> (equations, inequalities
+<span class="math inline">\(\le\)</span>, <span
+class="math inline">\(\min\)</span>, <span
+class="math inline">\(\max\)</span> over linear arithmetic terms <span
+class="math inline">\(\tau_{\mathrm{num}}\)</span>). Its ground-type set
+is therefore a <em>constrained</em> pattern rather than an unconstrained
+Herbrand tuple pattern <span
+class="math inline">\(\operatorname{Inst}(P)\)</span>, and distinct case
+witnesses <span class="math inline">\(\theta_1, \theta_2\)</span> need
+not share the same numeric assignment. Moreover, erasing <span
+class="math inline">\(\mathrm{Num}\)</span> before replaying is unsound:
+<span class="math inline">\(\mathrm{Num}(0) \neq
+\mathrm{Num}(1)\)</span> collapse to the same constant <span
+class="math inline">\(a\)</span> under <span
+class="math inline">\(\pi\)</span>, so no step may infer original
+equality from projected equality.</li>
+</ol>
+<p><strong>Narrow hardness transfer for <code>cor:typing</code> on hard
+instances <span class="math inline">\(I_R\)</span> of
+<code>prop:binary</code>.</strong> Let <span
+class="math inline">\(I_R\)</span> be the two-implication instance over
+<span class="math inline">\(\{f/2, a/0\}\)</span> produced by
+<code>prop:binary</code> for a two-chained ground-hypothesis SREU system
+<span class="math inline">\(R\)</span>, and let <span
+class="math inline">\(\mathit{pgm}(I_R)\)</span> be its two-case match
+in <code>prop:translation</code>. All symbols declared by <span
+class="math inline">\(\mathit{pgm}(I_R)\)</span> (<span
+class="math inline">\(f, a, T, E_1, E_2, R\)</span>) take only <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-arguments, <span
+class="math inline">\(\mathit{pgm}(I_R)\)</span> contains no numeric
+expressions or guards, and every variable in the normal-form prefix
+<span class="math inline">\(\mathcal{Q} = \exists
+\delta_1\delta_2\bar{\alpha}&#39;_1\bar{\alpha}&#39;_2\,\forall
+\bar{\alpha}_1\bar{\beta}_1\bar{\alpha}_2\bar{\beta}_2\,\exists
+\bar{\gamma}_1\bar{\gamma}_2\)</span> has sort <span
+class="math inline">\(s_{\mathrm{type}}\)</span>.</p>
+<ul>
+<li><em>Forward (<span class="math inline">\(R\)</span> solvable <span
+class="math inline">\(\implies\)</span> <span
+class="math inline">\(\mathit{pgm}(I_R)\)</span> has a solution in <span
+class="math inline">\(\mathcal{M}_{\mathrm{num}}\)</span>):</em> By
+<code>prop:binary</code> and <code>prop:translation</code>, <span
+class="math inline">\(\mathit{pgm}(I_R)\)</span> has a pure-type
+solution <span class="math inline">\(F_{\mathrm{res}}\)</span> over
+<span class="math inline">\(\Sigma^+\)</span> with no numeric variables
+or atoms. By <code>lem:pattern</code> and <code>rem:extension</code>,
+its relevance MGU holds over every signature extending <span
+class="math inline">\(\{f,a\}\)</span> (including <span
+class="math inline">\(\mathcal{M}_{\mathrm{num}}\)</span>’s <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-carrier), its witnesses
+remain valid in <span
+class="math inline">\(\mathcal{M}_{\mathrm{num}}\)</span>, and grounding
+the parameters of <span class="math inline">\(P\)</span> to <span
+class="math inline">\(a\)</span> satisfies Definition 3.5’s validity
+condition <span class="math inline">\(\mathcal{M}_{\mathrm{num}} \models
+\mathcal{Q}.\, F_{\mathrm{res}}[\bar\alpha_{\mathrm{res}} := \bar
+t]\)</span>.</li>
+<li><em>Converse (<span class="math inline">\(\mathit{pgm}(I_R)\)</span>
+has a solution <span class="math inline">\(\exists
+\bar\alpha_{\mathrm{res}}.\, F_{\mathrm{res}}\)</span> in <span
+class="math inline">\(\mathcal{M}_{\mathrm{num}}\)</span> <span
+class="math inline">\(\implies\)</span> <span
+class="math inline">\(R\)</span> solvable):</em> Split <span
+class="math inline">\(F_{\mathrm{res}} = F_{\mathrm{type}} \land
+F_{\mathrm{num}}\)</span>.
+<ol type="1">
+<li><em>Symbolic unification of <span
+class="math inline">\(F_{\mathrm{type}}\)</span> with alien numeric
+subterms:</em> Treating every maximal <span
+class="math inline">\(s_{\mathrm{num}}\)</span>-subterm (under <span
+class="math inline">\(\mathrm{Num}\)</span> or under any multi-sorted
+constructor <span class="math inline">\(\varepsilon\)</span>) as an
+alien leaf (as in thesis §4.2 and
+<code>lean/JCA/Thesis/Scan.lean</code>, <code>Solve.lean</code>), unify
+<span class="math inline">\(F_{\mathrm{type}}\)</span> to obtain an
+idempotent substitution <span class="math inline">\(v \mapsto
+P_v\)</span> on <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-variables (with
+residual <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-parameters <span
+class="math inline">\(B_{\mathrm{type}}\)</span>) and a finite set <span
+class="math inline">\(E_{\mathrm{num}}\)</span> of induced numeric
+equalities. Put <span class="math inline">\(F&#39;_{\mathrm{num}} :=
+F_{\mathrm{num}} \land E_{\mathrm{num}}\)</span>. Because <span
+class="math inline">\(F&#39;_{\mathrm{num}}\)</span> mentions only <span
+class="math inline">\(s_{\mathrm{num}}\)</span>-variables <span
+class="math inline">\(B_{\mathrm{num}}\)</span>, a pair <span
+class="math inline">\((\theta, \nu)\)</span> on <span
+class="math inline">\((B_{\mathrm{type}}, B_{\mathrm{num}})\)</span>
+extends to a model of <span
+class="math inline">\(F_{\mathrm{res}}\)</span> iff <span
+class="math inline">\(\nu \models F&#39;_{\mathrm{num}}\)</span>; <span
+class="math inline">\(B_{\mathrm{type}}\)</span> is completely
+independent of <span
+class="math inline">\(F&#39;_{\mathrm{num}}\)</span>.</li>
+<li><em>Prefix independence:</em> Validity <span
+class="math inline">\(\mathcal{M}_{\mathrm{num}} \models \mathcal{Q}.\,
+F_{\mathrm{res}}[\bar\alpha_{\mathrm{res}} := \bar t]\)</span> implies
+<span class="math inline">\(\mathcal{M}_{\mathrm{num}} \models
+\mathcal{Q}.\, \exists \bar\alpha_{\mathrm{res}}.\,
+F_{\mathrm{res}}\)</span>. In Table 3.1, no <span
+class="math inline">\(s_{\mathrm{num}}\)</span>-term can mention an
+<span class="math inline">\(s_{\mathrm{type}}\)</span>-variable, and the
+<span class="math inline">\(s_{\mathrm{type}}\)</span>-carrier has at
+least two elements (<span class="math inline">\(a, f(a,a)\)</span>).
+Hence every universal <span class="math inline">\(u \in
+\{\bar{\alpha}_1,\bar{\beta}_1,\bar{\alpha}_2,\bar{\beta}_2\}\)</span>
+maps to a distinct bare <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-parameter <span
+class="math inline">\(p_u\)</span> absent from <span
+class="math inline">\(P_{\delta_1}\)</span> and from <span
+class="math inline">\(F&#39;_{\mathrm{num}}\)</span>. Entailment of
+<span class="math inline">\(\delta_1 \doteq
+T(\bar{\alpha}&#39;_1)\)</span> forces <span
+class="math inline">\(P_{\delta_1} = T(P_I)\)</span> for a tuple <span
+class="math inline">\(P_I\)</span> of <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-terms over <span
+class="math inline">\(B_{\mathrm{type}} \setminus \{p_u\}\)</span> and
+alien <span class="math inline">\(s_{\mathrm{num}}\)</span>-subterms
+over <span class="math inline">\(B_{\mathrm{num}}\)</span>.</li>
+<li><em>Relevance and consistency for <span
+class="math inline">\(I_R\)</span>:</em> Consistency of the two cases
+gives ground models <span
+class="math inline">\((\theta_1,\nu_1)\)</span> and <span
+class="math inline">\((\theta_2,\nu_2)\)</span> of <span
+class="math inline">\(F_{\mathrm{res}}\)</span> (so <span
+class="math inline">\(\nu_1,\nu_2 \models
+F&#39;_{\mathrm{num}}\)</span>) whose <span
+class="math inline">\(P_I\)</span>-evaluations <span
+class="math inline">\(g_1, g_2\)</span> satisfy <span
+class="math inline">\(D_1, D_2\)</span>. Conversely, for any <span
+class="math inline">\((\theta,\nu)\)</span> with <span
+class="math inline">\(\nu \models F&#39;_{\mathrm{num}}\)</span> such
+that <span class="math inline">\(g = P_I[\theta,\nu]\)</span> satisfies
+<span class="math inline">\(D_i\)</span>, setting the free parameters
+<span class="math inline">\(p_u\)</span> (<span class="math inline">\(u
+\in \{\bar{\alpha}_i,\bar{\beta}_i\}\)</span>) to witness the premise of
+case <span class="math inline">\(i\)</span> extends <span
+class="math inline">\((\theta,\nu)\)</span> to a model of <span
+class="math inline">\(F_{\mathrm{res}}\)</span> plus that premise, so
+relevance of <span class="math inline">\(F_{\mathrm{res}}\)</span>
+forces <span class="math inline">\(g\)</span> to satisfy <span
+class="math inline">\(C_i\)</span>.</li>
+<li><em>Slot exclusion before fixing <span
+class="math inline">\(\nu\)</span>:</em> Applying <code>lem:slots</code>
+to <span class="math inline">\((P_I, g_1, g_2)\)</span>, each slot
+coordinate takes <span class="math inline">\(a\)</span> in one row and
+an <span class="math inline">\(f\)</span>-rooted tree in the other, so
+its <span class="math inline">\(P_I\)</span>-term cannot have any
+constructor root (neither <span class="math inline">\(f, a,
+\mathrm{Num}\)</span>, nor any <span
+class="math inline">\(\varepsilon\)</span>) and must be a bare <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-parameter. Distinct
+slots differ in <span class="math inline">\(g_1\)</span> or <span
+class="math inline">\(g_2\)</span> and therefore have distinct <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-parameters. Tree size
+on <span class="math inline">\(s_{\mathrm{type}}\)</span>-nodes
+(counting each maximal <span
+class="math inline">\(s_{\mathrm{num}}\)</span>-subterm as a leaf of
+size <span class="math inline">\(1\)</span>) excludes every slot
+parameter of <span class="math inline">\(i\)</span> from the protected
+coordinates of <span class="math inline">\(i\)</span>.</li>
+<li><em>Single numeric valuation and replay before projection:</em> Fix
+one numeric valuation <span class="math inline">\(\nu := \nu_1 \models
+F&#39;_{\mathrm{num}}\)</span> (even if <span
+class="math inline">\(\nu_1 \neq \nu_2\)</span>) and ground to <span
+class="math inline">\(a\)</span> every non-slot parameter of <span
+class="math inline">\(B_{\mathrm{type}}\)</span> other than the
+universal case parameters <span class="math inline">\(\{p_u : u \in
+\{\bar{\alpha}_1,\bar{\beta}_1,\bar{\alpha}_2,\bar{\beta}_2\}\}\)</span>
+(in particular, every non-slot parameter occurring in <span
+class="math inline">\(P_I\)</span>). The resulting pattern <span
+class="math inline">\(P&#39;\)</span> depends only on the free <span
+class="math inline">\(s_{\mathrm{type}}\)</span> slot parameters while
+keeping the universal case parameters free; for any slot assignment
+making <span class="math inline">\(g = P&#39;[\theta]\)</span> satisfy
+<span class="math inline">\(D_\rho\)</span>, setting the case-<span
+class="math inline">\(\rho\)</span> parameters <span
+class="math inline">\(p_{\bar{\alpha}_\rho},
+p_{\bar{\beta}_\rho}\)</span> to witness the premise of case <span
+class="math inline">\(\rho\)</span> (and the other row’s case parameters
+to <span class="math inline">\(a\)</span>) extends <span
+class="math inline">\((\theta, \nu)\)</span> to a model of <span
+class="math inline">\(F_{\mathrm{res}}\)</span>, so relevance from Step
+3 holds for every instance of <span
+class="math inline">\(P&#39;\)</span>. Replaying both rows in chain
+order constructs two instances <span class="math inline">\(\sigma_1,
+\sigma_2\)</span> of <span class="math inline">\(P&#39;\)</span>
+satisfying <span class="math inline">\(D_1, D_2\)</span> and hence <span
+class="math inline">\(C_1, C_2\)</span>.</li>
+<li><em>Projection <span class="math inline">\(\pi\)</span>:</em> Now
+define <span class="math inline">\(\pi \colon
+\mathcal{T}_{\mathrm{type}} \to \mathcal{T}(\{f,a\})\)</span> keeping
+<span class="math inline">\(s_{\mathrm{type}}\)</span>-variables, <span
+class="math inline">\(f\)</span>, and <span
+class="math inline">\(a\)</span>, and mapping every term with any other
+root (including <span class="math inline">\(\to\)</span>, <span
+class="math inline">\(T\)</span>, <span
+class="math inline">\(E_1\)</span>, <span
+class="math inline">\(E_2\)</span>, <span
+class="math inline">\(R\)</span>, <span
+class="math inline">\(\mathrm{Num}(\tau_{\mathrm{num}})\)</span>, and
+every multi-sorted constructor <span
+class="math inline">\(\varepsilon(\bar\tau) \notin \{f,a\}\)</span>) to
+<span class="math inline">\(a\)</span>. Because <span
+class="math inline">\(f\)</span> and <span
+class="math inline">\(a\)</span> take only <span
+class="math inline">\(s_{\mathrm{type}}\)</span>-arguments, <span
+class="math inline">\(\pi\)</span> commutes with substitution for the
+slot parameters and fixes the terms of <span
+class="math inline">\(I_R\)</span>. Applying <span
+class="math inline">\(\pi\)</span> to <span
+class="math inline">\(P&#39;\)</span>, <span
+class="math inline">\(\sigma_1\)</span>, and <span
+class="math inline">\(\sigma_2\)</span> yields a binary pattern and two
+replayed instances over <span class="math inline">\(\{f,a\}\)</span>
+satisfying both premises and conclusions (using only that equal terms
+have equal images under <span class="math inline">\(\pi\)</span>), from
+which <code>app:binary</code> recovers a solution of <span
+class="math inline">\(R\)</span>.</li>
+</ol></li>
+</ul>
+<p><strong>Scope boundary.</strong> This proof establishes
+<code>cor:typing</code> in the thesis’s two-sorted language <span
+class="math inline">\(\mathrm{MMG}(\mathrm{num})\)</span> for the hard
+instances <span class="math inline">\(I_R\)</span> of
+<code>prop:binary</code>. It does <strong>not</strong> extend
+<code>prop:translation</code>’s pattern characterization to arbitrary
+two-implication instances <span class="math inline">\(I\)</span>,
+because <span class="math inline">\(F_{\mathrm{num}}\)</span> can impose
+inequalities (e.g. <span class="math inline">\(0 \le n \le 1\)</span>)
+restricting alien numeric subterms inside <span
+class="math inline">\(T(P)\)</span> beyond unconstrained equational
+patterns. Accordingly, <code>prop:translation</code> stays explicitly
+scoped to the single-sorted language of <code>prelim.tex</code>, and
+<code>source.tex</code> records this narrow transfer to <span
+class="math inline">\(\mathrm{MMG}(\mathrm{num})\)</span> for
+<code>cor:typing</code>.</p>
+</section>
+</article>
+<script src="/assets/theme-toggle.js"></script>
+</body>
+</html>

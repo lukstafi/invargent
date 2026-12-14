@@ -395,8 +395,12 @@ def main():
     parser.add_argument('--timeout', type=int, default=120,
                         help='seconds allowed for one program')
     parser.add_argument('--save', type=Path, help='write the programs to this directory')
+    parser.add_argument('--save-annotated', action='store_true',
+                        help='also save <name>_annot.gadt when a known answer is available')
     parser.add_argument('--only', help='run the instances whose name contains this text')
     args = parser.parse_args()
+    if args.save_annotated and args.save is None:
+        parser.error('--save-annotated requires --save')
     for name, rows, expect, answer, names in instances():
         if args.only and args.only not in name:
             continue
@@ -407,6 +411,9 @@ def main():
         if args.save:
             args.save.mkdir(parents=True, exist_ok=True)
             (args.save / f'{name}.gadt').write_text(program.source(), encoding='utf-8')
+            if args.save_annotated and answer is not None:
+                annotated = program.source(program.pattern_of(answer))
+                (args.save / f'{name}_annot.gadt').write_text(annotated, encoding='utf-8')
         if args.compiler:
             replay(str(Path(args.compiler).resolve()), name, program, expect, answer,
                    args.timeout)

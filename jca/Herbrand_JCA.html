@@ -361,7 +361,8 @@ The translation writes the unifiers of the two premises into the result
 indices of two constructors. Whether index terms of bounded depth
 restore decidability is open. <a
 href="agent-collab/round-48-programs.html">Translation, proof and
-replay</a></p></li>
+replay</a> · <a href="agent-collab/round-50-sources-audit.html">FSCD
+source audit and thesis conventions</a></p></li>
 </ol>
 </section>
 <section id="november-23" class="level2">
@@ -479,7 +480,9 @@ href="agent-collab/thesis-review-61.html#synthesis">Termination of the
 precision search</a> · <a
 href="agent-collab/thesis-review-61.html#prefix">Choosing a finite guard
 prefix</a> · <a href="agent-collab/thesis-review-61.html#replay">Native
-replay</a></p>
+replay</a> · <a
+href="agent-collab/thesis-review-61-62-controls.html">Inference and
+checker controls</a></p>
 <p><strong>Which whole caller families have one polyhedral
 typing?</strong> For required fields that preserve a common quadratic
 metric while expanding a slack coordinate, there is a decision in every
@@ -496,8 +499,9 @@ href="agent-collab/thesis-review-62.html#finite">Computing the
 zero-slack face</a> · <a
 href="agent-collab/thesis-review-62.html#frame">Recognizing affine
 fields</a> · <a
-href="agent-collab/thesis-review-62.html#native">Compiler
-examples</a></p>
+href="agent-collab/thesis-review-62.html#native">Compiler examples</a> ·
+<a href="agent-collab/thesis-review-61-62-controls.html">Inference and
+checker controls</a></p>
 <p><strong>What happens if a field can preserve or reverse
 slack?</strong> A neutral rotation can rule out a polyhedral typing even
 at a safe point with slack 20. InvarGenT infers the whole typable axis
@@ -510,8 +514,9 @@ href="agent-collab/thesis-review-63.html#neutral">Neutral fields</a> ·
 classification</a> · <a
 href="agent-collab/thesis-review-63.html#recognition">Affine
 recognition</a> · <a
-href="agent-collab/thesis-review-63.html#compiler">Compiler
-checks</a></p>
+href="agent-collab/thesis-review-63.html#compiler">Compiler checks</a> ·
+<a href="agent-collab/thesis-review-63-64-completion.html">Gain
+classification and neutral saturation</a></p>
 <p><strong>Is it decidable whether one affine recursive field can type a
 specified family of callers?</strong> Yes, for arbitrary rational affine
 updates and closed rational polyhedral guards and callers. Each guard
@@ -523,7 +528,9 @@ undecidability. <a
 href="agent-collab/thesis-review-65.html#realization">Decision and
 witness construction</a> · <a
 href="agent-collab/thesis-review-65.html#margin">Safe caller with no
-polyhedral typing</a></p>
+polyhedral typing</a> · <a
+href="agent-collab/thesis-review-65-polyhedron.html">Polyhedron
+construction and independent check</a></p>
 <p><strong>How much do fresh private openings save?</strong> A two-index
 caller written in binary requires exponentially many public facets. A
 single affine update on all private witnesses still needs exponentially
@@ -545,8 +552,9 @@ conjunction reaches one after five layers. <a
 href="agent-collab/thesis-review-64.html#test">Greatest-type test</a> ·
 <a href="agent-collab/thesis-review-64.html#unfolding">Raw unfolding and
 the missing sign</a> · <a
-href="agent-collab/thesis-review-64.html#example">Five-layer
-example</a></p>
+href="agent-collab/thesis-review-64.html#example">Five-layer example</a>
+· <a href="agent-collab/thesis-review-63-64-completion.html">Certified
+greatest-type tests</a></p>
 <p><strong>Can every safe caller have a typing while the public guard
 iteration runs forever?</strong> Yes. For any number of orthogonal
 recursive fields with expanding slack on <span
@@ -742,10 +750,9 @@ href="agent-collab/thesis-review-43.html#operator">Producer update</a> ·
 <a href="agent-collab/thesis-review-43.html#limits">Two limits</a> · <a
 href="agent-collab/thesis-review-43.html#closed">Least closed
 invariant</a> · <a
-href="agent-collab/thesis-review-43.html#compiler">InvarGenT
-example</a> · <a
-href="agent-collab/thesis-review-43-guarded.html">Guarded non-inductive
-companion</a></p>
+href="agent-collab/thesis-review-43.html#compiler">InvarGenT example</a>
+· <a href="agent-collab/thesis-review-43-guarded.html">Guarded
+non-inductive companion</a></p>
 <p><strong>Which parameters keep a caller inequality inductive?</strong>
 Give each rational input one specified key, and let the base supplier
 return the input. Suppose every recursive supplier is available at each
@@ -838,8 +845,10 @@ href="agent-collab/thesis-review-41.html#fixed">Fixed-input theorem</a>
 · <a href="agent-collab/thesis-review-41.html#uniform">Uniform bound</a>
 · <a href="agent-collab/thesis-review-41.html#jump">Compact
 counterexample</a> · <a
-href="agent-collab/thesis-review-41.html#native">Native guard
-repair</a></p>
+href="agent-collab/thesis-review-41.html#native">Native guard repair</a>
+· <a
+href="agent-collab/thesis-review-41-denominator.html">Denominator-clearing
+control</a></p>
 <p>For a single opening, InvarGenT now infers a conditional choice when
 both the width and guard depend on the inputs. With <span
 class="math inline">\(m\)</span> forbidden bands in arbitrary order,

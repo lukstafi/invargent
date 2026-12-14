@@ -11,6 +11,10 @@ if [[ ! -f "$site_dir/assets/tufte.html5" ]]; then
   echo "error: no website checkout at $site_dir; set SITE_DIR" >&2
   exit 1
 fi
+if [[ ! -f "$site_dir/scripts/og_meta.py" ]]; then
+  echo "error: missing $site_dir/scripts/og_meta.py (set SITE_DIR to the website checkout; default: $repo_dir/../lukstafi.github.io)" >&2
+  exit 1
+fi
 
 input_md="${1:-$repo_dir/jca/Herbrand_JCA.md}"
 output_html="${2:-$repo_dir/jca/Herbrand_JCA.html}"
