@@ -294,6 +294,11 @@ build_html \
   "A complete combination theorem and the convergence of predicate inference"
 
 build_html \
+  "$collab_dir/thesis-review-2-correspondence.md" \
+  "$collab_dir/thesis-review-2-correspondence.html" \
+  "Theorem 4.5R against JCA/Thesis: line-by-line correspondence and compatibility proofs"
+
+build_html \
   "$collab_dir/thesis-review-3.md" \
   "$collab_dir/thesis-review-3.html" \
   "When the induction jump drops an inductive postcondition"

@@ -474,7 +474,9 @@ The original Theorem 4.5 has a [counterexample with two live branches](../jca/ag
 [Theorem 4.5R](../jca/agent-collab/thesis-review-2.md#L23) keeps the
 type equations and their shared witnesses while checking the side
 conditions. [The combination proof](JCA/Thesis/README.md) treats both
-type-carrier cases. The exhaustive stream assumes a covering source
+type-carrier cases, and the [Review 2 correspondence note](../jca/agent-collab/thesis-review-2-correspondence.md)
+maps §1 line by line against `JCA/Thesis` and [`Review2.lean`](JCA/Thesis/Review2.lean).
+The exhaustive stream assumes a covering source
 of written candidates and sound, covering side enumerators. There is
 also an executable checker for finite side models.
 
