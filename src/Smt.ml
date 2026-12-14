@@ -71,16 +71,23 @@ let numeric_var v =
   if var_sort v = Int_sort && not !int_mode then "(to_real " ^ var_sym v ^ ")"
   else var_sym v
 
-let rec num_term = function
-  | NumDefs.Cst (j, k) -> rat j k
-  | NumDefs.Lin (j, k, v) ->
-    if j = k then numeric_var v else "(* " ^ rat j k ^ " " ^ numeric_var v ^ ")"
-  | NumDefs.Add [] -> rat 0 1
-  | NumDefs.Add [t] -> num_term t
-  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map num_term ts) ^ ")"
-  | NumDefs.Mul [] -> rat 1 1
-  | NumDefs.Mul [t] -> num_term t
-  | NumDefs.Mul ts -> "(* " ^ String.concat " " (List.map num_term ts) ^ ")"
+let rec structural_term ~zero ~one ~cst ~lin = function
+  | NumDefs.Cst (j, k) -> cst j k
+  | NumDefs.Lin (j, k, v) -> lin j k v
+  | NumDefs.Add [] -> zero
+  | NumDefs.Add [t] -> structural_term ~zero ~one ~cst ~lin t
+  | NumDefs.Add ts ->
+    "(+ " ^ String.concat " " (List.map (structural_term ~zero ~one ~cst ~lin) ts) ^ ")"
+  | NumDefs.Mul [] -> one
+  | NumDefs.Mul [t] -> structural_term ~zero ~one ~cst ~lin t
+  | NumDefs.Mul ts ->
+    "(* " ^ String.concat " " (List.map (structural_term ~zero ~one ~cst ~lin) ts) ^ ")"
+
+let num_term t =
+  structural_term ~zero:(rat 0 1) ~one:(rat 1 1) ~cst:rat
+    ~lin:(fun j k v ->
+        if j = k then numeric_var v else "(* " ^ rat j k ^ " " ^ numeric_var v ^ ")")
+    t
 
 let ord_const_sym name = "|OC_" ^ escape name ^ "|"
 
@@ -183,10 +190,10 @@ let multiplier ts =
 
 let integral t = NumDefs.integer_summands t || Num.(multiplier [t] =/ num_of_int 1)
 
-(* An OCaml integer in SMT-LIB, handling [min_int] without negating it. *)
-let int_of_int j =
-  let s = string_of_int j in
-  if j < 0 then "(- " ^ String.sub s 1 (String.length s - 1) ^ ")" else s
+(* An integer, in SMT-LIB. *)
+let int_lit x =
+  let s = Num.string_of_num (Num.abs_num x) in
+  if Num.sign_num x < 0 then "(- " ^ s ^ ")" else s
 
 let rec has_mul = function
   | NumDefs.Mul _ -> true
@@ -195,23 +202,16 @@ let rec has_mul = function
 
 (* Structural [Int] term for inputs certified by [NumDefs.integer_summands],
    keeping products factored instead of expanding through [poly_of_term]. *)
-let rec struct_int_term = function
-  | NumDefs.Cst (j, 1) -> int_of_int j
-  | NumDefs.Lin (0, 1, _) -> "0"
-  | NumDefs.Lin (1, 1, v) -> var_sym v
-  | NumDefs.Lin (j, 1, v) -> "(* " ^ int_of_int j ^ " " ^ var_sym v ^ ")"
-  | NumDefs.Add [] -> "0"
-  | NumDefs.Add [t] -> struct_int_term t
-  | NumDefs.Add ts -> "(+ " ^ String.concat " " (List.map struct_int_term ts) ^ ")"
-  | NumDefs.Mul [] -> "1"
-  | NumDefs.Mul [t] -> struct_int_term t
-  | NumDefs.Mul ts -> "(* " ^ String.concat " " (List.map struct_int_term ts) ^ ")"
-  | NumDefs.Cst _ | NumDefs.Lin _ -> assert false
-
-(* An integer, in SMT-LIB. *)
-let int_lit x =
-  let s = Num.string_of_num (Num.abs_num x) in
-  if Num.sign_num x < 0 then "(- " ^ s ^ ")" else s
+let struct_int_term t =
+  structural_term ~zero:"0" ~one:"1"
+    ~cst:(fun j k ->
+        if k = 1 then int_lit (Num.num_of_int j) else assert false)
+    ~lin:(fun j k v ->
+        if k <> 1 then assert false
+        else if j = 0 then "0"
+        else if j = 1 then var_sym v
+        else "(* " ^ int_lit (Num.num_of_int j) ^ " " ^ var_sym v ^ ")")
+    t
 
 (* The polynomial multiplied by [m], whose coefficients are then integers. *)
 let scaled_poly m (mons, cst) =

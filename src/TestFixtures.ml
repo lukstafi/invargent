@@ -43,27 +43,42 @@ let reached_during f =
       let res = f () in
       res, Strategy.reached ())
 
+(** Build source-text binders and product
+    [(p1_0 + ... + p1_{n-1}) * (p2_0 + ... + p2_{n-1})], returning
+    [(vs1, vs2, binders, product)]. *)
+let make_prod_source p1 p2 n =
+  let vs1 = List.init n (Printf.sprintf "%s%d" p1)
+  and vs2 = List.init n (Printf.sprintf "%s%d" p2) in
+  vs1, vs2,
+  String.concat ", " (vs1 @ vs2),
+  Printf.sprintf "(%s) * (%s)" (String.concat " + " vs1) (String.concat " + " vs2)
+
+(** Build an integer product AST
+    [(p1_0 + ... + p1_{n-1}) * (p2_0 + ... + p2_{n-1})], returning
+    [(vs1, vs2, term)]. *)
+let make_int_prod_term p1 p2 n =
+  let open Defs in
+  let vs1 = List.init n (fun i -> VNam (Int_sort, Printf.sprintf "%s%d" p1 i))
+  and vs2 = List.init n (fun j -> VNam (Int_sort, Printf.sprintf "%s%d" p2 j)) in
+  vs1, vs2,
+  NumDefs.Mul [
+    NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs1);
+    NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs2);
+  ]
+
 (** Each 46 × 46 index fits by itself. Comparing the two disjoint products
     exceeds the 4,096-monomial cap. *)
 let oversized_invariant_pair lc2 =
   let open Defs in
   let open Terms in
-  let make_int_prod_term p1 p2 n =
-    let vs1 = List.init n (fun i -> VNam (Int_sort, Printf.sprintf "%s%d" p1 i))
-    and vs2 = List.init n (fun j -> VNam (Int_sort, Printf.sprintf "%s%d" p2 j)) in
-    vs1 @ vs2,
-    NumDefs.Mul [
-      NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs1);
-      NumDefs.Add (List.map (fun v -> NumDefs.Lin (1, 1, v)) vs2);
-    ] in
-  let inv_vs1, inv_p1 = make_int_prod_term "n" "m" 46 in
-  let inv_vs2, inv_p2 = make_int_prod_term "k" "l" 46 in
+  let inv_vs1a, inv_vs1b, inv_p1 = make_int_prod_term "n" "m" 46 in
+  let inv_vs2a, inv_vs2b, inv_p2 = make_int_prod_term "k" "l" 46 in
   let pair_cns = CNam "Pair" in
   [
     ITypConstr (None, pair_cns, [Int_sort; Int_sort], dummy_loc);
     (* The impossible premise clears the single-index bounds so invariant
        derivation reaches the comparison of the two products. *)
-    IValConstr (None, CNam "MkPair", inv_vs1 @ inv_vs2,
+    IValConstr (None, CNam "MkPair", inv_vs1a @ inv_vs1b @ inv_vs2a @ inv_vs2b,
                 [A (Num_atom (NumDefs.Leq (NumDefs.Cst (1, 1), NumDefs.Cst (0, 1), lc2)))],
                 [], pair_cns,
                 [Alien (Num_term inv_p1); Alien (Num_term inv_p2)],

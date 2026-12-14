@@ -1747,14 +1747,8 @@ let at_zero = f 0
         assert_answer_fails "strengthened flexible f (1 <= n)" (strengthen_f_guard 1 flex_annot));
 
     "#545: Horn locates NumDefs.Projection_limit Expansion at the item without touching output file" >:: (fun () ->
-        let make_prod p1 p2 n =
-          let vs1 = List.init n (Printf.sprintf "%s%d" p1)
-          and vs2 = List.init n (Printf.sprintf "%s%d" p2) in
-          vs1, vs2,
-          String.concat ", " (vs1 @ vs2),
-          Printf.sprintf "(%s) * (%s)" (String.concat " + " vs1) (String.concat " + " vs2) in
-        let _, _, rat_vars, rat_prod = make_prod "x" "y" 65 in
-        let ns, ms, int_vars, int_prod = make_prod "n" "m" 65 in
+        let _, _, rat_vars, rat_prod = TestFixtures.make_prod_source "x" "y" 65 in
+        let ns, ms, int_vars, int_prod = TestFixtures.make_prod_source "n" "m" 65 in
         let expected name =
           NumDefs.solver_size_limit_msg NumDefs.Expansion ^ " in the definition of " ^ name in
         let assert_located label name line f =
