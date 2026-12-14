@@ -1265,10 +1265,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let acc = List.fold_left add_id [] direct in
     let acc = List.fold_left (fun a (_, hs) -> List.fold_left add_id a hs) acc per_arm in
     List.fold_left add_id acc crossed in
-  let wrap_arg_scope ?(seq_scope = false) known_ids arg =
+  let wrap_arg_scope ?(scope_kind = Ordinary_scope) known_ids arg =
     match arg.oe_kind with
     | Oe_cns _ | Oe_abort | Oe_hole _ -> arg
-    | _ -> mk_oe (Oe_arg_scope (known_ids, seq_scope, arg)) in
+    | _ -> mk_oe (Oe_arg_scope (known_ids, scope_kind, arg)) in
   let wrap_attach_parts direct per_arm crossed oe =
     if direct = [] && per_arm = [] && crossed = [] then oe
     else begin
@@ -1544,10 +1544,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
               (* Non-operator saturated unshadowed [e1; e2] with no syntactic
                  targets carries no precondition; lowering to [Oe_seq] avoids
                  treating [builtin_progseq] as an opaque callee while keeping
-                 [Oe_arg_scope] frames ([seq_scope = true]) that allow only
-                 eligible unattached guard holes ([hole_seq_eligible]). *)
-              mk_oe (Oe_seq ([head; wrap_arg_scope ~seq_scope:true [] a1],
-                             Some (wrap_arg_scope ~seq_scope:true [] oe2)))
+                 [Oe_arg_scope] frames ([Seq_discard_scope] on [a1],
+                 [Seq_tail_scope] on [oe2]) that allow only eligible unattached
+                 guard holes in unused-result position. *)
+              mk_oe (Oe_seq ([head; wrap_arg_scope ~scope_kind:Seq_discard_scope [] a1],
+                             Some (wrap_arg_scope ~scope_kind:Seq_tail_scope [] oe2)))
             else
               finish_app (mk_oe (Oe_app (oe1, oe2))) direct per_arm crossed
           | _ ->

@@ -128,6 +128,11 @@ end) = struct
      skips collection for unavailable holes and reuses independent inner
      attachments while retracing an enclosing collection. It skips unchanged
      reverse-sibling walks in [Oe_seq]/[Oe_bag]/[Oe_app]. *)
+  type arg_scope_kind =
+    | Ordinary_scope
+    | Seq_discard_scope
+    | Seq_tail_scope
+
   type obs_step =
     | Step_arm of int * int
     | Step_refut_let of int
@@ -164,7 +169,7 @@ end) = struct
     | Oe_attach of hole_observation list
         * (obs_step list * hole_observation list) list
         * hole_observation list * obs_expr
-    | Oe_arg_scope of int list * bool * obs_expr
+    | Oe_arg_scope of int list * arg_scope_kind * obs_expr
 
   type obs_val =
     | Ov_none
@@ -961,7 +966,7 @@ end) = struct
         with_tainted_cache ~result_unused allowed env oe (fun allowed ->
             let env', branched, second_branched, before_branch, first_branch =
               List.fold_left (fun (env_cur, br, br2, prev, first_br) e ->
-                  let _, b = walk ~result_unused:true allowed env_cur e in
+                  let _, b = walk ~result_unused:false allowed env_cur e in
                   let prev, first_br, br2 =
                     if br then (prev, first_br, br2 || b)
                     else if b then (prev, Some e, false)
@@ -974,7 +979,7 @@ end) = struct
               if elems <> [] then
                 match Lazy.force tainted_opt with
                 | Some tainted ->
-                  List.iter (fun e -> ignore (walk_sub ~result_unused:true allowed tainted e)) elems
+                  List.iter (fun e -> ignore (walk_sub ~result_unused:false allowed tainted e)) elems
                 | None -> () in
             if branched then begin
               let to_rewalk =
@@ -1116,11 +1121,16 @@ end) = struct
                       Hashtbl.remove scoped_covered key)
                     !added_covered)
               (fun () -> walk ~result_unused allowed env inner))
-      | Oe_arg_scope (known_ids, is_seq_scope, inner) ->
+      | Oe_arg_scope (known_ids, scope_kind, inner) ->
+        let is_seq_scope = scope_kind <> Ordinary_scope in
+        let inner_unused =
+          match scope_kind with
+          | Seq_discard_scope -> true
+          | Ordinary_scope | Seq_tail_scope -> result_unused in
         let saved = !active_arg_frames in
         active_arg_frames := (known_ids, is_seq_scope, Hashtbl.create 8) :: saved;
         Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
-            walk ~result_unused allowed env inner)
+            walk ~result_unused:inner_unused allowed env inner)
       | Oe_app (e1, e2) ->
         let v1, b1 = walk ~result_unused:false allowed env e1 in
         let env2 = if b1 then taint_caller_dep env else env in
