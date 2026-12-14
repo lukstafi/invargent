@@ -350,23 +350,25 @@ let rec abd_branches (ctx : NumEnv.ctx) ~on_joint_stop ?(discard_dead = true)
       let n = List.fold_left (fun n cases -> n + List.length cases) 0 brs in
       let pairs = max_guard_cases * (max_guard_cases - 1) in
       if n <= max_guard_cases then List.concat brs
-      else if n > pairs then []
       else
-        (* Spend at most n checks removing guards whose linear goals
-           follow from their own premises. They add nothing to any case
-           implying those premises. Each remaining guard costs n-1 checks.
-           If only unconditional goals fit, they can still rule out arms.
-           Omitted guards stay in the ordinary validation set. *)
-        let useful (_, _, eqs, ineqs, _, (eqn, ineqn, _, _)) =
-          try not (guard_implies eqs ineqs eqn ineqn)
-          with Projection_limit _ -> true in
-        let fits gs = List.compare_length_with gs ((pairs - n) / (n - 1)) <= 0 in
-        let guards = concat_map (List.filter useful) brs in
-        if fits guards then guards
+        let max_guards = (pairs - n) / (n - 1) in
+        if max_guards <= 0 then []
         else
-          let guards = List.filter (fun (_, _, _, _, premise, _) ->
-              premise = ([], [])) guards in
-          if fits guards then guards else [] in
+          (* Spend at most n checks removing guards whose linear goals
+             follow from their own premises. They add nothing to any case
+             implying those premises. Each remaining guard costs n-1 checks.
+             If only unconditional goals fit, they can still rule out arms.
+             Omitted guards stay in the ordinary validation set. *)
+          let useful (_, _, eqs, ineqs, _, (eqn, ineqn, _, _)) =
+            try not (guard_implies eqs ineqs eqn ineqn)
+            with Projection_limit _ -> true in
+          let fits gs = List.compare_length_with gs max_guards <= 0 in
+          let guards = concat_map (List.filter useful) brs in
+          if fits guards then guards
+          else
+            let guards = List.filter (fun (_, _, _, _, premise, _) ->
+                premise = ([], [])) guards in
+            if fits guards then guards else [] in
   let discarded = ref [] in
   let brs = concat_map
       (fun obrs ->
