@@ -969,9 +969,9 @@ def analyze_attempt(attempt: dict, declared_datatypes: set[str]) -> dict:
                 max(max(type_term_depth(l), type_term_depth(r)) for l, r in type_eqs)
             )
             mgu = unify_type_eqs(type_eqs)
-            if mgu:
+            if mgu is not None:
                 unified_term_depths.append(
-                    max(type_term_depth(t) for t in mgu.values())
+                    max((type_term_depth(t) for t in mgu.values()), default=0)
                 )
                 idx_ds = []
                 for t in mgu.values():
@@ -1049,6 +1049,7 @@ def build_e2_record(
     scope: str,
     corpus_rev: str,
     shape_branches: list[dict] | None = None,
+    negative_branches: list[dict] | None = None,
 ) -> dict:
     """Build one versioned E2 JSONL record with shared term DAG, canonical
     local variable IDs, ranked signature, and explicit eligibility verdict."""
@@ -1056,6 +1057,7 @@ def build_e2_record(
         raise ValueError(f"invalid E2 scope {scope!r}")
 
     shape_branches = list(shape_branches or [])
+    negative_branches = list(negative_branches or [])
     if scope == "definition":
         rec_id = f"{program}::item{item['ordinal']}:{item['name']}::def"
     elif scope == "one_conditional_with_shape":
@@ -1070,6 +1072,9 @@ def build_e2_record(
     for sbr in shape_branches:
         all_atoms_in_record.extend(sbr["prem"])
         all_atoms_in_record.extend(sbr["concl"])
+    for nbr in negative_branches:
+        all_atoms_in_record.extend(nbr["prem"])
+        all_atoms_in_record.extend(nbr["concl"])
     used_var_ids = (
         set().union(*(atom_vars(a) for a in all_atoms_in_record))
         if all_atoms_in_record
@@ -1235,9 +1240,42 @@ def build_e2_record(
             return node_intern[key]
         raise ValueError(f"unknown term kind {k!r}")
 
-    def split_atoms(atoms: list[dict]) -> tuple[list[dict], list[dict]]:
+    def remap_non_eq_atom(a: dict) -> dict:
+        """Remap all nested terms and variables in a non-equation atom into the
+        instance-local node/variable namespace."""
+        k = a["k"]
+        if k == "cfalse":
+            return {"k": "cfalse"}
+        if k == "pred_u":
+            return {"k": "pred_u", "id": a["id"], "arg": intern_term(a["arg"])}
+        if k == "pred_b":
+            return {
+                "k": "pred_b",
+                "id": a["id"],
+                "arg": intern_term(a["arg"]),
+                "param": intern_term(a["param"]),
+            }
+        if k == "notex":
+            return {"k": "notex", "arg": intern_term(a["arg"])}
+        if k == "rettype":
+            return {
+                "k": "rettype",
+                "lhs": intern_term(a["lhs"]),
+                "rhs": intern_term(a["rhs"]),
+            }
+        if k == "alien_atom":
+            return {
+                "k": "alien_atom",
+                "sort": a["sort"],
+                "vars": sorted(orig_to_local[v] for v in a["vars"]),
+                "text": a["text"],
+            }
+        raise ValueError(f"unknown non-equation atom kind {k!r}")
+
+    def split_atoms(atoms: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
         eqs = []
-        non_eqs = []
+        raw_non_eqs = []
+        remapped_non_eqs = []
         for a in atoms:
             if a["k"] == "eqty":
                 eqs.append(
@@ -1249,21 +1287,42 @@ def build_e2_record(
                     }
                 )
             else:
-                non_eqs.append(a)
-        return eqs, non_eqs
+                raw_non_eqs.append(a)
+                remapped_non_eqs.append(remap_non_eq_atom(a))
+        return eqs, raw_non_eqs, remapped_non_eqs
 
-    prem_eqs, prem_non_eqs = split_atoms(branch["prem"])
-    concl_eqs, concl_non_eqs = split_atoms(branch["concl"])
+    prem_eqs, prem_raw_non_eqs, prem_non_eqs = split_atoms(branch["prem"])
+    concl_eqs, concl_raw_non_eqs, concl_non_eqs = split_atoms(branch["concl"])
     shape_eqs: list[dict] = []
+    shape_raw_prem_non_eqs: list[dict] = []
+    shape_raw_concl_non_eqs: list[dict] = []
     shape_prem_non_eqs: list[dict] = []
     shape_concl_non_eqs: list[dict] = []
     for sbr in shape_branches:
-        sp_eqs, sp_non = split_atoms(sbr["prem"])
-        sc_eqs, sc_non = split_atoms(sbr["concl"])
+        sp_eqs, sp_raw, sp_non = split_atoms(sbr["prem"])
+        sc_eqs, sc_raw, sc_non = split_atoms(sbr["concl"])
         shape_eqs.extend(sp_eqs)
         shape_eqs.extend(sc_eqs)
+        shape_raw_prem_non_eqs.extend(sp_raw)
+        shape_raw_concl_non_eqs.extend(sc_raw)
         shape_prem_non_eqs.extend(sp_non)
         shape_concl_non_eqs.extend(sc_non)
+
+    exported_negative_branches: list[dict] = []
+    for nbr in negative_branches:
+        np_eqs, _, np_non = split_atoms(nbr["prem"])
+        nc_eqs, _, nc_non = split_atoms(nbr["concl"])
+        exported_negative_branches.append(
+            {
+                "branch_index": nbr["index"],
+                "premise_equations": np_eqs,
+                "conclusion_equations": nc_eqs,
+                "non_equation_atoms": {
+                    "prem": np_non,
+                    "concl": nc_non,
+                },
+            }
+        )
 
     # Eligibility check against def:jcaqp / prop:certificate / lean/JCA/Decision.
     reasons_strict: list[str] = []
@@ -1312,8 +1371,8 @@ def build_e2_record(
             add_both("empty_conclusion_branch")
 
     # Classify non-equation atoms in premise, conclusion, and any shape branches.
-    prem_pred_u_atoms = [a for a in prem_non_eqs if a["k"] == "pred_u"]
-    for a in prem_non_eqs + shape_prem_non_eqs:
+    prem_pred_u_atoms = [a for a in prem_raw_non_eqs if a["k"] == "pred_u"]
+    for a in prem_raw_non_eqs + shape_raw_prem_non_eqs:
         k = a["k"]
         if k == "alien_atom":
             add_both("alien_atom")
@@ -1334,7 +1393,7 @@ def build_e2_record(
     if len(prem_pred_u_atoms) > 1:
         add_both("multiple_premise_predvaru")
 
-    for a in concl_non_eqs + shape_concl_non_eqs:
+    for a in concl_raw_non_eqs + shape_raw_concl_non_eqs:
         k = a["k"]
         if k == "alien_atom":
             add_both("alien_atom")
@@ -1392,6 +1451,7 @@ def build_e2_record(
         "premise_equations": prem_eqs,
         "conclusion_equations": concl_eqs,
         "unconditional_shape_equations": shape_eqs,
+        "negative_branches": exported_negative_branches,
         "non_equation_atoms": {
             "prem": prem_non_eqs,
             "concl": concl_non_eqs,
@@ -1444,7 +1504,7 @@ def validate_e2_record(rec: dict) -> list[str]:
                 if not (0 <= v < n_vars):
                     errors.append(f"node {idx}: dangling alien var {v}")
 
-    # Verify equation endpoints.
+    # Verify equation endpoints and remapped non-equation atoms.
     for side_name in (
         "premise_equations",
         "conclusion_equations",
@@ -1453,6 +1513,49 @@ def validate_e2_record(rec: dict) -> list[str]:
         for eq in rec.get(side_name, []):
             if not (0 <= eq["lhs"] < n_nodes) or not (0 <= eq["rhs"] < n_nodes):
                 errors.append(f"{side_name}: dangling endpoint {eq}")
+
+    def check_non_eq_atom(where: str, a: dict) -> None:
+        k = a["k"]
+        if k == "cfalse":
+            return
+        if k in ("pred_u", "notex"):
+            if not isinstance(a["arg"], int) or not (0 <= a["arg"] < n_nodes):
+                errors.append(f"{where}: dangling node {a}")
+        elif k == "pred_b":
+            if (
+                not isinstance(a["arg"], int)
+                or not (0 <= a["arg"] < n_nodes)
+                or not isinstance(a["param"], int)
+                or not (0 <= a["param"] < n_nodes)
+            ):
+                errors.append(f"{where}: dangling pred_b node {a}")
+        elif k == "rettype":
+            if (
+                not isinstance(a["lhs"], int)
+                or not (0 <= a["lhs"] < n_nodes)
+                or not isinstance(a["rhs"], int)
+                or not (0 <= a["rhs"] < n_nodes)
+            ):
+                errors.append(f"{where}: dangling rettype node {a}")
+        elif k == "alien_atom":
+            for v in a["vars"]:
+                if not isinstance(v, int) or not (0 <= v < n_vars):
+                    errors.append(f"{where}: dangling alien_atom var {a}")
+        else:
+            errors.append(f"{where}: unknown non-equation atom kind {k!r}")
+
+    for bucket, atoms in rec.get("non_equation_atoms", {}).items():
+        for a in atoms:
+            check_non_eq_atom(f"non_equation_atoms.{bucket}", a)
+
+    for idx, nbr in enumerate(rec.get("negative_branches", [])):
+        for side_name in ("premise_equations", "conclusion_equations"):
+            for eq in nbr.get(side_name, []):
+                if not (0 <= eq["lhs"] < n_nodes) or not (0 <= eq["rhs"] < n_nodes):
+                    errors.append(f"negative_branches[{idx}].{side_name}: dangling endpoint {eq}")
+        for bucket, atoms in nbr.get("non_equation_atoms", {}).items():
+            for a in atoms:
+                check_non_eq_atom(f"negative_branches[{idx}].{bucket}", a)
 
     # Verify prefix binders reference valid local vars and no eligible record has unbound vars.
     bound_seen: set[int] = set()
@@ -1759,6 +1862,11 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
             for br in fa["pre_simplify_branches"]
             if classify_branch(br) == "counted_positive"
         ]
+        neg_brs = [
+            br
+            for br in fa["pre_simplify_branches"]
+            if classify_branch(br) == "cfalse"
+        ]
         if bc["counted_positive"] == 1:
             rec = build_e2_record(
                 program=name,
@@ -1770,6 +1878,7 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
                 branch=counted_pos[0],
                 scope="definition",
                 corpus_rev=corpus_rev,
+                negative_branches=neg_brs,
             )
             errs = validate_e2_record(rec)
             if errs:
@@ -1790,6 +1899,7 @@ def summarize_program_result(run_rec: dict, *, corpus_rev: str) -> tuple[dict, l
                     scope="one_conditional_with_shape",
                     corpus_rev=corpus_rev,
                     shape_branches=shape_brs,
+                    negative_branches=neg_brs,
                 )
                 errs = validate_e2_record(rec)
                 if errs:
@@ -2211,8 +2321,10 @@ CSV_FIELDS = [
 ]
 
 
-def verify_corpus_pin(manifest_path: Path, corpus_rev: str) -> str:
-    """Verify bench/programs.tsv matches the pinned Git blob at corpus_rev."""
+def verify_corpus_pin(
+    manifest_path: Path, corpus_rev: str, rows: list[dict]
+) -> str:
+    """Verify bench/programs.tsv and every selected fixture match their Git blobs at corpus_rev."""
     blob = git_output(
         ["rev-parse", f"{corpus_rev}:bench/programs.tsv"]
     ).strip()
@@ -2220,6 +2332,28 @@ def verify_corpus_pin(manifest_path: Path, corpus_rev: str) -> str:
     if blob != current_blob:
         raise RuntimeError(
             f"manifest blob mismatch: worktree {current_blob} != {corpus_rev} {blob}"
+        )
+    tree_out = git_output(["ls-tree", f"{corpus_rev}:examples/"])
+    pinned_blobs: dict[str, str] = {}
+    for line in tree_out.splitlines():
+        if not line.strip():
+            continue
+        meta, fname = line.split("\t", 1)
+        if fname.endswith(".gadt"):
+            pinned_blobs[fname[:-5]] = meta.split()[2]
+    mismatches: list[str] = []
+    for r in rows:
+        name = r["program"]
+        expected = pinned_blobs.get(name)
+        actual = git_output(["hash-object", str(r["gadt_path"])]).strip()
+        if expected is None:
+            mismatches.append(f"{name}: absent at {corpus_rev}")
+        elif actual != expected:
+            mismatches.append(f"{name}: {actual} != {expected}")
+    if mismatches:
+        raise RuntimeError(
+            f"fixture blob mismatch against {corpus_rev}: "
+            + "; ".join(mismatches[:10])
         )
     return blob
 
@@ -2245,7 +2379,7 @@ def run_corpus(args: argparse.Namespace) -> dict:
         rows = [r for r in rows if r["program"] in wanted]
 
     manifest_blob = (
-        verify_corpus_pin(manifest_path, args.corpus_rev)
+        verify_corpus_pin(manifest_path, args.corpus_rev, rows)
         if args.verify_pin
         else git_output(["hash-object", str(manifest_path)]).strip()
     )

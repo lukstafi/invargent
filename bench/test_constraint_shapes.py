@@ -8,6 +8,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -48,10 +49,93 @@ def run_probe_on_source(name: str, source: str, flags: list[str] | None = None) 
         )
 
 
+def _has_git_commit(rev: str) -> bool:
+    try:
+        repo = cs.git_repo_root(ROOT)
+        proc = subprocess.run(
+            ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+            cwd=str(repo),
+            capture_output=True,
+            check=False,
+        )
+        return proc.returncode == 0
+    except OSError:
+        return False
+
+
 class HistoricalAndManifestTests(unittest.TestCase):
-    def test_historical_counts_match_git(self) -> None:
-        rows = cs.load_validated_manifest()
-        hist = cs.compute_historical_comparison(rows)
+    def test_historical_counts_synthetic_repo(self) -> None:
+        """Self-contained Git comparison test that runs even in shallow CI checkouts."""
+        with tempfile.TemporaryDirectory(prefix="test_e1_git_") as td:
+            repo = Path(td)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+
+            def git(*args: str) -> str:
+                p = subprocess.run(
+                    ["git", *args],
+                    cwd=str(repo),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return p.stdout.strip()
+
+            git("init")
+            (repo / "examples").mkdir()
+            (repo / "bench").mkdir()
+            (repo / "examples" / "keep.gadt").write_text("let a = 1\n", encoding="utf-8")
+            (repo / "examples" / "edit.gadt").write_text("let b = 1\n", encoding="utf-8")
+            (repo / "examples" / "drop.gadt").write_text("let c = 1\n", encoding="utf-8")
+            (repo / "bench" / "programs.tsv").write_text(
+                "keep\tgadt\t\t\nedit\tgadt\t-full_annot\t\n", encoding="utf-8"
+            )
+            git("add", ".")
+            git("commit", "-m", "hist")
+            hist_rev = git("rev-parse", "HEAD")
+
+            (repo / "examples" / "edit.gadt").write_text("let b = 2\n", encoding="utf-8")
+            (repo / "examples" / "added.gadt").write_text("let d = 1\n", encoding="utf-8")
+            (repo / "bench" / "programs.tsv").write_text(
+                "keep\tgadt\t\t\t\nedit\tgadt\t\t\t\nadded\tsprint\t\t\t\n",
+                encoding="utf-8",
+            )
+            git("add", ".")
+            git("commit", "-m", "curr")
+            curr_rev = git("rev-parse", "HEAD")
+
+            rows = cs.load_validated_manifest(
+                repo / "bench" / "programs.tsv", repo / "examples"
+            )
+            hist = cs.compute_historical_comparison(
+                rows, historical_rev=hist_rev, corpus_rev=curr_rev, repo_root=repo
+            )
+            c = hist["counts"]
+            self.assertEqual(c["historical_example_sources"], 3)
+            self.assertEqual(c["historical_manifest_entries"], 2)
+            self.assertEqual(c["current_manifest_entries"], 3)
+            self.assertEqual(c["common_historical_sources_and_current_manifest"], 2)
+            self.assertEqual(c["historical_sources_outside_current_manifest"], 1)
+            self.assertEqual(c["current_manifest_absent_from_historical_sources"], 1)
+            self.assertEqual(c["common_names_with_changed_source_blobs"], 1)
+            self.assertEqual(c["historical_manifest_entries_with_changed_flags"], 1)
+            self.assertEqual(c["historical_sources_without_historical_manifest_flags"], 1)
+
+    def test_historical_counts_match_git_or_published(self) -> None:
+        if _has_git_commit(cs.HISTORICAL_REV) and _has_git_commit(cs.PINNED_CORPUS_REV):
+            rows = cs.load_validated_manifest()
+            hist = cs.compute_historical_comparison(rows)
+        else:
+            pub = cs.DEFAULT_OUT_DIR / "historical_comparison.json"
+            if not pub.is_file():
+                self.skipTest("shallow checkout without historical_comparison.json")
+            hist = json.loads(pub.read_text(encoding="utf-8"))
         c = hist["counts"]
         self.assertEqual(c["historical_example_sources"], 244)
         self.assertEqual(c["historical_manifest_entries"], 221)
@@ -66,6 +150,20 @@ class HistoricalAndManifestTests(unittest.TestCase):
         self.assertNotEqual(
             c["historical_manifest_entries"], c["historical_example_sources"]
         )
+
+    def test_fixture_blob_pin_rejects_modified_fixture(self) -> None:
+        if not _has_git_commit(cs.PINNED_CORPUS_REV):
+            self.skipTest("shallow checkout lacks pinned corpus commit")
+        rows = cs.load_validated_manifest()
+        first = dict(rows[0])
+        with tempfile.TemporaryDirectory(prefix="test_e1_pin_") as td:
+            tampered = Path(td) / f"{first['program']}.gadt"
+            tampered.write_bytes(first["gadt_path"].read_bytes() + b"\n(* tampered *)\n")
+            first["gadt_path"] = tampered
+            with self.assertRaises(RuntimeError):
+                cs.verify_corpus_pin(
+                    BENCH_DIR / "programs.tsv", cs.PINNED_CORPUS_REV, [first]
+                )
 
     def test_manifest_fail_closed_controls(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test_e1_manifest_") as td:
@@ -227,8 +325,15 @@ class HandCalculationTests(unittest.TestCase):
             e2_a[0]["unsupported_reasons_strict"], ["premise_predvaru_anchor"]
         )
         self.assertEqual(e2_a[0]["unsupported_reasons_after_anchor_strip"], [])
+        # Verify pred_u arg was remapped into instance-local term_graph node IDs.
+        prem_pred_u = [
+            a for a in e2_a[0]["non_equation_atoms"]["prem"] if a["k"] == "pred_u"
+        ]
+        self.assertEqual(len(prem_pred_u), 1)
+        arg_node = e2_a[0]["term_graph"][prem_pred_u[0]["arg"]]
+        self.assertEqual(arg_node["k"], "var")
+        self.assertTrue(e2_a[0]["vars"][arg_node["var"]]["is_outer_anchor"])
         self.assertEqual(cs.validate_e2_record(e2_a[0]), [])
-
 
         # 3. Single-case GADT match -> 1 conditional + 1 unconditional shape branch -> one_conditional_with_shape.
         src_cond = (
@@ -250,6 +355,17 @@ class HandCalculationTests(unittest.TestCase):
             ["unconditional_shape_branch"],
         )
         self.assertEqual(cs.validate_e2_record(e2_c[0]), [])
+
+        # 4. Negative CFalse branch obligations are preserved in negative_branches.
+        src_lh = (ROOT / "examples" / "list_head.gadt").read_text(encoding="utf-8")
+        rec_lh = run_probe_on_source("list_head", src_lh)
+        self.assertEqual(rec_lh["parity"]["status"], "exact_match")
+        _, e2_lh, _ = cs.summarize_program_result(rec_lh, corpus_rev=cs.PINNED_CORPUS_REV)
+        self.assertEqual(len(e2_lh), 1)
+        self.assertIn("negative_cfalse_branch", e2_lh[0]["unsupported_reasons_after_anchor_strip"])
+        self.assertEqual(len(e2_lh[0]["negative_branches"]), 1)
+        self.assertGreaterEqual(len(e2_lh[0]["negative_branches"][0]["premise_equations"]), 1)
+        self.assertEqual(cs.validate_e2_record(e2_lh[0]), [])
 
 
 class NegativeControlsTests(unittest.TestCase):
@@ -466,6 +582,57 @@ class NegativeControlsTests(unittest.TestCase):
         bad["term_graph"] = [{"id": 0, "k": "var", "var": 0}]
         bad["conclusion_equations"] = [{"lhs": 0, "rhs": 0}]
         self.assertTrue(cs.validate_e2_record(bad))
+
+        # Unremapped / dangling non-equation atom node rejected
+        bad = copy.deepcopy(valid)
+        bad["non_equation_atoms"] = {
+            "prem": [{"k": "pred_u", "id": 1, "arg": {"k": "var", "v": 0}}]
+        }
+        self.assertTrue(cs.validate_e2_record(bad))
+
+    def test_reflexive_premise_mgu_is_counted_as_unifiable(self) -> None:
+        att = {
+            "vars": [
+                {"id": 0, "kind": "VNam", "raw": "a", "sort": "type", "label": "a"},
+            ],
+            "prefix": [{"quant": "exists", "vars": [0]}],
+            "rigid_params": [],
+            "has_written_contract": False,
+            "written_pred_id": None,
+            "new_ex_types": [],
+            "allow_dead": False,
+            "check_only_count": 0,
+            "normalize_error": None,
+            "pre_simplify_branches": [
+                {
+                    "index": 0,
+                    "prem": [
+                        {
+                            "k": "eqty",
+                            "lhs_sort": "type",
+                            "rhs_sort": "type",
+                            "lhs": {"k": "var", "v": 0},
+                            "rhs": {"k": "var", "v": 0},
+                        }
+                    ],
+                    "concl": [
+                        {
+                            "k": "eqty",
+                            "lhs_sort": "type",
+                            "rhs_sort": "type",
+                            "lhs": {"k": "var", "v": 0},
+                            "rhs": {"k": "var", "v": 0},
+                        }
+                    ],
+                }
+            ],
+            "pre_simplify_summary": None,
+            "post_simplify_branch_count": 1,
+            "post_simplify_summary": None,
+        }
+        ana = cs.analyze_attempt(att, set())
+        self.assertEqual(ana["raw_prem_type_eq_depths"], [0])
+        self.assertEqual(ana["unified_prem_term_depths"], [0])
 
 
 class CompilerParitySpotTests(unittest.TestCase):
