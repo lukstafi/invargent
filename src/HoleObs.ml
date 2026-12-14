@@ -90,13 +90,14 @@ end) = struct
   (* Lightweight evaluation graph built alongside constraint generation when
      holes are present (#470, #543, #675).
      - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
-       non-operator saturated unshadowed sequencing ([e1; e2], which lowers to
-       [Oe_seq] in [Infer] without pushing [Oe_arg_scope] because
-       [builtin_progseq] carries no precondition), tail-position unconditional
-       first guards, lexical (non-caller-dependent) closures (including captured
-       known scalars), per-arm replay into non-shadowed match arm bodies and
-       refutable [let] bodies for lexical holes inside those bodies (one arm at
-       a time, keyed by structural branch path), and direct calls to constrained
+       non-operator saturated unshadowed sequencing ([e1; e2]) whose operands
+       hold no syntactic attachment targets (which lowers to [Oe_seq] in [Infer]
+       without pushing an empty [Oe_arg_scope] frame because [builtin_progseq]
+       carries no precondition), tail-position unconditional first guards,
+       lexical (non-caller-dependent) closures (including captured known
+       scalars), per-arm replay into non-shadowed match arm bodies and refutable
+       [let] bodies for lexical holes inside those bodies (one arm at a time,
+       keyed by structural branch path), and direct calls to constrained
        functions with first-order arguments. An unshadowed built-in [Integer] or
        [Bool] parameter can receive an [Ov_unknown] or [Ov_hole] argument.
        Collection also accepts the target hole itself when it has a single
@@ -113,7 +114,7 @@ end) = struct
        during collection, bare constrained functions ([Ov_cns_ref]) invoked
        outside the attachment that emitted their constraints, holes reached
        through invoked local closures inside [App] or non-tuple [Cons] arguments
-       ([Oe_arg_scope], including shadowed, partially applied, or
+       ([Oe_arg_scope], including shadowed, partially applied, direct-target, or
        operator-position [(e1; f) x] [builtin_progseq]; recovering arbitrary
        calls would need a value domain), and step-budget exhaustion.
      Closures, recursive definitions, and ambiguous sets are hash-consed.

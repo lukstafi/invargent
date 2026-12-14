@@ -1518,28 +1518,32 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
               gamma (Fun (ta, t)) e1 in
           fn, aux gamma ta e2 in
       let oe =
-        match is_progseq, oe1.oe_kind with
-        | true, Oe_app (head, a1) ->
-          (* Non-operator unshadowed [e1; e2] carries no precondition; lowering
-             it to [Oe_seq] avoids pushing an [Oe_arg_scope] frame while keeping
-             the head's type-link constraint for any enclosing attachment.
-             Operator-position [(e1; f) x] keeps the fail-closed [App] cutoff so
-             remaining spine arguments cannot bypass attachment targets returned
-             through the sequence. *)
-          mk_oe (Oe_seq ([head; a1], Some oe2))
-        | _ ->
-          let oe = mk_oe (Oe_app (oe1, oe2)) in
-          if holes <> None && not in_app_spine then
-            let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
+        if holes <> None && not in_app_spine then
+          let finish_app oe direct per_arm crossed =
             let known_ids = known_target_ids direct per_arm crossed in
             let rec wrap_spine_args e =
               match e.oe_kind with
               | Oe_app (f, a) ->
                 { e with oe_kind = Oe_app (wrap_spine_args f, wrap_arg_scope known_ids a) }
               | _ -> e in
-            let oe = wrap_spine_args oe in
-            wrap_attach_parts direct per_arm crossed oe
-          else oe in
+            wrap_attach_parts direct per_arm crossed (wrap_spine_args oe) in
+          match is_progseq, oe1.oe_kind with
+          | true, Oe_app (head, a1) ->
+            let direct, per_arm, crossed = split_arg_list [a1; oe2] in
+            if direct = [] && per_arm = [] && crossed = [] then
+              (* Non-operator unshadowed [e1; e2] with no syntactic attachment
+                 targets in either operand carries no precondition; lowering it
+                 to [Oe_seq] omits the empty [Oe_arg_scope] frames while
+                 keeping the original [App] cutoff for direct operand holes and
+                 operator-position [(e1; f) x]. *)
+              mk_oe (Oe_seq ([head; a1], Some oe2))
+            else
+              finish_app (mk_oe (Oe_app (oe1, oe2))) direct per_arm crossed
+          | _ ->
+            let oe = mk_oe (Oe_app (oe1, oe2)) in
+            let direct, per_arm, crossed = split_arg_list (spine_args [] oe) in
+            finish_app oe direct per_arm crossed
+        else mk_oe (Oe_app (oe1, oe2)) in
       let notex =
         (* Let a split request on an existential scrutinee reach [hole_reports]
            so it can explain that the package must be opened with [let] first;

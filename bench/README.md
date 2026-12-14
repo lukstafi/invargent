@@ -61,7 +61,7 @@ An index-only report gives a condition without a source edit. A failed `else` ch
 
 An `unavailable` site's `unavailable_reason` column carries the hole report's explanation as a JSON string. The field is empty on other rows. The `# unavailable reasons` line counts sites by exact explanation.
 
-On `minix-amd-linux`, after #675 lowered non-operator unshadowed `;` sequencing to `Oe_seq` (on base `0014e1ea`), 237 of 250 originals passed. Inference failed on 12 and one was untranslated. Of the 237, 114 had a numeric guard. Relative to #668's recount at `ed198cef` (`8a4d241a`), `liquid_bsearch2_harder4` moved from `inference_failed` to `accepted` (already at base `0014e1ea`), adding one `eif` site (`failed`). On the 287 shared sites, #675 changed 57: 55 of 58 invoked-local-closure sites left that group (48 to `failed`, 4 to `no_guard_needed`, 1 to `undecided`, and 2 to `unresolved branch`), and 2 direct `;` sites in `liquid_queen_simpler` left `unresolved branch` (1 to `failed` and 1 to `else_failed`).
+On `minix-amd-linux`, after #675 lowered target-free non-operator unshadowed `;` sequencing to `Oe_seq` (on base `0014e1ea`), 237 of 250 originals passed. Inference failed on 12 and one was untranslated. Of the 237, 114 had a numeric guard. Relative to #668's recount at `ed198cef` (`8a4d241a`), `liquid_bsearch2_harder4` moved from `inference_failed` to `accepted` (already at base `0014e1ea`), adding one `eif` site (`failed`). On the 287 shared sites, #675 changed 55, all from the 58-site invoked-local-closure group: 48 to `failed`, 4 to `no_guard_needed`, 1 to `undecided`, and 2 to `unresolved branch`.
 
 | Guard | Eligible sites | Edits offered | Edits accepted | Index only | Undecided |
 |---|---:|---:|---:|---:|---:|
@@ -70,13 +70,13 @@ On `minix-amd-linux`, after #675 lowered non-operator unshadowed `;` sequencing 
 | `when` | 61 | 6 | 6 | 3 | 0 |
 | Total | 288 | 7 | 7 | 10 | 2 |
 
-Of the other 269 sites, 60 had no report available, 38 lay in definitions inference could no longer solve, and 164 yielded no guard. Five needed no guard and two failed the `else` check. In `avl_tree_merge3_annotated`, the checker accepted `ht1 <= ht2' + 2` in place of `ht1 <= ht2'+2 && ht2' <= ht1+2`.
+Of the other 269 sites, 62 had no report available, 38 lay in definitions inference could no longer solve, and 163 yielded no guard. Five needed no guard and one failed the `else` check. In `avl_tree_merge3_annotated`, the checker accepted `ht1 <= ht2' + 2` in place of `ht1 <= ht2'+2 && ht2' <= ht1+2`.
 
-The 60 unavailable reports gave four explanations.
+The 62 unavailable reports gave four explanations.
 
 | Explanation | `if` | `eif` | `when` | Total |
 |---|---:|---:|---:|---:|
-| Hole requirement depends on an unresolved branch | 39 | 0 | 1 | 40 |
+| Hole requirement depends on an unresolved branch | 41 | 0 | 1 | 42 |
 | Type arity mismatch | 5 | 5 | 0 | 10 |
 | Type sort mismatch | 0 | 0 | 7 | 7 |
 | Hole requirement depends on an invoked local closure | 3 | 0 | 0 | 3 |
