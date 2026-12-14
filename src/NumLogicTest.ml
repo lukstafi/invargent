@@ -829,6 +829,29 @@ let tests = "NumLogic" >::: [
             [], numeric_formula ("j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
           ]
           (numeric_formula ("j ≤ " ^ min_s ^ " i"));
+        (* Integer-variable fractional bounds in both pivot orientations:
+           solve/unsolve yields i + 2M j <= 0 or j + i/(2M) <= 0. *)
+        check_disjelim "integer 1/2 i <= min_int * j"
+          ~target_vs:(VarSet.singleton i) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("1/2 i ≤ " ^ min_s ^ " j ∧ 0 ≤ i");
+            [], numeric_formula ("1/2 i ≤ " ^ min_s ^ " j ∧ i ≤ 0");
+          ]
+          (numeric_formula ("1/2 i ≤ " ^ min_s ^ " j"));
+        check_disjelim "integer 1/2 j <= min_int * i"
+          ~target_vs:(VarSet.singleton j) ~preserve:preserve_mono
+          [
+            [], numeric_formula ("1/2 j ≤ " ^ min_s ^ " i ∧ 0 ≤ j");
+            [], numeric_formula ("1/2 j ≤ " ^ min_s ^ " i ∧ j ≤ 0");
+          ]
+          (numeric_formula ("1/2 j ≤ " ^ min_s ^ " i"));
+        check_disjelim "integer 1/2 <= min_int * i"
+          ~target_vs:(VarSet.singleton i) ~preserve:(VarSet.singleton i)
+          [
+            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " i ∧ i ≤ -1");
+            [], numeric_formula ("1/2 ≤ " ^ min_s ^ " i ∧ -1 ≤ i");
+          ]
+          (numeric_formula ("1/2 ≤ " ^ min_s ^ " i"));
         (* Rational single-variable bounds 1 <= min_int * x and 1/2 <= min_int * x. *)
         let x = VNam (Num_sort, "x") and y = VNam (Num_sort, "y") in
         let preserve_x = VarSet.singleton x in
@@ -912,11 +935,33 @@ let tests = "NumLogic" >::: [
               (implies_cnj (satisfiable_exn rem_frac) frac_eq &&
                implies_cnj (satisfiable_exn frac_eq) rem_frac))
           [false; true];
+        (* Residual fractional equality 1/2 i = min_int * j (keeping i) solves
+           to j = -i/(2M) and stays out of integer substitution without
+           overflowing expand_residual. *)
+        let int_frac_eq = numeric_formula ("1/2 i = " ^ min_s ^ " j") in
+        List.iter (fun apply ->
+            let sb_ifrac, _, rem_ifrac =
+              separate_subst q ~bvs:preserve_mono ~keep:(VarSet.singleton i)
+                ~apply int_frac_eq in
+            assert_bool "separate_subst keeps 1/2 i = min_int * j out of sb"
+              (VarMap.is_empty sb_ifrac);
+            assert_bool "separate_subst preserves 1/2 i = min_int * j"
+              (implies_cnj (satisfiable_exn rem_ifrac) int_frac_eq &&
+               implies_cnj (satisfiable_exn int_frac_eq) rem_ifrac))
+          [false; true];
         (* Coefficients past -min_int stay rejected in both orientations, and
            extremum arms still require single-term fit because expand_w writes
            one side. *)
         let neg_min_int = Num.minus_num !/min_int in
         let past_min_int = Num.(neg_min_int +/ !/1) in
+        let row_int_half =
+          [Coord.of_var i, Num.(!/2 */ neg_min_int)], !/1, dummy_loc in
+        let row_int_half_piv =
+          [Coord.of_var i, !/1], Num.(!/1 // (!/2 */ neg_min_int)), dummy_loc in
+        assert_bool "can_expand_w accepts unrounded 2M * i + 1 <= 0"
+          (can_expand_w row_int_half);
+        assert_bool "can_expand_w accepts pivoted i + 1/(2M) <= 0"
+          (can_expand_w row_int_half_piv);
         let row_rhs_min = [Coord.of_var i, !/1; Coord.of_var j, neg_min_int], !/0, dummy_loc in
         let row_too_big = [Coord.of_var i, !/1; Coord.of_var j, past_min_int], !/0, dummy_loc in
         let row_too_big_piv =

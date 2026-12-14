@@ -263,7 +263,10 @@ let disjelim_aux (env : NumEnv.t) q ~previous ~target_vs ~preserve ~bvs ~param_b
       let expandable_arm = expandable_row ~equ:equation arm in
       if List.for_all proves polytopes then
         map_opt expandable_arm (fun arm -> Right ([], arm))
-      else if initstep && expandable_arm <> None && can_expand_w order &&
+      (* Keep generated initstep ordering guards within the unscaled int range
+         so an oversized arm difference such as [-k - 2*max_int <= 0] falls back
+         to the extremum rather than rescaling into fractions (#250). *)
+      else if initstep && expandable_arm <> None && row_fits_atom (norm_by_gcd order) &&
           VarSet.cardinal params = 1 &&
           VarSet.subset params param_bvs && VarSet.is_empty (VarSet.inter params target_vs) &&
           List.for_all under_order polytopes
