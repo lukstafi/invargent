@@ -1587,6 +1587,10 @@ let c = fun x -> function ?
 let d = fun x -> efunction ?
 let e = function | _ -> ?
 let f = efunction | _ -> ?
+let g = (function ?) ?
+let h = (efunction ?) ?
+let i = match ? with ?
+let j = ematch ? with ?
 |} in
       let prog1 = parse_prog roundtrip_src in
       let printed = Format.asprintf "%a" pr_program prog1 in
@@ -1603,8 +1607,33 @@ let f = efunction | _ -> ?
       assert_equal
         ~printer:(fun xs ->
             String.concat "; " (List.map (fun (c, f) -> Printf.sprintf "(%d,%d)" c f) xs))
-        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1]
+        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1; 1, 1; 1, 1; 1, 1; 1, 1]
         actual;
+      (* Applied function splits keep Cases before Fill and span only the function,
+         whereas explicit match splits keep Fill before Cases and span the whole App. *)
+      let check_pair ~cases_first ~same_as_app item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        (match cases, fills with
+         | [c_loc], [f_loc] ->
+           let c_pos = c_loc.beg_pos.Lexing.pos_cnum in
+           let f_pos = f_loc.beg_pos.Lexing.pos_cnum in
+           assert_bool "hole order after print-reparse"
+             (if cases_first then c_pos < f_pos else f_pos < c_pos)
+         | _ -> assert_failure "expected one Cases and one Fill hole");
+        match item with
+        | LetVal (_, _, App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+                             | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, app_loc), _, _) ->
+          assert_equal ~msg:"Cases span vs App span" ~printer:string_of_bool
+            same_as_app (whole = app_loc)
+        | _ -> assert_failure "expected App of split lambda after print-reparse" in
+      (match List.filteri (fun idx _ -> idx >= 6) prog2 with
+       | [g; h; i; j] ->
+         check_pair ~cases_first:true ~same_as_app:false g;
+         check_pair ~cases_first:true ~same_as_app:false h;
+         check_pair ~cases_first:false ~same_as_app:true i;
+         check_pair ~cases_first:false ~same_as_app:true j
+       | _ -> assert_failure "expected 4 application split items");
       reset_state ());
 
 ]

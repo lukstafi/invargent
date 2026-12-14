@@ -1399,10 +1399,19 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
     | ExLam (_, cs, _) ->
       fprintf ppf "@[<0>(efunction@ %a)@]"
         (pr_pre_sep_list "| " (pr_clause aux)) cs
-    | App (Lam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+    | App (Lam (_, [One _, [], Hole (Cases whole, _)], _), e, loc)
+      when whole = loc ->
       fprintf ppf "@[<2>(match@ %a@ with@ ?)@]" aux e
-    | App (ExLam (_, [One _, [], Hole (Cases _, _)], _), e, _) ->
+    | App (ExLam (_, [One _, [], Hole (Cases whole, _)], _), e, loc)
+      when whole = loc ->
       fprintf ppf "@[<2>(ematch@ %a@ with@ ?)@]" aux e
+    | App ((Lam (_, [One _, [], Hole (Cases _, _)], _)
+           | ExLam (_, [One _, [], Hole (Cases _, _)], _)), _, _) as exp ->
+      (* Keep applied [(function ?) arg] and [(efunction ?) arg] distinct
+         from explicit [match]/[ematch] splits and [let] shorthands. *)
+      let fargs = collect_apps exp in
+      fprintf ppf "@[<2>%a@]"
+        (pr_sep_list "" (pr_one_expr pr_ann)) fargs
     | App (Lam (ann, [(v,[],body)], _), def, _) ->
       fprintf ppf "@[<0>let@ @[<4>%a%a%a@] =@ @[<2>%a@]@ in@ @[<0>%a@]@]"
         pr_ann (LetInOpen ann)
