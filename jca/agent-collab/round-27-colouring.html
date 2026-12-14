@@ -578,18 +578,25 @@ class="math inline">\(4^6 = 4{,}096\)</span> pairs (6 unifiable sites)
 and exhausts 1 of 1 pair on the loop (0 unifiable sites).</li>
 <li><strong>Featured witness (<code>Controls.triangle</code>, 3
 vertices, 6 directed arcs):</strong> Under <code>outputs</code> on Lean
-binary, <code>solve_ground_pins</code> finds a strategy in 9 search
-states with vertex bodies <span class="math inline">\(x_0 =
+binary, <code>solve_ground_pins</code> finds a verified strategy in 9
+search states with vertex bodies <span class="math inline">\(x_0 =
 c_0\)</span>, <span class="math inline">\(x_1 = c_1\)</span>, <span
-class="math inline">\(x_2 = c_2\)</span>, <span
-class="math inline">\(B_z = G_6\)</span>, and <span
-class="math inline">\(B_y\)</span> replacing ticket <span
+class="math inline">\(x_2 = c_2\)</span> and <span
+class="math inline">\(B_z = G_6\)</span>, placing all six distinct
+tickets’ inputs <span class="math inline">\(h_0, \dots, h_5\)</span>
+into their first occurrences in block 0 of <span
+class="math inline">\(B_y\)</span> (because
+<code>solve_ground_pins</code> assigns each value greedily by
+multiplicity across <span class="math inline">\(G_6\)</span>).
+Separately, <code>round-27-colouring.py</code> constructs Lean’s
+canonical <code>Pins.body</code> strategy (replacing ticket <span
 class="math inline">\(e\)</span> in block <span
 class="math inline">\(e\)</span> by <span
 class="math inline">\(h_e\)</span> for <span class="math inline">\(e =
-0, \dots, 5\)</span>. The independent active unifier recovers <span
-class="math inline">\(h_e \mapsto \mathrm{ticket}\ e\)</span> for all
-six arcs in exact <code>arc</code> order.</li>
+0, \dots, 5\)</span>) and confirms both distinct bodies pass the
+independent verifier with identical active unifier <span
+class="math inline">\(h_e \mapsto \mathrm{ticket}\ e\)</span> in exact
+<code>arc</code> order.</li>
 <li><strong>Justified negative results:</strong>
 <ul>
 <li><em>Loop (<code>(1, [(0, 0)])</code>):</em> Every ticket encodes two
@@ -725,7 +732,7 @@ Lean.</li>
 </section>
 <section id="replay" class="level2">
 <h2>Replay</h2>
-<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> lean <span class="kw">&amp;&amp;</span> <span class="ex">lake</span> build</span>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">(</span><span class="bu">cd</span> lean <span class="kw">&amp;&amp;</span> <span class="ex">lake</span> build<span class="kw">)</span></span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/round-27-colouring.py</span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">~/.venvs/invargent-jca/bin/python3</span> jca/agent-collab/replay-all.py <span class="at">--only</span> <span class="st">&#39;round-(20|21|22|27)-.*\.py$&#39;</span></span></code></pre></div>
 </section>

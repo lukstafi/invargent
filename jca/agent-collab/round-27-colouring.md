@@ -62,7 +62,7 @@ Running `round-27-colouring.py` checks literal structural fixtures (Lean $d=2$ a
 The 76-graph matrix comprises all 64 labelled simple graphs on 4 vertices (63 colourable, only $K_4$ non-colourable) plus 12 structural cases: `Controls.triangle` (all 6 directed arcs), empty graph ($n = 0, m = 0$, page $a$), edgeless graphs ($n = 1, 3$, $m = 0$), triangle plus an isolated vertex, a single loop `[(0,0)]`, an edge plus a loop `[(0,1),(1,1)]`, $K_2$, a repeated edge `[(0,1),(0,1)]` (`PinsControls.repEdge`), a reversed repeated edge `[(0,1),(1,0)]`, $C_5$, and $K_4$ plus a pendant edge. Every positive strategy passes the independent `unify`-based scope, consistency, and relevance verifier and decodes to a proper 3-colouring.
 
 - **Direct $m = 1$ pair cross-check:** Without the antichain/multiplicity shortcut, unrestricted enumeration over all $(B_y, B_z)$ supported on the joint-unifiable sites finds a verified strategy on $K_2$ in 2 of $4^6 = 4{,}096$ pairs (6 unifiable sites) and exhausts 1 of 1 pair on the loop (0 unifiable sites).
-- **Featured witness (`Controls.triangle`, 3 vertices, 6 directed arcs):** Under `outputs` on Lean binary, `solve_ground_pins` finds a strategy in 9 search states with vertex bodies $x_0 = c_0$, $x_1 = c_1$, $x_2 = c_2$, $B_z = G_6$, and $B_y$ replacing ticket $e$ in block $e$ by $h_e$ for $e = 0, \dots, 5$. The independent active unifier recovers $h_e \mapsto \mathrm{ticket}\ e$ for all six arcs in exact `arc` order.
+- **Featured witness (`Controls.triangle`, 3 vertices, 6 directed arcs):** Under `outputs` on Lean binary, `solve_ground_pins` finds a verified strategy in 9 search states with vertex bodies $x_0 = c_0$, $x_1 = c_1$, $x_2 = c_2$ and $B_z = G_6$, placing all six distinct tickets' inputs $h_0, \dots, h_5$ into their first occurrences in block 0 of $B_y$ (because `solve_ground_pins` assigns each value greedily by multiplicity across $G_6$). Separately, `round-27-colouring.py` constructs Lean's canonical `Pins.body` strategy (replacing ticket $e$ in block $e$ by $h_e$ for $e = 0, \dots, 5$) and confirms both distinct bodies pass the independent verifier with identical active unifier $h_e \mapsto \mathrm{ticket}\ e$ in exact `arc` order.
 - **Justified negative results:**
   - *Loop (`(1, [(0, 0)])`):* Every ticket encodes two distinct colours, while the single edge equation requires $h_0 \doteq E(x_0, x_0)$. Zero positions of $G_1$ unify with $E(x_0, x_0)$, so `solve_ground_pins` rejects in 1 state, direct pair enumeration exhausts 1/1 pair, the oracle exhausts all $3^1 = 3$ assignments, and Lean proves `PinsControls.loop_rejected`.
   - *$K_4$ (`Controls.clique`, 4 vertices, 6 edges):* `solve_ground_pins` finds 36 unifiable sites in $G_6$, explores 61 search states (366 unification checks), and exhausts every branch without a consistent assignment; the independent oracle exhausts all $3^4 = 81$ colourings; Lean proves `Controls.four` and `Controls.rejected`.
@@ -87,7 +87,7 @@ Moving the ground pin $y \doteq G$ out of the conclusion changes both the proble
 ## Replay
 
 ~~~sh
-cd lean && lake build
+(cd lean && lake build)
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/round-27-colouring.py
 ~/.venvs/invargent-jca/bin/python3 jca/agent-collab/replay-all.py --only 'round-(20|21|22|27)-.*\.py$'
 ~~~

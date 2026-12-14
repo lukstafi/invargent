@@ -338,7 +338,7 @@ def solve_direct_m1_pairs(data, moves, premise, conclusion, base=("a",)):
     y_name, z_name = premise[0][0][1], premise[0][1][1]
     joint = unify(premise + conclusion)
     if joint is None:
-        return None, 0
+        return None, 0, 0
     gy = apply(V(y_name), joint)
     h_shape = apply(V(h_name), joint)
     cand = [path for path, sub in pins.sites(gy) if unify([(sub, h_shape)]) is not None]
@@ -405,15 +405,40 @@ def check_structural_fixtures():
     lean2 = make_lean_encoding(2)
     r22 = make_round22_encoding()
 
-    # Exact Lean binary terms.
+    # Exact Lean binary and ternary literal fixtures (independent of ARCS).
     require(lean2.colors == (a, f2(a, a), f2(a, f2(a, a))), "Lean colour mismatch")
     require(lean2.tag == f2(f2(a, a), a), "Lean tag mismatch")
     require(r22.colors[2] == lean2.tag, "Round 22 c2 must equal Lean tag")
     require(r22.tag != lean2.tag, "Round 22 marker differs from Lean tag")
 
-    # Exact Size.lean formulas for binary (d = 2) and ternary (d = 3).
     for d in (2, 3):
         enc = make_lean_encoding(d)
+        pad = (a,) * (d - 2)
+        p = lambda s, t: F("f", s, t, *pad)
+        lc0 = a
+        lc1 = p(a, a)
+        lc2 = p(a, lc1)
+        ltag = p(lc1, a)
+        lpin = lambda s, t: p(ltag, p(s, t))
+        expected_ordered_tickets = (
+            lpin(lc0, lc1),
+            lpin(lc0, lc2),
+            lpin(lc1, lc0),
+            lpin(lc1, lc2),
+            lpin(lc2, lc0),
+            lpin(lc2, lc1),
+        )
+        require(
+            enc.tickets == expected_ordered_tickets,
+            f"ordered ticket fixture mismatch for d={d}",
+        )
+        expected_palette = a
+        for tk in reversed(expected_ordered_tickets):
+            expected_palette = p(tk, expected_palette)
+        require(
+            enc.palette == expected_palette,
+            f"ordered palette fixture mismatch for d={d}",
+        )
         require(
             node_count(enc.palette) == 1 + 42 * d,
             f"palette_size mismatch for d={d}: {node_count(enc.palette)}",
@@ -721,6 +746,27 @@ def check():
     tri_tickets = [ticket_idx[apply(V(f"h{e}"), tri_active)] for e in range(6)]
     require(tri_col == (0, 1, 2), f"unexpected triangle witness colouring: {tri_col}")
     require(tri_tickets == [0, 1, 2, 3, 4, 5], f"unexpected triangle tickets: {tri_tickets}")
+    # Also verify the exact Lean Pins.body witness (one marked ticket per palette block).
+    tri_d, tri_m, tri_p, tri_c = build_instance(3, list(ARCS), lean2, prefix="outputs")
+    lean_tri_blocks = [
+        pins.prior.insert(lean2.palette, lean2.tickets[e], V(f"h{e}")) for e in range(6)
+    ]
+    require(all(b is not None for b in lean_tri_blocks), "Lean triangle block insertion failed")
+    lean_tri_strat = {
+        "y": lean2.seq(lean_tri_blocks),
+        "z": lean2.page(6),
+        "x0": lean2.colors[0],
+        "x1": lean2.colors[1],
+        "x2": lean2.colors[2],
+    }
+    ok_lt, lt_active = verify_strategy(tri_d, tri_m, tri_p, tri_c, lean_tri_strat)
+    require(ok_lt, f"Lean Pins.body triangle witness failed verification: {lt_active}")
+    lt_tickets = [ticket_idx[apply(V(f"h{e}"), lt_active)] for e in range(6)]
+    require(lt_tickets == [0, 1, 2, 3, 4, 5], f"Lean triangle tickets mismatch: {lt_tickets}")
+    require(
+        lean_tri_strat["y"] != tri_strat["y"],
+        "solve_ground_pins packs distinct tickets into block 0, unlike Pins.body",
+    )
 
     _, _, _, _, loop_stats, loop_oracle_checks = out_details["loop (1v, [(0,0)])"]
     _, _, _, _, k4_stats, k4_oracle_checks = out_details["K4 (Controls.clique)"]
