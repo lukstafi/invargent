@@ -324,8 +324,11 @@ length of a successful certificate for one implication.
 [Designated parameters](JCA/Designated/README.md) compares escape rules,
 bounds scoped certificates and checks the distinction between strong
 and weak escape. The [two-call construction](JCA/Designated/Tracks.md)
-ends at the observation interface. Packing it into a guarded implication
-for weak escape remains open.
+ends at the observation interface in Lean; the written guarded-packing
+reduction and binary decoder live in
+[designated-proofs.tex](../jca/paper/designated-proofs.tex)
+([sections/designated.tex](../jca/paper/sections/designated.tex)), while
+mechanizing that transfer and decoder in Lean remains open.
 
 ### Monadic signatures
 
