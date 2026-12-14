@@ -25,22 +25,47 @@ system of rigid equations is solved by a substitution that solves all its
 members. \Sreu{} with ground hypotheses asks whether a system has a
 solution.
 
-\begin{theorem}[Veanes~\cite{Veanes97,VeanesThesis}; see
+\begin{theorem}[Veanes~\cite{Veanes96,Veanes97,VeanesThesis}; see
   also~\cite{GurevichVeanes99}]\label{thm:veanes}
 \Sreu{} with ground hypotheses is $\Sone$-hard over signatures with one
-binary symbol and constants. Moreover, for every Turing machine $M$ there is
-a system $R_M$ with a variable $z$ such that $M$ accepts a word $w$ if and
-only if $R_M$ has a solution $d$ with $zd = \overline{w}$, where
-$\overline{w}$ is a ground term of size linear in $|w|$.
+binary symbol and finitely many constants~\cite{Veanes97,GurevichVeanes99}.
+Moreover, for every Turing machine $M$ there is a finite signature
+$\Sigma_0$ with one binary symbol and constants, a system $R_M$ over
+$\Sigma_0$ with ground hypotheses and a distinguished variable $z$, and an
+injective linear-time encoding $w \mapsto \overline{w} \in \Tof{\Sigma_0}$
+of input words into ground terms over $\Sigma_0$, such that $M$ accepts $w$
+if and only if $R_M$ has a solution $d$ over $\Sigma_0$ with
+$zd = \overline{w}$~\cite{Veanes96,VeanesThesis}.
 \end{theorem}
 
 \begin{remark}\label{rem:veanes-signature}
-We take solutions over the symbols of the instance. The cited constructions
-allow a larger ambient signature. Their witnesses for accepted words use
-only the symbols of the instance, and a solution over the instance's symbols
-is a solution over any larger signature. So the equivalence with acceptance
-holds for our reading. \todo{re-check this against the published
-construction, and fix the theorem numbers}
+We take ground solutions over the finite instance signature $\Sigma_0$,
+whereas the cited constructions allow a larger (possibly infinite) ambient
+signature $\Sigma \supseteq \Sigma_0$ and non-ground substitutions into
+$\Tof{\Sigma,V}$. Both directions transfer whenever $\Sigma_0$ contains a
+constant $c_0$ and $\overline{w} \in \Tof{\Sigma_0}$ (all input letters,
+terminators, and auxiliary constants of $R_M$ are fixed in $\Sigma_0$
+independently of $w$). In the converse direction, any ground solution $d$
+over $\Sigma_0$ with $zd = \overline{w}$ is already a solution over
+$(\Sigma,V)$, because every $\Sigma_0$-congruence derivation remains valid
+in $\Tof{\Sigma,V}$. In the forward direction, define the retraction
+$\pi\colon \Tof{\Sigma,V} \to \Tof{\Sigma_0}$ by
+$\pi(g(u_1,\ldots,u_k)) = g(\pi(u_1),\ldots,\pi(u_k))$ for $g \in \Sigma_0$
+and $\pi(u) = c_0$ for variables and symbols outside $\Sigma_0$. Then
+$\pi(u\sigma) = u(\pi \circ \sigma)$ for every $\Sigma_0$-term $u$, so
+$\pi(\overline{w}) = \overline{w}$. For each rigid equation
+$E_i \vdash s_i \doteq t_i$ over $\Sigma_0$, the relation
+$u \sim_i v \iff \pi(u) \equiv_{E_i}^{\Sigma_0} \pi(v)$ is a congruence on
+$\Tof{\Sigma,V}$ containing $E_i$ (symbols outside $\Sigma_0$ collapse to
+$c_0$, and $\pi$ fixes both sides of every ground equation in $E_i$). Hence
+any solution $\sigma$ over $(\Sigma,V)$ with $z\sigma = \overline{w}$
+projects to the ground solution $d = \pi \circ \sigma$ over $\Sigma_0$ with
+$zd = \overline{w}$. (The same pullback holds with variable-containing
+hypotheses $E_i$, using $E_i(\pi\circ\sigma)$.) Independently,
+\code{lean/JCA/Repeated/Veanes.lean} (\code{TapeMachine.veanes},
+\code{pinned}) mechanizes the fixed-machine statement directly over a
+finite instance signature with five rigid equations, three variables, and
+exact word-code size $11 + 2|w|$.
 \end{remark}
 
 Two implications can check many rigid equations only if the hypothesis sets
@@ -229,9 +254,12 @@ pass both rows.
 \begin{remark}\label{rem:two-sreu}
 With one rigid equation per group the construction also handles hypotheses
 that contain variables, if midpoints carry the data and every node of a
-source term is wrapped in a fresh unary symbol. So \Sreu{} with two rigid
-equations reduces to \Jca{} with two implications. \Cref{thm:two} does not
-depend on this reduction.
+source term is wrapped in a fresh unary symbol. So general \Sreu{} with two
+rigid equations reduces to \Jca{} with two implications. \Cref{thm:two}
+does not depend on this reduction; separately, our Lean~4 development
+(\code{lean/JCA/FixedAlias/}) proves undecidability directly for
+ground-hypothesis \Sreu{} with two rigid equations and two variables over
+$\{f/2,a/0\}$ (\cref{app:mech}).
 \end{remark}
 
 \subsection{One binary symbol and one constant}\label{sec:binary}
@@ -316,12 +344,20 @@ pair it can be placed in a conclusion.
 \end{corollary}
 
 \begin{proof}
-Take $R_M$ from \cref{thm:veanes} for a machine accepting $L$ and add the
-rigid equation $\emptyset \vdash z \doteq \overline w$. Empty hypotheses
-test identity. The transformations of
-\cref{lem:chains,prop:binary} copy each goal term once. The word ends up in
-one premise if it is written on the right of the goal, and in one conclusion
-if it is written on the left. Nothing else in the instance depends on $w$.
+Take $R_M$ over its fixed finite signature $\Sigma_0$ from \cref{thm:veanes}
+for a machine accepting $L$, and add the rigid equation
+$\emptyset \vdash z \doteq \overline w$. Empty hypotheses test identity,
+and $\Sigma_0$ already contains every constant occurring in $\overline w$
+for all words $w$ (including the empty word and terminator). The
+transformations of \cref{lem:chains,prop:binary} fix the alphabet and copy
+each goal term once: \cref{lem:chains} maps every constant of $\Sigma_0$
+injectively into its private colour copy, and the fixed-order binary macro
+encoding of \cref{prop:binary} encodes each symbol once by a distinct tag
+and fixed-arity argument list. Because $w \mapsto \overline w$ is injective
+and computable in linear time, the composed encoding $w \mapsto b(w)$ is
+injective and computable in linear time as well. The word ends up in one
+premise if it is written on the right of the goal, and in one conclusion if
+it is written on the left. Nothing else in the instance depends on $w$.
 \end{proof}
 
 In particular the number of variables of a hard instance can be bounded.
@@ -364,13 +400,16 @@ parameters for $\tup h$ that do not occur in the terms for $\tup x$. Ground
 all other parameters. The data become a ground tuple $d$, and the term for
 $y$ becomes a term $B(\tup h)$. Setting $\tup h$ to $\tup s_i(d)$ satisfies
 the $i$-th premise, and relevance gives $B(\tup s_i(d)) = t_i(d)$.
-Interpolation with two requests is $\Sone$-hard: for a ground rewrite system
-with rules $l_j \to r_j$, reachability of $t(d)$ from $s(d)$ for some $d$ is
-equivalent to the solvability of
-$B(\tup l,\cons(t,\nil)) = \cons(s,B(\tup r,\nil))$~\cite{GanzingerJV98},
-which is two requests after naming the inner value. The macros of
-\cref{sec:binary} transfer the problem to $\{f,a\}$
-(\cref{app:interpolation}).
+Interpolation with two requests is $\Sone$-hard: for a fixed ground rewrite
+system with rules $l_j \to r_j$, reachability of $t(d)$ from $s(d)$ for
+some ground $d$ is $\Sone$-hard~\cite{GanzingerJV98,GanzingerJV00} and
+equivalent to solving
+$B(\tup l,\cons(t(d),\nil)) = \cons(s(d),B(\tup r,\nil))$
+\cite{GanzingerJV98,LevyVeanes00},
+which splits into two requests after naming the inner evaluation
+$B(\tup r,\nil)$ by one shared datum $z$. The macros of \cref{sec:binary}
+transfer the problem to $\{f,a\}$, and padding and projection transfer it
+to any branching signature (\cref{app:interpolation}).
 \end{proof}
 
 Without the prefix, the two implications of \cref{thm:three-block-two}

@@ -79,7 +79,8 @@ function arrow. Let $\Sigma^+$ be $\Sigma$ with the symbols $T$, $E_1$,
 $E_2$, $R$ and ${\to}$.
 
 \begin{proposition}\label{prop:translation}
-The typing constraint of $\mathit{pgm}(I)$ has a solution in the sense
+Over the single-sorted finite-tree type language of \cref{sec:prelim}, the
+typing constraint of $\mathit{pgm}(I)$ has a solution in the sense
 of~\cite[Definition~3.5]{Stafiniak15} if and only if $I$ has an answer over
 $\Sigma^+$. The argument types of $\mathit{pgm}(I)$ under its solutions are
 the types $T(P)$ for the answer patterns $P$ of $I$ over $\Sigma^+$. Each
@@ -180,6 +181,55 @@ scheme under which both cases are live. By \cref{cor:fixed} the function and
 the declarations can be fixed except for one ground type in the signature of
 one constructor.
 \end{corollary}
+
+\begin{remark}[The thesis's numeric sort]\label{rem:numeric-sort}
+The full type language $\mathrm{MMG}(\mathrm{num})$
+of~\cite[Table~3.1, Proposition~3.4, Definition~3.5]{Stafiniak15} adds a
+numeric sort $s_{\mathrm{num}}$ with linear arithmetic atoms
+($\doteq$, $\le$, $\min$, $\max$): numeric terms may occur inside types
+both below $\mathrm{Num}(\tau_{\mathrm{num}})$ and directly as numeric
+arguments of multi-sorted datatype constructors $\varepsilon(\bar\tau)$.
+For an arbitrary instance $I$, a two-sorted solution
+$F_{\mathrm{res}} = F_{\mathrm{type}} \land F_{\mathrm{num}}$ can restrict
+alien numeric subterms by inequalities, so its ground argument types form a
+constrained pattern rather than an unconstrained single-sorted
+$\Inst(T(P))$ as in \cref{prop:translation}. \Cref{cor:typing} still holds
+in $\mathrm{MMG}(\mathrm{num})$ for the hard instances $I_R$ of
+\cref{prop:binary}. The symbols $f,a,T,E_1,E_2,R$ of $\mathit{pgm}(I_R)$
+take only $s_{\mathrm{type}}$-arguments, and every variable in the
+normal-form prefix $\mathcal{Q}$ has sort $s_{\mathrm{type}}$. In the
+forward direction, any pure-type solution from \cref{prop:translation}
+remains a solution in $\mathrm{MMG}(\mathrm{num})$ by \cref{rem:extension}.
+Conversely, given a two-sorted solution $F_{\mathrm{res}} = F_{\mathrm{type}}
+\land F_{\mathrm{num}}$, unify $F_{\mathrm{type}}$ symbolically while
+treating maximal $s_{\mathrm{num}}$-subterms as alien leaves, yielding a
+solved $s_{\mathrm{type}}$-substitution $P$ over residual
+$s_{\mathrm{type}}$-parameters $B_{\mathrm{type}}$ and alien
+$s_{\mathrm{num}}$-subterms together with induced numeric equalities
+$E_{\mathrm{num}}$, and set $F'_{\mathrm{num}} = F_{\mathrm{num}} \land
+E_{\mathrm{num}}$. Because $F'_{\mathrm{num}}$ mentions only
+$s_{\mathrm{num}}$-variables and no $s_{\mathrm{num}}$-term can mention an
+$s_{\mathrm{type}}$-variable, $B_{\mathrm{type}}$ is unconstrained by
+$F'_{\mathrm{num}}$; validity under $\mathcal{Q}$ keeps the universal
+variables $\tup\alpha_i,\tup\beta_i$ as distinct bare
+$s_{\mathrm{type}}$-parameters absent from $P_{\delta_1} = T(P_I)$ and from
+$F'_{\mathrm{num}}$. Applying \cref{lem:slots} to the two case witnesses of
+$F_{\mathrm{res}}$ shows that every slot coordinate of $I_R$ is a distinct
+bare $s_{\mathrm{type}}$-parameter excluded from its protected coordinates
+by $s_{\mathrm{type}}$-tree size (treating each maximal
+$s_{\mathrm{num}}$-subterm as a leaf). Fix one satisfying numeric valuation
+$\nu \models F'_{\mathrm{num}}$ (from the first case witness, even if the
+two witnesses use different numeric valuations) and ground all non-slot
+parameters of $B_{\mathrm{type}}$ to $a$. Every assignment to the slot
+parameters extends with $\nu$ to a model of $F_{\mathrm{res}}$, so replaying
+both rows in chain order produces two instances satisfying both premises
+and conclusions before any projection. Finally, apply $\pi$ keeping
+$s_{\mathrm{type}}$-variables, $f$, and $a$ and sending every other root
+(including $\mathrm{Num}$ and every multi-sorted $\varepsilon$) to $a$:
+$\pi$ commutes with slot substitution and preserves the replayed equalities
+without inferring original equality from projected equality, so
+\cref{app:binary} recovers a solution of $R$.
+\end{remark}
 
 We replayed the translation in InvarGenT~\cite{InvarGenT}, the
 implementation of~\cite{Stafiniak15}, at revision \code{2ece434}
