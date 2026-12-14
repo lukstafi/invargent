@@ -90,6 +90,16 @@ python3 bench/constraint_shapes.py --parity --jobs 2 --timeout 180 --check-timeo
 
 `bench/constraint_shapes.py` runs `ShapeProbe.exe` (with optional `Main.exe` parity checks) across the pinned 250-row `programs.tsv` manifest under `-no_verif -no_ml -check_timeout 60000` and each row's manifest flags. It measures constructor index-term depth and cross-index variable sharing from `Infer.program_declarations`, observes each definition's first ordinary solver attempt between `Infer.normalize_with_arms` and `Infer.simplify`, reconciles the manifest against the 244-file `decaa1eb` snapshot from Git, and writes the committed tables and E2 one-implication JSONL export to [`results/constraint_shapes/`](results/constraint_shapes/README.md). `bench/test_constraint_shapes.py` checks hand calculations, fail-closed negative controls, compiler parity, and artifact consistency under `dune test`.
 
+## Certificate search (FSCD E2)
+
+```bash
+dune build src/ShapeProbe.exe
+cd lean && lake build && cd ..
+python3 bench/certificate_search.py --verify-stubs --lean-replay --instance-timeout 30
+```
+
+`bench/certificate_search.py` consumes E1's pinned 189-record export (`results/constraint_shapes/e2_one_implication.jsonl`), reconciles it against `programs.tsv` and E1's `programs.csv` / `summary.json`, verifies omitted instantiation stubs via `ShapeProbe.exe`, proposes certificates by unify-and-ground, validates every witness against the original equations, and replays Lean's `JCA.Decision.Syntax.Problem.solve` together with `JCA.DAG.check` (on the 12 one-implication rows) and `JCA.DAG.Family.verify` (on the 6 pure type-only two-row single-case matches). Committed results, controls, and provenance live in [`results/certificate_search/`](results/certificate_search/README.md). `bench/test_certificate_search.py` runs artifact reconciliation, stub verification, original-equation validation, and negative controls under `dune test` without requiring Lean; from the source tree on a host with Lean 4.19, `E2_LEAN_REPLAY=1 python3 -B bench/test_certificate_search.py _build/default/src/ShapeProbe.exe` runs live Lean replay as well.
+
 ## What the CHC solvers are asked
 
 `invargent -horn` writes the problem InvarGenT solves, as constrained Horn clauses in SMT-LIB 2. It starts from the answer the checker of #16 has accepted.
