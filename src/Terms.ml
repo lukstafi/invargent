@@ -1266,8 +1266,11 @@ let collect_lambdas e =
     | expr -> List.rev pats, expr in
   aux [] e
 
-let rec collect_apps e =
+let collect_apps e =
   let rec aux args = function
+    | App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+           | ExLam (_, [One _, [], Hole (Cases whole, _)], _)), _, loc) as expr
+      when whole = loc -> expr :: args
     | App (f, arg, _) -> aux (arg::args) f
     | expr -> expr::args in
   aux [] e

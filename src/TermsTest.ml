@@ -1591,6 +1591,8 @@ let g = (function ?) ?
 let h = (efunction ?) ?
 let i = match ? with ?
 let j = ematch ? with ?
+let k = (match ? with ?) True
+let l = (ematch ? with ?) True
 |} in
       let prog1 = parse_prog roundtrip_src in
       let printed = Format.asprintf "%a" pr_program prog1 in
@@ -1607,7 +1609,7 @@ let j = ematch ? with ?
       assert_equal
         ~printer:(fun xs ->
             String.concat "; " (List.map (fun (c, f) -> Printf.sprintf "(%d,%d)" c f) xs))
-        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1; 1, 1; 1, 1; 1, 1; 1, 1]
+        [1, 0; 1, 0; 1, 0; 1, 0; 0, 1; 0, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1; 1, 1]
         actual;
       (* Applied function splits keep Cases before Fill and span only the function,
          whereas explicit match splits keep Fill before Cases and span the whole App. *)
@@ -1627,13 +1629,34 @@ let j = ematch ? with ?
           assert_equal ~msg:"Cases span vs App span" ~printer:string_of_bool
             same_as_app (whole = app_loc)
         | _ -> assert_failure "expected App of split lambda after print-reparse" in
+      let check_applied_match item =
+        let cases = struct_item_holes ~filter:(function Cases _ -> true | _ -> false) item in
+        let fills = struct_item_holes ~filter:(function Fill -> true | _ -> false) item in
+        (match cases, fills with
+         | [c_loc], [f_loc] ->
+           assert_bool "applied match split keeps Fill before Cases"
+             (f_loc.beg_pos.Lexing.pos_cnum < c_loc.beg_pos.Lexing.pos_cnum)
+         | _ -> assert_failure "expected one Cases and one Fill hole");
+        match item with
+        | LetVal (_, _, App (
+            App ((Lam (_, [One _, [], Hole (Cases whole, _)], _)
+                 | ExLam (_, [One _, [], Hole (Cases whole, _)], _)),
+                 Hole (Fill, _), inner_loc),
+            Cons (CNam "True", [], _), outer_loc), _, _) ->
+          assert_equal ~msg:"inner split Cases span equals inner App span" ~printer:string_of_bool
+            true (whole = inner_loc);
+          assert_equal ~msg:"inner split Cases span excludes outer arg" ~printer:string_of_bool
+            false (whole = outer_loc)
+        | _ -> assert_failure "expected App (explicit split, True) after print-reparse" in
       (match List.filteri (fun idx _ -> idx >= 6) prog2 with
-       | [g; h; i; j] ->
+       | [g; h; i; j; k; l] ->
          check_pair ~cases_first:true ~same_as_app:false g;
          check_pair ~cases_first:true ~same_as_app:false h;
          check_pair ~cases_first:false ~same_as_app:true i;
-         check_pair ~cases_first:false ~same_as_app:true j
-       | _ -> assert_failure "expected 4 application split items");
+         check_pair ~cases_first:false ~same_as_app:true j;
+         check_applied_match k;
+         check_applied_match l
+       | _ -> assert_failure "expected 6 application split items");
       reset_state ());
 
 ]

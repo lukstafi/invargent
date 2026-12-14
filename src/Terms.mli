@@ -457,7 +457,8 @@ val collect_argtys : typ -> typ list
     split request. *)
 val collect_lambdas : ('a, 'b) expr -> pat list * ('a, 'b) expr
 (** Arguments and the resulting function in reverse order of
-    application: turn [((a b) c) d] into [a; b; c; d] etc. *)
+    application: turn [((a b) c) d] into [a; b; c; d] etc., stopping at
+    an explicit [match]/[ematch] split application. *)
 val collect_apps : ('a, 'b) expr -> ('a, 'b) expr list
 
 (** Connected component(s) of the hypergraph spanned on variables,

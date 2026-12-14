@@ -4687,46 +4687,63 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       check_and_run annot;
       let status, _, _, _ = run_hole_cli ~args:["-no_ml"; "-no_sig"] filled in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 0) status;
-      (* Semantic negative control 1: wrong Node body 0 is rejected. *)
+      (* Semantic negative control 1: wrong Node body 0 is rejected by numeric abduction. *)
       let wrong_node =
         replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> 0"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> 0" spliced) in
-      (match infer_source ~check:true wrong_node with
-       | _ -> assert_failure "wrong Node fill 0 should be rejected"
-       | exception (Terms.NoAnswer _ | Terms.Contradiction _ | Defs.Report_toplevel _ | Checker.Rejected _) -> ());
-      (* Semantic negative control 2: spurious assert false in unrestricted Empty arm is rejected. *)
+      assert_rejected "wrong Node fill 0" Num_abduction
+        (fun () -> ignore (infer_source ~check:true wrong_node));
+      (* Semantic negative control 2: spurious assert false in unrestricted Empty arm
+         violates the rigid written contract (needs [1 ≤ n]). *)
       let wrong_empty =
         replace_once ~sub:"| Node (x1, x2, x3, x4) -> ?" ~by:"| Node (x1, x2, x3, x4) -> x4"
           (replace_once ~sub:"| Empty -> ?" ~by:"| Empty -> assert false" spliced) in
-      (match infer_source ~check:true wrong_empty with
-       | _ -> assert_failure "spurious assert false in unrestricted Empty arm should be rejected"
-       | exception (Terms.NoAnswer _ | Terms.Contradiction _ | Defs.Report_toplevel _ | Checker.Rejected _) -> ()));
+      assert_rejected "spurious assert false in unrestricted Empty arm"
+        (Source "The written type of height is a contract, and the inferred type needs more:\n  1 ≤ n")
+        (fun () -> ignore (infer_source ~check:true wrong_empty)));
   "#678: parity between function ?/efunction ? and explicit match/ematch splits" >:: (fun () ->
       let show_ty = Holes.one_line Terms.pr_ty in
       let show_sch = Holes.one_line Terms.pr_typscheme in
       let show_atoms = Holes.atoms_str in
-      let local_bindings r =
-        List.filter_map (fun b ->
-            if b.Holes.local then Some (b.Holes.name, show_sch b.Holes.scheme)
-            else None) r.Holes.bindings in
+      let snapshot_body r =
+        let locals =
+          List.filter_map (fun b ->
+              if b.Holes.local then Some (b.Holes.name, show_sch b.Holes.scheme)
+              else None) r.Holes.bindings in
+        r.Holes.status,
+        r.Holes.any_type,
+        Option.map show_ty r.Holes.goal,
+        show_atoms r.Holes.given,
+        show_atoms r.Holes.requires,
+        locals in
+      (* Snapshot all printed fields before the next run resets [Terms.sigma]. *)
+      let snapshot_split_report label src =
+        match fst (run_hole_obs_test src) with
+        | [r] ->
+          let outer = snapshot_body r in
+          let split = match r.Holes.split with
+            | None -> assert_failure (label ^ ": expected split in report")
+            | Some s ->
+              let arms = List.map (fun (pat, arm) ->
+                  Holes.one_line Terms.pr_pat pat,
+                  match arm with
+                  | Holes.Impossible -> None
+                  | Holes.Open arm_r -> Some (snapshot_body arm_r)) s.Holes.arms in
+              show_ty s.Holes.scrutinee, s.Holes.reason, arms in
+          outer, split
+        | _ -> assert_failure (label ^ ": expected 1 report") in
       let assert_split_parity ?(check_given = true) ~label ~binder ~fn_src ~match_src () =
-        let fn_reports, _ = run_hole_obs_test fn_src in
-        let m_reports, _ = run_hole_obs_test match_src in
-        let fn_r, m_r = match fn_reports, m_reports with
-          | [fr], [mr] -> fr, mr
-          | _ -> assert_failure (label ^ ": expected 1 report each") in
-        let assert_body ~drop_binder ~cmp_given ctx fr mr =
-          assert_equal ~msg:(ctx ^ " status") fr.Holes.status mr.Holes.status;
-          assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool fr.Holes.any_type mr.Holes.any_type;
-          assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None")
-            (Option.map show_ty fr.Holes.goal) (Option.map show_ty mr.Holes.goal);
+        let fn_outer, (f_scrut, f_reason, f_arms) = snapshot_split_report (label ^ " fn") fn_src in
+        let m_outer, (m_scrut, m_reason, m_arms) = snapshot_split_report (label ^ " match") match_src in
+        let assert_body ~drop_binder ~cmp_given ctx
+            (f_st, f_any, f_goal, f_given, f_req, f_locals)
+            (m_st, m_any, m_goal, m_given, m_req, m_locals) =
+          assert_equal ~msg:(ctx ^ " status") f_st m_st;
+          assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool f_any m_any;
+          assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None") f_goal m_goal;
           if cmp_given then
-            assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ")
-              (show_atoms fr.Holes.given) (show_atoms mr.Holes.given);
-          assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ")
-            (show_atoms fr.Holes.requires) (show_atoms mr.Holes.requires);
-          let f_locals = local_bindings fr in
-          let m_locals = local_bindings mr in
+            assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") f_given m_given;
+          assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ") f_req m_req;
           let m_locals_without_binder =
             if drop_binder then List.filter (fun (n, _) -> n <> binder) m_locals
             else m_locals in
@@ -4737,25 +4754,19 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           assert_equal ~msg:(ctx ^ " locals")
             ~printer:(fun xs -> String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) xs))
             f_locals m_locals_without_binder in
-        assert_body ~drop_binder:true ~cmp_given:true (label ^ " outer") fn_r m_r;
-        match fn_r.Holes.split, m_r.Holes.split with
-        | Some fs, Some ms ->
-          assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id
-            (show_ty fs.Holes.scrutinee) (show_ty ms.Holes.scrutinee);
-          assert_equal ~msg:(label ^ " reason") fs.Holes.reason ms.Holes.reason;
-          assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
-            (List.length fs.Holes.arms) (List.length ms.Holes.arms);
-          List.iter2 (fun (fp, fa) (mp, ma) ->
-              let fp_s = Holes.one_line Terms.pr_pat fp in
-              let mp_s = Holes.one_line Terms.pr_pat mp in
-              assert_equal ~msg:(label ^ " pattern") ~printer:Fun.id fp_s mp_s;
-              match fa, ma with
-              | Holes.Impossible, Holes.Impossible -> ()
-              | Holes.Open fr', Holes.Open mr' ->
-                assert_body ~drop_binder:true ~cmp_given:check_given (label ^ " arm " ^ fp_s) fr' mr'
-              | _ -> assert_failure (label ^ " arm " ^ fp_s ^ ": mismatch on Impossible vs Open"))
-            fs.Holes.arms ms.Holes.arms
-        | _ -> assert_failure (label ^ ": expected split in both reports") in
+        assert_body ~drop_binder:true ~cmp_given:true (label ^ " outer") fn_outer m_outer;
+        assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id f_scrut m_scrut;
+        assert_equal ~msg:(label ^ " reason") f_reason m_reason;
+        assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
+          (List.length f_arms) (List.length m_arms);
+        List.iter2 (fun (fp_s, fa) (mp_s, ma) ->
+            assert_equal ~msg:(label ^ " pattern") ~printer:Fun.id fp_s mp_s;
+            match fa, ma with
+            | None, None -> ()
+            | Some fr', Some mr' ->
+              assert_body ~drop_binder:true ~cmp_given:check_given (label ^ " arm " ^ fp_s) fr' mr'
+            | _ -> assert_failure (label ^ " arm " ^ fp_s ^ ": mismatch on Impossible vs Open"))
+          f_arms m_arms in
       let avl_hdr = avl_before "let height" in
       (* 1. Unrestricted AVL height: both arms open. *)
       assert_split_parity ~label:"avl height" ~binder:"t"
@@ -4858,7 +4869,14 @@ datacons EBool : Bool ⟶ Expr Bool
 |hole} in
       assert_split_parity ~label:"gadt eval" ~binder:"e"
         ~fn_src:(expr_hdr ^ "let eval : ∀a. Expr a → a = function ?\n")
-        ~match_src:(expr_hdr ^ "let eval : ∀a. Expr a → a = fun e -> match e with ?\n") ());
+        ~match_src:(expr_hdr ^ "let eval : ∀a. Expr a → a = fun e -> match e with ?\n") ();
+      (* 7. Unknown input family parity (including existential result). *)
+      assert_split_parity ~label:"unknown input -> Bool" ~binder:"x"
+        ~fn_src:"let f : ∀a. a → Bool = function ?\n"
+        ~match_src:"let f : ∀a. a → Bool = fun x -> match x with ?\n" ();
+      assert_split_parity ~label:"unknown input -> exists Avl" ~binder:"x"
+        ~fn_src:(avl_hdr ^ "let f : ∀a. a → ∃i[0 ≤ i]. Avl (a, i) = efunction ?\n")
+        ~match_src:(avl_hdr ^ "let f : ∀a. a → ∃i[0 ≤ i]. Avl (a, i) = fun x -> ematch x with ?\n") ());
   "#678: unknown input family with known result withholds edit; unwritten and plain-fill controls" >:: (fun () ->
       let avl_hdr = avl_before "let height" in
       let assert_undetermined ~label ~expect_any src =
