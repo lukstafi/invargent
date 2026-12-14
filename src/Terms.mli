@@ -66,12 +66,13 @@ type guard_hole_kind =
     case split at [match e with ?], [ematch e with ?], [function ?], or
     [efunction ?] (carrying the span of the whole split expression), a
     nested field split at [?[name]] inside a match arm (carrying the binder
-    name, its pattern token location, and the enclosing arm span; #679), or
-    a guard hole at [if ?], [eif ?], or [when ?]. *)
+    name, its pattern token location, the enclosing arm span, and the
+    optional [when] guard span; #679), or a guard hole at [if ?], [eif ?],
+    or [when ?]. *)
 type hole_request =
 | Fill
 | Cases of lc
-| Field_split of string * lc * lc
+| Field_split of string * lc * lc * lc option
 | Guard of guard_hole_kind
 
 (** [string option] at [Letrec] and [Letin] are documentation

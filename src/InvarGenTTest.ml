@@ -1516,7 +1516,7 @@ let goals_after_skip source =
   | _ -> assert_failure "expected the deferred rigid refusal"
   | exception Terms.NoAnswer (Defs.Num_sort, msg, _, _) ->
     assert_equal ~printer:Fun.id "Could not witness satisfiability of numeric precondition" msg;
-    List.iter (fun r -> assert_equal ~msg:(Format.asprintf "%a" Holes.pr_text [r])
+    List.iter (fun r -> assert_equal ~msg:(Format.asprintf "%a" (Holes.pr_text ?source:None) [r])
                   ~printer:Holes.json_status Holes.Goal r.Holes.status) !goals;
     !goals
 
@@ -1756,6 +1756,112 @@ let run_hole_obs_test src =
   let reports, stats = run_hole_obs_stats src in
   reports, stats.HoleObs.obs_visits
 
+(* Snapshot all printed split fields before a subsequent run resets [Terms.sigma]. *)
+let snapshot_split_report label src =
+  let show_ty = Holes.one_line Terms.pr_ty in
+  let show_sch = Holes.one_line Terms.pr_typscheme in
+  let show_atoms = Holes.atoms_str in
+  let snapshot_body r =
+    let locals =
+      List.filter_map (fun b ->
+          if b.Holes.local then Some (b.Holes.name, show_sch b.Holes.scheme)
+          else None) r.Holes.bindings in
+    r.Holes.status, r.Holes.any_type, Option.map show_ty r.Holes.goal,
+    show_atoms r.Holes.given, show_atoms r.Holes.requires, locals in
+  match fst (run_hole_obs_test src) with
+  | [r] ->
+    let outer = snapshot_body r in
+    let split = match r.Holes.split with
+      | None -> assert_failure (label ^ ": expected split in report")
+      | Some s ->
+        let arms = List.map (fun (pat, arm) ->
+            Holes.one_line Terms.pr_pat pat,
+            match arm with
+            | Holes.Impossible -> None
+            | Holes.Open arm_r -> Some (snapshot_body arm_r)) s.Holes.arms in
+        show_ty s.Holes.scrutinee, s.Holes.reason, arms in
+    outer, split
+  | _ -> assert_failure (label ^ ": expected 1 report")
+
+let assert_split_parity ?(check_given = true) ?drop_binder ~label ~actual_src ~ref_src () =
+  let a_outer, (a_scrut, a_reason, a_arms) = snapshot_split_report (label ^ " actual") actual_src in
+  let r_outer, (r_scrut, r_reason, r_arms) = snapshot_split_report (label ^ " ref") ref_src in
+  let assert_body ~cmp_given ctx
+      (a_st, a_any, a_goal, a_given, a_req, a_locals)
+      (r_st, r_any, r_goal, r_given, r_req, r_locals) =
+    assert_equal ~msg:(ctx ^ " status") a_st r_st;
+    assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool a_any r_any;
+    assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None") a_goal r_goal;
+    if cmp_given then
+      assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") a_given r_given;
+    assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ") a_req r_req;
+    let r_locals = match drop_binder with
+      | None -> r_locals
+      | Some binder ->
+        assert_bool (ctx ^ ": reference form should bind " ^ binder)
+          (List.mem_assoc binder r_locals);
+        assert_bool (ctx ^ ": actual form should not bind " ^ binder)
+          (not (List.mem_assoc binder a_locals));
+        List.filter (fun (n, _) -> n <> binder) r_locals in
+    assert_equal ~msg:(ctx ^ " locals")
+      ~printer:(fun xs -> String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) xs))
+      a_locals r_locals in
+  assert_body ~cmp_given:true (label ^ " outer") a_outer r_outer;
+  assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id a_scrut r_scrut;
+  assert_equal ~msg:(label ^ " reason") a_reason r_reason;
+  assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
+    (List.length a_arms) (List.length r_arms);
+  List.iter2 (fun (ap_s, aa) (rp_s, ra) ->
+      assert_equal ~msg:(label ^ " pattern") ~printer:Fun.id ap_s rp_s;
+      match aa, ra with
+      | None, None -> ()
+      | Some ar, Some rr ->
+        assert_body ~cmp_given:check_given (label ^ " arm " ^ ap_s) ar rr
+      | _ -> assert_failure (label ^ " arm " ^ ap_s ^ ": mismatch on Impossible vs Open"))
+    a_arms r_arms
+
+let assert_split_refusals ~expected_arm ~label split_src =
+  let q_col =
+    let idx = String.index split_src '?' in
+    idx - (try String.rindex_from split_src idx '\n' + 1 with Not_found -> 0) in
+  List.iter (fun args ->
+      let status, out, _, produced = run_hole_cli ~args split_src in
+      let tag = label ^ " " ^ String.concat " " args in
+      assert_equal ~msg:tag ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~msg:tag ~printer:(String.concat ", ") [] produced;
+      assert_bool (tag ^ ": split report")
+        (contains out "split on Bool:" && contains out expected_arm))
+    [[]; ["-no_check"]; ["-overwrite_ml"]];
+  let sentinel = Filename.temp_file "invargent_split_sentinel_" ".ml" in
+  let horn_out = Filename.temp_file "invargent_split_horn_" ".smt2" in
+  remove_if_exists horn_out;
+  Fun.protect ~finally:(fun () -> remove_if_exists sentinel; remove_if_exists horn_out) (fun () ->
+      write_text_file sentinel "let sentinel = ()\n";
+      let status, _, _, _ =
+        run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel; "-horn"; horn_out] split_src in
+      assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
+      assert_equal ~msg:label ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel);
+      assert_bool (label ^ ": horn file must not be written") (not (Sys.file_exists horn_out)));
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let parsed = InvarGenT.parse (Lexing.from_string split_src) in
+  (match infer_program ~check:false parsed with
+   | _ -> assert_failure (label ^ ": inference accepted split without on_holes")
+   | exception Defs.Report_toplevel (msg, Some loc) ->
+     assert_bool msg (contains msg "typed hole");
+     assert_equal ~msg:(label ^ " infer loc") ~printer:string_of_int q_col
+       (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
+  Terms.reset_state ();
+  Infer.reset_state ();
+  let _, annot = infer_program ~check:false ~on_holes:ignore
+      (InvarGenT.parse (Lexing.from_string split_src)) in
+  match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
+  | _ -> assert_failure (label ^ ": OCaml printer accepted split")
+  | exception Defs.Report_toplevel (msg, Some loc) ->
+    assert_bool msg (contains msg "typed hole");
+    assert_equal ~msg:(label ^ " ocaml loc") ~printer:string_of_int q_col
+      (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol)
+
 let assert_hole_unavail label substr r =
   match r.Holes.status with
   | Holes.Unavailable msg ->
@@ -1763,7 +1869,7 @@ let assert_hole_unavail label substr r =
   | _ ->
     assert_failure
       (Printf.sprintf "%s: expected Unavailable (%s), got:\n%s"
-         label substr (Format.asprintf "%a" Holes.pr_report r))
+         label substr (Format.asprintf "%a" (Holes.pr_report ?source:None) r))
 
 let rec series_deltas = function
   | a :: (b :: _ as rest) -> (b - a) :: series_deltas rest
@@ -2968,7 +3074,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
           | _ ->
             assert_failure
               ("expected Unavailable on step-budget exhaustion, got:\n" ^
-               Format.asprintf "%a" Holes.pr_report r))
+               Format.asprintf "%a" (Holes.pr_report ?source:None) r))
         exh_reports);
   "#543: Oe_seq reverse re-walk skips unchanged env and scales linearly in tuple depth" >:: (fun () ->
       let wrap_tuples depth inner =
@@ -3109,7 +3215,7 @@ InvarGenT: 7 typed holes; the program is incomplete, so it was not checked and n
       let rs, visits = run_hole_obs_test (Buffer.contents buf) in
       assert_equal ~printer:string_of_int 3 (List.length rs);
       let r = List.nth rs 2 in
-      assert_equal ~msg:(Format.asprintf "%a" Holes.pr_report r) Holes.Goal r.Holes.status;
+      assert_equal ~msg:(Format.asprintf "%a" (Holes.pr_report ?source:None) r) Holes.Goal r.Holes.status;
       assert_equal ~printer:(String.concat "; ") ["0 ≤ n"] (Holes.atoms_str r.Holes.requires);
       assert_bool (Printf.sprintf "expected shared calls, got %d visits" visits) (visits < 2000));
   "#597: a constrained local let rec capturing a known scalar" >:: (fun () ->
@@ -5252,71 +5358,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
         (Source "The written type of height is a contract, and the inferred type needs more:\n  1 ≤ n")
         (fun () -> ignore (infer_source ~check:true wrong_empty)));
   "#678: parity between function ?/efunction ? and explicit match/ematch splits" >:: (fun () ->
-      let show_ty = Holes.one_line Terms.pr_ty in
-      let show_sch = Holes.one_line Terms.pr_typscheme in
-      let show_atoms = Holes.atoms_str in
-      let snapshot_body r =
-        let locals =
-          List.filter_map (fun b ->
-              if b.Holes.local then Some (b.Holes.name, show_sch b.Holes.scheme)
-              else None) r.Holes.bindings in
-        r.Holes.status,
-        r.Holes.any_type,
-        Option.map show_ty r.Holes.goal,
-        show_atoms r.Holes.given,
-        show_atoms r.Holes.requires,
-        locals in
-      (* Snapshot all printed fields before the next run resets [Terms.sigma]. *)
-      let snapshot_split_report label src =
-        match fst (run_hole_obs_test src) with
-        | [r] ->
-          let outer = snapshot_body r in
-          let split = match r.Holes.split with
-            | None -> assert_failure (label ^ ": expected split in report")
-            | Some s ->
-              let arms = List.map (fun (pat, arm) ->
-                  Holes.one_line Terms.pr_pat pat,
-                  match arm with
-                  | Holes.Impossible -> None
-                  | Holes.Open arm_r -> Some (snapshot_body arm_r)) s.Holes.arms in
-              show_ty s.Holes.scrutinee, s.Holes.reason, arms in
-          outer, split
-        | _ -> assert_failure (label ^ ": expected 1 report") in
-      let assert_split_parity ?(check_given = true) ~label ~binder ~fn_src ~match_src () =
-        let fn_outer, (f_scrut, f_reason, f_arms) = snapshot_split_report (label ^ " fn") fn_src in
-        let m_outer, (m_scrut, m_reason, m_arms) = snapshot_split_report (label ^ " match") match_src in
-        let assert_body ~drop_binder ~cmp_given ctx
-            (f_st, f_any, f_goal, f_given, f_req, f_locals)
-            (m_st, m_any, m_goal, m_given, m_req, m_locals) =
-          assert_equal ~msg:(ctx ^ " status") f_st m_st;
-          assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool f_any m_any;
-          assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None") f_goal m_goal;
-          if cmp_given then
-            assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") f_given m_given;
-          assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ") f_req m_req;
-          let m_locals_without_binder =
-            if drop_binder then List.filter (fun (n, _) -> n <> binder) m_locals
-            else m_locals in
-          assert_bool (ctx ^ ": explicit form should bind " ^ binder)
-            (not drop_binder || List.mem_assoc binder m_locals);
-          assert_bool (ctx ^ ": function form should not bind " ^ binder)
-            (not (List.mem_assoc binder f_locals));
-          assert_equal ~msg:(ctx ^ " locals")
-            ~printer:(fun xs -> String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) xs))
-            f_locals m_locals_without_binder in
-        assert_body ~drop_binder:true ~cmp_given:true (label ^ " outer") fn_outer m_outer;
-        assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id f_scrut m_scrut;
-        assert_equal ~msg:(label ^ " reason") f_reason m_reason;
-        assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
-          (List.length f_arms) (List.length m_arms);
-        List.iter2 (fun (fp_s, fa) (mp_s, ma) ->
-            assert_equal ~msg:(label ^ " pattern") ~printer:Fun.id fp_s mp_s;
-            match fa, ma with
-            | None, None -> ()
-            | Some fr', Some mr' ->
-              assert_body ~drop_binder:true ~cmp_given:check_given (label ^ " arm " ^ fp_s) fr' mr'
-            | _ -> assert_failure (label ^ " arm " ^ fp_s ^ ": mismatch on Impossible vs Open"))
-          f_arms m_arms in
+      let assert_split_parity ?check_given ~label ~binder ~fn_src ~match_src () =
+        assert_split_parity ?check_given ~drop_binder:binder ~label
+          ~actual_src:fn_src ~ref_src:match_src () in
       let avl_hdr = avl_before "let height" in
       (* 1. Unrestricted AVL height: both arms open. *)
       assert_split_parity ~label:"avl height" ~binder:"t"
@@ -5336,7 +5380,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          assert_equal ~msg:"min_binding Node given simplifies input-only n"
            ~printer:(String.concat " ∧ ")
            ["1 ≤ k + 1"; "k=max (i, j)"; "i ≤ j + 2"; "j ≤ i + 2"; "0 ≤ j"; "0 ≤ i"]
-           (show_atoms node_r.Holes.given)
+           (Holes.atoms_str node_r.Holes.given)
        | _ -> assert_failure "expected refuted Empty and open Node for min_binding");
       let _, _, pos_arms, _, pos_spliced = decode_and_splice_split_cli pos_fn_src in
       assert_equal ~msg:"pos function arms"
@@ -5557,49 +5601,10 @@ let f x = (function ?) (produce x)
        | _ -> assert_failure "expected existential reason");
       assert_equal `Null (jfield "replacement" split));
   "#678: CLI, Horn, OCaml export, and infer_prog refuse function ? and efunction ?" >:: (fun () ->
-      let check_refusals label split_src =
-        let q_col =
-          let idx = String.index split_src '?' in
-          idx - (try String.rindex_from split_src idx '\n' + 1 with Not_found -> 0) in
-        List.iter (fun args ->
-            let status, out, _, produced = run_hole_cli ~args split_src in
-            let tag = label ^ " " ^ String.concat " " args in
-            assert_equal ~msg:tag ~printer:pr_process_status (Unix.WEXITED 1) status;
-            assert_equal ~msg:tag ~printer:(String.concat ", ") [] produced;
-            assert_bool (tag ^ ": split report")
-              (contains out "split on Bool:" && contains out "| True -> ?"))
-          [[]; ["-no_check"]; ["-overwrite_ml"]];
-        let sentinel = Filename.temp_file "invargent_fn_split_sentinel_" ".ml" in
-        let horn_out = Filename.temp_file "invargent_fn_split_horn_" ".smt2" in
-        remove_if_exists horn_out;
-        Fun.protect ~finally:(fun () -> remove_if_exists sentinel; remove_if_exists horn_out) (fun () ->
-            write_text_file sentinel "let sentinel = ()\n";
-            let status, _, _, _ =
-              run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel; "-horn"; horn_out] split_src in
-            assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
-            assert_equal ~msg:label ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel);
-            assert_bool (label ^ ": horn file must not be written") (not (Sys.file_exists horn_out)));
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let parsed = InvarGenT.parse (Lexing.from_string split_src) in
-        (match infer_program ~check:false parsed with
-         | _ -> assert_failure (label ^ ": inference accepted split without on_holes")
-         | exception Defs.Report_toplevel (msg, Some loc) ->
-           assert_bool msg (contains msg "typed hole");
-           assert_equal ~msg:(label ^ " infer loc") ~printer:string_of_int q_col
-             (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let _, annot = infer_program ~check:false ~on_holes:ignore
-            (InvarGenT.parse (Lexing.from_string split_src)) in
-        match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
-        | _ -> assert_failure (label ^ ": OCaml printer accepted split")
-        | exception Defs.Report_toplevel (msg, Some loc) ->
-          assert_bool msg (contains msg "typed hole");
-          assert_equal ~msg:(label ^ " ocaml loc") ~printer:string_of_int q_col
-            (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol) in
-      check_refusals "function ?" "let f : Bool → Bool = function ?\n";
-      check_refusals "efunction ?" "let f : Bool → ∃k[0 ≤ k]. Integer k = efunction ?\n");
+      assert_split_refusals ~expected_arm:"| True -> ?" ~label:"function ?"
+        "let f : Bool → Bool = function ?\n";
+      assert_split_refusals ~expected_arm:"| True -> ?" ~label:"efunction ?"
+        "let f : Bool → ∃k[0 ≤ k]. Integer k = efunction ?\n");
   "#679: AVL height, min_binding, and remove_min_binding with ?[left] pin text, JSON, splice check, and negative controls" >:: (fun () ->
       let avl_hdr = avl_before "let height" in
       let height_src = avl_hdr ^
@@ -5724,55 +5729,8 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          = signature_tokens (Format.asprintf "%a" Terms.pr_typscheme (List.assoc "remove_min_binding" rem_sigs)));
       check_and_run rem_annot);
   "#679: parity between ?[name] and explicit nested match name with ?" >:: (fun () ->
-      let show_ty = Holes.one_line Terms.pr_ty in
-      let show_sch = Holes.one_line Terms.pr_typscheme in
-      let show_atoms = Holes.atoms_str in
-      let snapshot_body r =
-        let locals =
-          List.filter_map (fun b ->
-              if b.Holes.local then Some (b.Holes.name, show_sch b.Holes.scheme)
-              else None) r.Holes.bindings in
-        r.Holes.status, r.Holes.any_type, Option.map show_ty r.Holes.goal,
-        show_atoms r.Holes.given, show_atoms r.Holes.requires, locals in
-      let snapshot_split label src =
-        match fst (run_hole_obs_test src) with
-        | [r] ->
-          let outer = snapshot_body r in
-          let split = match r.Holes.split with
-            | None -> assert_failure (label ^ ": expected split in report")
-            | Some s ->
-              let arms = List.map (fun (pat, arm) ->
-                  Holes.one_line Terms.pr_pat pat,
-                  match arm with
-                  | Holes.Impossible -> None
-                  | Holes.Open arm_r -> Some (snapshot_body arm_r)) s.Holes.arms in
-              show_ty s.Holes.scrutinee, s.Holes.reason, arms in
-          outer, split
-        | _ -> assert_failure (label ^ ": expected 1 report") in
       let assert_field_parity ~label ~field_src ~nested_src =
-        let f_outer, (f_scrut, f_reason, f_arms) = snapshot_split (label ^ " field") field_src in
-        let n_outer, (n_scrut, n_reason, n_arms) = snapshot_split (label ^ " nested") nested_src in
-        let cmp ctx (st1, any1, g1, gv1, rq1, l1) (st2, any2, g2, gv2, rq2, l2) =
-          assert_equal ~msg:(ctx ^ " status") st1 st2;
-          assert_equal ~msg:(ctx ^ " any_type") ~printer:string_of_bool any1 any2;
-          assert_equal ~msg:(ctx ^ " goal") ~printer:(Option.value ~default:"None") g1 g2;
-          assert_equal ~msg:(ctx ^ " given") ~printer:(String.concat " ∧ ") gv1 gv2;
-          assert_equal ~msg:(ctx ^ " requires") ~printer:(String.concat " ∧ ") rq1 rq2;
-          assert_equal ~msg:(ctx ^ " locals")
-            ~printer:(fun xs -> String.concat ", " (List.map (fun (n, t) -> n ^ ":" ^ t) xs))
-            l1 l2 in
-        cmp (label ^ " outer") f_outer n_outer;
-        assert_equal ~msg:(label ^ " scrutinee") ~printer:Fun.id f_scrut n_scrut;
-        assert_equal ~msg:(label ^ " reason") f_reason n_reason;
-        assert_equal ~msg:(label ^ " arm count") ~printer:string_of_int
-          (List.length f_arms) (List.length n_arms);
-        List.iter2 (fun (fp, fa) (np, na) ->
-            assert_equal ~msg:(label ^ " inner pattern") ~printer:Fun.id fp np;
-            match fa, na with
-            | None, None -> ()
-            | Some fr, Some nr -> cmp (label ^ " arm " ^ fp) fr nr
-            | _ -> assert_failure (label ^ " arm " ^ fp ^ ": Open vs Impossible mismatch"))
-          f_arms n_arms in
+        assert_split_parity ~label ~actual_src:field_src ~ref_src:nested_src () in
       let avl_hdr = avl_before "let height" in
       assert_field_parity ~label:"avl height"
         ~field_src:(avl_hdr ^ "let height : ∀a, n. Avl (a, n) → Integer n = function | Empty -> 0 | Node (left, x, r, h) -> ?[left]\n")
@@ -6084,7 +6042,7 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
           (replace_once ~sub:"-> ?" ~by:"-> x" adj_spliced) in
       let _, adj_annot = infer_source ~check:true adj_filled in
       check_and_run adj_annot;
-      (* 6. Escaped quotes and newlines in guard string literals stay escaped in text output. *)
+      (* 6. Escaped quotes and newlines in guard string literals stay intact in text output. *)
       let esc_guard_src =
         "external let obs : ∀k. String → Integer k → Integer k = \"fun _ n -> n\"\n\
          let f : (Bool, Integer 0) → Integer 0 = function\n\
@@ -6093,7 +6051,99 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       let st_e, text_e, _, _ = run_hole_cli esc_guard_src in
       assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_e;
       assert_bool ("guard string must stay escaped in text output:\n" ^ text_e)
-        (contains text_e "when obs (\"a\\\"b\\nc\") z <= 0 -> ?"));
+        (contains text_e "when obs \"a\\\"b\\nc\" z <= 0 -> ?");
+      (* 7. Text preview preserves original guard source: parenthesized let in tuple
+            (no variable capture), assert num/type syntax, and \255 string escape. *)
+      let extract_preview_arms text =
+        String.split_on_char '\n' text
+        |> List.filter_map (fun line ->
+            let trimmed = String.trim line in
+            if String.starts_with ~prefix:"| " trimmed then Some trimmed else None) in
+      let cap_hdr =
+        "external let second : ∀a, b. (a, b) → b = \"snd\"\n\
+         external let emit : String → () = \"fun s -> Printf.printf \\\"%s;\\\" s\"\n" in
+      let cap_src = cap_hdr ^
+        "let f : ∀n. (Bool, Integer n) → String = function\n\
+         \  | (b, z) when second ((let z = 0 in z), z) <= 0 -> ?[b]\n\
+         \  | (_, _) -> \"fallback\"\n" in
+      let st_cap, text_cap, _, _ = run_hole_cli cap_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_cap;
+      let cap_arms = extract_preview_arms text_cap in
+      assert_equal ~msg:"capture preview arm count" ~printer:string_of_int 2 (List.length cap_arms);
+      let cap_filled = cap_hdr ^
+        "let f : ∀n. (Bool, Integer n) → String = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> \"guarded\"" arm) cap_arms)
+        ^ "\n  | (_, _) -> \"fallback\"\n\
+           let _ = emit (f (True, 1))\n\
+           let _ = emit (f (True, 0))\n" in
+      let _, cap_annot = infer_source ~check:true cap_filled in
+      check_and_run ~expect_output:"fallback;guarded;" cap_annot;
+      (* Negative control: dropping the parens around [let z = 0 in z] lets it
+         capture the sibling tuple element [z], making the guard fire for z = 1. *)
+      let cap_broken =
+        replace_once ~sub:"((let z = 0 in z), z)" ~by:"(let z = 0 in z, z)"
+          (replace_once ~sub:"((let z = 0 in z), z)" ~by:"(let z = 0 in z, z)" cap_filled) in
+      let _, cap_broken_annot = infer_source ~check:true cap_broken in
+      check_and_run ~expect_output:"guarded;guarded;" cap_broken_annot;
+      let assert_num_src =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (assert num 0 <= 0; z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_an, text_an, _, _ = run_hole_cli assert_num_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_an;
+      let an_arms = extract_preview_arms text_an in
+      assert_equal ~msg:"assert num preview arm count" ~printer:string_of_int 2 (List.length an_arms);
+      assert_bool ("expected assert num in preview:\n" ^ text_an)
+        (List.for_all (fun a -> contains a "assert num 0 <= 0") an_arms);
+      let an_filled =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> z" arm) an_arms)
+        ^ "\n  | (_, z) -> z\n" in
+      ignore (infer_source ~check:true an_filled);
+      let assert_ty_src =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (assert type z = z; z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_at, text_at, _, _ = run_hole_cli assert_ty_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_at;
+      let at_arms = extract_preview_arms text_at in
+      assert_equal ~msg:"assert type preview arm count" ~printer:string_of_int 2 (List.length at_arms);
+      assert_bool ("expected assert type in preview:\n" ^ text_at)
+        (List.for_all (fun a -> contains a "assert type z = z") at_arms);
+      let at_filled =
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> z" arm) at_arms)
+        ^ "\n  | (_, z) -> z\n" in
+      ignore (infer_source ~check:true at_filled);
+      let esc255_src =
+        "external let obs : ∀k. String → Integer k → Integer k = \"fun _ n -> n\"\n\
+         let f : (Bool, Integer 0) → Integer 0 = function\n\
+         \  | (b, z) when obs \"\\255\" z <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n" in
+      let st_255, text_255, _, _ = run_hole_cli esc255_src in
+      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_255;
+      assert_bool ("\\255 guard preview must be valid UTF-8:\n" ^ text_255)
+        (String.is_valid_utf_8 text_255);
+      assert_bool ("\\255 escape must stay intact in preview:\n" ^ text_255)
+        (contains text_255 "when obs \"\\255\" z <= 0 -> ?");
+      let arms_255 = extract_preview_arms text_255 in
+      let filled_255 =
+        "external let obs : ∀k. String → Integer k → Integer k = \"fun _ n -> n\"\n\
+         let f : (Bool, Integer 0) → Integer 0 = function\n  "
+        ^ String.concat "\n  "
+            (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> z" arm) arms_255)
+        ^ "\n  | (_, z) -> z\n" in
+      ignore (infer_source ~check:true filled_255);
+      (* Fallback text printer without [~source] also escapes non-UTF-8 bytes in string literals. *)
+      let fallback_255 =
+        Format.asprintf "%a" (Holes.pr_text ?source:None) (fst (run_hole_obs_test esc255_src)) in
+      assert_bool ("fallback \\255 guard preview must be valid UTF-8:\n" ^ fallback_255)
+        (String.is_valid_utf_8 fallback_255);
+      assert_bool ("fallback \\255 escape missing:\n" ^ fallback_255)
+        (contains fallback_255 "\\255"));
   "#679: withholdings (when ?, when ? <= h, unsplittable types, non-UTF-8) and CLI/OCaml/infer_prog refusals" >:: (fun () ->
       let avl_hdr = avl_before "let height" in
       (* 1. when ? -> ?[left] matches when ? -> match left with ?: detached body is unreached. *)
@@ -6159,21 +6209,9 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
          datacons Pair : ∀a. Tag a * a ⟶ Pair\n" in
       let sib_ref_src = sib_ref_hdr ^
         "let f : Pair → Bool = function | Pair (TB, x) -> ?[x]\n" in
-      let st_sr, jout_sr, _, prod_sr = run_hole_cli ~args:["-holes_json"] sib_ref_src in
-      assert_equal ~printer:pr_process_status (Unix.WEXITED 1) st_sr;
-      assert_equal ~printer:(String.concat ", ") [] prod_sr;
-      let doc_sr = decode_strict_utf8_json jout_sr in
-      let sp_sr = match jfield "holes" doc_sr with
-        | `Arr [h] -> jfield "split" h
-        | _ -> assert_failure "expected 1 hole for sibling-refined field" in
-      assert_equal ~msg:"sibling-refined replacement must be null" `Null (jfield "replacement" sp_sr);
-      (match jfield "reason" sp_sr with
-       | `Str msg ->
-         assert_bool msg (contains msg "sibling pattern refinement" && contains msg "nested match")
-       | _ -> assert_failure "expected sibling-refinement withhold reason");
-      (match jfield "arms" sp_sr with
-       | `Arr [_; _] -> ()
-       | _ -> assert_failure "expected 2 Bool arms despite withheld edit");
+      assert_withheld_json
+        ~expected_patterns:["Pair (TB, (True as x))"; "Pair (TB, (False as x))"]
+        ~reason_substr:"sibling pattern refinement" sib_ref_src;
       let enc_ref_src = sib_ref_hdr ^
         "let f : ∀a. Tag a → (a, Bool) → Bool = fun tg p ->\n\
          \  match tg with | TB -> (match p with | (x, y) -> ?[x])\n" in
@@ -6184,65 +6222,19 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
       let _, enc_annot = infer_source ~check:true enc_filled in
       check_and_run enc_annot;
       (* 5. Non-UTF-8 bytes in pattern comment or inside request comment withhold JSON replacement. *)
-      let check_bad_utf8 label src =
-        let st, jout, _, _ = run_hole_cli ~args:["-holes_json"] src in
-        assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) st;
-        let doc_u = decode_strict_utf8_json jout in
-        let sp_u = match jfield "holes" doc_u with
-          | `Arr [h] -> jfield "split" h
-          | _ -> assert_failure (label ^ ": expected 1 hole") in
-        assert_equal ~msg:(label ^ " replacement must be null") `Null (jfield "replacement" sp_u);
-        match jfield "reason" sp_u with
-        | `Str msg -> assert_bool (label ^ ": " ^ msg) (contains msg "non-UTF-8")
-        | _ -> assert_failure (label ^ ": expected non-UTF-8 reason") in
-      check_bad_utf8 "non-UTF-8 in arm pattern"
+      assert_withheld_json
+        ~expected_patterns:["((True as b), z)"; "((False as b), z)"]
+        ~reason_substr:"non-UTF-8"
         "let f : (Bool, Integer 0) → Integer 0 = function\n  | (b (* \xff *), z) -> ?[b]\n";
-      check_bad_utf8 "non-UTF-8 inside ?[...]"
+      assert_withheld_json
+        ~expected_patterns:["((True as b), z)"; "((False as b), z)"]
+        ~reason_substr:"non-UTF-8"
         "let f : (Bool, Integer 0) → Integer 0 = function\n  | (b, z) -> ?[(* \xff *)b]\n";
-      (* 5. CLI, Horn, OCaml export, and infer_prog refuse ?[name]. *)
-      let check_refusals label split_src =
-        let q_col =
-          let idx = String.index split_src '?' in
-          idx - (try String.rindex_from split_src idx '\n' + 1 with Not_found -> 0) in
-        List.iter (fun args ->
-            let status, out, _, produced = run_hole_cli ~args split_src in
-            let tag = label ^ " " ^ String.concat " " args in
-            assert_equal ~msg:tag ~printer:pr_process_status (Unix.WEXITED 1) status;
-            assert_equal ~msg:tag ~printer:(String.concat ", ") [] produced;
-            assert_bool (tag ^ ": split report")
-              (contains out "split on Bool:" && contains out "((True as b), x) -> ?"))
-          [[]; ["-no_check"]; ["-overwrite_ml"]];
-        let sentinel = Filename.temp_file "invargent_field_split_sentinel_" ".ml" in
-        let horn_out = Filename.temp_file "invargent_field_split_horn_" ".smt2" in
-        remove_if_exists horn_out;
-        Fun.protect ~finally:(fun () -> remove_if_exists sentinel; remove_if_exists horn_out) (fun () ->
-            write_text_file sentinel "let sentinel = ()\n";
-            let status, _, _, _ =
-              run_hole_cli ~args:["-overwrite_ml"; "-ml_file"; sentinel; "-horn"; horn_out] split_src in
-            assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) status;
-            assert_equal ~msg:label ~printer:Fun.id "let sentinel = ()\n" (input_file sentinel);
-            assert_bool (label ^ ": horn file must not be written") (not (Sys.file_exists horn_out)));
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let parsed = InvarGenT.parse (Lexing.from_string split_src) in
-        (match infer_program ~check:false parsed with
-         | _ -> assert_failure (label ^ ": inference accepted field split without on_holes")
-         | exception Defs.Report_toplevel (msg, Some loc) ->
-           assert_bool msg (contains msg "typed hole");
-           assert_equal ~msg:(label ^ " infer loc") ~printer:string_of_int q_col
-             (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol));
-        Terms.reset_state ();
-        Infer.reset_state ();
-        let _, annot = infer_program ~check:false ~on_holes:ignore
-            (InvarGenT.parse (Lexing.from_string split_src)) in
-        match Format.asprintf "%a" (OCaml.pr_ml ~funtys:false ~lettys:false) annot with
-        | _ -> assert_failure (label ^ ": OCaml printer accepted field split")
-        | exception Defs.Report_toplevel (msg, Some loc) ->
-          assert_bool msg (contains msg "typed hole");
-          assert_equal ~msg:(label ^ " ocaml loc") ~printer:string_of_int q_col
-            (loc.Defs.beg_pos.pos_cnum - loc.Defs.beg_pos.pos_bol) in
-      check_refusals "function ?[b]" "let f : (Bool, Bool) → Bool = function | (b, x) -> ?[b]\n";
-      check_refusals "efunction ?[b]" "let f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> ?[b]\n");
+      (* 6. CLI, Horn, OCaml export, and infer_prog refuse ?[name]. *)
+      assert_split_refusals ~expected_arm:"((True as b), x) -> ?" ~label:"function ?[b]"
+        "let f : (Bool, Bool) → Bool = function | (b, x) -> ?[b]\n";
+      assert_split_refusals ~expected_arm:"((True as b), x) -> ?" ~label:"efunction ?[b]"
+        "let f : (Bool, Bool) → ∃k[0 ≤ k]. Integer k = efunction | (b, x) -> ?[b]\n");
   "#432 guard: written maximum if ? pins text, JSON, splice round-trip, and ocaml execution" >:: (fun () ->
       let src = {hole|let bad : ∀m, n, k [k=max (m, n)]. Integer m → Integer n → Integer k =
   fun a b -> if ? then a else b

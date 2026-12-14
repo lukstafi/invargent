@@ -80,6 +80,7 @@ and split_site =
       arm : loc;
       pat : pat;
       guards : (uexpr * uexpr) list;
+      when_loc : loc option;
     }
     (** Nested field split at [?[binder]] inside a match arm (#679). *)
 
@@ -152,17 +153,34 @@ let arm_display_pat site inner_pat =
     replace_pat_var var_loc (PAnd (inner_pat, PVar (binder, var_loc), var_loc)) pat
 
 let escape_gadt_string s =
-  let buf = Buffer.create (String.length s) in
-  String.iter (function
-      | '"' -> Buffer.add_string buf "\\\""
-      | '\\' -> Buffer.add_string buf "\\\\"
-      | '\n' -> Buffer.add_string buf "\\n"
-      | '\r' -> Buffer.add_string buf "\\r"
-      | '\t' -> Buffer.add_string buf "\\t"
-      | '\b' -> Buffer.add_string buf "\\b"
-      | c when Char.code c < 0x20 ->
-        Buffer.add_string buf (Printf.sprintf "\\%03d" (Char.code c))
-      | c -> Buffer.add_char buf c) s;
+  let n = String.length s in
+  let buf = Buffer.create n in
+  let rec loop i =
+    if i < n then
+      match s.[i] with
+      | '"' -> Buffer.add_string buf "\\\""; loop (i + 1)
+      | '\\' -> Buffer.add_string buf "\\\\"; loop (i + 1)
+      | '\n' -> Buffer.add_string buf "\\n"; loop (i + 1)
+      | '\r' -> Buffer.add_string buf "\\r"; loop (i + 1)
+      | '\t' -> Buffer.add_string buf "\\t"; loop (i + 1)
+      | '\b' -> Buffer.add_string buf "\\b"; loop (i + 1)
+      | c when Char.code c < 0x20 || Char.code c = 0x7f ->
+        Buffer.add_string buf (Printf.sprintf "\\%03d" (Char.code c));
+        loop (i + 1)
+      | c when Char.code c < 0x80 ->
+        Buffer.add_char buf c;
+        loop (i + 1)
+      | _ ->
+        let d = String.get_utf_8_uchar s i in
+        let len = Uchar.utf_decode_length d in
+        if Uchar.utf_decode_is_valid d then
+          Buffer.add_substring buf s i len
+        else
+          for j = i to i + len - 1 do
+            Buffer.add_string buf (Printf.sprintf "\\%03d" (Char.code s.[j]))
+          done;
+        loop (i + len) in
+  loop 0;
   Buffer.contents buf
 
 let rec escape_uexpr_strings = function
@@ -188,18 +206,30 @@ and escape_clause_strings (p, gs, body) =
   p, List.map (fun (a, b) -> escape_uexpr_strings a, escape_uexpr_strings b) gs,
   escape_uexpr_strings body
 
-let guard_suffix = function
+let guard_suffix ?source = function
   | Whole _ | Field { guards = []; _ } -> ""
-  | Field { guards; _ } ->
-    let pairs = List.map (fun (e1, e2) ->
-        one_line pr_uexpr (escape_uexpr_strings e1) ^ " <= "
-        ^ one_line pr_uexpr (escape_uexpr_strings e2)) guards in
-    " when " ^ String.concat " && " pairs
+  | Field { guards; when_loc; _ } ->
+    let from_source = match source, when_loc with
+      | Some src, Some wl ->
+        let beg = wl.beg_pos.Lexing.pos_cnum in
+        let end_ = wl.end_pos.Lexing.pos_cnum in
+        if 0 <= beg && beg <= end_ && end_ <= String.length src then
+          let slice = String.sub src beg (end_ - beg) in
+          if String.is_valid_utf_8 slice then Some (" " ^ slice) else None
+        else None
+      | _ -> None in
+    match from_source with
+    | Some s -> s
+    | None ->
+      let pairs = List.map (fun (e1, e2) ->
+          one_line pr_uexpr (escape_uexpr_strings e1) ^ " <= "
+          ^ one_line pr_uexpr (escape_uexpr_strings e2)) guards in
+      " when " ^ String.concat " && " pairs
 
-let arm_line ?(site = Whole dummy_loc) (inner_pat, arm) =
+let arm_line ?source ?(site = Whole dummy_loc) (inner_pat, arm) =
   let pat = arm_display_pat site inner_pat in
   let rhs = match arm with Impossible -> "assert false" | Open _ -> "?" in
-  "| " ^ one_line pr_pat pat ^ guard_suffix site ^ " -> " ^ rhs
+  "| " ^ one_line pr_pat pat ^ guard_suffix ?source site ^ " -> " ^ rhs
 
 let ends_with_space s =
   let n = String.length s in
@@ -307,7 +337,7 @@ let pr_body ~indent ppf r =
       if b.local then fprintf ppf "%s%s : %s@\n" indent b.name (one_line pr_typscheme b.scheme))
     r.bindings
 
-let pr_split ppf s =
+let pr_split ?source ppf s =
   let open Format in
   let scrut = one_line pr_ty s.scrutinee in
   match s.arms, s.reason with
@@ -320,7 +350,7 @@ let pr_split ppf s =
      | None -> fprintf ppf "  split on %s:@\n" scrut
      | Some msg -> fprintf ppf "  split on %s (replacement withheld: %s):@\n" scrut msg);
     List.iter (fun (pat, arm) ->
-        fprintf ppf "    %s@\n" (arm_line ~site:s.site (pat, arm));
+        fprintf ppf "    %s@\n" (arm_line ?source ~site:s.site (pat, arm));
         match arm with
         | Impossible -> ()
         | Open arm_r -> pr_body ~indent:"      " ppf arm_r)
@@ -374,19 +404,19 @@ let pr_guard ppf g =
      | None, Some msg -> fprintf ppf "    edit withheld: %s@\n" msg
      | None, None -> ())
 
-let pr_report ppf r =
+let pr_report ?source ppf r =
   let open Format in
   fprintf ppf "%s@\n" (one_line pr_loc_long r.loc);
   (match r.item_scheme with
    | Some sch -> fprintf ppf "Hole in %s : %s@\n" r.item (one_line pr_typscheme sch)
    | None -> fprintf ppf "Hole in %s@\n" r.item);
   pr_body ~indent:"  " ppf r;
-  Option.iter (pr_split ppf) r.split;
+  Option.iter (pr_split ?source ppf) r.split;
   Option.iter (pr_guard ppf) r.guard;
   pr_outer_bindings ppf r.bindings
 
-let pr_text ppf reports =
-  List.iter (pr_report ppf) (List.stable_sort compare_reports reports)
+let pr_text ?source ppf reports =
+  List.iter (pr_report ?source ppf) (List.stable_sort compare_reports reports)
 
 (** {2 JSON} *)
 

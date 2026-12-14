@@ -1948,10 +1948,10 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       | _ -> false in
     let cases, split_outer = match p, guards, e with
       | One _, [], Hole (Cases whole, _) -> Some (t1, Holes.Whole whole), None
-      | _, _, Hole (Field_split (binder, var_loc, arm), _) ->
+      | _, _, Hole (Field_split (binder, var_loc, arm, when_loc), _) ->
         (match List.assoc_opt binder env with
          | Some field_ty ->
-           Some (field_ty, Holes.Field { binder; var_loc; arm; pat = p; guards }),
+           Some (field_ty, Holes.Field { binder; var_loc; arm; pat = p; guards; when_loc }),
            Some (scrutinee, scope)
          | None -> None, None)
       | _ -> None, None in

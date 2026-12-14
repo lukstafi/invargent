@@ -164,7 +164,7 @@ type guard_hole_kind =
 type hole_request =
 | Fill
 | Cases of lc
-| Field_split of string * lc * lc
+| Field_split of string * lc * lc * lc option
 | Guard of guard_hole_kind
 
 type ('a, 'b) expr =
@@ -1120,27 +1120,21 @@ let struct_item_holes ?filter = function
   | PrimVal _ -> []
 
 let check_unattached_field_splits items =
-  let rec check_expr = function
-    | Hole (Field_split (name, _, arm_loc), q_loc) when arm_loc = dummy_loc ->
-      raise (Report_toplevel
-               ("field split ?[" ^ name
-                ^ "] must be the entire body of a match, ematch, function, or efunction arm",
-                Some q_loc))
-    | Hole _ | Var _ | Num _ | String _ | AssertFalse _ -> ()
-    | NumCoef (_, a, _) | RuntimeFailure (a, _) -> check_expr a
-    | App (a, b, _) | NumAdd (a, b, _) | Letin (_, _, a, b, _)
-    | Letrec (_, _, _, a, b, _) -> check_expr a; check_expr b
-    | Cons (_, args, _) -> List.iter check_expr args
-    | AssertLeq (a, b, c, _) | AssertEqty (a, b, c, _) ->
-      check_expr a; check_expr b; check_expr c
-    | Lam (_, cls, _) | ExLam (_, cls, _) ->
-      List.iter (fun (_, guards, body) ->
-          List.iter (fun (a, b) -> check_expr a; check_expr b) guards;
-          check_expr body) cls in
-  List.iter (function
-      | LetRecVal (_, _, e, _, tests, _) -> List.iter check_expr (e :: tests)
-      | LetVal (_, _, e, _, _) -> check_expr e
-      | OrderDecl _ | LatticeDecl _ | TypConstr _ | PrimTyp _ | ValConstr _ | PrimVal _ -> ())
+  let first_name = ref None in
+  let filter = function
+    | Field_split (name, _, arm_loc, _) when arm_loc = dummy_loc ->
+      if !first_name = None then first_name := Some name;
+      true
+    | _ -> false in
+  List.iter (fun item ->
+      match struct_item_holes ~filter item with
+      | [] -> ()
+      | q_loc :: _ ->
+        let name = Option.value ~default:"" !first_name in
+        raise (Report_toplevel
+                 ("field split ?[" ^ name
+                  ^ "] must be the entire body of a match, ematch, function, or efunction arm",
+                  Some q_loc)))
     items
 
 (** {2 Witnesses}
@@ -1433,7 +1427,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
          fprintf ppf "@[<2>%s%s %a@ %s@ %a%s@]" lbr fname int_argument x op factor a rbr)
     | Cons (CNam "Tuple", exps, _) ->
       fprintf ppf "@[<2>(%a)@]"
-        (pr_sep_list "," aux) exps
+        (pr_sep_list "," tuple_elem) exps
     | App (App (Var (f, _), e1, _), e2, _) when f = builtin_progseq ->
       let kwd_beg, kwd_mid, kwd_end =
         try unsome export_progseq
@@ -1494,7 +1488,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         | [exp] -> fprintf ppf "@[<2>%s@ %a@]" (cns_name_of x) (pr_one_expr pr_ann) exp
         | exps ->
           fprintf ppf "@[<2>%s@ (%a)@]" (cns_name_of x)
-            (pr_sep_list "," aux) exps in
+            (pr_sep_list "," tuple_elem) exps in
       (match export_cons_type e with
        | Some pr_ty -> fprintf ppf "@[<2>(%t :@ %t)@]" pr_bare pr_ty
        | None -> pr_bare ppf)
@@ -1589,7 +1583,7 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
         pr_pat pat aux exp
         aux range
     | AssertFalse _ -> fprintf ppf "assert false"
-    | Hole (Field_split (name, _, _), _) -> fprintf ppf "?[%s]" name
+    | Hole (Field_split (name, _, _, _), _) -> fprintf ppf "?[%s]" name
     | Hole _ -> fprintf ppf "?"
     | RuntimeFailure (s, _) ->
       (match export_runtime_failure with
@@ -1635,6 +1629,13 @@ let pr_expr ?export_num ?export_if ?export_bool ?export_progseq
   and factor ppf = function
     | e when tight e -> aux ppf e
     | e -> fprintf ppf "(%a)" aux e
+
+  and tuple_elem ppf = function
+    | (Letin _ | Letrec _ | AssertLeq _ | AssertEqty _) as e ->
+      fprintf ppf "(%a)" aux e
+    | App (Lam (_, [(_, [], body)], _), _, _) as e when not (is_field_split_hole body) ->
+      fprintf ppf "(%a)" aux e
+    | e -> aux ppf e
 
   and pr_one_expr pr_ann ppf exp = match exp with
     | Num (i, _) when export_num = None -> int_argument ppf i
