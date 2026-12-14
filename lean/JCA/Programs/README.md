@@ -2,7 +2,7 @@
 
 Run `lake build JCA.Programs` from `lean`. The namespace is
 `JCA.Programs`. The proofs cover the [FSCD source section](../../../jca/paper/sections/source.tex),
-the [fixed-pair construction](../../../jca/paper/sections/two.tex#L309)
+the [fixed-pair construction](../../../jca/paper/sections/two.tex#L346)
 and the [three small programs](../../../jca/paper/sections/appendix.tex)
 in the appendix.
 

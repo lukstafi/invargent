@@ -44,7 +44,7 @@ model, so the same answer still works over rational trees. The
 matters. The premise `x = s(x)` entails `x = a` vacuously over finite
 trees and has a rational counterexample.
 
-The [slot lemma](../../../jca/paper/sections/two.tex#L153) excludes a
+The [slot lemma](../../../jca/paper/sections/two.tex#L187) excludes a
 parameter from protected data because its presence would make a finite
 tree a proper subtree of itself. [Collapse](../RationalTransfer/Collapse.lean)
 shows exactly what goes wrong. In every output of the original binary

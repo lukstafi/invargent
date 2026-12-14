@@ -6,7 +6,7 @@ Extra variables are allowed. Different rows can have different witnesses.
 
 ## The reduction
 
-The [last step of the two-implication proof](../../../jca/paper/sections/two.tex#L276)
+The [last step of the two-implication proof](../../../jca/paper/sections/two.tex#L312)
 chooses a constant `a` and a constructor `F` with at least two arguments.
 [Padding.lean](Padding.lean) translates `f(s,t)` to `F(s,t,a,…,a)`, translating
 the children recursively. All other symbols of the target signature remain
@@ -24,7 +24,7 @@ available in answers.
   `graphBound (chainBound (n+1)) + 1` gates. This counts gates. The width
   of a gate is bounded for a fixed target signature.
 * [Example.lean](Example.lean) proves `Padding.example_reduction` for the
-  [partial example corollary](../../../jca/paper/sections/two.tex#L329).
+  [partial example corollary](../../../jca/paper/sections/two.tex#L374).
   Keep one implication. Move the other conclusion into its premise and
   pack that conjunction into one equation. The second row now has an
   empty conclusion.
@@ -78,14 +78,14 @@ family of rows in which each premise either mentions only inputs or
 assigns distinct inputs terms in earlier coordinates. In the latter case
 the prefix itself supplies the order for recomputing the parameters.
 This covers rows `h = s(data)` of the
-[three-block interpolation family](../../../jca/paper/sections/two.tex#L352).
+[three-block interpolation family](../../../jca/paper/sections/two.tex#L397).
 
 ## The boundary for arbitrary instances
 
 When the chosen constructor is binary, `Padding.extension` and
 `Padding.prefix_extension` work for **all** ordinary and prefixed instances.
 Both interpretations retain every argument. This strengthens the
-[remark on extension](../../../jca/paper/sections/two.tex#L287) for signatures
+[remark on extension](../../../jca/paper/sections/two.tex#L324) for signatures
 already containing a binary constructor and a constant.
 
 For higher arities the restriction to particular premises matters. Write

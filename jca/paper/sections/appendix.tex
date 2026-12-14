@@ -224,21 +224,71 @@ $s_id \equiv_{E_i} t_id$ for every $i$.
   \texorpdfstring{\cref{thm:three-block-two}}{the three-block theorem}}
 \label{app:interpolation}
 
-Let $l_j \to r_j$, $1 \le j \le k$, be a ground rewrite system such that
-reachability of $t(d)$ from $s(d)$ for some ground $d$ is
-$\Sone$-hard~\cite{GanzingerJV98}. With fresh symbols $\cons,\nil$, the
-reachability question is equivalent to the existence of $d$ and a term
-$B(\tup\xi,\zeta)$ with
+Let $\Sigma_0$ be a finite signature with a constant $c_0 \in \Sigma_0$, and
+let $R = \{l_j \to r_j : 1 \le j \le k\}$ be a fixed ground rewrite system
+over $\Sigma_0$ such that deciding, given $\Sigma_0$-terms $s(\tup x)$ and
+$t(\tup x)$, whether $s(d) \to_R^* t(d)$ for some ground
+$d \in \Tof{\Sigma_0}^r$ is $\Sone$-hard~\cite{GanzingerJV98,GanzingerJV00}.
+(Independently, \code{TapeMachine.directed} and \code{Universal.source} in
+\code{lean/JCA/Repeated/} mechanize the equivalence
+\code{Indexed.Source}---existentially quantifying the input map $s$ without
+a computability condition in Lean; fixing a machine $M$ recognizing a
+$\Sone$-complete language, the external step is that
+$w \mapsto \code{Diagram.first (start M w)}$ in \code{Shift.lean} and
+\code{Window.lean} constructs the varying term effectively from $w$.) With
+fresh symbols $\cons/2, \nil/0 \notin \Sigma_0$, the reachability question
+is equivalent to the existence of ground $d$ and a finite term
+$B(\tup\xi,\zeta)$ over $\Sigma_0 \cup \{\cons,\nil\}$ (or any larger
+ambient signature $\Sigma \supseteq \Sigma_0 \cup \{\cons,\nil\}$)
+satisfying
 \begin{equation}\label{eq:gjv}
-  B(\tup l,\cons(t(d),\nil)) = \cons\bigl(s(d),B(\tup r,\nil)\bigr).
+  B(\tup l,\cons(t(d),\nil)) = \cons\bigl(s(d),B(\tup r,\nil)\bigr)
 \end{equation}
-A rewrite sequence $v_0,\ldots,v_n$ gives $B$ as the list of contexts with
-the hole $\xi_j$ at the rewritten position of step $j$, ending in $\zeta$.
-\todo{quote the statement of~\cite{GanzingerJV98} for arbitrary $B$ and
-check its signature assumptions}
+\cite{GanzingerJV98,LevyVeanes00}. A rewrite sequence
+$s(d) = v_0, \ldots, v_n = t(d)$ gives $B$ as the list of contexts where
+step $i$, applying rule $l_{j_i} \to r_{j_i}$, places the hole $\xi_{j_i}$
+at the rewritten position, ending in $\zeta$.
+
+For the converse, let $d$ and an arbitrary finite $\Sigma$-term
+$B(\tup\xi,\zeta)$ (with no linearity, list-shape, or $\Sigma_0$-data
+restriction) satisfy~\eqref{eq:gjv}. Define
+$\pi\colon \Tof{\Sigma} \to \Tof{\Sigma_0}$ by keeping every symbol of
+$\Sigma_0$, mapping $\cons(u,v)$ to $\pi(v)$, and mapping $\nil$ and every
+symbol in $\Sigma \setminus (\Sigma_0 \cup \{\cons\})$ to $c_0$. Then
+$\pi(u[d]) = u[\pi(d)]$ for every $\Sigma_0$-term $u$. Put
+$t_0 = \pi(t(d)) = t(\pi(d)) \in \Tof{\Sigma_0}$, and define the
+$\Sigma$-algebra $\mathfrak{D}$ on $\Tof{\Sigma_0} \times \mathbb{N}$ by
+\[
+  g^{\mathfrak{D}}\bigl((u_1,n_1),\ldots,(u_m,n_m)\bigr)
+    = \bigl(g(u_1,\ldots,u_m),\, 0\bigr) \quad (g \in \Sigma_0),
+\]
+$\cons^{\mathfrak{D}}((u,m),(v,n)) = (v,\, n + [u \not\to_R^* t_0])$, and
+$h^{\mathfrak{D}}(\ldots) = (c_0, 0)$ for $h = \nil$ and every
+$h \in \Sigma \setminus (\Sigma_0 \cup \{\cons\})$. Write
+$\operatorname{val}_{\mathfrak{D}}(w)$ for the value of $w \in \Tof{\Sigma}$
+in $\mathfrak{D}$; its first component is $\pi(w)$. Order
+$\Tof{\Sigma_0} \times \mathbb{N}$ by $(u,m) \preceq (v,n)$ iff
+$u \to_R^* v$ and $m \le n$. Every operation of $\mathfrak{D}$ is monotone
+for $\preceq$: symbols of $\Sigma_0$ preserve $\to_R^*$ by congruence; for
+$\cons$, $u_1 \to_R^* u_2$ implies
+$[u_1 \not\to_R^* t_0] \le [u_2 \not\to_R^* t_0]$ because $u_2 \to_R^* t_0$
+entails $u_1 \to_R^* t_0$; and $\nil$ and foreign symbols are constant. Each
+argument pair in~\eqref{eq:gjv} is related:
+$\operatorname{val}_{\mathfrak{D}}(l_j) = (l_j, 0) \preceq (r_j, 0) =
+\operatorname{val}_{\mathfrak{D}}(r_j)$, and
+$\operatorname{val}_{\mathfrak{D}}(\cons(t(d),\nil)) =
+(c_0, [t_0 \not\to_R^* t_0]) = (c_0, 0) =
+\operatorname{val}_{\mathfrak{D}}(\nil)$. Structural induction on $B$ gives
+$\operatorname{val}_{\mathfrak{D}}(B(\tup l,\cons(t(d),\nil))) \preceq
+\operatorname{val}_{\mathfrak{D}}(B(\tup r,\nil))$. Writing
+$\operatorname{val}_{\mathfrak{D}}(B(\tup r,\nil)) = (v,n)$,
+equation~\eqref{eq:gjv} yields
+$(v,\, n + [s(\pi(d)) \not\to_R^* t_0]) \preceq (v,n)$, so
+$s(\pi(d)) \to_R^* t(\pi(d))$ with ground $\Sigma_0$-tuple $\pi(d)$.
 
 Encode the terms with the macros and wrappers of \cref{app:binary}, with
-$m = k+1$, and use two slots $I_j,O_j$ per rule and one slot $T$.
+$m = k+1$ and $\nil$ encoded by $a$, using two slots $I_j,O_j$ per rule and
+one slot $T$.
 \begin{center}
 \begin{tabular}{@{}lll@{}}
 \toprule
@@ -251,20 +301,41 @@ $T$ & $e(\cons(t,\nil))$ & $a$ \\
 \end{tabular}
 \end{center}
 The requests ask one body $y$ over the slots to evaluate to
-$e(\cons(s,z))$ at the first column and to $z$ at the second, for a datum
-$z$. A rewrite step with rule $j$ becomes the two half-steps
+$e(\cons(s,z))$ at the first column and to $z$ at the second, for a shared
+datum $z$. A rewrite step with rule $j$ becomes the two half-steps
 $W_1\cdots W_j(l_j^{[j]}) \to W_1\cdots W_j(a) \to
 W_1\cdots W_j(r_j^{[j]})$, realized by the bodies $W_1\cdots W_j(I_j)$ and
-$W_1\cdots W_j(O_j)$. Conversely, decode an arbitrary body with the decoder
-of \cref{app:binary}, reading the slot $I_j$ in mode $j$ as the hole
-$\xi_j$, the slot $T$ in mode $0$ as $\zeta$, and every other slot
-occurrence as the default of the mode. By \cref{lem:parser} decoding
-commutes with filling the slots, and the two decoded requests
-give~\eqref{eq:gjv} with one $B$ and one $d$. Every argument is $a$ or a
-macro, so slots are filled with trees of state $0$.
+$W_1\cdots W_j(O_j)$. Conversely, use the decoder $D_\mu$ of
+\cref{app:binary} with default $\nil$ in modes $0$ and $m$ and default
+$r_j$ in mode $j$ ($1 \le j \le k$), and decode an arbitrary binary body $y$
+to $D_\mu^*(y)$ by reading $I_j$ in mode $j$ as $\xi_j$, $T$ in mode $0$ as
+$\zeta$, and every other slot occurrence as the mode default. Every argument
+is $a$ or a complete macro, hence has state $0$. Checking every slot in
+every mode $0 \le \mu \le m$: $I_j$ decodes to $(l_j, r_j)$ in mode $j$ and
+to the mode-$\mu$ default on both requests otherwise; $O_j$ decodes to $r_j$
+on both requests in mode $j$ and to the mode-$\mu$ default on both requests
+otherwise (so it agrees with the mode default on both calls); and $T$
+decodes to $(\cons(t(d),\nil),\nil)$ in mode $0$ and to the mode-$\mu$
+default on both requests for $\mu > 0$. By \cref{lem:parser}, structural
+induction on $y$ shows that decoding commutes with filling the slots in
+every mode. Setting $B = D_0^*(y)$ and $d = D_0(d')$ yields
+$B(\tup r,\nil) = D_0(z)$ from the second request and~\eqref{eq:gjv} from
+the first, so the counting argument above recovers $s(\pi(d)) \to_R^* t(\pi(d))$.
+(In \code{lean/JCA/Repeated/Counter.lean} and \code{Reverse.lean},
+\code{Rules.recover} and \code{Rules.encoded\_iff} mechanize the same
+directed counting invariant directly on binary bodies without an
+intermediate decoded term $B$.)
 
 The two requests are the implications of \cref{thm:three-block-two}, with
-the slots as the inputs $\tup h$ and the data $d,z$ as $\tup x$.
+the slots as the inputs $\tup h$ and the data $d,z$ as $\tup x$. To
+transfer \cref{thm:three-block-two} from $\{f,a\}$ to an arbitrary branching
+signature $\Sigma$ with constant $a$ and symbol $F$ of arity $k \ge 2$,
+pad $f(u,v)$ as $F(u,v,a,\ldots,a)$ and apply the projection of
+\cref{thm:two} (keeping variables and the first two arguments of $F$, and
+sending every other symbol to $a$) to the pattern of an answer over
+$\Sigma$: the projection fixes the padded requests, keeps the input
+parameters $\tup h$ distinct and absent from the data, and commutes with
+substitution for $\tup h$, yielding an answer over $\{f,a\}$.
 
 \section{Polynomial certificates: proof of \cref{prop:certificate}}
 \label{app:certificate}
@@ -1231,7 +1302,19 @@ the unit-cost \code{JCA.DAG} meter, running-time bounds for
 \code{Decision.Active.two}, and log-space realization of the reductions remain
 outside Lean. For \cref{cor:compatible}, \NEXP-hardness of exponential torus
 tiling~\cite{Tobies00}, polynomial-time execution of \code{Torus.run}, and
-\NEXP{} membership remain outside Lean.
+\NEXP{} membership remain outside Lean. Separately, \code{lean/JCA/}
+mechanizes the pinned-input rigid-equation theorem
+(\code{Repeated/Veanes.lean}: \code{TapeMachine.veanes}, \code{pinned}),
+the directed counting-algebra converse (\code{Repeated/Counter.lean},
+\code{Reverse.lean}: \code{Rules.recover}, \code{Rules.encoded\_iff}), and
+undecidability of ground-hypothesis \Sreu{} with two rigid equations and
+two variables over $\{f/2,a/0\}$ (\code{FixedAlias/Fixed.lean}:
+\code{Ask}, \code{ask\_iff}, \code{problem\_iff}, \code{no\_list\_decider};
+\code{RigidBits/RuleLanguage.lean}: \code{Rules.universal}); as documented
+in \code{lean/JCA/Turing/README.md}, lifting the diagonal exclusions on
+program codes (\code{Turing.Diagonal.Decider.Decides}) to a standalone
+decider on an independent serialization of target instances uses the
+external computability step of effective preprocessing.
 
 Each undecidability and program-translation reduction also has an executable
 implementation that builds instances

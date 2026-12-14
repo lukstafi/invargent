@@ -59,7 +59,7 @@ $\TS$ has at least two elements. \Cref{tab:results} lists the bounds.
   implications are fixed up to one ground subterm (\cref{cor:fixed}), and
   when one conclusion is empty (\cref{cor:example}). The reduction starts
   from simultaneous rigid $E$-unification with ground
-  hypotheses~\cite{Veanes97,GurevichVeanes99}.
+  hypotheses~\cite{Veanes96,Veanes97,GurevichVeanes99}.
 \item \textbf{One implication under a prefix is \NP-complete}
   (\cref{thm:one}), over every nontrivial signature, when a quantifier
   prefix binds the variables and the answer must be valid under it.
@@ -133,13 +133,18 @@ existence for joint problems. Practical GADT inference avoids abduction: it
 either requires annotations or solves implications only when their answer is
 forced~\cite{OutsideIn11}. Our source problem, simultaneous rigid
 $E$-unification, is undecidable~\cite{DegtyarevVoronkov96}, and remains so
-for ground hypotheses over one binary symbol~\cite{Veanes97,GurevichVeanes99}.
-The decidability of two rigid equations was left open
-in~\cite{GanzingerJV98,LevyVeanes00}. \Cref{rem:two-sreu} reduces that
-problem to two-implication \Jca, whose undecidability we obtain by another
-route. \todo{confirm that two-equation \Sreu{} is still open}
+for ground hypotheses over one binary symbol with finitely many constants
+(\cite{Veanes96,Veanes97,GurevichVeanes99}, down to three rigid equations
+and two variables). The decidability of two rigid equations was left open
+in~\cite{GanzingerJV98,LevyVeanes00}, where undecidability was shown for
+two directed rigid reachability constraints and for restricted second-order
+unification. \Cref{rem:two-sreu} reduces two-equation \Sreu{} (allowing
+variables in hypotheses) to two-implication \Jca, while our companion
+Lean~4 development (\code{lean/JCA/FixedAlias/}) independently establishes
+undecidability already for ground-hypothesis \Sreu{} with two rigid
+equations and two variables over $\{f/2,a/0\}$ (\cref{app:mech}).
 The second lower bound uses the encoding of rigid reachability as
-second-order unification with one unknown~\cite{GanzingerJV98,LevyVeanes00}.
+second-order unification with one unknown~\cite{GanzingerJV98,GanzingerJV00,LevyVeanes00}.
 Typability with polymorphic recursion is undecidable through
 semi-unification~\cite{Henglein93,KfouryTU93}, whereas our programs are
 recursion-free. In verification, abduction is posed over arithmetic and
