@@ -6137,13 +6137,51 @@ InvarGenT: 1 typed hole; the program is incomplete, so it was not checked and no
             (List.map (fun arm -> replace_once ~sub:"-> ?" ~by:"-> z" arm) arms_255)
         ^ "\n  | (_, z) -> z\n" in
       ignore (infer_source ~check:true filled_255);
-      (* Fallback text printer without [~source] also escapes non-UTF-8 bytes in string literals. *)
-      let fallback_255 =
+      (* Without [~source], guarded field splits mark the guard preview unavailable
+         and omit reconstructed arm text while keeping patterns and goals. *)
+      let no_src_text =
         Format.asprintf "%a" (Holes.pr_text ?source:None) (fst (run_hole_obs_test esc255_src)) in
-      assert_bool ("fallback \\255 guard preview must be valid UTF-8:\n" ^ fallback_255)
-        (String.is_valid_utf_8 fallback_255);
-      assert_bool ("fallback \\255 escape missing:\n" ^ fallback_255)
-        (contains fallback_255 "\\255"));
+      assert_bool ("no-source preview must be valid UTF-8:\n" ^ no_src_text)
+        (String.is_valid_utf_8 no_src_text);
+      assert_bool ("no-source preview must note guard preview unavailable:\n" ^ no_src_text)
+        (contains no_src_text "guard preview unavailable: guard source unavailable");
+      assert_bool ("no-source preview must keep patterns and goals:\n" ^ no_src_text)
+        (contains no_src_text "pattern: ((True as b), z)"
+         && contains no_src_text "pattern: ((False as b), z)"
+         && contains no_src_text "goal: Integer 0");
+      assert_bool ("no-source preview must omit reconstructed arm text:\n" ^ no_src_text)
+        (not (contains no_src_text "-> ?"));
+      (* Non-UTF-8 bytes inside a guard omit reconstructed arm text in CLI output
+         (never falling back to lossy [pr_uexpr]) while retaining patterns and goals. *)
+      let check_bad_utf8_guard label src =
+        let st, text, _, prod = run_hole_cli src in
+        assert_equal ~msg:label ~printer:pr_process_status (Unix.WEXITED 1) st;
+        assert_equal ~msg:label ~printer:(String.concat ", ") [] prod;
+        assert_bool (label ^ ": CLI text must be valid UTF-8:\n" ^ text)
+          (String.is_valid_utf_8 text);
+        assert_bool (label ^ ": expected guard preview unavailable note:\n" ^ text)
+          (contains text "guard preview unavailable: guard source contains non-UTF-8 bytes");
+        assert_bool (label ^ ": expected candidate patterns and goals:\n" ^ text)
+          (contains text "pattern: ((True as b), z)"
+           && contains text "pattern: ((False as b), z)"
+           && contains text "goal: Integer");
+        assert_bool (label ^ ": reconstructed arm text must be omitted:\n" ^ text)
+          (not (contains text "-> ?") && not (contains text "| ((True as b), z)"));
+        assert_withheld_json
+          ~expected_patterns:["((True as b), z)"; "((False as b), z)"]
+          ~reason_substr:"non-UTF-8" src in
+      check_bad_utf8_guard "non-UTF-8 comment before sequence let in guard"
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (* \xff *) ((let z = 0 in ()); z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n";
+      check_bad_utf8_guard "non-UTF-8 comment before assert num in guard"
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when (* \xff *) (assert num 0 <= 0; z) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n";
+      check_bad_utf8_guard "non-UTF-8 doc comment on let in guard"
+        "let f : ∀n. (Bool, Integer n) → Integer n = function\n\
+         \  | (b, z) when ((** \xff *) let x = z in x) <= 0 -> ?[b]\n\
+         \  | (_, z) -> z\n");
   "#679: withholdings (when ?, when ? <= h, unsplittable types, non-UTF-8) and CLI/OCaml/infer_prog refusals" >:: (fun () ->
       let avl_hdr = avl_before "let height" in
       (* 1. when ? -> ?[left] matches when ? -> match left with ?: detached body is unreached. *)

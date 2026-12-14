@@ -152,84 +152,25 @@ let arm_display_pat site inner_pat =
   | Field { binder; var_loc; pat; _ } ->
     replace_pat_var var_loc (PAnd (inner_pat, PVar (binder, var_loc), var_loc)) pat
 
-let escape_gadt_string s =
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let rec loop i =
-    if i < n then
-      match s.[i] with
-      | '"' -> Buffer.add_string buf "\\\""; loop (i + 1)
-      | '\\' -> Buffer.add_string buf "\\\\"; loop (i + 1)
-      | '\n' -> Buffer.add_string buf "\\n"; loop (i + 1)
-      | '\r' -> Buffer.add_string buf "\\r"; loop (i + 1)
-      | '\t' -> Buffer.add_string buf "\\t"; loop (i + 1)
-      | '\b' -> Buffer.add_string buf "\\b"; loop (i + 1)
-      | c when Char.code c < 0x20 || Char.code c = 0x7f ->
-        Buffer.add_string buf (Printf.sprintf "\\%03d" (Char.code c));
-        loop (i + 1)
-      | c when Char.code c < 0x80 ->
-        Buffer.add_char buf c;
-        loop (i + 1)
-      | _ ->
-        let d = String.get_utf_8_uchar s i in
-        let len = Uchar.utf_decode_length d in
-        if Uchar.utf_decode_is_valid d then
-          Buffer.add_substring buf s i len
-        else
-          for j = i to i + len - 1 do
-            Buffer.add_string buf (Printf.sprintf "\\%03d" (Char.code s.[j]))
-          done;
-        loop (i + len) in
-  loop 0;
-  Buffer.contents buf
+let guard_source ?source = function
+  | Whole _ | Field { guards = []; _ } -> Ok ""
+  | Field { when_loc = Some wl; _ } ->
+    (match source with
+     | Some src ->
+       let beg = wl.beg_pos.Lexing.pos_cnum in
+       let end_ = wl.end_pos.Lexing.pos_cnum in
+       if 0 <= beg && beg <= end_ && end_ <= String.length src then
+         let slice = String.sub src beg (end_ - beg) in
+         if String.is_valid_utf_8 slice then Ok (" " ^ slice)
+         else Error "guard source contains non-UTF-8 bytes"
+       else Error "guard source unavailable"
+     | None -> Error "guard source unavailable")
+  | Field { when_loc = None; _ } -> Error "guard source unavailable"
 
-let rec escape_uexpr_strings = function
-  | String (s, lc) -> String (escape_gadt_string s, lc)
-  | (Var _ | Num _ | AssertFalse _ | Hole _) as e -> e
-  | NumAdd (a, b, lc) -> NumAdd (escape_uexpr_strings a, escape_uexpr_strings b, lc)
-  | NumCoef (k, a, lc) -> NumCoef (k, escape_uexpr_strings a, lc)
-  | Cons (k, args, lc) -> Cons (k, List.map escape_uexpr_strings args, lc)
-  | App (a, b, lc) -> App (escape_uexpr_strings a, escape_uexpr_strings b, lc)
-  | Lam (ann, cls, lc) -> Lam (ann, List.map escape_clause_strings cls, lc)
-  | ExLam (k, cls, lc) -> ExLam (k, List.map escape_clause_strings cls, lc)
-  | Letrec (doc, ann, x, a, b, lc) ->
-    Letrec (doc, ann, x, escape_uexpr_strings a, escape_uexpr_strings b, lc)
-  | Letin (doc, p, a, b, lc) ->
-    Letin (doc, p, escape_uexpr_strings a, escape_uexpr_strings b, lc)
-  | RuntimeFailure (a, lc) -> RuntimeFailure (escape_uexpr_strings a, lc)
-  | AssertLeq (a, b, c, lc) ->
-    AssertLeq (escape_uexpr_strings a, escape_uexpr_strings b, escape_uexpr_strings c, lc)
-  | AssertEqty (a, b, c, lc) ->
-    AssertEqty (escape_uexpr_strings a, escape_uexpr_strings b, escape_uexpr_strings c, lc)
-
-and escape_clause_strings (p, gs, body) =
-  p, List.map (fun (a, b) -> escape_uexpr_strings a, escape_uexpr_strings b) gs,
-  escape_uexpr_strings body
-
-let guard_suffix ?source = function
-  | Whole _ | Field { guards = []; _ } -> ""
-  | Field { guards; when_loc; _ } ->
-    let from_source = match source, when_loc with
-      | Some src, Some wl ->
-        let beg = wl.beg_pos.Lexing.pos_cnum in
-        let end_ = wl.end_pos.Lexing.pos_cnum in
-        if 0 <= beg && beg <= end_ && end_ <= String.length src then
-          let slice = String.sub src beg (end_ - beg) in
-          if String.is_valid_utf_8 slice then Some (" " ^ slice) else None
-        else None
-      | _ -> None in
-    match from_source with
-    | Some s -> s
-    | None ->
-      let pairs = List.map (fun (e1, e2) ->
-          one_line pr_uexpr (escape_uexpr_strings e1) ^ " <= "
-          ^ one_line pr_uexpr (escape_uexpr_strings e2)) guards in
-      " when " ^ String.concat " && " pairs
-
-let arm_line ?source ?(site = Whole dummy_loc) (inner_pat, arm) =
+let arm_line ?(site = Whole dummy_loc) ?(guard_suffix = "") (inner_pat, arm) =
   let pat = arm_display_pat site inner_pat in
   let rhs = match arm with Impossible -> "assert false" | Open _ -> "?" in
-  "| " ^ one_line pr_pat pat ^ guard_suffix ?source site ^ " -> " ^ rhs
+  "| " ^ one_line pr_pat pat ^ guard_suffix ^ " -> " ^ rhs
 
 let ends_with_space s =
   let n = String.length s in
@@ -346,11 +287,22 @@ let pr_split ?source ppf s =
   | [], None ->
     fprintf ppf "  split on %s: no constructors@\n" scrut
   | arms, reason ->
-    (match reason with
-     | None -> fprintf ppf "  split on %s:@\n" scrut
-     | Some msg -> fprintf ppf "  split on %s (replacement withheld: %s):@\n" scrut msg);
+    let guard_res = guard_source ?source s.site in
+    let notes =
+      (match reason with None -> [] | Some msg -> ["replacement withheld: " ^ msg])
+      @ (match guard_res with Ok _ -> [] | Error msg -> ["guard preview unavailable: " ^ msg]) in
+    (match notes with
+     | [] -> fprintf ppf "  split on %s:@\n" scrut
+     | _ -> fprintf ppf "  split on %s (%s):@\n" scrut (String.concat "; " notes));
     List.iter (fun (pat, arm) ->
-        fprintf ppf "    %s@\n" (arm_line ?source ~site:s.site (pat, arm));
+        (match guard_res with
+         | Ok guard_suffix ->
+           fprintf ppf "    %s@\n" (arm_line ~site:s.site ~guard_suffix (pat, arm))
+         | Error _ ->
+           let pat_str = one_line pr_pat (arm_display_pat s.site pat) in
+           match arm with
+           | Impossible -> fprintf ppf "    pattern: %s (impossible)@\n" pat_str
+           | Open _ -> fprintf ppf "    pattern: %s@\n" pat_str);
         match arm with
         | Impossible -> ()
         | Open arm_r -> pr_body ~indent:"      " ppf arm_r)
