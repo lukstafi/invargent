@@ -425,7 +425,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
      existential (#657). For compound goals such as [x ≤ e ⊔ g] from [x = e ⊔ g],
      a strict jump to one operand combines with the reverse inequality [e ≤ x]
      to identify that operand with [x] depending on variable order. *)
-  let witnessable_local_existential q ~bvs ~upward_of poset prem_st concl a b =
+  let witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars poset prem_st concl a b =
     let is_local_ex f = not (q.uni_v f) && not (VarSet.mem f bvs) in
     let is_foreign_uni w = q.uni_v w && not (VarSet.mem w bvs) in
     let dep_in_scope f w =
@@ -479,23 +479,40 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
       List.for_all (fun (lhs, rhs, _) ->
           term_in_scope f lhs && free_of_foreign lhs &&
           (rhs = Bot || (term_in_scope f rhs && free_of_foreign rhs))) lowers in
-    let rec can_raise = function
-      | Bot | Top | Const _ -> false
-      | LVar f -> check_join_var f
-      | Join (t1, t2) -> can_raise t1 || can_raise t2
-      | Meet (t1, t2) -> can_raise t1 && can_raise t2 in
-    let rec can_lower = function
-      | Bot | Top | Const _ -> false
-      | LVar f -> check_meet_var f
-      | Meet (t1, t2) -> can_lower t1 || can_lower t2
-      | Join (t1, t2) -> can_lower t1 && can_lower t2 in
+    (* Distinguish fixed in-scope bounds (constants and parameter [bvs]) from
+       foreign-restricted or ineligible operands: a meet inside a join still
+       contributes a witness when bounded by a constant or parameter, while a
+       blocked partner prevents that meet from witnessing independently. *)
+    let is_param_bound v = VarSet.mem v bvs && not (VarSet.mem v nonparam_vars) in
+    let combine_conj s1 s2 =
+      match s1, s2 with
+      | `Blocked, _ | _, `Blocked -> `Blocked
+      | `Witness, _ | _, `Witness -> `Witness
+      | `Bound, `Bound -> `Bound in
+    let combine_disj s1 s2 =
+      match s1, s2 with
+      | `Witness, _ | _, `Witness -> `Witness
+      | `Bound, _ | _, `Bound -> `Bound
+      | `Blocked, `Blocked -> `Blocked in
+    let rec raise_status = function
+      | Bot | Top | Const _ -> `Bound
+      | LVar v when is_param_bound v -> `Bound
+      | LVar f -> if check_join_var f then `Witness else `Blocked
+      | Join (t1, t2) -> combine_disj (raise_status t1) (raise_status t2)
+      | Meet (t1, t2) -> combine_conj (raise_status t1) (raise_status t2) in
+    let rec lower_status = function
+      | Bot | Top | Const _ -> `Bound
+      | LVar v when is_param_bound v -> `Bound
+      | LVar f -> if check_meet_var f then `Witness else `Blocked
+      | Meet (t1, t2) -> combine_disj (lower_status t1) (lower_status t2)
+      | Join (t1, t2) -> combine_conj (lower_status t1) (lower_status t2) in
     (match b with
      | LVar f -> check_lower f
-     | Join _ -> can_raise b
+     | Join _ -> raise_status b = `Witness
      | _ -> false)
     || (match a with
      | LVar f -> check_upper f
-     | Meet _ -> can_lower a
+     | Meet _ -> lower_status a = `Witness
      | _ -> false)
 
   let candidates_for_goal q ~bvs ~upward_of ~nonparam_vars poset prem_st prem concl (a, b, lc) =
@@ -531,7 +548,7 @@ module Make (P : sig val poset : unit -> LatticeDefs.poset end) = struct
         ~pool:(branch_terms @ bvs_terms @ const_terms)
         (a, b) in
     let pairs =
-      if witnessable_local_existential q ~bvs ~upward_of poset prem_st concl a b then
+      if witnessable_local_existential q ~bvs ~upward_of ~nonparam_vars poset prem_st concl a b then
         let is_exact_no_ext (u, v) =
           (not (is_ext u) || u = a) &&
           (not (is_ext v) || v = b) &&

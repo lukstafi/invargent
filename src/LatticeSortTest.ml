@@ -109,6 +109,13 @@ let call ?(dissociate = false) ?(upward_of = fun _ _ -> false) bvs : Sort.abd_ca
   any_negatives = false;
 }
 
+let run_native q c brs =
+  match N.abd ~settings:Settings.default q c ~discard:[] ~negatives:[] brs with
+  | Ok ((_, ans), flags) ->
+    assert_equal ~printer:pr_flags empty_solver_flags flags;
+    ans
+  | Error (exn, _) -> assert_failure ("native abd failed: " ^ describe_exn exn)
+
 let tie_q tie ~unis ~bridge =
   make_q ~uni_v:(fun x -> List.mem x unis)
     ~cmp_v:(fun a b ->
@@ -613,12 +620,6 @@ let tests = "LatticeSort" >::: [
               else Same_quant) () in
       let bvs_e = VarSet.singleton e in
       let call_e = call ~upward_of:q_ef.upward_of bvs_e in
-      let run_native q c brs =
-        match N.abd ~settings:Settings.default q c ~discard:[] ~negatives:[] brs with
-        | Ok ((_, ans), flags) ->
-          assert_equal ~printer:pr_flags empty_solver_flags flags;
-          ans
-        | Error (exn, _) -> assert_failure ("native abd failed: " ^ describe_exn exn) in
       let check_entails poset prem concl ans =
         let st = LatticeLogic.satisfiable_exn poset (ans @ prem) in
         assert_bool
@@ -748,13 +749,8 @@ let tests = "LatticeSort" >::: [
               else if a = e20 && is_local b then Left_of
               else if is_local a && b = e20 then Right_of
               else Same_quant) () in
-      let run_native q brs =
-        match N.abd ~settings:Settings.default q (call ~upward_of:q.upward_of bvs)
-                ~discard:[] ~negatives:[] brs with
-        | Ok ((_, ans), flags) ->
-          assert_equal ~printer:pr_flags empty_solver_flags flags;
-          ans
-        | Error (exn, _) -> assert_failure ("native abd failed: " ^ describe_exn exn) in
+      let run_local q brs =
+        run_native q (call ~upward_of:q.upward_of bvs) brs in
       LatticeDefs.with_lattice p_ab (fun () ->
           (* Join with one bounded operand across naming orders and equality orientations. *)
           List.iter (fun (n1, n2, rev_eq) ->
@@ -768,7 +764,7 @@ let tests = "LatticeSort" >::: [
                 (true, [], [], [join_eq]);
                 (true, [], [join_eq], [leq (LVar v1) (c "A")]);
               ] in
-              let ans = run_native q brs in
+              let ans = run_local q brs in
               assert_bool
                 (Printf.sprintf "join (%s,%s,rev=%b): answer must stay equivalent; got %s"
                    n1 n2 rev_eq (pr_formula ans))
@@ -796,7 +792,7 @@ let tests = "LatticeSort" >::: [
                 (true, [], [], [meet_eq]);
                 (true, [], [meet_eq], [leq (c "A") (LVar v1)]);
               ] in
-              let ans = run_native q brs in
+              let ans = run_local q brs in
               assert_bool
                 (Printf.sprintf "meet (%s,%s): answer must stay equivalent; got %s"
                    n1 n2 (pr_formula ans))
@@ -823,7 +819,7 @@ let tests = "LatticeSort" >::: [
                 (true, [], [], [join_eq]);
                 (true, [], [join_eq], [leq (LVar v1) (c "A"); leq (LVar v2) rhs2]);
               ] in
-              let ans = run_native q brs in
+              let ans = run_local q brs in
               let _, more = N.abductive_holds q ~bvs N.empty_state ans in
               assert_bool
                 (Printf.sprintf "both-bounded (%s,%s): expected %s, got %s"
@@ -838,7 +834,7 @@ let tests = "LatticeSort" >::: [
           let e1 = v "e1" in
           let q_c = make_local_q [e1] in
           let join_c = eq (LVar e20) (join (LVar e1) (c "A")) in
-          let ans_c = run_native q_c [
+          let ans_c = run_local q_c [
               (true, [], [], [join_c]);
               (true, [], [join_c], [leq (LVar e1) (c "B")]);
             ] in
@@ -847,13 +843,69 @@ let tests = "LatticeSort" >::: [
             (LatticeLogic.equiv_formula p_ab more_c
                [leq (c "A") (LVar e20); leq (LVar e20) (join (c "A") (c "B"))]);
 
+          (* Nested constant bounds inside join/meet stay independent of operand names. *)
+          List.iter (fun (n1, n2) ->
+              let v1 = v n1 and v2 = v n2 in
+              let q = make_local_q [v1; v2] in
+              let join_eq =
+                eq (LVar e20) (join (meet (LVar v1) (c "B")) (meet (LVar v2) (c "B"))) in
+              let ans_j = run_local q [
+                  (true, [], [], [join_eq]);
+                  (true, [], [join_eq], [leq (LVar v1) (c "A")]);
+                ] in
+              let _, more_j = N.abductive_holds q ~bvs N.empty_state ans_j in
+              assert_bool
+                (Printf.sprintf "nested-const join (%s,%s): expected e20 <= B, got %s"
+                   n1 n2 (pr_formula more_j))
+                (LatticeLogic.equiv_formula p_ab more_j [leq (LVar e20) (c "B")]);
+              let meet_eq =
+                eq (meet (join (LVar v1) (c "B")) (join (LVar v2) (c "B"))) (LVar e20) in
+              let ans_m = run_local q [
+                  (true, [], [], [meet_eq]);
+                  (true, [], [meet_eq], [leq (c "A") (LVar v1)]);
+                ] in
+              let _, more_m = N.abductive_holds q ~bvs N.empty_state ans_m in
+              assert_bool
+                (Printf.sprintf "nested-const meet (%s,%s): expected B <= e20, got %s"
+                   n1 n2 (pr_formula more_m))
+                (LatticeLogic.equiv_formula p_ab more_m [leq (c "B") (LVar e20)]))
+            [("e1", "g1"); ("h1", "g1")];
+
+          (* Nested parameter bound inside join stays independent of operand names. *)
+          let e21 = VId (Lattice_sort, 21) in
+          let bvs_pair = VarSet.of_list [e20; e21] in
+          List.iter (fun (n1, n2) ->
+              let v1 = v n1 and v2 = v n2 in
+              let is_local x = x = v1 || x = v2 in
+              let q = make_q
+                  ~uni_v:(fun x -> x = e20 || x = e21)
+                  ~upward_of:(fun a b -> (a = e20 || a = e21) && is_local b)
+                  ~cmp_v:(fun a b ->
+                      if a = b then Same_quant
+                      else if (a = e20 || a = e21) && is_local b then Left_of
+                      else if is_local a && (b = e20 || b = e21) then Right_of
+                      else if (a = e20 || a = e21) && (b = e20 || b = e21) then Same_params
+                      else Same_quant) () in
+              let join_eq =
+                eq (LVar e20) (join (meet (LVar v1) (LVar e21)) (meet (LVar v2) (LVar e21))) in
+              let ans = run_native q (call ~upward_of:q.upward_of bvs_pair) [
+                  (true, [], [], [join_eq]);
+                  (true, [], [join_eq], [leq (LVar v1) (c "A")]);
+                ] in
+              let _, more = N.abductive_holds q ~bvs:bvs_pair N.empty_state ans in
+              assert_bool
+                (Printf.sprintf "nested-param join (%s,%s): expected e20 <= e21, got %s"
+                   n1 n2 (pr_formula more))
+                (LatticeLogic.equiv_formula p_ab more [leq (LVar e20) (LVar e21)]))
+            [("e1", "g1"); ("h1", "g1")];
+
           (* Nested local-existential compound stays independent of operand names. *)
           List.iter (fun (n1, n2, n3, n4) ->
               let v1 = v n1 and v2 = v n2 and v3 = v n3 and v4 = v n4 in
               let q = make_local_q [v1; v2; v3; v4] in
               let nested_eq =
                 eq (LVar e20) (join (meet (LVar v1) (LVar v2)) (meet (LVar v3) (LVar v4))) in
-              let ans = run_native q [
+              let ans = run_local q [
                   (true, [], [], [nested_eq]);
                   (true, [], [nested_eq], [leq (LVar v1) (c "A")]);
                 ] in
@@ -872,22 +924,28 @@ let tests = "LatticeSort" >::: [
                   else if (a = e20 || a = u_for) && b = f then Left_of
                   else if a = f && (b = e20 || b = u_for) then Right_of
                   else Same_quant) () in
-          let ans_upper = run_native q_for
+          let ans_upper = run_local q_for
               [(true, [], [leq (LVar f) (LVar u_for)],
                 [leq (c "B") (join (LVar f) (LVar e20))])] in
           assert_bool ("foreign upper bound must fall back to B <= e20; got: " ^ pr_formula ans_upper)
             (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_upper);
-          let ans_comp = run_native q_for
+          let ans_comp = run_local q_for
               [(true, [],
                 [leq (meet (LVar u_for) (LVar f)) Bot; leq Top (join (LVar u_for) (LVar f))],
                 [leq (c "B") (join (LVar f) (LVar e20))])] in
           assert_bool ("foreign complement must fall back to B <= e20; got: " ^ pr_formula ans_comp)
             (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_comp);
-          let ans_lower = run_native q_for
+          let ans_lower = run_local q_for
               [(true, [], [leq (LVar u_for) (LVar f)],
                 [leq (meet (LVar f) (LVar e20)) (c "B")])] in
           assert_bool ("foreign lower bound on meet must fall back to e20 <= B; got: " ^ pr_formula ans_lower)
             (List.exists (eq_atom (leq (LVar e20) (c "B"))) ans_lower);
+          let ans_direct_for = run_local q_for
+              [(true, [], [],
+                [leq (c "B") (join (meet (LVar f) (LVar u_for)) (LVar e20))])] in
+          assert_bool ("foreign universal inside meet must fall back to B <= e20; got: "
+                       ^ pr_formula ans_direct_for)
+            (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_direct_for);
           (* Nested operand control: one unrestricted sibling inside a meet (or join)
              cannot raise (or lower) the operand past a foreign-restricted partner. *)
           let g = v "g" in
@@ -899,13 +957,13 @@ let tests = "LatticeSort" >::: [
                   else if (a = e20 || a = u_for) && (b = f || b = g) then Left_of
                   else if (a = f || a = g) && (b = e20 || b = u_for) then Right_of
                   else Same_quant) () in
-          let ans_nested_join = run_native q_nested_for
+          let ans_nested_join = run_local q_nested_for
               [(true, [], [leq (LVar g) (LVar u_for)],
                 [leq (c "B") (join (meet (LVar f) (LVar g)) (LVar e20))])] in
           assert_bool ("nested foreign-bounded meet in join must fall back to B <= e20; got: "
                        ^ pr_formula ans_nested_join)
             (List.exists (eq_atom (leq (c "B") (LVar e20))) ans_nested_join);
-          let ans_nested_meet = run_native q_nested_for
+          let ans_nested_meet = run_local q_nested_for
               [(true, [], [leq (LVar u_for) (LVar g)],
                 [leq (meet (join (LVar f) (LVar g)) (LVar e20)) (c "B")])] in
           assert_bool ("nested foreign-bounded join in meet must fall back to e20 <= B; got: "
