@@ -5795,11 +5795,15 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
              ws_orig_vs = List.rev idx_orig_vs; ws_orig_params = VarSet.empty;
              ws_inst_sb = witness_sb; ws_phi = [] }] in
       (* Include a fresh copy of [sch]'s inhabitation obligation so any
-         order or lattice witness introduced here satisfies [inhabited]. *)
+         order or lattice witness introduced here satisfies [inhabited],
+         including index equalities represented as [Eqty]. *)
       let inhab_wf =
         let sch_vs, sch_phi, _ = sch in
         let has_idx_phi = List.exists (function
             | Terms.A (Order_atom _ | Lattice_atom _) -> true
+            | Eqty (t1, t2, _) ->
+              (typ_is_order t1 && typ_is_order t2)
+              || (typ_is_lattice t1 && typ_is_lattice t2)
             | _ -> false) sch_phi in
         if not has_idx_phi then []
         else
@@ -5880,35 +5884,78 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       VarSet.diff (VarSet.union (fvs_formula prem) (fvs_wf f)) (vars_of_list bs)
     | WScope_frame (_, f) -> fvs_wf f in
 
+  let is_int_overflow = function
+    | Failure msg when msg = "int_of_big_int" -> true
+    | _ -> false in
+
+  let drop_num_bindings sb =
+    VarMap.fold (fun v (t, loc) (sb', eqs) ->
+        if is_numeric_sort (var_sort v) then
+          let eqs = match num_term_of t with
+            | Some n -> Terms.A (Num_atom (NumDefs.Eq (NumDefs.Lin (1, 1, v), n, loc))) :: eqs
+            | None -> eqs in
+          sb', eqs
+        else VarMap.add v (t, loc) sb', eqs) sb (VarMap.empty, []) in
+
+  let apply_sb_safe sb sites children rem_atoms =
+    try sb, List.map (subst_site sb) sites, List.map (subst_wf sb) children, rem_atoms
+    with e when is_int_overflow e ->
+      let sb', restored = drop_num_bindings sb in
+      sb', List.map (subst_site sb') sites, List.map (subst_wf sb') children, restored @ rem_atoms in
+
   let compose_sb outer inner =
     if VarMap.is_empty inner then outer
     else if VarMap.is_empty outer then inner
     else
-      let outer' = VarMap.map (fun (u, l) -> subst_typ inner u, l) outer in
-      VarMap.union (fun _ b _ -> Some b) inner outer' in
+      let outer', inner' =
+        try VarMap.map (fun (u, l) -> subst_typ inner u, l) outer, inner
+        with e when is_int_overflow e ->
+          let inner' = fst (drop_num_bindings inner) in
+          let outer' =
+            try VarMap.map (fun (u, l) -> subst_typ inner' u, l) outer
+            with e2 when is_int_overflow e2 -> fst (drop_num_bindings outer) in
+          outer', inner' in
+      VarMap.union (fun _ b _ -> Some b) inner' outer' in
 
   let one_point ~priority flex atoms =
-    let flex = ref flex and sb = ref VarMap.empty and residual = ref [] in
+    let flex = ref flex and sb = ref VarMap.empty
+    and blocked = ref VarSet.empty and residual = ref [] in
     let bindable v t =
       (((var_sort v = Type_sort || is_idx_sort (var_sort v)) && var_sort v = typ_sort t)
        || (is_numeric_sort (var_sort v) && subsort (typ_sort t) (var_sort v)))
       && VarSet.mem v !flex
+      && not (VarSet.mem v !blocked)
       && not (VarSet.mem v (fvs_typ t)) in
+    let back_out_nums () =
+      let sb', restored = drop_num_bindings !sb in
+      VarMap.iter (fun v _ ->
+          if is_numeric_sort (var_sort v) then begin
+            flex := VarSet.add v !flex;
+            blocked := VarSet.add v !blocked
+          end) !sb;
+      sb := sb';
+      residual := restored @ !residual in
     let eliminate v t loc =
       let one = VarMap.singleton v (t, loc) in
       match
         try Some (VarMap.add v (t, loc)
                     (VarMap.map (fun (u, l) -> subst_typ one u, l) !sb))
-        with Failure msg when msg = "int_of_big_int" -> None
+        with e when is_int_overflow e -> None
       with
       | Some sb' ->
         sb := sb';
         flex := VarSet.remove v !flex;
         true
-      | None -> false in
+      | None ->
+        if is_numeric_sort (var_sort v) then blocked := VarSet.add v !blocked;
+        false in
+    let subst_typ_safe t =
+      try subst_typ !sb t
+      with e when is_int_overflow e ->
+        back_out_nums ();
+        subst_typ !sb t in
     let rec eq loc t1 t2 =
-      let t1 = try subst_typ !sb t1 with Failure msg when msg = "int_of_big_int" -> t1
-      and t2 = try subst_typ !sb t2 with Failure msg when msg = "int_of_big_int" -> t2 in
+      let t1 = subst_typ_safe t1 and t2 = subst_typ_safe t2 in
       if t1 = t2 then () else
       match bare_var t1, bare_var t2 with
       | Some v1, Some v2 ->
@@ -5962,8 +6009,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           | (Terms.A (Num_atom _ | Order_atom _ | Lattice_atom _)) as a ->
             residual := a :: !residual
           | _ -> ()) ls;
-      let next = List.rev_map (fun a ->
-          try subst_atom !sb a with Failure msg when msg = "int_of_big_int" -> a) !residual in
+      let next =
+        try List.rev_map (subst_atom !sb) !residual
+        with e when is_int_overflow e ->
+          back_out_nums ();
+          List.rev_map (subst_atom !sb) !residual in
       if VarSet.cardinal !flex < before then pass next else next in
     let rem = pass atoms in
     !flex, !sb, rem in
@@ -6079,6 +6129,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       let all_flex = VarSet.union inner_vs (VarSet.union flex_ty flex_idx) in
       let prio v = if VarSet.mem v inner_vs then 0 else 1 in
       let _, sb, rem = one_point ~priority:prio all_flex atoms in
+      let _, _, sub', rem = apply_sb_safe sb [] sub rem in
       VarSet.iter (fun a ->
           if not (VarMap.mem a !skel_sb) then
             match VarMap.find_opt a sb with
@@ -6086,8 +6137,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
               skel_sb := VarMap.add a (skeleton_of skel_idx shape, loc) !skel_sb
             | _ -> ()) flex_ty;
       let eff_num = extend_num prem_num (num_atoms rem) in
-      iter_live_children ~prem_num:eff_num ~prem_ord ~prem_lat probe
-        (List.map (subst_wf sb) sub) in
+      iter_live_children ~prem_num:eff_num ~prem_ord ~prem_lat probe sub' in
     iter_live_children ~prem_num ~prem_ord ~prem_lat probe children;
     !skel_sb, !skel_idx in
 
@@ -6099,6 +6149,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       let all_flex = VarSet.union inner_vs probe_idx in
       let prio v = if VarSet.mem v inner_vs then 0 else 1 in
       let _, sb, rem = one_point ~priority:prio all_flex atoms in
+      let _, _, sub', rem = apply_sb_safe sb [] sub rem in
       let local_ord = ref (order_atoms rem) and local_lat = ref (lattice_atoms rem) in
       VarSet.iter (fun v ->
           match VarMap.find_opt v sb with
@@ -6110,19 +6161,15 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
           | None -> ()) probe_idx;
       let allowed = VarSet.union outer_allowed branch_univ in
       let ord_bp_fvs = OrderDefs.fvs_formula branch_o in
-      let ord_bp_linked =
-        if VarSet.is_empty (VarSet.inter ord_bp_fvs probe_idx) then VarSet.empty
-        else VarSet.inter ord_bp_fvs branch_univ in
+      let ord_bp_touches_probe = not (VarSet.is_empty (VarSet.inter ord_bp_fvs probe_idx)) in
       let ok_ord_fvs fvs =
         VarSet.subset fvs allowed
-        && not (VarSet.is_empty (VarSet.inter fvs (VarSet.union probe_idx ord_bp_linked))) in
+        && (ord_bp_touches_probe || not (VarSet.is_empty (VarSet.inter fvs probe_idx))) in
       let lat_bp_fvs = LatticeDefs.fvs_formula branch_l in
-      let lat_bp_linked =
-        if VarSet.is_empty (VarSet.inter lat_bp_fvs probe_idx) then VarSet.empty
-        else VarSet.inter lat_bp_fvs branch_univ in
+      let lat_bp_touches_probe = not (VarSet.is_empty (VarSet.inter lat_bp_fvs probe_idx)) in
       let ok_lat_fvs fvs =
         VarSet.subset fvs allowed
-        && not (VarSet.is_empty (VarSet.inter fvs (VarSet.union probe_idx lat_bp_linked))) in
+        && (lat_bp_touches_probe || not (VarSet.is_empty (VarSet.inter fvs probe_idx))) in
       (* Project only child-local existential indices ([inner_vs]) before
          filtering to [allowed], so enclosing GADT pattern variables and
          child universal binders are never projected away as existentials. *)
@@ -6161,7 +6208,7 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
                   && is_right (LatticeLogic.satisfiable (LatticeDefs.current_lattice ()) (branch_l' @ prem_lat)) then
                  probe (add_vars bs branch_univ) branch_n' branch_o' branch_l' (subst_wf ty_sb body))
           | WScope_frame (_, body) -> probe branch_univ branch_n branch_o branch_l body
-          | _ -> ()) (List.map (subst_wf sb) sub) in
+          | _ -> ()) sub' in
     List.iter (function
         | WAll (bs, prem, _, body) ->
           (match decompose_prem ~subst_idx:true bs prem with
@@ -6204,11 +6251,11 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
     let rel_branches = List.filter_map (fun (bp, br) ->
         let bp_fvs = formula_fvs bp in
         let bp_h = VarSet.inter hidden_set bp_fvs in
-        let br' = List.filter (fun a ->
-            let afvs = atom_fvs a in
-            not (VarSet.is_empty (VarSet.inter hidden_set afvs))
-            || (not (VarSet.is_empty bp_h)
-                && not (VarSet.is_empty (VarSet.inter bp_fvs afvs)))) br in
+        let br' =
+          if not (VarSet.is_empty bp_h) then br
+          else
+            List.filter (fun a ->
+                not (VarSet.is_empty (VarSet.inter hidden_set (atom_fvs a)))) br in
         if br' = [] then None else Some (bp_h, bp, br')) branches in
     let merge groups avs add_u add_b =
       let joined, apart = List.partition (fun (gvs, _, _) ->
@@ -6300,9 +6347,9 @@ let solved_index_witnesses ~typ_sorts ~cns_table ~extra_items ~gamma
       else 3 in
     let flex0 = vars_of_list vs in
     let flex_rem, sb_local, rem_atoms = one_point ~priority flex0 atoms in
+    let sb_local, sites, children, rem_atoms =
+      apply_sb_safe sb_local sites children rem_atoms in
     let sb_all = compose_sb sb_outer sb_local in
-    let sites = List.map (subst_site sb_local) sites in
-    let children = List.map (subst_wf sb_local) children in
     let eff_num = extend_num prem_num (num_atoms rem_atoms) in
 
     (* Extract index requirements from [forced_ty] without eliminating local

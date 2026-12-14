@@ -3954,7 +3954,74 @@ external let eq_b : Level B → Bool = "fun _ -> true"
         assert_equal ~msg:"order case-split local let rec emits no definition witness"
           ~printer:string_of_int 0 (List.length (defs_of ord_noterm_w));
         expect_refuted "order case-split local let rec stays refused"
-          "order existential requires a term witness" ord_noterm_w);
+          "order existential requires a term witness" ord_noterm_w;
+
+        (* 5. Local-review regressions:
+              (a) Numeric coefficient overflow in one_point does not abort witness export.
+              (b) Ground branch conclusion under a witness-dependent premise constrains the witness.
+              (c) Eqty-encoded order equalities in local let rec inhabitation constrain the witness. *)
+        let big_k = 1 lsl 40 in
+        let ovf_decls = annotated (Printf.sprintf {|
+order P <= Q
+datatype Level : order
+datacons MkL : ∀o. Level o
+external let big_use : ∀i, o[0 ≤ %d * i ∧ P ≤ o]. Integer i → Level o → Bool = "fun _ _ -> true"
+|} big_k) in
+        let n_ovf = num_v "n" in
+        let ovf_item =
+          let body =
+            Lam (None, [PVar ("x", dummy_loc), [],
+                        App (App (Var ("big_use", loc_c1),
+                                  NumCoef (big_k, Var ("x", dummy_loc), dummy_loc), dummy_loc),
+                             Cons (CNam "MkL", [], loc_c2), dummy_loc)], dummy_loc) in
+          ILetRecVal (None, "ovf_witness", body,
+                      ([n_ovf], [A (Num_atom (NumDefs.Leq (NumDefs.Cst (0, 1),
+                                                           NumDefs.Lin (1, 1, n_ovf), dummy_loc)))],
+                       Fun (TCons (integertype, [TVar n_ovf]), bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let ovf_w, ovf_uses = attach_solved_index_witnesses (ovf_decls @ [ovf_item]) in
+        assert_bool "overflowing numeric call still exports order witness" (ovf_uses <> []);
+        Checker.check_program ovf_w;
+
+        let ground_branch_items = annotated {|
+order P <= Q
+datatype Level : order
+datacons IsP : Level P
+datacons IsQ : Level Q
+datacons MkL : ∀o. Level o
+external let need_q : Level Q → Bool = "fun _ -> true"
+let rec avoid_p : Bool → Bool = fun _ ->
+  let v = MkL in
+  match v with
+  | IsP -> need_q IsP
+  | IsQ -> True
+|} in
+        let gb_w, gb_uses = attach_solved_index_witnesses ground_branch_items in
+        assert_bool "ground branch conclusion forces MkL witness away from P" (gb_uses <> []);
+        Checker.check_program gb_w;
+
+        let eqty_inhab_decls = annotated {|
+order P <= Q
+datatype Level : order
+|} in
+        let f_ord = VNam (Order_sort, "q") in
+        let eqty_inhab_item =
+          let h_sch =
+            [f_ord],
+            [Eqty (TVar f_ord, TVar p_v, dummy_loc);
+             Eqty (TVar f_ord, Alien (Order_term (OrderDefs.Const "Q")), dummy_loc)],
+            Fun (TCons (CNam "Level", [TVar p_v]), bool_typ) in
+          let h_body = Lam (None, [One dummy_loc, [], Cons (CNam "True", [], dummy_loc)], dummy_loc) in
+          let body =
+            Lam (None, [One dummy_loc, [],
+                        Letrec (None, (h_sch, true, Inferred), "h", h_body,
+                                Cons (CNam "True", [], dummy_loc), loc_h)], dummy_loc) in
+          ILetRecVal (None, "eqty_inhab", body, ([], [], Fun (bool_typ, bool_typ)),
+                      [], no_choices, Written, dummy_loc) in
+        let eqty_w, _ = attach_solved_index_witnesses (eqty_inhab_decls @ [eqty_inhab_item]) in
+        assert_equal ~msg:"Eqty-encoded inhabitation emits definition witness for h"
+          ~printer:string_of_int 1 (List.length (defs_of eqty_w));
+        Checker.check_program eqty_w);
     "#468: checker accepts written schemes of false-refusal fixtures" >:: (fun () ->
         (* Both schemes are valid contracts that the current search strengthens
            non-minimally (#349): [outer_lat] has witness [f = e ⊔ B], and
