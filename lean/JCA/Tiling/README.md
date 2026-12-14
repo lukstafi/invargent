@@ -1,6 +1,6 @@
 # Two compatible input-only implications
 
-[The FSCD appendix](../../../jca/paper/sections/appendix.tex#L664) sketches a
+[The FSCD appendix](../../../jca/paper/sections/appendix.tex#L665) sketches a
 reduction from a torus of side 2ⁿ. The input gives the low bits first.
 An array for the whole board has depth 2n. The compiler writes equations
 about that array without spelling out its leaves.

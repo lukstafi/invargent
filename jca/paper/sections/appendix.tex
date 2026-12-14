@@ -370,9 +370,9 @@ $(\beta(v) - 1)(n + 1) + 1 \le \beta(v)(n + 1)$. Otherwise, packing at most
 $n$ marked proper subterms of projected depth at most
 $(\beta(v) - 1)(n + 1)$ gives depth at most
 $(\beta(v) - 1)(n + 1) + n + 1 = \beta(v)(n + 1)$. Since
-$\beta(v) \le 2n + m$, every marked value—in particular every coordinate
-$\eta'(x)$, every strategy body $(B'_i)\eta'$, and every equation side of
-$D[B']$ at $\eta'$—has depth at most $L = (2n + m)(n + 1)$.
+$\beta(v) \le 2n + m$, the projected ground value of every mark—in particular
+every coordinate $\eta'(x)$, every strategy body $(B'_i)\eta'$, and every
+equation side of $D[B']$ at $\eta'$—has depth at most $L = (2n + m)(n + 1)$.
 
 \subsection{Sharing}
 
@@ -415,9 +415,10 @@ constructor node $t \notin \mathit{keep}$ by
 $\operatorname{decode}_{A_t}(\operatorname{shrink}(t\mu))$, where $A_t$ is
 the set of variables occurring in $t$. Keeping a separate table per site is
 necessary: equal compressed values at two omitted subtrees with different
-scopes can require distinct expressions (for example, if $f(x_1)$ and
-$f(x_2)$ both evaluate to $f(x_0)$ under $\mu$, the first must read $x_1$
-and the second $x_2$). By induction on $t$, $\operatorname{change}$ never
+scopes can require distinct expressions (for example, if $f(x_0) \in \mathit{keep}$
+so $f(x_0) \in \mathit{marks}$, and omitted subtrees $f(x_1)$ and $f(x_2)$
+both evaluate to $f(x_0)$ under $\mu$, then the first must read $x_1$ and
+the second $x_2$). By induction on $t$, $\operatorname{change}$ never
 introduces variables outside $t$ (preserving quantifier scopes) and obeys
 the reconstruction identity
 \[
