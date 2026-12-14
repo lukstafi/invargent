@@ -1003,6 +1003,37 @@ let tests = "NumLogic" >::: [
               (implies_cnj (satisfiable_exn rem_alias) alias_frac_eq &&
                implies_cnj (satisfiable_exn alias_frac_eq) rem_alias))
           [false; true];
+        (* Retained inequality with kept variable: k = 1 ∧ 2/3 k <= min_int * x
+           with keep = {k} and apply = true exports the original inequality
+           without overflowing. *)
+        let retained_ineq = numeric_formula ("k = 1 ∧ 2/3 k ≤ " ^ min_s ^ " x") in
+        let sb_ret, _, rem_ret =
+          separate_subst empty_q ~keep:(VarSet.singleton k) ~apply:true retained_ineq in
+        assert_bool "separate_subst keeps k = 1 out of sb when k is kept"
+          (VarMap.is_empty sb_ret);
+        assert_bool "separate_subst preserves k = 1 ∧ 2/3 k <= min_int * x"
+          (implies_cnj (satisfiable_exn rem_ret) retained_ineq &&
+           implies_cnj (satisfiable_exn retained_ineq) rem_ret);
+        (* Back-substituted alias: 2/3 = min_int * y ∧ y = x (and two-hop
+           2/3 = min_int * z ∧ y = x ∧ x = z) preserve the scale on y = -1/D. *)
+        let backsub_eq =
+          numeric_formula ("2/3 = " ^ min_s ^ " y") @ numeric_formula "y = x" in
+        let sb_back, _, rem_back =
+          separate_subst empty_q ~keep:VarSet.empty ~apply:false backsub_eq in
+        assert_bool "separate_subst back-subbed 2/3 = min_int * y ∧ y = x keeps both out of sb"
+          (VarMap.is_empty sb_back);
+        assert_bool "separate_subst preserves 2/3 = min_int * y ∧ y = x"
+          (implies_cnj (satisfiable_exn rem_back) backsub_eq &&
+           implies_cnj (satisfiable_exn backsub_eq) rem_back);
+        let backsub_2hop =
+          numeric_formula ("2/3 = " ^ min_s ^ " z") @ numeric_formula "y = x ∧ x = z" in
+        let sb_2hop, _, rem_2hop =
+          separate_subst empty_q ~keep:VarSet.empty ~apply:false backsub_2hop in
+        assert_bool "separate_subst two-hop back-sub keeps bindings out of sb"
+          (VarMap.is_empty sb_2hop);
+        assert_bool "separate_subst preserves 2/3 = min_int * z ∧ y = x ∧ x = z"
+          (implies_cnj (satisfiable_exn rem_2hop) backsub_2hop &&
+           implies_cnj (satisfiable_exn backsub_2hop) rem_2hop);
         (* Charged separate_subst does not swallow Projection_limit Rows and
            does not re-charge nonlinear distribution during scale recovery. *)
         let charged_cnj =

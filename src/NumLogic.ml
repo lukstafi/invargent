@@ -1837,6 +1837,11 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
   let optis = optis @ more_optis in
   let suboptis = suboptis @ more_suboptis in
   let ineqn0 = if more_ineqn = [] then ineqn else ineqn @ more_ineqn in
+  (match scales with
+   | None -> ()
+   | Some scales_ref ->
+     List.iter (fun w -> scales_ref := add_source_scale ~equ:true !scales_ref w) eqn;
+     List.iter (fun w -> scales_ref := add_source_scale ~equ:false !scales_ref w) ineqn0);
   assert (not strict || eqn = []);
   let eqn =
     if MonMap.is_empty eqs then eqn
@@ -1877,44 +1882,58 @@ let solve_aux ~use_quants ?(round_int=false) ?(strict=false) ?(charge=ignore)
       else match s_opt with
         | Some s when row_fits_atom (mult s w) -> Some (s */ abs_num k)
         | _ -> None in
+  let update_acc_scales old_acc new_acc acc_scales m s_sb =
+    match scales, s_sb with
+    | None, _ -> acc_scales
+    | Some _, None -> MonMap.remove m acc_scales
+    | Some _, Some s ->
+      let acc_scales =
+        List.fold_left (fun map (m_acc, rhs') ->
+            match MonMap.find_opt m_acc map with
+            | None -> map
+            | Some s_old ->
+              let eq_new = equation_of_binding m_acc rhs' in
+              if row_fits_atom (mult s_old eq_new) then map
+              else
+                match List.assoc_opt m_acc old_acc with
+                | Some (old_vars, _, _) ->
+                  (match List.assoc_opt m old_vars with
+                   | Some c ->
+                     let s_new = s // abs_num c in
+                     if row_fits_atom (mult s_new eq_new)
+                     then MonMap.add m_acc s_new map
+                     else map
+                   | None -> map)
+                | None -> map)
+          acc_scales new_acc in
+      MonMap.add m s acc_scales in
   let cmp_w_scaled (w1, _) (w2, _) = cmp_w w1 w2 in
   let rec elim acc acc_scales = function
     | [] -> List.rev acc, acc_scales
     | (((m, k)::vars, cst, loc as w), s_opt)::eqn
         when storeable && quant_viol uni_v cmp_v ~storeable bvs m vars ->
       quant_viol_cnj := Eq_w w :: !quant_viol_cnj;
-      let s_sb = pivot_scale w k s_opt in
-      let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
-      let acc, popped = apply_one_sb_origin ~charge ~cmp_v w_sb acc in
-      let popped = reduce_popped acc acc_scales popped in
-      let acc_scales = match scales, s_sb with
-        | None, _ -> acc_scales
-        | Some _, Some s -> MonMap.add m s acc_scales
-        | Some _, None -> MonMap.remove m acc_scales in
-      let eqn = List.map (subst_one_scaled w_sb s_sb) eqn in
-      let eqn = if popped = [] && Coord.degree m > 1 then eqn else List.sort cmp_w_scaled (popped @ eqn) in
-      elim (w_sb::acc) acc_scales eqn
+      pivot acc acc_scales m k vars cst loc w s_opt eqn
     | (((m, k)::vars, cst, loc), _)::eqn
         when use_quants &&
              quant_viol uni_v cmp_v ~storeable:false bvs m vars ->
       fail_row "Quantifier violation (numeric equation)" ((m,k)::vars,cst,loc)
     | (((m, k)::vars, cst, loc as w), s_opt)::eqn ->
-      let s_sb = pivot_scale w k s_opt in
-      let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
-      let acc, popped = apply_one_sb_origin ~charge ~cmp_v w_sb acc in
-      let popped = reduce_popped acc acc_scales popped in
-      let acc_scales = match scales, s_sb with
-        | None, _ -> acc_scales
-        | Some _, Some s -> MonMap.add m s acc_scales
-        | Some _, None -> MonMap.remove m acc_scales in
-      let eqn = List.map (subst_one_scaled w_sb s_sb) eqn in
-      let eqn = if popped = [] && Coord.degree m > 1 then eqn else List.sort cmp_w_scaled (popped @ eqn) in
-      elim (w_sb::acc) acc_scales eqn
+      pivot acc acc_scales m k vars cst loc w s_opt eqn
     | (([], cst, _), _)::eqn when cst =/ !/0 -> elim acc acc_scales eqn
     | (([], cst, loc), _)::_ ->
       let msg =
         "Failed numeric equation ("^Num.string_of_num cst^"=0)" in
-      raise (Terms.Contradiction (Num_sort, msg, None, loc)) in
+      raise (Terms.Contradiction (Num_sort, msg, None, loc))
+  and pivot acc acc_scales m k vars cst loc w s_opt eqn =
+    let s_sb = pivot_scale w k s_opt in
+    let w_sb = m, mult (!/(-1) // k) (vars, cst, loc) in
+    let acc', popped = apply_one_sb_origin ~charge ~cmp_v w_sb acc in
+    let popped = reduce_popped acc' acc_scales popped in
+    let acc_scales = update_acc_scales acc acc' acc_scales m s_sb in
+    let eqn = List.map (subst_one_scaled w_sb s_sb) eqn in
+    let eqn = if popped = [] && Coord.degree m > 1 then eqn else List.sort cmp_w_scaled (popped @ eqn) in
+    elim (w_sb::acc') acc_scales eqn in
   (* [eqn0] and [ineqn0] store the unprocessed but substituted new
      equations and inequalities. *)
   let eqn0 = eqn in
