@@ -150,6 +150,46 @@ class VerifyTutorialLineTest(unittest.TestCase):
         self.assertIn("Missing documented setup transcript", str(ctx.exception))
         self.assertIn("export PATH=", str(ctx.exception))
 
+    def test_malformed_and_empty_transcript_commands_report_manual_source_line(self):
+        cases = [
+            (
+                "unmatched quote",
+                '$ invargent "examples/avl_tree.gadt\nsome output\n',
+                "Malformed transcript command",
+            ),
+            (
+                "dangling escape",
+                "$ invargent examples/avl_tree.gadt \\\n",
+                "Malformed transcript command",
+            ),
+            (
+                "empty prompt",
+                "$ \nsome output\n",
+                "Empty transcript command",
+            ),
+        ]
+        for label, bad_entry, expected_msg in cases:
+            with self.subTest(case=label):
+                manual = (
+                    "\\begin{code}\n"
+                    "$ dune build @install\n"
+                    "$ export PATH=\"$PWD/_build/install/default/bin:$PATH\"\n"
+                    + bad_entry
+                    + "\\end{code}\n"
+                )
+                with tempfile.TemporaryDirectory(prefix="invargent-vt-") as tmp:
+                    root = Path(tmp)
+                    with self.assertRaises(SystemExit) as ctx:
+                        vt.check_transcripts(
+                            vt.extract_code_blocks(manual),
+                            "invargent", root, root, source_name="invargent-manual.tex",
+                        )
+                self.assertTrue(
+                    str(ctx.exception).startswith("invargent-manual.tex:4: "),
+                    str(ctx.exception),
+                )
+                self.assertIn(expected_msg, str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

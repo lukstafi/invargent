@@ -155,7 +155,15 @@ def check_transcripts(blocks, invargent, examples, scratch, *, source_name="manu
     pending = TRANSCRIPT_STATUSES.copy()
     for index, (line, command, expected) in enumerate(commands[len(SETUP):]):
         location = f"{source_name}:{line}"
-        program, *args = shlex.split(command)
+        try:
+            tokens = shlex.split(command)
+        except ValueError as err:
+            raise SystemExit(
+                f"{location}: Malformed transcript command ({err}): {command}"
+            ) from None
+        if not tokens:
+            raise SystemExit(f"{location}: Empty transcript command.")
+        program, *args = tokens
         key = tuple(args)
         if program != "invargent" or key not in pending or not expected:
             raise SystemExit(
