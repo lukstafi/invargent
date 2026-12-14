@@ -113,7 +113,15 @@ solver completeness</a></li>
 <li><a href="#results" id="toc-results">3. Executable verification,
 witness, and negative results</a></li>
 <li><a href="#controls" id="toc-controls">4. Misplaced-pin and
-structural controls</a></li>
+structural controls</a>
+<ul>
+<li><a href="#mathematical-controls-lean-and-python"
+id="toc-mathematical-controls-lean-and-python">Mathematical controls
+(Lean and Python)</a></li>
+<li><a href="#python-only-implementation-checks"
+id="toc-python-only-implementation-checks">Python-only implementation
+checks</a></li>
+</ul></li>
 <li><a href="#scope" id="toc-scope">5. Finite test scope vs. general
 proof</a></li>
 <li><a href="#replay" id="toc-replay">Replay</a></li>
@@ -341,17 +349,19 @@ against their stated hypotheses.</p>
 <li><strong>Semantics.</strong> Under <code>Alphabet rank</code>
 (supplied by <code>K.alphabet</code> because <code>rank a = 0</code> and
 <code>rank f ≥ 2</code> imply <span class="math inline">\(a \ne
-f\)</span>), <code>one_iff</code> in <code>Colouring/Base.lean</code>
-(via <code>JCA.Strategy.term_strategy</code> and
-<code>Unification.check_iff</code>) equates <code>One U D C</code> to
-the existence of a scoped term strategy <span
-class="math inline">\(B\)</span> (<code>Strategy U B</code>: identity on
-universal inputs, each existential body mentioning only earlier inputs)
-such that <span class="math inline">\(D[B]\)</span> has a ground witness
-<span class="math inline">\(\theta\)</span> (equivalently, <span
-class="math inline">\(D[B]\)</span> is unifiable) and every ground
-assignment <span class="math inline">\(\rho\)</span> satisfying <span
-class="math inline">\(D[B]\)</span> satisfies <span
+f\)</span>), <code>JCA.Colouring.one_iff</code> in
+<code>Colouring/Base.lean</code> (via <code>JCA.term_strategy</code> in
+<code>Strategy.lean</code>, <code>JCA.Checks</code> in
+<code>Answers.lean</code>, and <code>JCA.check_iff</code> in
+<code>Unification.lean</code>) equates <code>One U D C</code> to the
+existence of a scoped term strategy <span
+class="math inline">\(B\)</span> (<code>JCA.Strategy U B</code>:
+identity on universal inputs, each existential body mentioning only
+earlier inputs) such that <span class="math inline">\(D[B]\)</span> has
+a ground witness <span class="math inline">\(\theta\)</span>
+(equivalently, <span class="math inline">\(D[B]\)</span> is unifiable)
+and every ground assignment <span class="math inline">\(\rho\)</span>
+satisfying <span class="math inline">\(D[B]\)</span> satisfies <span
 class="math inline">\(C[B]\)</span> (equivalently, <span
 class="math inline">\(\mathrm{mgu}(D[B])\)</span> makes every equation
 of <span class="math inline">\(C[B]\)</span> an identity). Joint
@@ -428,35 +438,47 @@ class="math inline">\(P(h) = \{p \text{ in } G : \mathrm{unify}(G|_p,
 <span class="math inline">\(G\)</span>.</li>
 </ul>
 <em>Necessity:</em> Take any successful strategy <span
-class="math inline">\((d, B)\)</span> with witness <span
-class="math inline">\(\theta\)</span>. Relevance implies <span
-class="math inline">\(\theta\)</span> satisfies <span
-class="math inline">\(D \land C\)</span>, so <span
-class="math inline">\(\theta\)</span> factors through <span
-class="math inline">\(\lambda\)</span>, and <span
-class="math inline">\(B_y(\theta) = B_z(\theta) = G\)</span>. Any input
-<span class="math inline">\(h\)</span> occurring at position <span
+class="math inline">\((d, B)\)</span> with active witness <span
+class="math inline">\(\theta\)</span> (so <span
+class="math inline">\(D\)</span> holds at <span class="math inline">\(g
+= \mathrm{read}\ B\ \theta\)</span>). By relevance, the assignment <span
+class="math inline">\(g = \mathrm{read}\ B\ \theta\)</span> satisfies
+<span class="math inline">\(D \land C\)</span> (note that <span
+class="math inline">\(\theta\)</span> itself need not satisfy <span
+class="math inline">\(y \doteq G\)</span> on output coordinates). Hence
+<span class="math inline">\(g\)</span> factors through <span
+class="math inline">\(\lambda = \mathrm{mgu}(D \land C)\)</span>, giving
+<span class="math inline">\(g(y) = B_y(\theta) = G\)</span>, <span
+class="math inline">\(g(z) = B_z(\theta) = G\)</span>, and, by input
+copying (<code>Pins.copied</code> / <code>PinsData.copied</code>), <span
+class="math inline">\(\theta(h) = g(h)\)</span> for every <span
+class="math inline">\(h \in H\)</span>. Any input <span
+class="math inline">\(h\)</span> occurring at position <span
 class="math inline">\(p\)</span> in <span
 class="math inline">\(B_y\)</span> or <span
-class="math inline">\(B_z\)</span> satisfies <span
+class="math inline">\(B_z\)</span> therefore satisfies <span
 class="math inline">\(\theta(h) = G|_p\)</span>, so <span
 class="math inline">\(p \in P(h)\)</span>. Because <span
 class="math inline">\(P\)</span> is an antichain, <span
 class="math inline">\(B_y\)</span> and <span
 class="math inline">\(B_z\)</span> agree above <span
 class="math inline">\(P\)</span> and can differ only at positions <span
-class="math inline">\(p \in P\)</span>. No <span class="math inline">\(h
-\in H\)</span> can stay ungrounded (a free variable) in <span
-class="math inline">\(\mu = \mathrm{mgu}(B_y \doteq B_z)\)</span>,
-because a rigid variable cannot unify with its constructor-headed
-conclusion partner. Hence <span class="math inline">\(\mu\)</span>
-grounds every <span class="math inline">\(h \in H\)</span> to <span
-class="math inline">\(v_h = \theta(h) \in \{G|_p : p \in P(h)\}\)</span>
-while satisfying <span class="math inline">\(C\)</span>. For each
-distinct ground value <span class="math inline">\(v\)</span>, let <span
-class="math inline">\(H_v = \{h \in H : v_h = v\}\)</span>. Every
-occurrence of a variable in <span class="math inline">\(H_v\)</span>
-inside <span class="math inline">\(B_y\)</span> or <span
+class="math inline">\(p \in P\)</span>. By <code>JCA.check_iff</code>,
+the premise unifier <span class="math inline">\(\mu = \mathrm{mgu}(B_y
+\doteq B_z)\)</span> makes every equation of <span
+class="math inline">\(C[B]\)</span> an identity; no <span
+class="math inline">\(h \in H\)</span> can stay an ungrounded free
+variable in <span class="math inline">\(\mu\)</span>, because a rigid
+variable cannot unify with its constructor-headed conclusion partner.
+Hence <span class="math inline">\(\mu\)</span> grounds every <span
+class="math inline">\(h \in H\)</span> to <span
+class="math inline">\(v_h = \theta(h) = g(h) \in \{G|_p : p \in
+P(h)\}\)</span> while satisfying <span class="math inline">\(C\)</span>.
+For each distinct ground value <span class="math inline">\(v\)</span>,
+let <span class="math inline">\(H_v = \{h \in H : v_h = v\}\)</span>.
+Every occurrence of a variable in <span
+class="math inline">\(H_v\)</span> inside <span
+class="math inline">\(B_y\)</span> or <span
 class="math inline">\(B_z\)</span> must sit at a position <span
 class="math inline">\(p \in P\)</span> with <span
 class="math inline">\(G|_p = v\)</span>, and no variable outside <span
@@ -488,7 +510,8 @@ strategies).</li>
 <li><strong>External complexity premises.</strong> Graph 3-colourability
 NP-hardness (Garey, Johnson, and Stockmeyer, 1976) and machine-level
 polynomial-time execution of the linear-size reduction
-(<code>Size.size_exact</code>) remain outside Lean.</li>
+(<code>Pins.size_exact</code>, <code>PinsData.size_exact</code>) remain
+outside Lean.</li>
 </ol>
 </section>
 <section id="results" class="level2">
@@ -572,10 +595,11 @@ consistency, and relevance verifier and decodes to a proper
 <li><strong>Direct <span class="math inline">\(m = 1\)</span> pair
 cross-check:</strong> Without the antichain/multiplicity shortcut,
 unrestricted enumeration over all <span class="math inline">\((B_y,
-B_z)\)</span> supported on the joint-unifiable sites finds a verified
-strategy on <span class="math inline">\(K_2\)</span> in 2 of <span
-class="math inline">\(4^6 = 4{,}096\)</span> pairs (6 unifiable sites)
-and exhausts 1 of 1 pair on the loop (0 unifiable sites).</li>
+B_z)\)</span> supported on the joint-unifiable sites finds its first
+verified strategy on <span class="math inline">\(K_2\)</span> on the 2nd
+pair tried (out of <span class="math inline">\(4^6 = 4{,}096\)</span>
+possible pairs, 6 unifiable sites) and exhausts 1 of 1 pair on the loop
+(0 unifiable sites).</li>
 <li><strong>Featured witness (<code>Controls.triangle</code>, 3
 vertices, 6 directed arcs):</strong> Under <code>outputs</code> on Lean
 binary, <code>solve_ground_pins</code> finds a verified strategy in 9
@@ -623,20 +647,19 @@ class="math inline">\(3^4 = 81\)</span> colourings; Lean proves
 <h2>4. Misplaced-pin and structural controls</h2>
 <p>Moving the ground pin <span class="math inline">\(y \doteq G\)</span>
 out of the conclusion changes both the problem class and what strategies
-(or even instances) succeed. All controls below are verified in <a
+(or even instances) succeed. The mathematical controls (items 1–5 below)
+are both checked in <a
 href="round-27-colouring.py"><code>round-27-colouring.py</code></a> and
-formalized over arbitrary <code>Kit rank</code> in <a
+proved over arbitrary <code>Kit rank</code> in <a
 href="../../lean/JCA/Colouring/PinsControls.lean"><code>PinsControls.lean</code></a>
-(and <code>Untagged.lean</code>).</p>
+and <a
+href="../../lean/JCA/Colouring/Untagged.lean"><code>Untagged.lean</code></a>.
+The Python implementation guards (items 6–7 below) are checked in <a
+href="round-27-colouring.py"><code>round-27-colouring.py</code></a> only
+and are not formalized in Lean.</p>
+<section id="mathematical-controls-lean-and-python" class="level3">
+<h3>Mathematical controls (Lean and Python)</h3>
 <ol type="1">
-<li><strong>Round 22 refusal (<code>pins.solve</code>):</strong> Passing
-the genuine <code>y = z</code> instance to
-<code>round-22-ground-tests.py</code>’s <code>solve</code> raises
-<code>ValueError</code> (“premise does not ground asymmetric output”)
-because <span class="math inline">\(D = [y \doteq z]\)</span> leaves
-<span class="math inline">\(y\)</span> and <span
-class="math inline">\(z\)</span> ungrounded until combined with <span
-class="math inline">\(C\)</span>.</li>
 <li><strong>Minimal misplaced pin (<span class="math inline">\(y \doteq
 a\)</span>):</strong> On <span class="math inline">\(\forall h,
 k\,\exists y, z\)</span>, <span class="math inline">\(y \doteq z
@@ -686,45 +709,65 @@ class="math inline">\(\bigwedge_e h_e \doteq E(x_u, x_v)\)</span> into
 constant bodies <span class="math inline">\(y = z = G_m\)</span>, <span
 class="math inline">\(x_v = a\)</span>
 (<code>PinsControls.edge_in_premise_universal</code>).</li>
-<li><strong>Untagged palette and fail-closed solver guards:</strong>
-Removing <span class="math inline">\(\tau\)</span> from <span
+<li><strong>Untagged palette false positives:</strong> Removing <span
+class="math inline">\(\tau\)</span> from <span
 class="math inline">\(P\)</span> and <span
-class="math inline">\(E\)</span> admits <code>loop</code> and <span
-class="math inline">\(K_4\)</span> with <span class="math inline">\(x_v
-= a\)</span> and <span class="math inline">\(h_e = p(a, a)\)</span>
-(<code>Pins.Untagged.universal</code>). In Python,
-<code>solve_ground_pins</code> discovers the untagged <code>loop</code>
-false positive directly (because <span class="math inline">\(f(x_0,
-x_0)\)</span> matches only disjoint <span
-class="math inline">\(f(a,a)\)</span> leaves), fails closed with
-<code>ValueError</code> on untagged <span
+class="math inline">\(E\)</span> admits every graph—including
+<code>loop</code> and <span class="math inline">\(K_4\)</span>—with
+<span class="math inline">\(x_v = a\)</span> and <span
+class="math inline">\(h_e = p(a, a)\)</span>
+(<code>Pins.Untagged.universal</code>).</li>
+</ol>
+</section>
+<section id="python-only-implementation-checks" class="level3">
+<h3>Python-only implementation checks</h3>
+<ol start="6" type="1">
+<li><strong>Round 22 refusal (<code>pins.solve</code>):</strong> Passing
+the genuine <code>y = z</code> instance to
+<code>round-22-ground-tests.py</code>’s <code>solve</code> raises
+<code>ValueError</code> (“premise does not ground asymmetric output”)
+because <span class="math inline">\(D = [y \doteq z]\)</span> leaves
+<span class="math inline">\(y\)</span> and <span
+class="math inline">\(z\)</span> ungrounded until combined with <span
+class="math inline">\(C\)</span>.</li>
+<li><strong>Fail-closed solver and runtime guards:</strong> In
+<code>round-27-colouring.py</code>, <code>solve_ground_pins</code>
+discovers the untagged <code>loop</code> false positive directly
+(because <span class="math inline">\(f(x_0, x_0)\)</span> matches only
+disjoint <span class="math inline">\(f(a,a)\)</span> leaves), fails
+closed with <code>ValueError</code> on untagged <span
 class="math inline">\(K_4\)</span> (non-antichain candidate sites),
 fails closed with <code>ValueError</code> on an unconstrained input, and
 refuses <code>python3 -O</code> (<code>not __debug__</code>).</li>
 </ol>
+</section>
 </section>
 <section id="scope" class="level2">
 <h2>5. Finite test scope vs. general proof</h2>
 <ul>
 <li><strong>Finite test scope
 (<code>round-27-colouring.py</code>):</strong> Verifies exact generated
-equations, witnesses, negative verdicts, and controls on 76 concrete
-graphs over binary Lean and Round 22 signatures and 8 concrete graphs
-over a ternary padded signature. It does not prove soundness or
-completeness for arbitrary graphs or arbitrary signatures.</li>
+equations, literal prefix and ticket fixtures, witnesses, negative
+verdicts, mathematical controls (items 1–5), and Python-only
+solver/runtime guards (items 6–7) on 76 concrete graphs over binary Lean
+and Round 22 signatures and 8 concrete graphs over a ternary padded
+signature. It does not prove soundness or completeness for arbitrary
+graphs or arbitrary signatures.</li>
 <li><strong>General mechanized proof
 (<code>lean/JCA/Colouring/</code>):</strong> Proves
 <code>Pins.reduction</code> (<span class="math inline">\(\forall^m
 \exists^{n+2}\)</span>) and <code>PinsData.reduction</code> (<span
 class="math inline">\(\exists^n \forall^m \exists^2\)</span>) for all
 <code>Graph n m</code> and all signatures with a <code>Kit rank</code>,
-plus exact written size (<code>Size.lean</code>),
+plus exact written size (<code>Pins.size_exact</code>,
+<code>PinsData.size_exact</code>),
 <code>ThreeBlock</code>/<code>InputOnly</code> premise status
-(<code>PinsData.lean</code>), and all controls
-(<code>Controls.lean</code>, <code>Untagged.lean</code>,
+(<code>PinsData.lean</code>), and the mathematical controls (items 1–5
+in <code>Controls.lean</code>, <code>Untagged.lean</code>,
 <code>PinsControls.lean</code>), audited by <code>lean/Audit.lean</code>
 against only <code>propext</code>, <code>Classical.choice</code>, and
-<code>Quot.sound</code>.</li>
+<code>Quot.sound</code>. It does not formalize the Python implementation
+guards (items 6–7).</li>
 <li><strong>External premises:</strong> Graph 3-colourability
 NP-hardness and machine-level polynomial-time realization remain outside
 Lean.</li>

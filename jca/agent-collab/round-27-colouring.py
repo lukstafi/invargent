@@ -462,7 +462,25 @@ def check_structural_fixtures():
             expected = set() if m == 0 else {(enc.colors[i], enc.colors[j]) for i, j in ARCS}
             require(extracted == expected, f"extracted table mismatch for d={d}, m={m}")
 
-        # Check total written instance size against Pins.size_exact / PinsData.size_exact.
+        # Check exact prefix structure (independent literal fixtures for both variants)
+        # and total written instance size against Pins.size_exact / PinsData.size_exact.
+        d_out, m_out, p_out, c_out = build_instance(2, [(0, 1)], enc, prefix="outputs")
+        require(d_out == [], f"outputs prefix must have empty data, got {d_out!r}")
+        require(
+            m_out == [("all", "h0"), ("some", "y"), ("some", "z"), ("some", "x0"), ("some", "x1")],
+            f"outputs prefix moves mismatch: {m_out!r}",
+        )
+        require(p_out == [(V("y"), V("z"))], f"outputs premise mismatch: {p_out!r}")
+        require(len(c_out) == 2, f"outputs conclusion length mismatch: {len(c_out)}")
+
+        d_dat, m_dat, p_dat, c_dat = build_instance(2, [(0, 1)], enc, prefix="data")
+        require(d_dat == ["x0", "x1"], f"data prefix data mismatch: {d_dat!r}")
+        require(
+            m_dat == [("all", "h0"), ("some", "y"), ("some", "z")],
+            f"data prefix moves mismatch: {m_dat!r}",
+        )
+        require(p_dat == p_out and c_dat == c_out, "data and outputs variants must share D and C")
+
         edges = [(0, 1), (1, 2), (2, 0)]
         for pref in ("outputs", "data"):
             data, moves, prem, conc = build_instance(3, edges, enc, prefix=pref)
@@ -789,8 +807,9 @@ def check():
         "on Lean-d2 and Round22-d2; 8 graphs x 2 prefixes (5 colourable, 3 non-colourable) on Lean-d3."
     )
     print(
-        f"Direct m=1 pair cross-check passed: K2 found witness in {k2_pairs}/{4 ** k2_sites} pairs "
-        f"({k2_sites} unifiable sites); loop exhausted {loop_pairs}/1 pair (0 unifiable sites)."
+        f"Direct m=1 pair cross-check passed: K2 found first witness on pair {k2_pairs} tried "
+        f"(out of {4 ** k2_sites} possible pairs, {k2_sites} unifiable sites); "
+        f"loop exhausted {loop_pairs}/1 pair (0 unifiable sites)."
     )
     print(
         f"Featured witness (Controls.triangle, outputs): colours={tri_col}, "
