@@ -1410,8 +1410,13 @@ tmp.replace(ready)
 time.sleep(15)
 ''', encoding="utf-8")
 
+    fail_stderr_path = work / "post_popen_fail.stderr"
+
     def _failing_communicate_supervisor(*args, **kwargs):
-        proc, life_w, status_path = orig_popen_sup(*args, **kwargs)
+        sup_kwargs = dict(kwargs)
+        with open(fail_stderr_path, "w", encoding="utf-8") as stderr_file:
+            sup_kwargs["stderr"] = stderr_file
+            proc, life_w, status_path = orig_popen_sup(*args, **sup_kwargs)
         orig_comm = proc.communicate
 
         def _boom(*c_args, **c_kwargs):
@@ -1433,6 +1438,10 @@ time.sleep(15)
         replay_controls._popen_supervised = orig_popen_sup
     assert raised, "expected simulated post-Popen RuntimeError to propagate"
     _wait_for_lock_release(fail_lock)
+    replay_test_support.assert_no_unclosed_file_warning(
+        fail_stderr_path.read_text(encoding="utf-8"),
+        label="replay_controls.run_control (post-Popen failure)",
+    )
 
     # Post-Popen failure inside _run_supervisor (selector.select raising after child holds lock)
     # must kill the detached process group immediately so the lock is released.
@@ -2101,34 +2110,27 @@ def test_run_cli_leak_check(work, compiler):
             dict(custom_env, PYTHONWARNINGS="ignore::ResourceWarning"),
         ),
     )
-    saved_replay_controls = REPLAY_CONTROLS
-    try:
-        globals()["REPLAY_CONTROLS"] = clean_script
-        res = run_cli([])
-        assert res.returncode == 0, res
-        custom_env_before = dict(custom_env)
-        res_env = run_cli([], env=custom_env)
-        assert res_env.returncode == 0, res_env
-        assert res_env.stdout.strip() == "kept", res_env.stdout
-        assert custom_env == custom_env_before, "run_cli mutated caller env"
+    res = run_cli([], script=clean_script)
+    assert res.returncode == 0, res
+    custom_env_before = dict(custom_env)
+    res_env = run_cli([], env=custom_env, script=clean_script)
+    assert res_env.returncode == 0, res_env
+    assert res_env.stdout.strip() == "kept", res_env.stdout
+    assert custom_env == custom_env_before, "run_cli mutated caller env"
 
-        globals()["REPLAY_CONTROLS"] = failing_script
-        res_fail = run_cli([])
-        assert res_fail.returncode == 2, res_fail
-        assert "expected cli failure" in res_fail.stderr, res_fail.stderr
+    res_fail = run_cli([], script=failing_script)
+    assert res_fail.returncode == 2, res_fail
+    assert "expected cli failure" in res_fail.stderr, res_fail.stderr
 
-        globals()["REPLAY_CONTROLS"] = leaking_script
-        for label, call_env in env_variants:
-            try:
-                run_cli([], env=call_env)
-            except AssertionError as exc:
-                assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
-            else:
-                raise AssertionError(
-                    f"run_cli did not fail on a leaking child ({label})"
-                )
-    finally:
-        globals()["REPLAY_CONTROLS"] = saved_replay_controls
+    for label, call_env in env_variants:
+        try:
+            run_cli([], env=call_env, script=leaking_script)
+        except AssertionError as exc:
+            assert replay_test_support.UNCLOSED_FILE_PREFIX in str(exc), (label, exc)
+        else:
+            raise AssertionError(
+                f"run_cli did not fail on a leaking child ({label})"
+            )
 
     # Negative control for the Popen path used by signal and supervision tests.
     for label, call_env in env_variants:
