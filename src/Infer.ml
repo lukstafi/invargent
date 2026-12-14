@@ -1160,7 +1160,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let fvs = merge_fvs (List.map arm_fvs (arms @ shadowed_arms)) in
           let all_oes = List.concat_map arm_oes (arms @ shadowed_arms) in
           fvs, merge_range all_oes
-        | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+        | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
           inner.oe_fvs, (inner.oe_lo, inner.oe_hi) in
       { oe_id = !next_oe_id; oe_fvs; oe_lo; oe_hi; oe_kind }
     end in
@@ -1182,13 +1182,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         List.fold_left (fun acc arm ->
             List.fold_left collect_all_holes acc (arm_oes arm))
           acc (arms @ shadowed_arms)
-      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
         collect_all_holes acc inner in
   let rec unwrap_lam prefix oe =
     match oe.oe_kind with
     | Oe_lam (_, arms, shadowed_arms) -> Some (prefix, oe.oe_id, arms, shadowed_arms)
     | Oe_seq (es, Some ret) -> unwrap_lam (es @ prefix) ret
-    | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) -> unwrap_lam prefix inner
+    | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) -> unwrap_lam prefix inner
     | _ -> None in
   let add_per_arm path h per_arm =
     let rec insert = function
@@ -1208,7 +1208,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         Option.fold ~none:acc ~some:(split_arg_holes path acc) ret
       | Oe_bag es ->
         List.fold_left (split_arg_holes path) (direct, per_arm, crossed) es
-      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) ->
+      | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) ->
         split_arg_holes path (direct, per_arm, crossed) inner
       | Oe_let (_, _, rhs, body, has_prem) ->
         let acc = split_arg_holes path (direct, per_arm, crossed) rhs in
@@ -1265,13 +1265,22 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     let acc = List.fold_left add_id [] direct in
     let acc = List.fold_left (fun a (_, hs) -> List.fold_left add_id a hs) acc per_arm in
     List.fold_left add_id acc crossed in
-  let wrap_arg_scope known_ids arg =
+  let wrap_arg_scope ?(seq_scope = false) known_ids arg =
     match arg.oe_kind with
     | Oe_cns _ | Oe_abort | Oe_hole _ -> arg
-    | _ -> mk_oe (Oe_arg_scope (known_ids, arg)) in
+    | _ -> mk_oe (Oe_arg_scope (known_ids, seq_scope, arg)) in
   let wrap_attach_parts direct per_arm crossed oe =
     if direct = [] && per_arm = [] && crossed = [] then oe
-    else mk_oe (Oe_attach (direct, per_arm, crossed, oe)) in
+    else begin
+      (* Any hole syntactically attached to an [App] or [Cons] cannot bypass a
+         sequencing frame, since an enclosing partial application could still
+         drop its requirements. *)
+      let disqualify h = h.hole_seq_eligible := false in
+      List.iter disqualify direct;
+      List.iter (fun (_, hs) -> List.iter disqualify hs) per_arm;
+      List.iter disqualify crossed;
+      mk_oe (Oe_attach (direct, per_arm, crossed, oe))
+    end in
   let wrap_attach arg_oes oe =
     let direct, per_arm, crossed = split_arg_list arg_oes in
     wrap_attach_parts direct per_arm crossed oe in
@@ -1290,11 +1299,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         | b :: rest -> split (b :: acc) rest
         | [] -> List.rev acc, [] in
     split [] gamma in
-  let rec aux_in scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine ?callee_depth gamma t e =
+  let rec aux_in scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine gamma t e =
     match holes with
     | None -> aux_gen scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call gamma t e
     | Some _ ->
-      aux_gen scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine ?callee_depth gamma t e
+      aux_gen scope ?in_neg ?scrutinee ?cases ?split_outer ?operator ?call ?in_app_spine gamma t e
   and gen_detached scope gamma goal_ty expr =
     let saved_elim = !elim_extype in
     let saved_preserve = !preserve in
@@ -1320,7 +1329,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
            cn) in
     let chi_hi = !fresh_chi_id in
     res, (chi_lo, chi_hi)
-  and aux_gen scope ?(in_neg=false) ?scrutinee ?cases ?split_outer ?operator ?call ?(in_app_spine=false) ?(callee_depth=0) gamma t e : (cnstrnt * iexpr) * obs_expr =
+  and aux_gen scope ?(in_neg=false) ?scrutinee ?cases ?split_outer ?operator ?call ?(in_app_spine=false) gamma t e : (cnstrnt * iexpr) * obs_expr =
     let aux = aux_in scope ~in_neg in
     (*[* Format.printf "constr_gen: t=%a e=@\n%a@\n%!"
       pr_ty t pr_uexpr e;
@@ -1481,6 +1490,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
+            hole_seq_eligible = ref true;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1489,11 +1499,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
     | App (e1, e2, loc) ->
       let a = fresh_typ_var () in
       let ta = TVar a in
-      let is_raw_progseq =
-        match e1 with
+      let is_progseq =
+        not in_app_spine
+        && match e1 with
         | App (Var (f, _), _, _) -> is_unshadowed_progseq gamma f
         | _ -> false in
-      let is_progseq = not in_app_spine && callee_depth = 0 && is_raw_progseq in
       (*[* Format.printf "constr_gen_expr: App=@\n%a@\n%!"
         pr_uexpr e; *]*)
       let ((cn1, e1), oe1), ((cn2, e2), oe2) =
@@ -1506,7 +1516,6 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
              retain the normal variable order. *)
           let argument = ref (And []) in
           let fn = aux_in scope ~scrutinee:(ta, lazy !argument)
-              ~callee_depth:(callee_depth + 1)
               gamma (Fun (ta, t)) e1 in
           let value = aux gamma ta e2 in
           argument := fst (fst value);
@@ -1516,10 +1525,8 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           let call = match call with Some outer -> outer | None -> loc in
           let e1_in_spine = match e1 with App _ -> true | _ -> false in
           let fn = aux_in scope ?operator ~call ~in_app_spine:e1_in_spine
-              ~callee_depth:(callee_depth + 1)
               gamma (Fun (ta, t)) e1 in
-          let e2_callee_depth = if is_raw_progseq then callee_depth else 0 in
-          fn, aux_in scope ~in_neg ~callee_depth:e2_callee_depth gamma ta e2 in
+          fn, aux gamma ta e2 in
       let oe =
         if holes <> None && not in_app_spine then
           let finish_app oe direct per_arm crossed =
@@ -1534,13 +1541,13 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
           | true, Oe_app (head, a1) ->
             let direct, per_arm, crossed = split_arg_list [a1; oe2] in
             if direct = [] && per_arm = [] && crossed = [] then
-              (* Non-callee unshadowed [e1; e2] with no syntactic attachment
-                 targets in either operand carries no precondition; lowering it
-                 to [Oe_seq] omits the empty [Oe_arg_scope] frames while
-                 keeping the original [App] cutoff for direct operand holes and
-                 callee-position sequences (direct [(e1; f) x] or wrapped by
-                 [let], [let rec], [match], or assertions). *)
-              mk_oe (Oe_seq ([head; a1], Some oe2))
+              (* Non-operator saturated unshadowed [e1; e2] with no syntactic
+                 targets carries no precondition; lowering to [Oe_seq] avoids
+                 treating [builtin_progseq] as an opaque callee while keeping
+                 [Oe_arg_scope] frames ([seq_scope = true]) that allow only
+                 eligible unattached guard holes ([hole_seq_eligible]). *)
+              mk_oe (Oe_seq ([head; wrap_arg_scope ~seq_scope:true [] a1],
+                             Some (wrap_arg_scope ~seq_scope:true [] oe2)))
             else
               finish_app (mk_oe (Oe_app (oe1, oe2))) direct per_arm crossed
           | _ ->
@@ -1569,13 +1576,11 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         if holes <> None then
           lazy (Local_precond (Eqty (Fun (t1, t2), t, loc))) :: scope
         else scope in
-      let arm_callee_depth = max 0 (callee_depth - 1) in
       let all_neg = List.for_all (fun (_, _, e) -> single_assert_false e) cls in
       let (arms, shadowed_arms, _), checked = fold_map (fun (arms, shadowed_arms, shadowed) cl ->
           let checked, oa =
             aux_cl_in scope ~is_arm:true ~in_neg ~shadowed
               ~constrain_scrutinee:(not in_neg && all_neg)
-              ~callee_depth:arm_callee_depth
               0 gamma t1 t2 cl in
           let arms, shadowed_arms =
             if shadowed then arms, oa :: shadowed_arms
@@ -1606,6 +1611,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases; hole_split_outer; hole_guard = None; hole_in_body = in_body;
+            hole_seq_eligible = ref false;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1628,7 +1634,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let nt2 = TCons (integertype, [t2]) in
       let (cn1, e1), oe1 = aux gamma nt1 e1 in
       let (cn2, e2), oe2 = aux gamma nt2 e2 in
-      let (cn3, e3), oe3 = aux_in scope ~in_neg ~callee_depth gamma t e3 in
+      let (cn3, e3), oe3 = aux gamma t e3 in
       let leq = A [Terms.A NumDefs.(Num_atom (
           Leq (Lin (1,1,a1), Lin (1,1,a2), loc)))] in
       let oe = mk_oe (Oe_seq ([oe1; oe2; mk_oe (Oe_cns [leq])], Some oe3)) in
@@ -1643,7 +1649,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let t2 = TVar a2 in
       let (cn1, e1), oe1 = aux gamma t1 e1 in
       let (cn2, e2), oe2 = aux gamma t2 e2 in
-      let (cn3, e3), oe3 = aux_in scope ~in_neg ~callee_depth gamma t e3 in
+      let (cn3, e3), oe3 = aux gamma t e3 in
       (*[* Format.printf
         "constr_gen-AssertEqty:@ %a == %a@\n%!" pr_ty t1 pr_ty t2; *]*)
       let eq = A [Eqty (t1, t2, loc)] in
@@ -1664,7 +1670,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         if holes <> None then lazy (Local_precond chi_b) :: scope else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma tb e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (necessary_contract gamma tb cn1));
-      let (cn2, e2), oe2 = aux_in scope ?call ~callee_depth gamma t e2 in
+      let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let def_cn = 
         All (vars_of_list [b],
              Impl ([chi_b], cn1)) in
@@ -1691,7 +1697,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         then lazy (Rigid vs_set) :: lazy (Evaluated (A sig_cn)) :: scope
         else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma tb e1 in
-      let (cn2, e2), oe2 = aux_in scope ?call ~callee_depth gamma t e2 in
+      let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let def_cn =
         let body = impl sig_cn cn1 in
         if VarSet.is_empty vs_set then body else All (vs_set, body) in
@@ -1760,7 +1766,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
         else scope in
       let (cn1, e1), oe1 = aux_in def_scope ~in_neg gamma anchor e1 in
       if collecting then Hashtbl.add contracts chi_id (lazy (Some (vs, sig_cn, tb)));
-      let (cn2, e2), oe2 = aux_in scope ?call ~callee_depth gamma t e2 in
+      let (cn2, e2), oe2 = aux_in scope ?call gamma t e2 in
       let precondition = List.filter (function
           | Eqty (t, _, _) -> not (typ_is_type t)
           | _ -> true) sig_cn in
@@ -1781,7 +1787,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          Keep the binding in scope for every use of the alias. *)
       let (value_cn, rhs), oe_rhs = aux gamma ta rhs in
       let body_scope = if observing then lazy (Evaluated value_cn) :: scope else scope in
-      let (body_cn, body), oe_body = aux_in body_scope ?call ~callee_depth ((name, ([], [], ta)) :: gamma) t body in
+      let (body_cn, body), oe_body = aux_in body_scope ?call ((name, ([], [], ta)) :: gamma) t body in
       elim_extype := (p, None) :: !elim_extype;
       (Ex (VarSet.singleton a, cn_and value_cn body_cn),
        Letin (docu, p, rhs, body, loc)),
@@ -1818,7 +1824,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          evaluates to [assert false]. Irrefutable bindings skip [ArmCheck]. *)
       let is_arm = refutable_pat ?family_counts p && not (evals_to_assert_false e1) in
       let (cn2, (p, _, e2)), oa =
-        aux_cl_in body_scope ~is_arm ?call ~callee_depth count gamma tb0 t (p, [], e2) in
+        aux_cl_in body_scope ~is_arm ?call count gamma tb0 t (p, [], e2) in
       (*[* Format.printf
         "constr_gen-Letin: [%d] generated tb0=%a@ cn2=%a@\np2=%a@ e2=%a@\n%!"
         count pr_ty tb0 pr_cnstrnt cn2 pr_pat p pr_iexpr e2; *]*)
@@ -1877,7 +1883,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       let chi_id =
         try Hashtbl.find ex_type_chi ety_id
         with Not_found -> assert false in
-      let (cn, e), oe_lam = aux_in scope ~in_neg ?scrutinee ~callee_depth gamma t (Lam ((), cls, loc)) in
+      let (cn, e), oe_lam = aux_in scope ~in_neg ?scrutinee gamma t (Lam ((), cls, loc)) in
       let a1 = fresh_typ_var () in
       let t1 = TVar a1 in
       let cn_ex =
@@ -1889,7 +1895,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
       (Ex (vars_of_list [a0], cn_and cn_ex cn),
        e), oe
 
-  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call ?(callee_depth=0) count gamma t1 t2 ((p, guards, e) as arm) =
+  and aux_cl_in scope ?(is_arm=false) ?(in_neg=false) ?(shadowed=false) ?(constrain_scrutinee=false) ?call count gamma t1 t2 ((p, guards, e) as arm) =
     let is_neg = single_assert_false e in
     let t3 = if is_neg then TVar (fresh_typ_var ()) else t1 in
     let guarded_neg = is_neg && guards <> [] in
@@ -1939,6 +1945,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
             hole_requires = ref []; hole_obs_unavailable = ref None;
             hole_gamma = locals; hole_outer = outer;
             hole_cases = None; hole_split_outer = None; hole_guard = Some gh; hole_in_body = in_body;
+            hole_seq_eligible = ref true;
           } in
           recorded := h :: !recorded;
           mk_oe (Oe_hole h)
@@ -1986,7 +1993,7 @@ let constr_gen_expr_with_arities ?paired ?paired_openings ?package_openings ?(va
          | None -> None, None)
       | _ -> None, None in
     let (concl, e), body_oe =
-      aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?split_outer ?call ~callee_depth gamma' t2 e in
+      aux_in body_scope ~in_neg:(in_neg || is_neg) ?cases ?split_outer ?call gamma' t2 e in
     let neg_prem =
       if is_neg && not guarded_neg
       then [Eqty (t1, t3, dummy_loc)]

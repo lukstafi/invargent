@@ -86,23 +86,24 @@ end) = struct
     hole_split_outer : (typ * guard_observation Lazy.t list) option;
     hole_guard : guard_hole_info option;
     hole_in_body : bool;
+    hole_seq_eligible : bool ref;
   }
 
   (* Lightweight evaluation graph built alongside constraint generation when
      holes are present (#470, #543, #675).
      - Replayed to [Goal]: straight-line single-arm lambdas, irrefutable [let]s,
-       non-callee saturated unshadowed sequencing ([e1; e2]) whose operands
-       hold no syntactic attachment targets (which lowers to [Oe_seq] in [Infer]
-       without pushing an empty [Oe_arg_scope] frame because [builtin_progseq]
-       carries no precondition), tail-position unconditional first guards,
-       lexical (non-caller-dependent) closures (including captured known
-       scalars), per-arm replay into non-shadowed match arm bodies and refutable
-       [let] bodies for lexical holes inside those bodies (one arm at a time,
-       keyed by structural branch path), and direct calls to constrained
-       functions with first-order arguments. An unshadowed built-in [Integer] or
-       [Bool] parameter can receive an [Ov_unknown] or [Ov_hole] argument.
-       Collection also accepts the target hole itself when it has a single
-       target. Uninvoked closures contribute nothing.
+       tail-position unconditional first guards, lexical (non-caller-dependent)
+       closures (including captured known scalars), per-arm replay into
+       non-shadowed match arm bodies and refutable [let] bodies for lexical
+       holes inside those bodies (one arm at a time, keyed by structural branch
+       path), direct calls to constrained functions with first-order arguments,
+       and unattached guard holes ([hole_seq_eligible]) reached through local
+       closures invoked under non-operator saturated unshadowed sequencing
+       ([e1; e2], whose [Oe_arg_scope] frame carries [seq_scope = true] because
+       [builtin_progseq] carries no precondition). An unshadowed built-in
+       [Integer] or [Bool] parameter can receive an [Ov_unknown] or [Ov_hole]
+       argument. Collection also accepts the target hole itself when it has a
+       single target. Uninvoked closures contribute nothing.
      - Fail-closed [Unavailable]: applying [Ov_none], [Ov_unknown] or [Ov_hole]
        as a function, passing callbacks or closures to opaque callees or
        constructors, applying an unconstrained local [let rec] or one whose
@@ -115,10 +116,10 @@ end) = struct
        during collection, bare constrained functions ([Ov_cns_ref]) invoked
        outside the attachment that emitted their constraints, holes reached
        through invoked local closures inside [App] or non-tuple [Cons] arguments
-       ([Oe_arg_scope], including shadowed, partially applied, direct-target, or
-       callee-position [(e1; f) x] / [(let _ = ... in (e1; f)) x]
-       [builtin_progseq]; recovering arbitrary calls would need a value domain),
-       and step-budget exhaustion.
+       ([Oe_arg_scope], including all ordinary expression holes under
+       sequencing, attached guard holes, and shadowed, partially applied, or
+       operator-position [(e1; f) x] [builtin_progseq]; recovering arbitrary
+       calls would need a value domain), and step-budget exhaustion.
      Closures, recursive definitions, and ambiguous sets are hash-consed.
      Emitted constraints deduplicate by [oe_id] and calls memoize. Discovery
      skips collection for unavailable holes and reuses independent inner
@@ -160,7 +161,7 @@ end) = struct
     | Oe_attach of hole_observation list
         * (obs_step list * hole_observation list) list
         * hole_observation list * obs_expr
-    | Oe_arg_scope of int list * obs_expr
+    | Oe_arg_scope of int list * bool * obs_expr
 
   type obs_val =
     | Ov_none
@@ -302,7 +303,7 @@ end) = struct
     match oe.oe_kind with
     | Oe_lam (_, arms, shadowed_arms) -> not (is_straight_line_lam arms shadowed_arms)
     | Oe_seq (_, Some ret) -> is_immediate_choice ret
-    | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, inner) -> is_immediate_choice inner
+    | Oe_attach (_, _, _, inner) | Oe_arg_scope (_, _, inner) -> is_immediate_choice inner
     | _ -> false
 
   type reached_summary = {
@@ -772,7 +773,7 @@ end) = struct
               (oe.oe_id, inner.oe_lo, inner.oe_hi, captured_obs_entries inner.oe_fvs env)
               :: !visited_attaches;
           res
-        | Oe_arg_scope (_, inner) ->
+        | Oe_arg_scope (_, _, inner) ->
           eval ~tail env inner
         | Oe_app (e1, e2) ->
           let v1, b1 = eval ~tail:false env e1 in
@@ -873,10 +874,13 @@ end) = struct
     let visited_arms = Hashtbl.create 32 in
     let deferred_lams = ref [] in
     let d_steps = ref 0 in
-    let active_arg_frames : (int list * (int, unit) Hashtbl.t) list ref = ref [] in
+    let active_arg_frames : (int list * bool * (int, unit) Hashtbl.t) list ref = ref [] in
     let hole_collectors : reached_summary list ref = ref [] in
+    let frame_refuses_hole h (known, is_seq_scope, _) =
+      not (List.mem h.hole_id known)
+      && not (is_seq_scope && !(h.hole_seq_eligible)) in
     let check_hole_against_frames h =
-      if List.exists (fun (known, _) -> not (List.mem h.hole_id known)) !active_arg_frames then
+      if List.exists (frame_refuses_hole h) !active_arg_frames then
         set_hole_unavailable obs_indirect_target_msg h in
     let record_reached_hole h =
       check_hole_against_frames h;
@@ -888,12 +892,12 @@ end) = struct
        | top :: _ -> top.rs_children <- summary :: top.rs_children
        | [] -> ());
       if !active_arg_frames <> [] then
-        List.iter (fun (known, checked) ->
+        List.iter (fun ((_, _, checked) as frame) ->
             let rec visit s =
               if not (Hashtbl.mem checked s.rs_id) then begin
                 Hashtbl.add checked s.rs_id ();
                 List.iter (fun h ->
-                    if not (List.mem h.hole_id known) then
+                    if frame_refuses_hole h frame then
                       set_hole_unavailable obs_indirect_target_msg h)
                   s.rs_direct;
                 List.iter visit s.rs_children
@@ -1108,9 +1112,9 @@ end) = struct
                       Hashtbl.remove scoped_covered key)
                     !added_covered)
               (fun () -> walk allowed env inner))
-      | Oe_arg_scope (known_ids, inner) ->
+      | Oe_arg_scope (known_ids, is_seq_scope, inner) ->
         let saved = !active_arg_frames in
-        active_arg_frames := (known_ids, Hashtbl.create 8) :: saved;
+        active_arg_frames := (known_ids, is_seq_scope, Hashtbl.create 8) :: saved;
         Fun.protect ~finally:(fun () -> active_arg_frames := saved) (fun () ->
             walk allowed env inner)
       | Oe_app (e1, e2) ->
