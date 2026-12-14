@@ -460,13 +460,45 @@ let with_use name ws refs items =
         ILetRecVal (d, x, e, sch, tests, {ch with uses = [(y, l), (ws, refs)]}, prov, lc)
       | item -> item) items
 
-(* The checker's verdict, and how many queries kept a quantifier. *)
-let counted items =
+(* Shared checker verdict and quantified-query counter collection. *)
+let counted_with ~with_place items =
   let before = Checker.stats.Checker.quantified in
   let verdict =
     try Checker.check_program items; None
-    with Checker.Rejected {msg; refuted; _} -> Some (refuted, msg) in
+    with Checker.Rejected {msg; refuted; loc} ->
+      let text =
+        if with_place then Format.asprintf "%a: %s" Checker.pr_place loc msg
+        else msg in
+      Some (refuted, text) in
   verdict, Checker.stats.Checker.quantified - before
+
+(* The checker's verdict with its formatted source place, and how many queries
+   kept a quantifier. *)
+let counted_placed items = counted_with ~with_place:true items
+
+(* The checker's verdict, and how many queries kept a quantifier. *)
+let counted items = counted_with ~with_place:false items
+
+(* Attach a supplied recursive package opening at [prior] on [run], omitting
+   trailing client tests as the hand-written key checks do. *)
+let rec find_prior_binding = function
+  | Letin (_, (PVar ("prior",_) as p), _, _, _) -> Some p
+  | Lam (_, arms, _) | ExLam (_, arms, _) ->
+    List.find_map (fun (_,_,e) -> find_prior_binding e) arms
+  | _ -> None
+
+let with_prior_key ?(attach_key=true) source make =
+  let items = annotated ~normalize:true source in
+  List.map (function
+      | ILetRecVal (d, "run", e, (_,_,ty as sch), _, ch, prov, lc) ->
+        let p = match find_prior_binding e with
+          | Some p -> p | None -> assert_failure "no opening of prior" in
+        let opened = match return_type ty with
+          | TCons (Extype i,_) -> [p,Some i]
+          | _ -> assert_failure "run does not return a package" in
+        let packages = if attach_key then [p,make p] else [] in
+        ILetRecVal (d, "run", e, sch, [], {ch with opened; packages}, prov, lc)
+      | item -> item) items
 
 (* The witness [m = |n|] at the use of [p] in [q]. *)
 let abs_witness = [{wvar = num_v "m"; wdef = WAbs (NumDefs.Lin (1, 1, num_v "u"))}]
@@ -1149,29 +1181,14 @@ let f n =
         assert_bool "no conditional key was exported at prior" !removed;
         assert_bool "removing the recursive key left no quantified query" (n>0));
     "a hand-written conditional key is checked at the strict boundary" >:: (fun () ->
-        let items = annotated ~normalize:true (fixture_source "limit_result_keys") in
-        let rec find_prior = function
-          | Letin (_, (PVar ("prior",_) as p), _, _, _) -> Some p
-          | Lam (_, arms, _) | ExLam (_, arms, _) ->
-            List.find_map (fun (_,_,e) -> find_prior e) arms
-          | _ -> None in
-        let with_key make = List.map (function
-            | ILetRecVal (d, "run", e, (_,_,ty as sch), _, ch, prov, lc) ->
-              let p = match find_prior e with
-                | Some p -> p | None -> assert_failure "no opening of prior" in
-              let opened = match return_type ty with
-                | TCons (Extype i,_) -> [p,Some i]
-                | _ -> assert_failure "run does not return a package" in
-              ILetRecVal (d, "run", e, sch, [],
-                          {ch with opened; packages = [p,make p]}, prov, lc)
-            | item -> item) items in
         let open NumDefs in
         let i = num_v "i" and k = num_v "x" in
         let one = Cst (1,1) and key = Lin (1,1,k) in
         let no = Add [Cst (1,2); Lin (-1,2,i)] in
         let yes = Add [no; Lin (1,2,k)] in
         let refs = [i,WScope i; k,WScope k] in
-        let run witness = counted (with_key (fun _ -> witness,refs)) in
+        let base_source = fixture_source "limit_result_keys" in
+        let run witness = counted (with_prior_key base_source (fun _ -> witness,refs)) in
         (match run (WIfLt (key,one,yes,no)) with
          | None, n -> assert_equal ~printer:string_of_int 0 n
          | Some (_,msg), _ -> assert_failure msg);
@@ -1186,9 +1203,123 @@ let f n =
         refutes "assert false" (run (WIfLt (one,key,no,yes)));
         let own = num_v "own" in
         refutes "witness for the package is malformed"
-          (counted (with_key (fun p ->
+          (counted (with_prior_key base_source (fun p ->
                WIfLt (Lin (1,1,own),one,yes,no),
                (own,WOpened (p,"prior",[0])) :: refs))));
+    "review 43 guarded non-inductive packages are refuted by the checker (#698)" >:: (fun () ->
+        let open NumDefs in
+        let i = num_v "i" and k = num_v "x" in
+        let one = Cst (1,1) and key = Lin (1,1,k) in
+        let no = Add [Cst (1,2); Lin (-1,2,i)] in
+        let yes = Add [no; Lin (1,2,k)] in
+        let refs = [i,WScope i; k,WScope k] in
+        let cond_key = WIfLt (key,one,yes,no), refs in
+        let captured_key = WParams [num (Lin (1,1,i)); num key], refs in
+        let tri_key = WParams [num (Add [Cst (1,1); Lin (-1,1,i)])], [i,WScope i] in
+        let single_key = WParams [num (Lin (1,1,i))], [i,WScope i] in
+        let base_c = fixture_source "limit_result_keys" in
+        let pkg_b = replace_once base_c ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1" in
+        let pkg_b_neg1 = replace_once base_c ~sub:"∃l[l≤1" ~by:"∃l[(-1)≤l ∧ l≤1" in
+        let pkg_stage1 =
+          replace_once base_c
+            ~sub:"∃l[l≤1 ∧ min(x+l + -1,1 + -x)≤0]"
+            ~by:"∃l[(-1)≤l ∧ l≤1 ∧ min(x+l + -1,1 + -x)≤0 ∧ min(x + -l + -1,1 + -x)≤0]" in
+        let u_shift =
+          replace_once
+            (replace_once base_c ~sub:"Integer (2 j + -i)" ~by:"Integer (2 j + -i + 1)")
+            ~sub:"2*r-x" ~by:"2*r-x+1" in
+        let b_const_succ = replace_once pkg_b ~sub:"r -> next x r" ~by:"_ -> x" in
+        let b_captured = replace_once pkg_b ~sub:"∃l[0≤l" ~by:"∃l[l=i ∧ 0≤l" in
+        let tri_base =
+          replace_once base_c
+            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+            ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" in
+        let min_tri_c = replace_once tri_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" in
+        let min_tri_b = replace_once tri_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" in
+        let single_base =
+          replace_once base_c
+            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+            ~by:"0≤i ∧ i≤1 ∧ x=i" in
+        let min_single_c = replace_once single_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" in
+        let min_single_b = replace_once single_base ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" in
+        let saved_timeout = !Checker.timeout_ms and saved_rlimit = !Checker.rlimit in
+        Fun.protect
+          ~finally:(fun () ->
+              Checker.timeout_ms := saved_timeout;
+              Checker.rlimit := saved_rlimit)
+          (fun () ->
+              Checker.timeout_ms := 0;
+              Checker.rlimit := 1_000_000;
+              let accepts label source witness =
+                match counted_placed (with_prior_key source (fun _ -> witness)) with
+                | None, n -> assert_equal ~msg:label ~printer:string_of_int 0 n
+                | Some (_, msg), _ -> assert_failure (label ^ " rejected: " ^ msg) in
+              let refutes_successor ~bound label source witness =
+                match counted_placed (with_prior_key source (fun _ -> witness)) with
+                | Some (true, msg), n ->
+                  assert_equal ~msg:label ~printer:string_of_int 0 n;
+                  (* Distinguish the single failing successor package obligation
+                     from guard reachability, malformed witnesses, and invalid keys. *)
+                  assert_bool (label ^ " missing bound " ^ bound ^ ":\n" ^ msg)
+                    (contains msg bound);
+                  assert_bool (label ^ " message:\n" ^ msg)
+                    (contains msg "does not follow (requirement of Ex");
+                  assert_bool (label ^ " missing successor place:\n" ^ msg)
+                    (contains msg "line 15, column 12" && contains msg "arm at line 14, column 4");
+                  assert_bool (label ^ " had multiple failing obligations:\n" ^ msg)
+                    (not (contains msg "obligations fail"));
+                  assert_bool (label ^ " unexpectedly named assert false:\n" ^ msg)
+                    (not (contains msg "assert false"));
+                  assert_bool (label ^ " unexpectedly named requirement of run:\n" ^ msg)
+                    (not (contains msg "requirement of run"));
+                  assert_bool (label ^ " unexpectedly named malformed witness:\n" ^ msg)
+                    (not (contains msg "malformed"))
+                | Some (false, msg), _ ->
+                  assert_failure (label ^ " undecided instead of refuted: " ^ msg)
+                | None, _ ->
+                  assert_failure (label ^ " unexpectedly accepted") in
+              accepts "C_ind" base_c cond_key;
+              accepts "B_ge0_const_succ" b_const_succ cond_key;
+              accepts "B_ge0_captured" b_captured captured_key;
+              accepts "min_tri_C" min_tri_c tri_key;
+              accepts "min_single_C" min_single_c single_key;
+              refutes_successor ~bound:"0 ≤ 2 l" "B_ge0" pkg_b cond_key;
+              refutes_successor ~bound:"-1 ≤ 2 l" "B_ge_neg1" pkg_b_neg1 cond_key;
+              refutes_successor ~bound:"-1 ≤ 2 l" "B_stage1" pkg_stage1 cond_key;
+              refutes_successor ~bound:"+ 1 ≤ 1" "U_shift" u_shift cond_key;
+              refutes_successor ~bound:"0 ≤ 2 l" "min_tri_B" min_tri_b tri_key;
+              refutes_successor ~bound:"0 ≤ 2 l" "min_single_B" min_single_b single_key;
+              (* Contrast: an invalid recursive key fails admission and the guard
+                 alongside Ex1, rather than failing only the successor lower bound. *)
+              (match counted_placed (with_prior_key base_c (fun _ -> WParams [num (Cst (2,1))], refs)) with
+               | Some (true, msg), 0 ->
+                 assert_bool msg (contains msg "obligations fail");
+                 assert_bool msg (contains msg "requirement of run");
+                 assert_bool msg (contains msg "assert false")
+               | _ -> assert_failure "invalid key control did not produce multi-obligation refutation");
+              (* Even without a supplied key witness, quantified checking still
+                 refutes B on the same successor lower bound (since i=1, r=0
+                 survives every admitted key). *)
+              (match counted_placed (with_prior_key ~attach_key:false pkg_b (fun _ -> cond_key)) with
+               | Some (true, msg), q ->
+                 assert_bool "unguided check expected quantified queries" (q > 0);
+                 assert_bool msg (contains msg "0 ≤ 2 l");
+                 assert_bool msg (contains msg "does not follow (requirement of Ex");
+                 assert_bool msg (contains msg "line 15, column 12")
+               | Some (false, msg), _ ->
+                 assert_failure ("unguided B undecided: " ^ msg)
+               | None, _ ->
+                 assert_failure "unguided B unexpectedly accepted");
+              (* Negative control: resource exhaustion leaves the check undecided,
+                 so it cannot satisfy a definite refutation assertion. *)
+              Checker.rlimit := 1;
+              match counted_placed (with_prior_key pkg_b (fun _ -> cond_key)) with
+              | Some (false, msg), _ ->
+                assert_bool msg (contains msg "could not decide")
+              | Some (true, msg), _ ->
+                assert_failure ("rlimit=1 unexpectedly refuted: " ^ msg)
+              | None, _ ->
+                assert_failure "rlimit=1 unexpectedly accepted"));
     "a pattern binding with a contradictory scheme is rejected" >:: (fun () ->
         (* Under a false constraint the body's obligation is vacuous, so the
            scheme itself must be satisfiable. *)

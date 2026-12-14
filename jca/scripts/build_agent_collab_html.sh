@@ -509,6 +509,11 @@ build_html \
   "What happens at the limit of recursive package openings?"
 
 build_html \
+  "$collab_dir/thesis-review-43-guarded.md" \
+  "$collab_dir/thesis-review-43-guarded.html" \
+  "Isolating review 43's guarded non-inductive package and its inductive controls"
+
+build_html \
   "$collab_dir/thesis-review-44.md" \
   "$collab_dir/thesis-review-44.html" \
   "When can the supplier clauses determine an induction jump?"

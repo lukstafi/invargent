@@ -11837,6 +11837,85 @@ test (let p = run (%d,2) (S (S Z)) in observe p)
             | _ -> []) annot in
         assert_equal ~printer:(String.concat ", ") ["p";"q"] (List.sort String.compare fixed);
         check_and_run annot);
+      "review 43 guarded non-inductive packages exhaust inference budgets while neighbours pass (#698)" >:: (fun () ->
+        let base = input_file (example_path "limit_result_keys" ^ ".gadt") in
+        let no_test =
+          let marker = "test (" in
+          let idx =
+            let mlen = String.length marker in
+            let rec find i =
+              if i + mlen > String.length base then assert_failure "missing test clause"
+              else if String.sub base i mlen = marker then i
+              else find (i + 1) in
+            find 0 in
+          String.sub base 0 idx in
+        let one_test = "test (let p = run 1 2 (S Z) in observe p)\n" in
+        let min_full_c = no_test ^ one_test in
+        let b_const_succ =
+          base
+          |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[0≤l ∧ l≤1"
+          |> replace_all ~sub:"r -> next x r" ~by:"_ -> x" in
+        let tri_base =
+          replace_all
+            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+            ~by:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ i+x≤1" no_test in
+        let min_tri_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"x+l≤1" tri_base ^ one_test in
+        let min_tri_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ x+l≤1" tri_base ^ one_test in
+        let single_base =
+          replace_all
+            ~sub:"0≤i ∧ i≤1 ∧ 0≤x ∧ x≤1 ∧ min(i+x + -1,2 + -i + -x)≤0"
+            ~by:"0≤i ∧ i≤1 ∧ x=i" no_test in
+        let min_single_c = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"l≤x" single_base ^ one_test in
+        let min_single_b = replace_all ~sub:"l≤1 ∧ min(x+l + -1,1 + -x)≤0" ~by:"0≤l ∧ l≤x" single_base ^ one_test in
+        let neighbor_assert =
+          (no_test
+           |> replace_all ~sub:"r -> next x r" ~by:"_ -> 1"
+           |> replace_all ~sub:"| Z -> x" ~by:"| Z -> 1"
+           |> replace_all ~sub:"x+l + -1" ~by:"x+l + -2"
+           |> replace_all ~sub:"∃l[l≤1" ~by:"∃l[l=1")
+          ^ "test (let p = run 0 1 (S Z) in observe p)\n" in
+        let neighbor_num = replace_all ~sub:"lo <= r -> assert false" ~by:"lo <= r -> r" neighbor_assert in
+        let saved_iter = !SearchConfig.iterations_timeout
+        and saved_abd = !GuardBudget.abd_timeout_count in
+        Fun.protect
+          ~finally:(fun () ->
+              SearchConfig.iterations_timeout := saved_iter;
+              GuardBudget.abd_timeout_count := saved_abd)
+          (fun () ->
+              SearchConfig.iterations_timeout := 4;
+              GuardBudget.abd_timeout_count := 40;
+              (* Positive controls: inductive neighbours infer, check, and run. *)
+              List.iter (fun src ->
+                  let _, annot = infer_source src in
+                  check_and_run annot)
+                [min_full_c; b_const_succ; min_tri_c; min_single_c; neighbor_num];
+              (* Reachable guard fails definitely via call-key admission. *)
+              assert_rejects "reachable guard at i=0 refuses with Unavailable_key"
+                Unavailable_key neighbor_assert;
+              (* Non-inductive minimized packages fail inference without reaching
+                 the checker: min_tri_B's initial attempt fails without budget flags
+                 (Num_abduction), while min_single_B's initial attempt exhausts the
+                 abduction step and fail caps (Num_budget). *)
+              assert_rejects "min_tri_B fails numeric abduction at review-43 bounds"
+                Num_abduction min_tri_b;
+              assert_rejects "min_single_B exhausts abduction budget at review-43 bounds"
+                Num_budget min_single_b;
+              assert_bool "min_single_B sets num_abd_timeout_flag" !Defs.num_abd_timeout_flag;
+              assert_bool "min_single_B sets num_abd_fail_flag" !Defs.num_abd_fail_flag;
+              (* At default abduction step budget (1000) under a 1.5M guard-work
+                 cap, min_tri_C still succeeds (~222k work) while min_tri_B hits
+                 Guard_budget instead of Num_abduction. *)
+              SearchConfig.iterations_timeout := saved_iter;
+              GuardBudget.abd_timeout_count := saved_abd;
+              let saved_work = !GuardBudget.guard_abduction_work in
+              Fun.protect
+                ~finally:(fun () -> GuardBudget.guard_abduction_work := saved_work)
+                (fun () ->
+                    GuardBudget.guard_abduction_work := 1_500_000;
+                    let _, annot = infer_source min_tri_c in
+                    check_and_run annot;
+                    assert_rejects "min_tri_B exhausts guard_abduction_work at default step budget"
+                      Guard_budget min_tri_b)));
       run_example
         ~description:"an odd width requires a fractional phantom index"
         "scaled_result_key";
