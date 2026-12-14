@@ -39,7 +39,7 @@ EXPECTED_CONSTRUCTOR_PATTERNS = (
 )
 
 DEGRADED_ARROW_PATTERN = re.compile(
-    r"datacons Cons : ∀\s*n,a\. a \* List\(a,n\) \u2212\u2192 List\(a,n\+1\)"
+    r"datacons Cons : ∀\s*n,a\. a \* List\(a,n\) \u2212\s*\u2192 List\(a,n\+1\)"
 )
 
 SOURCE_UNICODE_ARROW = r"datacons Cons : $\forall$n,a. a * List(a,n) ⟶"
