@@ -340,10 +340,10 @@ $V_{i,k}(c) = V_{i,k}(a)$, the mode-$k$ default.
 In the terminal case, $\Delta_0(c)$ has head $t_h[\widehat d]$ rather than
 $t_h[d]$: if $t_h = x$ and $d'_x = a$, then
 $t_h[\widehat d] = N \neq c_0 = t_h[d]$, yet both have first component
-$\cls{c_0}_{E_i}$ in $\mathfrak A_i$. Note also that the terminal equality in
-mode $0$ holds for every $h$, whereas availability of $h$ to $i$ is still
-required in the replay so that row $\rho$ assigns $a$ to the slot and row
-$\rho'$ assigns its marker or patched template.
+$\cls{c_0}_{E_i}$ in $\mathfrak A_i$. The terminal equality in mode $0$ holds
+for every $h$: group membership $\operatorname{group}(h) = \operatorname{group}(i)$
+fixes the row values ($a$ in row $\rho$, marker or patched template in row
+$\rho'$, \code{Plan.value}), while the stage bound restricts which slots occur in $P'_{Y_i}, P'_{Z_i}$.
 
 \begin{lemma}[lifting]\label{lem:lifting}
 Let $X$ be a set of slot parameters, and let $\sigma,\tau$ replace each
